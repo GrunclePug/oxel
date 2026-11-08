@@ -1,0 +1,23 @@
+// Square clay floor tiles, slightly worn at the corners.
+Texture(
+    palette: "demo",
+    keys: [('#', "clay_0"), ('.', "clay_1"), ('o', "clay_2"), ('+', "clay_3")],
+    rows: r#"
+        #.oooooo#.oooooo
+        .ooo+ooo.oooooo+
+        oooooooooo+ooooo
+        ooooo+oooooooooo
+        o+oooooooooooo.o
+        oooooooooooo+ooo
+        ooooooo.oooooooo
+        .oooooooo.oooooo
+        #.oooooo#.oooooo
+        .oooooo+.ooo+ooo
+        oooo+ooooooooooo
+        oooooooooooooo.o
+        oo.ooooooo+ooooo
+        ooooooo+oooooooo
+        +ooooooooooooooo
+        .ooooooo.ooooooo
+    "#,
+)

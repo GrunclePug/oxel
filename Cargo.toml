@@ -1,0 +1,48 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "games/*"]
+
+[workspace.package]
+version = "0.13.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/grunclepug/oxel"
+
+[workspace.dependencies]
+oxel-asset = { path = "crates/oxel-asset" }
+oxel-core = { path = "crates/oxel-core" }
+oxel-render = { path = "crates/oxel-render" }
+oxel-app = { path = "crates/oxel-app" }
+oxel-physics = { path = "crates/oxel-physics" }
+
+anyhow = "1.0.104"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+clap = { version = "4.6.7", features = ["derive"] }
+env_logger = "0.11.11"
+glam = { version = "0.33.12", features = ["libm", "serde"] }
+hecs = "0.11.2"
+libm = "0.2.16"
+log = "0.4.35"
+png = "0.18.1"
+rapier3d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
+ron = "0.12.3"
+serde = { version = "1.0.229", features = ["derive"] }
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Per-pixel CPU work (crawl metric, image compare) runs in tests; keep it fast there too.
+[profile.dev.package.oxel-render]
+opt-level = 2

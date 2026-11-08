@@ -1,0 +1,210 @@
+//! Adapter and device selection.
+
+use std::fmt;
+use std::future::Future;
+use std::pin::pin;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{self, Thread};
+
+use crate::RenderError;
+
+/// Which adapter to render with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AdapterChoice {
+    /// The best hardware adapter: discrete, then integrated, then anything.
+    #[default]
+    Auto,
+    /// Lavapipe, Mesa's CPU driver. Golden-image tests always use this.
+    Software,
+    /// The first adapter whose name contains this text, ignoring case.
+    Named(String),
+}
+
+impl FromStr for AdapterChoice {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s {
+            "auto" => Self::Auto,
+            "software" => Self::Software,
+            name => Self::Named(name.to_string()),
+        })
+    }
+}
+
+impl fmt::Display for AdapterChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => write!(f, "auto"),
+            Self::Software => write!(f, "software"),
+            Self::Named(name) => write!(f, "{name}"),
+        }
+    }
+}
+
+/// The GPU objects every pass needs.
+pub struct Gpu {
+    /// The wgpu instance.
+    pub instance: wgpu::Instance,
+    /// The chosen adapter.
+    pub adapter: wgpu::Adapter,
+    /// The device.
+    pub device: wgpu::Device,
+    /// Its queue.
+    pub queue: wgpu::Queue,
+}
+
+impl Gpu {
+    /// The Vulkan instance every [`Gpu`] is opened from.
+    pub fn instance() -> wgpu::Instance {
+        wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        })
+    }
+
+    /// Opens a Vulkan device on the chosen adapter, with no window.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::NoAdapter`] when no adapter matches, listing the ones found,
+    /// or [`RenderError::RequestDevice`] when the device can't be opened.
+    pub fn new(choice: &AdapterChoice) -> Result<Self, RenderError> {
+        Self::open(Self::instance(), choice, None)
+    }
+
+    /// Opens a device on `instance`. With `surface`, only adapters that can
+    /// present to it are considered.
+    ///
+    /// # Errors
+    ///
+    /// As [`Gpu::new`].
+    pub fn open(
+        instance: wgpu::Instance,
+        choice: &AdapterChoice,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Self, RenderError> {
+        let all = block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        let usable: Vec<wgpu::Adapter> = all
+            .iter()
+            .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+            .cloned()
+            .collect();
+        let adapter = pick(&usable, choice)
+            .cloned()
+            .ok_or_else(|| RenderError::NoAdapter {
+                choice: match surface {
+                    Some(_) => format!("{choice} that can present to the window"),
+                    None => choice.to_string(),
+                },
+                available: all.iter().map(|a| describe(&a.get_info())).collect(),
+            })?;
+        let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("oxel"),
+            // Timestamps between passes, for profiling, where the adapter has them.
+            required_features: adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
+            required_limits: wgpu::Limits::default(),
+            ..Default::default()
+        }))?;
+        Ok(Self {
+            instance,
+            adapter,
+            device,
+            queue,
+        })
+    }
+
+    /// A one-line description of the adapter: name, driver and type.
+    pub fn describe(&self) -> String {
+        describe(&self.adapter.get_info())
+    }
+
+    /// Whether the adapter is a CPU (software) adapter.
+    pub fn is_software(&self) -> bool {
+        self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
+    }
+}
+
+fn describe(info: &wgpu::AdapterInfo) -> String {
+    format!(
+        "{} ({} {}, {:?})",
+        info.name, info.driver, info.driver_info, info.device_type
+    )
+}
+
+fn pick<'a>(adapters: &'a [wgpu::Adapter], choice: &AdapterChoice) -> Option<&'a wgpu::Adapter> {
+    let info = |a: &wgpu::Adapter| a.get_info();
+    match choice {
+        // Other CPU drivers (SwiftShader) rasterize differently from the goldens.
+        AdapterChoice::Software => adapters.iter().find(|a| {
+            let i = info(a);
+            i.device_type == wgpu::DeviceType::Cpu && i.name.starts_with("llvmpipe")
+        }),
+        AdapterChoice::Named(name) => {
+            let name = name.to_lowercase();
+            adapters
+                .iter()
+                .find(|a| info(a).name.to_lowercase().contains(&name))
+        }
+        AdapterChoice::Auto => {
+            let rank = |a: &&wgpu::Adapter| match info(a).device_type {
+                wgpu::DeviceType::DiscreteGpu => 0,
+                wgpu::DeviceType::IntegratedGpu => 1,
+                wgpu::DeviceType::VirtualGpu => 2,
+                wgpu::DeviceType::Other => 3,
+                wgpu::DeviceType::Cpu => 4,
+            };
+            adapters.iter().min_by_key(rank)
+        }
+    }
+}
+
+/// Runs a future to completion on this thread.
+///
+/// wgpu's native futures resolve during `device.poll` or immediately, so a
+/// thread-parking executor is all that's needed.
+pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
+    struct Unpark(Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+        thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_adapter_choices() {
+        let cases = [
+            ("auto", AdapterChoice::Auto),
+            ("software", AdapterChoice::Software),
+            ("RTX", AdapterChoice::Named("RTX".into())),
+        ];
+        for (text, want) in cases {
+            let got: AdapterChoice = text.parse().expect("infallible");
+            assert_eq!(got, want);
+            assert_eq!(got.to_string(), text);
+        }
+    }
+
+    #[test]
+    fn block_on_ready_future() {
+        assert_eq!(block_on(async { 7 }), 7);
+    }
+}

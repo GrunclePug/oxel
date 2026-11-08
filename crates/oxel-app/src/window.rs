@@ -1,0 +1,386 @@
+//! `play` and `replay`: the window, the surface and the pointer (SPEC 5.10).
+//!
+//! Everything that decides what the game sees lives in [`Session`]; this module
+//! only turns winit events into session calls and presents frames.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, anyhow};
+use oxel_core::Game;
+use oxel_render::{AdapterChoice, Gpu, RenderConfig, Renderer};
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::PhysicalKey;
+use winit::window::{CursorGrabMode, Window, WindowId};
+
+use crate::Client;
+use crate::cli::Resolution;
+use crate::profile::Profile;
+use crate::router::{Route, Router};
+use crate::session::Session;
+
+/// How a windowed run is set up.
+pub(crate) struct Options<'a> {
+    pub res: Resolution,
+    pub adapter: &'a AdapterChoice,
+    /// Whether input is live (the pointer is captured) or replayed.
+    pub live: bool,
+}
+
+/// Runs `session` in a window until it finishes or the player quits. With
+/// `profile`, collects stage timings into it.
+pub(crate) fn run<G: Game>(
+    session: &mut Session<G>,
+    client: &Client<G::Action>,
+    options: &Options<'_>,
+    profile: Option<&mut Profile>,
+) -> anyhow::Result<()> {
+    let event_loop = EventLoop::new().context("connect to the display")?;
+    // Redraw requests drive the loop; FIFO presentation paces it.
+    event_loop.set_control_flow(ControlFlow::Wait);
+    let mut app = App {
+        client,
+        options,
+        session,
+        router: Router::new(options.live),
+        profile,
+        view: None,
+        error: None,
+    };
+    event_loop.run_app(&mut app).context("run event loop")?;
+    match app.error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+struct App<'a, G: Game> {
+    client: &'a Client<G::Action>,
+    options: &'a Options<'a>,
+    session: &'a mut Session<G>,
+    router: Router,
+    profile: Option<&'a mut Profile>,
+    view: Option<View>,
+    error: Option<anyhow::Error>,
+}
+
+/// The window and everything that draws into it, created once the event loop is running.
+struct View {
+    // Field order is drop order: the surface goes before the window it draws to.
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    // The format frames are drawn in: the surface's, or its sRGB form.
+    view_format: wgpu::TextureFormat,
+    renderer: Renderer,
+    gpu: Gpu,
+    window: Arc<Window>,
+    last: Instant,
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the windowed loop paces the simulation by real time; nothing simulated reads it"
+)]
+fn now() -> Instant {
+    Instant::now()
+}
+
+impl<G: Game> App<'_, G> {
+    fn fail(&mut self, event_loop: &ActiveEventLoop, e: anyhow::Error) {
+        self.error.get_or_insert(e);
+        event_loop.exit();
+    }
+
+    fn open(&self, event_loop: &ActiveEventLoop) -> anyhow::Result<View> {
+        let res = self.options.res;
+        // Start at the largest whole scale that fits a 1080p screen; the window manager may resize it.
+        let scale = (1920 / res.width).min(1080 / res.height).clamp(1, 4);
+        let attributes = Window::default_attributes()
+            .with_title(self.client.name)
+            .with_inner_size(PhysicalSize::new(res.width * scale, res.height * scale));
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .context("create window")?,
+        );
+        let instance = Gpu::instance();
+        let surface = instance
+            .create_surface(Arc::clone(&window))
+            .context("create surface")?;
+        let gpu = Gpu::open(instance, self.options.adapter, Some(&surface)).context("open GPU")?;
+        log::info!("adapter: {}", gpu.describe());
+        let caps = surface.get_capabilities(&gpu.adapter);
+        // The canvas is sRGB. Drawing through an sRGB view shows its colours unchanged,
+        // whether the surface format is sRGB itself or only allows an sRGB view.
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(wgpu::TextureFormat::is_srgb)
+            .or_else(|| caps.formats.first().copied())
+            .ok_or_else(|| anyhow!("the surface supports no formats on this adapter"))?;
+        let view_format = format.add_srgb_suffix();
+        let mut config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            width: 1,
+            height: 1,
+            desired_maximum_frame_latency: 2,
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: if view_format == format {
+                Vec::new()
+            } else {
+                vec![view_format]
+            },
+        };
+        let size = fit(window.inner_size(), &gpu).unwrap_or(PhysicalSize::new(1, 1));
+        config.width = size.width;
+        config.height = size.height;
+        surface.configure(&gpu.device, &config);
+        let render = RenderConfig {
+            width: res.width,
+            height: res.height,
+            profile: self.profile.is_some(),
+            ..RenderConfig::default()
+        };
+        let renderer =
+            Renderer::new(&gpu, render, &(self.client.assets)()).context("create renderer")?;
+        let view = View {
+            surface,
+            config,
+            view_format,
+            renderer,
+            gpu,
+            window,
+            last: now(),
+        };
+        view.window.request_redraw();
+        Ok(view)
+    }
+
+    /// Carries out a route.
+    fn route(&mut self, event_loop: &ActiveEventLoop, route: Route) {
+        match route {
+            Route::Game(input, down) => self.session.input(input, down),
+            Route::Grab => {
+                if let Some(view) = &self.view {
+                    self.router.grabbed(view.grab(true));
+                }
+            }
+            Route::Release => {
+                if let Some(view) = &self.view {
+                    view.grab(false);
+                }
+                self.router.grabbed(false);
+                self.session.release_all();
+            }
+            Route::Quit => event_loop.exit(),
+            Route::Ignore => {}
+        }
+    }
+
+    fn redraw(&mut self) -> anyhow::Result<bool> {
+        let Some(view) = &mut self.view else {
+            return Ok(true);
+        };
+        let t = now();
+        let elapsed = t.duration_since(view.last);
+        view.last = t;
+        let before = self.session.ticks();
+        let alpha = self.session.advance(elapsed)?;
+        let ticked = now();
+        let runner = self.session.runner();
+        let info = view
+            .renderer
+            .render(&view.gpu, runner.prev(), runner.curr(), alpha);
+        let rendered = now();
+        let present = view.present()?;
+        if let Some(p) = &mut self.profile {
+            // A frame's ticks are timed together; each gets the average.
+            let ran = self.session.ticks() - before;
+            if ran > 0 {
+                let per = (ticked - t) / u32::try_from(ran).unwrap_or(u32::MAX);
+                for _ in 0..ran {
+                    p.tick(per);
+                }
+            }
+            p.frame(&info);
+            p.present_opt(present);
+            p.cpu_frame(rendered - t);
+        }
+        Ok(!self.session.finished())
+    }
+}
+
+/// `size`, shrunk to what the device can render to; `None` while it's zero (minimized).
+fn fit(size: PhysicalSize<u32>, gpu: &Gpu) -> Option<PhysicalSize<u32>> {
+    if size.width == 0 || size.height == 0 {
+        return None;
+    }
+    let max = gpu.device.limits().max_texture_dimension_2d;
+    Some(PhysicalSize::new(size.width.min(max), size.height.min(max)))
+}
+
+impl View {
+    /// Captures or releases the pointer, and says whether it's captured now.
+    /// Locked where the platform can (Wayland), confined where it can't (X11);
+    /// raw motion arrives either way.
+    fn grab(&self, on: bool) -> bool {
+        let result = if on {
+            self.window
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
+        } else {
+            self.window.set_cursor_grab(CursorGrabMode::None)
+        };
+        let captured = match result {
+            Ok(()) => on,
+            Err(e) => {
+                log::warn!("pointer grab: {e}");
+                false
+            }
+        };
+        self.window.set_cursor_visible(!captured);
+        captured
+    }
+
+    fn resize(&mut self, size: PhysicalSize<u32>) {
+        let Some(size) = fit(size, &self.gpu) else {
+            return;
+        };
+        self.config.width = size.width;
+        self.config.height = size.height;
+        self.surface.configure(&self.gpu.device, &self.config);
+    }
+
+    /// Presents the canvas; returns the present pass's GPU time when profiling.
+    fn present(&mut self) -> anyhow::Result<Option<Duration>> {
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                return Ok(None);
+            }
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.surface.configure(&self.gpu.device, &self.config);
+                return Ok(None);
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface = self
+                    .gpu
+                    .instance
+                    .create_surface(Arc::clone(&self.window))
+                    .context("recreate lost surface")?;
+                self.surface.configure(&self.gpu.device, &self.config);
+                return Ok(None);
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err(anyhow!("surface validation error"));
+            }
+        };
+        let target = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.view_format),
+            ..Default::default()
+        });
+        let gpu_time = self.renderer.present(
+            &self.gpu,
+            &target,
+            self.view_format,
+            (self.config.width, self.config.height),
+            false,
+        );
+        self.window.pre_present_notify();
+        self.gpu.queue.present(frame);
+        Ok(gpu_time)
+    }
+}
+
+impl<G: Game> ApplicationHandler for App<'_, G> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.view.is_some() || self.error.is_some() {
+            return;
+        }
+        match self.open(event_loop) {
+            Ok(view) => {
+                self.view = Some(view);
+                if self.router.wants_grab() {
+                    // On X11 this usually fails until the window is viewable; focus retries it.
+                    self.route(event_loop, Route::Grab);
+                }
+            }
+            Err(e) => self.fail(event_loop, e),
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if self.error.is_some() {
+            return;
+        }
+        let route = match event {
+            WindowEvent::CloseRequested => Route::Quit,
+            WindowEvent::Resized(size) => {
+                if let Some(view) = &mut self.view {
+                    view.resize(size);
+                }
+                Route::Ignore
+            }
+            WindowEvent::Focused(focused) => self.router.focus(focused),
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic,
+                ..
+            } => match event.physical_key {
+                PhysicalKey::Code(code) => self.router.key(
+                    code,
+                    event.state == ElementState::Pressed,
+                    event.repeat,
+                    is_synthetic,
+                ),
+                PhysicalKey::Unidentified(_) => Route::Ignore,
+            },
+            WindowEvent::MouseInput { state, button, .. } => {
+                self.router.button(button, state == ElementState::Pressed)
+            }
+            WindowEvent::RedrawRequested => {
+                match self.redraw() {
+                    Ok(true) => {
+                        if let Some(view) = &self.view {
+                            view.window.request_redraw();
+                        }
+                    }
+                    Ok(false) => event_loop.exit(),
+                    Err(e) => self.fail(event_loop, e),
+                }
+                Route::Ignore
+            }
+            _ => Route::Ignore,
+        };
+        self.route(event_loop, route);
+    }
+
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta } = event
+            && self.router.is_grabbed()
+        {
+            self.session.motion(delta.0, delta.1);
+        }
+    }
+}
+
+/// Writes `text` to `path` through a temporary file, so a crash never leaves half a file.
+pub(crate) fn write_atomic(path: &Path, text: &str) -> anyhow::Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| anyhow!("{} has no file name", path.display()))?;
+    let mut tmp_name = name.to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
+    std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))
+}

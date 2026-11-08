@@ -1,0 +1,70 @@
+include config.mk
+
+.PHONY: all build run test golden golden-ci crawl crawl-tour profile preview fmt fmt-check lint ci clean install uninstall
+
+all: build
+
+build:
+	$(CARGO) build --release --locked
+
+run:
+	$(CARGO) run -p $(APP) -- $(ARGS)
+
+test:
+	$(CARGO) test --workspace --all-targets
+	$(CARGO) test --workspace --doc
+
+golden:
+	OXEL_BLESS=1 $(CARGO) test --workspace --all-targets
+
+# CI's lavapipe is the reference: copy the images a failed CI run rendered over the goldens.
+golden-ci:
+	@test -n "$(RUN)" || { echo "usage: make golden-ci RUN=<run id>"; exit 1; }
+	gh run download $(RUN) -n oxel-test-out -D target/ci-golden-$(RUN)
+	cd target/ci-golden-$(RUN) && find . -name actual.png | while read -r f; do \
+		d=$${f%/actual.png}; cp "$$f" "../../$${d#./}.png"; echo "updated $${d#./}.png"; \
+	done
+
+# Pixel crawl on every camera path: the naive baselines and the anchored canvas, on lavapipe.
+crawl:
+	$(CARGO) run --release -p oxel-tool -- crawl --variants raw,surface,anchored-3 --out target/crawl
+
+# Pixel crawl along the demo's tour, anchored and naive, on lavapipe.
+crawl-tour:
+	$(CARGO) build --release -p $(APP)
+	target/release/$(APP) headless --adapter software --script games/demo/tests/scripts/tour.input.ron --crawl --out target/crawl-tour/anchored
+	target/release/$(APP) headless --adapter software --script games/demo/tests/scripts/tour.input.ron --crawl --stabilize off --out target/crawl-tour/naive
+	$(CARGO) run --release -p oxel-tool -- crawl --report target/crawl-tour/anchored target/crawl-tour/naive
+
+# Stage timings along the demo's tour on the best adapter, presenting at 2560x1440: target/profile/profile.txt.
+profile:
+	$(CARGO) build --release -p $(APP)
+	target/release/$(APP) headless --script games/demo/tests/scripts/tour.input.ron --profile --display 2560x1440 --out target/profile
+	cat target/profile/profile.txt
+
+# Render one of the demo's assets to a contact sheet: make preview ASSET=model/lamp_post
+preview:
+	@test -n "$(ASSET)" || { echo "usage: make preview ASSET=<kind>/<name>"; exit 1; }
+	$(CARGO) run --release -p oxel-tool -- preview --assets games/demo/assets $(ASSET) --out target/preview/$(subst /,-,$(ASSET)).png
+
+fmt:
+	$(CARGO) fmt --all
+
+fmt-check:
+	$(CARGO) fmt --all --check
+
+lint:
+	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
+
+ci: fmt-check lint test
+
+clean:
+	$(CARGO) clean
+
+install: build
+	install -d $(DESTDIR)$(PREFIX)/bin
+	install -m 755 target/release/$(APP) $(DESTDIR)$(PREFIX)/bin/$(APP)
+	install -m 755 target/release/$(TOOL) $(DESTDIR)$(PREFIX)/bin/$(TOOL)
+
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/$(APP) $(DESTDIR)$(PREFIX)/bin/$(TOOL)

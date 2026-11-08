@@ -1,0 +1,42 @@
+//! `oxel`: developer tool for the Oxel engine.
+
+use oxel_tool::{crawl_cmd, diff, preview};
+
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+
+/// Developer tool for the Oxel engine.
+#[derive(Parser, Debug)]
+#[command(name = "oxel", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Measure pixel crawl along camera paths through the crawl hall.
+    Crawl(crawl_cmd::CrawlArgs),
+    /// Render an asset to a PNG contact sheet.
+    Preview(preview::PreviewArgs),
+    /// Compare two images with the golden-test tolerance.
+    Diff(diff::DiffArgs),
+}
+
+fn main() -> ExitCode {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let cli = Cli::parse();
+    let result = match &cli.command {
+        Command::Crawl(args) => crawl_cmd::run(args),
+        Command::Preview(args) => preview::run(args),
+        Command::Diff(args) => diff::run(args),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("oxel: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}

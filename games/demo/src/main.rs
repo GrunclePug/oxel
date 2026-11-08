@@ -1,0 +1,15 @@
+//! `oxel-demo`: walk a small lamplit gallery on the Oxel engine.
+
+use std::process::ExitCode;
+
+use oxel_demo::Act;
+use oxel_demo::client::BINDINGS;
+
+fn main() -> ExitCode {
+    oxel_app::run::<oxel_demo::Demo>(&oxel_app::Client::<Act> {
+        name: env!("CARGO_PKG_NAME"),
+        version: env!("CARGO_PKG_VERSION"),
+        assets: oxel_demo::assets::asset_set,
+        bindings: BINDINGS,
+    })
+}

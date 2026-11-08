@@ -1,0 +1,227 @@
+//! Device input to input frames: the binding table and raw mouse counts (SPEC 5.4).
+
+use oxel_core::{Action, InputFrame};
+pub use winit::event::MouseButton;
+pub use winit::keyboard::KeyCode;
+
+/// A physical input a game can bind to an action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    /// A key, by its position on the keyboard (layout-independent).
+    Key(KeyCode),
+    /// A mouse button.
+    Mouse(MouseButton),
+}
+
+/// The key the runner keeps for itself: it releases the pointer, and a second press quits.
+pub const RELEASE_KEY: KeyCode = KeyCode::Escape;
+
+/// The most motion carried between ticks, in counts: far beyond any real mouse,
+/// and inside `i32`.
+const MAX_MOTION: f64 = 1e9;
+
+/// Turns input events into one [`InputFrame`] per tick.
+///
+/// An input that goes down and up between two ticks still counts as held for
+/// the next tick, so short taps are never lost. Mouse motion is summed and
+/// split into whole counts, with the remainder carried to the next tick.
+#[derive(Clone, Debug)]
+pub struct InputState<A: Action> {
+    bindings: &'static [(Input, A)],
+    // Bindings (by index) whose input is down now, and ones that went down since the last frame.
+    down: u64,
+    tapped: u64,
+    previous: u64,
+    look: [f64; 2],
+}
+
+impl<A: Action> InputState<A> {
+    /// An input state with nothing held.
+    ///
+    /// # Panics
+    ///
+    /// If there are more than 64 bindings.
+    pub fn new(bindings: &'static [(Input, A)]) -> Self {
+        assert!(bindings.len() <= 64, "at most 64 bindings");
+        Self {
+            bindings,
+            down: 0,
+            tapped: 0,
+            previous: 0,
+            look: [0.0; 2],
+        }
+    }
+
+    /// Records `input` going down or up. Unbound inputs are ignored.
+    pub fn input(&mut self, input: Input, down: bool) {
+        for (i, (bound, _)) in self.bindings.iter().enumerate() {
+            if *bound != input {
+                continue;
+            }
+            let bit = 1u64 << i;
+            if down {
+                self.down |= bit;
+                self.tapped |= bit;
+            } else {
+                self.down &= !bit;
+            }
+        }
+    }
+
+    /// Adds raw pointer motion: right and down, in device counts.
+    pub fn motion(&mut self, dx: f64, dy: f64) {
+        if dx.is_finite() && dy.is_finite() {
+            self.look[0] = (self.look[0] + dx).clamp(-MAX_MOTION, MAX_MOTION);
+            self.look[1] = (self.look[1] + dy).clamp(-MAX_MOTION, MAX_MOTION);
+        }
+    }
+
+    /// Lets go of everything, as when the pointer is released or focus is lost.
+    /// Taps since the last frame still count for it.
+    pub fn release_all(&mut self) {
+        self.down = 0;
+        self.look = [0.0; 2];
+    }
+
+    /// The input for the next tick.
+    pub fn frame(&mut self) -> InputFrame<A> {
+        let mut held = 0;
+        for (i, &(_, action)) in self.bindings.iter().enumerate() {
+            if (self.down | self.tapped) & (1u64 << i) != 0 {
+                // An index of 64 or more (which `check_actions` rejects) holds nothing.
+                held |= 1u64.checked_shl(action.index()).unwrap_or(0);
+            }
+        }
+        self.tapped = 0;
+        let pressed = held & !self.previous;
+        self.previous = held;
+        let look = [whole(&mut self.look[0]), whole(&mut self.look[1])];
+        InputFrame::new(held, pressed, look)
+    }
+}
+
+/// Takes the whole counts out of `acc`, toward zero, leaving the fraction.
+fn whole(acc: &mut f64) -> i32 {
+    let n = acc.trunc().clamp(f64::from(i32::MIN), f64::from(i32::MAX));
+    *acc -= n;
+    // Clamped to i32's range and whole, so the cast is exact.
+    n as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    enum Act {
+        Forward,
+        Use,
+    }
+
+    impl Action for Act {
+        const ALL: &'static [Self] = &[Act::Forward, Act::Use];
+        fn index(self) -> u32 {
+            match self {
+                Act::Forward => 0,
+                Act::Use => 3,
+            }
+        }
+    }
+
+    const BINDINGS: &[(Input, Act)] = &[
+        (Input::Key(KeyCode::KeyW), Act::Forward),
+        (Input::Key(KeyCode::ArrowUp), Act::Forward),
+        (Input::Mouse(MouseButton::Left), Act::Use),
+    ];
+
+    const W: Input = Input::Key(KeyCode::KeyW);
+    const UP: Input = Input::Key(KeyCode::ArrowUp);
+    const CLICK: Input = Input::Mouse(MouseButton::Left);
+
+    #[test]
+    fn holds_and_presses() {
+        let mut s = InputState::new(BINDINGS);
+        s.input(W, true);
+        let f = s.frame();
+        assert!(f.held(Act::Forward) && f.pressed(Act::Forward));
+        let f = s.frame();
+        assert!(f.held(Act::Forward) && !f.pressed(Act::Forward));
+        s.input(W, false);
+        assert_eq!(s.frame().held, 0);
+        s.input(Input::Key(KeyCode::KeyQ), true);
+        assert_eq!(s.frame().held, 0, "unbound keys do nothing");
+    }
+
+    #[test]
+    fn two_keys_for_one_action() {
+        let mut s = InputState::new(BINDINGS);
+        s.input(W, true);
+        s.input(UP, true);
+        s.frame();
+        s.input(W, false);
+        let f = s.frame();
+        assert!(f.held(Act::Forward), "the arrow still holds it");
+        assert!(!f.pressed(Act::Forward), "no new press");
+        s.input(UP, false);
+        assert!(!s.frame().held(Act::Forward));
+    }
+
+    #[test]
+    fn a_tap_between_ticks_counts_for_one_tick() {
+        let mut s = InputState::new(BINDINGS);
+        s.input(CLICK, true);
+        s.input(CLICK, false);
+        let f = s.frame();
+        assert!(f.held(Act::Use) && f.pressed(Act::Use));
+        assert_eq!(f.held, 1 << 3, "Use is bit 3");
+        assert!(!s.frame().held(Act::Use));
+    }
+
+    #[test]
+    fn frames_keep_the_pressed_invariant() {
+        let mut s = InputState::new(BINDINGS);
+        let mut previous = 0;
+        let events = [
+            (W, true),
+            (UP, true),
+            (W, false),
+            (CLICK, true),
+            (UP, false),
+        ];
+        for (input, down) in events {
+            s.input(input, down);
+            let f = s.frame();
+            assert_eq!(f.pressed, f.held & !previous);
+            previous = f.held;
+        }
+    }
+
+    #[test]
+    fn mouse_motion_carries_its_remainder() {
+        let mut s = InputState::new(BINDINGS);
+        let mut looks = Vec::new();
+        for _ in 0..5 {
+            s.motion(0.4, -0.75);
+            looks.push(s.frame().look);
+        }
+        // Running totals 0.4, 0.8, 1.2, 1.6, 2.0 and -0.75, -1.5, -2.25, -3.0, -3.75.
+        assert_eq!(looks, [[0, 0], [0, -1], [1, -1], [0, -1], [1, 0]]);
+        s.motion(f64::NAN, 1.0);
+        s.motion(1e300, 0.0);
+        assert_eq!(s.frame().look, [1_000_000_000, 0], "huge motion saturates");
+        assert_eq!(s.frame().look, [0, 0], "and isn't carried");
+    }
+
+    #[test]
+    fn releasing_everything_keeps_taps() {
+        let mut s = InputState::new(BINDINGS);
+        s.input(W, true);
+        s.motion(5.0, 0.0);
+        s.release_all();
+        let f = s.frame();
+        assert!(f.held(Act::Forward), "the tap counts once");
+        assert_eq!(f.look, [0, 0]);
+        assert_eq!(s.frame().held, 0);
+    }
+}

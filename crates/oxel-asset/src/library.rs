@@ -1,0 +1,1618 @@
+//! Parsing and validating a game's asset sources, and building the runtime asset set.
+//!
+//! Sources are `(path, text)` pairs, where the path is `<kind>/<name>.ron` and
+//! the kind is `palette`, `texture`, `material` or `model`. Names are
+//! lowercase letters, digits and underscores. IDs are positions in name order
+//! within each kind, the same order the build script generates constants in.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use crate::format::{
+    Alpha, Flicker, Material, Model, Palette, Part, Scene, Shape, Texture, Transform, valid_keys,
+};
+use crate::mesh::{DITHER_SHIFT, FLAG_CUTOUT, FLAG_DITHER, FLAG_EMISSIVE, MeshData, Surface};
+use crate::model::{
+    Collider, LodMesh, ModelError, bounding_sphere, build_model, colliders, signed_area,
+};
+use crate::rng::Rng;
+use crate::texture::{TextureData, lut_cell, srgb_to_linear};
+use crate::{ModelId, PaletteId};
+
+/// The asset kinds, in the order they're listed.
+pub const KINDS: [&str; 5] = ["palette", "texture", "material", "model", "scene"];
+
+/// One problem in one asset file, with a location.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetError {
+    /// The source path, such as `model/lamp_post.ron`.
+    pub file: String,
+    /// Line, from 1.
+    pub line: usize,
+    /// Column, from 1.
+    pub col: usize,
+    /// What's wrong.
+    pub message: String,
+}
+
+impl fmt::Display for AssetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}:{}:{}: {}",
+            self.file, self.line, self.col, self.message
+        )
+    }
+}
+
+/// Every problem found in a set of sources.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub struct AssetErrors(pub Vec<AssetError>);
+
+impl fmt::Display for AssetErrors {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, e) in self.0.iter().enumerate() {
+            if i > 0 {
+                writeln!(f)?;
+            }
+            write!(f, "{e}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The most textures a game may have: the texture array's layer limit.
+pub const MAX_TEXTURES: usize = 256;
+/// The most palettes a game may have: their LUTs stack in one 3D texture.
+pub const MAX_PALETTES: usize = 64;
+
+/// A model, built: its levels of detail and its bounding sphere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelAsset {
+    /// The model's name.
+    pub name: String,
+    /// Levels of detail, full detail first.
+    pub lods: Vec<LodMesh>,
+    /// Centre of the bounding sphere at full detail, in model space.
+    pub center: [f32; 3],
+    /// Radius of the bounding sphere at full detail, in metres.
+    pub radius: f32,
+    /// Static collision shapes in model space.
+    pub colliders: Vec<Collider>,
+}
+
+/// A palette's colours, in authored order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaletteData {
+    /// The palette's name.
+    pub name: String,
+    /// sRGB colours, alpha 255.
+    pub colors: Vec<[u8; 4]>,
+}
+
+/// A built scene (SPEC 9.7). Positions are chunk-local metres.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneData {
+    /// The file's name.
+    pub name: String,
+    /// The chunk it fills.
+    pub chunk: [i32; 3],
+    /// The palette the canvas maps to.
+    pub palette: PaletteId,
+    /// Linear ambient light, intensity applied.
+    pub ambient: [f32; 3],
+    /// Distance fog.
+    pub fog: Option<FogData>,
+    /// Toon light bands; 0 is smooth.
+    pub bands: u32,
+    /// Dither between bands.
+    pub band_dither: bool,
+    /// Where the player starts; scale is always 1.
+    pub spawn: Transform,
+    /// The brushes as one model, if there are any. Its colliders are the level's.
+    pub brushes: Option<ModelId>,
+    /// Placed models.
+    pub props: Vec<PropData>,
+    /// Point lights.
+    pub lights: Vec<LightData>,
+}
+
+/// Distance fog in linear colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FogData {
+    /// Linear colour.
+    pub color: [f32; 3],
+    /// Where it starts, in metres.
+    pub start: f32,
+    /// Where it's complete.
+    pub end: f32,
+    /// Dithered steps between.
+    pub steps: u32,
+}
+
+/// A model placed in a scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PropData {
+    /// The model.
+    pub model: ModelId,
+    /// Where it stands; scale is the same on every axis.
+    pub at: Transform,
+}
+
+/// A point light in a scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightData {
+    /// Chunk-local position.
+    pub pos: [f32; 3],
+    /// Linear colour, intensity applied.
+    pub color: [f32; 3],
+    /// Reach in metres.
+    pub radius: f32,
+    /// Casts shadows.
+    pub shadows: bool,
+    /// Flame flicker.
+    pub flicker: Option<Flicker>,
+}
+
+/// Everything a game hands the renderer: models indexed by `ModelId`,
+/// textures indexed by `TextureId` (their texture array layer), and palettes
+/// indexed by `PaletteId`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AssetSet {
+    /// Models.
+    pub models: Vec<ModelAsset>,
+    /// Textures.
+    pub textures: Vec<TextureData>,
+    /// Palettes.
+    pub palettes: Vec<PaletteData>,
+    /// Scenes, in name order. After the models from files come each scene's
+    /// seeded prop variants (`<model>#<seed>`) and its brushes (`scene/<name>`).
+    pub scenes: Vec<SceneData>,
+}
+
+impl AssetSet {
+    /// An asset set of single-level models made in code (test scenes).
+    pub fn from_meshes(meshes: Vec<MeshData>, textures: Vec<TextureData>) -> Self {
+        let models = meshes
+            .into_iter()
+            .enumerate()
+            .map(|(i, mesh)| {
+                let (center, radius) = bounding_sphere(&mesh);
+                ModelAsset {
+                    name: format!("mesh{i}"),
+                    center,
+                    radius,
+                    colliders: Vec::new(),
+                    lods: vec![LodMesh {
+                        below_px: f32::INFINITY,
+                        mesh: Some(mesh),
+                    }],
+                }
+            })
+            .collect();
+        Self {
+            models,
+            textures,
+            palettes: Vec::new(),
+            scenes: Vec::new(),
+        }
+    }
+
+    /// Parses, validates and builds the assets in `sources`.
+    ///
+    /// # Errors
+    ///
+    /// Returns every problem found, each with a file, line and column.
+    pub fn build(sources: &[(&str, &str)]) -> Result<Self, AssetErrors> {
+        Library::parse(sources)?.build()
+    }
+}
+
+#[derive(Default)]
+struct Library {
+    palettes: BTreeMap<String, (String, Palette)>,
+    textures: BTreeMap<String, (String, Texture)>,
+    materials: BTreeMap<String, (String, Material)>,
+    models: BTreeMap<String, (String, Model)>,
+    scenes: BTreeMap<String, (String, Scene)>,
+    texts: BTreeMap<String, String>,
+}
+
+/// The names of every asset, by kind, in ID order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Names {
+    /// `(kind, names)` for each kind in [`KINDS`] order.
+    pub kinds: Vec<(&'static str, Vec<String>)>,
+}
+
+/// Validates `sources` and returns the asset names in ID order, for code generation.
+///
+/// # Errors
+///
+/// Returns every problem found.
+pub fn validate(sources: &[(&str, &str)]) -> Result<Names, AssetErrors> {
+    let lib = Library::parse(sources)?;
+    lib.build()?;
+    Ok(Names {
+        kinds: vec![
+            ("palette", lib.palettes.keys().cloned().collect()),
+            ("texture", lib.textures.keys().cloned().collect()),
+            ("material", lib.materials.keys().cloned().collect()),
+            ("model", lib.models.keys().cloned().collect()),
+            ("scene", lib.scenes.keys().cloned().collect()),
+        ],
+    })
+}
+
+/// Byte offsets where `needle` appears in `text` outside `//` comments.
+fn find_all(text: &str, needle: &str) -> Vec<usize> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut line_start = 0;
+    for line in text.split_inclusive('\n') {
+        // A `//` inside a string literal is rare in assets; treat it as a comment start anyway.
+        let code = line.find("//").map_or(line, |c| &line[..c]);
+        let mut from = 0;
+        while let Some(at) = code[from..].find(needle) {
+            out.push(line_start + from + at);
+            from += at + needle.len().max(1);
+        }
+        line_start += line.len();
+    }
+    out
+}
+
+/// 1-based line and column of byte offset `at`.
+fn position(text: &str, at: usize) -> (usize, usize) {
+    let before = &text[..at];
+    let line = before.matches('\n').count() + 1;
+    let col = before[before.rfind('\n').map_or(0, |i| i + 1)..]
+        .chars()
+        .count()
+        + 1;
+    (line, col)
+}
+
+/// Where the `n`-th (from 0) appearance of `needle` outside comments is, or the start.
+fn locate_nth(text: &str, needle: &str, n: usize) -> (usize, usize) {
+    find_all(text, needle)
+        .get(n)
+        .map_or((1, 1), |&at| position(text, at))
+}
+
+/// The part definition `name: "<part>"`, or failing that the first mention of
+/// its name. An unnamed scene brush is `brush<index>`: its `shape:`.
+fn part_needle(file: &str, text: &str, part: &str) -> (String, usize) {
+    let def = format!("name: {part:?}");
+    if !find_all(text, &def).is_empty() {
+        return (def, 0);
+    }
+    if file.starts_with("scene/")
+        && let Some(n) = part.strip_prefix("brush").and_then(|n| n.parse().ok())
+    {
+        return ("shape:".into(), n);
+    }
+    (quoted(part), 0)
+}
+
+struct Report<'a> {
+    errors: Vec<AssetError>,
+    texts: &'a BTreeMap<String, String>,
+}
+
+impl Report<'_> {
+    fn text(&self, file: &str) -> &str {
+        self.texts.get(file).map_or("", String::as_str)
+    }
+
+    /// Records an error in `file`, located at the first appearance of `near` outside comments.
+    fn at(&mut self, file: &str, near: &str, message: impl Into<String>) {
+        self.nth(file, near, 0, message);
+    }
+
+    /// Records an error at the `n`-th appearance of `near`.
+    fn nth(&mut self, file: &str, near: &str, n: usize, message: impl Into<String>) {
+        let (line, col) = locate_nth(self.text(file), near, n);
+        self.exact(file, line, col, message);
+    }
+
+    /// Records an error at the definition of `part`.
+    fn part(&mut self, file: &str, part: &str, message: impl Into<String>) {
+        let (needle, n) = part_needle(file, self.text(file), part);
+        self.nth(file, &needle, n, message);
+    }
+
+    fn exact(&mut self, file: &str, line: usize, col: usize, message: impl Into<String>) {
+        self.errors.push(AssetError {
+            file: file.to_string(),
+            line,
+            col,
+            message: message.into(),
+        });
+    }
+}
+
+fn quoted(name: &str) -> String {
+    format!("{name:?}")
+}
+
+fn valid_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+impl Library {
+    fn parse(sources: &[(&str, &str)]) -> Result<Self, AssetErrors> {
+        let mut lib = Self::default();
+        let mut errors = Vec::new();
+        for &(path, text) in sources {
+            lib.texts.insert(path.to_string(), text.to_string());
+            let err = |message: String, line: usize, col: usize| AssetError {
+                file: path.to_string(),
+                line,
+                col,
+                message,
+            };
+            let Some((kind, file)) = path.split_once('/') else {
+                errors.push(err("asset paths are <kind>/<name>.ron".into(), 1, 1));
+                continue;
+            };
+            let Some(name) = file.strip_suffix(".ron").filter(|n| valid_name(n)) else {
+                errors.push(err(
+                    format!("{file:?}: names start with a letter and use lowercase letters, digits and underscores, ending in .ron"),
+                    1,
+                    1,
+                ));
+                continue;
+            };
+            let parsed = match kind {
+                "palette" => ron::from_str(text).map(|v| {
+                    lib.palettes.insert(name.into(), (path.into(), v));
+                }),
+                "texture" => ron::from_str(text).map(|v| {
+                    lib.textures.insert(name.into(), (path.into(), v));
+                }),
+                "material" => ron::from_str(text).map(|v| {
+                    lib.materials.insert(name.into(), (path.into(), v));
+                }),
+                "model" => ron::from_str(text).map(|v| {
+                    lib.models.insert(name.into(), (path.into(), v));
+                }),
+                "scene" => ron::from_str(text).map(|v| {
+                    lib.scenes.insert(name.into(), (path.into(), v));
+                }),
+                _ => {
+                    errors.push(err(
+                        format!("unknown asset kind {kind:?}: use {}", KINDS.join(", ")),
+                        1,
+                        1,
+                    ));
+                    continue;
+                }
+            };
+            if let Err(e) = parsed {
+                errors.push(err(e.code.to_string(), e.span.start.line, e.span.start.col));
+            }
+        }
+        if errors.is_empty() {
+            Ok(lib)
+        } else {
+            Err(AssetErrors(errors))
+        }
+    }
+
+    fn build(&self) -> Result<AssetSet, AssetErrors> {
+        let mut r = Report {
+            errors: Vec::new(),
+            texts: &self.texts,
+        };
+        let colors = self.check_palettes(&mut r);
+        let textures = self.check_textures(&mut r, &colors);
+        let surfaces = self.check_materials(&mut r);
+        self.check_models(&mut r);
+        if !r.errors.is_empty() {
+            return Err(AssetErrors(r.errors));
+        }
+        let mut models = Vec::new();
+        for (name, (file, model)) in &self.models {
+            if let Some(m) = build_one(&mut r, file, name, model, &surfaces) {
+                models.push(m);
+            }
+        }
+        let scenes = self.build_scenes(&mut r, &surfaces, &mut models);
+        if !r.errors.is_empty() {
+            return Err(AssetErrors(r.errors));
+        }
+        let palettes = self
+            .palettes
+            .iter()
+            .map(|(name, (_, pal))| PaletteData {
+                name: name.clone(),
+                colors: pal
+                    .colors
+                    .iter()
+                    .filter_map(|(_, hex)| parse_hex(hex))
+                    .collect(),
+            })
+            .collect();
+        Ok(AssetSet {
+            models,
+            textures,
+            palettes,
+            scenes,
+        })
+    }
+
+    /// Palette colours by palette and colour name.
+    fn check_palettes(&self, r: &mut Report<'_>) -> BTreeMap<String, BTreeMap<String, [u8; 4]>> {
+        if self.palettes.len() > MAX_PALETTES
+            && let Some((file, _)) = self.palettes.values().nth(MAX_PALETTES)
+        {
+            r.exact(
+                file,
+                1,
+                1,
+                format!("a game may have at most {MAX_PALETTES} palettes"),
+            );
+        }
+        let mut out = BTreeMap::new();
+        for (name, (file, pal)) in &self.palettes {
+            let mut colors = BTreeMap::new();
+            if pal.colors.is_empty() || pal.colors.len() > 256 {
+                r.at(file, "colors", "a palette has 1 to 256 colours");
+            }
+            for (cname, hex) in &pal.colors {
+                if colors.contains_key(cname) {
+                    r.nth(
+                        file,
+                        &quoted(cname),
+                        1,
+                        format!("colour {cname:?} appears twice"),
+                    );
+                }
+                match parse_hex(hex) {
+                    Some(rgb) => {
+                        colors.insert(cname.clone(), rgb);
+                    }
+                    None => r.at(
+                        file,
+                        &quoted(hex),
+                        format!("{hex:?} isn't a #rrggbb colour"),
+                    ),
+                }
+            }
+            // Colours sharing a LUT cell can't be told apart after lighting.
+            let mut cells: BTreeMap<[usize; 3], &str> = BTreeMap::new();
+            for (cname, hex) in &pal.colors {
+                if let Some(c) = parse_hex(hex) {
+                    let cell = [lut_cell(c[0]), lut_cell(c[1]), lut_cell(c[2])];
+                    if let Some(other) = cells.insert(cell, cname) {
+                        r.at(
+                            file,
+                            &quoted(hex),
+                            format!("colours {other:?} and {cname:?} are too close to tell apart after lighting"),
+                        );
+                    }
+                }
+            }
+            for ramp in &pal.ramps {
+                for c in ramp {
+                    if !colors.contains_key(c) {
+                        r.at(
+                            file,
+                            &quoted(c),
+                            format!("ramp colour {c:?} isn't in the palette"),
+                        );
+                    }
+                }
+            }
+            out.insert(name.clone(), colors);
+        }
+        out
+    }
+
+    fn check_textures(
+        &self,
+        r: &mut Report<'_>,
+        palettes: &BTreeMap<String, BTreeMap<String, [u8; 4]>>,
+    ) -> Vec<TextureData> {
+        if self.textures.len() > MAX_TEXTURES
+            && let Some((file, _)) = self.textures.values().nth(MAX_TEXTURES)
+        {
+            r.exact(
+                file,
+                1,
+                1,
+                format!("a game may have at most {MAX_TEXTURES} textures"),
+            );
+        }
+        let mut out = Vec::new();
+        for (file, tex) in self.textures.values() {
+            let Some(colors) = palettes.get(&tex.palette) else {
+                r.at(
+                    file,
+                    &quoted(&tex.palette),
+                    format!("palette {:?} doesn't exist", tex.palette),
+                );
+                continue;
+            };
+            let mut keys = BTreeMap::new();
+            for (ch, cname) in &tex.keys {
+                let literal = format!("{ch:?}");
+                if ch.is_whitespace() {
+                    r.at(
+                        file,
+                        &literal,
+                        format!("key {ch:?} is whitespace, which rows trim away"),
+                    );
+                }
+                if keys.contains_key(ch) {
+                    r.nth(file, &literal, 1, format!("key {ch:?} appears twice"));
+                }
+                match colors.get(cname) {
+                    Some(&c) => {
+                        keys.insert(*ch, c);
+                    }
+                    None => r.at(
+                        file,
+                        &quoted(cname),
+                        format!("colour {cname:?} isn't in palette {:?}", tex.palette),
+                    ),
+                }
+            }
+            if let Some(t) = tex.transparent {
+                if keys.contains_key(&t) || t.is_whitespace() {
+                    r.at(
+                        file,
+                        "transparent",
+                        format!("{t:?} can't be the transparent key"),
+                    );
+                }
+                keys.insert(t, [0, 0, 0, 0]);
+            }
+            // Rows with their line and column in the file, to point at the exact texel.
+            // The raw string starts on the `rows` line, so its line i is file line rows_line + i.
+            let rows_line = locate_nth(r.text(file), "rows", 0).0;
+            let rows: Vec<(usize, usize, &str)> = tex
+                .rows
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| !l.trim().is_empty())
+                .map(|(i, l)| {
+                    let indent = l.chars().take_while(|c| c.is_whitespace()).count();
+                    (rows_line + i, indent + 1, l.trim())
+                })
+                .collect();
+            let width = rows.first().map_or(0, |r| r.2.chars().count());
+            let ok = |n: usize| [8, 16, 32].contains(&n);
+            if !ok(width) || !ok(rows.len()) {
+                r.at(
+                    file,
+                    "rows",
+                    format!(
+                        "texture is {width}x{}: each side must be 8, 16 or 32",
+                        rows.len()
+                    ),
+                );
+                continue;
+            }
+            let mut pixels = Vec::with_capacity(width * rows.len());
+            let mut bad = false;
+            'rows: for &(line, col, row) in &rows {
+                if row.chars().count() != width {
+                    r.exact(
+                        file,
+                        line,
+                        col,
+                        format!("row is {} wide, the first is {width}", row.chars().count()),
+                    );
+                    bad = true;
+                    break;
+                }
+                for (i, ch) in row.chars().enumerate() {
+                    match keys.get(&ch) {
+                        Some(&c) => pixels.push(c),
+                        None => {
+                            r.exact(file, line, col + i, format!("{ch:?} isn't a key"));
+                            bad = true;
+                            break 'rows;
+                        }
+                    }
+                }
+            }
+            if !bad {
+                out.push(TextureData {
+                    width: u32::try_from(width).expect("at most 32"),
+                    height: u32::try_from(rows.len()).expect("at most 32"),
+                    pixels,
+                });
+            }
+        }
+        out
+    }
+
+    fn check_materials(&self, r: &mut Report<'_>) -> BTreeMap<String, Surface> {
+        let layers: BTreeMap<&str, u32> = self
+            .textures
+            .keys()
+            .enumerate()
+            .map(|(i, n)| {
+                (
+                    n.as_str(),
+                    u32::try_from(i).expect("fewer than 2^32 textures"),
+                )
+            })
+            .collect();
+        let mut out = BTreeMap::new();
+        for (name, (file, mat)) in &self.materials {
+            let Some(&layer) = layers.get(mat.texture.as_str()) else {
+                r.at(
+                    file,
+                    &quoted(&mat.texture),
+                    format!("texture {:?} doesn't exist", mat.texture),
+                );
+                continue;
+            };
+            if !(mat.texel_density.is_finite()
+                && mat.texel_density > 0.0
+                && mat.texel_density <= 1024.0)
+            {
+                r.at(
+                    file,
+                    "texel_density",
+                    "texel_density must be above 0 and at most 1024",
+                );
+            }
+            if let Alpha::Dither { level } = mat.alpha
+                && !(1..=15).contains(&level)
+            {
+                r.at(file, "Dither", "dither level must be 1 to 15");
+            }
+            let mut surface = Surface::textured(layer, mat.texel_density);
+            match mat.alpha {
+                Alpha::Opaque => {}
+                Alpha::Cutout => surface.flags |= FLAG_CUTOUT,
+                Alpha::Dither { level } => {
+                    surface.flags |= FLAG_CUTOUT | FLAG_DITHER | (u32::from(level) << DITHER_SHIFT);
+                }
+            }
+            if mat.emissive {
+                surface.flags |= FLAG_EMISSIVE;
+            }
+            surface.double_sided = mat.double_sided;
+            out.insert(name.clone(), surface);
+        }
+        out
+    }
+
+    fn check_models(&self, r: &mut Report<'_>) {
+        for (file, model) in self.models.values() {
+            self.check_model(r, file, model);
+        }
+    }
+
+    /// Validates and builds every scene, appending each one's brush model to `models`.
+    fn build_scenes(
+        &self,
+        r: &mut Report<'_>,
+        surfaces: &BTreeMap<String, Surface>,
+        models: &mut Vec<ModelAsset>,
+    ) -> Vec<SceneData> {
+        let index = |names: Vec<&String>, name: &str| {
+            names
+                .iter()
+                .position(|n| n.as_str() == name)
+                .and_then(|i| u32::try_from(i).ok())
+        };
+        let mut chunks: BTreeMap<[i32; 3], &str> = BTreeMap::new();
+        let mut variants: BTreeMap<(String, u64), ModelId> = BTreeMap::new();
+        let mut out = Vec::new();
+        for (name, (file, scene)) in &self.scenes {
+            let before = r.errors.len();
+            if let Some(other) = chunks.insert(scene.chunk, name) {
+                r.at(
+                    file,
+                    "chunk:",
+                    format!("scene {other:?} already fills chunk {:?}", scene.chunk),
+                );
+            }
+            let palette = index(self.palettes.keys().collect(), &scene.palette);
+            if palette.is_none() {
+                r.at(
+                    file,
+                    &quoted(&scene.palette),
+                    format!("palette {:?} doesn't exist", scene.palette),
+                );
+            }
+            let env = &scene.environment;
+            let (ambient_hex, intensity) = &env.ambient;
+            let ambient = linear(r, file, ambient_hex).map(|c| c.map(|v| v * intensity));
+            if !(intensity.is_finite() && (0.0..=16.0).contains(intensity)) {
+                r.at(file, "ambient:", "ambient intensity must be 0 to 16");
+            }
+            if env.bands > 16 {
+                r.at(file, "bands:", "bands must be 0 (smooth) to 16");
+            }
+            let fog = env.fog.as_ref().and_then(|f| {
+                let ok = f.start.is_finite()
+                    && f.end.is_finite()
+                    && f.start >= 0.0
+                    && f.end > f.start
+                    && f.end <= 1e4
+                    && (1..=64).contains(&f.steps);
+                if !ok {
+                    r.at(
+                        file,
+                        "fog:",
+                        "fog needs 0 <= start < end <= 10000 and 1 to 64 steps",
+                    );
+                }
+                let color = linear(r, file, &f.color)?;
+                ok.then_some(FogData {
+                    color,
+                    start: f.start,
+                    end: f.end,
+                    steps: f.steps,
+                })
+            });
+            let spawn = scene.spawn;
+            if !placement_ok(&spawn) || spawn.scale != [1.0; 3] {
+                r.at(
+                    file,
+                    "spawn:",
+                    "spawn needs a finite position within 10 km and rotation, and no scale",
+                );
+            }
+            let mut props = Vec::new();
+            for (i, prop) in scene.props.iter().enumerate() {
+                let [x, y, z] = prop.at.scale;
+                if !placement_ok(&prop.at) || x != y || y != z || x <= 0.0 {
+                    r.nth(
+                        file,
+                        "model:",
+                        i,
+                        "a prop needs a finite position within 10 km, a finite rotation, and the same positive scale on every axis",
+                    );
+                }
+                match index(self.models.keys().collect(), &prop.model) {
+                    Some(m) => {
+                        let seeded = self.models[&prop.model]
+                            .1
+                            .parts
+                            .iter()
+                            .any(|p| matches!(p.shape, Shape::Rock { .. }));
+                        if prop.generator_seed.is_some() && !seeded {
+                            r.nth(
+                                file,
+                                "model:",
+                                i,
+                                format!(
+                                    "model {:?} has no seeded shapes for generator_seed to change",
+                                    prop.model
+                                ),
+                            );
+                        }
+                        props.push(PropData {
+                            model: ModelId(m),
+                            at: prop.at,
+                        });
+                    }
+                    None => r.at(
+                        file,
+                        &quoted(&prop.model),
+                        format!("model {:?} doesn't exist", prop.model),
+                    ),
+                }
+            }
+            let mut lights = Vec::new();
+            for (i, light) in scene.lights.iter().enumerate() {
+                let bad = |r: &mut Report<'_>, msg: &str| r.nth(file, "intensity:", i, msg);
+                if !light.pos.iter().all(|v| v.is_finite() && v.abs() <= 1e4) {
+                    bad(r, "a light's position must be finite, within 10 km");
+                }
+                if !(light.intensity.is_finite() && (0.0..=64.0).contains(&light.intensity)) {
+                    bad(r, "a light's intensity must be 0 to 64");
+                }
+                if !(light.radius.is_finite() && light.radius > 0.0 && light.radius <= 1000.0) {
+                    bad(r, "a light's radius must be above 0 and at most 1000 m");
+                }
+                if let Some(f) = light.flicker
+                    && !(f.hz > 0.0 && f.hz <= 30.0 && (0.0..=1.0).contains(&f.depth))
+                {
+                    bad(r, "flicker needs 0 < hz <= 30 and depth 0 to 1");
+                }
+                if let Some(color) = linear(r, file, &light.color) {
+                    lights.push(LightData {
+                        pos: light.pos,
+                        color: color.map(|c| c * light.intensity),
+                        radius: light.radius,
+                        shadows: light.shadows,
+                        flicker: light.flicker,
+                    });
+                }
+            }
+            // The brushes are a model whose parts are named `brush<index>` unless named.
+            let brush_model = Model {
+                parts: scene
+                    .brushes
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| Part {
+                        name: if b.name.is_empty() {
+                            format!("brush{i}")
+                        } else {
+                            b.name.clone()
+                        },
+                        shape: b.shape.clone(),
+                        material: b.material.clone(),
+                        at: b.at,
+                        hidden: b.hidden,
+                    })
+                    .collect(),
+                lod: Vec::new(),
+            };
+            if !brush_model.parts.is_empty() {
+                self.check_model(r, file, &brush_model);
+            }
+            if r.errors.len() > before {
+                continue;
+            }
+            // Seeded props: one model per distinct model and seed.
+            for (i, (prop, data)) in scene.props.iter().zip(&mut props).enumerate() {
+                let Some(seed) = prop.generator_seed else {
+                    continue;
+                };
+                let key = (prop.model.clone(), seed);
+                if let Some(&id) = variants.get(&key) {
+                    data.model = id;
+                    continue;
+                }
+                let mut model = self.models[&prop.model].1.clone();
+                for part in &mut model.parts {
+                    if let Shape::Rock { seed: s, .. } = &mut part.shape {
+                        *s = Rng::new(*s).fork(seed).next_u64();
+                    }
+                }
+                let name = format!("{}#{seed}", prop.model);
+                let Some(m) = build_one(r, file, &name, &model, surfaces) else {
+                    r.nth(
+                        file,
+                        "model:",
+                        i,
+                        format!("{name}: this seed builds a model with the problems above"),
+                    );
+                    continue;
+                };
+                let id = ModelId(u32::try_from(models.len()).expect("model count fits in u32"));
+                models.push(m);
+                variants.insert(key, id);
+                data.model = id;
+            }
+            let mut brushes = None;
+            if !brush_model.parts.is_empty() {
+                let model_name = format!("scene/{name}");
+                let Some(m) = build_one(r, file, &model_name, &brush_model, surfaces) else {
+                    continue;
+                };
+                brushes = Some(ModelId(
+                    u32::try_from(models.len()).expect("model count fits in u32"),
+                ));
+                models.push(m);
+            }
+            out.push(SceneData {
+                name: name.clone(),
+                chunk: scene.chunk,
+                palette: PaletteId(palette.expect("checked above")),
+                ambient: ambient.expect("checked above"),
+                fog,
+                bands: env.bands,
+                band_dither: env.band_dither,
+                spawn,
+                brushes,
+                props,
+                lights,
+            });
+        }
+        out
+    }
+
+    fn check_model(&self, r: &mut Report<'_>, file: &str, model: &Model) {
+        if model.parts.is_empty() {
+            r.at(file, "parts", "a model needs at least one part");
+        }
+        let names: BTreeSet<&str> = model.parts.iter().map(|p| p.name.as_str()).collect();
+        let mut seen = BTreeSet::new();
+        for part in &model.parts {
+            let p = part.name.as_str();
+            if !seen.insert(p) {
+                r.nth(
+                    file,
+                    &format!("name: {p:?}"),
+                    1,
+                    format!("part {p:?} appears twice"),
+                );
+            }
+            if let Some(problem) = shape_problem(&part.shape) {
+                r.part(file, p, format!("part {p:?}: {problem}"));
+            }
+            if let Some(src) = part.shape.source() {
+                if !names.contains(src) {
+                    r.at(
+                        file,
+                        &quoted(src),
+                        format!("part {p:?} refers to missing part {src:?}"),
+                    );
+                }
+                if !part.material.is_empty() {
+                    r.part(
+                        file,
+                        p,
+                        format!("part {p:?}: operations take their materials from their part"),
+                    );
+                }
+            } else {
+                let keys = valid_keys(&part.shape);
+                for (face, material) in &part.material {
+                    if !keys.contains(&face.as_str()) {
+                        r.part(
+                            file,
+                            p,
+                            format!(
+                                "part {p:?} has no face {face:?}; it has {}",
+                                keys.join(", ")
+                            ),
+                        );
+                    }
+                    if !self.materials.contains_key(material) {
+                        r.at(
+                            file,
+                            &quoted(material),
+                            format!("material {material:?} doesn't exist"),
+                        );
+                    }
+                }
+            }
+            let at = &part.at;
+            let finite = at
+                .pos
+                .iter()
+                .chain(&at.rot)
+                .chain(&at.scale)
+                .all(|v| v.is_finite());
+            if !finite || at.scale.contains(&0.0) || at.pos.iter().any(|v| v.abs() > 1e4) {
+                r.part(
+                    file,
+                    p,
+                    format!("part {p:?}: position, rotation and scale must be finite, within 10 km, with no zero scale"),
+                );
+            }
+        }
+        let mut last = f32::INFINITY;
+        for (i, lod) in model.lod.iter().enumerate() {
+            if !(lod.below_px > 0.0 && lod.below_px < last) {
+                r.nth(
+                    file,
+                    "below_px",
+                    i,
+                    "lod below_px values must be positive and decreasing",
+                );
+            }
+            last = lod.below_px;
+            if !(lod.sides > 0.0 && lod.sides <= 1.0) {
+                r.nth(
+                    file,
+                    "below_px",
+                    i,
+                    "lod sides must be above 0 and at most 1",
+                );
+            }
+            for d in &lod.drop {
+                match model.parts.iter().find(|q| &q.name == d) {
+                    None => r.at(file, &quoted(d), format!("lod drops missing part {d:?}")),
+                    Some(q) if q.hidden => r.at(
+                        file,
+                        &quoted(d),
+                        format!("lod drops hidden part {d:?}, which isn't drawn; drop the parts that use it"),
+                    ),
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+}
+
+/// A finite placement within 10 km.
+fn placement_ok(at: &Transform) -> bool {
+    at.pos.iter().all(|v| v.is_finite() && v.abs() <= 1e4)
+        && at.rot.iter().chain(&at.scale).all(|v| v.is_finite())
+}
+
+/// The linear colour of `hex`, reporting it if it isn't `#rrggbb`.
+fn linear(r: &mut Report<'_>, file: &str, hex: &str) -> Option<[f32; 3]> {
+    let Some([red, green, blue, _]) = parse_hex(hex) else {
+        r.at(
+            file,
+            &quoted(hex),
+            format!("{hex:?} isn't a #rrggbb colour"),
+        );
+        return None;
+    };
+    // Linear values are in [0, 1]; f32 holds them to well under a byte step.
+    Some([red, green, blue].map(|c| srgb_to_linear(c) as f32))
+}
+
+/// Builds one model, reporting its errors in `file`.
+fn build_one(
+    r: &mut Report<'_>,
+    file: &str,
+    name: &str,
+    model: &Model,
+    surfaces: &BTreeMap<String, Surface>,
+) -> Option<ModelAsset> {
+    let built = build_model(model, surfaces).and_then(|lods| Ok((lods, colliders(model)?)));
+    match built {
+        Ok((lods, colliders)) => {
+            let (center, radius) = lods[0]
+                .mesh
+                .as_ref()
+                .map_or(([0.0; 3], 0.0), bounding_sphere);
+            Some(ModelAsset {
+                name: name.to_string(),
+                lods,
+                center,
+                radius,
+                colliders,
+            })
+        }
+        Err(e) => {
+            match &e {
+                ModelError::Cycle(p) | ModelError::BadPolygon(p) => r.part(file, p, e.to_string()),
+                ModelError::NoMaterial { part, .. }
+                | ModelError::UnusedKey { part, .. }
+                | ModelError::TooBig { part, .. } => r.part(file, part, e.to_string()),
+                ModelError::UnknownPart(p) => r.at(file, &quoted(p), e.to_string()),
+                ModelError::UnknownMaterial(m) => r.at(file, &quoted(m), e.to_string()),
+            }
+            None
+        }
+    }
+}
+
+fn parse_hex(hex: &str) -> Option<[u8; 4]> {
+    let h = hex.strip_prefix('#').filter(|h| h.len() == 6)?;
+    let byte = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?, 255])
+}
+
+fn positive(v: f32) -> bool {
+    v.is_finite() && v > 0.0 && v <= 1e4
+}
+
+/// What's wrong with a shape's parameters, if anything. Every length must be
+/// finite and within 10 km, so nothing downstream sees NaN or infinity.
+fn shape_problem(shape: &Shape) -> Option<String> {
+    let sides_ok = |n: u32| (3..=64).contains(&n);
+    match shape {
+        Shape::Box { size } | Shape::Wedge { size } => (!size.iter().all(|&v| positive(v)))
+            .then(|| "size must be positive, within 10 km".into()),
+        Shape::Cylinder {
+            radius,
+            height,
+            sides,
+        }
+        | Shape::Cone {
+            radius,
+            height,
+            sides,
+        } => {
+            if !positive(*radius) || !positive(*height) {
+                Some("radius and height must be positive, within 10 km".into())
+            } else if !sides_ok(*sides) {
+                Some("sides must be 3 to 64".into())
+            } else {
+                None
+            }
+        }
+        Shape::Sphere {
+            radius,
+            sides,
+            rings,
+        } => {
+            if !positive(*radius) {
+                Some("radius must be positive, within 10 km".into())
+            } else if !sides_ok(*sides) || !(2..=32).contains(rings) {
+                Some("sides must be 3 to 64 and rings 2 to 32".into())
+            } else {
+                None
+            }
+        }
+        Shape::Lathe { profile, sides } => {
+            let bad_point = profile.iter().any(|p| {
+                !p[0].is_finite()
+                    || !p[1].is_finite()
+                    || p[0] < 0.0
+                    || p[0] > 1e4
+                    || p[1].abs() > 1e4
+            });
+            // Closed along the axis, a profile running bottom to top around the
+            // outside encloses positive area in the (radius, height) plane.
+            let mut closed = profile.clone();
+            closed.push([0.0, profile.last().map_or(0.0, |p| p[1])]);
+            closed.push([0.0, profile.first().map_or(0.0, |p| p[1])]);
+            if profile.len() < 2 {
+                Some("a lathe profile needs at least 2 points".into())
+            } else if bad_point {
+                Some("profile radii must be 0 to 10 km and heights finite, within 10 km".into())
+            } else if !sides_ok(*sides) {
+                Some("sides must be 3 to 64".into())
+            } else if signed_area(&closed) <= 0.0 {
+                Some("the profile must run from bottom to top around the outside, enclosing some area".into())
+            } else {
+                None
+            }
+        }
+        Shape::Extrude { outline, depth } => {
+            let finite = outline
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite() && v.abs() <= 1e4);
+            if !finite {
+                Some("outline points must be finite, within 10 km".into())
+            } else if outline.len() < 3 || signed_area(outline).abs() < 1e-9 {
+                Some("an outline needs at least 3 points enclosing an area".into())
+            } else if !positive(*depth) {
+                Some("depth must be positive, within 10 km".into())
+            } else {
+                None
+            }
+        }
+        Shape::Rock { size, detail, .. } => {
+            if !positive(*size) {
+                Some("size must be positive, within 10 km".into())
+            } else if *detail > 3 {
+                Some("detail must be 0 to 3".into())
+            } else {
+                None
+            }
+        }
+        Shape::Array { count, step, .. } => {
+            if !(1..=256).contains(count) {
+                Some("count must be 1 to 256".into())
+            } else if !step.iter().all(|v| v.is_finite() && v.abs() <= 1e4) {
+                Some("step must be finite, within 10 km".into())
+            } else {
+                None
+            }
+        }
+        Shape::Mirror { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec3;
+
+    use super::*;
+
+    const PALETTE: &str =
+        r##"Palette(colors: [("void", "#14121a"), ("stone", "#5a5e66"), ("moss", "#4f6b3a")])"##;
+    const TEXTURE: &str = r##"Texture(
+    palette: "test",
+    keys: [('.', "void"), ('#', "stone")],
+    rows: r#"
+        ##..##..
+        #..#..#.
+        ##..##..
+        #..#..#.
+        ##..##..
+        #..#..#.
+        ##..##..
+        #..#..#.
+    "#,
+)"##;
+    const MATERIAL: &str = r#"Material(texture: "stone")"#;
+    const MODEL: &str = r#"Model(parts: [
+    (name: "post", shape: Cylinder(radius: 0.1, height: 1.0, sides: 6), material: { "*": "stone" }),
+])"#;
+
+    fn sources<'a>(extra: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+        let mut s = vec![
+            ("palette/test.ron", PALETTE),
+            ("texture/stone.ron", TEXTURE),
+            ("material/stone.ron", MATERIAL),
+            ("model/post.ron", MODEL),
+        ];
+        for &(path, text) in extra {
+            s.retain(|(p, _)| *p != path);
+            s.push((path, text));
+        }
+        s
+    }
+
+    #[test]
+    fn builds_a_valid_set() {
+        let set = AssetSet::build(&sources(&[])).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(set.textures.len(), 1);
+        assert_eq!((set.textures[0].width, set.textures[0].height), (8, 8));
+        assert_eq!(set.textures[0].pixels[0], [0x5a, 0x5e, 0x66, 255]);
+        assert_eq!(set.models.len(), 1);
+        assert!((set.models[0].radius - (0.1f32 * 0.1 + 0.25).sqrt()).abs() < 1e-4);
+        assert_eq!(set.models[0].center, [0.0, 0.5, 0.0]);
+        let names = validate(&sources(&[])).expect("valid");
+        assert_eq!(names.kinds[3], ("model", vec!["post".to_string()]));
+    }
+
+    const SCENE: &str = r##"Scene(
+    chunk: (0, 0, 0),
+    palette: "test",
+    environment: (
+        ambient: ("#808080", 0.5),
+        fog: Some((color: "#ffffff", start: 4.0, end: 20.0, steps: 8)),
+        bands: 4,
+    ),
+    spawn: (pos: (0.0, 0.0, 3.0), rot: (180.0, 0.0, 0.0)),
+    brushes: [
+        (shape: Box(size: (4.0, 0.2, 6.0)), at: (pos: (0.0, -0.1, 0.0)), material: { "*": "stone" }),
+        (name: "step", shape: Wedge(size: (1.0, 0.5, 1.0)), material: { "*": "stone" }, hidden: true),
+        (shape: Mirror(part: "step", axis: X)),
+    ],
+    props: [
+        (model: "post", at: (pos: (1.0, 0.0, -2.0), scale: (2.0, 2.0, 2.0))),
+    ],
+    lights: [
+        (pos: (0.0, 2.0, 0.0), color: "#ffffff", intensity: 2.0, radius: 8.0, shadows: true,
+         flicker: Some((hz: 10.0, depth: 0.2, seed: 7))),
+    ],
+)"##;
+
+    #[test]
+    fn builds_scenes() {
+        let set = AssetSet::build(&sources(&[("scene/hall.ron", SCENE)]))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(set.scenes.len(), 1);
+        let scene = &set.scenes[0];
+        assert_eq!(scene.name, "hall");
+        assert_eq!(scene.palette, PaletteId(0));
+        // #808080 is 0.216 linear, at half intensity.
+        assert!(
+            (scene.ambient[0] - 0.2159 / 2.0).abs() < 1e-3,
+            "{:?}",
+            scene.ambient
+        );
+        let fog = scene.fog.expect("fog");
+        assert_eq!(
+            (fog.color, fog.start, fog.end, fog.steps),
+            ([1.0; 3], 4.0, 20.0, 8)
+        );
+        assert_eq!(scene.spawn.rot, [180.0, 0.0, 0.0]);
+        // The brushes are a model after the file's models.
+        assert_eq!(scene.brushes, Some(ModelId(1)));
+        let brushes = &set.models[1];
+        assert_eq!(brushes.name, "scene/hall");
+        // The floor box is a box collider; the mirrored wedge is one hull.
+        assert_eq!(brushes.colliders.len(), 2);
+        let Collider::Box { center, half, .. } = &brushes.colliders[0] else {
+            panic!("box first: {:?}", brushes.colliders[0]);
+        };
+        assert_eq!(
+            (*center, *half),
+            (Vec3::new(0.0, -0.1, 0.0), Vec3::new(2.0, 0.1, 3.0))
+        );
+        let Collider::Hull { points } = &brushes.colliders[1] else {
+            panic!("then a hull");
+        };
+        // The mirrored copy of the hidden wedge: two triangles and three quads.
+        assert_eq!(points.len(), 2 * 3 + 3 * 4);
+        assert_eq!(
+            scene.props,
+            vec![PropData {
+                model: ModelId(0),
+                at: Transform {
+                    pos: [1.0, 0.0, -2.0],
+                    rot: [0.0; 3],
+                    scale: [2.0; 3],
+                },
+            }]
+        );
+        let light = scene.lights[0];
+        assert_eq!(
+            (light.color, light.radius, light.shadows),
+            ([2.0; 3], 8.0, true)
+        );
+        assert_eq!(light.flicker.map(|f| f.seed), Some(7));
+        let names = validate(&sources(&[("scene/hall.ron", SCENE)])).expect("valid");
+        assert_eq!(names.kinds[4], ("scene", vec!["hall".to_string()]));
+    }
+
+    #[test]
+    fn seeded_props_build_one_variant_per_seed() {
+        let rock = r#"Model(parts: [(name: "r", shape: Rock(seed: 5, size: 0.6, detail: 1), material: { "*": "stone" })])"#;
+        let scene = SCENE.replace(
+            "    props: [\n",
+            "    props: [\n        (model: \"rock\", generator_seed: Some(11)),\n        (model: \"rock\", generator_seed: Some(12)),\n        (model: \"rock\", generator_seed: Some(11)),\n        (model: \"rock\", generator_seed: Some(9223372036854775819)),\n        (model: \"rock\"),\n",
+        );
+        let set = AssetSet::build(&sources(&[
+            ("model/rock.ron", rock),
+            ("scene/hall.ron", &scene),
+        ]))
+        .unwrap_or_else(|e| panic!("{e}"));
+        let ids: Vec<u32> = set.scenes[0].props.iter().map(|p| p.model.0).collect();
+        // post, rock; then rock#11, rock#12, rock#(11 + 2^63); then the brushes.
+        assert_eq!(ids, vec![2, 3, 2, 4, 1, 0]);
+        assert_eq!(set.models[2].name, "rock#11");
+        assert_eq!(set.models[3].name, "rock#12");
+        assert_eq!(set.scenes[0].brushes, Some(ModelId(5)));
+        let mesh = |i: usize| set.models[i].lods[0].mesh.clone().expect("mesh");
+        assert_ne!(mesh(1), mesh(2));
+        assert_ne!(mesh(2), mesh(3));
+        // Seeds that differ only in the top bit still differ.
+        assert_ne!(mesh(2), mesh(4));
+        // A seed on a model with nothing seeded is an error.
+        let bad = SCENE.replace(
+            "(model: \"post\",",
+            "(model: \"post\", generator_seed: Some(3),",
+        );
+        let err = AssetSet::build(&sources(&[("scene/hall.ron", &bad)]))
+            .expect_err("no rocks")
+            .to_string();
+        assert!(
+            err.contains("scene/hall.ron:16:10: model \"post\" has no seeded shapes"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn model_colliders_are_boxes_and_hulls() {
+        let set = AssetSet::build(&sources(&[])).expect("valid");
+        // The post is a six-sided cylinder: 6 quads and two hexagons.
+        let [Collider::Hull { points }] = set.models[0].colliders.as_slice() else {
+            panic!("{:?}", set.models[0].colliders);
+        };
+        assert_eq!(points.len(), 6 * 4 + 2 * 6);
+        // A rotated, scaled box keeps its rotation and scaled half size.
+        let model = r#"Model(parts: [(name: "b", shape: Box(size: (1.0, 2.0, 3.0)), material: { "*": "stone" }, at: (pos: (1.0, 0.0, 0.0), rot: (90.0, 0.0, 0.0), scale: (2.0, 1.0, -1.0)))])"#;
+        let set = AssetSet::build(&sources(&[("model/post.ron", model)])).expect("valid");
+        let [Collider::Box { center, rot, half }] = set.models[0].colliders.as_slice() else {
+            panic!("{:?}", set.models[0].colliders);
+        };
+        assert_eq!(*center, Vec3::X);
+        assert_eq!(*half, Vec3::new(1.0, 1.0, 1.5));
+        assert!((*rot * Vec3::X - Vec3::NEG_Z).length() < 1e-6, "{rot}");
+    }
+
+    #[test]
+    fn scene_errors_point_at_the_problem() {
+        let cases = [
+            (
+                SCENE.replace("palette: \"test\"", "palette: \"dusk\""),
+                "scene/hall.ron:3:14: palette \"dusk\" doesn't exist",
+            ),
+            (
+                SCENE.replace("model: \"post\"", "model: \"statue\""),
+                "scene/hall.ron:16:17: model \"statue\" doesn't exist",
+            ),
+            (
+                SCENE.replace("scale: (2.0, 2.0, 2.0)", "scale: (2.0, 1.0, 2.0)"),
+                "scene/hall.ron:16:10: a prop needs",
+            ),
+            (
+                SCENE.replace("radius: 8.0", "radius: 0.0"),
+                "scene/hall.ron:19:50: a light's radius",
+            ),
+            (
+                SCENE.replace("depth: 0.2", "depth: 1.5"),
+                "scene/hall.ron:19:50: flicker needs",
+            ),
+            (
+                SCENE.replace("\"#ffffff\", intensity", "\"#fff\", intensity"),
+                "scene/hall.ron:19:39: \"#fff\" isn't a #rrggbb colour",
+            ),
+            (
+                SCENE.replace("start: 4.0", "start: 30.0"),
+                "scene/hall.ron:6:9: fog needs",
+            ),
+            (
+                SCENE.replace(
+                    "rot: (180.0, 0.0, 0.0))",
+                    "rot: (180.0, 0.0, 0.0), scale: (2.0, 2.0, 2.0))",
+                ),
+                "scene/hall.ron:9:5: spawn needs",
+            ),
+            // An unnamed brush is located by its index.
+            (
+                SCENE.replace(
+                    "(shape: Mirror(part: \"step\", axis: X))",
+                    "(shape: Mirror(part: \"step\", axis: X), material: { \"*\": \"stone\" })",
+                ),
+                "scene/hall.ron:13:10: part \"brush2\": operations take",
+            ),
+            (
+                SCENE.replace(
+                    "(shape: Box(size: (4.0, 0.2, 6.0))",
+                    "(shape: Box(size: (4.0, 0.0, 6.0))",
+                ),
+                "scene/hall.ron:11:10: part \"brush0\": size must be positive",
+            ),
+            (
+                SCENE.replace("\"*\": \"stone\" }, hidden", "\"*\": \"gold\" }, hidden"),
+                "scene/hall.ron:12:78: material \"gold\" doesn't exist",
+            ),
+            (
+                SCENE.replace("bands: 4", "bands: 40"),
+                "scene/hall.ron:7:9: bands must be",
+            ),
+        ];
+        for (text, want) in &cases {
+            let err = AssetSet::build(&sources(&[("scene/hall.ron", text)]))
+                .expect_err(want)
+                .to_string();
+            assert!(err.contains(want), "{err:?} lacks {want:?}");
+        }
+        // Two scenes can't fill one chunk.
+        let err = AssetSet::build(&sources(&[("scene/a.ron", SCENE), ("scene/b.ron", SCENE)]))
+            .expect_err("same chunk")
+            .to_string();
+        assert!(
+            err.contains("scene/b.ron:2:5: scene \"a\" already fills chunk [0, 0, 0]"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn errors_point_at_the_problem() {
+        let bad_model = "Model(parts: [\n    (name: \"post\", shape: Box(size: (1.0, 1.0, 1.0)), material: { \"*\": \"gold\" }),\n])";
+        let short_row = TEXTURE.replace("#..#..#.\n    \"#", "#..#..#\n    \"#");
+        let cases: Vec<(&str, String, &str)> = vec![
+            ("model/post.ron", bad_model.to_string(), "model/post.ron:2:72: material \"gold\" doesn't exist"),
+            ("model/post.ron", "Model(parts: [(name: \"p\", shape: Box(size: (1.0, 1.0)))])".into(), "model/post.ron:1:"),
+            ("model/post.ron", "Model(parts: [], typo: 1)".into(), "typo"),
+            ("material/stone.ron", "Material(texture: \"marble\")".into(), "material/stone.ron:1:19: texture \"marble\" doesn't exist"),
+            ("texture/stone.ron", TEXTURE.replace("\"stone\")", "\"granite\")"), "colour \"granite\" isn't in palette"),
+            ("texture/stone.ron", short_row, "row is 7 wide"),
+            ("texture/stone.ron", TEXTURE.replace("##..##..\n        #..#..#.\n    \"#", "\n    \"#"), "texture is 8x6"),
+            ("palette/test.ron", PALETTE.replace("#4f6b3a", "#4f6b3"), "isn't a #rrggbb colour"),
+            ("palette/test.ron", PALETTE.replace("#4f6b3a", "#16141c"), "too close to tell apart"),
+            ("model/post.ron", "Model(parts: [(name: \"p\", shape: Box(size: (1.0, 1.0, 1.0)), material: { \"lid\": \"stone\", \"*\": \"stone\" })])".into(), "has no face \"lid\""),
+            ("model/post.ron", "Model(parts: [(name: \"p\", shape: Box(size: (1.0, 1.0, 1.0)), material: { \"top\": \"stone\" })])".into(), "face \"+x\" has no material"),
+            ("model/post.ron", "Model(parts: [(name: \"m\", shape: Mirror(part: \"q\", axis: X))])".into(), "missing part \"q\""),
+            ("model/post.ron", "Model(parts: [(name: \"a\", shape: Mirror(part: \"b\", axis: X)), (name: \"b\", shape: Mirror(part: \"a\", axis: X))])".into(), "refers to itself"),
+            ("model/post.ron", "Model(parts: [(name: \"c\", shape: Cylinder(radius: 0.1, height: 1.0, sides: 2), material: { \"*\": \"stone\" })])".into(), "sides must be 3 to 64"),
+            ("model/post.ron", "Model(parts: [(name: \"c\", shape: Box(size: (1.0, 1.0, 1.0)), material: { \"*\": \"stone\" })], lod: [(below_px: 10), (below_px: 20)])".into(), "decreasing"),
+            ("model/Post.ron", MODEL.into(), "names start with a letter"),
+            ("models/post.ron", MODEL.into(), "unknown asset kind"),
+        ];
+        for (path, text, want) in &cases {
+            let mut s = sources(&[]);
+            if path.starts_with("model/") && *path != "model/post.ron"
+                || path.starts_with("models/")
+            {
+                s.retain(|(p, _)| *p != "model/post.ron");
+            }
+            s.retain(|(p, _)| p != path);
+            s.push((path, text.as_str()));
+            let err = AssetSet::build(&s).expect_err(path).to_string();
+            assert!(err.contains(want), "{path}: {err:?} lacks {want:?}");
+        }
+    }
+
+    #[test]
+    fn bad_numbers_and_shapes_are_rejected() {
+        let model = |part: &str| format!("Model(parts: [{part}])");
+        let cases = [
+            (
+                model(
+                    r#"(name: "p", shape: Box(size: (1.0, 1.0, 1.0)), material: { "*": "stone" }, at: (pos: (inf, 0.0, 0.0)))"#,
+                ),
+                "must be finite",
+            ),
+            (
+                model(
+                    r#"(name: "p", shape: Box(size: (1.0, 1.0, 1.0)), material: { "*": "stone" }, at: (rot: (NaN, 0.0, 0.0)))"#,
+                ),
+                "must be finite",
+            ),
+            (
+                model(
+                    r#"(name: "p", shape: Box(size: (1.0, 1.0, 1.0)), material: { "*": "stone" }, at: (scale: (1.0, 0.0, 1.0)))"#,
+                ),
+                "no zero scale",
+            ),
+            (
+                model(
+                    r#"(name: "p", shape: Extrude(outline: [(0.0, 0.0), (NaN, 0.0), (1.0, 1.0)], depth: 0.1), material: { "*": "stone" })"#,
+                ),
+                "outline points must be finite",
+            ),
+            (
+                model(
+                    r#"(name: "p", shape: Lathe(profile: [(0.0, 1.0), (0.2, 1.0), (0.2, 0.0), (0.0, 0.0)], sides: 6), material: { "*": "stone" })"#,
+                ),
+                "bottom to top",
+            ),
+            (
+                model(
+                    r#"(name: "p", shape: Lathe(profile: [(0.0, 0.0), (0.0, 1.0)], sides: 6), material: { "*": "stone" })"#,
+                ),
+                "enclosing some area",
+            ),
+            (
+                model(
+                    r#"(name: "p", shape: Box(size: (1.0, 1.0, 1.0)), material: { "*": "stone" }), (name: "q", shape: Box(size: (1.0, 1e9, 1.0)), material: { "*": "stone" })"#,
+                ),
+                "within 10 km",
+            ),
+        ];
+        for (text, want) in &cases {
+            let err = AssetSet::build(&sources(&[("model/post.ron", text)]))
+                .expect_err(text)
+                .to_string();
+            assert!(err.contains(want), "{err:?} lacks {want:?}");
+        }
+        let hidden_drop = r#"Model(parts: [
+    (name: "rivet", shape: Box(size: (0.1, 0.1, 0.1)), material: { "*": "stone" }, hidden: true),
+    (name: "rivets", shape: Array(part: "rivet", count: 2, step: (0.0, 0.2, 0.0))),
+], lod: [(below_px: 10, drop: ["rivet"])])"#;
+        let err = AssetSet::build(&sources(&[("model/post.ron", hidden_drop)]))
+            .expect_err("hidden")
+            .to_string();
+        assert!(err.contains("hidden part \"rivet\""), "{err}");
+        let blank = TEXTURE.replace("('#', \"stone\")", "(' ', \"stone\")");
+        let err = AssetSet::build(&sources(&[("texture/stone.ron", &blank)]))
+            .expect_err("blank")
+            .to_string();
+        assert!(err.contains("whitespace"), "{err}");
+    }
+
+    #[test]
+    fn locations_skip_comments_and_find_the_right_occurrence() {
+        let model = r#"// The rivet row: "rivet" parts, sides and below_px are mentioned here first.
+Model(
+    parts: [
+        (name: "rivets", shape: Array(part: "rivet", count: 2, step: (0.0, 0.2, 0.0))),
+        (name: "rivet", shape: Cylinder(radius: 0.01, height: 0.01, sides: 2), material: { "*": "stone" }),
+    ],
+    lod: [
+        (below_px: 20),
+        (below_px: 10),
+        (below_px: 15),
+    ],
+)"#;
+        let err = AssetSet::build(&sources(&[("model/post.ron", model)]))
+            .expect_err("bad")
+            .to_string();
+        assert!(
+            err.contains("model/post.ron:5:10: part \"rivet\": sides must be 3 to 64"),
+            "{err}"
+        );
+        assert!(
+            err.contains(
+                "model/post.ron:10:10: lod below_px values must be positive and decreasing"
+            ),
+            "{err}"
+        );
+
+        let bad_char = TEXTURE.replace(
+            "        #..#..#.\n        ##..##..\n        #..#..#.\n    \"#",
+            "        #..#..#.\n        ##..#x..\n        #..#..#.\n    \"#",
+        );
+        let err = AssetSet::build(&sources(&[("texture/stone.ron", &bad_char)]))
+            .expect_err("bad")
+            .to_string();
+        assert!(
+            err.contains("texture/stone.ron:11:14: 'x' isn't a key"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn ids_follow_name_order() {
+        let other = r#"Model(parts: [(name: "b", shape: Box(size: (1.0, 1.0, 1.0)), material: { "*": "stone" })])"#;
+        let set = AssetSet::build(&sources(&[("model/anvil.ron", other)])).expect("valid");
+        let names: Vec<&str> = set.models.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["anvil", "post"]);
+    }
+}

@@ -1,0 +1,306 @@
+//! The windowed loop without the window: real time in, ticks out, input recorded or replayed.
+
+use std::time::Duration;
+
+use anyhow::Context;
+use oxel_core::{Game, InputFrame, InputScript, MAX_TICKS, SimRunner, check_actions};
+
+use crate::bindings::{Input, InputState};
+use crate::clock::Clock;
+
+enum Source<A: oxel_core::Action> {
+    Live {
+        input: InputState<A>,
+        frames: Vec<InputFrame<A>>,
+    },
+    Replay {
+        frames: Vec<InputFrame<A>>,
+    },
+}
+
+/// A game running against real time, as `play` and `replay` run it.
+///
+/// Live sessions turn input events into frames and keep every frame, so the
+/// session can be written out as a recording that replays exactly. Replay
+/// sessions take their frames from a script instead.
+pub struct Session<G: Game> {
+    runner: SimRunner<G>,
+    seed: u64,
+    clock: Clock,
+    source: Source<G::Action>,
+    limit: u64,
+    failed: bool,
+}
+
+impl<G: Game> Session<G> {
+    /// Starts a live session with `seed`, reading input through `bindings`.
+    /// It finishes after `limit` ticks, and never runs past [`MAX_TICKS`], the
+    /// longest recording a script can hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns invalid action indices and the game's start-up errors.
+    pub fn live(
+        seed: u64,
+        bindings: &'static [(Input, G::Action)],
+        limit: Option<u64>,
+    ) -> anyhow::Result<Self> {
+        check_actions::<G::Action>()?;
+        Ok(Self {
+            runner: SimRunner::new(seed).context("start game")?,
+            seed,
+            clock: Clock::default(),
+            source: Source::Live {
+                input: InputState::new(bindings),
+                frames: Vec::new(),
+            },
+            limit: limit.unwrap_or(MAX_TICKS).min(MAX_TICKS),
+            failed: false,
+        })
+    }
+
+    /// Starts replaying `script` with its seed. It finishes at the script's end.
+    ///
+    /// # Errors
+    ///
+    /// Returns script compile errors and the game's start-up errors.
+    pub fn replay(script: &InputScript<G::Action>) -> anyhow::Result<Self> {
+        let frames = script.compile().context("compile script")?;
+        Ok(Self {
+            runner: SimRunner::new(script.seed).context("start game")?,
+            seed: script.seed,
+            clock: Clock::default(),
+            source: Source::Replay { frames },
+            limit: script.ticks,
+            failed: false,
+        })
+    }
+
+    /// Passes an input going down or up to a live session.
+    pub fn input(&mut self, input: Input, down: bool) {
+        if let Source::Live { input: state, .. } = &mut self.source {
+            state.input(input, down);
+        }
+    }
+
+    /// Passes raw pointer motion to a live session.
+    pub fn motion(&mut self, dx: f64, dy: f64) {
+        if let Source::Live { input, .. } = &mut self.source {
+            input.motion(dx, dy);
+        }
+    }
+
+    /// Releases every held input of a live session.
+    pub fn release_all(&mut self) {
+        if let Source::Live { input, .. } = &mut self.source {
+            input.release_all();
+        }
+    }
+
+    /// Adds `elapsed` real time and runs the ticks it makes due. Returns the
+    /// interpolation alpha for rendering: 1 once the session has finished.
+    ///
+    /// # Errors
+    ///
+    /// Returns the game's tick errors. A live session has recorded the failing
+    /// tick's input, so its recording reproduces the error. After an error the
+    /// session is finished: later calls run nothing.
+    pub fn advance(&mut self, elapsed: Duration) -> anyhow::Result<f64> {
+        let due = self.clock.advance(elapsed);
+        for _ in 0..due.ticks {
+            if self.finished() {
+                break;
+            }
+            let t = self.runner.sim.tick.0;
+            let frame = match &mut self.source {
+                Source::Live { input, frames } => {
+                    let frame = input.frame();
+                    frames.push(frame);
+                    frame
+                }
+                Source::Replay { frames } => {
+                    let i = usize::try_from(t).context("tick index")?;
+                    frames.get(i).copied().unwrap_or_default()
+                }
+            };
+            if let Err(e) = self.runner.step(&frame) {
+                // The world may be half-updated, and the tick counter didn't move:
+                // stepping again would record a second frame for the same tick.
+                self.failed = true;
+                return Err(e.context(format!("tick {t}")));
+            }
+        }
+        Ok(if self.finished() { 1.0 } else { due.alpha })
+    }
+
+    /// Whether the session has run all its ticks, or stopped on an error.
+    pub fn finished(&self) -> bool {
+        self.failed || self.runner.sim.tick.0 >= self.limit
+    }
+
+    /// Ticks run so far.
+    pub fn ticks(&self) -> u64 {
+        self.runner.sim.tick.0
+    }
+
+    /// The game and its snapshots.
+    pub fn runner(&self) -> &SimRunner<G> {
+        &self.runner
+    }
+
+    /// The seed the session runs with.
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    /// A live session's input so far, as a script that replays it.
+    pub fn recording(&self) -> Option<InputScript<G::Action>> {
+        match &self.source {
+            Source::Live { frames, .. } => Some(InputScript::record(self.seed, frames)),
+            Source::Replay { .. } => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oxel_core::{
+        Action, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, NoChunks, Sim, Snapshot,
+    };
+    use serde::{Deserialize, Serialize};
+
+    use super::*;
+    use crate::KeyCode;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    enum Act {
+        Go,
+    }
+
+    impl Action for Act {
+        const ALL: &'static [Self] = &[Act::Go];
+        fn index(self) -> u32 {
+            0
+        }
+    }
+
+    /// Counts held ticks, and fails on the tick after the third one.
+    struct Counter {
+        held: u64,
+    }
+
+    impl Game for Counter {
+        type Action = Act;
+        type Chunk = ();
+        fn chunk_source() -> Box<dyn ChunkSource<()>> {
+            Box::new(NoChunks)
+        }
+        fn start_chunks() -> Vec<ChunkCoord> {
+            Vec::new()
+        }
+        fn new(_: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+            Ok(Self { held: 0 })
+        }
+        fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
+        fn tick(
+            &mut self,
+            _: &mut Sim,
+            _: &ChunkView<'_, ()>,
+            input: &InputFrame<Act>,
+        ) -> anyhow::Result<()> {
+            if self.held == 3 {
+                anyhow::bail!("broken");
+            }
+            if input.held(Act::Go) {
+                self.held += 1;
+            }
+            Ok(())
+        }
+        fn extract(&self, _: &Sim, _: &mut Snapshot) {}
+        fn dump(&self, _: &Sim, out: &mut Dump) -> Result<(), DumpError> {
+            out.resource("held", &self.held)
+        }
+    }
+
+    const BINDINGS: &[(Input, Act)] = &[(Input::Key(KeyCode::Space), Act::Go)];
+    const TICK: Duration = Duration::from_nanos(16_666_667);
+
+    #[test]
+    fn a_failed_tick_is_recorded_once_and_stops_the_session() {
+        let mut s = Session::<Counter>::live(1, BINDINGS, None).expect("start");
+        s.input(Input::Key(KeyCode::Space), true);
+        let err = s.advance(TICK * 10).expect_err("fails on the fourth tick");
+        assert!(format!("{err:#}").contains("tick 3: broken"), "{err:#}");
+        assert!(s.finished());
+        assert_eq!(s.ticks(), 3);
+        // A redraw queued before the window closed runs nothing.
+        assert_eq!(s.advance(TICK * 10).expect("no-op"), 1.0);
+        let recording = s.recording().expect("live");
+        assert_eq!(
+            recording.ticks, 4,
+            "the failing tick's input is recorded once"
+        );
+        let mut replay = Session::<Counter>::replay(&recording).expect("replay");
+        let err = replay.advance(TICK * 4).expect_err("replays the failure");
+        assert!(format!("{err:#}").contains("tick 3"), "{err:#}");
+    }
+
+    #[test]
+    fn live_sessions_stop_at_their_limit() {
+        let mut s = Session::<Counter>::live(1, BINDINGS, Some(2)).expect("start");
+        assert_eq!(s.advance(TICK * 4).expect("ticks"), 1.0);
+        assert_eq!(s.ticks(), 2);
+        assert!(s.finished());
+        let unlimited = Session::<Counter>::live(1, BINDINGS, None).expect("start");
+        assert_eq!(unlimited.limit, MAX_TICKS);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+    enum Bad {
+        High,
+    }
+
+    impl Action for Bad {
+        const ALL: &'static [Self] = &[Bad::High];
+        fn index(self) -> u32 {
+            64
+        }
+    }
+
+    struct BadGame;
+
+    impl Game for BadGame {
+        type Action = Bad;
+        type Chunk = ();
+        fn chunk_source() -> Box<dyn ChunkSource<()>> {
+            Box::new(NoChunks)
+        }
+        fn start_chunks() -> Vec<ChunkCoord> {
+            Vec::new()
+        }
+        fn new(_: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+            Ok(Self)
+        }
+        fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
+        fn tick(
+            &mut self,
+            _: &mut Sim,
+            _: &ChunkView<'_, ()>,
+            _: &InputFrame<Bad>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn extract(&self, _: &Sim, _: &mut Snapshot) {}
+        fn dump(&self, _: &Sim, _: &mut Dump) -> Result<(), DumpError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn live_sessions_reject_bad_action_indices() {
+        let err = Session::<BadGame>::live(1, &[], None)
+            .err()
+            .expect("index 64 is rejected");
+        assert!(err.to_string().contains("below 64"), "{err}");
+    }
+}

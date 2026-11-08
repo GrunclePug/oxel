@@ -1,0 +1,146 @@
+//! Runner for Oxel games: shared command line, headless and windowed modes.
+//!
+//! A game's `main` is one call: `oxel_app::run::<MyGame>(&Client { name, version, assets, bindings })`.
+
+mod bindings;
+mod cli;
+mod clock;
+mod headless;
+mod profile;
+mod router;
+mod session;
+mod window;
+
+use std::process::ExitCode;
+
+use anyhow::Context;
+use clap::{CommandFactory, FromArgMatches};
+use oxel_asset::AssetSet;
+use oxel_core::{Action, Game, InputScript};
+
+pub use bindings::{Input, InputState, KeyCode, MouseButton, RELEASE_KEY};
+pub use cli::{Cli, Command, HeadlessArgs, PlayArgs, ReplayArgs, Resolution};
+pub use clock::{Clock, Due, MAX_TICKS_PER_FRAME};
+pub use profile::Profile;
+pub use session::Session;
+
+/// What the runner needs beyond the simulation. Kept out of the game's
+/// library, so the simulation never depends on rendering or windowing.
+pub struct Client<A: Action + 'static> {
+    /// Binary name, for the command line, the window title and messages.
+    pub name: &'static str,
+    /// Version, for `--version`.
+    pub version: &'static str,
+    /// Meshes and textures for the renderer.
+    pub assets: fn() -> AssetSet,
+    /// Which inputs hold which actions in `play`. [`RELEASE_KEY`] is the runner's own.
+    pub bindings: &'static [(Input, A)],
+}
+
+/// Parses the command line and runs the game. Errors are printed to stderr.
+pub fn run<G: Game>(client: &Client<G::Action>) -> ExitCode {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let matches = Cli::command()
+        .name(client.name)
+        .version(client.version)
+        .get_matches();
+    let cli = match Cli::from_arg_matches(&matches) {
+        Ok(cli) => cli,
+        Err(e) => e.exit(),
+    };
+    let result = match cli.command {
+        Command::Play(args) => play::<G>(&args, client),
+        Command::Replay(args) => replay::<G>(&args, client),
+        Command::Headless(args) => headless::run::<G>(&args, client),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}: {e:#}", client.name);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn play<G: Game>(args: &PlayArgs, client: &Client<G::Action>) -> anyhow::Result<()> {
+    let mut session = Session::<G>::live(args.seed, client.bindings, args.ticks)?;
+    let options = window::Options {
+        res: args.res,
+        adapter: &args.adapter,
+        live: true,
+    };
+    let mut profile = args.profile.as_ref().map(|_| Profile::default());
+    let result = window::run(&mut session, client, &options, profile.as_mut());
+    // Written even when the run failed, since it reproduces the failure; but not
+    // when no tick ran, so a run that never started keeps an earlier recording.
+    let written = match (&args.record, session.recording()) {
+        (Some(path), Some(recording)) if recording.ticks > 0 => {
+            window::write_atomic(path, &recording.to_ron())
+                .with_context(|| format!("record to {}", path.display()))
+        }
+        _ => Ok(()),
+    };
+    match (result, written) {
+        (Err(run), Err(write)) => {
+            log::error!("{write:#}");
+            return Err(run);
+        }
+        (Err(run), Ok(())) => return Err(run),
+        (Ok(()), Err(write)) => return Err(write),
+        (Ok(()), Ok(())) => {}
+    }
+    if let (Some(path), Some(p)) = (&args.profile, &profile) {
+        write_profile(path, p, client, "play", &session)?;
+    }
+    finish(&session, args.dump.as_deref())
+}
+
+fn replay<G: Game>(args: &ReplayArgs, client: &Client<G::Action>) -> anyhow::Result<()> {
+    let text = std::fs::read_to_string(&args.file)
+        .with_context(|| format!("read {}", args.file.display()))?;
+    let script = InputScript::<G::Action>::parse(&text)
+        .with_context(|| format!("parse {}", args.file.display()))?;
+    let mut session =
+        Session::<G>::replay(&script).with_context(|| format!("replay {}", args.file.display()))?;
+    let options = window::Options {
+        res: args.res,
+        adapter: &args.adapter,
+        live: false,
+    };
+    let mut profile = args.profile.as_ref().map(|_| Profile::default());
+    window::run(&mut session, client, &options, profile.as_mut())?;
+    if let (Some(path), Some(p)) = (&args.profile, &profile) {
+        write_profile(path, p, client, "replay", &session)?;
+    }
+    finish(&session, args.dump.as_deref())
+}
+
+fn write_profile<G: Game>(
+    path: &std::path::Path,
+    profile: &Profile,
+    client: &Client<G::Action>,
+    mode: &str,
+    session: &Session<G>,
+) -> anyhow::Result<()> {
+    let header = format!(
+        "{} {} {mode}, {} ticks",
+        client.name,
+        client.version,
+        session.ticks()
+    );
+    window::write_atomic(path, &profile.report(&header))
+}
+
+/// Writes the final dump, if asked, and says where the run ended.
+fn finish<G: Game>(session: &Session<G>, dump: Option<&std::path::Path>) -> anyhow::Result<()> {
+    let tick = session.runner().sim.tick.0;
+    log::info!("stopped at tick {tick}");
+    if let Some(path) = dump {
+        let text = session
+            .runner()
+            .dump()
+            .with_context(|| format!("dump at tick {tick}"))?;
+        window::write_atomic(path, &text)?;
+    }
+    Ok(())
+}

@@ -1,0 +1,87 @@
+// Shadow faces (SPEC 7.5): the distance from the light to the nearest caster.
+// Transparent and dithered texels, and faded instances, are cut out as in the
+// world pass, so grates and foliage cast holed shadows.
+
+const NO_TEXTURE: u32 = 0xffffffffu;
+const LAYER_SIZE: f32 = 32.0;
+// Surface flags; match FLAG_* and DITHER_SHIFT in oxel-asset's mesh.rs.
+const SURFACE_CUTOUT: u32 = 1u;
+const SURFACE_DITHER: u32 = 4u;
+const DITHER_SHIFT: u32 = 8u;
+
+// Matches `GpuFace` in shadow.rs.
+struct Face {
+    clip_from_light: mat4x4<f32>,
+    // xyz: the light's camera-relative position.
+    light_rel: vec4<f32>,
+}
+
+// Matches `InstanceData` in world.wgsl.
+struct InstanceData {
+    rel_from_model: mat4x4<f32>,
+    params: vec4<u32>,
+}
+
+@group(0) @binding(0) var<uniform> face: Face;
+@group(0) @binding(1) var<storage, read> instances: array<InstanceData>;
+@group(0) @binding(2) var textures: texture_2d_array<f32>;
+@group(0) @binding(3) var point_repeat: sampler;
+
+struct VertexIn {
+    @location(0) pos: vec3<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(6) layer: u32,
+    @location(7) surface: u32,
+}
+
+struct VertexOut {
+    @builtin(position) clip: vec4<f32>,
+    // Position relative to the light.
+    @location(0) from_light: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) layer: u32,
+    @location(3) @interpolate(flat) surface: u32,
+    @location(4) @interpolate(flat) fade: u32,
+}
+
+@vertex
+fn vs_main(v: VertexIn, @builtin(instance_index) index: u32) -> VertexOut {
+    let inst = instances[index];
+    let rel = (inst.rel_from_model * vec4<f32>(v.pos, 1.0)).xyz;
+    var out: VertexOut;
+    out.from_light = rel - face.light_rel.xyz;
+    out.clip = face.clip_from_light * vec4<f32>(out.from_light, 1.0);
+    out.uv = v.uv;
+    out.layer = v.layer;
+    out.surface = v.surface;
+    out.fade = inst.params.y;
+    return out;
+}
+
+// Matches `bayer` in world.wgsl.
+fn bayer(cell: vec2<i32>) -> f32 {
+    var m = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
+    let i = u32(cell.x & 3) + 4u * u32(cell.y & 3);
+    return (f32(m[i]) + 0.5) / 16.0;
+}
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    if in.layer != NO_TEXTURE {
+        // Full-detail texels: the faces see casters at every distance.
+        let cell = floor(in.uv);
+        let threshold = bayer(vec2<i32>(cell));
+        let texel = textureSampleLevel(textures, point_repeat, (cell + 0.5) / LAYER_SIZE, in.layer, 0.0);
+        if (in.surface & SURFACE_CUTOUT) != 0u && texel.a < 0.5 {
+            discard;
+        }
+        if (in.surface & SURFACE_DITHER) != 0u
+            && threshold >= f32((in.surface >> DITHER_SHIFT) & 15u) / 16.0 {
+            discard;
+        }
+        if in.fade > 0u && threshold >= f32(16u - min(in.fade, 16u)) / 16.0 {
+            discard;
+        }
+    }
+    return vec4<f32>(length(in.from_light), 0.0, 0.0, 0.0);
+}

@@ -1,0 +1,19 @@
+[package]
+name = "oxel-physics"
+description = "Physics for Oxel games: static colliders, a character controller and scene queries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+glam.workspace = true
+oxel-asset.workspace = true
+oxel-core.workspace = true
+rapier3d-f64.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

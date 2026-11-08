@@ -1,0 +1,57 @@
+//! Text asset formats for the Oxel engine: parsing, validation, and mesh and texture building.
+//!
+//! A game keeps its assets as RON files under `assets/<kind>/<name>.ron` and
+//! calls [`build::compile`] from its build script. That validates every file,
+//! failing the build with locations on any problem, and generates typed ID
+//! constants plus the embedded sources. At startup, [`AssetSet::build`] turns
+//! the sources into meshes and textures.
+
+pub mod build;
+pub mod format;
+pub mod library;
+pub mod mesh;
+pub mod model;
+pub mod rng;
+pub mod texture;
+
+use serde::{Deserialize, Serialize};
+
+pub use library::{
+    AssetError, AssetErrors, AssetSet, FogData, LightData, ModelAsset, PaletteData, PropData,
+    SceneData,
+};
+pub use mesh::{MeshData, NO_TEXTURE, Surface, Vertex};
+pub use model::{Collider, LodMesh};
+pub use texture::{
+    LAYER_SIZE, LUT_SIZE, MIP_LEVELS, TextureArray, TextureData, TextureError, palette_lut,
+};
+
+/// Index of a model in a game's asset set. Games get these as generated constants.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct ModelId(pub u32);
+
+/// Index of a texture: its layer in the texture array.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct TextureId(pub u32);
+
+/// Index of a material.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct MaterialId(pub u32);
+
+/// Index of a palette.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct PaletteId(pub u32);
+
+/// Index of a scene in a game's asset set.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct SceneId(pub u32);

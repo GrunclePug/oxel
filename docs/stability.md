@@ -1,0 +1,147 @@
+# Pixel stability: prototype results
+
+These are the results of milestone M1 step 4, the stability prototype that SPEC section 8 plans. All numbers come from lavapipe (Mesa 26.2.6, LLVM 23.1.4) at 320x180, a 60 degree vertical field of view and 60 frames per second. Every run is reproducible with `oxel crawl`. CSV files of the runs are byte-identical between repeated runs.
+
+## What was built
+
+* **The anchored canvas** (SPEC 8.3, `crates/oxel-render/src/stabilize.rs`): an image plane fixed to an anchor orientation snapped to a 2 degree lattice. It re-anchors when the view swings more than theta from the anchor, or twists more than phi about it.
+* **Surface-stable shading** (SPEC 7.6): point-sampled textures and palette-quantized mips, with lighting at texel centres and toon light bands.
+* **The present pass** (SPEC 7.10): shows the canvas through the screen-to-canvas homography, point-sampled (`nearest`) or blended at pixel borders (`sharp`).
+* **The crawl metric** (SPEC 8.4, `crates/oxel-render/src/crawl.rs`): measured on the canvas, and also on the presented image.
+* **The crawl hall and the 13 camera paths** (SPEC 8.5, `crates/oxel-tool/src/{hall,paths}.rs`), run by `oxel crawl` and checked by `crates/oxel-tool/tests/crawl.rs` in CI.
+
+Variants measured:
+
+| Variant      | Canvas            | Shading                                              |
+|--------------|-------------------|------------------------------------------------------|
+| `raw`        | the screen (naive) | per-pixel lighting, no mips                          |
+| `surface`    | the screen (naive) | surface-stable: texel-centre lighting, palette mips |
+| `anchored-N` | anchored, theta = phi = N degrees | surface-stable                       |
+
+## Two changes from the spec found while prototyping
+
+1. **The window is fixed per anchor.** SPEC 8.3 step 2 moves the canvas window along the anchor plane in whole pixels each frame. That changes the projection's offset term, so vertex positions change by about 1e-5 pixel. The rasterizer snaps vertices to 1/256 of a pixel. When a snapped vertical edge lands exactly on a pixel centre, those tiny differences flip whole columns. In the first measurement that was 0.45% of pixels per frame, with no re-anchor.
+
+   Instead, the window is now centred on the anchor's axis and stays put while the anchor holds. The margin is sized to cover every view the thresholds accept. Within an anchor cell the rasterizing projection is then bit-identical, so turning produces exactly zero crawl, not "zero apart from float ties". The margins are measured numerically over every swing and twist the thresholds accept. A unit test checks that the view fits for theta 2 to 8 degrees and fields of view 50 to 90 degrees. At 320x180, theta 3 and 60 degrees, the canvas is 372x228.
+
+2. **Internal resolutions must be even.** An odd width puts the optical axis on a pixel border, and the display transform at rest then duplicates and drops columns. `Renderer::new` and `--res` reject odd sizes.
+
+## Results: canvas
+
+Crawl% is strict: the pixel differs from the pixel its surface point moved from. Shimmer% is tolerant: it matches none of the four pixels around where the point was. Both are percentages of static pixels visible in both frames.
+
+| Kind (paths)                                          | raw crawl / shimmer | surface    | anchored-2 | anchored-3     | anchored-5 | anchored-8 |
+|-------------------------------------------------------|---------------------|------------|------------|----------------|------------|------------|
+| idle                                                  | 0 / 0               | 0 / 0      | 0 / 0      | **0 / 0**      | 0 / 0      | 0 / 0      |
+| rotation (yaw-slow, -medium, -fast, pitch, yaw-pitched, roll) | 15.88 / 3.96 | 9.67 / 0.83 | 2.23 / 0.19 | **1.32 / 0.128** | 0.94 / 0.105 | 0.61 / 0.081 |
+| translation (strafe, walk)                            | 14.80 / 3.57        | 9.54 / 0.71 | 9.52 / 0.71 | **9.48 / 0.70** | 9.48 / 0.70 | 9.47 / 0.69 |
+| orbit (slow, medium, tight)                           | 14.41 / 3.18        | 9.53 / 0.62 | 7.95 / 0.49 | **7.75 / 0.48** | 7.76 / 0.46 | 7.57 / 0.44 |
+| play (1200 frames of walking and looking)             | 23.93 / 3.88        | 18.28 / 0.88 | 12.16 / 0.66 | **11.96 / 0.65** | 11.73 / 0.64 | 11.49 / 0.63 |
+
+Per path, anchored-3: yaw-slow 0.21 / 0.029 (8 re-anchors in 600 frames), yaw-medium 1.58 / 0.154, yaw-fast 8.48 / 0.86 (it turns 3 degrees a frame, so it re-anchors every other frame), pitch 1.31 / 0.137, yaw-pitched 0.87 / 0.060, roll 1.38 / 0.125.
+
+* **Every crawling rotation frame is a re-anchor frame.** On all six rotation paths, the frames with any crawl are exactly the re-anchor frames. Frames between re-anchors are pixel-identical after the shift. A re-anchor frame crawls about as much as one naive frame (around 17% of pixels).
+* **Translation is unchanged by the anchored canvas,** as SPEC 8.3 expected: parallax has no global snap. Surface-stable shading is what cuts translation shimmer, from 3.57% to 0.70%. The crawl maps show what remains:
+  * Crawl is mostly texel edges stepping by one or two pixels as content moves a fraction of a pixel per frame. Any renderer on a screen grid does this, and it's the explained part of the motion.
+  * Shimmer sits in the band where floor texels approach a pixel and the mip level changes, and on the 1-texel checker pillars (a deliberate worst case).
+* **Orbits sit in between:** the rotation part is stabilized, and the eye's motion around the pivot isn't.
+
+## Results: presented image
+
+The same comparison on the presented image (`--display-metric K`), on a subset of paths. At display scale, shimmer's 2x2 tolerance covers less than one canvas pixel. So display numbers compare between variants, not with the canvas table.
+
+| Kind, at 3x                 | raw            | surface       | anchored-3      |
+|-----------------------------|----------------|---------------|-----------------|
+| rotation (yaw-slow, -medium, pitch) | 15.53 / 14.02 | 8.40 / 7.00 | **0.85 / 0.40** |
+| translation (walk)          | 29.09 / 20.50  | 16.92 / 8.49  | 17.56 / 9.18    |
+| orbit (orbit-medium)        | 19.38 / 13.21  | 13.46 / 7.72  | 12.93 / 5.79    |
+
+| Kind, at 1x            | surface      | anchored-3      |
+|------------------------|--------------|-----------------|
+| rotation (yaw-slow, -medium) | 8.31 / 0.79 | **1.50 / 0.24** |
+| translation (walk)     | 16.92 / 1.65 | 20.74 / 3.78    |
+
+* While turning, the warped presentation keeps nearly all of the canvas's gain: 10 times less crawl than `surface` at 3x.
+* While walking, the warp costs a little at 3x (9.18% shimmer against 8.49%) and more at 1x (3.78% against 1.65%). At 1x each canvas pixel is point-sampled into one screen pixel through a slightly non-integer map. The engine is meant to run at 6x (1920x1080) or 8x (2560x1440), where the 3x numbers are the relevant ones.
+* `sharp` presentation blends colours at canvas pixel borders, so its display numbers aren't comparable: every frame's blend counts as a change. It measured 23.8% crawl on yaw-medium at 3x. `nearest` stays the default. It keeps output to palette colours, and at 2x and above the pixel-width differences it allows are small.
+
+## Sample frames
+
+Crawl maps (crawl in red, shimmer in magenta) for frame 105 of yaw-medium, which is inside an anchor cell:
+
+| raw | surface | anchored-3 |
+|-----|---------|------------|
+| ![raw](stability/turn-raw.png) | ![surface](stability/turn-surface.png) | ![anchored](stability/turn-anchored.png) |
+
+The anchored map is empty. Its re-anchor frame (frame 100) looks like one naive frame: ![re-anchor](stability/turn-anchored-reanchor.png)
+
+Walking, anchored-3, frame 150: ![walk](stability/walk-anchored.png)
+
+Frames 97 to 102 of yaw-medium as presented at 2x, with the re-anchor at frame 100: ![display](stability/turn-display-sheet.png). In stills, the re-anchor frame doesn't stand out from its neighbours.
+
+## Theta
+
+| theta | rotation crawl | re-anchors on yaw-medium (300 frames) | estimated worst pixel stretch at the screen edge (about 2 theta) |
+|-------|----------------|---------------------------------------|----------------------------------------|
+| 2     | 2.23%          | 45                                    | about 7%                               |
+| 3     | 1.32%          | 29                                    | about 10%                              |
+| 5     | 0.94%          | 18                                    | about 17%                              |
+| 8     | 0.61%          | 11                                    | about 28%                              |
+
+At 8 degrees, the warp makes the 1-texel checker visibly irregular at display scale. At 3 degrees I couldn't see it. **Recommended default: theta = phi = 3 degrees,** with a 2 degree lattice.
+
+## Against the provisional targets (SPEC 8.6)
+
+SPEC 8.3 calls the stabilizer-off renderer "the naive baseline", and SPEC 8.7 asks for the baseline both with and without surface-stable shading. The table gives both ratios; "surface" is the stricter comparison.
+
+| Target                                              | Measured (anchored-3)                       | vs raw          | vs surface        |
+|-----------------------------------------------------|---------------------------------------------|-----------------|-------------------|
+| idle: 0 changed pixels                              | 0, and idle frames are byte-identical       | met             | met               |
+| rotation, frames without a re-anchor: 0             | exactly 0, by construction                  | met             | met               |
+| rotation crawl at most 15% of naive                 | 1.32%                                       | 8.3%: met       | 13.7%: met        |
+| rotation shimmer at most 10% of naive               | 0.128%                                      | 3.2%: met       | 15.5%: **missed** |
+| translation shimmer at most 0.5% per frame          | 0.70%                                       | **missed**      | **missed**        |
+| translation crawl at most 50% of naive              | 9.48%                                       | 64%: **missed** | 99%: **missed**   |
+| orbit crawl at most 40% of naive                    | 7.75%                                       | 54%: **missed** | 81%: **missed**   |
+| orbit shimmer at most 15% of naive                  | 0.48%                                       | 15%: met (just) | 77%: **missed**   |
+
+The anchored canvas does what it was designed to do: it makes turning stable. The translation and orbit targets assumed the anchored canvas would also help with translation, which it can't. Those targets need a decision (below).
+
+## Gaps in this prototype
+
+* The hall has no shadows and no sloped roof (shadows come in step 7).
+* There is no palette LUT yet, so "pre-fog" here means before the LUT; the numbers will move once it exists.
+* The re-anchor mitigations SPEC 8.3 lists (opportunistic re-anchoring, a dithered cross-fade) weren't tried, because rotation met its targets without them.
+* Textures are square only; SPEC 9.2 allows 8 to 32 on each side independently. That comes with the asset formats in step 5.
+
+## After lighting (M1 step 7)
+
+With shadows from the hall's light and the palette LUT on (the hall's palette is its textures' own colours), measured the same way:
+
+| Kind        | raw crawl / shimmer | surface      | anchored-3       |
+|-------------|---------------------|--------------|------------------|
+| rotation    | 15.38 / 3.20        | 8.96 / 0.63  | **1.20 / 0.089** |
+| translation | 14.26 / 2.98        | 8.72 / 0.53  | **8.67 / 0.52**  |
+| orbit       | 13.71 / 2.57        | 8.82 / 0.52  | **7.17 / 0.40**  |
+| play        | 23.13 / 3.21        | 16.93 / 0.65 | **11.16 / 0.52** |
+
+Every target in SPEC 8.6 still holds. The palette merges small shading differences, so all variants measure slightly lower.
+
+## In a game scene (M1 wrap-up)
+
+The hall's paths are synthetic camera motion. At the end of M1 the same metric ran on the demo game (`games/demo`) along its tour (`tests/scripts/tour.input.ron`, 600 ticks). The tour stands still, walks through a doorway onto a dais, turns, switches to third person, swings the camera and strafes. `make crawl-tour` runs it headless with `--crawl` on lavapipe, once with the anchored canvas and once without (`--stabilize off`, which keeps surface-stable shading). The metric covers static geometry under static lights (SPEC 8.4), so these runs hold the lamps at their first colour and drop the moving body's shadow.
+
+| Variant                       | crawl %  | shimmer % | re-anchors | frames with crawl |
+|-------------------------------|----------|-----------|------------|-------------------|
+| naive, surface-stable shading | 8.20     | 0.457     | -          | 570 of 600        |
+| anchored canvas               | **6.94** | **0.425** | 70         | 474 of 600        |
+
+The tour is mostly walking, which the anchored canvas doesn't stabilize (translation parallax has no global fix, as in the hall's `walk` path), so the gain is smaller than on the hall's rotation paths. Standing still changes no pixels; the demo's tests check that, with a flickering lamp in view.
+
+## Decisions
+
+Approved on 2026-11-07 and recorded in SPEC 8.3, 8.6 and 15:
+
+1. The anchored canvas is adopted with theta = phi = 3 degrees, a 2 degree lattice, point-sampled presentation, and the window fixed per anchor.
+2. Translation and orbit are held to "no worse than surface-stable shading" (and within 10% of it at 3x display), with absolute shimmer ceilings of 0.75% (translation) and 0.5% (orbit) as regression guards.
+3. Internal resolutions are even.

@@ -1,0 +1,31 @@
+//! Simulation core of the Oxel engine: tick loop, world, input, chunks and the headless runner.
+//!
+//! Nothing here depends on the GPU or a window. Simulation code must stay
+//! deterministic: no hash-ordered collections, no wall-clock time, and
+//! transcendental math only through `libm`. `clippy.toml` bans the std
+//! versions it can name.
+
+pub mod camera;
+pub mod chunk;
+pub mod dump;
+pub mod flicker;
+pub mod game;
+pub mod input;
+pub mod sim;
+pub mod snapshot;
+
+pub use glam;
+pub use hecs;
+pub use libm;
+
+pub use camera::{BodyView, CameraMode, FirstPersonRig, PlayerRig, ThirdPersonRig, turn_toward};
+pub use chunk::{
+    CHUNK_SIZE, ChunkCoord, ChunkError, ChunkSource, ChunkView, Chunks, NoChunks, SceneChunks,
+};
+pub use dump::{Dump, DumpError};
+pub use flicker::flicker;
+pub use game::{Game, SimRunner};
+pub use input::{Action, InputError, InputFrame, InputScript, MAX_TICKS, Segment, check_actions};
+pub use oxel_asset::rng::{self, Rng};
+pub use sim::{EntityKey, Sim, TICK_DT, TICK_HZ, Tick};
+pub use snapshot::{CameraState, Environment, Fog, Instance, InstanceFlags, PointLight, Snapshot};

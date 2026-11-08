@@ -1,0 +1,479 @@
+//! The text formats (SPEC 9.1 to 9.5 and 9.7), as serde types read from RON.
+//!
+//! Every struct denies unknown fields, so a misspelled field is an error.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+/// A palette: named sRGB colours, in order, and optional ramps (SPEC 9.1).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Palette {
+    /// `(name, "#rrggbb")` pairs.
+    pub colors: Vec<(String, String)>,
+    /// Lists of colour names, dark to light, that lighting moves along.
+    #[serde(default)]
+    pub ramps: Vec<Vec<String>>,
+}
+
+/// A palette-indexed texture written as a character grid (SPEC 9.2).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Texture {
+    /// The palette the keys name colours from.
+    pub palette: String,
+    /// Which palette colour each character stands for.
+    pub keys: Vec<(char, String)>,
+    /// The character for transparent texels, if any.
+    #[serde(default)]
+    pub transparent: Option<char>,
+    /// The grid, one row per line; surrounding whitespace on each line is ignored.
+    pub rows: String,
+}
+
+/// How a material handles transparency (SPEC 9.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum Alpha {
+    /// Fully opaque; transparent texels are drawn anyway.
+    #[default]
+    Opaque,
+    /// Transparent texels are cut out.
+    Cutout,
+    /// Partly covered, through a texel-space dither: `level` of 16 texels drawn.
+    Dither {
+        /// Covered texels out of 16, 1 to 15.
+        level: u8,
+    },
+}
+
+fn default_density() -> f32 {
+    16.0
+}
+
+/// A surface: a texture at a texel density, and how it's lit (SPEC 9.3).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Material {
+    /// The texture.
+    pub texture: String,
+    /// Texels per metre.
+    #[serde(default = "default_density")]
+    pub texel_density: f32,
+    /// Transparency.
+    #[serde(default)]
+    pub alpha: Alpha,
+    /// Lit by nothing: drawn at full brightness.
+    #[serde(default)]
+    pub emissive: bool,
+    /// Drawn from both sides.
+    #[serde(default)]
+    pub double_sided: bool,
+}
+
+fn one3() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+
+/// Position, rotation (yaw, pitch, roll in degrees) and scale (SPEC 9.4).
+/// Every field defaults, so `()` is the identity.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transform {
+    /// Position in metres.
+    #[serde(default)]
+    pub pos: [f32; 3],
+    /// Yaw, pitch and roll in degrees.
+    #[serde(default)]
+    pub rot: [f32; 3],
+    /// Scale per axis.
+    #[serde(default = "one3")]
+    pub scale: [f32; 3],
+}
+
+impl Transform {
+    /// The position, in f64.
+    pub fn position(&self) -> glam::DVec3 {
+        glam::DVec3::from_array(self.pos.map(f64::from))
+    }
+
+    /// The rotation, in the convention model parts use: yaw about +Y, then
+    /// pitch, then roll (positive roll leans right).
+    pub fn rotation(&self) -> glam::DQuat {
+        let [yaw, pitch, roll] = self.rot.map(|d| f64::from(d).to_radians());
+        glam::DQuat::from_euler(glam::EulerRot::YXZ, yaw, pitch, -roll)
+    }
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self {
+            pos: [0.0; 3],
+            rot: [0.0; 3],
+            scale: one3(),
+        }
+    }
+}
+
+/// A model axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub enum Axis {
+    /// Left-right.
+    X,
+    /// Up-down.
+    Y,
+    /// Front-back.
+    Z,
+}
+
+/// A part's shape: a primitive, a generator, or an operation on another part (SPEC 9.5).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub enum Shape {
+    /// A box centred on the origin. Faces `+x -x +y -y +z -z`, aliases `top bottom sides`.
+    Box {
+        /// Size in metres.
+        size: [f32; 3],
+    },
+    /// A cylinder standing on the origin. Faces `side top bottom`.
+    Cylinder {
+        /// Radius in metres.
+        radius: f32,
+        /// Height in metres.
+        height: f32,
+        /// Sides around, at least 3.
+        sides: u32,
+    },
+    /// A cone standing on the origin. Faces `side bottom`.
+    Cone {
+        /// Base radius in metres.
+        radius: f32,
+        /// Height in metres.
+        height: f32,
+        /// Sides around, at least 3.
+        sides: u32,
+    },
+    /// A sphere centred on the origin. Face `side`.
+    Sphere {
+        /// Radius in metres.
+        radius: f32,
+        /// Sides around, at least 3.
+        sides: u32,
+        /// Rings from pole to pole, at least 2.
+        rings: u32,
+    },
+    /// A profile revolved about +Y. Faces `side top bottom`.
+    Lathe {
+        /// `(radius, height)` points, bottom to top.
+        profile: Vec<[f32; 2]>,
+        /// Sides around, at least 3.
+        sides: u32,
+    },
+    /// A 2D outline in the XY plane, extruded along Z and centred on it. Faces `front back edge`.
+    Extrude {
+        /// `(x, y)` points of a simple polygon, either winding.
+        outline: Vec<[f32; 2]>,
+        /// Thickness in metres.
+        depth: f32,
+    },
+    /// A box with its top sloping down from the back (-Z) to the front (+Z).
+    /// Faces `slope back bottom sides`.
+    Wedge {
+        /// Size in metres.
+        size: [f32; 3],
+    },
+    /// A seeded, jittered low-poly rock centred on the origin. Face `side`.
+    Rock {
+        /// Generator seed.
+        seed: u64,
+        /// Diameter in metres.
+        size: f32,
+        /// Detail, 0 to 3.
+        detail: u32,
+    },
+    /// Another part, mirrored across a model axis plane through the origin.
+    Mirror {
+        /// The part to mirror.
+        part: String,
+        /// The axis whose sign flips.
+        axis: Axis,
+    },
+    /// Copies of another part, each offset by `step` from the last.
+    Array {
+        /// The part to copy.
+        part: String,
+        /// Copies, at least 1.
+        count: u32,
+        /// Offset between copies in metres.
+        step: [f32; 3],
+    },
+}
+
+/// One named part of a model.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    /// Unique within the model.
+    pub name: String,
+    /// What it is.
+    pub shape: Shape,
+    /// Material per face name; `"*"` covers faces not named. Empty for operations.
+    #[serde(default)]
+    pub material: BTreeMap<String, String>,
+    /// Where it sits in the model.
+    #[serde(default)]
+    pub at: Transform,
+    /// Built only for operations that refer to it, not drawn itself.
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+/// A level of detail, used when the model is smaller on screen than `below_px`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lod {
+    /// Projected diameter in canvas pixels below which this level applies.
+    pub below_px: f32,
+    /// Multiplier for `sides` and `rings` of round shapes.
+    #[serde(default = "one")]
+    pub sides: f32,
+    /// Parts left out at this level.
+    #[serde(default)]
+    pub drop: Vec<String>,
+    /// Draw nothing at this level.
+    #[serde(default)]
+    pub cull: bool,
+}
+
+/// A model: parts built from primitives and operations (SPEC 9.5).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    /// The parts.
+    pub parts: Vec<Part>,
+    /// Levels of detail, largest `below_px` first.
+    #[serde(default)]
+    pub lod: Vec<Lod>,
+}
+
+impl Shape {
+    /// The face names this shape has, or `None` for operations (which take
+    /// their faces from the part they refer to).
+    pub fn faces(&self) -> Option<&'static [&'static str]> {
+        Some(match self {
+            Self::Box { .. } => &["+x", "-x", "+y", "-y", "+z", "-z"],
+            Self::Cylinder { .. } | Self::Lathe { .. } => &["side", "top", "bottom"],
+            Self::Cone { .. } => &["side", "bottom"],
+            Self::Sphere { .. } | Self::Rock { .. } => &["side"],
+            Self::Extrude { .. } => &["front", "back", "edge"],
+            Self::Wedge { .. } => &["slope", "back", "bottom", "sides"],
+            Self::Mirror { .. } | Self::Array { .. } => return None,
+        })
+    }
+
+    /// The part an operation refers to.
+    pub fn source(&self) -> Option<&str> {
+        match self {
+            Self::Mirror { part, .. } | Self::Array { part, .. } => Some(part),
+            _ => None,
+        }
+    }
+}
+
+/// The names a material key may use for `face`, most specific first, ending with `"*"`.
+pub fn face_keys(face: &str) -> Vec<&str> {
+    let mut keys = vec![face];
+    match face {
+        "+y" => keys.push("top"),
+        "-y" => keys.push("bottom"),
+        "+x" | "-x" | "+z" | "-z" => keys.push("sides"),
+        _ => {}
+    }
+    keys.push("*");
+    keys
+}
+
+/// Every name a material map may use as a key for this shape.
+pub fn valid_keys(shape: &Shape) -> Vec<&'static str> {
+    let Some(faces) = shape.faces() else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&'static str> = faces.to_vec();
+    if matches!(shape, Shape::Box { .. }) {
+        keys.extend(["top", "bottom", "sides"]);
+    }
+    keys.push("*");
+    keys
+}
+
+/// A scene: one chunk of a level (SPEC 9.7). Positions are chunk-local metres.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scene {
+    /// The chunk it fills.
+    pub chunk: [i32; 3],
+    /// The palette the canvas maps to.
+    pub palette: String,
+    /// Light and fog.
+    pub environment: SceneEnvironment,
+    /// Where the player starts: position and (yaw, pitch, roll) in degrees.
+    #[serde(default)]
+    pub spawn: Transform,
+    /// Level geometry, drawn as one model and used as static colliders.
+    #[serde(default)]
+    pub brushes: Vec<Brush>,
+    /// Placed models.
+    #[serde(default)]
+    pub props: Vec<ScenePart>,
+    /// Point lights.
+    #[serde(default)]
+    pub lights: Vec<SceneLight>,
+}
+
+/// A scene's light and fog.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneEnvironment {
+    /// Ambient light: an sRGB colour and an intensity.
+    pub ambient: (String, f32),
+    /// Distance fog.
+    #[serde(default)]
+    pub fog: Option<SceneFog>,
+    /// Toon light bands; 0 is smooth.
+    #[serde(default)]
+    pub bands: u32,
+    /// Dither between bands per texel.
+    #[serde(default)]
+    pub band_dither: bool,
+}
+
+/// Distance fog.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneFog {
+    /// sRGB colour.
+    pub color: String,
+    /// Distance in metres where fog starts.
+    pub start: f32,
+    /// Distance where it's complete.
+    pub end: f32,
+    /// Dithered steps between.
+    pub steps: u32,
+}
+
+/// A piece of level geometry: a model part that also collides.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Brush {
+    /// Needed only when an operation refers to it; unnamed brushes are `brush<index>`.
+    #[serde(default)]
+    pub name: String,
+    /// What it is.
+    pub shape: Shape,
+    /// Material per face name, as for model parts.
+    #[serde(default)]
+    pub material: BTreeMap<String, String>,
+    /// Where it sits in the chunk.
+    #[serde(default)]
+    pub at: Transform,
+    /// Built only for operations that refer to it.
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// A model placed in a scene.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScenePart {
+    /// The model's name.
+    pub model: String,
+    /// Where it stands. Scale must be the same on every axis.
+    #[serde(default)]
+    pub at: Transform,
+    /// Reseeds the model's seeded shapes (rocks), so one model gives many variants.
+    #[serde(default)]
+    pub generator_seed: Option<u64>,
+}
+
+/// A point light in a scene.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneLight {
+    /// Chunk-local position.
+    pub pos: [f32; 3],
+    /// sRGB colour.
+    pub color: String,
+    /// Multiplier on the colour.
+    pub intensity: f32,
+    /// Reach in metres.
+    pub radius: f32,
+    /// Casts shadows.
+    #[serde(default)]
+    pub shadows: bool,
+    /// Flame flicker.
+    #[serde(default)]
+    pub flicker: Option<Flicker>,
+}
+
+/// Seeded flicker: the intensity wanders by up to `depth` at about `hz` changes a second.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Flicker {
+    /// Changes per second.
+    pub hz: f32,
+    /// Fraction of the intensity it can dip by, 0 to 1.
+    pub depth: f32,
+    /// Seed of its noise.
+    pub seed: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::DVec3;
+
+    use super::*;
+
+    #[test]
+    fn transform_angles_follow_the_text_conventions() {
+        // (rot in degrees, a direction, where it ends up)
+        let cases = [
+            (
+                [90.0, 0.0, 0.0],
+                DVec3::NEG_Z,
+                DVec3::NEG_X,
+                "positive yaw turns left",
+            ),
+            (
+                [0.0, 90.0, 0.0],
+                DVec3::NEG_Z,
+                DVec3::Y,
+                "positive pitch looks up",
+            ),
+            (
+                [0.0, 0.0, 90.0],
+                DVec3::Y,
+                DVec3::X,
+                "positive roll leans right",
+            ),
+            (
+                [90.0, 90.0, 0.0],
+                DVec3::NEG_Z,
+                DVec3::Y,
+                "pitch after yaw still looks up",
+            ),
+        ];
+        for (rot, from, want, name) in cases {
+            let at = Transform {
+                pos: [1.0, 2.0, 3.0],
+                rot,
+                scale: [1.0; 3],
+            };
+            let got = at.rotation() * from;
+            assert!((got - want).length() < 1e-6, "{name}: {got}");
+            assert_eq!(at.position(), DVec3::new(1.0, 2.0, 3.0));
+        }
+    }
+}

@@ -1,0 +1,1044 @@
+# Oxel specification
+
+Oxel is a game engine for 3D pixel-art games, written in Rust on wgpu. This document covers the engine's goals, budgets, systems, crates, rendering pipeline, data formats, asset pipeline, test strategy, CI, milestones and risks.
+
+Status: approved 2026-11-07 (decisions in section 15).
+
+## 1. Goals
+
+* **Compile-time correctness.** Games are Rust crates linked against the engine. There is no scripting language. Asset references are typed constants generated at build time, so a missing or misspelled asset is a build error.
+* **Verifiable without a person.** Every feature can be checked by a headless run: render offscreen, play back recorded input, step N ticks, and write PNG screenshots plus a text dump of the world state. The headless runner comes before any windowed feature and runs on lavapipe (Mesa's software Vulkan driver).
+* **Deterministic.** A fixed 60 Hz simulation tick, seeded RNG, recorded input and platform-independent math. A run replays exactly from its input file, on any machine.
+* **Everything is text.** Scenes, entities, materials, palettes, textures, models, skeletons and animations are plain text files that can be read, written and diffed like code.
+* **A specific look.** Low-resolution, point-sampled, palette-limited 3D under a free perspective camera, in first or third person, with pixels that stay attached to the world while the camera turns.
+
+Non-goals for now: an editor, a GUI toolkit (egui or similar), scripting, hot reload, Windows and macOS, networking, mobile, and any temporal effect that smears pixels (TAA, motion blur).
+
+## 2. Platform and performance budgets
+
+### Target platform
+
+* Linux on Wayland or X11, rendering through Vulkan. Windows (Vulkan or DX12) comes later and is kept possible by not using Linux-only APIs outside `oxel-app`.
+* Development machine: AMD Ryzen 9 5950X (16 cores), 64 GB RAM, NVIDIA GeForce RTX 4080 (AD103) on the proprietary driver, displays at 2560x1440 and 1920x1080.
+* Reference machine for tests: lavapipe on a GitHub Actions `ubuntu-24.04` runner (4 vCPUs).
+
+At the default internal resolution of 320x180, both displays are exact integer multiples: 8x at 2560x1440 and 6x at 1920x1080. Other sizes letterbox to the largest integer factor.
+
+### Frame budget
+
+The target is a steady 60 fps (16.7 ms) on the development machine, with most of the budget left as headroom. The scene GPU work is small at 320x180; the CPU side and draw submission are what need watching.
+
+| Stage                                   | Budget (dev machine) | Notes                                                        |
+|-----------------------------------------|----------------------|--------------------------------------------------------------|
+| Input sampling and one simulation tick  | 2.0 ms               | At most 4 catch-up ticks per frame, then the clock is clamped. |
+| Extract and interpolate snapshots       | 0.5 ms               |                                                              |
+| Stabilize camera, cull, select LODs     | 0.5 ms               |                                                              |
+| Encode and submit commands              | 1.0 ms               |                                                              |
+| GPU: shadow maps                        | 1.0 ms               | Cached for static lights; redrawn only when a light moves.   |
+| GPU: world and viewmodel passes         | 1.5 ms               |                                                              |
+| GPU: palette, fog and present           | 0.5 ms               | Present runs at display resolution.                          |
+| **Total budgeted**                      | **7.0 ms**           | The remaining 9.7 ms is headroom.                            |
+
+Content budget for the first milestone: 100k visible triangles, 1 shadowed point light plus 8 unshadowed lights, 256 textures of up to 32x32.
+
+Headless budget on lavapipe: at most 40 ms per rendered frame for the first milestone's scene on the CI runner, so a 600-tick test that renders every tick finishes within 30 seconds.
+
+Measurement: `--profile` on the headless and windowed runners writes per-stage CPU timings and, where the adapter supports timestamp queries, GPU pass timings to `profile.txt`. Budgets are checked by hand on the development machine at the end of each milestone. CI does not gate on timings, because shared runners are noisy.
+
+## 3. Architecture
+
+### Workspace
+
+```
+oxel/
+  Cargo.toml            workspace: members, [workspace.package], [workspace.dependencies], [workspace.lints]
+  Makefile, config.mk
+  clippy.toml           disallowed types and methods (see Determinism)
+  crates/
+    oxel-asset/         text formats: parse, validate, build meshes, textures and LUTs; build-script helper
+    oxel-core/          simulation: tick loop, world (ECS), RNG, input, chunks, snapshots, dumps, headless sim runner
+    oxel-render/        wgpu pipeline: offscreen targets, camera stabilizer, passes, capture, crawl metric
+    oxel-app/           runner: shared CLI, headless and windowed modes, input recording, PNG output
+    oxel-physics/       rapier3d-f64 wrapper: colliders, character controller, walker   (added when the game walks)
+    oxel-tool/          the `oxel` binary: preview, crawl report, golden image diff
+  games/
+    demo/               the demo game `oxel-demo`: lib (simulation) + bin (client);
+                        games built on Oxel live in their own repositories
+  .github/workflows/ci.yml
+```
+
+The settled structure names `oxel-core` and `oxel-render` as the first crates. This spec adds four small crates beside them, each with a reason:
+
+* `oxel-asset` holds parsing, validation and mesh building. Game build scripts depend on it, and it must stay light (serde and ron only) so that build scripts don't compile the ECS, physics or wgpu for the host.
+* `oxel-app` holds windowing (winit) and the shared CLI. That keeps winit out of `oxel-render`, so the renderer works without a window.
+* `oxel-physics` is a later module, added when the game first needs collision.
+* `oxel-tool` is the developer binary.
+
+### Dependency graph
+
+```
+oxel-asset   <-  oxel-core  <-  oxel-physics
+     ^               ^
+     |               |
+oxel-render  --------+
+     ^               ^
+     |               |
+  oxel-app  ---------+          oxel-tool -> oxel-app, oxel-render, oxel-asset
+     ^
+     |
+  oxel-demo (bin)  ->  oxel-demo (lib) -> oxel-core, oxel-physics
+```
+
+`oxel-physics` also depends on `oxel-asset` directly, for the collider shapes models carry. `oxel-core` has no GPU or window dependencies. A game's simulation lives in its library crate and depends only on `oxel-core` and the modules it uses, so a headless server binary is possible later without changes to the engine.
+
+### Data flow per frame
+
+```
+input devices or input script
+        |
+        v
+InputFrame per tick --> Game::tick(sim)  x N ticks (fixed 60 Hz)
+                              |
+                              v
+                      Game::extract -> Snapshot (prev, curr)
+                              |
+                              v
+             interpolate(prev, curr, alpha)  (render side only)
+                              |
+                              v
+         stabilize camera -> cull, LOD -> shadow -> world -> viewmodel
+                              |
+                              v
+                   palette LUT -> fog -> present (or capture)
+```
+
+Nothing flows back from rendering into the simulation. The renderer reads snapshots, never the world.
+
+## 4. Conventions
+
+* **Units:** metres, seconds, radians in code, degrees in text files.
+* **Axes:** right-handed, +Y up, -Z forward (glam's `*_rh` conventions). Yaw is about +Y, pitch about the camera's right axis, roll about its forward axis.
+* **World positions:** `DVec3` (f64), absolute within a realm. A realm is one continuous coordinate space (a level, a planet's surface, later a star system). Realms exist as a type from the start, with one realm in the first milestone.
+* **Chunks:** the world is split into cubic chunks of 64 m, addressed by `ChunkCoord { x: i32, y: i32, z: i32 }`. Chunk-local data (mesh vertices, collider shapes) is f32 relative to the chunk origin.
+* **Rendering positions:** camera-relative f32. Every transform is computed as `(world_pos - camera_pos)` in f64, then converted to f32. GPU data never holds absolute positions.
+* **Time:** `Tick(u64)` counts simulation ticks at 60 Hz. Durations in text files are in ticks. Wall-clock time exists only in `oxel-app` (frame pacing, profiling).
+* **Texel density:** 16 texels per metre by default, per material, so texel size matches across props.
+* **Identifiers:** newtypes for every ID (`ModelId(u32)`, `MaterialId(u32)`, `TextureId(u32)`, `EntityKey(u64)`) and for units where mixing them up would be a bug (`Tick`, `Degrees`).
+
+## 5. Systems
+
+Each system lists its crate, its responsibility and its interface. Interfaces are sketches: names may change during implementation, responsibilities may not without a spec change.
+
+### 5.1 Tick loop and time (`oxel-core`)
+
+Runs the simulation at a fixed 60 Hz, independent of rendering.
+
+```rust
+pub const TICK_HZ: u32 = 60;
+
+pub trait Game: Sized {
+    type Action: Action;                                  // game-defined input actions
+    type Chunk: Send + 'static;                           // what a loaded chunk holds
+    fn chunk_source() -> Box<dyn ChunkSource<Self::Chunk>>;
+    fn start_chunks() -> Vec<ChunkCoord>;                 // what `new` needs
+    fn new(sim: &mut Sim, chunks: &ChunkView<Self::Chunk>) -> anyhow::Result<Self>;
+    fn required_chunks(&self, sim: &Sim, out: &mut Vec<ChunkCoord>);
+    fn tick(&mut self, sim: &mut Sim, chunks: &ChunkView<Self::Chunk>,
+            input: &InputFrame<Self::Action>) -> anyhow::Result<()>;
+    fn extract(&self, sim: &Sim, out: &mut Snapshot);     // fill the render snapshot
+    fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError>;
+}
+
+pub struct Sim {
+    pub world: hecs::World,
+    pub tick: Tick,
+    pub rng: Rng,
+}
+```
+
+`SimRunner<G>` owns the `Sim` and the game's `Chunks`. Before `new` and before every tick, it requires the chunks the game names and blocks until they're resident (5.5), then passes the game a `ChunkView` that shows required chunks only.
+
+The game owns its own resources as fields of its `Game` struct. Systems are plain functions the game calls in an explicit order from `tick`. There is no scheduler, no type-map of resources and no plugin system.
+
+The windowed loop accumulates real time and runs whole ticks. It renders with `alpha = accumulated / tick_duration`. When more than 4 ticks are due, it runs 4 and drops the rest of the backlog, so a stall slows the game instead of spiralling.
+
+### 5.2 World and ECS (`oxel-core`)
+
+* `hecs::World` stores entities and components. Components are plain structs. Hecs's derive macros are not enabled: bundles are tuples and queries are tuple queries.
+* Iteration order is deterministic for a given sequence of operations (archetypes in creation order, entities in insertion order). Simulation code must not depend on anything else.
+* Each entity that appears in a dump or a snapshot carries an `EntityKey(u64)` component, assigned from a counter in `Sim`. Keys are stable across save and load later, unlike hecs's internal IDs.
+
+### 5.3 Random numbers (`oxel-core`)
+
+* `Rng` is PCG32 (64-bit state, 32-bit output), implemented in about 40 lines in `oxel-core`. It is written in-house, rather than taken from `rand`, so its output sequence is frozen forever by test vectors. The `rand` crates have changed output between versions.
+* `Rng::new(seed)` comes from `--seed`. `rng.fork(id: u64)` derives a child stream from the parent's stream and `id` (mixed with SplitMix64), so systems and generators don't disturb each other's sequences when one of them changes, and nested forks don't collide.
+* Procedural generators take an explicit seed and never touch `Sim.rng`.
+
+### 5.4 Input (`oxel-core`, devices in `oxel-app`)
+
+* A game defines its actions as an enum implementing `Action` (a fixed index per variant). The `Action` trait is a small hand-written trait, not a derive.
+* `InputFrame<A>` is the complete input for one tick: the set of held actions (a `u64` bitset), the actions pressed this tick, and the look delta as integer mouse counts `(i32, i32)`. Integer counts keep replays exact; the game converts counts to angles.
+* `oxel-app` turns device events into input frames: winit keyboard events go through a binding table, and raw mouse motion is accumulated with its sub-count remainder carried to the next tick.
+* Input scripts (hand-written) and recordings (from play) share one RON format of run-length segments (see 9.8). Both compile to a `Vec<InputFrame>` before the run starts.
+
+### 5.5 Streaming and chunks (`oxel-core`)
+
+The world is loaded through a streaming interface from the start, even while the game has a single chunk.
+
+```rust
+pub trait ChunkSource<D>: Send {
+    fn load(&mut self, coord: ChunkCoord) -> Result<D, Box<dyn Error + Send + Sync>>;
+}
+
+pub struct Chunks<D> { /* resident set, loader thread, request queues */ }
+impl<D> Chunks<D> {
+    pub fn require(&mut self, coords: &[ChunkCoord]) -> Result<(), ChunkError>;  // blocks
+    pub fn want(&mut self, coords: &[ChunkCoord]) -> Result<(), ChunkError>;     // render-only
+    pub fn view(&self) -> ChunkView<'_, D>;                                      // simulation's view
+    pub fn get_any(&self, coord: ChunkCoord) -> Option<&D>;                      // render-only
+}
+```
+
+* A loader thread owned by `Chunks` reads chunks and sends them back over `std::sync::mpsc`, serving required chunks before wanted ones. Dropping `Chunks` closes both channels, and the thread exits after its current load.
+* **Determinism rule:** the simulation never sees a chunk earlier or later depending on load speed. A tick doesn't run until every chunk it requires is resident. Render-only chunks (distant LOD) may arrive at any time, because rendering doesn't feed back into the simulation.
+* The first `ChunkSource` reads scene files from the game's embedded assets. Procedural sources for terrain come later.
+
+### 5.6 Assets (`oxel-asset`)
+
+* Every asset is a RON file under the game's `assets/` directory: palettes, textures, materials, models, scenes, and later skeletons, rigs and animations (formats in section 9).
+* The game's `build.rs` calls `oxel_asset::build::compile("assets")`, which parses and validates every file. It checks syntax, palette keys, texture sizes, cross-references (models to materials, materials to textures, scenes to models), value ranges (every number finite and within 10 km), and geometry budgets (at most 100,000 triangles per model level and 256 textures). It also builds every model, so a face that can't be filled is caught. Errors fail the build through `cargo::error` as `assets/file:line:column: message`, located at the offending part, row or texel.
+* The same step generates `$OUT_DIR/assets.rs`:
+
+```rust
+pub mod model {
+    pub const LAMP_POST: oxel_asset::ModelId = oxel_asset::ModelId(3);
+    // ...
+}
+pub static SOURCES: &[(&str, &str)] = &[
+    ("model/lamp_post.ron", include_str!(".../assets/model/lamp_post.ron")),
+    // ...
+];
+```
+
+  Game code refers to `assets::model::LAMP_POST`, so referring to an asset that doesn't exist is a compile error. Sources are embedded in the binary, so it runs with no files next to it.
+* At startup, `AssetSet::build(SOURCES)` turns sources into runtime data on the CPU: meshes with per-face materials, texture arrays with palette-quantized mip chains, and palette LUTs. Building is deterministic and takes milliseconds at this asset scale, so there is no baked binary format.
+* `cargo` reruns the build script when anything under `assets/` changes (`cargo:rerun-if-changed`).
+
+### 5.7 Snapshots: the simulation-to-render boundary (`oxel-core`)
+
+```rust
+pub struct Snapshot {
+    pub tick: Tick,
+    pub camera: CameraState,          // pos: DVec3, yaw/pitch/roll: f64, vfov: f64
+    pub instances: Vec<Instance>,     // sorted by key
+    pub lights: Vec<PointLight>,
+    pub viewmodel: Vec<Instance>,     // camera-attached parts
+    pub environment: Environment,     // ambient, fog, palette
+}
+
+pub struct Instance {
+    pub key: EntityKey,
+    pub model: ModelId,
+    pub pos: DVec3,
+    pub rot: DQuat,
+    pub scale: f32,
+    pub flags: InstanceFlags,         // STATIC, CASTS_SHADOW, SHADOW_ONLY, TELEPORTED
+    pub fade: u8,                     // 0 = opaque .. 16 = invisible, texel-space dither
+    pub pose: Option<Pose>,           // rigid-part transforms, later
+}
+```
+
+* The runner keeps the previous and current snapshots. The renderer interpolates matching keys: positions linearly in f64, rotations with slerp, the camera per angle. `TELEPORTED` disables interpolation for that tick.
+* Snapshots are plain data, so a future server sends them, or deltas of them, over the network without touching the renderer.
+
+### 5.8 Renderer (`oxel-render`)
+
+```rust
+pub struct Gpu { pub adapter: wgpu::Adapter, pub device: wgpu::Device, pub queue: wgpu::Queue }
+impl Gpu {
+    pub fn new(choice: AdapterChoice) -> anyhow::Result<Self>;   // Auto, Software (lavapipe), Named(..)
+}
+
+pub struct Renderer { /* pipelines, targets, uploaded assets, stabilizer state */ }
+impl Renderer {
+    pub fn new(gpu: &Gpu, config: &RenderConfig, assets: &AssetSet) -> anyhow::Result<Self>;
+    pub fn render(&mut self, gpu: &Gpu, frame: &FrameInput, out: &wgpu::TextureView) -> FrameInfo;
+    pub fn capture(&self, gpu: &Gpu, what: CaptureSet) -> anyhow::Result<Capture>;
+}
+```
+
+* `RenderConfig` holds the internal resolution (default 320x180), vertical FOV (default 60 degrees), stabilizer settings, shadow map size and debug outputs.
+* `FrameInfo` reports what the frame did: the anchor and window used, whether the anchor changed, the display transform and CPU timings. The crawl metric reads it.
+* `Capture` reads back the canvas color, the pre-fog palette image, the view distance, and the static mask as CPU images.
+* The pipeline is in section 7, and the camera stabilizer in section 8.
+
+### 5.9 Physics (`oxel-physics`)
+
+Added when the game first walks (milestone M1, step 8).
+
+* Wraps `rapier3d-f64` with `enhanced-determinism`. Rapier's public math types are glam 0.33 types (through `glamx`), the same glam the engine uses, so no conversion layer is needed.
+* The first features are static colliders built from scene brushes and prop models (a cuboid per visible box part, and the convex hull of every other visible part; `oxel-asset` computes them with the model), plus a capsule player moved by rapier's `KinematicCharacterController`: it slides along walls, snaps to the ground, falls under gravity, and steps up ledges of about 25 cm.
+* Hulls, not triangle meshes, because the character controller is costly against meshes: a capsule wedged between a wall and a lathed prop took up to 9 ms a tick as a mesh, under 1 ms as a hull. So a concave part collides filled in (a jar's neck, the gap between an operation's copies), and an opening a player walks through is built from several parts. A hull thinner than 1 cm (a flat or nearly flat part) is rounded out to 1 cm, so it collides as a thin slab, not a zero-thickness sheet; the physics crate decides this after scaling, so the asset pipeline and the game can never disagree about it. Triangle-mesh colliders stay available in `oxel-physics` for terrain later.
+* Queries: a sphere cast for camera booms, and sphere and capsule overlap tests.
+* Physics steps once per simulation tick, with `dt = 1/60`, inside `Game::tick`.
+* Dynamic bodies, joints and queries for gameplay come when the game needs them.
+
+### 5.10 App runner (`oxel-app`)
+
+Every game's `main` is one call, `oxel_app::run::<Demo>(&Client { name, version, assets, bindings })`, and gets the same CLI (`GAME` below is the game's binary). `Client` holds what only the windowed and headless runner needs: the asset set for the renderer and the binding table, a list of `(Input, Action)` pairs where `Input` is a winit key code (by position, so layouts don't matter) or mouse button. Several inputs may hold one action.
+
+```
+GAME play     [--seed N] [--res 320x180] [--record FILE] [--dump FILE]
+               [--ticks N] [--adapter ...] [--profile FILE]         windowed
+GAME replay   FILE [--res ...] [--dump FILE] [--adapter ...]
+               [--profile FILE]                                     windowed playback
+GAME headless --script FILE [--ticks N] [--seed N] [--res WxH]
+                [--shots 60,300,600 | --shot-every N] [--dumps 600 | --dump-every N]
+                [--subframes K] [--crawl] [--profile] [--adapter auto|software|NAME]
+                [--stabilize on|off] [--display WxH] --out DIR
+```
+
+* `headless` renders offscreen and never opens a window. Each frame is drawn at alpha 1, exactly the tick's state, so a screenshot at tick t matches the dump at tick t. With `--subframes K`, it renders K interpolated frames per tick (alpha = 1/K, 2/K, ..., 1) to test interpolation. By default it renders one frame per tick, so render-side state (the stabilizer's anchor) evolves exactly as it would in play.
+* Output directory:
+
+```
+out/
+  run.txt                 version, seed, script, adapter name and driver, resolution, ticks
+  shot-000060.png         internal-resolution canvas
+  display-000060.png      the presented image at WxH (with --display WxH)
+  state-000600.ron        world dump
+  crawl.txt               per-frame and summary crawl numbers (with --crawl)
+  profile.txt             per-stage timings (with --profile)
+```
+
+* `--crawl` measures the metric of 8.4 between consecutive rendered frames. The metric covers static geometry under static lights, so a crawl run holds each light at the colour and radius it first had (no flicker), and only static instances cast shadows. These changes are render-side only; the simulation and its dumps are unchanged.
+* `--profile` times each stage of section 2: the tick, interpolation, preparation (stabilize, lights, cull, LODs) and encoding on the CPU, and, where the adapter has timestamp queries, the shadow, world, composite and present passes on the GPU. `profile.txt` has the count, mean, 50th, 95th and 99th percentiles and maximum per stage, and marks a stage over budget when its 95th percentile is. Reading timestamps back makes each frame wait for the GPU, so a profiled run's whole-frame times include that wait. `play --profile FILE` and `replay --profile FILE` write the same report, with the present pass included.
+
+* `play` opens a winit window, locks the pointer (locked on Wayland, confined on X11), and presents with FIFO vsync. `--record` writes the input stream on exit, as an input script (9.8) with the run's seed, also when the run stops on an error. A run that stops before its first tick doesn't overwrite an existing recording. `--dump` writes the final state, and `--ticks` quits after N ticks; a session never runs past `MAX_TICKS` (24 hours), the longest script. Escape releases the pointer, and a second Escape quits; a click captures the pointer again and isn't passed to the game. Losing focus releases the pointer too, and regaining it captures it again. The pointer counts as captured only once a grab succeeds (on X11 it fails until the window is viewable, and focus retries it). While it isn't captured, the game sees no input. Ticks follow the frames the window draws: a hidden window that gets no frame callbacks stops ticking, and catches up at most 4 ticks a frame when shown again.
+* The windowed loop's core is `Session`, which has no window: it takes input events and elapsed real time, runs the ticks that are due (5.1) and keeps every input frame it fed the game. An input that goes down and up between two ticks counts as held for one tick. `replay` runs a `Session` from a script instead, and ends at the script's end. A tick that fails ends the session: its input is recorded once, and nothing runs after it. Tests drive a `Session` directly with synthetic events and frame times.
+* A recording replays headless to the same dump as the windowed session that made it: `headless --script FILE --dumps N`, with N the recording's length, matches `play --dump`.
+
+### 5.11 State dumps (`oxel-core`)
+
+* The game registers dumpable components explicitly: `dump.register::<Transform>("Transform")` for any `T: Serialize`. There is no reflection.
+* Game state that isn't a component (fields of the game struct) is added with `dump.resource(name, &value)`.
+* A dump is RON: tick, seed, RNG state, resources, then entities sorted by `EntityKey`, with components in registration order. Floats print in Rust's shortest round-trip form, so the dump is exact (format in 9.9).
+* Dumps are compared exactly. Any difference is a determinism bug or a real behaviour change.
+
+### 5.12 Tool (`oxel-tool`, binary `oxel`)
+
+```
+oxel preview  --assets DIR ASSET [--angles 8] [--size 96] [--out FILE.png]
+oxel crawl    --report DIR...                   summarize crawl.txt files into a table
+oxel diff     A.png B.png [--out diff.png]      golden-style comparison with the test tolerance
+```
+
+Previews are described in section 10.
+
+### 5.13 Camera rigs (`oxel-core`)
+
+Games support first-person and third-person play. The camera is computed in the simulation each tick and travels in the snapshot, so it is deterministic, recorded and interpolated like everything else.
+
+```rust
+pub struct FirstPersonRig { pub eye_height: f64, pub yaw: f64, pub pitch: f64 }
+
+pub struct ThirdPersonRig {
+    pub pivot: DVec3,          // offset from the body: head height plus shoulder offset, default (0.35, 1.6, 0.0)
+    pub yaw: f64,
+    pub pitch: f64,            // limits -60 to +70 degrees
+    pub boom: f64,             // desired distance, default 3.0 m (0.5 to 6.0)
+    pub radius: f64,           // collision sphere, default 0.2 m
+    current: f64,              // boom after collision and recovery
+}
+
+impl ThirdPersonRig {
+    /// `cast(from, to, radius)` returns the hit fraction of a sphere cast, if any.
+    pub fn update(&mut self, body: DVec3, cast: impl FnMut(DVec3, DVec3, f64) -> Option<f64>) -> CameraState;
+}
+
+/// Both rigs, one look direction, and the mode toggle. Games keep it in the player's component.
+pub struct PlayerRig { pub first: FirstPersonRig, pub third: ThirdPersonRig, /* mode, blend */ }
+```
+
+* **Collision.** The boom is cast from the head to the shoulder, then from the shoulder back to the camera. It is shortened to the cast hit at once, and recovers at a capped rate (default 0.1 m per tick), so the camera never clips into walls and never snaps back abruptly. `oxel-core` doesn't depend on physics: the game passes a closure over its physics query.
+* **Modes.** A game action toggles between modes. Entering third person grows the boom from 0 over 10 ticks; leaving it shrinks it, then switches. The yaw and pitch carry over.
+* **Movement** is relative to the camera's yaw in both modes. In third person, the body turns toward the movement direction at a capped turn rate.
+* **Walker.** `oxel_physics::Walker` bundles a capsule character, its `PlayerRig` and the body's heading, so games share one walking player instead of each writing it. A game turns its actions into a `Stride` (look change, mode toggle, four walk directions) and calls `Walker::step` once a tick. It applies the look, then the toggle, then walks at a given speed relative to the new yaw with diagonals normalized, then sets the heading (the look in first person, toward the walk at a capped rate in third), and finally updates the rig against the physics world and returns the camera. The heading follows `PlayerRig::mode`, the mode the camera shows, so the body keeps turning toward the walk while the boom shrinks back to the eyes.
+* **The body.** In first person, the player's body isn't drawn but still casts shadows (`SHADOW_ONLY`), and the viewmodel is drawn instead. In third person, the body is drawn and there's no viewmodel. When the camera is within 0.8 m of the body (tight spaces), the body fades out through texel-space dither (`fade`).
+* **Stability.** A first-person turn is a pure rotation, which the anchored canvas stabilizes exactly (section 8). A third-person orbit also moves the eye along a sphere around the pivot. The canvas removes the rotational part, and the eye's translation adds parallax, mostly on near geometry. Orbit paths measure it separately (8.5).
+
+### 5.14 Deferred systems
+
+These are out of scope for the first milestone. They shape decisions now, and each becomes a crate when a game needs it.
+
+| System               | Crate (later)      | What the foundation already provides                                                      |
+|----------------------|--------------------|--------------------------------------------------------------------------------------------|
+| Animation            | `oxel-anim`        | Keyframe and skeleton formats (9.6), pose slot in `Instance`, animation LOD (7.9).          |
+| Terrain              | `oxel-terrain`     | Chunk streaming, f64 positions, seeded generators.                                          |
+| Audio                | `oxel-audio`       | Simulation emits sound events in snapshots; audio never feeds back.                         |
+| AI and navmesh       | `oxel-ai`          | Deterministic tick, RNG streams, static collision geometry.                                 |
+| Vehicles             | `oxel-vehicle`     | Rapier f64 (it has a ray-cast vehicle controller), fixed tick.                              |
+| Planets and space    | `oxel-planet`      | Realms (separate coordinate spaces), f64, camera-relative rendering, chunk streaming.       |
+| Networking           | `oxel-net`         | Simulation/render split, snapshots as plain data, input frames per tick (lockstep or server). |
+| Debug text overlay   | in `oxel-render`   | Display-resolution present pass.                                                            |
+
+## 6. Crate choices
+
+Versions were checked against crates.io on 2026-11-07. Each one is the latest stable release unless the notes say otherwise.
+
+| Crate          | Version  | Used in               | Reason and notes                                                                                                                                                                                                                                                               |
+|----------------|----------|-----------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| wgpu           | 30.0.1   | render                | Vulkan rendering. Default features off; enable `std`, `vulkan`, `wgsl`, `parking_lot`. Add `dx12` with Windows support. MSRV 1.87.                                                                                                                                                  |
+| winit          | 0.30.13  | app                   | Windowing and input. wgpu 30's own examples use `winit 0.30.8`, and 0.30.13 (2026-03) is the latest stable release in that series. 0.31 is still in beta (0.31.0-beta.4), so it's not used.                                                                                         |
+| glam           | 0.33.12  | all                   | Math. 0.34.3 is newer, but wgpu 30's examples and rapier 0.36 (through glamx 0.3) both use 0.33. Staying on 0.33 keeps one glam in the tree and lets physics types pass through unconverted. Features: `libm` (forces libm for transcendental functions, which keeps results the same across platforms), `serde`. Move to 0.34 when rapier does. |
+| bytemuck       | 1.25.2   | render                | GPU buffer data, `derive` feature.                                                                                                                                                                                                                                                  |
+| png            | 0.18.1   | render, app, tool     | Screenshots, goldens, previews.                                                                                                                                                                                                                                                     |
+| hecs           | 0.11.2   | core                  | ECS. Small (4 dependencies), maintained (release 2026-10), archetype storage, no scheduler, deterministic iteration. Default features only; no derive macros. Alternatives: `bevy_ecs` standalone (heavier, scheduler and macros), legion (unmaintained), a hand-written store (later, only if hecs limits us). |
+| rapier3d-f64   | 0.36.1   | physics               | Physics with f64 positions to match the world. `enhanced-determinism` makes it cross-platform deterministic (libm, no SIMD reordering). It has a kinematic character controller and a ray-cast vehicle controller. Pulls about 62 crates (nalgebra, parry, simba). Alternative: a hand-written collide-and-slide; cheaper now, but it would be replaced once dynamic bodies arrive. |
+| ron            | 0.12.3   | asset                 | All asset text formats. RON has enums, tuples, raw strings and `Option`, which suit primitive and operation trees better than TOML, and serde gives line and column errors.                                                                                                          |
+| serde          | 1.0.229  | asset, core           | `derive` feature.                                                                                                                                                                                                                                                                   |
+| clap           | 4.6.7    | app, tool             | CLI, derive.                                                                                                                                                                                                                                                                        |
+| anyhow         | 1.0.104  | binaries, app         | Errors with context in binaries.                                                                                                                                                                                                                                                    |
+| thiserror      | 2.0.21   | library crates        | Error enums.                                                                                                                                                                                                                                                                        |
+| log            | 0.4.35   | all                   | Logging facade.                                                                                                                                                                                                                                                                     |
+| env_logger     | 0.11.11  | binaries              | stderr, `RUST_LOG`.                                                                                                                                                                                                                                                                 |
+| libm           | 0.2.16   | core                  | f64 transcendental functions for simulation code, the same on every platform.                                                                                                                                                                                                       |
+| tempfile       | 3.27.0   | dev                   | Temporary directories in tests.                                                                                                                                                                                                                                                     |
+
+Not used, and why:
+
+* **pollster:** wgpu's futures on native backends need only a trivial executor. About 15 lines with `std::task::Wake` and thread parking cover adapter requests and buffer maps.
+* **toml:** nothing in the first milestone has a config file. It's added if game settings need one.
+* **kira 0.12.6 (audio, deferred):** maintained (release 2026-10), but it depends on cpal, which links ALSA through `alsa-sys`. That needs ALSA development headers and pkg-config at build time, which conflicts with the pure-Rust rule. This is decided when audio is needed. Options then: accept `alsa-sys` as a named exception, or find a pure-Rust PipeWire or PulseAudio client.
+* **gltf 1.4.1 (deferred):** the last release was 2024-05. It's only needed for importing CC0 reference models into the text format, as an optional `oxel-tool` feature. That's low risk, because it's read-only and never in a game binary.
+* **image:** the `png` crate covers every image need.
+* **rand:** see 5.3.
+
+Own implementations: PCG32, OKLab conversion and palette quantization, value and gradient noise for generators, the input script compiler, and the crawl metric.
+
+## 7. Rendering pipeline
+
+All passes render into fixed-size internal targets, except the final present.
+
+### 7.1 Targets
+
+| Target          | Format            | Size                      | Purpose                                                             |
+|-----------------|-------------------|---------------------------|---------------------------------------------------------------------|
+| `canvas_lit`    | Rgba16Float       | canvas (internal + margin) | Lit colour (rgb) and fog factor (a)                                 |
+| `canvas_depth`  | Depth32Float      | canvas                    | Depth test                                                          |
+| `canvas_color`  | Rgba8UnormSrgb    | canvas                    | Final palette-mapped, fogged canvas                                 |
+| `debug_prefog`  | Rgba8UnormSrgb    | canvas                    | Palette-mapped colour before fog (crawl metric, `--crawl` only)     |
+| `debug_dist`    | R32Float          | canvas                    | View distance in metres (crawl metric)                              |
+| `debug_mask`    | R8Uint            | canvas                    | Bit 0: static geometry; bit 1: viewmodel                            |
+| `shadow_maps`   | R32Float array    | 256x256, 6 layers per light (4 lights) | Distance from each shadowed light to the nearest caster  |
+| output          | swapchain or offscreen | display or capture   | Present                                                             |
+
+The canvas is larger than the internal resolution by a margin, sized by the stabilizer (section 8). Its default is 24 pixels on each side, about 1.5 times the pixel count of 320x180.
+
+### 7.2 Stage 1: extract and interpolate (CPU)
+
+Interpolate prev/curr snapshots at alpha. Compute every instance transform relative to the camera in f64, and convert it to f32.
+
+### 7.3 Stage 2: stabilize the camera (CPU)
+
+Choose the anchor orientation and the canvas window, and compute the display transform (section 8). This is a pure function of the interpolated camera and the previous anchor, so it's unit-tested without a GPU.
+
+### 7.4 Stage 3: cull and select LODs (CPU)
+
+Cull per chunk and per instance against the canvas frustum. Select mesh LODs by projected size in canvas pixels, with 15% hysteresis. Select an animation sample rate by distance (7.9). Instances smaller than the cull size (default 1 pixel) are skipped.
+
+### 7.5 Stage 4: shadow maps (GPU)
+
+* Six faces per shadowed point light (up to four lights), 256x256 each, stored as layers of an R32Float 2D array holding the distance from the light to the nearest caster. The world shader picks the face and projects with the same view matrices the faces were rendered with, so no cube-map conventions are involved. Casters draw both sides and use full detail, so cached maps don't depend on the camera.
+* Cached: a light's faces are redrawn only when the light or a shadow-casting instance in its reach changes (a signature over their keys and transforms). Wall torches cost nothing after the first frame.
+* Light positions, for lighting and shadows alike, snap to a 1/16 m grid, so a light that moves slightly (a carried torch bobbing) doesn't make its light and shadows creep. A light keeps its grid point until it's three quarters of a cell away, so jitter across a grid line doesn't flip it back and forth.
+* Hard shadows: one distance comparison, no PCF. The bias is a texel and a half, divided by how directly the light faces the surface (at least 0.15), so grazing light near walls and floors doesn't produce acne. Cutout and dithered texels, and faded instances, are cut out of the shadow maps too.
+
+### 7.6 Stage 5: world pass (GPU, forward)
+
+Draws opaque and cutout geometry front to back into `canvas_lit`, with the canvas projection from stage 2. Per fragment:
+
+1. **Texture LOD.** Compute the mip level from UV derivatives (WGSL has no `textureQueryLod`), and sample with `textureSampleLevel` at that integer level, point-sampled. Mip chains are built on the CPU and re-quantized to the texture's palette, so distant surfaces become flat palette colours instead of noise.
+2. **Texel snapping.** Snap the texel coordinate to the texel centre of the chosen mip, and move the world position to match: `P_c = P + T * (u_c - u) + B * (v_c - v)`. Here `T = dP/du` and `B = dP/dv` are per-face vertex attributes. They are known exactly, because the mesh builder generates the UV mapping, so no derivatives are needed. Lighting, shadows and fog are all evaluated at `P_c`, so they're constant across each texel and can't crawl inside it.
+3. **Toon lighting.** For each light, use a windowed falloff `a = saturate(1 - (d/r)^2)^2` times `max(N.L, 0)`. Round the result to the nearest of `bands` lit levels (`k / bands`, default 4) or unlit, with an optional texel-space ordered dither between adjacent bands. Ambient comes from the area's ambient colour plus an optional fill direction, so form survives in dark areas.
+4. **Shadows.** One comparison tap at `P_c`, so shadow edges follow the surface texel grid.
+5. **Transparency.** No alpha blending. Cutout uses alpha 0 or 1 from the texture. Partial coverage (`Dither(level)`, LOD cross-fades, foliage) uses a 4x4 Bayer threshold indexed by texel coordinates, so the pattern sticks to the surface and doesn't swim like screen-space dither.
+6. **Fog factor.** Linear distance fog between `start` and `end`, quantized to `steps` levels with texel-space dither, written to alpha.
+7. **Emissive** materials skip lighting.
+
+Draw order and instance batching are sorted by (pipeline, material, depth bucket) for a stable, deterministic draw order.
+
+### 7.7 Stage 6: viewmodel pass (GPU)
+
+Clears depth and draws camera-attached instances into the same canvas, with the true camera orientation and its own FOV. The draw is mapped into canvas pixels through the inverse display transform, so it lands camera-locked on screen while sharing the world's pixel grid. Lighting uses the same lights and toon bands.
+
+### 7.8 Stage 7: palette and fog (GPU, canvas resolution)
+
+* `rgb` is clamped to [0, 1] and mapped through a 32x32x32 palette LUT (3D texture, `textureLoad`, no filtering), indexed by the top five bits of each 8-bit sRGB channel. The LUT is generated on the CPU from the scene's palette by nearest colour in OKLab, with hue and saturation weighted twice as much as lightness, so lit colours move along their own colour family. Palette colours must fall in different LUT cells. A palette may also declare ramps for a later ramp-aware LUT; they aren't used yet.
+* Fog is blended after the LUT, in full colour, as the brief allows: `out = mix(lut(rgb), fog_color, fog)`.
+* The pass also writes the pre-fog colour to `debug_prefog`, which the crawl metric reads.
+
+### 7.9 LOD
+
+* **Meshes.** Models declare LOD levels (9.5). Most are generated automatically by reducing `sides` on cylinders, lathes and spheres. A level is chosen by the projected diameter, in canvas pixels, of the model's bounding sphere (centred on its bounding box), with 15% hysteresis when growing back to a finer level.
+* **Textures.** Point-sampled, palette-quantized mips (7.6).
+* **Animation frame rate.** Distance bands sample animation at 60, 20, 10 and 5 Hz. The sample tick is `floor(tick / step) * step`, so stepped animation is deterministic and identical between runs. Close objects get more frames, and far objects step like sprites.
+* **Culling.** Objects below 1 pixel are skipped.
+
+### 7.10 Stage 8: present (GPU, display resolution)
+
+* Integer factor `k = max(1, min(W / w, H / h))`, letterboxed and centred.
+* Each display pixel is mapped through the display transform (section 8) to canvas coordinates and point-sampled. When the camera sits exactly on its anchor, this is an exact integer upscale.
+* Upscale filter: `nearest` by default. `sharp` is an option for the prototype to compare: point sampling with a one-display-pixel area blend on canvas pixel borders, which removes uneven pixel widths while the canvas grid is sliding.
+* Headless capture saves the canvas cropped to the internal resolution by default, since that's the canonical image goldens use. With `--display WxH`, it also saves the presented image.
+
+## 8. Pixel stability under a perspective camera
+
+This is the biggest risk in the project, so it gets its own section, a prototype gate in the first milestone, and a metric.
+
+### 8.1 The problem
+
+At 320x180 with a 60 degree vertical FOV, one pixel at the screen centre covers about 0.37 degrees. When a low-resolution perspective camera turns, every surface's projection moves by a non-integer number of pixels. Point sampling and rasterization then pick a slightly different set of texels and edge pixels each frame. Stair steps reshape, thin features blink, and textures appear to swim. That's pixel crawl.
+
+An orthographic camera avoids it by moving in whole-pixel steps (and shifting the upscaled image by the sub-pixel remainder), because an orthographic shift moves every depth by the same screen distance. A perspective rotation isn't a translation of the image: at the edge of a 90 degree horizontal view, content moves about twice as far as at the centre. So no screen-space shift can make a turning perspective view rigid across the whole screen.
+
+### 8.2 Known approaches
+
+| Approach                                                                 | Rotation | Translation | Cost and problems                                                                                                     |
+|--------------------------------------------------------------------------|----------|-------------|-----------------------------------------------------------------------------------------------------------------------|
+| Orthographic snap plus sub-pixel display offset (t3ssel8r; ProPixelizer, UPixelator) | n/a (orthographic only) | Exact | Doesn't apply to perspective.                                                                 |
+| Naive low-resolution perspective                                         | Crawls   | Crawls      | The baseline.                                                                                                         |
+| Surface-stable shading: texel-snapped lighting, texel-space dither, point-sampled mips, LOD | Partial | Partial | Removes shading crawl and distance noise. Leaves edge and texel-boundary crawl. Needed in every approach.          |
+| Texel marching (tesseractcat, "Shadowglass 3D pixel-art style"): low-resolution cubemaps from fixed origins, screen-space ray march through a depth cubemap to reproject | Stable (cube is world-aligned) | Mostly stable between re-renders | Disocclusion holes, a guessed depth thickness, edge shimmer from the fallback cube, about 36 face renders per frame unoptimized. |
+| Texel splatting (Ebert, arXiv 2603.14587, 2026): cubemap at a grid-snapped probe origin, each texel splatted as a world-space quad, Bayer cross-fade between probes | Stable | Stable within a probe cell | Disocclusion is the main open problem; animated geometry and LOD are listed as future work. Under 4 ms on an RTX 4090 at 384² per face. Cube texels vary in angular size by up to 2x across a face, so apparent pixel size changes with view direction. |
+
+What Shadowglass itself does isn't published. Its developer describes it as a stable perspective camera achieved by several techniques together, with point filtering and LUTs only the surface layer. Both cubemap methods come from people reproducing that look. Their key insight is that a pixel grid anchored to world directions, rather than to the screen, doesn't move when the camera rotates.
+
+### 8.3 Proposal: the anchored canvas
+
+Oxel keeps the cubemap methods' key insight but drops the cube. It rasterizes onto a single image plane anchored to a world orientation near the view direction, and re-anchors in discrete steps.
+
+1. **Anchor.** The anchor is an orientation `A` (yaw, pitch, roll) taken from a fixed lattice with step `q` (default 2 degrees), and it defines an image plane at focal distance `f = (h/2) / tan(vfov/2)` canvas pixels. Canvas pixel `(i, j)` on that plane always shows the same world direction, as long as the anchor doesn't change.
+2. **Window.** The canvas window is centred on the anchor's axis and stays fixed while the anchor holds. Its margins are measured numerically so that every view the thresholds accept fits inside it. The world pass renders that window with an off-axis projection, orientation `A` and the camera's true position. Because the window doesn't move, the rasterizing projection is bit-identical between frames of one anchor. A window that followed the view in whole pixels would change the projection's offset, and the rasterizer's sub-pixel snapping turns those rounding differences into whole flipped columns along vertical edges (measured in the prototype: 0.45% of pixels per frame). Internal resolutions must be even, so the screen centre falls on a canvas pixel corner and the display transform at rest is an exact whole-pixel upscale.
+3. **Display transform.** The homography `H = K_screen * R_camera * A^-1 * K_canvas^-1` maps canvas pixels to screen pixels. The present pass inverts it per display pixel. Geometry on screen is exactly what the true camera sees, while the pixels themselves are canvas pixels.
+4. **Re-anchoring.** When the angle between the camera's forward vector and the anchor's exceeds `theta` (default 3 degrees), or the twist about the view direction exceeds `phi` (default 3 degrees), or the view no longer fits the window, the anchor moves to the camera orientation snapped to the lattice (or to the camera itself if the snapped orientation is already outside the thresholds). Snapping to a lattice means returning to an orientation brings back the same anchor and the same image, and the threshold gap is the hysteresis.
+
+What it gives:
+
+* **Turning within a cell is crawl-free by construction.** For pure rotation, the anchor and camera position are unchanged, the window moves by whole pixels on a fixed plane, and every canvas pixel keeps its world direction. The rasterized content is identical, apart from floating-point ties, which the metric measures. On screen, the pixels slide smoothly with the world, the way t3ssel8r's offset slides an orthographic image, but for perspective and for all three rotation axes, roll included.
+* **Uniform pixels where you look.** Because the anchor stays within a few degrees of the view direction, canvas pixels near the screen centre are within about 1% of square. The distortion grows toward the edges, to roughly `1 +/- 2*theta` in pixel scale (about 10% at theta = 3 degrees), and resets on every re-anchor. Cubemaps instead vary up to 2x with view direction.
+* **Exact integer upscale at rest.** When the camera sits on a lattice orientation, `H` is a pure integer scale.
+* **Everything else works unchanged.** It's an ordinary forward rasterizer into one target, so dynamic and animated objects, viewmodels, mesh and animation LOD, and shadows need no special handling. Its cost is one canvas about 1.5 times the size of 320x180.
+* **Moving objects share the grid.** Objects render into the same canvas, so they move over the world's pixel grid, not the screen's.
+
+What it costs:
+
+* **A re-anchor is a pop.** Every canvas pixel is re-rasterized from a direction a few degrees away, so that frame crawls like the naive renderer, and edge pixels change shape. Turning slowly at one centre pixel per frame re-anchors about every 8 frames, and fine aiming much less often. That's measured, not assumed. Mitigations for the prototype to try:
+  * a larger `theta` (fewer pops, more edge distortion)
+  * opportunistic re-anchoring once past `theta/2` on frames that already carry large motion (fast turns, steps), which masks the pop
+  * a 2 to 4 frame dithered cross-fade, as texel splatting does
+* **A third-person orbit is only partly stabilized.** Orbiting moves the eye, so the translation part behaves as described next. The rotation part, which dominates for distant geometry, is still stabilized.
+* **Translation is not stabilized.** The canvas is re-rasterized every frame from the true eye position. Parallax under perspective has no global snap, so edges and texel boundaries step as in any low-resolution renderer. Surface-stable shading (7.6) removes the shading and aliasing part. The rest is what the metric's translation paths measure. If it is unacceptable, the follow-up is texel splatting's translation idea: render from a grid-snapped eye and reproject. It's a known design with known disocclusion costs, and it fits on top of the anchored canvas.
+* **Strict integer upscaling holds only at rest.** While the camera is off-anchor, canvas pixels are shown through a slight projective warp: the pixels slide and, at the edges, stretch by a few percent. That's the price of world-locked pixels under perspective rotation. With `nearest`, pixel widths can differ by one display pixel during motion, and the `sharp` filter removes that.
+
+The stabilizer can be switched off (`--stabilize off`). The canvas then equals the screen, and the result is the naive baseline that every measurement compares against.
+
+### 8.4 Pixel-crawl metric
+
+Measured on the canvas pixels, since they're the unit the viewer perceives. Static geometry and static lights only. The metric runs with flicker and animated lights off.
+
+For each frame pair (t-1, t) and each canvas pixel p in frame t with the static bit set:
+
+1. Reconstruct the world point `X` from p, the view distance `D_t(p)` and the frame's exact projection (anchor, window, eye), all reported in `FrameInfo`.
+2. Project `X` into frame t-1's canvas to get `q`. If `q` is off the previous screen, or any of the four pixels around `q` is outside the previous canvas, or the pixel containing `q` doesn't show a static surface within 2% of `|X - eye_{t-1}|`, then p is newly visible (disoccluded, or at the edge of the view) and isn't counted. Requiring the very pixel the point came from keeps occlusion changes (a silhouette sliding over the background) out of the count.
+3. **Crawl:** p counts as crawl if its pre-fog colour differs from the pre-fog colour at `round(q)` in frame t-1. This is strict: it's zero exactly when the motion moved content rigidly by whole pixels, as an orthographic snap does.
+4. **Shimmer:** p counts as shimmer if its colour matches none of the four pixels around `q`. This tolerant measure ignores sub-pixel edge stepping and catches aliasing, flicker and unstable shading, which look worst.
+
+Reported per frame and summarized per path: considered pixels, crawl %, shimmer %, re-anchor count, and frames with any change. The pre-fog image is used because fog depends on camera distance by design. The numbers come from images read back to the CPU and are computed in Rust, so they're deterministic for a given driver.
+
+A secondary display-level metric repeats the comparison at display resolution, with `sharp` and `nearest` presentation, to quantify pixel-width shimmer from the present pass.
+
+### 8.5 Camera paths
+
+Input scripts on a dedicated test scene, "crawl hall": textured walls, a floor, pillars, a sloped roof, and geometry from 1 m to 120 m away, with one static shadowed light.
+
+| Path          | Motion                                                     |
+|---------------|------------------------------------------------------------|
+| `idle`        | No input for 120 ticks.                                    |
+| `yaw-slow`    | Yaw at 0.05 degrees per tick (sub-pixel per frame), 600 ticks. |
+| `yaw-medium`  | Yaw at 0.4 degrees per tick (about 1 pixel per frame).    |
+| `yaw-fast`    | Yaw at 3 degrees per tick.                                 |
+| `pitch`       | Pitch sweep from -45 to +45 degrees at 0.3 degrees per tick. |
+| `yaw-pitched` | Yaw at 0.4 degrees per tick while pitched down 40 degrees. |
+| `roll`        | Roll from -15 to +15 degrees and back.                     |
+| `strafe`      | Strafe at 1 m/s past a wall 2 m away.                      |
+| `walk`        | Walk forward at 4 m/s.                                     |
+| `orbit-slow`  | Third-person orbit at 0.1 degrees per tick, 3 m boom.      |
+| `orbit-medium`| Third-person orbit at 0.4 degrees per tick, 3 m boom.      |
+| `orbit-tight` | Orbit in a 2 m corridor, so the boom shortens against walls. |
+| `play`        | Recorded mixed walking and looking, 1200 ticks.            |
+
+### 8.6 Targets
+
+Set from the prototype's measurements (`docs/stability.md`), approved 2026-11-07. Two baselines appear: `raw` is the naive renderer without surface-stable shading, and `surface` is the naive renderer with it. Canvas percentages are of static pixels visible in both frames. "At 3x" means the display-level metric with point-sampled presentation.
+
+| Measure                                                              | Target                                                        | Measured (anchored, 3 degrees) |
+|----------------------------------------------------------------------|---------------------------------------------------------------|--------------------------------|
+| `idle`: changed pixels                                               | 0                                                             | 0                              |
+| Rotation paths, frames without a re-anchor: crawl                    | 0                                                             | 0                              |
+| Rotation paths overall (`yaw-*`, `pitch`, `yaw-pitched`, `roll`): crawl | at most 15% of `raw`; at most 1.6%                         | 8.3% of raw; 1.32%             |
+| Rotation paths overall: shimmer                                      | at most 10% of `raw`; at most 0.16%                           | 3.2% of raw; 0.128%            |
+| Translation paths (`strafe`, `walk`): crawl and shimmer              | no worse than `surface` on the canvas; shimmer at most 0.75%  | 9.48% / 0.70% (surface 9.54% / 0.71%) |
+| Translation, at 3x                                                   | within 10% of `surface`                                       | walk shimmer 9.18% (surface 8.49%) |
+| Orbit paths (`orbit-*`): crawl and shimmer                           | no worse than `surface`; shimmer at most 0.5%                 | 7.75% / 0.48% (surface 9.53% / 0.62%) |
+
+The absolute bounds are regression guards with room for driver differences. CI runs the paths on lavapipe and fails on any miss (`crates/oxel-tool/tests/crawl.rs`). Translation is not stabilized beyond surface-stable shading. If the game shows visible swimming while walking, the next levers are distance-based mip selection with hysteresis, then texel splatting's snapped-eye reprojection.
+
+### 8.7 Prototype plan (milestone M1, step 4)
+
+1. Build the crawl hall from engine test primitives: boxes with a checker texture and a stone texture at 16 texels per metre. No asset formats are needed yet.
+2. Implement the metric and the paths, and measure the naive baseline with and without surface-stable shading.
+3. Implement the anchored canvas and the display transform, then measure.
+4. Sweep `theta` over 2, 3, 5 and 8 degrees, `nearest` versus `sharp`, and the three re-anchor mitigations. Look at frame sequences, captured at display resolution as contact sheets, for each variant.
+5. Write the results into `docs/stability.md` (numbers, chosen defaults, sample frames) and stop for approval before building further on it.
+
+If the anchored canvas misses its targets or looks wrong, the fallback is the naive renderer plus surface-stable shading, with texel splatting evaluated as a separate prototype. That decision changes this spec, so it's brought back first.
+
+## 9. Data formats
+
+All formats are RON. Every struct has `#[serde(deny_unknown_fields)]`, so a typo is an error, and optional fields have documented defaults. Names refer to other assets by path stem within their kind: `"slate"` in a material's `texture` means `assets/texture/slate.ron`.
+
+### 9.1 Palette (`assets/palette/*.ron`)
+
+```ron
+Palette(
+    colors: [
+        ("void",    "#0a0c12"),
+        ("slate_0", "#1c212c"),
+        ("slate_1", "#2c3442"),
+        ("slate_2", "#435064"),
+        ("slate_3", "#64748a"),
+        ("oak_0",   "#2f2a10"),
+        ("oak_1",   "#5c4a22"),
+        ("oak_2",   "#8a6c34"),
+        ("brass_1", "#7a5a22"),
+        ("brass_2", "#c49a44"),
+        ("glow_0",  "#f0b45a"),
+        ("glow_1",  "#ffe2a0"),
+    ],
+    // Optional: lit colours are pulled along these ramps by the LUT.
+    ramps: [
+        ["void", "slate_0", "slate_1", "slate_2", "slate_3"],
+        ["void", "oak_0", "oak_1", "oak_2"],
+        ["brass_1", "brass_2", "glow_0", "glow_1"],
+    ],
+)
+```
+
+At most 256 colours. Order is preserved, and names are unique.
+
+### 9.2 Texture (`assets/texture/*.ron`)
+
+```ron
+Texture(
+    palette: "demo",
+    keys: [('#', "slate_0"), ('.', "slate_1"), ('o', "slate_2"), ('+', "slate_3")],
+    transparent: None,          // or Some('-')
+    rows: r#"
+        ################
+        #oo.ooo+#oo+oooo
+        #o.ooooo#ooo.o.o
+        #.......#.......
+        ################
+        ooo#oo+ooo.#ooo+
+        o.o#ooooo.o#o.oo
+        ...#.......#....
+        ################
+        #oo+oo.o#o.ooooo
+        #ooooooo#ooo+o.o
+        #.......#.......
+        ################
+        o+o.#ooooo.o#ooo
+        oooo#.oo+ooo#o.o
+        ....#.......#...
+    "#,
+)
+```
+
+One character per texel. Leading and trailing whitespace on each row is ignored, and rows must be equal length. Width and height are each 8, 16 or 32. Textures are stored in a 32x32 texture array, tiled to fill each layer: texture coordinates repeat anyway, so a layer shows exactly its texture, and the layer's mip `k` is the texture's own mip `k`. A key may not be whitespace, since rows are trimmed.
+
+### 9.3 Material (`assets/material/*.ron`)
+
+```ron
+Material(
+    texture: "slate",
+    texel_density: 16,          // texels per metre; default 16
+    alpha: Opaque,              // Opaque | Cutout | Dither(level: 8)   (level out of 16)
+    emissive: false,
+    double_sided: false,
+)
+```
+
+### 9.4 Transforms (shared)
+
+```ron
+(pos: (0.0, 1.5, 0.0), rot: (90.0, 0.0, 0.0), scale: (1.0, 1.0, 1.0))
+```
+
+`rot` is (yaw, pitch, roll) in degrees. Every field defaults (zero position, no rotation, unit scale), so `()` is the identity.
+
+### 9.5 Model (`assets/model/*.ron`)
+
+A model is a list of named parts. Each part is a primitive or an operation on earlier parts, with materials assigned per named face. UVs are generated per face by projecting onto the face plane at the material's texel density, so every surface has the same texel size in metres and exact `T`/`B` vectors for texel snapping.
+
+```ron
+// A lamp on a post, with a brass ring array and levels of detail.
+Model(
+    parts: [
+        (
+            name: "foot",
+            shape: Cylinder(radius: 0.2, height: 0.08, sides: 8),
+            material: { "*": "brass" },
+            at: (pos: (0.0, 0.04, 0.0)),
+        ),
+        (
+            name: "pole",
+            shape: Lathe(profile: [(0.05, 0.0), (0.04, 0.2), (0.035, 1.7)], sides: 6),
+            material: { "side": "brass", "top": "brass" },
+            at: (pos: (0.0, 0.08, 0.0)),
+        ),
+        (
+            name: "bracket",
+            shape: Extrude(outline: [(0.0, 0.0), (0.14, 0.0), (0.14, 0.03), (0.03, 0.03), (0.03, 0.1), (0.0, 0.1)], depth: 0.02),
+            material: { "front": "brass", "*": "oak" },
+            at: (pos: (0.0, 1.7, 0.0), rot: (-90.0, 0.0, 0.0)),
+        ),
+        (
+            name: "glass",
+            shape: Box(size: (0.12, 0.16, 0.12)),
+            material: { "*": "glow" },
+            at: (pos: (0.0, 1.86, 0.0)),
+        ),
+        (
+            name: "rings",
+            shape: Array(part: "ring", count: 3, step: (0.0, 0.5, 0.0)),
+            at: (pos: (0.0, 0.5, 0.0)),
+        ),
+        (
+            name: "ring",
+            shape: Cylinder(radius: 0.05, height: 0.02, sides: 6),
+            material: { "*": "brass" },
+            hidden: true,               // used only by Array
+        ),
+    ],
+    lod: [
+        (below_px: 40, sides: 0.5),     // halve `sides` on round shapes
+        (below_px: 10, drop: ["rings", "bracket"]),
+        (below_px: 1, cull: true),
+    ],
+)
+```
+
+First-milestone primitives:
+
+| Shape                                   | Faces                                  |
+|-----------------------------------------|----------------------------------------|
+| `Box(size)`                             | `+x -x +y -y +z -z`, aliases `top bottom sides` |
+| `Cylinder(radius, height, sides)`       | `side top bottom`                      |
+| `Cone(radius, height, sides)`           | `side bottom`                          |
+| `Sphere(radius, sides, rings)`          | `side`                                 |
+| `Lathe(profile, sides)`                 | `side top bottom`: profile segments facing more up than sideways are `top`, more down are `bottom`; ends with a nonzero radius are capped as `top` and `bottom`. The profile runs bottom to top around the outside. |
+| `Extrude(outline, depth)`               | `front back edge`                      |
+| `Wedge(size)`                           | `slope back bottom sides`              |
+
+First-milestone operations: `Mirror(part, axis)`, `Array(part, count, step)`, and transforms on every part. `"*"` is the fallback face name. A material key that matches no face the shape produces is an error. CSG booleans and bevels are deferred until a model needs them. Seeded generators are shapes too: `Rock(seed, size, detail)` produces a low-poly sphere with seeded jitter, the same rock at every level of detail.
+
+Texture coordinates are an isometric projection onto each face's own plane at the material's texel density, taken after the part's transform, so texels keep their size on tilted, scaled and round faces; round sides wrap the texture around without seams between columns. Materials with `double_sided` get a back-facing copy of each face.
+
+### 9.6 Skeleton, rig and animation (`assets/skeleton`, `assets/rig`, `assets/anim`; milestone M2)
+
+```ron
+Skeleton(
+    bones: [
+        (name: "root"),
+        (name: "hips",    parent: "root",  at: (pos: (0.0, 0.95, 0.0))),
+        (name: "chest",   parent: "hips",  at: (pos: (0.0, 0.25, 0.0))),
+        (name: "head",    parent: "chest", at: (pos: (0.0, 0.32, 0.0))),
+        (name: "arm_r",   parent: "chest", at: (pos: (-0.2, 0.22, 0.0))),
+        (name: "fore_r",  parent: "arm_r", at: (pos: (0.0, -0.28, 0.0))),
+    ],
+)
+```
+
+```ron
+// PS1-style rigid segments: each bone carries one model part, no skinning.
+Rig(
+    skeleton: "humanoid",
+    parts: [
+        ("chest", "figure_chest"),
+        ("head",  "figure_head"),
+        ("arm_r", "figure_upper_arm"),
+        ("fore_r","figure_forearm"),
+    ],
+)
+```
+
+```ron
+Anim(
+    skeleton: "humanoid",
+    length: 48,                         // ticks
+    looped: true,
+    interp: Linear,                     // Linear | Step
+    tracks: [
+        (bone: "arm_r", rot: [(0, (0.0, 20.0, 0.0)), (24, (0.0, -20.0, 0.0)), (48, (0.0, 20.0, 0.0))]),
+        (bone: "hips",  pos: [(0, (0.0, 0.95, 0.0)), (12, (0.0, 0.93, 0.0)), (24, (0.0, 0.95, 0.0))]),
+    ],
+)
+```
+
+Keyframe times are integer ticks. Procedural motion (sway, flicker, bob) is ordinary Rust in the game, driven by tick and seed.
+
+### 9.7 Scene (`assets/scene/*.ron`, one chunk each)
+
+```ron
+Scene(
+    chunk: (0, 0, 0),
+    palette: "demo",
+    environment: (
+        ambient: ("#5a6478", 1.6),
+        fog: Some((color: "#141a24", start: 9.0, end: 30.0, steps: 8)),
+        bands: 4,
+    ),
+    spawn: (pos: (10.0, 0.0, 18.5), rot: (0.0, 0.0, 0.0)),
+    brushes: [
+        // Level geometry; also static colliders. Brushes are model parts named
+        // `brush<index>` unless given a `name` (needed only for Mirror and Array).
+        (shape: Box(size: (12.0, 0.2, 16.0)), at: (pos: (10.0, -0.1, 12.0)),
+         material: { "top": "tiles", "*": "slate" }),
+        (shape: Box(size: (0.4, 3.0, 16.8)), at: (pos: (3.8, 1.5, 12.0)),
+         material: { "*": "slate" }),
+    ],
+    props: [
+        (model: "lamp_post", at: (pos: (8.0, 0.2, 5.5))),
+        (model: "barrel",    at: (pos: (14.2, 0.0, 19.3), rot: (40.0, 0.0, 0.0))),
+        (model: "boulder",   at: (pos: (15.1, 0.0, 4.8)), generator_seed: Some(6)),
+    ],
+    lights: [
+        (pos: (8.0, 2.3, 5.5), color: "#ffc27a", intensity: 1.6, radius: 11.0,
+         shadows: true, flicker: Some((hz: 6, depth: 0.12, seed: 3))),
+    ],
+)
+```
+
+Positions are chunk-local metres, rotations (yaw, pitch, roll) in degrees. Props are static unless the game spawns them as entities, and their scale must be uniform. A scene's brushes build into one model named `scene/<name>`, placed after the models from files, and its props and brushes are the chunk's colliders. Colours are sRGB hex; ambient and light intensities multiply them in linear light. `flicker` is seeded value noise: the intensity dips by up to `depth`, moving to a new level `hz` times a second. The asset build checks that every reference resolves, every value is in range, and no two scenes fill the same chunk; `SceneChunks` serves them to the game as chunks. A prop's `generator_seed` reseeds the model's seeded shapes (its `Rock` parts), so one rock model gives many rocks: each distinct model and seed builds one variant model, named `<model>#<seed>` and placed after the models from files and before the scene's brushes, and a seed on a model with nothing seeded is an error.
+
+### 9.8 Input script and recording (`*.input.ron`)
+
+```ron
+InputScript(
+    seed: 42,
+    ticks: 600,
+    segments: [
+        (from: 0,   to: 119, hold: [Forward]),
+        (from: 120, to: 299, look: (4, 0)),            // mouse counts per tick
+        (from: 300, to: 300, press: [Use]),
+        (from: 301, to: 599, hold: [Forward, Left], look: (0, -1)),
+    ],
+)
+```
+
+Action names are the game's `Action` variants, checked when the script is compiled. Recordings use the same format, with run-length segments merged automatically.
+
+### 9.9 State dump (`state-NNNNNN.ron`)
+
+```ron
+Dump(
+    tick: 600,
+    seed: 0,
+    rng: (seed: 0, stream: 0, state: 6364136223846793006, inc: 1),
+    resources: {
+        "clock": (hour: 7, minute: 30),
+    },
+    entities: [
+        (key: 2, components: {
+            "Prop": (name: "column", pos: (6.5, 0.0, 8.0), rot: (0.0, 0.0, 0.0, 1.0), scale: 1.0),
+        }),
+        (key: 18, components: {
+            "Lamp": (pos: (12.0, 2.3, 5.5), color: (1.6, 0.8631672, 0.31138855), radius: 11.0, shadows: true,
+                     flicker: Some((hz: 6.0, depth: 0.12, seed: 3))),
+        }),
+    ],
+)
+```
+
+## 10. Asset pipeline and preview tool
+
+### Pipeline
+
+```
+assets/*.ron --(build.rs: oxel_asset::build::compile)--> validated, assets.rs with typed IDs and embedded sources
+                                                          |
+                          startup: AssetSet::build(SOURCES)
+                                                          |
+             meshes (per-face materials, T/B, LODs) + texture array with palette mips + palette LUTs
+                                                          |
+                                         Renderer::new uploads once
+```
+
+* Validation is complete at build time. Runtime building can't fail on valid input, so failures there are bugs (`expect` with the invariant).
+* Mesh building is deterministic, with the same vertex order every time, so mesh-level unit tests compare exact vertex and index counts and bounds.
+* Reference assets: only CC0 sources, only as reference, never copied into `assets/`. Any reference used is noted in the asset file's header comment.
+
+### Preview (`oxel preview`)
+
+Renders any asset to one PNG contact sheet with the real renderer, so its look can be checked.
+
+* **Models:** a turntable of 8 yaw angles at two elevations (10 and 35 degrees), each tile rendered at 96x96 internal pixels with a fixed key light, ambient and the asset's palette LUT. Each tile is integer-upscaled 3x. The tile row also shows LOD levels at their switch distances, a 1 m texel-density grid on the ground, and a label strip (name, triangle count, LOD sizes).
+* **Textures:** the texture at 8x, its mip chain, and a lit cube using it.
+* **Materials:** a lit sphere and a cube.
+* **Scenes:** four fixed overview cameras plus the spawn view.
+* **Animations (M2):** a frame strip at the asset's rate.
+
+Previews are golden-tested too (section 11), so an asset change that alters its look shows up as a reviewable image diff.
+
+## 11. Headless runner and test strategy
+
+### Tiers
+
+| Tier                | What                                                                                                   | Where                          |
+|---------------------|--------------------------------------------------------------------------------------------------------|--------------------------------|
+| Unit                | RNG vectors, input compiler, asset parsing and validation errors, mesh builder, OKLab and LUT, stabilizer math, crawl metric on synthetic images | `#[cfg(test)]` in each crate |
+| Determinism         | Run a script twice in one process and once in a fresh process: dumps must be byte-identical. Committed dump goldens must match exactly. | `games/demo/tests/`, `crates/oxel-core/tests/` |
+| Render golden       | Engine test scenes, game scenes and asset previews rendered on lavapipe and compared to committed PNGs | `crates/oxel-render/tests/`, `crates/oxel-tool/tests/` (previews and crawl), `games/demo/tests/` |
+| Crawl               | Camera paths from 8.5 with the targets from 8.6                                                        | `crates/oxel-render/tests/`    |
+| Windowed smoke      | Open a window, render 60 frames, exit. Local only, since CI has no display.                            | `make run ARGS=...`            |
+
+### Golden images
+
+* Golden tests choose the software adapter explicitly (`AdapterChoice::Software`: device type CPU, driver lavapipe), so they render on lavapipe locally even with the NVIDIA driver present. If lavapipe is missing, they fail with an install hint; they never skip silently.
+* Comparison: a pixel differs when any channel differs by more than 8. Palette output makes differences either zero or large. A test fails when more than 0.1% of pixels differ (configurable per test). On failure, the test writes `actual.png`, `expected.png` and a highlighted `diff.png` to `target/oxel-test-out/<test>/`.
+* `make golden` re-renders every golden on local lavapipe. CI is the reference: when local and CI Mesa versions disagree beyond the tolerance, `make golden-ci RUN=<id>` downloads that CI run's rendered images (`gh run download`), and those are committed.
+* Goldens are 320x180 canvases or preview sheets, a few KB each.
+
+### Determinism rules (enforced)
+
+* `clippy.toml` disallows `std::collections::HashMap` and `HashSet` (use `BTreeMap`/`BTreeSet` or `Vec`), `std::time::Instant::now` and `SystemTime::now`, and the f32/f64 transcendental methods (`sin`, `cos`, `tan`, `atan2`, `exp`, `ln`, `powf`, and so on). Those go through the `libm` crate (re-exported as `oxel_core::libm`). The few legitimate uses in `oxel-app` (frame pacing) carry `#[expect(clippy::disallowed_methods, reason = "...")]`.
+* glam is built with `libm`, and rapier with `enhanced-determinism`.
+* No threads touch simulation state. Chunk loading hands finished data to the tick through the require/resident rule (5.5).
+* Simulation ticks never read wall-clock time, render state or file system state after startup.
+
+## 12. CI
+
+GitHub Actions, `.github/workflows/ci.yml`, on every push and pull request:
+
+```yaml
+name: ci
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v<current>
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
+      - name: Lavapipe
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      - uses: actions/cache@v<current>
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+      - run: make fmt-check
+      - run: make lint
+      - run: make test            # unit, determinism, golden and crawl tests on lavapipe
+      - if: always()
+        uses: actions/upload-artifact@v<current>
+        with:
+          name: oxel-test-out
+          path: target/oxel-test-out/
+```
+
+* Only first-party actions (`actions/*`), pinned to their current major versions when the workflow is written.
+* `target/oxel-test-out/` is always uploaded: the images of every golden that failed (actual, expected, diff, at paths mirroring the goldens) and `crawl.txt`. Goldens that failed only because of Mesa differences are refreshed from it with `make golden-ci`; matching goldens stay as they are, and `make golden` only rewrites goldens that no longer match.
+* `make ci` runs the same three steps locally.
+
+Make targets, on top of the standard set (`all build run test fmt lint clean install uninstall`):
+
+| Target        | Purpose                                                      |
+|---------------|--------------------------------------------------------------|
+| `fmt-check`   | `cargo fmt --all --check`                                    |
+| `ci`          | `fmt-check lint test`                                        |
+| `golden`      | Re-render all goldens on local lavapipe                      |
+| `golden-ci`   | Fetch goldens from a CI run (`RUN=<id>`)                     |
+| `crawl`       | Run all camera paths and print the crawl table               |
+| `crawl-tour`  | Crawl along the demo's tour, anchored and naive, and print `oxel crawl --report` |
+| `profile`     | Stage timings along the demo's tour on the best adapter, presenting at 2560x1440 |
+| `preview`     | `oxel preview` for `ASSET=...`, written to `target/preview/` |
+
+`install` installs the demo binary (`APP = oxel-demo` in `config.mk`) and the `oxel` tool.
+
+Local prerequisite: lavapipe (Arch package `vulkan-swrast`) must be installed on the development machine for golden tests.
+
+## 13. Milestones
+
+Milestones are named M1, M2 and so on. Versions follow the project's semver policy independently: each completed feature bumps the minor version, starting from 0.1.0. Each milestone ends with a git tag.
+
+### M1: first walk
+
+Walk through a small hand-authored area of the game in first or third person at 320x180, with stable pixels while turning, one shadowed torch, a palette LUT and fog, and a few text-authored props, all reproducible headless in CI.
+
+| Step | Deliverable                                                                                                       | Done when                                                                                       |
+|------|-------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------|
+| 1    | Workspace scaffold: crates, Makefile, `config.mk`, `clippy.toml`, README, LICENSE, CI with fmt, clippy and tests | CI is green on an empty test suite with lavapipe installed                                     |
+| 2    | Headless simulation: tick loop, `Sim`, hecs world, PCG32, input scripts, dumps, chunk interface with one chunk    | A scripted test game produces identical dumps across runs and matches committed dump goldens   |
+| 3    | Headless rendering: `Gpu` with software adapter, canvas targets, one unlit pass, capture, PNG, golden harness, `headless` CLI | A box scene golden passes locally and in CI on lavapipe                                |
+| 4    | **Stability prototype (gate):** crawl hall, metric, camera paths, naive baseline, surface-stable shading, anchored canvas, display transform, parameter sweep, `docs/stability.md` | Targets in 8.6 met or revised with approval                    |
+| 5    | Assets: palette, texture, material, model formats; build-time validation and typed IDs; mesh builder with LODs; texture array with palette mips | Invalid assets fail the build with locations; mesh unit tests pass               |
+| 6    | Preview tool: model, texture and material sheets                                                                  | Preview goldens for the first props pass                                                        |
+| 7    | Lighting: point lights with toon bands, cube shadows, palette LUT, quantized fog, texel-space dither               | Lighting goldens pass; crawl targets still hold with lighting on                                |
+| 8    | A walkable game area: scene format, `oxel-physics` with the character controller, first- and third-person camera rigs with boom collision and a mode toggle, a light with flicker | Scripted walkthroughs in both modes: dump and screenshot goldens pass; neither the player nor the camera passes through walls |
+| 9    | Props and textures for the area, generated rocks, and the player character as rigid segmented parts in a static pose | Preview sheets reviewed; scene goldens updated |
+| 10   | Windowed runtime: winit window, pointer lock, bindings, interpolation, present with display transform, `--record`, `replay` | A recorded windowed session replays headless to the same dump                            |
+| 11   | Wrap-up: crawl report on a game scene, profile on the development machine against section 2, README complete    | Budgets met; tag ready to push on approval                                                      |
+
+Each step goes through the same loop: implement with tests (screenshots where it renders), look at the screenshots, review the diff against this spec, fix, commit.
+
+### Later milestones (outline, to be specified when reached)
+
+* **M2: first fight.** Viewmodel hands and a carried torch, the skeleton, rig and animation formats, animation LOD, the player character animated in third person, one enemy with simple melee, health, and hit queries through physics.
+* **M3: outside.** Terrain chunks from a seeded generator, streaming of many chunks, foliage with dithered cutout, mesh LOD at range, sky and sun with shadows.
+* **M4: life.** NPC AI and navmesh, doors, items and inventory, save and load (serde, atomic write), debug text overlay, audio.
+* **Beyond:** vehicles, networking, planets, Windows support.
+
+## 14. Risks
+
+| Risk                                                                                         | Impact | Mitigation                                                                                                                          |
+|----------------------------------------------------------------------------------------------|--------|-------------------------------------------------------------------------------------------------------------------------------------|
+| Anchored canvas misses crawl targets, or the warp and re-anchor pops look wrong              | High   | Gate in M1 step 4, measured against the naive baseline, with sweeps and visual review. Fallbacks: naive renderer plus surface-stable shading, or a texel-splatting prototype. |
+| Translation crawl remains visible (parallax has no global fix)                               | Medium | Surface-stable shading removes shimmer. Measured separately. Snapped-eye reprojection is a known follow-up.                         |
+| Lavapipe output differs between local Mesa (26.x) and CI Mesa (Ubuntu 24.04)                 | Medium | Tolerance, CI as the golden reference, `make golden-ci`. If drift is frequent, run CI in an Arch container to match local Mesa.     |
+| Lavapipe is too slow for long crawl paths on 4 vCPUs                                         | Low    | 320x180 is tiny. Paths render only the canvas. Budget is 40 ms per frame. Paths can be shortened.                                   |
+| Floating-point determinism across machines (libm, compiler versions, SIMD)                   | Medium | `libm` everywhere in simulation, clippy bans on std transcendentals, rapier `enhanced-determinism`, exact dump goldens checked in CI on a different machine. |
+| wgpu and winit API churn (wgpu breaks in most majors; winit 0.31 is in beta)                 | Medium | Pin exact versions in `Cargo.lock`, keep wgpu and winit usage inside `oxel-render` and `oxel-app`, upgrade deliberately one crate at a time. |
+| rapier pulls 62 crates and adds compile time; glam version coupling (rapier on 0.33)          | Low    | Physics is its own crate, compiled only by games that use it; dev profile builds dependencies at `opt-level = 2` once.             |
+| hecs limits (no change detection, no relations)                                              | Low    | Keep ECS usage behind plain functions in games; change detection isn't needed for a fixed-tick simulation with snapshots.          |
+| Text model format can't express a needed shape                                               | Medium | Add primitives and operations as the game asks; `Rock` shows the generator path; CC0 glTF import for reference only.               |
+| Texel snapping on non-planar or seamed faces (lathe and sphere triangles)                    | Low    | Per-triangle `T`/`B` are exact for planar triangles; seams are visible as at most a one-texel shading step, checked in previews.    |
+| Audio needs ALSA headers (kira and cpal), which conflicts with pure Rust                      | Low now | Decided when audio is needed (M4).                                                                                                 |
+| Scope creep from the long-term targets                                                       | Medium | The game drives the engine: a feature lands only when a game needs it.                                                                                           |
+
+## 15. Decisions
+
+Settled on 2026-11-07:
+
+1. **Stability approach:** the anchored canvas (section 8). Strict integer upscaling holds only when the camera is at rest on its anchor; while turning, pixels are shown through a slight warp.
+2. **Crates:** `oxel-asset`, `oxel-app` and `oxel-tool` beside `oxel-core` and `oxel-render`.
+3. **glam 0.33,** matching wgpu's examples and rapier, until rapier moves to 0.34.
+4. **Physics in M1:** rapier3d-f64 for the character controller and camera collision.
+5. **Games live in their own repositories** and depend on the engine's crates. M1 was built alongside a first game; the engine repository carries `games/demo`, a small gallery that its tests, measurements and README use.
+6. **Milestones** are named M1, M2 and so on; versions bump per feature under the project's semver policy.
+7. **Lavapipe** is installed on the development machine through the dotfiles.
+8. **Cameras:** first-person and third-person play, both in M1 (section 5.13).
+9. **Stability gate (M1 step 4):** the anchored canvas is adopted with theta = phi = 3 degrees, a 2 degree lattice, point-sampled presentation and the window fixed per anchor. Translation and orbit are held to "no worse than surface-stable shading" plus absolute ceilings (section 8.6). Internal resolutions are even.

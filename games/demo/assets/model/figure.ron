@@ -1,0 +1,11 @@
+// The player: a simple figure of boxes in a teal tunic, 1.8 m tall, facing -z.
+Model(
+    parts: [
+        (name: "leg_r", shape: Box(size: (0.16, 0.8, 0.18)), material: { "*": "cloth" }, at: (pos: (0.1, 0.4, 0.0))),
+        (name: "leg_l", shape: Mirror(part: "leg_r", axis: X)),
+        (name: "torso", shape: Box(size: (0.44, 0.6, 0.26)), material: { "*": "cloth" }, at: (pos: (0.0, 1.1, 0.0))),
+        (name: "arm_r", shape: Box(size: (0.12, 0.58, 0.14)), material: { "*": "cloth" }, at: (pos: (0.29, 1.07, 0.0))),
+        (name: "arm_l", shape: Mirror(part: "arm_r", axis: X)),
+        (name: "head", shape: Box(size: (0.22, 0.26, 0.24)), material: { "*": "skin" }, at: (pos: (0.0, 1.55, 0.0))),
+    ],
+)

@@ -1,0 +1,190 @@
+# oxel
+
+A game engine for 3D pixel-art games, written in Rust on wgpu.
+
+![The demo in third person, beside a column in its lamplit gallery](docs/demo.png)
+
+## Overview
+
+Oxel renders low-resolution, palette-limited 3D under a free perspective camera, in first or third person, with pixels that stay attached to the world while the camera turns. Games are Rust crates linked against the engine, and every asset (palettes, textures, models, scenes) is a plain text file. Every run is deterministic and can be replayed and checked headless, with screenshots and a text dump of the world state. The workspace includes `oxel-demo`, a small walkable gallery that exercises the engine end to end and that the engine's tests run. Games built on Oxel live in their own repositories and depend on its crates.
+
+Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the milestone plan.
+
+## Features
+
+* **Windowed play**: a window with a locked pointer, keyboard and mouse bindings, and frames interpolated between 60 Hz ticks.
+* **Recording and replay**: a play session records its input to a text script that replays it exactly, in a window or headless.
+* **Headless runs**: play an input script offscreen and save screenshots and world dumps.
+* **Deterministic**: fixed 60 Hz simulation, seeded random numbers and recorded input, so runs replay exactly.
+* **Text input scripts**: input is a readable list of tick ranges, actions and mouse movement.
+* **Stable pixels while turning**: an anchored canvas keeps every pixel on its world direction between re-anchors, so turning doesn't make textures crawl.
+* **Surface-stable shading**: point-sampled palette textures with palette-quantized mips, lighting per texel and toon light bands.
+* **Lighting**: coloured point lights with shadows and seeded flicker, a palette lookup table and dithered distance fog.
+* **First and third person**: one camera rig with a toggle; the third-person boom shortens against walls instead of passing through them.
+* **Collision**: a capsule character walks over the level's colliders, sliding along walls and climbing steps, through rapier physics.
+* **Text assets**: palettes, textures, materials, models and scenes are RON files, checked when the game builds.
+* **Measurement**: headless runs report pixel crawl between frames and per-stage CPU and GPU timings against the frame budget.
+* **Asset previews**: any asset renders to a PNG contact sheet through the real renderer.
+* **Large worlds**: 64-bit positions, rendered relative to the camera.
+* **Pure Rust**: a Cargo workspace with no `unsafe` code, rendering through Vulkan.
+
+## Installation
+
+### Requirements
+
+* Rust 1.99 or newer (stable, through rustup)
+* Make
+* Wayland or X11, for `play` and `replay`
+* A Vulkan driver; the tests use lavapipe, Mesa's software Vulkan driver (`vulkan-swrast` on Arch, `mesa-vulkan-drivers` on Debian and Ubuntu)
+
+### Build
+
+```sh
+git clone https://github.com/grunclepug/oxel
+cd oxel
+make build
+sudo make install    # optional: installs oxel-demo and oxel to /usr/local/bin
+```
+
+## Usage
+
+Walk the demo's gallery in a window, recording the session's input:
+
+```sh
+oxel-demo play --record session.input.ron
+```
+
+| Key | Action |
+|-----|--------|
+| `W` `A` `S` `D` or arrow keys | Walk |
+| Mouse | Look |
+| `C` | Switch between first and third person |
+| `Escape` | Release the pointer; press again to quit |
+| Click | Capture the pointer again |
+
+Watch the recording, or replay it headless to the same state:
+
+```sh
+oxel-demo replay session.input.ron
+oxel-demo headless --script session.input.ron --dumps 600 --out out/session
+```
+
+For the headless run, `--dumps` takes the tick count from the recording's `ticks` field; `play --dump FILE` writes the state that dump should match.
+
+Play an input script offscreen, saving screenshots and state dumps:
+
+```sh
+oxel-demo headless --script games/demo/tests/scripts/tour.input.ron \
+    --shots 120,400 --dumps 600 --out out/tour
+```
+
+`out/tour` then holds `run.txt` (seed, adapter, resolution), `shot-000120.png` (the 320x180 canvas) and `state-000600.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right` and `Camera` (first and third person).
+
+Render any asset to a contact sheet: a turntable and the levels of detail for models, the mip chain and a lit cube for textures, a lit sphere and cube for materials:
+
+```sh
+oxel preview --assets games/demo/assets model/lamp_post --out lamp.png
+```
+
+Measure pixel stability along camera paths through a test hall (on lavapipe):
+
+```sh
+oxel crawl --variants raw,surface,anchored-3 --out out/crawl
+```
+
+`out/crawl/crawl.txt` holds the crawl and shimmer percentages per variant and path; `--sheets` adds frame sheets, `--maps 105` adds crawl maps for a frame, and `--display-metric 3` measures the presented image at 3x. [docs/stability.md](docs/stability.md) explains the method and the results.
+
+Measure a game scene: crawl along a script, with and without the anchored canvas, then compare the runs. Or time each stage against the frame budget:
+
+```sh
+oxel-demo headless --script games/demo/tests/scripts/tour.input.ron --crawl --out out/anchored
+oxel-demo headless --script games/demo/tests/scripts/tour.input.ron --crawl --stabilize off --out out/naive
+oxel crawl --report out/anchored out/naive
+oxel-demo headless --script games/demo/tests/scripts/tour.input.ron --profile --out out/profile
+```
+
+[docs/performance.md](docs/performance.md) has the development machine's numbers. Compare two images with the golden tests' tolerance, writing the differing pixels in magenta:
+
+```sh
+oxel diff expected.png actual.png --out diff.png
+```
+
+### Configuration
+
+`play` and `replay` take these flags:
+
+| Variable | Flag | Default | Description |
+|----------|------|---------|-------------|
+| | `--seed` | `0` | `play`: simulation seed |
+| | `--res` | `320x180` | Internal resolution; the window shows it at the largest whole scale |
+| | `--record` | | `play`: write the session's input here on exit |
+| | `--dump` | | Write the final state dump here on exit |
+| | `--ticks` | | `play`: quit after this many ticks |
+| | `--adapter` | `auto` | `auto`, `software` (lavapipe), or part of an adapter's name |
+| | `--profile` | | Write per-stage timings here on exit |
+
+`headless` takes these:
+
+| Variable | Flag | Default | Description |
+|----------|------|---------|-------------|
+| | `--script` | | Input script to play (`*.input.ron`) |
+| | `--ticks` | script length | Ticks to run; ticks past the script's end have no input |
+| | `--seed` | script seed | Simulation seed |
+| | `--res` | `320x180` | Internal resolution; both sides even |
+| | `--shots` | | Ticks to save screenshots at, comma-separated |
+| | `--shot-every` | | Also save a screenshot every N ticks |
+| | `--dumps` | | Ticks to save state dumps at, comma-separated |
+| | `--dump-every` | | Also save a dump every N ticks |
+| | `--adapter` | `auto` | `auto`, `software` (lavapipe), or part of an adapter's name |
+| | `--subframes` | `1` | Frames rendered per tick, interpolated between ticks |
+| | `--crawl` | | Measure pixel crawl between frames into `crawl.txt`; lights are held steady and only static things cast shadows, in the screenshots too |
+| | `--profile` | | Write per-stage CPU and GPU timings to `profile.txt` |
+| | `--stabilize` | `on` | The anchored canvas; `off` renders the naive baseline |
+| | `--display` | | Also save each screenshot as presented at this size (`display-NNNNNN.png`) |
+| | `--out` | | Output directory |
+| `RUST_LOG` | | `warn` | Log filter, written to stderr |
+| `OXEL_BLESS` | | | In tests only: rewrite golden images and dumps instead of comparing |
+
+## Assets
+
+A game keeps its assets under `assets/`, one directory per kind:
+
+| Kind | Holds |
+|------|-------|
+| `palette/` | Named sRGB colours and the ramps lighting moves along |
+| `texture/` | Character grids of 8, 16 or 32 texels a side, each character a palette colour |
+| `material/` | A texture with its texel density, transparency and lighting flags |
+| `model/` | Parts built from boxes, cylinders, cones, spheres, lathes, extrusions, wedges and seeded rocks, plus mirror and array operations, with a material per face and levels of detail |
+| `scene/` | One chunk of a level: brushes (level geometry that also collides), placed models, lights with flicker, fog, ambient light and the spawn point |
+
+Names starting with `preview_` are reserved for the preview tool's helper assets. The game's build script validates every file and generates typed IDs (`assets::model::LAMP_POST`), so a missing or misspelled asset fails the build with a `file:line:column` error. [SPEC.md](SPEC.md) section 9 documents each format, and `games/demo/assets` has examples.
+
+## Development
+
+```sh
+make run      # run the demo in a debug build (pass arguments with ARGS="...")
+make test     # unit, determinism and golden-image tests (needs lavapipe)
+make golden   # rewrite golden images and dumps on local lavapipe
+make golden-ci RUN=<id>   # take the goldens a failed CI run rendered
+make crawl    # pixel-crawl report for all camera paths, in target/crawl
+make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
+make profile  # stage timings along the demo's tour, in target/profile
+make preview ASSET=model/crate   # contact sheet of one of the demo's assets, in target/preview
+make lint     # clippy, warnings as errors
+make fmt      # format the code
+make ci       # format check, lint and tests, as CI runs them
+make build    # release build
+make clean    # remove build output
+```
+
+## Contributing
+
+Fork the repository and open a pull request.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+## Author
+
+Chad Humphries | [Website](https://grunclepug.com/) | [GitHub](https://github.com/GrunclePug) | [More projects](https://github.com/GrunclePug?tab=repositories)

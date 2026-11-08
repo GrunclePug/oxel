@@ -1,0 +1,687 @@
+//! Physics for Oxel games (SPEC 5.9): static colliders, a capsule character
+//! moved by rapier's kinematic character controller, and sphere casts for
+//! cameras.
+//!
+//! Built on rapier3d-f64 with `enhanced-determinism`, so the same calls give
+//! the same results on every machine. Positions are realm coordinates in f64.
+
+mod walker;
+
+pub use walker::{Stride, Walker};
+
+use glam::{DQuat, DVec3};
+use oxel_asset::Collider;
+use rapier3d_f64::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
+use rapier3d_f64::parry::query::ShapeCastOptions;
+use rapier3d_f64::prelude::*;
+
+/// Errors from building colliders.
+#[derive(Debug, thiserror::Error)]
+pub enum PhysicsError {
+    /// A triangle mesh couldn't be built.
+    #[error("triangle mesh collider: {0}")]
+    Mesh(String),
+    /// The points of a hull are all on one line: they have no area.
+    #[error("convex hull collider: {0} points have no area")]
+    Hull(usize),
+    /// A model's colliders were placed with a scale that isn't positive and finite.
+    #[error("collider scale {0} must be positive and finite")]
+    Scale(f64),
+}
+
+/// An upright capsule: the character's shape.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Capsule {
+    /// Radius in metres.
+    pub radius: f64,
+    /// Total height in metres, at least twice the radius.
+    pub height: f64,
+}
+
+impl Capsule {
+    fn half_height(self) -> f64 {
+        (self.height / 2.0 - self.radius).max(0.0)
+    }
+
+    /// The capsule's centre for feet at `feet`.
+    pub fn center(self, feet: DVec3) -> DVec3 {
+        feet + DVec3::Y * (self.height / 2.0)
+    }
+}
+
+/// The result of moving a character.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moved {
+    /// Where the feet ended up.
+    pub feet: DVec3,
+    /// Standing on something after the move.
+    pub grounded: bool,
+}
+
+/// Gravity in m/s², along -Y.
+pub const GRAVITY: f64 = 9.81;
+
+/// Seconds per simulation tick.
+const DT: f64 = 1.0 / 60.0;
+
+/// A walking character: a capsule with feet, falling under gravity.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Character {
+    /// Its shape.
+    pub capsule: Capsule,
+    /// Where its feet are.
+    pub feet: DVec3,
+    /// Vertical speed in m/s (negative is falling).
+    pub fall: f64,
+    /// Standing on something after the last step.
+    pub grounded: bool,
+}
+
+impl Character {
+    /// A character standing (or about to fall) at `feet`.
+    pub fn new(capsule: Capsule, feet: DVec3) -> Self {
+        Self {
+            capsule,
+            feet,
+            fall: 0.0,
+            grounded: false,
+        }
+    }
+
+    /// Steps one tick: walks by `walk` (metres this tick, horizontal), falling
+    /// under gravity while in the air. Steps up ledges and stays on the ground
+    /// going down slopes and stairs.
+    pub fn step(&mut self, physics: &mut Physics, walk: DVec3) {
+        // On the ground the controller's snap holds the feet down; in the air
+        // gravity accumulates.
+        self.fall = if self.grounded {
+            0.0
+        } else {
+            self.fall - GRAVITY * DT
+        };
+        let desired = DVec3::new(walk.x, self.fall * DT, walk.z);
+        let moved = physics.move_character(self.capsule, self.feet, desired);
+        self.feet = moved.feet;
+        self.grounded = moved.grounded;
+    }
+}
+
+/// The physics world.
+pub struct Physics {
+    world: PhysicsWorld,
+    controller: KinematicCharacterController,
+    synced: bool,
+}
+
+impl Default for Physics {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Physics {
+    /// An empty world stepping at the 60 Hz simulation tick.
+    pub fn new() -> Self {
+        let mut world = PhysicsWorld::new();
+        world.integration_parameters.dt = DT;
+        let controller = KinematicCharacterController {
+            // Climbs steps up to about 25 cm (a stair or a plinth): the capsule's
+            // round bottom rides up the last 10 cm or so of a 15 cm autostep.
+            autostep: Some(CharacterAutostep {
+                max_height: CharacterLength::Absolute(0.15),
+                min_width: CharacterLength::Absolute(0.1),
+                include_dynamic_bodies: false,
+            }),
+            snap_to_ground: Some(CharacterLength::Absolute(0.2)),
+            offset: CharacterLength::Absolute(0.02),
+            ..Default::default()
+        };
+        Self {
+            world,
+            controller,
+            synced: false,
+        }
+    }
+
+    /// Adds a fixed box: `half` extents, centred on `center`, rotated by `rot`.
+    pub fn add_box(&mut self, center: DVec3, rot: DQuat, half: DVec3) {
+        let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
+            .position(Pose::from_parts(center, rot))
+            .build();
+        self.world.insert_collider(collider, None);
+        self.synced = false;
+    }
+
+    /// Adds a fixed triangle mesh, placed at `pos` and rotated by `rot`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PhysicsError::Mesh`] for a mesh rapier can't use (no triangles,
+    /// or indices out of range).
+    pub fn add_mesh(
+        &mut self,
+        pos: DVec3,
+        rot: DQuat,
+        vertices: Vec<DVec3>,
+        indices: Vec<[u32; 3]>,
+    ) -> Result<(), PhysicsError> {
+        // Shared vertices and fixed internal edges, so a character sliding
+        // across a mesh doesn't catch on the seams between its triangles.
+        let flags = TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::FIX_INTERNAL_EDGES;
+        let collider = ColliderBuilder::trimesh_with_flags(vertices, indices, flags)
+            .map_err(|e| PhysicsError::Mesh(format!("{e:?}")))?
+            .position(Pose::from_parts(pos, rot))
+            .build();
+        self.world.insert_collider(collider, None);
+        self.synced = false;
+        Ok(())
+    }
+
+    /// Adds a fixed convex hull of `points`, placed at `pos` and rotated by `rot`.
+    ///
+    /// Hulls are much cheaper for the character controller than triangle
+    /// meshes: a capsule wedged against a mesh can take milliseconds a tick.
+    /// A hull thinner than [`MIN_HULL_THICKNESS`] (a flat or nearly flat part)
+    /// is rounded out to that thickness, so it collides as a thin slab rather
+    /// than as a zero-thickness sheet.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PhysicsError::Hull`] when the points have no area.
+    pub fn add_hull(
+        &mut self,
+        pos: DVec3,
+        rot: DQuat,
+        points: &[DVec3],
+    ) -> Result<(), PhysicsError> {
+        let thickness = thickness(points).ok_or(PhysicsError::Hull(points.len()))?;
+        let builder = if thickness < MIN_HULL_THICKNESS {
+            ColliderBuilder::round_convex_hull(points, MIN_HULL_THICKNESS / 2.0)
+        } else {
+            ColliderBuilder::convex_hull(points)
+        };
+        let collider = builder
+            .ok_or(PhysicsError::Hull(points.len()))?
+            .position(Pose::from_parts(pos, rot))
+            .build();
+        self.world.insert_collider(collider, None);
+        self.synced = false;
+        Ok(())
+    }
+
+    /// Adds a model's colliders (`oxel_asset::colliders`), placed at `pos`,
+    /// turned by `rot` and uniformly scaled by `scale`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PhysicsError::Scale`] unless `scale` is positive and finite,
+    /// adding nothing, and [`PhysicsError::Hull`] for a hull whose points have
+    /// no area.
+    pub fn add_colliders(
+        &mut self,
+        colliders: &[Collider],
+        pos: DVec3,
+        rot: DQuat,
+        scale: f64,
+    ) -> Result<(), PhysicsError> {
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(PhysicsError::Scale(scale));
+        }
+        for collider in colliders {
+            match collider {
+                Collider::Box {
+                    center,
+                    rot: r,
+                    half,
+                } => self.add_box(
+                    pos + rot * (center.as_dvec3() * scale),
+                    rot * r.as_dquat(),
+                    half.as_dvec3() * scale,
+                ),
+                Collider::Hull { points } => {
+                    let points: Vec<DVec3> = points.iter().map(|p| p.as_dvec3() * scale).collect();
+                    self.add_hull(pos, rot, &points)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Steps the world one tick. Call once per simulation tick; with only
+    /// static colliders and the kinematic character, nothing moves on its own.
+    pub fn step(&mut self) {
+        self.world.step();
+        self.synced = true;
+    }
+
+    /// Brings rapier's query structures up to date after colliders were added.
+    fn sync(&mut self) {
+        if !self.synced {
+            self.world.step();
+            self.synced = true;
+        }
+    }
+
+    /// Moves a character standing at `feet` by `desired`, sliding along what it hits.
+    pub fn move_character(&mut self, capsule: Capsule, feet: DVec3, desired: DVec3) -> Moved {
+        self.sync();
+        let shape = SharedShape::capsule_y(capsule.half_height(), capsule.radius);
+        let pos = Pose::from_translation(capsule.center(feet));
+        let dt = self.world.integration_parameters.dt;
+        let query = self.world.query_pipeline();
+        let movement = self
+            .controller
+            .move_shape(dt, &query, &*shape, &pos, desired, |_| {});
+        Moved {
+            feet: feet + movement.translation,
+            grounded: movement.grounded,
+        }
+    }
+
+    /// Casts a sphere of `radius` from `from` to `to`. Returns the fraction of
+    /// the way it travels before touching something, or `None` if it's clear.
+    pub fn sphere_cast(&mut self, from: DVec3, to: DVec3, radius: f64) -> Option<f64> {
+        self.sync();
+        let shape = Ball::new(radius);
+        let pos = Pose::from_translation(from);
+        // A cast that starts touching something and moves away from or along
+        // it is clear; only motion into a collider is a hit.
+        let options = ShapeCastOptions {
+            stop_at_penetration: false,
+            ..ShapeCastOptions::with_max_time_of_impact(1.0)
+        };
+        self.world
+            .cast_shape(&pos, to - from, &shape, options, QueryFilter::default())
+            .map(|(_, hit)| hit.time_of_impact)
+    }
+}
+
+/// Hulls thinner than this, in metres, are rounded out to it.
+pub const MIN_HULL_THICKNESS: f64 = 0.01;
+
+/// How far `points` spread across the plane of their widest triangle, or `None`
+/// when they have no area. For a thin plate the widest triangle lies in the
+/// plate, so this is its thickness.
+fn thickness(points: &[DVec3]) -> Option<f64> {
+    let &a = points.first()?;
+    let farthest = |f: &dyn Fn(DVec3) -> f64| {
+        points
+            .iter()
+            .copied()
+            .max_by(|p, q| f(*p).total_cmp(&f(*q)))
+            .unwrap_or(a)
+    };
+    let b = farthest(&|p| (p - a).length());
+    let ab = (b - a).normalize_or_zero();
+    let c = farthest(&|p| (p - a).cross(ab).length());
+    let n = (c - a).cross(ab).normalize_or_zero();
+    if ab == DVec3::ZERO || n == DVec3::ZERO {
+        return None;
+    }
+    let (lo, hi) = points.iter().fold((0.0f64, 0.0f64), |(lo, hi), &p| {
+        let d = (p - a).dot(n);
+        (lo.min(d), hi.max(d))
+    });
+    Some(hi - lo)
+}
+
+impl Physics {
+    /// Whether a sphere at `center` overlaps any collider.
+    pub fn overlaps_sphere(&mut self, center: DVec3, radius: f64) -> bool {
+        self.overlaps(Pose::from_translation(center), &Ball::new(radius))
+    }
+
+    /// Whether a capsule standing at `feet` overlaps any collider.
+    pub fn overlaps_capsule(&mut self, capsule: Capsule, feet: DVec3) -> bool {
+        let shape = rapier3d_f64::geometry::Capsule::new_y(capsule.half_height(), capsule.radius);
+        self.overlaps(Pose::from_translation(capsule.center(feet)), &shape)
+    }
+
+    fn overlaps(&mut self, pos: Pose, shape: &dyn Shape) -> bool {
+        self.sync();
+        let query = self.world.query_pipeline();
+        query.intersect_shape(pos, shape).next().is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 10 m floor with a wall at x = 2.
+    fn room() -> Physics {
+        let mut p = Physics::new();
+        p.add_box(
+            DVec3::new(0.0, -0.1, 0.0),
+            DQuat::IDENTITY,
+            DVec3::new(5.0, 0.1, 5.0),
+        );
+        p.add_box(
+            DVec3::new(2.2, 1.5, 0.0),
+            DQuat::IDENTITY,
+            DVec3::new(0.2, 1.5, 5.0),
+        );
+        p
+    }
+
+    const PLAYER: Capsule = Capsule {
+        radius: 0.3,
+        height: 1.8,
+    };
+
+    #[test]
+    fn walking_into_a_wall_stops_at_it() {
+        let mut p = room();
+        let mut feet = DVec3::ZERO;
+        for _ in 0..120 {
+            feet = p
+                .move_character(PLAYER, feet, DVec3::new(0.1, 0.0, 0.0))
+                .feet;
+        }
+        // The wall's face is at x = 2.0; the capsule's surface stops just short.
+        assert!(
+            feet.x < 2.0 - PLAYER.radius + 0.05 && feet.x > 1.5,
+            "{feet}"
+        );
+    }
+
+    #[test]
+    fn falling_lands_on_the_floor_and_is_grounded() {
+        let mut p = room();
+        let mut c = Character::new(PLAYER, DVec3::new(0.0, 1.0, 0.0));
+        for _ in 0..60 {
+            c.step(&mut p, DVec3::ZERO);
+        }
+        assert!(c.feet.y.abs() < 0.05, "{}", c.feet);
+        assert!(c.grounded);
+    }
+
+    #[test]
+    fn steps_up_ledges_up_to_25_cm() {
+        // (ledge height, climbs it)
+        let cases = [
+            (0.1, true),
+            (0.2, true),
+            (0.24, true),
+            (0.3, false),
+            (0.4, false),
+            (1.0, false),
+        ];
+        for (h, climbs) in cases {
+            let mut p = room();
+            p.add_box(
+                DVec3::new(0.0, h / 2.0, -2.0),
+                DQuat::IDENTITY,
+                DVec3::new(1.0, h / 2.0, 1.0),
+            );
+            let mut c = Character::new(PLAYER, DVec3::new(0.0, 0.5, 0.0));
+            for _ in 0..50 {
+                c.step(&mut p, DVec3::new(0.0, 0.0, -0.04));
+            }
+            let on_top = (c.feet.y - h).abs() < 0.05 && c.feet.z < -1.2;
+            assert_eq!(on_top, climbs, "ledge {h}: {}", c.feet);
+            assert!(c.grounded, "ledge {h}");
+        }
+    }
+
+    #[test]
+    fn walks_off_ledges_and_falls() {
+        let mut p = room();
+        p.add_box(
+            DVec3::new(0.0, 1.0, 0.0),
+            DQuat::IDENTITY,
+            DVec3::new(1.0, 1.0, 1.0),
+        );
+        let mut c = Character::new(PLAYER, DVec3::new(0.0, 2.0, 0.0));
+        for _ in 0..90 {
+            c.step(&mut p, DVec3::new(0.0, 0.0, -0.04));
+        }
+        assert!(c.feet.y.abs() < 0.05 && c.grounded, "{}", c.feet);
+    }
+
+    #[test]
+    fn sphere_casts_report_the_first_hit() {
+        let mut p = room();
+        let hit = p.sphere_cast(DVec3::new(0.0, 1.0, 0.0), DVec3::new(4.0, 1.0, 0.0), 0.2);
+        // The sphere touches the wall face at x = 2.0 when its centre is at 1.8: 45% of the way.
+        let t = hit.expect("hits the wall");
+        assert!((t - 0.45).abs() < 1e-3, "{t}");
+        assert!(
+            p.sphere_cast(DVec3::new(0.0, 1.0, 0.0), DVec3::new(0.0, 1.0, 3.0), 0.2)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn casts_moving_away_from_or_along_a_wall_are_clear() {
+        let mut p = room();
+        // Touching the wall face (x = 2.0) and moving away.
+        let touching = DVec3::new(1.8, 1.0, 0.0);
+        let away = p.sphere_cast(touching, touching - DVec3::new(2.0, 0.0, 0.0), 0.2);
+        assert_eq!(away, None);
+        let into = p.sphere_cast(touching, touching + DVec3::new(1.0, 0.0, 0.0), 0.2);
+        assert!(into.is_some_and(|t| t < 1e-3), "{into:?}");
+        // A centimetre off it and moving along it.
+        let near = DVec3::new(1.79, 1.0, 0.0);
+        let along = p.sphere_cast(near, near + DVec3::new(0.0, 0.0, 3.0), 0.2);
+        assert_eq!(along, None);
+    }
+
+    #[test]
+    fn hulls_collide_and_flat_ones_are_rounded_out() {
+        let mut p = room();
+        // A 1 m octahedron at the origin, turned and moved to (0, 0.5, -2).
+        let points = [
+            DVec3::X,
+            DVec3::NEG_X,
+            DVec3::Y,
+            DVec3::NEG_Y,
+            DVec3::Z,
+            DVec3::NEG_Z,
+        ]
+        .map(|v| v * 0.5);
+        let rot = DQuat::from_rotation_y(0.3);
+        p.add_hull(DVec3::new(0.0, 0.5, -2.0), rot, &points)
+            .expect("solid hull");
+        assert!(p.overlaps_sphere(DVec3::new(0.0, 0.5, -2.0), 0.1));
+        assert!(!p.overlaps_sphere(DVec3::new(0.0, 0.5, -2.7), 0.1));
+        let hit = p.sphere_cast(DVec3::new(0.0, 0.5, 0.0), DVec3::new(0.0, 0.5, -4.0), 0.1);
+        // Turned, the hull meets the ray with a face, a little behind where the
+        // unturned vertex would be (1.4 m along) and well before the centre.
+        let along = hit.expect("the cast hits the hull") * 4.0;
+        assert!(along > 1.4 && along < 1.6, "{along}");
+        // A slab hull 4 m wide across the room, its front face at z = -1.75.
+        let mut p2 = room();
+        let mut slab = Vec::new();
+        for x in [-2.0, 2.0] {
+            for y in [0.0, 2.0] {
+                for z in [-2.25, -1.75] {
+                    slab.push(DVec3::new(x, y, z));
+                }
+            }
+        }
+        p2.add_hull(DVec3::ZERO, DQuat::IDENTITY, &slab)
+            .expect("solid slab");
+        let mut c = Character::new(PLAYER, DVec3::ZERO);
+        for _ in 0..120 {
+            c.step(&mut p2, DVec3::new(0.0, 0.0, -0.05));
+        }
+        assert!(
+            !p2.overlaps_capsule(PLAYER, c.feet + DVec3::Y * 0.01),
+            "{}",
+            c.feet
+        );
+        let stop = -1.75 + PLAYER.radius;
+        assert!(
+            (c.feet.z - stop).abs() < 0.05,
+            "stopped at the slab: {}",
+            c.feet
+        );
+        // A flat square standing across the room collides as a thin slab.
+        let mut p3 = room();
+        let square = [
+            DVec3::new(-2.0, 0.0, -1.0),
+            DVec3::new(2.0, 0.0, -1.0),
+            DVec3::new(2.0, 2.0, -1.0),
+            DVec3::new(-2.0, 2.0, -1.0),
+        ];
+        p3.add_hull(DVec3::ZERO, DQuat::IDENTITY, &square)
+            .expect("a flat square is rounded out");
+        let mut c = Character::new(PLAYER, DVec3::ZERO);
+        for _ in 0..120 {
+            c.step(&mut p3, DVec3::new(0.0, 0.0, -0.1));
+        }
+        assert!(c.feet.z > -1.0, "walked through a flat part: {}", c.feet);
+        let hit = p3.sphere_cast(DVec3::new(0.0, 1.0, 0.0), DVec3::new(0.0, 1.0, -2.0), 0.1);
+        assert!(hit.is_some(), "a cast passed through a flat part");
+        let line = [DVec3::ZERO, DVec3::X, DVec3::X * 2.0];
+        assert!(matches!(
+            p3.add_hull(DVec3::ZERO, DQuat::IDENTITY, &line),
+            Err(PhysicsError::Hull(3))
+        ));
+    }
+
+    #[test]
+    fn thin_walls_stop_characters_and_casts() {
+        let mut p = room();
+        // A 4 cm wall across the room at z = -1.
+        p.add_box(
+            DVec3::new(0.0, 1.0, -1.0),
+            DQuat::IDENTITY,
+            DVec3::new(2.0, 1.0, 0.02),
+        );
+        let mut c = Character::new(PLAYER, DVec3::ZERO);
+        for _ in 0..120 {
+            // 10 cm a tick: faster than walking.
+            c.step(&mut p, DVec3::new(0.0, 0.0, -0.1));
+        }
+        assert!(c.feet.z > -1.0 + 0.02, "{}", c.feet);
+        let hit = p.sphere_cast(DVec3::new(0.0, 1.0, 0.0), DVec3::new(0.0, 1.0, -3.0), 0.2);
+        assert!(hit.is_some_and(|t| t < 1.0 / 3.0), "{hit:?}");
+    }
+
+    #[test]
+    fn walking_on_flat_ground_keeps_the_feet_level() {
+        let mut p = room();
+        let mut c = Character::new(PLAYER, DVec3::ZERO);
+        for i in 0..200 {
+            let a = f64::from(i) * 0.05;
+            c.step(
+                &mut p,
+                DVec3::new(glam_cos(a) * 0.06, 0.0, glam_sin(a) * 0.06),
+            );
+            assert!(c.feet.y.abs() < 0.025, "tick {i}: {}", c.feet);
+        }
+    }
+
+    #[test]
+    fn overlap_queries() {
+        let mut p = room();
+        // The wall's face is at x = 2.0.
+        assert!(p.overlaps_sphere(DVec3::new(1.85, 1.0, 0.0), 0.2));
+        assert!(!p.overlaps_sphere(DVec3::new(1.75, 1.0, 0.0), 0.2));
+        assert!(p.overlaps_capsule(PLAYER, DVec3::new(1.8, 0.1, 0.0)));
+        assert!(!p.overlaps_capsule(PLAYER, DVec3::new(1.0, 0.1, 0.0)));
+        // Into the floor.
+        assert!(p.overlaps_capsule(PLAYER, DVec3::new(1.0, -0.1, 0.0)));
+    }
+
+    #[test]
+    fn results_are_repeatable() {
+        let run = || {
+            let mut p = room();
+            let mut c = Character::new(PLAYER, DVec3::new(0.3, 0.5, 0.2));
+            for i in 0..200 {
+                let a = f64::from(i) * 0.1;
+                c.step(
+                    &mut p,
+                    DVec3::new(glam_cos(a) * 0.08, 0.0, glam_sin(a) * 0.08),
+                );
+            }
+            c
+        };
+        assert_eq!(run(), run());
+    }
+
+    fn glam_sin(a: f64) -> f64 {
+        DQuat::from_rotation_z(a).z * 2.0 * DQuat::from_rotation_z(a).w
+    }
+
+    fn glam_cos(a: f64) -> f64 {
+        let q = DQuat::from_rotation_z(a);
+        q.w * q.w - q.z * q.z
+    }
+
+    #[test]
+    fn model_colliders_are_placed_turned_and_scaled() {
+        use std::f64::consts::FRAC_PI_2;
+
+        use glam::{Quat, Vec3};
+
+        let probe = Capsule {
+            radius: 0.05,
+            height: 0.2,
+        };
+        // A unit box 1 m along +x, and a unit cube hull at the origin.
+        let colliders = [
+            Collider::Box {
+                center: Vec3::X,
+                rot: Quat::IDENTITY,
+                half: Vec3::splat(0.5),
+            },
+            Collider::Hull {
+                points: [-0.5f32, 0.5]
+                    .iter()
+                    .flat_map(|&x| [-0.5f32, 0.5].map(|y| (x, y)))
+                    .flat_map(|(x, y)| [-0.5f32, 0.5].map(|z| Vec3::new(x, y, z)))
+                    .collect(),
+            },
+        ];
+        let mut p = Physics::new();
+        // A quarter turn left turns +x into -z; doubled, the box is centred
+        // 2 m along -z from the placement, 1 m across, and the hull is 1 m across.
+        let at = DVec3::new(10.0, 5.0, 0.0);
+        p.add_colliders(&colliders, at, DQuat::from_rotation_y(FRAC_PI_2), 2.0)
+            .expect("colliders");
+        let cases = [
+            ("box centre", DVec3::new(10.0, 4.9, -2.0), true),
+            (
+                "inside the doubled box",
+                DVec3::new(10.85, 4.9, -2.85),
+                true,
+            ),
+            (
+                "outside the doubled box",
+                DVec3::new(11.1, 4.9, -2.0),
+                false,
+            ),
+            (
+                "where the box would be unturned",
+                DVec3::new(12.0, 4.9, 0.0),
+                false,
+            ),
+            (
+                "where the box would be turned the other way",
+                DVec3::new(10.0, 4.9, 2.0),
+                false,
+            ),
+            (
+                "inside the doubled hull",
+                DVec3::new(10.85, 4.9, 0.85),
+                true,
+            ),
+            (
+                "outside the doubled hull",
+                DVec3::new(11.1, 4.9, 0.0),
+                false,
+            ),
+        ];
+        for (name, feet, want) in cases {
+            assert_eq!(p.overlaps_capsule(probe, feet), want, "{name} at {feet}");
+        }
+        for scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let err = p.add_colliders(&colliders, at, DQuat::IDENTITY, scale);
+            assert!(matches!(err, Err(PhysicsError::Scale(_))), "scale {scale}");
+        }
+    }
+}

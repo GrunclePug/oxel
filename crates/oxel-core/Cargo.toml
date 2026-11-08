@@ -1,0 +1,21 @@
+[package]
+name = "oxel-core"
+description = "Simulation core of the Oxel engine: tick loop, world, input, chunks and the headless runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+glam.workspace = true
+hecs.workspace = true
+libm.workspace = true
+oxel-asset.workspace = true
+ron.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

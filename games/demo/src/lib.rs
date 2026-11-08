@@ -1,0 +1,422 @@
+//! The Oxel demo: walk a small lamplit gallery in first or third person.
+//!
+//! It exercises the engine end to end (a text scene with brushes, props,
+//! seeded rocks and lights, physics, both camera rigs, flicker) and is what
+//! the engine's own walkthrough, preview and measurement tests run.
+
+/// Asset IDs and sources, generated from `assets/` by the build script.
+pub mod assets {
+    include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+}
+
+/// The windowed client's key bindings. The runner keeps Escape for releasing the pointer.
+#[cfg(feature = "client")]
+pub mod client {
+    use oxel_app::{Input, KeyCode};
+
+    use crate::Act;
+
+    /// WASD or the arrow keys to walk, C to switch cameras.
+    pub const BINDINGS: &[(Input, Act)] = &[
+        (Input::Key(KeyCode::KeyW), Act::Forward),
+        (Input::Key(KeyCode::ArrowUp), Act::Forward),
+        (Input::Key(KeyCode::KeyS), Act::Back),
+        (Input::Key(KeyCode::ArrowDown), Act::Back),
+        (Input::Key(KeyCode::KeyA), Act::Left),
+        (Input::Key(KeyCode::ArrowLeft), Act::Left),
+        (Input::Key(KeyCode::KeyD), Act::Right),
+        (Input::Key(KeyCode::ArrowRight), Act::Right),
+        (Input::Key(KeyCode::KeyC), Act::Camera),
+    ];
+}
+
+use std::sync::LazyLock;
+
+use anyhow::Context;
+use oxel_asset::format::Flicker;
+use oxel_asset::{AssetSet, ModelId, SceneData};
+use oxel_core::glam::{DQuat, DVec3};
+use oxel_core::{
+    Action, BodyView, CHUNK_SIZE, CameraState, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError,
+    EntityKey, Environment, Game, InputFrame, Instance, InstanceFlags, PointLight, SceneChunks,
+    Sim, Snapshot, TICK_DT, flicker,
+};
+use oxel_physics::{Capsule, Physics, Stride, Walker};
+use serde::{Deserialize, Serialize};
+
+/// The player's collision shape.
+pub const BODY: Capsule = Capsule {
+    radius: 0.3,
+    height: 1.8,
+};
+
+/// Walking speed in m/s.
+const WALK_SPEED: f64 = 3.5;
+/// Look angle per mouse count, in radians.
+const LOOK_PER_COUNT: f64 = 0.002;
+/// How fast the body turns toward the walk in third person, in radians per second.
+const TURN_SPEED: f64 = 8.0;
+/// The one chunk the gallery fills.
+const GALLERY: ChunkCoord = ChunkCoord::new(0, 0, 0);
+
+/// Player input actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Act {
+    /// Walk forward.
+    Forward,
+    /// Walk backward.
+    Back,
+    /// Step left.
+    Left,
+    /// Step right.
+    Right,
+    /// Switch between first and third person.
+    Camera,
+}
+
+impl Action for Act {
+    const ALL: &'static [Self] = &[Act::Forward, Act::Back, Act::Left, Act::Right, Act::Camera];
+
+    fn index(self) -> u32 {
+        match self {
+            Act::Forward => 0,
+            Act::Back => 1,
+            Act::Left => 2,
+            Act::Right => 3,
+            Act::Camera => 4,
+        }
+    }
+}
+
+static ASSETS: LazyLock<AssetSet> = LazyLock::new(assets::asset_set);
+
+/// A static model in the world: the scene's brushes or one of its props.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Prop {
+    /// The model.
+    #[serde(skip)]
+    pub model: ModelId,
+    /// The model's name, which dumps show instead of its ID.
+    pub name: &'static str,
+    /// Where its origin stands.
+    pub pos: DVec3,
+    /// Its rotation.
+    pub rot: DQuat,
+    /// Its uniform scale.
+    pub scale: f32,
+}
+
+/// A point light.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Lamp {
+    /// Its position.
+    pub pos: DVec3,
+    /// Linear colour, intensity included.
+    pub color: [f32; 3],
+    /// Reach in metres.
+    pub radius: f32,
+    /// Whether it casts shadows.
+    pub shadows: bool,
+    /// Flame flicker, if it has one.
+    pub flicker: Option<Flicker>,
+}
+
+/// The player: body, facing and camera rig.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Player {
+    /// The body, the camera rig that holds the look, and the heading.
+    pub walker: Walker,
+    /// Where the camera ended up this tick.
+    pub eye: DVec3,
+}
+
+/// The demo game.
+pub struct Demo {
+    physics: Physics,
+    player: EntityKey,
+    camera: CameraState,
+    environment: Environment,
+}
+
+impl Demo {
+    /// The physics world, for tests.
+    pub fn physics(&mut self) -> &mut Physics {
+        &mut self.physics
+    }
+
+    /// The player, for tests.
+    pub fn player(&self, sim: &Sim) -> Option<Player> {
+        let entity = sim.entity(self.player)?;
+        sim.world.get::<&Player>(entity).ok().map(|p| *p)
+    }
+}
+
+fn chunk_origin(scene: &SceneData) -> DVec3 {
+    DVec3::from_array(scene.chunk.map(|c| f64::from(c) * CHUNK_SIZE))
+}
+
+/// Adds a model's colliders to `physics` and spawns it as a prop.
+fn place(
+    sim: &mut Sim,
+    physics: &mut Physics,
+    model: ModelId,
+    pos: DVec3,
+    rot: DQuat,
+    scale: f32,
+) -> anyhow::Result<()> {
+    let asset = usize::try_from(model.0)
+        .ok()
+        .and_then(|i| ASSETS.models.get(i))
+        .with_context(|| format!("model {model:?} doesn't exist"))?;
+    physics
+        .add_colliders(&asset.colliders, pos, rot, f64::from(scale))
+        .with_context(|| format!("{}: collider", asset.name))?;
+    sim.spawn((Prop {
+        model,
+        name: &asset.name,
+        pos,
+        rot,
+        scale,
+    },));
+    Ok(())
+}
+
+impl Game for Demo {
+    type Action = Act;
+    type Chunk = Option<SceneData>;
+
+    fn chunk_source() -> Box<dyn ChunkSource<Self::Chunk>> {
+        Box::new(SceneChunks::new(ASSETS.scenes.clone()))
+    }
+
+    fn start_chunks() -> Vec<ChunkCoord> {
+        vec![GALLERY]
+    }
+
+    fn new(sim: &mut Sim, chunks: &ChunkView<'_, Self::Chunk>) -> anyhow::Result<Self> {
+        let scene = chunks
+            .get(GALLERY)
+            .and_then(Option::as_ref)
+            .context("no scene fills the gallery's chunk")?;
+        let origin = chunk_origin(scene);
+        let mut physics = Physics::new();
+        if let Some(model) = scene.brushes {
+            place(sim, &mut physics, model, origin, DQuat::IDENTITY, 1.0)?;
+        }
+        for prop in &scene.props {
+            let at = &prop.at;
+            let pos = origin + at.position();
+            place(
+                sim,
+                &mut physics,
+                prop.model,
+                pos,
+                at.rotation(),
+                at.scale[0],
+            )?;
+        }
+        for light in &scene.lights {
+            sim.spawn((Lamp {
+                pos: origin + DVec3::from_array(light.pos.map(f64::from)),
+                color: light.color,
+                radius: light.radius,
+                shadows: light.shadows,
+                flicker: light.flicker,
+            },));
+        }
+        // Roll doesn't apply to a player.
+        let [yaw, pitch, _] = scene.spawn.rot.map(|d| f64::from(d).to_radians());
+        let feet = origin + scene.spawn.position();
+        let (_, player) = sim.spawn((Player {
+            walker: Walker::new(BODY, feet, yaw, pitch),
+            eye: feet,
+        },));
+        let mut demo = Self {
+            physics,
+            player,
+            camera: CameraState::default(),
+            environment: Environment::from(scene),
+        };
+        // Settle the player and place the camera before the first snapshot.
+        demo.step_player(sim, &InputFrame::default())?;
+        Ok(demo)
+    }
+
+    fn required_chunks(&self, _: &Sim, out: &mut Vec<ChunkCoord>) {
+        out.push(GALLERY);
+    }
+
+    fn tick(
+        &mut self,
+        sim: &mut Sim,
+        _: &ChunkView<'_, Self::Chunk>,
+        input: &InputFrame<Self::Action>,
+    ) -> anyhow::Result<()> {
+        self.physics.step();
+        self.step_player(sim, input)
+    }
+
+    fn extract(&self, sim: &Sim, out: &mut Snapshot) {
+        let mut prop_query = sim.world.query::<(&EntityKey, &Prop)>();
+        for (&key, prop) in prop_query.iter() {
+            out.instances.push(Instance {
+                key,
+                model: prop.model,
+                pos: prop.pos,
+                rot: prop.rot,
+                scale: prop.scale,
+                flags: InstanceFlags(InstanceFlags::STATIC.0 | InstanceFlags::CASTS_SHADOW.0),
+                fade: 0,
+            });
+        }
+        let mut player_query = sim.world.query::<(&EntityKey, &Player)>();
+        for (&key, player) in player_query.iter() {
+            let walker = &player.walker;
+            let (flags, fade) = match walker.rig.body_view(walker.body.feet) {
+                BodyView::ShadowOnly => (
+                    InstanceFlags::SHADOW_ONLY.0 | InstanceFlags::CASTS_SHADOW.0,
+                    0,
+                ),
+                BodyView::Drawn { fade } => (InstanceFlags::CASTS_SHADOW.0, fade),
+            };
+            out.instances.push(Instance {
+                key,
+                model: assets::model::FIGURE,
+                pos: walker.body.feet,
+                rot: DQuat::from_rotation_y(walker.facing),
+                scale: 1.0,
+                flags: InstanceFlags(flags),
+                fade,
+            });
+        }
+        out.instances.sort_by_key(|i| i.key);
+        let mut lamp_query = sim.world.query::<(&EntityKey, &Lamp)>();
+        for (&key, lamp) in lamp_query.iter() {
+            let k = lamp.flicker.as_ref().map_or(1.0, |f| flicker(f, sim.tick));
+            out.lights.push(PointLight {
+                key,
+                pos: lamp.pos,
+                color: lamp.color.map(|c| c * k),
+                radius: lamp.radius,
+                shadows: lamp.shadows,
+            });
+        }
+        out.lights.sort_by_key(|l| l.key);
+        out.camera = self.camera;
+        out.environment = self.environment;
+    }
+
+    fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError> {
+        out.component::<Prop>(sim, "Prop")?;
+        out.component::<Lamp>(sim, "Lamp")?;
+        out.component::<Player>(sim, "Player")
+    }
+}
+
+impl Demo {
+    fn step_player(&mut self, sim: &mut Sim, input: &InputFrame<Act>) -> anyhow::Result<()> {
+        let entity = sim.entity(self.player).context("the player is gone")?;
+        let mut player = *sim
+            .world
+            .get::<&Player>(entity)
+            .context("the player has no Player component")?;
+        let stride = Stride {
+            look: [
+                -f64::from(input.look[0]) * LOOK_PER_COUNT,
+                -f64::from(input.look[1]) * LOOK_PER_COUNT,
+            ],
+            toggle: input.pressed(Act::Camera),
+            forward: input.held(Act::Forward),
+            back: input.held(Act::Back),
+            left: input.held(Act::Left),
+            right: input.held(Act::Right),
+        };
+        self.camera =
+            player
+                .walker
+                .step(&mut self.physics, &stride, WALK_SPEED, TURN_SPEED * TICK_DT);
+        player.eye = self.camera.pos;
+        *sim.world
+            .get::<&mut Player>(entity)
+            .context("the player has no Player component")? = player;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oxel_core::{InputFrame, SimRunner};
+
+    use super::*;
+
+    fn frame(held: &[Act], look: [i32; 2]) -> InputFrame<Act> {
+        let held = held.iter().fold(0, |m, a| m | (1 << a.index()));
+        InputFrame::new(held, 0, look)
+    }
+
+    /// Walks with `held` for `ticks`, checking the body never overlaps a
+    /// collider, and returns where it ends up.
+    fn walk(runner: &mut SimRunner<Demo>, held: &[Act], look: [i32; 2], ticks: u32) -> DVec3 {
+        for _ in 0..ticks {
+            runner.step(&frame(held, look)).expect("tick");
+            let feet = runner
+                .game
+                .player(&runner.sim)
+                .expect("player")
+                .walker
+                .body
+                .feet;
+            // A capsule 1 cm thinner than the body, lifted 1 cm: touching is fine, sinking in isn't.
+            let thin = Capsule {
+                radius: BODY.radius - 0.01,
+                height: BODY.height - 0.02,
+            };
+            let inside = runner
+                .game
+                .physics()
+                .overlaps_capsule(thin, feet + DVec3::Y * 0.01);
+            assert!(!inside, "the player sank into something at {feet}");
+        }
+        runner
+            .game
+            .player(&runner.sim)
+            .expect("player")
+            .walker
+            .body
+            .feet
+    }
+
+    #[test]
+    fn walls_and_props_hold_the_player() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        let start = runner
+            .game
+            .player(&runner.sim)
+            .expect("player")
+            .walker
+            .body
+            .feet;
+        assert!(
+            (start - DVec3::new(10.0, 0.0, 18.5)).length() < 0.01,
+            "{start}"
+        );
+        // Through the doorway, up the dais and into the far wall (z = 4).
+        let feet = walk(&mut runner, &[Act::Forward], [0, 0], 400);
+        assert!((feet.z - (4.0 + BODY.radius)).abs() < 0.05, "{feet}");
+        assert!((feet.y - 0.2).abs() < 0.03, "standing on the dais: {feet}");
+        // Turn to the east wall (x = 16) and walk into it.
+        // 13 counts a tick for 60 ticks at 0.002 rad a count: 1.56 rad, nearly a quarter turn right.
+        walk(&mut runner, &[], [13, 0], 60);
+        let feet = walk(&mut runner, &[Act::Forward], [0, 0], 300);
+        // A boulder at (15.1, 4.8) stands in the way, short of the wall.
+        assert!(
+            feet.x > 14.0 && feet.x < 16.0 - BODY.radius + 0.01,
+            "{feet}"
+        );
+        // Facing east, strafe right (+z): it slides around the boulder at
+        // (14.6, 9.6) and stops against the partition at z = 11.8.
+        let feet = walk(&mut runner, &[Act::Right], [0, 0], 400);
+        let stop = 11.8 - BODY.radius;
+        assert!(feet.z > stop - 0.05 && feet.z < stop + 0.01, "{feet}");
+    }
+}

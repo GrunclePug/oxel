@@ -1,0 +1,26 @@
+[package]
+name = "oxel-app"
+description = "Runner for Oxel games: shared command line, headless and windowed modes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+env_logger.workspace = true
+log.workspace = true
+oxel-asset.workspace = true
+oxel-core.workspace = true
+oxel-render.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+tempfile.workspace = true

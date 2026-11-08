@@ -1,0 +1,36 @@
+[package]
+name = "oxel-demo"
+description = "A small first- and third-person demo of the Oxel engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "oxel-demo"
+path = "src/main.rs"
+required-features = ["client"]
+
+[features]
+default = ["client"]
+# The windowed and headless client. Without it, only the simulation library builds.
+client = ["dep:oxel-app"]
+
+[dependencies]
+anyhow.workspace = true
+oxel-app = { workspace = true, optional = true }
+oxel-asset.workspace = true
+oxel-core.workspace = true
+oxel-physics.workspace = true
+serde.workspace = true
+
+[build-dependencies]
+oxel-asset.workspace = true
+
+[dev-dependencies]
+oxel-render.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
