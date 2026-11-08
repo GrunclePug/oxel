@@ -1,7 +1,8 @@
 //! Parsing and validating a game's asset sources, and building the runtime asset set.
 //!
 //! Sources are `(path, text)` pairs, where the path is `<kind>/<name>.ron` and
-//! the kind is `palette`, `texture`, `material` or `model`. Names are
+//! the kind is one of [`KINDS`]; bodies' glTF meshes come beside them as
+//! `(path, bytes)` binaries. Names are
 //! lowercase letters, digits and underscores. IDs are positions in name order
 //! within each kind, the same order the build script generates constants in.
 
@@ -9,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::anim::{AnimData, check as check_anim};
+use crate::body::{BodyData, Loaded, load as load_body};
 use crate::format::{
-    Alpha, Anim, Flicker, Material, Model, Palette, Part, Scene, Shape, Skeleton, Texture,
+    Alpha, Anim, Body, Flicker, Material, Model, Palette, Part, Scene, Shape, Skeleton, Texture,
     Transform, valid_keys,
 };
 use crate::mesh::{DITHER_SHIFT, FLAG_CUTOUT, FLAG_DITHER, FLAG_EMISSIVE, MeshData, Surface};
@@ -20,11 +22,11 @@ use crate::model::{
 use crate::rng::Rng;
 use crate::skeleton::{SkeletonData, check as check_skeleton};
 use crate::texture::{TextureData, lut_cell, srgb_to_linear};
-use crate::{ModelId, PaletteId, SkeletonId};
+use crate::{MaterialId, ModelId, PaletteId, SkeletonId};
 
 /// The asset kinds, in the order they're listed.
-pub const KINDS: [&str; 7] = [
-    "palette", "texture", "material", "model", "scene", "skeleton", "anim",
+pub const KINDS: [&str; 8] = [
+    "palette", "texture", "material", "model", "scene", "skeleton", "anim", "body",
 ];
 
 /// One problem in one asset file, with a location.
@@ -177,6 +179,8 @@ pub struct AssetSet {
     pub skeletons: Vec<SkeletonData>,
     /// Animations, in name order.
     pub anims: Vec<AnimData>,
+    /// Skinned bodies, in name order.
+    pub bodies: Vec<BodyData>,
 }
 
 impl AssetSet {
@@ -206,6 +210,7 @@ impl AssetSet {
             scenes: Vec::new(),
             skeletons: Vec::new(),
             anims: Vec::new(),
+            bodies: Vec::new(),
         }
     }
 
@@ -215,7 +220,20 @@ impl AssetSet {
     ///
     /// Returns every problem found, each with a file, line and column.
     pub fn build(sources: &[(&str, &str)]) -> Result<Self, AssetErrors> {
-        Library::parse(sources)?.build()
+        Self::build_with(sources, &[])
+    }
+
+    /// Like [`AssetSet::build`], with the binary files bodies name (their
+    /// glTF meshes) as `(path, bytes)`, such as `("body/woman.glb", ...)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns every problem found, each with a file, line and column.
+    pub fn build_with(
+        sources: &[(&str, &str)],
+        binaries: &[(&str, &[u8])],
+    ) -> Result<Self, AssetErrors> {
+        Library::parse(sources, binaries)?.build()
     }
 }
 
@@ -228,6 +246,8 @@ struct Library {
     scenes: BTreeMap<String, (String, Scene)>,
     skeletons: BTreeMap<String, (String, Skeleton)>,
     anims: BTreeMap<String, (String, Anim)>,
+    bodies: BTreeMap<String, (String, Body)>,
+    binaries: BTreeMap<String, Vec<u8>>,
     texts: BTreeMap<String, String>,
 }
 
@@ -244,8 +264,27 @@ pub struct Names {
 ///
 /// Returns every problem found.
 pub fn validate(sources: &[(&str, &str)]) -> Result<Names, AssetErrors> {
-    let lib = Library::parse(sources)?;
+    validate_with(sources, &[])
+}
+
+/// Like [`validate`], with the binary files bodies name, as for [`AssetSet::build_with`].
+///
+/// # Errors
+///
+/// Returns every problem found.
+pub fn validate_with(
+    sources: &[(&str, &str)],
+    binaries: &[(&str, &[u8])],
+) -> Result<Names, AssetErrors> {
+    let lib = Library::parse(sources, binaries)?;
     lib.build()?;
+    // Bodies bring their skeletons.
+    let skeletons: BTreeSet<String> = lib
+        .skeletons
+        .keys()
+        .chain(lib.bodies.keys())
+        .cloned()
+        .collect();
     Ok(Names {
         kinds: vec![
             ("palette", lib.palettes.keys().cloned().collect()),
@@ -253,8 +292,9 @@ pub fn validate(sources: &[(&str, &str)]) -> Result<Names, AssetErrors> {
             ("material", lib.materials.keys().cloned().collect()),
             ("model", lib.models.keys().cloned().collect()),
             ("scene", lib.scenes.keys().cloned().collect()),
-            ("skeleton", lib.skeletons.keys().cloned().collect()),
+            ("skeleton", skeletons.into_iter().collect()),
             ("anim", lib.anims.keys().cloned().collect()),
+            ("body", lib.bodies.keys().cloned().collect()),
         ],
     })
 }
@@ -361,9 +401,24 @@ fn valid_name(name: &str) -> bool {
 }
 
 impl Library {
-    fn parse(sources: &[(&str, &str)]) -> Result<Self, AssetErrors> {
+    fn parse(sources: &[(&str, &str)], binaries: &[(&str, &[u8])]) -> Result<Self, AssetErrors> {
         let mut lib = Self::default();
         let mut errors = Vec::new();
+        for &(path, bytes) in binaries {
+            let ok = path
+                .strip_prefix("body/")
+                .is_some_and(|f| f.ends_with(".glb") && !f.contains('/'));
+            if ok {
+                lib.binaries.insert(path.to_string(), bytes.to_vec());
+            } else {
+                errors.push(AssetError {
+                    file: path.to_string(),
+                    line: 1,
+                    col: 1,
+                    message: "only bodies have binary files: body/<name>.glb".into(),
+                });
+            }
+        }
         for &(path, text) in sources {
             lib.texts.insert(path.to_string(), text.to_string());
             let err = |message: String, line: usize, col: usize| AssetError {
@@ -406,6 +461,9 @@ impl Library {
                 "anim" => ron::from_str(text).map(|v| {
                     lib.anims.insert(name.into(), (path.into(), v));
                 }),
+                "body" => ron::from_str(text).map(|v| {
+                    lib.bodies.insert(name.into(), (path.into(), v));
+                }),
                 _ => {
                     errors.push(err(
                         format!("unknown asset kind {kind:?}: use {}", KINDS.join(", ")),
@@ -435,25 +493,63 @@ impl Library {
         let textures = self.check_textures(&mut r, &colors);
         let surfaces = self.check_materials(&mut r);
         self.check_models(&mut r);
-        let mut built = Vec::new();
+        let mut bodies = self.load_bodies(&mut r);
+        // Hand-written skeletons and the bodies' rigs, in name order.
+        let mut sources: BTreeMap<&str, (&str, Option<&Skeleton>, bool)> = BTreeMap::new();
         for (name, (file, skeleton)) in &self.skeletons {
+            sources.insert(name.as_str(), (file.as_str(), Some(skeleton), false));
+        }
+        for (name, file, loaded) in &bodies {
+            if let Some((skeleton_file, _, _)) = sources.get(name) {
+                r.exact(
+                    skeleton_file,
+                    1,
+                    1,
+                    format!(
+                        "skeleton {name:?} clashes with {file}, which brings its own skeleton; rename one"
+                    ),
+                );
+                continue;
+            }
+            sources.insert(name, (file, loaded.as_ref().map(|l| &l.skeleton), true));
+        }
+        let mut built = Vec::new();
+        for (name, (file, skeleton, from_body)) in &sources {
+            let Some(skeleton) = skeleton else {
+                // A body that failed reports its own errors.
+                built.push(None);
+                continue;
+            };
             match check_skeleton(name, skeleton) {
                 Ok(s) => built.push(Some(s)),
                 Err(problems) => {
                     built.push(None);
                     for (near, n, message) in problems {
-                        r.nth(file, &near, n, message);
+                        if *from_body {
+                            let mesh = self.bodies.get(*name).map_or("", |(_, b)| b.mesh.as_str());
+                            r.at(
+                                file,
+                                &format!("mesh: {mesh:?}"),
+                                format!("{mesh}: rig: {message}"),
+                            );
+                        } else {
+                            r.nth(file, &near, n, message);
+                        }
                     }
                 }
             }
         }
-        let by_name = self
-            .skeletons
+        let by_name: BTreeMap<&str, (SkeletonId, Option<&SkeletonData>)> = sources
             .keys()
             .zip(&built)
             .zip(0u32..)
-            .map(|((name, s), i)| (name.as_str(), (SkeletonId(i), s.as_ref())))
+            .map(|((name, s), i)| (*name, (SkeletonId(i), s.as_ref())))
             .collect();
+        for (name, _, loaded) in &mut bodies {
+            if let (Some(l), Some(&(id, _))) = (loaded, by_name.get(*name)) {
+                l.data.skeleton = id;
+            }
+        }
         let mut anims = Vec::new();
         for (name, (file, anim)) in &self.anims {
             match check_anim(name, anim, &by_name) {
@@ -466,6 +562,10 @@ impl Library {
             }
         }
         let skeletons: Vec<SkeletonData> = built.into_iter().flatten().collect();
+        let bodies: Vec<BodyData> = bodies
+            .into_iter()
+            .filter_map(|(_, _, l)| l.map(|l| l.data))
+            .collect();
         if !r.errors.is_empty() {
             return Err(AssetErrors(r.errors));
         }
@@ -498,7 +598,35 @@ impl Library {
             scenes,
             skeletons,
             anims,
+            bodies,
         })
+    }
+
+    /// Loads every body and its glTF, reporting problems in the body's file.
+    fn load_bodies(&self, r: &mut Report<'_>) -> Vec<(&str, &str, Option<Loaded>)> {
+        let materials: BTreeMap<String, MaterialId> = self
+            .materials
+            .keys()
+            .cloned()
+            .zip((0u32..).map(MaterialId))
+            .collect();
+        let mut out = Vec::new();
+        for (name, (file, body)) in &self.bodies {
+            let bytes = self
+                .binaries
+                .get(&format!("body/{}", body.mesh))
+                .map(Vec::as_slice);
+            match load_body(name, body, bytes, &materials) {
+                Ok(l) => out.push((name.as_str(), file.as_str(), Some(l))),
+                Err(problems) => {
+                    for (near, n, message) in problems {
+                        r.nth(file, &near, n, message);
+                    }
+                    out.push((name.as_str(), file.as_str(), None));
+                }
+            }
+        }
+        out
     }
 
     /// Palette colours by palette and colour name.

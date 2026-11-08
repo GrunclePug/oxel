@@ -23,6 +23,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **First and third person**: one camera rig with a toggle; the third-person boom shortens against walls instead of passing through them.
 * **Collision**: a capsule character walks over the level's colliders, sliding along walls and climbing steps, through rapier physics.
 * **Text assets**: palettes, textures, materials, models, scenes, skeletons and animations are RON files, checked when the game builds.
+* **Skinned bodies**: a body file names a committed glTF with three detail levels skinned to one rig, exported by a script from MakeHuman's CC0 assets; the build checks it and registers its rig as a skeleton.
 * **Measurement**: headless runs report pixel crawl between frames and per-stage CPU and GPU timings against the frame budget.
 * **Asset previews**: any asset renders to a PNG contact sheet through the real renderer.
 * **Large worlds**: 64-bit positions, rendered relative to the camera.
@@ -156,6 +157,7 @@ A game keeps its assets under `assets/`, one directory per kind:
 | `material/` | A texture with its texel density, transparency and lighting flags |
 | `model/` | Parts built from boxes, cylinders, cones, spheres, lathes, extrusions, wedges and seeded rocks, plus mirror and array operations, with a material per face and levels of detail |
 | `scene/` | One chunk of a level: brushes (level geometry that also collides), placed models, lights with flicker, fog, ambient light and the spawn point |
+| `body/` | A skinned body: a `.glb` with three detail levels and their rig, its material map and levels of detail; the rig becomes `skeleton/<name>` |
 
 Names starting with `preview_` are reserved for the preview tool's helper assets. The game's build script validates every file and generates typed IDs (`assets::model::LAMP_POST`), so a missing or misspelled asset fails the build with a `file:line:column` error. [SPEC.md](SPEC.md) section 9 documents each format, and `games/demo/assets` has examples.
 
@@ -170,6 +172,7 @@ make crawl    # pixel-crawl report for all camera paths, in target/crawl
 make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
 make preview ASSET=model/crate   # contact sheet of one of the demo's assets, in target/preview
+make bodies   # re-export each game's bodies/<name>.py to assets/body/<name>.glb (needs Blender with MPFB2)
 make lint     # clippy, warnings as errors
 make fmt      # format the code
 make ci       # format check, lint and tests, as CI runs them

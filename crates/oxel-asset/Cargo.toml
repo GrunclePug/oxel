@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 glam.workspace = true
+gltf.workspace = true
 ron.workspace = true
 libm.workspace = true
 serde.workspace = true

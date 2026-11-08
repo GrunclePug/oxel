@@ -1,0 +1,7 @@
+// The demo's first body: an adult woman with MPFB's game-engine rig.
+// woman.glb is exported by bodies/woman.py (make bodies).
+Body(
+    mesh: "woman.glb",
+    materials: { "skin": "skin" },   // glTF material name -> material
+    lod: [(below_px: 90, mesh: 1), (below_px: 40, mesh: 2), (below_px: 1, cull: true)],
+)

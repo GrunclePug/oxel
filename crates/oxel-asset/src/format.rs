@@ -1,4 +1,4 @@
-//! The text formats (SPEC 9.1 to 9.5 and 9.7), as serde types read from RON.
+//! The text formats (SPEC 9.1 to 9.7), as serde types read from RON.
 //!
 //! Every struct denies unknown fields, so a misspelled field is an error.
 
@@ -174,6 +174,38 @@ pub struct Track {
     /// Position keys, if the track moves the bone.
     #[serde(default, deserialize_with = "some_keys")]
     pub pos: Option<Vec<(u32, [f32; 3])>>,
+}
+
+/// A skinned body: a glTF binary beside the file, with its materials (SPEC 9.6).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Body {
+    /// The glTF binary's file name, in the same directory.
+    pub mesh: String,
+    /// glTF material name -> game material name.
+    pub materials: BTreeMap<String, String>,
+    /// Levels of detail below full, largest `below_px` first.
+    #[serde(default)]
+    pub lod: Vec<BodyLod>,
+}
+
+/// A body's level of detail, used when it's smaller on screen than `below_px`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BodyLod {
+    /// Projected size in canvas pixels below which this level applies.
+    pub below_px: f32,
+    /// The glTF mesh to draw: 1 or 2 (0 is full detail).
+    #[serde(default, deserialize_with = "some_u32")]
+    pub mesh: Option<u32>,
+    /// Draw nothing at this level.
+    #[serde(default)]
+    pub cull: bool,
+}
+
+/// Reads a plain number as `Some`.
+fn some_u32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(d).map(Some)
 }
 
 /// Reads a plain key list as `Some`.
