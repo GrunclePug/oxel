@@ -248,13 +248,15 @@ pub struct Instance {
     pub scale: f32,
     pub flags: InstanceFlags,         // STATIC, CASTS_SHADOW, SHADOW_ONLY, TELEPORTED
     pub fade: u8,                     // 0 = opaque .. 16 = invisible, texel-space dither
-    pub anim: Option<AnimState>,      // skinned bodies: clip, start tick, speed, blend (5.15)
+    pub skinned: Option<Skinned>,     // a skinned body and its AnimState: clips, start ticks, speeds, crossfade (5.15)
 }
+
+pub struct Skinned { pub body: BodyId, pub anim: AnimState }
 ```
 
 * The runner keeps the previous and current snapshots. The renderer interpolates matching keys: positions linearly in f64, rotations with slerp, the camera per angle. `TELEPORTED` disables interpolation for that tick.
 * Snapshots are plain data, so a future server sends them, or deltas of them, over the network without touching the renderer.
-* A skinned instance carries its animation state, never its pose: the renderer samples its bones (5.15). Dumps record the state, so animation is deterministic and replayable without the simulation computing bones.
+* A skinned instance (`skinned`) carries its body and animation state, never its pose: the renderer samples its bones (5.15). Dumps record the state, so animation is deterministic and replayable without the simulation computing bones.
 
 ### 5.8 Renderer (`oxel-render`)
 
@@ -376,7 +378,7 @@ pub struct PlayerRig { pub first: FirstPersonRig, pub third: ThirdPersonRig, /* 
 
 Characters are skinned bodies (9.6): a smooth-shaded glTF mesh exported from MakeHuman (MPFB2), deformed on the GPU by a skeleton of about 50 bones. They render through the same pixel pipeline as everything else.
 
-* **Animation state, not poses.** The simulation owns an `AnimState` per character: up to two clips (current and previous), each with its start tick and speed, and a crossfade length in ticks. It travels in the snapshot's `Instance.anim`. The simulation never computes bones.
+* **Animation state, not poses.** The simulation owns an `AnimState` per character: up to two clips (current and previous), each with its start tick and speed, and a crossfade length in ticks. It travels in the snapshot's `Instance.skinned`, with the body. The simulation never computes bones.
 * **Sampling in the renderer.** After culling, the renderer samples each visible character's clips at the sample tick its animation LOD band gives (7.9), blends them by the crossfade, composes the bone hierarchy from the skeleton's rest pose, and uploads one joint palette per character for GPU skinning (four weights per vertex). The result depends only on the snapshot, so a frame renders identically on every run.
 * **Detail levels.** A body has three meshes (about 12,000, 6,000 and 3,000 triangles, 7.9), chosen by projected size like any model.
 * **Hits use the body's physics shapes.** Melee and other hit tests are casts against capsules attached to each character in `oxel-physics`, not against posed limbs, so they stay in the simulation and deterministic.
