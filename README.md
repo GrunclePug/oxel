@@ -183,7 +183,7 @@ Fork the repository and open a pull request.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Proprietary. All rights reserved. See [LICENSE](LICENSE).
 
 ## Author
 
