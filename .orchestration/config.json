@@ -86,7 +86,10 @@
     "target/release/oxel-demo",
     "target/debug/oxel-demo",
     "target/release/oxel",
-    "target/debug/oxel"
+    "target/debug/oxel",
+    "blender -b",
+    "make proto-body",
+    "test -s"
   ],
   "reviewer_commands": [
     "git status",
@@ -104,7 +107,8 @@
     "target/release/oxel-demo",
     "target/debug/oxel-demo",
     "target/release/oxel",
-    "target/debug/oxel"
+    "target/debug/oxel",
+    "make proto-body"
   ],
   "shared_files": [
     {
