@@ -222,7 +222,8 @@ fn level(gpu: &Gpu, set: &AssetSet, snapshot: &Snapshot) -> Option<usize> {
 }
 
 /// Near, middle and far, she draws levels 0, 1 and 2, chosen by her
-/// projected size.
+/// projected size. Far, 12 m away, she is posed at 20 Hz (SPEC 7.9): tick
+/// 40 samples tick 39, a few pixels from the golden, within tolerance.
 #[test]
 fn woman_at_three_distances() {
     let gpu = lavapipe();
@@ -281,6 +282,111 @@ fn woman_casts_a_shadow() {
     let (darker, lighter) = darker_lighter(&shadow_only, &floor);
     assert!(darker > 200, "a shadow-only body still casts ({darker} px)");
     assert_eq!(lighter, 0, "and isn't drawn");
+}
+
+/// Four women, one in each animation band (4, 12, 28 and 60 m away), all
+/// raising an arm at tick `tick`, seen from the origin looking down -Z.
+fn crowd(tick: u64) -> Snapshot {
+    let mut s = scene(
+        tick,
+        woman(DVec3::ZERO, playing(RAISE_ID), InstanceFlags::default()),
+        0.0,
+    );
+    s.instances = CROWD
+        .iter()
+        .map(|&(key, x, z)| Instance {
+            key,
+            ..woman(
+                DVec3::new(x, 0.0, z),
+                playing(RAISE_ID),
+                InstanceFlags::CASTS_SHADOW,
+            )
+        })
+        .collect();
+    s.lights.clear();
+    s
+}
+
+/// Key, x and z of each woman in [`crowd`], nearest first.
+const CROWD: [(EntityKey, f64, f64); 4] = [
+    (EntityKey(31), -0.8, -4.0),
+    (EntityKey(32), 0.5, -12.0),
+    (EntityKey(33), -2.0, -28.0),
+    (EntityKey(34), 3.0, -60.0),
+];
+
+/// Over 24 consecutive ticks the women in the 60, 20, 10 and 5 Hz bands get
+/// a new palette on every tick, every 3rd, every 6th and every 12th, and
+/// reuse the last one otherwise; two runs give identical images.
+#[test]
+fn distant_bodies_are_posed_less_often() {
+    let gpu = lavapipe();
+    let set = assets();
+    let steps = [1, 3, 6, 12];
+    let run = || {
+        let mut renderer = Renderer::new(&gpu, config(), &set).expect("renderer");
+        let first = crowd(0);
+        let info = renderer.render(&gpu, &first, &first, 1.0);
+        assert_eq!((info.posed, info.palettes_reused), (4, 0), "first frame");
+        let palettes = |r: &Renderer| -> Vec<Vec<_>> {
+            CROWD
+                .iter()
+                .map(|&(key, _, _)| r.sampled_pose(key).expect("posed").2.to_vec())
+                .collect()
+        };
+        let mut last = palettes(&renderer);
+        let mut images = Vec::new();
+        for tick in 1..=24 {
+            let (prev, curr) = (crowd(tick - 1), crowd(tick));
+            let info = renderer.render(&gpu, &prev, &curr, 1.0);
+            let now = palettes(&renderer);
+            let mut want_reused = 0;
+            for (i, (&(key, _, _), step)) in CROWD.iter().zip(steps).enumerate() {
+                let (band, at, _) = renderer.sampled_pose(key).expect("posed");
+                assert_eq!(band, i, "{key:?} band at tick {tick}");
+                // Integer snapping: floor(tick / step) * step.
+                let want_at = tick / step * step;
+                assert_eq!(at, want_at as f64, "{key:?} sample tick at tick {tick}");
+                let fresh = tick % step == 0;
+                assert_eq!(
+                    now[i] != last[i],
+                    fresh,
+                    "{key:?} (every {step}) palette changes at tick {tick}"
+                );
+                want_reused += u32::from(!fresh);
+            }
+            assert_eq!(info.posed, 4, "tick {tick}");
+            assert_eq!(info.palettes_reused, want_reused, "reused at tick {tick}");
+            if tick % 4 == 0 {
+                images.push(renderer.capture(&gpu).expect("capture"));
+            }
+            last = now;
+        }
+        images
+    };
+    let (a, b) = (run(), run());
+    assert!(a == b, "two runs give identical images");
+}
+
+/// Between frames, a stepped body snaps the earlier snapshot's whole tick:
+/// at alpha 0.5 from tick 12 to 13, the 20 Hz woman shows tick 12, and the
+/// 60 Hz one tick 12.5.
+#[test]
+fn stepped_bands_snap_between_snapshots() {
+    let gpu = lavapipe();
+    let set = assets();
+    let mut renderer = Renderer::new(&gpu, config(), &set).expect("renderer");
+    for (prev, curr, alpha, want) in [
+        (12, 13, 0.5, [12.5, 12.0, 12.0, 12.0]),
+        (13, 14, 0.5, [13.5, 12.0, 12.0, 12.0]),
+        (14, 15, 1.0, [15.0, 15.0, 12.0, 12.0]),
+    ] {
+        renderer.render(&gpu, &crowd(prev), &crowd(curr), alpha);
+        for (&(key, _, _), want) in CROWD.iter().zip(want) {
+            let (_, at, _) = renderer.sampled_pose(key).expect("posed");
+            assert_eq!(at, want, "{key:?} from {prev} to {curr} at {alpha}");
+        }
+    }
 }
 
 /// Between snapshots at ticks 10 and 11, alpha 0.5 poses her at tick 10.5:

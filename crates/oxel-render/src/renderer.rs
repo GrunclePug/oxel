@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use oxel_anim::{AnimError, Joint, Rig};
 use oxel_asset::{AnimData, AssetSet, BodyData, LAYER_SIZE, MIP_LEVELS, MeshData, TextureArray};
 use oxel_core::glam::{DMat3, DVec3, Mat4, Vec3};
-use oxel_core::{AnimState, CameraState, EntityKey, InstanceFlags, Snapshot, Tick};
+use oxel_core::{AnimState, CameraState, EntityKey, InstanceFlags, Skinned, Snapshot, Tick};
 
 use crate::RenderError;
 use crate::composite::Composite;
@@ -114,6 +114,12 @@ pub struct FrameInfo {
     pub drawn: u32,
     /// Shadow maps redrawn this frame (cached ones are skipped).
     pub shadow_redraws: u32,
+    /// Skinned bodies posed this frame: sampled afresh, or reusing their
+    /// last joint palette.
+    pub posed: u32,
+    /// Of those, the bodies whose sample tick and animation state hadn't
+    /// changed, so they reused their last palette (SPEC 7.9).
+    pub palettes_reused: u32,
     /// CPU time spent on each stage.
     pub cpu: CpuTimes,
     /// GPU time of each pass, with [`RenderConfig::profile`] on an adapter that
@@ -238,6 +244,28 @@ struct GpuModel {
 /// don't flicker between levels.
 const LOD_HYSTERESIS: f32 = 1.15;
 
+/// Animation sampling bands (SPEC 7.9): a body at least `from` metres from
+/// the camera is posed every `step` ticks, 60, 20, 10 and 5 Hz. The first
+/// band samples at the fractional render tick; the others at whole ticks
+/// snapped to their step, so far bodies step like sprites.
+const ANIM_BANDS: [(f64, u64); 4] = [(0.0, 1), (8.0, 3), (20.0, 6), (40.0, 12)];
+
+/// A farther band applies from its `from`; going back to a nearer one waits
+/// until the body is this much closer, as mesh levels do.
+const BAND_HYSTERESIS: f64 = 1.15;
+
+/// A skinned instance's last pose: its band, what it was sampled from, and
+/// the palette, kept so an unchanged sample reuses the palette.
+struct PoseCache {
+    band: usize,
+    /// The sample tick's bits: whole for stepped bands, fractional for the first.
+    tick: u64,
+    skinned: Skinned,
+    joints: Vec<Joint>,
+    /// The palette's signature, for the shadow cache.
+    signature: u64,
+}
+
 #[derive(Clone, Copy)]
 struct GpuMesh {
     first_index: u32,
@@ -288,6 +316,7 @@ pub struct Renderer {
     anims: Vec<AnimData>,
     joint_staging: Vec<Joint>,
     lod_state: BTreeMap<EntityKey, usize>,
+    pose_state: BTreeMap<EntityKey, PoseCache>,
     light_state: BTreeMap<EntityKey, DVec3>,
     shadows: ShadowMaps,
     shadow_groups: ShadowGroups,
@@ -564,6 +593,7 @@ impl Renderer {
             anims: assets.anims.clone(),
             joint_staging: Vec::new(),
             lod_state: BTreeMap::new(),
+            pose_state: BTreeMap::new(),
             light_state: BTreeMap::new(),
             shadows,
             shadow_groups,
@@ -674,6 +704,8 @@ impl Renderer {
         let mut draws = Vec::new();
         let mut skin_draws = Vec::new();
         let mut seen = BTreeMap::new();
+        let mut poses = BTreeMap::new();
+        let (mut posed, mut reused) = (0u32, 0u32);
         for inst in &frame.instances {
             if let Some(skinned) = inst.skinned {
                 let Some(body) = self.bodies.get(index(skinned.body.0)) else {
@@ -718,21 +750,44 @@ impl Renderer {
                 if mesh.is_none() && lit_by.is_empty() {
                     continue;
                 }
-                let joints = match pose(body, &self.anims, &skinned.anim, frame.sample_tick) {
-                    Ok(j) => j,
-                    Err(e) => {
-                        log::warn!("instance {:?}: {e}", inst.key);
-                        continue;
+                // Posed after culling, in a band by distance (SPEC 7.9).
+                let cached = self.pose_state.remove(&inst.key);
+                let band = select_band((center - eye).length(), cached.as_ref().map(|c| c.band));
+                let tick = sample_tick(band, frame.sample_tick, frame.whole_tick);
+                posed += 1;
+                let entry = match cached {
+                    Some(c) if c.tick == tick.to_bits() && c.skinned == skinned => {
+                        reused += 1;
+                        PoseCache { band, ..c }
+                    }
+                    _ => {
+                        let joints = match pose(body, &self.anims, &skinned.anim, tick) {
+                            Ok(j) => j,
+                            Err(e) => {
+                                log::warn!("instance {:?}: {e}", inst.key);
+                                posed -= 1;
+                                continue;
+                            }
+                        };
+                        // The pose, for the shadow cache: a body that moves a limb redraws its shadows.
+                        let mut sig = Signature::default();
+                        for v in joints.iter().flat_map(|j| j.as_flattened()) {
+                            sig.add(u64::from(v.to_bits()));
+                        }
+                        PoseCache {
+                            band,
+                            tick: tick.to_bits(),
+                            skinned,
+                            joints,
+                            signature: sig.value(),
+                        }
                     }
                 };
                 let base =
                     u32::try_from(self.joint_staging.len()).expect("joint count fits in u32");
-                // The pose, for the shadow cache: a body that moves a limb redraws its shadows.
-                let mut pose_sig = Signature::default();
-                for v in joints.iter().flat_map(|j| j.as_flattened()) {
-                    pose_sig.add(u64::from(v.to_bits()));
-                }
-                self.joint_staging.extend_from_slice(&joints);
+                let pose_sig = entry.signature;
+                self.joint_staging.extend_from_slice(&entry.joints);
+                poses.insert(inst.key, entry);
                 let (offset, rot) = relative(inst, eye);
                 let m = Mat4::from_scale_rotation_translation(Vec3::splat(inst.scale), rot, offset);
                 self.staging.push(GpuInstance {
@@ -757,7 +812,7 @@ impl Renderer {
                             sig.add(c.to_bits());
                         }
                         sig.add(u64::from(inst.scale.to_bits()));
-                        sig.add(pose_sig.value());
+                        sig.add(pose_sig);
                         light.signature = sig.value();
                     }
                 }
@@ -829,6 +884,7 @@ impl Renderer {
             draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
         }
         self.lod_state = seen;
+        self.pose_state = poses;
         let prepared = now();
         self.ensure_capacity(
             gpu,
@@ -954,6 +1010,8 @@ impl Renderer {
             rebased: stab.rebased,
             drawn: u32::try_from(draws.len() + skin_draws.len()).expect("draw count fits in u32"),
             shadow_redraws: u32::try_from(shadow_redraws).expect("at most four"),
+            posed,
+            palettes_reused: reused,
             cpu: CpuTimes {
                 interpolate: interpolated - start,
                 prepare: prepared - interpolated,
@@ -1162,6 +1220,15 @@ impl Renderer {
     /// model's or body's LOD list), or `None` if it wasn't drawn.
     pub fn lod_level(&self, key: EntityKey) -> Option<usize> {
         self.lod_state.get(&key).copied()
+    }
+
+    /// The animation band skinned instance `key` was posed in last frame (0
+    /// to 3: 60, 20, 10 and 5 Hz), the tick it was sampled at, and its joint
+    /// palette; `None` if it wasn't posed.
+    pub fn sampled_pose(&self, key: EntityKey) -> Option<(usize, f64, &[Joint])> {
+        self.pose_state
+            .get(&key)
+            .map(|c| (c.band, f64::from_bits(c.tick), c.joints.as_slice()))
     }
 
     /// Grows the instance and joint buffers to hold `instances` and `joints`,
@@ -1521,6 +1588,36 @@ fn select_lod(lods: &[(f32, Option<GpuMesh>)], size: f32, previous: Option<usize
     level
 }
 
+/// The animation band for a body `distance` metres from the camera, given
+/// the band it had: the farthest band it has reached switches at once, and
+/// a nearer one only once the body is 15% inside its boundary.
+fn select_band(distance: f64, previous: Option<usize>) -> usize {
+    let target = ANIM_BANDS
+        .iter()
+        .rposition(|&(from, _)| distance >= from)
+        .unwrap_or(0);
+    let mut band = previous.unwrap_or(target).min(ANIM_BANDS.len() - 1);
+    if band < target {
+        return target;
+    }
+    while band > target && distance * BAND_HYSTERESIS < ANIM_BANDS[band].0 {
+        band -= 1;
+    }
+    band
+}
+
+/// The tick a body in `band` is sampled at: the fractional render tick in
+/// the first band, otherwise `floor(tick / step) * step` of the whole tick,
+/// in integers, so stepped poses are identical between runs (SPEC 7.9).
+fn sample_tick(band: usize, render_tick: f64, whole_tick: Tick) -> f64 {
+    let step = ANIM_BANDS[band].1;
+    if step == 1 {
+        return render_tick;
+    }
+    // Ticks stay far below 2^52, where u64 to f64 is exact.
+    (whole_tick.0 / step * step) as f64
+}
+
 type Packed = (Vec<GpuVertex>, Vec<u32>, Vec<GpuModel>);
 
 fn pack(assets: &AssetSet) -> Result<Packed, RenderError> {
@@ -1858,6 +1955,74 @@ mod tests {
                 select_lod(&lods, size, previous),
                 want,
                 "{size} from {previous:?}"
+            );
+        }
+    }
+
+    /// Animation bands switch at 8, 20 and 40 m going away, and back only
+    /// 15% inside those (6.96, 17.39 and 34.78 m) coming closer.
+    #[test]
+    fn anim_band_selection_has_hysteresis() {
+        let cases = [
+            // A body seen for the first time takes its band at once.
+            (0.0, None, 0),
+            (7.99, None, 0),
+            (8.0, None, 1),
+            (19.99, None, 1),
+            (20.0, None, 2),
+            (39.99, None, 2),
+            (40.0, None, 3),
+            (500.0, None, 3),
+            // Going away switches at each threshold.
+            (7.99, Some(0), 0),
+            (8.0, Some(0), 1),
+            (19.99, Some(1), 1),
+            (20.0, Some(1), 2),
+            (39.99, Some(2), 2),
+            (40.0, Some(2), 3),
+            (60.0, Some(0), 3),
+            // Coming closer waits until 15% inside.
+            (7.0, Some(1), 1),
+            (6.95, Some(1), 0),
+            (17.4, Some(2), 2),
+            (17.39, Some(2), 1),
+            (34.79, Some(3), 3),
+            (34.78, Some(3), 2),
+            (30.0, Some(3), 2),
+            (17.0, Some(3), 1),
+            (2.0, Some(3), 0),
+        ];
+        for (distance, previous, want) in cases {
+            assert_eq!(
+                select_band(distance, previous),
+                want,
+                "{distance} m from {previous:?}"
+            );
+        }
+    }
+
+    /// Stepped bands snap the whole tick down to their step; the first
+    /// band keeps the fractional render tick.
+    #[test]
+    fn sample_tick_snaps_to_the_band_step() {
+        let cases = [
+            (0, 10.5, 10, 10.5),
+            (1, 10.5, 10, 9.0),
+            (2, 10.5, 10, 6.0),
+            (3, 10.5, 10, 0.0),
+            (0, 40.0, 40, 40.0),
+            (1, 40.0, 40, 39.0),
+            (1, 42.0, 42, 42.0),
+            (2, 47.0, 47, 42.0),
+            (2, 48.0, 48, 48.0),
+            (3, 47.0, 47, 36.0),
+            (3, 48.0, 48, 48.0),
+        ];
+        for (band, render, whole, want) in cases {
+            assert_eq!(
+                sample_tick(band, render, Tick(whole)),
+                want,
+                "band {band} at {render}"
             );
         }
     }

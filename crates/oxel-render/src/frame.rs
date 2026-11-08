@@ -13,6 +13,10 @@ pub struct Frame {
     /// The render tick skinned bodies are posed at: the earlier snapshot's
     /// tick, `alpha` of the way to the later one's (SPEC 5.15).
     pub sample_tick: f64,
+    /// The last whole tick the frame has reached: the later snapshot's at
+    /// alpha 1, the earlier one's before. Stepped animation bands snap it
+    /// with integer arithmetic (SPEC 7.9).
+    pub whole_tick: Tick,
     /// Interpolated camera.
     pub camera: CameraState,
     /// Interpolated world instances, in key order.
@@ -65,6 +69,7 @@ impl Frame {
             } else {
                 from + (to - from) * alpha
             },
+            whole_tick: if exact { curr.tick } else { prev.tick },
             camera: if exact || curr.camera_cut {
                 curr.camera
             } else {
@@ -239,15 +244,17 @@ mod tests {
             ..Default::default()
         };
         let cases = [
-            (0.0, 10.0),
-            (0.25, 10.25),
-            (0.5, 10.5),
-            (1.0, 11.0),
-            (3.0, 11.0),
+            (0.0, 10.0, 10),
+            (0.25, 10.25, 10),
+            (0.5, 10.5, 10),
+            (0.999, 10.999, 10),
+            (1.0, 11.0, 11),
+            (3.0, 11.0, 11),
         ];
-        for (alpha, want) in cases {
-            let got = Frame::interpolate(&prev, &curr, alpha).sample_tick;
-            assert_eq!(got, want, "alpha {alpha}");
+        for (alpha, want, whole) in cases {
+            let f = Frame::interpolate(&prev, &curr, alpha);
+            assert!((f.sample_tick - want).abs() < 1e-12, "alpha {alpha}");
+            assert_eq!(f.whole_tick, Tick(whole), "alpha {alpha}");
         }
     }
 
