@@ -12,6 +12,7 @@ pub mod library;
 pub mod mesh;
 pub mod model;
 pub mod rng;
+pub mod skeleton;
 pub mod texture;
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,7 @@ pub use library::{
 };
 pub use mesh::{MeshData, NO_TEXTURE, Surface, Vertex};
 pub use model::{Collider, LodMesh};
+pub use skeleton::{BoneData, SkeletonData};
 pub use texture::{
     LAYER_SIZE, LUT_SIZE, MIP_LEVELS, TextureArray, TextureData, TextureError, palette_lut,
 };
@@ -55,3 +57,9 @@ pub struct PaletteId(pub u32);
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub struct SceneId(pub u32);
+
+/// Index of a skeleton in a game's asset set.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct SkeletonId(pub u32);

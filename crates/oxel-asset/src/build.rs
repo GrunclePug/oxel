@@ -148,7 +148,9 @@ fn generate(files: &[(String, PathBuf)]) -> Result<String, String> {
             "texture" => "TextureId",
             "material" => "MaterialId",
             "scene" => "SceneId",
-            _ => "ModelId",
+            "skeleton" => "SkeletonId",
+            "model" => "ModelId",
+            _ => unreachable!("every kind in KINDS has an ID type"),
         };
         let _ = writeln!(
             code,
@@ -225,6 +227,17 @@ mod tests {
             code.contains("pub const CHECK: oxel_asset::TextureId = oxel_asset::TextureId(0);")
         );
         assert!(code.contains("(\"model/lamp_post.ron\", include_str!("));
+        write(
+            "skeleton/body.ron",
+            r#"Skeleton(bones: [(name: "root"), (name: "hips", parent: "root")])"#,
+        );
+        let code = generate(&collect(dir.path()).expect("collect")).expect("valid");
+        assert!(code.contains("pub mod skeleton {"), "{code}");
+        assert!(
+            code.contains("pub const BODY: oxel_asset::SkeletonId = oxel_asset::SkeletonId(0);"),
+            "{code}"
+        );
+        std::fs::remove_dir_all(dir.path().join("skeleton")).expect("rm skeleton");
 
         assert!(code.contains("pub const NAMES: &[&str] = &[\"lamp_post\"];"));
 

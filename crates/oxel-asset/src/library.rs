@@ -9,18 +9,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::format::{
-    Alpha, Flicker, Material, Model, Palette, Part, Scene, Shape, Texture, Transform, valid_keys,
+    Alpha, Flicker, Material, Model, Palette, Part, Scene, Shape, Skeleton, Texture, Transform,
+    valid_keys,
 };
 use crate::mesh::{DITHER_SHIFT, FLAG_CUTOUT, FLAG_DITHER, FLAG_EMISSIVE, MeshData, Surface};
 use crate::model::{
     Collider, LodMesh, ModelError, bounding_sphere, build_model, colliders, signed_area,
 };
 use crate::rng::Rng;
+use crate::skeleton::{SkeletonData, check as check_skeleton};
 use crate::texture::{TextureData, lut_cell, srgb_to_linear};
 use crate::{ModelId, PaletteId};
 
 /// The asset kinds, in the order they're listed.
-pub const KINDS: [&str; 5] = ["palette", "texture", "material", "model", "scene"];
+pub const KINDS: [&str; 6] = [
+    "palette", "texture", "material", "model", "scene", "skeleton",
+];
 
 /// One problem in one asset file, with a location.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,6 +172,8 @@ pub struct AssetSet {
     /// Scenes, in name order. After the models from files come each scene's
     /// seeded prop variants (`<model>#<seed>`) and its brushes (`scene/<name>`).
     pub scenes: Vec<SceneData>,
+    /// Skeletons, in name order.
+    pub skeletons: Vec<SkeletonData>,
 }
 
 impl AssetSet {
@@ -195,6 +201,7 @@ impl AssetSet {
             textures,
             palettes: Vec::new(),
             scenes: Vec::new(),
+            skeletons: Vec::new(),
         }
     }
 
@@ -215,6 +222,7 @@ struct Library {
     materials: BTreeMap<String, (String, Material)>,
     models: BTreeMap<String, (String, Model)>,
     scenes: BTreeMap<String, (String, Scene)>,
+    skeletons: BTreeMap<String, (String, Skeleton)>,
     texts: BTreeMap<String, String>,
 }
 
@@ -240,6 +248,7 @@ pub fn validate(sources: &[(&str, &str)]) -> Result<Names, AssetErrors> {
             ("material", lib.materials.keys().cloned().collect()),
             ("model", lib.models.keys().cloned().collect()),
             ("scene", lib.scenes.keys().cloned().collect()),
+            ("skeleton", lib.skeletons.keys().cloned().collect()),
         ],
     })
 }
@@ -385,6 +394,9 @@ impl Library {
                 "scene" => ron::from_str(text).map(|v| {
                     lib.scenes.insert(name.into(), (path.into(), v));
                 }),
+                "skeleton" => ron::from_str(text).map(|v| {
+                    lib.skeletons.insert(name.into(), (path.into(), v));
+                }),
                 _ => {
                     errors.push(err(
                         format!("unknown asset kind {kind:?}: use {}", KINDS.join(", ")),
@@ -414,6 +426,17 @@ impl Library {
         let textures = self.check_textures(&mut r, &colors);
         let surfaces = self.check_materials(&mut r);
         self.check_models(&mut r);
+        let mut skeletons = Vec::new();
+        for (name, (file, skeleton)) in &self.skeletons {
+            match check_skeleton(name, skeleton) {
+                Ok(s) => skeletons.push(s),
+                Err(problems) => {
+                    for (near, n, message) in problems {
+                        r.nth(file, &near, n, message);
+                    }
+                }
+            }
+        }
         if !r.errors.is_empty() {
             return Err(AssetErrors(r.errors));
         }
@@ -444,6 +467,7 @@ impl Library {
             textures,
             palettes,
             scenes,
+            skeletons,
         })
     }
 

@@ -115,6 +115,33 @@ impl Default for Transform {
     }
 }
 
+/// A skeleton: bones in order, each placed relative to its parent (SPEC 9.6).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Skeleton {
+    /// The bones; a parent is listed before its children.
+    pub bones: Vec<Bone>,
+}
+
+/// One bone of a skeleton.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bone {
+    /// The bone's name, unique in its skeleton.
+    pub name: String,
+    /// The parent bone's name; the root has none.
+    #[serde(default, deserialize_with = "some_string")]
+    pub parent: Option<String>,
+    /// The rest transform relative to the parent.
+    #[serde(default)]
+    pub at: Transform,
+}
+
+/// Reads a plain string as `Some`, so a present field needs no `Some(...)`.
+fn some_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 /// A model axis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub enum Axis {
