@@ -275,6 +275,7 @@ fn render_tile(
         scale,
         flags: InstanceFlags::STATIC,
         fade: 0,
+        skinned: None,
     };
     let ground = model_id(set, "preview_ground")?;
     let mut instances = vec![

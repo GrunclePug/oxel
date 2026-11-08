@@ -1,8 +1,9 @@
 //! Snapshots: the plain data the simulation hands to the renderer each tick.
 
 use glam::{DQuat, DVec3};
-use oxel_asset::{ModelId, PaletteId, SceneData};
+use oxel_asset::{BodyId, ModelId, PaletteId, SceneData};
 
+use crate::anim_state::AnimState;
 use crate::sim::{EntityKey, Tick};
 
 /// Where the camera is and where it looks. Angles are radians.
@@ -68,12 +69,22 @@ impl std::ops::BitOr for InstanceFlags {
     }
 }
 
-/// One drawn model.
+/// A skinned body to draw and how it moves (SPEC 5.15): the renderer samples
+/// `anim` into a pose, so the simulation never computes bones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Skinned {
+    /// The body.
+    pub body: BodyId,
+    /// Its animation state.
+    pub anim: AnimState,
+}
+
+/// One drawn model or skinned body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Instance {
     /// Identity, used to match instances between snapshots.
     pub key: EntityKey,
-    /// What to draw.
+    /// What to draw, for static and rigid instances; ignored when `skinned` is set.
     pub model: ModelId,
     /// Position in the realm.
     pub pos: DVec3,
@@ -85,6 +96,8 @@ pub struct Instance {
     pub flags: InstanceFlags,
     /// Dithered fade: 0 is opaque, 16 is invisible.
     pub fade: u8,
+    /// A skinned body drawn instead of `model`, if any.
+    pub skinned: Option<Skinned>,
 }
 
 /// A point light.

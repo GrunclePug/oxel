@@ -235,6 +235,7 @@ fn snapshot(camera: CameraState, body: ModelId, floor: ModelId, palette: Palette
                 scale: 1.0,
                 flags: InstanceFlags::CASTS_SHADOW,
                 fade: 0,
+                skinned: None,
             },
             Instance {
                 key: EntityKey(100),
@@ -244,6 +245,7 @@ fn snapshot(camera: CameraState, body: ModelId, floor: ModelId, palette: Palette
                 scale: 1.0,
                 flags: InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW,
                 fade: 0,
+                skinned: None,
             },
         ],
         lights: vec![PointLight {

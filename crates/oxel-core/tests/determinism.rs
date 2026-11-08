@@ -188,6 +188,7 @@ impl<const SLOW: bool> Game for Toy<SLOW> {
                     scale: 1.0,
                     flags: InstanceFlags::CASTS_SHADOW,
                     fade: 0,
+                    skinned: None,
                 }),
             }
         }

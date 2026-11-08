@@ -4,16 +4,19 @@ use bytemuck::{Pod, Zeroable};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use oxel_asset::{AssetSet, LAYER_SIZE, MIP_LEVELS, MeshData, TextureArray};
+use oxel_anim::{AnimError, Joint, Rig};
+use oxel_asset::{AnimData, AssetSet, BodyData, LAYER_SIZE, MIP_LEVELS, MeshData, TextureArray};
 use oxel_core::glam::{DMat3, DVec3, Mat4, Vec3};
-use oxel_core::{CameraState, InstanceFlags, Snapshot, Tick};
+use oxel_core::{AnimState, CameraState, EntityKey, InstanceFlags, Snapshot, Tick};
 
 use crate::RenderError;
 use crate::composite::Composite;
 use crate::frame::{Frame, relative};
 use crate::gpu::Gpu;
 use crate::image::Image;
-use crate::shadow::{MAX_SHADOWS, ShadowLight, ShadowMaps, Signature, face_views};
+use crate::shadow::{
+    MAX_SHADOWS, MeshFormat, ShadowGroups, ShadowLight, ShadowMaps, Signature, face_views,
+};
 use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size};
 use crate::timer::GpuTimer;
 
@@ -154,6 +157,37 @@ struct GpuVertex {
     flags: u32,
 }
 
+// Matches `SkinVertexIn` in shaders/skin.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuSkinVertex {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    color: [f32; 3],
+    joints: [u16; 4],
+    weights: [f32; 4],
+}
+
+/// `GpuSkinVertex`'s attributes, at offsets 0, 12, 24, 36 and 44 bytes.
+const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint16x4, 4 => Float32x4
+];
+
+/// Linear colour of a body's skin. Bodies have no texture coordinates, and
+/// textures, clothes and hair come later (SPEC 5.15), so every body material
+/// is drawn in one colour: the demo palette's `skin_2`, #b8876a.
+const BODY_COLOR: [f32; 3] = [0.479, 0.242, 0.144];
+
+/// A skinned body on the GPU: its levels of detail like a model's, and what
+/// posing it needs.
+struct GpuBody {
+    lods: Vec<(f32, Option<GpuMesh>)>,
+    center: Vec3,
+    radius: f32,
+    rig: Rig,
+    inverse_bind: Vec<Joint>,
+}
+
 // Matches `InstanceData` in shaders/world.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -243,10 +277,20 @@ pub struct Renderer {
     vertex_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
     models: Vec<GpuModel>,
-    lod_state: BTreeMap<oxel_core::EntityKey, usize>,
-    light_state: BTreeMap<oxel_core::EntityKey, DVec3>,
+    skin_pipeline: wgpu::RenderPipeline,
+    skin_layout: wgpu::BindGroupLayout,
+    skin_group: wgpu::BindGroup,
+    skin_vertex_buf: wgpu::Buffer,
+    skin_index_buf: wgpu::Buffer,
+    joint_buf: wgpu::Buffer,
+    joint_capacity: u64,
+    bodies: Vec<GpuBody>,
+    anims: Vec<AnimData>,
+    joint_staging: Vec<Joint>,
+    lod_state: BTreeMap<EntityKey, usize>,
+    light_state: BTreeMap<EntityKey, DVec3>,
     shadows: ShadowMaps,
-    shadow_group: wgpu::BindGroup,
+    shadow_groups: ShadowGroups,
     composite: Composite,
     stabilizer: Stabilizer,
     last: Option<Projection>,
@@ -321,46 +365,57 @@ impl Renderer {
             ..Default::default()
         });
 
+        let world_entries = [
+            buffer_entry(
+                0,
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
+                wgpu::BufferBindingType::Uniform,
+            ),
+            buffer_entry(
+                1,
+                wgpu::ShaderStages::VERTEX,
+                wgpu::BufferBindingType::Storage { read_only: true },
+            ),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // The joint palettes, for the skinned pipeline only.
+            buffer_entry(
+                5,
+                wgpu::ShaderStages::VERTEX,
+                wgpu::BufferBindingType::Storage { read_only: true },
+            ),
+        ];
         let world_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("world"),
-            entries: &[
-                buffer_entry(
-                    0,
-                    wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    wgpu::BufferBindingType::Uniform,
-                ),
-                buffer_entry(
-                    1,
-                    wgpu::ShaderStages::VERTEX,
-                    wgpu::BufferBindingType::Storage { read_only: true },
-                ),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &world_entries[..5],
+        });
+        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("world skinned"),
+            entries: &world_entries,
         });
         let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
@@ -370,19 +425,53 @@ impl Renderer {
         });
         let instance_capacity = 64;
         let instance_buf = instance_buffer(device, instance_capacity);
-        let shadows = ShadowMaps::new(device, size_of::<GpuVertex>() as u64);
-        let shadow_group = shadows.bind_group(device, &instance_buf, &texture_view, &sampler);
+        let joint_capacity = 256;
+        let joint_buf = joint_buffer(device, joint_capacity);
+        let skin_format = MeshFormat {
+            stride: size_of::<GpuSkinVertex>() as u64,
+            attributes: &SKIN_ATTRIBUTES,
+        };
+        let shadows = ShadowMaps::new(device, size_of::<GpuVertex>() as u64, skin_format);
+        let shadow_groups =
+            shadows.bind_groups(device, &instance_buf, &joint_buf, &texture_view, &sampler);
         let composite = Composite::new(device, &gpu.queue, assets, &lit.view);
-        let world_group = world_group(
+        let resources = WorldResources {
+            frame: &frame_buf,
+            instances: &instance_buf,
+            joints: &joint_buf,
+            textures: &texture_view,
+            sampler: &sampler,
+            shadows: shadows.view(),
+        };
+        let world_group = world_group(device, &world_layout, &resources, false);
+        let skin_group = self::world_group(device, &skin_layout, &resources, true);
+        let world_attributes = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2,
+            4 => Float32x3, 5 => Float32x3, 6 => Uint32, 7 => Uint32
+        ];
+        let world_pipeline = world_pipeline(
             device,
             &world_layout,
-            &frame_buf,
-            &instance_buf,
-            &texture_view,
-            &sampler,
-            shadows.view(),
+            include_str!("shaders/world.wgsl").into(),
+            "vs_main",
+            MeshFormat {
+                stride: size_of::<GpuVertex>() as u64,
+                attributes: &world_attributes,
+            },
         );
-        let world_pipeline = world_pipeline(device, &world_layout);
+        let skin_source = [
+            include_str!("shaders/world.wgsl"),
+            include_str!("shaders/skin.wgsl"),
+            include_str!("shaders/world_skin.wgsl"),
+        ]
+        .concat();
+        let skin_pipeline = self::world_pipeline(
+            device,
+            &skin_layout,
+            skin_source.into(),
+            "vs_skinned",
+            skin_format,
+        );
 
         let present_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("present"),
@@ -425,6 +514,19 @@ impl Renderer {
             bytemuck::cast_slice(&indices),
             wgpu::BufferUsages::INDEX,
         );
+        let (skin_vertices, skin_indices, bodies) = pack_bodies(assets)?;
+        let skin_vertex_buf = buffer_init(
+            device,
+            "body vertices",
+            bytemuck::cast_slice(&skin_vertices),
+            wgpu::BufferUsages::VERTEX,
+        );
+        let skin_index_buf = buffer_init(
+            device,
+            "body indices",
+            bytemuck::cast_slice(&skin_indices),
+            wgpu::BufferUsages::INDEX,
+        );
 
         Ok(Self {
             config,
@@ -451,10 +553,20 @@ impl Renderer {
             vertex_buf,
             index_buf,
             models: gpu_models,
+            skin_pipeline,
+            skin_layout,
+            skin_group,
+            skin_vertex_buf,
+            skin_index_buf,
+            joint_buf,
+            joint_capacity,
+            bodies,
+            anims: assets.anims.clone(),
+            joint_staging: Vec::new(),
             lod_state: BTreeMap::new(),
             light_state: BTreeMap::new(),
             shadows,
-            shadow_group,
+            shadow_groups,
             composite,
             stabilizer: Stabilizer::default(),
             last: None,
@@ -517,6 +629,7 @@ impl Renderer {
                     light_rel: rel,
                     signature: sig.value(),
                     casters: Vec::new(),
+                    skinned: Vec::new(),
                 };
                 shadow_lights.push((shadow, pos, f64::from(light.radius)));
             }
@@ -557,9 +670,102 @@ impl Renderer {
             .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&gpu_frame));
 
         self.staging.clear();
+        self.joint_staging.clear();
         let mut draws = Vec::new();
+        let mut skin_draws = Vec::new();
         let mut seen = BTreeMap::new();
         for inst in &frame.instances {
+            if let Some(skinned) = inst.skinned {
+                let Some(body) = self.bodies.get(index(skinned.body.0)) else {
+                    log::warn!(
+                        "instance {:?} has unknown body {:?}",
+                        inst.key,
+                        skinned.body
+                    );
+                    continue;
+                };
+                if inst.fade >= 16 {
+                    continue;
+                }
+                let center = inst.pos + inst.rot * (body.center.as_dvec3() * f64::from(inst.scale));
+                let radius = f64::from(body.radius * inst.scale);
+                // Culling first: a body is posed only if a pass draws it.
+                let mut mesh = None;
+                if !inst.flags.contains(InstanceFlags::SHADOW_ONLY) {
+                    let size = 2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
+                    if size >= 1.0 {
+                        // f32 is plenty for a pixel size.
+                        let level = select_lod(
+                            &body.lods,
+                            size as f32,
+                            self.lod_state.get(&inst.key).copied(),
+                        );
+                        seen.insert(inst.key, level);
+                        mesh = body.lods[level].1;
+                    }
+                }
+                // Shadow casters use full detail, like models.
+                let full = body.lods[0].1;
+                let lit_by: Vec<usize> = match full {
+                    Some(_) if inst.flags.contains(InstanceFlags::CASTS_SHADOW) => shadow_lights
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (_, pos, reach))| (center - *pos).length() <= *reach + radius)
+                        .map(|(i, _)| i)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if mesh.is_none() && lit_by.is_empty() {
+                    continue;
+                }
+                let joints = match pose(body, &self.anims, &skinned.anim, frame.sample_tick) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        log::warn!("instance {:?}: {e}", inst.key);
+                        continue;
+                    }
+                };
+                let base =
+                    u32::try_from(self.joint_staging.len()).expect("joint count fits in u32");
+                // The pose, for the shadow cache: a body that moves a limb redraws its shadows.
+                let mut pose_sig = Signature::default();
+                for v in joints.iter().flat_map(|j| j.as_flattened()) {
+                    pose_sig.add(u64::from(v.to_bits()));
+                }
+                self.joint_staging.extend_from_slice(&joints);
+                let (offset, rot) = relative(inst, eye);
+                let m = Mat4::from_scale_rotation_translation(Vec3::splat(inst.scale), rot, offset);
+                self.staging.push(GpuInstance {
+                    rel_from_model: m.to_cols_array_2d(),
+                    params: [inst.flags.0, u32::from(inst.fade), base, 0],
+                });
+                let n = u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
+                if let Some(full) = full {
+                    for i in lit_by {
+                        let light = &mut shadow_lights[i].0;
+                        light.skinned.push((
+                            n,
+                            full.first_index,
+                            full.index_count,
+                            full.base_vertex,
+                        ));
+                        let mut sig = Signature::default();
+                        sig.add(light.signature);
+                        sig.add(inst.key.0);
+                        sig.add(u64::from(skinned.body.0) | 1 << 63);
+                        for c in inst.pos.to_array().into_iter().chain(inst.rot.to_array()) {
+                            sig.add(c.to_bits());
+                        }
+                        sig.add(u64::from(inst.scale.to_bits()));
+                        sig.add(pose_sig.value());
+                        light.signature = sig.value();
+                    }
+                }
+                if let Some(mesh) = mesh {
+                    skin_draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
+                }
+                continue;
+            }
             let Some(model) = self.models.get(index(inst.model.0)) else {
                 log::warn!("instance {:?} has unknown model {:?}", inst.key, inst.model);
                 continue;
@@ -624,10 +830,21 @@ impl Renderer {
         }
         self.lod_state = seen;
         let prepared = now();
-        self.ensure_capacity(gpu, self.staging.len() as u64);
+        self.ensure_capacity(
+            gpu,
+            self.staging.len() as u64,
+            self.joint_staging.len() as u64,
+        );
         if !self.staging.is_empty() {
             gpu.queue
                 .write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&self.staging));
+        }
+        if !self.joint_staging.is_empty() {
+            gpu.queue.write_buffer(
+                &self.joint_buf,
+                0,
+                bytemuck::cast_slice(&self.joint_staging),
+            );
         }
 
         let mut encoder = gpu
@@ -645,8 +862,9 @@ impl Renderer {
             &gpu.queue,
             &mut encoder,
             &shadow_lights,
-            &self.shadow_group,
+            &self.shadow_groups,
             (&self.vertex_buf, &self.index_buf),
+            (&self.skin_vertex_buf, &self.skin_index_buf),
         );
         if let Some(t) = timer {
             t.mark(&mut encoder, 1);
@@ -690,6 +908,15 @@ impl Renderer {
             for &(n, first, count, base) in &draws {
                 pass.draw_indexed(first..first + count, base, n..n + 1);
             }
+            if !skin_draws.is_empty() {
+                pass.set_pipeline(&self.skin_pipeline);
+                pass.set_bind_group(0, &self.skin_group, &[]);
+                pass.set_vertex_buffer(0, self.skin_vertex_buf.slice(..));
+                pass.set_index_buffer(self.skin_index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                for &(n, first, count, base) in &skin_draws {
+                    pass.draw_indexed(first..first + count, base, n..n + 1);
+                }
+            }
         }
         if let Some(t) = timer {
             t.mark(&mut encoder, 2);
@@ -725,7 +952,7 @@ impl Renderer {
             camera: frame.camera,
             projection: proj,
             rebased: stab.rebased,
-            drawn: u32::try_from(draws.len()).expect("draw count fits in u32"),
+            drawn: u32::try_from(draws.len() + skin_draws.len()).expect("draw count fits in u32"),
             shadow_redraws: u32::try_from(shadow_redraws).expect("at most four"),
             cpu: CpuTimes {
                 interpolate: interpolated - start,
@@ -931,29 +1158,58 @@ impl Renderer {
         self.last
     }
 
-    fn ensure_capacity(&mut self, gpu: &Gpu, needed: u64) {
-        if needed <= self.instance_capacity {
+    /// The level of detail `key` was drawn at last frame (an index into its
+    /// model's or body's LOD list), or `None` if it wasn't drawn.
+    pub fn lod_level(&self, key: EntityKey) -> Option<usize> {
+        self.lod_state.get(&key).copied()
+    }
+
+    /// Grows the instance and joint buffers to hold `instances` and `joints`,
+    /// rebuilding the bind groups over them.
+    fn ensure_capacity(&mut self, gpu: &Gpu, instances: u64, joints: u64) {
+        if instances <= self.instance_capacity && joints <= self.joint_capacity {
             return;
         }
-        let capacity = needed.next_power_of_two();
-        self.instance_buf = instance_buffer(&gpu.device, capacity);
-        self.instance_capacity = capacity;
-        self.world_group = world_group(
+        if instances > self.instance_capacity {
+            let capacity = instances.next_power_of_two();
+            self.instance_buf = instance_buffer(&gpu.device, capacity);
+            self.instance_capacity = capacity;
+        }
+        if joints > self.joint_capacity {
+            let capacity = joints.next_power_of_two();
+            self.joint_buf = joint_buffer(&gpu.device, capacity);
+            self.joint_capacity = capacity;
+        }
+        let resources = WorldResources {
+            frame: &self.frame_buf,
+            instances: &self.instance_buf,
+            joints: &self.joint_buf,
+            textures: &self.texture_view,
+            sampler: &self.sampler,
+            shadows: self.shadows.view(),
+        };
+        self.world_group = world_group(&gpu.device, &self.world_layout, &resources, false);
+        self.skin_group = world_group(&gpu.device, &self.skin_layout, &resources, true);
+        self.shadow_groups = self.shadows.bind_groups(
             &gpu.device,
-            &self.world_layout,
-            &self.frame_buf,
             &self.instance_buf,
-            &self.texture_view,
-            &self.sampler,
-            self.shadows.view(),
-        );
-        self.shadow_group = self.shadows.bind_group(
-            &gpu.device,
-            &self.instance_buf,
+            &self.joint_buf,
             &self.texture_view,
             &self.sampler,
         );
     }
+}
+
+/// The joint palette `body` is drawn with when `state` is sampled at `tick`.
+fn pose(
+    body: &GpuBody,
+    anims: &[AnimData],
+    state: &AnimState,
+    tick: f64,
+) -> Result<Vec<Joint>, AnimError> {
+    let local = oxel_anim::sample_state(&body.rig, anims, state, tick)?;
+    let bones = oxel_anim::compose(&body.rig, &local)?;
+    oxel_anim::palette(&bones, &body.inverse_bind)
 }
 
 #[expect(
@@ -1023,57 +1279,82 @@ fn instance_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
     })
 }
 
-fn world_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    frame: &wgpu::Buffer,
-    instances: &wgpu::Buffer,
-    textures: &wgpu::TextureView,
-    sampler: &wgpu::Sampler,
-    shadows: &wgpu::TextureView,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("world"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: instances.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(textures),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::TextureView(shadows),
-            },
-        ],
+fn joint_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("joints"),
+        size: capacity * size_of::<Joint>() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
     })
 }
 
-fn world_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::RenderPipeline {
+/// What the world pass binds.
+struct WorldResources<'a> {
+    frame: &'a wgpu::Buffer,
+    instances: &'a wgpu::Buffer,
+    joints: &'a wgpu::Buffer,
+    textures: &'a wgpu::TextureView,
+    sampler: &'a wgpu::Sampler,
+    shadows: &'a wgpu::TextureView,
+}
+
+/// The world pass's bind group; `skinned` adds the joint palettes.
+fn world_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    r: &WorldResources<'_>,
+    skinned: bool,
+) -> wgpu::BindGroup {
+    let entries = [
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: r.frame.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 1,
+            resource: r.instances.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
+            binding: 2,
+            resource: wgpu::BindingResource::TextureView(r.textures),
+        },
+        wgpu::BindGroupEntry {
+            binding: 3,
+            resource: wgpu::BindingResource::Sampler(r.sampler),
+        },
+        wgpu::BindGroupEntry {
+            binding: 4,
+            resource: wgpu::BindingResource::TextureView(r.shadows),
+        },
+        wgpu::BindGroupEntry {
+            binding: 5,
+            resource: r.joints.as_entire_binding(),
+        },
+    ];
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(if skinned { "world skinned" } else { "world" }),
+        layout,
+        entries: if skinned { &entries } else { &entries[..5] },
+    })
+}
+
+/// The world pipeline over `source`, its vertex stage `entry` reading `format`.
+fn world_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    source: std::borrow::Cow<'_, str>,
+    entry: &str,
+    format: MeshFormat<'_>,
+) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("world"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/world.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(source),
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("world"),
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
     });
-    let attributes = wgpu::vertex_attr_array![
-        0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2,
-        4 => Float32x3, 5 => Float32x3, 6 => Uint32, 7 => Uint32
-    ];
     let target = |format| {
         Some(wgpu::ColorTargetState {
             format,
@@ -1086,12 +1367,12 @@ fn world_pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<GpuVertex>() as u64,
+                array_stride: format.stride,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &attributes,
+                attributes: format.attributes,
             })],
         },
         primitive: wgpu::PrimitiveState {
@@ -1294,6 +1575,90 @@ fn pack(assets: &AssetSet) -> Result<Packed, RenderError> {
     Ok((vertices, indices, out))
 }
 
+/// A body's LOD list in the form [`select_lod`] takes: each entry's
+/// threshold and the mesh of the level it names. `meshes` holds the body's levels.
+fn body_lods(body: &BodyData, meshes: &[GpuMesh]) -> Vec<(f32, Option<GpuMesh>)> {
+    let mut lods: Vec<(f32, Option<GpuMesh>)> = body
+        .lods
+        .iter()
+        .map(|l| (l.below_px, l.level.and_then(|i| meshes.get(i).copied())))
+        .collect();
+    if lods.is_empty() {
+        lods.push((f32::INFINITY, meshes.first().copied()));
+    }
+    lods
+}
+
+type PackedBodies = (Vec<GpuSkinVertex>, Vec<u32>, Vec<GpuBody>);
+
+/// Flattens every body's levels into one vertex and one index list, and
+/// prepares each body's rig for posing.
+fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
+    let too_big = || RenderError::Format("bodies exceed 2^31 vertices or 2^32 indices".into());
+    let mut vertices = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut out = Vec::new();
+    for body in &assets.bodies {
+        let skeleton = usize::try_from(body.skeleton.0)
+            .ok()
+            .and_then(|i| assets.skeletons.get(i))
+            .ok_or_else(|| RenderError::Format(format!("body {:?} has no skeleton", body.name)))?;
+        let mut meshes = Vec::new();
+        for level in &body.levels {
+            meshes.push(GpuMesh {
+                first_index: u32::try_from(indices.len()).map_err(|_| too_big())?,
+                index_count: u32::try_from(level.triangles.len() * 3).map_err(|_| too_big())?,
+                base_vertex: i32::try_from(vertices.len()).map_err(|_| too_big())?,
+            });
+            vertices.extend(
+                level
+                    .positions
+                    .iter()
+                    .zip(&level.normals)
+                    .zip(level.joints.iter().zip(&level.weights))
+                    .map(|((&pos, &normal), (&joints, &weights))| GpuSkinVertex {
+                        pos,
+                        normal,
+                        color: BODY_COLOR,
+                        joints,
+                        weights,
+                    }),
+            );
+            indices.extend(level.triangles.iter().flatten());
+        }
+        // The bounding sphere of the full-detail rest pose, centred on its box.
+        let full = body.levels.first().map_or(&[][..], |l| &l.positions[..]);
+        let (lo, hi) = full.iter().fold(
+            (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            |(lo, hi), &p| (lo.min(Vec3::from_array(p)), hi.max(Vec3::from_array(p))),
+        );
+        let center = if full.is_empty() {
+            Vec3::ZERO
+        } else {
+            (lo + hi) * 0.5
+        };
+        let radius = full
+            .iter()
+            .map(|&p| (Vec3::from_array(p) - center).length())
+            .fold(0.0, f32::max);
+        out.push(GpuBody {
+            lods: body_lods(body, &meshes),
+            center,
+            radius,
+            rig: Rig::new(body.skeleton, skeleton),
+            inverse_bind: body.inverse_bind.clone(),
+        });
+    }
+    // wgpu rejects zero-sized buffers.
+    if vertices.is_empty() {
+        vertices.push(GpuSkinVertex::zeroed());
+    }
+    if indices.is_empty() {
+        indices.push(0);
+    }
+    Ok((vertices, indices, out))
+}
+
 fn buffer_init(
     device: &wgpu::Device,
     label: &str,
@@ -1399,6 +1764,7 @@ mod tests {
                 scale: 1.0,
                 flags: oxel_core::InstanceFlags::STATIC,
                 fade: 0,
+                skinned: None,
             }],
             ..Default::default()
         };
@@ -1494,5 +1860,90 @@ mod tests {
                 "{size} from {previous:?}"
             );
         }
+    }
+
+    /// The demo's woman picks her three levels by projected size at the
+    /// thresholds her body file gives (90 and 40 px; culled under 1), with
+    /// the same 15% hysteresis as models.
+    #[test]
+    fn body_lod_selection_at_thresholds() {
+        let set = AssetSet::build_with(
+            &[
+                (
+                    "body/woman.ron",
+                    include_str!("../../../games/demo/assets/body/woman.ron"),
+                ),
+                (
+                    "material/skin.ron",
+                    include_str!("../../../games/demo/assets/material/skin.ron"),
+                ),
+                (
+                    "texture/skin.ron",
+                    include_str!("../../../games/demo/assets/texture/skin.ron"),
+                ),
+                (
+                    "palette/demo.ron",
+                    include_str!("../../../games/demo/assets/palette/demo.ron"),
+                ),
+            ],
+            &[(
+                "body/woman.glb",
+                include_bytes!("../../../games/demo/assets/body/woman.glb"),
+            )],
+        )
+        .expect("the demo body builds");
+        let (_, _, bodies) = pack_bodies(&set).expect("packs");
+        let lods = &bodies[0].lods;
+        let thresholds: Vec<f32> = lods.iter().map(|l| l.0).collect();
+        assert_eq!(thresholds, [f32::INFINITY, 90.0, 40.0, 1.0]);
+        let drawn: Vec<bool> = lods.iter().map(|l| l.1.is_some()).collect();
+        assert_eq!(drawn, [true, true, true, false]);
+        let cases = [
+            (90.0, None, 0),
+            (89.9, None, 1),
+            (40.0, None, 1),
+            (39.9, None, 2),
+            (1.0, None, 2),
+            (0.9, None, 3),
+            // Growing back waits for 15% past the threshold.
+            (103.4, Some(1), 1),
+            (103.5, Some(1), 0),
+            (45.9, Some(2), 2),
+            (46.0, Some(2), 1),
+            (110.0, Some(2), 0),
+            // Shrinking switches at once.
+            (89.9, Some(0), 1),
+            (39.9, Some(0), 2),
+        ];
+        for (size, previous, want) in cases {
+            assert_eq!(
+                select_lod(lods, size, previous),
+                want,
+                "{size} from {previous:?}"
+            );
+        }
+    }
+
+    /// Static meshes keep the pre-skinning vertex format and shaders, so
+    /// they render bit-identically: these values were taken from the code
+    /// before skinned bodies were added.
+    #[test]
+    fn static_pipeline_is_unchanged() {
+        let hash = |s: &str| {
+            let mut sig = crate::shadow::Signature::default();
+            for b in s.bytes() {
+                sig.add(u64::from(b));
+            }
+            sig.value()
+        };
+        assert_eq!(std::mem::size_of::<GpuVertex>(), 76);
+        assert_eq!(
+            hash(include_str!("shaders/world.wgsl")),
+            12944922732073015938
+        );
+        assert_eq!(
+            hash(include_str!("shaders/shadow.wgsl")),
+            8936216098319460591
+        );
     }
 }

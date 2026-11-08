@@ -22,6 +22,7 @@ fn scene() -> (AssetSet, Snapshot) {
         scale: 1.0,
         flags: InstanceFlags::STATIC,
         fade: 0,
+        skinned: None,
     };
     let snapshot = Snapshot {
         camera: CameraState {

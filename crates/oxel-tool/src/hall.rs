@@ -37,6 +37,7 @@ pub fn hall() -> (AssetSet, Snapshot) {
             scale: 1.0,
             flags: InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW,
             fade: 0,
+            skinned: None,
         });
     };
     // Ground, far larger than the hall, for the distant mip test.

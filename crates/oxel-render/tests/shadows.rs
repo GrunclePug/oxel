@@ -20,6 +20,7 @@ fn place(key: u64, model: u32, pos: DVec3) -> Instance {
         scale: 1.0,
         flags: InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW,
         fade: 0,
+        skinned: None,
     }
 }
 

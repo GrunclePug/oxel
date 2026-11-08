@@ -267,6 +267,7 @@ impl Game for Demo {
                 scale: prop.scale,
                 flags: InstanceFlags(InstanceFlags::STATIC.0 | InstanceFlags::CASTS_SHADOW.0),
                 fade: 0,
+                skinned: None,
             });
         }
         let mut player_query = sim.world.query::<(&EntityKey, &Player)>();
@@ -287,6 +288,7 @@ impl Game for Demo {
                 scale: 1.0,
                 flags: InstanceFlags(flags),
                 fade,
+                skinned: None,
             });
         }
         out.instances.sort_by_key(|i| i.key);

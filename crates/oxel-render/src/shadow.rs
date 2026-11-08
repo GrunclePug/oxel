@@ -55,6 +55,25 @@ pub struct ShadowLight {
     pub signature: u64,
     /// Casters in its reach: (instance index, first index, index count, base vertex).
     pub casters: Vec<(u32, u32, u32, i32)>,
+    /// Skinned casters in its reach, likewise, in the skinned mesh buffers.
+    pub skinned: Vec<(u32, u32, u32, i32)>,
+}
+
+/// A vertex buffer's format: its size and the attributes a pass reads.
+#[derive(Clone, Copy)]
+pub struct MeshFormat<'a> {
+    /// Bytes per vertex.
+    pub stride: u64,
+    /// The attributes.
+    pub attributes: &'a [wgpu::VertexAttribute],
+}
+
+/// The shadow pass's bind groups: for static meshes and for skinned bodies.
+pub struct ShadowGroups {
+    /// Static meshes.
+    pub plain: wgpu::BindGroup,
+    /// Skinned bodies, with the joint palettes.
+    pub skinned: wgpu::BindGroup,
 }
 
 /// The shadow map textures and the pass that fills them.
@@ -64,14 +83,16 @@ pub struct ShadowMaps {
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    skin_pipeline: wgpu::RenderPipeline,
+    skin_layout: wgpu::BindGroupLayout,
     faces: wgpu::Buffer,
     signatures: [Option<u64>; MAX_SHADOWS],
 }
 
 impl ShadowMaps {
-    /// Creates the textures and pipeline. `vertex_stride` is the mesh vertex size;
-    /// positions are its first attribute.
-    pub fn new(device: &wgpu::Device, vertex_stride: u64) -> Self {
+    /// Creates the textures and pipelines. `vertex_stride` is the mesh vertex size;
+    /// positions are its first attribute. `skin` is the skinned body vertex format.
+    pub fn new(device: &wgpu::Device, vertex_stride: u64, skin: MeshFormat<'_>) -> Self {
         let layers = u32::try_from(MAX_SHADOWS * 6).expect("24 layers");
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadow maps"),
@@ -117,46 +138,62 @@ impl ShadowMaps {
                 view_formats: &[],
             })
             .create_view(&Default::default());
+        let entries = [
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(size_of::<GpuFace>() as u64),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            // The joint palettes, for the skinned pipeline only.
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ];
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(size_of::<GpuFace>() as u64),
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            entries: &entries[..4],
+        });
+        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow skinned"),
+            entries: &entries,
         });
         let faces = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow faces"),
@@ -164,13 +201,45 @@ impl ShadowMaps {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let pipeline = pipeline(device, &layout, vertex_stride);
+        // Position, texture coordinates, layer and surface flags, at their offsets
+        // in `GpuVertex` (renderer.rs): 0, 36, 68 and 72 bytes.
+        let attr = |format, offset, shader_location| wgpu::VertexAttribute {
+            format,
+            offset,
+            shader_location,
+        };
+        let attributes = [
+            attr(wgpu::VertexFormat::Float32x3, 0, 0),
+            attr(wgpu::VertexFormat::Float32x2, 36, 3),
+            attr(wgpu::VertexFormat::Uint32, 68, 6),
+            attr(wgpu::VertexFormat::Uint32, 72, 7),
+        ];
+        let pipeline = pipeline(
+            device,
+            &layout,
+            include_str!("shaders/shadow.wgsl").into(),
+            "vs_main",
+            MeshFormat {
+                stride: vertex_stride,
+                attributes: &attributes,
+            },
+        );
+        let skin_source = [
+            include_str!("shaders/shadow.wgsl"),
+            include_str!("shaders/skin.wgsl"),
+            include_str!("shaders/shadow_skin.wgsl"),
+        ]
+        .concat();
+        let skin_pipeline =
+            self::pipeline(device, &skin_layout, skin_source.into(), "vs_skinned", skin);
         Self {
             view,
             face_views,
             depth,
             pipeline,
             layout,
+            skin_pipeline,
+            skin_layout,
             faces,
             signatures: [None; MAX_SHADOWS],
         }
@@ -181,52 +250,68 @@ impl ShadowMaps {
         &self.view
     }
 
-    /// The pass's bind group over the frame's instance buffer and the material textures.
-    /// Build it again whenever the instance buffer is replaced.
-    pub fn bind_group(
+    /// The pass's bind groups over the frame's instance buffer, the joint
+    /// palettes and the material textures. Build them again whenever the
+    /// instance or joint buffer is replaced.
+    pub fn bind_groups(
         &self,
         device: &wgpu::Device,
         instances: &wgpu::Buffer,
+        joints: &wgpu::Buffer,
         textures: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
-    ) -> wgpu::BindGroup {
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &self.faces,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(size_of::<GpuFace>() as u64),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: instances.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(textures),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                },
-            ],
-        })
+    ) -> ShadowGroups {
+        let entries = [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &self.faces,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(size_of::<GpuFace>() as u64),
+                }),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: instances.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(textures),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: joints.as_entire_binding(),
+            },
+        ];
+        ShadowGroups {
+            plain: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow"),
+                layout: &self.layout,
+                entries: &entries[..4],
+            }),
+            skinned: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow skinned"),
+                layout: &self.skin_layout,
+                entries: &entries,
+            }),
+        }
     }
 
     /// Redraws the faces of every light whose signature changed. Slot `i` is
-    /// `lights[i]`. `group` comes from [`ShadowMaps::bind_group`].
+    /// `lights[i]`. `groups` come from [`ShadowMaps::bind_groups`]; `mesh` and
+    /// `skin_mesh` are the (vertex, index) buffers of static meshes and bodies.
     pub fn render(
         &mut self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         lights: &[ShadowLight],
-        group: &wgpu::BindGroup,
+        groups: &ShadowGroups,
         mesh: (&wgpu::Buffer, &wgpu::Buffer),
+        skin_mesh: (&wgpu::Buffer, &wgpu::Buffer),
     ) -> usize {
         let (vertices, indices) = mesh;
         let proj = oxel_core::glam::camera::rh::proj::directx::perspective_infinite_reverse(
@@ -281,10 +366,20 @@ impl ShadowMaps {
                 });
                 pass.set_pipeline(&self.pipeline);
                 let dynamic = u32::try_from(offset).expect("offsets are small");
-                pass.set_bind_group(0, group, &[dynamic]);
+                pass.set_bind_group(0, &groups.plain, &[dynamic]);
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                 for &(n, first, count, base) in &light.casters {
+                    pass.draw_indexed(first..first + count, base, n..n + 1);
+                }
+                if light.skinned.is_empty() {
+                    continue;
+                }
+                pass.set_pipeline(&self.skin_pipeline);
+                pass.set_bind_group(0, &groups.skinned, &[dynamic]);
+                pass.set_vertex_buffer(0, skin_mesh.0.slice(..));
+                pass.set_index_buffer(skin_mesh.1.slice(..), wgpu::IndexFormat::Uint32);
+                for &(n, first, count, base) in &light.skinned {
                     pass.draw_indexed(first..first + count, base, n..n + 1);
                 }
             }
@@ -293,44 +388,34 @@ impl ShadowMaps {
     }
 }
 
+/// The shadow pipeline over `source`, its vertex stage `entry` reading `format`.
 fn pipeline(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    stride: u64,
+    source: std::borrow::Cow<'_, str>,
+    entry: &str,
+    format: MeshFormat<'_>,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("shadow"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/shadow.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(source),
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("shadow"),
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
     });
-    // Position, texture coordinates, layer and surface flags, at their offsets
-    // in `GpuVertex` (renderer.rs): 0, 36, 68 and 72 bytes.
-    let attr = |format, offset, shader_location| wgpu::VertexAttribute {
-        format,
-        offset,
-        shader_location,
-    };
-    let attributes = [
-        attr(wgpu::VertexFormat::Float32x3, 0, 0),
-        attr(wgpu::VertexFormat::Float32x2, 36, 3),
-        attr(wgpu::VertexFormat::Uint32, 68, 6),
-        attr(wgpu::VertexFormat::Uint32, 72, 7),
-    ];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("shadow"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
             module: &shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(entry),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: stride,
+                array_stride: format.stride,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &attributes,
+                attributes: format.attributes,
             })],
         },
         // Both sides cast, so thin and single-sided casters don't leak light.

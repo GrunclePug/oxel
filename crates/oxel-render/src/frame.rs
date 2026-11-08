@@ -10,6 +10,9 @@ pub struct Frame {
     pub tick: Tick,
     /// Interpolation factor between the snapshots, 0 to 1.
     pub alpha: f64,
+    /// The render tick skinned bodies are posed at: the earlier snapshot's
+    /// tick, `alpha` of the way to the later one's (SPEC 5.15).
+    pub sample_tick: f64,
     /// Interpolated camera.
     pub camera: CameraState,
     /// Interpolated world instances, in key order.
@@ -27,7 +30,8 @@ impl Frame {
     ///
     /// Instances are matched by key. An instance only in `curr`, or flagged
     /// [`InstanceFlags::TELEPORTED`], is drawn where `curr` has it; one only in
-    /// `prev` isn't drawn.
+    /// `prev` isn't drawn. A skinned instance carries `curr`'s animation
+    /// state, which the renderer samples at [`Frame::sample_tick`].
     pub fn interpolate(prev: &Snapshot, curr: &Snapshot, alpha: f64) -> Self {
         let alpha = alpha.clamp(0.0, 1.0);
         // At alpha 1 the frame is exactly `curr`, so a screenshot at tick t shows tick t's state.
@@ -51,9 +55,16 @@ impl Frame {
             };
             instances.push(inst);
         }
+        // Ticks stay far below 2^52, where u64 to f64 is exact.
+        let (from, to) = (prev.tick.0 as f64, curr.tick.0 as f64);
         Self {
             tick: curr.tick,
             alpha,
+            sample_tick: if exact {
+                to
+            } else {
+                from + (to - from) * alpha
+            },
             camera: if exact || curr.camera_cut {
                 curr.camera
             } else {
@@ -130,6 +141,7 @@ mod tests {
             scale: 1.0,
             flags,
             fade: 0,
+            skinned: None,
         }
     }
 
@@ -212,6 +224,66 @@ mod tests {
         let f = Frame::interpolate(&prev, &curr, 0.5);
         let want = DQuat::from_rotation_y(0.5);
         assert!(f.instances[0].rot.angle_between(want) < 1e-9);
+    }
+
+    /// Bodies are posed at the render tick: the earlier snapshot's tick,
+    /// alpha of the way to the later one's; at alpha 1, exactly the later one.
+    #[test]
+    fn sample_tick_is_the_render_tick() {
+        let prev = Snapshot {
+            tick: Tick(10),
+            ..Default::default()
+        };
+        let curr = Snapshot {
+            tick: Tick(11),
+            ..Default::default()
+        };
+        let cases = [
+            (0.0, 10.0),
+            (0.25, 10.25),
+            (0.5, 10.5),
+            (1.0, 11.0),
+            (3.0, 11.0),
+        ];
+        for (alpha, want) in cases {
+            let got = Frame::interpolate(&prev, &curr, alpha).sample_tick;
+            assert_eq!(got, want, "alpha {alpha}");
+        }
+    }
+
+    /// A skinned instance moves like any other: interpolated, or snapped
+    /// when teleported, and it carries the later snapshot's animation state.
+    #[test]
+    fn skinned_instances_interpolate_and_snap() {
+        use oxel_asset::{AnimId, BodyId};
+        use oxel_core::{AnimState, Clip, Skinned};
+        let skinned = |key, x, flags, anim| Instance {
+            skinned: Some(Skinned {
+                body: BodyId(0),
+                anim: AnimState::new(Clip::new(AnimId(anim), Tick(0))),
+            }),
+            ..inst(key, x, flags)
+        };
+        let none = InstanceFlags::default();
+        let prev = Snapshot {
+            tick: Tick(10),
+            instances: vec![skinned(1, 0.0, none, 0), skinned(2, 0.0, none, 0)],
+            ..Default::default()
+        };
+        let curr = Snapshot {
+            tick: Tick(11),
+            instances: vec![
+                skinned(1, 4.0, none, 1),
+                skinned(2, 4.0, InstanceFlags::TELEPORTED, 1),
+            ],
+            ..Default::default()
+        };
+        let f = Frame::interpolate(&prev, &curr, 0.5);
+        let got: Vec<f64> = f.instances.iter().map(|i| i.pos.x).collect();
+        assert_eq!(got, [2.0, 4.0]);
+        for (i, c) in f.instances.iter().zip(&curr.instances) {
+            assert_eq!(i.skinned, c.skinned, "the later state");
+        }
     }
 
     #[test]

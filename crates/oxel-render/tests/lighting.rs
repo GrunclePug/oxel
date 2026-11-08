@@ -40,6 +40,7 @@ fn render(assets: &AssetSet, distance: f64, env: Environment) -> (Image, Image) 
             scale: 1.0,
             flags: InstanceFlags::STATIC,
             fade: 0,
+            skinned: None,
         }],
         environment: env,
         ..Default::default()
@@ -158,6 +159,7 @@ fn band_dither_mixes_neighbouring_bands_per_texel() {
                 scale: 1.0,
                 flags: InstanceFlags::STATIC,
                 fade: 0,
+                skinned: None,
             }],
             lights: vec![oxel_core::PointLight {
                 key: EntityKey(2),

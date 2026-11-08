@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 bytemuck.workspace = true
 log.workspace = true
+oxel-anim.workspace = true
 oxel-asset.workspace = true
 oxel-core.workspace = true
 png.workspace = true

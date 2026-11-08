@@ -30,4 +30,6 @@ pub use game::{Game, SimRunner};
 pub use input::{Action, InputError, InputFrame, InputScript, MAX_TICKS, Segment, check_actions};
 pub use oxel_asset::rng::{self, Rng};
 pub use sim::{EntityKey, Sim, TICK_DT, TICK_HZ, Tick};
-pub use snapshot::{CameraState, Environment, Fog, Instance, InstanceFlags, PointLight, Snapshot};
+pub use snapshot::{
+    CameraState, Environment, Fog, Instance, InstanceFlags, PointLight, Skinned, Snapshot,
+};
