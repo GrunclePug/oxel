@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all sweep build run test golden golden-ci crawl crawl-tour profile preview fmt fmt-check lint ci clean install uninstall
+.PHONY: all sweep build run test golden golden-ci crawl crawl-tour profile proto-body preview fmt fmt-check lint ci clean install uninstall
 
 all: build
 
@@ -56,6 +56,11 @@ profile: sweep
 	$(CARGO) build --release -p $(APP)
 	target/release/$(APP) headless --script games/demo/tests/scripts/tour.input.ron --profile --display 2560x1440 --out target/profile
 	cat target/profile/profile.txt
+
+# Prototype: a MakeHuman body (Blender + MPFB2) against the box figure (docs/prototypes/makehuman.md).
+proto-body: sweep
+	blender -b --python-exit-code 1 --python prototypes/makehuman/make_body.py -- target/prototypes/makehuman
+	$(CARGO) run --release -p oxel-tool --example body_proto -- target/prototypes/makehuman docs/prototypes/makehuman
 
 # Render one of the demo's assets to a contact sheet: make preview ASSET=model/lamp_post
 preview: sweep

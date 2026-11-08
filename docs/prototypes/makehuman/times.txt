@@ -1,0 +1,12 @@
+full body: 26756 triangles, 0.000 to 1.800 m
+reduced body: 1500 triangles, -0.000 to 1.798 m
+box figure: 72 triangles, 0.000 to 1.680 m
+box figure shown at scale 1.0714
+adapter: llvmpipe (LLVM 23.1.4, 256 bits) (llvmpipe Mesa 26.2.6-arch1.1 (LLVM 23.1.4), Cpu)
+median frame time over 20 frames (render + readback), ms:
+view       all three  full  reduced  box
+front_02m       8.61  7.88     1.25 0.99
+front_04m       9.74  9.22     1.42 0.99
+front_08m       9.99  9.10     1.40 0.99
+front_16m       9.76  9.05     1.42 0.90
+third_person      8.04  7.64     1.40 1.02
