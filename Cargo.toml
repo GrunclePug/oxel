@@ -41,8 +41,13 @@ unsafe_code = "forbid"
 strip = true
 lto = "thin"
 
+# Line numbers are enough for panics and test failures; full debug info only grows target/.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 # Per-pixel CPU work (crawl metric, image compare) runs in tests; keep it fast there too.
 [profile.dev.package.oxel-render]

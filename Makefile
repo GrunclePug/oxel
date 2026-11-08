@@ -1,20 +1,35 @@
 include config.mk
 
-.PHONY: all build run test golden golden-ci crawl crawl-tour profile preview fmt fmt-check lint ci clean install uninstall
+.PHONY: all sweep build run test golden golden-ci crawl crawl-tour profile preview fmt fmt-check lint ci clean install uninstall
 
 all: build
 
-build:
+# cargo never deletes a stale build: each version bump, dependency update or feature mix leaves a
+# whole copy behind. Over TARGET_MAX GiB, drop the workspace's own builds (dependencies stay
+# built); if that is not enough, everything.
+sweep:
+	@size=$$(du -s --block-size=1G target 2>/dev/null | cut -f1); \
+	if [ "$${size:-0}" -gt $(TARGET_MAX) ]; then \
+		echo "target/ is $$size GiB, over $(TARGET_MAX): cleaning the workspace's builds"; \
+		$(CARGO) clean --workspace -q; \
+		size=$$(du -s --block-size=1G target 2>/dev/null | cut -f1); \
+		if [ "$${size:-0}" -gt $(TARGET_MAX) ]; then \
+			echo "target/ is still $$size GiB: cleaning everything"; \
+			$(CARGO) clean -q; \
+		fi; \
+	fi
+
+build: sweep
 	$(CARGO) build --release --locked
 
-run:
+run: sweep
 	$(CARGO) run -p $(APP) -- $(ARGS)
 
-test:
+test: sweep
 	$(CARGO) test --workspace --all-targets
 	$(CARGO) test --workspace --doc
 
-golden:
+golden: sweep
 	OXEL_BLESS=1 $(CARGO) test --workspace --all-targets
 
 # CI's lavapipe is the reference: copy the images a failed CI run rendered over the goldens.
@@ -26,24 +41,24 @@ golden-ci:
 	done
 
 # Pixel crawl on every camera path: the naive baselines and the anchored canvas, on lavapipe.
-crawl:
+crawl: sweep
 	$(CARGO) run --release -p oxel-tool -- crawl --variants raw,surface,anchored-3 --out target/crawl
 
 # Pixel crawl along the demo's tour, anchored and naive, on lavapipe.
-crawl-tour:
+crawl-tour: sweep
 	$(CARGO) build --release -p $(APP)
 	target/release/$(APP) headless --adapter software --script games/demo/tests/scripts/tour.input.ron --crawl --out target/crawl-tour/anchored
 	target/release/$(APP) headless --adapter software --script games/demo/tests/scripts/tour.input.ron --crawl --stabilize off --out target/crawl-tour/naive
 	$(CARGO) run --release -p oxel-tool -- crawl --report target/crawl-tour/anchored target/crawl-tour/naive
 
 # Stage timings along the demo's tour on the best adapter, presenting at 2560x1440: target/profile/profile.txt.
-profile:
+profile: sweep
 	$(CARGO) build --release -p $(APP)
 	target/release/$(APP) headless --script games/demo/tests/scripts/tour.input.ron --profile --display 2560x1440 --out target/profile
 	cat target/profile/profile.txt
 
 # Render one of the demo's assets to a contact sheet: make preview ASSET=model/lamp_post
-preview:
+preview: sweep
 	@test -n "$(ASSET)" || { echo "usage: make preview ASSET=<kind>/<name>"; exit 1; }
 	$(CARGO) run --release -p oxel-tool -- preview --assets games/demo/assets $(ASSET) --out target/preview/$(subst /,-,$(ASSET)).png
 
@@ -53,7 +68,7 @@ fmt:
 fmt-check:
 	$(CARGO) fmt --all --check
 
-lint:
+lint: sweep
 	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
 
 ci: fmt-check lint test
