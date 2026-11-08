@@ -1,5 +1,5 @@
 {
-  "$comment": "wpo project settings. Every key overrides its default (skills/wp-orchestration/wpo/project.py DEFAULTS).",
+  "$comment": "wpo project settings. Every key overrides its default (skills/wp-orchestration/wpo/project.py DEFAULTS). Closed source: routing and workers leave out the free family (OpenCode Zen, OpenRouter).",
   "name": "oxel",
   "main_branch": "master",
   "wp_dir": "docs/plan/wp",
@@ -140,5 +140,14 @@
       "CLAUDE.md",
       "SPEC.md"
     ]
-  }
+  },
+  "routing": {
+    "families": [
+      "agy",
+      "claude"
+    ]
+  },
+  "worker_families": [
+    "agy"
+  ]
 }
