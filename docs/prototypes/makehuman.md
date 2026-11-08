@@ -49,7 +49,7 @@ lavapipe (llvmpipe, LLVM 23.1.4, Mesa 26.2.6), median of 20 frames after 3 warm-
 | front 8 m | 9.79 | 9.48 | 4.90 | 4.93 | 2.82 | 2.95 | 1.91 | 1.93 |
 | third person | 8.22 | 7.90 | 4.53 | 4.35 | 2.87 | 2.76 | 1.94 | 1.83 |
 
-Cost scales with triangle count, about 0.3 ms per thousand triangles, whatever the size on screen; shading makes no difference (the same vertex count either way). One run; `make proto-body` rewrites `makehuman/times.txt`, and runs vary by up to about 2 ms.
+Cost scales with triangle count, about 0.25 ms per thousand triangles on top of about 1.3 ms, whatever the size on screen; shading makes no difference (the same vertex count either way). The table is from one run; `makehuman/times.txt` holds the run committed beside it, `make proto-body` rewrites it, and runs vary by up to about 2 ms.
 
 ## Observations
 
