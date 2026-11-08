@@ -1562,6 +1562,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-anim"
+version = "0.17.0"
+dependencies = [
+ "glam 0.33.12",
+ "oxel-asset",
+ "oxel-core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "oxel-app"
 version = "0.17.0"
 dependencies = [

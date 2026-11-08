@@ -1,0 +1,18 @@
+[package]
+name = "oxel-anim"
+description = "Skinned-body animation for the Oxel engine: clip sampling, crossfades and joint palettes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+glam.workspace = true
+oxel-asset.workspace = true
+oxel-core.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -5,6 +5,7 @@
 //! transcendental math only through `libm`. `clippy.toml` bans the std
 //! versions it can name.
 
+pub mod anim_state;
 pub mod camera;
 pub mod chunk;
 pub mod dump;
@@ -18,6 +19,7 @@ pub use glam;
 pub use hecs;
 pub use libm;
 
+pub use anim_state::{AnimState, Clip};
 pub use camera::{BodyView, CameraMode, FirstPersonRig, PlayerRig, ThirdPersonRig, turn_toward};
 pub use chunk::{
     CHUNK_SIZE, ChunkCoord, ChunkError, ChunkSource, ChunkView, Chunks, NoChunks, SceneChunks,
