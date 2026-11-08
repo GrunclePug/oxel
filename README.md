@@ -22,7 +22,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Lighting**: coloured point lights with shadows and seeded flicker, a palette lookup table and dithered distance fog.
 * **First and third person**: one camera rig with a toggle; the third-person boom shortens against walls instead of passing through them.
 * **Collision**: a capsule character walks over the level's colliders, sliding along walls and climbing steps, through rapier physics.
-* **Text assets**: palettes, textures, materials, models, scenes and skeletons are RON files, checked when the game builds.
+* **Text assets**: palettes, textures, materials, models, scenes, skeletons and animations are RON files, checked when the game builds.
 * **Measurement**: headless runs report pixel crawl between frames and per-stage CPU and GPU timings against the frame budget.
 * **Asset previews**: any asset renders to a PNG contact sheet through the real renderer.
 * **Large worlds**: 64-bit positions, rendered relative to the camera.
