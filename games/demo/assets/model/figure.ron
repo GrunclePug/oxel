@@ -1,4 +1,4 @@
-// The player: a simple figure of boxes in a teal tunic, 1.8 m tall, facing -z.
+// The player: a simple figure of boxes in a teal tunic, 1.68 m tall, facing -z.
 Model(
     parts: [
         (name: "leg_r", shape: Box(size: (0.16, 0.8, 0.18)), material: { "*": "cloth" }, at: (pos: (0.1, 0.4, 0.0))),
