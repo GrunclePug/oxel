@@ -9,7 +9,7 @@ Status: approved 2026-11-07 (decisions in section 15).
 * **Compile-time correctness.** Games are Rust crates linked against the engine. There is no scripting language. Asset references are typed constants generated at build time, so a missing or misspelled asset is a build error.
 * **Verifiable without a person.** Every feature can be checked by a headless run: render offscreen, play back recorded input, step N ticks, and write PNG screenshots plus a text dump of the world state. The headless runner comes before any windowed feature and runs on lavapipe (Mesa's software Vulkan driver).
 * **Deterministic.** A fixed 60 Hz simulation tick, seeded RNG, recorded input and platform-independent math. A run replays exactly from its input file, on any machine.
-* **Everything is text.** Scenes, entities, materials, palettes, textures, models, skeletons and animations are plain text files that can be read, written and diffed like code.
+* **Everything is text.** Scenes, entities, materials, palettes, textures, models, skeletons and animations are plain text files that can be read, written and diffed like code. One generated exception: a skinned body's source is a text script (a Blender + MPFB2 script with its slider values), and the glTF it exports is committed beside it (9.6).
 * **A specific look.** Low-resolution, point-sampled, palette-limited 3D under a free perspective camera, in first or third person, with pixels that stay attached to the world while the camera turns.
 
 Non-goals for now: an editor, a GUI toolkit (egui or similar), scripting, hot reload, Windows and macOS, networking, mobile, and any temporal effect that smears pixels (TAA, motion blur).
@@ -60,6 +60,7 @@ oxel/
     oxel-render/        wgpu pipeline: offscreen targets, camera stabilizer, passes, capture, crawl metric
     oxel-app/           runner: shared CLI, headless and windowed modes, input recording, PNG output
     oxel-physics/       rapier3d-f64 wrapper: colliders, character controller, walker   (added when the game walks)
+    oxel-anim/          skinned-body animation: clip sampling, crossfades, joint palettes   (M2)
     oxel-tool/          the `oxel` binary: preview, crawl report, golden image diff
   games/
     demo/               the demo game `oxel-demo`: lib (simulation) + bin (client);
@@ -89,7 +90,7 @@ oxel-render  --------+
   oxel-demo (bin)  ->  oxel-demo (lib) -> oxel-core, oxel-physics
 ```
 
-`oxel-physics` also depends on `oxel-asset` directly, for the collider shapes models carry. `oxel-core` has no GPU or window dependencies. A game's simulation lives in its library crate and depends only on `oxel-core` and the modules it uses, so a headless server binary is possible later without changes to the engine.
+`oxel-physics` also depends on `oxel-asset` directly, for the collider shapes models carry. `oxel-anim` (M2) depends on `oxel-asset` for skeletons and animations, and `oxel-render` on `oxel-anim` to pose skinned bodies; the simulation never depends on it. `oxel-core` has no GPU or window dependencies. A game's simulation lives in its library crate and depends only on `oxel-core` and the modules it uses, so a headless server binary is possible later without changes to the engine.
 
 ### Data flow per frame
 
@@ -205,7 +206,7 @@ impl<D> Chunks<D> {
 
 ### 5.6 Assets (`oxel-asset`)
 
-* Every asset is a RON file under the game's `assets/` directory: palettes, textures, materials, models, scenes, and later skeletons, rigs and animations (formats in section 9).
+* Every asset is a RON file under the game's `assets/` directory: palettes, textures, materials, models, scenes, skeletons and animations, and skinned bodies, whose RON file names a glTF binary exported from a text script (formats in section 9).
 * The game's `build.rs` calls `oxel_asset::build::compile("assets")`, which parses and validates every file. It checks syntax, palette keys, texture sizes, cross-references (models to materials, materials to textures, scenes to models), value ranges (every number finite and within 10 km), and geometry budgets (at most 100,000 triangles per model level and 256 textures). It also builds every model, so a face that can't be filled is caught. Errors fail the build through `cargo::error` as `assets/file:line:column: message`, located at the offending part, row or texel.
 * The same step generates `$OUT_DIR/assets.rs`:
 
@@ -244,12 +245,13 @@ pub struct Instance {
     pub scale: f32,
     pub flags: InstanceFlags,         // STATIC, CASTS_SHADOW, SHADOW_ONLY, TELEPORTED
     pub fade: u8,                     // 0 = opaque .. 16 = invisible, texel-space dither
-    pub pose: Option<Pose>,           // rigid-part transforms, later
+    pub anim: Option<AnimState>,      // skinned bodies: clip, start tick, speed, blend (5.15)
 }
 ```
 
 * The runner keeps the previous and current snapshots. The renderer interpolates matching keys: positions linearly in f64, rotations with slerp, the camera per angle. `TELEPORTED` disables interpolation for that tick.
 * Snapshots are plain data, so a future server sends them, or deltas of them, over the network without touching the renderer.
+* A skinned instance carries its animation state, never its pose: the renderer samples its bones (5.15). Dumps record the state, so animation is deterministic and replayable without the simulation computing bones.
 
 ### 5.8 Renderer (`oxel-render`)
 
@@ -367,13 +369,23 @@ pub struct PlayerRig { pub first: FirstPersonRig, pub third: ThirdPersonRig, /* 
 * **The body.** In first person, the player's body isn't drawn but still casts shadows (`SHADOW_ONLY`), and the viewmodel is drawn instead. In third person, the body is drawn and there's no viewmodel. When the camera is within 0.8 m of the body (tight spaces), the body fades out through texel-space dither (`fade`).
 * **Stability.** A first-person turn is a pure rotation, which the anchored canvas stabilizes exactly (section 8). A third-person orbit also moves the eye along a sphere around the pivot. The canvas removes the rotational part, and the eye's translation adds parallax, mostly on near geometry. Orbit paths measure it separately (8.5).
 
+### 5.15 Characters and animation (`oxel-anim`, milestone M2)
+
+Characters are skinned bodies (9.6): a smooth-shaded glTF mesh exported from MakeHuman (MPFB2), deformed on the GPU by a skeleton of about 50 bones. They render through the same pixel pipeline as everything else.
+
+* **Animation state, not poses.** The simulation owns an `AnimState` per character: up to two clips (current and previous), each with its start tick and speed, and a crossfade length in ticks. It travels in the snapshot's `Instance.anim`. The simulation never computes bones.
+* **Sampling in the renderer.** After culling, the renderer samples each visible character's clips at the sample tick its animation LOD band gives (7.9), blends them by the crossfade, composes the bone hierarchy from the skeleton's rest pose, and uploads one joint palette per character for GPU skinning (four weights per vertex). The result depends only on the snapshot, so a frame renders identically on every run.
+* **Detail levels.** A body has three meshes (about 12,000, 6,000 and 3,000 triangles, 7.9), chosen by projected size like any model.
+* **Hits use the body's physics shapes.** Melee and other hit tests are casts against capsules attached to each character in `oxel-physics`, not against posed limbs, so they stay in the simulation and deterministic.
+* **First person.** The viewmodel pass (7.7) draws the same body's arms, posed by the same sampler, with the camera's own field of view.
+
 ### 5.14 Deferred systems
 
 These are out of scope for the first milestone. They shape decisions now, and each becomes a crate when a game needs it.
 
 | System               | Crate (later)      | What the foundation already provides                                                      |
 |----------------------|--------------------|--------------------------------------------------------------------------------------------|
-| Animation            | `oxel-anim`        | Keyframe and skeleton formats (9.6), pose slot in `Instance`, animation LOD (7.9).          |
+| Animation            | `oxel-anim` (M2)   | Skeleton and keyframe formats and skinned bodies (9.6); M2 adds the crate (5.15).          |
 | Terrain              | `oxel-terrain`     | Chunk streaming, f64 positions, seeded generators.                                          |
 | Audio                | `oxel-audio`       | Simulation emits sound events in snapshots; audio never feeds back.                         |
 | AI and navmesh       | `oxel-ai`          | Deterministic tick, RNG streams, static collision geometry.                                 |
@@ -396,6 +408,7 @@ Versions were checked against crates.io on 2026-11-07. Each one is the latest st
 | hecs           | 0.11.2   | core                  | ECS. Small (4 dependencies), maintained (release 2026-10), archetype storage, no scheduler, deterministic iteration. Default features only; no derive macros. Alternatives: `bevy_ecs` standalone (heavier, scheduler and macros), legion (unmaintained), a hand-written store (later, only if hecs limits us). |
 | rapier3d-f64   | 0.36.1   | physics               | Physics with f64 positions to match the world. `enhanced-determinism` makes it cross-platform deterministic (libm, no SIMD reordering). It has a kinematic character controller and a ray-cast vehicle controller. Pulls about 62 crates (nalgebra, parry, simba). Alternative: a hand-written collide-and-slide; cheaper now, but it would be replaced once dynamic bodies arrive. |
 | ron            | 0.12.3   | asset                 | All asset text formats. RON has enums, tuples, raw strings and `Option`, which suit primitive and operation trees better than TOML, and serde gives line and column errors.                                                                                                          |
+| gltf           | 1.4.1    | asset                 | Reads skinned bodies' glTF binaries (9.6): meshes, skins and accessors, validated. Default features off; `utils` and `names` (no image decoding, no URI loading). Pulls `gltf-json` and `serde_json`. |
 | serde          | 1.0.229  | asset, core           | `derive` feature.                                                                                                                                                                                                                                                                   |
 | clap           | 4.6.7    | app, tool             | CLI, derive.                                                                                                                                                                                                                                                                        |
 | anyhow         | 1.0.104  | binaries, app         | Errors with context in binaries.                                                                                                                                                                                                                                                    |
@@ -482,7 +495,8 @@ Clears depth and draws camera-attached instances into the same canvas, with the 
 
 * **Meshes.** Models declare LOD levels (9.5). Most are generated automatically by reducing `sides` on cylinders, lathes and spheres. A level is chosen by the projected diameter, in canvas pixels, of the model's bounding sphere (centred on its bounding box), with 15% hysteresis when growing back to a finer level.
 * **Textures.** Point-sampled, palette-quantized mips (7.6).
-* **Animation frame rate.** Distance bands sample animation at 60, 20, 10 and 5 Hz. The sample tick is `floor(tick / step) * step`, so stepped animation is deterministic and identical between runs. Close objects get more frames, and far objects step like sprites.
+* **Skinned bodies.** Three meshes per body from the export (about 12,000, 6,000 and 3,000 triangles), switched like model levels.
+* **Animation frame rate.** The renderer samples animation in distance bands at 60, 20, 10 and 5 Hz. The sample tick is `floor(tick / step) * step`, so stepped animation is deterministic and identical between runs. Close objects get more frames, and far objects step like sprites.
 * **Culling.** Objects below 1 pixel are skipped.
 
 ### 7.10 Stage 8: present (GPU, display resolution)
@@ -755,7 +769,9 @@ First-milestone operations: `Mirror(part, axis)`, `Array(part, count, step)`, an
 
 Texture coordinates are an isometric projection onto each face's own plane at the material's texel density, taken after the part's transform, so texels keep their size on tilted, scaled and round faces; round sides wrap the texture around without seams between columns. Materials with `double_sided` get a back-facing copy of each face.
 
-### 9.6 Skeleton, rig and animation (`assets/skeleton`, `assets/rig`, `assets/anim`; milestone M2)
+### 9.6 Skeleton, animation and skinned body (`assets/skeleton`, `assets/anim`, `assets/body`; milestone M2)
+
+A skeleton names bones and their rest transforms relative to their parents. Hand-written skeletons serve procedural and rigid uses; a skinned body brings its own (below).
 
 ```ron
 Skeleton(
@@ -770,18 +786,7 @@ Skeleton(
 )
 ```
 
-```ron
-// PS1-style rigid segments: each bone carries one model part, no skinning.
-Rig(
-    skeleton: "humanoid",
-    parts: [
-        ("chest", "figure_chest"),
-        ("head",  "figure_head"),
-        ("arm_r", "figure_upper_arm"),
-        ("fore_r","figure_forearm"),
-    ],
-)
-```
+An animation keys bones of one skeleton at integer ticks. Rotations are degrees (yaw, pitch, roll), positions metres relative to the parent; `Linear` interpolates, `Step` holds.
 
 ```ron
 Anim(
@@ -795,6 +800,18 @@ Anim(
     ],
 )
 ```
+
+A skinned body is a RON file naming the glTF its script exported, with its materials. The script, `bodies/<name>.py` at the game's root, builds the body with Blender and MPFB2 from slider values written in it, smooth-shades it, decimates it to its three detail levels, keeps MPFB's game-engine rig, and exports `assets/body/<name>.glb`; `make bodies` runs every script on a machine that has Blender and MPFB2, and the outputs are committed, so builds need neither. Bodies are female by default (a project rule). MakeHuman and MPFB2 core assets are CC0; third-party clothes, hair and skins carry their own licences.
+
+```ron
+Body(
+    mesh: "woman.glb",
+    materials: { "skin": "skin", "eyes": "eyes" },   // glTF material name -> material
+    lod: [(below_px: 90, mesh: 1), (below_px: 40, mesh: 2), (below_px: 1, cull: true)],
+)
+```
+
+The build checks the glTF: three meshes of about 12,000, 6,000 and 3,000 triangles, every vertex with a normal and at most four joint weights summing to one, joints forming one tree, every glTF material mapped, and the body about 1.6 to 2.0 m tall. The body's skeleton is registered as `skeleton/<name>`, so animations name it like any skeleton; a hand-written skeleton of the same name is an error. Animations for bodies are text keyframes (above) on the rig's bone names.
 
 Keyframe times are integer ticks. Procedural motion (sway, flicker, bob) is ordinary Rust in the game, driven by tick and seed.
 
@@ -1005,9 +1022,26 @@ Walk through a small hand-authored area of the game in first or third person at 
 
 Each step goes through the same loop: implement with tests (screenshots where it renders), look at the screenshots, review the diff against this spec, fix, commit.
 
+### M2: first fight
+
+Skinned, animated characters through the pixel pipeline, a carried light in first person, and a first melee fight in the demo.
+
+| Step | Deliverable | Acceptance |
+|------|-------------|------------|
+| 1    | Skeleton and animation formats (9.6) | Invalid files fail the build with locations; unit tests pass |
+| 2    | Skinned bodies (9.6): `Body` format, glTF import through `gltf`, validation, `make bodies` with the demo's first body | The demo builds with a committed body; invalid bodies fail the build with locations |
+| 3    | `oxel-anim` (5.15): sample and crossfade clips, compose the skeleton, joint palettes | Sampled bones match hand-computed values; identical across runs |
+| 4    | Skinned rendering: GPU skinning, shadows, smooth shading, body LODs, `AnimState` in snapshots with interpolation | Posed-body goldens pass on lavapipe |
+| 5    | Animation LOD (7.9) | A fixed scene's characters step at their bands' rates |
+| 6    | The demo's player as a female body, idle, walk and run animations; `oxel preview` for bodies and animation frame strips | Third-person walkthrough goldens; crawl targets (8.6) still hold with an animated character on screen; preview sheets reviewed |
+| 7    | Viewmodel pass (7.7) with the body's arms and a carried light | First-person goldens show the arms and the light; crawl targets hold while turning |
+| 8    | Hit queries: capsules on characters, ray and shape casts returning entity keys | Unit tests; dumps identical across runs |
+| 9    | Health and melee building blocks: a health component, damage events, a timed melee shape cast | Unit tests; dumps carry health |
+| 10   | One demo enemy (a second body): approach, swing, take hits, die | A scripted fight replays to identical dump and screenshot goldens |
+| 11   | Wrap-up: crawl report and profile with skinned characters, README | Budgets met; tag ready to push on approval |
+
 ### Later milestones (outline, to be specified when reached)
 
-* **M2: first fight.** Viewmodel hands and a carried torch, the skeleton, rig and animation formats, animation LOD, the player character animated in third person, one enemy with simple melee, health, and hit queries through physics.
 * **M3: outside.** Terrain chunks from a seeded generator, streaming of many chunks, foliage with dithered cutout, mesh LOD at range, sky and sun with shadows.
 * **M4: life.** NPC AI and navmesh, doors, items and inventory, save and load (serde, atomic write), debug text overlay, audio.
 * **Beyond:** vehicles, networking, planets, Windows support.
