@@ -219,10 +219,13 @@ pub static SOURCES: &[(&str, &str)] = &[
     ("model/lamp_post.ron", include_str!(".../assets/model/lamp_post.ron")),
     // ...
 ];
+pub static BINARIES: &[(&str, &[u8])] = &[
+    ("body/woman.glb", include_bytes!(".../assets/body/woman.glb")),   // bodies' glTF meshes
+];
 ```
 
   Game code refers to `assets::model::LAMP_POST`, so referring to an asset that doesn't exist is a compile error. Sources are embedded in the binary, so it runs with no files next to it.
-* At startup, `AssetSet::build(SOURCES)` turns sources into runtime data on the CPU: meshes with per-face materials, texture arrays with palette-quantized mip chains, and palette LUTs. Building is deterministic and takes milliseconds at this asset scale, so there is no baked binary format.
+* At startup, `AssetSet::build_with(SOURCES, BINARIES)` turns sources into runtime data on the CPU: meshes with per-face materials, skinned bodies, texture arrays with palette-quantized mip chains, and palette LUTs. Building is deterministic and takes milliseconds at this asset scale, so there is no baked binary format.
 * `cargo` reruns the build script when anything under `assets/` changes (`cargo:rerun-if-changed`).
 
 ### 5.7 Snapshots: the simulation-to-render boundary (`oxel-core`)
@@ -893,9 +896,9 @@ Dump(
 ### Pipeline
 
 ```
-assets/*.ron --(build.rs: oxel_asset::build::compile)--> validated, assets.rs with typed IDs and embedded sources
+assets/*.ron, *.glb --(build.rs: oxel_asset::build::compile)--> validated, assets.rs with typed IDs and embedded sources
                                                           |
-                          startup: AssetSet::build(SOURCES)
+              startup: AssetSet::build_with(SOURCES, BINARIES)
                                                           |
              meshes (per-face materials, T/B, LODs) + texture array with palette mips + palette LUTs
                                                           |
