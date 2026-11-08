@@ -789,7 +789,7 @@ Skeleton(
 )
 ```
 
-An animation keys bones of one skeleton at integer ticks. Rotations are degrees (yaw, pitch, roll), positions metres relative to the parent; `Linear` interpolates, `Step` holds.
+An animation keys bones of one skeleton at integer ticks. Keys are offsets from the skeleton's rest pose, measured in the body's own axes as it stands at rest (X right, Y up, Z back), whatever way each bone points, so the same numbers mean the same motion on every rig. A rotation key (yaw, pitch, roll in degrees, the convention of 9.4) turns the bone about its pivot by that much about those axes; a position key moves it that many metres along them; both are carried along by its parents' motion. With `W` the bone's rest rotation in body space and `K` the key's rotation, the posed local rotation is `rest_local * (W^-1 * K * W)`, and the posed local position is the rest position plus the key's offset turned into the parent's rest frame. A bone without a track stays at rest. `Linear` interpolates (rotations by slerp), `Step` holds; before its first key a track holds the first value, and past the last key a looped animation wraps while an unlooped one holds.
 
 ```ron
 Anim(
@@ -799,7 +799,7 @@ Anim(
     interp: Linear,                     // Linear | Step
     tracks: [
         (bone: "arm_r", rot: [(0, (0.0, 20.0, 0.0)), (24, (0.0, -20.0, 0.0)), (48, (0.0, 20.0, 0.0))]),
-        (bone: "hips",  pos: [(0, (0.0, 0.95, 0.0)), (12, (0.0, 0.93, 0.0)), (24, (0.0, 0.95, 0.0))]),
+        (bone: "hips",  pos: [(0, (0.0, 0.0, 0.0)), (12, (0.0, -0.02, 0.0)), (24, (0.0, 0.0, 0.0))]),
     ],
 )
 ```
