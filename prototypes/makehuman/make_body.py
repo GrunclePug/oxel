@@ -1,9 +1,11 @@
-# Builds one adult MakeHuman body with MPFB2 and exports it as OBJ.
+# Builds one adult female MakeHuman body with MPFB2 and exports it as OBJ at
+# four detail levels.
 #
 #   blender -b --python prototypes/makehuman/make_body.py -- <out-dir>
 #
 # Uses the user's Blender config (the MPFB2 extension must be enabled), so no
-# --factory-startup. Writes body_full.obj and body_reduced.obj into <out-dir>
+# --factory-startup. Writes body_full.obj, body_12k.obj, body_6k.obj and
+# body_3k.obj into <out-dir>
 # (default target/prototypes/makehuman). Only MPFB2's CC0 core assets are used:
 # the base mesh and its macro targets. No clothes, hair, skins or rig.
 
@@ -13,9 +15,10 @@ import sys
 import bpy
 from bl_ext.blender_org.mpfb.services.humanservice import HumanService
 
-# The body, as MakeHuman macro slider values (0..1).
+# The body, as MakeHuman macro slider values (0..1): gender 0 is the female
+# end, 1 the male; every other macro at MakeHuman's default.
 MACROS = {
-    "gender": 1.0,
+    "gender": 0.0,
     "age": 0.5,
     "muscle": 0.5,
     "weight": 0.5,
@@ -26,7 +29,8 @@ MACROS = {
     "race": {"asian": 0.33, "caucasian": 0.33, "african": 0.33},
 }
 HEIGHT_M = 1.8
-REDUCED_TRIANGLES = 1500
+# Decimated copies: file name and target triangle count.
+LEVELS = [("body_12k.obj", 12000), ("body_6k.obj", 6000), ("body_3k.obj", 3000)]
 
 
 def main():
@@ -105,9 +109,10 @@ def main():
 
     dec = body.modifiers.new("reduce", "DECIMATE")
     dec.decimate_type = "COLLAPSE"
-    dec.ratio = REDUCED_TRIANGLES / tris
-    export("body_reduced.obj")
-    print(f"body_reduced: ratio {dec.ratio:.4f}")
+    for name, target in LEVELS:
+        dec.ratio = target / tris
+        export(name)
+        print(f"{name}: ratio {dec.ratio:.4f}")
 
 
 main()

@@ -1,24 +1,26 @@
-# Prototype: a MakeHuman body in the pixel pipeline
+# Prototype: detail levels and shading on a female MakeHuman body
 
-A side-by-side look at a smooth human body from MakeHuman (MPFB2) against the demo's box figure, rendered headless through the real pipeline: 320x180 canvas, 4 toon bands, the demo palette, distance fog, one shadowed point light over a floor. Regenerate with `make proto-body`.
+A female body from MakeHuman (MPFB2) at four detail levels, each rendered alone with flat and with smooth normals, headless through the real pipeline: 320x180 canvas, 4 toon bands, the demo palette, distance fog, one shadowed point light over a floor. Every tile uses the same scene, light and camera; only the mesh changes. Regenerate with `make proto-body`.
 
-## Sheet
+## Sheets
 
-![sheet](makehuman/sheet.png)
+![flat](makehuman/sheet_flat.png)
 
-Left to right in the front views: full body, reduced body, box figure. The third-person view looks from behind, so it is mirrored: box figure, reduced body, full body. Rows: front at 2 m and 4 m; front at 8 m and 16 m; third-person camera (boom 3 m and pivot 1.6 m as in the demo, but centred on the middle figure with no shoulder offset, and pitched -15 degrees for this sheet). Each canvas is shown at 3x.
+![smooth](makehuman/sheet_smooth.png)
 
-![zoom](makehuman/zoom.png)
+Columns: full, 12k, 6k, 3k triangles. Rows: front at 2 m, front at 8 m, third-person camera (boom 3 m, pivot 1.6 m, pitch -15 degrees, from behind). Each canvas is shown at 2x; every tile is labelled with level, shading and view.
 
-The centre 96x72 canvas pixels of the four front views at 6x (2, 4, 8, 16 m). The 1x canvases are `makehuman/front_*.png` and `makehuman/third_person.png`.
+![closeup](makehuman/closeup.png)
+
+The front view at 2 m, the centre 80x180 canvas pixels at 4x, flat and smooth side by side for each level.
 
 ## The body
 
-`prototypes/makehuman/make_body.py` builds it with MPFB2's `HumanService.create_human` in its rest pose (A-pose), bakes the macro targets, deletes the helper geometry (everything outside the `body` vertex group), scales it to exactly 1.8 m with the feet at 0, and exports OBJ (Y up, facing +Z). Slider values:
+`prototypes/makehuman/make_body.py` builds it with MPFB2's `HumanService.create_human` in its rest pose (A-pose), bakes the macro targets, deletes the helper geometry, scales it to exactly 1.8 m with the feet at 0, exports OBJ (Y up, facing +Z), then exports three copies through Blender's Decimate (collapse) at ratios 12000, 6000 and 3000 over the full count. Slider values:
 
 | Macro | Value |
 |-------|-------|
-| gender | 1.0 (male) |
+| gender | 0.0 (female) |
 | age | 0.5 |
 | muscle | 0.5 |
 | weight | 0.5 |
@@ -28,41 +30,37 @@ The centre 96x72 canvas pixels of the four front views at 6x (2, 4, 8, 16 m). Th
 | firmness | 0.5 |
 | race | asian 0.33, caucasian 0.33, african 0.33 |
 
-The reduced copy is Blender's Decimate (collapse) at ratio 1500/26756.
+| Level | Triangles | Vertices | Height |
+|-------|-----------|----------|--------|
+| Full | 26,756 | 13,380 | 1.800 m |
+| 12k | 12,000 | 6,002 | 1.800 m |
+| 6k | 6,000 | 3,002 | 1.799 m |
+| 3k | 3,000 | 1,502 | 1.800 m |
 
-| Mesh | Triangles | Height |
-|------|-----------|--------|
-| Full body | 26,756 (13,380 vertices) | 1.800 m |
-| Reduced body | 1,500 | 1.798 m |
-| Box figure (`games/demo/assets/model/figure.ron`) | 72 | 1.68 m, shown at scale 1.0714 = 1.8 m |
-
-The bodies are flat-shaded in one colour (the palette's `skin_2`); the box figure keeps its demo textures.
+Shading: flat gives each triangle its face normal; smooth gives each vertex the angle-weighted average of the unit normals of the faces around it (computed in the example's OBJ loader; the world shader interpolates and renormalises). One skin colour (the palette's `skin_2`), no textures.
 
 ## Frame times
 
-lavapipe (llvmpipe, LLVM 23.1.4, Mesa 26.2.6), median of 20 frames after 3 warm-up frames, render plus readback of the whole frame (floor and shadow included), in ms. "All three" is the view as shown; the other columns render that figure alone.
+lavapipe (llvmpipe, LLVM 23.1.4, Mesa 26.2.6), median of 20 frames after 3 warm-up frames, render plus readback of the whole frame (floor and shadow included), in ms. F is flat, S smooth.
 
-| View | All three | Full | Reduced | Box |
-|------|-----------|------|---------|-----|
-| front 2 m | 8.85 | 9.47 | 1.50 | 1.00 |
-| front 4 m | 10.07 | 9.23 | 1.38 | 0.96 |
-| front 8 m | 9.46 | 8.77 | 1.34 | 0.92 |
-| front 16 m | 9.74 | 8.75 | 1.37 | 0.90 |
-| third person | 7.84 | 7.51 | 1.42 | 0.99 |
+| View | Full F | Full S | 12k F | 12k S | 6k F | 6k S | 3k F | 3k S |
+|------|--------|--------|-------|-------|------|------|------|------|
+| front 2 m | 7.84 | 7.88 | 3.91 | 3.95 | 2.80 | 3.12 | 1.98 | 1.98 |
+| front 8 m | 9.79 | 9.48 | 4.90 | 4.93 | 2.82 | 2.95 | 1.91 | 1.93 |
+| third person | 8.22 | 7.90 | 4.53 | 4.35 | 2.87 | 2.76 | 1.94 | 1.83 |
 
-The full body costs about 8 ms per frame on lavapipe whatever its size on screen (vertex work plus the shadow pass, with no LOD); the reduced body about 0.4 ms more than the box. The table is from one run; every `make proto-body` rewrites `makehuman/times.txt` with fresh numbers, which vary by up to about 2 ms between runs.
+Cost scales with triangle count, about 0.3 ms per thousand triangles, whatever the size on screen; shading makes no difference (the same vertex count either way). One run; `make proto-body` rewrites `makehuman/times.txt`, and runs vary by up to about 2 ms.
 
 ## Observations
 
-* Heights on screen: about 140 px at 2 m, 70 px at 4 m, 35 px at 8 m and 17 px at 16 m.
-* At 2 m and 4 m the bodies read as human figures: the head, shoulders, knees and hands are clear, and the four bands give some form. The full body's flat triangles break the top band into speckles of the palette's warm highlight colour on the shoulders and chest; the reduced body shows fewer of them.
-* From 4 m on, the full and reduced bodies are hard to tell apart. At 1,500 triangles the decimated body loses nothing visible at this canvas size.
-* At 8 m and 16 m the bodies become thin, one- or two-pixel limbs; the arms flicker in and out of single pixels. The box figure stays a solid block with a readable head and tunic, but reads as a block rather than a person.
-* In the third-person view the bodies' backs are smooth and plain in one tone; without textures or clothes they read less than the textured box.
-* The A-pose arms make the bodies twice the width of the box figure; a game pose would bring them in.
+* At 2 m (about 140 px tall) every level reads as the same woman: head, breasts, waist, hips, knees and hands. 12k is hard to tell from full; 6k loses some of the knee and collarbone modelling; 3k keeps the silhouette but the torso and legs turn into a few large flat bands.
+* Flat shading speckles the top band with the palette's warm highlight on the shoulders, chest and face at every level, and breaks the legs into many small band patches. Smooth shading removes almost all of that: the bands become a few large, clean shapes following the form, and the faint highlight stays only on the lit shoulder.
+* Smooth shading also hides decimation: 6k smooth looks closer to full flat than 12k flat does, and 3k smooth reads as a softer, simpler body rather than a faceted one. Smooth keeps more of the full mesh's form than flat at the same count.
+* At 8 m (about 35 px) the levels and shadings are nearly indistinguishable; the limbs are one or two pixels wide.
+* From the third-person camera the back is in shade, one or two tones; level and shading barely show.
 
 ## Licences
 
 * MPFB2 base mesh and macro targets (the only assets used): CC0.
-* The box figure and the demo palette and textures: the demo's own assets, proprietary under the repository's `LICENSE`.
+* The demo palette: the demo's own asset, proprietary under the repository's `LICENSE`.
 * No clothes, hair, skins, eye materials or rigs.
