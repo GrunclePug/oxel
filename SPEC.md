@@ -90,7 +90,7 @@ oxel-render  --------+
   oxel-demo (bin)  ->  oxel-demo (lib) -> oxel-core, oxel-physics
 ```
 
-`oxel-physics` also depends on `oxel-asset` directly, for the collider shapes models carry. `oxel-anim` (M2) depends on `oxel-asset` for skeletons and animations, and `oxel-render` on `oxel-anim` to pose skinned bodies; the simulation never depends on it. `oxel-core` has no GPU or window dependencies. A game's simulation lives in its library crate and depends only on `oxel-core` and the modules it uses, so a headless server binary is possible later without changes to the engine.
+`oxel-physics` also depends on `oxel-asset` directly, for the collider shapes models carry. `oxel-anim` (M2) depends on `oxel-asset` for skeletons and animations and on `oxel-core` for `AnimState`, and `oxel-render` on `oxel-anim` to pose skinned bodies; `oxel-core` and the simulation never depend on it. `oxel-core` has no GPU or window dependencies. A game's simulation lives in its library crate and depends only on `oxel-core` and the modules it uses, so a headless server binary is possible later without changes to the engine.
 
 ### Data flow per frame
 
@@ -789,7 +789,7 @@ Skeleton(
 )
 ```
 
-An animation keys bones of one skeleton at integer ticks. Keys are offsets from the skeleton's rest pose, measured in the body's own axes as it stands at rest (X right, Y up, Z back), whatever way each bone points, so the same numbers mean the same motion on every rig. A rotation key (yaw, pitch, roll in degrees, the convention of 9.4) turns the bone about its pivot by that much about those axes; a position key moves it that many metres along them; both are carried along by its parents' motion. With `W` the bone's rest rotation in body space and `K` the key's rotation, the posed local rotation is `rest_local * (W^-1 * K * W)`, and the posed local position is the rest position plus the key's offset turned into the parent's rest frame. A bone without a track stays at rest. `Linear` interpolates (rotations by slerp), `Step` holds; before its first key a track holds the first value, and past the last key a looped animation wraps while an unlooped one holds.
+An animation keys bones of one skeleton at integer ticks. Keys are offsets from the skeleton's rest pose, measured in the body's own axes as it stands at rest (X right, Y up, Z back), whatever way each bone points, so the same numbers mean the same motion on every rig. A rotation key (yaw, pitch, roll in degrees, the convention of 9.4) turns the bone about its pivot by that much about those axes; a position key moves it that many metres along them; both are carried along by its parents' motion. With `W` the bone's rest rotation in body space and `K` the key's rotation, the posed local rotation is `rest_local * (W^-1 * K * W)`, and the posed local position is the rest position plus the key's offset turned into the parent's rest frame. A bone without a track stays at rest. `Linear` interpolates (rotations by slerp), `Step` holds; before its first key a track holds the first value, and past its last key a track holds that value until the clip ends. A looped animation then starts again from its first keys, so a seamless loop repeats its first key at `length`; an unlooped one holds.
 
 ```ron
 Anim(
