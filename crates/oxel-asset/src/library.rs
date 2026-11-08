@@ -8,9 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::anim::{AnimData, check as check_anim};
 use crate::format::{
-    Alpha, Flicker, Material, Model, Palette, Part, Scene, Shape, Skeleton, Texture, Transform,
-    valid_keys,
+    Alpha, Anim, Flicker, Material, Model, Palette, Part, Scene, Shape, Skeleton, Texture,
+    Transform, valid_keys,
 };
 use crate::mesh::{DITHER_SHIFT, FLAG_CUTOUT, FLAG_DITHER, FLAG_EMISSIVE, MeshData, Surface};
 use crate::model::{
@@ -19,11 +20,11 @@ use crate::model::{
 use crate::rng::Rng;
 use crate::skeleton::{SkeletonData, check as check_skeleton};
 use crate::texture::{TextureData, lut_cell, srgb_to_linear};
-use crate::{ModelId, PaletteId};
+use crate::{ModelId, PaletteId, SkeletonId};
 
 /// The asset kinds, in the order they're listed.
-pub const KINDS: [&str; 6] = [
-    "palette", "texture", "material", "model", "scene", "skeleton",
+pub const KINDS: [&str; 7] = [
+    "palette", "texture", "material", "model", "scene", "skeleton", "anim",
 ];
 
 /// One problem in one asset file, with a location.
@@ -174,6 +175,8 @@ pub struct AssetSet {
     pub scenes: Vec<SceneData>,
     /// Skeletons, in name order.
     pub skeletons: Vec<SkeletonData>,
+    /// Animations, in name order.
+    pub anims: Vec<AnimData>,
 }
 
 impl AssetSet {
@@ -202,6 +205,7 @@ impl AssetSet {
             palettes: Vec::new(),
             scenes: Vec::new(),
             skeletons: Vec::new(),
+            anims: Vec::new(),
         }
     }
 
@@ -223,6 +227,7 @@ struct Library {
     models: BTreeMap<String, (String, Model)>,
     scenes: BTreeMap<String, (String, Scene)>,
     skeletons: BTreeMap<String, (String, Skeleton)>,
+    anims: BTreeMap<String, (String, Anim)>,
     texts: BTreeMap<String, String>,
 }
 
@@ -249,6 +254,7 @@ pub fn validate(sources: &[(&str, &str)]) -> Result<Names, AssetErrors> {
             ("model", lib.models.keys().cloned().collect()),
             ("scene", lib.scenes.keys().cloned().collect()),
             ("skeleton", lib.skeletons.keys().cloned().collect()),
+            ("anim", lib.anims.keys().cloned().collect()),
         ],
     })
 }
@@ -397,6 +403,9 @@ impl Library {
                 "skeleton" => ron::from_str(text).map(|v| {
                     lib.skeletons.insert(name.into(), (path.into(), v));
                 }),
+                "anim" => ron::from_str(text).map(|v| {
+                    lib.anims.insert(name.into(), (path.into(), v));
+                }),
                 _ => {
                     errors.push(err(
                         format!("unknown asset kind {kind:?}: use {}", KINDS.join(", ")),
@@ -426,10 +435,29 @@ impl Library {
         let textures = self.check_textures(&mut r, &colors);
         let surfaces = self.check_materials(&mut r);
         self.check_models(&mut r);
-        let mut skeletons = Vec::new();
+        let mut built = Vec::new();
         for (name, (file, skeleton)) in &self.skeletons {
             match check_skeleton(name, skeleton) {
-                Ok(s) => skeletons.push(s),
+                Ok(s) => built.push(Some(s)),
+                Err(problems) => {
+                    built.push(None);
+                    for (near, n, message) in problems {
+                        r.nth(file, &near, n, message);
+                    }
+                }
+            }
+        }
+        let by_name = self
+            .skeletons
+            .keys()
+            .zip(&built)
+            .zip(0u32..)
+            .map(|((name, s), i)| (name.as_str(), (SkeletonId(i), s.as_ref())))
+            .collect();
+        let mut anims = Vec::new();
+        for (name, (file, anim)) in &self.anims {
+            match check_anim(name, anim, &by_name) {
+                Ok(a) => anims.push(a),
                 Err(problems) => {
                     for (near, n, message) in problems {
                         r.nth(file, &near, n, message);
@@ -437,6 +465,7 @@ impl Library {
                 }
             }
         }
+        let skeletons: Vec<SkeletonData> = built.into_iter().flatten().collect();
         if !r.errors.is_empty() {
             return Err(AssetErrors(r.errors));
         }
@@ -468,6 +497,7 @@ impl Library {
             palettes,
             scenes,
             skeletons,
+            anims,
         })
     }
 

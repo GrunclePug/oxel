@@ -149,6 +149,7 @@ fn generate(files: &[(String, PathBuf)]) -> Result<String, String> {
             "material" => "MaterialId",
             "scene" => "SceneId",
             "skeleton" => "SkeletonId",
+            "anim" => "AnimId",
             "model" => "ModelId",
             _ => unreachable!("every kind in KINDS has an ID type"),
         };
@@ -237,6 +238,18 @@ mod tests {
             code.contains("pub const BODY: oxel_asset::SkeletonId = oxel_asset::SkeletonId(0);"),
             "{code}"
         );
+        std::fs::create_dir_all(dir.path().join("anim")).expect("mkdir anim");
+        write(
+            "anim/bob.ron",
+            r#"Anim(skeleton: "body", length: 4, looped: true, interp: Step, tracks: [(bone: "hips", pos: [(0, (0.0, 0.0, 0.0))])])"#,
+        );
+        let code = generate(&collect(dir.path()).expect("collect")).expect("valid");
+        assert!(code.contains("pub mod anim {"), "{code}");
+        assert!(
+            code.contains("pub const BOB: oxel_asset::AnimId = oxel_asset::AnimId(0);"),
+            "{code}"
+        );
+        std::fs::remove_dir_all(dir.path().join("anim")).expect("rm anim");
         std::fs::remove_dir_all(dir.path().join("skeleton")).expect("rm skeleton");
 
         assert!(code.contains("pub const NAMES: &[&str] = &[\"lamp_post\"];"));

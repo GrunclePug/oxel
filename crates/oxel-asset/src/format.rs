@@ -137,6 +137,56 @@ pub struct Bone {
     pub at: Transform,
 }
 
+/// How an animation moves between keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub enum Interp {
+    /// Blend linearly from one key to the next.
+    Linear,
+    /// Hold each key until the next.
+    Step,
+}
+
+/// A keyframe animation of one skeleton's bones (SPEC 9.6).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Anim {
+    /// The skeleton it animates.
+    pub skeleton: String,
+    /// Length in ticks.
+    pub length: u32,
+    /// Whether it repeats.
+    pub looped: bool,
+    /// Interpolation between keys.
+    pub interp: Interp,
+    /// One track per animated bone.
+    pub tracks: Vec<Track>,
+}
+
+/// One bone's keys: `(tick, (yaw, pitch, roll))` in degrees and `(tick, (x, y, z))` in metres.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Track {
+    /// The bone's name.
+    pub bone: String,
+    /// Rotation keys, if the track rotates the bone.
+    #[serde(default, deserialize_with = "some_keys")]
+    pub rot: Option<Vec<(u32, [f32; 3])>>,
+    /// Position keys, if the track moves the bone.
+    #[serde(default, deserialize_with = "some_keys")]
+    pub pos: Option<Vec<(u32, [f32; 3])>>,
+}
+
+/// Reads a plain key list as `Some`.
+#[expect(
+    clippy::type_complexity,
+    reason = "the key list type is spelled once here"
+)]
+fn some_keys<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<(u32, [f32; 3])>>, D::Error> {
+    Vec::deserialize(d).map(Some)
+}
+
 /// Reads a plain string as `Some`, so a present field needs no `Some(...)`.
 fn some_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     String::deserialize(d).map(Some)

@@ -6,6 +6,7 @@
 //! constants plus the embedded sources. At startup, [`AssetSet::build`] turns
 //! the sources into meshes and textures.
 
+pub mod anim;
 pub mod build;
 pub mod format;
 pub mod library;
@@ -17,6 +18,7 @@ pub mod texture;
 
 use serde::{Deserialize, Serialize};
 
+pub use anim::{AnimData, Key, TrackData};
 pub use library::{
     AssetError, AssetErrors, AssetSet, FogData, LightData, ModelAsset, PaletteData, PropData,
     SceneData,
@@ -63,3 +65,9 @@ pub struct SceneId(pub u32);
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub struct SkeletonId(pub u32);
+
+/// Index of an animation in a game's asset set.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct AnimId(pub u32);
