@@ -89,7 +89,8 @@
     "target/debug/oxel",
     "blender -b",
     "make proto-body",
-    "test -s"
+    "test -s",
+    "make bodies"
   ],
   "reviewer_commands": [
     "git status",
