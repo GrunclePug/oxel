@@ -1,3 +1,6 @@
 /target
 /out
 .env
+# wp-orchestration run state
+.orchestration/runs/
+.orchestration/tasks/

@@ -1,0 +1,144 @@
+{
+  "$comment": "wpo project settings. Every key overrides its default (skills/wp-orchestration/wpo/project.py DEFAULTS).",
+  "name": "oxel",
+  "main_branch": "master",
+  "wp_dir": "docs/plan/wp",
+  "runs_dir": ".orchestration/runs",
+  "instructions_file": "CLAUDE.md",
+  "builder_skills": [
+    "code",
+    "rust"
+  ],
+  "reviewer_skills": [
+    "code",
+    "rust"
+  ],
+  "evaluation_spec": "review",
+  "verify_round": [
+    "cargo fmt --all --check",
+    "cargo clippy --workspace --all-targets --locked -- -D warnings"
+  ],
+  "verify_workspace": [
+    "make test"
+  ],
+  "check_scope": {
+    "kind": "cargo"
+  },
+  "worktree_prewarm": [
+    "cargo test --workspace --all-targets --no-run -q"
+  ],
+  "autofix": {
+    "ruff-format": null,
+    "ruff-check": null,
+    "rustfmt": {
+      "globs": [
+        "*.rs"
+      ],
+      "command": [
+        "rustfmt",
+        "--edition",
+        "2024"
+      ]
+    },
+    "trailing-whitespace": {
+      "globs": [
+        "*"
+      ],
+      "exclude": [
+        "*.md",
+        "*.txt",
+        "*/golden/*"
+      ],
+      "builtin": "trailing-whitespace"
+    },
+    "end-of-file": {
+      "globs": [
+        "*"
+      ],
+      "exclude": [
+        "*/golden/*"
+      ],
+      "builtin": "end-of-file"
+    }
+  },
+  "builder_commands": [
+    "git status",
+    "git diff",
+    "git log",
+    "git show",
+    "make fmt",
+    "make fmt-check",
+    "make lint",
+    "make test",
+    "make build",
+    "make run",
+    "make golden",
+    "make preview",
+    "make sweep",
+    "cargo check",
+    "cargo test",
+    "cargo clippy",
+    "cargo fmt",
+    "cargo build",
+    "cargo tree",
+    "cargo doc",
+    "cargo metadata",
+    "target/release/oxel-demo",
+    "target/debug/oxel-demo",
+    "target/release/oxel",
+    "target/debug/oxel"
+  ],
+  "reviewer_commands": [
+    "git status",
+    "git diff",
+    "git log",
+    "git show",
+    "make lint",
+    "make test",
+    "make build",
+    "make preview",
+    "cargo check",
+    "cargo test",
+    "cargo clippy",
+    "cargo tree",
+    "target/release/oxel-demo",
+    "target/debug/oxel-demo",
+    "target/release/oxel",
+    "target/debug/oxel"
+  ],
+  "shared_files": [
+    {
+      "path": "README.md",
+      "rule": "updates to what the WP changes (features, flags, keybindings, requirements)"
+    },
+    {
+      "path": "Cargo.lock",
+      "rule": "changes that follow from the WP's own Cargo.toml changes"
+    }
+  ],
+  "lockfile_reconcilers": [
+    {
+      "file": "Cargo.lock",
+      "command": "cargo update --workspace"
+    }
+  ],
+  "max_active_lanes": 2,
+  "build_slots": 2,
+  "environment": [
+    "Linux (Arch). Tests render on lavapipe, the software Vulkan driver (vulkan-swrast); headless runs take `--adapter software`. No GPU is needed.",
+    "Builds go through make, which keeps target/ small (make sweep). cargo check, cargo test <filter>, cargo clippy, cargo tree and cargo doc may run directly.",
+    "SPEC.md is the approved design; a WP that would change what it says blocks for the user's yes."
+  ],
+  "commit_footer": "",
+  "lint": {
+    "forbidden_verify": [],
+    "similarity_warn": 0.3
+  },
+  "audit": {
+    "spec": "review",
+    "context_files": [
+      "CLAUDE.md",
+      "SPEC.md"
+    ]
+  }
+}
