@@ -154,5 +154,15 @@
   },
   "worker_families": [
     "agy"
+  ],
+  "post_merge_hooks": [
+    {
+      "when_changed": [
+        "crates/**",
+        "Cargo.toml",
+        "Cargo.lock"
+      ],
+      "command": "cargo check --manifest-path ../barrow/Cargo.toml --all-targets --locked -q"
+    }
   ]
 }
