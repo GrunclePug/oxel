@@ -285,7 +285,7 @@ pub fn fade_weight(state: &AnimState, tick: f64) -> f64 {
     if state.previous.is_none() || state.fade == 0 {
         return 1.0;
     }
-    let since = tick - state.current.start.0 as f64;
+    let since = tick - state.fade_start.0 as f64;
     (since / f64::from(state.fade)).clamp(0.0, 1.0)
 }
 

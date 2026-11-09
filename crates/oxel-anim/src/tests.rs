@@ -451,6 +451,7 @@ fn crossfades_by_weight_and_by_state() {
         current: Clip::new(AnimId(2), Tick(100)),
         previous: Some(Clip::new(AnimId(0), Tick(0))),
         fade: 10,
+        fade_start: Tick(100),
     };
     // (what, weight, sample tick, yaw, height)
     let cases: &[(&str, f64, f64, f64, f64)] = &[
@@ -478,6 +479,37 @@ fn crossfades_by_weight_and_by_state() {
         pose[1].rot,
         DQuat::from_rotation_y(deg(90.0)),
     );
+}
+
+/// A blip (run, idle for one tick, run again) keeps the pose continuous:
+/// each tick moves at most one step of the fade, and run keeps its phase.
+#[test]
+fn blip_back_to_previous_has_no_snap() {
+    let rig = two_bones();
+    let anims = state_anims();
+    // Anim 2 is run (height 1), anim 0 idle (height 0): height is run's weight.
+    let mut state = AnimState::new(Clip::new(AnimId(2), Tick(0)));
+    let t = 100_u64;
+    let mut heights = Vec::new();
+    for tick in t - 1..=t + 9 {
+        if tick == t {
+            state.play(Clip::new(AnimId(0), Tick(tick)), 8);
+        }
+        if tick == t + 1 {
+            state.play(Clip::new(AnimId(2), Tick(tick)), 8);
+        }
+        let pose = sample_state(&rig, &anims, &state, tick as f64).expect("sample");
+        heights.push(pose[1].pos.y);
+    }
+    for (i, pair) in heights.windows(2).enumerate() {
+        assert!(
+            (pair[1] - pair[0]).abs() <= 1.0 / 8.0 + 1e-9,
+            "step {i}: {heights:?}"
+        );
+    }
+    assert_eq!(state.current.start, Tick(0), "run keeps its start");
+    assert!((heights[2] - 7.0 / 8.0).abs() < 1e-9, "{heights:?}");
+    assert!((heights[10] - 1.0).abs() < 1e-9, "{heights:?}");
 }
 
 /// Criterion 2: speed scales the time since the clip's start.
@@ -662,6 +694,7 @@ fn woman_palette_bits() -> Vec<u32> {
             speed: 0.7,
         }),
         fade: 20,
+        fade_start: Tick(30),
     };
     let pose = sample_state(&rig, &anims, &state, 41.37).expect("sample");
     let joints =
