@@ -90,7 +90,8 @@
     "blender -b",
     "make proto-body",
     "test -s",
-    "make bodies"
+    "make bodies",
+    "make crawl-tour"
   ],
   "reviewer_commands": [
     "git status",
