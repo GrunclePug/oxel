@@ -27,7 +27,7 @@ A frame with more lights than the renderer draws (`MAX_LIGHTS`, 8) lights the on
 - Nearest-first light choice with a hold margin; render tests; SPEC 7.5.
 
 ## Steps
-- [ ] Rank lights by reach distance with a hold margin; shadows assigned among the chosen.
+- [x] Rank lights by reach distance with a hold margin; shadows assigned among the chosen.
 - [x] Render tests; goldens; SPEC.
 
 ## Acceptance criteria
