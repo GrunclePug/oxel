@@ -8,10 +8,59 @@
 //! faces are redrawn only when the light or a caster in its reach changes.
 
 use bytemuck::{Pod, Zeroable};
+use oxel_core::EntityKey;
 use oxel_core::glam::{Mat4, Vec3};
 
 /// Lights that can cast shadows at once; further shadowed lights light without them.
 pub const MAX_SHADOWS: usize = 4;
+/// How much nearer (in metres) another shadowed light must be to take a slot
+/// from the light holding it. A metre is far more than a light's grid snap or
+/// a carried light's bob, so walking past two torches at almost equal
+/// distance hands the slot over once, yet well under the spacing of torches
+/// in a room, so the nearest lights still win once the player has moved.
+pub const SHADOW_HOLD: f64 = 1.0;
+
+/// Gives the shadow slots to the [`MAX_SHADOWS`] lights nearest the camera
+/// (SPEC 7.5). `held` is last frame's assignment, `candidates` this frame's
+/// shadowed lights with their distance from the eye. A holder counts as
+/// [`SHADOW_HOLD`] nearer than it is, ties go to the lower key, and a light
+/// that keeps a slot keeps its index, so its cached faces stay valid.
+/// Newcomers take the free slots in order of distance, lowest index first.
+pub fn assign_shadow_slots(
+    held: &[Option<EntityKey>; MAX_SHADOWS],
+    candidates: &[(EntityKey, f64)],
+) -> [Option<EntityKey>; MAX_SHADOWS] {
+    let mut ranked: Vec<(f64, EntityKey)> = candidates
+        .iter()
+        .map(|&(key, dist)| {
+            let hold = if held.contains(&Some(key)) {
+                SHADOW_HOLD
+            } else {
+                0.0
+            };
+            (dist - hold, key)
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    ranked.dedup_by_key(|r| r.1);
+    ranked.truncate(MAX_SHADOWS);
+    let mut slots = [None; MAX_SHADOWS];
+    for (slot, h) in slots.iter_mut().zip(held) {
+        if h.is_some_and(|k| ranked.iter().any(|r| r.1 == k)) {
+            *slot = *h;
+        }
+    }
+    for &(_, key) in &ranked {
+        if slots.contains(&Some(key)) {
+            continue;
+        }
+        if let Some(free) = slots.iter_mut().find(|s| s.is_none()) {
+            *free = Some(key);
+        }
+    }
+    slots
+}
+
 /// Edge length of a shadow face.
 pub const SHADOW_SIZE: u32 = 256;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -302,13 +351,13 @@ impl ShadowMaps {
     }
 
     /// Redraws the faces of every light whose signature changed. Slot `i` is
-    /// `lights[i]`. `groups` come from [`ShadowMaps::bind_groups`]; `mesh` and
+    /// `lights[i]`, `None` when no light holds it. `groups` come from [`ShadowMaps::bind_groups`]; `mesh` and
     /// `skin_mesh` are the (vertex, index) buffers of static meshes and bodies.
     pub fn render(
         &mut self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        lights: &[ShadowLight],
+        lights: &[Option<ShadowLight>],
         groups: &ShadowGroups,
         mesh: (&wgpu::Buffer, &wgpu::Buffer),
         skin_mesh: (&wgpu::Buffer, &wgpu::Buffer),
@@ -322,6 +371,8 @@ impl ShadowMaps {
         let views = face_views();
         let mut redrawn = 0;
         for (slot, light) in lights.iter().enumerate().take(MAX_SHADOWS) {
+            // An empty slot isn't sampled; its faces wait for the next light.
+            let Some(light) = light else { continue };
             if self.signatures[slot] == Some(light.signature) {
                 continue;
             }
@@ -469,5 +520,71 @@ impl Signature {
     /// The signature so far.
     pub fn value(self) -> u64 {
         self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(slots: &[Option<EntityKey>; MAX_SHADOWS]) -> Vec<u64> {
+        let mut k: Vec<u64> = slots.iter().flatten().map(|k| k.0).collect();
+        k.sort_unstable();
+        k
+    }
+
+    #[test]
+    fn the_nearest_four_win_in_any_order() {
+        // Key i at distance (7 - i): keys 3..=6 are nearest.
+        let base: Vec<(EntityKey, f64)> = (1..=6u32)
+            .map(|i| (EntityKey(u64::from(i)), 7.0 - f64::from(i)))
+            .collect();
+        let orders: [[usize; 6]; 4] = [
+            [0, 1, 2, 3, 4, 5],
+            [5, 4, 3, 2, 1, 0],
+            [2, 5, 0, 3, 1, 4],
+            [1, 3, 5, 0, 2, 4],
+        ];
+        for order in orders {
+            let c: Vec<_> = order.iter().map(|&i| base[i]).collect();
+            let slots = assign_shadow_slots(&[None; MAX_SHADOWS], &c);
+            assert_eq!(keys(&slots), vec![3, 4, 5, 6], "order {order:?}");
+        }
+        // Ties go to the lower key.
+        let tied: Vec<_> = (1..=6).rev().map(|i| (EntityKey(i), 2.0)).collect();
+        assert_eq!(
+            keys(&assign_shadow_slots(&[None; MAX_SHADOWS], &tied)),
+            vec![1, 2, 3, 4]
+        );
+    }
+
+    #[test]
+    fn holders_keep_their_index_until_beaten_by_the_margin() {
+        let held = [
+            Some(EntityKey(1)),
+            Some(EntityKey(2)),
+            Some(EntityKey(3)),
+            Some(EntityKey(4)),
+        ];
+        let mut c = vec![
+            (EntityKey(1), 1.0),
+            (EntityKey(2), 2.0),
+            (EntityKey(3), 3.0),
+            (EntityKey(4), 5.0),
+            (EntityKey(5), 4.5),
+        ];
+        // Half a metre nearer isn't enough.
+        assert_eq!(assign_shadow_slots(&held, &c), held);
+        // Past the margin, key 5 takes key 4's slot index; the rest stay put.
+        c[4].1 = 3.9;
+        let next = assign_shadow_slots(&held, &c);
+        assert_eq!(next, [held[0], held[1], held[2], Some(EntityKey(5))]);
+        // A holder that's gone frees its slot for the next nearest.
+        c.remove(1);
+        let after = assign_shadow_slots(&next, &c);
+        assert_eq!(
+            after,
+            [held[0], Some(EntityKey(4)), held[2], Some(EntityKey(5))]
+        );
     }
 }

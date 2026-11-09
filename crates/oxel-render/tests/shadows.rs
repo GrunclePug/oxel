@@ -5,7 +5,9 @@ use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{
     CameraState, EntityKey, Environment, Instance, InstanceFlags, PointLight, Snapshot, libm,
 };
-use oxel_render::{AdapterChoice, Gpu, RenderConfig, Renderer};
+use std::path::Path;
+
+use oxel_render::{AdapterChoice, Gpu, Image, RenderConfig, Renderer, Tolerance, check_golden};
 
 fn lavapipe() -> Gpu {
     Gpu::new(&AdapterChoice::Software).unwrap_or_else(|e| panic!("{e}"))
@@ -195,4 +197,149 @@ fn static_scenes_keep_their_shadows_between_ticks() {
         renderer.render(&gpu, &jitter, &jitter, 1.0).shadow_redraws,
         0
     );
+}
+
+/// Six shadowed lights down a corridor, each beside a post, in snapshot
+/// order `order`: light `i` sits `2 + 2i` m from the camera.
+fn corridor(order: &[u32]) -> (AssetSet, Snapshot) {
+    let assets = AssetSet::from_meshes(
+        vec![
+            MeshData::cuboid([6.0, 0.2, 20.0], [0.8, 0.8, 0.8]),
+            MeshData::cuboid([0.3, 1.6, 0.3], [0.8, 0.8, 0.8]),
+        ],
+        Vec::new(),
+    );
+    let mut instances = vec![place(1, 0, DVec3::new(0.0, -0.1, -8.0))];
+    let mut lights = Vec::new();
+    for &i in order {
+        let z = -2.0 - 2.0 * f64::from(i);
+        let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+        instances.push(place(10 + u64::from(i), 1, DVec3::new(side * 0.9, 0.8, z)));
+        lights.push(PointLight {
+            key: EntityKey(100 + u64::from(i)),
+            pos: DVec3::new(side * 1.5, 1.2, z),
+            color: [0.9, 0.8, 0.6],
+            radius: 4.0,
+            shadows: true,
+        });
+    }
+    let snapshot = Snapshot {
+        camera: look(DVec3::new(0.0, 1.6, 0.0), DVec3::new(0.0, 0.4, -8.0)),
+        instances,
+        lights,
+        environment: Environment {
+            ambient: [0.05, 0.05, 0.05],
+            bands: 4,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    (assets, snapshot)
+}
+
+#[test]
+fn the_four_nearest_lights_cast_shadows_whatever_the_order() {
+    let gpu = lavapipe();
+    let nearest: Vec<u64> = (100..104).collect();
+    let mut first: Option<Image> = None;
+    for order in [
+        [0, 1, 2, 3, 4, 5],
+        [5, 4, 3, 2, 1, 0],
+        [4, 5, 0, 1, 2, 3],
+        [2, 4, 0, 5, 3, 1],
+    ] {
+        let (assets, snapshot) = corridor(&order);
+        let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).expect("renderer");
+        let info = renderer.render(&gpu, &snapshot, &snapshot, 1.0);
+        let mut held: Vec<u64> = info.shadow_slots.iter().flatten().map(|k| k.0).collect();
+        held.sort_unstable();
+        assert_eq!(held, nearest, "order {order:?}");
+        assert_eq!(info.shadow_redraws, 4);
+        let image = renderer.capture(&gpu).expect("capture");
+        match &first {
+            None => {
+                let path =
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/shadow-nearest.png");
+                check_golden(&path, &image, Tolerance::default()).unwrap_or_else(|e| panic!("{e}"));
+                first = Some(image);
+            }
+            Some(f) => assert!(*f == image, "order {order:?} renders differently"),
+        }
+    }
+}
+
+type Slots = [Option<EntityKey>; 4];
+
+/// The slots held, frame to frame, as the camera walks along x through `xs`.
+fn walk(xs: &[f64]) -> Vec<Slots> {
+    let gpu = lavapipe();
+    let assets = AssetSet::from_meshes(
+        vec![MeshData::cuboid([1.0, 1.0, 1.0], [0.8, 0.8, 0.8])],
+        Vec::new(),
+    );
+    let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).expect("renderer");
+    let light = |key: u64, pos: DVec3| PointLight {
+        key: EntityKey(key),
+        pos,
+        color: [1.0, 1.0, 1.0],
+        radius: 4.0,
+        shadows: true,
+    };
+    // Three lights always among the nearest, and A (key 1) and B (key 2)
+    // either side, competing for the fourth slot; A comes first.
+    let lights = vec![
+        light(1, DVec3::new(-3.0, 1.0, 0.0)),
+        light(2, DVec3::new(3.0, 1.0, 0.0)),
+        light(3, DVec3::new(0.0, 1.0, -0.5)),
+        light(4, DVec3::new(0.0, 1.0, 0.5)),
+        light(5, DVec3::new(0.0, 2.0, 0.0)),
+    ];
+    let mut out: Vec<Slots> = Vec::new();
+    for &x in xs {
+        let snapshot = Snapshot {
+            camera: look(DVec3::new(x, 1.0, 0.0), DVec3::new(x, 1.0, -5.0)),
+            instances: vec![place(9, 0, DVec3::new(0.0, 0.0, -1.0))],
+            lights: lights.clone(),
+            ..Default::default()
+        };
+        let info = renderer.render(&gpu, &snapshot, &snapshot, 1.0);
+        if let Some(prev) = out.last() {
+            // Kept slots stay cached: only a handed-over slot is redrawn.
+            let changed = prev
+                .iter()
+                .zip(&info.shadow_slots)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert_eq!(info.shadow_redraws as usize, changed, "x {x}");
+        }
+        out.push(info.shadow_slots);
+    }
+    out
+}
+
+fn handovers(slots: &[Slots]) -> usize {
+    slots.windows(2).filter(|w| w[0] != w[1]).count()
+}
+
+#[test]
+fn a_slot_changes_hands_once_per_crossing() {
+    // Walking from A to B in 5 cm steps hands A's slot to B exactly once,
+    // past the margin (B more than 1 m nearer, x > 0.5).
+    let xs: Vec<f64> = (0..=100).map(|i| -2.5 + 0.05 * f64::from(i)).collect();
+    let slots = walk(&xs);
+    assert_eq!(handovers(&slots), 1);
+    assert!(slots[0].contains(&Some(EntityKey(1))));
+    assert!(slots[100].contains(&Some(EntityKey(2))));
+    let at = slots
+        .windows(2)
+        .position(|w| w[0] != w[1])
+        .expect("one handover")
+        + 1;
+    assert!(xs[at] > 0.5 && xs[at] < 0.6, "handed over at x {}", xs[at]);
+    // Swaying back and forth across the midpoint, inside the margin, never
+    // hands it over.
+    let sway: Vec<f64> = (0..60)
+        .map(|i| if i % 2 == 0 { -0.4 } else { 0.4 })
+        .collect();
+    assert_eq!(handovers(&walk(&sway)), 0);
 }

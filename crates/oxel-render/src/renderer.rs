@@ -15,7 +15,8 @@ use crate::frame::{Frame, relative};
 use crate::gpu::Gpu;
 use crate::image::Image;
 use crate::shadow::{
-    MAX_SHADOWS, MeshFormat, ShadowGroups, ShadowLight, ShadowMaps, Signature, face_views,
+    MAX_SHADOWS, MeshFormat, ShadowGroups, ShadowLight, ShadowMaps, Signature, assign_shadow_slots,
+    face_views,
 };
 use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size, focal_length};
 use crate::timer::GpuTimer;
@@ -151,6 +152,8 @@ pub struct FrameInfo {
     pub drawn: u32,
     /// Shadow maps redrawn this frame (cached ones are skipped).
     pub shadow_redraws: u32,
+    /// The light holding each shadow slot, `None` where a slot is free.
+    pub shadow_slots: [Option<EntityKey>; MAX_SHADOWS],
     /// Skinned bodies posed this frame: sampled afresh, or reusing their
     /// last joint palette.
     pub posed: u32,
@@ -400,6 +403,8 @@ pub struct Renderer {
     /// Where each bone-attached instance was placed last frame.
     attach_state: BTreeMap<EntityKey, (DVec3, DQuat)>,
     light_state: BTreeMap<EntityKey, DVec3>,
+    /// The light holding each shadow slot last frame.
+    shadow_slots: [Option<EntityKey>; MAX_SHADOWS],
     shadows: ShadowMaps,
     shadow_groups: ShadowGroups,
     composite: Composite,
@@ -694,6 +699,7 @@ impl Renderer {
             pose_state: BTreeMap::new(),
             attach_state: BTreeMap::new(),
             light_state: BTreeMap::new(),
+            shadow_slots: [None; MAX_SHADOWS],
             shadows,
             shadow_groups,
             composite,
@@ -734,19 +740,35 @@ impl Renderer {
         // jitter across a grid line doesn't flip it back and forth.
         let mut light_state = BTreeMap::new();
         let mut lights = [GpuLight::zeroed(); MAX_LIGHTS];
-        let mut shadow_lights: Vec<(ShadowLight, DVec3, f64)> = Vec::new();
-        for (slot, light) in lights.iter_mut().zip(&frame.lights) {
+        let mut shadow_lights: Vec<Option<(ShadowLight, DVec3, f64)>> =
+            (0..MAX_SHADOWS).map(|_| None).collect();
+        let mut snapped_pos = Vec::with_capacity(MAX_LIGHTS);
+        let mut candidates = Vec::new();
+        for light in frame.lights.iter().take(MAX_LIGHTS) {
             let snapped = (light.pos * LIGHT_GRID).round() / LIGHT_GRID;
             let pos = match self.light_state.get(&light.key) {
                 Some(&kept) if (light.pos - kept).abs().max_element() < 0.75 / LIGHT_GRID => kept,
                 _ => snapped,
             };
             light_state.insert(light.key, pos);
+            snapped_pos.push(pos);
+            if light.shadows {
+                candidates.push((light.key, (pos - eye).length()));
+            }
+        }
+        // The nearest shadowed lights get the slots, with a hold margin so
+        // they don't pop as the camera moves (SPEC 7.5).
+        let slots = assign_shadow_slots(&self.shadow_slots, &candidates);
+        self.shadow_slots = slots;
+        for ((slot, light), &pos) in lights.iter_mut().zip(&frame.lights).zip(&snapped_pos) {
             let rel = (pos - eye).as_vec3();
             let mut shadow_slot = -1.0;
-            if light.shadows && shadow_lights.len() < MAX_SHADOWS {
+            if light.shadows
+                && let Some(index) = slots.iter().position(|s| *s == Some(light.key))
+                && shadow_lights[index].is_none()
+            {
                 // At most four slots, exact in f32.
-                shadow_slot = shadow_lights.len() as f32;
+                shadow_slot = index as f32;
                 let mut sig = Signature::default();
                 sig.add(light.key.0);
                 // Not the radius: stored distances don't depend on it, and a
@@ -760,7 +782,7 @@ impl Renderer {
                     casters: Vec::new(),
                     skinned: Vec::new(),
                 };
-                shadow_lights.push((shadow, pos, f64::from(light.radius)));
+                shadow_lights[index] = Some((shadow, pos, f64::from(light.radius)));
             }
             *slot = GpuLight {
                 pos_radius: [rel.x, rel.y, rel.z, light.radius],
@@ -854,8 +876,10 @@ impl Renderer {
                             shadow_lights
                                 .iter()
                                 .enumerate()
-                                .filter(|(_, (_, pos, reach))| {
-                                    (center - *pos).length() <= *reach + radius
+                                .filter(|(_, s)| {
+                                    s.as_ref().is_some_and(|(_, pos, reach)| {
+                                        (center - *pos).length() <= *reach + radius
+                                    })
                                 })
                                 .map(|(i, _)| i)
                                 .collect()
@@ -922,7 +946,9 @@ impl Renderer {
                         u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
                     if let Some(full) = full {
                         for i in lit_by {
-                            let light = &mut shadow_lights[i].0;
+                            let Some((light, _, _)) = &mut shadow_lights[i] else {
+                                continue;
+                            };
                             light.skinned.push((
                                 n,
                                 full.first_index,
@@ -965,7 +991,7 @@ impl Renderer {
                     && let Some(full) = model.lods[0].1
                 {
                     let mut n = None;
-                    for (light, pos, reach) in &mut shadow_lights {
+                    for (light, pos, reach) in shadow_lights.iter_mut().flatten() {
                         if (center - *pos).length() > *reach + radius {
                             continue;
                         }
@@ -1136,8 +1162,10 @@ impl Renderer {
         if let Some(t) = timer {
             t.mark(&mut encoder, 0);
         }
-        let shadow_lights: Vec<ShadowLight> =
-            shadow_lights.into_iter().map(|(l, _, _)| l).collect();
+        let shadow_lights: Vec<Option<ShadowLight>> = shadow_lights
+            .into_iter()
+            .map(|s| s.map(|(l, _, _)| l))
+            .collect();
         let shadow_redraws = self.shadows.render(
             &gpu.queue,
             &mut encoder,
@@ -1288,6 +1316,7 @@ impl Renderer {
             )
             .expect("draw count fits in u32"),
             shadow_redraws: u32::try_from(shadow_redraws).expect("at most four"),
+            shadow_slots: slots,
             posed,
             palettes_reused: reused,
             cpu: CpuTimes {
