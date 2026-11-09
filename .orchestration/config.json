@@ -92,6 +92,7 @@
     "test -s",
     "make bodies",
     "make anims",
+    "make look",
     "cp target/",
     "make crawl-tour"
   ],
@@ -112,7 +113,8 @@
     "target/debug/oxel-demo",
     "target/release/oxel",
     "target/debug/oxel",
-    "make proto-body"
+    "make proto-body",
+    "make look"
   ],
   "shared_files": [
     {
