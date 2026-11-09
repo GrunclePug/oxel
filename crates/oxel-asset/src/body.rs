@@ -17,7 +17,7 @@ pub const TRIANGLES: [usize; LEVELS] = [12_000, 6_000, 3_000];
 /// How far a level's triangle count may stray from its aim, as a fraction.
 pub const TRIANGLE_TOLERANCE: f64 = 0.25;
 /// The shortest and tallest a body may stand, in metres.
-pub const HEIGHT_RANGE: (f32, f32) = (1.6, 2.0);
+pub const HEIGHT_RANGE: (f32, f32) = (1.4, 2.1);
 /// The most a vertex's joint weights may differ from summing to one.
 pub const WEIGHT_TOLERANCE: f32 = 1e-3;
 
@@ -992,11 +992,15 @@ pub(crate) mod tests {
                 ..Spec::default()
             },
             Spec {
-                height: 1.6,
+                height: 1.4,
                 ..Spec::default()
             },
             Spec {
-                height: 2.0,
+                height: 1.45,
+                ..Spec::default()
+            },
+            Spec {
+                height: 2.1,
                 ..Spec::default()
             },
         ] {
@@ -1133,20 +1137,20 @@ pub(crate) mod tests {
             (
                 "too short",
                 Mesh::Glb(Spec {
-                    height: 1.2,
+                    height: 1.35,
                     ..spec()
                 }),
                 vec![],
-                "body/w.ron:2:5: w.glb: the body is 1.200 m tall; a body is 1.6 to 2 m",
+                "body/w.ron:2:5: w.glb: the body is 1.350 m tall; a body is 1.4 to 2.1 m",
             ),
             (
                 "too tall",
                 Mesh::Glb(Spec {
-                    height: 2.1,
+                    height: 2.2,
                     ..spec()
                 }),
                 vec![],
-                "body/w.ron:2:5: w.glb: the body is 2.100 m tall; a body is 1.6 to 2 m",
+                "body/w.ron:2:5: w.glb: the body is 2.200 m tall; a body is 1.4 to 2.1 m",
             ),
             (
                 "a missing mesh file",

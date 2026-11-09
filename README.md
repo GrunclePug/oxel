@@ -92,6 +92,12 @@ oxel preview --assets games/demo/assets body/woman --out woman.png
 oxel preview --assets games/demo/assets anim/run --out run.png
 ```
 
+Write a skinned body's idle, walk, run and sprint cycles, fitted to its legs, with strides matched to the walk, run and sprint speeds (m/s); the body's rig must use MPFB's game-engine bone names:
+
+```sh
+oxel anims --assets games/demo/assets body/woman --speeds 1.6,3.5,6.0 --out games/demo/assets/anim
+```
+
 Measure pixel stability along camera paths through a test hall (on lavapipe):
 
 ```sh
@@ -178,7 +184,7 @@ make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
 make preview ASSET=model/crate   # contact sheet of one of the demo's assets, in target/preview
 make bodies   # re-export each game's bodies/<name>.py to assets/body/<name>.glb (needs Blender with MPFB2)
-make anims    # regenerate the demo player's animations from games/demo/anims/gen_anims.py
+make anims    # regenerate the demo player's animations with oxel anims
 make lint     # clippy, warnings as errors
 make fmt      # format the code
 make ci       # format check, lint and tests, as CI runs them

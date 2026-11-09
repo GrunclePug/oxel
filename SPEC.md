@@ -336,6 +336,7 @@ out/
 
 ```
 oxel preview  --assets DIR ASSET [--angles 8] [--size 96] [--out FILE.png]
+oxel anims    --assets DIR body/NAME --speeds WALK,RUN,SPRINT --out DIR   gait cycles for a body (section 10)
 oxel crawl    --report DIR...                   summarize crawl.txt files into a table
 oxel diff     A.png B.png [--out diff.png]      golden-style comparison with the test tolerance
 ```
@@ -817,7 +818,7 @@ Body(
 )
 ```
 
-The build checks the glTF: three meshes of about 12,000, 6,000 and 3,000 triangles, every vertex with a normal and at most four joint weights summing to one, joints forming one tree, every glTF material mapped, and the body about 1.6 to 2.0 m tall. The body's skeleton is registered as `skeleton/<name>`, so animations name it like any skeleton; a hand-written skeleton of the same name is an error. Animations for bodies are text keyframes (above) on the rig's bone names.
+The build checks the glTF: three meshes of about 12,000, 6,000 and 3,000 triangles, every vertex with a normal and at most four joint weights summing to one, joints forming one tree, every glTF material mapped, and the body 1.4 to 2.1 m tall (petite to very tall characters). The body's skeleton is registered as `skeleton/<name>`, so animations name it like any skeleton; a hand-written skeleton of the same name is an error. Animations for bodies are text keyframes (above) on the rig's bone names.
 
 Keyframe times are integer ticks. Procedural motion (sway, flicker, bob) is ordinary Rust in the game, driven by tick and seed.
 
@@ -923,6 +924,14 @@ Renders any asset to one PNG contact sheet with the real renderer, so its look c
 * **Animations (M2):** a frame strip at the asset's rate.
 
 Previews are golden-tested too (section 11), so an asset change that alters its look shows up as a reviewable image diff.
+
+### Gait cycles (`oxel anims`)
+
+`oxel anims --assets DIR body/<name> --speeds 1.6,3.5,6.0 --out DIR/anim` writes a skinned body's player movement as text animations (9.6) on `skeleton/<name>`: `idle.ron` (a 3 s breath), and `walk.ron`, `run.ron` and `sprint.ron` at the given walk, run and sprint speeds in m/s, which should be the game's gait speeds.
+
+* The rig needs MPFB's game-engine bones (`pelvis`, `spine_01` to `spine_03`, `head`, `thigh_*`, `calf_*`, `foot_*`, `ball_*`, `clavicle_*`, `upperarm_*`, `lowerarm_*`, `hand_l`); a missing one is an error naming it.
+* Rest positions come from the body: each bone's rest transform composed to body space. Legs are planar two-bone IK in the body's (Y, Z) plane: the ball of a planted foot moves back at the gait's speed, so feet hold still when the body moves at that speed; the heel lifts before toe-off, the swing foot arcs forward, and the hips bob, lowered where a planted leg needs the reach. Swing height, stance placement and hip bob scale with the body's leg length; arms swing against the legs about their own elbow hinges.
+* Output is deterministic (`libm`, fixed decimals), so regenerating is byte-identical. Each cycle loops, and its planted foot moves within 15% of its speed on any body in the 1.4 to 2.1 m range. The demo's cycles come from `make anims`.
 
 ## 11. Headless runner and test strategy
 

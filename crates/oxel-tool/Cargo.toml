@@ -1,6 +1,6 @@
 [package]
 name = "oxel-tool"
-description = "Developer tool for the Oxel engine: asset previews, crawl reports and image diffs"
+description = "Developer tool for the Oxel engine: asset previews, gait cycles, crawl reports and image diffs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,6 +24,7 @@ oxel-core.workspace = true
 oxel-render.workspace = true
 
 [dev-dependencies]
+oxel-anim.workspace = true
 tempfile.workspace = true
 
 [lints]

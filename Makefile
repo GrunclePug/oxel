@@ -62,12 +62,13 @@ proto-body: sweep
 	blender -b --python-exit-code 1 --python prototypes/makehuman/make_body.py -- target/prototypes/makehuman
 	$(CARGO) run --release -p oxel-tool --example body_proto -- target/prototypes/makehuman docs/prototypes/makehuman
 
+# The demo player's idle, walk, run and sprint cycles from oxel anims, at the demo's gait
+# speeds (oxel_physics::Gaits); then cargo test -p oxel-demo --test anims.
+anims: sweep
+	$(CARGO) run --release -p oxel-tool -- anims --assets games/demo/assets body/woman --speeds 1.6,3.5,6.0 --out games/demo/assets/anim
+
 # Skinned bodies (SPEC 9.6): run every games/*/bodies/<name>.py with Blender + MPFB2, writing
 # games/*/assets/body/<name>.glb. Only on a machine with both; the outputs are committed.
-# The demo player's animations from their generator (planar leg IK); then cargo test -p oxel-demo --test anims.
-anims:
-	/usr/bin/python3 -I games/demo/anims/gen_anims.py
-
 bodies:
 	@for script in games/*/bodies/*.py; do \
 		game=$${script%/bodies/*}; name=$$(basename "$$script" .py); \

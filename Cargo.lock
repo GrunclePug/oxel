@@ -1664,6 +1664,7 @@ dependencies = [
  "anyhow",
  "clap",
  "env_logger",
+ "oxel-anim",
  "oxel-asset",
  "oxel-core",
  "oxel-render",

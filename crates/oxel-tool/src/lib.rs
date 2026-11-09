@@ -1,6 +1,7 @@
 //! The `oxel` developer tool as a library, so games can run its asset
 //! previews in their own tests: `oxel_tool::preview::run(&PreviewArgs { .. })`.
 
+pub mod anims;
 pub mod crawl_cmd;
 pub mod diff;
 mod font;
