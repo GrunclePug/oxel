@@ -268,6 +268,161 @@ fn the_four_nearest_lights_cast_shadows_whatever_the_order() {
     }
 }
 
+/// Twelve lights down a corridor in snapshot order `order`: light `i` sits
+/// `1.5 + 1.5i` m ahead, radius 3 m, except light 10, whose 12 m reach comes
+/// within 4.6 m of the eye. Light 0, beside the eye, casts shadows past a post.
+fn twelve(order: &[u32]) -> (AssetSet, Snapshot) {
+    let assets = AssetSet::from_meshes(
+        vec![
+            MeshData::cuboid([6.0, 0.2, 40.0], [0.8, 0.8, 0.8]),
+            MeshData::cuboid([0.3, 1.6, 0.3], [0.8, 0.8, 0.8]),
+        ],
+        Vec::new(),
+    );
+    let instances = vec![
+        place(1, 0, DVec3::new(0.0, -0.1, -18.0)),
+        place(2, 1, DVec3::new(-0.9, 0.8, -1.8)),
+    ];
+    let lights = order
+        .iter()
+        .map(|&i| {
+            let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+            PointLight {
+                key: EntityKey(100 + u64::from(i)),
+                pos: DVec3::new(side * 1.5, 1.2, -1.5 - 1.5 * f64::from(i)),
+                color: if i == 10 {
+                    [0.3, 0.3, 0.9]
+                } else {
+                    [0.9, 0.8, 0.6]
+                },
+                radius: if i == 10 { 12.0 } else { 3.0 },
+                shadows: i == 0,
+            }
+        })
+        .collect();
+    let snapshot = Snapshot {
+        camera: look(DVec3::new(0.0, 1.6, 0.0), DVec3::new(0.0, 0.4, -8.0)),
+        instances,
+        lights,
+        environment: Environment {
+            ambient: [0.05, 0.05, 0.05],
+            bands: 4,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    (assets, snapshot)
+}
+
+#[test]
+fn the_eight_nearest_reaches_are_lit_whatever_the_order() {
+    let gpu = lavapipe();
+    // Reach distances: light i about (1.5i + 2.1) - 3, light 10 about 4.6.
+    let nearest: Vec<EntityKey> = [100, 101, 102, 103, 104, 105, 106, 110]
+        .into_iter()
+        .map(EntityKey)
+        .collect();
+    let mut first: Option<Image> = None;
+    for order in [
+        (0..12).collect::<Vec<u32>>(),
+        (0..12).rev().collect(),
+        vec![11, 1, 9, 3, 7, 5, 10, 4, 8, 2, 6, 0],
+        vec![7, 8, 9, 11, 1, 2, 3, 4, 5, 6, 10, 0],
+        vec![5, 11, 2, 8, 10, 1, 7, 4, 9, 3, 6, 0],
+    ] {
+        let (assets, snapshot) = twelve(&order);
+        let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).expect("renderer");
+        let info = renderer.render(&gpu, &snapshot, &snapshot, 1.0);
+        assert_eq!(info.lit, nearest, "order {order:?}");
+        // Light 0, last in most orders, still gets its shadow.
+        assert_eq!(
+            info.shadow_slots[0],
+            Some(EntityKey(100)),
+            "order {order:?}"
+        );
+        assert_eq!(info.shadow_redraws, 1);
+        let image = renderer.capture(&gpu).expect("capture");
+        match &first {
+            None => {
+                let path =
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/lights-nearest.png");
+                check_golden(&path, &image, Tolerance::default()).unwrap_or_else(|e| panic!("{e}"));
+                first = Some(image);
+            }
+            Some(f) => assert!(*f == image, "order {order:?} renders differently"),
+        }
+    }
+}
+
+/// The lit set, frame to frame, as the camera walks along z through `zs`
+/// beside twelve lights 2 m apart (light `i` at z = -2i, radius 3 m).
+fn walk_lights(zs: &[f64]) -> Vec<Vec<EntityKey>> {
+    let gpu = lavapipe();
+    let assets = AssetSet::from_meshes(
+        vec![MeshData::cuboid([1.0, 1.0, 1.0], [0.8, 0.8, 0.8])],
+        Vec::new(),
+    );
+    let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).expect("renderer");
+    let lights: Vec<PointLight> = (0..12u32)
+        .map(|i| PointLight {
+            key: EntityKey(100 + u64::from(i)),
+            pos: DVec3::new(1.5, 1.2, -2.0 * f64::from(i)),
+            color: [1.0, 1.0, 1.0],
+            radius: 3.0,
+            shadows: false,
+        })
+        .collect();
+    zs.iter()
+        .map(|&z| {
+            let snapshot = Snapshot {
+                camera: look(DVec3::new(0.0, 1.6, z), DVec3::new(0.0, 1.6, z - 5.0)),
+                instances: vec![place(9, 0, DVec3::new(0.0, 0.0, z - 3.0))],
+                lights: lights.clone(),
+                ..Default::default()
+            };
+            renderer.render(&gpu, &snapshot, &snapshot, 1.0).lit
+        })
+        .collect()
+}
+
+/// How many times each light entered or left the set.
+fn changes(sets: &[Vec<EntityKey>]) -> Vec<usize> {
+    (100..112)
+        .map(|k| {
+            let key = EntityKey(k);
+            sets.windows(2)
+                .filter(|w| w[0].contains(&key) != w[1].contains(&key))
+                .count()
+        })
+        .collect()
+}
+
+#[test]
+fn lights_enter_and_leave_once_per_crossing() {
+    // Walking the row in 5 cm steps: each light enters at most once and
+    // leaves at most once, the set always full.
+    let zs: Vec<f64> = (0..=440).map(|i| 0.5 - 0.05 * f64::from(i)).collect();
+    let sets = walk_lights(&zs);
+    assert!(sets.iter().all(|s| s.len() == 8));
+    for (k, n) in changes(&sets).into_iter().enumerate() {
+        let first_in = sets[0].contains(&EntityKey(100 + k as u64));
+        let last_in = sets[sets.len() - 1].contains(&EntityKey(100 + k as u64));
+        let expected = usize::from(first_in != last_in);
+        assert_eq!(n, expected, "light {k}");
+    }
+    // Light 0 (z 0) and light 8 (z -16) are equally far at z -8. Swaying
+    // 0.4 m either side, inside the margin, never swaps them.
+    let sway: Vec<f64> = (0..40)
+        .map(|i| if i % 2 == 0 { -7.6 } else { -8.4 })
+        .collect();
+    let sets = walk_lights(&sway);
+    assert!(
+        changes(&sets).iter().all(|&n| n == 0),
+        "{:?}",
+        changes(&sets)
+    );
+}
+
 type Slots = [Option<EntityKey>; 4];
 
 /// The slots held, frame to frame, as the camera walks along x through `xs`.

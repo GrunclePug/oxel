@@ -20,6 +20,43 @@ pub const MAX_SHADOWS: usize = 4;
 /// in a room, so the nearest lights still win once the player has moved.
 pub const SHADOW_HOLD: f64 = 1.0;
 
+/// Lights the renderer draws at once (the world shader's `MAX_LIGHTS`).
+pub const MAX_LIGHTS: usize = 8;
+/// How much nearer (in metres of reach distance) another light must be to
+/// take a place among the [`MAX_LIGHTS`] lit lights. The same metre as
+/// [`SHADOW_HOLD`], for the same reasons: it swallows grid snaps, a carried
+/// light's bob and a torch's flickering radius, yet stays under the spacing
+/// of lights in a room.
+pub const LIGHT_HOLD: f64 = 1.0;
+
+/// Chooses the [`MAX_LIGHTS`] lights that matter most to the view (SPEC 7.5).
+/// `candidates` holds every light with its reach distance: the distance from
+/// the eye to its snapped position less its radius, negative where its reach
+/// covers the eye. `held` is last frame's choice; a held light counts as
+/// [`LIGHT_HOLD`] nearer. Ties go to the lower key. Returns the chosen keys
+/// in ascending order.
+pub fn choose_lights(held: &[EntityKey], candidates: &[(EntityKey, f64)]) -> Vec<EntityKey> {
+    let mut ranked: Vec<(f64, EntityKey)> = candidates
+        .iter()
+        .map(|&(key, dist)| {
+            let hold = if held.contains(&key) { LIGHT_HOLD } else { 0.0 };
+            (dist - hold, key)
+        })
+        .collect();
+    ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut chosen: Vec<EntityKey> = Vec::with_capacity(MAX_LIGHTS);
+    for (_, key) in ranked {
+        if chosen.len() == MAX_LIGHTS {
+            break;
+        }
+        if !chosen.contains(&key) {
+            chosen.push(key);
+        }
+    }
+    chosen.sort_unstable();
+    chosen
+}
+
 /// Gives the shadow slots to the [`MAX_SHADOWS`] lights nearest the camera
 /// (SPEC 7.5). `held` is last frame's assignment, `candidates` this frame's
 /// shadowed lights with their distance from the eye. A holder counts as
@@ -555,6 +592,30 @@ mod tests {
         assert_eq!(
             keys(&assign_shadow_slots(&[None; MAX_SHADOWS], &tied)),
             vec![1, 2, 3, 4]
+        );
+    }
+
+    #[test]
+    fn the_eight_nearest_reaches_are_lit_with_a_hold() {
+        // Key i at reach distance (13 - i): keys 5..=12 are nearest.
+        let c: Vec<_> = (1..=12u32)
+            .rev()
+            .map(|i| (EntityKey(u64::from(i)), 13.0 - f64::from(i)))
+            .collect();
+        let want: Vec<_> = (5..=12).map(EntityKey).collect();
+        assert_eq!(choose_lights(&[], &c), want);
+        // A held light 0.5 m too far stays; 1.5 m too far, it's swapped.
+        let mut held = want.clone();
+        held[0] = EntityKey(4);
+        assert!(choose_lights(&held, &c).contains(&EntityKey(4)));
+        let mut c2 = c.clone();
+        c2[8].1 = 9.5; // key 4
+        assert_eq!(choose_lights(&held, &c2), want);
+        // Ties go to the lower key.
+        let tied: Vec<_> = (1..=12).rev().map(|i| (EntityKey(i), 2.0)).collect();
+        assert_eq!(
+            choose_lights(&[], &tied),
+            (1..=8).map(EntityKey).collect::<Vec<_>>()
         );
     }
 

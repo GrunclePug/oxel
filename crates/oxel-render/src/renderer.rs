@@ -15,8 +15,8 @@ use crate::frame::{Frame, relative};
 use crate::gpu::Gpu;
 use crate::image::Image;
 use crate::shadow::{
-    MAX_SHADOWS, MeshFormat, ShadowGroups, ShadowLight, ShadowMaps, Signature, assign_shadow_slots,
-    face_views,
+    MAX_LIGHTS, MAX_SHADOWS, MeshFormat, ShadowGroups, ShadowLight, ShadowMaps, Signature,
+    assign_shadow_slots, choose_lights, face_views,
 };
 use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size, focal_length};
 use crate::timer::GpuTimer;
@@ -62,7 +62,6 @@ const HOLD_POSE: [(&str, [f32; 3]); 18] = [
 ];
 /// One finger joint's curl in the hold pose.
 const CURL: [f32; 3] = [26.0, -12.0, 38.0];
-const MAX_LIGHTS: usize = 8;
 /// Light positions snap to a grid this many steps per metre (SPEC 7.5).
 const LIGHT_GRID: f64 = 16.0;
 const CLEAR: wgpu::Color = wgpu::Color {
@@ -154,6 +153,8 @@ pub struct FrameInfo {
     pub shadow_redraws: u32,
     /// The light holding each shadow slot, `None` where a slot is free.
     pub shadow_slots: [Option<EntityKey>; MAX_SHADOWS],
+    /// The lights drawn this frame, in ascending key order (SPEC 7.5).
+    pub lit: Vec<EntityKey>,
     /// Skinned bodies posed this frame: sampled afresh, or reusing their
     /// last joint palette.
     pub posed: u32,
@@ -405,6 +406,8 @@ pub struct Renderer {
     light_state: BTreeMap<EntityKey, DVec3>,
     /// The light holding each shadow slot last frame.
     shadow_slots: [Option<EntityKey>; MAX_SHADOWS],
+    /// The lights drawn last frame, for the hold margin.
+    lit_lights: Vec<EntityKey>,
     shadows: ShadowMaps,
     shadow_groups: ShadowGroups,
     composite: Composite,
@@ -700,6 +703,7 @@ impl Renderer {
             attach_state: BTreeMap::new(),
             light_state: BTreeMap::new(),
             shadow_slots: [None; MAX_SHADOWS],
+            lit_lights: Vec::new(),
             shadows,
             shadow_groups,
             composite,
@@ -742,9 +746,9 @@ impl Renderer {
         let mut lights = [GpuLight::zeroed(); MAX_LIGHTS];
         let mut shadow_lights: Vec<Option<(ShadowLight, DVec3, f64)>> =
             (0..MAX_SHADOWS).map(|_| None).collect();
-        let mut snapped_pos = Vec::with_capacity(MAX_LIGHTS);
-        let mut candidates = Vec::new();
-        for light in frame.lights.iter().take(MAX_LIGHTS) {
+        let mut snapped_pos = Vec::with_capacity(frame.lights.len());
+        let mut reach = Vec::with_capacity(frame.lights.len());
+        for light in &frame.lights {
             let snapped = (light.pos * LIGHT_GRID).round() / LIGHT_GRID;
             let pos = match self.light_state.get(&light.key) {
                 Some(&kept) if (light.pos - kept).abs().max_element() < 0.75 / LIGHT_GRID => kept,
@@ -752,15 +756,29 @@ impl Renderer {
             };
             light_state.insert(light.key, pos);
             snapped_pos.push(pos);
-            if light.shadows {
-                candidates.push((light.key, (pos - eye).length()));
-            }
+            reach.push((light.key, (pos - eye).length() - f64::from(light.radius)));
         }
+        // The lights whose reach comes nearest the eye are lit, with a hold
+        // margin so they don't pop as the camera moves (SPEC 7.5). They keep
+        // their snapshot order.
+        let lit = choose_lights(&self.lit_lights, &reach);
+        let chosen: Vec<(&oxel_core::PointLight, DVec3)> = frame
+            .lights
+            .iter()
+            .zip(snapped_pos)
+            .filter(|(l, _)| lit.contains(&l.key))
+            .collect();
+        self.lit_lights = lit.clone();
+        let candidates: Vec<(EntityKey, f64)> = chosen
+            .iter()
+            .filter(|(l, _)| l.shadows)
+            .map(|(l, pos)| (l.key, (*pos - eye).length()))
+            .collect();
         // The nearest shadowed lights get the slots, with a hold margin so
         // they don't pop as the camera moves (SPEC 7.5).
         let slots = assign_shadow_slots(&self.shadow_slots, &candidates);
         self.shadow_slots = slots;
-        for ((slot, light), &pos) in lights.iter_mut().zip(&frame.lights).zip(&snapped_pos) {
+        for (slot, &(light, pos)) in lights.iter_mut().zip(&chosen) {
             let rel = (pos - eye).as_vec3();
             let mut shadow_slot = -1.0;
             if light.shadows
@@ -804,7 +822,7 @@ impl Renderer {
                 u32::from(self.config.shading.texel_snap),
                 u32::from(self.config.shading.mips),
                 env.bands,
-                u32::try_from(frame.lights.len().min(MAX_LIGHTS)).expect("at most 8"),
+                u32::try_from(chosen.len().min(MAX_LIGHTS)).expect("at most 8"),
             ],
             settings2: [
                 u32::from(env.band_dither),
@@ -1317,6 +1335,7 @@ impl Renderer {
             .expect("draw count fits in u32"),
             shadow_redraws: u32::try_from(shadow_redraws).expect("at most four"),
             shadow_slots: slots,
+            lit,
             posed,
             palettes_reused: reused,
             cpu: CpuTimes {
