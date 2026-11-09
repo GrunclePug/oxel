@@ -59,7 +59,10 @@ def main():
 
     body = HumanService.create_human(
         mask_helpers=True,
-        detailed_helpers=False,
+        # The joint-* vertex groups the rig is fitted from come with the
+        # detailed helpers; without them every bone keeps the rig file's
+        # default-body position. The helpers are deleted below.
+        detailed_helpers=True,
         extra_vertex_groups=True,
         # MPFB's own feet_on_ground moves the mesh in a way its rig fitting
         # misses, leaving the bones below the body; the feet are put on the

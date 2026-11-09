@@ -113,11 +113,11 @@ fn scene(tick: u64, cam: CameraState, anim: AnimId, wall: f64, carried: bool) ->
     // The demo's first-person offsets (games/demo/src/carry.rs).
     let carry = Carry {
         eye: DVec3::new(0.18, -0.19, -0.51),
-        arms: DVec3::new(0.03, -1.56, -0.04),
+        arms: DVec3::new(0.0483, -1.4791, -0.0804),
         body: DVec3::ZERO,
         clips: &[],
-        in_hand: DVec3::ZERO,
-        in_hand_rot: DQuat::IDENTITY,
+        in_hand: DVec3::new(-0.0889, 0.0165, -0.0366),
+        in_hand_rot: DQuat::from_xyzw(0.425050, 0.336437, -0.388292, 0.745234).normalize(),
     };
     let world = InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW;
     let mut lights = vec![PointLight {

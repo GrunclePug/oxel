@@ -810,14 +810,14 @@ mod tests {
     fn rest_positions_come_from_the_body() {
         let (sk, height) = woman();
         let r = rest(&sk).expect("the woman has every bone");
-        // The rest positions gen_anims.py hard-coded for the woman, to 3 decimals.
+        // The rest positions measured from the fitted woman, to 3 decimals.
         let tol = 0.0006;
-        assert!(close2(r.hip, [0.925, 0.102], tol), "{:?}", r.hip);
-        assert!(close2(r.knee, [0.508, 0.067], tol), "{:?}", r.knee);
-        assert!(close2(r.ankle, [0.074, 0.083], tol), "{:?}", r.ankle);
-        assert!(close2(r.ball, [0.010, -0.042], tol), "{:?}", r.ball);
-        let up = DVec3::new(-0.172, -0.193, -0.001);
-        let lo = DVec3::new(-0.130, -0.133, -0.174);
+        assert!(close2(r.hip, [0.870, 0.089], tol), "{:?}", r.hip);
+        assert!(close2(r.knee, [0.476, 0.057], tol), "{:?}", r.knee);
+        assert!(close2(r.ankle, [0.073, 0.076], tol), "{:?}", r.ankle);
+        assert!(close2(r.ball, [0.012, -0.040], tol), "{:?}", r.ball);
+        let up = DVec3::new(-0.167, -0.183, -0.004);
+        let lo = DVec3::new(-0.117, -0.128, -0.144);
         assert!((r.upper - up).abs().max_element() <= tol, "{}", r.upper);
         assert!((r.lower - lo).abs().max_element() <= tol, "{}", r.lower);
         // A body scaled to 1.5 m has its pivots scaled with it.

@@ -18,6 +18,12 @@ pub const TRIANGLES: [usize; LEVELS] = [12_000, 6_000, 3_000];
 pub const TRIANGLE_TOLERANCE: f64 = 0.25;
 /// The shortest and tallest a body may stand, in metres.
 pub const HEIGHT_RANGE: (f32, f32) = (1.4, 2.1);
+/// How far, in metres, a bone's rest position may lie outside the bounding
+/// box of the body's full-detail mesh. Joint centres sit inside the flesh, so
+/// a fitted rig needs no slack beyond fitting and rounding error; 5 cm allows
+/// that while a rig sized for another body (10% off is 15 cm on a 1.5 m body)
+/// fails.
+pub const RIG_MARGIN: f64 = 0.05;
 /// The most a vertex's joint weights may differ from summing to one.
 pub const WEIGHT_TOLERANCE: f32 = 1e-3;
 
@@ -374,6 +380,7 @@ fn read(bytes: &[u8]) -> Result<Read, Vec<String>> {
             HEIGHT_RANGE.0, HEIGHT_RANGE.1
         )]);
     }
+    rig_fits(&skeleton, &read_meshes[0].positions)?;
     Ok(Read {
         skeleton,
         inverse_bind,
@@ -381,6 +388,47 @@ fn read(bytes: &[u8]) -> Result<Read, Vec<String>> {
         material_names,
         height,
     })
+}
+
+/// Checks that every bone's rest position, composed to body space, lies
+/// inside the mesh's bounding box grown by [`RIG_MARGIN`]; the error names
+/// the bone furthest outside it.
+fn rig_fits(skeleton: &Skeleton, positions: &[[f32; 3]]) -> Result<(), Vec<String>> {
+    let (lo, hi) = positions
+        .iter()
+        .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| {
+            let p = DVec3::from_array(p.map(f64::from));
+            (lo.min(p), hi.max(p))
+        });
+    let mut world: Vec<(&str, DMat4)> = Vec::with_capacity(skeleton.bones.len());
+    let mut worst: Option<(&str, DVec3, f64)> = None;
+    for bone in &skeleton.bones {
+        let at = &bone.at;
+        let local = DMat4::from_scale_rotation_translation(
+            DVec3::from_array(at.scale.map(f64::from)),
+            at.rotation(),
+            at.position(),
+        );
+        let parent = bone
+            .parent
+            .as_deref()
+            .and_then(|p| world.iter().find(|(n, _)| *n == p))
+            .map_or(DMat4::IDENTITY, |(_, m)| *m);
+        let m = parent * local;
+        let pos = m.w_axis.truncate();
+        let out = (lo - pos).max(pos - hi).max(DVec3::ZERO).max_element();
+        if out > RIG_MARGIN && worst.is_none_or(|(_, _, w)| out > w) {
+            worst = Some((&bone.name, pos, out));
+        }
+        world.push((&bone.name, m));
+    }
+    match worst {
+        None => Ok(()),
+        Some((name, p, out)) => Err(vec![format!(
+            "bone {name:?} rests at ({:.3}, {:.3}, {:.3}), {:.3} m outside the mesh's box ({:.3}, {:.3}, {:.3}) to ({:.3}, {:.3}, {:.3}) grown by {RIG_MARGIN} m; fit the rig to this body",
+            p.x, p.y, p.z, out, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z
+        )]),
+    }
 }
 
 /// A skeleton built from the skin's joints, the bone index of each joint (in
@@ -716,6 +764,8 @@ pub(crate) mod tests {
         /// A third joint outside the root's tree.
         pub two_roots: bool,
         pub material: &'static str,
+        /// How much larger than the mesh the rig's translations are.
+        pub rig_scale: f32,
     }
 
     impl Default for Spec {
@@ -729,6 +779,7 @@ pub(crate) mod tests {
                 fifth_weight: false,
                 two_roots: false,
                 material: "skin",
+                rig_scale: 1.0,
             }
         }
     }
@@ -848,11 +899,18 @@ pub(crate) mod tests {
         }));
         let ibm = bin.push(&ibm, 5126, joints.len(), "MAT4", "");
         let mut nodes = vec![
-            r#"{"name":"armature","translation":[0,0,1],"children":[1,3]}"#.to_string(),
-            r#"{"name":"root","translation":[0,0.9,0],"children":[2]}"#.to_string(),
+            r#"{"name":"armature","translation":[0.05,0,0],"children":[1,3]}"#.to_string(),
             format!(
-                r#"{{"name":"child","translation":[0,0.5,0],"rotation":[{},{},{},{}]}}"#,
-                CHILD_ROT[0], CHILD_ROT[1], CHILD_ROT[2], CHILD_ROT[3]
+                r#"{{"name":"root","translation":[0,{},0],"children":[2]}}"#,
+                0.9 * s.rig_scale
+            ),
+            format!(
+                r#"{{"name":"child","translation":[0,{},0],"rotation":[{},{},{},{}]}}"#,
+                0.5 * s.rig_scale,
+                CHILD_ROT[0],
+                CHILD_ROT[1],
+                CHILD_ROT[2],
+                CHILD_ROT[3]
             ),
             r#"{"name":"stray","translation":[0.2,0,0]}"#.to_string(),
         ];
@@ -952,7 +1010,7 @@ pub(crate) mod tests {
         assert_eq!(bones, [("root", None), ("child", Some(0))]);
         // The root's rest includes the armature above it.
         let root = rig.bones[0].rest.position();
-        assert!(root.distance(DVec3::new(0.0, 0.9, 1.0)) < 1e-6, "{root}");
+        assert!(root.distance(DVec3::new(0.05, 0.9, 0.0)) < 1e-6, "{root}");
         let child = &rig.bones[1].rest;
         assert!(child.position().distance(DVec3::new(0.0, 0.5, 0.0)) < 1e-6);
         let want = DQuat::from_array(CHILD_ROT.map(f64::from));
@@ -1044,6 +1102,11 @@ pub(crate) mod tests {
             },
             Spec {
                 height: 2.1,
+                ..Spec::default()
+            },
+            // The child at y 1.736, 3.6 cm above the mesh: inside the margin.
+            Spec {
+                rig_scale: 1.24,
                 ..Spec::default()
             },
         ] {
@@ -1194,6 +1257,16 @@ pub(crate) mod tests {
                 }),
                 vec![],
                 "body/w.ron:2:5: w.glb: the body is 2.200 m tall; a body is 1.4 to 2.1 m",
+            ),
+            (
+                // Root at y 1.17, child at 1.82: 0.12 m above the 1.7 m mesh.
+                "a rig 1.3x too large",
+                Mesh::Glb(Spec {
+                    rig_scale: 1.3,
+                    ..spec()
+                }),
+                vec![],
+                "body/w.ron:2:5: w.glb: bone \"child\" rests at (0.050, 1.820, 0.000), 0.120 m outside the mesh's box (0.000, 0.000, 0.000) to (0.100, 1.700, 0.000) grown by 0.05 m",
             ),
             (
                 "a missing mesh file",

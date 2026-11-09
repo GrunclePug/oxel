@@ -825,7 +825,7 @@ Body(
 )
 ```
 
-The build checks the glTF: three meshes of about 12,000, 6,000 and 3,000 triangles, every vertex with a normal and at most four joint weights summing to one, joints forming one tree, every glTF material mapped, and the body 1.4 to 2.1 m tall (petite to very tall characters). The body's skeleton is registered as `skeleton/<name>`, so animations name it like any skeleton; a hand-written skeleton of the same name is an error. Animations for bodies are text keyframes (above) on the rig's bone names.
+The build checks the glTF: three meshes of about 12,000, 6,000 and 3,000 triangles, every vertex with a normal and at most four joint weights summing to one, joints forming one tree, every glTF material mapped, and the body 1.4 to 2.1 m tall (petite to very tall characters). The rig must be fitted to its own mesh: every bone's rest position, composed to body space, lies inside the full-detail mesh's bounding box grown by 5 cm (joint centres sit inside the flesh, so 5 cm covers fitting error while a rig sized for another body fails); the error names the bone furthest outside, its position and the box. MPFB2 fits its rig from the `joint-*` vertex groups that come only with `detailed_helpers=True`. The body's skeleton is registered as `skeleton/<name>`, so animations name it like any skeleton; a hand-written skeleton of the same name is an error. Animations for bodies are text keyframes (above) on the rig's bone names.
 
 Keyframe times are integer ticks. Procedural motion (sway, flicker, bob) is ordinary Rust in the game, driven by tick and seed.
 

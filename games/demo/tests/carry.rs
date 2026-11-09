@@ -12,7 +12,7 @@ use oxel_render::HeldPoser;
 /// The largest distance between the light and the drawn lamp, in metres
 /// (the light grid's 1/16 m, SPEC 7.5).
 const BOUND: f64 = 0.06;
-/// Gaits in order of speed; neighbours crossfade into each other.
+/// Gaits in order of speed; any one may crossfade into any other.
 const GAITS: [(&str, AnimId); 4] = [
     ("idle", anim::IDLE),
     ("walk", anim::WALK),
@@ -117,8 +117,13 @@ fn the_carried_light_follows_the_attached_lamp() {
         eprintln!("{name}: {:.2} cm", max * 100.0);
         overall = overall.max(max);
     }
-    for pair in GAITS.windows(2) {
-        for (from, to) in [(pair[0], pair[1]), (pair[1], pair[0])] {
+    // Play goes between any two gaits (Forward from a standstill is idle to
+    // run), so check every ordered pair of different gaits.
+    for from in GAITS {
+        for to in GAITS {
+            if from.1 == to.1 {
+                continue;
+            }
             let mut max = 0.0f64;
             for s in 0..u64::from(length(&set, from.1)) {
                 let mut state = AnimState::new(Clip::new(from.1, Tick(0)));

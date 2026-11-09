@@ -2620,8 +2620,8 @@ mod tests {
         // games/demo/src/carry.rs), which the hold pose was made for.
         let (eye, arms, body_light) = (
             DVec3::new(0.18, -0.19, -0.51),
-            DVec3::new(0.03, -1.56, -0.04),
-            DVec3::new(0.149, 1.37, -0.467),
+            DVec3::new(0.0483, -1.4791, -0.0804),
+            DVec3::new(0.1307, 1.2891, -0.4266),
         );
         let handle = eye + DVec3::new(0.0, oxel_core::Carry::LAMP_HANDLE, 0.0);
         let held = arms + grip(&HOLD_POSE);
