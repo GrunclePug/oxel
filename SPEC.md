@@ -937,7 +937,7 @@ Previews are golden-tested too (section 11), so an asset change that alters its 
 
 * The rig needs MPFB's game-engine bones (`pelvis`, `spine_01` to `spine_03`, `head`, `thigh_*`, `calf_*`, `foot_*`, `ball_*`, `clavicle_*`, `upperarm_*`, `lowerarm_*`, `hand_l`); a missing one is an error naming it.
 * Rest positions come from the body: each bone's rest transform composed to body space. Legs are planar two-bone IK in the body's (Y, Z) plane: the ball of a planted foot moves back at the gait's speed, so feet hold still when the body moves at that speed; the heel lifts before toe-off, the swing foot arcs forward, and the hips bob, lowered where a planted leg needs the reach. Swing height, stance placement and hip bob scale with the body's leg length; arms swing against the legs about their own elbow hinges.
-* Output is deterministic (`libm`, fixed decimals), so regenerating is byte-identical. Each cycle loops, and its planted foot moves within 15% of its speed on any body in the 1.4 to 2.1 m range. The demo's cycles come from `make anims`.
+* Output is deterministic (`libm`, fixed decimals), so regenerating is byte-identical. Each cycle loops, and its planted foot moves within 15% of its speed; tested at the demo's speeds on bodies from 1.4 to 2.1 m. A speed the legs cannot reach is an error, not a cycle. The demo's cycles come from `make anims`.
 
 ## 11. Headless runner and test strategy
 
