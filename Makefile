@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all sweep build run test golden golden-ci crawl crawl-tour profile proto-body bodies preview fmt fmt-check lint ci clean install uninstall
+.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour profile proto-body bodies preview fmt fmt-check lint ci clean install uninstall
 
 all: build
 
@@ -64,6 +64,10 @@ proto-body: sweep
 
 # Skinned bodies (SPEC 9.6): run every games/*/bodies/<name>.py with Blender + MPFB2, writing
 # games/*/assets/body/<name>.glb. Only on a machine with both; the outputs are committed.
+# The demo player's animations from their generator (planar leg IK); then cargo test -p oxel-demo --test anims.
+anims:
+	/usr/bin/python3 -I games/demo/anims/gen_anims.py
+
 bodies:
 	@for script in games/*/bodies/*.py; do \
 		game=$${script%/bodies/*}; name=$$(basename "$$script" .py); \

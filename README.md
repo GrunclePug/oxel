@@ -178,6 +178,7 @@ make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
 make preview ASSET=model/crate   # contact sheet of one of the demo's assets, in target/preview
 make bodies   # re-export each game's bodies/<name>.py to assets/body/<name>.glb (needs Blender with MPFB2)
+make anims    # regenerate the demo player's animations from games/demo/anims/gen_anims.py
 make lint     # clippy, warnings as errors
 make fmt      # format the code
 make ci       # format check, lint and tests, as CI runs them
