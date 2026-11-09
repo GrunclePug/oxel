@@ -120,7 +120,17 @@ impl ThirdPersonRig {
     ) -> CameraState {
         let turn = DQuat::from_rotation_y(self.yaw);
         let rot = turn * DQuat::from_rotation_x(self.pitch);
-        let head = body + DVec3::Y * self.pivot.y;
+        let mut head = body + DVec3::Y * self.pivot.y;
+        // The pivot can be in a low ceiling. Cast up to it from a point a
+        // radius and a skin above the feet: that sphere sits inside any
+        // capsule at least a radius wide, so the cast starts clear.
+        let low = body + DVec3::Y * (self.radius + SKIN);
+        let rise = self.pivot.y - (self.radius + SKIN);
+        if rise > 0.0
+            && let Some(f) = cast(low, head, self.radius)
+        {
+            head = low + DVec3::Y * (f * rise - SKIN).max(0.0);
+        }
         // The shoulder can be in a wall when the body stands against one.
         let side = turn * DVec3::new(self.pivot.x, 0.0, self.pivot.z) * t;
         let reach_side = side.length();
@@ -427,6 +437,84 @@ mod tests {
         assert_eq!(rig.update(body, clear).pos, eye);
         assert_eq!(rig.mode(), CameraMode::FirstPerson);
         assert_eq!(rig.body_view(body), BodyView::ShadowOnly);
+    }
+
+    /// A ceiling at y = `top`: casts reaching above `top - r` stop there; a
+    /// cast starting in contact always hits.
+    fn ceiling(top: f64) -> impl FnMut(DVec3, DVec3, f64) -> Option<f64> {
+        move |from: DVec3, to: DVec3, r: f64| {
+            let stop = top - r;
+            if from.y > stop - 1e-12 {
+                Some(0.0)
+            } else if to.y > stop {
+                Some(((stop - from.y) / (to.y - from.y)).clamp(0.0, 1.0))
+            } else {
+                None
+            }
+        }
+    }
+
+    fn short_rig() -> ThirdPersonRig {
+        let mut rig = ThirdPersonRig::default();
+        rig.pivot.y = 1.5;
+        rig.radius = 0.2;
+        rig
+    }
+
+    #[test]
+    fn a_low_ceiling_lowers_the_pivot() {
+        let mut rig = short_rig();
+        let body = DVec3::new(1.0, 0.0, -2.0);
+        for tick in 0..40 {
+            let cam = rig.update(body, ceiling(1.6));
+            assert!(cam.pos.y + rig.radius <= 1.6, "tick {tick}: {}", cam.pos);
+            assert!(
+                (cam.pos.y - (1.4 - SKIN)).abs() < 1e-9,
+                "tick {tick}: {}",
+                cam.pos
+            );
+        }
+        // The boom is unaffected: the ceiling only bounds upward casts.
+        assert!((rig.current() - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_ceiling_at_the_pivot_lowers_it_by_a_radius() {
+        let mut rig = short_rig();
+        let cam = rig.update(DVec3::ZERO, ceiling(1.5));
+        assert!((cam.pos.y - (1.3 - SKIN)).abs() < 1e-9, "{}", cam.pos);
+    }
+
+    #[test]
+    fn the_pivot_returns_on_the_first_clear_tick() {
+        let mut rig = short_rig();
+        for _ in 0..40 {
+            rig.update(DVec3::ZERO, ceiling(1.6));
+        }
+        let cam = rig.update(DVec3::ZERO, clear);
+        assert_eq!(cam.pos.y, 1.5);
+    }
+
+    #[test]
+    fn nothing_overhead_matches_the_old_formula() {
+        // Recorded from the code before the pivot cast: the default rig at
+        // yaw 0.4, pitch -0.3 from (1, 2, 3) after 40 clear ticks.
+        let mut rig = ThirdPersonRig {
+            yaw: 0.4,
+            pitch: -0.3,
+            ..ThirdPersonRig::default()
+        };
+        let body = DVec3::new(1.0, 2.0, 3.0);
+        let mut cam = rig.update(body, clear);
+        for _ in 0..40 {
+            cam = rig.update(body, clear);
+        }
+        let turn = DQuat::from_rotation_y(0.4);
+        let old = body
+            + DVec3::Y * 1.6
+            + turn * DVec3::new(0.35, 0.0, 0.0)
+            + turn * DQuat::from_rotation_x(-0.3) * DVec3::Z * 3.0;
+        assert_eq!(cam.pos, old);
     }
 
     #[test]
