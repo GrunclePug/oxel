@@ -24,7 +24,7 @@ The engine's walker moves at three gaits, walk, run and sprint, with sprint gate
   - If sprint is on (tapped or held) when stamina reaches 70 again, sprinting resumes by itself.
   - Holding Ctrl walks. Running is the default.
 - Numbers (tunable, carried in a gait settings struct the game passes, not constants buried in the walker): walk 1.6 m/s, run 3.5 m/s, sprint 6.0 m/s; stamina 0 to 100, draining 12.5 per second while sprinting (about 8 s from full), regenerating 8.33 per second otherwise (about 12 s from empty), 70 to restart after exhaustion. Everything advances per fixed tick, deterministically.
-- The walker reports its gait each tick (idle, walk, run, sprint), so games can pick animations and show stamina.
+- The walker reports its gait each tick (idle, walk, run, sprint), so games can pick animations and show stamina. WP-0010 uses it to animate the demo's player; this WP adds only the movement, the stamina and the report.
 - The demo (`games/demo/src/lib.rs`) binds Shift to sprint and Ctrl to walk; its tour script holds Forward without either, so its paths stay the same, but its dumps gain the walker's new fields: rewrite the dump goldens and check that only those fields changed.
 - barrow also builds a `Stride` and dumps its walker; it is a separate repository and breaks on the new fields. The orchestrator fixes it after the merge (the post-merge hook will report it).
 - SPEC 5.13's Walker bullet is in owns: describe gaits and stamina there.
