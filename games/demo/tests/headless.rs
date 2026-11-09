@@ -8,7 +8,7 @@ use std::process::Command;
 use oxel_render::{Image, Tolerance, check_golden};
 
 /// The tour's length; the dump is taken at the end.
-const TICKS: u64 = 600;
+const TICKS: u64 = 720;
 
 fn manifest() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -38,13 +38,16 @@ fn shot(dir: &Path, t: u64) -> PathBuf {
     dir.join(format!("shot-{t:06}.png"))
 }
 
-/// Through the doorway onto the dais, third person past a lamp, a camera
-/// swing, back to first person: run twice, then against the goldens.
+/// Through the doorway onto the dais, then third person: the woman standing
+/// (359), running past a lamp (400), standing through a camera swing (539),
+/// walking (580, 600), fading into a sprint (604) and sprinting (640); back to
+/// first person. Run twice, then against the goldens.
 #[test]
 fn tour_matches_goldens() {
-    let shots: [u64; 7] = [0, 120, 200, 349, 400, 539, 600];
+    let shots: [u64; 12] = [0, 120, 200, 349, 359, 400, 539, 580, 600, 604, 640, 720];
     let list: Vec<String> = shots.iter().map(u64::to_string).collect();
-    let args = ["--shots", &list.join(","), "--dumps", "600"];
+    let dumps = TICKS.to_string();
+    let args = ["--shots", &list.join(","), "--dumps", &dumps];
     let a = tempfile::tempdir().expect("tempdir");
     let b = tempfile::tempdir().expect("tempdir");
     headless(&args, &script("tour"), a.path());

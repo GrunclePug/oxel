@@ -44,7 +44,6 @@ fn previews_match_goldens() {
         "model/barrel",
         "model/lamp_post",
         "model/boulder",
-        "model/figure",
         "texture/slate",
         "texture/tiles",
         "texture/cloth",
@@ -111,7 +110,13 @@ fn edge_assets() -> tempfile::TempDir {
         "palette", "texture", "material", "model", "skeleton", "anim", "body",
     ] {
         std::fs::create_dir_all(dir.path().join(kind)).expect("mkdir");
-        for entry in std::fs::read_dir(demo_assets().join(kind)).expect("read") {
+        // The demo need not have every kind (it has no hand-written skeleton).
+        let entries = match std::fs::read_dir(demo_assets().join(kind)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("read {kind}: {e}"),
+        };
+        for entry in entries {
             let entry = entry.expect("entry");
             std::fs::copy(entry.path(), dir.path().join(kind).join(entry.file_name()))
                 .expect("copy");
@@ -119,6 +124,15 @@ fn edge_assets() -> tempfile::TempDir {
     }
     let write = |rel: &str, text: &str| std::fs::write(dir.path().join(rel), text).expect("write");
     write("anim/wave.ron", WAVE);
+    // A hand-written skeleton that no body is rigged to, and an animation on it.
+    write(
+        "skeleton/stick.ron",
+        r#"Skeleton(bones: [(name: "root"), (name: "hips", parent: "root", at: (pos: (0.0, 0.9, 0.0)))])"#,
+    );
+    write(
+        "anim/stick_bob.ron",
+        r#"Anim(skeleton: "stick", length: 4, looped: true, interp: Step, tracks: [(bone: "hips", pos: [(0, (0.0, 0.0, 0.0)), (4, (0.0, 0.0, 0.0))])])"#,
+    );
     // Levels whose thresholds are close together and above the turntable size.
     write(
         "model/hilod.ron",
@@ -177,7 +191,7 @@ fn edge_cases_render_or_fail_cleanly() {
         ("lamp_post", &[], "<kind>/<name>"),
         ("palette/demo", &[], "can't preview"),
         (
-            "anim/walk",
+            "anim/stick_bob",
             &[],
             "a hand-written skeleton that no body is rigged to",
         ),

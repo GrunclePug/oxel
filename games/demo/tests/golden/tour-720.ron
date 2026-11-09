@@ -1,5 +1,5 @@
 Dump(
-    tick: 600,
+    tick: 720,
     seed: 0,
     rng: (seed: 0, stream: 0, state: 6364136223846793006, inc: 1),
     resources: {
@@ -66,7 +66,7 @@ Dump(
             "Lamp": (pos: (10.0, 2.200000047683716, 12.899999618530273), color: (1.3, 0.81114846, 0.39648348), radius: 9.0, shadows: true, flicker: None),
         }),
         (key: 21, components: {
-            "Player": (walker: (body: (capsule: (radius: 0.3, height: 1.8), feet: (12.659078881374246, 0.019999999997729025, 9.8947542806367), fall: 0.0, grounded: true), rig: (first: (eye_height: 1.6, yaw: 1.4400000000000008, pitch: -0.24000000000000019), third: (pivot: (0.35, 1.6, 0.0), yaw: 1.4400000000000008, pitch: -0.24000000000000019, boom: 3.0, radius: 0.2, recover: 0.1, current: 0.0), mode: FirstPerson, toggled: false, blend: 0), facing: 1.4400000000000008, gait: Run, stamina: 100.0, sprint_on: false, sprint_hold: None, exhausted: false), eye: (12.659078881374246, 1.619999999997729, 9.8947542806367)),
+            "Player": (walker: (body: (capsule: (radius: 0.3, height: 1.8), feet: (5.535947836175325, 0.01999999999233, 10.612525791366792), fall: 0.0, grounded: true), rig: (first: (eye_height: 1.6, yaw: 1.4400000000000008, pitch: -0.24000000000000019), third: (pivot: (0.35, 1.6, 0.0), yaw: 1.4400000000000008, pitch: -0.24000000000000019, boom: 3.0, radius: 0.2, recover: 0.1, current: 0.0), mode: FirstPerson, toggled: false, blend: 0), facing: 1.4400000000000008, gait: Run, stamina: 95.83000000000055, sprint_on: false, sprint_hold: None, exhausted: false), eye: (5.535947836175325, 1.61999999999233, 10.612525791366792), anim: (current: (anim: (1), start: (662), speed: 1.0), previous: Some((anim: (0), start: (661), speed: 1.0)), fade: 8)),
         }),
     ],
 )

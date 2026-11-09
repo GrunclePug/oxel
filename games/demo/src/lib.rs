@@ -38,14 +38,14 @@ use std::sync::LazyLock;
 
 use anyhow::Context;
 use oxel_asset::format::Flicker;
-use oxel_asset::{AssetSet, ModelId, SceneData};
+use oxel_asset::{AnimId, AssetSet, ModelId, SceneData};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{
-    Action, BodyView, CHUNK_SIZE, CameraState, ChunkCoord, ChunkSource, ChunkView, Dump, DumpError,
-    EntityKey, Environment, Game, InputFrame, Instance, InstanceFlags, PointLight, SceneChunks,
-    Sim, Snapshot, TICK_DT, flicker,
+    Action, AnimState, BodyView, CHUNK_SIZE, CameraState, ChunkCoord, ChunkSource, ChunkView, Clip,
+    Dump, DumpError, EntityKey, Environment, Game, InputFrame, Instance, InstanceFlags, PointLight,
+    SceneChunks, Sim, Skinned, Snapshot, TICK_DT, Tick, flicker,
 };
-use oxel_physics::{Capsule, Gaits, Physics, Stride, Walker};
+use oxel_physics::{Capsule, Gait, Gaits, Physics, Stride, Walker};
 use serde::{Deserialize, Serialize};
 
 /// The player's collision shape.
@@ -60,6 +60,18 @@ const LOOK_PER_COUNT: f64 = 0.002;
 const TURN_SPEED: f64 = 8.0;
 /// The one chunk the gallery fills.
 const GALLERY: ChunkCoord = ChunkCoord::new(0, 0, 0);
+/// Ticks over which the player's animation crossfades when the gait changes.
+pub const ANIM_FADE: u32 = 8;
+
+/// The animation the player plays at `gait`.
+pub fn gait_anim(gait: Gait) -> AnimId {
+    match gait {
+        Gait::Idle => assets::anim::IDLE,
+        Gait::Walk => assets::anim::WALK,
+        Gait::Run => assets::anim::RUN,
+        Gait::Sprint => assets::anim::SPRINT,
+    }
+}
 
 /// Player input actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -137,13 +149,15 @@ pub struct Lamp {
     pub flicker: Option<Flicker>,
 }
 
-/// The player: body, facing and camera rig.
+/// The player: body, facing, camera rig and animation.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Player {
     /// The body, the camera rig that holds the look, and the heading.
     pub walker: Walker,
     /// Where the camera ended up this tick.
     pub eye: DVec3,
+    /// The clip the body plays for the walker's gait, fading from the last one.
+    pub anim: AnimState,
 }
 
 /// The demo game.
@@ -243,9 +257,11 @@ impl Game for Demo {
         // Roll doesn't apply to a player.
         let [yaw, pitch, _] = scene.spawn.rot.map(|d| f64::from(d).to_radians());
         let feet = origin + scene.spawn.position();
+        let walker = Walker::new(BODY, feet, yaw, pitch, Gaits::default().stamina);
         let (_, player) = sim.spawn((Player {
-            walker: Walker::new(BODY, feet, yaw, pitch, Gaits::default().stamina),
+            walker,
             eye: feet,
+            anim: AnimState::new(Clip::new(gait_anim(walker.gait), sim.tick)),
         },));
         let mut demo = Self {
             physics,
@@ -298,13 +314,17 @@ impl Game for Demo {
             };
             out.instances.push(Instance {
                 key,
-                model: assets::model::FIGURE,
+                // Unused: the body is drawn skinned.
+                model: ModelId(0),
                 pos: walker.body.feet,
                 rot: DQuat::from_rotation_y(walker.facing),
                 scale: 1.0,
                 flags: InstanceFlags(flags),
                 fade,
-                skinned: None,
+                skinned: Some(Skinned {
+                    body: assets::body::WOMAN,
+                    anim: player.anim,
+                }),
             });
         }
         out.instances.sort_by_key(|i| i.key);
@@ -359,6 +379,12 @@ impl Demo {
             TURN_SPEED * TICK_DT,
         );
         player.eye = self.camera.pos;
+        let anim = gait_anim(player.walker.gait);
+        if anim != player.anim.current.anim {
+            // The new clip starts with the snapshot this tick produces.
+            let start = Tick(sim.tick.0 + 1);
+            player.anim.play(Clip::new(anim, start), ANIM_FADE);
+        }
         *sim.world
             .get::<&mut Player>(entity)
             .context("the player has no Player component")? = player;
@@ -430,6 +456,44 @@ mod tests {
             let spent = gait == Gait::Sprint;
             assert_eq!(walker.stamina < start.stamina, spent, "{held:?}");
         }
+    }
+
+    #[test]
+    fn each_gait_plays_its_clip_with_a_crossfade() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        let anim = |r: &SimRunner<Demo>| r.game.player(&r.sim).expect("player").anim;
+        let first = anim(&runner);
+        assert_eq!(first.current.anim, assets::anim::IDLE);
+        assert_eq!(first.previous, None);
+        let mut last = assets::anim::IDLE;
+        for (held, want) in [
+            (&[Act::Forward, Act::Walk][..], assets::anim::WALK),
+            (&[Act::Forward], assets::anim::RUN),
+            (&[Act::Forward, Act::Sprint], assets::anim::SPRINT),
+            (&[], assets::anim::IDLE),
+        ] {
+            runner.step(&frame(held, [0, 0])).expect("tick");
+            let state = anim(&runner);
+            assert_eq!(state.current.anim, want, "{held:?}");
+            assert_eq!(state.current.start, runner.sim.tick, "{held:?}");
+            assert_eq!(state.fade, ANIM_FADE, "{held:?}");
+            assert_eq!(state.previous.map(|c| c.anim), Some(last), "{held:?}");
+            // Holding the gait keeps the clip playing from where it started.
+            for _ in 0..20 {
+                runner.step(&frame(held, [0, 0])).expect("tick");
+            }
+            assert_eq!(anim(&runner), state, "{held:?}");
+            last = want;
+        }
+        // The snapshot draws the player as the woman with that state.
+        let snap = runner.curr();
+        let skinned = snap
+            .instances
+            .iter()
+            .find_map(|i| i.skinned)
+            .expect("the player is skinned");
+        assert_eq!(skinned.body, assets::body::WOMAN);
+        assert_eq!(skinned.anim, anim(&runner));
     }
 
     #[test]

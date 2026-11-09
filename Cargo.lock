@@ -1620,6 +1620,7 @@ name = "oxel-demo"
 version = "0.22.0"
 dependencies = [
  "anyhow",
+ "oxel-anim",
  "oxel-app",
  "oxel-asset",
  "oxel-core",
