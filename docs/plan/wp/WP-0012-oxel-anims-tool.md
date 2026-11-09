@@ -29,8 +29,8 @@ skills: []
 - `HEIGHT_RANGE` 1.4 to 2.1 m with its test; SPEC 9.6 and 10 and the README updated.
 
 ## Steps
-- [ ] Port the generator into `oxel anims`, reading rest positions from the body.
-- [ ] Switch the demo to it; remove the Python; regenerate and check.
+- [x] Port the generator into `oxel anims`, reading rest positions from the body.
+- [x] Switch the demo to it; remove the Python; regenerate and check.
 - [x] Widen the height range; SPEC and README.
 
 ## Acceptance criteria
