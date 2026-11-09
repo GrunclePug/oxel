@@ -50,6 +50,7 @@ fn previews_match_goldens() {
         "texture/cloth",
         "material/brass",
         "material/glow",
+        "body/woman",
     ];
     for asset in assets {
         let name = asset.replace('/', "-");
@@ -69,10 +70,46 @@ fn previews_match_goldens() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// A small looping test animation on the woman's rig: her left arm swings
+/// up and back while her right knee lifts and bends, over 24 ticks.
+const WAVE: &str = r#"Anim(
+    skeleton: "woman",
+    length: 24,
+    looped: true,
+    interp: Linear,
+    tracks: [
+        (bone: "upperarm_l", rot: [(0, (0.0, 0.0, 50.0)), (12, (0.0, 0.0, 120.0)), (24, (0.0, 0.0, 50.0))]),
+        (bone: "thigh_r", rot: [(0, (0.0, 0.0, 0.0)), (12, (0.0, 45.0, 0.0)), (24, (0.0, 0.0, 0.0))]),
+        (bone: "calf_r", rot: [(0, (0.0, 0.0, 0.0)), (12, (0.0, -70.0, 0.0)), (24, (0.0, 0.0, 0.0))]),
+    ],
+)"#;
+
+/// The test animation's strip on the demo's woman matches its golden: a
+/// change to posing, the strip's ticks or its labels shows up as a diff.
+#[test]
+fn animation_strip_matches_golden() {
+    let assets = edge_assets();
+    let out = tempfile::tempdir().expect("tempdir");
+    let file = out.path().join("anim-wave.png");
+    let run = preview(assets.path(), "anim/wave", &file, &[]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let image = Image::read_png(&file).expect("preview written");
+    // Eight frames, three ticks apart: a cycle of 24 ticks.
+    assert_eq!(image.width, 8 * 96 + 7 * 6);
+    let golden = manifest().join("tests/golden/preview-anim-wave.png");
+    check_golden(&golden, &image, Tolerance::default()).unwrap_or_else(|e| panic!("{e}"));
+}
+
 /// The demo's assets plus test assets, in a temporary directory.
 fn edge_assets() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
-    for kind in ["palette", "texture", "material", "model"] {
+    for kind in [
+        "palette", "texture", "material", "model", "skeleton", "anim", "body",
+    ] {
         std::fs::create_dir_all(dir.path().join(kind)).expect("mkdir");
         for entry in std::fs::read_dir(demo_assets().join(kind)).expect("read") {
             let entry = entry.expect("entry");
@@ -81,6 +118,7 @@ fn edge_assets() -> tempfile::TempDir {
         }
     }
     let write = |rel: &str, text: &str| std::fs::write(dir.path().join(rel), text).expect("write");
+    write("anim/wave.ron", WAVE);
     // Levels whose thresholds are close together and above the turntable size.
     write(
         "model/hilod.ron",
@@ -138,6 +176,13 @@ fn edge_cases_render_or_fail_cleanly() {
         ("model/nope", &[], "has no model/nope.ron"),
         ("lamp_post", &[], "<kind>/<name>"),
         ("palette/demo", &[], "can't preview"),
+        (
+            "anim/walk",
+            &[],
+            "a hand-written skeleton that no body is rigged to",
+        ),
+        ("anim/nope", &[], "has no anim/nope.ron"),
+        ("body/nope", &[], "has no body/nope.ron"),
         ("model/crate", &["--size", "30000"], "30000"),
         ("model/crate", &["--size", "33"], "even"),
     ];

@@ -81,10 +81,12 @@ oxel-demo headless --script games/demo/tests/scripts/tour.input.ron \
 
 `out/tour` then holds `run.txt` (seed, adapter, resolution), `shot-000120.png` (the 320x180 canvas) and `state-000600.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right` and `Camera` (first and third person).
 
-Render any asset to a contact sheet: a turntable and the levels of detail for models, the mip chain and a lit cube for textures, a lit sphere and cube for materials:
+Render any asset to a contact sheet: a turntable and the levels of detail for models, the mip chain and a lit cube for textures, a lit sphere and cube for materials, a turntable at rest and the levels of detail for skinned bodies, and a frame strip across one cycle, from the front and the side, for animations of a body's rig:
 
 ```sh
 oxel preview --assets games/demo/assets model/lamp_post --out lamp.png
+oxel preview --assets games/demo/assets body/woman --out woman.png
+oxel preview --assets games/demo/assets anim/<name> --out anim.png
 ```
 
 Measure pixel stability along camera paths through a test hall (on lavapipe):

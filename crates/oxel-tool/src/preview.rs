@@ -2,19 +2,24 @@
 //!
 //! Models get a turntable at two elevations and a row of their levels of
 //! detail, each at its switch size; textures their pixels, mip chain and a lit
-//! cube; materials a lit sphere and cube. Everything goes through the real
-//! renderer, so the sheet shows what the game will.
+//! cube; materials a lit sphere and cube; skinned bodies a turntable at rest
+//! and a tile per detail level; animations a frame strip on their body.
+//! Everything goes through the real renderer, so the sheet shows what the
+//! game will.
 
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use clap::Args;
+use oxel_asset::format::Interp;
 use oxel_asset::{
-    AssetSet, LAYER_SIZE, LodMesh, MIP_LEVELS, ModelAsset, ModelId, TextureArray, TextureData,
+    AnimData, AnimId, AssetSet, BodyData, BodyId, BodyLevel, BodyLodData, LAYER_SIZE, LodMesh,
+    MIP_LEVELS, ModelAsset, ModelId, TextureArray, TextureData,
 };
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{
-    CameraState, EntityKey, Environment, Instance, InstanceFlags, PointLight, Snapshot, libm,
+    AnimState, CameraState, Clip, EntityKey, Environment, Instance, InstanceFlags, PointLight,
+    Skinned, Snapshot, Tick, libm,
 };
 use oxel_render::{AdapterChoice, Gpu, Image, RenderConfig, Renderer, StabilizerConfig};
 
@@ -26,7 +31,8 @@ pub struct PreviewArgs {
     /// The game's asset directory.
     #[arg(long)]
     pub assets: PathBuf,
-    /// The asset: `model/<name>`, `texture/<name>` or `material/<name>`.
+    /// The asset: `model/<name>`, `texture/<name>`, `material/<name>`,
+    /// `body/<name>` or `anim/<name>`.
     pub asset: String,
     /// Tile size in internal pixels, even, 16 to 1024.
     #[arg(long, default_value_t = 96, value_parser = clap::value_parser!(u32).range(16..=1024))]
@@ -49,6 +55,10 @@ const GAP: u32 = 6;
 const VFOV_DEG: f64 = 50.0;
 /// Models smaller than this radius are shown scaled up, so the camera stays clear of the near plane.
 const MIN_RADIUS: f64 = 0.25;
+/// The kinds of asset a preview shows.
+const KINDS: [&str; 5] = ["model", "texture", "material", "body", "anim"];
+/// The most frames an animation strip shows per cycle, besides a held end pose.
+const STRIP_FRAMES: u32 = 8;
 
 /// The helper assets a preview adds; a game's own assets mustn't use these names.
 const HELPERS: [&str; 7] = [
@@ -71,13 +81,14 @@ pub fn run(args: &PreviewArgs) -> anyhow::Result<()> {
         .asset
         .split_once('/')
         .context("name the asset as <kind>/<name>, such as model/lamp_post")?;
-    if !["model", "texture", "material"].contains(&kind) {
-        bail!("can't preview {kind:?}; use model, texture or material");
+    if !KINDS.contains(&kind) {
+        bail!("can't preview {kind:?}; use model, texture, material, body or anim");
     }
     if !args.size.is_multiple_of(2) {
         bail!("--size must be even");
     }
-    let mut sources = oxel_asset::build::read_sources(&args.assets).map_err(anyhow::Error::msg)?;
+    let (mut sources, binaries) =
+        oxel_asset::build::read_assets(&args.assets).map_err(anyhow::Error::msg)?;
     let own = format!("{kind}/{name}.ron");
     let Some(own_text) = sources
         .iter()
@@ -132,21 +143,36 @@ pub fn run(args: &PreviewArgs) -> anyhow::Result<()> {
         .iter()
         .map(|(p, t)| (p.as_str(), t.as_str()))
         .collect();
-    let mut set = AssetSet::build(&refs).map_err(|e| anyhow::anyhow!("{e}"))?;
-    // One single-level copy of the model per level, so each LOD tile shows exactly its level.
+    let bins: Vec<(&str, &[u8])> = binaries
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    let mut set = AssetSet::build_with(&refs, &bins).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // One single-level copy of the model or body per level, so each LOD tile
+    // shows exactly its level.
     let lod_copies = if kind == "model" {
         add_lod_copies(&mut set, name)?
     } else {
         Vec::new()
     };
+    let body = match kind {
+        "body" => {
+            let index = body_index(&set, name)?;
+            Some(add_body_helpers(&mut set, index, None)?)
+        }
+        "anim" => Some(anim_body(&mut set, name)?),
+        _ => None,
+    };
     let gpu = Gpu::new(&args.adapter).context("open GPU")?;
-    let sheet = match kind {
-        "model" => model_sheet(&gpu, &set, name, &lod_copies, args)?,
-        "texture" => {
+    let sheet = match (kind, &body) {
+        ("model", _) => model_sheet(&gpu, &set, name, &lod_copies, args)?,
+        ("texture", _) => {
             let index = texture_index(&texture_names, name)
                 .with_context(|| format!("no texture {name:?}"))?;
             texture_sheet(&gpu, &set, name, index, args)?
         }
+        ("body", Some(body)) => body_sheet(&gpu, &set, body, args)?,
+        ("anim", Some(body)) => anim_sheet(&gpu, &set, body, args)?,
         _ => material_sheet(&gpu, &set, name, args)?,
     };
     sheet
@@ -243,14 +269,32 @@ struct View {
     distance: f64,
 }
 
-/// What a tile shows: a model at the origin, scaled, over the ground at `ground_y`.
+/// What a tile shows: a model (or a skinned body instead) at the origin,
+/// turned by `rot` and scaled, over the ground at `ground_y`.
 struct Subject {
     model: ModelId,
+    skinned: Option<Skinned>,
+    rot: DQuat,
     scale: f32,
     target: DVec3,
     ground_y: f64,
 }
 
+impl Subject {
+    /// Model `model` unturned.
+    fn model(model: ModelId, scale: f32, target: DVec3, ground_y: f64) -> Self {
+        Self {
+            model,
+            skinned: None,
+            rot: DQuat::IDENTITY,
+            scale,
+            target,
+            ground_y,
+        }
+    }
+}
+
+/// A tile of `subject` at tick 0.
 fn render_tile(
     gpu: &Gpu,
     renderer: &mut Renderer,
@@ -258,6 +302,19 @@ fn render_tile(
     subject: &Subject,
     view: &View,
     key: u64,
+) -> anyhow::Result<Image> {
+    render_tile_at(gpu, renderer, set, subject, view, key, 0)
+}
+
+/// A tile of `subject` with its body posed at `tick`.
+fn render_tile_at(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    set: &AssetSet,
+    subject: &Subject,
+    view: &View,
+    key: u64,
+    tick: u64,
 ) -> anyhow::Result<Image> {
     let (yaw, el) = (view.yaw.to_radians(), view.elevation.to_radians());
     // From the target back to the eye.
@@ -279,7 +336,11 @@ fn render_tile(
     };
     let ground = model_id(set, "preview_ground")?;
     let mut instances = vec![
-        instance(subject.model, key, 0.0, subject.scale),
+        Instance {
+            rot: subject.rot,
+            skinned: subject.skinned,
+            ..instance(subject.model, key, 0.0, subject.scale)
+        },
         instance(ground, key + 1, subject.ground_y, 1.0),
     ];
     instances.sort_by_key(|i| i.key);
@@ -288,6 +349,7 @@ fn render_tile(
     let d = view.distance;
     let light = subject.target + back * d * 0.8 + DVec3::Y * d * 0.9 - side * d * 0.6;
     let snapshot = Snapshot {
+        tick: Tick(tick),
         camera: CameraState {
             pos: eye,
             yaw,
@@ -381,13 +443,8 @@ fn model_sheet(
     let fit = r / libm::sin(half_fov) * 1.1;
     let focal = f64::from(args.size) / 2.0 / libm::tan(half_fov);
     let mut renderer = new_renderer(gpu, set, args.size)?;
-    let subject = |model: ModelId| Subject {
-        model,
-        // Powers of two up to 2^12, exact in f32.
-        scale: scale as f32,
-        target: center,
-        ground_y: low * scale,
-    };
+    // Powers of two up to 2^12, exact in f32.
+    let subject = |model: ModelId| Subject::model(model, scale as f32, center, low * scale);
 
     let tile = args.size * args.scale;
     let cols = u32::try_from(copies.len().max(8))?;
@@ -553,12 +610,7 @@ fn lit_views(
     let mut x = 0;
     let mut key = 100;
     for m in models {
-        let subject = Subject {
-            model: model_id(set, m)?,
-            scale: 1.0,
-            target: DVec3::new(0.0, 0.5, 0.0),
-            ground_y: 0.0,
-        };
+        let subject = Subject::model(model_id(set, m)?, 1.0, DVec3::new(0.0, 0.5, 0.0), 0.0);
         for (yaw, elevation) in [(30.0, 20.0), (200.0, 55.0)] {
             let view = View {
                 yaw,
@@ -574,9 +626,344 @@ fn lit_views(
     Ok(())
 }
 
+/// A body to show, and the clip its tiles play.
+struct BodyPreview {
+    /// Its index in the set's bodies.
+    body: usize,
+    /// The clip: a rest clip for a body sheet, the animation for a strip.
+    anim: AnimId,
+    /// A single-level copy of the body per level of detail (`None` where culled).
+    levels: Vec<Option<BodyId>>,
+}
+
+fn body_index(set: &AssetSet, name: &str) -> anyhow::Result<usize> {
+    set.bodies
+        .iter()
+        .position(|b| b.name == name)
+        .with_context(|| format!("no body {name:?}"))
+}
+
+/// Adds to `set` what showing body `body` needs: a clip holding its rest
+/// pose (used unless `anim` is given) and one single-level copy per level.
+fn add_body_helpers(
+    set: &mut AssetSet,
+    body: usize,
+    anim: Option<AnimId>,
+) -> anyhow::Result<BodyPreview> {
+    let data = set.bodies[body].clone();
+    let anim = match anim {
+        Some(anim) => anim,
+        None => {
+            let id = AnimId(u32::try_from(set.anims.len())?);
+            set.anims.push(AnimData {
+                name: format!("preview_rest#{}", data.name),
+                skeleton: data.skeleton,
+                length: 1,
+                looped: false,
+                interp: Interp::Step,
+                // Bones without a track stay at rest.
+                tracks: Vec::new(),
+            });
+            id
+        }
+    };
+    let mut levels = Vec::new();
+    for (i, lod) in data.lods.iter().enumerate() {
+        let Some(level) = lod.level.and_then(|l| data.levels.get(l)) else {
+            levels.push(None);
+            continue;
+        };
+        levels.push(Some(BodyId(u32::try_from(set.bodies.len())?)));
+        set.bodies.push(BodyData {
+            name: format!("{}#lod{i}", data.name),
+            levels: vec![level.clone()],
+            lods: vec![BodyLodData {
+                below_px: f32::INFINITY,
+                level: Some(0),
+            }],
+            ..data.clone()
+        });
+    }
+    if levels.first().is_none_or(Option::is_none) {
+        bail!("body {:?} draws nothing at full detail", data.name);
+    }
+    Ok(BodyPreview { body, anim, levels })
+}
+
+/// The body animation `name` plays on, with its helpers added: the first
+/// body rigged to the animation's skeleton.
+fn anim_body(set: &mut AssetSet, name: &str) -> anyhow::Result<BodyPreview> {
+    let i = set
+        .anims
+        .iter()
+        .position(|a| a.name == name)
+        .with_context(|| format!("no animation {name:?}"))?;
+    let skeleton = set.anims[i].skeleton;
+    let Some(body) = set.bodies.iter().position(|b| b.skeleton == skeleton) else {
+        let skeleton = set
+            .skeletons
+            .get(usize::try_from(skeleton.0)?)
+            .map_or("?", |s| s.name.as_str());
+        bail!(
+            "anim/{name} animates skeleton/{skeleton}, a hand-written skeleton that no body is rigged to, \
+             so there is no mesh to show it on; only animations of a body's rig (skeleton/<body>) can be previewed"
+        );
+    };
+    add_body_helpers(set, body, Some(AnimId(u32::try_from(i)?)))
+}
+
+/// How a body sheet frames a body: its full-detail rest pose's bounding
+/// sphere as the renderer computes it (centred on its box), turned to face
+/// the camera at yaw 0, and its lowest point.
+struct BodyFrame {
+    rot: DQuat,
+    target: DVec3,
+    radius: f64,
+    low: f64,
+    fit: f64,
+}
+
+fn body_frame(level: &BodyLevel) -> BodyFrame {
+    use oxel_core::glam::Vec3;
+    let (lo, hi) = level.positions.iter().fold(
+        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+        |(lo, hi), &p| (lo.min(Vec3::from_array(p)), hi.max(Vec3::from_array(p))),
+    );
+    let center = (lo + hi) * 0.5;
+    let radius = level
+        .positions
+        .iter()
+        .map(|&p| (Vec3::from_array(p) - center).length())
+        .fold(0.0, f32::max);
+    // Bodies face -Z; turn them to face the camera at yaw 0, on +Z.
+    let rot = DQuat::from_rotation_y(std::f64::consts::PI);
+    let radius = f64::from(radius).max(1e-4);
+    BodyFrame {
+        rot,
+        target: rot * center.as_dvec3(),
+        radius,
+        low: f64::from(lo.y),
+        fit: radius / libm::sin(VFOV_DEG.to_radians() / 2.0) * 1.1,
+    }
+}
+
+impl BodyFrame {
+    fn subject(&self, body: BodyId, anim: AnimId) -> Subject {
+        Subject {
+            model: ModelId(0),
+            skinned: Some(Skinned {
+                body,
+                anim: AnimState::new(Clip::new(anim, Tick(0))),
+            }),
+            rot: self.rot,
+            scale: 1.0,
+            target: self.target,
+            ground_y: self.low,
+        }
+    }
+}
+
+fn body_sheet(
+    gpu: &Gpu,
+    set: &AssetSet,
+    p: &BodyPreview,
+    args: &PreviewArgs,
+) -> anyhow::Result<Image> {
+    let body = &set.bodies[p.body];
+    let full = body
+        .levels
+        .first()
+        .context("a body has a full-detail level")?;
+    let frame = body_frame(full);
+    let focal = f64::from(args.size) / 2.0 / libm::tan(VFOV_DEG.to_radians() / 2.0);
+    let mut renderer = new_renderer(gpu, set, args.size)?;
+
+    let tile = args.size * args.scale;
+    let cols = u32::try_from(p.levels.len().max(8))?;
+    let label_h = font::LINE * 2 + GAP;
+    let rows_y = |row: u32| 2 * label_h + row * (tile + label_h);
+    let mut sheet = Image::new(cols * tile + (cols - 1) * GAP, rows_y(2) + tile, BACKGROUND);
+    let tris: Vec<String> = body
+        .levels
+        .iter()
+        .map(|l| l.triangles.len().to_string())
+        .collect();
+    let bones = set
+        .skeletons
+        .get(usize::try_from(body.skeleton.0)?)
+        .map_or(0, |s| s.bones.len());
+    let title = format!(
+        "BODY {}  TRIANGLES {}  HEIGHT {:.2} M  BONES {bones}  AT REST",
+        body.name,
+        tris.join("/"),
+        body.height
+    );
+    font::draw(&mut sheet, 2, 2, 2, INK, &title);
+    let full_copy = p.levels[0].context("level 0 always has a mesh")?;
+    let mut key = 100;
+    for (row, elevation) in [10.0, 35.0].into_iter().enumerate() {
+        let y = rows_y(u32::try_from(row)?);
+        for col in 0..8 {
+            let view = View {
+                yaw: 45.0 * f64::from(col),
+                elevation,
+                distance: frame.fit,
+            };
+            let subject = frame.subject(full_copy, p.anim);
+            let img = render_tile(gpu, &mut renderer, set, &subject, &view, key)?;
+            key += 10;
+            blit(&mut sheet, &img, col * (tile + GAP), y, args.scale);
+        }
+        let row_label = format!("ELEVATION {elevation:.0}");
+        font::draw(&mut sheet, 2, y - font::LINE * 2, 2, DIM, &row_label);
+    }
+    // Each level at the size where it first applies, as for models.
+    let y = rows_y(2);
+    for (i, (lod, copy)) in body.lods.iter().zip(&p.levels).enumerate() {
+        let x = u32::try_from(i)? * (tile + GAP);
+        let label = if i == 0 {
+            "LOD 0".to_string()
+        } else {
+            format!("LOD {i} <{}PX", lod.below_px)
+        };
+        font::draw(&mut sheet, x + 2, y - font::LINE * 2, 2, DIM, &label);
+        let Some(copy) = copy else {
+            font::draw(&mut sheet, x + 8, y + tile / 2, 2, DIM, "CULLED");
+            continue;
+        };
+        let distance = if i == 0 {
+            frame.fit
+        } else {
+            let px = (f64::from(lod.below_px) * 0.9).max(1.5);
+            (2.0 * frame.radius * focal / px).max(frame.fit)
+        };
+        let view = View {
+            yaw: 30.0,
+            elevation: 20.0,
+            distance,
+        };
+        let subject = frame.subject(*copy, p.anim);
+        let img = render_tile(gpu, &mut renderer, set, &subject, &view, key)?;
+        key += 10;
+        blit(&mut sheet, &img, x, y, args.scale);
+    }
+    Ok(sheet)
+}
+
+/// The ticks an animation strip shows: one every `step` ticks across one
+/// cycle, at most [`STRIP_FRAMES`], plus the held end pose of one that
+/// doesn't loop. Returns `(step, ticks)`.
+fn strip_ticks(length: u32, looped: bool) -> (u32, Vec<u32>) {
+    let step = length.div_ceil(STRIP_FRAMES).max(1);
+    let mut ticks: Vec<u32> = (0..length.max(1))
+        .step_by(usize::try_from(step).expect("u32 fits in usize"))
+        .collect();
+    if !looped && ticks.last() != Some(&length) {
+        ticks.push(length);
+    }
+    (step, ticks)
+}
+
+fn anim_sheet(
+    gpu: &Gpu,
+    set: &AssetSet,
+    p: &BodyPreview,
+    args: &PreviewArgs,
+) -> anyhow::Result<Image> {
+    let body = &set.bodies[p.body];
+    let anim = &set.anims[usize::try_from(p.anim.0)?];
+    let full = body
+        .levels
+        .first()
+        .context("a body has a full-detail level")?;
+    let frame = body_frame(full);
+    // Bodies under 8 m are posed every frame at their exact tick (SPEC 7.9);
+    // farther, the renderer would snap the ticks the strip shows.
+    if frame.fit >= 8.0 {
+        bail!(
+            "body {:?} is too large to show within 8 m, where it is posed every frame",
+            body.name
+        );
+    }
+    let full_copy = p.levels[0].context("level 0 always has a mesh")?;
+    let (step, ticks) = strip_ticks(anim.length, anim.looped);
+    let mut renderer = new_renderer(gpu, set, args.size)?;
+
+    let tile = args.size * args.scale;
+    let cols = u32::try_from(ticks.len())?;
+    // A title line, then two rows, each a name line and a tick line over its tiles.
+    let title_h = font::LINE * 2 + GAP;
+    let label_h = font::LINE * 4 + GAP;
+    let rows_y = |row: u32| title_h + label_h + row * (tile + label_h);
+    let width = (cols * tile + (cols - 1) * GAP).max(4 * (tile + GAP));
+    let mut sheet = Image::new(width, rows_y(1) + tile, BACKGROUND);
+    let title = format!(
+        "ANIM {}  ON BODY {}  {} TICKS {}  EVERY {step}",
+        anim.name,
+        body.name,
+        anim.length,
+        if anim.looped { "LOOPED" } else { "ONCE" }
+    );
+    font::draw(&mut sheet, 2, 2, 2, INK, &title);
+    let mut key = 100;
+    for (row, (row_name, yaw)) in [("FRONT", 0.0), ("SIDE", 90.0)].into_iter().enumerate() {
+        let y = rows_y(u32::try_from(row)?);
+        font::draw(&mut sheet, 2, y - font::LINE * 4, 2, INK, row_name);
+        for (col, &tick) in (0u32..).zip(&ticks) {
+            let x = col * (tile + GAP);
+            font::draw(
+                &mut sheet,
+                x + 2,
+                y - font::LINE * 2,
+                2,
+                DIM,
+                &format!("T {tick}"),
+            );
+            let view = View {
+                yaw,
+                elevation: 10.0,
+                distance: frame.fit,
+            };
+            let subject = frame.subject(full_copy, p.anim);
+            let img = render_tile_at(
+                gpu,
+                &mut renderer,
+                set,
+                &subject,
+                &view,
+                key,
+                u64::from(tick),
+            )?;
+            key += 10;
+            blit(&mut sheet, &img, x, y, args.scale);
+        }
+    }
+    Ok(sheet)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strips_cover_one_cycle() {
+        let cases: &[(u32, bool, u32, &[u32])] = &[
+            (40, true, 5, &[0, 5, 10, 15, 20, 25, 30, 35]),
+            (40, false, 5, &[0, 5, 10, 15, 20, 25, 30, 35, 40]),
+            (41, false, 6, &[0, 6, 12, 18, 24, 30, 36, 41]),
+            (24, true, 3, &[0, 3, 6, 9, 12, 15, 18, 21]),
+            (6, true, 1, &[0, 1, 2, 3, 4, 5]),
+            (1, true, 1, &[0]),
+            (1, false, 1, &[0, 1]),
+        ];
+        for &(length, looped, step, ticks) in cases {
+            assert_eq!(
+                strip_ticks(length, looped),
+                (step, ticks.to_vec()),
+                "{length} {looped}"
+            );
+        }
+    }
 
     #[test]
     fn texture_ids_follow_name_order_with_the_helper() {
