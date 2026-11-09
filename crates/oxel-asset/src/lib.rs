@@ -13,6 +13,7 @@ pub mod format;
 pub mod library;
 pub mod mesh;
 pub mod model;
+pub mod pbr;
 pub mod rng;
 pub mod skeleton;
 pub mod texture;
@@ -27,6 +28,9 @@ pub use library::{
 };
 pub use mesh::{MeshData, NO_TEXTURE, Surface, Vertex};
 pub use model::{Collider, LodMesh};
+pub use pbr::{
+    MATERIAL_DENSITY, MATERIAL_MIPS, MATERIAL_SIZE, MaterialArray, MaterialError, MaterialMaps,
+};
 pub use skeleton::{BoneData, SkeletonData};
 pub use texture::{
     LAYER_SIZE, LUT_SIZE, MIP_LEVELS, TextureArray, TextureData, TextureError, palette_lut,

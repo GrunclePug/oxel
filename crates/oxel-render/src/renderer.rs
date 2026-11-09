@@ -14,6 +14,7 @@ use crate::composite::Composite;
 use crate::frame::{Frame, relative};
 use crate::gpu::Gpu;
 use crate::image::Image;
+use crate::look::{AMBIENT_FORMAT, Look, LookPath, NORMAL_FORMAT};
 use crate::shadow::{
     MAX_LIGHTS, MAX_SHADOWS, MeshFormat, ShadowGroups, ShadowLight, ShadowMaps, Signature,
     assign_shadow_slots, choose_lights, face_views,
@@ -119,6 +120,9 @@ pub struct RenderConfig {
     pub display: Option<DisplayConfig>,
     /// Time GPU passes with timestamp queries. Each frame then waits for the GPU.
     pub profile: bool,
+    /// The look prototype's path (physically based light, HDR, tone map)
+    /// instead of the palette path, if set (docs/look.md).
+    pub look: Option<Look>,
 }
 
 impl Default for RenderConfig {
@@ -132,6 +136,7 @@ impl Default for RenderConfig {
             shading: Shading::default(),
             display: None,
             profile: false,
+            look: None,
         }
     }
 }
@@ -416,6 +421,8 @@ pub struct Renderer {
     staging: Vec<GpuInstance>,
     frame_timer: Option<GpuTimer>,
     present_timer: Option<GpuTimer>,
+    /// The look prototype's path, when [`RenderConfig::look`] is set.
+    look: Option<LookPath>,
 }
 
 impl Renderer {
@@ -426,6 +433,22 @@ impl Renderer {
     /// Returns [`RenderError::Format`] for a zero-sized screen, invalid
     /// textures, or meshes too large to index.
     pub fn new(gpu: &Gpu, config: RenderConfig, assets: &AssetSet) -> Result<Self, RenderError> {
+        Self::with_materials(gpu, config, assets, &[])
+    }
+
+    /// Like [`Renderer::new`], also uploading the physically based
+    /// `materials` the look path ([`RenderConfig::look`]) draws surfaces
+    /// flagged [`oxel_asset::mesh::FLAG_PBR`] with; the palette path ignores them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Renderer::new`], and [`RenderError::Format`] for invalid materials.
+    pub fn with_materials(
+        gpu: &Gpu,
+        config: RenderConfig,
+        assets: &AssetSet,
+        materials: &[oxel_asset::MaterialMaps],
+    ) -> Result<Self, RenderError> {
         // Even sizes keep the screen centre on a canvas pixel corner, so the
         // display transform at rest is an exact whole-pixel upscale.
         if config.width < 2
@@ -460,8 +483,10 @@ impl Renderer {
             CANVAS_FORMAT,
             usage | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        let dist = target(device, "canvas distance", canvas, DIST_FORMAT, usage);
-        let mask = target(device, "canvas mask", canvas, MASK_FORMAT, usage);
+        // The look path's composite reads distance and mask too.
+        let read = usage | wgpu::TextureUsages::TEXTURE_BINDING;
+        let dist = target(device, "canvas distance", canvas, DIST_FORMAT, read);
+        let mask = target(device, "canvas mask", canvas, MASK_FORMAT, read);
         let depth = target(
             device,
             "canvas depth",
@@ -521,21 +546,50 @@ impl Renderer {
                 },
                 count: None,
             },
-            // The joint palettes, for the skinned pipeline only.
+        ];
+        // The look path's material arrays and shading settings.
+        let material_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let look_entries = [
+            material_entry(6),
+            material_entry(7),
             buffer_entry(
-                5,
-                wgpu::ShaderStages::VERTEX,
-                wgpu::BufferBindingType::Storage { read_only: true },
+                8,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::BufferBindingType::Uniform,
             ),
         ];
+        let mut static_entries = world_entries.to_vec();
+        if config.look.is_some() {
+            static_entries.extend(look_entries);
+        }
+        // The joint palettes, for the skinned pipeline only.
+        let mut skin_entries = static_entries.clone();
+        skin_entries.push(buffer_entry(
+            5,
+            wgpu::ShaderStages::VERTEX,
+            wgpu::BufferBindingType::Storage { read_only: true },
+        ));
         let world_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("world"),
-            entries: &world_entries[..5],
+            entries: &static_entries,
         });
         let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("world skinned"),
-            entries: &world_entries,
+            entries: &skin_entries,
         });
+        let look = match config.look {
+            Some(l) => Some(LookPath::new(gpu, l, canvas, materials)?),
+            None => None,
+        };
         let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
             size: size_of::<GpuFrame>() as u64,
@@ -561,6 +615,7 @@ impl Renderer {
             textures: &texture_view,
             sampler: &sampler,
             shadows: shadows.view(),
+            look: look.as_ref(),
         };
         let world_group = world_group(device, &world_layout, &resources, false);
         let skin_group = self::world_group(device, &skin_layout, &resources, true);
@@ -581,18 +636,24 @@ impl Renderer {
             0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2,
             4 => Float32x3, 5 => Float32x3, 6 => Uint32, 7 => Uint32
         ];
+        let world_source = if config.look.is_some() {
+            include_str!("shaders/look.wgsl")
+        } else {
+            include_str!("shaders/world.wgsl")
+        };
         let world_pipeline = world_pipeline(
             device,
             &world_layout,
-            include_str!("shaders/world.wgsl").into(),
+            world_source.into(),
             "vs_main",
             MeshFormat {
                 stride: size_of::<GpuVertex>() as u64,
                 attributes: &world_attributes,
             },
+            config.look.is_some(),
         );
         let skin_source = [
-            include_str!("shaders/world.wgsl"),
+            world_source,
             include_str!("shaders/skin.wgsl"),
             include_str!("shaders/world_skin.wgsl"),
         ]
@@ -603,6 +664,7 @@ impl Renderer {
             skin_source.into(),
             "vs_skinned",
             skin_format,
+            config.look.is_some(),
         );
 
         let present_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -712,6 +774,7 @@ impl Renderer {
             staging: Vec::new(),
             frame_timer: config.profile.then(|| GpuTimer::new(gpu, 4)).flatten(),
             present_timer: config.profile.then(|| GpuTimer::new(gpu, 2)).flatten(),
+            look,
         })
     }
 
@@ -1208,13 +1271,25 @@ impl Renderer {
                 })
             };
             let none = wgpu::Color::TRANSPARENT;
+            let mut attachments = vec![
+                clear(
+                    &self.lit.view,
+                    if self.look.is_some() {
+                        wgpu::Color::BLACK
+                    } else {
+                        CLEAR
+                    },
+                ),
+                clear(&self.dist.view, none),
+                clear(&self.mask.view, none),
+            ];
+            if let Some(look) = &self.look {
+                attachments.push(clear(&look.ambient, none));
+                attachments.push(clear(&look.normal, none));
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
-                color_attachments: &[
-                    clear(&self.lit.view, CLEAR),
-                    clear(&self.dist.view, none),
-                    clear(&self.mask.view, none),
-                ],
+                color_attachments: &attachments,
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth.view,
                     depth_ops: Some(wgpu::Operations {
@@ -1257,13 +1332,18 @@ impl Renderer {
                     },
                 })
             };
+            let mut attachments = vec![
+                load(&self.lit.view),
+                load(&self.dist.view),
+                load(&self.mask.view),
+            ];
+            if let Some(look) = &self.look {
+                attachments.push(load(&look.ambient));
+                attachments.push(load(&look.normal));
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("viewmodel"),
-                color_attachments: &[
-                    load(&self.lit.view),
-                    load(&self.dist.view),
-                    load(&self.mask.view),
-                ],
+                color_attachments: &attachments,
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.depth.view,
                     depth_ops: Some(wgpu::Operations {
@@ -1298,8 +1378,31 @@ impl Renderer {
         if let Some(t) = timer {
             t.mark(&mut encoder, 2);
         }
-        self.composite
-            .encode(gpu, &mut encoder, &env, &self.color.view, &self.prefog.view);
+        if let Some(look) = &self.look {
+            let fog_lights: Vec<crate::look::GpuFogLight> = lights
+                .iter()
+                .take(chosen.len().min(MAX_LIGHTS))
+                .map(|l| crate::look::GpuFogLight {
+                    pos_radius: l.pos_radius,
+                    color: [l.color[0], l.color[1], l.color[2], 0.0],
+                })
+                .collect();
+            look.encode(
+                gpu,
+                &mut encoder,
+                &proj,
+                &fog_lights,
+                &crate::look::CompositeInputs {
+                    lit: &self.lit.view,
+                    dist: &self.dist.view,
+                    mask: &self.mask.view,
+                },
+                (&self.color.view, &self.prefog.view),
+            );
+        } else {
+            self.composite
+                .encode(gpu, &mut encoder, &env, &self.color.view, &self.prefog.view);
+        }
         if let (Some(display), Some(d)) = (&self.display, self.config.display) {
             self.encode_present(
                 gpu,
@@ -1620,6 +1723,7 @@ impl Renderer {
             textures: &self.texture_view,
             sampler: &self.sampler,
             shadows: self.shadows.view(),
+            look: self.look.as_ref(),
         };
         self.world_group = world_group(&gpu.device, &self.world_layout, &resources, false);
         self.skin_group = world_group(&gpu.device, &self.skin_layout, &resources, true);
@@ -1944,6 +2048,8 @@ struct WorldResources<'a> {
     textures: &'a wgpu::TextureView,
     sampler: &'a wgpu::Sampler,
     shadows: &'a wgpu::TextureView,
+    /// The look path's materials and shading settings (bindings 6 to 8).
+    look: Option<&'a LookPath>,
 }
 
 /// The world pass's bind group; `skinned` adds the joint palettes.
@@ -1974,15 +2080,32 @@ fn world_group(
             binding: 4,
             resource: wgpu::BindingResource::TextureView(r.shadows),
         },
-        wgpu::BindGroupEntry {
+    ];
+    let mut entries = entries.to_vec();
+    if let Some(look) = r.look {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 6,
+            resource: wgpu::BindingResource::TextureView(&look.base),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 7,
+            resource: wgpu::BindingResource::TextureView(&look.surface),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 8,
+            resource: look.shade.as_entire_binding(),
+        });
+    }
+    if skinned {
+        entries.push(wgpu::BindGroupEntry {
             binding: 5,
             resource: r.joints.as_entire_binding(),
-        },
-    ];
+        });
+    }
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(if skinned { "world skinned" } else { "world" }),
         layout,
-        entries: if skinned { &entries } else { &entries[..5] },
+        entries: &entries,
     })
 }
 
@@ -1993,6 +2116,7 @@ fn world_pipeline(
     source: std::borrow::Cow<'_, str>,
     entry: &str,
     format: MeshFormat<'_>,
+    look: bool,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("world"),
@@ -2010,6 +2134,14 @@ fn world_pipeline(
             write_mask: wgpu::ColorWrites::ALL,
         })
     };
+    // The look path adds the indirect light and normal targets.
+    let targets = [
+        target(LIT_FORMAT),
+        target(DIST_FORMAT),
+        target(MASK_FORMAT),
+        target(AMBIENT_FORMAT),
+        target(NORMAL_FORMAT),
+    ];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("world"),
         layout: Some(&pipeline_layout),
@@ -2042,7 +2174,7 @@ fn world_pipeline(
             module: &shader,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
-            targets: &[target(LIT_FORMAT), target(DIST_FORMAT), target(MASK_FORMAT)],
+            targets: &targets[..if look { 5 } else { 3 }],
         }),
         multiview_mask: None,
         cache: None,

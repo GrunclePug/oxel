@@ -1,0 +1,176 @@
+//! The look prototype's renderer path (docs/look.md): deterministic, full
+//! colour, and beside the palette path without changing it.
+
+use std::collections::BTreeSet;
+
+use oxel_asset::mesh::{FLAG_PBR, Surface};
+use oxel_asset::{AssetSet, MATERIAL_DENSITY, MaterialMaps, MeshData, ModelId};
+use oxel_core::glam::{DQuat, DVec3};
+use oxel_core::{CameraState, EntityKey, Instance, InstanceFlags, PointLight, Snapshot};
+use oxel_render::{AdapterChoice, Gpu, Image, Look, RenderConfig, Renderer};
+
+/// A 512-texel material with a cheap hash pattern in every map, so the
+/// look's shading has detail to show.
+fn noisy(name: &str, tint: [u8; 3], metallic: u8) -> MaterialMaps {
+    let mut m = MaterialMaps::filled(name, tint, 160, metallic);
+    let size = m.size as usize;
+    for i in 0..size * size {
+        let (x, y) = ((i % size) as u32, (i / size) as u32);
+        let h = (x / 8).wrapping_mul(73_856_093) ^ (y / 8).wrapping_mul(19_349_663);
+        let h = h.wrapping_mul(2_654_435_761) >> 24;
+        let k = 0.6 + 0.4 * (h as f32 / 255.0);
+        m.albedo[i] = tint.map(|c| (f32::from(c) * k) as u8);
+        m.roughness[i] = 90 + (h as u8 / 2);
+        m.ao[i] = if x % 64 < 3 || y % 64 < 3 { 120 } else { 255 };
+        let nx = if x % 64 < 3 { 90 } else { 128 };
+        m.normal[i] = [nx, 128, 250];
+    }
+    m
+}
+
+fn scene() -> (AssetSet, Vec<MaterialMaps>, Snapshot) {
+    let pbr = |layer| Surface {
+        flags: FLAG_PBR,
+        ..Surface::textured(layer, MATERIAL_DENSITY)
+    };
+    let meshes = vec![
+        MeshData::cuboid_surfaced([12.0, 0.2, 12.0], pbr(0)),
+        MeshData::cuboid_surfaced([1.0, 1.0, 1.0], pbr(1)),
+        MeshData::cuboid_surfaced([0.4, 2.5, 0.4], pbr(2)),
+    ];
+    let materials = vec![
+        noisy("floor", [150, 140, 125], 0),
+        noisy("wood", [140, 90, 50], 0),
+        noisy("metal", [180, 170, 160], 255),
+    ];
+    let place = |key, model, pos: DVec3, yaw: f64| Instance {
+        key: EntityKey(key),
+        model: ModelId(model),
+        pos,
+        rot: DQuat::from_rotation_y(yaw.to_radians()),
+        scale: 1.0,
+        flags: InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW,
+        fade: 0,
+        skinned: None,
+    };
+    let snapshot = Snapshot {
+        camera: CameraState {
+            pos: DVec3::new(0.0, 1.6, 4.0),
+            pitch: -10f64.to_radians(),
+            ..Default::default()
+        },
+        instances: vec![
+            place(1, 0, DVec3::new(0.0, -0.1, 0.0), 0.0),
+            place(2, 1, DVec3::new(-1.2, 0.5, 0.0), 20.0),
+            place(3, 1, DVec3::new(1.0, 0.5, -1.5), -35.0),
+            place(4, 2, DVec3::new(0.0, 1.25, -3.0), 0.0),
+        ],
+        lights: vec![PointLight {
+            key: EntityKey(9),
+            pos: DVec3::new(1.5, 2.5, 1.0),
+            color: [8.0, 5.5, 3.0],
+            radius: 9.0,
+            shadows: true,
+        }],
+        ..Default::default()
+    };
+    (
+        AssetSet::from_meshes(meshes, Vec::new()),
+        materials,
+        snapshot,
+    )
+}
+
+fn lavapipe() -> Gpu {
+    Gpu::new(&AdapterChoice::Software).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn render(gpu: &Gpu, look: Option<Look>) -> Image {
+    let (assets, materials, snapshot) = scene();
+    let config = RenderConfig {
+        look,
+        ..RenderConfig::default()
+    };
+    let mut renderer =
+        Renderer::with_materials(gpu, config, &assets, &materials).expect("renderer");
+    renderer.render(gpu, &snapshot, &snapshot, 1.0);
+    renderer.capture_canvas(gpu).expect("capture")
+}
+
+fn colours(image: &Image) -> usize {
+    image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| [p[0], p[1], p[2]])
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
+#[test]
+fn look_renders_are_identical_across_renderers() {
+    // Two separate renderers, so nothing carries over between them.
+    let gpu = lavapipe();
+    let a = render(&gpu, Some(Look::default()));
+    let b = render(&gpu, Some(Look::default()));
+    assert!(a == b, "look renders differ");
+}
+
+#[test]
+fn look_has_full_colour_where_the_palette_path_has_bands() {
+    let gpu = lavapipe();
+    let look = colours(&render(&gpu, Some(Look::default())));
+    let retro = colours(&render(&gpu, None));
+    // The palette path draws these flat boxes in a few dozen colours; the
+    // look draws maps, specular light, soft shadows and fog in hundreds more.
+    assert!(look > 1000, "look: {look} colours");
+    assert!(look > retro * 4, "look {look} against palette {retro}");
+}
+
+#[test]
+fn look_settings_change_the_image() {
+    // Each setting reaches the GPU: no fog, no ambient occlusion and hard
+    // shadows each give a different image from the default.
+    let gpu = lavapipe();
+    let base = render(&gpu, Some(Look::default()));
+    let cases = [
+        (
+            "no fog",
+            Look {
+                fog: None,
+                ..Look::default()
+            },
+        ),
+        (
+            "no ssao",
+            Look {
+                ssao: 0.0,
+                ..Look::default()
+            },
+        ),
+        (
+            "hard shadows",
+            Look {
+                light_size: 0.0,
+                ..Look::default()
+            },
+        ),
+        (
+            "aces",
+            Look {
+                tonemap: oxel_render::Tonemap::Aces,
+                ..Look::default()
+            },
+        ),
+    ];
+    for (name, look) in cases {
+        let other = render(&gpu, Some(look));
+        let cmp = oxel_render::compare(&base, &other, 0).expect("same size");
+        assert!(
+            cmp.differing > 50,
+            "{name}: {} pixels differ",
+            cmp.differing
+        );
+    }
+}

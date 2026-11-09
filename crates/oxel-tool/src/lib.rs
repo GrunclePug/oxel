@@ -6,5 +6,6 @@ pub mod crawl_cmd;
 pub mod diff;
 mod font;
 pub mod hall;
+pub mod look;
 pub mod paths;
 pub mod preview;

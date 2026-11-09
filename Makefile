@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour profile proto-body bodies preview fmt fmt-check lint ci clean install uninstall
+.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour profile look look-maps look-bake proto-body bodies preview fmt fmt-check lint ci clean install uninstall
 
 all: build
 
@@ -56,6 +56,25 @@ profile: sweep
 	$(CARGO) build --release -p $(APP)
 	target/release/$(APP) headless --script games/demo/tests/scripts/tour.input.ron --profile --display 2560x1440 --out target/profile
 	cat target/profile/profile.txt
+
+# The look prototype (prototypes/look): every view in both material sets and the retro path on
+# lavapipe, with the slow-turn crawl and frame times, then a second render that must match byte for byte.
+look: sweep
+	$(CARGO) build --release -p oxel-tool
+	target/release/$(TOOL) look --adapter software --crawl --times --sheets docs/look --out target/look
+	target/release/$(TOOL) look --adapter software --out target/look-again
+	@for f in target/look/*-scanned.png target/look/*-procedural.png target/look/*-retro.png; do \
+		cmp "$$f" "target/look-again/$$(basename "$$f")" || exit 1; \
+	done; echo "look: two runs rendered identical PNGs"
+	cat target/look/report.txt
+
+# Convert the fetched scanned sources (tools/look/fetch_scanned.py into target/look-src) to the committed maps.
+look-maps: sweep
+	$(CARGO) run --release -p oxel-tool -- look-maps --src target/look-src --out prototypes/look/materials/scanned
+
+# Bake the procedural material set with Blender; deterministic, so a rerun leaves the files unchanged.
+look-bake:
+	blender -b --factory-startup --python-exit-code 1 --python prototypes/look/bake_procedural.py -- prototypes/look/materials/procedural
 
 # Prototype: a female MakeHuman body (Blender + MPFB2) at four detail levels, flat and smooth (docs/prototypes/makehuman.md).
 proto-body: sweep

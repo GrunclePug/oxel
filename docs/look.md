@@ -1,0 +1,195 @@
+# Look prototype
+
+A prototype of Oxel drawn as high-quality 3D in a pixel-art style: full colour, physically based
+light, scanned or procedural material maps, soft shadows, ambient occlusion and height fog, at
+384x216 on the anchored canvas (SPEC 8.3). It is a gate. Nothing is built on it, and SPEC.md does not
+change, until it is approved.
+
+It runs beside the current path. `RenderConfig::look` is `None` everywhere except the prototype, so
+every existing golden and test renders as before.
+
+```
+make look        # every view in both sets and the retro path, the slow-turn crawl, frame times, two runs compared
+make look-bake   # rebake the procedural set in Blender (byte-identical on rerun)
+make look-maps   # rebuild the scanned set from target/look-src (fetched by tools/look/fetch_scanned.py)
+```
+
+## What was built
+
+* **Scene** (`crates/oxel-tool/src/look.rs`): an 8 x 8 m stone chamber, 3.5 m high, built from engine boxes.
+  It has rough stone walls, a flagstone floor, wooden ceiling beams, a door and a chest, an iron grate
+  in the floor, and an iron wall torch with a flame. The demo's woman (`games/demo/assets/body/woman`)
+  carries the lantern with the demo's carry constants, and a doorway leads into a darker corridor.
+* **World pass** (`crates/oxel-render/src/shaders/look.wgsl`): Lambert diffuse and GGX specular with
+  height-correlated Smith visibility and Schlick Fresnel. It reads albedo, normal, roughness, metallic
+  and AO maps. Shading is evaluated at the texel centre from that texel's own normal, roughness and
+  metalness (SPEC 7.6 step 2), so light is constant across a texel. The output is HDR (`Rgba16Float`):
+  direct light, indirect light kept apart for AO, plus normal and distance.
+* **Soft shadows**: PCSS on the existing cube shadow maps. A blocker search sizes the penumbra from
+  the emitter's radius (`light_size`). Then a fixed 16-tap Vogel disk is filtered in direction space,
+  and each tap looks up its own cube face, so face seams don't show. The taps are the same everywhere
+  and evaluated at the texel centre, so a texel's shadow depends only on where it is. It does not
+  crawl inside a texel.
+* **Ambient occlusion**: the material's AO map multiplies all light. A screen-space term (a fixed
+  spiral of 16 neighbours, `ssao_radius` metres) darkens the indirect light only. It is evaluated on
+  the anchored canvas, so it moves rigidly with the canvas between re-anchors.
+* **Height fog** (`look_composite.wgsl`): exponential fog with height falloff, using the closed-form
+  optical depth along each ray. In-scattering adds a closed-form integral of each light's
+  inverse-square light along the ray, which gives halos around the torch and lantern. Nothing is
+  accumulated over frames.
+* **Tone map**: AgX (ACES is the alternative), then an optional saturation and contrast grade. There
+  is no palette LUT, no toon bands and no dither.
+* **Materials** (`crates/oxel-asset/src/pbr.rs`): 512x512 maps in a texture array, with a standard
+  linear-light box-filtered mip chain. Roughness widens with the normals' spread in each mip, so
+  specular stays put at a distance. Sampling uses a whole mip level and point sampling, as today. The
+  committed layout is two PNGs per surface. `<surface>.base.png` holds sRGB albedo with AO in alpha.
+  `<surface>.surface.png` holds normal x, normal y, roughness and metallic.
+
+### Defaults (`Look::default`)
+
+| Setting | Value | Why |
+|---|---|---|
+| tone map | AgX | Highlights near the torch roll off to warm white instead of clipping to yellow |
+| exposure, saturation, contrast | 1.0, 1.0, 1.0 | No grade: the materials carry the colour |
+| sky / ground ambient | (0.02, 0.022, 0.03) / (0.012, 0.01, 0.009) | Dim cool fill from above, warm from below |
+| bounce | 0.08 | A cheap one-bounce stand-in that lifts unshadowed areas |
+| light size | 0.08 m | Penumbrae a few texels wide at 1 to 3 m |
+| SSAO strength / radius | 0.8 / 0.35 m | Darkens corners and creases without halos |
+| fog density / falloff / scatter | 0.06 per m / 0.35 per m / 0.6 | Haze that reads in the corridor, not in the room |
+| light intensity | torch 6x the retro value, lantern 3x | |
+
+### Texel density: 256 texels per metre
+
+At 384x216 with the camera's vertical field of view, a wall 3 m away spans about 62 canvas pixels per
+metre. At 256 texels per metre that wall samples mip 2 (64 per metre), and the full 512 map is used
+1:1 at about 0.75 m, which is about as close as the camera gets to a wall. At 512 per metre the files
+would be four times larger, and the extra mip would only show at about 0.4 m. Each 512 px map tiles
+2 m.
+
+## Materials
+
+The same four surfaces come in two sets.
+
+* **Scanned** (`prototypes/look/materials/scanned/`): stone `polyhaven/medieval_blocks_02`, floor
+  `ambientcg/PavingStones070`, wood `polyhaven/brown_planks_03`, metal `polyhaven/rusty_metal_02`. All
+  are CC0-1.0. `tools/look/fetch_scanned.py` fetched the 1K PNGs of these and of the other candidates
+  it considered. `SOURCES.txt` records each file's page, URL, licence and SHA-256.
+  `oxel look-maps` box-filters them to 512 and packs them.
+* **Procedural** (`prototypes/look/materials/procedural/`): `prototypes/look/bake_procedural.py`
+  builds each surface from Blender shader nodes on a 4D torus, so the maps tile. It bakes at 1024 and
+  box-filters to 512. Normals and AO are derived from the baked height in numpy, and it writes its own
+  deterministic PNGs. Two runs gave byte-identical files (SHA-256 of all 8 PNGs checked).
+
+The scanned set is the richer one: 13,000 to 16,000 colours in a room view, against 2,000 to 5,600 for
+the procedural set. The scans have more detail at every scale. The procedural stone reads as clean
+cut blocks, the scanned stone as rough rubble. The procedural set is cheaper to vary and has no
+licence trail. A likely mix is scanned bases with procedural variants and trims.
+
+## Views
+
+Each sheet shows scanned, procedural and today's retro path, left to right, at 2x
+(`docs/look/<view>.png`).
+
+### wide: tone map, soft shadows, fog in-scattering
+
+![wide](look/wide.png)
+
+The torch's highlight rolls off through the AgX shoulder. The woman and the chest cast soft shadows
+on the floor, and the torch has a faint in-scattered halo.
+
+### wall: normal and roughness maps, soft shadow
+
+![wall](look/wall.png)
+
+The torch rakes across the wall, so its normal map shows as relief: lit on the side facing the flame,
+dark under each stone. The bracket's shadow runs down the wall with a penumbra that widens away from
+it.
+
+### third: ambient occlusion
+
+![third](look/third.png)
+
+The wall-floor and wall-ceiling corners and the crease under the beam darken from SSAO plus the map
+AO. Compare the retro path, which has no occlusion term.
+
+### first: carried light, first person
+
+![first](look/first.png)
+
+The lantern lights the near floor and the viewmodel arm. The wall ahead falls off with inverse-square
+distance.
+
+### door: height fog and falloff
+
+![door](look/door.png)
+
+The corridor beyond the doorway is lit only by fog in-scattering and fades into the haze with
+distance. The scanned set's door frame shows the wood's grain and roughness.
+
+## Pixel stability
+
+The SPEC 8.4 metric runs on a turn in place from the middle of the chamber, on the
+anchored canvas with the default re-anchor angle, on lavapipe. It uses `yaw-slow` (0.05 degrees per frame, 600 frames) and
+`yaw-medium` (0.4 degrees per frame, 300 frames).
+
+| Path | Set | Crawl | Shimmer | Re-anchors | Crawling frames without a re-anchor |
+|---|---|---|---|---|---|
+| yaw-slow | scanned | 0.603% | 0.263% | 8 | 0 |
+| yaw-slow | procedural | 0.576% | 0.235% | 8 | 0 |
+| yaw-slow | retro | 0.184% | 0.011% | 8 | 0 |
+| yaw-medium | scanned | 4.390% | 1.954% | 29 | 0 |
+| yaw-medium | procedural | 4.129% | 1.720% | 29 | 0 |
+| yaw-medium | retro | 1.126% | 0.048% | 29 | 0 |
+
+Against SPEC 8.6:
+
+* **Frames without a re-anchor: crawl 0. Met** by both sets. Between re-anchors the look is
+  perfectly rigid. The PBR shading, soft shadows, SSAO and fog in-scatter add no crawl of their own.
+* **Rotation crawl at most 1.6%.** yaw-slow meets it (0.60%). yaw-medium misses it by 2.8 points
+  (4.39%, about 2.7x the bound).
+* **Rotation shimmer at most 0.16%.** This is missed: yaw-slow by 1.6x (0.263%), yaw-medium by 12x
+  (1.95%).
+* The relative targets (a percentage of `raw`) were not measured: this scene has no raw baseline.
+  Against today's path in the same scene, crawl is 3.3x (yaw-slow) and 3.9x (yaw-medium).
+
+**Why it misses.** All the crawl and shimmer happen on re-anchor frames. A re-anchor changes the
+projection, so every pixel resamples the scene. The metric counts a pixel when its colour differs
+exactly from the colour at the same world point in the previous frame. In the retro path, a
+pixel's neighbouring texels usually share one of about 50 palette colours, so a resampled pixel
+often keeps its colour. In the look, almost every neighbouring texel differs (7,000 to 16,000
+colours), so almost every resampled pixel counts. Shimmer, which requires a match with one of the
+four pixels around the reprojected point, is hit hardest. The misses come from the richer image
+meeting an exact-equality metric. Nothing in the look moves between re-anchors. The same rate
+rises with turn speed because the canvas re-anchors more often.
+
+**Levers**, if the gate wants the numbers inside today's bounds:
+
+* Re-anchor less often (a larger `theta`).
+* Bias the mip level one step coarser while turning.
+* Give the metric a perceptual tolerance (for example 2/255 per channel) for continuous-tone
+  images.
+
+The third changes SPEC 8.4 and needs the user's decision.
+
+## Frame times
+
+GPU time per frame at 384x216, median and worst over the slow turn. On lavapipe the times come from
+the yaw-slow crawl run; on the RTX 4080 from `oxel look --adapter auto --times`.
+
+| Adapter | Set | Median | Shadows | World | Composite | Worst |
+|---|---|---|---|---|---|---|
+| lavapipe (llvmpipe, LLVM 23.1.4) | scanned | 8.08 ms | 0.04 | 5.44 | 2.55 | 11.09 ms |
+| lavapipe | procedural | 8.14 ms | 0.04 | 5.42 | 2.50 | 11.13 ms |
+| lavapipe | retro | 3.17 ms | 0.04 | 2.65 | 0.49 | 6.00 ms |
+| NVIDIA GeForce RTX 4080 | scanned | 0.06 ms | 0.00 | 0.04 | 0.02 | 0.10 ms |
+| NVIDIA GeForce RTX 4080 | procedural | 0.06 ms | 0.00 | 0.04 | 0.02 | 0.10 ms |
+| NVIDIA GeForce RTX 4080 | retro | 0.02 ms | 0.00 | 0.01 | 0.00 | 0.06 ms |
+
+The look costs about 2.5x today's path on lavapipe and is negligible on a real GPU at this resolution.
+
+## Determinism
+
+`make look` renders every view twice, in separate processes, and compares the PNGs byte for byte.
+They matched. `crates/oxel-render/tests/look.rs` also checks that two renderers give identical
+images. It checks that the look has far more colours than the retro path, and that fog, SSAO, light
+size and the tone map each change the image.

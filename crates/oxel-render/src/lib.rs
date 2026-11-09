@@ -8,6 +8,7 @@ pub mod crawl;
 pub mod frame;
 pub mod gpu;
 pub mod image;
+pub mod look;
 pub mod renderer;
 pub mod shadow;
 pub mod stabilize;
@@ -19,6 +20,7 @@ pub use crawl::{CrawlCount, CrawlFrame, crawl, crawl_display, crawl_map};
 pub use frame::Frame;
 pub use gpu::{AdapterChoice, Gpu};
 pub use image::{Comparison, Image, Tolerance, check_golden, compare};
+pub use look::{Look, LookFog, Tonemap};
 pub use renderer::{
     CANVAS_FORMAT, CpuTimes, DisplayConfig, FrameInfo, GpuTimes, HeldPoser, RenderConfig, Renderer,
     Shading, held_offsets,

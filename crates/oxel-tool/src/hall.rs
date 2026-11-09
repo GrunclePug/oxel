@@ -120,7 +120,7 @@ fn tex(size: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> TextureData {
 }
 
 /// Stone blocks: 8x4-texel blocks in running bond, mortar lines, four shades.
-fn stone() -> TextureData {
+pub(crate) fn stone() -> TextureData {
     let mut rng = Rng::new(11);
     let noise: Vec<u32> = (0..256).map(|_| rng.below(4)).collect();
     let shades = [
@@ -155,7 +155,7 @@ fn checker() -> TextureData {
 }
 
 /// Floor flagstones: 4x4-texel slabs with joints.
-fn flagstones() -> TextureData {
+pub(crate) fn flagstones() -> TextureData {
     let mut rng = Rng::new(23);
     let slab: Vec<u32> = (0..16).map(|_| rng.below(3)).collect();
     let shades = [[96, 88, 78, 255], [110, 101, 89, 255], [124, 114, 100, 255]];
@@ -170,7 +170,7 @@ fn flagstones() -> TextureData {
 }
 
 /// Wood planks: 3-texel planks with grain.
-fn wood() -> TextureData {
+pub(crate) fn wood() -> TextureData {
     let mut rng = Rng::new(31);
     let grain: Vec<bool> = (0..256).map(|_| rng.chance(0.2)).collect();
     tex(16, |x, y| {

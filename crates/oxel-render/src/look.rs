@@ -1,0 +1,580 @@
+//! The look prototype's renderer path (docs/look.md): physically based
+//! light on material maps into an HDR canvas, soft shadows, ambient
+//! occlusion, height fog with light in-scattering and a tone map, beside the
+//! palette path and selected by [`crate::RenderConfig::look`].
+//!
+//! Stage by stage it mirrors SPEC 7.6 to 7.8, keeping what makes the
+//! anchored canvas pixel-stable: lighting is evaluated at texel centres from
+//! the texel's own normal and roughness, mips are point-sampled at a whole
+//! level, and nothing reads earlier frames. What it drops is the palette:
+//! no LUT, no toon bands, no dithered fog.
+
+use bytemuck::{Pod, Zeroable};
+use oxel_asset::{MATERIAL_MIPS, MATERIAL_SIZE, MaterialArray, MaterialMaps};
+use oxel_core::glam::DMat4;
+
+use crate::RenderError;
+use crate::gpu::Gpu;
+use crate::renderer::CANVAS_FORMAT;
+use crate::shadow::MAX_LIGHTS;
+use crate::stabilize::Projection;
+
+/// Format of the indirect-light canvas target.
+pub(crate) const AMBIENT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Format of the normal and fog-distance canvas target.
+pub(crate) const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// The tone map from HDR light to the display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tonemap {
+    /// AgX (Sobotka), with its default contrast curve: hues hold as they
+    /// brighten, and bright lights desaturate towards white.
+    Agx,
+    /// The ACES filmic fit (Narkowicz 2015): more contrast, more saturated
+    /// highlights.
+    Aces,
+}
+
+/// Exponential height fog with light in-scattering.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LookFog {
+    /// Linear RGB of the light the fog scatters from the ambient.
+    pub color: [f32; 3],
+    /// Extinction per metre at `base` height.
+    pub density: f32,
+    /// How fast the density falls with height, per metre.
+    pub falloff: f32,
+    /// The height (realm y) where the density is `density`.
+    pub base: f64,
+    /// How much of each light the fog scatters towards the eye.
+    pub scatter: f32,
+}
+
+/// The look mode's settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// Scales the HDR light before the tone map.
+    pub exposure: f32,
+    /// The tone map.
+    pub tonemap: Tonemap,
+    /// Colour grade after the tone map: 1 keeps the saturation.
+    pub saturation: f32,
+    /// Colour grade after the tone map: 1 keeps the contrast.
+    pub contrast: f32,
+    /// Linear RGB ambient light from above.
+    pub sky: [f32; 3],
+    /// Linear RGB ambient light from below.
+    pub ground: [f32; 3],
+    /// The fraction of each light's unshadowed light that comes back as
+    /// indirect light (a cheap stand-in for one bounce).
+    pub bounce: f32,
+    /// Radiance of emissive surfaces, times their colour.
+    pub emissive: f32,
+    /// Radius of a point light's emitter in metres, which sets how soft its
+    /// shadows are; 0 gives hard shadows.
+    pub light_size: f32,
+    /// Screen-space ambient occlusion strength; 0 turns it off.
+    pub ssao: f32,
+    /// Screen-space ambient occlusion radius in metres.
+    pub ssao_radius: f32,
+    /// Height fog, if any.
+    pub fog: Option<LookFog>,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            exposure: 1.0,
+            tonemap: Tonemap::Agx,
+            saturation: 1.0,
+            contrast: 1.0,
+            sky: [0.02, 0.022, 0.03],
+            ground: [0.012, 0.01, 0.009],
+            bounce: 0.08,
+            emissive: 6.0,
+            light_size: 0.08,
+            ssao: 0.8,
+            ssao_radius: 0.35,
+            fog: Some(LookFog {
+                color: [0.004, 0.0045, 0.006],
+                density: 0.06,
+                falloff: 0.35,
+                base: 0.0,
+                scatter: 0.6,
+            }),
+        }
+    }
+}
+
+// Matches `Shade` in shaders/look.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct GpuShade {
+    sky: [f32; 4],
+    ground: [f32; 4],
+    params: [f32; 4],
+}
+
+impl GpuShade {
+    pub(crate) fn new(look: &Look) -> Self {
+        Self {
+            sky: [look.sky[0], look.sky[1], look.sky[2], 0.0],
+            ground: [look.ground[0], look.ground[1], look.ground[2], 0.0],
+            params: [look.bounce, look.emissive, look.light_size, 0.0],
+        }
+    }
+}
+
+// Matches `Light` in shaders/look_composite.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(crate) struct GpuFogLight {
+    /// xyz: camera-relative position; w: radius.
+    pub(crate) pos_radius: [f32; 4],
+    /// rgb: colour times intensity.
+    pub(crate) color: [f32; 4],
+}
+
+// Matches `Comp` in shaders/look_composite.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuComp {
+    anchor: [[f32; 4]; 4],
+    proj: [f32; 4],
+    tone: [f32; 4],
+    fog: [f32; 4],
+    fog2: [f32; 4],
+    counts: [u32; 4],
+    lights: [GpuFogLight; MAX_LIGHTS],
+}
+
+/// The look mode's GPU state: its extra canvas targets, material arrays,
+/// shading uniform and composite pass.
+pub(crate) struct LookPath {
+    pub(crate) look: Look,
+    pub(crate) ambient: wgpu::TextureView,
+    pub(crate) normal: wgpu::TextureView,
+    pub(crate) base: wgpu::TextureView,
+    pub(crate) surface: wgpu::TextureView,
+    pub(crate) shade: wgpu::Buffer,
+    uniform: wgpu::Buffer,
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+}
+
+/// The canvas views the composite reads.
+pub(crate) struct CompositeInputs<'a> {
+    pub(crate) lit: &'a wgpu::TextureView,
+    pub(crate) dist: &'a wgpu::TextureView,
+    pub(crate) mask: &'a wgpu::TextureView,
+}
+
+impl LookPath {
+    /// Creates the targets for a `canvas`-sized canvas and uploads `materials`.
+    pub(crate) fn new(
+        gpu: &Gpu,
+        look: Look,
+        canvas: (u32, u32),
+        materials: &[MaterialMaps],
+    ) -> Result<Self, RenderError> {
+        let device = &gpu.device;
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let ambient = canvas_target(device, "canvas indirect", canvas, AMBIENT_FORMAT, usage);
+        let normal = canvas_target(device, "canvas normal", canvas, NORMAL_FORMAT, usage);
+        let (base, surface) = upload_materials(gpu, materials)?;
+        let shade = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("look shade"),
+            size: size_of::<GpuShade>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue
+            .write_buffer(&shade, 0, bytemuck::bytes_of(&GpuShade::new(&look)));
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("look composite"),
+            size: size_of::<GpuComp>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let texture = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let float = wgpu::TextureSampleType::Float { filterable: false };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("look composite"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                texture(1, float),
+                texture(2, float),
+                texture(3, float),
+                texture(4, float),
+                texture(5, wgpu::TextureSampleType::Uint),
+            ],
+        });
+        let pipeline = composite_pipeline(device, &layout);
+        Ok(Self {
+            look,
+            ambient,
+            normal,
+            base,
+            surface,
+            shade,
+            uniform,
+            layout,
+            pipeline,
+        })
+    }
+
+    /// Tone maps and fogs the HDR canvas into `color`, and writes `prefog`
+    /// without fog for the crawl metric.
+    pub(crate) fn encode(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        proj: &Projection,
+        lights: &[GpuFogLight],
+        inputs: &CompositeInputs<'_>,
+        targets: (&wgpu::TextureView, &wgpu::TextureView),
+    ) {
+        let look = &self.look;
+        let fog = look.fog;
+        // Fog heights relative to the eye, in f64 first, so a far realm
+        // position doesn't lose them.
+        let base = fog.map_or(0.0, |f| (f.base - proj.eye.y) as f32);
+        let mut gpu_lights = [GpuFogLight::zeroed(); MAX_LIGHTS];
+        for (slot, l) in gpu_lights.iter_mut().zip(lights) {
+            *slot = *l;
+        }
+        let uniform = GpuComp {
+            anchor: DMat4::from_quat(proj.anchor).as_mat4().to_cols_array_2d(),
+            // Canvas origins and the focal length are a few thousand pixels at most.
+            proj: [
+                proj.origin.0 as f32,
+                proj.origin.1 as f32,
+                proj.focal as f32,
+                look.ssao_radius,
+            ],
+            tone: [
+                look.exposure,
+                match look.tonemap {
+                    Tonemap::Agx => 0.0,
+                    Tonemap::Aces => 1.0,
+                },
+                look.saturation,
+                look.contrast,
+            ],
+            fog: fog.map_or([0.0; 4], |f| {
+                [f.color[0], f.color[1], f.color[2], f.density]
+            }),
+            fog2: [
+                fog.map_or(0.0, |f| f.falloff),
+                base,
+                fog.map_or(0.0, |f| f.scatter),
+                look.ssao,
+            ],
+            counts: [
+                u32::try_from(lights.len().min(MAX_LIGHTS)).expect("at most 8"),
+                u32::from(fog.is_some()),
+                0,
+                0,
+            ],
+            lights: gpu_lights,
+        };
+        gpu.queue
+            .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("look composite"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform.as_entire_binding(),
+                },
+                view(1, inputs.lit),
+                view(2, &self.ambient),
+                view(3, &self.normal),
+                view(4, inputs.dist),
+                view(5, inputs.mask),
+            ],
+        });
+        let target = |view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("look composite"),
+            color_attachments: &[target(targets.0), target(targets.1)],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+fn canvas_target(
+    device: &wgpu::Device,
+    label: &str,
+    size: (u32, u32),
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+/// Uploads the material arrays (one flat grey layer if there are none):
+/// the base array (albedo and AO, sRGB) and the surface array (normal,
+/// roughness, metallic, linear).
+fn upload_materials(
+    gpu: &Gpu,
+    materials: &[MaterialMaps],
+) -> Result<(wgpu::TextureView, wgpu::TextureView), RenderError> {
+    let fallback = [MaterialMaps::flat("grey", [128, 128, 128], 128, 0)];
+    let materials = if materials.is_empty() {
+        &fallback[..]
+    } else {
+        materials
+    };
+    let array = MaterialArray::build(materials).map_err(|e| RenderError::Format(e.to_string()))?;
+    let base = upload_array(
+        gpu,
+        "material base",
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        &array.base,
+    )?;
+    let surface = upload_array(
+        gpu,
+        "material surface",
+        wgpu::TextureFormat::Rgba8Unorm,
+        &array.surface,
+    )?;
+    Ok((base, surface))
+}
+
+fn upload_array(
+    gpu: &Gpu,
+    label: &str,
+    format: wgpu::TextureFormat,
+    levels: &[Vec<Vec<u8>>],
+) -> Result<wgpu::TextureView, RenderError> {
+    let layers = u32::try_from(levels.len())
+        .map_err(|_| RenderError::Format("too many materials".into()))?;
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: MATERIAL_SIZE,
+            height: MATERIAL_SIZE,
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: MATERIAL_MIPS,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (layer, mips) in (0..layers).zip(levels) {
+        for (mip, bytes) in (0..MATERIAL_MIPS).zip(mips) {
+            let edge = MATERIAL_SIZE >> mip;
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: mip,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(edge * 4),
+                    rows_per_image: Some(edge),
+                },
+                wgpu::Extent3d {
+                    width: edge,
+                    height: edge,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+    Ok(texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    }))
+}
+
+fn composite_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("look composite"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/look_composite.wgsl").into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("look composite"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    let target = Some(wgpu::ColorTargetState {
+        format: CANVAS_FORMAT,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("look composite"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[target.clone(), target],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The AgX tone map with its default contrast curve, on linear Rec. 709
+/// light, giving display-linear light: the CPU twin of `agx` in
+/// shaders/look_composite.wgsl, for tests.
+pub fn agx(c: [f32; 3]) -> [f32; 3] {
+    let inset = [
+        [0.856_627_15, 0.137_318_97, 0.111_898_21],
+        [0.095_121_24, 0.761_242, 0.076_799_42],
+        [0.048_251_61, 0.101_439_04, 0.811_302_37],
+    ];
+    let outset = [
+        [1.127_100_6, -0.141_329_76, -0.141_329_76],
+        [-0.110_606_64, 1.157_823_7, -0.110_606_64],
+        [-0.016_493_94, -0.016_493_94, 1.251_936_4],
+    ];
+    // Column-major, as WGSL's mat3x3 takes them: column j is m[j].
+    let mul = |m: [[f32; 3]; 3], v: [f32; 3]| {
+        let mut out = [0.0; 3];
+        for (j, col) in m.iter().enumerate() {
+            for i in 0..3 {
+                out[i] += col[i] * v[j];
+            }
+        }
+        out
+    };
+    let (min_ev, max_ev) = (-12.473_93_f32, 4.026_069_f32);
+    let v = mul(inset, c).map(|x| {
+        let ev = oxel_core::libm::log2f(x.max(1e-10));
+        let x = ((ev - min_ev) / (max_ev - min_ev)).clamp(0.0, 1.0);
+        let x2 = x * x;
+        let x4 = x2 * x2;
+        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x
+            - 0.002_32
+    });
+    mul(outset, v).map(|x| oxel_core::libm::powf(x.max(0.0), 2.2).clamp(0.0, 1.0))
+}
+
+/// The ACES filmic fit (Narkowicz 2015): the CPU twin of `aces` in
+/// shaders/look_composite.wgsl.
+pub fn aces(c: [f32; 3]) -> [f32; 3] {
+    c.map(|x| {
+        let x = x.max(0.0);
+        ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tone_maps_are_monotonic_and_bounded() {
+        for map in [agx, aces] {
+            let mut last = -1.0;
+            for i in 0..200 {
+                let x = i as f32 * 0.1;
+                let y = map([x, x, x]);
+                assert!(y.iter().all(|c| (0.0..=1.0).contains(c)), "{x}: {y:?}");
+                assert!(y[1] >= last, "{x}: {} < {last}", y[1]);
+                last = y[1];
+            }
+            // Black stays near black; bright light nears white without clipping hue.
+            assert!(map([0.0; 3])[1] < 0.01);
+            assert!(map([20.0; 3])[1] > 0.9);
+        }
+    }
+
+    #[test]
+    fn agx_desaturates_bright_colours() {
+        // A saturated red: dim it stays red, bright it moves towards white.
+        let dim = agx([0.2, 0.02, 0.02]);
+        let bright = agx([40.0, 4.0, 4.0]);
+        let sat = |c: [f32; 3]| (c[0] - c[2]) / c[0].max(1e-6);
+        assert!(sat(dim) > sat(bright), "{dim:?} {bright:?}");
+        assert!(bright[2] > 0.3, "{bright:?}");
+    }
+
+    #[test]
+    fn mid_grey_lands_mid_screen() {
+        // 0.18 scene grey maps to a middle display value, not a palette step.
+        let g = agx([0.18; 3])[1];
+        assert!((0.12..0.3).contains(&g), "{g}");
+        let g = aces([0.18; 3])[1];
+        assert!((0.12..0.3).contains(&g), "{g}");
+    }
+}

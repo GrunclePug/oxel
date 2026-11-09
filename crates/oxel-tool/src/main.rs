@@ -1,6 +1,6 @@
 //! `oxel`: developer tool for the Oxel engine.
 
-use oxel_tool::{anims, crawl_cmd, diff, preview};
+use oxel_tool::{anims, crawl_cmd, diff, look, preview};
 
 use std::process::ExitCode;
 
@@ -24,6 +24,10 @@ enum Command {
     Anims(anims::AnimsArgs),
     /// Compare two images with the golden-test tolerance.
     Diff(diff::DiffArgs),
+    /// Render the look prototype's chamber (docs/look.md).
+    Look(look::LookArgs),
+    /// Turn the fetched scanned materials into the look prototype's maps.
+    LookMaps(look::MapsArgs),
 }
 
 fn main() -> ExitCode {
@@ -34,6 +38,8 @@ fn main() -> ExitCode {
         Command::Preview(args) => preview::run(args),
         Command::Anims(args) => anims::run(args),
         Command::Diff(args) => diff::run(args),
+        Command::Look(args) => look::run(args),
+        Command::LookMaps(args) => look::run_maps(args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

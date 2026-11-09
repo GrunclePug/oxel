@@ -183,6 +183,7 @@ make golden-ci RUN=<id>   # take the goldens a failed CI run rendered
 make crawl    # pixel-crawl report for all camera paths, in target/crawl
 make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
+make look     # the look prototype's views, crawl and frame times (docs/look.md)
 make preview ASSET=model/crate   # contact sheet of one of the demo's assets, in target/preview
 make bodies   # re-export each game's bodies/<name>.py to assets/body/<name>.glb (needs Blender with MPFB2)
 make anims    # regenerate the demo player's animations with oxel anims

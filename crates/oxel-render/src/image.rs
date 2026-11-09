@@ -127,6 +127,58 @@ impl Image {
         })
     }
 
+    /// Reads a PNG of any colour type and depth: palette and 16-bit images
+    /// are reduced to 8 bits, grey is spread to RGB, and a missing alpha
+    /// becomes opaque.
+    ///
+    /// # Errors
+    ///
+    /// Returns I/O and decoding errors.
+    pub fn read_png_any(path: &Path) -> Result<Self, RenderError> {
+        let file = File::open(path).map_err(|e| RenderError::io(path, e))?;
+        let mut decoder = png::Decoder::new(BufReader::new(file));
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        let mut reader = decoder
+            .read_info()
+            .map_err(|e| RenderError::png_read(path, e))?;
+        let size = reader
+            .output_buffer_size()
+            .ok_or_else(|| RenderError::Format(format!("{}: image too large", path.display())))?;
+        let (color, _) = reader.output_color_type();
+        let mut buf = vec![0; size];
+        let info = reader
+            .next_frame(&mut buf)
+            .map_err(|e| RenderError::png_read(path, e))?;
+        buf.truncate(info.buffer_size());
+        let rgba = match color {
+            png::ColorType::Rgba => buf,
+            png::ColorType::Rgb => buf
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect(),
+            png::ColorType::GrayscaleAlpha => buf
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[0], p[0], p[1]])
+                .collect(),
+            png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+            png::ColorType::Indexed => {
+                return Err(RenderError::Format(format!(
+                    "{}: palette not expanded",
+                    path.display()
+                )));
+            }
+        };
+        Ok(Self {
+            width: info.width,
+            height: info.height,
+            rgba,
+        })
+    }
+
     /// Copies a rectangle out of the image.
     ///
     /// # Panics

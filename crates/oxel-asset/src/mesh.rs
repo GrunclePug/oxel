@@ -10,6 +10,11 @@ pub const FLAG_EMISSIVE: u32 = 1 << 1;
 /// Surface flag: partly covered through a texel-space dither; the coverage
 /// (texels drawn out of 16) sits at [`DITHER_SHIFT`].
 pub const FLAG_DITHER: u32 = 1 << 2;
+/// Surface flag: the layer indexes the physically based material array
+/// ([`crate::pbr`]) instead of the palette textures. Only the look
+/// prototype's renderer reads it; texel coordinates then count material
+/// texels.
+pub const FLAG_PBR: u32 = 1 << 3;
 /// Bit position of the dither coverage in the surface flags.
 pub const DITHER_SHIFT: u32 = 8;
 
