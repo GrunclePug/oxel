@@ -41,7 +41,7 @@ struct Frame {
 // Matches `GpuInstance` in renderer.rs.
 struct InstanceData {
     rel_from_model: mat4x4<f32>,
-    // x: flags.
+    // x: flags, y: fade, z: first joint, w: extra debug_mask bits.
     params: vec4<u32>,
 }
 
@@ -74,6 +74,8 @@ struct VertexOut {
     @location(7) @interpolate(flat) flags: u32,
     @location(8) @interpolate(flat) surface: u32,
     @location(9) @interpolate(flat) fade: u32,
+    // Extra `debug_mask` bits: 2 for the viewmodel (SPEC 7.1).
+    @location(10) @interpolate(flat) mask: u32,
 }
 
 @vertex
@@ -93,6 +95,7 @@ fn vs_main(v: VertexIn, @builtin(instance_index) index: u32) -> VertexOut {
     out.flags = inst.params.x;
     out.surface = v.surface;
     out.fade = inst.params.y;
+    out.mask = inst.params.w;
     return out;
 }
 
@@ -225,6 +228,6 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     var out: FragmentOut;
     out.lit = vec4<f32>(albedo * light, fog);
     out.dist = length(in.rel_pos);
-    out.mask = in.flags & FLAG_STATIC;
+    out.mask = (in.flags & FLAG_STATIC) | in.mask;
     return out;
 }

@@ -1,0 +1,19 @@
+// A small brass lantern carried in the right hand. Its origin is the light,
+// in the middle of the glass; the bail on top, 0.1 m above it, is the handle
+// the hold pose grips (oxel_core::Carry::LAMP_HANDLE).
+Model(
+    parts: [
+        (name: "base", shape: Cylinder(radius: 0.045, height: 0.02, sides: 8), material: { "*": "brass" }, at: (pos: (0.0, -0.05, 0.0))),
+        (name: "glass", shape: Box(size: (0.05, 0.08, 0.05)), material: { "*": "glow" }, at: (pos: (0.0, 0.0, 0.0))),
+        (name: "post_a", shape: Box(size: (0.012, 0.08, 0.012)), material: { "*": "brass" }, at: (pos: (0.028, 0.0, 0.028))),
+        (name: "post_b", shape: Box(size: (0.012, 0.08, 0.012)), material: { "*": "brass" }, at: (pos: (-0.028, 0.0, 0.028))),
+        (name: "post_c", shape: Box(size: (0.012, 0.08, 0.012)), material: { "*": "brass" }, at: (pos: (0.028, 0.0, -0.028))),
+        (name: "post_d", shape: Box(size: (0.012, 0.08, 0.012)), material: { "*": "brass" }, at: (pos: (-0.028, 0.0, -0.028))),
+        (name: "cap", shape: Cylinder(radius: 0.04, height: 0.025, sides: 8), material: { "*": "brass" }, at: (pos: (0.0, 0.0525, 0.0))),
+        (name: "stem", shape: Cylinder(radius: 0.008, height: 0.03, sides: 6), material: { "*": "brass" }, at: (pos: (0.0, 0.08, 0.0))),
+        (name: "bail", shape: Box(size: (0.06, 0.012, 0.012)), material: { "*": "brass" }, at: (pos: (0.0, 0.1, 0.0))),
+    ],
+    lod: [
+        (below_px: 2, cull: true),
+    ],
+)

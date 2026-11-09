@@ -55,6 +55,11 @@ impl InstanceFlags {
     pub const SHADOW_ONLY: Self = Self(1 << 2);
     /// Moved discontinuously this tick: don't interpolate from the previous one.
     pub const TELEPORTED: Self = Self(1 << 3);
+    /// A viewmodel body drawn as its arms only (SPEC 7.7).
+    pub const ARMS: Self = Self(1 << 4);
+    /// A body whose right hand holds a carried light up in front of the
+    /// chest: the renderer's hold pose replaces the right arm's animation.
+    pub const HOLD: Self = Self(1 << 5);
 
     /// Whether every flag in `other` is set.
     pub fn contains(self, other: Self) -> bool {
@@ -98,6 +103,50 @@ pub struct Instance {
     pub fade: u8,
     /// A skinned body drawn instead of `model`, if any.
     pub skinned: Option<Skinned>,
+}
+
+/// Where a light carried in the right hand sits (SPEC 7.7). The simulation
+/// owns lights and the hand's pose exists only in the renderer, so the light
+/// is placed at fixed offsets, and its lamp model is drawn at the same place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Carry {
+    /// In first person: the light's offset from the eye in camera axes (x
+    /// right, y up, -z forward), [`Carry::LAMP_HANDLE`] below the grip of
+    /// the viewmodel's hold pose.
+    pub eye: DVec3,
+    /// In first person: where the viewmodel body's feet stand in camera
+    /// axes, so its held right hand lands on the lamp's handle.
+    pub arms: DVec3,
+    /// In third person: the light's offset from the feet in body axes (x
+    /// right, y up, -z forward), [`Carry::LAMP_HANDLE`] below the grip of
+    /// the world body's hold pose (it is drawn with `HOLD` too).
+    pub body: DVec3,
+}
+
+impl Default for Carry {
+    fn default() -> Self {
+        Self {
+            eye: DVec3::new(0.18, -0.19, -0.51),
+            arms: DVec3::new(0.03, -1.56, -0.04),
+            body: DVec3::new(0.149, 1.37, -0.467),
+        }
+    }
+}
+
+impl Carry {
+    /// How far a carried lamp's handle sits above its light, in metres.
+    pub const LAMP_HANDLE: f64 = 0.1;
+
+    /// The light's position in first person, for `camera`.
+    pub fn first_person(&self, camera: &CameraState) -> DVec3 {
+        camera.pos + camera.rotation() * self.eye
+    }
+
+    /// The light's position in third person, for a body standing at `feet`
+    /// and facing `facing` (radians about +Y; 0 faces -Z).
+    pub fn third_person(&self, feet: DVec3, facing: f64) -> DVec3 {
+        feet + DQuat::from_rotation_y(facing) * self.body
+    }
 }
 
 /// A point light.

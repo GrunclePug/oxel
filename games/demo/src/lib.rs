@@ -41,9 +41,9 @@ use oxel_asset::format::Flicker;
 use oxel_asset::{AnimId, AssetSet, ModelId, SceneData};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{
-    Action, AnimState, BodyView, CHUNK_SIZE, CameraState, ChunkCoord, ChunkSource, ChunkView, Clip,
-    Dump, DumpError, EntityKey, Environment, Game, InputFrame, Instance, InstanceFlags, PointLight,
-    SceneChunks, Sim, Skinned, Snapshot, TICK_DT, Tick, flicker,
+    Action, AnimState, BodyView, CHUNK_SIZE, CameraState, Carry, ChunkCoord, ChunkSource,
+    ChunkView, Clip, Dump, DumpError, EntityKey, Environment, Game, InputFrame, Instance,
+    InstanceFlags, PointLight, SceneChunks, Sim, Skinned, Snapshot, TICK_DT, Tick, flicker,
 };
 use oxel_physics::{Capsule, Gait, Gaits, Physics, Stride, Walker};
 use serde::{Deserialize, Serialize};
@@ -160,10 +160,23 @@ pub struct Player {
     pub anim: AnimState,
 }
 
+/// The lantern the player carries in her right hand: a warm light that
+/// casts shadows, without flicker.
+const LANTERN: Lamp = Lamp {
+    pos: DVec3::ZERO,
+    color: [1.5, 0.85, 0.4],
+    radius: 5.0,
+    shadows: true,
+    flicker: None,
+};
+
 /// The demo game.
 pub struct Demo {
     physics: Physics,
     player: EntityKey,
+    /// The lamp the player carries.
+    lantern: EntityKey,
+    carry: Carry,
     camera: CameraState,
     environment: Environment,
 }
@@ -178,6 +191,16 @@ impl Demo {
     pub fn player(&self, sim: &Sim) -> Option<Player> {
         let entity = sim.entity(self.player)?;
         sim.world.get::<&Player>(entity).ok().map(|p| *p)
+    }
+
+    /// The light the player carries, for tests.
+    pub fn lantern(&self, sim: &Sim) -> Option<Lamp> {
+        self.lamp(sim, self.lantern)
+    }
+
+    fn lamp(&self, sim: &Sim, key: EntityKey) -> Option<Lamp> {
+        let entity = sim.entity(key)?;
+        sim.world.get::<&Lamp>(entity).ok().map(|l| *l)
     }
 }
 
@@ -263,9 +286,13 @@ impl Game for Demo {
             eye: feet,
             anim: AnimState::new(Clip::new(gait_anim(walker.gait), sim.tick)),
         },));
+        // Placed by the first step_player below.
+        let (_, lantern) = sim.spawn((LANTERN,));
         let mut demo = Self {
             physics,
             player,
+            lantern,
+            carry: Carry::default(),
             camera: CameraState::default(),
             environment: Environment::from(scene),
         };
@@ -312,20 +339,58 @@ impl Game for Demo {
                 ),
                 BodyView::Drawn { fade } => (InstanceFlags::CASTS_SHADOW.0, fade),
             };
+            // She holds the lantern with the same pose in the world as in the
+            // viewmodel: in third person her hand stays on it, and in first
+            // person her shadow's arm matches the arms she sees.
+            let held = flags | InstanceFlags::HOLD.0;
+            let facing = DQuat::from_rotation_y(walker.facing);
+            let skinned = Some(Skinned {
+                body: assets::body::WOMAN,
+                anim: player.anim,
+            });
             out.instances.push(Instance {
                 key,
                 // Unused: the body is drawn skinned.
                 model: ModelId(0),
                 pos: walker.body.feet,
-                rot: DQuat::from_rotation_y(walker.facing),
+                rot: facing,
                 scale: 1.0,
-                flags: InstanceFlags(flags),
+                flags: InstanceFlags(held),
                 fade,
-                skinned: Some(Skinned {
-                    body: assets::body::WOMAN,
-                    anim: player.anim,
-                }),
+                skinned,
             });
+            // The carried lantern. It holds its own light, so it casts no shadow.
+            let lantern = Instance {
+                key: self.lantern,
+                model: assets::model::LANTERN,
+                pos: self.carry.eye,
+                rot: DQuat::IDENTITY,
+                scale: 1.0,
+                flags: InstanceFlags(0),
+                fade: 0,
+                skinned: None,
+            };
+            if fade == 0 && flags & InstanceFlags::SHADOW_ONLY.0 != 0 {
+                // First person: her arms, holding it, and the lantern in camera space.
+                out.viewmodel.push(Instance {
+                    key,
+                    model: ModelId(0),
+                    pos: self.carry.arms,
+                    rot: DQuat::IDENTITY,
+                    scale: 1.0,
+                    flags: InstanceFlags(InstanceFlags::ARMS.0 | InstanceFlags::HOLD.0),
+                    fade: 0,
+                    skinned,
+                });
+                out.viewmodel.push(lantern);
+            } else if let Some(light) = self.lamp(sim, self.lantern) {
+                out.instances.push(Instance {
+                    pos: light.pos,
+                    rot: facing,
+                    fade,
+                    ..lantern
+                });
+            }
         }
         out.instances.sort_by_key(|i| i.key);
         let mut lamp_query = sim.world.query::<(&EntityKey, &Lamp)>();
@@ -388,6 +453,18 @@ impl Demo {
         *sim.world
             .get::<&mut Player>(entity)
             .context("the player has no Player component")? = player;
+        // The carried light: before the eye in first person, beside the
+        // hand in third (SPEC 7.7).
+        let walker = &player.walker;
+        let pos = match walker.rig.body_view(walker.body.feet) {
+            BodyView::ShadowOnly => self.carry.first_person(&self.camera),
+            BodyView::Drawn { .. } => self.carry.third_person(walker.body.feet, walker.facing),
+        };
+        let lantern = sim.entity(self.lantern).context("the lantern is gone")?;
+        sim.world
+            .get::<&mut Lamp>(lantern)
+            .context("the lantern has no Lamp component")?
+            .pos = pos;
         Ok(())
     }
 }
@@ -494,6 +571,47 @@ mod tests {
             .expect("the player is skinned");
         assert_eq!(skinned.body, assets::body::WOMAN);
         assert_eq!(skinned.anim, anim(&runner));
+    }
+
+    /// The carried light sits before the eye in first person, with the arms
+    /// and lantern in the viewmodel; in third person it moves with the body
+    /// and the lantern is a world instance.
+    #[test]
+    fn the_lantern_is_carried() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        let carry = Carry::default();
+        let lantern = |r: &SimRunner<Demo>| r.game.lantern(&r.sim).expect("lantern").pos;
+        walk(&mut runner, &[Act::Forward], [5, 0], 30);
+        assert_eq!(lantern(&runner), carry.first_person(&runner.game.camera));
+        let snap = runner.curr();
+        let keys: Vec<EntityKey> = snap.viewmodel.iter().map(|i| i.key).collect();
+        assert_eq!(keys, [runner.game.player, runner.game.lantern]);
+        assert!(
+            snap.viewmodel[0]
+                .flags
+                .contains(InstanceFlags(InstanceFlags::ARMS.0 | InstanceFlags::HOLD.0))
+        );
+        assert!(snap.instances.iter().all(|i| i.key != runner.game.lantern));
+        let light = snap.lights.iter().find(|l| l.key == runner.game.lantern);
+        assert!(light.is_some_and(|l| l.shadows && l.pos == lantern(&runner)));
+
+        let toggle = 1 << Act::Camera.index();
+        runner
+            .step(&InputFrame::new(toggle, toggle, [0, 0]))
+            .expect("tick");
+        let mut last = lantern(&runner);
+        for _ in 0..3 {
+            walk(&mut runner, &[Act::Forward], [0, 0], 20);
+            let walker = runner.game.player(&runner.sim).expect("player").walker;
+            let pos = lantern(&runner);
+            assert_eq!(pos, carry.third_person(walker.body.feet, walker.facing));
+            assert!((pos - last).length() > 0.5, "{pos} after {last}");
+            last = pos;
+        }
+        let snap = runner.curr();
+        assert!(snap.viewmodel.is_empty());
+        let drawn = snap.instances.iter().find(|i| i.key == runner.game.lantern);
+        assert!(drawn.is_some_and(|i| i.pos == last && i.model == assets::model::LANTERN));
     }
 
     #[test]

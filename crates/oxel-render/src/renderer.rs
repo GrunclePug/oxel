@@ -4,9 +4,9 @@ use bytemuck::{Pod, Zeroable};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use oxel_anim::{AnimError, Joint, Rig};
+use oxel_anim::{AnimError, BonePose, Joint, Rig};
 use oxel_asset::{AnimData, AssetSet, BodyData, LAYER_SIZE, MIP_LEVELS, MeshData, TextureArray};
-use oxel_core::glam::{DMat3, DVec3, Mat4, Vec3};
+use oxel_core::glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
 use oxel_core::{AnimState, CameraState, EntityKey, InstanceFlags, Skinned, Snapshot, Tick};
 
 use crate::RenderError;
@@ -17,7 +17,7 @@ use crate::image::Image;
 use crate::shadow::{
     MAX_SHADOWS, MeshFormat, ShadowGroups, ShadowLight, ShadowMaps, Signature, face_views,
 };
-use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size};
+use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size, focal_length};
 use crate::timer::GpuTimer;
 
 /// Colour format of the canvas: palette colours are sRGB, shading is linear.
@@ -27,6 +27,37 @@ const DIST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const NEAR: f64 = 0.05;
+/// The viewmodel's near plane: a held lamp and the hands come close to the eye.
+const VIEWMODEL_NEAR: f64 = 0.02;
+/// The viewmodel's default vertical field of view, in degrees.
+const VIEWMODEL_VFOV_DEG: f64 = 60.0;
+/// The hold pose (SPEC 7.7): the right arm brought in from the rest A-pose
+/// and reached forward, the forearm straightened, so the right hand holds a
+/// carried lamp's handle out in front, above where [`oxel_core::Carry::eye`]
+/// puts the light, the fingers curled round it (45 degrees a joint about
+/// their rest hinge). Keys as in an animation file: yaw, pitch and roll in
+/// degrees, offsets from rest in the body's axes.
+const HOLD_POSE: [(&str, [f32; 3]); 17] = [
+    ("thumb_02_r", CURL),
+    ("thumb_03_r", CURL),
+    ("upperarm_r", [0.0, 85.0, 40.0]),
+    ("lowerarm_r", [0.0, -30.0, 0.0]),
+    ("hand_r", [0.0, 0.0, 0.0]),
+    ("index_01_r", CURL),
+    ("index_02_r", CURL),
+    ("index_03_r", CURL),
+    ("middle_01_r", CURL),
+    ("middle_02_r", CURL),
+    ("middle_03_r", CURL),
+    ("ring_01_r", CURL),
+    ("ring_02_r", CURL),
+    ("ring_03_r", CURL),
+    ("pinky_01_r", CURL),
+    ("pinky_02_r", CURL),
+    ("pinky_03_r", CURL),
+];
+/// One finger joint's curl in the hold pose.
+const CURL: [f32; 3] = [26.0, -12.0, 38.0];
 const MAX_LIGHTS: usize = 8;
 /// Light positions snap to a grid this many steps per metre (SPEC 7.5).
 const LIGHT_GRID: f64 = 16.0;
@@ -75,6 +106,8 @@ pub struct RenderConfig {
     pub height: u32,
     /// The vertical field of view the canvas margin is sized for.
     pub vfov: f64,
+    /// The viewmodel's own vertical field of view (SPEC 7.7).
+    pub viewmodel_vfov: f64,
     /// The anchored canvas.
     pub stabilizer: StabilizerConfig,
     /// Surface-stable shading.
@@ -91,6 +124,7 @@ impl Default for RenderConfig {
             width: 320,
             height: 180,
             vfov: 60f64.to_radians(),
+            viewmodel_vfov: VIEWMODEL_VFOV_DEG.to_radians(),
             stabilizer: StabilizerConfig::default(),
             shading: Shading::default(),
             display: None,
@@ -192,7 +226,14 @@ struct GpuBody {
     radius: f32,
     rig: Rig,
     inverse_bind: Vec<Joint>,
+    /// The full-detail level's arm triangles, for the viewmodel.
+    arms: Option<GpuMesh>,
+    /// The hold pose's bones and their local poses.
+    hold: Vec<(usize, BonePose)>,
 }
+
+/// The `debug_mask` bit the viewmodel pass writes (SPEC 7.1: bit 1).
+const MASK_VIEWMODEL: u32 = 2;
 
 // Matches `InstanceData` in shaders/world.wgsl.
 #[repr(C)]
@@ -261,6 +302,8 @@ struct PoseCache {
     /// The sample tick's bits: whole for stepped bands, fractional for the first.
     tick: u64,
     skinned: Skinned,
+    /// Posed holding a carried light.
+    hold: bool,
     joints: Vec<Joint>,
     /// The palette's signature, for the shadow cache.
     signature: u64,
@@ -293,6 +336,9 @@ pub struct Renderer {
     world_layout: wgpu::BindGroupLayout,
     world_group: wgpu::BindGroup,
     frame_buf: wgpu::Buffer,
+    vm_frame_buf: wgpu::Buffer,
+    vm_world_group: wgpu::BindGroup,
+    vm_skin_group: wgpu::BindGroup,
     instance_buf: wgpu::Buffer,
     instance_capacity: u64,
     texture_view: wgpu::TextureView,
@@ -474,6 +520,19 @@ impl Renderer {
         };
         let world_group = world_group(device, &world_layout, &resources, false);
         let skin_group = self::world_group(device, &skin_layout, &resources, true);
+        // The viewmodel pass binds the same resources with its own projection.
+        let vm_frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("viewmodel frame"),
+            size: size_of::<GpuFrame>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let vm_resources = WorldResources {
+            frame: &vm_frame_buf,
+            ..resources
+        };
+        let vm_world_group = self::world_group(device, &world_layout, &vm_resources, false);
+        let vm_skin_group = self::world_group(device, &skin_layout, &vm_resources, true);
         let world_attributes = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2,
             4 => Float32x3, 5 => Float32x3, 6 => Uint32, 7 => Uint32
@@ -571,6 +630,9 @@ impl Renderer {
             world_layout,
             world_group,
             frame_buf,
+            vm_frame_buf,
+            vm_world_group,
+            vm_skin_group,
             instance_buf,
             instance_capacity,
             texture_view,
@@ -755,13 +817,16 @@ impl Renderer {
                 let band = select_band((center - eye).length(), cached.as_ref().map(|c| c.band));
                 let tick = sample_tick(band, frame.sample_tick, frame.whole_tick);
                 posed += 1;
+                let hold = inst.flags.contains(InstanceFlags::HOLD);
                 let entry = match cached {
-                    Some(c) if c.tick == tick.to_bits() && c.skinned == skinned => {
+                    Some(c)
+                        if c.tick == tick.to_bits() && c.skinned == skinned && c.hold == hold =>
+                    {
                         reused += 1;
                         PoseCache { band, ..c }
                     }
                     _ => {
-                        let joints = match pose(body, &self.anims, &skinned.anim, tick) {
+                        let joints = match pose(body, &self.anims, &skinned.anim, tick, hold) {
                             Ok(j) => j,
                             Err(e) => {
                                 log::warn!("instance {:?}: {e}", inst.key);
@@ -778,6 +843,7 @@ impl Renderer {
                             band,
                             tick: tick.to_bits(),
                             skinned,
+                            hold,
                             joints,
                             signature: sig.value(),
                         }
@@ -883,6 +949,95 @@ impl Renderer {
             let n = u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
             draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
         }
+        // The viewmodel (SPEC 7.7): camera-space instances turned into
+        // eye-relative world space by the true camera orientation, so the
+        // same lights reach them; only the projection differs.
+        let cam = proj.camera;
+        let mut vm_draws = Vec::new();
+        let mut vm_skin_draws = Vec::new();
+        for inst in &frame.viewmodel {
+            let rel = |inst: &oxel_core::Instance| {
+                Mat4::from_scale_rotation_translation(
+                    Vec3::splat(inst.scale),
+                    (cam * inst.rot).as_quat(),
+                    (cam * inst.pos).as_vec3(),
+                )
+                .to_cols_array_2d()
+            };
+            if let Some(skinned) = inst.skinned {
+                let Some(body) = self.bodies.get(index(skinned.body.0)) else {
+                    log::warn!(
+                        "viewmodel {:?} has unknown body {:?}",
+                        inst.key,
+                        skinned.body
+                    );
+                    continue;
+                };
+                let mesh = if inst.flags.contains(InstanceFlags::ARMS) {
+                    body.arms
+                } else {
+                    body.lods[0].1
+                };
+                let Some(mesh) = mesh else {
+                    continue;
+                };
+                let hold = inst.flags.contains(InstanceFlags::HOLD);
+                let joints = match pose(body, &self.anims, &skinned.anim, frame.sample_tick, hold) {
+                    Ok(j) => j,
+                    Err(e) => {
+                        log::warn!("viewmodel {:?}: {e}", inst.key);
+                        continue;
+                    }
+                };
+                posed += 1;
+                let base =
+                    u32::try_from(self.joint_staging.len()).expect("joint count fits in u32");
+                self.joint_staging.extend_from_slice(&joints);
+                self.staging.push(GpuInstance {
+                    rel_from_model: rel(inst),
+                    params: [inst.flags.0, 0, base, MASK_VIEWMODEL],
+                });
+                let n = u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
+                vm_skin_draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
+                continue;
+            }
+            let Some(model) = self.models.get(index(inst.model.0)) else {
+                log::warn!(
+                    "viewmodel {:?} has unknown model {:?}",
+                    inst.key,
+                    inst.model
+                );
+                continue;
+            };
+            let Some(mesh) = model.lods[0].1 else {
+                continue;
+            };
+            self.staging.push(GpuInstance {
+                rel_from_model: rel(inst),
+                params: [inst.flags.0, 0, 0, MASK_VIEWMODEL],
+            });
+            let n = u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
+            vm_draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
+        }
+        let has_viewmodel = !vm_draws.is_empty() || !vm_skin_draws.is_empty();
+        if has_viewmodel {
+            // Camera-space x and y scaled by the ratio of focal lengths: the
+            // viewmodel's own field of view on the canvas's grid, through the
+            // same anchored projection as the world. Its lights cast no
+            // shadows on it: the first-person body's shadow would fall on its
+            // own arms.
+            let k = focal_length(self.config.viewmodel_vfov, self.config.height) / proj.focal;
+            let cam_m = DMat4::from_quat(cam);
+            let fov = DMat4::from_scale(DVec3::new(k, k, 1.0));
+            let clip = proj.clip_from_relative(VIEWMODEL_NEAR) * cam_m * fov * cam_m.inverse();
+            let mut vm_frame = gpu_frame;
+            vm_frame.clip_from_rel = clip.as_mat4().to_cols_array_2d();
+            for light in &mut vm_frame.lights {
+                light.color[3] = -1.0;
+            }
+            gpu.queue
+                .write_buffer(&self.vm_frame_buf, 0, bytemuck::bytes_of(&vm_frame));
+        }
         self.lod_state = seen;
         self.pose_state = poses;
         let prepared = now();
@@ -974,6 +1129,57 @@ impl Renderer {
                 }
             }
         }
+        if has_viewmodel {
+            // Over the world, with depth cleared, so walls never clip it.
+            let load = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("viewmodel"),
+                color_attachments: &[
+                    load(&self.lit.view),
+                    load(&self.dist.view),
+                    load(&self.mask.view),
+                ],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if !vm_draws.is_empty() {
+                pass.set_pipeline(&self.world_pipeline);
+                pass.set_bind_group(0, &self.vm_world_group, &[]);
+                pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                for &(n, first, count, base) in &vm_draws {
+                    pass.draw_indexed(first..first + count, base, n..n + 1);
+                }
+            }
+            if !vm_skin_draws.is_empty() {
+                pass.set_pipeline(&self.skin_pipeline);
+                pass.set_bind_group(0, &self.vm_skin_group, &[]);
+                pass.set_vertex_buffer(0, self.skin_vertex_buf.slice(..));
+                pass.set_index_buffer(self.skin_index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                for &(n, first, count, base) in &vm_skin_draws {
+                    pass.draw_indexed(first..first + count, base, n..n + 1);
+                }
+            }
+        }
         if let Some(t) = timer {
             t.mark(&mut encoder, 2);
         }
@@ -1008,7 +1214,10 @@ impl Renderer {
             camera: frame.camera,
             projection: proj,
             rebased: stab.rebased,
-            drawn: u32::try_from(draws.len() + skin_draws.len()).expect("draw count fits in u32"),
+            drawn: u32::try_from(
+                draws.len() + skin_draws.len() + vm_draws.len() + vm_skin_draws.len(),
+            )
+            .expect("draw count fits in u32"),
             shadow_redraws: u32::try_from(shadow_redraws).expect("at most four"),
             posed,
             palettes_reused: reused,
@@ -1257,6 +1466,12 @@ impl Renderer {
         };
         self.world_group = world_group(&gpu.device, &self.world_layout, &resources, false);
         self.skin_group = world_group(&gpu.device, &self.skin_layout, &resources, true);
+        let vm_resources = WorldResources {
+            frame: &self.vm_frame_buf,
+            ..resources
+        };
+        self.vm_world_group = world_group(&gpu.device, &self.world_layout, &vm_resources, false);
+        self.vm_skin_group = world_group(&gpu.device, &self.skin_layout, &vm_resources, true);
         self.shadow_groups = self.shadows.bind_groups(
             &gpu.device,
             &self.instance_buf,
@@ -1267,14 +1482,81 @@ impl Renderer {
     }
 }
 
-/// The joint palette `body` is drawn with when `state` is sampled at `tick`.
+/// The local poses `table` (normally [`HOLD_POSE`]) gives the bones of
+/// `skeleton` it names, and the rest pose of every bone they hang from;
+/// bones the skeleton doesn't have are left out.
+fn hold_pose(
+    rig: &Rig,
+    id: oxel_asset::SkeletonId,
+    skeleton: &oxel_asset::SkeletonData,
+    table: &[(&str, [f32; 3])],
+) -> Vec<(usize, BonePose)> {
+    let tracks: Vec<oxel_asset::TrackData> = table
+        .iter()
+        .filter_map(|(name, rot)| {
+            let bone = skeleton.bones.iter().position(|b| b.name == *name)?;
+            Some(oxel_asset::TrackData {
+                bone,
+                rot: vec![oxel_asset::Key {
+                    tick: 0,
+                    value: *rot,
+                }],
+                pos: Vec::new(),
+            })
+        })
+        .collect();
+    let anim = AnimData {
+        name: "hold".into(),
+        skeleton: id,
+        length: 1,
+        looped: false,
+        interp: oxel_asset::format::Interp::Step,
+        tracks,
+    };
+    let pose = match oxel_anim::sample_clip(rig, &anim, 0.0) {
+        Ok(pose) => pose,
+        Err(e) => {
+            log::warn!("hold pose: {e}; held bodies play their clips unheld");
+            return Vec::new();
+        }
+    };
+    // The bones the held arm hangs from (pelvis, spine, clavicle) rest, so
+    // the gait's sway doesn't pull the hand off what it holds.
+    let mut held: BTreeMap<usize, BonePose> = BTreeMap::new();
+    for track in &anim.tracks {
+        let mut parent = skeleton.bones.get(track.bone).and_then(|b| b.parent);
+        while let Some(p) = parent {
+            if let Some(rest) = pose.get(p) {
+                held.entry(p).or_insert(*rest);
+            }
+            parent = skeleton.bones.get(p).and_then(|b| b.parent);
+        }
+    }
+    for track in &anim.tracks {
+        if let Some(p) = pose.get(track.bone) {
+            held.insert(track.bone, *p);
+        }
+    }
+    held.into_iter().collect()
+}
+
+/// The joint palette `body` is drawn with when `state` is sampled at
+/// `tick`, holding a carried light (the hold pose over the animation) if `hold`.
 fn pose(
     body: &GpuBody,
     anims: &[AnimData],
     state: &AnimState,
     tick: f64,
+    hold: bool,
 ) -> Result<Vec<Joint>, AnimError> {
-    let local = oxel_anim::sample_state(&body.rig, anims, state, tick)?;
+    let mut local = oxel_anim::sample_state(&body.rig, anims, state, tick)?;
+    if hold {
+        for &(bone, held) in &body.hold {
+            if let Some(p) = local.get_mut(bone) {
+                *p = held;
+            }
+        }
+    }
     let bones = oxel_anim::compose(&body.rig, &local)?;
     oxel_anim::palette(&bones, &body.inverse_bind)
 }
@@ -1723,6 +2005,23 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
             );
             indices.extend(level.triangles.iter().flatten());
         }
+        // The arms, once per body: an index subset of the full-detail level.
+        let arm_bones = oxel_asset::body::arm_bones(skeleton);
+        let arms = match (body.levels.first(), meshes.first()) {
+            (Some(level), Some(full)) => {
+                let triangles = oxel_asset::body::arm_triangles(level, &arm_bones);
+                let mesh = GpuMesh {
+                    first_index: u32::try_from(indices.len()).map_err(|_| too_big())?,
+                    index_count: u32::try_from(triangles.len() * 3).map_err(|_| too_big())?,
+                    base_vertex: full.base_vertex,
+                };
+                indices.extend(triangles.iter().flatten());
+                (mesh.index_count > 0).then_some(mesh)
+            }
+            _ => None,
+        };
+        let rig = Rig::new(body.skeleton, skeleton);
+        let hold = hold_pose(&rig, body.skeleton, skeleton, &HOLD_POSE);
         // The bounding sphere of the full-detail rest pose, centred on its box.
         let full = body.levels.first().map_or(&[][..], |l| &l.positions[..]);
         let (lo, hi) = full.iter().fold(
@@ -1742,8 +2041,10 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
             lods: body_lods(body, &meshes),
             center,
             radius,
-            rig: Rig::new(body.skeleton, skeleton),
+            rig,
             inverse_bind: body.inverse_bind.clone(),
+            arms,
+            hold,
         });
     }
     // wgpu rejects zero-sized buffers.
@@ -2027,6 +2328,80 @@ mod tests {
         }
     }
 
+    /// The hold pose puts the right hand's grip (between the wrist and the
+    /// knuckles) on the lamp's handle: the lamp hangs `LAMP_HANDLE` below
+    /// the grip at `Carry::eye`, with the arms placed at `Carry::arms`.
+    #[test]
+    fn hold_pose_grips_the_carried_lamp() {
+        let set = woman_set();
+        let body = &set.bodies[0];
+        let skeleton = &set.skeletons[0];
+        let rig = Rig::new(body.skeleton, skeleton);
+        let bone = |name: &str| {
+            skeleton
+                .bones
+                .iter()
+                .position(|b| b.name == name)
+                .expect("the woman has the bone")
+        };
+        let (hand, knuckle) = (bone("hand_r"), bone("middle_01_r"));
+        let at = |m: &DMat4| m.transform_point3(DVec3::ZERO);
+        let grip = |table: &[(&str, [f32; 3])]| {
+            let mut local = rig.rest();
+            for (b, p) in hold_pose(&rig, body.skeleton, skeleton, table) {
+                local[b] = p;
+            }
+            let m = oxel_anim::compose(&rig, &local).expect("composes");
+            (at(&m[hand]) + at(&m[knuckle])) / 2.0
+        };
+        let carry = oxel_core::Carry::default();
+        let handle = carry.eye + DVec3::new(0.0, oxel_core::Carry::LAMP_HANDLE, 0.0);
+        let held = carry.arms + grip(&HOLD_POSE);
+        assert!(
+            (held - handle).length() < 0.02,
+            "grip {held:.3?}, handle {handle:.3?}"
+        );
+        // At rest the hand hangs far from it: the pose is what moves it.
+        let rest = carry.arms + grip(&[]);
+        assert!((rest - handle).length() > 0.3, "rest grip {rest:.3?}");
+        // In third person the world body holds it with the same pose, so the
+        // lamp hangs below the grip in the feet's frame.
+        let body_handle = carry.body + DVec3::new(0.0, oxel_core::Carry::LAMP_HANDLE, 0.0);
+        let body_grip = grip(&HOLD_POSE);
+        assert!(
+            (body_grip - body_handle).length() < 0.02,
+            "grip {body_grip:.3?}, third-person handle {body_handle:.3?}"
+        );
+    }
+
+    fn woman_set() -> AssetSet {
+        AssetSet::build_with(
+            &[
+                (
+                    "body/woman.ron",
+                    include_str!("../../../games/demo/assets/body/woman.ron"),
+                ),
+                (
+                    "material/skin.ron",
+                    include_str!("../../../games/demo/assets/material/skin.ron"),
+                ),
+                (
+                    "texture/skin.ron",
+                    include_str!("../../../games/demo/assets/texture/skin.ron"),
+                ),
+                (
+                    "palette/demo.ron",
+                    include_str!("../../../games/demo/assets/palette/demo.ron"),
+                ),
+            ],
+            &[(
+                "body/woman.glb",
+                include_bytes!("../../../games/demo/assets/body/woman.glb"),
+            )],
+        )
+        .expect("the demo body builds")
+    }
+
     /// The demo's woman picks her three levels by projected size at the
     /// thresholds her body file gives (90 and 40 px; culled under 1), with
     /// the same 15% hysteresis as models.
@@ -2091,7 +2466,9 @@ mod tests {
 
     /// Static meshes keep the pre-skinning vertex format and shaders, so
     /// they render bit-identically: these values were taken from the code
-    /// before skinned bodies were added.
+    /// before skinned bodies were added. world.wgsl's hash was re-pinned
+    /// when the viewmodel's `debug_mask` bit (`params.w`, always 0 for world
+    /// instances) was added; the world's goldens are unchanged by it.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -2102,10 +2479,7 @@ mod tests {
             sig.value()
         };
         assert_eq!(std::mem::size_of::<GpuVertex>(), 76);
-        assert_eq!(
-            hash(include_str!("shaders/world.wgsl")),
-            12944922732073015938
-        );
+        assert_eq!(hash(include_str!("shaders/world.wgsl")), 307815728755904289);
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),
             8936216098319460591

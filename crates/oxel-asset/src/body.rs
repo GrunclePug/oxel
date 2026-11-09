@@ -66,6 +66,49 @@ pub struct BodyLodData {
     pub level: Option<usize>,
 }
 
+/// The bones an arm hangs from: each arm is its clavicle and every bone
+/// below it (upper arm, forearm, hand, fingers and twist bones).
+pub const ARM_ROOTS: [&str; 2] = ["clavicle_l", "clavicle_r"];
+
+/// Which of `skeleton`'s bones belong to an arm ([`ARM_ROOTS`] and their
+/// descendants), one flag per bone in skeleton order.
+pub fn arm_bones(skeleton: &crate::SkeletonData) -> Vec<bool> {
+    let mut arm: Vec<bool> = Vec::with_capacity(skeleton.bones.len());
+    for bone in &skeleton.bones {
+        // Parents come before their children.
+        let inherited = bone.parent.is_some_and(|p| arm[p]);
+        arm.push(inherited || ARM_ROOTS.contains(&bone.name.as_str()));
+    }
+    arm
+}
+
+/// The triangles of `level` that belong to the arms, in mesh order: those
+/// whose three vertices carry, on average, at least half their weight on
+/// bones `arm` flags (see [`arm_bones`]). The first-person viewmodel draws
+/// a body as these (SPEC 7.7).
+pub fn arm_triangles(level: &BodyLevel, arm: &[bool]) -> Vec<[u32; 3]> {
+    let on_arm = |v: u32| -> f32 {
+        let Ok(v) = usize::try_from(v) else {
+            return 0.0;
+        };
+        let (Some(joints), Some(weights)) = (level.joints.get(v), level.weights.get(v)) else {
+            return 0.0;
+        };
+        joints
+            .iter()
+            .zip(weights)
+            .filter(|(j, _)| arm.get(usize::from(**j)).copied().unwrap_or(false))
+            .map(|(_, w)| *w)
+            .sum()
+    };
+    level
+        .triangles
+        .iter()
+        .filter(|t| t.iter().map(|&v| on_arm(v)).sum::<f32>() >= 1.5)
+        .copied()
+        .collect()
+}
+
 /// A problem in a body file: the text to locate it by, which appearance of
 /// that text (from 0), and the message.
 pub(crate) type Problem = (String, usize, String);
@@ -1220,6 +1263,52 @@ pub(crate) mod tests {
         assert_eq!(
             err.to_string(),
             "model/x.glb:1:1: only bodies have binary files: body/<name>.glb"
+        );
+    }
+
+    /// The clavicles and everything below them are arm bones; the spine and
+    /// head aren't. A triangle is an arm's when its vertices average at
+    /// least half their weight on arm bones.
+    #[test]
+    fn arms_are_the_clavicles_and_below() {
+        let bone = |name: &str, parent| crate::BoneData {
+            name: name.into(),
+            parent,
+            rest: Transform::default(),
+        };
+        let skeleton = crate::SkeletonData {
+            name: "s".into(),
+            bones: vec![
+                bone("root", None),
+                bone("spine", Some(0)),
+                bone("clavicle_l", Some(1)),
+                bone("upperarm_l", Some(2)),
+                bone("index_01_l", Some(3)),
+                bone("head", Some(1)),
+                bone("clavicle_r", Some(1)),
+            ],
+        };
+        let arm = arm_bones(&skeleton);
+        assert_eq!(arm, [false, false, true, true, true, false, true]);
+        // Vertex weights on arm bone 3 against spine bone 1.
+        let arm_weight = [1.0, 0.0, 0.5, 0.25, 0.75];
+        let level = BodyLevel {
+            joints: vec![[3, 1, 0, 0]; arm_weight.len()],
+            weights: arm_weight.iter().map(|&w| [w, 1.0 - w, 0.0, 0.0]).collect(),
+            triangles: vec![
+                [0, 0, 0], // all on the arm
+                [1, 1, 1], // none
+                [2, 2, 2], // exactly half: kept
+                [0, 1, 2], // averages half: kept
+                [3, 3, 2], // averages a third
+                [4, 4, 1], // averages a half
+                [0, 1, 1], // averages a third
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            arm_triangles(&level, &arm),
+            [[0, 0, 0], [2, 2, 2], [0, 1, 2], [4, 4, 1]]
         );
     }
 }

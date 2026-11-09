@@ -19,5 +19,6 @@ fn vs_skinned(v: SkinVertexIn, @builtin(instance_index) index: u32) -> VertexOut
     out.flags = inst.params.x;
     out.surface = 0u;
     out.fade = inst.params.y;
+    out.mask = inst.params.w;
     return out;
 }

@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::Context;
-use oxel_core::{EntityKey, Game, InputFrame, InputScript, InstanceFlags, SimRunner, Snapshot};
+use oxel_core::{
+    EntityKey, Game, InputFrame, InputScript, InstanceFlags, PointLight, SimRunner, Snapshot,
+};
 use oxel_render::{
     CrawlCount, CrawlFrame, DisplayConfig, FrameInfo, Gpu, RenderConfig, Renderer, crawl,
 };
@@ -144,11 +146,12 @@ fn now() -> Instant {
 /// The crawl metric between consecutive rendered frames (SPEC 8.4).
 ///
 /// The metric covers static geometry under static lights, so the frames it
-/// measures hold every light at the colour and radius it first had (no
-/// flicker), and only static instances cast shadows.
+/// measures hold every light at the position, colour and radius it first had
+/// (no flicker, and a carried light stays where it started), and only static
+/// instances cast shadows.
 #[derive(Default)]
 struct Crawler {
-    lights: BTreeMap<EntityKey, ([f32; 3], f32)>,
+    lights: BTreeMap<EntityKey, PointLight>,
     prev: Option<CrawlFrame>,
     frames: Vec<(CrawlCount, bool)>,
 }
@@ -157,12 +160,10 @@ impl Crawler {
     fn steady(&mut self, snapshot: &Snapshot) -> Snapshot {
         let mut s = snapshot.clone();
         for light in &mut s.lights {
-            let (color, radius) = *self
-                .lights
-                .entry(light.key)
-                .or_insert((light.color, light.radius));
-            light.color = color;
-            light.radius = radius;
+            let first = self.lights.entry(light.key).or_insert(*light);
+            light.pos = first.pos;
+            light.color = first.color;
+            light.radius = first.radius;
         }
         for inst in &mut s.instances {
             if !inst.flags.contains(InstanceFlags::STATIC) {
