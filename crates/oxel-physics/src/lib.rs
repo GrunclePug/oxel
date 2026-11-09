@@ -7,7 +7,7 @@
 
 mod walker;
 
-pub use walker::{Stride, Walker};
+pub use walker::{Gait, Gaits, Stride, Walker};
 
 use glam::{DQuat, DVec3};
 use oxel_asset::Collider;

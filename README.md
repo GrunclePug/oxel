@@ -57,7 +57,9 @@ oxel-demo play --record session.input.ron
 
 | Key | Action |
 |-----|--------|
-| `W` `A` `S` `D` or arrow keys | Walk |
+| `W` `A` `S` `D` or arrow keys | Run |
+| `Ctrl` (held) | Walk |
+| `Shift` | Sprint while held; a tap keeps sprinting until you stop or run out of stamina |
 | Mouse | Look |
 | `C` | Switch between first and third person |
 | `Escape` | Release the pointer; press again to quit |
@@ -79,7 +81,7 @@ oxel-demo headless --script games/demo/tests/scripts/tour.input.ron \
     --shots 120,400 --dumps 600 --out out/tour
 ```
 
-`out/tour` then holds `run.txt` (seed, adapter, resolution), `shot-000120.png` (the 320x180 canvas) and `state-000600.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right` and `Camera` (first and third person).
+`out/tour` then holds `run.txt` (seed, adapter, resolution), `shot-000120.png` (the 320x180 canvas) and `state-000600.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint` and `Walk`.
 
 Render any asset to a contact sheet: a turntable and the levels of detail for models, the mip chain and a lit cube for textures, a lit sphere and cube for materials:
 
