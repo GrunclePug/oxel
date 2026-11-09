@@ -20,7 +20,7 @@ const INPUTS: [Input; 8] = [
     Input::Key(KeyCode::KeyA),
     Input::Key(KeyCode::KeyS),
     Input::Key(KeyCode::KeyD),
-    Input::Key(KeyCode::KeyC),
+    Input::Key(KeyCode::KeyV),
     Input::Key(KeyCode::KeyZ),
     Input::Mouse(MouseButton::Right),
 ];

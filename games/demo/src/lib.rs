@@ -9,6 +9,8 @@ pub mod assets {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 }
 
+pub mod carry;
+
 /// The windowed client's key bindings. The runner keeps Escape for releasing the pointer.
 #[cfg(feature = "client")]
 pub mod client {
@@ -16,7 +18,7 @@ pub mod client {
 
     use crate::Act;
 
-    /// WASD or the arrow keys to move, Shift to sprint, Ctrl to walk, C to switch cameras.
+    /// WASD or the arrow keys to move, Shift to sprint, Ctrl to walk, V to switch cameras.
     pub const BINDINGS: &[(Input, Act)] = &[
         (Input::Key(KeyCode::ShiftLeft), Act::Sprint),
         (Input::Key(KeyCode::ShiftRight), Act::Sprint),
@@ -41,7 +43,7 @@ use oxel_asset::format::Flicker;
 use oxel_asset::{AnimId, AssetSet, ModelId, SceneData};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{
-    Action, AnimState, BodyView, CHUNK_SIZE, CameraState, Carry, ChunkCoord, ChunkSource,
+    Action, AnimState, Attached, BodyView, CHUNK_SIZE, CameraState, Carry, ChunkCoord, ChunkSource,
     ChunkView, Clip, Dump, DumpError, EntityKey, Environment, Game, InputFrame, Instance,
     InstanceFlags, PointLight, SceneChunks, Sim, Skinned, Snapshot, TICK_DT, Tick, flicker,
 };
@@ -292,7 +294,7 @@ impl Game for Demo {
             physics,
             player,
             lantern,
-            carry: Carry::default(),
+            carry: carry::carry(),
             camera: CameraState::default(),
             environment: Environment::from(scene),
         };
@@ -339,10 +341,17 @@ impl Game for Demo {
                 ),
                 BodyView::Drawn { fade } => (InstanceFlags::CASTS_SHADOW.0, fade),
             };
-            // She holds the lantern with the same pose in the world as in the
-            // viewmodel: in third person her hand stays on it, and in first
-            // person her shadow's arm matches the arms she sees.
-            let held = flags | InstanceFlags::HOLD.0;
+            // She holds the lantern. In third person only her arm holds, so
+            // she walks with her whole gait and the lantern hangs from her
+            // hand; in first person her body holds steady like the arms she
+            // sees, so her shadow matches them.
+            let first_person = flags & InstanceFlags::SHADOW_ONLY.0 != 0;
+            let steady = if first_person {
+                InstanceFlags::STEADY.0
+            } else {
+                0
+            };
+            let held = flags | InstanceFlags::HOLD.0 | steady;
             let facing = DQuat::from_rotation_y(walker.facing);
             let skinned = Some(Skinned {
                 body: assets::body::WOMAN,
@@ -370,7 +379,7 @@ impl Game for Demo {
                 fade: 0,
                 skinned: None,
             };
-            if fade == 0 && flags & InstanceFlags::SHADOW_ONLY.0 != 0 {
+            if fade == 0 && first_person {
                 // First person: her arms, holding it, and the lantern in camera space.
                 out.viewmodel.push(Instance {
                     key,
@@ -378,17 +387,25 @@ impl Game for Demo {
                     pos: self.carry.arms,
                     rot: DQuat::IDENTITY,
                     scale: 1.0,
-                    flags: InstanceFlags(InstanceFlags::ARMS.0 | InstanceFlags::HOLD.0),
+                    flags: InstanceFlags(
+                        InstanceFlags::ARMS.0 | InstanceFlags::HOLD.0 | InstanceFlags::STEADY.0,
+                    ),
                     fade: 0,
                     skinned,
                 });
                 out.viewmodel.push(lantern);
-            } else if let Some(light) = self.lamp(sim, self.lantern) {
-                out.instances.push(Instance {
-                    pos: light.pos,
-                    rot: facing,
-                    fade,
-                    ..lantern
+            } else {
+                // Third person: the lantern in her right hand, drawn where the
+                // renderer poses it; its light follows her clip (carry.rs).
+                out.attached.push(Attached {
+                    instance: Instance {
+                        pos: self.carry.in_hand,
+                        rot: self.carry.in_hand_rot,
+                        fade,
+                        ..lantern
+                    },
+                    parent: key,
+                    bone: carry::HELD_BONE.into(),
                 });
             }
         }
@@ -455,10 +472,17 @@ impl Demo {
             .context("the player has no Player component")? = player;
         // The carried light: before the eye in first person, beside the
         // hand in third (SPEC 7.7).
+        // In third person it follows her clip at the tick of the snapshot
+        // this tick produces, the one the renderer poses her at.
         let walker = &player.walker;
         let pos = match walker.rig.body_view(walker.body.feet) {
             BodyView::ShadowOnly => self.carry.first_person(&self.camera),
-            BodyView::Drawn { .. } => self.carry.third_person(walker.body.feet, walker.facing),
+            BodyView::Drawn { .. } => self.carry.third_person(
+                walker.body.feet,
+                walker.facing,
+                &player.anim,
+                Tick(sim.tick.0 + 1),
+            ),
         };
         let lantern = sim.entity(self.lantern).context("the lantern is gone")?;
         sim.world
@@ -579,19 +603,30 @@ mod tests {
     #[test]
     fn the_lantern_is_carried() {
         let mut runner = SimRunner::<Demo>::new(0).expect("start");
-        let carry = Carry::default();
+        let carry = carry::carry();
         let lantern = |r: &SimRunner<Demo>| r.game.lantern(&r.sim).expect("lantern").pos;
         walk(&mut runner, &[Act::Forward], [5, 0], 30);
         assert_eq!(lantern(&runner), carry.first_person(&runner.game.camera));
         let snap = runner.curr();
         let keys: Vec<EntityKey> = snap.viewmodel.iter().map(|i| i.key).collect();
         assert_eq!(keys, [runner.game.player, runner.game.lantern]);
+        let steady = InstanceFlags::HOLD | InstanceFlags::STEADY;
         assert!(
             snap.viewmodel[0]
                 .flags
-                .contains(InstanceFlags(InstanceFlags::ARMS.0 | InstanceFlags::HOLD.0))
+                .contains(InstanceFlags::ARMS | steady)
         );
+        let player = runner.game.player;
+        let body = move |s: &Snapshot| {
+            *s.instances
+                .iter()
+                .find(|i| i.key == player)
+                .expect("her body")
+        };
+        // Her first-person body holds steady too, so its shadow matches.
+        assert!(body(snap).flags.contains(steady));
         assert!(snap.instances.iter().all(|i| i.key != runner.game.lantern));
+        assert!(snap.attached.is_empty());
         let light = snap.lights.iter().find(|l| l.key == runner.game.lantern);
         assert!(light.is_some_and(|l| l.shadows && l.pos == lantern(&runner)));
 
@@ -599,19 +634,40 @@ mod tests {
         runner
             .step(&InputFrame::new(toggle, toggle, [0, 0]))
             .expect("tick");
+        // Her clip tables are the demo's gait clips.
+        let tables: Vec<AnimId> = carry.clips.iter().map(|c| c.anim).collect();
+        let gaits = [Gait::Idle, Gait::Run, Gait::Sprint, Gait::Walk];
+        assert_eq!(tables, gaits.map(gait_anim));
         let mut last = lantern(&runner);
         for _ in 0..3 {
             walk(&mut runner, &[Act::Forward], [0, 0], 20);
-            let walker = runner.game.player(&runner.sim).expect("player").walker;
+            let player = runner.game.player(&runner.sim).expect("player");
+            let walker = player.walker;
             let pos = lantern(&runner);
-            assert_eq!(pos, carry.third_person(walker.body.feet, walker.facing));
+            // The snapshot's tick, the one she is posed at.
+            let tick = runner.curr().tick;
+            let want = carry.third_person(walker.body.feet, walker.facing, &player.anim, tick);
+            assert_eq!(pos, want);
+            let rest = walker.body.feet + DQuat::from_rotation_y(walker.facing) * carry.body;
+            assert!((pos - rest).length() > 0.05, "the light follows her run");
             assert!((pos - last).length() > 0.5, "{pos} after {last}");
             last = pos;
         }
         let snap = runner.curr();
         assert!(snap.viewmodel.is_empty());
-        let drawn = snap.instances.iter().find(|i| i.key == runner.game.lantern);
-        assert!(drawn.is_some_and(|i| i.pos == last && i.model == assets::model::LANTERN));
+        assert!(snap.instances.iter().all(|i| i.key != runner.game.lantern));
+        // In third person only her arm holds, and the lantern hangs from her hand.
+        let flags = body(snap).flags;
+        assert!(flags.contains(InstanceFlags::HOLD) && !flags.contains(InstanceFlags::STEADY));
+        let [held] = &snap.attached[..] else {
+            panic!("one attached instance: {:?}", snap.attached)
+        };
+        assert_eq!(held.parent, runner.game.player);
+        assert_eq!(held.bone, "hand_r");
+        assert_eq!(held.instance.key, runner.game.lantern);
+        assert_eq!(held.instance.model, assets::model::LANTERN);
+        assert_eq!(held.instance.pos, carry.in_hand);
+        assert_eq!(held.instance.rot, carry.in_hand_rot);
     }
 
     #[test]

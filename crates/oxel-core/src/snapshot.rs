@@ -1,9 +1,9 @@
 //! Snapshots: the plain data the simulation hands to the renderer each tick.
 
 use glam::{DQuat, DVec3};
-use oxel_asset::{BodyId, ModelId, PaletteId, SceneData};
+use oxel_asset::{AnimId, BodyId, ModelId, PaletteId, SceneData};
 
-use crate::anim_state::AnimState;
+use crate::anim_state::{AnimState, Clip};
 use crate::sim::{EntityKey, Tick};
 
 /// Where the camera is and where it looks. Angles are radians.
@@ -58,8 +58,15 @@ impl InstanceFlags {
     /// A viewmodel body drawn as its arms only (SPEC 7.7).
     pub const ARMS: Self = Self(1 << 4);
     /// A body whose right hand holds a carried light up in front of the
-    /// chest: the renderer's hold pose replaces the right arm's animation.
+    /// chest: the renderer's hold pose replaces the right arm's animation
+    /// from the shoulder down (`clavicle_r` at rest), and the rest of the
+    /// body plays its clip, so the held hand moves with the torso.
     pub const HOLD: Self = Self(1 << 5);
+    /// With [`InstanceFlags::HOLD`], the held arm's ancestors (pelvis,
+    /// spine, root) rest too, so the hand stays at a fixed place in the
+    /// body's frame: the viewmodel's arms, which must not bob, and the
+    /// first-person body, whose shadow matches them.
+    pub const STEADY: Self = Self(1 << 6);
 
     /// Whether every flag in `other` is set.
     pub fn contains(self, other: Self) -> bool {
@@ -105,9 +112,44 @@ pub struct Instance {
     pub skinned: Option<Skinned>,
 }
 
+/// A model drawn at a bone of a skinned world instance in the same snapshot
+/// (SPEC 5.15): the renderer places it with the pose it draws that body
+/// with, so a held item follows the hand it is in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attached {
+    /// What to draw. `pos`, `rot` and `scale` are in the bone's frame
+    /// (scaled with the body's own scale); `skinned` is ignored.
+    pub instance: Instance,
+    /// The key of the skinned world instance it hangs from. If that body
+    /// isn't posed this frame (culled, faded out, or missing), neither is
+    /// this drawn.
+    pub parent: EntityKey,
+    /// The name of the parent's bone it hangs from.
+    pub bone: String,
+}
+
+/// Where the lamp held in a body's right hand is while it plays one clip, in
+/// body axes from the feet (x right, y up, -z forward): measured once from
+/// the renderer's posed clip (`oxel_render::held_offsets`) and written into
+/// the game as constants, so the simulation can follow the hand without
+/// computing bones (SPEC 7.7).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeldOffsets {
+    /// The clip's animation.
+    pub anim: AnimId,
+    /// One offset per tick of the clip's loop, from its time 0; between
+    /// ticks they lerp, and the last lerps back to the first. A single
+    /// offset holds for the whole clip.
+    pub offsets: &'static [DVec3],
+}
+
 /// Where a light carried in the right hand sits (SPEC 7.7). The simulation
 /// owns lights and the hand's pose exists only in the renderer, so the light
-/// is placed at fixed offsets, and its lamp model is drawn at the same place.
+/// is placed at offsets measured from it. In first person its lamp model is
+/// drawn at the light; in third person it is attached to the hand
+/// ([`Attached`]), at [`Carry::in_hand`], and the light follows the clip the
+/// body plays through [`Carry::clips`]. Every value depends on the game's
+/// body, lamp and clips, so the game gives them all.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Carry {
     /// In first person: the light's offset from the eye in camera axes (x
@@ -119,18 +161,19 @@ pub struct Carry {
     pub arms: DVec3,
     /// In third person: the light's offset from the feet in body axes (x
     /// right, y up, -z forward), [`Carry::LAMP_HANDLE`] below the grip of
-    /// the world body's hold pose (it is drawn with `HOLD` too).
+    /// the hold pose at rest: used for a clip [`Carry::clips`] has no table
+    /// for.
     pub body: DVec3,
-}
-
-impl Default for Carry {
-    fn default() -> Self {
-        Self {
-            eye: DVec3::new(0.18, -0.19, -0.51),
-            arms: DVec3::new(0.03, -1.56, -0.04),
-            body: DVec3::new(0.149, 1.37, -0.467),
-        }
-    }
+    /// In third person: the light's offset from the feet, in the same axes,
+    /// for each clip the body plays, at each tick of its phase. The torso
+    /// sways the held hand with the gait, and the light follows it.
+    pub clips: &'static [HeldOffsets],
+    /// In third person: where the lamp model is drawn in the frame of the
+    /// holding bone, and how it is turned there: at rest, at
+    /// [`Carry::body`] and upright.
+    pub in_hand: DVec3,
+    /// The lamp's rotation in the holding bone's frame.
+    pub in_hand_rot: DQuat,
 }
 
 impl Carry {
@@ -142,10 +185,57 @@ impl Carry {
         camera.pos + camera.rotation() * self.eye
     }
 
-    /// The light's position in third person, for a body standing at `feet`
-    /// and facing `facing` (radians about +Y; 0 faces -Z).
-    pub fn third_person(&self, feet: DVec3, facing: f64) -> DVec3 {
-        feet + DQuat::from_rotation_y(facing) * self.body
+    /// The light's position in third person, for a body standing at `feet`,
+    /// facing `facing` (radians about +Y; 0 faces -Z) and playing `anim`,
+    /// in the snapshot of `tick`.
+    pub fn third_person(&self, feet: DVec3, facing: f64, anim: &AnimState, tick: Tick) -> DVec3 {
+        feet + DQuat::from_rotation_y(facing) * self.body_offset(anim, tick)
+    }
+
+    /// The light's offset from the feet in body axes for a body playing
+    /// `anim`, in the snapshot of `tick`: each clip's table at its phase,
+    /// the previous clip's blended in by [`Carry::fade_weight`].
+    pub fn body_offset(&self, anim: &AnimState, tick: Tick) -> DVec3 {
+        let now = self.clip_offset(&anim.current, tick);
+        let Some(previous) = &anim.previous else {
+            return now;
+        };
+        let weight = Self::fade_weight(anim, tick);
+        if weight >= 1.0 {
+            return now;
+        }
+        self.clip_offset(previous, tick).lerp(now, weight)
+    }
+
+    /// How much of `anim`'s current clip shows at `tick`, from 0 (only the
+    /// previous clip) to 1: the weight the renderer crossfades poses with
+    /// (`oxel_anim::fade_weight`).
+    pub fn fade_weight(anim: &AnimState, tick: Tick) -> f64 {
+        if anim.previous.is_none() || anim.fade == 0 {
+            return 1.0;
+        }
+        // Ticks stay far below 2^52, where u64 to f64 is exact.
+        let since = tick.0 as f64 - anim.fade_start.0 as f64;
+        (since / f64::from(anim.fade)).clamp(0.0, 1.0)
+    }
+
+    /// The light's offset for `clip` at `tick`: its table at the clip's
+    /// time, which `oxel_anim::clip_elapsed` gives the renderer, looped.
+    fn clip_offset(&self, clip: &Clip, tick: Tick) -> DVec3 {
+        let Some(table) = self.clips.iter().find(|c| c.anim == clip.anim) else {
+            return self.body;
+        };
+        let n = table.offsets.len();
+        if n <= 1 {
+            return table.offsets.first().copied().unwrap_or(self.body);
+        }
+        // Ticks stay far below 2^52, where u64 to f64 is exact.
+        let since = (tick.0 as f64 - clip.start.0 as f64).max(0.0) * f64::from(clip.speed);
+        let time = since.rem_euclid(n as f64);
+        let at = time.floor();
+        // `at` is a whole number in 0..n, so the cast is exact.
+        let i = (at as usize).min(n - 1);
+        table.offsets[i].lerp(table.offsets[(i + 1) % n], time - at)
     }
 }
 
@@ -235,6 +325,8 @@ pub struct Snapshot {
     pub instances: Vec<Instance>,
     /// Camera-attached instances (viewmodel), positioned in camera space.
     pub viewmodel: Vec<Instance>,
+    /// World instances drawn at a bone of a skinned world instance.
+    pub attached: Vec<Attached>,
     /// Point lights, sorted by key.
     pub lights: Vec<PointLight>,
     /// Ambient light and falloff bands.
@@ -249,6 +341,7 @@ impl Snapshot {
         self.camera_cut = false;
         self.instances.clear();
         self.viewmodel.clear();
+        self.attached.clear();
         self.lights.clear();
         self.environment = Environment::default();
     }

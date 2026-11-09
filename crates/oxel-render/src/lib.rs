@@ -20,7 +20,8 @@ pub use frame::Frame;
 pub use gpu::{AdapterChoice, Gpu};
 pub use image::{Comparison, Image, Tolerance, check_golden, compare};
 pub use renderer::{
-    CANVAS_FORMAT, CpuTimes, DisplayConfig, FrameInfo, GpuTimes, RenderConfig, Renderer, Shading,
+    CANVAS_FORMAT, CpuTimes, DisplayConfig, FrameInfo, GpuTimes, HeldPoser, RenderConfig, Renderer,
+    Shading, held_offsets,
 };
 pub use stabilize::{
     Projection, Stabilized, Stabilizer, StabilizerConfig, canvas_size, focal_length,

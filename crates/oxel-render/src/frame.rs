@@ -1,7 +1,9 @@
 //! Stage 1: interpolate two snapshots into the frame to draw (SPEC 7.2).
 
 use oxel_core::glam::{DQuat, DVec3};
-use oxel_core::{CameraState, Environment, Instance, InstanceFlags, PointLight, Snapshot, Tick};
+use oxel_core::{
+    Attached, CameraState, Environment, Instance, InstanceFlags, PointLight, Snapshot, Tick,
+};
 
 /// What one rendered frame shows: the interpolated camera and instances.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +25,9 @@ pub struct Frame {
     pub instances: Vec<Instance>,
     /// Viewmodel instances from the later snapshot.
     pub viewmodel: Vec<Instance>,
+    /// Bone-attached instances from the later snapshot: their offsets are
+    /// in their bones' frames, and the bodies they hang from interpolate.
+    pub attached: Vec<Attached>,
     /// Interpolated lights, in key order.
     pub lights: Vec<PointLight>,
     /// The later snapshot's environment.
@@ -77,6 +82,7 @@ impl Frame {
             },
             instances,
             viewmodel: curr.viewmodel.clone(),
+            attached: curr.attached.clone(),
             lights: curr
                 .lights
                 .iter()

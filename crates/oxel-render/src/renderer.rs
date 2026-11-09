@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use oxel_anim::{AnimError, BonePose, Joint, Rig};
 use oxel_asset::{AnimData, AssetSet, BodyData, LAYER_SIZE, MIP_LEVELS, MeshData, TextureArray};
-use oxel_core::glam::{DMat3, DMat4, DVec3, Mat4, Vec3};
+use oxel_core::glam::{DMat3, DMat4, DQuat, DVec3, Mat4, Vec3};
 use oxel_core::{AnimState, CameraState, EntityKey, InstanceFlags, Skinned, Snapshot, Tick};
 
 use crate::RenderError;
@@ -36,8 +36,11 @@ const VIEWMODEL_VFOV_DEG: f64 = 60.0;
 /// carried lamp's handle out in front, above where [`oxel_core::Carry::eye`]
 /// puts the light, the fingers curled round it (45 degrees a joint about
 /// their rest hinge). Keys as in an animation file: yaw, pitch and roll in
-/// degrees, offsets from rest in the body's axes.
-const HOLD_POSE: [(&str, [f32; 3]); 17] = [
+/// degrees, offsets from rest in the body's axes. The clavicle is held at
+/// rest: it is the arm's root, and a clip that shrugs it would pull the
+/// hand off the light, which stays where the hand is at rest.
+const HOLD_POSE: [(&str, [f32; 3]); 18] = [
+    ("clavicle_r", [0.0, 0.0, 0.0]),
     ("thumb_02_r", CURL),
     ("thumb_03_r", CURL),
     ("upperarm_r", [0.0, 85.0, 40.0]),
@@ -228,8 +231,39 @@ struct GpuBody {
     inverse_bind: Vec<Joint>,
     /// The full-detail level's arm triangles, for the viewmodel.
     arms: Option<GpuMesh>,
-    /// The hold pose's bones and their local poses.
+    /// The hold pose's bones and their local poses: the right arm from the
+    /// shoulder down.
     hold: Vec<(usize, BonePose)>,
+    /// The hold pose with the held arm's ancestors at rest too.
+    steady: Vec<(usize, BonePose)>,
+    /// Each bone's bind (rest model-space) transform: a palette joint times
+    /// it gives the bone's posed transform in the body's space.
+    bind: Vec<DMat4>,
+    /// Bone names, for attachments.
+    bones: Vec<String>,
+}
+
+/// How a skinned body holds a carried light (SPEC 7.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    /// Not at all: the clip plays everywhere.
+    None,
+    /// The right arm from the shoulder down; the rest plays the clip.
+    Arm,
+    /// The arm, and every bone it hangs from at rest.
+    Steady,
+}
+
+impl Hold {
+    fn of(flags: InstanceFlags) -> Self {
+        if !flags.contains(InstanceFlags::HOLD) {
+            Self::None
+        } else if flags.contains(InstanceFlags::STEADY) {
+            Self::Steady
+        } else {
+            Self::Arm
+        }
+    }
 }
 
 /// The `debug_mask` bit the viewmodel pass writes (SPEC 7.1: bit 1).
@@ -302,8 +336,8 @@ struct PoseCache {
     /// The sample tick's bits: whole for stepped bands, fractional for the first.
     tick: u64,
     skinned: Skinned,
-    /// Posed holding a carried light.
-    hold: bool,
+    /// How it was posed holding a carried light.
+    hold: Hold,
     joints: Vec<Joint>,
     /// The palette's signature, for the shadow cache.
     signature: u64,
@@ -363,6 +397,8 @@ pub struct Renderer {
     joint_staging: Vec<Joint>,
     lod_state: BTreeMap<EntityKey, usize>,
     pose_state: BTreeMap<EntityKey, PoseCache>,
+    /// Where each bone-attached instance was placed last frame.
+    attach_state: BTreeMap<EntityKey, (DVec3, DQuat)>,
     light_state: BTreeMap<EntityKey, DVec3>,
     shadows: ShadowMaps,
     shadow_groups: ShadowGroups,
@@ -656,6 +692,7 @@ impl Renderer {
             joint_staging: Vec::new(),
             lod_state: BTreeMap::new(),
             pose_state: BTreeMap::new(),
+            attach_state: BTreeMap::new(),
             light_state: BTreeMap::new(),
             shadows,
             shadow_groups,
@@ -768,104 +805,177 @@ impl Renderer {
         let mut seen = BTreeMap::new();
         let mut poses = BTreeMap::new();
         let (mut posed, mut reused) = (0u32, 0u32);
-        for inst in &frame.instances {
-            if let Some(skinned) = inst.skinned {
-                let Some(body) = self.bodies.get(index(skinned.body.0)) else {
-                    log::warn!(
-                        "instance {:?} has unknown body {:?}",
-                        inst.key,
-                        skinned.body
-                    );
-                    continue;
-                };
-                if inst.fade >= 16 {
-                    continue;
-                }
-                let center = inst.pos + inst.rot * (body.center.as_dvec3() * f64::from(inst.scale));
-                let radius = f64::from(body.radius * inst.scale);
-                // Culling first: a body is posed only if a pass draws it.
-                let mut mesh = None;
-                if !inst.flags.contains(InstanceFlags::SHADOW_ONLY) {
-                    let size = 2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
-                    if size >= 1.0 {
-                        // f32 is plenty for a pixel size.
-                        let level = select_lod(
-                            &body.lods,
-                            size as f32,
-                            self.lod_state.get(&inst.key).copied(),
+        // Each posed body's interpolated transform, for its attachments.
+        let mut placed: BTreeMap<EntityKey, oxel_core::Instance> = BTreeMap::new();
+        // Bone-attached instances, placed in the realm once their bodies are
+        // posed, then drawn like any model in a second pass.
+        let mut resolved: Vec<oxel_core::Instance> = Vec::new();
+        for pass in 0..2 {
+            let list = if pass == 0 {
+                &frame.instances
+            } else {
+                &resolved
+            };
+            for inst in list {
+                if let Some(skinned) = inst.skinned {
+                    let Some(body) = self.bodies.get(index(skinned.body.0)) else {
+                        log::warn!(
+                            "instance {:?} has unknown body {:?}",
+                            inst.key,
+                            skinned.body
                         );
-                        seen.insert(inst.key, level);
-                        mesh = body.lods[level].1;
+                        continue;
+                    };
+                    if inst.fade >= 16 {
+                        continue;
                     }
-                }
-                // Shadow casters use full detail, like models.
-                let full = body.lods[0].1;
-                let lit_by: Vec<usize> = match full {
-                    Some(_) if inst.flags.contains(InstanceFlags::CASTS_SHADOW) => shadow_lights
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, (_, pos, reach))| (center - *pos).length() <= *reach + radius)
-                        .map(|(i, _)| i)
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                if mesh.is_none() && lit_by.is_empty() {
+                    let center =
+                        inst.pos + inst.rot * (body.center.as_dvec3() * f64::from(inst.scale));
+                    let radius = f64::from(body.radius * inst.scale);
+                    // Culling first: a body is posed only if a pass draws it.
+                    let mut mesh = None;
+                    if !inst.flags.contains(InstanceFlags::SHADOW_ONLY) {
+                        let size = 2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
+                        if size >= 1.0 {
+                            // f32 is plenty for a pixel size.
+                            let level = select_lod(
+                                &body.lods,
+                                size as f32,
+                                self.lod_state.get(&inst.key).copied(),
+                            );
+                            seen.insert(inst.key, level);
+                            mesh = body.lods[level].1;
+                        }
+                    }
+                    // Shadow casters use full detail, like models.
+                    let full = body.lods[0].1;
+                    let lit_by: Vec<usize> = match full {
+                        Some(_) if inst.flags.contains(InstanceFlags::CASTS_SHADOW) => {
+                            shadow_lights
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, (_, pos, reach))| {
+                                    (center - *pos).length() <= *reach + radius
+                                })
+                                .map(|(i, _)| i)
+                                .collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    if mesh.is_none() && lit_by.is_empty() {
+                        continue;
+                    }
+                    // Posed after culling, in a band by distance (SPEC 7.9).
+                    let cached = self.pose_state.remove(&inst.key);
+                    let band =
+                        select_band((center - eye).length(), cached.as_ref().map(|c| c.band));
+                    let tick = sample_tick(band, frame.sample_tick, frame.whole_tick);
+                    posed += 1;
+                    let hold = Hold::of(inst.flags);
+                    let entry = match cached {
+                        Some(c)
+                            if c.tick == tick.to_bits()
+                                && c.skinned == skinned
+                                && c.hold == hold =>
+                        {
+                            reused += 1;
+                            PoseCache { band, ..c }
+                        }
+                        _ => {
+                            let joints = match pose(body, &self.anims, &skinned.anim, tick, hold) {
+                                Ok(j) => j,
+                                Err(e) => {
+                                    log::warn!("instance {:?}: {e}", inst.key);
+                                    posed -= 1;
+                                    continue;
+                                }
+                            };
+                            // The pose, for the shadow cache: a body that moves a limb redraws its shadows.
+                            let mut sig = Signature::default();
+                            for v in joints.iter().flat_map(|j| j.as_flattened()) {
+                                sig.add(u64::from(v.to_bits()));
+                            }
+                            PoseCache {
+                                band,
+                                tick: tick.to_bits(),
+                                skinned,
+                                hold,
+                                joints,
+                                signature: sig.value(),
+                            }
+                        }
+                    };
+                    let base =
+                        u32::try_from(self.joint_staging.len()).expect("joint count fits in u32");
+                    let pose_sig = entry.signature;
+                    self.joint_staging.extend_from_slice(&entry.joints);
+                    poses.insert(inst.key, entry);
+                    placed.insert(inst.key, *inst);
+                    let (offset, rot) = relative(inst, eye);
+                    let m =
+                        Mat4::from_scale_rotation_translation(Vec3::splat(inst.scale), rot, offset);
+                    self.staging.push(GpuInstance {
+                        rel_from_model: m.to_cols_array_2d(),
+                        params: [inst.flags.0, u32::from(inst.fade), base, 0],
+                    });
+                    let n =
+                        u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
+                    if let Some(full) = full {
+                        for i in lit_by {
+                            let light = &mut shadow_lights[i].0;
+                            light.skinned.push((
+                                n,
+                                full.first_index,
+                                full.index_count,
+                                full.base_vertex,
+                            ));
+                            let mut sig = Signature::default();
+                            sig.add(light.signature);
+                            sig.add(inst.key.0);
+                            sig.add(u64::from(skinned.body.0) | 1 << 63);
+                            for c in inst.pos.to_array().into_iter().chain(inst.rot.to_array()) {
+                                sig.add(c.to_bits());
+                            }
+                            sig.add(u64::from(inst.scale.to_bits()));
+                            sig.add(pose_sig);
+                            light.signature = sig.value();
+                        }
+                    }
+                    if let Some(mesh) = mesh {
+                        skin_draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
+                    }
                     continue;
                 }
-                // Posed after culling, in a band by distance (SPEC 7.9).
-                let cached = self.pose_state.remove(&inst.key);
-                let band = select_band((center - eye).length(), cached.as_ref().map(|c| c.band));
-                let tick = sample_tick(band, frame.sample_tick, frame.whole_tick);
-                posed += 1;
-                let hold = inst.flags.contains(InstanceFlags::HOLD);
-                let entry = match cached {
-                    Some(c)
-                        if c.tick == tick.to_bits() && c.skinned == skinned && c.hold == hold =>
-                    {
-                        reused += 1;
-                        PoseCache { band, ..c }
-                    }
-                    _ => {
-                        let joints = match pose(body, &self.anims, &skinned.anim, tick, hold) {
-                            Ok(j) => j,
-                            Err(e) => {
-                                log::warn!("instance {:?}: {e}", inst.key);
-                                posed -= 1;
-                                continue;
-                            }
-                        };
-                        // The pose, for the shadow cache: a body that moves a limb redraws its shadows.
-                        let mut sig = Signature::default();
-                        for v in joints.iter().flat_map(|j| j.as_flattened()) {
-                            sig.add(u64::from(v.to_bits()));
-                        }
-                        PoseCache {
-                            band,
-                            tick: tick.to_bits(),
-                            skinned,
-                            hold,
-                            joints,
-                            signature: sig.value(),
-                        }
-                    }
+                let Some(model) = self.models.get(index(inst.model.0)) else {
+                    log::warn!("instance {:?} has unknown model {:?}", inst.key, inst.model);
+                    continue;
                 };
-                let base =
-                    u32::try_from(self.joint_staging.len()).expect("joint count fits in u32");
-                let pose_sig = entry.signature;
-                self.joint_staging.extend_from_slice(&entry.joints);
-                poses.insert(inst.key, entry);
+                let center =
+                    inst.pos + inst.rot * (model.center.as_dvec3() * f64::from(inst.scale));
+                let radius = f64::from(model.radius * inst.scale);
                 let (offset, rot) = relative(inst, eye);
                 let m = Mat4::from_scale_rotation_translation(Vec3::splat(inst.scale), rot, offset);
-                self.staging.push(GpuInstance {
+                let gpu_instance = GpuInstance {
                     rel_from_model: m.to_cols_array_2d(),
-                    params: [inst.flags.0, u32::from(inst.fade), base, 0],
-                });
-                let n = u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
-                if let Some(full) = full {
-                    for i in lit_by {
-                        let light = &mut shadow_lights[i].0;
-                        light.skinned.push((
-                            n,
+                    params: [inst.flags.0, u32::from(inst.fade), 0, 0],
+                };
+                // Shadow casters use full detail, so cached shadows don't depend on the camera.
+                if inst.flags.contains(InstanceFlags::CASTS_SHADOW)
+                    && inst.fade < 16
+                    && let Some(full) = model.lods[0].1
+                {
+                    let mut n = None;
+                    for (light, pos, reach) in &mut shadow_lights {
+                        if (center - *pos).length() > *reach + radius {
+                            continue;
+                        }
+                        let i = *n.get_or_insert_with(|| {
+                            self.staging.push(gpu_instance);
+                            u32::try_from(self.staging.len() - 1)
+                                .expect("instance count fits in u32")
+                        });
+                        light.casters.push((
+                            i,
                             full.first_index,
                             full.index_count,
                             full.base_vertex,
@@ -873,82 +983,41 @@ impl Renderer {
                         let mut sig = Signature::default();
                         sig.add(light.signature);
                         sig.add(inst.key.0);
-                        sig.add(u64::from(skinned.body.0) | 1 << 63);
+                        sig.add(u64::from(inst.model.0));
                         for c in inst.pos.to_array().into_iter().chain(inst.rot.to_array()) {
                             sig.add(c.to_bits());
                         }
                         sig.add(u64::from(inst.scale.to_bits()));
-                        sig.add(pose_sig);
                         light.signature = sig.value();
                     }
                 }
-                if let Some(mesh) = mesh {
-                    skin_draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
+                if inst.flags.contains(InstanceFlags::SHADOW_ONLY) || inst.fade >= 16 {
+                    continue;
                 }
-                continue;
-            }
-            let Some(model) = self.models.get(index(inst.model.0)) else {
-                log::warn!("instance {:?} has unknown model {:?}", inst.key, inst.model);
-                continue;
-            };
-            let center = inst.pos + inst.rot * (model.center.as_dvec3() * f64::from(inst.scale));
-            let radius = f64::from(model.radius * inst.scale);
-            let (offset, rot) = relative(inst, eye);
-            let m = Mat4::from_scale_rotation_translation(Vec3::splat(inst.scale), rot, offset);
-            let gpu_instance = GpuInstance {
-                rel_from_model: m.to_cols_array_2d(),
-                params: [inst.flags.0, u32::from(inst.fade), 0, 0],
-            };
-            // Shadow casters use full detail, so cached shadows don't depend on the camera.
-            if inst.flags.contains(InstanceFlags::CASTS_SHADOW)
-                && inst.fade < 16
-                && let Some(full) = model.lods[0].1
-            {
-                let mut n = None;
-                for (light, pos, reach) in &mut shadow_lights {
-                    if (center - *pos).length() > *reach + radius {
-                        continue;
-                    }
-                    let i = *n.get_or_insert_with(|| {
-                        self.staging.push(gpu_instance);
-                        u32::try_from(self.staging.len() - 1).expect("instance count fits in u32")
-                    });
-                    light
-                        .casters
-                        .push((i, full.first_index, full.index_count, full.base_vertex));
-                    let mut sig = Signature::default();
-                    sig.add(light.signature);
-                    sig.add(inst.key.0);
-                    sig.add(u64::from(inst.model.0));
-                    for c in inst.pos.to_array().into_iter().chain(inst.rot.to_array()) {
-                        sig.add(c.to_bits());
-                    }
-                    sig.add(u64::from(inst.scale.to_bits()));
-                    light.signature = sig.value();
+                // Projected diameter of the bounding sphere in canvas pixels (SPEC 7.9).
+                let size = 2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
+                if size < 1.0 {
+                    continue;
                 }
+                // f32 is plenty for a pixel size.
+                let level = select_lod(
+                    &model.lods,
+                    size as f32,
+                    self.lod_state.get(&inst.key).copied(),
+                );
+                seen.insert(inst.key, level);
+                let Some(mesh) = model.lods[level].1 else {
+                    continue;
+                };
+                self.staging.push(gpu_instance);
+                let n = u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
+                draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
             }
-            if inst.flags.contains(InstanceFlags::SHADOW_ONLY) || inst.fade >= 16 {
-                continue;
+            if pass == 0 {
+                resolved = self.place_attached(&frame.attached, &placed, &poses);
             }
-            // Projected diameter of the bounding sphere in canvas pixels (SPEC 7.9).
-            let size = 2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
-            if size < 1.0 {
-                continue;
-            }
-            // f32 is plenty for a pixel size.
-            let level = select_lod(
-                &model.lods,
-                size as f32,
-                self.lod_state.get(&inst.key).copied(),
-            );
-            seen.insert(inst.key, level);
-            let Some(mesh) = model.lods[level].1 else {
-                continue;
-            };
-            self.staging.push(gpu_instance);
-            let n = u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
-            draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
         }
+        self.attach_state = resolved.iter().map(|i| (i.key, (i.pos, i.rot))).collect();
         // The viewmodel (SPEC 7.7): camera-space instances turned into
         // eye-relative world space by the true camera orientation, so the
         // same lights reach them; only the projection differs.
@@ -981,7 +1050,7 @@ impl Renderer {
                 let Some(mesh) = mesh else {
                     continue;
                 };
-                let hold = inst.flags.contains(InstanceFlags::HOLD);
+                let hold = Hold::of(inst.flags);
                 let joints = match pose(body, &self.anims, &skinned.anim, frame.sample_tick, hold) {
                     Ok(j) => j,
                     Err(e) => {
@@ -1440,6 +1509,46 @@ impl Renderer {
             .map(|c| (c.band, f64::from_bits(c.tick), c.joints.as_slice()))
     }
 
+    /// The bone-attached instances in `attached` whose bodies were posed
+    /// this frame (`placed`, `poses`), as plain world instances: each
+    /// follows its bone's posed transform (SPEC 5.15).
+    fn place_attached(
+        &self,
+        attached: &[oxel_core::Attached],
+        placed: &BTreeMap<EntityKey, oxel_core::Instance>,
+        poses: &BTreeMap<EntityKey, PoseCache>,
+    ) -> Vec<oxel_core::Instance> {
+        let mut out = Vec::with_capacity(attached.len());
+        for a in attached {
+            let (Some(parent), Some(pose)) = (placed.get(&a.parent), poses.get(&a.parent)) else {
+                continue;
+            };
+            let Some(body) = self.bodies.get(index(pose.skinned.body.0)) else {
+                continue;
+            };
+            let Some(bone) = body.bones.iter().position(|b| *b == a.bone) else {
+                log::warn!(
+                    "instance {:?}: body {:?} has no bone {:?}",
+                    a.instance.key,
+                    pose.skinned.body,
+                    a.bone
+                );
+                continue;
+            };
+            let (Some(joint), Some(bind)) = (pose.joints.get(bone), body.bind.get(bone)) else {
+                continue;
+            };
+            out.push(attach(parent, &bone_transform(joint, bind), &a.instance));
+        }
+        out
+    }
+
+    /// Where bone-attached instance `key` was drawn last frame, in the realm;
+    /// `None` if it wasn't placed (its body wasn't posed).
+    pub fn attached_placement(&self, key: EntityKey) -> Option<(DVec3, DQuat)> {
+        self.attach_state.get(&key).copied()
+    }
+
     /// Grows the instance and joint buffers to hold `instances` and `joints`,
     /// rebuilding the bind groups over them.
     fn ensure_capacity(&mut self, gpu: &Gpu, instances: u64, joints: u64) {
@@ -1483,13 +1592,14 @@ impl Renderer {
 }
 
 /// The local poses `table` (normally [`HOLD_POSE`]) gives the bones of
-/// `skeleton` it names, and the rest pose of every bone they hang from;
-/// bones the skeleton doesn't have are left out.
+/// `skeleton` it names, and if `steady` the rest pose of every bone they
+/// hang from; bones the skeleton doesn't have are left out.
 fn hold_pose(
     rig: &Rig,
     id: oxel_asset::SkeletonId,
     skeleton: &oxel_asset::SkeletonData,
     table: &[(&str, [f32; 3])],
+    steady: bool,
 ) -> Vec<(usize, BonePose)> {
     let tracks: Vec<oxel_asset::TrackData> = table
         .iter()
@@ -1520,10 +1630,10 @@ fn hold_pose(
             return Vec::new();
         }
     };
-    // The bones the held arm hangs from (pelvis, spine, clavicle) rest, so
-    // the gait's sway doesn't pull the hand off what it holds.
+    // Steady: the bones the held arm hangs from (pelvis, spine) rest, so
+    // the gait's sway doesn't move the hand in the body's frame.
     let mut held: BTreeMap<usize, BonePose> = BTreeMap::new();
-    for track in &anim.tracks {
+    for track in anim.tracks.iter().filter(|_| steady) {
         let mut parent = skeleton.bones.get(track.bone).and_then(|b| b.parent);
         while let Some(p) = parent {
             if let Some(rest) = pose.get(p) {
@@ -1540,25 +1650,166 @@ fn hold_pose(
     held.into_iter().collect()
 }
 
+/// A bone's posed transform in its body's space, from its palette joint and
+/// its bind transform.
+fn bone_transform(joint: &Joint, bind: &DMat4) -> DMat4 {
+    DMat4::from_cols_array_2d(&joint.map(|c| c.map(f64::from))) * *bind
+}
+
+/// `local` (a transform in the frame of a bone posed at `bone`, in the
+/// body's space) placed in the realm by the body instance `parent`.
+fn attach(
+    parent: &oxel_core::Instance,
+    bone: &DMat4,
+    local: &oxel_core::Instance,
+) -> oxel_core::Instance {
+    let (_, bone_rot, _) = bone.to_scale_rotation_translation();
+    let scale = f64::from(parent.scale);
+    let at = bone.transform_point3(local.pos);
+    oxel_core::Instance {
+        pos: parent.pos + parent.rot * (at * scale),
+        rot: (parent.rot * bone_rot * local.rot).normalize(),
+        scale: parent.scale * local.scale,
+        skinned: None,
+        ..*local
+    }
+}
+
 /// The joint palette `body` is drawn with when `state` is sampled at
-/// `tick`, holding a carried light (the hold pose over the animation) if `hold`.
+/// `tick`, holding a carried light (the hold pose over the animation) as
+/// `hold` says.
 fn pose(
     body: &GpuBody,
     anims: &[AnimData],
     state: &AnimState,
     tick: f64,
-    hold: bool,
+    hold: Hold,
 ) -> Result<Vec<Joint>, AnimError> {
     let mut local = oxel_anim::sample_state(&body.rig, anims, state, tick)?;
-    if hold {
-        for &(bone, held) in &body.hold {
-            if let Some(p) = local.get_mut(bone) {
-                *p = held;
-            }
+    let table: &[(usize, BonePose)] = match hold {
+        Hold::None => &[],
+        Hold::Arm => &body.hold,
+        Hold::Steady => &body.steady,
+    };
+    for &(bone, held) in table {
+        if let Some(p) = local.get_mut(bone) {
+            *p = held;
         }
     }
     let bones = oxel_anim::compose(&body.rig, &local)?;
     oxel_anim::palette(&bones, &body.inverse_bind)
+}
+
+/// One skinned body posed on the CPU exactly as the renderer draws it, to
+/// measure where an item attached to one of its bones is (SPEC 7.7). A game
+/// builds the [`oxel_core::HeldOffsets`] tables its carried light follows
+/// with it, through [`held_offsets`].
+pub struct HeldPoser {
+    body: GpuBody,
+    anims: Vec<AnimData>,
+}
+
+impl HeldPoser {
+    /// Prepares `body` of `assets` (its skeleton, rig and hold pose) and
+    /// keeps `assets`' animations to sample.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Format`] if `assets` has no such body or its skeleton
+    /// is missing.
+    pub fn new(assets: &AssetSet, body: oxel_asset::BodyId) -> Result<Self, RenderError> {
+        let (_, _, bodies) = pack_bodies(assets)?;
+        let found = usize::try_from(body.0)
+            .ok()
+            .and_then(|i| bodies.into_iter().nth(i))
+            .ok_or_else(|| RenderError::Format(format!("no body {body:?}")))?;
+        Ok(Self {
+            body: found,
+            anims: assets.anims.clone(),
+        })
+    }
+
+    /// Where an item attached to `bone` at `pos` and `rot` (in the bone's
+    /// frame, as in [`oxel_core::Attached`]) is when the body plays `state`
+    /// sampled at `tick` and holds as `flags` say (`HOLD`, `STEADY`): its
+    /// position and rotation in body axes from the feet, at scale 1.
+    ///
+    /// # Errors
+    ///
+    /// [`RenderError::Format`] if the body has no bone `bone` or `state`
+    /// names an animation that is missing or keys another skeleton.
+    pub fn place(
+        &self,
+        state: &AnimState,
+        tick: f64,
+        flags: InstanceFlags,
+        bone: &str,
+        pos: DVec3,
+        rot: DQuat,
+    ) -> Result<(DVec3, DQuat), RenderError> {
+        let body = &self.body;
+        let i = body
+            .bones
+            .iter()
+            .position(|b| b == bone)
+            .ok_or_else(|| RenderError::Format(format!("the body has no bone {bone:?}")))?;
+        let joints = pose(body, &self.anims, state, tick, Hold::of(flags))
+            .map_err(|e| RenderError::Format(e.to_string()))?;
+        let (joint, bind) = joints
+            .get(i)
+            .zip(body.bind.get(i))
+            .ok_or_else(|| RenderError::Format(format!("bone {bone:?} has no joint")))?;
+        let at = |pos, rot| oxel_core::Instance {
+            key: EntityKey(0),
+            model: oxel_asset::ModelId(0),
+            pos,
+            rot,
+            scale: 1.0,
+            flags: InstanceFlags::default(),
+            fade: 0,
+            skinned: None,
+        };
+        let placed = attach(
+            &at(DVec3::ZERO, DQuat::IDENTITY),
+            &bone_transform(joint, bind),
+            &at(pos, rot),
+        );
+        Ok((placed.pos, placed.rot))
+    }
+}
+
+/// The light offsets a carried light follows while `body` of `assets` plays
+/// `anim` (SPEC 7.7): where an item attached to `bone` at `pos` and `rot`
+/// (in the bone's frame) is, in body axes from the feet, at each whole tick
+/// of the clip from its time 0 up to its length, with the body drawn as a
+/// `HOLD` world body (the arm held, every other bone playing). It is the
+/// table [`oxel_core::HeldOffsets`] takes.
+///
+/// # Errors
+///
+/// [`RenderError::Format`] if `assets` has no such body, animation or bone.
+pub fn held_offsets(
+    assets: &AssetSet,
+    body: oxel_asset::BodyId,
+    anim: oxel_asset::AnimId,
+    bone: &str,
+    pos: DVec3,
+    rot: DQuat,
+) -> Result<Vec<DVec3>, RenderError> {
+    let poser = HeldPoser::new(assets, body)?;
+    let length = usize::try_from(anim.0)
+        .ok()
+        .and_then(|i| assets.anims.get(i))
+        .map(|a| a.length)
+        .ok_or_else(|| RenderError::Format(format!("no animation {anim:?}")))?;
+    let state = AnimState::new(oxel_core::Clip::new(anim, Tick(0)));
+    (0..length)
+        .map(|t| {
+            poser
+                .place(&state, f64::from(t), InstanceFlags::HOLD, bone, pos, rot)
+                .map(|(p, _)| p)
+        })
+        .collect()
 }
 
 #[expect(
@@ -2021,7 +2272,14 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
             _ => None,
         };
         let rig = Rig::new(body.skeleton, skeleton);
-        let hold = hold_pose(&rig, body.skeleton, skeleton, &HOLD_POSE);
+        let hold = hold_pose(&rig, body.skeleton, skeleton, &HOLD_POSE, false);
+        let steady = hold_pose(&rig, body.skeleton, skeleton, &HOLD_POSE, true);
+        let bind = body
+            .inverse_bind
+            .iter()
+            .map(|ib| DMat4::from_cols_array_2d(&ib.map(|c| c.map(f64::from))).inverse())
+            .collect();
+        let bones = skeleton.bones.iter().map(|b| b.name.clone()).collect();
         // The bounding sphere of the full-detail rest pose, centred on its box.
         let full = body.levels.first().map_or(&[][..], |l| &l.positions[..]);
         let (lo, hi) = full.iter().fold(
@@ -2045,6 +2303,9 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
             inverse_bind: body.inverse_bind.clone(),
             arms,
             hold,
+            steady,
+            bind,
+            bones,
         });
     }
     // wgpu rejects zero-sized buffers.
@@ -2330,7 +2591,8 @@ mod tests {
 
     /// The hold pose puts the right hand's grip (between the wrist and the
     /// knuckles) on the lamp's handle: the lamp hangs `LAMP_HANDLE` below
-    /// the grip at `Carry::eye`, with the arms placed at `Carry::arms`.
+    /// the grip at the demo's `Carry::eye`, with the arms placed at its
+    /// `Carry::arms`.
     #[test]
     fn hold_pose_grips_the_carried_lamp() {
         let set = woman_set();
@@ -2348,25 +2610,31 @@ mod tests {
         let at = |m: &DMat4| m.transform_point3(DVec3::ZERO);
         let grip = |table: &[(&str, [f32; 3])]| {
             let mut local = rig.rest();
-            for (b, p) in hold_pose(&rig, body.skeleton, skeleton, table) {
+            for (b, p) in hold_pose(&rig, body.skeleton, skeleton, table, true) {
                 local[b] = p;
             }
             let m = oxel_anim::compose(&rig, &local).expect("composes");
             (at(&m[hand]) + at(&m[knuckle])) / 2.0
         };
-        let carry = oxel_core::Carry::default();
-        let handle = carry.eye + DVec3::new(0.0, oxel_core::Carry::LAMP_HANDLE, 0.0);
-        let held = carry.arms + grip(&HOLD_POSE);
+        // The demo's carry offsets (`eye`, `arms`, `body` in
+        // games/demo/src/carry.rs), which the hold pose was made for.
+        let (eye, arms, body_light) = (
+            DVec3::new(0.18, -0.19, -0.51),
+            DVec3::new(0.03, -1.56, -0.04),
+            DVec3::new(0.149, 1.37, -0.467),
+        );
+        let handle = eye + DVec3::new(0.0, oxel_core::Carry::LAMP_HANDLE, 0.0);
+        let held = arms + grip(&HOLD_POSE);
         assert!(
             (held - handle).length() < 0.02,
             "grip {held:.3?}, handle {handle:.3?}"
         );
         // At rest the hand hangs far from it: the pose is what moves it.
-        let rest = carry.arms + grip(&[]);
+        let rest = arms + grip(&[]);
         assert!((rest - handle).length() > 0.3, "rest grip {rest:.3?}");
         // In third person the world body holds it with the same pose, so the
         // lamp hangs below the grip in the feet's frame.
-        let body_handle = carry.body + DVec3::new(0.0, oxel_core::Carry::LAMP_HANDLE, 0.0);
+        let body_handle = body_light + DVec3::new(0.0, oxel_core::Carry::LAMP_HANDLE, 0.0);
         let body_grip = grip(&HOLD_POSE);
         assert!(
             (body_grip - body_handle).length() < 0.02,

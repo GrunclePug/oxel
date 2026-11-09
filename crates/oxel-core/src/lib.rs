@@ -31,5 +31,6 @@ pub use input::{Action, InputError, InputFrame, InputScript, MAX_TICKS, Segment,
 pub use oxel_asset::rng::{self, Rng};
 pub use sim::{EntityKey, Sim, TICK_DT, TICK_HZ, Tick};
 pub use snapshot::{
-    CameraState, Carry, Environment, Fog, Instance, InstanceFlags, PointLight, Skinned, Snapshot,
+    Attached, CameraState, Carry, Environment, Fog, HeldOffsets, Instance, InstanceFlags,
+    PointLight, Skinned, Snapshot,
 };

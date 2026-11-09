@@ -110,7 +110,15 @@ fn prop(key: u64, model: ModelId, pos: DVec3, flags: InstanceFlags) -> Instance 
 /// `wall` metres ahead of the eye, a dim fixed light, and the carried
 /// lantern's light where [`Carry`] puts it if `carried`.
 fn scene(tick: u64, cam: CameraState, anim: AnimId, wall: f64, carried: bool) -> Snapshot {
-    let carry = Carry::default();
+    // The demo's first-person offsets (games/demo/src/carry.rs).
+    let carry = Carry {
+        eye: DVec3::new(0.18, -0.19, -0.51),
+        arms: DVec3::new(0.03, -1.56, -0.04),
+        body: DVec3::ZERO,
+        clips: &[],
+        in_hand: DVec3::ZERO,
+        in_hand_rot: DQuat::IDENTITY,
+    };
     let world = InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW;
     let mut lights = vec![PointLight {
         key: EntityKey(1),
@@ -147,7 +155,7 @@ fn scene(tick: u64, cam: CameraState, anim: AnimId, wall: f64, carried: bool) ->
                 pos: carry.arms,
                 rot: DQuat::IDENTITY,
                 scale: 1.0,
-                flags: InstanceFlags::ARMS | InstanceFlags::HOLD,
+                flags: InstanceFlags::ARMS | InstanceFlags::HOLD | InstanceFlags::STEADY,
                 fade: 0,
                 skinned: Some(Skinned {
                     body: WOMAN,
