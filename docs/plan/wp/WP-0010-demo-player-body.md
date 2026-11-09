@@ -23,6 +23,7 @@ The demo's player is the woman body, animated in third person with idle, walk, r
 - The old `games/demo/assets/anim/walk.ron` and `skeleton/figure.ron` belong to the box figure; the figure model and its skeleton and animation go once the player is the body (the box figure is no longer wanted).
 - The walker reports its gait (WP-0009); the demo picks the clip from it and crossfades on a change (`AnimState`, about 8 ticks). In third person the body is drawn skinned; in first person it is `SHADOW_ONLY`, as SPEC 5.13 says (arms in first person are step 7).
 - Goldens: the tour's walkthrough dump and screenshots change (the player is now the body), and a new third-person segment with Shift (sprint) and Ctrl (walk) belongs in the tour script. Rewrite them and look at every shot. `docs/demo.png` is tour frame 539 scaled 3x; regenerate it the same way.
+- Preview strips (WP-0011) frame the body by its rest pose, so a limb raised past it is cut off at the tile's top; judge such frames knowing that. The README's `oxel preview ... anim/<name>` example has no demo animation on a body yet: point it at one of the new animations.
 - The crawl gate: `make crawl-tour` measures pixel stability along the tour (SPEC 8.6 targets, `docs/stability.md`); the targets must still hold with the animated woman in frame.
 
 ## Deliverables
