@@ -63,7 +63,7 @@ oxel-demo play --record session.input.ron
 | `Ctrl` (held) | Walk |
 | `Shift` | Sprint while held; a tap keeps sprinting until you stop or run out of stamina |
 | Mouse | Look |
-| `C` | Switch between first and third person |
+| `V` | Switch between first and third person |
 | `Escape` | Release the pointer; press again to quit |
 | Click | Capture the pointer again |
 

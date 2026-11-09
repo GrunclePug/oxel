@@ -30,7 +30,7 @@ pub mod client {
         (Input::Key(KeyCode::ArrowLeft), Act::Left),
         (Input::Key(KeyCode::KeyD), Act::Right),
         (Input::Key(KeyCode::ArrowRight), Act::Right),
-        (Input::Key(KeyCode::KeyC), Act::Camera),
+        (Input::Key(KeyCode::KeyV), Act::Camera),
     ];
 }
 
