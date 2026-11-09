@@ -16,8 +16,12 @@ pub mod client {
 
     use crate::Act;
 
-    /// WASD or the arrow keys to walk, C to switch cameras.
+    /// WASD or the arrow keys to move, Shift to sprint, Ctrl to walk, C to switch cameras.
     pub const BINDINGS: &[(Input, Act)] = &[
+        (Input::Key(KeyCode::ShiftLeft), Act::Sprint),
+        (Input::Key(KeyCode::ShiftRight), Act::Sprint),
+        (Input::Key(KeyCode::ControlLeft), Act::Walk),
+        (Input::Key(KeyCode::ControlRight), Act::Walk),
         (Input::Key(KeyCode::KeyW), Act::Forward),
         (Input::Key(KeyCode::ArrowUp), Act::Forward),
         (Input::Key(KeyCode::KeyS), Act::Back),
@@ -41,7 +45,7 @@ use oxel_core::{
     EntityKey, Environment, Game, InputFrame, Instance, InstanceFlags, PointLight, SceneChunks,
     Sim, Snapshot, TICK_DT, flicker,
 };
-use oxel_physics::{Capsule, Physics, Stride, Walker};
+use oxel_physics::{Capsule, Gaits, Physics, Stride, Walker};
 use serde::{Deserialize, Serialize};
 
 /// The player's collision shape.
@@ -50,8 +54,6 @@ pub const BODY: Capsule = Capsule {
     height: 1.8,
 };
 
-/// Walking speed in m/s.
-const WALK_SPEED: f64 = 3.5;
 /// Look angle per mouse count, in radians.
 const LOOK_PER_COUNT: f64 = 0.002;
 /// How fast the body turns toward the walk in third person, in radians per second.
@@ -72,10 +74,22 @@ pub enum Act {
     Right,
     /// Switch between first and third person.
     Camera,
+    /// Sprint while held; a press keeps it on until movement stops.
+    Sprint,
+    /// Walk while held.
+    Walk,
 }
 
 impl Action for Act {
-    const ALL: &'static [Self] = &[Act::Forward, Act::Back, Act::Left, Act::Right, Act::Camera];
+    const ALL: &'static [Self] = &[
+        Act::Forward,
+        Act::Back,
+        Act::Left,
+        Act::Right,
+        Act::Camera,
+        Act::Sprint,
+        Act::Walk,
+    ];
 
     fn index(self) -> u32 {
         match self {
@@ -84,6 +98,8 @@ impl Action for Act {
             Act::Left => 2,
             Act::Right => 3,
             Act::Camera => 4,
+            Act::Sprint => 5,
+            Act::Walk => 6,
         }
     }
 }
@@ -228,7 +244,7 @@ impl Game for Demo {
         let [yaw, pitch, _] = scene.spawn.rot.map(|d| f64::from(d).to_radians());
         let feet = origin + scene.spawn.position();
         let (_, player) = sim.spawn((Player {
-            walker: Walker::new(BODY, feet, yaw, pitch),
+            walker: Walker::new(BODY, feet, yaw, pitch, Gaits::default().stamina),
             eye: feet,
         },));
         let mut demo = Self {
@@ -332,11 +348,16 @@ impl Demo {
             back: input.held(Act::Back),
             left: input.held(Act::Left),
             right: input.held(Act::Right),
+            sprint_pressed: input.pressed(Act::Sprint),
+            sprint_held: input.held(Act::Sprint),
+            walk_held: input.held(Act::Walk),
         };
-        self.camera =
-            player
-                .walker
-                .step(&mut self.physics, &stride, WALK_SPEED, TURN_SPEED * TICK_DT);
+        self.camera = player.walker.step(
+            &mut self.physics,
+            &stride,
+            &Gaits::default(),
+            TURN_SPEED * TICK_DT,
+        );
         player.eye = self.camera.pos;
         *sim.world
             .get::<&mut Player>(entity)
@@ -386,6 +407,29 @@ mod tests {
             .walker
             .body
             .feet
+    }
+
+    #[test]
+    fn sprint_and_walk_change_the_gait() {
+        use oxel_physics::Gait;
+        let set = Gaits::default();
+        for (held, gait, speed) in [
+            (&[Act::Forward][..], Gait::Run, set.run),
+            (&[Act::Forward, Act::Sprint], Gait::Sprint, set.sprint),
+            (&[Act::Forward, Act::Walk], Gait::Walk, set.walk),
+        ] {
+            let mut runner = SimRunner::<Demo>::new(0).expect("start");
+            let start = runner.game.player(&runner.sim).expect("player").walker;
+            let feet = walk(&mut runner, held, [0, 0], 30);
+            let walker = runner.game.player(&runner.sim).expect("player").walker;
+            assert_eq!(walker.gait, gait, "{held:?}");
+            assert!(
+                ((start.body.feet - feet).length() - speed / 2.0).abs() < 0.05,
+                "{held:?}: {feet}"
+            );
+            let spent = gait == Gait::Sprint;
+            assert_eq!(walker.stamina < start.stamina, spent, "{held:?}");
+        }
     }
 
     #[test]
