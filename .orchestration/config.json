@@ -91,6 +91,7 @@
     "make proto-body",
     "test -s",
     "make bodies",
+    "make anims",
     "make crawl-tour"
   ],
   "reviewer_commands": [
