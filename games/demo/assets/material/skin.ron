@@ -1,3 +1,5 @@
+// Skin, one flat colour until bodies get skin textures.
 Material(
-    texture: "skin",
+    color: "#b8876a",
+    roughness: 0.55,
 )

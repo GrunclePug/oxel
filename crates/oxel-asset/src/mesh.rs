@@ -10,13 +10,28 @@ pub const FLAG_EMISSIVE: u32 = 1 << 1;
 /// Surface flag: partly covered through a texel-space dither; the coverage
 /// (texels drawn out of 16) sits at [`DITHER_SHIFT`].
 pub const FLAG_DITHER: u32 = 1 << 2;
-/// Surface flag: the layer indexes the physically based material array
-/// ([`crate::pbr`]) instead of the palette textures. Only the look
-/// prototype's renderer reads it; texel coordinates then count material
-/// texels.
+/// Surface flag: the layer indexes the material map array ([`crate::pbr`])
+/// instead of the text textures; texel coordinates then count map texels.
 pub const FLAG_PBR: u32 = 1 << 3;
 /// Bit position of the dither coverage in the surface flags.
 pub const DITHER_SHIFT: u32 = 8;
+/// Bit position of a surface's roughness byte (`roughness * 255`, rounded)
+/// in the surface flags; 0 means the default, 0.6. Surfaces with maps take
+/// roughness from the map instead.
+pub const ROUGHNESS_SHIFT: u32 = 16;
+/// Bit position of a surface's metalness byte (`metallic * 255`, rounded).
+pub const METALLIC_SHIFT: u32 = 24;
+
+/// The surface flag bits for a roughness and metalness, each 0 to 1 (`None`
+/// for the defaults, 0.6 and 0). A roughness that rounds to byte 0 is stored
+/// as 1, since 0 means the default.
+pub fn surface_bits(roughness: Option<f32>, metallic: Option<f32>) -> u32 {
+    // In 0..=255 after the clamp.
+    let byte = |v: f32| libm::roundf(v.clamp(0.0, 1.0) * 255.0) as u32;
+    let r = roughness.map_or(0, |r| byte(r).max(1));
+    let m = metallic.map_or(0, byte);
+    (r << ROUGHNESS_SHIFT) | (m << METALLIC_SHIFT)
+}
 
 /// One mesh vertex. Positions are model-local metres.
 #[derive(Clone, Copy, Debug, PartialEq)]

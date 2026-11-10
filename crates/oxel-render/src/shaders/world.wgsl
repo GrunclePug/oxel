@@ -1,19 +1,33 @@
-// World pass (SPEC 7.6): point-sampled palette textures with texel-snapped
-// shading, toon point lights with shadows, texel-space dither, the fog factor,
-// and the debug outputs the crawl metric reads.
+// The world pass (SPEC 7.6, docs/look.md): physically based light on
+// material maps, text textures and flat colours, evaluated at texel centres
+// from each texel's own normal, roughness and metalness, with soft shadows.
+// Writes HDR direct light, the indirect light (for the composite's ambient
+// occlusion), the normal and texel distance, and the debug outputs the crawl
+// metric reads. skin.wgsl and world_skin.wgsl append to it.
 
 const NO_TEXTURE: u32 = 0xffffffffu;
 const MAX_LIGHTS: u32 = 8u;
 const LAYER_SIZE: f32 = 32.0;
 const MAX_LOD: u32 = 5u;
+// Matches MATERIAL_SIZE and MATERIAL_MIPS in oxel-asset's pbr.rs.
+const MATERIAL_SIZE: f32 = 512.0;
+const MATERIAL_MAX_LOD: u32 = 9u;
 const FLAG_STATIC: u32 = 1u;
 // Surface flags; match FLAG_* and DITHER_SHIFT in oxel-asset's mesh.rs.
 const SURFACE_CUTOUT: u32 = 1u;
 const SURFACE_EMISSIVE: u32 = 2u;
 const SURFACE_DITHER: u32 = 4u;
+const SURFACE_PBR: u32 = 8u;
 const DITHER_SHIFT: u32 = 8u;
+const ROUGHNESS_SHIFT: u32 = 16u;
+const METALLIC_SHIFT: u32 = 24u;
 // Matches SHADOW_SIZE in shadow.rs.
 const SHADOW_SIZE: f32 = 256.0;
+const PI: f32 = 3.14159265;
+// Roughness of surfaces without maps whose roughness byte is 0 (the default).
+const PLAIN_ROUGHNESS: f32 = 0.6;
+const SHADOW_TAPS: u32 = 16u;
+const BLOCKER_TAPS: u32 = 8u;
 
 // Matches `GpuLight` in renderer.rs.
 struct Light {
@@ -26,16 +40,18 @@ struct Light {
 // Matches `GpuFrame` in renderer.rs.
 struct Frame {
     clip_from_rel: mat4x4<f32>,
-    ambient: vec4<f32>,
-    // x: texel snapping on, y: mips on, z: toon bands (0 = smooth), w: light count.
+    // x: texel snapping on, y: mips on, z: unused, w: light count.
     settings: vec4<u32>,
-    // x: dither between bands, y: fog on.
-    settings2: vec4<u32>,
-    // x: fog start, y: fog end, z: fog steps.
-    fog: vec4<f32>,
-    // The shadow faces' view rotations, from shadow.rs's face_views.
     faces: array<mat4x4<f32>, 6>,
     lights: array<Light, 8>,
+}
+
+// Matches `GpuShade` in look.rs.
+struct Shade {
+    sky: vec4<f32>,
+    ground: vec4<f32>,
+    // x: bounce, y: emissive radiance, z: light size (m).
+    params: vec4<f32>,
 }
 
 // Matches `GpuInstance` in renderer.rs.
@@ -50,6 +66,9 @@ struct InstanceData {
 @group(0) @binding(2) var textures: texture_2d_array<f32>;
 @group(0) @binding(3) var point_repeat: sampler;
 @group(0) @binding(4) var shadow_maps: texture_2d_array<f32>;
+@group(0) @binding(6) var base_maps: texture_2d_array<f32>;
+@group(0) @binding(7) var surface_maps: texture_2d_array<f32>;
+@group(0) @binding(8) var<uniform> shade: Shade;
 
 struct VertexIn {
     @location(0) pos: vec3<f32>,
@@ -74,7 +93,6 @@ struct VertexOut {
     @location(7) @interpolate(flat) flags: u32,
     @location(8) @interpolate(flat) surface: u32,
     @location(9) @interpolate(flat) fade: u32,
-    // Extra `debug_mask` bits: 2 for the viewmodel (SPEC 7.1).
     @location(10) @interpolate(flat) mask: u32,
 }
 
@@ -99,23 +117,15 @@ fn vs_main(v: VertexIn, @builtin(instance_index) index: u32) -> VertexOut {
     return out;
 }
 
-// 4x4 ordered dither thresholds, (i + 0.5) / 16 in Bayer order.
+// 4x4 ordered thresholds, for cutout coverage and fades only (not shading).
 fn bayer(cell: vec2<i32>) -> f32 {
     var m = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);
     let i = u32(cell.x & 3) + 4u * u32(cell.y & 3);
     return (f32(m[i]) + 0.5) / 16.0;
 }
 
-// Quantizes `x` in [0, 1] to `steps` levels, dithering between the two nearest by `t`.
-fn dithered_step(x: f32, steps: f32, t: f32) -> f32 {
-    let scaled = x * steps;
-    let low = floor(scaled);
-    return (low + select(0.0, 1.0, scaled - low > t)) / steps;
-}
-
-// 1 where `p` (camera-relative, normal `n`) is lit by the light at `light`, 0 in shadow.
-fn shadow(slot: u32, light: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> f32 {
-    let d = p - light;
+// The distance stored in shadow slot `slot` along direction `d` from the light.
+fn stored_distance(slot: u32, d: vec3<f32>) -> f32 {
     let a = abs(d);
     var face = 0u;
     if a.x >= a.y && a.x >= a.z {
@@ -129,48 +139,158 @@ fn shadow(slot: u32, light: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let ndc = v.xy / -v.z;
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     let texel = clamp(vec2<i32>(floor(uv * SHADOW_SIZE)), vec2<i32>(0), vec2<i32>(i32(SHADOW_SIZE) - 1));
-    let stored = textureLoad(shadow_maps, texel, i32(slot * 6u + face), 0).r;
+    return textureLoad(shadow_maps, texel, i32(slot * 6u + face), 0).r;
+}
+
+// Tap `i` of `n` on a Vogel disk of radius 1: the same pattern everywhere,
+// so a texel's shadow depends on nothing but where it is.
+fn vogel(i: u32, n: u32) -> vec2<f32> {
+    let r = sqrt((f32(i) + 0.5) / f32(n));
+    let a = f32(i) * 2.39996323;
+    return vec2<f32>(cos(a), sin(a)) * r;
+}
+
+// How far the receiver plane (through `p`, normal `n`) is from the light at
+// `light` along direction `dir`, or `fallback` where the plane is edge-on.
+fn plane_distance(light: vec3<f32>, p: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, fallback: f32) -> f32 {
+    let along = dot(dir, n);
+    if along > -0.05 {
+        return fallback;
+    }
+    return dot(p - light, n) / along;
+}
+
+// The fraction of the light at `light` (shadow slot `slot`) that reaches
+// `p`: a blocker search sizes the penumbra (PCSS) from the emitter's size,
+// then a filter of fixed taps in direction space, each tap on its own cube
+// face, so face seams don't show.
+fn soft_shadow(slot: u32, light: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let d = p - light;
     let dist = length(d);
-    // A texel spans about 2 dist / SHADOW_SIZE; allow one and a half, more
-    // where the light grazes the surface and a texel stretches along it.
-    let facing = max(dot(-d / max(dist, 1e-6), n), 0.15);
+    let dir = d / max(dist, 1e-6);
+    let facing = max(dot(-dir, n), 0.15);
     let bias = 0.02 + dist * 3.0 / SHADOW_SIZE / facing;
-    return select(0.0, 1.0, dist <= stored + bias);
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.y) > 0.9);
+    let t = normalize(cross(up, dir));
+    let b = cross(dir, t);
+    // A shadow texel spans about 2 / SHADOW_SIZE radians at a face's centre.
+    let texel_angle = 2.0 / SHADOW_SIZE;
+    let size = shade.params.z;
+    let search = clamp(size * 4.0 / max(dist, 0.05), texel_angle * 1.5, 0.3);
+    var blockers = 0.0;
+    var blocker_sum = 0.0;
+    for (var i = 0u; i < BLOCKER_TAPS; i++) {
+        let o = vogel(i, BLOCKER_TAPS) * search;
+        let dd = normalize(dir + t * o.x + b * o.y);
+        let r = plane_distance(light, p, n, dd, dist);
+        let s = stored_distance(slot, dd);
+        if s + bias < r {
+            blockers += 1.0;
+            blocker_sum += s;
+        }
+    }
+    if blockers == 0.0 {
+        return 1.0;
+    }
+    let blocker = blocker_sum / blockers;
+    // The penumbra's width at the receiver, as an angle seen from the light.
+    let penumbra = size * (dist - blocker) / max(blocker, 0.05) / max(dist, 0.05);
+    let radius = clamp(penumbra, texel_angle, search);
+    var lit = 0.0;
+    for (var i = 0u; i < SHADOW_TAPS; i++) {
+        let o = vogel(i, SHADOW_TAPS) * radius;
+        let dd = normalize(dir + t * o.x + b * o.y);
+        let r = plane_distance(light, p, n, dd, dist);
+        if r <= stored_distance(slot, dd) + bias {
+            lit += 1.0;
+        }
+    }
+    return lit / f32(SHADOW_TAPS);
+}
+
+fn ggx(nh: f32, a2: f32) -> f32 {
+    let k = nh * nh * (a2 - 1.0) + 1.0;
+    return a2 / (PI * k * k);
+}
+
+// Height-correlated Smith visibility (G / (4 nl nv)).
+fn smith(nv: f32, nl: f32, a2: f32) -> f32 {
+    let v = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+    let l = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+    return 0.5 / max(v + l, 1e-5);
+}
+
+fn fresnel(f0: vec3<f32>, vh: f32) -> vec3<f32> {
+    let k = pow(1.0 - clamp(vh, 0.0, 1.0), 5.0);
+    return f0 + (vec3<f32>(1.0) - f0) * k;
+}
+
+// A light's falloff: inverse square, windowed to zero at `radius`.
+fn falloff(dist: f32, radius: f32) -> f32 {
+    let x = dist / radius;
+    let w = clamp(1.0 - x * x * x * x, 0.0, 1.0);
+    // Softened within about 20 cm: an emitter, not a point.
+    return w * w / (dist * dist + 0.04);
 }
 
 struct FragmentOut {
-    // rgb: lit colour; a: fog amount.
+    // rgb: direct light and emission.
     @location(0) lit: vec4<f32>,
     @location(1) dist: f32,
     @location(2) mask: u32,
+    // rgb: indirect light, before ambient occlusion from the screen.
+    @location(3) ambient: vec4<f32>,
+    // xyz: geometric normal; w: distance of the shaded point (the texel's centre).
+    @location(4) normal: vec4<f32>,
 }
 
 @fragment
 fn fs_main(in: VertexOut) -> FragmentOut {
-    // Derivatives first, in uniform control flow. Fine derivatives, so every
-    // driver computes them the same way.
+    // Derivatives first, in uniform control flow.
     let duv_dx = dpdxFine(in.uv);
     let duv_dy = dpdyFine(in.uv);
 
+    let geo_n = normalize(in.normal);
     var albedo = in.color;
+    var n = geo_n;
+    let rough_byte = (in.surface >> ROUGHNESS_SHIFT) & 255u;
+    var roughness = select(PLAIN_ROUGHNESS, f32(rough_byte) / 255.0, rough_byte != 0u);
+    var metallic = f32(in.surface >> METALLIC_SHIFT) / 255.0;
+    var map_ao = 1.0;
     var p = in.rel_pos;
-    // The texel this pixel shows, for texel-space dither; untextured surfaces dither at 0.5.
-    var threshold = 0.5;
     if in.layer != NO_TEXTURE {
+        let pbr = (in.surface & SURFACE_PBR) != 0u;
         var lod = 0u;
         if frame.settings.y != 0u {
             let rho = max(length(duv_dx), length(duv_dy));
-            lod = min(u32(max(floor(log2(max(rho, 1e-6)) + 0.5), 0.0)), MAX_LOD);
+            let max_lod = select(MAX_LOD, MATERIAL_MAX_LOD, pbr);
+            lod = min(u32(max(floor(log2(max(rho, 1e-6)) + 0.5), 0.0)), max_lod);
         }
-        // The centre of the texel (at that mip) this pixel shows. Layers hold
-        // their texture tiled, so layer texels are texture texels at every mip.
+        // The centre of the texel (at that mip) this pixel shows.
         let cell = f32(1u << lod);
         let texel_cell = floor(in.uv / cell);
         let center = (texel_cell + 0.5) * cell;
-        let texel = textureSampleLevel(textures, point_repeat, center / LAYER_SIZE, in.layer, f32(lod));
-        threshold = bayer(vec2<i32>(texel_cell));
-        if (in.surface & SURFACE_CUTOUT) != 0u && texel.a < 0.5 {
-            discard;
+        let threshold = bayer(vec2<i32>(texel_cell));
+        if pbr {
+            let uv = center / MATERIAL_SIZE;
+            let base = textureSampleLevel(base_maps, point_repeat, uv, in.layer, f32(lod));
+            let surf = textureSampleLevel(surface_maps, point_repeat, uv, in.layer, f32(lod));
+            albedo *= base.rgb;
+            map_ao = base.a;
+            roughness = surf.b;
+            metallic = surf.a;
+            // OpenGL tangent space: +x along u, +y up the image (against v).
+            let xy = surf.rg * 2.0 - 1.0;
+            let z = sqrt(max(1.0 - dot(xy, xy), 0.0));
+            let t = normalize(in.tangent);
+            let b = normalize(in.bitangent);
+            n = normalize(t * xy.x - b * xy.y + geo_n * z);
+        } else {
+            let texel = textureSampleLevel(textures, point_repeat, center / LAYER_SIZE, in.layer, f32(lod));
+            if (in.surface & SURFACE_CUTOUT) != 0u && texel.a < 0.5 {
+                discard;
+            }
+            albedo *= texel.rgb;
         }
         if (in.surface & SURFACE_DITHER) != 0u {
             let coverage = f32((in.surface >> DITHER_SHIFT) & 15u) / 16.0;
@@ -178,11 +298,9 @@ fn fs_main(in: VertexOut) -> FragmentOut {
                 discard;
             }
         }
-        // Instance fade: drawn on (16 - fade) of 16 texels.
         if in.fade > 0u && threshold >= f32(16u - min(in.fade, 16u)) / 16.0 {
             discard;
         }
-        albedo *= texel.rgb;
         if frame.settings.x != 0u {
             // Light the texel's centre, so lighting is constant across each texel.
             let d = center - in.uv;
@@ -190,44 +308,55 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         }
     }
 
-    let n = normalize(in.normal);
-    var light = frame.ambient.rgb;
-    let bands = f32(frame.settings.z);
+    let v = normalize(-p);
+    let nv = max(dot(n, v), 1e-4);
+    let r = clamp(roughness, 0.03, 1.0);
+    let a2 = r * r * r * r;
+    let diffuse_color = albedo * (1.0 - metallic);
+    let f0 = mix(vec3<f32>(0.04), albedo, metallic);
+
+    var direct = vec3<f32>(0.0);
+    var bounce = vec3<f32>(0.0);
     for (var i = 0u; i < min(frame.settings.w, MAX_LIGHTS); i++) {
         let l = frame.lights[i];
         let to_light = l.pos_radius.xyz - p;
         let dist = length(to_light);
-        let r = l.pos_radius.w;
-        let fall = clamp(1.0 - (dist / r) * (dist / r), 0.0, 1.0);
-        var amount = fall * fall * max(dot(n, to_light / max(dist, 1e-6)), 0.0);
-        if l.color.w >= 0.0 && amount > 0.0 {
-            amount *= shadow(u32(l.color.w), l.pos_radius.xyz, p, n);
+        let ld = to_light / max(dist, 1e-6);
+        let e = l.color.rgb * falloff(dist, l.pos_radius.w);
+        // Unshadowed, wrapped light from the surroundings the light reaches.
+        bounce += e * (0.5 + 0.5 * dot(geo_n, ld)) * shade.params.x;
+        let nl = dot(n, ld);
+        // Back-facing to the face itself: no direct light, whatever the map says.
+        if nl <= 0.0 || dot(geo_n, ld) <= -0.05 {
+            continue;
         }
-        // Round to the nearest of `bands` lit levels (k / bands, k = 1..bands) or
-        // unlit, optionally dithering between the two nearest per texel.
-        if bands > 0.0 {
-            if frame.settings2.x != 0u {
-                amount = dithered_step(amount, bands, threshold);
-            } else {
-                amount = round(amount * bands) / bands;
-            }
+        var vis = 1.0;
+        if l.color.w >= 0.0 {
+            vis = soft_shadow(u32(l.color.w), l.pos_radius.xyz, p, geo_n);
         }
-        light += l.color.rgb * amount;
+        if vis <= 0.0 {
+            continue;
+        }
+        let h = normalize(ld + v);
+        let f = fresnel(f0, dot(v, h));
+        let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, nl, a2);
+        let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
+        direct += (kd + spec) * e * nl * vis;
     }
+    let hemi = mix(shade.ground.rgb, shade.sky.rgb, n.y * 0.5 + 0.5);
+    // Indirect specular from a dull environment: metals don't go black.
+    let env_spec = f0 * (1.0 - r * 0.7);
+    var indirect = (hemi + bounce) * (diffuse_color + env_spec) * map_ao;
     if (in.surface & SURFACE_EMISSIVE) != 0u {
-        light = vec3<f32>(1.0);
-    }
-
-    var fog = 0.0;
-    if frame.settings2.y != 0u {
-        let span = max(frame.fog.y - frame.fog.x, 1e-6);
-        let amount = clamp((length(p) - frame.fog.x) / span, 0.0, 1.0);
-        fog = dithered_step(amount, max(frame.fog.z, 1.0), threshold);
+        direct = albedo * shade.params.y;
+        indirect = vec3<f32>(0.0);
     }
 
     var out: FragmentOut;
-    out.lit = vec4<f32>(albedo * light, fog);
+    out.lit = vec4<f32>(direct, 1.0);
     out.dist = length(in.rel_pos);
     out.mask = (in.flags & FLAG_STATIC) | in.mask;
+    out.ambient = vec4<f32>(indirect, 1.0);
+    out.normal = vec4<f32>(geo_n, length(p));
     return out;
 }

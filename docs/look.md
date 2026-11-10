@@ -2,14 +2,18 @@
 
 A prototype of Oxel drawn as high-quality 3D in a pixel-art style: full colour, physically based
 light, scanned or procedural material maps, soft shadows, ambient occlusion and height fog, at
-384x216 on the anchored canvas (SPEC 8.3). It is a gate. Nothing is built on it, and SPEC.md does not
-change, until it is approved.
+384x216 on the anchored canvas (SPEC 8.3).
 
-It runs beside the current path. `RenderConfig::look` is `None` everywhere except the prototype, so
-every existing golden and test renders as before.
+**Adopted (2026-11-09).** The gate passed with the scanned set (the left panel of each sheet), and
+WP-0021 made this the only renderer path: world, skinned bodies, viewmodel and previews (SPEC 7.6 to
+7.8, 9.3, decision 10). The palette path ("retro" in the sheets and tables below) is removed, so
+`oxel look` now renders only the scanned and procedural sets; the sheets and numbers below are the
+record of the gate. The world shader is now `shaders/world.wgsl` (and `world_skin.wgsl`), and the
+composite `shaders/composite.wgsl`. `RenderConfig::look` is a `Look`, which each game sets; the
+demo's scanned materials live in `games/demo/assets/material/` with their `SOURCES.txt`.
 
 ```
-make look        # every view in both sets and the retro path, the slow-turn crawl, frame times, two runs compared
+make look        # every view in both sets, the slow-turn crawl, frame times, two runs compared
 make look-bake   # rebake the procedural set in Blender (byte-identical on rerun)
 make look-maps   # rebuild the scanned set from target/look-src (fetched by tools/look/fetch_scanned.py)
 ```

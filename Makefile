@@ -57,20 +57,22 @@ profile: sweep
 	target/release/$(APP) headless --script games/demo/tests/scripts/tour.input.ron --profile --display 2560x1440 --out target/profile
 	cat target/profile/profile.txt
 
-# The look prototype (prototypes/look): every view in both material sets and the retro path on
-# lavapipe, with the slow-turn crawl and frame times, then a second render that must match byte for byte.
+# The look prototype (prototypes/look): every view in both material sets on lavapipe, with the
+# slow-turn crawl and frame times, then a second render that must match byte for byte.
 look: sweep
 	$(CARGO) build --release -p oxel-tool
 	target/release/$(TOOL) look --adapter software --crawl --times --sheets docs/look --out target/look
 	target/release/$(TOOL) look --adapter software --out target/look-again
-	@for f in target/look/*-scanned.png target/look/*-procedural.png target/look/*-retro.png; do \
+	@for f in target/look/*-scanned.png target/look/*-procedural.png; do \
 		cmp "$$f" "target/look-again/$$(basename "$$f")" || exit 1; \
 	done; echo "look: two runs rendered identical PNGs"
 	cat target/look/report.txt
 
-# Convert the fetched scanned sources (tools/look/fetch_scanned.py into target/look-src) to the committed maps.
+# Convert the fetched scanned sources (tools/look/fetch_scanned.py into target/look-src) to the
+# committed maps: the prototype's and the demo's (games/demo/assets/material/SOURCES.txt).
 look-maps: sweep
 	$(CARGO) run --release -p oxel-tool -- look-maps --src target/look-src --out prototypes/look/materials/scanned
+	$(CARGO) run --release -p oxel-tool -- look-maps --src target/look-src --out games/demo/assets/material
 
 # Bake the procedural material set with Blender; deterministic, so a rerun leaves the files unchanged.
 look-bake:

@@ -1,6 +1,6 @@
 //! Runner for Oxel games: shared command line, headless and windowed modes.
 //!
-//! A game's `main` is one call: `oxel_app::run::<MyGame>(&Client { name, version, assets, bindings })`.
+//! A game's `main` is one call: `oxel_app::run::<MyGame>(&Client { name, version, assets, look, bindings })`.
 
 mod bindings;
 mod cli;
@@ -21,6 +21,7 @@ use oxel_core::{Action, Game, InputScript};
 pub use bindings::{Input, InputState, KeyCode, MouseButton, RELEASE_KEY};
 pub use cli::{Cli, Command, HeadlessArgs, PlayArgs, ReplayArgs, Resolution};
 pub use clock::{Clock, Due, MAX_TICKS_PER_FRAME};
+pub use oxel_render::{Look, LookFog, Tonemap};
 pub use profile::Profile;
 pub use session::Session;
 
@@ -33,6 +34,8 @@ pub struct Client<A: Action + 'static> {
     pub version: &'static str,
     /// Meshes and textures for the renderer.
     pub assets: fn() -> AssetSet,
+    /// How the renderer draws the game: exposure, tone map, shadows, fog.
+    pub look: Look,
     /// Which inputs hold which actions in `play`. [`RELEASE_KEY`] is the runner's own.
     pub bindings: &'static [(Input, A)],
 }

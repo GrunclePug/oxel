@@ -92,14 +92,17 @@ pub fn read_assets(root: &Path) -> Result<Assets, String> {
     Ok((texts, binaries))
 }
 
-/// Whether an asset path is a binary file: a body's glTF mesh.
+/// Whether an asset path is a binary file: a body's glTF mesh or a
+/// material's map PNG.
 fn is_binary(rel: &str) -> bool {
-    rel.starts_with("body/") && rel.ends_with(".glb")
+    (rel.starts_with("body/") && rel.ends_with(".glb"))
+        || (rel.starts_with("material/") && rel.ends_with(".png"))
 }
 
-/// Whether a directory entry is an editor or system file to ignore.
+/// Whether a directory entry is an editor or system file to ignore, or a
+/// plain-text note such as a map set's `SOURCES.txt` licence record.
 fn ignored(name: &str) -> bool {
-    name.starts_with('.') || name.ends_with('~') || name.ends_with(".swp")
+    name.starts_with('.') || name.ends_with('~') || name.ends_with(".swp") || name.ends_with(".txt")
 }
 
 /// Every `<kind>/<name>.ron` under `root`, sorted, with its path on disk.

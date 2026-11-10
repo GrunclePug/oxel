@@ -91,6 +91,73 @@ impl MaterialMaps {
         }
     }
 
+    /// Reads a map set from its two committed PNGs (SPEC 9.3): `base` holds
+    /// sRGB albedo with ambient occlusion in alpha, `surface` the normal's x
+    /// and y, roughness and metalness. Both are 8-bit RGBA, square, the same
+    /// size, and a power of two from 1 to [`MATERIAL_SIZE`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a message naming the map (`"base"` or `"surface"`) and what's wrong.
+    pub fn from_png(
+        name: &str,
+        base: &[u8],
+        surface: &[u8],
+    ) -> Result<Self, (&'static str, String)> {
+        let (bw, bh, b) = decode_rgba(base).map_err(|e| ("base", e))?;
+        let (sw, sh, s) = decode_rgba(surface).map_err(|e| ("surface", e))?;
+        for (map, w, h) in [("base", bw, bh), ("surface", sw, sh)] {
+            if w != h || !w.is_power_of_two() || w > MATERIAL_SIZE {
+                return Err((
+                    map,
+                    format!(
+                        "{w}x{h}: maps must be square, a power of two from 1 to {MATERIAL_SIZE}"
+                    ),
+                ));
+            }
+        }
+        if (bw, bh) != (sw, sh) {
+            return Err((
+                "surface",
+                format!("{sw}x{sh}: the base map is {bw}x{bh}; both must be the same size"),
+            ));
+        }
+        let mut m = Self {
+            name: name.into(),
+            size: bw,
+            albedo: Vec::new(),
+            normal: Vec::new(),
+            roughness: Vec::new(),
+            metallic: Vec::new(),
+            ao: Vec::new(),
+        };
+        for (b, s) in b.as_chunks::<4>().0.iter().zip(s.as_chunks::<4>().0) {
+            m.albedo.push([b[0], b[1], b[2]]);
+            m.ao.push(b[3]);
+            let x = f64::from(s[0]) / 127.5 - 1.0;
+            let y = f64::from(s[1]) / 127.5 - 1.0;
+            let z = libm::sqrt((1.0 - x * x - y * y).max(0.0));
+            m.normal.push([s[0], s[1], byte(z * 0.5 + 0.5)]);
+            m.roughness.push(s[2]);
+            m.metallic.push(s[3]);
+        }
+        Ok(m)
+    }
+
+    /// The mean albedo in linear light, for surfaces that show the material
+    /// as one colour (skinned bodies).
+    pub fn mean_linear(&self) -> [f32; 3] {
+        let mut sum = [0.0f64; 3];
+        for a in &self.albedo {
+            for (s, &c) in sum.iter_mut().zip(a) {
+                *s += crate::texture::srgb_to_linear(c);
+            }
+        }
+        let n = self.albedo.len().max(1) as f64;
+        // Narrowing to the vertex colour's precision.
+        sum.map(|s| (s / n) as f32)
+    }
+
     /// Checks the size and every map's texel count.
     ///
     /// # Errors
@@ -120,6 +187,27 @@ impl MaterialMaps {
         }
         Ok(())
     }
+}
+
+/// Decodes an 8-bit RGBA PNG to its width, height and bytes.
+fn decode_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().map_err(|e| format!("not a PNG: {e}"))?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or("the image is too large")?;
+    let mut buf = vec![0; size];
+    let info = reader
+        .next_frame(&mut buf)
+        .map_err(|e| format!("not a PNG: {e}"))?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return Err(format!(
+            "want 8-bit RGBA, found {:?} {:?}",
+            info.color_type, info.bit_depth
+        ));
+    }
+    buf.truncate(info.buffer_size());
+    Ok((info.width, info.height, buf))
 }
 
 /// All materials as two arrays, per layer and mip level, RGBA8 bytes.

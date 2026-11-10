@@ -46,7 +46,7 @@ const STAGES: [Stage; 9] = [
     Stage {
         name: "gpu composite",
         budget_ms: None,
-        note: "palette and fog; budgeted with present",
+        note: "ambient occlusion, fog, tone map; budgeted with present",
     },
     Stage {
         name: "gpu present",

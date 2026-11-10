@@ -11,10 +11,10 @@ pub mod assets {
 
 pub mod carry;
 
-/// The windowed client's key bindings. The runner keeps Escape for releasing the pointer.
+/// The client's key bindings and look. The runner keeps Escape for releasing the pointer.
 #[cfg(feature = "client")]
 pub mod client {
-    use oxel_app::{Input, KeyCode};
+    use oxel_app::{Input, KeyCode, Look};
 
     use crate::Act;
 
@@ -34,6 +34,17 @@ pub mod client {
         (Input::Key(KeyCode::ArrowRight), Act::Right),
         (Input::Key(KeyCode::KeyV), Act::Camera),
     ];
+
+    /// The gallery's look: its lamps are given in the scene at a sixth of
+    /// their physical intensity, so the exposure is 6, and emissive glass
+    /// glows at its colour times that.
+    pub fn look() -> Look {
+        Look {
+            exposure: 6.0,
+            emissive: 1.0,
+            ..Look::default()
+        }
+    }
 }
 
 use std::sync::LazyLock;

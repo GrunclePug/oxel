@@ -236,9 +236,10 @@ pub fn run_path(
     let (assets, scene) = hall();
     // The display metric needs every frame presented; sheets only need a few.
     let scale = args.display_metric.unwrap_or(args.scale);
+    let canvas = RenderConfig::default();
     let display = (args.sheets || args.display_metric.is_some()).then_some(DisplayConfig {
-        width: 320 * scale,
-        height: 180 * scale,
+        width: canvas.width * scale,
+        height: canvas.height * scale,
         sharp: args.sharp,
     });
     let config = RenderConfig {

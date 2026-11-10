@@ -67,6 +67,8 @@ fn shadows_fall_behind_casters_on_every_axis() {
         let target = axis * 2.95;
         let mut config = RenderConfig::default();
         config.stabilizer.enabled = false;
+        // No bounced light, so the shadow holds only the dim ambient.
+        config.look.bounce = 0.0;
         let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
         let snapshot = Snapshot {
             camera: look(axis * 0.6 + side * 1.4 + up * 0.3, target),
@@ -79,8 +81,7 @@ fn shadows_fall_behind_casters_on_every_axis() {
                 shadows: true,
             }],
             environment: Environment {
-                ambient: [0.05, 0.05, 0.05],
-                bands: 0,
+                ambient: [0.01, 0.01, 0.01],
                 ..Default::default()
             },
             ..Default::default()
@@ -90,7 +91,7 @@ fn shadows_fall_behind_casters_on_every_axis() {
         let image = renderer.capture_canvas(&gpu).expect("capture");
         let pixel = |p: DVec3| {
             let c = info.projection.world_to_canvas(p).expect("in front");
-            // Projections land inside the 320x180 canvas.
+            // Projections land inside the canvas.
             image.get(c.x as u32, c.y as u32)
         };
         let shadowed = brightness(pixel(target));
@@ -134,7 +135,6 @@ fn floor_scene(light_height: f64, shadows: bool) -> (AssetSet, Snapshot) {
         }],
         environment: Environment {
             ambient: [0.0, 0.0, 0.0],
-            bands: 4,
             ..Default::default()
         },
         ..Default::default()
@@ -156,8 +156,9 @@ fn a_lone_floor_has_no_self_shadow_even_under_a_low_light() {
             renderer.render(&gpu, &snapshot, &snapshot, 1.0);
             images.push(renderer.capture_canvas(&gpu).expect("capture"));
         }
-        let darker = (0..320u32)
-            .flat_map(|x| (0..180u32).map(move |y| (x, y)))
+        let (w, h) = (images[0].width, images[0].height);
+        let darker = (0..w)
+            .flat_map(|x| (0..h).map(move |y| (x, y)))
             .filter(|&(x, y)| brightness(images[1].get(x, y)) < brightness(images[0].get(x, y)))
             .count();
         assert_eq!(darker, 0, "light at {height} m: {darker} pixels of acne");
@@ -229,7 +230,6 @@ fn corridor(order: &[u32]) -> (AssetSet, Snapshot) {
         lights,
         environment: Environment {
             ambient: [0.05, 0.05, 0.05],
-            bands: 4,
             ..Default::default()
         },
         ..Default::default()
@@ -306,7 +306,6 @@ fn twelve(order: &[u32]) -> (AssetSet, Snapshot) {
         lights,
         environment: Environment {
             ambient: [0.05, 0.05, 0.05],
-            bands: 4,
             ..Default::default()
         },
         ..Default::default()

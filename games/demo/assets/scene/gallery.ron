@@ -1,13 +1,12 @@
-// The demo gallery: a 12 x 16 m slate hall, 3 m high, split by a wall with a
+// The demo gallery: a 12 x 16 m stone hall, 3 m high, split by a wall with a
 // 3 m doorway. Two lamps stand on a low dais at the far end; the player starts
-// at the near end, facing it (-z).
+// at the near end, facing it (-z). The demo draws it at an exposure of 6
+// (`client::look` in games/demo/src/lib.rs), so the ambient and fog are dim.
 Scene(
     chunk: (0, 0, 0),
-    palette: "demo",
     environment: (
-        ambient: ("#5a6478", 1.6),
-        fog: Some((color: "#141a24", start: 9.0, end: 30.0, steps: 8)),
-        bands: 4,
+        ambient: ("#5a6478", 0.03),
+        fog: Some((color: "#0a0d12", start: 2.0, end: 40.0)),
     ),
     spawn: (pos: (10.0, 0.0, 18.5)),
     brushes: [
