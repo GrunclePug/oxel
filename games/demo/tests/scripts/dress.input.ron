@@ -1,0 +1,20 @@
+// Changing clothes in third person: she takes off her dress (Chest), then
+// her boots (Feet), takes the staff in her left hand (Staff), walks, runs
+// and sprints that way, then puts the dress and boots back on and the staff
+// away, and stands.
+InputScript(
+    seed: 0,
+    ticks: 600,
+    segments: [
+        (from: 10, to: 10, press: [Camera]),
+        (from: 60, to: 60, press: [Chest]),
+        (from: 120, to: 120, press: [Feet]),
+        (from: 180, to: 180, press: [Staff]),
+        (from: 240, to: 299, hold: [Forward, Walk]),
+        (from: 300, to: 359, hold: [Forward]),
+        (from: 360, to: 419, hold: [Forward, Sprint]),
+        (from: 480, to: 480, press: [Chest]),
+        (from: 500, to: 500, press: [Feet]),
+        (from: 520, to: 520, press: [Staff]),
+    ],
+)

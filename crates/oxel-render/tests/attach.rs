@@ -83,6 +83,7 @@ fn woman(pos: DVec3, facing: f64, anim: AnimId, flags: InstanceFlags) -> Instanc
         skinned: Some(Skinned {
             body: WOMAN,
             anim: AnimState::new(Clip::new(anim, Tick(0))),
+            garments: None,
         }),
     }
 }

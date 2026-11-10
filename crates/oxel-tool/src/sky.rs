@@ -163,6 +163,7 @@ pub fn yard(demo: &Path, scene: &str) -> anyhow::Result<(AssetSet, Snapshot, Sce
         skinned: Some(Skinned {
             body: BodyId(body),
             anim: AnimState::new(Clip::new(AnimId(idle), Tick(0))),
+            garments: None,
         }),
     });
     let lights = (0u64..)

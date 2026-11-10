@@ -274,6 +274,7 @@ mod tests {
             skinned: Some(Skinned {
                 body: BodyId(0),
                 anim: AnimState::new(Clip::new(AnimId(anim), Tick(0))),
+                garments: None,
             }),
             ..inst(key, x, flags)
         };

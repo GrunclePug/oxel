@@ -30,6 +30,28 @@ pub struct ItemDef<K> {
     pub slots: Vec<String>,
     /// A game-defined kind the game can match or sort on.
     pub kind: K,
+    /// The body garments it puts on while equipped, by name (SPEC 5.18):
+    /// see [`Equipment::garments`].
+    #[serde(default)]
+    pub garments: Vec<String>,
+    /// The model drawn at a bone while it is equipped (a weapon, tool or
+    /// torch in a hand): see [`Equipment::held`].
+    #[serde(default)]
+    pub held: Option<Held>,
+}
+
+/// A model an equipped item hangs on its wearer's body, at one of the body's
+/// bones (SPEC 5.15): the game draws it as an [`crate::Attached`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    /// The model.
+    pub model: oxel_asset::ModelId,
+    /// The bone it hangs from, such as `hand_r`.
+    pub bone: String,
+    /// Its position in the bone's frame, in metres.
+    pub pos: glam::DVec3,
+    /// Its orientation in the bone's frame.
+    pub rot: glam::DQuat,
 }
 
 /// Errors from item operations. A failed operation changes nothing.
@@ -600,6 +622,37 @@ impl<D: Clone + PartialEq> Equipment<D> {
         Ok(())
     }
 
+    /// The garments the equipped items put on, as a set over `body_garments`
+    /// (a body's garment list, [`crate::Garments`]' bit order), slots in
+    /// declared order. A garment the body doesn't have is skipped: it can't
+    /// be drawn. Items the table doesn't know put nothing on.
+    pub fn garments<K>(&self, table: &ItemTable<K>, body_garments: &[String]) -> crate::Garments {
+        let mut out = crate::Garments::NONE;
+        for stack in self.slots.iter().filter_map(|s| s.item.as_ref()) {
+            let Ok(def) = table.get(stack.item) else {
+                continue;
+            };
+            for name in &def.garments {
+                if let Some(g) = body_garments.iter().position(|b| b == name) {
+                    out = out.with(g);
+                }
+            }
+        }
+        out
+    }
+
+    /// The models the equipped items hang on the body, with the slot each
+    /// is in, slots in declared order.
+    pub fn held<'a, K>(&'a self, table: &'a ItemTable<K>) -> Vec<(&'a str, &'a Held)> {
+        self.slots
+            .iter()
+            .filter_map(|s| {
+                let def = table.get(s.item.as_ref()?.item).ok()?;
+                Some((s.name.as_str(), def.held.as_ref()?))
+            })
+            .collect()
+    }
+
     fn index(&self, slot: &str) -> Result<usize, ItemError> {
         self.slots
             .iter()
@@ -743,6 +796,8 @@ mod tests {
             weight,
             slots: slots.iter().map(|s| (*s).to_string()).collect(),
             kind,
+            garments: Vec::new(),
+            held: None,
         }
     }
 
@@ -769,6 +824,45 @@ mod tests {
             .iter()
             .map(|s| s.as_ref().map(|s| (s.item.0, s.count)))
             .collect()
+    }
+
+    #[test]
+    fn equipment_names_its_garments_and_held_models() {
+        let mut helm = def(1, 200, &["head"], Kind::Armour);
+        helm.garments = vec!["hood".into(), "cape".into(), "missing".into()];
+        let mut sword = def(1, 300, &["main hand"], Kind::Weapon);
+        let grip = Held {
+            model: oxel_asset::ModelId(7),
+            bone: "hand_r".into(),
+            pos: glam::DVec3::new(0.0, 0.1, 0.0),
+            rot: glam::DQuat::IDENTITY,
+        };
+        sword.held = Some(grip.clone());
+        let t = ItemTable::new([(HELM, helm), (SWORD, sword)]).expect("valid table");
+        let body = ["boots".to_string(), "cape".into(), "hood".into()];
+        let mut eq: Equipment<u32> = Equipment::new(&["head", "main hand"]);
+        let mut inv = Inv::fixed(4, None);
+        assert_eq!(eq.garments(&t, &body), crate::Garments::NONE);
+        assert!(eq.held(&t).is_empty());
+        inv.add(&t, st(HELM, 1)).expect("fits");
+        inv.add(&t, st(SWORD, 1)).expect("fits");
+        eq.equip(&t, "head", &mut inv, 0).expect("helm fits head");
+        // cape is garment 1, hood garment 2; "missing" isn't on the body.
+        assert_eq!(eq.garments(&t, &body), crate::Garments(0b110));
+        eq.equip(&t, "main hand", &mut inv, 1)
+            .expect("sword fits the hand");
+        assert_eq!(eq.held(&t), vec![("main hand", &grip)]);
+        eq.unequip(&t, "head", &mut inv).expect("room");
+        assert_eq!(eq.garments(&t, &body), crate::Garments::NONE);
+        eq.unequip(&t, "main hand", &mut inv).expect("room");
+        assert!(eq.held(&t).is_empty());
+    }
+
+    #[test]
+    fn garment_sets_ignore_bits_past_64() {
+        let g = crate::Garments::NONE.with(0).with(63).with(64);
+        assert_eq!(g, crate::Garments(1 | 1 << 63));
+        assert!(g.contains(63) && !g.contains(1) && !g.contains(64));
     }
 
     #[test]

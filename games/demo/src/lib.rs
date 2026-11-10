@@ -10,6 +10,7 @@ pub mod assets {
 }
 
 pub mod carry;
+pub mod outfit;
 #[cfg(feature = "client")]
 pub mod walk;
 
@@ -20,8 +21,14 @@ pub mod client {
 
     use crate::Act;
 
-    /// WASD or the arrow keys to move, Shift to sprint, Ctrl to walk, V to switch cameras.
+    /// WASD or the arrow keys to move, Shift to sprint, Ctrl to walk, V to
+    /// switch cameras, 1 to 4 to take off or put on her dress, leggings,
+    /// boots and staff.
     pub const BINDINGS: &[(Input, Act)] = &[
+        (Input::Key(KeyCode::Digit1), Act::Chest),
+        (Input::Key(KeyCode::Digit2), Act::Legs),
+        (Input::Key(KeyCode::Digit3), Act::Feet),
+        (Input::Key(KeyCode::Digit4), Act::Staff),
         (Input::Key(KeyCode::ShiftLeft), Act::Sprint),
         (Input::Key(KeyCode::ShiftRight), Act::Sprint),
         (Input::Key(KeyCode::ControlLeft), Act::Walk),
@@ -115,6 +122,14 @@ pub enum Act {
     Travel,
     /// Run the clock fast while held.
     Hasten,
+    /// Take off or put on her dress.
+    Chest,
+    /// Take off or put on her leggings.
+    Legs,
+    /// Take off or put on her boots.
+    Feet,
+    /// Take the staff in her left hand, or put it away.
+    Staff,
 }
 
 impl Action for Act {
@@ -128,6 +143,10 @@ impl Action for Act {
         Act::Walk,
         Act::Travel,
         Act::Hasten,
+        Act::Chest,
+        Act::Legs,
+        Act::Feet,
+        Act::Staff,
     ];
 
     fn index(self) -> u32 {
@@ -141,6 +160,10 @@ impl Action for Act {
             Act::Walk => 6,
             Act::Travel => 7,
             Act::Hasten => 8,
+            Act::Chest => 9,
+            Act::Legs => 10,
+            Act::Feet => 11,
+            Act::Staff => 12,
         }
     }
 }
@@ -304,6 +327,9 @@ struct DemoSave {
     /// The yard's clock, once it has been visited.
     #[serde(default)]
     clock: Option<Clock>,
+    /// What she wears and carries; saves from before default to her travel clothes.
+    #[serde(default)]
+    outfit: outfit::Outfit,
 }
 
 const KIND: SaveKind = SaveKind {
@@ -322,12 +348,19 @@ pub struct Demo {
     environment: Environment,
     /// The yard's clock, from the first visit on (it is built then).
     clock: Option<Clock>,
+    /// What the player wears and carries.
+    outfit: outfit::Outfit,
 }
 
 impl Demo {
     /// The yard's clock, once the player has been there.
     pub fn clock(&self) -> Option<Clock> {
         self.clock
+    }
+
+    /// What the player wears and carries.
+    pub fn outfit(&self) -> &outfit::Outfit {
+        &self.outfit
     }
 
     /// The environment where the player is: the gallery's, or the yard's
@@ -522,6 +555,7 @@ impl Game for Demo {
             camera: CameraState::default(),
             environment: Environment::from(scene),
             clock: None,
+            outfit: outfit::Outfit::default(),
         };
         // Settle the player and place the camera before the first snapshot.
         demo.step_player(sim, &InputFrame::default())?;
@@ -536,6 +570,7 @@ impl Game for Demo {
                 lantern: self.lantern,
                 camera: CameraSave::from(self.camera),
                 clock: self.clock,
+                outfit: self.outfit.clone(),
             },
         )
     }
@@ -582,6 +617,7 @@ impl Game for Demo {
                 Environment::from(scene)
             },
             clock: save.clock,
+            outfit: save.outfit,
         })
     }
 
@@ -598,6 +634,18 @@ impl Game for Demo {
     ) -> anyhow::Result<()> {
         if input.pressed(Act::Travel) {
             self.travel(sim, chunks)?;
+        }
+        for (act, slot) in [
+            (Act::Chest, "chest"),
+            (Act::Legs, "legs"),
+            (Act::Feet, "feet"),
+            (Act::Staff, "hand_l"),
+        ] {
+            if input.pressed(act) {
+                // A press that can't change anything (nothing fits, no
+                // room in the pack) is ignored, as a game would.
+                let _ = self.outfit.toggle(slot);
+            }
         }
         if let Some(clock) = self.clock {
             let sky = chunks
@@ -652,6 +700,7 @@ impl Game for Demo {
             let skinned = Some(Skinned {
                 body: assets::body::WOMAN,
                 anim: player.anim,
+                garments: Some(self.outfit.garments()),
             });
             out.instances.push(Instance {
                 key,
@@ -703,6 +752,24 @@ impl Game for Demo {
                     parent: key,
                     bone: carry::HELD_BONE.into(),
                 });
+                // What her equipment holds, in her hands. Keys count down
+                // from the top, where the simulation never reaches.
+                for (n, (_, held)) in (0u64..).zip(self.outfit.equipment.held(&outfit::ITEMS)) {
+                    out.attached.push(Attached {
+                        instance: Instance {
+                            key: EntityKey(u64::MAX - n),
+                            model: held.model,
+                            pos: held.pos,
+                            rot: held.rot,
+                            scale: 1.0,
+                            flags: InstanceFlags::CASTS_SHADOW,
+                            fade,
+                            skinned: None,
+                        },
+                        parent: key,
+                        bone: held.bone.clone(),
+                    });
+                }
             }
         }
         out.instances.sort_by_key(|i| i.key);
@@ -727,6 +794,10 @@ impl Game for Demo {
         out.component::<Lamp>(sim, "Lamp")?;
         if let Some(clock) = &self.clock {
             out.resource("Clock", clock)?;
+        }
+        // Only once changed, so runs that never touch it dump as before.
+        if self.outfit != outfit::Outfit::default() {
+            out.resource("Outfit", &self.outfit)?;
         }
         out.component::<Player>(sim, "Player")
     }

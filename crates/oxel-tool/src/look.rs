@@ -391,6 +391,7 @@ pub fn place(base: &Snapshot, camera: CameraState, who: Who) -> Snapshot {
     let skinned = Some(Skinned {
         body: WOMAN,
         anim: AnimState::new(Clip::new(IDLE, Tick(0))),
+        garments: None,
     });
     let lamp = Instance {
         key: LAMP,

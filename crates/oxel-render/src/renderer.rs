@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use oxel_anim::{AnimError, BonePose, Joint, Rig};
-use oxel_asset::{AnimData, AssetSet, BodyData, LAYER_SIZE, MIP_LEVELS, MeshData, TextureArray};
+use oxel_asset::{AnimData, AssetSet, LAYER_SIZE, MIP_LEVELS, MeshData, TextureArray};
 use oxel_core::glam::{DMat3, DMat4, DQuat, DVec3, Mat4, Vec3, Vec4};
 use oxel_core::{AnimState, CameraState, EntityKey, InstanceFlags, Skinned, Snapshot, Tick};
 
@@ -246,15 +246,20 @@ const BODY_COLOR: [f32; 3] = [0.479, 0.242, 0.144];
 /// A skinned body on the GPU: its levels of detail like a model's, and what
 /// posing it needs.
 struct GpuBody {
-    lods: Vec<(f32, Option<GpuMesh>)>,
+    /// The body in the outfit its file names.
+    dress: Dressing,
+    /// The garments that outfit wears ([`oxel_core::Garments`]' bits).
+    outfit: u64,
+    /// Every part packed side by side, to draw other garment sets from;
+    /// `None` for a body with no garments.
+    wardrobe: Option<GpuWardrobe>,
+    /// The other garment sets drawn so far, built from the wardrobe the
+    /// first frame each is asked for.
+    dressings: BTreeMap<u64, Dressing>,
     center: Vec3,
     radius: f32,
-    /// Each level's triangles in slices, for the shadow faces.
-    slices: Vec<SliceLevel>,
     rig: Rig,
     inverse_bind: Vec<Joint>,
-    /// The full-detail level's arm triangles, for the viewmodel.
-    arms: Option<GpuMesh>,
     /// The hold pose's bones and their local poses: the right arm from the
     /// shoulder down.
     hold: Vec<(usize, BonePose)>,
@@ -265,6 +270,35 @@ struct GpuBody {
     bind: Vec<DMat4>,
     /// Bone names, for attachments.
     bones: Vec<String>,
+}
+
+/// A body dressed in one set of garments (SPEC 5.15): its levels of detail
+/// like a model's, their triangles in slices for the shadow faces, and the
+/// full-detail level's arm triangles for the viewmodel.
+struct Dressing {
+    lods: Vec<(f32, Option<GpuMesh>)>,
+    slices: Vec<SliceLevel>,
+    arms: Option<GpuMesh>,
+}
+
+/// A body's [`oxel_asset::body::Wardrobe`] with its vertices packed: each
+/// level's base vertex in the body vertex buffer.
+struct GpuWardrobe {
+    wardrobe: oxel_asset::body::Wardrobe,
+    base_vertex: Vec<i32>,
+    lods: Vec<oxel_asset::BodyLodData>,
+    arm_bones: Vec<bool>,
+}
+
+impl GpuBody {
+    /// How to draw it wearing `garments`: its own outfit for `None`, a set
+    /// equal to it, or a set not built yet (see [`Renderer::dress_bodies`]).
+    fn dressing(&self, garments: Option<oxel_core::Garments>) -> &Dressing {
+        match garments {
+            Some(g) if g.0 != self.outfit => self.dressings.get(&g.0).unwrap_or(&self.dress),
+            _ => &self.dress,
+        }
+    }
 }
 
 /// How a skinned body holds a carried light (SPEC 7.7).
@@ -572,6 +606,9 @@ pub struct Renderer {
     skin_group: wgpu::BindGroup,
     skin_vertex_buf: wgpu::Buffer,
     skin_index_buf: wgpu::Buffer,
+    /// The body indices `skin_index_buf` holds, extended as garment sets
+    /// are first drawn.
+    skin_indices: Vec<u32>,
     joint_buf: wgpu::Buffer,
     joint_capacity: u64,
     bodies: Vec<GpuBody>,
@@ -999,6 +1036,7 @@ impl Renderer {
             skin_group,
             skin_vertex_buf,
             skin_index_buf,
+            skin_indices,
             joint_buf,
             joint_capacity,
             bodies,
@@ -1143,6 +1181,7 @@ impl Renderer {
     pub fn render(&mut self, gpu: &Gpu, prev: &Snapshot, curr: &Snapshot, alpha: f64) -> FrameInfo {
         let start = now();
         let frame = Frame::interpolate(prev, curr, alpha);
+        self.dress_bodies(gpu, &frame);
         let interpolated = now();
         let screen = (self.config.width, self.config.height);
         let stab =
@@ -1345,6 +1384,7 @@ impl Renderer {
                     if inst.fade >= 16 {
                         continue;
                     }
+                    let dress = body.dressing(skinned.garments);
                     let center =
                         inst.pos + inst.rot * (body.center.as_dvec3() * f64::from(inst.scale));
                     let radius = f64::from(body.radius * inst.scale);
@@ -1355,12 +1395,12 @@ impl Renderer {
                         if size >= 1.0 {
                             // f32 is plenty for a pixel size.
                             let level = select_lod(
-                                &body.lods,
+                                &dress.lods,
                                 size as f32,
                                 self.lod_state.get(&inst.key).copied(),
                             );
                             seen.insert(inst.key, level);
-                            mesh = body.lods[level].1;
+                            mesh = dress.lods[level].1;
                         }
                     }
                     // Shadow casters pick their detail by their size in the
@@ -1377,7 +1417,7 @@ impl Renderer {
                                     if dist > *reach + radius {
                                         return None;
                                     }
-                                    shadow_level(&body.lods, radius as f32, dist as f32)
+                                    shadow_level(&dress.lods, radius as f32, dist as f32)
                                         .map(|m| (i, m))
                                 })
                                 .collect()
@@ -1390,7 +1430,7 @@ impl Renderer {
                                 continue;
                             }
                             let size = (2.0 * radius / c.cascade.texel) as f32;
-                            if let Some(m) = level_for_size(&body.lods, size) {
+                            if let Some(m) = level_for_size(&dress.lods, size) {
                                 lit_by.push((MAX_SHADOWS + i, m));
                             }
                         }
@@ -1450,7 +1490,7 @@ impl Renderer {
                     let mut shadow_casts = Vec::with_capacity(lit_by.len());
                     let mut written: Vec<(u32, i32)> = Vec::new();
                     for (i, shadow_mesh) in lit_by {
-                        let Some(level) = body
+                        let Some(level) = dress
                             .slices
                             .iter()
                             .find(|s| s.first_index == shadow_mesh.first_index)
@@ -1682,10 +1722,11 @@ impl Renderer {
                     );
                     continue;
                 };
+                let dress = body.dressing(skinned.garments);
                 let mesh = if inst.flags.contains(InstanceFlags::ARMS) {
-                    body.arms
+                    dress.arms
                 } else {
-                    body.lods[0].1
+                    dress.lods[0].1
                 };
                 let Some(mesh) = mesh else {
                     continue;
@@ -2342,6 +2383,59 @@ impl Renderer {
     /// `None` if it wasn't placed (its body wasn't posed).
     pub fn attached_placement(&self, key: EntityKey) -> Option<(DVec3, DQuat)> {
         self.attach_state.get(&key).copied()
+    }
+
+    /// Builds the garment sets `frame`'s bodies wear that aren't built yet
+    /// from their bodies' wardrobes, and uploads the grown index list.
+    fn dress_bodies(&mut self, gpu: &Gpu, frame: &Frame) {
+        let mut grown = false;
+        for skinned in frame
+            .instances
+            .iter()
+            .chain(&frame.viewmodel)
+            .filter_map(|i| i.skinned)
+        {
+            let Some(garments) = skinned.garments else {
+                continue;
+            };
+            let Some(body) = self.bodies.get_mut(index(skinned.body.0)) else {
+                continue;
+            };
+            if garments.0 == body.outfit || body.dressings.contains_key(&garments.0) {
+                continue;
+            }
+            let Some(w) = &body.wardrobe else {
+                continue;
+            };
+            let levels: Vec<(&oxel_asset::BodyLevel, Vec<[u32; 3]>)> = w
+                .wardrobe
+                .levels
+                .iter()
+                .enumerate()
+                .map(|(k, l)| (l, w.wardrobe.triangles(k, garments.0)))
+                .collect();
+            match pack_dressing(
+                &w.lods,
+                &levels,
+                &w.base_vertex,
+                &w.arm_bones,
+                &mut self.skin_indices,
+            ) {
+                Ok(d) => {
+                    body.dressings.insert(garments.0, d);
+                    grown = true;
+                }
+                Err(e) => log::warn!("body {:?} in {garments:?}: {e}", skinned.body),
+            }
+        }
+        if grown {
+            self.skin_index_buf = buffer_init(
+                &gpu.device,
+                "body indices",
+                bytemuck::cast_slice(&self.skin_indices),
+                wgpu::BufferUsages::INDEX,
+            );
+        }
     }
 
     /// Grows the instance and joint buffers to hold `instances` and `joints`,
@@ -3048,11 +3142,101 @@ fn pack(assets: &AssetSet) -> Result<Packed, RenderError> {
     Ok((vertices, indices, out))
 }
 
+/// Appends `level`'s vertices to `vertices` and returns the first one's index.
+fn push_skin_vertices(
+    assets: &AssetSet,
+    level: &oxel_asset::BodyLevel,
+    vertices: &mut Vec<GpuSkinVertex>,
+) -> Result<i32, RenderError> {
+    let base = i32::try_from(vertices.len())
+        .map_err(|_| RenderError::Format("bodies exceed 2^31 vertices".into()))?;
+    // Each vertex takes the material of the first triangle using it.
+    let mut vertex_material = vec![None; level.positions.len()];
+    for (tri, id) in level.triangles.iter().zip(&level.materials) {
+        for &v in tri {
+            if let Some(slot) = vertex_material.get_mut(index(v)) {
+                slot.get_or_insert(*id);
+            }
+        }
+    }
+    for (v, (&pos, &normal)) in level.positions.iter().zip(&level.normals).enumerate() {
+        let material = vertex_material[v]
+            .and_then(|id: oxel_asset::MaterialId| assets.materials.get(index(id.0)));
+        // Texture coordinates in texels of the material's map or
+        // text texture, and metres per texel along them.
+        let (layer, texels) = material
+            .map(|m| (m.surface.layer, texel_size(assets, &m.surface)))
+            .filter(|&(layer, texels)| layer != oxel_asset::NO_TEXTURE && texels > 0.0)
+            .unwrap_or((oxel_asset::NO_TEXTURE, 1.0));
+        let at = |list: &[[f32; 3]]| list.get(v).copied().unwrap_or_default();
+        let uv = level.uvs.get(v).copied().unwrap_or_default();
+        vertices.push(GpuSkinVertex {
+            pos,
+            normal,
+            color: material.map_or(BODY_COLOR, |m| m.surface.tint),
+            joints: level.joints[v],
+            weights: level.weights[v],
+            surface: material.map_or(0, |m| m.surface.flags),
+            uv: uv.map(|x| x * texels),
+            tangent: at(&level.tangents).map(|x| x / texels),
+            bitangent: at(&level.bitangents).map(|x| x / texels),
+            layer,
+        });
+    }
+    Ok(base)
+}
+
+/// Appends a dressing's indices to `indices`: per level (its vertices,
+/// with base vertex `bases[k]`, and the triangles drawn), the triangles in
+/// slices of height for the shadow faces, then the full-detail level's arm
+/// triangles; `lods` picks levels by size as the body file says.
+fn pack_dressing(
+    lods: &[oxel_asset::BodyLodData],
+    levels: &[(&oxel_asset::BodyLevel, Vec<[u32; 3]>)],
+    bases: &[i32],
+    arm_bones: &[bool],
+    indices: &mut Vec<u32>,
+) -> Result<Dressing, RenderError> {
+    let too_big = || RenderError::Format("bodies exceed 2^32 indices".into());
+    let mut meshes = Vec::new();
+    let mut slices = Vec::new();
+    for ((level, triangles), &base_vertex) in levels.iter().zip(bases) {
+        let first_index = u32::try_from(indices.len()).map_err(|_| too_big())?;
+        meshes.push(GpuMesh {
+            first_index,
+            index_count: u32::try_from(triangles.len() * 3).map_err(|_| too_big())?,
+            base_vertex,
+        });
+        // In slices of height, so a shadow face draws only the slices it sees.
+        let mut sliced = triangles.clone();
+        slices.push(SliceLevel::cut(level, &mut sliced, first_index));
+        indices.extend(sliced.iter().flatten());
+    }
+    // The arms: an index subset of the full-detail level.
+    let arms = match (levels.first(), meshes.first()) {
+        (Some((level, triangles)), Some(full)) => {
+            let arm = oxel_asset::body::arm_subset(level, triangles, arm_bones);
+            let mesh = GpuMesh {
+                first_index: u32::try_from(indices.len()).map_err(|_| too_big())?,
+                index_count: u32::try_from(arm.len() * 3).map_err(|_| too_big())?,
+                base_vertex: full.base_vertex,
+            };
+            indices.extend(arm.iter().flatten());
+            (mesh.index_count > 0).then_some(mesh)
+        }
+        _ => None,
+    };
+    Ok(Dressing {
+        lods: body_lods(lods, &meshes),
+        slices,
+        arms,
+    })
+}
+
 /// A body's LOD list in the form [`select_lod`] takes: each entry's
 /// threshold and the mesh of the level it names. `meshes` holds the body's levels.
-fn body_lods(body: &BodyData, meshes: &[GpuMesh]) -> Vec<(f32, Option<GpuMesh>)> {
-    let mut lods: Vec<(f32, Option<GpuMesh>)> = body
-        .lods
+fn body_lods(lods: &[oxel_asset::BodyLodData], meshes: &[GpuMesh]) -> Vec<(f32, Option<GpuMesh>)> {
+    let mut lods: Vec<(f32, Option<GpuMesh>)> = lods
         .iter()
         .map(|l| (l.below_px, l.level.and_then(|i| meshes.get(i).copied())))
         .collect();
@@ -3081,7 +3265,6 @@ fn texel_size(assets: &AssetSet, surface: &oxel_asset::Surface) -> f32 {
 /// Flattens every body's levels into one vertex and one index list, and
 /// prepares each body's rig for posing.
 fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
-    let too_big = || RenderError::Format("bodies exceed 2^31 vertices or 2^32 indices".into());
     let mut vertices = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut out = Vec::new();
@@ -3090,68 +3273,36 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
             .ok()
             .and_then(|i| assets.skeletons.get(i))
             .ok_or_else(|| RenderError::Format(format!("body {:?} has no skeleton", body.name)))?;
-        let mut meshes = Vec::new();
-        let mut slices = Vec::new();
-        for level in &body.levels {
-            let first_index = u32::try_from(indices.len()).map_err(|_| too_big())?;
-            meshes.push(GpuMesh {
-                first_index,
-                index_count: u32::try_from(level.triangles.len() * 3).map_err(|_| too_big())?,
-                base_vertex: i32::try_from(vertices.len()).map_err(|_| too_big())?,
-            });
-            // Each vertex takes the material of the first triangle using it.
-            let mut vertex_material = vec![None; level.positions.len()];
-            for (tri, id) in level.triangles.iter().zip(&level.materials) {
-                for &v in tri {
-                    if let Some(slot) = vertex_material.get_mut(index(v)) {
-                        slot.get_or_insert(*id);
-                    }
-                }
-            }
-            for (v, (&pos, &normal)) in level.positions.iter().zip(&level.normals).enumerate() {
-                let material = vertex_material[v]
-                    .and_then(|id: oxel_asset::MaterialId| assets.materials.get(index(id.0)));
-                // Texture coordinates in texels of the material's map or
-                // text texture, and metres per texel along them.
-                let (layer, texels) = material
-                    .map(|m| (m.surface.layer, texel_size(assets, &m.surface)))
-                    .filter(|&(layer, texels)| layer != oxel_asset::NO_TEXTURE && texels > 0.0)
-                    .unwrap_or((oxel_asset::NO_TEXTURE, 1.0));
-                let at = |list: &[[f32; 3]]| list.get(v).copied().unwrap_or_default();
-                let uv = level.uvs.get(v).copied().unwrap_or_default();
-                vertices.push(GpuSkinVertex {
-                    pos,
-                    normal,
-                    color: material.map_or(BODY_COLOR, |m| m.surface.tint),
-                    joints: level.joints[v],
-                    weights: level.weights[v],
-                    surface: material.map_or(0, |m| m.surface.flags),
-                    uv: uv.map(|x| x * texels),
-                    tangent: at(&level.tangents).map(|x| x / texels),
-                    bitangent: at(&level.bitangents).map(|x| x / texels),
-                    layer,
-                });
-            }
-            // In slices of height, so a shadow face draws only the slices it sees.
-            let mut triangles = level.triangles.clone();
-            slices.push(SliceLevel::cut(level, &mut triangles, first_index));
-            indices.extend(triangles.iter().flatten());
-        }
-        // The arms, once per body: an index subset of the full-detail level.
         let arm_bones = oxel_asset::body::arm_bones(skeleton);
-        let arms = match (body.levels.first(), meshes.first()) {
-            (Some(level), Some(full)) => {
-                let triangles = oxel_asset::body::arm_triangles(level, &arm_bones);
-                let mesh = GpuMesh {
-                    first_index: u32::try_from(indices.len()).map_err(|_| too_big())?,
-                    index_count: u32::try_from(triangles.len() * 3).map_err(|_| too_big())?,
-                    base_vertex: full.base_vertex,
-                };
-                indices.extend(triangles.iter().flatten());
-                (mesh.index_count > 0).then_some(mesh)
+        let mut bases = Vec::new();
+        for level in &body.levels {
+            bases.push(push_skin_vertices(assets, level, &mut vertices)?);
+        }
+        let levels: Vec<(&oxel_asset::BodyLevel, Vec<[u32; 3]>)> = body
+            .levels
+            .iter()
+            .map(|l| (l, l.triangles.clone()))
+            .collect();
+        let dress = pack_dressing(&body.lods, &levels, &bases, &arm_bones, &mut indices)?;
+        // Every part side by side, for garment sets other than the outfit.
+        let wardrobe = if body.garments.is_empty() {
+            None
+        } else {
+            let wardrobe = body.wardrobe();
+            let mut base_vertex = Vec::new();
+            for level in &wardrobe.levels {
+                base_vertex.push(push_skin_vertices(assets, level, &mut vertices)?);
             }
-            _ => None,
+            Some(GpuWardrobe {
+                wardrobe,
+                base_vertex,
+                lods: body.lods.clone(),
+                arm_bones: arm_bones.clone(),
+            })
         };
+        let outfit = body
+            .outfit_garments(body.outfit.as_deref())
+            .unwrap_or_default();
         let rig = Rig::new(body.skeleton, skeleton);
         let hold = hold_pose(&rig, body.skeleton, skeleton, &HOLD_POSE, false);
         let steady = hold_pose(&rig, body.skeleton, skeleton, &HOLD_POSE, true);
@@ -3177,13 +3328,14 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
             .map(|&p| (Vec3::from_array(p) - center).length())
             .fold(0.0, f32::max);
         out.push(GpuBody {
-            lods: body_lods(body, &meshes),
+            dress,
+            outfit,
+            wardrobe,
+            dressings: BTreeMap::new(),
             center,
             radius,
-            slices,
             rig,
             inverse_bind: body.inverse_bind.clone(),
-            arms,
             hold,
             steady,
             bind,
@@ -3644,7 +3796,7 @@ mod tests {
     fn body_lod_selection_at_thresholds() {
         let set = woman_set();
         let (_, _, bodies) = pack_bodies(&set).expect("packs");
-        let lods = &bodies[0].lods;
+        let lods = &bodies[0].dress.lods;
         let thresholds: Vec<f32> = lods.iter().map(|l| l.0).collect();
         assert_eq!(thresholds, [f32::INFINITY, 90.0, 40.0, 1.0]);
         let drawn: Vec<bool> = lods.iter().map(|l| l.1.is_some()).collect();
