@@ -782,8 +782,9 @@ impl TerrainState {
         }
     }
 
-    /// The instance a patch of `key` is drawn with about `eye`: its origin
-    /// relative to the eye, and its level's morph range; `consts` is the
+    /// The instance a patch of `key` is drawn with about `eye` (the view's eye,
+    /// or a cascade's centre for its casters): its origin relative to it, and
+    /// its level's morph range; `consts` is the
     /// index of the frame's terrain constants record.
     pub fn instance(key: NodeKey, eye: DVec3, consts: u32) -> ([[f32; 4]; 4], [u32; 4]) {
         let [x, z] = key.origin();

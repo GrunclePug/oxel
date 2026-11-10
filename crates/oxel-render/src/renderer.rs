@@ -1754,6 +1754,7 @@ impl Renderer {
         // by the view or a cascade, then the sea apron.
         let mut terrain_instances: BTreeMap<crate::terrain::NodeKey, u32> = BTreeMap::new();
         let mut apron_instance = None;
+        let mut cast_instances: Vec<Vec<u32>> = Vec::new();
         if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
             let next = |staging: &Vec<GpuInstance>| {
                 u32::try_from(staging.len()).expect("instance count fits in u32")
@@ -1764,21 +1765,32 @@ impl Renderer {
                 rel_from_model,
                 params,
             });
-            let keys = tf
-                .view
-                .iter()
-                .map(|(k, _)| *k)
-                .chain(tf.casts.iter().flatten().copied());
-            for key in keys {
-                if terrain_instances.contains_key(&key) {
+            for (key, _) in &tf.view {
+                if terrain_instances.contains_key(key) {
                     continue;
                 }
-                terrain_instances.insert(key, next(&self.staging));
-                let (rel_from_model, params) = TerrainState::instance(key, eye, consts);
+                terrain_instances.insert(*key, next(&self.staging));
+                let (rel_from_model, params) = TerrainState::instance(*key, eye, consts);
                 self.staging.push(GpuInstance {
                     rel_from_model,
                     params,
                 });
+            }
+            // Each cascade's casters are placed relative to its centre, as
+            // `shadow_instance` places other casters, so a cached cascade
+            // holds nothing of where the eye was when it was drawn.
+            for (c, keys) in sun_casts.iter().zip(&tf.casts) {
+                let mut list = Vec::with_capacity(keys.len());
+                for key in keys {
+                    list.push(next(&self.staging));
+                    let (rel_from_model, params) =
+                        TerrainState::instance(*key, c.cascade.center, consts);
+                    self.staging.push(GpuInstance {
+                        rel_from_model,
+                        params,
+                    });
+                }
+                cast_instances.push(list);
             }
             if t.apron.is_some() {
                 apron_instance = Some(next(&self.staging));
@@ -1843,9 +1855,11 @@ impl Renderer {
             (Some(t), Some(tf)) => tf
                 .casts
                 .iter()
-                .map(|keys| {
+                .zip(&cast_instances)
+                .map(|(keys, instances)| {
                     keys.iter()
-                        .map(|k| (&t.patches[k].vertices, terrain_instances[k]))
+                        .zip(instances)
+                        .map(|(k, &i)| (&t.patches[k].vertices, i))
                         .collect()
                 })
                 .collect(),

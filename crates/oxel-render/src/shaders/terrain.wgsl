@@ -116,13 +116,31 @@ fn tri_bitangent(axis: u32) -> vec3<f32> {
     return vec3<f32>(0.0, -1.0, 0.0);
 }
 
-// The whole mip level for map derivatives `dx`, `dy` (texels per pixel).
-fn whole_lod(dx: vec2<f32>, dy: vec2<f32>) -> u32 {
+// The whole mip level of projection `axis` (sign `s`) where the surface
+// through `p` (camera-relative, normal `n`) meets the ray from the eye: from
+// the eye and the surface, as world.wgsl's `view_footprint` and MIP_BIAS
+// pick it, not from screen derivatives, which change with the canvas's
+// anchor. The texels one pixel spans, at most: along the view's slant in the
+// surface the footprint stretches by 1 / (n . v); square to it, it doesn't.
+// The map coordinates of a surface vector are its projection along `axis`.
+fn terrain_lod(p: vec3<f32>, n: vec3<f32>, axis: u32, s: f32) -> u32 {
     if frame.settings.y == 0u {
         return 0u;
     }
-    let rho = max(length(dx), length(dy));
-    return min(u32(max(floor(log2(max(rho, 1e-6)) + 0.5), 0.0)), MATERIAL_MAX_LOD);
+    let d = length(p);
+    let v = -p / max(d, 1e-6);
+    let nv = max(abs(dot(n, v)), 0.1);
+    let across = d / frame.sun_params.y;
+    var m = v - n * dot(n, v);
+    if dot(m, m) < 1e-8 {
+        m = tri_tangent(axis, s) - n * dot(n, tri_tangent(axis, s));
+    }
+    m = normalize(m);
+    let w = cross(n, m);
+    let rho_m = length(tri_uv(m, axis, s)) * TERRAIN_RHO * across / nv;
+    let rho_w = length(tri_uv(w, axis, s)) * TERRAIN_RHO * across;
+    let rho = max(rho_m, rho_w);
+    return min(u32(max(floor(log2(max(rho, 1e-6)) + MIP_BIAS + 0.5), 0.0)), MATERIAL_MAX_LOD);
 }
 
 struct MapTexel {
@@ -250,7 +268,7 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     let uv = tri_uv(in.local, axis, sign0) * TERRAIN_RHO;
     let duv_dx = tri_uv(dp_dx, axis, sign0) * TERRAIN_RHO;
     let duv_dy = tri_uv(dp_dy, axis, sign0) * TERRAIN_RHO;
-    let lod = whole_lod(duv_dx, duv_dy);
+    let lod = terrain_lod(in.rel_pos, n0, axis, sign0);
 
     // The screen offset to the texel's centre, along the triangle's plane.
     var s = vec2<f32>(0.0);
@@ -314,7 +332,7 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     let sign2 = select(-1.0, 1.0, geo_n[axis2] >= 0.0);
     let uv1 = tri_uv(local, axis, sign0) * TERRAIN_RHO;
     let uv2 = tri_uv(local, axis2, sign2) * TERRAIN_RHO;
-    let lod2 = whole_lod(tri_uv(dp_dx, axis2, sign2) * TERRAIN_RHO, tri_uv(dp_dy, axis2, sign2) * TERRAIN_RHO);
+    let lod2 = terrain_lod(in.rel_pos, n0, axis2, sign2);
     let t1 = normalize(tri_tangent(axis, sign0) - geo_n * dot(tri_tangent(axis, sign0), geo_n));
     let bt1 = normalize(tri_bitangent(axis) - geo_n * dot(tri_bitangent(axis), geo_n));
     let t2 = normalize(tri_tangent(axis2, sign2) - geo_n * dot(tri_tangent(axis2, sign2), geo_n));

@@ -77,6 +77,62 @@ fn walk_shots_match_goldens() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Terrain casts into the sun cascades relative to each cascade's centre,
+/// never the eye: a cascade drawn with the eye at one place and kept while
+/// the eye moves gives the same frame as one drawn fresh at the new place,
+/// bit for bit, as a loaded run needs (SPEC 7.5, WP-0038). The cliff shot,
+/// whose terrain shadows fall in the far cascade; placing the casters
+/// relative to the eye makes this fail.
+#[test]
+fn cached_terrain_cascades_do_not_depend_on_the_eye() {
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let assets = oxel_demo::assets::asset_set();
+    let spots = Spots::find(island());
+    let shot = walk::shots(&spots)
+        .into_iter()
+        .find(|s| s.name == "cliff")
+        .expect("a cliff shot");
+    let before = walk::snapshot(&assets, island(), &shot);
+    // A move well across the near cascades' texels but inside one of the
+    // far cascade's (1.17 m), which is then kept: the first of a fixed set
+    // of directions that keeps it.
+    let mut kept_frame = None;
+    let moves = [
+        (0.45, 0.0),
+        (-0.45, 0.0),
+        (0.0, 0.45),
+        (0.0, -0.45),
+        (0.32, 0.32),
+        (-0.32, 0.32),
+        (0.32, -0.32),
+        (-0.32, -0.32),
+    ];
+    for (dx, dz) in moves {
+        let mut after = before.clone();
+        after.camera.pos += DVec3::new(dx, 0.0, dz);
+        let mut kept = renderer(&gpu, HEADLESS_VIEW, false);
+        kept.render(&gpu, &before, &before, 1.0);
+        let info = kept.render(&gpu, &after, &after, 1.0);
+        if info.cascade_redraws < 4 {
+            kept_frame = Some((after, kept.capture(&gpu).expect("capture")));
+            break;
+        }
+    }
+    let (after, kept_image) = kept_frame.expect("some move keeps the far cascade");
+
+    let mut fresh = renderer(&gpu, HEADLESS_VIEW, false);
+    let info = fresh.render(&gpu, &after, &after, 1.0);
+    assert!(info.terrain_patches.1 > 0, "no terrain drawn");
+    let fresh_image = fresh.capture(&gpu).expect("capture");
+    let differ = kept_image
+        .rgba
+        .chunks(4)
+        .zip(fresh_image.rgba.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(differ, 0, "pixels differ between kept and fresh cascades");
+}
+
 /// Looking straight down from 250 m, every LOD ring from the finest out is
 /// on screen; a crack between levels would leave a pixel no surface drew.
 #[test]

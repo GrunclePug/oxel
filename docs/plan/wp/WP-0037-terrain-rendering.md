@@ -25,6 +25,8 @@ Standing on a generated world, the player sees the land as it is: near ground in
 - **Demo:** a demo mode or scene on a small generated world (a few km): walk from a beach up a valley to a ridge; third- and first-person shots at morning and dusk; a high overview shot. Barrow's own world comes in barrow.
 - **Budgets:** lavapipe frame time with terrain on screen (headless tests must stay practical: if the full horizon blows the 40 ms budget, give headless tests a shorter view distance and say so), RTX 4080 frame time at full view distance; crawl numbers on the terrain walk.
 
+- **Orchestrator, after the merge into master failed (2026-11-10 13:16).** master now holds WP-0038 (read its Handoff and SPEC on render state after a load) and WP-0022 (mip from the eye and the surface, `MIP_BIAS = 0.25`, per-texel SSAO), and this branch has master merged in. WP-0038 removed `Face.light_rel` from `shadow.wgsl`. Shadow instances are now placed relative to the light or the cascade's centre (`shadow_instance`, `renderer.rs`), so a cached face never depends on where the eye was. `shaders/shadow_terrain.wgsl` still reads `face.light_rel`, so the shadow shader fails to compile and every demo headless test fails. Make terrain casting into the sun cascades follow WP-0038's rule: per-cascade terrain instances relative to the cascade's centre, not the eye-relative view instances. Then check that the yard's save/load test (`yard_save_and_load_draws_the_same_sky`, stabilizer on, per WP-0038) still matches with terrain, and that terrain shading follows WP-0022's mip rule. The full `make test` must pass on this branch.
+
 ## Deliverables
 - Terrain LOD meshes and stitching; blended scanned materials with height blending and triplanar; water surfaces; shadows; demo terrain walk; goldens; SPEC 5.19 and 7; budgets and crawl.
 
@@ -89,6 +91,19 @@ cargo test -p oxel-demo
 - 2026-11-10 13:09 [runner] verification skipped: the builder's wpo verify passed on this tree (only the WP file changed since)
 - 2026-11-10 13:14 [runner] reviewer session ran on claude-opus-high
 - 2026-11-10 13:14 [runner] verified and review passed; done
+- 2026-11-10 13:30 [runner] round 1 started for builder code-hard
+- 2026-11-10 13:56 [builder claude-opus-medium] Round after master merge: terrain cascade casters now per cascade, placed relative to the cascade centre (renderer.rs, shadow_terrain.wgsl no longer reads face.light_rel); terrain mips follow WP-0022 (terrain_lod from eye and surface, MIP_BIAS) in terrain.wgsl; 9 terrain goldens reblessed after looking; new test cached_terrain_cascades_do_not_depend_on_the_eye (fails with eye-relative casters); make lint and make test pass. Next: refresh walk report figures in docs/terrain.md and Handoff, then wpo verify
+- 2026-11-10 14:01 [runner] builder session ran on claude-opus-medium
+- 2026-11-10 14:01 [runner] builder session handed off (the claude 5h usage window is at 74% and burning 1.19%/min: about 9 min to its cap, which will cut this session off); round not counted; a fresh session continues from its handoff
+- 2026-11-10 14:01 [runner] round 1 started for builder code-hard
+- 2026-11-10 14:07 [builder claude-opus-medium] Walk report rerun after the master merge: crawl valley 0.949, ridge 1.507 (met), shimmer 0.170 and 0.933 (near ground at bound, far land misses); lavapipe times depend on load, stated per R2-F1; docs/terrain.md and Handoff refreshed. Next: wpo verify
+- 2026-11-10 14:16 [runner] builder session ran on claude-opus-medium
+- 2026-11-10 14:16 [runner] verification skipped: the builder's wpo verify passed on this tree (only the WP file changed since)
+- 2026-11-10 14:16 [runner] no route for the reviewer (review): no route left for 'review'. Failed here: none. Unavailable: agy-opus-5.5-high: agy 3p-weekly 93% >= 85%; claude-opus-high: 5h 86.0% >= 85%; claude-opus-xhigh: 5h 86.0% >= 85%; claude-opus-medium: 5h 86.0% >= 85%; agy-opus-5.5-medium: agy 3p-weekly 93% >= 85%; round not counted; status review; run stopped
+- 2026-11-10 14:28 [runner] status is review; re-verifying and re-reviewing without a builder session
+- 2026-11-10 14:28 [runner] verification skipped: the builder's wpo verify passed on this tree (only the WP file changed since)
+- 2026-11-10 14:33 [runner] reviewer session ran on claude-opus-high
+- 2026-11-10 14:33 [runner] verified and review passed; done
 
 ## Review
 ### Review 1, round 1 (claude-opus-high for review, 2026-11-10 12:28)
@@ -194,6 +209,53 @@ FINDING R2-F1 NON-BLOCKING docs/terrain.md:121
 ORCHESTRATOR: the review 1 note still stands. The WP Context asks that "Render-only chunks (`Chunks::want`, SPEC 5.5) feed far rings". The renderer instead samples a pure `TerrainField` at every level, and builds patches on the render thread (a 64 to 125 ms hitch when every patch is new). SPEC.md:205 still says render-only chunks serve distant LOD. Decide whether to accept this design and update SPEC 5.5, or schedule a later WP for asynchronous or streamed patch builds.
 
 VERDICT: PASS
+### Review 3, round 1 (claude-opus-high for review, 2026-11-10 14:33)
+No finding in the ledger is still open, so there are no rulings. The cascade-caster fix is correct and the tests pass. I found one real rendering defect left over from the master merge: the terrain and water shaders still write the old layout of the normal target. I couldn't reproduce it on screen here, so under rule 1 it is NON-BLOCKING.
+
+**What I ran**
+- `cargo test --release -p oxel-demo --test terrain`: 3 passed, 1 ignored (`walk_report`). That covers `walk_shots_match_goldens`, `lod_borders_have_no_cracks_from_above` and the new `cached_terrain_cascades_do_not_depend_on_the_eye`.
+- I looked at the reblessed goldens for scree, cliff, valley, overview and ridge-dusk. They match the Handoff: stones push through grass in the scree shot, the cliff isn't stretched, and the sea fades to the horizon.
+- `make terrain-walk` exists (`Makefile:48`) and runs the ignored `walk_report`, so the Try it section is valid. I did not rerun it.
+- I didn't run `make lint` or `make test`; the runner's verify already passed on this tree.
+- I checked the refreshed crawl tables against each other. The distance bands combine, weighted by pixel count, to the overall figures. For example, the ridge's (10.7 × 0.145 + 30.8 × 1.207) / 41.5 = 0.933% shimmer.
+
+**Where I found nothing wrong**
+- **Terrain casting into the cascades** (`renderer.rs:1779-1794`, `renderer.rs:1854-1867`, `shadow_terrain.wgsl:14`):
+  - Each cascade gets its own instances, built by `TerrainState::instance(key, c.cascade.center, ..)`.
+  - The shader computes `from_light = v.pos + t`, which is relative to the cascade's centre, the frame that `clip_from_light` (`sun.rs:91`) expects. That is the same rule `shadow_instance` follows for other casters.
+  - The cascade lists and their instance lists are built in the same order, so they line up.
+  - The view's instances stay eye-relative.
+- **The new test is a real check:** it panics unless some move actually keeps a cascade (`cascade_redraws < 4`), then compares every pixel with a fresh renderer.
+- **The mip rule from WP-0022:**
+  - `terrain_lod` (`terrain.wgsl:119-143`) matches `view_footprint` and `MIP_BIAS` in `world.wgsl:409-466`: it uses the eye distance, the slant clamped at 0.1, the focal length and the quarter-level bias.
+  - For triplanar mapping, the texel coordinates of a vector in the surface are simply its projection `tri_uv`, so it needs no dual basis.
+  - The SPEC 7.11 and docs/terrain.md wording matches the code.
+
+FINDING R3-F1 NON-BLOCKING crates/oxel-render/src/shaders/terrain.wgsl:413 (and :473)
+  Basis: this is a defect certain from the code, not a hypothetical. I couldn't reproduce it on screen: making a new viewpoint needs a scratch test crate, and this session can't create files (`mkdir` and `cp` were denied, and there is no write tool). So rule 1's reproduction isn't met. It still matters for the Goal's "mountains, coast and sea reaching to the horizon under the sun and sky", and for SPEC 7.8's per-texel SSAO, which WP-0022 brought in with the merge this round handles.
+  Problem: since WP-0022 (`50ee796`), `world.wgsl:607-613` writes the normal target as the octahedral normal (xy) plus the texel centre's offset along `surface_axes` (zw). The composite rebuilds the texel centre as `dir*dist + axes[0]*nd.z + axes[1]*nd.w` (`composite.wgsl:366-368`) and uses it for SSAO and for aerial perspective (`center_dist`).
+  - `fs_terrain` and `fs_water` still write the format from before WP-0022 (`vec4(geo_n, length(p))`, as in `50ee796^:world.wgsl:566`).
+  - For level ground and for water, the oct decode of `(n.x, n.y)` gives roughly +Y, so `axes[1]` = +X and `nd.w = |p|`. The composite then places every terrain and water texel's centre |p| metres east of where it really is. For water this holds exactly.
+  - Aerial perspective then uses `|p|·sqrt(2 + 2cosθ)`, where θ is the angle between the view direction and +X.
+    - Looking due west, sea and land get no haze at all.
+    - Looking due east, they get twice the haze.
+  - Every golden happens to face roughly north-west, so the error stays small there and the goldens look right:
+    - beach-sea, ridge and ridge-dusk: factor 1.00;
+    - overview: 0.92;
+    - valley: 0.65.
+  - SSAO on terrain is evaluated around that displaced point, so its taps land on unrelated pixels. That changes at each re-anchor and may feed the far-land shimmer reported in docs/terrain.md.
+  - The `aerial` 2.5 tuning in `walk.rs:370` was chosen with this error in place.
+  Fix: write `oct` and the offset as `world.wgsl:610-613` does. In `fs_terrain` the offset is `p - in.rel_pos`; in `fs_water` it is zero. Then rebless the goldens, rerun `make terrain-walk`, and add a test that the sea looking west versus east gets the same haze at the same distance (`capture` against `capture_prefog`).
+
+FINDING R3-F2 NON-BLOCKING docs/terrain.md:127 (and the WP Handoff's Measurements)
+  Basis: AC 3 asks for the crawl to be "reported against" SPEC 8.6, and the changed docs must match the SPEC.
+  Problem: the docs measure the walk's turns (`yaw-slow` and `yaw-medium`, `terrain.rs:203`) against the indoor 0.16% shimmer bound. SPEC 8.6 has a row for exactly this case, "Sunlit outdoor scenes turning in place (`yaw-slow`, `yaw-medium`)": at most 1.6% crawl and at most 0.25% shimmer.
+  - Under that row the valley meets the target (0.949% / 0.170%), but the docs call it a "narrow miss".
+  - The ridge still misses (0.933%).
+  - The paragraph also says the new mip rule alone "brought near-ground shimmer down from 0.45 to 0.6% to the bound". The same rerun also took in the rest of the master merge, and R3-F1 affects terrain SSAO, so that attribution wasn't measured.
+  Fix: report against the sunlit-outdoor row (valley met, ridge missed, with the cause), and either measure the mip rule's effect on its own or credit the drop to the whole merge.
+
+VERDICT: PASS
 
 ## Try it
 
@@ -224,8 +286,8 @@ Writes `target/terrain-walk/{beach,beach-sea,valley,ridge,valley-dusk,ridge-dusk
 
 ### Measurements (AC 3, 4)
 - Crack test passes (0 holes over valley and ridge from 250 m; the empty frame is all holes, so it can fail).
-- Crawl (SPEC 8.6): 0 crawling frames without a re-anchor (met). Overall crawl valley 1.402% (met, at most 1.6%), ridge 1.703% (missed); shimmer 0.462% and 1.054% (missed, at most 0.16%). All of it at re-anchors. Round 2 split it by distance: valley under 1 km 0.454% shimmer (nearly all its pixels); ridge under 1 km 0.615%, beyond 1 km 1.207% (three quarters of its pixels). So near ground misses too, and far land doubles it at the ridge; the cause is ground at grazing angles under high-contrast scanned albedo, re-rasterized at each re-anchor. Full table and levers in docs/terrain.md.
-- Frame times (round 2 run, 9 shots): lavapipe at 6000 m (the headless view distance, the whole island): GPU median 27.63 ms, worst 34.80 ms (within 40 ms); RTX 4080 at 12 000 m: median 0.99 ms, worst 2.35 ms; CPU prepare and encode 2.4 to 2.7 ms. First frame at a new place (all patches built on the render thread): 64 to 81 ms CPU.
+- Crawl (SPEC 8.6), after the master merge (WP-0022 mip rule): 0 crawling frames without a re-anchor (met). Overall crawl valley 0.949%, ridge 1.507% (both met, at most 1.6%); shimmer valley 0.170% (narrow miss), ridge 0.933% (missed, at most 0.16%). By distance: ground under 1 km shimmers 0.161% (valley) and 0.145% (ridge), at the bound; far land at the ridge shimmers 1.207% over three quarters of its pixels. The remaining miss is distant ground at grazing angles under high-contrast scanned albedo, re-rasterized at each re-anchor. Full table and levers in docs/terrain.md.
+- Frame times, latest run (machine busy with other builds): lavapipe at 6000 m (the headless view distance, the whole island) GPU median 34.37 ms, worst 50.99 ms; RTX 4080 at 12 000 m median 1.09 ms, worst 1.67 ms; CPU prepare and encode about 3 ms. On a quiet machine (round 2): lavapipe median 27.63 ms, worst 34.80 ms. Lavapipe shares the CPU, so its times depend on machine load (R2-F1). The median stays under 40 ms; under load, worst frames go over it. First frame at a new place (all patches built on the render thread): 64 to 81 ms on a quiet machine, up to about 150 ms under load.
 - `make lint` and `make test` pass (round 1); round 2 reran clippy on the workspace and `make test` (exit 0, every suite ok).
 
 ### Round 2
@@ -233,6 +295,11 @@ Writes `target/terrain-walk/{beach,beach-sea,valley,ridge,valley-dusk,ridge-dusk
 - R1-F2: the macro variation target is now the coarse level's (mean of `macro_variation` at the two morph ends at spacing 2s); test `macro_variation_meets_across_levels` fails on the old target. Goldens stayed within tolerance.
 - R1-F3, F4: SPEC says eighth power; 7.10 is back before 7.11; module row and dependency paragraph updated.
 - R1-F5: Makefile comment order. R1-F6: the fetch script fetches only a recorded surface's source, fails without rewriting the record. R1-F7: a `set_terrain` generation joins the cascade signatures. R1-F8, F9: crawl by distance band and first-frame build cost in `make terrain-walk`'s report and docs/terrain.md; step 1 reworded.
+
+### Round after the master merge (WP-0038, WP-0022)
+- Terrain casts into each sun cascade with its own instances, placed relative to the cascade centre (`TerrainState::instance(key, cascade.center, ..)` in `renderer.rs`); `shadow_terrain.wgsl` no longer reads `face.light_rel`. New test `cached_terrain_cascades_do_not_depend_on_the_eye`: cliff shot, small eye moves that keep the far cascade cached, compared bit for bit with a fresh renderer. It fails with eye-relative casters and passes now.
+- Terrain mip levels follow WP-0022: `terrain_lod` in `terrain.wgsl` takes the footprint from the eye and the surface with `MIP_BIAS`, not from screen derivatives (SPEC 7.11 and docs/terrain.md say so). I looked at the nine terrain goldens and reblessed them: same content, scree still shows stones through grass, far slopes a little smoother.
+- `yard_save_and_load_draws_the_same_sky` passes (the yard has no terrain). `make lint` and `make test` pass. Walk figures above and in docs/terrain.md refreshed; R2-F1 answered by stating the load dependence.
 
 ### Notes for later
 - Patch builds on the render thread hitch by 64 to 81 ms when every patch is new (a teleport); moving them to a loader thread is the next step if it shows.
