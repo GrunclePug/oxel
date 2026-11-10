@@ -49,25 +49,19 @@ const KEY: EntityKey = EntityKey(10);
 
 /// The demo's woman and her skin, the test animations, and a floor.
 fn assets() -> AssetSet {
-    let mut set = AssetSet::build_with(
-        &[
-            (
-                "body/woman.ron",
-                include_str!("../../../games/demo/assets/body/woman.ron"),
-            ),
-            (
-                "material/skin.ron",
-                include_str!("../../../games/demo/assets/material/skin.ron"),
-            ),
-            ("anim/mirror.ron", MIRROR),
-            ("anim/raise.ron", RAISE),
-        ],
-        &[(
-            "body/woman.glb",
-            include_bytes!("../../../games/demo/assets/body/woman.glb"),
-        )],
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+    let (sources, binaries) =
+        oxel_asset::build::read_body(&root, "woman").unwrap_or_else(|e| panic!("{e}"));
+    let mut text: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    text.extend([("anim/mirror.ron", MIRROR), ("anim/raise.ron", RAISE)]);
+    let bins: Vec<(&str, &[u8])> = binaries
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let mut set = AssetSet::build_with(&text, &bins).unwrap_or_else(|e| panic!("{e}"));
     let floor = MeshData::cuboid([8.0, 0.2, 8.0], [0.30, 0.28, 0.25]);
     set.models = AssetSet::from_meshes(vec![floor], Vec::new()).models;
     let names: Vec<&str> = set.anims.iter().map(|a| a.name.as_str()).collect();

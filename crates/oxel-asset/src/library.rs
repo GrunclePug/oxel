@@ -10,14 +10,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::anim::{AnimData, check as check_anim};
-use crate::body::{BodyData, Loaded, load as load_body};
+use crate::body::{BodyData, BodyMaterial, Loaded, load as load_body};
 use crate::format::{
     Alpha, Anim, Body, Flicker, Material, Model, Palette, Part, Scene, Shape, Skeleton, Texture,
     Transform, valid_keys,
 };
 use crate::mesh::{
-    DITHER_SHIFT, FLAG_CUTOUT, FLAG_DITHER, FLAG_EMISSIVE, FLAG_PBR, MeshData, Surface,
-    surface_bits,
+    DITHER_SHIFT, FLAG_CUTOUT, FLAG_DITHER, FLAG_EMISSIVE, FLAG_PBR, FLAG_SKIN, MeshData,
+    NO_TEXTURE, Surface, surface_bits,
 };
 use crate::model::{
     Collider, LodMesh, ModelError, bounding_sphere, build_model, colliders, signed_area,
@@ -509,7 +509,7 @@ impl Library {
         let textures = self.check_textures(&mut r, &colors);
         let (surfaces, materials, maps) = self.check_materials(&mut r, &textures);
         self.check_models(&mut r);
-        let mut bodies = self.load_bodies(&mut r);
+        let mut bodies = self.load_bodies(&mut r, &surfaces);
         // Hand-written skeletons and the bodies' rigs, in name order.
         let mut sources: BTreeMap<&str, (&str, Option<&Skeleton>, bool)> = BTreeMap::new();
         for (name, (file, skeleton)) in &self.skeletons {
@@ -621,12 +621,25 @@ impl Library {
     }
 
     /// Loads every body and its glTF, reporting problems in the body's file.
-    fn load_bodies(&self, r: &mut Report<'_>) -> Vec<(&str, &str, Option<Loaded>)> {
-        let materials: BTreeMap<String, MaterialId> = self
+    fn load_bodies(
+        &self,
+        r: &mut Report<'_>,
+        surfaces: &BTreeMap<String, Surface>,
+    ) -> Vec<(&str, &str, Option<Loaded>)> {
+        let materials: BTreeMap<String, BodyMaterial> = self
             .materials
             .keys()
-            .cloned()
             .zip((0u32..).map(MaterialId))
+            .map(|(name, id)| {
+                // A material that failed reports its own errors.
+                let s = surfaces.get(name);
+                let m = BodyMaterial {
+                    id,
+                    double_sided: s.is_some_and(|s| s.double_sided),
+                    textured: s.is_some_and(|s| s.layer != NO_TEXTURE),
+                };
+                (name.clone(), m)
+            })
             .collect();
         let mut out = Vec::new();
         for (name, (file, body)) in &self.bodies {
@@ -864,13 +877,6 @@ impl Library {
                     r.at(file, "alpha", "a flat colour is opaque");
                 }
             }
-            if is_maps && mat.alpha == Alpha::Cutout {
-                r.at(
-                    file,
-                    "Cutout",
-                    "map sets have no transparent texels to cut out",
-                );
-            }
             let density =
                 mat.texel_density
                     .unwrap_or(if is_maps { MATERIAL_DENSITY } else { 16.0 });
@@ -934,6 +940,16 @@ impl Library {
             }
             if mat.emissive {
                 surface.flags |= FLAG_EMISSIVE;
+            }
+            if mat.skin {
+                if mat.emissive {
+                    r.at(
+                        file,
+                        "skin",
+                        "an emissive material isn't lit, so it can't be skin",
+                    );
+                }
+                surface.flags |= FLAG_SKIN;
             }
             surface.double_sided = mat.double_sided;
             out.insert(name.clone(), surface);
@@ -1849,6 +1865,25 @@ mod tests {
             stone.color[0] > 0.0 && stone.color[0] < 0.11,
             "{:?}",
             stone.color
+        );
+
+        // A map set may cut out by its base alpha, and be shaded as skin.
+        let hair = r#"Material(base: "rock.base.png", surface: "rock.surface.png", alpha: Cutout, skin: true)"#;
+        let src = sources(&[("material/rock.ron", hair)]);
+        let set = AssetSet::build_with(&src, &bins).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            set.materials[0].surface.flags,
+            FLAG_PBR | FLAG_CUTOUT | FLAG_SKIN
+        );
+        let glow = r##"Material(color: "#ffffff", emissive: true, skin: true)"##;
+        let err = AssetSet::build(&sources(&[("material/glow.ron", glow)]))
+            .expect_err("emissive skin")
+            .to_string();
+        assert!(
+            err.contains(
+                "material/glow.ron:1:44: an emissive material isn't lit, so it can't be skin"
+            ),
+            "{err}"
         );
     }
 

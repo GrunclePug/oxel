@@ -571,23 +571,18 @@ fn reports_mismatched_inputs() {
 
 /// The demo's assets the `woman` body needs.
 fn demo_set() -> AssetSet {
-    AssetSet::build_with(
-        &[
-            (
-                "body/woman.ron",
-                include_str!("../../../games/demo/assets/body/woman.ron"),
-            ),
-            (
-                "material/skin.ron",
-                include_str!("../../../games/demo/assets/material/skin.ron"),
-            ),
-        ],
-        &[(
-            "body/woman.glb",
-            include_bytes!("../../../games/demo/assets/body/woman.glb"),
-        )],
-    )
-    .expect("the demo body builds")
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+    let (sources, binaries) =
+        oxel_asset::build::read_body(&root, "woman").expect("the demo body reads");
+    let text: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let bins: Vec<(&str, &[u8])> = binaries
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    AssetSet::build_with(&text, &bins).expect("the demo body builds")
 }
 
 fn woman(set: &AssetSet) -> (Rig, &oxel_asset::BodyData) {

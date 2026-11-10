@@ -89,8 +89,11 @@ anims: sweep
 	$(CARGO) run --release -p oxel-tool -- anims --assets games/demo/assets body/woman --speeds 1.6,3.5,6.0 --out games/demo/assets/anim
 
 # Skinned bodies (SPEC 9.6): run every games/*/bodies/<name>.py with Blender + MPFB2, writing
-# games/*/assets/body/<name>.glb. Only on a machine with both; the outputs are committed.
+# games/*/assets/body/<name>.glb, dressed from MakeHuman's CC0 system assets, which
+# tools/bodies/fetch_makehuman.py fetches into target/makehuman-src first. Only on a machine
+# with both; the outputs are committed.
 bodies:
+	python3 tools/bodies/fetch_makehuman.py .
 	@for script in games/*/bodies/*.py; do \
 		game=$${script%/bodies/*}; name=$$(basename "$$script" .py); \
 		echo "$$script -> $$game/assets/body/$$name.glb"; \

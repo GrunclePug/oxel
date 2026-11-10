@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::{DMat4, DQuat, DVec3, EulerRot};
+use glam::{DMat4, DQuat, DVec3, EulerRot, Vec2, Vec3};
 use gltf::buffer::Source;
 use gltf::mesh::{Mode, Semantic};
 
@@ -44,6 +44,59 @@ pub struct BodyData {
     pub inverse_bind: Vec<[[f32; 4]; 4]>,
     /// Standing height of the full-detail mesh in metres.
     pub height: f32,
+    /// Every part of the glTF, the body first and then the others by name;
+    /// `levels` is them dressed in `outfit` (see [`BodyData::dress`]).
+    pub parts: Vec<BodyPart>,
+    /// The garments any outfit wears, by name; [`BodyPart::covers`] bit `g`
+    /// stands for garment `g`.
+    pub garments: Vec<String>,
+    /// Outfits by name: the garments each wears.
+    pub outfits: BTreeMap<String, Vec<String>>,
+    /// The outfit `levels` wear, if any.
+    pub outfit: Option<String>,
+}
+
+/// One part of a body (SPEC 9.6): the body itself, or a mesh fitted and
+/// skinned to it (eyes, brows, hair, a garment), at every detail level.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BodyPart {
+    /// The part's name: `body`, or the glTF mesh name before `.lod<k>`.
+    pub name: String,
+    /// The part's detail levels, full detail first ([`LEVELS`] of them).
+    pub levels: Vec<BodyLevel>,
+    /// Per level, per triangle: bit `g` is set when garment `g` of
+    /// [`BodyData::garments`] covers the triangle, which is then left out
+    /// while that garment is worn.
+    pub covers: Vec<Vec<u64>>,
+}
+
+impl BodyData {
+    /// The detail levels of the body wearing `outfit` (`None` for no
+    /// garments): every part that isn't a garment, the outfit's garments,
+    /// and the body's triangles none of them covers, in part order. `None`
+    /// if there's no such outfit.
+    pub fn dress(&self, outfit: Option<&str>) -> Option<Vec<BodyLevel>> {
+        let worn: &[String] = match outfit {
+            Some(o) => self.outfits.get(o)?,
+            None => &[],
+        };
+        let mask = self
+            .garments
+            .iter()
+            .zip(0..64)
+            .filter(|(g, _)| worn.contains(g))
+            .fold(0u64, |m, (_, bit)| m | (1 << bit));
+        let mut levels = vec![BodyLevel::default(); LEVELS];
+        for part in &self.parts {
+            if self.garments.contains(&part.name) && !worn.contains(&part.name) {
+                continue;
+            }
+            for ((out, level), covers) in levels.iter_mut().zip(&part.levels).zip(&part.covers) {
+                out.append(level, |t| covers.get(t).is_none_or(|c| c & mask == 0));
+            }
+        }
+        Some(levels)
+    }
 }
 
 /// One detail level: an indexed triangle mesh, each vertex skinned to up to four bones.
@@ -53,6 +106,15 @@ pub struct BodyLevel {
     pub positions: Vec<[f32; 3]>,
     /// Unit normals, one per vertex.
     pub normals: Vec<[f32; 3]>,
+    /// Texture coordinates across the material's map, 0 to 1 (glTF's
+    /// `TEXCOORD_0`, v down the image), one per vertex; zero where the
+    /// mesh has none.
+    pub uvs: Vec<[f32; 2]>,
+    /// Rest-pose metres per unit of u (`dP/du`), averaged over the
+    /// vertex's triangles; zero where the mesh has no texture coordinates.
+    pub tangents: Vec<[f32; 3]>,
+    /// Rest-pose metres per unit of v (`dP/dv`), like `tangents`.
+    pub bitangents: Vec<[f32; 3]>,
     /// Bone indices into the skeleton's [`crate::SkeletonData::bones`].
     pub joints: Vec<[u16; 4]>,
     /// The weight of each of `joints`, summing to one.
@@ -61,6 +123,63 @@ pub struct BodyLevel {
     pub triangles: Vec<[u32; 3]>,
     /// The material of each triangle.
     pub materials: Vec<MaterialId>,
+}
+
+impl BodyLevel {
+    /// Appends `other`'s vertices and those of its triangles `keep` accepts
+    /// (by triangle index).
+    fn append(&mut self, other: &BodyLevel, keep: impl Fn(usize) -> bool) {
+        let base = u32::try_from(self.positions.len()).expect("body levels fit u32 indices");
+        self.positions.extend_from_slice(&other.positions);
+        self.normals.extend_from_slice(&other.normals);
+        self.uvs.extend_from_slice(&other.uvs);
+        self.tangents.extend_from_slice(&other.tangents);
+        self.bitangents.extend_from_slice(&other.bitangents);
+        self.joints.extend_from_slice(&other.joints);
+        self.weights.extend_from_slice(&other.weights);
+        for (t, (tri, &m)) in other.triangles.iter().zip(&other.materials).enumerate() {
+            if keep(t) {
+                self.triangles.push(tri.map(|v| v + base));
+                self.materials.push(m);
+            }
+        }
+    }
+
+    /// Sets `tangents` and `bitangents` from the positions and texture
+    /// coordinates: each triangle's `dP/du` and `dP/dv`, averaged over the
+    /// triangles using a vertex. Triangles with no texture area are skipped.
+    fn derive_tangents(&mut self) {
+        let n = self.positions.len();
+        let mut sums = vec![(Vec3::ZERO, Vec3::ZERO, 0.0f32); n];
+        let p = |i: usize| Vec3::from_array(self.positions[i]);
+        let uv = |i: usize| Vec2::from_array(self.uvs[i]);
+        for tri in &self.triangles {
+            let [a, b, c] = tri.map(|v| usize::try_from(v).expect("u32 fits usize"));
+            let (e1, e2) = (p(b) - p(a), p(c) - p(a));
+            let (d1, d2) = (uv(b) - uv(a), uv(c) - uv(a));
+            let det = d1.x * d2.y - d2.x * d1.y;
+            if det.is_nan() || det.abs() <= 1e-12 {
+                continue;
+            }
+            let du = (e1 * d2.y - e2 * d1.y) / det;
+            let dv = (e2 * d1.x - e1 * d2.x) / det;
+            if !(du.is_finite() && dv.is_finite()) {
+                continue;
+            }
+            for v in [a, b, c] {
+                sums[v].0 += du;
+                sums[v].1 += dv;
+                sums[v].2 += 1.0;
+            }
+        }
+        (self.tangents, self.bitangents) = sums
+            .iter()
+            .map(|&(t, b, k)| {
+                let k = k.max(1.0);
+                ((t / k).to_array(), (b / k).to_array())
+            })
+            .unzip();
+    }
 }
 
 /// A body's level of detail.
@@ -132,7 +251,7 @@ pub(crate) fn load(
     name: &str,
     body: &Body,
     bytes: Option<&[u8]>,
-    materials: &BTreeMap<String, MaterialId>,
+    materials: &BTreeMap<String, BodyMaterial>,
 ) -> Result<Loaded, Vec<Problem>> {
     let mut problems = Vec::new();
     let mesh_at = format!("mesh: {:?}", body.mesh);
@@ -168,39 +287,32 @@ pub(crate) fn load(
             return Err(problems);
         }
     };
-    let mut levels = Vec::new();
-    for (i, mesh) in read.meshes.into_iter().enumerate() {
-        let mut level = BodyLevel {
-            positions: mesh.positions,
-            normals: mesh.normals,
-            joints: mesh.joints,
-            weights: mesh.weights,
-            triangles: Vec::new(),
-            materials: Vec::new(),
+    let garments = check_outfits(body, &read.parts, &mut problems);
+    let mut parts = Vec::new();
+    let mut bases = BTreeSet::new();
+    for (part_name, meshes) in read.parts {
+        let mut part = BodyPart {
+            name: part_name,
+            levels: Vec::new(),
+            covers: Vec::new(),
         };
-        for (gltf_material, triangles) in mesh.primitives {
-            match body.materials.get(&gltf_material) {
-                Some(m) => {
-                    if let Some(&id) = materials.get(m) {
-                        level
-                            .materials
-                            .extend(std::iter::repeat_n(id, triangles.len()));
-                        level.triangles.extend(triangles);
-                    }
-                }
-                None => problems.push((
-                    "materials".into(),
-                    0,
-                    format!(
-                        "{file}: mesh {i} uses glTF material {gltf_material:?}, which materials doesn't map"
-                    ),
-                )),
-            }
+        for mesh in meshes {
+            let (level, covers) = build_level(
+                file,
+                &mesh,
+                body,
+                materials,
+                &garments,
+                &mut bases,
+                &mut problems,
+            );
+            part.levels.push(level);
+            part.covers.push(covers);
         }
-        levels.push(level);
+        parts.push(part);
     }
     for key in body.materials.keys() {
-        if !read.material_names.contains(key) {
+        if !bases.contains(key) {
             problems.push((
                 format!("{key:?}:"),
                 0,
@@ -211,17 +323,206 @@ pub(crate) fn load(
     if !problems.is_empty() {
         return Err(problems);
     }
+    let mut data = BodyData {
+        name: name.to_string(),
+        skeleton: SkeletonId(0),
+        levels: Vec::new(),
+        lods,
+        inverse_bind: read.inverse_bind,
+        height: read.height,
+        parts,
+        garments,
+        outfits: body.outfits.clone(),
+        outfit: body.outfit.clone(),
+    };
+    data.levels = data
+        .dress(data.outfit.as_deref())
+        .expect("the outfit was checked to exist");
     Ok(Loaded {
         skeleton: read.skeleton,
-        data: BodyData {
-            name: name.to_string(),
-            skeleton: SkeletonId(0),
-            levels,
-            lods,
-            inverse_bind: read.inverse_bind,
-            height: read.height,
-        },
+        data,
     })
+}
+
+/// The most garments a body's outfits may wear between them: one bit each
+/// in [`BodyPart::covers`].
+pub const MAX_GARMENTS: usize = 64;
+
+/// What a body needs to know of a game material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BodyMaterial {
+    /// Its ID.
+    pub id: MaterialId,
+    /// Drawn from both sides: the loader adds a back-facing copy of each triangle.
+    pub double_sided: bool,
+    /// Sampled from a texture or map set, so its triangles need texture coordinates.
+    pub textured: bool,
+}
+
+/// Checks the outfits against the glTF's parts and returns every garment
+/// they wear, by name.
+fn check_outfits(
+    body: &Body,
+    parts: &[(String, Vec<ReadMesh>)],
+    problems: &mut Vec<Problem>,
+) -> Vec<String> {
+    let mut garments = BTreeSet::new();
+    for (outfit, worn) in &body.outfits {
+        let at = format!("{outfit:?}:");
+        for g in worn {
+            if g == BODY_PART {
+                problems.push((
+                    at.clone(),
+                    0,
+                    format!("outfit {outfit:?} wears {g:?}: the body itself isn't a garment"),
+                ));
+            } else if !parts.iter().any(|(p, _)| p == g) {
+                let names: Vec<&str> = parts
+                    .iter()
+                    .map(|(p, _)| p.as_str())
+                    .filter(|p| *p != BODY_PART)
+                    .collect();
+                problems.push((
+                    at.clone(),
+                    0,
+                    format!(
+                        "outfit {outfit:?} wears {g:?}, which {} has no part of (it has {})",
+                        body.mesh,
+                        names.join(", ")
+                    ),
+                ));
+            } else {
+                garments.insert(g.clone());
+            }
+        }
+    }
+    if let Some(outfit) = &body.outfit
+        && !body.outfits.contains_key(outfit)
+    {
+        let known: Vec<&str> = body.outfits.keys().map(String::as_str).collect();
+        problems.push((
+            "outfit:".into(),
+            0,
+            format!(
+                "outfit {outfit:?} isn't one of outfits ({})",
+                if known.is_empty() {
+                    "there are none".to_string()
+                } else {
+                    known.join(", ")
+                }
+            ),
+        ));
+    }
+    if garments.len() > MAX_GARMENTS {
+        problems.push((
+            "outfits".into(),
+            0,
+            format!(
+                "outfits wear {} garments; a body has at most {MAX_GARMENTS}",
+                garments.len()
+            ),
+        ));
+    }
+    garments.into_iter().collect()
+}
+
+/// Builds one detail level of a part from its glTF mesh: maps each
+/// primitive's glTF material, records the garments covering its triangles,
+/// copies double-sided triangles facing the other way, and derives tangents.
+/// Records the glTF material names it maps in `bases`.
+fn build_level(
+    file: &str,
+    mesh: &ReadMesh,
+    body: &Body,
+    materials: &BTreeMap<String, BodyMaterial>,
+    garments: &[String],
+    bases: &mut BTreeSet<String>,
+    problems: &mut Vec<Problem>,
+) -> (BodyLevel, Vec<u64>) {
+    let mut level = BodyLevel {
+        positions: mesh.positions.clone(),
+        normals: mesh.normals.clone(),
+        uvs: mesh.uvs.clone(),
+        joints: mesh.joints.clone(),
+        weights: mesh.weights.clone(),
+        ..BodyLevel::default()
+    };
+    let mut covers = Vec::new();
+    let name = &mesh.name;
+    for prim in &mesh.primitives {
+        let gltf_material = &prim.material;
+        let (base, covered) = gltf_material
+            .split_once('~')
+            .unwrap_or((gltf_material.as_str(), ""));
+        let mut mask = 0u64;
+        for g in covered.split('+').filter(|g| !g.is_empty()) {
+            match garments.iter().position(|x| x == g) {
+                Some(bit) => mask |= 1 << bit,
+                None => problems.push((
+                    format!("{base:?}:"),
+                    0,
+                    format!(
+                        "{file}: mesh {name:?} has glTF material {gltf_material:?}, covered by garment {g:?}, which no outfit wears"
+                    ),
+                )),
+            }
+        }
+        bases.insert(base.to_string());
+        let Some(m) = body.materials.get(base) else {
+            problems.push((
+                "materials".into(),
+                0,
+                format!(
+                    "{file}: mesh {name:?} uses glTF material {gltf_material:?}, which materials doesn't map"
+                ),
+            ));
+            continue;
+        };
+        let Some(&mat) = materials.get(m) else {
+            // Reported against the materials map already.
+            continue;
+        };
+        if mat.textured && !prim.has_uvs {
+            problems.push((
+                format!("{base:?}:"),
+                0,
+                format!(
+                    "{file}: mesh {name:?} primitive {} has no TEXCOORD_0, but material {m:?} is textured",
+                    prim.index
+                ),
+            ));
+        }
+        level
+            .materials
+            .extend(std::iter::repeat_n(mat.id, prim.triangles.len()));
+        level.triangles.extend_from_slice(&prim.triangles);
+        covers.extend(std::iter::repeat_n(mask, prim.triangles.len()));
+        if mat.double_sided {
+            // The primitive's vertices again, facing the other way.
+            let back = u32::try_from(level.positions.len()).expect("body levels fit u32 indices");
+            let first = u32::try_from(prim.first).expect("body levels fit u32 indices");
+            let range = prim.first..prim.first + prim.count;
+            level.positions.extend_from_within(range.clone());
+            level.uvs.extend_from_within(range.clone());
+            level.joints.extend_from_within(range.clone());
+            level.weights.extend_from_within(range.clone());
+            let flipped: Vec<[f32; 3]> =
+                level.normals[range].iter().map(|n| n.map(|x| -x)).collect();
+            level.normals.extend(flipped);
+            let moved = |v: u32| v - first + back;
+            level.triangles.extend(
+                prim.triangles
+                    .iter()
+                    .map(|&[a, b, c]| [moved(a), moved(c), moved(b)]),
+            );
+            level
+                .materials
+                .extend(std::iter::repeat_n(mat.id, prim.triangles.len()));
+            covers.extend(std::iter::repeat_n(mask, prim.triangles.len()));
+        }
+    }
+    level.derive_tangents();
+    (level, covers)
 }
 
 /// Checks the `lod` list and returns the levels to draw, full detail first.
@@ -279,19 +580,48 @@ fn check_lods(body: &Body, problems: &mut Vec<Problem>) -> Vec<BodyLodData> {
 struct Read {
     skeleton: Skeleton,
     inverse_bind: Vec<[[f32; 4]; 4]>,
-    meshes: Vec<ReadMesh>,
-    material_names: BTreeSet<String>,
+    /// Each part's meshes, full detail first: the body, then the rest by name.
+    parts: Vec<(String, Vec<ReadMesh>)>,
     height: f32,
 }
 
+/// The part every body has: the body itself.
+pub const BODY_PART: &str = "body";
+
 /// One glTF mesh: its vertices, joints remapped to skeleton bones, and its
-/// triangles grouped by glTF material name.
+/// triangles by primitive.
 struct ReadMesh {
+    name: String,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
     joints: Vec<[u16; 4]>,
     weights: Vec<[f32; 4]>,
-    primitives: Vec<(String, Vec<[u32; 3]>)>,
+    primitives: Vec<ReadPrim>,
+}
+
+/// One glTF primitive: its glTF material name, the vertices it adds to the
+/// mesh, and its triangles (indexing the mesh's vertices).
+struct ReadPrim {
+    index: usize,
+    material: String,
+    first: usize,
+    count: usize,
+    has_uvs: bool,
+    triangles: Vec<[u32; 3]>,
+}
+
+/// Splits a glTF mesh name `<part>.lod<k>` into the part and the level.
+fn part_level(name: &str) -> Option<(&str, usize)> {
+    let (part, lod) = name.rsplit_once(".lod")?;
+    let level: usize = lod.parse().ok()?;
+    let ok = !part.is_empty()
+        && part
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && level < LEVELS
+        && lod == level.to_string();
+    ok.then_some((part, level))
 }
 
 /// Parses and checks the glTF binary, returning every problem found.
@@ -325,20 +655,24 @@ fn read(bytes: &[u8]) -> Result<Read, Vec<String>> {
     let (skeleton, bone_of, inverse_bind) = rig(&gltf, skin, get)?;
 
     let meshes: Vec<gltf::Mesh<'_>> = gltf.meshes().collect();
-    if meshes.len() != LEVELS {
-        return Err(vec![format!(
-            "has {} meshes; a body has {LEVELS} detail levels, of about {}, {} and {} triangles",
-            meshes.len(),
-            TRIANGLES[0],
-            TRIANGLES[1],
-            TRIANGLES[2]
-        )]);
-    }
     let mut problems = Vec::new();
-    let mut material_names = BTreeSet::new();
-    let mut read_meshes = Vec::new();
+    // Part name -> its meshes by level.
+    let mut by_part: BTreeMap<String, [Option<ReadMesh>; LEVELS]> = BTreeMap::new();
     for mesh in &meshes {
         let i = mesh.index();
+        let name = mesh.name().unwrap_or("");
+        let Some((part, level)) = part_level(name) else {
+            problems.push(format!(
+                "mesh {i} is named {name:?}; name each mesh <part>.lod<k>, k 0 to {}, such as \"body.lod0\" (part names are lowercase letters, digits and _)",
+                LEVELS - 1
+            ));
+            continue;
+        };
+        let slots = by_part.entry(part.to_string()).or_default();
+        if slots[level].is_some() {
+            problems.push(format!("two meshes are named {name:?}"));
+            continue;
+        }
         let users: Vec<gltf::Node<'_>> = gltf
             .nodes()
             .filter(|n| n.mesh().is_some_and(|m| m.index() == i))
@@ -348,28 +682,75 @@ fn read(bytes: &[u8]) -> Result<Read, Vec<String>> {
                 .iter()
                 .any(|n| n.skin().is_none_or(|s| s.index() != skin.index()))
         {
-            problems.push(format!("mesh {i} isn't skinned to the rig"));
+            problems.push(format!("mesh {name:?} isn't skinned to the rig"));
         }
-        match read_mesh(mesh, &bone_of, get, &mut material_names) {
-            Ok(m) => {
-                let tris: usize = m.primitives.iter().map(|(_, t)| t.len()).sum();
-                let want = TRIANGLES[i];
-                let slack = (want as f64 * TRIANGLE_TOLERANCE) as usize;
-                if tris.abs_diff(want) > slack {
-                    problems.push(format!(
-                        "mesh {i} has {tris} triangles; detail level {i} has about {want} (within {}%)",
-                        (TRIANGLE_TOLERANCE * 100.0) as u32
-                    ));
-                }
-                read_meshes.push(m);
-            }
+        match read_mesh(mesh, &bone_of, get) {
+            Ok(m) => slots[level] = Some(m),
             Err(mut p) => problems.append(&mut p),
         }
     }
     if !problems.is_empty() {
         return Err(problems);
     }
-    let ys = read_meshes[0].positions.iter().map(|p| p[1]);
+    if !by_part.contains_key(BODY_PART) {
+        let names: Vec<&str> = by_part.keys().map(String::as_str).collect();
+        return Err(vec![format!(
+            "has no {BODY_PART:?} part (meshes \"body.lod0\" to \"body.lod{}\"); its parts are {}",
+            LEVELS - 1,
+            if names.is_empty() {
+                "none".to_string()
+            } else {
+                names.join(", ")
+            }
+        )]);
+    }
+    let mut parts: Vec<(String, Vec<ReadMesh>)> = Vec::new();
+    for (part, slots) in by_part {
+        let mut levels = Vec::new();
+        for (k, slot) in slots.into_iter().enumerate() {
+            match slot {
+                Some(m) => levels.push(m),
+                None => problems.push(format!(
+                    "part {part:?} has no mesh \"{part}.lod{k}\"; every part has {LEVELS} detail levels"
+                )),
+            }
+        }
+        if levels.len() != LEVELS {
+            continue;
+        }
+        let tris: Vec<usize> = levels
+            .iter()
+            .map(|m| m.primitives.iter().map(|p| p.triangles.len()).sum())
+            .collect();
+        if part == BODY_PART {
+            for (k, (&have, &want)) in tris.iter().zip(&TRIANGLES).enumerate() {
+                let slack = (want as f64 * TRIANGLE_TOLERANCE) as usize;
+                if have.abs_diff(want) > slack {
+                    problems.push(format!(
+                        "mesh \"body.lod{k}\" has {have} triangles; detail level {k} has about {want} (within {}%)",
+                        (TRIANGLE_TOLERANCE * 100.0) as u32
+                    ));
+                }
+            }
+        } else if let Some(k) = (1..LEVELS).find(|&k| tris[k] > tris[k - 1]) {
+            problems.push(format!(
+                "mesh \"{part}.lod{k}\" has {} triangles, more than \"{part}.lod{}\"'s {}; detail falls with each level",
+                tris[k],
+                k - 1,
+                tris[k - 1]
+            ));
+        }
+        if part == BODY_PART {
+            parts.insert(0, (part, levels));
+        } else {
+            parts.push((part, levels));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let full = &parts[0].1[0];
+    let ys = full.positions.iter().map(|p| p[1]);
     let (lo, hi) = ys.fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), y| {
         (lo.min(y), hi.max(y))
     });
@@ -380,12 +761,11 @@ fn read(bytes: &[u8]) -> Result<Read, Vec<String>> {
             HEIGHT_RANGE.0, HEIGHT_RANGE.1
         )]);
     }
-    rig_fits(&skeleton, &read_meshes[0].positions)?;
+    rig_fits(&skeleton, &full.positions)?;
     Ok(Read {
         skeleton,
         inverse_bind,
-        meshes: read_meshes,
-        material_names,
+        parts,
         height,
     })
 }
@@ -599,20 +979,21 @@ fn read_mesh<'s>(
     mesh: &gltf::Mesh<'_>,
     bone_of: &[u16],
     get: impl Clone + Fn(gltf::Buffer<'_>) -> Option<&'s [u8]>,
-    material_names: &mut BTreeSet<String>,
 ) -> Result<ReadMesh, Vec<String>> {
-    let i = mesh.index();
+    let name = mesh.name().unwrap_or("").to_string();
     let mut problems = Vec::new();
     let mut out = ReadMesh {
+        name: name.clone(),
         positions: Vec::new(),
         normals: Vec::new(),
+        uvs: Vec::new(),
         joints: Vec::new(),
         weights: Vec::new(),
         primitives: Vec::new(),
     };
     for prim in mesh.primitives() {
         let p = prim.index();
-        let at = format!("mesh {i} primitive {p}");
+        let at = format!("mesh {name:?} primitive {p}");
         if prim.mode() != Mode::Triangles {
             problems.push(format!("{at} isn't a triangle list"));
             continue;
@@ -623,7 +1004,6 @@ fn read_mesh<'s>(
             ));
             continue;
         };
-        material_names.insert(material.clone());
         let reader = prim.reader(get.clone());
         let Some(positions) = reader.read_positions() else {
             problems.push(format!("{at} has no positions"));
@@ -648,11 +1028,26 @@ fn read_mesh<'s>(
         };
         let joints: Vec<[u16; 4]> = joints.into_u16().collect();
         let weights: Vec<[f32; 4]> = weights.into_f32().collect();
-        if normals.len() != count || joints.len() != count || weights.len() != count {
+        let uvs: Option<Vec<[f32; 2]>> = reader.read_tex_coords(0).map(|t| t.into_f32().collect());
+        let has_uvs = uvs.is_some();
+        let uvs = uvs.unwrap_or_else(|| vec![[0.0; 2]; count]);
+        if normals.len() != count
+            || joints.len() != count
+            || weights.len() != count
+            || uvs.len() != count
+        {
             problems.push(format!(
-                "{at}: its normals, joints and weights don't match its {count} positions"
+                "{at}: its normals, texture coordinates, joints and weights don't match its {count} positions"
             ));
             continue;
+        }
+        if let Some(v) = uvs
+            .iter()
+            .position(|t| t.iter().any(|x| !x.is_finite() || x.abs() > 1e3))
+        {
+            problems.push(format!(
+                "{at}: vertex {v}'s texture coordinates aren't finite and within 1000"
+            ));
         }
         // Later sets hold a fifth weight and up.
         let mut set = 1;
@@ -732,7 +1127,15 @@ fn read_mesh<'s>(
             })
         }));
         out.weights.extend(weights);
-        out.primitives.push((material, triangles));
+        out.uvs.extend(uvs);
+        out.primitives.push(ReadPrim {
+            index: p,
+            material,
+            first: base,
+            count,
+            has_uvs,
+            triangles,
+        });
     }
     if problems.is_empty() {
         Ok(out)
@@ -766,6 +1169,12 @@ pub(crate) mod tests {
         pub material: &'static str,
         /// How much larger than the mesh the rig's translations are.
         pub rig_scale: f32,
+        /// The body's meshes are named `<body_name>.lod<k>`.
+        pub body_name: &'static str,
+        /// Texture coordinates on every mesh.
+        pub uvs: bool,
+        /// More parts: name, triangles per level, glTF material.
+        pub parts: Vec<(&'static str, Vec<usize>, &'static str)>,
     }
 
     impl Default for Spec {
@@ -780,6 +1189,9 @@ pub(crate) mod tests {
                 two_roots: false,
                 material: "skin",
                 rig_scale: 1.0,
+                body_name: "body",
+                uvs: true,
+                parts: Vec::new(),
             }
         }
     }
@@ -827,8 +1239,10 @@ pub(crate) mod tests {
         v.into_iter().flat_map(f32::to_le_bytes).collect()
     }
 
-    /// One skinned mesh: a vertical strip of `tris` triangles, `height` tall.
-    fn strip(bin: &mut Bin, s: &Spec, tris: usize) -> String {
+    /// One skinned mesh named `name` in glTF material `material`: a vertical
+    /// strip of `tris` triangles, `height` tall, its texture coordinates
+    /// running 0 to 1 across and down it.
+    fn strip(bin: &mut Bin, s: &Spec, name: &str, tris: usize, material: usize) -> String {
         let quads = tris / 2;
         let n = 2 * (quads + 1);
         let step = s.height / quads as f32;
@@ -864,6 +1278,14 @@ pub(crate) mod tests {
         if s.normals {
             attributes.push_str(&format!(r#","NORMAL":{nrm}"#));
         }
+        if s.uvs {
+            let uvs = f32s((0..=quads).flat_map(|k| {
+                let v = 1.0 - k as f32 / quads as f32;
+                [0.0, v, 1.0, v]
+            }));
+            let t = bin.push(&uvs, 5126, n, "VEC2", "");
+            attributes.push_str(&format!(r#","TEXCOORD_0":{t}"#));
+        }
         if s.fifth_weight {
             let j1 = bin.push(&joints, 5123, n, "VEC4", "");
             let w1 = bin.push(
@@ -876,7 +1298,7 @@ pub(crate) mod tests {
             attributes.push_str(&format!(r#","JOINTS_1":{j1},"WEIGHTS_1":{w1}"#));
         }
         format!(
-            r#"{{"primitives":[{{"attributes":{{{attributes}}},"indices":{i},"material":0}}]}}"#
+            r#"{{"name":"{name}","primitives":[{{"attributes":{{{attributes}}},"indices":{i},"material":{material}}}]}}"#
         )
     }
 
@@ -886,7 +1308,29 @@ pub(crate) mod tests {
     /// remapped to bones.
     pub(crate) fn glb(s: &Spec) -> Vec<u8> {
         let mut bin = Bin::default();
-        let meshes: Vec<String> = s.triangles.iter().map(|&t| strip(&mut bin, s, t)).collect();
+        let mut materials = vec![s.material];
+        let mut meshes: Vec<String> = s
+            .triangles
+            .iter()
+            .enumerate()
+            .map(|(k, &t)| strip(&mut bin, s, &format!("{}.lod{k}", s.body_name), t, 0))
+            .collect();
+        for (part, tris, material) in &s.parts {
+            let m = materials
+                .iter()
+                .position(|x| x == material)
+                .unwrap_or_else(|| {
+                    materials.push(material);
+                    materials.len() - 1
+                });
+            for (k, &t) in tris.iter().enumerate() {
+                meshes.push(strip(&mut bin, s, &format!("{part}.lod{k}"), t, m));
+            }
+        }
+        let materials: Vec<String> = materials
+            .iter()
+            .map(|m| format!(r#"{{"name":"{m}"}}"#))
+            .collect();
         let joints: &[usize] = if s.two_roots { &[2, 1, 3] } else { &[2, 1] };
         // Inverse bind matrices translating x by 1, 2, 3 in skin order.
         let ibm = f32s((1..=joints.len()).flat_map(|k| {
@@ -922,12 +1366,12 @@ pub(crate) mod tests {
         let list = |v: &[String]| v.join(",");
         let joint_list: Vec<String> = joints.iter().map(usize::to_string).collect();
         let json = format!(
-            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],"skins":[{{"joints":[{}],"inverseBindMatrices":{ibm}}}],"meshes":[{}],"materials":[{{"name":"{}"}}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],"skins":[{{"joints":[{}],"inverseBindMatrices":{ibm}}}],"meshes":[{}],"materials":[{}],"accessors":[{}],"bufferViews":[{}],"buffers":[{{"byteLength":{}}}]}}"#,
             list(&scene),
             list(&nodes),
             list(&joint_list),
             list(&meshes),
-            s.material,
+            list(&materials),
             list(&bin.accessors),
             list(&bin.views),
             bin.data.len(),
@@ -1139,7 +1583,7 @@ pub(crate) mod tests {
                     ..spec()
                 }),
                 vec![],
-                "body/w.ron:2:5: w.glb: has 2 meshes; a body has 3 detail levels, of about 12000, 6000 and 3000 triangles",
+                "body/w.ron:2:5: w.glb: part \"body\" has no mesh \"body.lod2\"; every part has 3 detail levels",
             ),
             (
                 "four levels",
@@ -1148,7 +1592,7 @@ pub(crate) mod tests {
                     ..spec()
                 }),
                 vec![],
-                "body/w.ron:2:5: w.glb: has 4 meshes; a body has 3 detail levels",
+                "body/w.ron:2:5: w.glb: mesh 3 is named \"body.lod3\"; name each mesh <part>.lod<k>, k 0 to 2",
             ),
             (
                 "a level off its triangle count",
@@ -1157,7 +1601,7 @@ pub(crate) mod tests {
                     ..spec()
                 }),
                 vec![],
-                "body/w.ron:2:5: w.glb: mesh 2 has 1000 triangles; detail level 2 has about 3000 (within 25%)",
+                "body/w.ron:2:5: w.glb: mesh \"body.lod2\" has 1000 triangles; detail level 2 has about 3000 (within 25%)",
             ),
             (
                 "no normals",
@@ -1166,7 +1610,7 @@ pub(crate) mod tests {
                     ..spec()
                 }),
                 vec![],
-                "body/w.ron:2:5: w.glb: mesh 0 primitive 0 has no normals: every vertex needs a normal",
+                "body/w.ron:2:5: w.glb: mesh \"body.lod0\" primitive 0 has no normals: every vertex needs a normal",
             ),
             (
                 "a zero normal",
@@ -1175,7 +1619,7 @@ pub(crate) mod tests {
                     ..spec()
                 }),
                 vec![],
-                "body/w.ron:2:5: w.glb: mesh 0 primitive 0: vertex 0 has no normal (its normal is zero or not finite)",
+                "body/w.ron:2:5: w.glb: mesh \"body.lod0\" primitive 0: vertex 0 has no normal (its normal is zero or not finite)",
             ),
             (
                 "a fifth weight",
@@ -1184,7 +1628,7 @@ pub(crate) mod tests {
                     ..spec()
                 }),
                 vec![],
-                "body/w.ron:2:5: w.glb: mesh 0 primitive 0: vertex 0 has more than four joint weights",
+                "body/w.ron:2:5: w.glb: mesh \"body.lod0\" primitive 0: vertex 0 has more than four joint weights",
             ),
             (
                 "weights summing to 0.75",
@@ -1193,7 +1637,7 @@ pub(crate) mod tests {
                     ..spec()
                 }),
                 vec![],
-                "body/w.ron:2:5: w.glb: mesh 0 primitive 0: vertex 0 has joint weights summing to 0.75, not 1 (within 0.001)",
+                "body/w.ron:2:5: w.glb: mesh \"body.lod0\" primitive 0: vertex 0 has joint weights summing to 0.75, not 1 (within 0.001)",
             ),
             (
                 "weights just outside the tolerance",
@@ -1202,7 +1646,7 @@ pub(crate) mod tests {
                     ..spec()
                 }),
                 vec![],
-                "body/w.ron:2:5: w.glb: mesh 0 primitive 0: vertex 0 has joint weights summing to 1.002",
+                "body/w.ron:2:5: w.glb: mesh \"body.lod0\" primitive 0: vertex 0 has joint weights summing to 1.002",
             ),
             (
                 "two root joints",
@@ -1220,7 +1664,103 @@ pub(crate) mod tests {
                     ..spec()
                 }),
                 vec![],
-                "body/w.ron:3:5: w.glb: mesh 0 uses glTF material \"cloth\", which materials doesn't map",
+                "body/w.ron:3:5: w.glb: mesh \"body.lod0\" uses glTF material \"cloth\", which materials doesn't map",
+            ),
+            (
+                "a mesh named without its level",
+                Mesh::Glb(Spec {
+                    body_name: "body.high",
+                    ..spec()
+                }),
+                vec![],
+                "body/w.ron:2:5: w.glb: mesh 0 is named \"body.high.lod0\"; name each mesh <part>.lod<k>",
+            ),
+            (
+                "no body part",
+                Mesh::Glb(Spec {
+                    body_name: "torso",
+                    ..spec()
+                }),
+                vec![],
+                "body/w.ron:2:5: w.glb: has no \"body\" part (meshes \"body.lod0\" to \"body.lod2\"); its parts are torso",
+            ),
+            (
+                "a part gaining detail",
+                Mesh::Glb(Spec {
+                    parts: vec![("hair", vec![100, 50, 60], "skin")],
+                    ..spec()
+                }),
+                vec![],
+                "body/w.ron:2:5: w.glb: mesh \"hair.lod2\" has 60 triangles, more than \"hair.lod1\"'s 50; detail falls with each level",
+            ),
+            (
+                "a textured material without texture coordinates",
+                Mesh::Glb(Spec {
+                    uvs: false,
+                    ..spec()
+                }),
+                vec![],
+                "body/w.ron:3:18: w.glb: mesh \"body.lod0\" primitive 0 has no TEXCOORD_0, but material \"skin\" is textured",
+            ),
+            (
+                "an unknown outfit",
+                Mesh::Glb(Spec {
+                    parts: vec![("dress", vec![100, 50, 20], "cloth")],
+                    ..spec()
+                }),
+                vec![(
+                    "body/w.ron",
+                    "Body(\n    mesh: \"w.glb\",\n    materials: { \"skin\": \"skin\", \"cloth\": \"skin\" },\n    outfits: { \"travel\": [\"dress\"] },\n    outfit: \"court\",\n)",
+                )],
+                "body/w.ron:5:5: outfit \"court\" isn't one of outfits (travel)",
+            ),
+            (
+                "an outfit wearing an unknown garment",
+                Mesh::Glb(Spec {
+                    parts: vec![("dress", vec![100, 50, 20], "cloth")],
+                    ..spec()
+                }),
+                vec![(
+                    "body/w.ron",
+                    "Body(\n    mesh: \"w.glb\",\n    materials: { \"skin\": \"skin\", \"cloth\": \"skin\" },\n    outfits: { \"travel\": [\"dress\", \"cloak\"] },\n    outfit: \"travel\",\n)",
+                )],
+                "body/w.ron:4:16: outfit \"travel\" wears \"cloak\", which w.glb has no part of (it has dress)",
+            ),
+            (
+                "an outfit wearing the body",
+                Mesh::Glb(spec()),
+                vec![(
+                    "body/w.ron",
+                    "Body(\n    mesh: \"w.glb\",\n    materials: { \"skin\": \"skin\" },\n    outfits: { \"bare\": [\"body\"] },\n)",
+                )],
+                "body/w.ron:4:16: outfit \"bare\" wears \"body\": the body itself isn't a garment",
+            ),
+            (
+                "skin covered by a garment no outfit wears",
+                Mesh::Glb(Spec {
+                    material: "skin~cloak",
+                    ..spec()
+                }),
+                vec![],
+                "body/w.ron:3:18: w.glb: mesh \"body.lod0\" has glTF material \"skin~cloak\", covered by garment \"cloak\", which no outfit wears",
+            ),
+            (
+                "a garment whose material's map is missing",
+                Mesh::Glb(Spec {
+                    parts: vec![("dress", vec![100, 50, 20], "cloth")],
+                    ..spec()
+                }),
+                vec![
+                    (
+                        "body/w.ron",
+                        "Body(\n    mesh: \"w.glb\",\n    materials: { \"skin\": \"skin\", \"cloth\": \"dress\" },\n    outfits: { \"travel\": [\"dress\"] },\n    outfit: \"travel\",\n)",
+                    ),
+                    (
+                        "material/dress.ron",
+                        "Material(base: \"dress.base.png\", surface: \"dress.surface.png\")",
+                    ),
+                ],
+                "material/dress.ron:1:16: base map \"dress.base.png\" doesn't exist beside material/dress.ron",
             ),
             (
                 "a mapped material the glTF lacks",
@@ -1325,6 +1865,72 @@ pub(crate) mod tests {
                 .to_string();
             let first = err.lines().next().unwrap_or("");
             assert!(first.starts_with(want), "{name}:\n got {err}\nwant {want}");
+        }
+    }
+
+    /// An outfit wears its garments and drops the body triangles they
+    /// cover; parts that aren't garments are always worn; double-sided
+    /// materials get a back-facing copy; tangents follow the texture.
+    #[test]
+    fn outfits_dress_the_body() {
+        let spec = Spec {
+            material: "skin~dress",
+            parts: vec![
+                ("dress", vec![200, 100, 50], "cloth"),
+                ("hair", vec![40, 20, 10], "hair"),
+            ],
+            ..Spec::default()
+        };
+        let ron = "Body(\n    mesh: \"w.glb\",\n    materials: { \"skin\": \"skin\", \"cloth\": \"skin\", \"hair\": \"strands\" },\n    outfits: { \"travel\": [\"dress\"] },\n    outfit: \"travel\",\n)";
+        let extra = [
+            ("body/w.ron", ron),
+            (
+                "material/strands.ron",
+                "Material(texture: \"t\", alpha: Cutout, double_sided: true)",
+            ),
+        ];
+        let set = build(&extra, &glb(&spec)).unwrap_or_else(|e| panic!("{e}"));
+        let body = &set.bodies[0];
+        let names: Vec<&str> = body.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["body", "dress", "hair"]);
+        assert_eq!(body.garments, ["dress"]);
+        assert_eq!(body.outfit.as_deref(), Some("travel"));
+        let skin = MaterialId(0);
+        let strands = MaterialId(1);
+        let count =
+            |level: &BodyLevel, m: MaterialId| level.materials.iter().filter(|&&x| x == m).count();
+        // Dressed: the body's covered triangles are gone, the dress (in
+        // "skin") and both sides of the hair remain.
+        let tris: Vec<(usize, usize)> = body
+            .levels
+            .iter()
+            .map(|l| (count(l, skin), count(l, strands)))
+            .collect();
+        assert_eq!(tris, [(200, 80), (100, 40), (50, 20)]);
+        // Undressed: the whole body and the hair, no dress.
+        let bare = body.dress(None).expect("no outfit is always there");
+        let tris: Vec<(usize, usize)> = bare
+            .iter()
+            .map(|l| (count(l, skin), count(l, strands)))
+            .collect();
+        assert_eq!(tris, [(12_000, 80), (6000, 40), (3000, 20)]);
+        assert!(body.dress(Some("court")).is_none());
+
+        let hair = &body.parts[2].levels[0];
+        assert_eq!(hair.triangles.len(), 80);
+        // The back copy: the same vertices facing the other way, wound the other way.
+        let n = hair.positions.len() / 2;
+        assert_eq!(hair.positions[n], hair.positions[0]);
+        assert_eq!(hair.normals[n], [0.0, 0.0, -1.0]);
+        let first = hair.triangles[0];
+        let back = hair.triangles[40];
+        let n = u32::try_from(n).expect("small");
+        assert_eq!(back, [first[0] + n, first[2] + n, first[1] + n]);
+        // u runs 0 to 1 across the 0.1 m strip, v 1 to 0 up its 1.7 m.
+        for (t, b) in hair.tangents.iter().zip(&hair.bitangents) {
+            let close = |a: [f32; 3], w: [f32; 3]| (0..3).all(|i| (a[i] - w[i]).abs() < 1e-4);
+            assert!(close(*t, [0.1, 0.0, 0.0]), "{t:?}");
+            assert!(close(*b, [0.0, -1.7, 0.0]), "{b:?}");
         }
     }
 

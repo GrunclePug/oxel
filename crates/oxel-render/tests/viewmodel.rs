@@ -36,24 +36,25 @@ fn assets() -> AssetSet {
         std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{}: {e}", full.display()))
     };
     let names = [
-        "body/woman.ron",
         "anim/idle.ron",
         "anim/walk.ron",
         "model/lantern.ron",
-        "material/skin.ron",
         "material/brass.ron",
         "material/glow.ron",
     ];
-    let sources: Vec<(&str, String)> = names.iter().map(|n| (*n, demo(n))).collect();
-    let text: Vec<(&str, &str)> = sources.iter().map(|(n, s)| (*n, s.as_str())).collect();
-    let mut set = AssetSet::build_with(
-        &text,
-        &[(
-            "body/woman.glb",
-            include_bytes!("../../../games/demo/assets/body/woman.glb"),
-        )],
-    )
-    .unwrap_or_else(|e| panic!("{e}"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+    let (mut sources, binaries) =
+        oxel_asset::build::read_body(&root, "woman").unwrap_or_else(|e| panic!("{e}"));
+    sources.extend(names.iter().map(|n| (n.to_string(), demo(n))));
+    let text: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let bins: Vec<(&str, &[u8])> = binaries
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let mut set = AssetSet::build_with(&text, &bins).unwrap_or_else(|e| panic!("{e}"));
     let extra = AssetSet::from_meshes(
         vec![
             MeshData::cuboid([8.0, 0.2, 8.0], [0.30, 0.28, 0.25]),

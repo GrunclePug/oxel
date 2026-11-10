@@ -1,7 +1,7 @@
 // The world pass's skinned vertex stage, after world.wgsl and skin.wgsl. The
-// fragment stage is world.wgsl's: bodies are untextured, so they light per
-// pixel from their interpolated, skinned normals (smooth shading), in their
-// material's colour, roughness and metalness.
+// fragment stage is world.wgsl's: bodies light per pixel from their
+// interpolated, skinned normals (smooth shading), sampling their material's
+// texture or map set at texel centres like any surface (SPEC 9.6).
 
 @vertex
 fn vs_skinned(v: SkinVertexIn, @builtin(instance_index) index: u32) -> VertexOut {
@@ -13,10 +13,10 @@ fn vs_skinned(v: SkinVertexIn, @builtin(instance_index) index: u32) -> VertexOut
     out.rel_pos = rel;
     out.normal = normalize((m * vec4<f32>(v.normal, 0.0)).xyz);
     out.color = v.color;
-    out.uv = vec2<f32>(0.0);
-    out.tangent = vec3<f32>(0.0);
-    out.bitangent = vec3<f32>(0.0);
-    out.layer = NO_TEXTURE;
+    out.uv = v.uv;
+    out.tangent = (m * vec4<f32>(v.tangent, 0.0)).xyz;
+    out.bitangent = (m * vec4<f32>(v.bitangent, 0.0)).xyz;
+    out.layer = v.layer;
     out.flags = inst.params.x;
     out.surface = v.surface;
     out.fade = inst.params.y;

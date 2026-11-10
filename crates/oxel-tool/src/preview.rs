@@ -53,6 +53,10 @@ const INK: [u8; 4] = [220, 214, 200, 255];
 const DIM: [u8; 4] = [130, 124, 116, 255];
 const GAP: u32 = 6;
 const VFOV_DEG: f64 = 50.0;
+/// A body sheet's face close-ups frame a sphere this wide (m) ...
+const FACE_RADIUS: f64 = 0.16;
+/// ... centred this far (m) below the top of the head.
+const FACE_DROP: f64 = 0.13;
 /// Models smaller than this radius are shown scaled up, so the camera stays clear of the near plane.
 const MIN_RADIUS: f64 = 0.25;
 /// The kinds of asset a preview shows.
@@ -719,6 +723,7 @@ struct BodyFrame {
     target: DVec3,
     radius: f64,
     low: f64,
+    top: f64,
     fit: f64,
 }
 
@@ -742,6 +747,7 @@ fn body_frame(level: &BodyLevel) -> BodyFrame {
         target: rot * center.as_dvec3(),
         radius,
         low: f64::from(lo.y),
+        top: f64::from(hi.y),
         fit: radius / libm::sin(VFOV_DEG.to_radians() / 2.0) * 1.1,
     }
 }
@@ -843,6 +849,27 @@ fn body_sheet(
         };
         let subject = frame.subject(*copy, p.anim);
         let img = render_tile(gpu, &mut renderer, set, &subject, &view, key)?;
+        key += 10;
+        blit(&mut sheet, &img, x, y, args.scale);
+    }
+    // Face close-ups in the row's last columns: front, three-quarter and
+    // side, framing a sphere of FACE_RADIUS about the face's centre,
+    // FACE_DROP below the top of the head.
+    let face = Subject {
+        target: DVec3::new(frame.target.x, frame.top - FACE_DROP, frame.target.z),
+        ..frame.subject(full_copy, p.anim)
+    };
+    let face_fit = FACE_RADIUS / libm::sin(VFOV_DEG.to_radians() / 2.0) * 1.1;
+    for (col, yaw) in (cols - 3..cols).zip([0.0, 45.0, 90.0]) {
+        let x = col * (tile + GAP);
+        let label = format!("FACE {yaw:.0}");
+        font::draw(&mut sheet, x + 2, y - font::LINE * 2, 2, DIM, &label);
+        let view = View {
+            yaw,
+            elevation: 5.0,
+            distance: face_fit,
+        };
+        let img = render_tile(gpu, &mut renderer, set, &face, &view, key)?;
         key += 10;
         blit(&mut sheet, &img, x, y, args.scale);
     }

@@ -1,0 +1,7 @@
+// The woman's skin: MakeHuman's young female skin (CC0, body/SOURCES.txt),
+// shaded as skin. Exported by bodies/woman.py (make bodies).
+Material(
+    base: "woman_skin.base.png",
+    surface: "woman_skin.surface.png",
+    skin: true,
+)

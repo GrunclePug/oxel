@@ -14,8 +14,15 @@ struct SkinVertexIn {
     @location(2) color: vec3<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
-    // Surface flags: emissive, roughness and metalness bits (mesh.rs).
+    // Surface flags (mesh.rs).
     @location(5) surface: u32,
+    // Texture coordinates in texels, and rest-pose metres per texel along
+    // them, as in world.wgsl's VertexIn.
+    @location(6) uv: vec2<f32>,
+    @location(7) tangent: vec3<f32>,
+    @location(8) bitangent: vec3<f32>,
+    // Texture or map set layer, or NO_TEXTURE.
+    @location(9) layer: u32,
 }
 
 // The matrix taking a rest-pose vertex into the posed body: its four

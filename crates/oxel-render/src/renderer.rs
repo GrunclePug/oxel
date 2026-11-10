@@ -214,17 +214,21 @@ struct GpuSkinVertex {
     joints: [u16; 4],
     weights: [f32; 4],
     surface: u32,
+    uv: [f32; 2],
+    tangent: [f32; 3],
+    bitangent: [f32; 3],
+    layer: u32,
 }
 
-/// `GpuSkinVertex`'s attributes, at offsets 0, 12, 24, 36, 44 and 60 bytes.
-const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
-    0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint16x4, 4 => Float32x4, 5 => Uint32
+/// `GpuSkinVertex`'s attributes, at offsets 0, 12, 24, 36, 44, 60, 64, 72,
+/// 84 and 96 bytes.
+const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint16x4, 4 => Float32x4, 5 => Uint32,
+    6 => Float32x2, 7 => Float32x3, 8 => Float32x3, 9 => Uint32
 ];
 
 /// Linear colour of a body vertex whose material isn't in the asset set
-/// (#b8876a). Bodies have no texture coordinates, and textures, clothes and
-/// hair come later (SPEC 5.15), so a body material is drawn in its flat
-/// colour, roughness and metalness.
+/// (#b8876a): drawn untextured in this colour.
 const BODY_COLOR: [f32; 3] = [0.479, 0.242, 0.144];
 
 /// A skinned body on the GPU: its levels of detail like a model's, and what
@@ -2581,6 +2585,20 @@ fn body_lods(body: &BodyData, meshes: &[GpuMesh]) -> Vec<(f32, Option<GpuMesh>)>
 
 type PackedBodies = (Vec<GpuSkinVertex>, Vec<u32>, Vec<GpuBody>);
 
+/// How many texels span a body material's texture (its 0 to 1 texture
+/// coordinates): a map set's size, or a text texture's width; 0 if the
+/// layer isn't in the asset set.
+fn texel_size(assets: &AssetSet, surface: &oxel_asset::Surface) -> f32 {
+    let i = index(surface.layer);
+    let size = if surface.flags & oxel_asset::mesh::FLAG_PBR != 0 {
+        assets.maps.get(i).map(|m| m.size)
+    } else {
+        assets.textures.get(i).map(|t| t.width)
+    };
+    // Sizes are at most a few thousand texels.
+    size.map_or(0.0, |s| s as f32)
+}
+
 /// Flattens every body's levels into one vertex and one index list, and
 /// prepares each body's rig for posing.
 fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
@@ -2611,27 +2629,30 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
                     }
                 }
             }
-            vertices.extend(
-                level
-                    .positions
-                    .iter()
-                    .zip(&level.normals)
-                    .zip(level.joints.iter().zip(&level.weights))
-                    .zip(&vertex_material)
-                    .map(|(((&pos, &normal), (&joints, &weights)), id)| {
-                        let material = id.and_then(|id: oxel_asset::MaterialId| {
-                            assets.materials.get(index(id.0))
-                        });
-                        GpuSkinVertex {
-                            pos,
-                            normal,
-                            color: material.map_or(BODY_COLOR, |m| m.color),
-                            joints,
-                            weights,
-                            surface: material.map_or(0, |m| m.surface.flags),
-                        }
-                    }),
-            );
+            for (v, (&pos, &normal)) in level.positions.iter().zip(&level.normals).enumerate() {
+                let material = vertex_material[v]
+                    .and_then(|id: oxel_asset::MaterialId| assets.materials.get(index(id.0)));
+                // Texture coordinates in texels of the material's map or
+                // text texture, and metres per texel along them.
+                let (layer, texels) = material
+                    .map(|m| (m.surface.layer, texel_size(assets, &m.surface)))
+                    .filter(|&(layer, texels)| layer != oxel_asset::NO_TEXTURE && texels > 0.0)
+                    .unwrap_or((oxel_asset::NO_TEXTURE, 1.0));
+                let at = |list: &[[f32; 3]]| list.get(v).copied().unwrap_or_default();
+                let uv = level.uvs.get(v).copied().unwrap_or_default();
+                vertices.push(GpuSkinVertex {
+                    pos,
+                    normal,
+                    color: material.map_or(BODY_COLOR, |m| m.surface.tint),
+                    joints: level.joints[v],
+                    weights: level.weights[v],
+                    surface: material.map_or(0, |m| m.surface.flags),
+                    uv: uv.map(|x| x * texels),
+                    tangent: at(&level.tangents).map(|x| x / texels),
+                    bitangent: at(&level.bitangents).map(|x| x / texels),
+                    layer,
+                });
+            }
             // In slices of height, so a shadow face draws only the slices it sees.
             let mut triangles = level.triangles.clone();
             slices.push(SliceLevel::cut(level, &mut triangles, first_index));
@@ -3123,23 +3144,18 @@ mod tests {
     }
 
     fn woman_set() -> AssetSet {
-        AssetSet::build_with(
-            &[
-                (
-                    "body/woman.ron",
-                    include_str!("../../../games/demo/assets/body/woman.ron"),
-                ),
-                (
-                    "material/skin.ron",
-                    include_str!("../../../games/demo/assets/material/skin.ron"),
-                ),
-            ],
-            &[(
-                "body/woman.glb",
-                include_bytes!("../../../games/demo/assets/body/woman.glb"),
-            )],
-        )
-        .expect("the demo body builds")
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+        let (sources, binaries) =
+            oxel_asset::build::read_body(&root, "woman").expect("the demo body reads");
+        let text: Vec<(&str, &str)> = sources
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.as_str()))
+            .collect();
+        let bins: Vec<(&str, &[u8])> = binaries
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        AssetSet::build_with(&text, &bins).expect("the demo body builds")
     }
 
     /// The demo's woman picks her three levels by projected size at the
@@ -3147,23 +3163,7 @@ mod tests {
     /// the same 15% hysteresis as models.
     #[test]
     fn body_lod_selection_at_thresholds() {
-        let set = AssetSet::build_with(
-            &[
-                (
-                    "body/woman.ron",
-                    include_str!("../../../games/demo/assets/body/woman.ron"),
-                ),
-                (
-                    "material/skin.ron",
-                    include_str!("../../../games/demo/assets/material/skin.ron"),
-                ),
-            ],
-            &[(
-                "body/woman.glb",
-                include_bytes!("../../../games/demo/assets/body/woman.glb"),
-            )],
-        )
-        .expect("the demo body builds");
+        let set = woman_set();
         let (_, _, bodies) = pack_bodies(&set).expect("packs");
         let lods = &bodies[0].lods;
         let thresholds: Vec<f32> = lods.iter().map(|l| l.0).collect();
@@ -3204,7 +3204,11 @@ mod tests {
     /// re-pinned again when the physically based shader replaced the palette
     /// path's (WP-0021), with every golden re-rendered, and again when the
     /// PCSS blocker search began sharing the filter's even taps and the
-    /// shadow pass gained the discard-free `fs_solid` (WP-0034).
+    /// shadow pass gained the discard-free `fs_solid` (WP-0034), and again
+    /// when map sets gained cutout and the skin term (WP-0035): neither
+    /// changes a surface without those flags beyond rounding (the diffuse
+    /// and specular are scaled by `nl` separately), and the tour goldens
+    /// hold. The skinned vertex keeps its own size here too.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -3215,9 +3219,10 @@ mod tests {
             sig.value()
         };
         assert_eq!(std::mem::size_of::<GpuVertex>(), 76);
+        assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            7554197645609705439
+            3032982384259784571
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

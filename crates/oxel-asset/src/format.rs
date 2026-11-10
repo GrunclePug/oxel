@@ -80,6 +80,10 @@ pub struct Material {
     /// Drawn from both sides.
     #[serde(default)]
     pub double_sided: bool,
+    /// Shaded as skin: light wraps past the terminator, more in red than
+    /// blue, and the specular is softer (SPEC 7.6).
+    #[serde(default)]
+    pub skin: bool,
 }
 
 fn one3() -> [f32; 3] {
@@ -193,8 +197,16 @@ pub struct Track {
 pub struct Body {
     /// The glTF binary's file name, in the same directory.
     pub mesh: String,
-    /// glTF material name -> game material name.
+    /// glTF material name -> game material name. A body triangle's glTF
+    /// material may add `~` and the garments covering it joined by `+`
+    /// (`skin~dress+boots`); it maps by the name before the `~`.
     pub materials: BTreeMap<String, String>,
+    /// Outfits: name -> the garments (glTF parts) worn together.
+    #[serde(default)]
+    pub outfits: BTreeMap<String, Vec<String>>,
+    /// The outfit the body wears, from `outfits`; `None` wears no garments.
+    #[serde(default, deserialize_with = "some_string")]
+    pub outfit: Option<String>,
     /// Levels of detail below full, largest `below_px` first.
     #[serde(default)]
     pub lod: Vec<BodyLod>,

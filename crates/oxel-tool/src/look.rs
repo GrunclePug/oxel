@@ -226,25 +226,29 @@ const FAR: [f32; 3] = [0.25, 0.32, 0.5];
 /// Returns asset and map loading errors.
 pub fn chamber(set: Set, demo: &Path, materials: &Path) -> anyhow::Result<(AssetSet, Snapshot)> {
     let names = [
-        "body/woman.ron",
         "anim/idle.ron",
         "model/lantern.ron",
-        "material/skin.ron",
         "material/brass.ron",
         "material/glow.ron",
     ];
-    let mut sources = Vec::new();
+    let (mut sources, binaries) =
+        oxel_asset::build::read_body(demo, "woman").map_err(anyhow::Error::msg)?;
     for n in names {
         let path = demo.join(n);
         let text =
             std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-        sources.push((n, text));
+        sources.push((n.to_string(), text));
     }
-    let glb_path = demo.join("body/woman.glb");
-    let glb = std::fs::read(&glb_path).with_context(|| format!("read {}", glb_path.display()))?;
-    let text: Vec<(&str, &str)> = sources.iter().map(|(n, s)| (*n, s.as_str())).collect();
-    let mut assets = AssetSet::build_with(&text, &[("body/woman.glb", glb.as_slice())])
-        .context("build the demo's woman and lantern")?;
+    let text: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let bins: Vec<(&str, &[u8])> = binaries
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let mut assets =
+        AssetSet::build_with(&text, &bins).context("build the demo's woman and lantern")?;
     // The chamber's map sets follow any the demo's materials bring.
     let first_layer = u32::try_from(assets.maps.len()).context("map set count")?;
     assets.maps.extend(match set {

@@ -18,6 +18,11 @@ const SURFACE_CUTOUT: u32 = 1u;
 const SURFACE_EMISSIVE: u32 = 2u;
 const SURFACE_DITHER: u32 = 4u;
 const SURFACE_PBR: u32 = 8u;
+const SURFACE_SKIN: u32 = 16u;
+// How far skin's diffuse light wraps past the terminator, per channel (as a
+// cosine), and its specular's scale (docs/bodies.md).
+const SKIN_WRAP: vec3<f32> = vec3<f32>(0.45, 0.2, 0.1);
+const SKIN_SPECULAR: f32 = 0.7;
 const DITHER_SHIFT: u32 = 8u;
 const ROUGHNESS_SHIFT: u32 = 16u;
 const METALLIC_SHIFT: u32 = 24u;
@@ -287,7 +292,14 @@ fn fs_main(in: VertexOut) -> FragmentOut {
             let base = textureSampleLevel(base_maps, point_repeat, uv, in.layer, f32(lod));
             let surf = textureSampleLevel(surface_maps, point_repeat, uv, in.layer, f32(lod));
             albedo *= base.rgb;
-            map_ao = base.a;
+            if (in.surface & SURFACE_CUTOUT) != 0u {
+                // The base alpha is coverage (hair, lashes), not occlusion.
+                if base.a < 0.5 {
+                    discard;
+                }
+            } else {
+                map_ao = base.a;
+            }
             roughness = surf.b;
             metallic = surf.a;
             // OpenGL tangent space: +x along u, +y up the image (against v).
@@ -326,6 +338,13 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     let diffuse_color = albedo * (1.0 - metallic);
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
 
+    // Skin: light scattered under the surface reaches past the terminator,
+    // red furthest, so diffuse light wraps by channel; its oily layer is
+    // softer than plain GGX at f0 0.04.
+    let skin = (in.surface & SURFACE_SKIN) != 0u;
+    let wrap = select(vec3<f32>(0.0), SKIN_WRAP, skin);
+    let spec_scale = select(1.0, SKIN_SPECULAR, skin);
+
     var direct = vec3<f32>(0.0);
     var bounce = vec3<f32>(0.0);
     for (var i = 0u; i < min(frame.settings.w, MAX_LIGHTS); i++) {
@@ -340,8 +359,9 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         // Unshadowed, wrapped light from the surroundings the light reaches.
         bounce += e * (0.5 + 0.5 * dot(geo_n, ld)) * shade.params.x;
         let nl = dot(n, ld);
-        // Back-facing to the face itself: no direct light, whatever the map says.
-        if nl <= 0.0 || dot(geo_n, ld) <= -0.05 {
+        // Back-facing to the face itself: no direct light, whatever the map
+        // says, short of the skin's wrap.
+        if nl <= -wrap.r || dot(geo_n, ld) <= -0.05 - wrap.r {
             continue;
         }
         var vis = 1.0;
@@ -353,9 +373,12 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         }
         let h = normalize(ld + v);
         let f = fresnel(f0, dot(v, h));
-        let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, nl, a2);
+        let lit_nl = max(nl, 0.0);
+        let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, lit_nl, a2) * spec_scale;
         let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-        direct += (kd + spec) * e * nl * vis;
+        // Without wrap this is nl; with it, nl eased past zero by channel.
+        let diffuse_nl = max((vec3<f32>(nl) + wrap) / (vec3<f32>(1.0) + wrap), vec3<f32>(0.0));
+        direct += (kd * diffuse_nl + spec * lit_nl) * e * vis;
     }
     let hemi = mix(shade.ground.rgb, shade.sky.rgb, n.y * 0.5 + 0.5);
     // Indirect specular from a dull environment: metals don't go black.

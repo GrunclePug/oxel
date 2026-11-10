@@ -92,6 +92,59 @@ pub fn read_assets(root: &Path) -> Result<Assets, String> {
     Ok((texts, binaries))
 }
 
+/// Reads what body `name` under `root` needs to build on its own: its RON
+/// and glTF, each material its RON maps with that material's map PNGs, and
+/// the text textures and palettes those use.
+///
+/// # Errors
+///
+/// Returns a problem reading or parsing one of the files.
+pub fn read_body(root: &Path, name: &str) -> Result<Assets, String> {
+    let read_text = |rel: &str| {
+        let path = root.join(rel);
+        std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))
+    };
+    let read_bytes = |rel: &str| {
+        let path = root.join(rel);
+        std::fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))
+    };
+    let parse_err = |rel: &str, e: ron::error::SpannedError| format!("{rel}: {e}");
+    let mut texts = Vec::new();
+    let mut binaries = Vec::new();
+    let body_rel = format!("body/{name}.ron");
+    let text = read_text(&body_rel)?;
+    let body: crate::format::Body = ron::from_str(&text).map_err(|e| parse_err(&body_rel, e))?;
+    texts.push((body_rel, text));
+    let glb = format!("body/{}", body.mesh);
+    binaries.push((glb.clone(), read_bytes(&glb)?));
+    let materials: std::collections::BTreeSet<&String> = body.materials.values().collect();
+    let mut textures = std::collections::BTreeSet::new();
+    for m in materials {
+        let rel = format!("material/{m}.ron");
+        let text = read_text(&rel)?;
+        let mat: crate::format::Material = ron::from_str(&text).map_err(|e| parse_err(&rel, e))?;
+        texts.push((rel, text));
+        for map in [&mat.base, &mat.surface].into_iter().flatten() {
+            let rel = format!("material/{map}");
+            binaries.push((rel.clone(), read_bytes(&rel)?));
+        }
+        textures.extend(mat.texture);
+    }
+    let mut palettes = std::collections::BTreeSet::new();
+    for t in textures {
+        let rel = format!("texture/{t}.ron");
+        let text = read_text(&rel)?;
+        let tex: crate::format::Texture = ron::from_str(&text).map_err(|e| parse_err(&rel, e))?;
+        palettes.insert(tex.palette);
+        texts.push((rel, text));
+    }
+    for p in palettes {
+        let rel = format!("palette/{p}.ron");
+        texts.push((rel.clone(), read_text(&rel)?));
+    }
+    Ok((texts, binaries))
+}
+
 /// Whether an asset path is a binary file: a body's glTF mesh or a
 /// material's map PNG.
 fn is_binary(rel: &str) -> bool {

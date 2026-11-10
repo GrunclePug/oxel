@@ -1,0 +1,8 @@
+// The woman's eyebrows: MakeHuman's eyebrow001 (CC0, body/SOURCES.txt), cut
+// out by coverage and seen from both sides. Exported by bodies/woman.py.
+Material(
+    base: "woman_brows.base.png",
+    surface: "woman_brows.surface.png",
+    alpha: Cutout,
+    double_sided: true,
+)

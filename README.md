@@ -27,7 +27,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Swimming and diving**: lakes, seas and flowing river segments that a character wades through, swims across at the surface and dives under, with buoyancy, drag, currents and a breath meter that drowns.
 * **Items and inventories**: game-defined item tables, inventories with stacks, slot and weight limits, and equipment slots that swap atomically, all in the state dump.
 * **Text assets**: palettes, textures, materials, models, scenes, skeletons and animations are RON files, checked when the game builds.
-* **Skinned bodies**: a body file names a committed glTF with three detail levels skinned to one rig, exported by a script from MakeHuman's CC0 assets; the build checks it and registers its rig as a skeleton.
+* **Skinned bodies**: a body file names a committed glTF with three detail levels skinned to one rig, exported by a script from MakeHuman's CC0 assets: textured skin, eyes, brows, cutout hair and garments grouped into outfits; the build checks it and registers its rig as a skeleton.
 * **Animated characters**: keyframe clips on a body's rig, sampled and skinned on the GPU; the demo's player is a woman who idles, walks, runs and sprints with her gait, crossfading between clips.
 * **Viewmodel and carried light**: in first person the player's own arms hold a lantern, drawn over the world with their own field of view; its light, placed by the simulation, lights and shadows the world.
 * **Navigation meshes**: tiled navmeshes built per chunk from level geometry, with deterministic paths through doorways and up stairs, raycasts, off-mesh links and seeded wander points.
@@ -90,7 +90,7 @@ oxel-demo headless --script games/demo/tests/scripts/tour.input.ron \
 
 `out/tour` then holds `run.txt` (seed, or `load:` and the save's path for a run started with `--load`; adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint` and `Walk`.
 
-Render any asset to a contact sheet: a turntable and the levels of detail for models, the mip chain and a lit cube for textures, a lit sphere and cube for materials, a turntable at rest and the levels of detail for skinned bodies, and a frame strip across one cycle, from the front and the side, for animations of a body's rig:
+Render any asset to a contact sheet: a turntable and the levels of detail for models, the mip chain and a lit cube for textures, a lit sphere and cube for materials, a turntable at rest, the levels of detail and face close-ups for skinned bodies, and a frame strip across one cycle, from the front and the side, for animations of a body's rig:
 
 ```sh
 oxel preview --assets games/demo/assets model/lamp_post --out lamp.png
@@ -213,7 +213,7 @@ make profile  # stage timings along the demo's tour, in target/profile
 make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
 make look-maps   # repack the scanned materials from target/look-src (fetched by tools/look/fetch_scanned.py)
 make preview ASSET=model/crate   # contact sheet of one of the demo's assets, in target/preview
-make bodies   # re-export each game's bodies/<name>.py to assets/body/<name>.glb (needs Blender with MPFB2)
+make bodies   # fetch MakeHuman's CC0 assets, re-export each game's bodies/<name>.py to assets/body/<name>.glb and its map sets (needs Blender with MPFB2)
 make anims    # regenerate the demo player's animations with oxel anims
 make lint     # clippy, warnings as errors
 make fmt      # format the code
