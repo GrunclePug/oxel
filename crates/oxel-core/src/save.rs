@@ -1,0 +1,718 @@
+//! Saves (SPEC 5.19): the whole simulation at a tick as RON text, written
+//! atomically and loaded back so the run continues exactly.
+//!
+//! A save holds the tick, the root RNG, the key allocator, the chunks the next
+//! tick needs, every keyed entity with the components a [`Registry`] names,
+//! and the game's own state ([`GameState`]). It holds no chunk contents, no
+//! render state and nothing a game rebuilds on load (such as its physics
+//! world). Entities are written archetype by archetype in the world's
+//! iteration order, and loading spawns them in that order, so queries visit
+//! them in the same order after a load as before it (SPEC 5.2).
+
+use std::any::TypeId;
+use std::fs::File;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use hecs::{Archetype, ColumnBatchType, Component, EntityBuilder, TypeInfo};
+use ron::value::RawValue;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::Rng;
+use crate::chunk::ChunkCoord;
+use crate::dump::one_line;
+use crate::sim::{EntityKey, Sim, Tick};
+
+/// The save format this build writes and reads.
+pub const FORMAT: u32 = 1;
+
+/// Which game a save belongs to, and the version of that game's save data.
+///
+/// A game raises `version` when what it saves changes shape, and migrates
+/// older saves in [`crate::Game::migrate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaveKind {
+    /// The game's id, such as `oxel-demo`.
+    pub game: &'static str,
+    /// The version of the game's save data.
+    pub version: u32,
+}
+
+/// Errors from saving and loading.
+#[derive(Debug, thiserror::Error)]
+pub enum SaveError {
+    /// The game has no [`SaveKind`].
+    #[error("this game doesn't save")]
+    Unsupported,
+    /// A value couldn't be written as RON.
+    #[error("save {name}: {source}")]
+    Serialize {
+        /// Component or state name.
+        name: String,
+        /// The serializer's error.
+        source: ron::Error,
+    },
+    /// A saved value couldn't be read back.
+    #[error("load {name}: {source}")]
+    Deserialize {
+        /// Component or state name.
+        name: String,
+        /// The parser's error.
+        source: Box<ron::error::SpannedError>,
+    },
+    /// The file ends before the save does.
+    #[error("the save is truncated: {0}")]
+    Truncated(Box<ron::error::SpannedError>),
+    /// The file isn't a save.
+    #[error("the save is malformed: {0}")]
+    Malformed(String),
+    /// The save belongs to another game.
+    #[error("the save is for game {found:?}, not {want:?}")]
+    WrongGame {
+        /// The game in the header.
+        found: String,
+        /// The game loading it.
+        want: String,
+    },
+    /// The save format is newer than this build reads.
+    #[error("the save format {found} is newer than {supported}, the newest this build reads")]
+    NewerFormat {
+        /// The format in the header.
+        found: u32,
+        /// [`FORMAT`].
+        supported: u32,
+    },
+    /// The save format is older than this build reads.
+    #[error("the save format {found} is older than {supported}, and no migration exists")]
+    OlderFormat {
+        /// The format in the header.
+        found: u32,
+        /// [`FORMAT`].
+        supported: u32,
+    },
+    /// The game's save data is newer than this build of the game.
+    #[error("the save holds {game} save data version {found}, newer than {supported}")]
+    NewerVersion {
+        /// The game.
+        game: String,
+        /// The version in the header.
+        found: u32,
+        /// The game's [`SaveKind::version`].
+        supported: u32,
+    },
+    /// The game's save data is older, and the game can't migrate it.
+    #[error(
+        "the save holds {game} save data version {found}, and {game} has no migration to {supported}"
+    )]
+    NoMigration {
+        /// The game.
+        game: String,
+        /// The version in the file.
+        found: u32,
+        /// The game's [`SaveKind::version`].
+        supported: u32,
+    },
+    /// The save names a component the registry doesn't have.
+    #[error("component {0:?} isn't registered")]
+    UnknownComponent(String),
+    /// An entity has a component the registry doesn't name, so saving it would lose it.
+    #[error("entity {0} has a component no registry entry names")]
+    Unregistered(u64),
+    /// An entity has no [`EntityKey`], so it can't be saved.
+    #[error("{0} entities have no EntityKey")]
+    Unkeyed(u32),
+    /// Two saved entities share a key, or a key isn't below the allocator.
+    #[error("entity key {0} is duplicated or not below next_key")]
+    BadKey(u64),
+    /// Game state is missing a value the game reads.
+    #[error("game state {0:?} is missing")]
+    MissingState(String),
+    /// Game state holds the same name twice.
+    #[error("game state {0:?} is saved twice")]
+    DuplicateState(String),
+    /// Reading or writing the file failed.
+    #[error("{path}: {source}")]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// The I/O error.
+        source: std::io::Error,
+    },
+}
+
+/// The fields every save starts with, read before the rest so a save from
+/// another game or a newer build fails with a clear error.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "Save")]
+pub struct Header {
+    /// The save format ([`FORMAT`]).
+    pub format: u32,
+    /// The game's id.
+    pub game: String,
+    /// The version of the game's save data.
+    pub version: u32,
+}
+
+/// A whole save, as written to the file.
+///
+/// Migrations ([`crate::Game::migrate`]) edit one of these before it loads.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename = "Save")]
+pub struct SaveFile {
+    /// The save format ([`FORMAT`]).
+    pub format: u32,
+    /// The game's id.
+    pub game: String,
+    /// The version of the game's save data.
+    pub version: u32,
+    /// Ticks completed.
+    pub tick: Tick,
+    /// The root random stream.
+    pub rng: Rng,
+    /// The key the next spawn gets.
+    pub next_key: u64,
+    /// The chunks the next tick needs, loaded again from their source.
+    pub chunks: Vec<ChunkCoord>,
+    /// The entities, one group per archetype, in the world's order.
+    pub groups: Vec<Group>,
+    /// The game's own state.
+    pub state: Vec<(String, Box<RawValue>)>,
+}
+
+/// The entities of one archetype.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Group {
+    /// The registered names of its components, besides the key.
+    pub components: Vec<String>,
+    /// Its entities, in the archetype's order.
+    pub entities: Vec<Saved>,
+}
+
+/// One entity: its key and one value per component of its group.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename = "Entity")]
+pub struct Saved {
+    /// Its [`EntityKey`].
+    pub key: u64,
+    /// Its components' values, in the group's order.
+    pub values: Vec<Box<RawValue>>,
+}
+
+type SaveColumn = Box<dyn Fn(&Archetype) -> Option<Result<Vec<Box<RawValue>>, SaveError>>>;
+type LoadValue = Box<dyn Fn(&RawValue, &mut EntityBuilder) -> Result<(), SaveError>>;
+
+struct Entry {
+    name: &'static str,
+    info: TypeInfo,
+    save: SaveColumn,
+    load: LoadValue,
+}
+
+/// The component types a save holds, each under a name, with how to write
+/// and read it. The engine's own components are registered by
+/// [`Registry::engine`]; the game adds its own in [`crate::Game::components`].
+pub struct Registry {
+    entries: Vec<Entry>,
+}
+
+impl Registry {
+    /// An empty registry.
+    pub fn empty() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    /// A registry of oxel-core's components: `Health` and `AnimState`.
+    pub fn engine() -> Self {
+        let mut r = Self::empty();
+        r.component::<crate::Health>("Health")
+            .component::<crate::AnimState>("AnimState");
+        r
+    }
+
+    /// Registers component `T` under `name`, saved through its serde form.
+    ///
+    /// # Panics
+    ///
+    /// If `name` or `T` is registered already: registrations are fixed code.
+    pub fn component<T>(&mut self, name: &'static str) -> &mut Self
+    where
+        T: Component + Serialize + DeserializeOwned,
+    {
+        let save: SaveColumn = Box::new(move |arch: &Archetype| {
+            let column = arch.get::<&T>()?;
+            Some(column.iter().map(|value| raw(name, value)).collect())
+        });
+        self.push::<T, T>(name, save, Ok)
+    }
+
+    /// Registers component `T` under `name`, saved as `S`: `to` turns a
+    /// component into its saved form and `from` turns it back. For components
+    /// whose serde form is for dumps and leaves something out. `from` rejects
+    /// saved data that doesn't fit (a name the game no longer has) with a
+    /// message; loading then fails with [`SaveError::Malformed`].
+    ///
+    /// # Panics
+    ///
+    /// If `name` or `T` is registered already: registrations are fixed code.
+    pub fn component_as<T, S>(
+        &mut self,
+        name: &'static str,
+        to: fn(&T) -> S,
+        from: fn(S) -> Result<T, String>,
+    ) -> &mut Self
+    where
+        T: Component,
+        S: Serialize + DeserializeOwned + 'static,
+    {
+        let save: SaveColumn = Box::new(move |arch: &Archetype| {
+            let column = arch.get::<&T>()?;
+            Some(column.iter().map(|value| raw(name, &to(value))).collect())
+        });
+        self.push::<T, S>(name, save, from)
+    }
+
+    fn push<T: Component, S: DeserializeOwned + 'static>(
+        &mut self,
+        name: &'static str,
+        save: SaveColumn,
+        from: fn(S) -> Result<T, String>,
+    ) -> &mut Self {
+        let info = TypeInfo::of::<T>();
+        assert!(
+            self.entries
+                .iter()
+                .all(|e| e.name != name && e.info.id() != info.id()),
+            "component {name} is registered twice"
+        );
+        let load: LoadValue = Box::new(move |value: &RawValue, builder: &mut EntityBuilder| {
+            let saved: S = value.into_rust().map_err(|source| SaveError::Deserialize {
+                name: name.to_string(),
+                source: Box::new(source),
+            })?;
+            let component = from(saved)
+                .map_err(|msg| SaveError::Malformed(format!("component {name}: {msg}")))?;
+            builder.add(component);
+            Ok(())
+        });
+        self.entries.push(Entry {
+            name,
+            info,
+            save,
+            load,
+        });
+        self
+    }
+
+    fn find(&self, name: &str) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.name == name)
+    }
+}
+
+/// The game's own state in a save: named values, like a dump's resources.
+#[derive(Clone, Debug, Default)]
+pub struct GameState {
+    values: Vec<(String, Box<RawValue>)>,
+}
+
+impl GameState {
+    /// Adds `value` under `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::Serialize`] if it can't be written as RON, and
+    /// [`SaveError::DuplicateState`] if `name` is taken.
+    pub fn put<T: Serialize + ?Sized>(&mut self, name: &str, value: &T) -> Result<(), SaveError> {
+        if self.values.iter().any(|(n, _)| n == name) {
+            return Err(SaveError::DuplicateState(name.to_string()));
+        }
+        let value = raw(name, value)?;
+        self.values.push((name.to_string(), value));
+        Ok(())
+    }
+
+    /// Reads the value saved under `name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::MissingState`] if there is none and
+    /// [`SaveError::Deserialize`] if it doesn't read as a `T`.
+    pub fn get<T: DeserializeOwned>(&self, name: &str) -> Result<T, SaveError> {
+        let (_, value) = self
+            .values
+            .iter()
+            .find(|(n, _)| n == name)
+            .ok_or_else(|| SaveError::MissingState(name.to_string()))?;
+        value.into_rust().map_err(|source| SaveError::Deserialize {
+            name: name.to_string(),
+            source: Box::new(source),
+        })
+    }
+}
+
+fn raw<T: Serialize + ?Sized>(name: &str, value: &T) -> Result<Box<RawValue>, SaveError> {
+    let text = one_line(value).map_err(|source| SaveError::Serialize {
+        name: name.to_string(),
+        source,
+    })?;
+    RawValue::from_boxed_ron(text.into_boxed_str()).map_err(|source| SaveError::Deserialize {
+        name: name.to_string(),
+        source: Box::new(source),
+    })
+}
+
+/// Writes `sim` and `state` as a save of `kind`, noting `chunks` as the ones
+/// the next tick needs.
+///
+/// # Errors
+///
+/// Returns [`SaveError::Unkeyed`] for entities without a key,
+/// [`SaveError::Unregistered`] for one with a component `registry` doesn't
+/// name, and serialization errors.
+pub fn write(
+    kind: SaveKind,
+    registry: &Registry,
+    sim: &Sim,
+    chunks: &[ChunkCoord],
+    state: GameState,
+) -> Result<String, SaveError> {
+    let key_id = TypeId::of::<EntityKey>();
+    let mut groups = Vec::new();
+    for arch in sim.world.archetypes() {
+        let Some(keys) = arch.get::<&EntityKey>() else {
+            if arch.is_empty() || arch.component_types().len() == 0 {
+                continue;
+            }
+            return Err(SaveError::Unkeyed(arch.len()));
+        };
+        let mut names = Vec::new();
+        let mut values: Vec<Vec<Box<RawValue>>> = (0..arch.len()).map(|_| Vec::new()).collect();
+        for entry in &registry.entries {
+            let Some(column) = (entry.save)(arch) else {
+                continue;
+            };
+            names.push(entry.name.to_string());
+            for (row, value) in values.iter_mut().zip(column?) {
+                row.push(value);
+            }
+        }
+        let covered = arch
+            .component_types()
+            .all(|t| t == key_id || registry.entries.iter().any(|e| e.info.id() == t));
+        if !covered {
+            match keys.iter().next() {
+                Some(key) => return Err(SaveError::Unregistered(key.0)),
+                // An empty archetype with a type the save can't name: nothing
+                // keyed can be in it, so it is left out.
+                None => continue,
+            }
+        }
+        let entities = keys
+            .iter()
+            .zip(values)
+            .map(|(key, values)| Saved { key: key.0, values })
+            .collect();
+        groups.push(Group {
+            components: names,
+            entities,
+        });
+    }
+    let file = SaveFile {
+        format: FORMAT,
+        game: kind.game.to_string(),
+        version: kind.version,
+        tick: sim.tick,
+        rng: sim.rng.clone(),
+        next_key: sim.key_counter(),
+        chunks: chunks.to_vec(),
+        groups,
+        state: state.values,
+    };
+    let config = ron::ser::PrettyConfig::new()
+        .struct_names(true)
+        .depth_limit(4)
+        .separator(" ".to_string())
+        .new_line("\n".to_string());
+    let mut text =
+        ron::ser::to_string_pretty(&file, config).map_err(|source| SaveError::Serialize {
+            name: "save".to_string(),
+            source,
+        })?;
+    text.push('\n');
+    Ok(text)
+}
+
+/// Parses a save and checks its header against `kind`. A save whose game
+/// data is older than `kind.version` parses; the caller migrates it.
+///
+/// # Errors
+///
+/// Returns [`SaveError::Truncated`] when the text ends early,
+/// [`SaveError::Malformed`] when it isn't a save, [`SaveError::WrongGame`],
+/// [`SaveError::NewerFormat`], [`SaveError::OlderFormat`] and
+/// [`SaveError::NewerVersion`].
+pub fn read(text: &str, kind: SaveKind) -> Result<SaveFile, SaveError> {
+    let header: Header = ron::from_str(text).map_err(|e| parse_error(text, e))?;
+    if header.game != kind.game {
+        return Err(SaveError::WrongGame {
+            found: header.game,
+            want: kind.game.to_string(),
+        });
+    }
+    if header.format > FORMAT {
+        return Err(SaveError::NewerFormat {
+            found: header.format,
+            supported: FORMAT,
+        });
+    }
+    if header.format < FORMAT {
+        return Err(SaveError::OlderFormat {
+            found: header.format,
+            supported: FORMAT,
+        });
+    }
+    if header.version > kind.version {
+        return Err(SaveError::NewerVersion {
+            game: header.game,
+            found: header.version,
+            supported: kind.version,
+        });
+    }
+    ron::from_str(text).map_err(|e| parse_error(text, e))
+}
+
+/// A parse error that stops at the end of the text is a cut-off save.
+fn parse_error(text: &str, e: ron::error::SpannedError) -> SaveError {
+    let body = text.trim_end();
+    let last_line = body.lines().count().max(1);
+    if e.code == ron::Error::Eof || e.span.end.line >= last_line {
+        SaveError::Truncated(Box::new(e))
+    } else {
+        SaveError::Malformed(e.to_string())
+    }
+}
+
+/// What [`restore`] rebuilds: the simulation, the game's state and the chunks
+/// the next tick needs.
+pub struct Restored {
+    /// The simulation with every saved entity.
+    pub sim: Sim,
+    /// The game's own state.
+    pub state: GameState,
+    /// The chunks the next tick needs.
+    pub chunks: Vec<ChunkCoord>,
+}
+
+/// Rebuilds the simulation a save holds.
+///
+/// # Errors
+///
+/// Returns [`SaveError::UnknownComponent`] for a component `registry`
+/// doesn't name, [`SaveError::BadKey`] for duplicate keys, and
+/// [`SaveError::Malformed`] or [`SaveError::Deserialize`] for values that
+/// don't fit.
+pub fn restore(file: SaveFile, registry: &Registry) -> Result<Restored, SaveError> {
+    let mut sim = Sim::restored(file.tick, file.rng, file.next_key);
+    for group in &file.groups {
+        let entries = group
+            .components
+            .iter()
+            .map(|name| {
+                registry
+                    .find(name)
+                    .ok_or_else(|| SaveError::UnknownComponent(name.clone()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if group.entities.is_empty() {
+            // Recreate the archetype, so entities moving into it later sit
+            // where they would have in the world that was saved.
+            let mut ty = ColumnBatchType::new();
+            ty.add::<EntityKey>();
+            for entry in &entries {
+                ty.add_dynamic(entry.info);
+            }
+            let batch = ty
+                .into_batch(0)
+                .build()
+                .map_err(|_| SaveError::Malformed("empty archetype".to_string()))?;
+            sim.world.spawn_column_batch(batch);
+            continue;
+        }
+        for saved in &group.entities {
+            if saved.values.len() != entries.len() {
+                return Err(SaveError::Malformed(format!(
+                    "entity {} has {} values for {} components",
+                    saved.key,
+                    saved.values.len(),
+                    entries.len()
+                )));
+            }
+            let mut builder = EntityBuilder::new();
+            builder.add(EntityKey(saved.key));
+            for (entry, value) in entries.iter().zip(&saved.values) {
+                (entry.load)(value, &mut builder)?;
+            }
+            if !sim.spawn_saved(EntityKey(saved.key), &mut builder) {
+                return Err(SaveError::BadKey(saved.key));
+            }
+        }
+    }
+    Ok(Restored {
+        sim,
+        state: GameState { values: file.state },
+        chunks: file.chunks,
+    })
+}
+
+/// Writes `text` to `path` atomically: into a temporary file beside it,
+/// flushed to disk, then renamed over it. A failure leaves any file already
+/// at `path` as it was.
+///
+/// # Errors
+///
+/// Returns [`SaveError::Io`] for the step that failed.
+pub fn write_atomic(path: &Path, text: &str) -> Result<(), SaveError> {
+    write_atomic_with(path, |f| f.write_all(text.as_bytes()))
+}
+
+fn write_atomic_with(
+    path: &Path,
+    fill: impl FnOnce(&mut File) -> std::io::Result<()>,
+) -> Result<(), SaveError> {
+    let io = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| SaveError::Io { path, source }
+    };
+    let name = path
+        .file_name()
+        .ok_or_else(|| SaveError::Malformed(format!("{} has no file name", path.display())))?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(name);
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
+    let result = (|| {
+        let mut file = File::create(&tmp).map_err(io(&tmp))?;
+        fill(&mut file).map_err(io(&tmp))?;
+        file.sync_all().map_err(io(&tmp))?;
+        std::fs::rename(&tmp, path).map_err(io(path))
+    })();
+    if result.is_err() {
+        // The temporary file is ours; the previous save is untouched.
+        let _ = std::fs::remove_file(&tmp);
+        return result;
+    }
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(io(dir))?;
+    }
+    Ok(())
+}
+
+/// Reads a save file's text.
+///
+/// # Errors
+///
+/// Returns [`SaveError::Io`] if it can't be read.
+pub fn read_file(path: &Path) -> Result<String, SaveError> {
+    std::fs::read_to_string(path).map_err(|source| SaveError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AnimState, Clip, Health};
+    use glam::DVec3;
+    use oxel_asset::AnimId;
+
+    #[test]
+    fn a_failed_write_leaves_the_previous_save() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("slot.ron");
+        write_atomic(&path, "first").expect("write");
+        // Fails halfway through writing.
+        let err = write_atomic_with(&path, |f| {
+            f.write_all(b"sec")?;
+            Err(std::io::Error::other("disk full"))
+        })
+        .expect_err("fails");
+        assert!(err.to_string().contains("disk full"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "first");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("list")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        assert_eq!(names, ["slot.ron"], "the temporary file is removed");
+        // Fails before writing: the temporary file can't be created.
+        let tmp = dir.path().join(".slot.ron.tmp");
+        std::fs::create_dir(&tmp).expect("mkdir");
+        assert!(write_atomic(&path, "second").is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "first");
+        std::fs::remove_dir(&tmp).expect("rmdir");
+        write_atomic(&path, "third").expect("write");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "third");
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct Body {
+        feet: DVec3,
+        fall: f64,
+        grounded: bool,
+        facing: f64,
+        stamina: f64,
+    }
+
+    /// RON is small and fast enough for a few thousand entities (SPEC 5.19).
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "measures save speed for the spec; never part of a simulation"
+    )]
+    fn thousands_of_entities_save_and_load() {
+        const N: u32 = 5000;
+        let mut sim = Sim::new(3);
+        for i in 0..N {
+            let x = f64::from(i);
+            let anim = AnimState::new(Clip::new(AnimId(i % 4), Tick(u64::from(i))));
+            sim.spawn((
+                Body {
+                    feet: DVec3::new(x * 0.37, 0.1 / (x + 1.0), -x * 1.3),
+                    fall: -x / 7.0,
+                    grounded: i % 2 == 0,
+                    facing: x * 0.001,
+                    stamina: 1.0 / (x + 3.0),
+                },
+                Health::new(i + 1),
+                anim,
+            ));
+        }
+        let mut registry = Registry::engine();
+        registry.component::<Body>("Body");
+        let kind = SaveKind {
+            game: "test",
+            version: 1,
+        };
+        let start = std::time::Instant::now();
+        let text = write(kind, &registry, &sim, &[], GameState::default()).expect("write");
+        let wrote = start.elapsed();
+        let start = std::time::Instant::now();
+        let file = read(&text, kind).expect("read");
+        let restored = restore(file, &registry).expect("restore");
+        let loaded = start.elapsed();
+        println!(
+            "{N} entities: {} bytes, write {:.1} ms, read {:.1} ms",
+            text.len(),
+            wrote.as_secs_f64() * 1e3,
+            loaded.as_secs_f64() * 1e3
+        );
+        let again =
+            write(kind, &registry, &restored.sim, &[], GameState::default()).expect("write");
+        assert!(again == text, "a round trip changes the save");
+        assert_eq!(restored.sim.keys().count(), 5000);
+    }
+}

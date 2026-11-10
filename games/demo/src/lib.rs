@@ -165,21 +165,21 @@ fn prop_to_save(p: &Prop) -> PropSave {
     }
 }
 
-fn prop_from_save(s: PropSave) -> Prop {
-    let (model, name) = ASSETS
+fn prop_from_save(s: PropSave) -> Result<Prop, String> {
+    let (i, m) = ASSETS
         .models
         .iter()
         .enumerate()
         .find(|(_, m)| m.name == s.name)
-        .map(|(i, m)| (ModelId(u32::try_from(i).unwrap_or(0)), m.name.as_str()))
-        .unwrap_or_else(|| panic!("unknown prop model {}", s.name));
-    Prop {
+        .ok_or_else(|| format!("unknown prop model {:?}", s.name))?;
+    let model = ModelId(u32::try_from(i).map_err(|_| format!("model index {i} too large"))?);
+    Ok(Prop {
         model,
-        name,
+        name: m.name.as_str(),
         pos: s.pos,
         rot: s.rot,
         scale: s.scale,
-    }
+    })
 }
 
 /// A point light.
@@ -856,7 +856,7 @@ mod tests {
     }
 
     #[test]
-    fn demo_save_and_load_continues_identically() {
+    fn demo_save_and_load_round_trips() {
         let mut runner = SimRunner::<Demo>::new(0).expect("start");
         walk(&mut runner, &[Act::Forward], [0, 0], 30);
         let straight_dump = runner.dump().expect("dump");
@@ -865,5 +865,26 @@ mod tests {
         let loaded = SimRunner::<Demo>::load(&saved).expect("load");
         let loaded_dump = loaded.dump().expect("dump");
         assert_eq!(straight_dump, loaded_dump);
+    }
+
+    #[test]
+    fn a_save_naming_an_unknown_prop_model_fails_to_load() {
+        let runner = SimRunner::<Demo>::new(0).expect("start");
+        let saved = runner.save().expect("save");
+        let quoted = ASSETS
+            .models
+            .iter()
+            .map(|m| format!("\"{}\"", m.name))
+            .find(|q| saved.contains(q.as_str()))
+            .expect("the demo saves at least one prop by model name");
+        let edited = saved.replacen(quoted.as_str(), "\"no_such_model\"", 1);
+        let err = match SimRunner::<Demo>::load(&edited) {
+            Ok(_) => panic!("a save with an unknown prop model loaded"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(
+            err.contains("unknown prop model \"no_such_model\"") && err.contains("Prop"),
+            "{err}"
+        );
     }
 }

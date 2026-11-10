@@ -3,7 +3,7 @@ id: WP-0028
 title: Save and load the simulation exactly
 milestone: M4
 lane: play
-status: in_progress
+status: done
 depends_on: [WP-0027, WP-0021, WP-0029, WP-0033]
 builder: code-hard
 reviewer: review
@@ -66,6 +66,11 @@ cargo test -p oxel-demo
 - 2026-11-09 23:14 [runner] reviewer session ran on claude-opus-high
 - 2026-11-09 23:14 [runner] review 1 requested changes: R1-F1, R1-F2
 - 2026-11-09 23:14 [runner] round 2 started for builder code-hard
+- 2026-11-09 23:15 [builder claude-opus-medium] Round 2: fixed R1-F1 README flags and R1-F2 fallible component_as with demo test; also R1-F3 spec measurement line and R1-F9 test rename. Next: verify
+- 2026-11-09 23:20 [runner] builder session ran on claude-opus-medium
+- 2026-11-09 23:20 [runner] verification skipped: the builder's wpo verify passed on this tree (only the WP file changed since)
+- 2026-11-09 23:21 [runner] reviewer session ran on claude-opus-high
+- 2026-11-09 23:21 [runner] verified and review passed; done
 
 ## Review
 ### Review 1, round 1 (claude-opus-high for review, 2026-11-09 23:14)
@@ -148,6 +153,14 @@ ORCHESTRATOR: The diff extends the WP's own `owns` line (adding `crates/oxel-cor
 ORCHESTRATOR: The Context says saves go under `$XDG_DATA_HOME/<game>/saves` for windowed play, but nothing implements a windowed save path, and the Deliverables don't list one. Either add it to a later WP's scope, or state that it is out of scope here.
 
 VERDICT: CHANGES_REQUESTED
+### Review 2, round 2 (claude-opus-high for review, 2026-11-09 23:21)
+RULING R1-F1 RESOLVED: The README's headless table now has rows for `--save-at` and `--load` (README.md:161-162). The row text matches `cli.rs:120-125`: `--save-at` takes two values and can be given more than once, and `--load` has `conflicts_with = "seed"`. README.md:90 now describes the `load:` line in `run.txt`.
+
+RULING R1-F2 RESOLVED: `Registry::component_as` now takes `from: fn(S) -> Result<T, String>` (crates/oxel-core/src/save.rs:260-275). When `from` fails, the load closure returns `SaveError::Malformed("component {name}: {msg}")` (save.rs:295-296). `component::<T>` passes `Ok`, so its behaviour is unchanged. `prop_from_save` (games/demo/src/lib.rs:168-183) now returns an error for an unknown model name and for an index that doesn't fit, and it no longer panics. The new test `a_save_naming_an_unknown_prop_model_fails_to_load` changes a saved model name and checks that the error names both `unknown prop model "no_such_model"` and `Prop`. It passes. I also ran `demo_save_and_load_round_trips`, oxel-core's `tests/save.rs` (5 tests) and `cli::tests::parses_saves_and_loads`, and all of them pass. SPEC 5.19's registry line now describes the fallible `from`, and its measurement line now names the release build and the real components, which also deals with R1-F3. `make lint` passes.
+
+I found nothing new in the round-2 changes. That covers README.md, the `component_as`/`push` signature change in save.rs, the demo's `prop_from_save` and its two tests, and the SPEC 5.19 edits. The NON-BLOCKING findings from review 1 that weren't addressed (R1-F4 to R1-F8 and R1-F10) need no answer under the protocol, and I am not raising them again.
+
+VERDICT: PASS
 
 ## Try it
 ```
