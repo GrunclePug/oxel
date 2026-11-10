@@ -1,0 +1,140 @@
+//! Input geometry: world triangle soup and the per-tile slices of it.
+
+use oxel_core::glam::{DVec3, Vec3};
+
+use crate::{Area, Config, TileCoord};
+
+/// Walkable and solid geometry in world space, as the game's colliders
+/// have it.
+///
+/// Triangles wind counter-clockwise seen from their front (the glTF and
+/// render convention), so a floor's normal points up. Every triangle is
+/// solid; one is walkable when its area isn't [`Area::NONE`] and its slope
+/// is within [`Config::max_slope_deg`].
+#[derive(Clone, Debug, Default)]
+pub struct Geometry {
+    /// Vertex positions.
+    pub verts: Vec<DVec3>,
+    /// Triangles as vertex indices, with their area.
+    pub tris: Vec<([u32; 3], Area)>,
+}
+
+impl Geometry {
+    /// Empty geometry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds one triangle.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry already holds `u32::MAX` vertices.
+    pub fn add_triangle(&mut self, a: DVec3, b: DVec3, c: DVec3, area: Area) {
+        let base = u32::try_from(self.verts.len()).expect("geometry has fewer than 2^32 vertices");
+        self.verts.extend([a, b, c]);
+        self.tris.push(([base, base + 1, base + 2], area));
+    }
+
+    /// Adds an indexed mesh; `indices` index into `verts`.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry would hold more than `u32::MAX` vertices.
+    pub fn add_mesh(&mut self, verts: &[DVec3], indices: &[[u32; 3]], area: Area) {
+        let base = u32::try_from(self.verts.len()).expect("geometry has fewer than 2^32 vertices");
+        self.verts.extend_from_slice(verts);
+        for t in indices {
+            self.tris
+                .push(([base + t[0], base + t[1], base + t[2]], area));
+        }
+    }
+
+    /// Tiles whose area (plus border) the geometry touches, sorted.
+    pub fn tiles(&self, cfg: &Config) -> Vec<TileCoord> {
+        let Some((lo, hi)) = self.bounds() else {
+            return Vec::new();
+        };
+        let pad = f64::from(cfg.border_cells()) * f64::from(cfg.cell_size);
+        let a = TileCoord::containing(lo.x - pad, lo.z - pad, cfg.tile_size);
+        let b = TileCoord::containing(hi.x + pad, hi.z + pad, cfg.tile_size);
+        let mut out = Vec::new();
+        for x in a.x..=b.x {
+            for z in a.z..=b.z {
+                out.push(TileCoord::new(x, z));
+            }
+        }
+        out
+    }
+
+    /// Smallest and largest corner of all vertices, if any.
+    pub fn bounds(&self) -> Option<(DVec3, DVec3)> {
+        let first = *self.verts.first()?;
+        Some(
+            self.verts
+                .iter()
+                .fold((first, first), |(lo, hi), v| (lo.min(*v), hi.max(*v))),
+        )
+    }
+
+    /// The triangles that reach tile `coord` or its border, relative to the
+    /// tile's origin. Building a tile reads only this, so a tile rebuilds
+    /// alone when geometry inside it changes.
+    pub fn tile_input(&self, coord: TileCoord, cfg: &Config) -> TileInput {
+        let origin = coord.origin(cfg.tile_size);
+        // One extra cell so triangles touching the border's outer edge count.
+        let pad = f64::from(cfg.border_cells() + 1) * f64::from(cfg.cell_size);
+        let lo = DVec3::new(origin.x - pad, 0.0, origin.z - pad);
+        let hi = DVec3::new(
+            origin.x + cfg.tile_size + pad,
+            0.0,
+            origin.z + cfg.tile_size + pad,
+        );
+        let mut remap = vec![u32::MAX; self.verts.len()];
+        let mut input = TileInput::new(coord);
+        for (t, area) in &self.tris {
+            let v = t.map(|i| self.verts[i as usize]);
+            let tmin = v[0].min(v[1]).min(v[2]);
+            let tmax = v[0].max(v[1]).max(v[2]);
+            if tmax.x < lo.x || tmin.x > hi.x || tmax.z < lo.z || tmin.z > hi.z {
+                continue;
+            }
+            let idx = t.map(|i| {
+                let slot = &mut remap[i as usize];
+                if *slot == u32::MAX {
+                    *slot = u32::try_from(input.verts.len())
+                        .expect("tile input has fewer than 2^32 vertices");
+                    input
+                        .verts
+                        .push((self.verts[i as usize] - origin).as_vec3());
+                }
+                *slot
+            });
+            input.tris.push((idx, *area));
+        }
+        input
+    }
+}
+
+/// The geometry one tile is built from, in metres relative to the tile's
+/// origin ([`TileCoord::origin`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileInput {
+    /// The tile.
+    pub coord: TileCoord,
+    /// Vertex positions relative to the tile origin.
+    pub verts: Vec<Vec3>,
+    /// Triangles as vertex indices, with their area.
+    pub tris: Vec<([u32; 3], Area)>,
+}
+
+impl TileInput {
+    /// Empty input for tile `coord`.
+    pub fn new(coord: TileCoord) -> Self {
+        Self {
+            coord,
+            verts: Vec::new(),
+            tris: Vec::new(),
+        }
+    }
+}
