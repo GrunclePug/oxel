@@ -3,10 +3,12 @@
 use std::time::Duration;
 
 use anyhow::Context;
+use oxel_audio::{NullOutput, SoundBank};
 use oxel_core::{Game, InputFrame, InputScript, MAX_TICKS, SimRunner, check_actions};
 
 use crate::bindings::{Input, InputState};
 use crate::clock::Clock;
+use crate::sound::Sounder;
 
 enum Source<A: oxel_core::Action> {
     Live {
@@ -30,6 +32,12 @@ pub struct Session<G: Game> {
     source: Source<G::Action>,
     limit: u64,
     failed: bool,
+    audio: Sounder<NullOutput>,
+}
+
+/// Audio for windowed runs: no sound device backend yet, so the null output (SPEC 5.21).
+fn silent() -> Sounder<NullOutput> {
+    Sounder::new(SoundBank::default(), NullOutput::default())
 }
 
 impl<G: Game> Session<G> {
@@ -56,6 +64,7 @@ impl<G: Game> Session<G> {
             },
             limit: limit.unwrap_or(MAX_TICKS).min(MAX_TICKS),
             failed: false,
+            audio: silent(),
         })
     }
 
@@ -73,7 +82,14 @@ impl<G: Game> Session<G> {
             source: Source::Replay { frames },
             limit: script.ticks,
             failed: false,
+            audio: silent(),
         })
+    }
+
+    /// Plays the snapshots' sound events from `bank` (silently, until there
+    /// is a sound device backend).
+    pub fn set_sounds(&mut self, bank: SoundBank) {
+        self.audio = Sounder::new(bank, NullOutput::default());
     }
 
     /// Passes an input going down or up to a live session.
@@ -129,6 +145,9 @@ impl<G: Game> Session<G> {
                 self.failed = true;
                 return Err(e.context(format!("tick {t}")));
             }
+            // Audio reads the snapshot and renders the tick's frames; nothing
+            // flows back into the simulation.
+            self.audio.tick(self.runner.curr());
         }
         Ok(if self.finished() { 1.0 } else { due.alpha })
     }
@@ -253,6 +272,15 @@ mod tests {
         assert!(s.finished());
         let unlimited = Session::<Counter>::live(1, BINDINGS, None).expect("start");
         assert_eq!(unlimited.limit, MAX_TICKS);
+    }
+
+    #[test]
+    fn windowed_audio_is_the_null_output() {
+        let mut s = Session::<Counter>::live(1, BINDINGS, Some(5)).expect("start");
+        assert!(!s.audio.output().logged(), "nothing logged before a tick");
+        s.advance(TICK * 5).expect("ticks");
+        assert_eq!(oxel_audio::Output::name(s.audio.output()), "null");
+        assert!(s.audio.output().logged(), "said once that play is silent");
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

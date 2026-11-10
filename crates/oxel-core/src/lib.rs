@@ -6,6 +6,7 @@
 //! versions it can name.
 
 pub mod anim_state;
+pub mod audio;
 pub mod camera;
 pub mod chunk;
 pub mod combat;
@@ -24,6 +25,7 @@ pub use hecs;
 pub use libm;
 
 pub use anim_state::{AnimState, Clip};
+pub use audio::{SoundEvent, SoundId};
 pub use camera::{BodyView, CameraMode, FirstPersonRig, PlayerRig, ThirdPersonRig, turn_toward};
 pub use chunk::{
     CHUNK_SIZE, ChunkCoord, ChunkError, ChunkSource, ChunkView, Chunks, NoChunks, SceneChunks,
@@ -34,14 +36,14 @@ pub use flicker::flicker;
 pub use game::{Game, SimRunner};
 pub use input::{Action, InputError, InputFrame, InputScript, MAX_TICKS, Segment, check_actions};
 pub use items::{
-    EquipSlot, Equipment, Inventory, ItemDef, ItemError, ItemEvent, ItemId, ItemLog, ItemTable,
-    Stack,
+    EquipSlot, Equipment, Held, Inventory, ItemDef, ItemError, ItemEvent, ItemId, ItemLog,
+    ItemTable, Stack,
 };
 pub use oxel_asset::rng::{self, Rng};
 pub use save::{GameState, Registry, SaveError, SaveFile, SaveKind};
 pub use sim::{EntityKey, Sim, TICK_DT, TICK_HZ, Tick};
 pub use snapshot::{
-    Attached, CameraState, Carry, Environment, Fog, HeldOffsets, Instance, InstanceFlags,
+    Attached, CameraState, Carry, Environment, Fog, Garments, HeldOffsets, Instance, InstanceFlags,
     PointLight, Skinned, Snapshot,
 };
 pub use water::{Area, Pool, River, Water, WaterAt, WaterBody};

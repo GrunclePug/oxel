@@ -157,6 +157,7 @@ fn scene(tick: u64, cam: CameraState, anim: AnimId, wall: f64, carried: bool) ->
                 skinned: Some(Skinned {
                     body: WOMAN,
                     anim: AnimState::new(Clip::new(anim, Tick(0))),
+                    garments: None,
                 }),
             },
             prop(LAMP.0, LANTERN, carry.eye, InstanceFlags::default()),

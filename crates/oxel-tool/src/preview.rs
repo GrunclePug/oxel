@@ -759,6 +759,7 @@ impl BodyFrame {
             skinned: Some(Skinned {
                 body,
                 anim: AnimState::new(Clip::new(anim, Tick(0))),
+                garments: None,
             }),
             rot: self.rot,
             scale: 1.0,

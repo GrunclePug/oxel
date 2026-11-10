@@ -70,8 +70,11 @@ oxel-demo play --record session.input.ron
 | `Shift` | Sprint while held; a tap keeps sprinting until you stop or run out of stamina |
 | Mouse | Look |
 | `V` | Switch between first and third person |
+| `1` `2` `3` | Put on or take off the dress, leggings and boots |
+| `4` | Take up or put away the staff (shown in third person) |
 | `T` | Travel between the gallery and the yard outdoors |
 | `H` (held) | Hasten the yard's clock, half a game hour a second |
+| Left button or `F` | Swing her free arm |
 | `Escape` | Release the pointer; press again to quit |
 | Click | Capture the pointer again |
 
@@ -91,7 +94,13 @@ oxel-demo headless --script games/demo/tests/scripts/tour.input.ron \
     --shots 120,400 --dumps 720 --out out/tour
 ```
 
-`out/tour` then holds `run.txt` (seed, or `load:` and the save's path for a run started with `--load`; adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint`, `Walk`, `Travel` (to the yard and back) and `Hasten` (the yard's clock).
+`out/tour` then holds `run.txt` (seed, or `load:` and the save's path for a run started with `--load`; adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint`, `Walk`, `Travel` (to the yard and back), `Hasten` (the yard's clock) and `Swing`.
+
+Mix a script's sounds (footsteps, a swing, a splash in the yard's pond, the yard's wind) into `out/sounds/audio.wav`, with its checksum in `run.txt`. Windowed play mixes them too but plays silently: there is no sound device backend yet.
+
+```sh
+oxel-demo headless --script games/demo/tests/scripts/sounds.input.ron --audio --out out/sounds
+```
 
 Render any asset to a contact sheet: a turntable and the levels of detail for models, the mip chain and a lit cube for textures, a lit sphere and cube for materials, a turntable at rest, the levels of detail and face close-ups for skinned bodies, and a frame strip across one cycle, from the front and the side, for animations of a body's rig:
 
@@ -166,6 +175,7 @@ oxel diff expected.png actual.png --out diff.png
 | | `--subframes` | `1` | Frames rendered per tick, interpolated between ticks |
 | | `--crawl` | | Measure pixel crawl between frames into `crawl.txt`; lights are held steady and only static things cast shadows, in the screenshots too |
 | | `--profile` | | Write per-stage CPU and GPU timings to `profile.txt` |
+| | `--audio` | | Mix the snapshots' sounds into `audio.wav` (48 kHz float stereo) and write its checksum to `run.txt` |
 | | `--stabilize` | `on` | The anchored canvas; `off` renders the naive baseline |
 | | `--display` | | Also save each screenshot as presented at this size (`display-NNNNNN.png`) |
 | | `--save-at` | | `TICK PATH`: save the whole simulation to PATH after tick TICK, written atomically; repeatable |

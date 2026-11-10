@@ -4,6 +4,7 @@ use glam::{DQuat, DVec3};
 use oxel_asset::{AnimId, BodyId, ModelId, SceneData, SkyData};
 
 use crate::anim_state::{AnimState, Clip};
+use crate::audio::SoundEvent;
 use crate::sim::{EntityKey, Tick};
 
 /// Where the camera is and where it looks. Angles are radians.
@@ -89,6 +90,37 @@ pub struct Skinned {
     pub body: BodyId,
     /// Its animation state.
     pub anim: AnimState,
+    /// The garments it wears (SPEC 5.18), or `None` for the outfit its body
+    /// file names.
+    pub garments: Option<Garments>,
+}
+
+/// A set of a body's garments (SPEC 5.15, 9.6): bit `g` stands for garment
+/// `g` of the body's garment list, the garments its outfits wear, sorted by
+/// name (at most 64). A worn garment draws, and hides the body's faces it
+/// covers; the others don't draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Garments(pub u64);
+
+impl Garments {
+    /// No garments.
+    pub const NONE: Self = Self(0);
+
+    /// This set with garment `g` added; `g` from 64 on is ignored.
+    pub fn with(self, g: usize) -> Self {
+        match u32::try_from(g).ok().and_then(|g| 1u64.checked_shl(g)) {
+            Some(bit) => Self(self.0 | bit),
+            None => self,
+        }
+    }
+
+    /// Whether garment `g` is in the set.
+    pub fn contains(self, g: usize) -> bool {
+        u32::try_from(g)
+            .ok()
+            .and_then(|g| 1u64.checked_shl(g))
+            .is_some_and(|bit| self.0 & bit != 0)
+    }
 }
 
 /// One drawn model or skinned body.
@@ -379,6 +411,11 @@ pub struct Snapshot {
     pub lights: Vec<PointLight>,
     /// Ambient light and distance fog.
     pub environment: Environment,
+    /// One-shot sounds started this tick (SPEC 5.21). Not in dumps.
+    pub sounds: Vec<SoundEvent>,
+    /// Loops that play while they are listed, at most one per sound: the
+    /// runner starts a loop when its sound appears and stops it when it goes.
+    pub ambience: Vec<SoundEvent>,
 }
 
 impl Snapshot {
@@ -392,6 +429,8 @@ impl Snapshot {
         self.attached.clear();
         self.lights.clear();
         self.environment = Environment::default();
+        self.sounds.clear();
+        self.ambience.clear();
     }
 }
 
@@ -447,6 +486,16 @@ mod tests {
             let angle = libm::acos(sky.sun.dot(sky.pole)).to_degrees();
             assert!((angle - 75.0).abs() < 1e-9, "{hour}: {angle}");
         }
+    }
+
+    #[test]
+    fn clear_drops_the_ticks_sounds() {
+        use crate::audio::SoundId;
+        let mut s = Snapshot::default();
+        s.sounds.push(SoundEvent::at(SoundId(1), DVec3::X));
+        s.ambience.push(SoundEvent::at(SoundId(2), DVec3::Y));
+        s.clear();
+        assert_eq!(s, Snapshot::default());
     }
 
     #[test]

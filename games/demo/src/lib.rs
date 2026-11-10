@@ -10,16 +10,27 @@ pub mod assets {
 }
 
 pub mod carry;
+pub mod outfit;
 
 /// The client's key bindings and look. The runner keeps Escape for releasing the pointer.
 #[cfg(feature = "client")]
 pub mod client {
-    use oxel_app::{Input, KeyCode, Look};
+    use oxel_app::oxel_audio::{AudioError, SoundBank, Synth};
+    use oxel_app::{Input, KeyCode, Look, MouseButton};
 
     use crate::Act;
+    use crate::sound::RECIPES;
 
-    /// WASD or the arrow keys to move, Shift to sprint, Ctrl to walk, V to switch cameras.
+    /// WASD or the arrow keys to move, Shift to sprint, Ctrl to walk, V to
+    /// switch cameras, the left button or F to swing, 1 to 4 to take off or
+    /// put on her dress, leggings, boots and staff.
     pub const BINDINGS: &[(Input, Act)] = &[
+        (Input::Mouse(MouseButton::Left), Act::Swing),
+        (Input::Key(KeyCode::KeyF), Act::Swing),
+        (Input::Key(KeyCode::Digit1), Act::Chest),
+        (Input::Key(KeyCode::Digit2), Act::Legs),
+        (Input::Key(KeyCode::Digit3), Act::Feet),
+        (Input::Key(KeyCode::Digit4), Act::Staff),
         (Input::Key(KeyCode::ShiftLeft), Act::Sprint),
         (Input::Key(KeyCode::ShiftRight), Act::Sprint),
         (Input::Key(KeyCode::ControlLeft), Act::Walk),
@@ -47,6 +58,45 @@ pub mod client {
             ..Look::default()
         }
     }
+
+    /// The demo's sounds, rendered from their recipes in [`RECIPES`]'s
+    /// order, so each [`crate::sound`] ID names its sound.
+    ///
+    /// # Errors
+    ///
+    /// A recipe that doesn't parse or render, with its name.
+    pub fn sounds() -> Result<SoundBank, AudioError> {
+        let mut bank = SoundBank::default();
+        for (name, text) in RECIPES {
+            let sound = Synth::from_ron(text)
+                .and_then(|s| s.render())
+                .map_err(|e| AudioError::Synth(format!("{name}: {e}")))?;
+            bank.add(sound);
+        }
+        Ok(bank)
+    }
+}
+
+/// The demo's sounds: what its snapshots' sound events name (SPEC 5.21).
+pub mod sound {
+    use oxel_core::SoundId;
+
+    /// A footstep, at her feet once a stride.
+    pub const STEP: SoundId = SoundId(0);
+    /// A swing starting.
+    pub const SWING: SoundId = SoundId(1);
+    /// Stepping into water.
+    pub const SPLASH: SoundId = SoundId(2);
+    /// Wind, looping while she is out in the yard.
+    pub const WIND: SoundId = SoundId(3);
+
+    /// The recipes by name, in ID order.
+    pub const RECIPES: [(&str, &str); 4] = [
+        ("step", include_str!("../sounds/step.ron")),
+        ("swing", include_str!("../sounds/swing.ron")),
+        ("splash", include_str!("../sounds/splash.ron")),
+        ("wind", include_str!("../sounds/wind.ron")),
+    ];
 }
 
 use std::sync::LazyLock;
@@ -54,15 +104,15 @@ use std::sync::LazyLock;
 use anyhow::Context;
 use oxel_asset::format::Flicker;
 use oxel_asset::{AnimId, AssetSet, ModelId, SceneData, SkyData};
-use oxel_core::glam::{DQuat, DVec3};
+use oxel_core::glam::{DQuat, DVec2, DVec3};
 use oxel_core::snapshot::Sky;
 use oxel_core::{
-    Action, AnimState, Attached, BodyView, CHUNK_SIZE, CameraState, Carry, ChunkCoord, ChunkSource,
-    ChunkView, Clip, Dump, DumpError, EntityKey, Environment, Game, GameState, InputFrame,
-    Instance, InstanceFlags, PointLight, Registry, SaveError, SaveKind, SceneChunks, Sim, Skinned,
-    Snapshot, TICK_DT, Tick, flicker,
+    Action, AnimState, Area, Attached, BodyView, CHUNK_SIZE, CameraState, Carry, ChunkCoord,
+    ChunkSource, ChunkView, Clip, Dump, DumpError, EntityKey, Environment, Game, GameState,
+    InputFrame, Instance, InstanceFlags, PointLight, Pool, Registry, SaveError, SaveKind,
+    SceneChunks, Sim, Skinned, Snapshot, SoundEvent, TICK_DT, Tick, Water, WaterBody, flicker,
 };
-use oxel_physics::{Capsule, Gait, Gaits, Physics, Stride, Walker};
+use oxel_physics::{Capsule, Gait, Gaits, Physics, Stride, Swing, SwingArc, SwingTiming, Walker};
 use serde::{Deserialize, Serialize};
 
 /// The player's collision shape.
@@ -81,6 +131,42 @@ const GALLERY: ChunkCoord = ChunkCoord::new(0, 0, 0);
 const YARD: ChunkCoord = ChunkCoord::new(16, 0, 0);
 /// Ticks over which the player's animation crossfades when the gait changes.
 pub const ANIM_FADE: u32 = 8;
+
+/// Metres walked on the ground between footsteps.
+pub const STRIDE: f64 = 0.8;
+/// A swing of her free arm: wind-up, sweep and follow-through.
+pub const SWING_TIMING: SwingTiming = SwingTiming {
+    startup: 6,
+    active: 6,
+    recovery: 14,
+};
+/// Its arc: from the right shoulder, sweeping from her right across her front.
+pub const SWING_ARC: SwingArc = SwingArc {
+    pivot: DVec3::new(0.2, 1.4, 0.0),
+    start: DVec3::new(1.0, 0.0, -0.4),
+    end: DVec3::new(-0.6, 0.0, -1.0),
+    reach: 0.8,
+    radius: 0.05,
+};
+/// The wind's volume while she is out in the yard.
+const WIND_VOLUME: f32 = 0.5;
+
+/// A shallow pond in the yard just ahead of its spawn, 25 cm deep: x 32 to
+/// 35 and z 40 to 43 in the yard's chunk. It has no look of its own yet;
+/// the simulation knows it for wading.
+pub fn pond() -> Water {
+    // The yard's chunk starts 16 chunks east.
+    let x = 16.0 * CHUNK_SIZE;
+    let mut water = Water::new();
+    water.add(WaterBody::Pool(Pool {
+        surface: 0.25,
+        area: Area::Rect {
+            min: DVec2::new(x + 32.0, 40.0),
+            max: DVec2::new(x + 35.0, 43.0),
+        },
+    }));
+    water
+}
 
 /// The animation the player plays at `gait`.
 pub fn gait_anim(gait: Gait) -> AnimId {
@@ -113,6 +199,16 @@ pub enum Act {
     Travel,
     /// Run the clock fast while held.
     Hasten,
+    /// Swing the free arm; a press starts a swing when none is under way.
+    Swing,
+    /// Take off or put on her dress.
+    Chest,
+    /// Take off or put on her leggings.
+    Legs,
+    /// Take off or put on her boots.
+    Feet,
+    /// Take the staff in her left hand, or put it away.
+    Staff,
 }
 
 impl Action for Act {
@@ -126,6 +222,11 @@ impl Action for Act {
         Act::Walk,
         Act::Travel,
         Act::Hasten,
+        Act::Swing,
+        Act::Chest,
+        Act::Legs,
+        Act::Feet,
+        Act::Staff,
     ];
 
     fn index(self) -> u32 {
@@ -139,6 +240,11 @@ impl Action for Act {
             Act::Walk => 6,
             Act::Travel => 7,
             Act::Hasten => 8,
+            Act::Chest => 9,
+            Act::Legs => 10,
+            Act::Feet => 11,
+            Act::Staff => 12,
+            Act::Swing => 13,
         }
     }
 }
@@ -302,6 +408,18 @@ struct DemoSave {
     /// The yard's clock, once it has been visited.
     #[serde(default)]
     clock: Option<Clock>,
+    /// A swing under way.
+    #[serde(default)]
+    swing: Option<Swing>,
+    /// Whether her feet are in water.
+    #[serde(default)]
+    wet: bool,
+    /// Metres walked since the last footstep.
+    #[serde(default)]
+    stride: f64,
+    /// What she wears and carries; saves from before default to her travel clothes.
+    #[serde(default)]
+    outfit: outfit::Outfit,
 }
 
 const KIND: SaveKind = SaveKind {
@@ -320,12 +438,29 @@ pub struct Demo {
     environment: Environment,
     /// The yard's clock, from the first visit on (it is built then).
     clock: Option<Clock>,
+    /// A swing of her free arm under way, if any.
+    swing: Option<Swing>,
+    /// The water she can wade in.
+    water: Water,
+    /// Whether her feet were in water after the last tick.
+    wet: bool,
+    /// Metres walked on the ground since the last footstep.
+    stride: f64,
+    /// The sounds the last tick started, for its snapshot.
+    sounds: Vec<SoundEvent>,
+    /// What the player wears and carries.
+    outfit: outfit::Outfit,
 }
 
 impl Demo {
     /// The yard's clock, once the player has been there.
     pub fn clock(&self) -> Option<Clock> {
         self.clock
+    }
+
+    /// What the player wears and carries.
+    pub fn outfit(&self) -> &outfit::Outfit {
+        &self.outfit
     }
 
     /// The environment where the player is: the gallery's, or the yard's
@@ -520,6 +655,12 @@ impl Game for Demo {
             camera: CameraState::default(),
             environment: Environment::from(scene),
             clock: None,
+            swing: None,
+            water: pond(),
+            wet: false,
+            stride: 0.0,
+            sounds: Vec::new(),
+            outfit: outfit::Outfit::default(),
         };
         // Settle the player and place the camera before the first snapshot.
         demo.step_player(sim, &InputFrame::default())?;
@@ -534,6 +675,10 @@ impl Game for Demo {
                 lantern: self.lantern,
                 camera: CameraSave::from(self.camera),
                 clock: self.clock,
+                swing: self.swing.clone(),
+                wet: self.wet,
+                stride: self.stride,
+                outfit: self.outfit.clone(),
             },
         )
     }
@@ -580,6 +725,12 @@ impl Game for Demo {
                 Environment::from(scene)
             },
             clock: save.clock,
+            swing: save.swing,
+            water: pond(),
+            wet: save.wet,
+            stride: save.stride,
+            sounds: Vec::new(),
+            outfit: save.outfit,
         })
     }
 
@@ -594,8 +745,21 @@ impl Game for Demo {
         chunks: &ChunkView<'_, Self::Chunk>,
         input: &InputFrame<Self::Action>,
     ) -> anyhow::Result<()> {
+        self.sounds.clear();
         if input.pressed(Act::Travel) {
             self.travel(sim, chunks)?;
+        }
+        for (act, slot) in [
+            (Act::Chest, "chest"),
+            (Act::Legs, "legs"),
+            (Act::Feet, "feet"),
+            (Act::Staff, "hand_l"),
+        ] {
+            if input.pressed(act) {
+                // A press that can't change anything (nothing fits, no
+                // room in the pack) is ignored, as a game would.
+                let _ = self.outfit.toggle(slot);
+            }
         }
         if let Some(clock) = self.clock {
             let sky = chunks
@@ -608,7 +772,13 @@ impl Game for Demo {
             self.environment = Self::environment_at(chunks, self.clock);
         }
         self.physics.step();
-        self.step_player(sim, input)
+        // After a travel, so the jump there is no walk.
+        let before = self.player(sim).context("the player is gone")?;
+        self.step_player(sim, input)?;
+        let after = self.player(sim).context("the player is gone")?;
+        self.step_swing(input, &after);
+        self.step_sounds(&before, &after, sim.tick);
+        Ok(())
     }
 
     fn extract(&self, sim: &Sim, out: &mut Snapshot) {
@@ -650,6 +820,7 @@ impl Game for Demo {
             let skinned = Some(Skinned {
                 body: assets::body::WOMAN,
                 anim: player.anim,
+                garments: Some(self.outfit.garments()),
             });
             out.instances.push(Instance {
                 key,
@@ -701,6 +872,24 @@ impl Game for Demo {
                     parent: key,
                     bone: carry::HELD_BONE.into(),
                 });
+                // What her equipment holds, in her hands. Keys count down
+                // from the top, where the simulation never reaches.
+                for (n, (_, held)) in (0u64..).zip(self.outfit.equipment.held(&outfit::ITEMS)) {
+                    out.attached.push(Attached {
+                        instance: Instance {
+                            key: EntityKey(u64::MAX - n),
+                            model: held.model,
+                            pos: held.pos,
+                            rot: held.rot,
+                            scale: 1.0,
+                            flags: InstanceFlags::CASTS_SHADOW,
+                            fade,
+                            skinned: None,
+                        },
+                        parent: key,
+                        bone: held.bone.clone(),
+                    });
+                }
             }
         }
         out.instances.sort_by_key(|i| i.key);
@@ -718,6 +907,15 @@ impl Game for Demo {
         out.lights.sort_by_key(|l| l.key);
         out.camera = self.camera;
         out.environment = self.environment;
+        out.sounds.extend_from_slice(&self.sounds);
+        if self.clock.is_some_and(|c| c.outside) {
+            out.ambience.push(SoundEvent {
+                sound: sound::WIND,
+                pos: None,
+                volume: WIND_VOLUME,
+                pitch: 1.0,
+            });
+        }
     }
 
     fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError> {
@@ -726,11 +924,78 @@ impl Game for Demo {
         if let Some(clock) = &self.clock {
             out.resource("Clock", clock)?;
         }
+        if let Some(swing) = &self.swing {
+            out.resource("Swing", swing)?;
+        }
+        // Only once changed, so runs that never touch it dump as before.
+        if self.outfit != outfit::Outfit::default() {
+            out.resource("Outfit", &self.outfit)?;
+        }
         out.component::<Player>(sim, "Player")
     }
 }
 
 impl Demo {
+    /// Starts a swing on a press when none is under way, with its sound at
+    /// her shoulder, and steps the one under way.
+    fn step_swing(&mut self, input: &InputFrame<Act>, player: &Player) {
+        let walker = &player.walker;
+        let (feet, facing) = (walker.body.feet, walker.facing);
+        if input.pressed(Act::Swing) && self.swing.is_none() {
+            self.swing = Some(Swing::new(SWING_TIMING, SWING_ARC));
+            let shoulder = feet + DQuat::from_rotation_y(facing) * SWING_ARC.pivot;
+            self.sounds.push(SoundEvent::at(sound::SWING, shoulder));
+        }
+        if let Some(swing) = &mut self.swing {
+            // Nobody in the demo can be hit, so the blade only sweeps.
+            swing.step(&mut self.physics, self.player, feet, facing);
+            if swing.finished() {
+                self.swing = None;
+            }
+        }
+    }
+
+    /// The tick's footsteps and splash, from how she moved from `before` to
+    /// `after`: a step every [`STRIDE`] metres walked on the ground (louder
+    /// at a run, splashing in water), and a splash when her feet enter water.
+    fn step_sounds(&mut self, before: &Player, after: &Player, tick: Tick) {
+        let body = &after.walker.body;
+        let feet = body.feet;
+        let wet = self.water.at(feet).is_some();
+        if wet && !self.wet {
+            self.sounds.push(SoundEvent::at(sound::SPLASH, feet));
+        }
+        self.wet = wet;
+        if !body.grounded {
+            return;
+        }
+        let moved = feet - before.walker.body.feet;
+        self.stride += DVec2::new(moved.x, moved.z).length();
+        if self.stride < STRIDE {
+            return;
+        }
+        // One step a tick at most, however far she went.
+        self.stride = (self.stride - STRIDE).min(STRIDE);
+        let volume = match after.walker.gait {
+            Gait::Idle | Gait::Walk => 0.5,
+            Gait::Run => 0.8,
+            Gait::Sprint => 1.0,
+        };
+        // Alternate feet sound a little apart.
+        let pitch = if tick.0.is_multiple_of(2) { 1.0 } else { 0.94 };
+        let (sound, volume, pitch) = if wet {
+            (sound::SPLASH, volume * 0.4, pitch * 1.3)
+        } else {
+            (sound::STEP, volume, pitch)
+        };
+        self.sounds.push(SoundEvent {
+            sound,
+            pos: Some(feet),
+            volume,
+            pitch,
+        });
+    }
+
     fn step_player(&mut self, sim: &mut Sim, input: &InputFrame<Act>) -> anyhow::Result<()> {
         let entity = sim.entity(self.player).context("the player is gone")?;
         let mut player = *sim

@@ -202,6 +202,42 @@ fn yard_save_and_load_draws_the_same_sky() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Changing clothes (SPEC 5.18): in third person she takes off her dress
+/// (60) and boots (120), takes the staff (180), walks, runs and sprints,
+/// then dresses again and puts the staff away. Each change shows, against
+/// goldens; the dump records her outfit once changed; and saves with the
+/// dress off and the staff in hand (230) or mid-sprint (390) load into the
+/// same frames for 60 ticks.
+#[test]
+fn dressing_matches_goldens_and_loads() {
+    let shots: [u64; 6] = [50, 100, 170, 230, 390, 599];
+    let list: Vec<String> = shots.iter().map(u64::to_string).collect();
+    let args = ["--shots", &list.join(","), "--dumps", "230,599"];
+    let dir = tempfile::tempdir().expect("tempdir");
+    headless(&args, &script("dress"), dir.path());
+    let read = |t: u64| Image::read_png(&shot(dir.path(), t)).expect("shot");
+    let differ = |a: u64, b: u64| oxel_render::compare(&read(a), &read(b), 8).map(|c| c.differing);
+    // She stands still from 10 to 240, so only her clothes change the frame.
+    for (a, b) in [(50, 100), (100, 170), (170, 230)] {
+        let n = differ(a, b).expect("same size");
+        assert!(n > 100, "{a} to {b}: {n} pixels change");
+    }
+    let dump = |t: u64| std::fs::read_to_string(dir.path().join(format!("state-{t:06}.ron")));
+    let changed = dump(230).expect("dump");
+    assert!(changed.contains("Outfit"), "a changed outfit is dumped");
+    // Dressed again with the staff put away, she dumps as if never changed.
+    assert!(!dump(599).expect("dump").contains("Outfit"));
+    let mut failures = Vec::new();
+    for t in shots {
+        let golden = manifest().join(format!("tests/golden/dress-{t:03}.png"));
+        if let Err(e) = check_golden(&golden, &read(t), Tolerance::default()) {
+            failures.push(e);
+        }
+    }
+    failures.extend(loads_against_straight("dress", "on", &[230, 390]));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// Saving mid-run and loading in a fresh process continues bit-identically:
 /// running 600 ticks straight matches running 300, saving, loading in a fresh
 /// process and running 300 more, both by state dump and screenshot at tick 600.
@@ -384,5 +420,43 @@ fn measuring_leaves_the_simulation_alone() {
     assert!(
         profile.contains("gpu composite (with present to 768x432)"),
         "{profile}"
+    );
+}
+
+/// `--audio` mixes the scripted run into `audio.wav`: the same bits in two
+/// fresh processes, matching the mix `tests/sounds.rs` pins, and the run's
+/// dump is the same as without it.
+#[test]
+fn audio_is_the_same_every_run_and_leaves_the_dump_alone() {
+    let dirs: Vec<_> = (0..3)
+        .map(|_| tempfile::tempdir().expect("tempdir"))
+        .collect();
+    let common = ["--res", "96x54", "--dumps", "300"];
+    let mut with = common.to_vec();
+    with.push("--audio");
+    headless(&with, &script("sounds"), dirs[0].path());
+    headless(&with, &script("sounds"), dirs[1].path());
+    headless(&common, &script("sounds"), dirs[2].path());
+    let read = |dir: &Path, name: &str| std::fs::read(dir.join(name)).expect(name);
+    let wav = read(dirs[0].path(), "audio.wav");
+    assert!(wav == read(dirs[1].path(), "audio.wav"), "audio differs");
+    // 300 ticks of 800 stereo f32 frames after a 44-byte header (with
+    // the float format's fact chunk, 58).
+    let data = 300 * 800 * 2 * 4;
+    assert!(
+        wav.len() >= data + 44 && wav.len() <= data + 58,
+        "{}",
+        wav.len()
+    );
+    let run = String::from_utf8(read(dirs[0].path(), "run.txt")).expect("run.txt");
+    assert!(
+        run.contains("audio: 240000 frames, checksum 91ee0a851b9a9d80"),
+        "{run}"
+    );
+    assert!(!dirs[2].path().join("audio.wav").exists());
+    let dump = |dir: &Path| read(dir, "state-000300.ron");
+    assert!(
+        dump(dirs[0].path()) == dump(dirs[2].path()),
+        "--audio changed the run"
     );
 }
