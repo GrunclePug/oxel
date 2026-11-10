@@ -165,13 +165,7 @@
     "families": [
       "agy",
       "claude"
-    ],
-    "$ceilings_comment": "TEMPORARY one-time bypass asked by the owner on 2026-11-10: remove 'ceilings' once the Claude 5h window resets.",
-    "ceilings": {
-      "claude": {
-        "five_hour": 97
-      }
-    }
+    ]
   },
   "worker_families": [
     "agy"
