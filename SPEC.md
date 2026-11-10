@@ -460,7 +460,7 @@ The engine provides containers and rules; each game defines its own items, and t
 
 A game can save its whole simulation state at any tick to a file and load it back, continuing bit-identically (matching state dumps and screenshots from that tick onwards).
 
-* **Format and header.** A save is a RON file with a versioned header read before the rest: format version (`FORMAT = 1`), the game's ID and the game's data version. It holds the tick, the root RNG, the key allocator (`next_key`), required chunk coordinates, entities grouped by archetype in world iteration order, registered components, and the game's own state (`GameState`).
+* **Format and header.** A save is a RON file with a versioned header read before the rest: format version (`FORMAT = 1`), the game's ID and the game's data version. It holds the tick, the root RNG, the key allocator (`next_key`), required chunk coordinates, entities grouped by archetype in world iteration order, registered components, and the game's own state (`GameState`). An optional `render` section carries the renderer's frame-to-frame state (8.8); the simulation never reads it.
 * **Header validation and errors.** The header is checked before parsing entities. Loading fails with clear errors when the format is newer or older than supported (`NewerFormat`, `OlderFormat`), the game ID doesn't match (`WrongGame`), the game data version is newer (`NewerVersion`), older game data has no migration (`NoMigration`), or the file is truncated, corrupt or names an unregistered component.
 * **Component registry.** Components are registered explicitly in `Registry` (no reflection or macros): `Registry::engine()` registers `Health` and `AnimState`; `oxel_physics::register` registers `Character`, `Walker` and `Swing`; games register their own with `registry.component::<T>("Name")`, or `component_as::<T, S>("Name", to, from)` for components whose dump representation differs from their saved form (such as `Prop`); `from` returns an error for saved data that doesn't fit (an unknown model name), and the load fails naming the component instead of panicking.
 * **Game state and physics rebuild.** Games declare `Game::SAVES`, `Game::components`, `Game::save` and `Game::load`: `save` puts named values into `GameState`, and `load` restores them and rebuilds transient state (such as static colliders in `Physics` and character hit capsules) from saved components. Entities spawn in archetype order, preserving deterministic query iteration.
@@ -734,6 +734,16 @@ The absolute bounds are regression guards with room for driver differences. CI r
 5. Write the results into `docs/stability.md` (numbers, chosen defaults, sample frames) and stop for approval before building further on it.
 
 If the anchored canvas misses its targets or looks wrong, the fallback is the naive renderer plus surface-stable shading, with texel splatting evaluated as a separate prototype. That decision changes this spec, so it's brought back first.
+
+### 8.8 Frame-to-frame state and saves
+
+Some render choices hold from one frame to the next so they don't pop or flicker; a frame then depends on earlier frames, not on the snapshot alone. For a load to draw the same frames as a run that never stopped (5.20), that state travels with the save.
+
+* **Inventory.** The renderer's frame-to-frame state is `oxel_render::RenderState`: the stabilizer's anchor (8.3), each light's held point on its 1/16 m grid, the held set of lit lights, the shadow slot each light keeps, each model's held LOD, and each animated body's held sampling band. Everything else is either rebuilt each frame and never read back (attachment transforms, the last frame's camera), a pure cache whose rebuilt contents are identical (sampled joints, shadow levels), or a function of the snapshot (sky and atmosphere).
+* **Shadow caches are eye independent.** Cached shadow faces and sun cascades are drawn with each caster placed relative to its light or cascade centre, never relative to the eye, so a cached face holds the same depths whichever frame first drew it.
+* **Saving.** `Renderer::state()` returns the state the last frame leaves; `RenderState::to_ron` writes it as a versioned RON value. The headless runner's `--save-at` stores it in the save as an optional `render` section beside the simulation state (`save::with_render`). The simulation never reads it, and a save without it still loads.
+* **Loading.** The headless runner's `--load` reads the section (`save::render_of`) and calls `Renderer::resume` before the first frame. A section of another version is ignored with a warning and the renderer starts fresh. Re-drawing the saved tick from the saved state is idempotent: every held choice is a fixed point of its own hysteresis.
+* **General.** The section stores the anchor rotation itself, not the rule that produced it, so the re-anchor rules and `theta`/`phi` can change without touching saves; the version bumps only when the fields change.
 
 ## 9. Data formats
 

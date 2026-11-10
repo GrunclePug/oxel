@@ -3,9 +3,10 @@
 //!
 //! A save holds the tick, the root RNG, the key allocator, the chunks the next
 //! tick needs, every keyed entity with the components a [`Registry`] names,
-//! and the game's own state ([`GameState`]). It holds no chunk contents, no
-//! render state and nothing a game rebuilds on load (such as its physics
-//! world). Entities are written archetype by archetype in the world's
+//! and the game's own state ([`GameState`]). It holds no chunk contents and
+//! nothing a game rebuilds on load (such as its physics world). A run that
+//! draws frames may add the renderer's frame-to-frame state as an optional
+//! render section ([`with_render`]), which the simulation never reads. Entities are written archetype by archetype in the world's
 //! iteration order, and loading spawns them in that order, so queries visit
 //! them in the same order after a load as before it (SPEC 5.2).
 
@@ -178,6 +179,10 @@ pub struct SaveFile {
     pub groups: Vec<Group>,
     /// The game's own state.
     pub state: Vec<(String, Box<RawValue>)>,
+    /// The renderer's frame-to-frame state, if the run that saved drew
+    /// frames ([`with_render`]). The simulation never reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<Box<RawValue>>,
 }
 
 /// The entities of one archetype.
@@ -429,14 +434,20 @@ pub fn write(
         chunks: chunks.to_vec(),
         groups,
         state: state.values,
+        render: None,
     };
+    to_text(&file)
+}
+
+/// A save as text, the way [`write`] lays it out.
+fn to_text(file: &SaveFile) -> Result<String, SaveError> {
     let config = ron::ser::PrettyConfig::new()
         .struct_names(true)
         .depth_limit(4)
         .separator(" ".to_string())
         .new_line("\n".to_string());
     let mut text =
-        ron::ser::to_string_pretty(&file, config).map_err(|source| SaveError::Serialize {
+        ron::ser::to_string_pretty(file, config).map_err(|source| SaveError::Serialize {
             name: "save".to_string(),
             source,
         })?;
@@ -611,6 +622,38 @@ fn write_atomic_with(
     Ok(())
 }
 
+/// Adds a render section to save text written by [`write`]: `render` is
+/// one RON value, the renderer's frame-to-frame state after the saved tick's
+/// frame. Loading ignores it; [`render_of`] reads it back for the renderer.
+///
+/// # Errors
+///
+/// Returns [`SaveError::Truncated`] or [`SaveError::Malformed`] if `text`
+/// isn't a save, and [`SaveError::Deserialize`] if `render` isn't one RON value.
+pub fn with_render(text: &str, render: &str) -> Result<String, SaveError> {
+    let mut file: SaveFile = ron::from_str(text).map_err(|e| parse_error(text, e))?;
+    let value =
+        RawValue::from_boxed_ron(render.to_string().into_boxed_str()).map_err(|source| {
+            SaveError::Deserialize {
+                name: "render".to_string(),
+                source: Box::new(source),
+            }
+        })?;
+    file.render = Some(value);
+    to_text(&file)
+}
+
+/// The render section of save text, as RON, or `None` if it has none.
+///
+/// # Errors
+///
+/// Returns [`SaveError::Truncated`] or [`SaveError::Malformed`] if `text`
+/// isn't a save.
+pub fn render_of(text: &str) -> Result<Option<String>, SaveError> {
+    let file: SaveFile = ron::from_str(text).map_err(|e| parse_error(text, e))?;
+    Ok(file.render.map(|r| r.get_ron().to_string()))
+}
+
 /// Reads a save file's text.
 ///
 /// # Errors
@@ -714,5 +757,31 @@ mod tests {
             write(kind, &registry, &restored.sim, &[], GameState::default()).expect("write");
         assert!(again == text, "a round trip changes the save");
         assert_eq!(restored.sim.keys().count(), 5000);
+    }
+
+    /// A render section rides along without touching the simulation: the
+    /// save loads to the same simulation, the section reads back verbatim,
+    /// and a save without one reads as `None`.
+    #[test]
+    fn a_render_section_rides_along() {
+        let mut sim = Sim::new(5);
+        sim.spawn((Health::new(4),));
+        let registry = Registry::engine();
+        let kind = SaveKind {
+            game: "test",
+            version: 1,
+        };
+        let plain = write(kind, &registry, &sim, &[], GameState::default()).expect("write");
+        assert_eq!(render_of(&plain).expect("read"), None);
+        assert!(!plain.contains("render"), "no section unless one is added");
+        let section = "Render(version:1,anchor:Some((0.1,-0.0,0.30000000000000004,0.9)))";
+        let text = with_render(&plain, section).expect("add");
+        assert_eq!(render_of(&text).expect("read").as_deref(), Some(section));
+        let restored = restore(read(&text, kind).expect("read"), &registry).expect("restore");
+        let again =
+            write(kind, &registry, &restored.sim, &[], GameState::default()).expect("write");
+        assert!(again == plain, "the render section changed the simulation");
+        assert!(with_render(&plain, "Render(").is_err());
+        assert!(with_render("Save(format:1", section).is_err());
     }
 }

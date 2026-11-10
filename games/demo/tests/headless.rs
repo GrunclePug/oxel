@@ -93,63 +93,113 @@ fn tour_matches_goldens() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Outdoors, the drawn sky depends on the snapshot alone: loading the yard at
-/// ticks off the sky's minute steps (191, mid-run; 230, mid-turn) continues to
-/// the same screenshots and dump as a straight run, at 300 and 440. The
-/// anchored canvas is off here: its anchor is kept between frames, so a save
-/// made mid-turn reloads to a different picture, a separate matter.
-#[test]
-fn yard_save_and_load_draws_the_same_sky() {
+/// How many ticks after a load every frame is compared.
+const AFTER_LOAD: u64 = 60;
+
+/// Runs `script` straight with the stabilizer `stabilize` (`on` or `off`),
+/// saving at each of `saves`, then loads each save in a fresh process and
+/// compares every screenshot from the load tick to [`AFTER_LOAD`] ticks
+/// later, and the dump at the end, with the straight run's. Returns one line
+/// per differing screenshot or dump, with its differing pixel count.
+fn loads_against_straight(name: &str, stabilize: &str, saves: &[u64]) -> Vec<String> {
     let full = tempfile::tempdir().expect("tempdir");
-    let saves: Vec<(u64, PathBuf)> = [191, 230]
-        .into_iter()
-        .map(|t| (t, full.path().join(format!("save-{t}.ron"))))
+    let last = saves.iter().max().expect("a save") + AFTER_LOAD;
+    let ticks: Vec<u64> = (0..=last)
+        .filter(|t| saves.iter().any(|s| (*s..=s + AFTER_LOAD).contains(t)))
         .collect();
+    let list = |ticks: &[u64]| {
+        ticks
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let ends: Vec<u64> = saves.iter().map(|s| s + AFTER_LOAD).collect();
     let mut args: Vec<String> = [
         "--stabilize",
-        "off",
+        stabilize,
         "--ticks",
-        "440",
+        &last.to_string(),
         "--shots",
-        "300,440",
+        &list(&ticks),
         "--dumps",
-        "440",
+        &list(&ends),
     ]
     .map(String::from)
     .to_vec();
-    for (t, path) in &saves {
-        args.push("--save-at".into());
-        args.push(t.to_string());
-        args.push(path.to_str().expect("path").into());
+    let path = |t: u64| full.path().join(format!("save-{t}.ron"));
+    for &t in saves {
+        args.extend([
+            "--save-at".into(),
+            t.to_string(),
+            path(t).display().to_string(),
+        ]);
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    headless(&refs, &script("yard"), full.path());
+    headless(&refs, &script(name), full.path());
 
-    for (t, path) in &saves {
+    let mut failures = Vec::new();
+    for &t in saves {
+        let end = t + AFTER_LOAD;
         let loaded = tempfile::tempdir().expect("tempdir");
+        let shots: Vec<u64> = (t..=end).collect();
+        let save = path(t).display().to_string();
         let args = [
             "--stabilize",
-            "off",
+            stabilize,
             "--load",
-            path.to_str().expect("path"),
+            &save,
             "--ticks",
-            "440",
+            &end.to_string(),
             "--shots",
-            "300,440",
+            &list(&shots),
             "--dumps",
-            "440",
+            &end.to_string(),
         ];
-        headless(&args, &script("yard"), loaded.path());
-        let dump = "state-000440.ron";
-        let want = std::fs::read_to_string(full.path().join(dump)).expect("dump");
-        let got = std::fs::read_to_string(loaded.path().join(dump)).expect("dump");
-        assert_eq!(want, got, "dump at 440 differs after loading at {t}");
-        for s in [300, 440] {
+        headless(&args, &script(name), loaded.path());
+        let dump = format!("state-{end:06}.ron");
+        let want = std::fs::read_to_string(full.path().join(&dump)).expect("dump");
+        let got = std::fs::read_to_string(loaded.path().join(&dump)).expect("dump");
+        if want != got {
+            failures.push(format!(
+                "{name} {stabilize}, load {t}: dump at {end} differs"
+            ));
+        }
+        for s in shots {
             let a = Image::read_png(&shot(full.path(), s)).expect("shot");
             let b = Image::read_png(&shot(loaded.path(), s)).expect("shot");
-            assert!(a == b, "shot at {s} differs after loading at {t}");
+            if a != b {
+                let n = oxel_render::compare(&a, &b, 0).map_or(u32::MAX, |c| c.differing);
+                failures.push(format!(
+                    "{name} {stabilize}, load {t}: shot {s} differs in {n} pixels"
+                ));
+            }
         }
     }
+    failures
+}
+
+/// Indoors, mid-turn: the tour turns from tick 230 to 349, so a save at 262
+/// holds an anchor the turn chose frames earlier; at 400 she runs past a lamp
+/// in third person, her body's detail and the lights drawn chosen with hold
+/// margins. Loaded in a fresh process, every frame for 60 ticks is the
+/// straight run's, with the anchored canvas on and off.
+#[test]
+fn tour_loaded_mid_turn_draws_the_same_frames() {
+    let mut failures = loads_against_straight("tour", "on", &[262, 400]);
+    failures.extend(loads_against_straight("tour", "off", &[262, 400]));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Outdoors, loads at ticks off the sky's minute steps draw the same frames
+/// as a straight run, sky and anchor alike: 194 (running), 230 (mid-turn)
+/// and 521 (standing still since 449, the anchor chosen long before), every
+/// frame for 60 ticks after each, with the anchored canvas on and off.
+#[test]
+fn yard_save_and_load_draws_the_same_sky() {
+    let mut failures = loads_against_straight("yard", "on", &[194, 230, 521]);
+    failures.extend(loads_against_straight("yard", "off", &[194, 230, 521]));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// Saving mid-run and loading in a fresh process continues bit-identically:

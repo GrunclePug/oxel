@@ -21,6 +21,7 @@ use crate::shadow::{
 };
 use crate::sky::{Atmosphere, SkyLight};
 use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size, focal_length};
+use crate::state::RenderState;
 use crate::sun::{Basis, CASCADES, Cascade, RADII};
 use crate::terrain::{TERRAIN_MATERIALS, TERRAIN_SURFACES, Terrain, TerrainState};
 use crate::timer::GpuTimer;
@@ -580,6 +581,9 @@ pub struct Renderer {
     posed_staging: Vec<[f32; 3]>,
     lod_state: BTreeMap<EntityKey, usize>,
     pose_state: BTreeMap<EntityKey, PoseCache>,
+    /// Bands resumed from a save ([`Renderer::resume`]), for bodies with no
+    /// pose kept yet; emptied by the next frame.
+    resumed_bands: BTreeMap<EntityKey, usize>,
     /// Where each bone-attached instance was placed last frame.
     attach_state: BTreeMap<EntityKey, (DVec3, DQuat)>,
     light_state: BTreeMap<EntityKey, DVec3>,
@@ -611,6 +615,25 @@ pub struct Renderer {
     terrain_generation: u64,
     /// Every material's map set layer, for terrain materials.
     material_layers: Vec<(u32, u32)>,
+}
+
+/// Appends `instance` to the frame's instances and returns its index.
+fn push_instance(staging: &mut Vec<GpuInstance>, instance: GpuInstance) -> u32 {
+    staging.push(instance);
+    u32::try_from(staging.len() - 1).expect("instance count fits in u32")
+}
+
+/// `inst` as a shadow face draws it: placed relative to `origin`, the light
+/// or the cascade's centre, not the eye. A cached face then holds what its
+/// signature names and nothing of where the eye was when it was drawn, so
+/// redrawing it later, as a loaded run does, gives the same texels.
+fn shadow_instance(inst: &oxel_core::Instance, origin: DVec3, params: [u32; 4]) -> GpuInstance {
+    let (offset, rot) = relative(inst, origin);
+    GpuInstance {
+        rel_from_model: Mat4::from_scale_rotation_translation(Vec3::splat(inst.scale), rot, offset)
+            .to_cols_array_2d(),
+        params,
+    }
 }
 
 /// A static caster's signature in a sun cascade: its key, model, shadow
@@ -984,6 +1007,7 @@ impl Renderer {
             posed_staging: Vec::new(),
             lod_state: BTreeMap::new(),
             pose_state: BTreeMap::new(),
+            resumed_bands: BTreeMap::new(),
             attach_state: BTreeMap::new(),
             light_state: BTreeMap::new(),
             shadow_slots: [None; MAX_SHADOWS],
@@ -1072,6 +1096,37 @@ impl Renderer {
         Some((now, light))
     }
 
+    /// The state the last frame leaves for the next (SPEC 8.8), for a save.
+    pub fn state(&self) -> RenderState {
+        RenderState {
+            version: crate::state::VERSION,
+            anchor: self.stabilizer.anchor(),
+            light_grid: self.light_state.iter().map(|(k, p)| (*k, *p)).collect(),
+            lit: self.lit_lights.clone(),
+            shadow_slots: self.shadow_slots.to_vec(),
+            lods: self.lod_state.iter().map(|(k, l)| (*k, *l)).collect(),
+            bands: self.pose_state.iter().map(|(k, p)| (*k, p.band)).collect(),
+        }
+    }
+
+    /// Resumes from `state`, as [`Renderer::state`] left it after the frame a
+    /// save was made at: the next frame continues as it would have in the
+    /// run that saved. Drawing that same frame again draws it unchanged.
+    /// Caches that hold no choices (poses, shadow faces, the sky) start
+    /// empty and are rebuilt to the same contents.
+    pub fn resume(&mut self, state: &RenderState) {
+        self.stabilizer = Stabilizer::resumed(state.anchor);
+        self.light_state = state.light_grid.iter().copied().collect();
+        self.lit_lights.clone_from(&state.lit);
+        self.shadow_slots = [None; MAX_SHADOWS];
+        for (slot, held) in self.shadow_slots.iter_mut().zip(&state.shadow_slots) {
+            *slot = *held;
+        }
+        self.lod_state = state.lods.iter().copied().collect();
+        self.pose_state.clear();
+        self.resumed_bands = state.bands.iter().copied().collect();
+    }
+
     /// The renderer's settings.
     pub fn config(&self) -> RenderConfig {
         self.config
@@ -1152,7 +1207,6 @@ impl Renderer {
                     sig.add(c.to_bits());
                 }
                 let shadow = ShadowLight {
-                    light_rel: rel,
                     signature: sig.value(),
                     casters: Vec::new(),
                     skinned: Vec::new(),
@@ -1195,7 +1249,6 @@ impl Renderer {
                 let origin_rel = (cascade.center - eye).as_vec3();
                 *slot = origin_rel.extend(radius as f32).to_array();
                 sun_casts.push(SunCascade {
-                    origin_rel,
                     clip_from_light: cascade.clip_from_light(&basis),
                     dir: basis.dir.as_vec3(),
                     basis,
@@ -1346,8 +1399,11 @@ impl Renderer {
                     }
                     // Posed after culling, in a band by distance (SPEC 7.9).
                     let cached = self.pose_state.remove(&inst.key);
-                    let band =
-                        select_band((center - eye).length(), cached.as_ref().map(|c| c.band));
+                    let previous = match &cached {
+                        Some(c) => Some(c.band),
+                        None => self.resumed_bands.get(&inst.key).copied(),
+                    };
+                    let band = select_band((center - eye).length(), previous);
                     let tick = sample_tick(band, frame.sample_tick, frame.whole_tick);
                     posed += 1;
                     let hold = Hold::of(inst.flags);
@@ -1457,8 +1513,16 @@ impl Renderer {
                         }
                         sig.add(u64::from(inst.scale.to_bits()));
                         sig.add(pose_sig);
+                        let at_light = push_instance(
+                            &mut self.staging,
+                            shadow_instance(
+                                inst,
+                                *pos,
+                                [inst.flags.0, u32::from(inst.fade), base, 0],
+                            ),
+                        );
                         let mut caster = Caster::whole(
-                            n,
+                            at_light,
                             (shadow_mesh.first_index, shadow_mesh.index_count, posed_base),
                             (center - *pos).as_vec3(),
                             radius as f32,
@@ -1506,7 +1570,6 @@ impl Renderer {
                 // Shadow casters pick their detail by their size in the light's
                 // faces, never the camera's, so cached shadows don't depend on it.
                 if inst.flags.contains(InstanceFlags::CASTS_SHADOW) && inst.fade < 16 {
-                    let mut n = None;
                     for (light, pos, reach) in shadow_lights.iter_mut().flatten() {
                         let dist = (center - *pos).length();
                         if dist > *reach + radius {
@@ -1517,11 +1580,10 @@ impl Renderer {
                         else {
                             continue;
                         };
-                        let i = *n.get_or_insert_with(|| {
-                            self.staging.push(gpu_instance);
-                            u32::try_from(self.staging.len() - 1)
-                                .expect("instance count fits in u32")
-                        });
+                        let i = push_instance(
+                            &mut self.staging,
+                            shadow_instance(inst, *pos, gpu_instance.params),
+                        );
                         let mut sig = Signature::default();
                         sig.add(inst.key.0);
                         sig.add(u64::from(inst.model.0));
@@ -1551,11 +1613,10 @@ impl Renderer {
                         let Some(shadow_mesh) = level_for_size(&model.lods, size) else {
                             continue;
                         };
-                        let i = *n.get_or_insert_with(|| {
-                            self.staging.push(gpu_instance);
-                            u32::try_from(self.staging.len() - 1)
-                                .expect("instance count fits in u32")
-                        });
+                        let i = push_instance(
+                            &mut self.staging,
+                            shadow_instance(inst, c.cascade.center, gpu_instance.params),
+                        );
                         c.casters.push(Caster::whole(
                             i,
                             (
@@ -1727,6 +1788,7 @@ impl Renderer {
         }
         self.lod_state = seen;
         self.pose_state = poses;
+        self.resumed_bands.clear();
         let prepared = now();
         self.ensure_capacity(
             gpu,
@@ -3613,7 +3675,10 @@ mod tests {
     /// skipped indoors; the shadow pass writes depth along the light for a
     /// cascade only (and a cascade is picked only for receivers its casters'
     /// depth covers). Every indoor golden holds unchanged. The skinned
-    /// vertex keeps its own size here too.
+    /// vertex keeps its own size here too. Re-pinned when shadow instances
+    /// came to be placed relative to their light instead of the eye
+    /// (WP-0038), so a cached face doesn't depend on where the eye was: the
+    /// face no longer subtracts the light's position, and every golden holds.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -3631,7 +3696,7 @@ mod tests {
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),
-            17057843127433553217
+            16915809336392207230
         );
     }
 }
