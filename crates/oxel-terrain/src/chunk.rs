@@ -354,6 +354,36 @@ impl World {
         ids
     }
 
+    /// The river pieces whose water reaches into `[x0, z0]..[x1, z1]`, as
+    /// `(piece id, from, to, half width)`, ascending by id. `from` and `to`
+    /// are `(x, surface, z)`, upstream first.
+    pub(crate) fn river_pieces_in(
+        &self,
+        x0: f64,
+        z0: f64,
+        x1: f64,
+        z1: f64,
+    ) -> Vec<(u32, [f64; 3], [f64; 3], f64)> {
+        let d = &self.derived;
+        self.pieces_in(x0, z0, x1, z1)
+            .into_iter()
+            .filter_map(|id| {
+                let p = &d.pieces[id as usize];
+                let half = p.width.0.max(p.width.1) / 2.0;
+                let wet = p.a.0.min(p.b.0) - half <= x1
+                    && p.a.0.max(p.b.0) + half >= x0
+                    && p.a.1.min(p.b.1) - half <= z1
+                    && p.a.1.max(p.b.1) + half >= z0;
+                (wet && half > 0.0).then_some((
+                    id,
+                    [p.a.0, p.surface.0, p.a.1],
+                    [p.b.0, p.surface.1, p.b.1],
+                    half,
+                ))
+            })
+            .collect()
+    }
+
     /// Catmull-Rom sample of the global height grid.
     fn bicubic(&self, x: f64, z: f64) -> f64 {
         let n = self.n;

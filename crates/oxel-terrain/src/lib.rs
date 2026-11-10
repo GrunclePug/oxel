@@ -6,7 +6,8 @@
 //! run downhill to a lake, the sea or the map edge, a volcano, climate and
 //! biomes. [`World::generate`] builds the global grid; [`World::chunk`]
 //! samples one 64 m chunk at fine spacing with heights, normals, surface
-//! masks and water. Everything is deterministic: no hash-ordered
+//! masks and water. [`TerrainSource`] streams those chunks into a game
+//! (SPEC 5.5), with the water bodies over them. Everything is deterministic: no hash-ordered
 //! collections, transcendentals only through `libm`, and threaded loops
 //! whose results don't depend on the thread count.
 
@@ -19,12 +20,14 @@ mod noise;
 mod par;
 pub mod recipe;
 mod shape;
+pub mod stream;
 
 use std::path::PathBuf;
 
 pub use chunk::{Chunk, SURFACES, Surface, WaterKind};
 pub use par::default_threads;
 pub use recipe::Recipe;
+pub use stream::{COLLISION_RADIUS, TerrainChunk, TerrainSource, required_around};
 
 /// Bumped whenever generation changes, so old caches are rebuilt.
 pub const GENERATOR_VERSION: u32 = 1;

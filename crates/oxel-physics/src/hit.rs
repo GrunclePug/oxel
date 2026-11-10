@@ -145,7 +145,7 @@ impl Physics {
     /// where it is now.
     pub fn set_hit_capsule(&mut self, key: EntityKey, capsule: Capsule, feet: DVec3) {
         let shape = SharedShape::capsule_y(capsule.half_height(), capsule.radius);
-        let pos = Pose::from_translation(capsule.center(feet));
+        let pos = Pose::from_translation(self.local(capsule.center(feet)));
         let existing = self
             .hit_capsules
             .get(&key)
@@ -225,7 +225,7 @@ impl Physics {
         if let Some(handle) = self.excluded(filter) {
             query = query.exclude_collider(handle);
         }
-        let ray = Ray::new(from, dir);
+        let ray = Ray::new(self.local(from), dir);
         let mut hits: Vec<Hit> = self
             .world
             .intersect_ray(ray, max, true, query)
@@ -281,7 +281,7 @@ impl Physics {
                 Box::new(rapier3d_f64::geometry::Capsule::new(a, b, radius))
             }
         };
-        let pos = Pose::from_translation(from);
+        let pos = Pose::from_translation(self.local(from));
         let travel = to - from;
         let length = travel.length();
         let options = ShapeCastOptions {
@@ -307,7 +307,7 @@ impl Physics {
             };
             hits.push(Hit {
                 target: target_of(collider),
-                point: hit.witness1,
+                point: self.realm(hit.witness1),
                 normal: hit.normal1,
                 distance: hit.time_of_impact * length,
             });

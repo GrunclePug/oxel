@@ -214,7 +214,7 @@ fn sweep_piece(
     radius: f64,
 ) -> Vec<MeleeHit> {
     physics.sync();
-    let pose = Pose::from_translation(pivot);
+    let pose = Pose::from_translation(physics.local(pivot));
     let slice: Box<dyn Shape> = if (b - a).length() < 1e-9 {
         Box::new(rapier3d_f64::geometry::Capsule::new(DVec3::ZERO, b, radius))
     } else {
@@ -233,10 +233,10 @@ fn sweep_piece(
         .intersect_shape(pose, &*slice, filter)
         .filter_map(|(_, co)| {
             let key = EntityKey(u64::try_from(co.user_data).ok()?);
-            let center = co.position().translation;
+            let center = physics.realm(co.position().translation);
             let (point, normal) =
                 match query::contact(&pose, &*slice, co.position(), co.shape(), 0.0) {
-                    Ok(Some(c)) => (c.point2, c.normal2),
+                    Ok(Some(c)) => (physics.realm(c.point2), c.normal2),
                     // Touching but without a contact (a degenerate overlap): the capsule's axis.
                     _ => (center, (pivot - center).normalize_or_zero()),
                 };
