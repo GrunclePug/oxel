@@ -80,9 +80,7 @@ fn scene() -> (AssetSet, Vec<MaterialMaps>, Snapshot) {
                 color: [0.02, 0.025, 0.03],
                 start: 2.0,
                 end: 12.0,
-                steps: 1,
             }),
-            ..Default::default()
         },
         ..Default::default()
     };

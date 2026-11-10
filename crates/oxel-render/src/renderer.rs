@@ -1,12 +1,12 @@
 //! The renderer: canvas targets, the world pass, the present pass and capture.
 
 use bytemuck::{Pod, Zeroable};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use oxel_anim::{AnimError, BonePose, Joint, Rig};
 use oxel_asset::{AnimData, AssetSet, BodyData, LAYER_SIZE, MIP_LEVELS, MeshData, TextureArray};
-use oxel_core::glam::{DMat3, DMat4, DQuat, DVec3, Mat4, Vec3};
+use oxel_core::glam::{DMat3, DMat4, DQuat, DVec3, Mat4, Vec3, Vec4};
 use oxel_core::{AnimState, CameraState, EntityKey, InstanceFlags, Skinned, Snapshot, Tick};
 
 use crate::RenderError;
@@ -15,8 +15,8 @@ use crate::gpu::Gpu;
 use crate::image::Image;
 use crate::look::{AMBIENT_FORMAT, Look, LookPath, NORMAL_FORMAT};
 use crate::shadow::{
-    MAX_LIGHTS, MAX_SHADOWS, MeshFormat, ShadowGroups, ShadowLight, ShadowMaps, Signature,
-    assign_shadow_slots, choose_lights, face_views,
+    CASTER_PARTS, Caster, MAX_LIGHTS, MAX_SHADOWS, MeshFormat, Part, ShadowGroups, ShadowLight,
+    ShadowMaps, Signature, assign_shadow_slots, choose_lights, face_views, shadow_level,
 };
 use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size, focal_length};
 use crate::timer::GpuTimer;
@@ -146,8 +146,11 @@ pub struct FrameInfo {
     pub rebased: bool,
     /// Instances drawn.
     pub drawn: u32,
-    /// Shadow maps redrawn this frame (cached ones are skipped).
+    /// Shadow maps with any face redrawn this frame (cached ones are skipped).
     pub shadow_redraws: u32,
+    /// Shadow faces redrawn this frame, of six per shadowed light: only the
+    /// faces a changed caster reaches into.
+    pub shadow_faces: u32,
     /// The light holding each shadow slot, `None` where a slot is free.
     pub shadow_slots: [Option<EntityKey>; MAX_SHADOWS],
     /// The lights drawn this frame, in ascending key order (SPEC 7.5).
@@ -230,6 +233,8 @@ struct GpuBody {
     lods: Vec<(f32, Option<GpuMesh>)>,
     center: Vec3,
     radius: f32,
+    /// Each level's triangles in slices, for the shadow faces.
+    slices: Vec<SliceLevel>,
     rig: Rig,
     inverse_bind: Vec<Joint>,
     /// The full-detail level's arm triangles, for the viewmodel.
@@ -341,6 +346,154 @@ struct PoseCache {
     joints: Vec<Joint>,
     /// The palette's signature, for the shadow cache.
     signature: u64,
+    /// Each level the shadow faces drew it at, posed.
+    shadow_levels: Vec<PosedLevel>,
+}
+
+/// How strongly a light the viewmodel carries lights the viewmodel itself
+/// (SPEC 7.7). Its inverse-square falloff a hand's breadth from the emitter
+/// would make it some sixty times brighter on the hand than a torch two
+/// metres off and clip the arm and lantern white; at 3 % it is a fill about
+/// as bright as the room's lights, and the hand keeps its shading.
+const CARRIED_FILL: f32 = 0.03;
+
+/// The viewmodel pass's copy of the frame's lights, `keys` giving each
+/// light's entity in order: none casts a shadow on the viewmodel, and a
+/// light whose entity is itself drawn in the viewmodel (the carried lamp)
+/// reaches it only at [`CARRIED_FILL`], directly and bounced alike. Other
+/// lights, however close, are unchanged.
+fn viewmodel_lights(
+    lights: &mut [GpuLight],
+    keys: &[EntityKey],
+    viewmodel: &[oxel_core::Instance],
+) {
+    for (i, light) in lights.iter_mut().enumerate() {
+        light.color[3] = -1.0;
+        if keys
+            .get(i)
+            .is_some_and(|k| viewmodel.iter().any(|v| v.key == *k))
+        {
+            for c in &mut light.color[..3] {
+                *c *= CARRIED_FILL;
+            }
+        }
+    }
+}
+
+/// A body level's triangles cut into slices of its rest pose's height, for
+/// the shadow faces (SPEC 7.5): each face draws only the slices whose posed
+/// bounds reach into it.
+struct SliceLevel {
+    /// The level's first index, to find it by its mesh.
+    first_index: u32,
+    /// Each slice's (first index, index count).
+    ranges: [(u32, u32); CASTER_PARTS],
+    /// The level's vertices: rest position, joints and weights.
+    vertices: Vec<([f32; 3], [u16; 4], [f32; 4])>,
+    /// The vertices each slice's triangles use.
+    used: Vec<Vec<u32>>,
+}
+
+/// A body level posed for the shadow faces: its vertices' posed positions
+/// in the body's space, and each slice's bounds around them.
+struct PosedLevel {
+    first_index: u32,
+    positions: Vec<[f32; 3]>,
+    bounds: [Vec4; CASTER_PARTS],
+}
+
+impl SliceLevel {
+    /// Cuts `level`'s triangles into slices by the height of their centres,
+    /// in place, and records the slices for indices starting at `first_index`.
+    fn cut(level: &oxel_asset::BodyLevel, triangles: &mut [[u32; 3]], first_index: u32) -> Self {
+        let y = |v: u32| level.positions.get(index(v)).map_or(0.0, |p| p[1]);
+        let (lo, hi) = level
+            .positions
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p[1]), hi.max(p[1]))
+            });
+        let slice = |t: &[u32; 3]| {
+            let c = (y(t[0]) + y(t[1]) + y(t[2])) / 3.0;
+            // The slice boundaries below the centre.
+            (1..CASTER_PARTS)
+                .filter(|&s| c >= lo + (hi - lo) * s as f32 / CASTER_PARTS as f32)
+                .count()
+        };
+        triangles.sort_by_key(slice);
+        let mut ranges = [(0, 0); CASTER_PARTS];
+        let mut used = vec![BTreeSet::new(); CASTER_PARTS];
+        for (i, t) in triangles.iter().enumerate() {
+            let s = slice(t);
+            if ranges[s].1 == 0 {
+                ranges[s].0 = first_index + 3 * u32::try_from(i).expect("indices fit in u32");
+            }
+            ranges[s].1 += 3;
+            used[s].extend(t.iter().copied());
+        }
+        let vertices = level
+            .positions
+            .iter()
+            .zip(&level.joints)
+            .zip(&level.weights)
+            .map(|((&p, &j), &w)| (p, j, w))
+            .collect();
+        Self {
+            first_index,
+            ranges,
+            vertices,
+            used: used.into_iter().map(|s| s.into_iter().collect()).collect(),
+        }
+    }
+
+    /// The level posed by `palette`, as the skinning shader poses it, with
+    /// each slice's bounding sphere in the body's space (xyz centre, w
+    /// radius; zero for an empty slice).
+    fn pose(&self, palette: &[Joint]) -> PosedLevel {
+        let positions: Vec<[f32; 3]> = self
+            .vertices
+            .iter()
+            .map(|(p, joints, weights)| {
+                let rest = Vec3::from_array(*p).extend(1.0);
+                joints
+                    .iter()
+                    .zip(weights)
+                    .fold(Vec3::ZERO, |acc, (&j, &w)| {
+                        let m = palette
+                            .get(usize::from(j))
+                            .map_or(Mat4::IDENTITY, Mat4::from_cols_array_2d);
+                        acc + (m * rest).truncate() * w
+                    })
+                    .to_array()
+            })
+            .collect();
+        let mut bounds = [Vec4::ZERO; CASTER_PARTS];
+        for (slot, used) in bounds.iter_mut().zip(&self.used) {
+            let posed: Vec<Vec3> = used
+                .iter()
+                .filter_map(|&v| positions.get(index(v)).copied().map(Vec3::from_array))
+                .collect();
+            if posed.is_empty() {
+                continue;
+            }
+            let (lo, hi) = posed.iter().fold(
+                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                |(lo, hi), &p| (lo.min(p), hi.max(p)),
+            );
+            let center = (lo + hi) * 0.5;
+            let radius = posed
+                .iter()
+                .map(|&p| (p - center).length())
+                .fold(0.0, f32::max);
+            // A centimetre of slack for rounding.
+            *slot = center.extend(radius + 0.01);
+        }
+        PosedLevel {
+            first_index: self.first_index,
+            positions,
+            bounds,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -395,6 +548,9 @@ pub struct Renderer {
     bodies: Vec<GpuBody>,
     anims: Vec<AnimData>,
     joint_staging: Vec<Joint>,
+    /// Bodies posed on the CPU for the shadow faces, this frame's.
+    posed_buf: wgpu::Buffer,
+    posed_staging: Vec<[f32; 3]>,
     lod_state: BTreeMap<EntityKey, usize>,
     pose_state: BTreeMap<EntityKey, PoseCache>,
     /// Where each bone-attached instance was placed last frame.
@@ -573,7 +729,17 @@ impl Renderer {
             stride: size_of::<GpuSkinVertex>() as u64,
             attributes: &SKIN_ATTRIBUTES,
         };
-        let shadows = ShadowMaps::new(device, size_of::<GpuVertex>() as u64, skin_format);
+        // The shadow faces draw bodies posed on the CPU: positions only.
+        let posed_attributes = [wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 0,
+            shader_location: 0,
+        }];
+        let posed_format = MeshFormat {
+            stride: size_of::<[f32; 3]>() as u64,
+            attributes: &posed_attributes,
+        };
+        let shadows = ShadowMaps::new(device, size_of::<GpuVertex>() as u64, posed_format);
         let shadow_groups =
             shadows.bind_groups(device, &instance_buf, &joint_buf, &texture_view, &sampler);
         let resources = WorldResources {
@@ -722,6 +888,8 @@ impl Renderer {
             bodies,
             anims: assets.anims.clone(),
             joint_staging: Vec::new(),
+            posed_buf: posed_buffer(device, 1),
+            posed_staging: Vec::new(),
             lod_state: BTreeMap::new(),
             pose_state: BTreeMap::new(),
             attach_state: BTreeMap::new(),
@@ -850,6 +1018,7 @@ impl Renderer {
 
         self.staging.clear();
         self.joint_staging.clear();
+        self.posed_staging.clear();
         let mut draws = Vec::new();
         let mut skin_draws = Vec::new();
         let mut seen = BTreeMap::new();
@@ -897,23 +1066,26 @@ impl Renderer {
                             mesh = body.lods[level].1;
                         }
                     }
-                    // Shadow casters use full detail, like models.
-                    let full = body.lods[0].1;
-                    let lit_by: Vec<usize> = match full {
-                        Some(_) if inst.flags.contains(InstanceFlags::CASTS_SHADOW) => {
+                    // Shadow casters pick their detail by their size in the
+                    // light's faces, like models.
+                    let lit_by: Vec<(usize, GpuMesh)> =
+                        if inst.flags.contains(InstanceFlags::CASTS_SHADOW) {
                             shadow_lights
                                 .iter()
                                 .enumerate()
-                                .filter(|(_, s)| {
-                                    s.as_ref().is_some_and(|(_, pos, reach)| {
-                                        (center - *pos).length() <= *reach + radius
-                                    })
+                                .filter_map(|(i, s)| {
+                                    let (_, pos, reach) = s.as_ref()?;
+                                    let dist = (center - *pos).length();
+                                    if dist > *reach + radius {
+                                        return None;
+                                    }
+                                    shadow_level(&body.lods, radius as f32, dist as f32)
+                                        .map(|m| (i, m))
                                 })
-                                .map(|(i, _)| i)
                                 .collect()
-                        }
-                        _ => Vec::new(),
-                    };
+                        } else {
+                            Vec::new()
+                        };
                     if mesh.is_none() && lit_by.is_empty() {
                         continue;
                     }
@@ -954,9 +1126,49 @@ impl Renderer {
                                 hold,
                                 joints,
                                 signature: sig.value(),
+                                shadow_levels: Vec::new(),
                             }
                         }
                     };
+                    // Each level the shadow faces draw, posed once on the CPU
+                    // (kept with the pose) and written to the posed vertices,
+                    // so the faces draw it without skinning it again.
+                    let mut entry = entry;
+                    // (light, mesh, slice ranges, slice bounds, posed base vertex)
+                    let mut shadow_casts = Vec::with_capacity(lit_by.len());
+                    let mut written: Vec<(u32, i32)> = Vec::new();
+                    for (i, shadow_mesh) in lit_by {
+                        let Some(level) = body
+                            .slices
+                            .iter()
+                            .find(|s| s.first_index == shadow_mesh.first_index)
+                        else {
+                            continue;
+                        };
+                        let k = match entry
+                            .shadow_levels
+                            .iter()
+                            .position(|p| p.first_index == level.first_index)
+                        {
+                            Some(k) => k,
+                            None => {
+                                entry.shadow_levels.push(level.pose(&entry.joints));
+                                entry.shadow_levels.len() - 1
+                            }
+                        };
+                        let posed_level = &entry.shadow_levels[k];
+                        let base = match written.iter().find(|w| w.0 == level.first_index) {
+                            Some(&(_, base)) => base,
+                            None => {
+                                let base = i32::try_from(self.posed_staging.len())
+                                    .expect("posed vertices fit in i32");
+                                self.posed_staging.extend_from_slice(&posed_level.positions);
+                                written.push((level.first_index, base));
+                                base
+                            }
+                        };
+                        shadow_casts.push((i, shadow_mesh, level.ranges, posed_level.bounds, base));
+                    }
                     let base =
                         u32::try_from(self.joint_staging.len()).expect("joint count fits in u32");
                     let pose_sig = entry.signature;
@@ -972,28 +1184,39 @@ impl Renderer {
                     });
                     let n =
                         u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
-                    if let Some(full) = full {
-                        for i in lit_by {
-                            let Some((light, _, _)) = &mut shadow_lights[i] else {
-                                continue;
-                            };
-                            light.skinned.push((
-                                n,
-                                full.first_index,
-                                full.index_count,
-                                full.base_vertex,
-                            ));
-                            let mut sig = Signature::default();
-                            sig.add(light.signature);
-                            sig.add(inst.key.0);
-                            sig.add(u64::from(skinned.body.0) | 1 << 63);
-                            for c in inst.pos.to_array().into_iter().chain(inst.rot.to_array()) {
-                                sig.add(c.to_bits());
-                            }
-                            sig.add(u64::from(inst.scale.to_bits()));
-                            sig.add(pose_sig);
-                            light.signature = sig.value();
+                    for (i, shadow_mesh, ranges, bounds, posed_base) in shadow_casts {
+                        let Some((light, pos, _)) = &mut shadow_lights[i] else {
+                            continue;
+                        };
+                        let mut sig = Signature::default();
+                        sig.add(inst.key.0);
+                        sig.add(u64::from(skinned.body.0) | 1 << 63);
+                        sig.add(u64::from(shadow_mesh.first_index));
+                        for c in inst.pos.to_array().into_iter().chain(inst.rot.to_array()) {
+                            sig.add(c.to_bits());
                         }
+                        sig.add(u64::from(inst.scale.to_bits()));
+                        sig.add(pose_sig);
+                        let mut caster = Caster::whole(
+                            n,
+                            (shadow_mesh.first_index, shadow_mesh.index_count, posed_base),
+                            (center - *pos).as_vec3(),
+                            radius as f32,
+                            sig.value(),
+                        );
+                        // Each slice where it is posed, relative to the light.
+                        for ((part, (first, count)), b) in
+                            caster.parts.iter_mut().zip(ranges).zip(bounds)
+                        {
+                            let at = inst.pos
+                                + inst.rot * (b.truncate().as_dvec3() * f64::from(inst.scale));
+                            *part = Part {
+                                sphere: (at - *pos).as_vec3().extend(b.w * inst.scale),
+                                first_index: first,
+                                index_count: count,
+                            };
+                        }
+                        light.skinned.push(caster);
                     }
                     if let Some(mesh) = mesh {
                         skin_draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
@@ -1013,36 +1236,44 @@ impl Renderer {
                     rel_from_model: m.to_cols_array_2d(),
                     params: [inst.flags.0, u32::from(inst.fade), 0, 0],
                 };
-                // Shadow casters use full detail, so cached shadows don't depend on the camera.
-                if inst.flags.contains(InstanceFlags::CASTS_SHADOW)
-                    && inst.fade < 16
-                    && let Some(full) = model.lods[0].1
-                {
+                // Shadow casters pick their detail by their size in the light's
+                // faces, never the camera's, so cached shadows don't depend on it.
+                if inst.flags.contains(InstanceFlags::CASTS_SHADOW) && inst.fade < 16 {
                     let mut n = None;
                     for (light, pos, reach) in shadow_lights.iter_mut().flatten() {
-                        if (center - *pos).length() > *reach + radius {
+                        let dist = (center - *pos).length();
+                        if dist > *reach + radius {
                             continue;
                         }
+                        let Some(shadow_mesh) =
+                            shadow_level(&model.lods, radius as f32, dist as f32)
+                        else {
+                            continue;
+                        };
                         let i = *n.get_or_insert_with(|| {
                             self.staging.push(gpu_instance);
                             u32::try_from(self.staging.len() - 1)
                                 .expect("instance count fits in u32")
                         });
-                        light.casters.push((
-                            i,
-                            full.first_index,
-                            full.index_count,
-                            full.base_vertex,
-                        ));
                         let mut sig = Signature::default();
-                        sig.add(light.signature);
                         sig.add(inst.key.0);
                         sig.add(u64::from(inst.model.0));
+                        sig.add(u64::from(shadow_mesh.first_index));
                         for c in inst.pos.to_array().into_iter().chain(inst.rot.to_array()) {
                             sig.add(c.to_bits());
                         }
                         sig.add(u64::from(inst.scale.to_bits()));
-                        light.signature = sig.value();
+                        light.casters.push(Caster::whole(
+                            i,
+                            (
+                                shadow_mesh.first_index,
+                                shadow_mesh.index_count,
+                                shadow_mesh.base_vertex,
+                            ),
+                            (center - *pos).as_vec3(),
+                            radius as f32,
+                            sig.value(),
+                        ));
                     }
                 }
                 if inst.flags.contains(InstanceFlags::SHADOW_ONLY) || inst.fade >= 16 {
@@ -1155,9 +1386,8 @@ impl Renderer {
             let clip = proj.clip_from_relative(VIEWMODEL_NEAR) * cam_m * fov * cam_m.inverse();
             let mut vm_frame = gpu_frame;
             vm_frame.clip_from_rel = clip.as_mat4().to_cols_array_2d();
-            for light in &mut vm_frame.lights {
-                light.color[3] = -1.0;
-            }
+            let keys: Vec<EntityKey> = chosen.iter().map(|(l, _)| l.key).collect();
+            viewmodel_lights(&mut vm_frame.lights, &keys, &frame.viewmodel);
             gpu.queue
                 .write_buffer(&self.vm_frame_buf, 0, bytemuck::bytes_of(&vm_frame));
         }
@@ -1180,6 +1410,14 @@ impl Renderer {
                 bytemuck::cast_slice(&self.joint_staging),
             );
         }
+        if !self.posed_staging.is_empty() {
+            let bytes: &[u8] = bytemuck::cast_slice(&self.posed_staging);
+            if bytes.len() as u64 > self.posed_buf.size() {
+                let vertices = self.posed_staging.len().next_power_of_two();
+                self.posed_buf = posed_buffer(&gpu.device, vertices);
+            }
+            gpu.queue.write_buffer(&self.posed_buf, 0, bytes);
+        }
 
         let mut encoder = gpu
             .device
@@ -1194,13 +1432,13 @@ impl Renderer {
             .into_iter()
             .map(|s| s.map(|(l, _, _)| l))
             .collect();
-        let shadow_redraws = self.shadows.render(
+        let (shadow_redraws, shadow_faces) = self.shadows.render(
             &gpu.queue,
             &mut encoder,
             &shadow_lights,
             &self.shadow_groups,
             (&self.vertex_buf, &self.index_buf),
-            (&self.skin_vertex_buf, &self.skin_index_buf),
+            (&self.posed_buf, &self.skin_index_buf),
         );
         if let Some(t) = timer {
             t.mark(&mut encoder, 1);
@@ -1371,6 +1609,7 @@ impl Renderer {
             )
             .expect("draw count fits in u32"),
             shadow_redraws: u32::try_from(shadow_redraws).expect("at most four"),
+            shadow_faces: u32::try_from(shadow_faces).expect("at most 24"),
             shadow_slots: slots,
             lit,
             posed,
@@ -1965,6 +2204,16 @@ fn instance_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
     })
 }
 
+/// A buffer of `vertices` posed body positions (three f32 each).
+fn posed_buffer(device: &wgpu::Device, vertices: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("posed bodies"),
+        size: (vertices.max(1) * size_of::<[f32; 3]>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 fn joint_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("joints"),
@@ -2345,9 +2594,11 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
             .and_then(|i| assets.skeletons.get(i))
             .ok_or_else(|| RenderError::Format(format!("body {:?} has no skeleton", body.name)))?;
         let mut meshes = Vec::new();
+        let mut slices = Vec::new();
         for level in &body.levels {
+            let first_index = u32::try_from(indices.len()).map_err(|_| too_big())?;
             meshes.push(GpuMesh {
-                first_index: u32::try_from(indices.len()).map_err(|_| too_big())?,
+                first_index,
                 index_count: u32::try_from(level.triangles.len() * 3).map_err(|_| too_big())?,
                 base_vertex: i32::try_from(vertices.len()).map_err(|_| too_big())?,
             });
@@ -2381,7 +2632,10 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
                         }
                     }),
             );
-            indices.extend(level.triangles.iter().flatten());
+            // In slices of height, so a shadow face draws only the slices it sees.
+            let mut triangles = level.triangles.clone();
+            slices.push(SliceLevel::cut(level, &mut triangles, first_index));
+            indices.extend(triangles.iter().flatten());
         }
         // The arms, once per body: an index subset of the full-detail level.
         let arm_bones = oxel_asset::body::arm_bones(skeleton);
@@ -2426,6 +2680,7 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
             lods: body_lods(body, &meshes),
             center,
             radius,
+            slices,
             rig,
             inverse_bind: body.inverse_bind.clone(),
             arms,
@@ -2528,6 +2783,103 @@ fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, bpp: u32) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only the light whose entity the viewmodel draws is dimmed on it; a
+    /// torch as close is not. None casts shadows on the viewmodel.
+    #[test]
+    fn only_the_carried_light_is_a_fill_on_the_viewmodel() {
+        let light = |x: f32, slot: f32| GpuLight {
+            pos_radius: [x, 0.0, -0.3, 5.0],
+            color: [2.0, 1.0, 0.5, slot],
+        };
+        // The carried lamp (key 7) and a torch (key 3), both 30 cm away.
+        let mut lights = [light(0.1, 0.0), light(-0.1, 1.0), light(9.0, -1.0)];
+        let lamp = oxel_core::Instance {
+            key: EntityKey(7),
+            model: oxel_asset::ModelId(0),
+            pos: DVec3::ZERO,
+            rot: DQuat::IDENTITY,
+            scale: 1.0,
+            flags: InstanceFlags::default(),
+            fade: 0,
+            skinned: None,
+        };
+        let keys = [EntityKey(7), EntityKey(3), EntityKey(4)];
+        viewmodel_lights(&mut lights, &keys, &[lamp]);
+        let f = CARRIED_FILL;
+        assert_eq!(lights[0].color, [2.0 * f, f, 0.5 * f, -1.0]);
+        assert_eq!(lights[1].color, [2.0, 1.0, 0.5, -1.0]);
+        assert_eq!(lights[2].color, [2.0, 1.0, 0.5, -1.0]);
+    }
+
+    /// Slices cover every triangle once, by height, and their posed bounds
+    /// hold the posed vertices: a limb moved out of its rest place still
+    /// lies inside its slice's sphere.
+    #[test]
+    fn body_slices_cover_the_triangles_and_bound_the_pose() {
+        let n = CASTER_PARTS;
+        // Triangle k spans heights k + 0.2 to k + 0.8, so it falls in slice k.
+        let mut positions = Vec::new();
+        for k in 0..n {
+            let y = k as f32;
+            positions.extend([
+                [0.0, y + 0.2, 0.0],
+                [0.1, y + 0.5, 0.0],
+                [0.0, y + 0.8, 0.1],
+            ]);
+        }
+        let count = u32::try_from(positions.len()).expect("small");
+        // The upper half follows joint 1, the lower joint 0.
+        let joints = (0..count)
+            .map(|v| {
+                if v >= count / 2 {
+                    [1, 0, 0, 0]
+                } else {
+                    [0, 0, 0, 0]
+                }
+            })
+            .collect();
+        let level = oxel_asset::BodyLevel {
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; positions.len()],
+            joints,
+            positions,
+            ..Default::default()
+        };
+        // Given highest first, so cutting has to reorder them.
+        let mut triangles: Vec<[u32; 3]> = (0..count / 3)
+            .rev()
+            .map(|k| [3 * k, 3 * k + 1, 3 * k + 2])
+            .collect();
+        let first = 300;
+        let slices = SliceLevel::cut(&level, &mut triangles, first);
+        let mut next = first;
+        for (s, &(start, len)) in slices.ranges.iter().enumerate() {
+            assert_eq!((start, len), (next, 3), "slice {s}");
+            next += len;
+            let t = triangles[s];
+            assert_eq!(t[0] / 3, u32::try_from(s).expect("small"), "slice {s}");
+        }
+        // Joint 1 swings the upper half 2 m out along +X.
+        let moved = Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0)).to_cols_array_2d();
+        let palette = [Mat4::IDENTITY.to_cols_array_2d(), moved];
+        let posed = slices.pose(&palette);
+        assert_eq!(posed.first_index, first);
+        for (s, t) in triangles.iter().enumerate() {
+            let b = posed.bounds[s];
+            for &v in t {
+                let p = Vec3::from_array(posed.positions[index(v)]);
+                let rest = Vec3::from_array(level.positions[index(v)]);
+                let shift = if v >= count / 2 { 2.0 } else { 0.0 };
+                assert_eq!(p, rest + Vec3::X * shift, "vertex {v}");
+                assert!(
+                    (p - b.truncate()).length() <= b.w,
+                    "slice {s}: vertex {v} at {p} outside {b}"
+                );
+            }
+            // Bounds follow the pose, not the rest place.
+            assert!((b.x - (if s >= n / 2 { 2.05 } else { 0.05 })).abs() < 1e-5);
+        }
+    }
 
     /// A window surface is usually BGRA; presenting to one must show the same
     /// pixels as the canvas-format display target.
@@ -2850,7 +3202,9 @@ mod tests {
     /// when the viewmodel's `debug_mask` bit (`params.w`, always 0 for world
     /// instances) was added; the world's goldens are unchanged by it. It was
     /// re-pinned again when the physically based shader replaced the palette
-    /// path's (WP-0021), with every golden re-rendered.
+    /// path's (WP-0021), with every golden re-rendered, and again when the
+    /// PCSS blocker search began sharing the filter's even taps and the
+    /// shadow pass gained the discard-free `fs_solid` (WP-0034).
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -2863,11 +3217,11 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuVertex>(), 76);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            4709932754149247989
+            7554197645609705439
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),
-            8936216098319460591
+            4751073822192663276
         );
     }
 }

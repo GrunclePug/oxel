@@ -372,9 +372,7 @@ pub fn chamber(set: Set, demo: &Path, materials: &Path) -> anyhow::Result<(Asset
                 color: [0.02, 0.02, 0.03],
                 start: 4.0,
                 end: 16.0,
-                steps: 1,
             }),
-            ..Default::default()
         },
         ..Default::default()
     };

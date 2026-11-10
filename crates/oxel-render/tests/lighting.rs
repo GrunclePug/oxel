@@ -57,7 +57,6 @@ fn env(fog: Option<Fog>) -> Environment {
     Environment {
         ambient: [0.3, 0.3, 0.3],
         fog,
-        ..Default::default()
     }
 }
 
@@ -71,7 +70,6 @@ fn fog_hides_what_lies_past_its_end_and_spares_what_is_before_its_start() {
         color: [0.5, 0.0, 0.0],
         start: 5.0,
         end: 10.0,
-        steps: 1,
     };
     // Far past the end the grey wall takes the fog's red; the image before
     // fog still shows it grey.
@@ -108,7 +106,6 @@ fn the_background_takes_the_fog_colour_only_with_fog() {
         color: [0.0, 0.0, 0.5],
         start: 5.0,
         end: 10.0,
-        steps: 1,
     };
     // The wall is behind the camera: the whole frame is background.
     let (fogged, _) = render(&assets, -5.0, env(Some(fog)));
@@ -141,7 +138,7 @@ fn emissive_surfaces_ignore_lighting() {
     let lit = |ambient: f32| {
         let env = Environment {
             ambient: [ambient; 3],
-            ..Default::default()
+            fog: None,
         };
         render(&assets, 2.0, env).0.get(MID.0, MID.1)
     };

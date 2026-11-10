@@ -4,12 +4,13 @@
 //! holding the distance from the light to the nearest caster. The faces are
 //! layers of a plain 2D array, not a cube texture: the world shader picks
 //! the face and projects with the same view matrices the faces were rendered
-//! with ([`face_views`]), so no cube-map conventions are involved. A light's
-//! faces are redrawn only when the light or a caster in its reach changes.
+//! with ([`face_views`]), so no cube-map conventions are involved. A face is
+//! redrawn only when its light moves or a caster reaching into its frustum
+//! changes, and draws only those casters.
 
 use bytemuck::{Pod, Zeroable};
 use oxel_core::EntityKey;
-use oxel_core::glam::{Mat4, Vec3};
+use oxel_core::glam::{Mat4, Vec3, Vec4};
 
 /// Lights that can cast shadows at once; further shadowed lights light without them.
 pub const MAX_SHADOWS: usize = 4;
@@ -132,17 +133,133 @@ struct GpuFace {
     pad: [[f32; 4]; 11],
 }
 
+/// The most parts a caster is cut into: a body's slices (SPEC 7.5).
+pub const CASTER_PARTS: usize = 8;
+
+/// A part of a caster: a range of its mesh's indices and a sphere bounding
+/// its triangles as drawn this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Part {
+    /// Bounding sphere relative to the light: xyz centre, w radius.
+    pub sphere: Vec4,
+    /// First index of the range.
+    pub first_index: u32,
+    /// Indices in the range; 0 for an unused part.
+    pub index_count: u32,
+}
+
+/// One shadow caster of a light: its mesh ranges, where they are and what
+/// they are.
+#[derive(Clone, Copy, Debug)]
+pub struct Caster {
+    /// Index into the frame's instance buffer.
+    pub instance: u32,
+    /// Base vertex of its mesh.
+    pub base_vertex: i32,
+    /// Its mesh in parts: a model is one part, a body one per slice. A face
+    /// draws only the parts reaching into it.
+    pub parts: [Part; CASTER_PARTS],
+    /// Identifies its mesh, placement and pose: a face it reaches into is
+    /// redrawn when this changes.
+    pub signature: u64,
+}
+
+impl Caster {
+    /// A caster drawn whole: one part, `count` indices from `first`, bounded
+    /// by the sphere at `center` (relative to the light) of `radius`.
+    pub fn whole(
+        instance: u32,
+        (first, count, base_vertex): (u32, u32, i32),
+        center: Vec3,
+        radius: f32,
+        signature: u64,
+    ) -> Self {
+        let mut parts = [Part::default(); CASTER_PARTS];
+        parts[0] = Part {
+            sphere: center.extend(radius),
+            first_index: first,
+            index_count: count,
+        };
+        Self {
+            instance,
+            base_vertex,
+            parts,
+            signature,
+        }
+    }
+
+    /// Whether any part of this caster reaches into face `face`'s frustum.
+    pub fn touches(&self, face: usize) -> bool {
+        self.parts.iter().any(|p| p.touches(face))
+    }
+
+    /// The index ranges face `face` draws: the parts reaching into it, with
+    /// neighbouring ranges joined.
+    pub fn ranges(&self, face: usize) -> Vec<std::ops::Range<u32>> {
+        let mut out: Vec<std::ops::Range<u32>> = Vec::new();
+        for p in self.parts.iter().filter(|p| p.touches(face)) {
+            let range = p.first_index..p.first_index + p.index_count;
+            match out.last_mut() {
+                Some(last) if last.end == range.start => last.end = range.end,
+                _ => out.push(range),
+            }
+        }
+        out
+    }
+}
+
+impl Part {
+    fn touches(&self, face: usize) -> bool {
+        self.index_count > 0 && touches_face(face, self.sphere.truncate(), self.sphere.w)
+    }
+}
+
 /// One shadowed light for this frame.
 pub struct ShadowLight {
     /// Position relative to the camera.
     pub light_rel: Vec3,
-    /// Identifies the light, its position and every caster in its reach;
-    /// the faces are redrawn only when this changes.
+    /// Identifies the light and its position; with the signatures of the
+    /// casters a face sees, it decides whether that face is redrawn.
     pub signature: u64,
-    /// Casters in its reach: (instance index, first index, index count, base vertex).
-    pub casters: Vec<(u32, u32, u32, i32)>,
-    /// Skinned casters in its reach, likewise, in the skinned mesh buffers.
-    pub skinned: Vec<(u32, u32, u32, i32)>,
+    /// Static-mesh casters in its reach.
+    pub casters: Vec<Caster>,
+    /// Skinned casters in its reach, in the skinned mesh buffers.
+    pub skinned: Vec<Caster>,
+}
+
+/// Whether a sphere at `center` (relative to the light) of `radius` reaches
+/// into face `face`'s frustum. Conservative: a sphere near a corner of the
+/// frustum may pass without touching it, never the other way.
+pub fn touches_face(face: usize, center: Vec3, radius: f32) -> bool {
+    let (f, u) = FACES[face];
+    let s = f.cross(u);
+    // Inside the face: dot(x, f) >= |dot(x, a)| for a = u and s, four planes
+    // through the light with normals (f +- a) / sqrt 2. A centimetre of slack
+    // covers rounding.
+    let slack = radius + 0.01;
+    [u, -u, s, -s]
+        .iter()
+        .all(|&a| (f + a).dot(center) * std::f32::consts::FRAC_1_SQRT_2 >= -slack)
+}
+
+/// The detail level a caster is drawn at in the shadow faces: the level its
+/// own LOD list picks for its size in shadow-face pixels, seen from the light
+/// `dist` metres from its centre, falling back to the next finer level that
+/// has a mesh. It depends on nothing but the light and the caster, so cached
+/// faces never depend on the camera. `lods` is (below pixels, mesh), full
+/// detail first.
+pub fn shadow_level<M: Copy>(lods: &[(f32, Option<M>)], radius: f32, dist: f32) -> Option<M> {
+    // A face's focal length in pixels: 90 degrees across SHADOW_SIZE.
+    let focal = SHADOW_SIZE as f32 / 2.0;
+    let size = 2.0 * radius * focal / dist.max(NEAR);
+    let target = lods
+        .iter()
+        .rposition(|&(below, _)| size < below)
+        .unwrap_or(0);
+    lods[..=target.min(lods.len().saturating_sub(1))]
+        .iter()
+        .rev()
+        .find_map(|l| l.1)
 }
 
 /// A vertex buffer's format: its size and the attributes a pass reads.
@@ -172,7 +289,8 @@ pub struct ShadowMaps {
     skin_pipeline: wgpu::RenderPipeline,
     skin_layout: wgpu::BindGroupLayout,
     faces: wgpu::Buffer,
-    signatures: [Option<u64>; MAX_SHADOWS],
+    /// Each face's signature when it was last drawn, `MAX_SHADOWS * 6` of them.
+    signatures: Vec<Option<u64>>,
 }
 
 impl ShadowMaps {
@@ -201,6 +319,7 @@ impl ShadowMaps {
         let face_views = (0..layers)
             .map(|layer| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("shadow face"),
                     dimension: Some(wgpu::TextureViewDimension::D2),
                     base_array_layer: layer,
                     array_layer_count: Some(1),
@@ -305,6 +424,7 @@ impl ShadowMaps {
             &layout,
             include_str!("shaders/shadow.wgsl").into(),
             "vs_main",
+            "fs_main",
             MeshFormat {
                 stride: vertex_stride,
                 attributes: &attributes,
@@ -316,8 +436,14 @@ impl ShadowMaps {
             include_str!("shaders/shadow_skin.wgsl"),
         ]
         .concat();
-        let skin_pipeline =
-            self::pipeline(device, &skin_layout, skin_source.into(), "vs_skinned", skin);
+        let skin_pipeline = self::pipeline(
+            device,
+            &skin_layout,
+            skin_source.into(),
+            "vs_posed",
+            "fs_solid",
+            skin,
+        );
         Self {
             view,
             face_views,
@@ -327,7 +453,7 @@ impl ShadowMaps {
             skin_pipeline,
             skin_layout,
             faces,
-            signatures: [None; MAX_SHADOWS],
+            signatures: vec![None; MAX_SHADOWS * 6],
         }
     }
 
@@ -387,9 +513,13 @@ impl ShadowMaps {
         }
     }
 
-    /// Redraws the faces of every light whose signature changed. Slot `i` is
-    /// `lights[i]`, `None` when no light holds it. `groups` come from [`ShadowMaps::bind_groups`]; `mesh` and
-    /// `skin_mesh` are the (vertex, index) buffers of static meshes and bodies.
+    /// Redraws every face whose signature changed: its light's, with those of
+    /// the casters reaching into the face's frustum. So a moving caster
+    /// redraws only the faces it touches, and each face draws only the
+    /// casters it sees. Slot `i` is `lights[i]`, `None` when no light holds
+    /// it. `groups` come from [`ShadowMaps::bind_groups`]; `mesh` and
+    /// `skin_mesh` are the (vertex, index) buffers of static meshes and
+    /// bodies. Returns the lights with any face redrawn, and the faces.
     pub fn render(
         &mut self,
         queue: &wgpu::Queue,
@@ -398,7 +528,7 @@ impl ShadowMaps {
         groups: &ShadowGroups,
         mesh: (&wgpu::Buffer, &wgpu::Buffer),
         skin_mesh: (&wgpu::Buffer, &wgpu::Buffer),
-    ) -> usize {
+    ) -> (usize, usize) {
         let (vertices, indices) = mesh;
         let proj = oxel_core::glam::camera::rh::proj::directx::perspective_infinite_reverse(
             std::f32::consts::FRAC_PI_2,
@@ -406,17 +536,34 @@ impl ShadowMaps {
             NEAR,
         );
         let views = face_views();
-        let mut redrawn = 0;
+        let (mut lights_redrawn, mut faces_redrawn) = (0, 0);
         for (slot, light) in lights.iter().enumerate().take(MAX_SHADOWS) {
             // An empty slot isn't sampled; its faces wait for the next light.
             let Some(light) = light else { continue };
-            if self.signatures[slot] == Some(light.signature) {
-                continue;
-            }
-            self.signatures[slot] = Some(light.signature);
-            redrawn += 1;
+            let mut any = false;
             for (f, view) in views.iter().enumerate() {
                 let layer = slot * 6 + f;
+                let seen = |list: &[Caster]| -> Vec<Caster> {
+                    list.iter().filter(|c| c.touches(f)).copied().collect()
+                };
+                let casters = seen(&light.casters);
+                let skinned = seen(&light.skinned);
+                let mut sig = Signature::default();
+                sig.add(light.signature);
+                for c in &casters {
+                    sig.add(c.signature);
+                }
+                // Marks where the skinned casters start.
+                sig.add(u64::MAX);
+                for c in &skinned {
+                    sig.add(c.signature);
+                }
+                if self.signatures[layer] == Some(sig.value()) {
+                    continue;
+                }
+                self.signatures[layer] = Some(sig.value());
+                any = true;
+                faces_redrawn += 1;
                 let face = GpuFace {
                     clip_from_light: (proj * *view).to_cols_array_2d(),
                     light_rel: light.light_rel.extend(0.0).to_array(),
@@ -457,31 +604,38 @@ impl ShadowMaps {
                 pass.set_bind_group(0, &groups.plain, &[dynamic]);
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                for &(n, first, count, base) in &light.casters {
-                    pass.draw_indexed(first..first + count, base, n..n + 1);
+                for c in &casters {
+                    for range in c.ranges(f) {
+                        pass.draw_indexed(range, c.base_vertex, c.instance..c.instance + 1);
+                    }
                 }
-                if light.skinned.is_empty() {
+                if skinned.is_empty() {
                     continue;
                 }
                 pass.set_pipeline(&self.skin_pipeline);
                 pass.set_bind_group(0, &groups.skinned, &[dynamic]);
                 pass.set_vertex_buffer(0, skin_mesh.0.slice(..));
                 pass.set_index_buffer(skin_mesh.1.slice(..), wgpu::IndexFormat::Uint32);
-                for &(n, first, count, base) in &light.skinned {
-                    pass.draw_indexed(first..first + count, base, n..n + 1);
+                for c in &skinned {
+                    for range in c.ranges(f) {
+                        pass.draw_indexed(range, c.base_vertex, c.instance..c.instance + 1);
+                    }
                 }
             }
+            lights_redrawn += usize::from(any);
         }
-        redrawn
+        (lights_redrawn, faces_redrawn)
     }
 }
 
-/// The shadow pipeline over `source`, its vertex stage `entry` reading `format`.
+/// The shadow pipeline over `source`, its vertex stage `entry` reading
+/// `format` and its fragment stage `fragment`.
 fn pipeline(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     source: std::borrow::Cow<'_, str>,
     entry: &str,
+    fragment: &str,
     format: MeshFormat<'_>,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -522,7 +676,7 @@ fn pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: FORMAT,
@@ -617,6 +771,115 @@ mod tests {
             choose_lights(&[], &tied),
             (1..=8).map(EntityKey).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn spheres_reach_the_faces_they_overlap() {
+        // Faces in order +X, -X, +Y, -Y, +Z, -Z.
+        let cases: [(Vec3, f32, [bool; 6]); 7] = [
+            // A point on each axis is in its own face only.
+            (
+                Vec3::X * 2.0,
+                0.0,
+                [true, false, false, false, false, false],
+            ),
+            (
+                Vec3::NEG_Y * 2.0,
+                0.0,
+                [false, false, false, true, false, false],
+            ),
+            (
+                Vec3::NEG_Z * 2.0,
+                0.0,
+                [false, false, false, false, false, true],
+            ),
+            // A small sphere on an axis stays in its face.
+            (
+                Vec3::Z * 3.0,
+                0.5,
+                [false, false, false, false, true, false],
+            ),
+            // On the +X/+Y edge: both faces.
+            (
+                Vec3::new(1.0, 1.0, 0.0),
+                0.0,
+                [true, false, true, false, false, false],
+            ),
+            // A sphere around the light reaches every face.
+            (Vec3::ZERO, 0.1, [true; 6]),
+            // A sphere near the +X/+Y edge crosses into +Y, nowhere else.
+            (
+                Vec3::new(2.0, 1.5, 0.0),
+                0.5,
+                [true, false, true, false, false, false],
+            ),
+        ];
+        for (center, radius, want) in cases {
+            let got: Vec<bool> = (0..6).map(|f| touches_face(f, center, radius)).collect();
+            assert_eq!(got, want, "{center} r {radius}");
+        }
+    }
+
+    #[test]
+    fn a_face_draws_only_the_parts_reaching_into_it_with_ranges_joined() {
+        let mut c = Caster::whole(0, (0, 0, 0), Vec3::ZERO, 0.0, 0);
+        // Four parts, each 30 indices: two above the light (+Y), one level
+        // with it out along +X, one below (-Y).
+        let spheres = [
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::new(0.0, 3.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+            Vec3::new(0.0, -2.0, 0.0),
+        ];
+        for (i, s) in spheres.iter().enumerate() {
+            let i = u32::try_from(i).expect("small");
+            c.parts[usize::try_from(i).expect("small")] = Part {
+                sphere: s.extend(0.2),
+                first_index: 100 + 30 * i,
+                index_count: 30,
+            };
+        }
+        // +Y: the two upper parts, one joined range.
+        assert_eq!(c.ranges(2), vec![100..160]);
+        // +X: the third only.
+        assert_eq!(c.ranges(0), vec![160..190]);
+        // -Y: the last.
+        assert_eq!(c.ranges(3), vec![190..220]);
+        // -X, +Z, -Z: nothing; the caster doesn't touch them.
+        for f in [1, 4, 5] {
+            assert!(c.ranges(f).is_empty(), "face {f}");
+            assert!(!c.touches(f), "face {f}");
+        }
+        // Non-adjacent parts stay separate ranges.
+        c.parts[1].sphere = Vec3::new(0.0, -3.0, 0.0).extend(0.2);
+        assert_eq!(c.ranges(2), vec![100..130]);
+        assert_eq!(c.ranges(3), vec![130..160, 190..220]);
+        // An empty part never touches.
+        c.parts[2].index_count = 0;
+        assert!(c.ranges(0).is_empty());
+    }
+
+    #[test]
+    fn shadow_level_follows_the_caster_size_in_face_pixels() {
+        // Full detail down to 90 px, then level 1 to 30 px, then level 2.
+        let lods = [(f32::INFINITY, Some(0)), (90.0, Some(1)), (30.0, Some(2))];
+        // Size is 2 r focal / dist with focal = 128 px.
+        let cases = [
+            (1.0, 1.0, Some(0)), // 256 px
+            (1.0, 2.8, Some(0)), // 91.4 px
+            (1.0, 2.9, Some(1)), // 88.3 px
+            (1.0, 8.5, Some(1)), // 30.1 px
+            (1.0, 8.6, Some(2)), // 29.8 px
+            (1.0, 0.0, Some(0)), // clamped to the near plane
+        ];
+        for (radius, dist, want) in cases {
+            assert_eq!(shadow_level(&lods, radius, dist), want, "dist {dist}");
+        }
+        // A culled level falls back to the next finer one with a mesh.
+        let culled = [(f32::INFINITY, Some(0)), (90.0, Some(1)), (30.0, None)];
+        assert_eq!(shadow_level(&culled, 1.0, 50.0), Some(1));
+        let only_full = [(f32::INFINITY, Some(7)), (90.0, None)];
+        assert_eq!(shadow_level(&only_full, 1.0, 50.0), Some(7));
     }
 
     #[test]

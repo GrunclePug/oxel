@@ -221,6 +221,63 @@ fn lighter_darker(a: &Image, b: &Image) -> (usize, usize) {
     out
 }
 
+/// The viewmodel's brightest pixel (by channel sum) and how many of its
+/// pixels are clipped white (every channel at 250 or more).
+fn brightest(image: &Image, vm: &[bool]) -> ([u8; 4], usize) {
+    let sum = |p: &[u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+    let mut max = [0; 4];
+    let mut clipped = 0;
+    for (p, _) in pixels(image).iter().zip(vm).filter(|&(_, &v)| v) {
+        if sum(p) > sum(&max) {
+            max = *p;
+        }
+        if p[..3].iter().all(|&c| c >= 250) {
+            clipped += 1;
+        }
+    }
+    (max, clipped)
+}
+
+/// The carried lamp, a hand's breadth from the hand, lights the arm and
+/// lantern as a fill (SPEC 7.7): shaded, not clipped white. Before the fill
+/// the brightest viewmodel pixel was clipped (255, 255, 250); with it, 245, 232, 206. Another
+/// lamp hanging as close to the eye lights the arm in full, and still
+/// doesn't clip it.
+#[test]
+fn the_carried_light_does_not_blow_out_the_hand() {
+    let gpu = lavapipe();
+    let set = assets();
+    let rest = scene(0, camera(0.0), IDLE, 2.0, true);
+    let mut hanging = rest.clone();
+    hanging.lights.push(PointLight {
+        key: EntityKey(2),
+        pos: rest.camera.pos + DVec3::new(0.0, 0.6, -0.35),
+        color: [1.3, 0.81, 0.4],
+        radius: 9.0,
+        shadows: true,
+    });
+    let mut sums = Vec::new();
+    for (name, s) in [("rest", &rest), ("hanging lamp", &hanging)] {
+        let (renderer, _) = draw(&gpu, &set, fixed(), s);
+        let vm = viewmodel_pixels(&gpu, &renderer);
+        let image = renderer.capture(&gpu).expect("capture");
+        let (max, clipped) = brightest(&image, &vm);
+        eprintln!("{name}: brightest {max:?}, {clipped} clipped");
+        assert_eq!(clipped, 0, "{name}: brightest {max:?}");
+        assert!(max[..3].iter().any(|&c| c < 250), "{name}: {max:?}");
+        sums.push(
+            pixels(&image)
+                .iter()
+                .zip(&vm)
+                .filter(|&(_, &v)| v)
+                .map(|(p, _)| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
+                .sum::<u64>(),
+        );
+    }
+    // The hanging lamp isn't carried: it brightens the arm.
+    assert!(sums[1] > sums[0], "{sums:?}");
+}
+
 /// At rest (idle) and walking, her arms hold the lantern in the lower
 /// right; the held right arm stays put while the gait plays.
 #[test]

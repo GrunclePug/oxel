@@ -26,7 +26,7 @@ use crate::pbr::{MATERIAL_DENSITY, MaterialMaps};
 use crate::rng::Rng;
 use crate::skeleton::{SkeletonData, check as check_skeleton};
 use crate::texture::{TextureData, mean_linear, srgb_to_linear};
-use crate::{MaterialId, ModelId, PaletteId, SkeletonId};
+use crate::{MaterialId, ModelId, SkeletonId};
 
 /// The asset kinds, in the order they're listed.
 pub const KINDS: [&str; 8] = [
@@ -118,18 +118,10 @@ pub struct SceneData {
     pub name: String,
     /// The chunk it fills.
     pub chunk: [i32; 3],
-    /// Always `PaletteId(0)`: scenes no longer name a palette. Kept only
-    /// until `oxel_core::Environment` stops reading it.
-    pub palette: PaletteId,
     /// Linear sky light, intensity applied.
     pub ambient: [f32; 3],
     /// Height fog.
     pub fog: Option<FogData>,
-    /// Always 0 (smooth): there are no light bands. Kept only until
-    /// `oxel_core::Environment` stops reading it.
-    pub bands: u32,
-    /// Always false; kept for `oxel_core::Environment` like `bands`.
-    pub band_dither: bool,
     /// Where the player starts; scale is always 1.
     pub spawn: Transform,
     /// The brushes as one model, if there are any. Its colliders are the level's.
@@ -149,8 +141,6 @@ pub struct FogData {
     pub start: f32,
     /// How far past `start` it hides about 95% at the floor.
     pub end: f32,
-    /// Always 1: fog is continuous. Kept only until `oxel_core::Fog` drops it.
-    pub steps: u32,
 }
 
 /// A model placed in a scene.
@@ -1055,7 +1045,6 @@ impl Library {
                     color,
                     start: f.start,
                     end: f.end,
-                    steps: 1,
                 })
             });
             let spawn = scene.spawn;
@@ -1205,11 +1194,8 @@ impl Library {
             out.push(SceneData {
                 name: name.clone(),
                 chunk: scene.chunk,
-                palette: PaletteId(0),
                 ambient: ambient.expect("checked above"),
                 fog,
-                bands: 0,
-                band_dither: false,
                 spawn,
                 brushes,
                 props,
@@ -1575,7 +1561,6 @@ mod tests {
         assert_eq!(set.scenes.len(), 1);
         let scene = &set.scenes[0];
         assert_eq!(scene.name, "hall");
-        assert_eq!(scene.palette, PaletteId(0));
         // #808080 is 0.216 linear, at half intensity.
         assert!(
             (scene.ambient[0] - 0.2159 / 2.0).abs() < 1e-3,
@@ -1583,11 +1568,7 @@ mod tests {
             scene.ambient
         );
         let fog = scene.fog.expect("fog");
-        assert_eq!(
-            (fog.color, fog.start, fog.end, fog.steps),
-            ([1.0; 3], 4.0, 20.0, 1)
-        );
-        assert_eq!((scene.bands, scene.band_dither), (0, false));
+        assert_eq!((fog.color, fog.start, fog.end), ([1.0; 3], 4.0, 20.0));
         assert_eq!(scene.spawn.rot, [180.0, 0.0, 0.0]);
         // The brushes are a model after the file's models.
         assert_eq!(scene.brushes, Some(ModelId(1)));

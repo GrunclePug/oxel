@@ -253,9 +253,7 @@ fn snapshot(camera: CameraState, body: ModelId, floor: ModelId) -> Snapshot {
                 color: [0.02, 0.025, 0.04],
                 start: 10.0,
                 end: 40.0,
-                steps: 1,
             }),
-            ..Default::default()
         },
         ..Default::default()
     }

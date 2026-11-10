@@ -85,3 +85,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(length(in.from_light), 0.0, 0.0, 0.0);
 }
+
+// Casters with no texture (bodies): never cut out, so the stage has no
+// discard and a rasterizer may test depth before running it.
+@fragment
+fn fs_solid(in: VertexOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(length(in.from_light), 0.0, 0.0, 0.0);
+}

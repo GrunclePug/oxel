@@ -88,6 +88,8 @@ fn shadows_fall_behind_casters_on_every_axis() {
         };
         let info = renderer.render(&gpu, &snapshot, &snapshot, 1.0);
         assert_eq!(info.shadow_redraws, 1);
+        // A new light draws all six faces.
+        assert_eq!(info.shadow_faces, 6, "axis {axis}");
         let image = renderer.capture_canvas(&gpu).expect("capture");
         let pixel = |p: DVec3| {
             let c = info.projection.world_to_canvas(p).expect("in front");
@@ -107,7 +109,14 @@ fn shadows_fall_behind_casters_on_every_axis() {
         // A caster moved: it's redrawn.
         let mut moved = snapshot.clone();
         moved.instances[0].pos += up * 0.1;
-        assert_eq!(renderer.render(&gpu, &moved, &moved, 1.0).shadow_redraws, 1);
+        let after = renderer.render(&gpu, &moved, &moved, 1.0);
+        assert_eq!(after.shadow_redraws, 1);
+        // Only the faces the block reaches into are redrawn, not all six.
+        assert!(
+            (1..6).contains(&after.shadow_faces),
+            "axis {axis}: {} faces",
+            after.shadow_faces
+        );
         // The camera moved: still cached.
         let mut turned = moved.clone();
         turned.camera.pos += side * 0.3;

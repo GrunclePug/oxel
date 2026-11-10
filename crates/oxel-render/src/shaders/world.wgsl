@@ -177,10 +177,13 @@ fn soft_shadow(slot: u32, light: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let texel_angle = 2.0 / SHADOW_SIZE;
     let size = shade.params.z;
     let search = clamp(size * 4.0 / max(dist, 0.05), texel_angle * 1.5, 0.3);
+    // The search takes the filter pattern's even taps, so where the filter
+    // spans the whole search disk their results stand and only the odd taps
+    // are left to take.
     var blockers = 0.0;
     var blocker_sum = 0.0;
     for (var i = 0u; i < BLOCKER_TAPS; i++) {
-        let o = vogel(i, BLOCKER_TAPS) * search;
+        let o = vogel(2u * i, SHADOW_TAPS) * search;
         let dd = normalize(dir + t * o.x + b * o.y);
         let r = plane_distance(light, p, n, dd, dist);
         let s = stored_distance(slot, dd);
@@ -197,7 +200,15 @@ fn soft_shadow(slot: u32, light: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let penumbra = size * (dist - blocker) / max(blocker, 0.05) / max(dist, 0.05);
     let radius = clamp(penumbra, texel_angle, search);
     var lit = 0.0;
-    for (var i = 0u; i < SHADOW_TAPS; i++) {
+    var first = 0u;
+    var step = 1u;
+    if radius == search {
+        // The same taps with the same test: those not blocked are lit.
+        lit = f32(BLOCKER_TAPS) - blockers;
+        first = 1u;
+        step = 2u;
+    }
+    for (var i = first; i < SHADOW_TAPS; i += step) {
         let o = vogel(i, SHADOW_TAPS) * radius;
         let dd = normalize(dir + t * o.x + b * o.y);
         let r = plane_distance(light, p, n, dd, dist);
@@ -321,6 +332,9 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         let l = frame.lights[i];
         let to_light = l.pos_radius.xyz - p;
         let dist = length(to_light);
+        if dist >= l.pos_radius.w {
+            continue;
+        }
         let ld = to_light / max(dist, 1e-6);
         let e = l.color.rgb * falloff(dist, l.pos_radius.w);
         // Unshadowed, wrapped light from the surroundings the light reaches.

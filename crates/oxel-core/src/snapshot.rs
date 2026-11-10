@@ -1,7 +1,7 @@
 //! Snapshots: the plain data the simulation hands to the renderer each tick.
 
 use glam::{DQuat, DVec3};
-use oxel_asset::{AnimId, BodyId, ModelId, PaletteId, SceneData};
+use oxel_asset::{AnimId, BodyId, ModelId, SceneData};
 
 use crate::anim_state::{AnimState, Clip};
 use crate::sim::{EntityKey, Tick};
@@ -254,7 +254,7 @@ pub struct PointLight {
     pub shadows: bool,
 }
 
-/// Distance fog, blended after the palette in full colour (SPEC 7.8).
+/// Distance fog, blended in full colour (SPEC 7.8).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fog {
     /// Linear RGB colour.
@@ -263,8 +263,6 @@ pub struct Fog {
     pub start: f32,
     /// Distance where fog is complete.
     pub end: f32,
-    /// Fog levels between clear and full, dithered per texel between levels.
-    pub steps: u32,
 }
 
 /// Scene-wide lighting settings.
@@ -272,29 +270,19 @@ pub struct Fog {
 pub struct Environment {
     /// Linear RGB ambient light.
     pub ambient: [f32; 3],
-    /// Toon bands for light falloff; 0 means smooth.
-    pub bands: u32,
-    /// Dither between adjacent bands per texel, instead of hard band edges.
-    pub band_dither: bool,
-    /// The palette every surface colour is mapped to, if any.
-    pub palette: Option<PaletteId>,
     /// Distance fog, if any.
     pub fog: Option<Fog>,
 }
 
 impl From<&SceneData> for Environment {
-    /// The scene's ambient light, bands, palette and fog.
+    /// The scene's ambient light and fog.
     fn from(s: &SceneData) -> Self {
         Self {
             ambient: s.ambient,
-            bands: s.bands,
-            band_dither: s.band_dither,
-            palette: Some(s.palette),
             fog: s.fog.map(|f| Fog {
                 color: f.color,
                 start: f.start,
                 end: f.end,
-                steps: f.steps,
             }),
         }
     }
@@ -304,9 +292,6 @@ impl Default for Environment {
     fn default() -> Self {
         Self {
             ambient: [0.25, 0.25, 0.25],
-            bands: 4,
-            band_dither: false,
-            palette: None,
             fog: None,
         }
     }
@@ -329,7 +314,7 @@ pub struct Snapshot {
     pub attached: Vec<Attached>,
     /// Point lights, sorted by key.
     pub lights: Vec<PointLight>,
-    /// Ambient light and falloff bands.
+    /// Ambient light and distance fog.
     pub environment: Environment,
 }
 
