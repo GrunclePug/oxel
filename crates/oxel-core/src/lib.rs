@@ -15,6 +15,7 @@ pub mod game;
 pub mod input;
 pub mod sim;
 pub mod snapshot;
+pub mod water;
 
 pub use glam;
 pub use hecs;
@@ -36,3 +37,4 @@ pub use snapshot::{
     Attached, CameraState, Carry, Environment, Fog, HeldOffsets, Instance, InstanceFlags,
     PointLight, Skinned, Snapshot,
 };
+pub use water::{Area, Pool, River, Water, WaterAt, WaterBody};

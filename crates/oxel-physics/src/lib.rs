@@ -7,10 +7,12 @@
 
 mod hit;
 mod melee;
+mod swim;
 mod walker;
 
 pub use hit::{Hit, HitFilter, Probe, Target};
 pub use melee::{MAX_PIECE_DEGREES, MeleeHit, Swing, SwingArc, SwingPhase, SwingTiming};
+pub use swim::{Stroke, Swimmer, Swims, WaterMode};
 pub use walker::{Gait, Gaits, Stride, Walker};
 
 use std::collections::BTreeMap;
@@ -117,6 +119,9 @@ impl Character {
 pub struct Physics {
     world: PhysicsWorld,
     controller: KinematicCharacterController,
+    /// The walking controller without the snap to the ground, for bodies
+    /// that float.
+    swim_controller: KinematicCharacterController,
     synced: bool,
     hit_capsules: BTreeMap<EntityKey, ColliderHandle>,
 }
@@ -144,9 +149,14 @@ impl Physics {
             offset: CharacterLength::Absolute(0.02),
             ..Default::default()
         };
+        let swim_controller = KinematicCharacterController {
+            snap_to_ground: None,
+            ..controller
+        };
         Self {
             world,
             controller,
+            swim_controller,
             synced: false,
             hit_capsules: BTreeMap::new(),
         }
@@ -276,14 +286,28 @@ impl Physics {
 
     /// Moves a character standing at `feet` by `desired`, sliding along what it hits.
     pub fn move_character(&mut self, capsule: Capsule, feet: DVec3, desired: DVec3) -> Moved {
+        self.move_with(false, capsule, feet, desired)
+    }
+
+    /// Moves a floating character (swimming or diving) standing at `feet` by
+    /// `desired`: like [`Physics::move_character`], sliding and stepping up
+    /// ledges, but never snapped down to the ground below it.
+    pub fn move_swimmer(&mut self, capsule: Capsule, feet: DVec3, desired: DVec3) -> Moved {
+        self.move_with(true, capsule, feet, desired)
+    }
+
+    fn move_with(&mut self, swim: bool, capsule: Capsule, feet: DVec3, desired: DVec3) -> Moved {
         self.sync();
         let shape = SharedShape::capsule_y(capsule.half_height(), capsule.radius);
         let pos = Pose::from_translation(capsule.center(feet));
         let dt = self.world.integration_parameters.dt;
         let query = self.world.query_pipeline_with_filter(world_only());
-        let movement = self
-            .controller
-            .move_shape(dt, &query, &*shape, &pos, desired, |_| {});
+        let controller = if swim {
+            &self.swim_controller
+        } else {
+            &self.controller
+        };
+        let movement = controller.move_shape(dt, &query, &*shape, &pos, desired, |_| {});
         Moved {
             feet: feet + movement.translation,
             grounded: movement.grounded,
