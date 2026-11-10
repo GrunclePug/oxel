@@ -29,7 +29,8 @@ pub use library::{
 pub use mesh::{MeshData, NO_TEXTURE, Surface, Vertex, surface_bits};
 pub use model::{Collider, LodMesh};
 pub use pbr::{
-    MATERIAL_DENSITY, MATERIAL_MIPS, MATERIAL_SIZE, MaterialArray, MaterialError, MaterialMaps,
+    MATERIAL_DENSITY, MATERIAL_MIPS, MATERIAL_SIZE, MAX_DEPTH, MaterialArray, MaterialError,
+    MaterialMaps,
 };
 pub use skeleton::{BoneData, SkeletonData};
 pub use texture::{LAYER_SIZE, MIP_LEVELS, TextureArray, TextureData, TextureError};

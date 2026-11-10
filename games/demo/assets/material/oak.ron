@@ -2,4 +2,6 @@
 Material(
     base: "wood.base.png",
     surface: "wood.surface.png",
+    height: "wood.height.png",
+    depth: 0.008,
 )
