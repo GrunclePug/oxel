@@ -49,25 +49,29 @@ fn run(ticks: u64) -> Vec<String> {
                     count: 1,
                     data: Some(u16::try_from(tick).expect("short run")),
                 };
-                log.pick_up(&t, hero, inv, Stack::new(COIN, 70))
-                    .expect("coin");
-                log.pick_up(&t, hero, inv, knife).expect("knife");
+                let coins = log.pick_up(&t, hero, inv, Stack::new(COIN, 20));
+                assert_eq!(coins, Ok(None), "tick {tick}: coins fit");
+                let knife = log.pick_up(&t, hero, inv, knife);
+                assert_eq!(knife, Ok(None), "tick {tick}: knife fits");
             }
             1 => {
-                let _ = inv.move_to(&t, 0, Some(30), box_);
+                let moved = inv.move_to(&t, 0, Some(10), box_);
+                assert_eq!(moved, Ok(10), "tick {tick}");
             }
             2 => {
+                // The newest knife; from the second round on the hand is occupied.
                 let at = inv
                     .slots()
                     .iter()
-                    .position(|s| s.as_ref().is_some_and(|s| s.item == KNIFE));
-                if let Some(at) = at {
-                    eq.equip(&t, "main hand", inv, at)
-                        .expect("knife fits the hand");
-                }
+                    .rposition(|s| s.as_ref().is_some_and(|s| s.item == KNIFE))
+                    .expect("a knife was picked up");
+                assert_eq!(eq.get("main hand").is_some(), tick > 2, "tick {tick}");
+                eq.equip(&t, "main hand", inv, at)
+                    .expect("knife fits the hand");
             }
             _ => {
-                let _ = log.drop_from(hero, box_, 0, 5);
+                let dropped = log.drop_from(hero, box_, 0, 5);
+                assert_eq!(dropped, Ok(Stack::new(COIN, 5)), "tick {tick}");
                 inv.sort(&t, |s, _| s.item);
             }
         }
@@ -108,4 +112,13 @@ fn scripted_items_replay_identically() {
         third.contains("(name: \"main hand\", item: Some((item: (3), count: 1, data: Some(0))))"),
         "{third}"
     );
+    // Tick 10 swapped knife 8 into the hand; knives 0 and 4 went back to the pack.
+    assert!(
+        last.contains("(name: \"main hand\", item: Some((item: (3), count: 1, data: Some(8))))"),
+        "{last}"
+    );
+    for knife in [0, 4] {
+        let want = format!("Some((item: (3), count: 1, data: Some({knife})))");
+        assert!(last.contains(&want), "{want} in\n{last}");
+    }
 }

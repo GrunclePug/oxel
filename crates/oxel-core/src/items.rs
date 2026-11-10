@@ -191,14 +191,15 @@ impl<D: Clone + PartialEq> Inventory<D> {
         self.max_weight
     }
 
-    /// How many of `item` the inventory holds, over all stacks.
+    /// How many of `item` the inventory holds, over all stacks. An unbounded
+    /// inventory can hold more than `u32::MAX`; the count then saturates at
+    /// `u32::MAX`, meaning "at least that many".
     pub fn count(&self, item: ItemId) -> u32 {
         self.slots
             .iter()
             .flatten()
             .filter(|s| s.item == item)
-            .map(|s| s.count)
-            .sum()
+            .fold(0u32, |n, s| n.saturating_add(s.count))
     }
 
     /// Total weight of the items held. Items the table lacks weigh nothing.
@@ -365,7 +366,8 @@ impl<D: Clone + PartialEq> Inventory<D> {
     }
 
     /// Moves slot `from` onto slot `to` in this inventory: into an empty slot,
-    /// merging into a matching stack (the rest stays in `from`), or swapping.
+    /// merging into a matching stack with room (the rest stays in `from`), or
+    /// swapping the two stacks (a different item, or a matching stack that is full).
     ///
     /// # Errors
     ///
@@ -385,7 +387,7 @@ impl<D: Clone + PartialEq> Inventory<D> {
             return Ok(());
         }
         match &self.slots[to] {
-            Some(dst) if dst.matches(&src) => {
+            Some(dst) if dst.matches(&src) && dst.count < def.max_stack => {
                 let put = def.max_stack.saturating_sub(dst.count).min(src.count);
                 if let Some(d) = &mut self.slots[to] {
                     d.count += put;
@@ -725,6 +727,7 @@ mod tests {
     const SWORD: ItemId = ItemId(4);
     const FEATHER: ItemId = ItemId(5);
     const AXE: ItemId = ItemId(6);
+    const JAVELIN: ItemId = ItemId(7);
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     enum Kind {
@@ -1072,6 +1075,15 @@ mod tests {
                 want: Ok(()),
             },
             Case {
+                name: "onto a full matching stack swaps",
+                op: |i, t| {
+                    i.slots[1] = Some(st(ARROW, 20));
+                    i.move_within(t, 0, 1)
+                },
+                slots: vec![Some((1, 20)), Some((1, 15)), Some((2, 4)), None],
+                want: Ok(()),
+            },
+            Case {
                 name: "different items swap",
                 op: |i, t| i.move_within(t, 0, 2),
                 slots: vec![Some((2, 4)), Some((1, 10)), Some((1, 15)), None],
@@ -1268,6 +1280,49 @@ mod tests {
             eq.unequip(&t, "head", &mut inv),
             Err(ItemError::NothingEquipped("head".to_string()))
         );
+    }
+
+    #[test]
+    fn count_saturates_instead_of_overflowing() {
+        let mut inv = Inv::unbounded(None);
+        inv.slots = vec![Some(st(ARROW, u32::MAX)), Some(st(ARROW, 5))];
+        assert_eq!(inv.count(ARROW), u32::MAX);
+        assert_eq!(inv.remove(ARROW, u32::MAX).map(|v| v.len()), Ok(1));
+        assert_eq!(counts(&inv), vec![Some((1, 5))]);
+    }
+
+    #[test]
+    fn equipping_from_a_stack_adds_the_old_item_back() {
+        let t = ItemTable::new([
+            (SWORD, def(1, 300, &["off hand"], Kind::Weapon)),
+            (JAVELIN, def(5, 10, &["off hand"], Kind::Weapon)),
+            (ARROW, def(20, 1, &[], Kind::Ammo)),
+        ])
+        .expect("valid table");
+        let mut inv = Inv::fixed(3, None);
+        inv.slots = vec![Some(st(JAVELIN, 3)), None, Some(st(ARROW, 5))];
+        let mut eq = Equipment::new(&["off hand"]);
+        eq.slots[0].item = Some(st(SWORD, 1));
+        // The javelin slot doesn't empty, so the sword goes back through `add`.
+        assert_eq!(eq.equip(&t, "off hand", &mut inv, 0), Ok(()));
+        assert_eq!(eq.get("off hand"), Some(&st(JAVELIN, 1)));
+        assert_eq!(counts(&inv), vec![Some((7, 2)), Some((4, 1)), Some((1, 5))]);
+        // Unequipping merges the javelin back into its stack.
+        assert_eq!(eq.unequip(&t, "off hand", &mut inv), Ok(()));
+        assert_eq!(eq.get("off hand"), None);
+        assert_eq!(counts(&inv), vec![Some((7, 3)), Some((4, 1)), Some((1, 5))]);
+    }
+
+    #[test]
+    fn equip_then_unequip_round_trips() {
+        let (t, mut inv, mut eq) = gear();
+        inv.slots[2] = None;
+        let (inv0, eq0) = (inv.clone(), eq.clone());
+        assert_eq!(eq.equip(&t, "head", &mut inv, 1), Ok(()));
+        assert_eq!(eq.get("head"), Some(&st(HELM, 1)));
+        assert_eq!(inv.get(1), None);
+        assert_eq!(eq.unequip(&t, "head", &mut inv), Ok(()));
+        assert_eq!((inv, eq), (inv0, eq0));
     }
 
     #[test]
