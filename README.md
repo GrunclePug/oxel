@@ -186,7 +186,7 @@ Names starting with `preview_` are reserved for the preview tool's helper assets
 cargo run --release -p oxel-terrain --example maps
 ```
 
-[docs/terrain.md](docs/terrain.md) documents the recipe format and the method.
+Games stream it with `oxel_terrain::TerrainSource`: the 3 x 3 chunks around each character become heightfield colliders and lake, sea and river water as she moves, and physics keeps a floating origin so a walk 12 km out moves exactly like one at the centre. [docs/terrain.md](docs/terrain.md) documents the recipe format, the method and streaming.
 
 ## Navigation
 

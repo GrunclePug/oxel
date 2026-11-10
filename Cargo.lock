@@ -1650,6 +1650,7 @@ dependencies = [
  "glam 0.33.12",
  "oxel-asset",
  "oxel-core",
+ "oxel-terrain",
  "rapier3d-f64",
  "serde",
  "thiserror 2.0.21",
