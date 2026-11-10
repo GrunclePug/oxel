@@ -184,6 +184,25 @@ The demo's tour (`make crawl-tour`, 720 ticks):
 
 The anchored canvas still removes about 14% of the tour's crawl, but the absolute rates are five times the palette path's (6.94 / 0.425 over 600 ticks), for the same reason: the tour is mostly walking, and every resampled pixel of a scanned surface now counts. Standing still still changes no pixels.
 
+## Under the sun (WP-0026)
+
+The demo's yard at noon (sun 54 degrees up, four cascades), from the spawn at eye height, turning in place. Measured with `oxel sky --crawl` on lavapipe (llvmpipe, LLVM 23.1.4) at 384x216, the same metric and speeds as the hall's `yaw-slow` (0.05 degrees a frame, 600 frames) and `yaw-medium` (0.4, 300). Crawl % / shimmer %:
+
+| Path | raw | surface | anchored-3 | Re-anchors | Crawling frames without a re-anchor | Cascade redraws after the first frame |
+|---|---|---|---|---|---|---|
+| yaw-slow | 91.50 / 90.88 | 10.74 / 3.83 | **0.541 / 0.228** | 9 | 0 | 0 |
+| yaw-medium | 98.39 / 97.76 | 29.33 / 8.20 | **3.451 / 1.355** | 30 | 0 | 0 |
+| both | 93.77 / 93.14 | 16.86 / 5.27 | **1.493 / 0.596** | | | |
+
+Against SPEC 8.6, over both turns (recorded here; meeting the rotation targets under the physically based path, the yard included, is WP-0022's work; re-measured unchanged after the cascade depth check):
+
+* Rotation frames without a re-anchor: crawl 0. **Met.** The cascades are eye-centred and texel-snapped, so turning never redraws them (0 redraws in 900 frames), and the sun's shadows are as rigid as the rest of the canvas between re-anchors.
+* Rotation crawl at most 15% of raw and at most 1.6%: 1.6% of raw, 1.49%. **Met.**
+* Rotation shimmer at most 10% of raw: 0.64% of raw. **Met.** The absolute 0.16% is **missed** (0.596%), as it is in the hall (0.434%) and the look chamber (0.26% and 1.95%) since the physically based path: a continuous-tone image meets an exact-equality metric on re-anchor frames (see above).
+* Against surface-stable shading: 8.9% of its crawl, 11.3% of its shimmer.
+
+`raw` is far worse here than in the hall (17%): without mips, the paving's 256-texel-per-metre maps alias into noise across a ground that runs to the horizon, so nearly every pixel changes. The sunlit turn crawls less than the look chamber's turn (0.60 / 4.39) likely because the sky, which isn't counted, fills the top of the frame and the far paving is at coarse mips.
+
 ## Decisions
 
 Approved on 2026-11-07 and recorded in SPEC 8.3, 8.6 and 15:

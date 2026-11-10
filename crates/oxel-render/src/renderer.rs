@@ -16,10 +16,15 @@ use crate::image::Image;
 use crate::look::{AMBIENT_FORMAT, Look, LookPath, NORMAL_FORMAT};
 use crate::shadow::{
     CASTER_PARTS, Caster, MAX_LIGHTS, MAX_SHADOWS, MeshFormat, Part, ShadowGroups, ShadowLight,
-    ShadowMaps, Signature, assign_shadow_slots, choose_lights, face_views, shadow_level,
+    ShadowMaps, Signature, SunCascade, assign_shadow_slots, choose_lights, face_views,
+    level_for_size, shadow_level,
 };
+use crate::sky::{Atmosphere, SkyLight};
 use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size, focal_length};
+use crate::sun::{Basis, CASCADES, RADII};
 use crate::timer::GpuTimer;
+use oxel_core::libm;
+use oxel_core::snapshot::Sky;
 
 /// Colour format of the canvas: tone-mapped display colour, sRGB encoded.
 pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -151,6 +156,8 @@ pub struct FrameInfo {
     /// Shadow faces redrawn this frame, of six per shadowed light: only the
     /// faces a changed caster reaches into.
     pub shadow_faces: u32,
+    /// Sun cascades redrawn this frame, of four outdoors (cached ones are skipped).
+    pub cascade_redraws: u32,
     /// The light holding each shadow slot, `None` where a slot is free.
     pub shadow_slots: [Option<EntityKey>; MAX_SHADOWS],
     /// The lights drawn this frame, in ascending key order (SPEC 7.5).
@@ -305,6 +312,18 @@ struct GpuFrame {
     settings: [u32; 4],
     faces: [[[f32; 4]; 4]; 6],
     lights: [GpuLight; MAX_LIGHTS],
+    /// xyz: toward the key light (sun or moon); w: 1 when outdoors.
+    sun_dir: [f32; 4],
+    /// rgb: the key light at the ground; w: 1 when it casts shadows here.
+    sun_color: [f32; 4],
+    /// The cascades' light frame: across, up and along the light.
+    sun_right: [f32; 4],
+    sun_up: [f32; 4],
+    sun_along: [f32; 4],
+    /// Each cascade: xyz camera-relative centre, w half-width.
+    cascades: [[f32; 4]; CASCADES],
+    /// x: tangent of the sun's angular radius.
+    sun_params: [f32; 4],
 }
 
 // Matches `Present` in shaders/present.wgsl.
@@ -573,6 +592,26 @@ pub struct Renderer {
     present_timer: Option<GpuTimer>,
     /// The material maps, extra canvas targets and composite pass.
     look: LookPath,
+    /// The atmosphere's tables, built for the outdoor scene's haze.
+    atmosphere: Option<Atmosphere>,
+    /// The sky drawn and the light it gives: kept while the snapshot's sky is
+    /// the same (it steps once a game minute, `Sky::at`), so the light is
+    /// rebuilt only when the sky moves and depends on the snapshot alone.
+    sky_state: Option<(Sky, SkyLight)>,
+}
+
+/// A static caster's signature in a sun cascade: its key, model, shadow
+/// mesh and placement.
+fn static_signature(inst: &oxel_core::Instance, model: u64, mesh: GpuMesh) -> u64 {
+    let mut sig = Signature::default();
+    sig.add(inst.key.0);
+    sig.add(model);
+    sig.add(u64::from(mesh.first_index));
+    for c in inst.pos.to_array().into_iter().chain(inst.rot.to_array()) {
+        sig.add(c.to_bits());
+    }
+    sig.add(u64::from(inst.scale.to_bits()));
+    sig.value()
 }
 
 impl Renderer {
@@ -692,6 +731,17 @@ impl Renderer {
             },
             count: None,
         };
+        // Read with textureLoad: the sky table is f32, the cascades distances.
+        let unfiltered = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension,
+                multisampled: false,
+            },
+            count: None,
+        };
         let look_entries = [
             material_entry(6),
             material_entry(7),
@@ -700,6 +750,8 @@ impl Renderer {
                 wgpu::ShaderStages::FRAGMENT,
                 wgpu::BufferBindingType::Uniform,
             ),
+            unfiltered(9, wgpu::TextureViewDimension::D2),
+            unfiltered(10, wgpu::TextureViewDimension::D2Array),
         ];
         let mut static_entries = world_entries.to_vec();
         static_entries.extend(look_entries);
@@ -753,6 +805,7 @@ impl Renderer {
             textures: &texture_view,
             sampler: &sampler,
             shadows: shadows.view(),
+            sun: shadows.sun_view(),
             look: &look,
         };
         let world_group = world_group(device, &world_layout, &resources, false);
@@ -908,7 +961,38 @@ impl Renderer {
             frame_timer: config.profile.then(|| GpuTimer::new(gpu, 4)).flatten(),
             present_timer: config.profile.then(|| GpuTimer::new(gpu, 2)).flatten(),
             look,
+            atmosphere: None,
+            sky_state: None,
         })
+    }
+
+    /// The sky to draw for `now`, with its light: the one built last frame
+    /// while the sky is the same, otherwise built afresh (and uploaded).
+    fn update_sky(&mut self, gpu: &Gpu, now: Option<Sky>) -> Option<(Sky, SkyLight)> {
+        let Some(now) = now else {
+            self.sky_state = None;
+            return None;
+        };
+        if let Some((kept, light)) = &self.sky_state
+            && *kept == now
+        {
+            return Some((*kept, light.clone()));
+        }
+        if self
+            .atmosphere
+            .as_ref()
+            .is_none_or(|a| a.haze().to_bits() != now.haze.to_bits())
+        {
+            self.atmosphere = Some(Atmosphere::new(now.haze));
+        }
+        let light = self
+            .atmosphere
+            .as_ref()
+            .expect("built just above")
+            .light(&now);
+        self.look.write_sky(gpu, &light);
+        self.sky_state = Some((now, light.clone()));
+        Some((now, light))
     }
 
     /// The renderer's settings.
@@ -1004,8 +1088,55 @@ impl Renderer {
             };
         }
         self.light_state = light_state;
-        let env = frame.environment;
-        self.look.write_shade(gpu, &env);
+        let mut env = frame.environment;
+        let sky = self.update_sky(gpu, env.sky);
+        // The sky as drawn, for the composite too.
+        env.sky = sky.as_ref().map(|(s, _)| *s);
+        let sky_light = sky.as_ref().map(|(_, l)| l);
+        self.look.write_shade(gpu, &env, sky_light);
+        // The key light's cascades about the eye (SPEC 7.5), from the sun by
+        // day and the moon by night.
+        let mut sun_casts: Vec<SunCascade> = Vec::new();
+        let (mut sun_dir, mut sun_color, mut sun_axes) = ([0.0; 4], [0.0; 4], [[0.0; 4]; 3]);
+        let mut cascades = [[0.0; 4]; CASCADES];
+        if let Some((s, light)) = &sky {
+            let to_key = if s.sun.y >= 0.0 { s.sun } else { s.moon };
+            let basis = Basis::toward(to_key);
+            let mut sig = Signature::default();
+            for c in basis.dir.to_array() {
+                sig.add(c.to_bits());
+            }
+            let light_sig = sig.value();
+            for (slot, (i, radius)) in cascades.iter_mut().zip(RADII.into_iter().enumerate()) {
+                let cascade = crate::sun::cascade(&basis, eye, radius);
+                let mut sig = Signature::default();
+                sig.add(light_sig);
+                sig.add(i as u64);
+                for c in cascade.cell {
+                    sig.add(c.cast_unsigned());
+                }
+                let origin_rel = (cascade.center - eye).as_vec3();
+                *slot = origin_rel.extend(radius as f32).to_array();
+                sun_casts.push(SunCascade {
+                    origin_rel,
+                    clip_from_light: cascade.clip_from_light(&basis),
+                    dir: basis.dir.as_vec3(),
+                    basis,
+                    cascade,
+                    signature: sig.value(),
+                    casters: Vec::new(),
+                    skinned: Vec::new(),
+                });
+            }
+            let shadows_on = light.key_dir.y > 0.0;
+            sun_dir = light.key_dir.extend(1.0).to_array();
+            sun_color = light
+                .key_color
+                .extend(f32::from(u8::from(shadows_on)))
+                .to_array();
+            sun_axes = crate::sun::basis_f32(&basis).map(|v| v.extend(0.0).to_array());
+        }
+        let sun_tan = libm::tanf(self.look.look.sun_size.to_radians());
         let gpu_frame = GpuFrame {
             clip_from_rel: proj.clip_from_relative(NEAR).as_mat4().to_cols_array_2d(),
             settings: [
@@ -1016,6 +1147,13 @@ impl Renderer {
             ],
             faces: face_views().map(|m| m.to_cols_array_2d()),
             lights,
+            sun_dir,
+            sun_color,
+            sun_right: sun_axes[0],
+            sun_up: sun_axes[1],
+            sun_along: sun_axes[2],
+            cascades,
+            sun_params: [sun_tan, 0.0, 0.0, 0.0],
         };
         gpu.queue
             .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&gpu_frame));
@@ -1072,7 +1210,8 @@ impl Renderer {
                     }
                     // Shadow casters pick their detail by their size in the
                     // light's faces, like models.
-                    let lit_by: Vec<(usize, GpuMesh)> =
+                    // Indices from MAX_SHADOWS on are the sun's cascades.
+                    let mut lit_by: Vec<(usize, GpuMesh)> =
                         if inst.flags.contains(InstanceFlags::CASTS_SHADOW) {
                             shadow_lights
                                 .iter()
@@ -1090,6 +1229,17 @@ impl Renderer {
                         } else {
                             Vec::new()
                         };
+                    if inst.flags.contains(InstanceFlags::CASTS_SHADOW) {
+                        for (i, c) in sun_casts.iter().enumerate() {
+                            if !c.cascade.reaches(&c.basis, center, radius) {
+                                continue;
+                            }
+                            let size = (2.0 * radius / c.cascade.texel) as f32;
+                            if let Some(m) = level_for_size(&body.lods, size) {
+                                lit_by.push((MAX_SHADOWS + i, m));
+                            }
+                        }
+                    }
                     if mesh.is_none() && lit_by.is_empty() {
                         continue;
                     }
@@ -1189,9 +1339,14 @@ impl Renderer {
                     let n =
                         u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
                     for (i, shadow_mesh, ranges, bounds, posed_base) in shadow_casts {
-                        let Some((light, pos, _)) = &mut shadow_lights[i] else {
-                            continue;
+                        let pos = match i.checked_sub(MAX_SHADOWS) {
+                            Some(k) => sun_casts[k].cascade.center,
+                            None => match &shadow_lights[i] {
+                                Some((_, pos, _)) => *pos,
+                                None => continue,
+                            },
                         };
+                        let pos = &pos;
                         let mut sig = Signature::default();
                         sig.add(inst.key.0);
                         sig.add(u64::from(skinned.body.0) | 1 << 63);
@@ -1220,7 +1375,14 @@ impl Renderer {
                                 index_count: count,
                             };
                         }
-                        light.skinned.push(caster);
+                        match i.checked_sub(MAX_SHADOWS) {
+                            Some(k) => sun_casts[k].skinned.push(caster),
+                            None => {
+                                if let Some((light, _, _)) = &mut shadow_lights[i] {
+                                    light.skinned.push(caster);
+                                }
+                            }
+                        }
                     }
                     if let Some(mesh) = mesh {
                         skin_draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
@@ -1277,6 +1439,32 @@ impl Renderer {
                             (center - *pos).as_vec3(),
                             radius as f32,
                             sig.value(),
+                        ));
+                    }
+                    // The sun's cascades: detail by its size in their texels.
+                    for c in &mut sun_casts {
+                        if !c.cascade.reaches(&c.basis, center, radius) {
+                            continue;
+                        }
+                        let size = (2.0 * radius / c.cascade.texel) as f32;
+                        let Some(shadow_mesh) = level_for_size(&model.lods, size) else {
+                            continue;
+                        };
+                        let i = *n.get_or_insert_with(|| {
+                            self.staging.push(gpu_instance);
+                            u32::try_from(self.staging.len() - 1)
+                                .expect("instance count fits in u32")
+                        });
+                        c.casters.push(Caster::whole(
+                            i,
+                            (
+                                shadow_mesh.first_index,
+                                shadow_mesh.index_count,
+                                shadow_mesh.base_vertex,
+                            ),
+                            (center - c.cascade.center).as_vec3(),
+                            radius as f32,
+                            static_signature(inst, u64::from(inst.model.0), shadow_mesh),
                         ));
                     }
                 }
@@ -1390,6 +1578,8 @@ impl Renderer {
             let clip = proj.clip_from_relative(VIEWMODEL_NEAR) * cam_m * fov * cam_m.inverse();
             let mut vm_frame = gpu_frame;
             vm_frame.clip_from_rel = clip.as_mat4().to_cols_array_2d();
+            // Sunlit, but unshadowed, like its other lights.
+            vm_frame.sun_color[3] = 0.0;
             let keys: Vec<EntityKey> = chosen.iter().map(|(l, _)| l.key).collect();
             viewmodel_lights(&mut vm_frame.lights, &keys, &frame.viewmodel);
             gpu.queue
@@ -1440,6 +1630,14 @@ impl Renderer {
             &gpu.queue,
             &mut encoder,
             &shadow_lights,
+            &self.shadow_groups,
+            (&self.vertex_buf, &self.index_buf),
+            (&self.posed_buf, &self.skin_index_buf),
+        );
+        let cascade_redraws = self.shadows.render_cascades(
+            &gpu.queue,
+            &mut encoder,
+            &sun_casts,
             &self.shadow_groups,
             (&self.vertex_buf, &self.index_buf),
             (&self.posed_buf, &self.skin_index_buf),
@@ -1575,6 +1773,7 @@ impl Renderer {
                     dist: &self.dist.view,
                     mask: &self.mask.view,
                     lights: &fog_lights,
+                    sky: sky_light,
                 },
                 (&self.color.view, &self.prefog.view),
             );
@@ -1614,6 +1813,7 @@ impl Renderer {
             .expect("draw count fits in u32"),
             shadow_redraws: u32::try_from(shadow_redraws).expect("at most four"),
             shadow_faces: u32::try_from(shadow_faces).expect("at most 24"),
+            cascade_redraws: u32::try_from(cascade_redraws).expect("at most four"),
             shadow_slots: slots,
             lit,
             posed,
@@ -1900,6 +2100,7 @@ impl Renderer {
             textures: &self.texture_view,
             sampler: &self.sampler,
             shadows: self.shadows.view(),
+            sun: self.shadows.sun_view(),
             look: &self.look,
         };
         self.world_group = world_group(&gpu.device, &self.world_layout, &resources, false);
@@ -2235,7 +2436,9 @@ struct WorldResources<'a> {
     textures: &'a wgpu::TextureView,
     sampler: &'a wgpu::Sampler,
     shadows: &'a wgpu::TextureView,
-    /// The material maps and shading settings (bindings 6 to 8).
+    /// The sun's cascades.
+    sun: &'a wgpu::TextureView,
+    /// The material maps, shading settings and sky table (bindings 6 to 9).
     look: &'a LookPath,
 }
 
@@ -2280,6 +2483,14 @@ fn world_group(
     entries.push(wgpu::BindGroupEntry {
         binding: 8,
         resource: r.look.shade.as_entire_binding(),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 9,
+        resource: wgpu::BindingResource::TextureView(&r.look.sky),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 10,
+        resource: wgpu::BindingResource::TextureView(r.sun),
     });
     if skinned {
         entries.push(wgpu::BindGroupEntry {
@@ -3208,7 +3419,12 @@ mod tests {
     /// when map sets gained cutout and the skin term (WP-0035): neither
     /// changes a surface without those flags beyond rounding (the diffuse
     /// and specular are scaled by `nl` separately), and the tour goldens
-    /// hold. The skinned vertex keeps its own size here too.
+    /// hold. Re-pinned again when the sun, its cascades and the sky light
+    /// were added (WP-0026) as blocks of their own after the point lights,
+    /// skipped indoors; the shadow pass writes depth along the light for a
+    /// cascade only (and a cascade is picked only for receivers its casters'
+    /// depth covers). Every indoor golden holds unchanged. The skinned
+    /// vertex keeps its own size here too.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -3222,11 +3438,11 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            3032982384259784571
+            8676815073394121782
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),
-            4751073822192663276
+            17057843127433553217
         );
     }
 }

@@ -81,6 +81,7 @@ fn scene() -> (AssetSet, Vec<MaterialMaps>, Snapshot) {
                 start: 2.0,
                 end: 12.0,
             }),
+            sky: None,
         },
         ..Default::default()
     };

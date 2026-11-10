@@ -33,6 +33,8 @@ pub mod client {
         (Input::Key(KeyCode::KeyD), Act::Right),
         (Input::Key(KeyCode::ArrowRight), Act::Right),
         (Input::Key(KeyCode::KeyV), Act::Camera),
+        (Input::Key(KeyCode::KeyT), Act::Travel),
+        (Input::Key(KeyCode::KeyH), Act::Hasten),
     ];
 
     /// The gallery's look: its lamps are given in the scene at a sixth of
@@ -51,8 +53,9 @@ use std::sync::LazyLock;
 
 use anyhow::Context;
 use oxel_asset::format::Flicker;
-use oxel_asset::{AnimId, AssetSet, ModelId, SceneData};
+use oxel_asset::{AnimId, AssetSet, ModelId, SceneData, SkyData};
 use oxel_core::glam::{DQuat, DVec3};
+use oxel_core::snapshot::Sky;
 use oxel_core::{
     Action, AnimState, Attached, BodyView, CHUNK_SIZE, CameraState, Carry, ChunkCoord, ChunkSource,
     ChunkView, Clip, Dump, DumpError, EntityKey, Environment, Game, GameState, InputFrame,
@@ -74,6 +77,8 @@ const LOOK_PER_COUNT: f64 = 0.002;
 const TURN_SPEED: f64 = 8.0;
 /// The one chunk the gallery fills.
 const GALLERY: ChunkCoord = ChunkCoord::new(0, 0, 0);
+/// The chunk the yard outside fills, a kilometre east.
+const YARD: ChunkCoord = ChunkCoord::new(16, 0, 0);
 /// Ticks over which the player's animation crossfades when the gait changes.
 pub const ANIM_FADE: u32 = 8;
 
@@ -104,6 +109,10 @@ pub enum Act {
     Sprint,
     /// Walk while held.
     Walk,
+    /// Go between the gallery and the yard outside.
+    Travel,
+    /// Run the clock fast while held.
+    Hasten,
 }
 
 impl Action for Act {
@@ -115,6 +124,8 @@ impl Action for Act {
         Act::Camera,
         Act::Sprint,
         Act::Walk,
+        Act::Travel,
+        Act::Hasten,
     ];
 
     fn index(self) -> u32 {
@@ -126,6 +137,38 @@ impl Action for Act {
             Act::Camera => 4,
             Act::Sprint => 5,
             Act::Walk => 6,
+            Act::Travel => 7,
+            Act::Hasten => 8,
+        }
+    }
+}
+
+/// The yard's clock, from the first visit on: the hour, and whether the
+/// player is out in the yard.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clock {
+    /// Local solar time in hours, 0 to 24.
+    pub hour: f64,
+    /// Whether the player is outdoors.
+    pub outside: bool,
+}
+
+/// How fast Hasten runs the clock: game hours per real second.
+const HASTEN: f64 = 0.5;
+
+impl Clock {
+    /// The clock one tick on under `sky`, `hasten` running it fast.
+    fn step(self, sky: &SkyData, hasten: bool) -> Self {
+        let per_second = if hasten {
+            HASTEN
+        } else if sky.day_minutes > 0.0 {
+            24.0 / (sky.day_minutes * 60.0)
+        } else {
+            0.0
+        };
+        Self {
+            hour: (self.hour + per_second * TICK_DT).rem_euclid(24.0),
+            ..self
         }
     }
 }
@@ -256,6 +299,9 @@ struct DemoSave {
     player: EntityKey,
     lantern: EntityKey,
     camera: CameraSave,
+    /// The yard's clock, once it has been visited.
+    #[serde(default)]
+    clock: Option<Clock>,
 }
 
 const KIND: SaveKind = SaveKind {
@@ -272,9 +318,85 @@ pub struct Demo {
     carry: Carry,
     camera: CameraState,
     environment: Environment,
+    /// The yard's clock, from the first visit on (it is built then).
+    clock: Option<Clock>,
 }
 
 impl Demo {
+    /// The yard's clock, once the player has been there.
+    pub fn clock(&self) -> Option<Clock> {
+        self.clock
+    }
+
+    /// The environment where the player is: the gallery's, or the yard's
+    /// under its sky at the clock's hour.
+    fn environment_at(
+        chunks: &ChunkView<'_, Option<SceneData>>,
+        clock: Option<Clock>,
+    ) -> Environment {
+        let outside = clock.filter(|c| c.outside);
+        let coord = if outside.is_some() { YARD } else { GALLERY };
+        let Some(scene) = chunks.get(coord).and_then(Option::as_ref) else {
+            return Environment::default();
+        };
+        let mut env = Environment::from(scene);
+        if let (Some(c), Some(sky)) = (outside, &scene.sky) {
+            env.sky = Some(Sky::at(c.hour, sky));
+        }
+        env
+    }
+
+    /// Goes between the gallery and the yard, building the yard on the first
+    /// visit: the player stands at the other place's spawn.
+    fn travel(
+        &mut self,
+        sim: &mut Sim,
+        chunks: &ChunkView<'_, Option<SceneData>>,
+    ) -> anyhow::Result<()> {
+        let yard = chunks
+            .get(YARD)
+            .and_then(Option::as_ref)
+            .context("no scene fills the yard's chunk")?;
+        let clock = match self.clock {
+            Some(c) => Clock {
+                outside: !c.outside,
+                ..c
+            },
+            None => {
+                populate(sim, &mut self.physics, yard)?;
+                let hour = yard.sky.as_ref().map_or(12.0, |s| s.hour);
+                Clock {
+                    hour,
+                    outside: true,
+                }
+            }
+        };
+        let to = if clock.outside {
+            yard
+        } else {
+            chunks
+                .get(GALLERY)
+                .and_then(Option::as_ref)
+                .context("no scene fills the gallery's chunk")?
+        };
+        let entity = sim.entity(self.player).context("the player is gone")?;
+        let mut player = sim
+            .world
+            .get::<&mut Player>(entity)
+            .context("the player has no Player component")?;
+        let [yaw, pitch, _] = to.spawn.rot.map(|d| f64::from(d).to_radians());
+        let feet = chunk_origin(to) + to.spawn.position();
+        let stamina = player.walker.stamina;
+        let view = player.walker.rig;
+        player.walker = Walker::new(BODY, feet, yaw, pitch, stamina);
+        // A fresh rig at the new look, first or third person as before.
+        let rig = &mut player.walker.rig;
+        rig.mode = view.mode;
+        rig.blend = view.blend;
+        player.eye = feet;
+        self.clock = Some(clock);
+        Ok(())
+    }
     /// The physics world, for tests.
     pub fn physics(&mut self) -> &mut Physics {
         &mut self.physics
@@ -327,6 +449,29 @@ fn place(
     Ok(())
 }
 
+/// Spawns a scene's brushes, props and lights, with their colliders.
+fn populate(sim: &mut Sim, physics: &mut Physics, scene: &SceneData) -> anyhow::Result<()> {
+    let origin = chunk_origin(scene);
+    if let Some(model) = scene.brushes {
+        place(sim, physics, model, origin, DQuat::IDENTITY, 1.0)?;
+    }
+    for prop in &scene.props {
+        let at = &prop.at;
+        let pos = origin + at.position();
+        place(sim, physics, prop.model, pos, at.rotation(), at.scale[0])?;
+    }
+    for light in &scene.lights {
+        sim.spawn((Lamp {
+            pos: origin + DVec3::from_array(light.pos.map(f64::from)),
+            color: light.color,
+            radius: light.radius,
+            shadows: light.shadows,
+            flicker: light.flicker,
+        },));
+    }
+    Ok(())
+}
+
 impl Game for Demo {
     type Action = Act;
     type Chunk = Option<SceneData>;
@@ -355,30 +500,7 @@ impl Game for Demo {
             .context("no scene fills the gallery's chunk")?;
         let origin = chunk_origin(scene);
         let mut physics = Physics::new();
-        if let Some(model) = scene.brushes {
-            place(sim, &mut physics, model, origin, DQuat::IDENTITY, 1.0)?;
-        }
-        for prop in &scene.props {
-            let at = &prop.at;
-            let pos = origin + at.position();
-            place(
-                sim,
-                &mut physics,
-                prop.model,
-                pos,
-                at.rotation(),
-                at.scale[0],
-            )?;
-        }
-        for light in &scene.lights {
-            sim.spawn((Lamp {
-                pos: origin + DVec3::from_array(light.pos.map(f64::from)),
-                color: light.color,
-                radius: light.radius,
-                shadows: light.shadows,
-                flicker: light.flicker,
-            },));
-        }
+        populate(sim, &mut physics, scene)?;
         // Roll doesn't apply to a player.
         let [yaw, pitch, _] = scene.spawn.rot.map(|d| f64::from(d).to_radians());
         let feet = origin + scene.spawn.position();
@@ -397,6 +519,7 @@ impl Game for Demo {
             carry: carry::carry(),
             camera: CameraState::default(),
             environment: Environment::from(scene),
+            clock: None,
         };
         // Settle the player and place the camera before the first snapshot.
         demo.step_player(sim, &InputFrame::default())?;
@@ -410,6 +533,7 @@ impl Game for Demo {
                 player: self.player,
                 lantern: self.lantern,
                 camera: CameraSave::from(self.camera),
+                clock: self.clock,
             },
         )
     }
@@ -450,20 +574,39 @@ impl Game for Demo {
             lantern: save.lantern,
             carry: carry::carry(),
             camera,
-            environment: Environment::from(scene),
+            environment: if save.clock.is_some() {
+                Self::environment_at(chunks, save.clock)
+            } else {
+                Environment::from(scene)
+            },
+            clock: save.clock,
         })
     }
 
     fn required_chunks(&self, _: &Sim, out: &mut Vec<ChunkCoord>) {
-        out.push(GALLERY);
+        // The yard too, so Travel can go there on any tick.
+        out.extend([GALLERY, YARD]);
     }
 
     fn tick(
         &mut self,
         sim: &mut Sim,
-        _: &ChunkView<'_, Self::Chunk>,
+        chunks: &ChunkView<'_, Self::Chunk>,
         input: &InputFrame<Self::Action>,
     ) -> anyhow::Result<()> {
+        if input.pressed(Act::Travel) {
+            self.travel(sim, chunks)?;
+        }
+        if let Some(clock) = self.clock {
+            let sky = chunks
+                .get(YARD)
+                .and_then(Option::as_ref)
+                .and_then(|s| s.sky.as_ref());
+            if let Some(sky) = sky {
+                self.clock = Some(clock.step(sky, input.held(Act::Hasten)));
+            }
+            self.environment = Self::environment_at(chunks, self.clock);
+        }
         self.physics.step();
         self.step_player(sim, input)
     }
@@ -580,6 +723,9 @@ impl Game for Demo {
     fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError> {
         out.component::<Prop>(sim, "Prop")?;
         out.component::<Lamp>(sim, "Lamp")?;
+        if let Some(clock) = &self.clock {
+            out.resource("Clock", clock)?;
+        }
         out.component::<Player>(sim, "Player")
     }
 }
@@ -886,5 +1032,60 @@ mod tests {
             err.contains("unknown prop model \"no_such_model\"") && err.contains("Prop"),
             "{err}"
         );
+    }
+
+    /// Travel builds the yard and starts its clock, which runs one game day
+    /// per `day_minutes`, faster under Hasten; the dump carries it and a save
+    /// keeps it.
+    #[test]
+    fn the_yard_clock_runs_dumps_and_saves() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        assert_eq!(runner.game.clock(), None);
+        assert!(runner.curr().environment.sky.is_none());
+        assert!(!runner.dump().expect("dump").contains("Clock"));
+
+        let travel = 1 << Act::Travel.index();
+        runner
+            .step(&InputFrame::new(travel, travel, [0, 0]))
+            .expect("tick");
+        let start = runner.game.clock().expect("the clock starts in the yard");
+        assert!(start.outside);
+        // 9.5 h in the scene, one tick on at 24 game hours per 24 real minutes.
+        let per_tick = 24.0 / (24.0 * 60.0) * TICK_DT;
+        assert!((start.hour - (9.5 + per_tick)).abs() < 1e-12, "{start:?}");
+        for _ in 0..59 {
+            runner.step(&frame(&[], [0, 0])).expect("tick");
+        }
+        let hour = runner.game.clock().expect("clock").hour;
+        assert!((hour - (9.5 + 60.0 * per_tick)).abs() < 1e-9, "{hour}");
+        for _ in 0..60 {
+            runner.step(&frame(&[Act::Hasten], [0, 0])).expect("tick");
+        }
+        let hastened = runner.game.clock().expect("clock").hour;
+        assert!((hastened - hour - HASTEN).abs() < 1e-9, "{hastened}");
+
+        let sky = runner.curr().environment.sky.expect("the yard has a sky");
+        assert!(sky.sun.y > 0.0, "the sun is up at ten: {sky:?}");
+        let dump = runner.dump().expect("dump");
+        assert!(dump.contains("Clock"), "{dump}");
+
+        let saved = runner.save().expect("save");
+        let mut loaded = SimRunner::<Demo>::load(&saved).expect("load");
+        assert_eq!(loaded.dump().expect("dump"), dump);
+        assert_eq!(loaded.game.clock(), runner.game.clock());
+        for r in [&mut runner, &mut loaded] {
+            for _ in 0..30 {
+                r.step(&frame(&[Act::Forward], [0, 0])).expect("tick");
+            }
+        }
+        assert_eq!(loaded.dump().expect("dump"), runner.dump().expect("dump"));
+
+        // Back to the gallery: the clock keeps its hour, the sky goes.
+        runner
+            .step(&InputFrame::new(travel, travel, [0, 0]))
+            .expect("tick");
+        let back = runner.game.clock().expect("clock");
+        assert!(!back.outside);
+        assert!(runner.curr().environment.sky.is_none());
     }
 }

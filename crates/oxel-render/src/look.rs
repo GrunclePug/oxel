@@ -15,7 +15,9 @@ use crate::RenderError;
 use crate::gpu::Gpu;
 use crate::renderer::CANVAS_FORMAT;
 use crate::shadow::MAX_LIGHTS;
+use crate::sky::{SkyLight, VIEW_H, VIEW_W};
 use crate::stabilize::Projection;
+use oxel_core::libm;
 
 /// Format of the indirect-light canvas target.
 pub(crate) const AMBIENT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -74,6 +76,12 @@ pub struct Look {
     pub ssao_radius: f32,
     /// How the scene's fog is drawn; `None` turns it off.
     pub fog: Option<LookFog>,
+    /// The sun's and moon's angular radius in degrees, drawn as discs and
+    /// setting how soft their shadows are.
+    pub sun_size: f32,
+    /// Scales the air's extinction for aerial perspective: 1 is physical,
+    /// which barely shows within a few hundred metres.
+    pub aerial: f32,
 }
 
 impl Default for Look {
@@ -94,6 +102,8 @@ impl Default for Look {
                 base: 0.0,
                 scatter: 0.6,
             }),
+            sun_size: 0.6,
+            aerial: 12.0,
         }
     }
 }
@@ -105,16 +115,30 @@ pub(crate) struct GpuShade {
     sky: [f32; 4],
     ground: [f32; 4],
     params: [f32; 4],
+    sh: [[f32; 4]; 9],
 }
 
 impl GpuShade {
-    /// The shading uniform for `look` under the scene's ambient light.
-    pub(crate) fn new(look: &Look, ambient: [f32; 3]) -> Self {
+    /// The shading uniform for `look` under the scene's ambient light and,
+    /// outdoors, its sky light.
+    pub(crate) fn new(look: &Look, ambient: [f32; 3], sky: Option<&SkyLight>) -> Self {
         let g = look.ground;
+        let mut sh = [[0.0; 4]; 9];
+        if let Some(s) = sky {
+            for (out, c) in sh.iter_mut().zip(s.sh) {
+                *out = c.extend(0.0).to_array();
+            }
+        }
         Self {
             sky: [ambient[0], ambient[1], ambient[2], 0.0],
             ground: [ambient[0] * g[0], ambient[1] * g[1], ambient[2] * g[2], 0.0],
-            params: [look.bounce, look.emissive, look.light_size, 0.0],
+            params: [
+                look.bounce,
+                look.emissive,
+                look.light_size,
+                f32::from(u8::from(sky.is_some())),
+            ],
+            sh,
         }
     }
 }
@@ -148,6 +172,20 @@ struct GpuComp {
     fog2: [f32; 4],
     fog3: [f32; 4],
     counts: [u32; 4],
+    // x: sky on, y: night (stars), z: aerial scale.
+    sky: [f32; 4],
+    // xyz: toward the sun; w: cosine of the disc's radius.
+    sun: [f32; 4],
+    // rgb: the sun disc's radiance.
+    sun_color: [f32; 4],
+    // xyz: toward the moon; w: cosine of the disc's radius.
+    moon: [f32; 4],
+    // rgb: the moon disc's radiance.
+    moon_color: [f32; 4],
+    // xyz: the celestial pole; w: the stars' turn in radians.
+    pole: [f32; 4],
+    // rgb: the air's extinction per metre.
+    extinction: [f32; 4],
     lights: [GpuFogLight; MAX_LIGHTS],
 }
 
@@ -160,6 +198,9 @@ pub(crate) struct LookPath {
     pub(crate) base: wgpu::TextureView,
     pub(crate) surface: wgpu::TextureView,
     pub(crate) shade: wgpu::Buffer,
+    /// The sky-view table (`sky::VIEW_W` x `sky::VIEW_H`, Rgba32Float).
+    sky_texture: wgpu::Texture,
+    pub(crate) sky: wgpu::TextureView,
     uniform: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -172,6 +213,8 @@ pub(crate) struct CompositeInputs<'a> {
     pub(crate) mask: &'a wgpu::TextureView,
     /// The lit lights, for fog in-scattering.
     pub(crate) lights: &'a [GpuFogLight],
+    /// The sky's light, outdoors.
+    pub(crate) sky: Option<&'a SkyLight>,
 }
 
 impl LookPath {
@@ -228,9 +271,25 @@ impl LookPath {
                 texture(3, float),
                 texture(4, float),
                 texture(5, wgpu::TextureSampleType::Uint),
+                texture(6, float),
             ],
         });
         let pipeline = composite_pipeline(device, &layout);
+        let sky_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sky view"),
+            size: wgpu::Extent3d {
+                width: u32::try_from(VIEW_W).expect("small"),
+                height: u32::try_from(VIEW_H).expect("small"),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let sky = sky_texture.create_view(&Default::default());
         Ok(Self {
             look,
             ambient,
@@ -238,6 +297,8 @@ impl LookPath {
             base,
             surface,
             shade,
+            sky_texture,
+            sky,
             uniform,
             layout,
             pipeline,
@@ -245,10 +306,39 @@ impl LookPath {
     }
 
     /// Writes the shading uniform for the frame's environment.
-    pub(crate) fn write_shade(&self, gpu: &Gpu, env: &oxel_core::Environment) {
-        let shade = GpuShade::new(&self.look, env.ambient);
+    pub(crate) fn write_shade(
+        &self,
+        gpu: &Gpu,
+        env: &oxel_core::Environment,
+        sky: Option<&SkyLight>,
+    ) {
+        let shade = GpuShade::new(&self.look, env.ambient, sky);
         gpu.queue
             .write_buffer(&self.shade, 0, bytemuck::bytes_of(&shade));
+    }
+
+    /// Uploads a new sky-view table.
+    pub(crate) fn write_sky(&self, gpu: &Gpu, sky: &SkyLight) {
+        let texels: Vec<[f32; 4]> = sky.view.iter().map(|c| c.extend(1.0).to_array()).collect();
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.sky_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&texels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(u32::try_from(VIEW_W * 16).expect("small")),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: u32::try_from(VIEW_W).expect("small"),
+                height: u32::try_from(VIEW_H).expect("small"),
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     /// Tone maps and fogs the HDR canvas into `color`, and writes `prefog`
@@ -264,6 +354,26 @@ impl LookPath {
     ) {
         let lights = inputs.lights;
         let look = &self.look;
+        let disc = libm::cosf(look.sun_size.to_radians());
+        // The disc's radiance: the light it gives over the solid angle it fills.
+        let solid = 2.0 * std::f32::consts::PI * (1.0 - disc).max(1e-6);
+        let (mut sky, mut sun, mut sun_color, mut moon, mut moon_color, mut pole, mut extinction) = (
+            [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4], [0.0; 4],
+        );
+        // Indoors the look's exposure; under an open sky the sky's, from the
+        // time of day alone, so day and night both read whatever the look.
+        let mut exposure = look.exposure;
+        if let (Some(s), Some(light)) = (env.sky, inputs.sky) {
+            sky = [1.0, light.night, look.aerial, 0.0];
+            sun = s.sun.as_vec3().extend(disc).to_array();
+            sun_color = (light.sun_color / solid).extend(0.0).to_array();
+            moon = s.moon.as_vec3().extend(disc).to_array();
+            moon_color = (light.moon_color / solid).extend(0.0).to_array();
+            let turn = (s.hour * std::f64::consts::TAU / 24.0) as f32;
+            pole = s.pole.as_vec3().extend(turn).to_array();
+            extinction = light.extinction.extend(0.0).to_array();
+            exposure = light.exposure;
+        }
         let drawn = fog_density(look, env.fog);
         let fog = look.fog.filter(|_| drawn.is_some());
         let (fog_color, density) = drawn.unwrap_or(([0.0; 3], 0.0));
@@ -285,7 +395,7 @@ impl LookPath {
                 look.ssao_radius,
             ],
             tone: [
-                look.exposure,
+                exposure,
                 match look.tonemap {
                     Tonemap::Agx => 0.0,
                     Tonemap::Aces => 1.0,
@@ -307,6 +417,13 @@ impl LookPath {
                 0,
                 0,
             ],
+            sky,
+            sun,
+            sun_color,
+            moon,
+            moon_color,
+            pole,
+            extinction,
             lights: gpu_lights,
         };
         gpu.queue
@@ -328,6 +445,7 @@ impl LookPath {
                 view(3, &self.normal),
                 view(4, inputs.dist),
                 view(5, inputs.mask),
+                view(6, &self.sky),
             ],
         });
         let target = |view| {

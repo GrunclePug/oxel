@@ -1,7 +1,7 @@
 //! Snapshots: the plain data the simulation hands to the renderer each tick.
 
 use glam::{DQuat, DVec3};
-use oxel_asset::{AnimId, BodyId, ModelId, SceneData};
+use oxel_asset::{AnimId, BodyId, ModelId, SceneData, SkyData};
 
 use crate::anim_state::{AnimState, Clip};
 use crate::sim::{EntityKey, Tick};
@@ -265,6 +265,65 @@ pub struct Fog {
     pub end: f32,
 }
 
+/// An open sky at one moment: where the sun and moon are (SPEC 5.7).
+///
+/// The simulation owns the clock; the renderer turns this into sky colour,
+/// sun light, sky light and exposure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sky {
+    /// Local solar time, in hours (0 to 24).
+    pub hour: f64,
+    /// Unit vector toward the sun, world space (+Y up).
+    pub sun: DVec3,
+    /// Unit vector toward the moon (a full moon, opposite the sun).
+    pub moon: DVec3,
+    /// Unit vector toward the celestial north pole, which the stars turn about.
+    pub pole: DVec3,
+    /// The sun's light above the atmosphere, in linear units.
+    pub illuminance: f32,
+    /// Aerosol amount: 1 is a clear day.
+    pub haze: f32,
+}
+
+impl Sky {
+    /// The sky of `sky` at local solar time `hour`.
+    ///
+    /// The sun stands at hour angle `(hour - 12) * 15` degrees on a circle of
+    /// the given declination, seen from the given latitude; north is -Z
+    /// turned by `north` degrees about +Y.
+    ///
+    /// The hour is rounded to the nearest whole minute first, so the sky (and
+    /// the sun's shadows) step once a game minute rather than creep, and the
+    /// sky drawn depends on the snapshot alone (SPEC 5.7).
+    pub fn at(hour: f64, sky: &SkyData) -> Self {
+        let hour = libm::round(hour * 60.0) / 60.0;
+        let rad = core::f64::consts::PI / 180.0;
+        let h = (hour - 12.0) * 15.0 * rad;
+        let d = sky.declination * rad;
+        let phi = sky.latitude * rad;
+        let (sd, cd) = (libm::sin(d), libm::cos(d));
+        let (sh, ch) = (libm::sin(h), libm::cos(h));
+        let (sp, cp) = (libm::sin(phi), libm::cos(phi));
+        let east = -cd * sh;
+        let north = sd * cp - cd * ch * sp;
+        let up = sd * sp + cd * ch * cp;
+        // North is -Z, east +X, before the scene's turn.
+        let local = DVec3::new(east, up, -north);
+        let turn = DQuat::from_rotation_y(sky.north * rad);
+        let sun = (turn * local).normalize();
+        // Due north, raised by the latitude.
+        let pole = turn * DVec3::new(0.0, sp, -cp);
+        Self {
+            hour,
+            sun,
+            moon: -sun,
+            pole,
+            illuminance: sky.illuminance,
+            haze: sky.haze,
+        }
+    }
+}
+
 /// Scene-wide lighting settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Environment {
@@ -272,10 +331,12 @@ pub struct Environment {
     pub ambient: [f32; 3],
     /// Distance fog, if any.
     pub fog: Option<Fog>,
+    /// An open sky with a sun, if the place is outdoors.
+    pub sky: Option<Sky>,
 }
 
 impl From<&SceneData> for Environment {
-    /// The scene's ambient light and fog.
+    /// The scene's ambient light, fog, and its sky at the hour it opens.
     fn from(s: &SceneData) -> Self {
         Self {
             ambient: s.ambient,
@@ -284,6 +345,7 @@ impl From<&SceneData> for Environment {
                 start: f.start,
                 end: f.end,
             }),
+            sky: s.sky.as_ref().map(|k| Sky::at(k.hour, k)),
         }
     }
 }
@@ -293,6 +355,7 @@ impl Default for Environment {
         Self {
             ambient: [0.25, 0.25, 0.25],
             fog: None,
+            sky: None,
         }
     }
 }
@@ -329,5 +392,76 @@ impl Snapshot {
         self.attached.clear();
         self.lights.clear();
         self.environment = Environment::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data(latitude: f64, declination: f64, north: f64) -> SkyData {
+        SkyData {
+            hour: 12.0,
+            day_minutes: 0.0,
+            latitude,
+            declination,
+            north,
+            haze: 1.0,
+            illuminance: 8.0,
+        }
+    }
+
+    #[test]
+    fn sun_follows_the_clock() {
+        let eq = data(0.0, 0.0, 0.0);
+        let cases: &[(f64, DVec3)] = &[
+            // At the equinox on the equator: rises east, overhead at noon, sets west.
+            (6.0, DVec3::X),
+            (12.0, DVec3::Y),
+            (18.0, DVec3::NEG_X),
+            (0.0, DVec3::NEG_Y),
+        ];
+        for &(hour, want) in cases {
+            let sky = Sky::at(hour, &eq);
+            assert!((sky.sun - want).length() < 1e-9, "{hour}: {:?}", sky.sun);
+            assert_eq!(sky.moon, -sky.sun);
+            assert_eq!(sky.hour, hour);
+        }
+        // At 45 north the noon sun stands 45 degrees up, due south (+Z).
+        let noon = Sky::at(12.0, &data(45.0, 0.0, 0.0)).sun;
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        assert!((noon - DVec3::new(0.0, h, h)).length() < 1e-9, "{noon:?}");
+        // North turned 90 degrees toward -X puts the noon sun at +X.
+        let turned = Sky::at(12.0, &data(45.0, 0.0, 90.0)).sun;
+        assert!(
+            (turned - DVec3::new(h, h, 0.0)).length() < 1e-9,
+            "{turned:?}"
+        );
+        // Summer noons are higher.
+        let summer = Sky::at(12.0, &data(45.0, 23.44, 0.0)).sun;
+        assert!(summer.y > noon.y);
+        // The sun keeps its angle to the pole (90 degrees less its declination) all day.
+        let d = data(45.0, 15.0, 30.0);
+        for hour in [0.0, 5.0, 9.5, 12.0, 17.25] {
+            let sky = Sky::at(hour, &d);
+            let angle = libm::acos(sky.sun.dot(sky.pole)).to_degrees();
+            assert!((angle - 75.0).abs() < 1e-9, "{hour}: {angle}");
+        }
+    }
+
+    #[test]
+    fn sky_steps_by_whole_minutes() {
+        let d = data(45.0, 15.0, 30.0);
+        let minute = 1.0 / 60.0;
+        let base = Sky::at(9.5, &d);
+        assert_eq!(base.hour, 9.5);
+        // Anything within half a minute draws the same sky, bit for bit.
+        for off in [0.0, 0.2, 0.49, -0.2, -0.49] {
+            assert_eq!(Sky::at(9.5 + off * minute, &d), base, "{off}");
+        }
+        // A whole minute on, the sky moves.
+        let next = Sky::at(9.5 + minute, &d);
+        assert_ne!(next, base);
+        assert_eq!(next.hour, libm::round((9.5 + minute) * 60.0) / 60.0);
     }
 }

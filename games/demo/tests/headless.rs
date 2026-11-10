@@ -93,6 +93,65 @@ fn tour_matches_goldens() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Outdoors, the drawn sky depends on the snapshot alone: loading the yard at
+/// ticks off the sky's minute steps (191, mid-run; 230, mid-turn) continues to
+/// the same screenshots and dump as a straight run, at 300 and 440. The
+/// anchored canvas is off here: its anchor is kept between frames, so a save
+/// made mid-turn reloads to a different picture, a separate matter.
+#[test]
+fn yard_save_and_load_draws_the_same_sky() {
+    let full = tempfile::tempdir().expect("tempdir");
+    let saves: Vec<(u64, PathBuf)> = [191, 230]
+        .into_iter()
+        .map(|t| (t, full.path().join(format!("save-{t}.ron"))))
+        .collect();
+    let mut args: Vec<String> = [
+        "--stabilize",
+        "off",
+        "--ticks",
+        "440",
+        "--shots",
+        "300,440",
+        "--dumps",
+        "440",
+    ]
+    .map(String::from)
+    .to_vec();
+    for (t, path) in &saves {
+        args.push("--save-at".into());
+        args.push(t.to_string());
+        args.push(path.to_str().expect("path").into());
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    headless(&refs, &script("yard"), full.path());
+
+    for (t, path) in &saves {
+        let loaded = tempfile::tempdir().expect("tempdir");
+        let args = [
+            "--stabilize",
+            "off",
+            "--load",
+            path.to_str().expect("path"),
+            "--ticks",
+            "440",
+            "--shots",
+            "300,440",
+            "--dumps",
+            "440",
+        ];
+        headless(&args, &script("yard"), loaded.path());
+        let dump = "state-000440.ron";
+        let want = std::fs::read_to_string(full.path().join(dump)).expect("dump");
+        let got = std::fs::read_to_string(loaded.path().join(dump)).expect("dump");
+        assert_eq!(want, got, "dump at 440 differs after loading at {t}");
+        for s in [300, 440] {
+            let a = Image::read_png(&shot(full.path(), s)).expect("shot");
+            let b = Image::read_png(&shot(loaded.path(), s)).expect("shot");
+            assert!(a == b, "shot at {s} differs after loading at {t}");
+        }
+    }
+}
+
 /// Saving mid-run and loading in a fresh process continues bit-identically:
 /// running 600 ticks straight matches running 300, saving, loading in a fresh
 /// process and running 300 more, both by state dump and screenshot at tick 600.

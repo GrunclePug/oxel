@@ -240,12 +240,22 @@ pub struct Snapshot {
     pub instances: Vec<Instance>,     // sorted by key
     pub lights: Vec<PointLight>,
     pub viewmodel: Vec<Instance>,     // camera-attached parts
-    pub environment: Environment,     // ambient, fog
+    pub environment: Environment,     // ambient, fog, sky
 }
 
 pub struct Environment {
     pub ambient: [f32; 3],
     pub fog: Option<Fog>,
+    pub sky: Option<Sky>,             // outdoors: the sun, moon and sky (7.5, 7.8)
+}
+
+pub struct Sky {
+    pub hour: f64,                    // local solar time, 0 to 24
+    pub sun: DVec3,                   // unit vector toward the sun, world space
+    pub moon: DVec3,                  // toward a full moon, opposite the sun
+    pub pole: DVec3,                  // toward the celestial pole the stars turn about
+    pub illuminance: f32,             // the sun's light above the atmosphere, linear
+    pub haze: f32,                    // aerosol amount, 1 a clear day
 }
 
 pub struct Fog {
@@ -271,6 +281,7 @@ pub struct Skinned { pub body: BodyId, pub anim: AnimState }
 * The runner keeps the previous and current snapshots. The renderer interpolates matching keys: positions linearly in f64, rotations with slerp, the camera per angle. `TELEPORTED` disables interpolation for that tick.
 * Snapshots are plain data, so a future server sends them, or deltas of them, over the network without touching the renderer.
 * A skinned instance (`skinned`) carries its body and animation state, never its pose: the renderer samples its bones (5.15). Dumps record the state, so animation is deterministic and replayable without the simulation computing bones.
+* The simulation owns the time of day. `Sky::at(hour, &SkyData)` places the sun from the scene's latitude, declination and north (9.7): the hour rounded to the nearest game minute (kept as `Sky.hour`), hour angle `(hour - 12) * 15` degrees, the moon opposite. So the sky steps once a game minute and is a function of the snapshot alone. A game keeps its clock as a resource, so the hour is in the dump and replays exactly, and puts the sky in the environment each tick; the renderer only reads it. The demo's yard (`scene/meadow`) runs a day in the scene's `day_minutes` of real time, and Hasten (H) runs it at half a game hour per second; its `Clock` resource appears in dumps and saves from the first visit (Travel, T).
 
 ### 5.8 Renderer (`oxel-render`)
 
@@ -360,6 +371,7 @@ oxel preview  --assets DIR ASSET [--angles 8] [--size 96] [--out FILE.png]
 oxel anims    --assets DIR body/NAME --speeds WALK,RUN,SPRINT --out DIR   gait cycles for a body (section 10)
 oxel crawl    --report DIR...                   summarize crawl.txt files into a table
 oxel diff     A.png B.png [--out diff.png]      golden-style comparison with the test tolerance
+oxel sky      [--sheets DIR] [--crawl] [--times] the demo's yard through the day, its turn crawl and cost
 ```
 
 Previews are described in section 10.
@@ -521,6 +533,8 @@ All passes render into fixed-size internal targets, except the final present.
 | `debug_dist`    | R32Float          | canvas                    | View distance in metres (crawl metric)                              |
 | `debug_mask`    | R8Uint            | canvas                    | Bit 0: static geometry; bit 1: viewmodel                            |
 | `shadow_maps`   | R32Float array    | 256x256, 6 layers per light (4 lights) | Distance from each shadowed light to the nearest caster  |
+| `sun_cascades`  | R32Float array    | 512x512, 4 layers         | Depth along the sun's (or moon's) light to the nearest caster, per cascade |
+| `sky_view`      | Rgba32Float       | 64x32                     | The open sky's radiance by direction (7.8), outdoors only           |
 | output          | swapchain or offscreen | display or capture   | Present                                                             |
 
 The canvas is larger than the internal resolution by a margin, sized by the stabilizer (section 8). At the default 384x216 it adds a few dozen pixels on each side.
@@ -545,6 +559,8 @@ Cull per chunk and per instance against the canvas frustum. Select mesh LODs by 
 * Slots go to the four shadowed lights nearest the camera among the lit ones (distance from the eye to the snapped light, ties by key), whatever their order in the snapshot; the rest light without shadows. A light holding a slot keeps it, at the same slot index, until another shadowed light is more than 1 m nearer, so walking between two lights at nearly equal distance hands the slot over once instead of flickering, and a kept slot stays cached. The margin is well above the grid snap and a carried light's bob, and well below the spacing of torches in a room.
 * Light positions, for lighting and shadows alike, snap to a 1/16 m grid, so a light that moves slightly (a carried torch bobbing) doesn't make its light and shadows creep. A light keeps its grid point until it's three quarters of a cell away, so jitter across a grid line doesn't flip it back and forth.
 * Soft shadows (PCSS): a blocker search sizes the penumbra from the emitter's radius (`Look.light_size`), then a fixed 16-tap Vogel disk is filtered in direction space, each tap looking up its own cube face so face seams don't show. The search takes the filter pattern's eight even taps, scaled to the search radius; where the penumbra is as wide as the search, those eight comparisons are the filter's own and only the eight odd taps are added, with the same result as all sixteen. The taps are the same everywhere and evaluated at the texel centre (7.6), so a texel's shadow depends only on where it is. `light_size` 0 gives one hard comparison. The bias is a texel and a half, divided by how directly the light faces the surface (at least 0.15), so grazing light near walls and floors doesn't produce acne. Cutout and dithered texels, and faded instances, are cut out of the shadow maps too.
+* **The sun's cascades.** Outdoors (an `Environment.sky`), the key light (the sun, or the moon once the sun is below the horizon) casts four square cascades of fixed radius 8, 24, 80 and 300 m, 512 texels each, centred on the eye, not fitted to the view frustum, so turning the camera never changes them. Each cascade's centre is snapped to its texel grid across, up and along the light: moving the eye by less than a texel leaves the projection unchanged, by one texel moves it by exactly one, so shadow texels stay put in the world and edges don't swim. Casters within 400 m up-light of a cascade draw into it, static ones and each skinned body's posed shadow slices alike, both sides, LOD by their projected size in cascade texels. Cascades are cached like the cube faces: each keeps a signature of the light's direction, its snapped cell, and the casters reaching into it, and only a changed cascade is redrawn. The renderer rebuilds the drawn sky (7.8) only when the snapshot's `Sky` changes, which its whole-minute hour (5.7) makes once a game minute, so the sun's direction, and with it the cascades, step once a game minute instead of creeping every frame, and a loaded save draws the same sky as a straight run.
+* **Sun soft shadows.** The world shader takes the first cascade whose square, less an 8% margin for the filter's reach, holds the texel centre. A PCSS search over the eight even taps of the 16-tap Vogel disk, `clamp(tan(sun_size) * 30 m, 1.5, 12)` cascade texels wide, finds the blockers' mean depth; the penumbra is `tan(sun_size)` times the distance to it, at least one texel, filtered with the same 16 taps (the shortcut of the point-light filter applies). The taps follow the receiver's plane along the light (its slope, clamped), and the bias is a texel and a half over how directly the surface faces the light (at least 0.15) plus 2 cm. Evaluated at the texel centre (7.6) like every shadow.
 
 ### 7.6 Stage 5: world pass (GPU, forward)
 
@@ -557,7 +573,8 @@ Draws opaque and cutout geometry, static and skinned, front to back into `canvas
 5. **Transparency.** No alpha blending. Cutout uses alpha 0 or 1 from the texture; a `Cutout` map set (hair cards, brows, lashes) reads its base alpha as coverage, cut at 0.5, and takes no AO from it. Partial coverage (`Dither(level)`, LOD cross-fades, foliage) uses a 4x4 Bayer threshold indexed by texel coordinates, so the pattern sticks to the surface and doesn't swim like screen-space dither.
 6. **Fog distance.** The distance of `P_c` from the eye is written to `canvas_normal`, so fog (7.8) is constant across each texel.
 7. **Emissive** materials skip lighting and emit their colour times `Look.emissive`.
-8. **Skin** materials (`skin: true`) replace Lambert with a wrapped diffuse, `saturate((N.L + w) / (1 + w))` per channel with `w = (0.45, 0.2, 0.1)`, so light bleeds past the terminator warmer in red, as light scattered under skin does, and scale the specular by 0.7. At a few pixels per face this reads as soft skin instead of plastic; a pre-integrated lookup would cost a texture for no visible gain at this resolution.
+8. **Sun and sky light.** Outdoors the key light (7.5) adds one directional term with the same BRDF, coloured by the atmosphere's transmittance at its elevation and shadowed by its cascades. The open sky adds indirect light: diffuse from its irradiance as order-2 spherical harmonics, and specular from its radiance in the mirror direction, blended toward the irradiance as roughness rises, both through the split-sum environment term and the AO map, so SSAO darkens them with the rest of `canvas_ambient`. Indoors (no sky) nothing changes.
+9. **Skin** materials (`skin: true`) replace Lambert with a wrapped diffuse, `saturate((N.L + w) / (1 + w))` per channel with `w = (0.45, 0.2, 0.1)`, so light bleeds past the terminator warmer in red, as light scattered under skin does, and scale the specular by 0.7. At a few pixels per face this reads as soft skin instead of plastic; a pre-integrated lookup would cost a texture for no visible gain at this resolution.
 
 Draw order and instance batching are sorted by (pipeline, material, depth bucket) for a stable, deterministic draw order.
 
@@ -576,7 +593,9 @@ Clears depth and draws camera-attached instances into the same canvas, with the 
 
 * **Ambient occlusion.** A screen-space term (a fixed spiral of 16 neighbours within `Look.ssao_radius` metres, strength `Look.ssao`) from `canvas_normal` darkens `canvas_ambient` only. It runs on the anchored canvas, so it moves rigidly with the canvas between re-anchors.
 * **Height fog.** Exponential fog in the scene's fog colour, its density falling with height (`Look.fog`: falloff, base height), using the closed-form optical depth along each ray; the scene's `start` and `end` set where it begins and how thick it is. In-scattering adds a closed-form integral of each lit light's inverse-square light along the ray (`scatter`), so lights have halos. Nothing accumulates over frames.
-* **Tone map.** HDR light times `Look.exposure` goes through AgX (default) or ACES, then an optional saturation and contrast grade, into `canvas_color`. There is no palette, LUT, toon band or shading dither: full colour.
+* **The open sky.** Outdoors, a physically based atmosphere after Hillaire (2020): Rayleigh and Mie scattering and ozone absorption over a 6360 km planet, Mie scaled by the sky's `haze`. Built on the CPU in plain f32 and `libm`, so it is the same everywhere: a transmittance table and a multiple-scattering table once per haze, and, whenever the drawn sky changes (7.5), a 64x32 sky-view table of radiance by direction (azimuth all round, elevation packed toward the horizon), the sky's irradiance as spherical harmonics, the key light's colour at the ground, and the exposure. Pixels nothing was drawn on show the sky-view table, the sun's disc (`Look.sun_size` degrees in radius, its colour after the atmosphere), and by night a full moon (lit at 0.004 of the sun, tinted blue, an artistic choice so night reads as dark blue rather than black) and stars: hashed cells on a cube about the celestial pole, turning with the hour, fading in as the sun sets.
+* **Aerial perspective.** Drawn world pixels fade into the sky's colour in their view direction by their optical depth, `exp(-extinction * Look.aerial * distance)` with the air's extinction near the ground (`Look.aerial` 12 makes a few hundred metres read as distance). It applies before height fog and is left out of `debug_prefog` and the viewmodel.
+* **Tone map.** HDR light times `Look.exposure` goes through AgX (default) or ACES, then an optional saturation and contrast grade, into `canvas_color`. There is no palette, LUT, toon band or shading dither: full colour. Outdoors the exposure comes from the time of day alone and replaces `Look.exposure` (a game's indoor scale): `(2 / E)^0.75`, clamped to 0.05 to 40, where `E` is the horizontal illuminance at the ground from the key light and the sky. The power below 1 keeps nights darker than days while both read. It is a function of the sky, never of the last frame: no auto-exposure.
 * The pass also writes the tone-mapped colour before fog to `debug_prefog`, which the crawl metric reads.
 
 ### 7.9 LOD
@@ -935,6 +954,11 @@ Scene(
     environment: (
         ambient: ("#5a6478", 0.03),   // sky light from above, linear; Look.ground sets light from below
         fog: Some((color: "#0a0d12", start: 2.0, end: 40.0)),   // height fog (7.8)
+        // Outdoors only: an open sky with a sun (5.7, 7.5, 7.8). Defaults:
+        // day_minutes 0 (the clock stands), latitude 45, declination 0, north 0,
+        // haze 1, illuminance 8.
+        sky: Some((hour: 9.5, day_minutes: 24.0, latitude: 45.0, declination: 10.0,
+                   north: 20.0, haze: 1.0, illuminance: 8.0)),
     ),
     spawn: (pos: (10.0, 0.0, 18.5), rot: (0.0, 0.0, 0.0)),
     brushes: [
@@ -958,6 +982,8 @@ Scene(
 ```
 
 Positions are chunk-local metres, rotations (yaw, pitch, roll) in degrees. Props are static unless the game spawns them as entities, and their scale must be uniform. A scene's brushes build into one model named `scene/<name>`, placed after the models from files, and its props and brushes are the chunk's colliders. Colours are sRGB hex; ambient and light intensities multiply them in linear light, as HDR radiance before the game's exposure and tone map (5.8). `flicker` is seeded value noise: the intensity dips by up to `depth`, moving to a new level `hz` times a second. The asset build checks that every reference resolves, every value is in range, and no two scenes fill the same chunk; `SceneChunks` serves them to the game as chunks. A prop's `generator_seed` reseeds the model's seeded shapes (its `Rock` parts), so one rock model gives many rocks: each distinct model and seed builds one variant model, named `<model>#<seed>` and placed after the models from files and before the scene's brushes, and a seed on a model with nothing seeded is an error.
+
+`sky` makes the scene outdoors. `hour` is the local solar time it opens at; `day_minutes` is how many real minutes a game day lasts (the game's clock reads it; 0 stops the clock); `latitude`, `declination` (the season) and `north` (the yaw of north from -Z, degrees) place the sun's path; `haze` scales the air's aerosols; `illuminance` is the sun's light above the atmosphere in the same linear units as light intensities. The build checks `0 <= hour < 24`, `0 <= day_minutes <= 10000`, `|latitude| <= 90`, `|declination| <= 23.5`, `|north| <= 360`, `0 <= haze <= 10` and `0 < illuminance <= 1000`. Outdoors, the sky lights the shade (7.6), so `ambient` is only a trace.
 
 ### 9.8 Input script and recording (`*.input.ron`)
 

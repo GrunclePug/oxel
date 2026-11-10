@@ -24,7 +24,7 @@ pub use anim::{AnimData, Key, TrackData};
 pub use body::{BodyData, BodyLevel, BodyLodData};
 pub use library::{
     AssetError, AssetErrors, AssetSet, FogData, LightData, MaterialData, ModelAsset, PaletteData,
-    PropData, SceneData,
+    PropData, SceneData, SkyData,
 };
 pub use mesh::{MeshData, NO_TEXTURE, Surface, Vertex, surface_bits};
 pub use model::{Collider, LodMesh};

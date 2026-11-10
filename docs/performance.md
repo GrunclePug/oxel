@@ -44,6 +44,39 @@ Measured with `target/release/oxel-demo headless --adapter software --script gam
 
 The machine is shared: under load the same build measured up to about 50 ms with the composite gauge at 4 to 6 ms. Compare runs only when the gauge is near its quiet value.
 
+## Outdoors under the sun (WP-0026)
+
+The yard's script (`games/demo/tests/scripts/yard.input.ron`, 600 ticks: Travel to the yard, a run, a turn, third person and a run past the columns, then 150 ticks of Hasten) run headless with `--profile`:
+
+```
+target/release/oxel-demo headless --adapter auto --script games/demo/tests/scripts/yard.input.ron --profile --display 2560x1440 --out <dir>
+target/release/oxel-demo headless --adapter software --script games/demo/tests/scripts/yard.input.ron --profile --out <dir>
+```
+
+| Stage | Budget | RTX 4080 mean / p95 / max | lavapipe mean / p95 |
+|---|---|---|---|
+| Simulation tick | 2.0 | 0.017 / 0.019 / 1.53 | 0.023 / 0.027 |
+| Prepare (stabilize, lights, cascades, cull, LODs) | 0.5 | 0.567 / 1.506 / 16.8 | 0.636 / 1.491 |
+| Encode | 1.0 | 0.191 / 0.209 / 1.66 | 0.156 / 0.185 |
+| GPU: shadow maps and cascades | 1.0 | 0.055 / 0.068 / 0.11 | 15.25 / 18.50 |
+| GPU: world pass | 1.5 | 0.047 / 0.059 / 0.09 | 8.08 / 11.27 |
+| GPU: composite and present at 2560x1440 | 0.5 | 0.032 / 0.034 / 0.04 | 1.74 / 1.91 |
+| CPU frame | | 0.978 / 1.900 / 18.9 | **26.11** / 31.12 |
+
+* **Headless budget:** 26.1 ms a frame on lavapipe against SPEC 2's 40. **Met.**
+* **GPU on the RTX 4080:** every pass is far inside its budget.
+* **Prepare** is over its 0.5 ms at the 95th percentile. The cause is the sky: whenever the drawn sky changes (once a game minute, so once a real second at the yard's 24-minute day, and every other tick under Hasten) the renderer rebuilds the sky-view table, its harmonics and the exposure on the CPU, about 1.1 ms on this machine with the table's rows across eight threads (4 ms on one thread, measured before the split; the split gives byte-identical images). The p95 here is Hasten's 150 ticks. In normal play it is a 1 ms step once a second. The first frame outdoors also builds the atmosphere's fixed tables, about 16 ms once per haze (the max).
+* **Cascades** are cached like the cube faces. From `oxel sky --times` (the yard's two views, 30 frames each):
+
+| Adapter | Hour | Cached: total (shadows, world, composite) | Every cascade redrawn |
+|---|---|---|---|
+| lavapipe | noon | 7.36 ms (0.03, 5.73, 1.70) | 13.30 ms (5.74, 5.78, 1.78) |
+| lavapipe | night | 7.52 ms (0.03, 5.99, 1.75) | 12.92 ms (5.46, 5.92, 1.72) |
+| NVIDIA GeForce RTX 4080 | noon | 0.49 ms (0.00, 0.33, 0.16) | 0.74 ms (0.24, 0.33, 0.16) |
+| NVIDIA GeForce RTX 4080 | night | 0.50 ms (0.00, 0.33, 0.17) | 0.71 ms (0.21, 0.33, 0.17) |
+
+Redrawing all four cascades costs about 0.24 ms on the RTX 4080, inside the 1.0 ms shadow budget even every frame. Walking redraws the 8 m cascade often (its texels are 3 cm), the larger ones rarely.
+
 ## What profiling found
 
 During M1 the first profile of a game scene had one stage far over budget. A tick took 6 to 9 ms while the player was wedged between a wall and a lathed prop, because the character controller is expensive against triangle-mesh colliders. Non-box parts now collide as their convex hulls (SPEC 5.9), and the same squeeze costs under 1 ms.

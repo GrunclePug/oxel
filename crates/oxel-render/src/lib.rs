@@ -10,7 +10,9 @@ pub mod image;
 pub mod look;
 pub mod renderer;
 pub mod shadow;
+pub mod sky;
 pub mod stabilize;
+pub mod sun;
 mod timer;
 
 use std::path::Path;

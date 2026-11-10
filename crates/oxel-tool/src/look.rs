@@ -377,6 +377,7 @@ pub fn chamber(set: Set, demo: &Path, materials: &Path) -> anyhow::Result<(Asset
                 start: 4.0,
                 end: 16.0,
             }),
+            sky: None,
         },
         ..Default::default()
     };
@@ -624,7 +625,7 @@ pub fn distinct_colours(image: &Image) -> usize {
 }
 
 /// Lays `images` (all one size) side by side with 8-pixel white gaps.
-fn row(images: &[Image]) -> Image {
+pub(crate) fn row(images: &[Image]) -> Image {
     let (w, h) = (images[0].width, images[0].height);
     let n = u32::try_from(images.len()).expect("few images");
     let gap = 8;

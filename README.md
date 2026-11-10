@@ -6,7 +6,7 @@ A game engine for 3D pixel-art games, written in Rust on wgpu.
 
 ## Overview
 
-Oxel renders high-quality 3D drawn as pixel art: physically based light on scanned material maps, soft shadows, ambient occlusion and height fog, tone-mapped to full colour at 384x216, under a free perspective camera in first or third person, with pixels that stay attached to the world while the camera turns. Games are Rust crates linked against the engine, and every asset (materials, models, scenes, animations) is a plain text file, apart from material maps and body meshes, which are committed beside the scripts that make them. Every run is deterministic and can be replayed and checked headless, with screenshots and a text dump of the world state. The workspace includes `oxel-demo`, a small walkable gallery that exercises the engine end to end and that the engine's tests run. Games built on Oxel live in their own repositories and depend on its crates.
+Oxel renders high-quality 3D drawn as pixel art: physically based light on scanned material maps, soft shadows, ambient occlusion and height fog, tone-mapped to full colour at 384x216, under a free perspective camera in first or third person, with pixels that stay attached to the world while the camera turns. Games are Rust crates linked against the engine, and every asset (materials, models, scenes, animations) is a plain text file, apart from material maps and body meshes, which are committed beside the scripts that make them. Every run is deterministic and can be replayed and checked headless, with screenshots and a text dump of the world state. The workspace includes `oxel-demo`, a small game with a walkable gallery and an outdoor yard under a moving sun, which exercises the engine end to end and which the engine's tests run. Games built on Oxel live in their own repositories and depend on its crates.
 
 Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the milestone plan.
 
@@ -20,6 +20,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Stable pixels while turning**: an anchored canvas keeps every pixel on its world direction between re-anchors, so turning doesn't make textures crawl.
 * **Surface-stable shading**: point-sampled material maps with whole-level mips, and lighting, shadows and fog evaluated once per texel.
 * **Physically based light**: diffuse and GGX specular from albedo, normal, roughness, metalness and occlusion maps, in HDR with an AgX tone map.
+* **Sun and sky**: a time of day the simulation owns, a sun or moon with soft cascaded shadows a few hundred metres out, a physically based sky with stars at night, aerial perspective, sky light in the shade, and an exposure set by the hour.
 * **Lighting**: coloured point lights with soft shadows and seeded flicker, screen-space ambient occlusion, and height fog that scatters the lights' glow.
 * **Scanned materials**: CC0 scans fetched by a script that records each file's URL, licence and SHA-256, packed into two PNGs per material; flat colours and small text textures for simple props.
 * **First and third person**: one camera rig with a toggle; the third-person boom shortens against walls instead of passing through them.
@@ -69,6 +70,8 @@ oxel-demo play --record session.input.ron
 | `Shift` | Sprint while held; a tap keeps sprinting until you stop or run out of stamina |
 | Mouse | Look |
 | `V` | Switch between first and third person |
+| `T` | Travel between the gallery and the yard outdoors |
+| `H` (held) | Hasten the yard's clock, half a game hour a second |
 | `Escape` | Release the pointer; press again to quit |
 | Click | Capture the pointer again |
 
@@ -88,7 +91,7 @@ oxel-demo headless --script games/demo/tests/scripts/tour.input.ron \
     --shots 120,400 --dumps 720 --out out/tour
 ```
 
-`out/tour` then holds `run.txt` (seed, or `load:` and the save's path for a run started with `--load`; adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint` and `Walk`.
+`out/tour` then holds `run.txt` (seed, or `load:` and the save's path for a run started with `--load`; adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint`, `Walk`, `Travel` (to the yard and back) and `Hasten` (the yard's clock).
 
 Render any asset to a contact sheet: a turntable and the levels of detail for models, the mip chain and a lit cube for textures, a lit sphere and cube for materials, a turntable at rest, the levels of detail and face close-ups for skinned bodies, and a frame strip across one cycle, from the front and the side, for animations of a body's rig:
 
@@ -119,6 +122,12 @@ oxel-demo headless --script games/demo/tests/scripts/tour.input.ron --crawl --ou
 oxel-demo headless --script games/demo/tests/scripts/tour.input.ron --crawl --stabilize off --out out/naive
 oxel crawl --report out/anchored out/naive
 oxel-demo headless --script games/demo/tests/scripts/tour.input.ron --profile --out out/profile
+```
+
+Render the demo's yard at dawn, morning, noon, dusk and night, with its crawl under the noon sun and its frame times ([docs/look.md](docs/look.md)):
+
+```sh
+oxel sky --sheets docs/look --crawl --times --out out/sky
 ```
 
 [docs/performance.md](docs/performance.md) has the development machine's numbers. Compare two images with the golden tests' tolerance, writing the differing pixels in magenta:
@@ -175,7 +184,7 @@ A game keeps its assets under `assets/`, one directory per kind:
 | `texture/` | Character grids of 8, 16 or 32 texels a side, each character a palette colour |
 | `material/` | A map set (`<name>.base.png` with albedo and occlusion, `<name>.surface.png` with normal, roughness and metalness, sources in `SOURCES.txt`), a flat colour, or a text texture, with texel density, transparency and emission |
 | `model/` | Parts built from boxes, cylinders, cones, spheres, lathes, extrusions, wedges and seeded rocks, plus mirror and array operations, with a material per face and levels of detail |
-| `scene/` | One chunk of a level: brushes (level geometry that also collides), placed models, lights with flicker, fog, ambient light and the spawn point |
+| `scene/` | One chunk of a level: brushes (level geometry that also collides), placed models, lights with flicker, fog, ambient light, an open sky with its time of day, and the spawn point |
 | `body/` | A skinned body: a `.glb` with three detail levels and their rig, its material map and levels of detail; the rig becomes `skeleton/<name>` |
 
 Names starting with `preview_` are reserved for the preview tool's helper assets. The game's build script validates every file and generates typed IDs (`assets::model::LAMP_POST`), so a missing or misspelled asset fails the build with a `file:line:column` error. [SPEC.md](SPEC.md) section 9 documents each format, and `games/demo/assets` has examples.

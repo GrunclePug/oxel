@@ -1,6 +1,6 @@
 //! `oxel`: developer tool for the Oxel engine.
 
-use oxel_tool::{anims, crawl_cmd, diff, look, preview};
+use oxel_tool::{anims, crawl_cmd, diff, look, preview, sky};
 
 use std::process::ExitCode;
 
@@ -28,6 +28,8 @@ enum Command {
     Look(look::LookArgs),
     /// Turn the fetched scanned materials into the look prototype's maps.
     LookMaps(look::MapsArgs),
+    /// Render the demo's yard through the day, with crawl and cost (docs/look.md).
+    Sky(sky::SkyArgs),
 }
 
 fn main() -> ExitCode {
@@ -40,6 +42,7 @@ fn main() -> ExitCode {
         Command::Diff(args) => diff::run(args),
         Command::Look(args) => look::run(args),
         Command::LookMaps(args) => look::run_maps(args),
+        Command::Sky(args) => sky::run(args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

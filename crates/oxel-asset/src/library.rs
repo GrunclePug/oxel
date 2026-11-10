@@ -122,6 +122,8 @@ pub struct SceneData {
     pub ambient: [f32; 3],
     /// Height fog.
     pub fog: Option<FogData>,
+    /// An open sky, if the scene is outdoors.
+    pub sky: Option<SkyData>,
     /// Where the player starts; scale is always 1.
     pub spawn: Transform,
     /// The brushes as one model, if there are any. Its colliders are the level's.
@@ -141,6 +143,25 @@ pub struct FogData {
     pub start: f32,
     /// How far past `start` it hides about 95% at the floor.
     pub end: f32,
+}
+
+/// An open sky, checked: angles in degrees, hour in 0..24.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkyData {
+    /// Local solar time the scene opens at, in hours.
+    pub hour: f64,
+    /// Real minutes per game day; 0 stops the clock.
+    pub day_minutes: f64,
+    /// Latitude in degrees.
+    pub latitude: f64,
+    /// The sun's declination in degrees.
+    pub declination: f64,
+    /// Yaw of north from -Z, in degrees.
+    pub north: f64,
+    /// Aerosol amount: 1 is a clear day.
+    pub haze: f32,
+    /// The sun's light above the atmosphere, in linear units.
+    pub illuminance: f32,
 }
 
 /// A model placed in a scene.
@@ -1063,6 +1084,34 @@ impl Library {
                     end: f.end,
                 })
             });
+            let sky = env.sky.as_ref().and_then(|s| {
+                let ok = (0.0..24.0).contains(&s.hour)
+                    && (0.0..=1e4).contains(&s.day_minutes)
+                    && (-90.0..=90.0).contains(&s.latitude)
+                    && (-23.5..=23.5).contains(&s.declination)
+                    && (-360.0..=360.0).contains(&s.north)
+                    && (0.0..=10.0).contains(&s.haze)
+                    && s.illuminance > 0.0
+                    && s.illuminance <= 1e3;
+                if !ok {
+                    r.at(
+                        file,
+                        "sky:",
+                        "sky needs 0 <= hour < 24, 0 <= day_minutes <= 10000, |latitude| <= 90, \
+                         |declination| <= 23.5, |north| <= 360, 0 <= haze <= 10, \
+                         0 < illuminance <= 1000",
+                    );
+                }
+                ok.then_some(SkyData {
+                    hour: s.hour,
+                    day_minutes: s.day_minutes,
+                    latitude: s.latitude,
+                    declination: s.declination,
+                    north: s.north,
+                    haze: s.haze,
+                    illuminance: s.illuminance,
+                })
+            });
             let spawn = scene.spawn;
             if !placement_ok(&spawn) || spawn.scale != [1.0; 3] {
                 r.at(
@@ -1212,6 +1261,7 @@ impl Library {
                 chunk: scene.chunk,
                 ambient: ambient.expect("checked above"),
                 fog,
+                sky,
                 spawn,
                 brushes,
                 props,
@@ -1571,6 +1621,28 @@ mod tests {
 )"##;
 
     #[test]
+    fn builds_scene_sky() {
+        let text = SCENE.replace(
+            "// Smooth light: no bands.",
+            "sky: Some((hour: 6.5, day_minutes: 24.0, declination: -10.0, haze: 2.0)),",
+        );
+        let set = AssetSet::build(&sources(&[("scene/hall.ron", &text)]))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(
+            set.scenes[0].sky,
+            Some(SkyData {
+                hour: 6.5,
+                day_minutes: 24.0,
+                latitude: 45.0,
+                declination: -10.0,
+                north: 0.0,
+                haze: 2.0,
+                illuminance: 8.0,
+            })
+        );
+    }
+
+    #[test]
     fn builds_scenes() {
         let set = AssetSet::build(&sources(&[("scene/hall.ron", SCENE)]))
             .unwrap_or_else(|e| panic!("{e}"));
@@ -1585,6 +1657,7 @@ mod tests {
         );
         let fog = scene.fog.expect("fog");
         assert_eq!((fog.color, fog.start, fog.end), ([1.0; 3], 4.0, 20.0));
+        assert_eq!(scene.sky, None);
         assert_eq!(scene.spawn.rot, [180.0, 0.0, 0.0]);
         // The brushes are a model after the file's models.
         assert_eq!(scene.brushes, Some(ModelId(1)));
@@ -1723,6 +1796,17 @@ mod tests {
             (
                 SCENE.replace("start: 4.0", "start: 30.0"),
                 "scene/hall.ron:6:9: fog needs",
+            ),
+            (
+                SCENE.replace("// Smooth light: no bands.", "sky: Some((hour: 24.0)),"),
+                "scene/hall.ron:7:9: sky needs",
+            ),
+            (
+                SCENE.replace(
+                    "// Smooth light: no bands.",
+                    "sky: Some((hour: 6.0, latitude: 95.0)),",
+                ),
+                "scene/hall.ron:7:9: sky needs",
             ),
             (
                 SCENE.replace(

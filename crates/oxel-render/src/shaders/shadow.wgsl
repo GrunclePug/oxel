@@ -14,6 +14,16 @@ struct Face {
     clip_from_light: mat4x4<f32>,
     // xyz: the light's camera-relative position.
     light_rel: vec4<f32>,
+    // xyz: the way a sun's light travels; w: 1 for a sun cascade.
+    dir: vec4<f32>,
+}
+
+// What a layer stores: distance from a point light, or depth along a sun's light.
+fn stored(from_light: vec3<f32>) -> f32 {
+    if face.dir.w > 0.0 {
+        return dot(from_light, face.dir.xyz);
+    }
+    return length(from_light);
 }
 
 // Matches `InstanceData` in world.wgsl.
@@ -83,12 +93,12 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             discard;
         }
     }
-    return vec4<f32>(length(in.from_light), 0.0, 0.0, 0.0);
+    return vec4<f32>(stored(in.from_light), 0.0, 0.0, 0.0);
 }
 
 // Casters with no texture (bodies): never cut out, so the stage has no
 // discard and a rasterizer may test depth before running it.
 @fragment
 fn fs_solid(in: VertexOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(length(in.from_light), 0.0, 0.0, 0.0);
+    return vec4<f32>(stored(in.from_light), 0.0, 0.0, 0.0);
 }

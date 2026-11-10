@@ -478,6 +478,47 @@ pub struct SceneEnvironment {
     /// Height fog.
     #[serde(default)]
     pub fog: Option<SceneFog>,
+    /// An open sky with a sun, moon and clock; none indoors.
+    #[serde(default)]
+    pub sky: Option<SceneSky>,
+}
+
+/// An open sky: where the sun is, when, and how bright.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SceneSky {
+    /// Local solar time the scene opens at, in hours (0 to 24).
+    pub hour: f64,
+    /// Real minutes per game day; 0 stops the clock.
+    #[serde(default)]
+    pub day_minutes: f64,
+    /// Latitude in degrees (-90 to 90).
+    #[serde(default = "default_latitude")]
+    pub latitude: f64,
+    /// The sun's declination in degrees (-23.44 to 23.44): the season.
+    #[serde(default)]
+    pub declination: f64,
+    /// Yaw of north from -Z, in degrees.
+    #[serde(default)]
+    pub north: f64,
+    /// Aerosol amount: 1 is a clear day.
+    #[serde(default = "default_haze")]
+    pub haze: f32,
+    /// The sun's light above the atmosphere, in the renderer's linear units.
+    #[serde(default = "default_illuminance")]
+    pub illuminance: f32,
+}
+
+fn default_latitude() -> f64 {
+    45.0
+}
+
+fn default_haze() -> f32 {
+    1.0
+}
+
+fn default_illuminance() -> f32 {
+    8.0
 }
 
 /// Height fog: thickest at the floor, thinning upward.

@@ -32,6 +32,20 @@ struct Comp {
     fog3: vec4<f32>,
     // x: lights, y: fog on.
     counts: vec4<u32>,
+    // x: sky on, y: night (stars), z: aerial perspective scale.
+    sky: vec4<f32>,
+    // xyz: toward the sun; w: cosine of the disc's radius.
+    sun: vec4<f32>,
+    // rgb: the sun disc's radiance.
+    sun_color: vec4<f32>,
+    // xyz: toward the moon; w: cosine of the disc's radius.
+    moon: vec4<f32>,
+    // rgb: the moon disc's radiance.
+    moon_color: vec4<f32>,
+    // xyz: the celestial pole; w: the stars' turn in radians.
+    pole: vec4<f32>,
+    // rgb: the air's extinction per metre.
+    extinction: vec4<f32>,
     lights: array<Light, 8>,
 }
 
@@ -41,6 +55,119 @@ struct Comp {
 @group(0) @binding(3) var normal_tex: texture_2d<f32>;
 @group(0) @binding(4) var dist_tex: texture_2d<f32>;
 @group(0) @binding(5) var mask_tex: texture_2d<u32>;
+@group(0) @binding(6) var sky_view: texture_2d<f32>;
+
+// Match VIEW_W and VIEW_H in sky.rs.
+const SKY_W: i32 = 64;
+const SKY_H: i32 = 32;
+const PI: f32 = 3.14159265;
+// Star cells across each face of a cube about the eye.
+const STAR_CELLS: f32 = 16.0;
+
+fn sky_texel(x: i32, y: i32) -> vec3<f32> {
+    let col = ((x % SKY_W) + SKY_W) % SKY_W;
+    let row = clamp(y, 0, SKY_H - 1);
+    return textureLoad(sky_view, vec2<i32>(col, row), 0).rgb;
+}
+
+// The sky's radiance toward `d`, bilinear in the sky-view table, wrapping in
+// azimuth. Matches `view_uv` and `sample_view` in sky.rs.
+fn sky_radiance(d: vec3<f32>) -> vec3<f32> {
+    let az = atan2(d.x, -d.z);
+    let el = asin(clamp(d.y, -1.0, 1.0));
+    let u = az / (2.0 * PI) + 0.5;
+    let s = sqrt(abs(el) / (PI / 2.0));
+    let v = 0.5 + 0.5 * select(s, -s, el < 0.0);
+    let fx = u * f32(SKY_W) - 0.5;
+    let fy = clamp(v * f32(SKY_H) - 0.5, 0.0, f32(SKY_H - 1));
+    let x0 = floor(fx);
+    let y0 = floor(fy);
+    let t = vec2<f32>(fx - x0, fy - y0);
+    let xi = i32(x0);
+    let yi = i32(y0);
+    let a = mix(sky_texel(xi, yi), sky_texel(xi + 1, yi), t.x);
+    let b = mix(sky_texel(xi, yi + 1), sky_texel(xi + 1, yi + 1), t.x);
+    return mix(a, b, t.y);
+}
+
+fn hash(p: vec3<u32>) -> u32 {
+    var h = p.x * 0x8da6b343u ^ p.y * 0xd8163841u ^ p.z * 0xcb1ab31fu;
+    h ^= h >> 16u;
+    h *= 0x7feb352du;
+    h ^= h >> 15u;
+    h *= 0x846ca68bu;
+    h ^= h >> 16u;
+    return h;
+}
+
+fn unit(h: u32) -> f32 {
+    return f32(h & 0xffffu) / 65535.0;
+}
+
+// The stars toward `d`, fixed to the sky turning about the pole: at most one
+// in each cell of a cube about the eye, a disc of about a canvas pixel.
+fn stars(d: vec3<f32>) -> vec3<f32> {
+    // Turn back by the sky's turn about the pole (Rodrigues).
+    let k = comp.pole.xyz;
+    let a = -comp.pole.w;
+    let s = d * cos(a) + cross(k, d) * sin(a) + k * dot(k, d) * (1.0 - cos(a));
+    let m = abs(s);
+    var face = 0u;
+    var uv = vec2<f32>(0.0);
+    if m.x >= m.y && m.x >= m.z {
+        face = select(1u, 0u, s.x > 0.0);
+        uv = s.yz / m.x;
+    } else if m.y >= m.z {
+        face = select(3u, 2u, s.y > 0.0);
+        uv = s.xz / m.y;
+    } else {
+        face = select(5u, 4u, s.z > 0.0);
+        uv = s.xy / m.z;
+    }
+    let cell = floor((uv * 0.5 + 0.5) * STAR_CELLS);
+    let id = vec3<u32>(vec2<u32>(cell), face);
+    let h = hash(id);
+    if unit(h) > 0.35 {
+        return vec3<f32>(0.0);
+    }
+    // The star's place in its cell, back on the cube's face.
+    let at = (cell + vec2<f32>(unit(h >> 8u), unit(hash(id + 7u))) * 0.8 + 0.1) / STAR_CELLS * 2.0 - 1.0;
+    var star = vec3<f32>(0.0);
+    let side = select(-1.0, 1.0, face % 2u == 0u);
+    if face < 2u {
+        star = vec3<f32>(side, at.x, at.y);
+    } else if face < 4u {
+        star = vec3<f32>(at.x, side, at.y);
+    } else {
+        star = vec3<f32>(at.x, at.y, side);
+    }
+    // A disc of 0.75 canvas pixels always covers a pixel's centre.
+    let radius = 0.75 / comp.proj.z;
+    if dot(normalize(star), s) < cos(radius) {
+        return vec3<f32>(0.0);
+    }
+    let b = unit(hash(id + 13u));
+    let tint = mix(vec3<f32>(0.75, 0.85, 1.0), vec3<f32>(1.0, 0.9, 0.75), unit(h >> 20u));
+    return tint * (0.004 + 0.04 * b * b * b) * comp.sky.y;
+}
+
+// What the open sky shows toward `d`: the atmosphere, the sun's and moon's
+// discs above the horizon, and the stars at night.
+fn open_sky(d: vec3<f32>) -> vec3<f32> {
+    var c = sky_radiance(d);
+    if d.y > 0.0 {
+        if dot(d, comp.sun.xyz) > comp.sun.w {
+            c += comp.sun_color.rgb;
+        }
+        if dot(d, comp.moon.xyz) > comp.moon.w {
+            c += comp.moon_color.rgb;
+        }
+        if comp.sky.y > 0.0 {
+            c += stars(d);
+        }
+    }
+    return c;
+}
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -178,15 +305,27 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     if dist > 0.0 && comp.fog2.w > 0.0 && !viewmodel {
         ao = ssao(pix, dir * dist, nd.xyz, dist);
     }
-    let hdr = lit + ambient * ao;
+    var hdr = lit + ambient * ao;
+    let open = comp.sky.x > 0.0;
+    if open && dist <= 0.0 {
+        hdr = open_sky(dir);
+    }
     var out: Out;
     out.prefog = vec4<f32>(display(hdr), 1.0);
     var fogged = hdr;
+    if open && dist > 0.0 && !viewmodel {
+        // Aerial perspective: the air between fades what's far into the
+        // sky's colour near the horizon, by its optical depth.
+        let e = comp.extinction.rgb * nd.w * comp.sky.z;
+        let transmit = exp(-e);
+        let horizon = normalize(vec3<f32>(dir.x, max(dir.y, 0.02), dir.z));
+        fogged = fogged * transmit + sky_radiance(horizon) * (vec3<f32>(1.0) - transmit);
+    }
     if comp.counts.y != 0u {
         // The shaded point's own distance, constant across its texel.
         let t = select(SKY_DISTANCE, nd.w, dist > 0.0);
         let transmit = exp(-optical_depth(dir, t));
-        fogged = hdr * transmit + comp.fog.rgb * (1.0 - transmit) + in_scatter(dir, t);
+        fogged = fogged * transmit + comp.fog.rgb * (1.0 - transmit) + in_scatter(dir, t);
     }
     out.color = vec4<f32>(display(fogged), 1.0);
     return out;

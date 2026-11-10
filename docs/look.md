@@ -191,6 +191,32 @@ the yaw-slow crawl run; on the RTX 4080 from `oxel look --adapter auto --times`.
 
 The look costs about 2.5x today's path on lavapipe and is negligible on a real GPU at this resolution.
 
+## Sun and sky (WP-0026)
+
+Outdoors a scene names an open sky (SPEC 9.7), the simulation keeps the hour (SPEC 5.7), and the renderer draws a sun or moon with cascaded soft shadows, a physically based sky, aerial perspective and sky light (SPEC 7.5, 7.6, 7.8). The demo's yard (`games/demo/assets/scene/meadow.ron`, press `T` in the demo; `H` hastens the clock) is a paved square 160 m across with a ruined colonnade, crates, a barrel, boulders and a lamp post. `oxel sky` renders it through the day:
+
+```
+target/release/oxel sky --adapter software --sheets docs/look --crawl --times --out target/sky
+```
+
+![The yard at dawn, morning, noon, dusk and night, from two views](look/sky.png)
+
+Columns, left to right: dawn (5.8 h, sun 5 degrees up), morning (8 h, 28 degrees), noon (12.5 h, 54 degrees), dusk (18.2 h, 5 degrees), night (23 h, sun 33 degrees down). The yard's latitude is 45 degrees and the sun's declination 10.
+
+* **Noon** has a deep blue zenith paling to a hazy white-blue horizon; shadows are short and dark under the columns, and the stone reads at its own colour.
+* **Dawn and dusk** have a warm, low sun: the sky is orange at the horizon under a pale blue top, the paving is lit gold, and the columns throw shadows tens of metres long across the square (the low view at dawn looks into the sun, whose disc sits above the horizon). The far ground fades into the horizon's colour by aerial perspective.
+* **Night** is dark blue: a navy sky with stars, the ground and columns lit cold blue-grey by the full moon, whose cascaded shadows still fall from the columns and the woman, and the lamp post's warm pool by the crates. Every shape reads.
+
+**Choices.**
+
+* **Exposure from the hour.** Day and night differ by orders of magnitude at the ground. Outdoors the exposure is `(2 / E)^0.75` of the horizontal illuminance `E` from the key light and sky, clamped to 0.05 to 40, and replaces the game's `Look.exposure` (the demo's 6 is for its indoor lamps, which are given at a sixth of their strength). The power below 1 keeps night darker than day. It never reads the last frame.
+* **A bright moon.** The moon lights at 0.004 of the sun, about 1600 times nature's, tinted blue, so night is a dark blue scene rather than black.
+* **Aerial perspective at 12 times the physical air** (`Look.aerial`): at the physical rate a few hundred metres barely fade; at 12 the yard's far edge and the horizon fade into the sky's colour.
+* **The sky steps once a game minute.** `Sky::at` rounds the hour to the nearest game minute, and the renderer rebuilds the drawn sky (its tables, the sun direction and so the cascades) only when the snapshot's sky changes, so the picture depends on the snapshot alone (a loaded save draws the same sky) and shadows step a whole minute at a time instead of creeping a little every frame. At the yard's 24-minute day that is once a real second, a step of a quarter degree.
+* **Sky light** is the sky's irradiance as order-2 spherical harmonics, plus its radiance in the mirror direction for specular, both through the AO map and SSAO. It fills the shade blue and leaves `ambient` a trace.
+
+Indoor scenes (no sky) render as before: the gallery's goldens and the look tests' images are unchanged.
+
 ## Determinism
 
 `make look` renders every view twice, in separate processes, and compares the PNGs byte for byte.

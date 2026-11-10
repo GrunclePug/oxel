@@ -12,6 +12,8 @@ use bytemuck::{Pod, Zeroable};
 use oxel_core::EntityKey;
 use oxel_core::glam::{Mat4, Vec3, Vec4};
 
+use crate::sun::{CASCADES, SUN_SIZE};
+
 /// Lights that can cast shadows at once; further shadowed lights light without them.
 pub const MAX_SHADOWS: usize = 4;
 /// How much nearer (in metres) another shadowed light must be to take a slot
@@ -130,7 +132,10 @@ pub fn face_views() -> [Mat4; 6] {
 struct GpuFace {
     clip_from_light: [[f32; 4]; 4],
     light_rel: [f32; 4],
-    pad: [[f32; 4]; 11],
+    /// xyz: the way a directional light travels; w: 1 for a sun cascade, which
+    /// stores depth along it instead of distance from a point.
+    dir: [f32; 4],
+    pad: [[f32; 4]; 10],
 }
 
 /// The most parts a caster is cut into: a body's slices (SPEC 7.5).
@@ -196,8 +201,13 @@ impl Caster {
     /// The index ranges face `face` draws: the parts reaching into it, with
     /// neighbouring ranges joined.
     pub fn ranges(&self, face: usize) -> Vec<std::ops::Range<u32>> {
+        self.ranges_by(|p| p.touches(face))
+    }
+
+    /// The index ranges of the parts `keep` accepts, with neighbouring ranges joined.
+    pub fn ranges_by(&self, keep: impl Fn(&Part) -> bool) -> Vec<std::ops::Range<u32>> {
         let mut out: Vec<std::ops::Range<u32>> = Vec::new();
-        for p in self.parts.iter().filter(|p| p.touches(face)) {
+        for p in self.parts.iter().filter(|p| p.index_count > 0 && keep(p)) {
             let range = p.first_index..p.first_index + p.index_count;
             match out.last_mut() {
                 Some(last) if last.end == range.start => last.end = range.end,
@@ -212,6 +222,26 @@ impl Part {
     fn touches(&self, face: usize) -> bool {
         self.index_count > 0 && touches_face(face, self.sphere.truncate(), self.sphere.w)
     }
+}
+
+/// One sun cascade this frame.
+pub struct SunCascade {
+    /// The cascade's centre relative to the camera.
+    pub origin_rel: Vec3,
+    /// Projects a position relative to the centre (see [`crate::sun::Cascade::clip_from_light`]).
+    pub clip_from_light: Mat4,
+    /// The way the light travels.
+    pub dir: Vec3,
+    /// Its light frame and cascade, to cull caster parts.
+    pub basis: crate::sun::Basis,
+    /// See `basis`.
+    pub cascade: crate::sun::Cascade,
+    /// Identifies the light, the cascade and its casters: it is redrawn when this changes.
+    pub signature: u64,
+    /// Static-mesh casters reaching into it; part spheres relative to the centre.
+    pub casters: Vec<Caster>,
+    /// Skinned casters reaching into it.
+    pub skinned: Vec<Caster>,
 }
 
 /// One shadowed light for this frame.
@@ -251,7 +281,13 @@ pub fn touches_face(face: usize, center: Vec3, radius: f32) -> bool {
 pub fn shadow_level<M: Copy>(lods: &[(f32, Option<M>)], radius: f32, dist: f32) -> Option<M> {
     // A face's focal length in pixels: 90 degrees across SHADOW_SIZE.
     let focal = SHADOW_SIZE as f32 / 2.0;
-    let size = 2.0 * radius * focal / dist.max(NEAR);
+    level_for_size(lods, 2.0 * radius * focal / dist.max(NEAR))
+}
+
+/// The detail level a caster `size` texels across is drawn at in a shadow
+/// map: the level its LOD list picks, falling back to the next finer level
+/// that has a mesh.
+pub fn level_for_size<M: Copy>(lods: &[(f32, Option<M>)], size: f32) -> Option<M> {
     let target = lods
         .iter()
         .rposition(|&(below, _)| size < below)
@@ -282,6 +318,11 @@ pub struct ShadowGroups {
 /// The shadow map textures and the pass that fills them.
 pub struct ShadowMaps {
     view: wgpu::TextureView,
+    sun_view: wgpu::TextureView,
+    sun_layers: Vec<wgpu::TextureView>,
+    sun_depth: wgpu::TextureView,
+    /// Each cascade's signature when it was last drawn.
+    sun_signatures: [Option<u64>; CASCADES],
     face_views: Vec<wgpu::TextureView>,
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
@@ -343,6 +384,12 @@ impl ShadowMaps {
                 view_formats: &[],
             })
             .create_view(&Default::default());
+        let (sun_view, sun_layers, sun_depth) = layers_and_depth(
+            device,
+            "sun cascades",
+            SUN_SIZE,
+            u32::try_from(CASCADES).expect("4 cascades"),
+        );
         let entries = [
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -402,7 +449,7 @@ impl ShadowMaps {
         });
         let faces = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shadow faces"),
-            size: FACE_STRIDE * u64::from(layers),
+            size: FACE_STRIDE * (u64::from(layers) + CASCADES as u64),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -446,6 +493,10 @@ impl ShadowMaps {
         );
         Self {
             view,
+            sun_view,
+            sun_layers,
+            sun_depth,
+            sun_signatures: [None; CASCADES],
             face_views,
             depth,
             pipeline,
@@ -460,6 +511,123 @@ impl ShadowMaps {
     /// The array view the world shader samples.
     pub fn view(&self) -> &wgpu::TextureView {
         &self.view
+    }
+
+    /// The sun cascades' array view the world shader samples.
+    pub fn sun_view(&self) -> &wgpu::TextureView {
+        &self.sun_view
+    }
+
+    /// Redraws every sun cascade whose signature changed: the light's and
+    /// cascade's, with those of the casters reaching into it. Returns how
+    /// many were redrawn.
+    pub fn render_cascades(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        cascades: &[SunCascade],
+        groups: &ShadowGroups,
+        mesh: MeshBuffers<'_>,
+        skin_mesh: MeshBuffers<'_>,
+    ) -> usize {
+        let mut redrawn = 0;
+        for (i, c) in cascades.iter().enumerate().take(CASCADES) {
+            let mut sig = Signature::default();
+            sig.add(c.signature);
+            for k in &c.casters {
+                sig.add(k.signature);
+            }
+            sig.add(u64::MAX);
+            for k in &c.skinned {
+                sig.add(k.signature);
+            }
+            if self.sun_signatures[i] == Some(sig.value()) {
+                continue;
+            }
+            self.sun_signatures[i] = Some(sig.value());
+            redrawn += 1;
+            let face = GpuFace {
+                clip_from_light: c.clip_from_light.to_cols_array_2d(),
+                light_rel: c.origin_rel.extend(0.0).to_array(),
+                dir: c.dir.extend(1.0).to_array(),
+                pad: [[0.0; 4]; 10],
+            };
+            let layer = MAX_SHADOWS * 6 + i;
+            let offset = FACE_STRIDE * u64::try_from(layer).expect("small");
+            queue.write_buffer(&self.faces, offset, bytemuck::bytes_of(&face));
+            let keep = |p: &Part| crate::sun::part_reaches(&c.basis, &c.cascade, p.sphere);
+            let draws = |list: &[Caster]| -> Vec<LayerDraw> {
+                list.iter()
+                    .map(|k| (k.instance, k.base_vertex, k.ranges_by(keep)))
+                    .collect()
+            };
+            self.draw_layer(
+                encoder,
+                (&self.sun_layers[i], &self.sun_depth),
+                u32::try_from(offset).expect("offsets are small"),
+                groups,
+                (mesh, &draws(&c.casters)),
+                (skin_mesh, &draws(&c.skinned)),
+            );
+        }
+        redrawn
+    }
+
+    /// Clears a layer and draws the given casters' index ranges into it.
+    fn draw_layer(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        (color, depth): (&wgpu::TextureView, &wgpu::TextureView),
+        dynamic: u32,
+        groups: &ShadowGroups,
+        plain: (MeshBuffers<'_>, &[LayerDraw]),
+        skinned: (MeshBuffers<'_>, &[LayerDraw]),
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadow layer"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: FAR,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        for (pipeline, group, ((vertices, indices), list)) in [
+            (&self.pipeline, &groups.plain, plain),
+            (&self.skin_pipeline, &groups.skinned, skinned),
+        ] {
+            if list.is_empty() {
+                continue;
+            }
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[dynamic]);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            for (instance, base, ranges) in list {
+                for range in ranges {
+                    pass.draw_indexed(range.clone(), *base, *instance..*instance + 1);
+                }
+            }
+        }
     }
 
     /// The pass's bind groups over the frame's instance buffer, the joint
@@ -567,7 +735,8 @@ impl ShadowMaps {
                 let face = GpuFace {
                     clip_from_light: (proj * *view).to_cols_array_2d(),
                     light_rel: light.light_rel.extend(0.0).to_array(),
-                    pad: [[0.0; 4]; 11],
+                    dir: [0.0; 4],
+                    pad: [[0.0; 4]; 10],
                 };
                 let offset = FACE_STRIDE * u64::try_from(layer).expect("small");
                 queue.write_buffer(&self.faces, offset, bytemuck::bytes_of(&face));
@@ -626,6 +795,68 @@ impl ShadowMaps {
         }
         (lights_redrawn, faces_redrawn)
     }
+}
+
+/// A mesh's (vertex, index) buffers.
+pub type MeshBuffers<'a> = (&'a wgpu::Buffer, &'a wgpu::Buffer);
+
+/// One caster's draws into a layer: (instance, base vertex, index ranges).
+type LayerDraw = (u32, i32, Vec<std::ops::Range<u32>>);
+
+/// A layered R32Float texture of `size` square with its array view, its
+/// layer views and a depth target for drawing one layer.
+fn layers_and_depth(
+    device: &wgpu::Device,
+    label: &str,
+    size: u32,
+    layers: u32,
+) -> (wgpu::TextureView, Vec<wgpu::TextureView>, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let layer_views = (0..layers)
+        .map(|layer| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                label: Some(label),
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        })
+        .collect();
+    let depth = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    (view, layer_views, depth)
 }
 
 /// The shadow pipeline over `source`, its vertex stage `entry` reading

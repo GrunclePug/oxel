@@ -57,6 +57,7 @@ fn env(fog: Option<Fog>) -> Environment {
     Environment {
         ambient: [0.3, 0.3, 0.3],
         fog,
+        sky: None,
     }
 }
 
@@ -139,6 +140,7 @@ fn emissive_surfaces_ignore_lighting() {
         let env = Environment {
             ambient: [ambient; 3],
             fog: None,
+            sky: None,
         };
         render(&assets, 2.0, env).0.get(MID.0, MID.1)
     };

@@ -49,14 +49,28 @@ struct Frame {
     settings: vec4<u32>,
     faces: array<mat4x4<f32>, 6>,
     lights: array<Light, 8>,
+    // xyz: toward the key light (sun or moon); w: 1 outdoors.
+    sun_dir: vec4<f32>,
+    // rgb: the key light at the ground; w: 1 when it casts shadows here.
+    sun_color: vec4<f32>,
+    // The cascades' light frame: across, up and along the light.
+    sun_right: vec4<f32>,
+    sun_up: vec4<f32>,
+    sun_along: vec4<f32>,
+    // xyz: camera-relative centre; w: half-width (m).
+    cascades: array<vec4<f32>, 4>,
+    // x: tangent of the sun's angular radius.
+    sun_params: vec4<f32>,
 }
 
 // Matches `GpuShade` in look.rs.
 struct Shade {
     sky: vec4<f32>,
     ground: vec4<f32>,
-    // x: bounce, y: emissive radiance, z: light size (m).
+    // x: bounce, y: emissive radiance, z: light size (m), w: sky light on.
     params: vec4<f32>,
+    // The sky's irradiance as order-2 spherical harmonics (sky.rs).
+    sh: array<vec4<f32>, 9>,
 }
 
 // Matches `GpuInstance` in renderer.rs.
@@ -74,6 +88,14 @@ struct InstanceData {
 @group(0) @binding(6) var base_maps: texture_2d_array<f32>;
 @group(0) @binding(7) var surface_maps: texture_2d_array<f32>;
 @group(0) @binding(8) var<uniform> shade: Shade;
+@group(0) @binding(9) var sky_view: texture_2d<f32>;
+@group(0) @binding(10) var sun_maps: texture_2d_array<f32>;
+
+// Match VIEW_W and VIEW_H in sky.rs, and SUN_SIZE and CASCADES in sun.rs.
+const SKY_W: i32 = 64;
+const SKY_H: i32 = 32;
+const SUN_SIZE: f32 = 512.0;
+const CASCADES: u32 = 4u;
 
 struct VertexIn {
     @location(0) pos: vec3<f32>,
@@ -222,6 +244,126 @@ fn soft_shadow(slot: u32, light: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> f32 {
         }
     }
     return lit / f32(SHADOW_TAPS);
+}
+
+// The distance along the light stored in cascade `c` (half-width `r`) at
+// light-frame position `xy` about its centre.
+fn sun_stored(c: u32, xy: vec2<f32>, r: f32) -> f32 {
+    let uv = vec2<f32>(xy.x / (2.0 * r) + 0.5, 0.5 - xy.y / (2.0 * r));
+    let texel = clamp(vec2<i32>(floor(uv * SUN_SIZE)), vec2<i32>(0), vec2<i32>(i32(SUN_SIZE) - 1));
+    return textureLoad(sun_maps, texel, i32(c), 0).r;
+}
+
+// The fraction of the sun that reaches `p` (geometric normal `n`): the first
+// cascade holding it, a blocker search sizing the penumbra from the sun's
+// angular radius (PCSS), then a filter of fixed taps over the receiver's
+// plane, all in the cascade's texel-fixed frame.
+fn sun_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    let right = frame.sun_right.xyz;
+    let up = frame.sun_up.xyz;
+    let along = frame.sun_along.xyz;
+    var c = CASCADES;
+    var q = vec3<f32>(0.0);
+    var r = 1.0;
+    for (var i = 0u; i < CASCADES; i++) {
+        let k = frame.cascades[i];
+        let d = p - k.xyz;
+        let lq = vec3<f32>(dot(d, right), dot(d, up), dot(d, along));
+        // A margin for the filter's reach, so its taps stay inside; and only
+        // receivers no deeper along the light than the cascade's casters reach
+        // (a low sun's square stretches far down-sun on the ground).
+        if max(abs(lq.x), abs(lq.y)) < k.w * 0.92 && lq.z < k.w * 0.92 {
+            c = i;
+            q = lq;
+            r = k.w;
+            break;
+        }
+    }
+    if c == CASCADES {
+        return 1.0;
+    }
+    let texel = 2.0 * r / SUN_SIZE;
+    let nl = vec3<f32>(dot(n, right), dot(n, up), dot(n, along));
+    let facing = max(-nl.z, 0.15);
+    let bias = texel * 1.5 / facing + 0.02;
+    // How the receiver's plane recedes along the light per metre across it.
+    var slope = vec2<f32>(0.0);
+    if -nl.z > 0.05 {
+        slope = clamp(-nl.xy / nl.z, vec2<f32>(-8.0), vec2<f32>(8.0));
+    }
+    let tan_r = frame.sun_params.x;
+    // Blockers up to about 30 m above the receiver widen the search.
+    let search = clamp(tan_r * 30.0, texel * 1.5, texel * 12.0);
+    var blockers = 0.0;
+    var blocker_sum = 0.0;
+    for (var i = 0u; i < BLOCKER_TAPS; i++) {
+        let o = vogel(2u * i, SHADOW_TAPS) * search;
+        let s = sun_stored(c, q.xy + o, r);
+        if s + bias < q.z + dot(slope, o) {
+            blockers += 1.0;
+            blocker_sum += s;
+        }
+    }
+    if blockers == 0.0 {
+        return 1.0;
+    }
+    let blocker = blocker_sum / blockers;
+    let radius = clamp(tan_r * (q.z - blocker), texel, search);
+    var lit = 0.0;
+    var first = 0u;
+    var step = 1u;
+    if radius == search {
+        lit = f32(BLOCKER_TAPS) - blockers;
+        first = 1u;
+        step = 2u;
+    }
+    for (var i = first; i < SHADOW_TAPS; i += step) {
+        let o = vogel(i, SHADOW_TAPS) * radius;
+        if q.z + dot(slope, o) <= sun_stored(c, q.xy + o, r) + bias {
+            lit += 1.0;
+        }
+    }
+    return lit / f32(SHADOW_TAPS);
+}
+
+fn sky_texel(x: i32, y: i32) -> vec3<f32> {
+    let col = ((x % SKY_W) + SKY_W) % SKY_W;
+    let row = clamp(y, 0, SKY_H - 1);
+    return textureLoad(sky_view, vec2<i32>(col, row), 0).rgb;
+}
+
+// The sky's radiance toward `d`, bilinear in the sky-view table, wrapping in
+// azimuth. Matches `view_uv` and `sample_view` in sky.rs.
+fn sky_radiance(d: vec3<f32>) -> vec3<f32> {
+    let az = atan2(d.x, -d.z);
+    let el = asin(clamp(d.y, -1.0, 1.0));
+    let u = az / (2.0 * PI) + 0.5;
+    let s = sqrt(abs(el) / (PI / 2.0));
+    let v = 0.5 + 0.5 * select(s, -s, el < 0.0);
+    let fx = u * f32(SKY_W) - 0.5;
+    let fy = clamp(v * f32(SKY_H) - 0.5, 0.0, f32(SKY_H - 1));
+    let x0 = floor(fx);
+    let y0 = floor(fy);
+    let t = vec2<f32>(fx - x0, fy - y0);
+    let xi = i32(x0);
+    let yi = i32(y0);
+    let a = mix(sky_texel(xi, yi), sky_texel(xi + 1, yi), t.x);
+    let b = mix(sky_texel(xi, yi + 1), sky_texel(xi + 1, yi + 1), t.x);
+    return mix(a, b, t.y);
+}
+
+// The sky's irradiance on a surface facing `n`. Matches `sh_basis` in sky.rs.
+fn sky_irradiance(n: vec3<f32>) -> vec3<f32> {
+    var e = shade.sh[0].rgb * 0.282095;
+    e += shade.sh[1].rgb * (0.488603 * n.y);
+    e += shade.sh[2].rgb * (0.488603 * n.z);
+    e += shade.sh[3].rgb * (0.488603 * n.x);
+    e += shade.sh[4].rgb * (1.092548 * n.x * n.y);
+    e += shade.sh[5].rgb * (1.092548 * n.y * n.z);
+    e += shade.sh[6].rgb * (0.315392 * (3.0 * n.z * n.z - 1.0));
+    e += shade.sh[7].rgb * (1.092548 * n.x * n.z);
+    e += shade.sh[8].rgb * (0.546274 * (n.x * n.x - n.y * n.y));
+    return max(e, vec3<f32>(0.0));
 }
 
 fn ggx(nh: f32, a2: f32) -> f32 {
@@ -380,10 +522,37 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         let diffuse_nl = max((vec3<f32>(nl) + wrap) / (vec3<f32>(1.0) + wrap), vec3<f32>(0.0));
         direct += (kd * diffuse_nl + spec * lit_nl) * e * vis;
     }
+    // The sun (or the moon): a directional light, shadowed by its cascades.
+    if frame.sun_dir.w > 0.0 {
+        let ld = frame.sun_dir.xyz;
+        let nl = dot(n, ld);
+        if nl > -wrap.r && dot(geo_n, ld) > -0.05 - wrap.r {
+            var vis = 1.0;
+            if frame.sun_color.w > 0.0 {
+                vis = sun_shadow(p, geo_n);
+            }
+            if vis > 0.0 {
+                let h = normalize(ld + v);
+                let f = fresnel(f0, dot(v, h));
+                let lit_nl = max(nl, 0.0);
+                let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, lit_nl, a2) * spec_scale;
+                let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
+                let diffuse_nl = max((vec3<f32>(nl) + wrap) / (vec3<f32>(1.0) + wrap), vec3<f32>(0.0));
+                direct += (kd * diffuse_nl + spec * lit_nl) * frame.sun_color.rgb * vis;
+            }
+        }
+    }
     let hemi = mix(shade.ground.rgb, shade.sky.rgb, n.y * 0.5 + 0.5);
     // Indirect specular from a dull environment: metals don't go black.
     let env_spec = f0 * (1.0 - r * 0.7);
     var indirect = (hemi + bounce) * (diffuse_color + env_spec) * map_ao;
+    if shade.params.w > 0.0 {
+        // Light from the open sky: diffuse from its irradiance, specular
+        // from its radiance in the mirror direction, dulled by roughness.
+        let e_sky = sky_irradiance(n) / PI;
+        let mirror = sky_radiance(reflect(-v, n));
+        indirect += (e_sky * diffuse_color + mix(mirror, e_sky, r) * env_spec) * map_ao;
+    }
     if (in.surface & SURFACE_EMISSIVE) != 0u {
         direct = albedo * shade.params.y;
         indirect = vec3<f32>(0.0);
