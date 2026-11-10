@@ -4,6 +4,7 @@ use glam::{DQuat, DVec3};
 use oxel_asset::{AnimId, BodyId, ModelId, SceneData, SkyData};
 
 use crate::anim_state::{AnimState, Clip};
+use crate::audio::SoundEvent;
 use crate::sim::{EntityKey, Tick};
 
 /// Where the camera is and where it looks. Angles are radians.
@@ -379,6 +380,11 @@ pub struct Snapshot {
     pub lights: Vec<PointLight>,
     /// Ambient light and distance fog.
     pub environment: Environment,
+    /// One-shot sounds started this tick (SPEC 5.21). Not in dumps.
+    pub sounds: Vec<SoundEvent>,
+    /// Loops that play while they are listed, at most one per sound: the
+    /// runner starts a loop when its sound appears and stops it when it goes.
+    pub ambience: Vec<SoundEvent>,
 }
 
 impl Snapshot {
@@ -392,6 +398,8 @@ impl Snapshot {
         self.attached.clear();
         self.lights.clear();
         self.environment = Environment::default();
+        self.sounds.clear();
+        self.ambience.clear();
     }
 }
 
@@ -447,6 +455,16 @@ mod tests {
             let angle = libm::acos(sky.sun.dot(sky.pole)).to_degrees();
             assert!((angle - 75.0).abs() < 1e-9, "{hour}: {angle}");
         }
+    }
+
+    #[test]
+    fn clear_drops_the_ticks_sounds() {
+        use crate::audio::SoundId;
+        let mut s = Snapshot::default();
+        s.sounds.push(SoundEvent::at(SoundId(1), DVec3::X));
+        s.ambience.push(SoundEvent::at(SoundId(2), DVec3::Y));
+        s.clear();
+        assert_eq!(s, Snapshot::default());
     }
 
     #[test]

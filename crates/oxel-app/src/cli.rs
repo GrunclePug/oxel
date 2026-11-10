@@ -114,6 +114,10 @@ pub struct HeadlessArgs {
     /// Write per-stage timings to `profile.txt`.
     #[arg(long)]
     pub profile: bool,
+    /// Mix the snapshots' sounds into `audio.wav` (48 kHz float stereo, one
+    /// tick of frames per tick run) and write its checksum to `run.txt`.
+    #[arg(long)]
+    pub audio: bool,
     /// The anchored canvas: `on`, or `off` for the naive baseline.
     #[arg(long, default_value = "on", value_parser = on_off, action = clap::ArgAction::Set)]
     pub stabilize: bool,

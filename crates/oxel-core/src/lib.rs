@@ -6,6 +6,7 @@
 //! versions it can name.
 
 pub mod anim_state;
+pub mod audio;
 pub mod camera;
 pub mod chunk;
 pub mod combat;
@@ -24,6 +25,7 @@ pub use hecs;
 pub use libm;
 
 pub use anim_state::{AnimState, Clip};
+pub use audio::{SoundEvent, SoundId};
 pub use camera::{BodyView, CameraMode, FirstPersonRig, PlayerRig, ThirdPersonRig, turn_toward};
 pub use chunk::{
     CHUNK_SIZE, ChunkCoord, ChunkError, ChunkSource, ChunkView, Chunks, NoChunks, SceneChunks,
