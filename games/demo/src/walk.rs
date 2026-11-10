@@ -417,6 +417,7 @@ pub fn snapshot(assets: &AssetSet, world: &World, shot: &Shot) -> Snapshot {
                 skinned: Some(Skinned {
                     body: body::WOMAN,
                     anim: AnimState::new(Clip::new(anim::IDLE, Tick(0))),
+                    garments: None,
                 }),
             });
             let behind = feet - d * 4.0;
