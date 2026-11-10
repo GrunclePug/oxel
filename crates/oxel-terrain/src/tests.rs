@@ -27,7 +27,7 @@ fn combined(w: &World, threads: usize) -> u64 {
 
 /// Pinned hash of the small world's global grid and six chunks. Changes
 /// only when generation changes on purpose (bump GENERATOR_VERSION too).
-const PINNED: u64 = 0x8bc9_fba1_b853_dbdb;
+const PINNED: u64 = 0x022e_e9fb_17d8_04ed;
 
 #[test]
 fn output_is_identical_across_runs_and_thread_counts() {
@@ -48,13 +48,16 @@ fn edge_eq(a: &Chunk, ia: usize, b: &Chunk, ib: usize) -> bool {
         && a.masks[ia] == b.masks[ib]
         && a.water[ia] == b.water[ib]
         && a.water_level[ia].to_bits() == b.water_level[ib].to_bits()
+        && a.road_masks[ia] == b.road_masks[ib]
 }
 
 #[test]
 fn neighbouring_chunks_share_their_edges() {
     let w = small();
-    // A 4x4 block over the coast, a river and the plain; and one on the volcano.
-    for (bx, bz) in [(-12, 2), (9, 9)] {
+    // A 4x4 block over the coast, a river and the plain; one on the volcano;
+    // and one over the roads between Haven and its villages.
+    let mut road_edges = 0;
+    for (bx, bz) in [(-12, 2), (9, 9), (-11, 5)] {
         let coords: Vec<(i32, i32)> = (0..4)
             .flat_map(|j| (0..4).map(move |i| (bx + i, bz + j)))
             .collect();
@@ -68,6 +71,7 @@ fn neighbouring_chunks_share_their_edges() {
                 if i + 1 < 4 {
                     let e = at(i + 1, j);
                     for k in 0..side {
+                        road_edges += usize::from(c.road_masks[k * side + side - 1] != [0, 0]);
                         assert!(
                             edge_eq(c, k * side + side - 1, e, k * side),
                             "x edge of {:?} row {k}",
@@ -79,6 +83,7 @@ fn neighbouring_chunks_share_their_edges() {
                 if j + 1 < 4 {
                     let s = at(i, j + 1);
                     for k in 0..side {
+                        road_edges += usize::from(c.road_masks[(side - 1) * side + k] != [0, 0]);
                         assert!(
                             edge_eq(c, (side - 1) * side + k, s, k),
                             "z edge of {:?} col {k}",
@@ -97,6 +102,8 @@ fn neighbouring_chunks_share_their_edges() {
             .fold((f32::MAX, f32::MIN), |(lo, hi), &h| (lo.min(h), hi.max(h)));
         assert!(hi - lo > 5.0, "block {bx},{bz} spans {lo}..{hi}");
     }
+    // Some compared edges cross a road bed or verge.
+    assert!(road_edges > 0, "no road crosses a compared edge");
 }
 
 #[test]
@@ -431,6 +438,9 @@ fn the_cache_round_trips_and_is_keyed_by_recipe() {
     assert!(cached);
     assert_eq!(built.hash(), loaded.hash());
     assert_eq!(built.chunk(3, -4), loaded.chunk(3, -4));
+    assert_eq!(built.sites, loaded.sites);
+    assert_eq!(built.roads, loaded.roads);
+    assert_eq!(built.bridges, loaded.bridges);
     let mut other = recipe.clone();
     other.seed += 1;
     assert_ne!(crate::cache::key(&recipe), crate::cache::key(&other));
@@ -490,4 +500,584 @@ fn recipes_are_validated() {
         Recipe::parse("(name: 1)"),
         Err(TerrainError::Parse(_))
     ));
+}
+
+/// The demo island, for the settlement and road tests (a few seconds to build).
+fn isle() -> &'static World {
+    static W: OnceLock<World> = OnceLock::new();
+    W.get_or_init(|| {
+        World::try_generate(&Recipe::parse(ISLE).expect("isle recipe parses"), 8)
+            .expect("every isle site is reachable")
+    })
+}
+
+/// Road profiles: sampled at most every metre, and never steeper than the
+/// recipe's maximum grade off a marked bridge.
+fn check_road_grades(w: &World) {
+    let max_grade = w.recipe.roads.max_grade;
+    assert!(!w.roads.is_empty(), "{}: world has roads", w.recipe.name);
+    let mut checked = 0;
+    for (r, road) in w.roads.iter().enumerate() {
+        // The profile sampled every metre of horizontal length, with the
+        // segment each sample lies on.
+        let mut samples: Vec<(f64, [f64; 3], usize)> = Vec::new();
+        let mut along = 0.0;
+        let mut next = 0.0;
+        for (i, pts) in road.points.windows(2).enumerate() {
+            let [p0, p1] = [pts[0], pts[1]];
+            let len = oxel_core::libm::hypot(p1[0] - p0[0], p1[2] - p0[2]);
+            while next <= along + len {
+                let t = if len > 0.0 { (next - along) / len } else { 0.0 };
+                let p = [0, 1, 2].map(|k| p0[k] + (p1[k] - p0[k]) * t);
+                samples.push((next, p, i));
+                next += 1.0;
+            }
+            along += len;
+        }
+        for pair in samples.windows(2) {
+            let ((s0, p0, i0), (s1, p1, i1)) = (pair[0], pair[1]);
+            if (i0..=i1).any(|i| road.on_bridge(i)) {
+                continue;
+            }
+            let grade = (p1[1] - p0[1]).abs() / (s1 - s0);
+            assert!(
+                grade <= max_grade + 1e-9,
+                "{}: road {r} grade {grade:.4} > {max_grade} at {p0:?} -> {p1:?}",
+                w.recipe.name
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 1000, "only {checked} metres of road checked");
+}
+
+#[test]
+fn road_grades_never_exceed_max_grade_except_on_bridges() {
+    check_road_grades(small());
+    check_road_grades(isle());
+    // The isle has a road climbing well above the plain, so the grade limit
+    // binds somewhere.
+    let climb = isle()
+        .roads
+        .iter()
+        .map(|r| {
+            let lo = r.points.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
+            let hi = r.points.iter().map(|p| p[1]).fold(f64::MIN, f64::max);
+            hi - lo
+        })
+        .fold(0.0, f64::max);
+    assert!(climb > 100.0, "the highest climb is {climb:.0} m");
+}
+
+#[test]
+fn the_grade_test_catches_a_steep_road() {
+    // A copy of the small world with one road point lifted fails the check.
+    let mut w = small().clone();
+    let road = &mut w.roads[0];
+    let mid = (2..road.points.len() - 2)
+        .find(|&i| !road.on_bridge(i - 1) && !road.on_bridge(i))
+        .expect("a point off the bridges");
+    road.points[mid][1] += 1.0;
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_road_grades(&w)));
+    assert!(caught.is_err(), "a 1 m bump passed the grade check");
+}
+
+/// Every road point over a river's water lies on a marked bridge.
+fn check_river_crossings(w: &World) -> usize {
+    let mut crossings = 0;
+    for (r, road) in w.roads.iter().enumerate() {
+        for (i, p) in road.points.iter().enumerate() {
+            if w.river_within(p[0], p[2], 0.0).is_none() {
+                continue;
+            }
+            crossings += 1;
+            let bridged = road.on_bridge(i) || (i > 0 && road.on_bridge(i - 1));
+            assert!(
+                bridged,
+                "{}: road {r} point {i} at ({:.1}, {:.1}) crosses a river off any bridge",
+                w.recipe.name, p[0], p[2]
+            );
+        }
+    }
+    crossings
+}
+
+#[test]
+fn roads_cross_rivers_only_on_bridges() {
+    check_river_crossings(small());
+    let isle_crossings = check_river_crossings(isle());
+    assert!(isle_crossings > 0, "no isle road crosses a river");
+    let bridges: usize = isle().roads.iter().map(|r| r.bridges.len()).sum();
+    assert!(bridges > 0, "the isle has no bridges");
+}
+
+/// Every site is reachable from every other by road, the network has a
+/// spanning tree plus the recipe's loops, and pins are kept exactly.
+fn check_reachable(w: &World) {
+    let n = w.sites.len();
+    let tree = n.saturating_sub(1);
+    let loops = usize::try_from(w.recipe.roads.extra_loop_edges).expect("fits");
+    let max_edges = n * n.saturating_sub(1) / 2;
+    assert_eq!(
+        w.roads.len(),
+        (tree + loops).min(max_edges),
+        "{}: {n} sites",
+        w.recipe.name
+    );
+    check_sites_connected(w);
+}
+
+#[test]
+fn every_site_is_reachable_by_road_and_pinned_sites_kept() {
+    check_reachable(small());
+    check_reachable(isle());
+    assert!(small().sites.len() >= 3, "small has its villages");
+    assert!(isle().sites.len() >= 6, "isle has its towns and villages");
+}
+
+fn check_sites_connected(w: &World) {
+    let settlements = &w.recipe.settlements;
+    assert!(!w.sites.is_empty(), "world has settlement sites");
+
+    // 1. Pinned sites are placed where requested
+    for pin in &settlements.pinned {
+        let found = w.sites.iter().any(|s| {
+            s.name == pin.name
+                && s.kind == pin.kind
+                && (s.centre.0 - pin.centre.0).abs() < 1e-3
+                && (s.centre.1 - pin.centre.1).abs() < 1e-3
+        });
+        assert!(
+            found,
+            "pinned site {} not found at exact location",
+            pin.name
+        );
+    }
+
+    // 2. Graph connectivity test: every site reachable from every other site
+    let n = w.sites.len();
+    if n > 1 {
+        let mut adj = vec![Vec::new(); n];
+        for road in &w.roads {
+            let p_first = road.points.first().expect("points");
+            let p_last = road.points.last().expect("points");
+            let find_site = |pt: &[f64; 3]| {
+                w.sites.iter().position(|s| {
+                    oxel_core::libm::hypot(s.centre.0 - pt[0], s.centre.1 - pt[2]) < 1.0
+                })
+            };
+            if let (Some(u), Some(v)) = (find_site(p_first), find_site(p_last))
+                && u != v
+            {
+                adj[u].push(v);
+                adj[v].push(u);
+            }
+        }
+
+        // BFS from site 0:
+        let mut visited = vec![false; n];
+        let mut queue = std::collections::VecDeque::new();
+        visited[0] = true;
+        queue.push_back(0);
+        while let Some(curr) = queue.pop_front() {
+            for &nxt in &adj[curr] {
+                if !visited[nxt] {
+                    visited[nxt] = true;
+                    queue.push_back(nxt);
+                }
+            }
+        }
+        for (i, &vis) in visited.iter().enumerate() {
+            assert!(
+                vis,
+                "site {} ({}) is not reachable by road",
+                w.sites[i].name, w.sites[i].kind
+            );
+        }
+    }
+}
+
+#[test]
+fn platform_slopes_and_edge_blends_meet_limits() {
+    let mut checked = 0;
+    checked += check_platforms(small());
+    checked += check_platforms(isle());
+    assert!(checked > 100_000, "only {checked} steps checked");
+}
+
+#[test]
+fn the_platform_test_catches_a_steep_blend() {
+    // The same world with every blend margin cut to 2 m has steps far above
+    // a walker's.
+    let mut w = small().clone();
+    for s in &mut w.sites {
+        s.blend_m = 2.0;
+    }
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_platforms(&w)));
+    assert!(caught.is_err(), "2 m blends passed the step check");
+}
+
+/// Height every sample of a site and its blend, and every road point off a
+/// bridge, keeps above any water surface (C1, C2).
+const DRY_M: f64 = 0.5;
+
+/// Inside each footprint the ground slopes under the kind's limit; across
+/// the platform and its blend every sample is dry ground at least
+/// [`DRY_M`] above any water, and no off-road step between neighbouring
+/// samples exceeds a walker's step height. Returns the number of steps checked.
+fn check_platforms(w: &World) -> usize {
+    use crate::settlement::WALKER_STEP_M;
+    assert!(!w.sites.is_empty(), "world has settlement sites");
+    let mut checked = 0;
+    for site in &w.sites {
+        // 1. Slope inside platform plane is under kind's limit:
+        let (gx, gz) = site.platform_gradient;
+        let plane_slope = oxel_core::libm::hypot(gx, gz);
+        assert!(
+            plane_slope <= site.max_slope + 1e-4,
+            "site {} ({:?}) plane slope {plane_slope:.4} exceeds limit {:.4}",
+            site.name,
+            site.kind,
+            site.max_slope
+        );
+
+        // 2. Sample chunks covering the platform and its edge blend.
+        // No step between neighbouring samples may exceed a walker's step height.
+        let r_bound = site.radius_m + site.blend_m;
+        #[expect(clippy::cast_possible_truncation)]
+        let min_cx = ((site.centre.0 - r_bound) / oxel_core::CHUNK_SIZE).floor() as i32;
+        #[expect(clippy::cast_possible_truncation)]
+        let max_cx = ((site.centre.0 + r_bound) / oxel_core::CHUNK_SIZE).floor() as i32;
+        #[expect(clippy::cast_possible_truncation)]
+        let min_cz = ((site.centre.1 - r_bound) / oxel_core::CHUNK_SIZE).floor() as i32;
+        #[expect(clippy::cast_possible_truncation)]
+        let max_cz = ((site.centre.1 + r_bound) / oxel_core::CHUNK_SIZE).floor() as i32;
+
+        for cz in min_cz..=max_cz {
+            for cx in min_cx..=max_cx {
+                let chunk = w.chunk(cx, cz);
+                let (x0, z0) = chunk.origin();
+                let side = chunk.side;
+                for row in 0..side {
+                    for col in 0..side {
+                        let wx = x0 + crate::flow::fu(col) * chunk.spacing;
+                        let wz = z0 + crate::flow::fu(row) * chunk.spacing;
+                        let dist = oxel_core::libm::hypot(wx - site.centre.0, wz - site.centre.1);
+                        if dist > r_bound {
+                            continue;
+                        }
+                        let idx = row * side + col;
+                        let h = f64::from(chunk.heights[idx]);
+                        // The platform and its blend are dry ground: no water,
+                        // no river bed, and clear of any water surface nearby.
+                        assert!(
+                            chunk.water[idx] == WaterKind::None
+                                && chunk.masks[idx][crate::Surface::Bed as usize] <= 128,
+                            "{}: ({wx:.1}, {wz:.1}) by site {} is under water or in a river bed",
+                            w.recipe.name,
+                            site.name
+                        );
+                        if let Some(s) = w.water_surface_at(wx, wz) {
+                            assert!(
+                                h >= s + DRY_M - 1e-3,
+                                "{}: ({wx:.1}, {wz:.1}) by site {} is {:.2} m above water",
+                                w.recipe.name,
+                                site.name,
+                                h - s
+                            );
+                        }
+                        // Road beds and verges are held to their grade instead.
+                        let dry = |i: usize| chunk.road_masks[i] == [0, 0];
+                        if !dry(idx) {
+                            continue;
+                        }
+                        let mut next = Vec::new();
+                        if col + 1 < side {
+                            next.push((idx + 1, wx + chunk.spacing, wz));
+                        }
+                        if row + 1 < side {
+                            next.push((idx + side, wx, wz + chunk.spacing));
+                        }
+                        for (j, jx, jz) in next {
+                            if !dry(j) {
+                                continue;
+                            }
+                            let step = (f64::from(chunk.heights[j]) - h).abs();
+                            // f32 heights carry about 4 µm of rounding at these values.
+                            assert!(
+                                step <= WALKER_STEP_M + 1e-4,
+                                "{}: step {step:.4} m > {WALKER_STEP_M} m at ({wx:.1}, {wz:.1}) by site {}",
+                                w.recipe.name,
+                                site.name
+                            );
+                            let dj = oxel_core::libm::hypot(jx - site.centre.0, jz - site.centre.1);
+                            if dist <= site.radius_m && dj <= site.radius_m {
+                                let slope = step / chunk.spacing;
+                                assert!(
+                                    slope <= site.max_slope + 1e-4,
+                                    "{}: slope {slope:.4} > {} inside {} at ({wx:.1}, {wz:.1})",
+                                    w.recipe.name,
+                                    site.max_slope,
+                                    site.name
+                                );
+                            }
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    checked
+}
+
+/// True if segment `i - 1` or `i` of `road` is on a bridge deck: point `i`
+/// is on or at the end of a bridge.
+fn at_bridge(road: &crate::Road, i: usize) -> bool {
+    road.on_bridge(i) || (i > 0 && road.on_bridge(i - 1))
+}
+
+/// Every road point off a bridge has its bed at least [`DRY_M`] above any
+/// water surface there, both ends included, and no bridge is longer than
+/// the recipe allows. Returns the number of points checked beside water.
+fn check_dry_roads(w: &World) -> usize {
+    let mut beside = 0;
+    for (r, road) in w.roads.iter().enumerate() {
+        for b in &road.bridges {
+            assert!(
+                b.length_m <= w.recipe.roads.max_bridge_length_m,
+                "{}: road {r} has a {:.0} m bridge",
+                w.recipe.name,
+                b.length_m
+            );
+        }
+        let last = road.points.len() - 1;
+        for (i, p) in road.points.iter().enumerate() {
+            let end = i == 0 || i == last;
+            if at_bridge(road, i) && !end {
+                continue;
+            }
+            if let Some(s) = w.water_surface_at(p[0], p[2]) {
+                beside += 1;
+                assert!(
+                    p[1] >= s + DRY_M - 1e-9,
+                    "{}: road {r} point {i} at ({:.1}, {:.1}) is {:.2} m above water",
+                    w.recipe.name,
+                    p[0],
+                    p[2],
+                    p[1] - s
+                );
+            }
+        }
+    }
+    beside
+}
+
+#[test]
+fn roads_stay_dry_off_bridges_and_bridges_stay_short() {
+    let beside = check_dry_roads(small()) + check_dry_roads(isle());
+    assert!(beside > 0, "no road point comes near water");
+}
+
+/// Outside bridges and site pads every road bed lies within `max_cut_m` of
+/// the natural ground. Returns the deepest cut or fill.
+fn check_cuts(w: &World) -> f64 {
+    let max_cut = w.recipe.roads.max_cut_m;
+    let mut deepest: f64 = 0.0;
+    for (r, road) in w.roads.iter().enumerate() {
+        for (i, p) in road.points.iter().enumerate() {
+            let on_pad = w.sites.iter().any(|s| {
+                oxel_core::libm::hypot(p[0] - s.centre.0, p[2] - s.centre.1) <= s.radius_m
+            });
+            if at_bridge(road, i) || on_pad {
+                continue;
+            }
+            let cut = (p[1] - w.ground_height_at(p[0], p[2])).abs();
+            assert!(
+                cut <= max_cut + 1e-9,
+                "{}: road {r} point {i} at ({:.1}, {:.1}) cuts or fills {cut:.2} m",
+                w.recipe.name,
+                p[0],
+                p[2]
+            );
+            deepest = deepest.max(cut);
+        }
+    }
+    deepest
+}
+
+#[test]
+fn road_beds_stay_within_max_cut_of_the_ground() {
+    let deepest = check_cuts(small()).max(check_cuts(isle()));
+    assert!(
+        deepest > 0.5,
+        "no road cuts or fills at all ({deepest:.2} m)"
+    );
+}
+
+/// A copy of the small world with one change to its first road, and the
+/// index of a point on that road away from bridges and pads.
+fn small_with_road_point(change: impl Fn(&mut [f64; 3])) -> World {
+    let mut w = small().clone();
+    let sites = w.sites.clone();
+    let road = &mut w.roads[0];
+    let mid = (1..road.points.len() - 1)
+        .find(|&i| {
+            let p = road.points[i];
+            !at_bridge(road, i)
+                && !road.on_bridge(i + 1)
+                && sites.iter().all(|s| {
+                    oxel_core::libm::hypot(p[0] - s.centre.0, p[2] - s.centre.1) > s.radius_m + 5.0
+                })
+        })
+        .expect("a point off bridges and pads");
+    change(&mut road.points[mid]);
+    w
+}
+
+#[test]
+fn the_road_checks_catch_deep_cuts_and_wet_beds() {
+    let deep = small_with_road_point(|p| p[1] -= 5.0);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_cuts(&deep)));
+    assert!(caught.is_err(), "a 5 m cut passed the cut check");
+
+    // A point moved into the middle of a lake, below its level.
+    let w = small();
+    let lake = (0..w.kind.len())
+        .find(|&i| w.kind[i] == CellKind::Lake)
+        .expect("small has a lake");
+    let level = f64::from(w.lakes[w.lake[lake] as usize - 1].level);
+    let (lx, lz) = crate::flow::Grid {
+        n: w.n,
+        cell: w.cell,
+        half: w.half,
+    }
+    .centre(lake);
+    let wet = small_with_road_point(|p| *p = [lx, level - 1.0, lz]);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_dry_roads(&wet)));
+    assert!(caught.is_err(), "a bed under a lake passed the dry check");
+}
+
+#[test]
+fn the_platform_test_catches_a_flooded_pad() {
+    // Haven moved into a lake with its pad under the lake's level.
+    let mut w = small().clone();
+    let lake = (0..w.kind.len())
+        .find(|&i| w.kind[i] == CellKind::Lake)
+        .expect("small has a lake");
+    let level = f64::from(w.lakes[w.lake[lake] as usize - 1].level);
+    let centre = crate::flow::Grid {
+        n: w.n,
+        cell: w.cell,
+        half: w.half,
+    }
+    .centre(lake);
+    let site = &mut w.sites[0];
+    site.centre = centre;
+    site.footprint = site
+        .footprint
+        .iter()
+        .map(|&(x, z)| (x - site.centre.0 + centre.0, z - site.centre.1 + centre.1))
+        .collect();
+    site.platform_height = level - 2.0;
+    site.platform_gradient = (0.0, 0.0);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_platforms(&w)));
+    assert!(
+        caught.is_err(),
+        "a pad under a lake passed the platform check"
+    );
+}
+
+#[test]
+fn a_pin_over_water_fails_to_generate() {
+    let w = small();
+    let lake = (0..w.kind.len())
+        .find(|&i| w.kind[i] == CellKind::Lake)
+        .expect("small has a lake");
+    let centre = crate::flow::Grid {
+        n: w.n,
+        cell: w.cell,
+        half: w.half,
+    }
+    .centre(lake);
+    let mut r = w.recipe.clone();
+    r.settlements.pinned.push(crate::recipe::PinnedSite {
+        name: "Drowned".into(),
+        kind: "village".into(),
+        centre,
+        terrace_m: 0.0,
+    });
+    match World::try_generate(&r, 4) {
+        Err(TerrainError::BadPin { name, problem }) => {
+            assert_eq!(name, "Drowned");
+            assert!(
+                problem.contains("water") || problem.contains("lake"),
+                "{problem}"
+            );
+        }
+        other => panic!("a pin in a lake gave {:?}", other.map(|w| w.sites.len())),
+    }
+}
+
+/// A test road through `corners` (x, z), sampled every metre and climbing
+/// `grade` metres per metre of length.
+fn test_road(corners: &[(f64, f64)], grade: f64) -> crate::Road {
+    let mut points = Vec::new();
+    let mut along = 0.0;
+    for pair in corners.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let len = oxel_core::libm::hypot(b.0 - a.0, b.1 - a.1);
+        let mut s = 0.0;
+        while s < len {
+            let t = s / len;
+            points.push([
+                a.0 + (b.0 - a.0) * t,
+                (along + s) * grade,
+                a.1 + (b.1 - a.1) * t,
+            ]);
+            s += 1.0;
+        }
+        along += len;
+    }
+    let end = corners[corners.len() - 1];
+    points.push([end.0, along * grade, end.1]);
+    crate::Road {
+        kind: crate::RoadKind::Path,
+        width_m: 3.5,
+        verge_m: 2.5,
+        points,
+        bridges: Vec::new(),
+    }
+}
+
+#[test]
+fn switchbacks_are_climbing_reversals() {
+    use crate::road::switchbacks;
+    // A hairpin: 200 m east, a 20 m step north, 200 m back west.
+    let hairpin = [
+        (0.0, 0.0),
+        (200.0, 0.0),
+        (208.0, 10.0),
+        (200.0, 20.0),
+        (0.0, 20.0),
+    ];
+    let found = switchbacks(&test_road(&hairpin, 0.1));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].turn_deg >= 120.0 && found[0].climb_m >= 15.0);
+    assert!(found[0].at.0 > 190.0, "the tip is at the turn: {found:?}");
+    // The same hairpin on the flat, a climbing right angle, a straight climb.
+    assert!(switchbacks(&test_road(&hairpin, 0.0)).is_empty());
+    let bend = [(0.0, 0.0), (200.0, 0.0), (200.0, 200.0)];
+    assert!(switchbacks(&test_road(&bend, 0.1)).is_empty());
+    assert!(switchbacks(&test_road(&[(0.0, 0.0), (400.0, 0.0)], 0.1)).is_empty());
+}
+
+#[test]
+fn the_isle_has_a_switchback() {
+    let w = isle();
+    let found: Vec<_> = w.roads.iter().flat_map(crate::road::switchbacks).collect();
+    assert!(!found.is_empty(), "no isle road switches back");
+    for s in &found {
+        assert!(s.turn_deg >= 120.0 && s.climb_m >= 15.0, "{s:?}");
+    }
 }

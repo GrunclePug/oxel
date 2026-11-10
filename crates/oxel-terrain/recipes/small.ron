@@ -33,4 +33,46 @@
         talus_deg: 36,
         thermal_passes: 20,
     ),
+    settlements: (
+        kinds: [
+            (
+                name: "town",
+                count: 0,
+                radius_m: 35,
+                max_slope: 0.06,
+                blend_m: 30,
+                min_spacing_m: 500,
+                height_range_m: (5, 200),
+                water: Any,
+                tier: 1,
+            ),
+            (
+                name: "village",
+                count: 2,
+                radius_m: 30,
+                max_slope: 0.08,
+                blend_m: 30,
+                min_spacing_m: 250,
+                height_range_m: (10, 300),
+                water: None,
+                tier: 2,
+            ),
+        ],
+        pinned: [
+            (
+                name: "Haven",
+                kind: "town",
+                centre: (-496, 208),
+            ),
+        ],
+        min_spacing_m: 250,
+    ),
+    roads: (
+        max_grade: 0.15,
+        main_width_m: 6,
+        path_width_m: 3.5,
+        verge_m: 2.5,
+        max_bridge_length_m: 120,
+        extra_loop_edges: 1,
+    ),
 )

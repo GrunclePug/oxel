@@ -60,6 +60,12 @@ pub struct Recipe {
     /// Small-scale detail added when chunks are sampled.
     #[serde(default)]
     pub detail: Detail,
+    /// Settlements: kinds, counts, preferences, and hand-pinned sites.
+    #[serde(default)]
+    pub settlements: Settlements,
+    /// Road network settings: max grades, widths, bridge rules.
+    #[serde(default)]
+    pub roads: Roads,
 }
 
 /// A round region.
@@ -302,6 +308,123 @@ impl Default for Detail {
     }
 }
 
+/// Water preference for settlement placement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WaterPreference {
+    /// No water requirement.
+    #[default]
+    None,
+    /// Prefers being on or near the ocean coast.
+    Coast,
+    /// Prefers being on or near a river.
+    River,
+    /// Prefers being on or near either coast or river.
+    Any,
+}
+
+/// A kind of settlement to place.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettlementKindDef {
+    /// Identifier / name of this kind (e.g. "city", "town", "village", "farm", "camp").
+    pub name: String,
+    /// Number of sites of this kind to place procedurally.
+    #[serde(default)]
+    pub count: u32,
+    /// Radius of the settlement footprint in metres.
+    pub radius_m: f64,
+    /// Maximum platform slope within the footprint.
+    #[serde(default = "default_platform_max_slope")]
+    pub max_slope: f64,
+    /// Blend margin around footprint in metres.
+    #[serde(default = "default_blend_m")]
+    pub blend_m: f64,
+    /// Minimum spacing from other settlements in metres.
+    #[serde(default)]
+    pub min_spacing_m: f64,
+    /// Elevation range `(min_height_m, max_height_m)`.
+    #[serde(default = "default_height_range")]
+    pub height_range_m: (f64, f64),
+    /// Water preference.
+    #[serde(default)]
+    pub water: WaterPreference,
+    /// Road tier (1 for main road connections, 2+ for paths).
+    #[serde(default = "one_u32")]
+    pub tier: u32,
+}
+
+/// A hand-pinned settlement site.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedSite {
+    /// Settlement name.
+    pub name: String,
+    /// Settlement kind matching a [`SettlementKindDef`].
+    pub kind: String,
+    /// Centre `(x, z)` in world metres.
+    pub centre: (f64, f64),
+    /// Radius in metres of a level bench cut and filled into the ground
+    /// around the pin before sites are placed and roads routed, so a site
+    /// can stand on a hillside; 0 (the default) leaves the ground as it is.
+    /// The bench's edge eases back to the ground over a third of the radius.
+    #[serde(default)]
+    pub terrace_m: f64,
+}
+
+/// Settlements configuration in the recipe.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+pub struct Settlements {
+    /// Settlement kinds to place.
+    pub kinds: Vec<SettlementKindDef>,
+    /// Hand-pinned sites.
+    pub pinned: Vec<PinnedSite>,
+    /// Minimum spacing between any two sites in metres.
+    pub min_spacing_m: f64,
+}
+
+/// Road network parameters.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Roads {
+    /// Maximum road grade (rise over run, e.g. 0.15 for 15%).
+    #[serde(default = "default_road_max_grade")]
+    pub max_grade: f64,
+    /// Width of main roads in metres.
+    #[serde(default = "default_main_width_m")]
+    pub main_width_m: f64,
+    /// Width of paths in metres.
+    #[serde(default = "default_path_width_m")]
+    pub path_width_m: f64,
+    /// Width of the banked shoulder / verge in metres.
+    #[serde(default = "default_verge_m")]
+    pub verge_m: f64,
+    /// Maximum length of a bridge crossing in metres.
+    #[serde(default = "default_max_bridge_length_m")]
+    pub max_bridge_length_m: f64,
+    /// Deepest cut or fill of a road bed below or above the natural ground,
+    /// in metres, outside bridges and site platforms.
+    #[serde(default = "default_max_cut_m")]
+    pub max_cut_m: f64,
+    /// Number of extra loop edges to add to the spanning tree.
+    #[serde(default = "default_extra_loop_edges")]
+    pub extra_loop_edges: u32,
+}
+
+impl Default for Roads {
+    fn default() -> Self {
+        Self {
+            max_grade: default_road_max_grade(),
+            main_width_m: default_main_width_m(),
+            path_width_m: default_path_width_m(),
+            verge_m: default_verge_m(),
+            max_bridge_length_m: default_max_bridge_length_m(),
+            max_cut_m: default_max_cut_m(),
+            extra_loop_edges: default_extra_loop_edges(),
+        }
+    }
+}
+
 fn one() -> f64 {
     1.0
 }
@@ -316,6 +439,39 @@ fn lava_length() -> f64 {
 }
 fn lava_width() -> f64 {
     40.0
+}
+fn default_platform_max_slope() -> f64 {
+    0.06
+}
+fn default_blend_m() -> f64 {
+    30.0
+}
+fn default_height_range() -> (f64, f64) {
+    (2.0, 1000.0)
+}
+fn one_u32() -> u32 {
+    1
+}
+fn default_road_max_grade() -> f64 {
+    0.15
+}
+fn default_main_width_m() -> f64 {
+    6.0
+}
+fn default_path_width_m() -> f64 {
+    3.5
+}
+fn default_verge_m() -> f64 {
+    2.5
+}
+fn default_max_bridge_length_m() -> f64 {
+    160.0
+}
+fn default_max_cut_m() -> f64 {
+    3.0
+}
+fn default_extra_loop_edges() -> u32 {
+    2
 }
 
 impl Recipe {
@@ -412,6 +568,48 @@ impl Recipe {
         if !(e.time_step_yr > 0.0 && e.erodibility > 0.0 && e.talus_deg > 0.0 && e.talus_deg < 89.0)
         {
             return bad("erosion needs time_step_yr > 0, erodibility > 0 and talus_deg in 0..89");
+        }
+        for k in &self.settlements.kinds {
+            if !positive(k.radius_m) {
+                return bad("each settlement kind needs radius_m > 0");
+            }
+            if k.blend_m < 0.0 || !k.blend_m.is_finite() {
+                return bad("each settlement kind needs blend_m >= 0");
+            }
+            if k.max_slope <= 0.0 || k.max_slope >= 1.0 || !k.max_slope.is_finite() {
+                return bad("each settlement kind needs max_slope in 0..1");
+            }
+            if k.height_range_m.0 > k.height_range_m.1 {
+                return bad("settlement kind height_range_m must be increasing");
+            }
+        }
+        let half = self.size_m / 2.0;
+        for p in &self.settlements.pinned {
+            if !self.settlements.kinds.iter().any(|k| k.name == p.kind) {
+                return bad("each pinned site must match a defined settlement kind");
+            }
+            if p.centre.0.abs() > half || p.centre.1.abs() > half {
+                return bad("pinned site centre must be within the world bounds");
+            }
+            if !(p.terrace_m >= 0.0 && p.terrace_m <= 2000.0) {
+                return bad("pinned site terrace_m must be from 0 to 2000");
+            }
+        }
+        let rd = &self.roads;
+        if rd.max_grade <= 0.0 || rd.max_grade > 0.50 || !rd.max_grade.is_finite() {
+            return bad("roads max_grade must be in 0..0.5");
+        }
+        if !positive(rd.main_width_m) || !positive(rd.path_width_m) {
+            return bad("roads main_width_m and path_width_m must be > 0");
+        }
+        if rd.verge_m < 0.0 || !rd.verge_m.is_finite() {
+            return bad("roads verge_m must be >= 0");
+        }
+        if !positive(rd.max_bridge_length_m) {
+            return bad("roads max_bridge_length_m must be > 0");
+        }
+        if !positive(rd.max_cut_m) {
+            return bad("roads max_cut_m must be > 0");
         }
         Ok(())
     }

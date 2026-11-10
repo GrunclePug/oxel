@@ -16,6 +16,8 @@ use oxel_core::{
     Area, CHUNK_SIZE, ChunkCoord, ChunkSource, ChunkView, Pool, River, Water, WaterBody,
 };
 
+use crate::road::{Bridge, RoadPiece};
+use crate::settlement::Site;
 use crate::{Chunk, Recipe, WaterKind, World};
 
 /// How many chunks around a character's own the simulation requires: 1 is
@@ -23,10 +25,10 @@ use crate::{Chunk, Recipe, WaterKind, World};
 /// loaded in every direction around her.
 pub const COLLISION_RADIUS: i32 = 1;
 
-/// A loaded terrain chunk: its samples and the water over it.
+/// A loaded terrain chunk: its samples, water, sites, roads and bridges over it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerrainChunk {
-    /// The samples: heights for the collider, normals and masks for drawing.
+    /// The samples: heights for the collider, normals, surface masks and road masks.
     pub chunk: Chunk,
     /// Sea and lake water over the chunk: flat pools over rectangles of
     /// samples, clipped to the chunk, in row order.
@@ -34,6 +36,12 @@ pub struct TerrainChunk {
     /// River segments whose water reaches into the chunk, with their ids in
     /// the world (a segment crossing several chunks appears in each).
     pub rivers: Vec<(u32, River)>,
+    /// Settlement sites within or touching this chunk.
+    pub sites: Vec<Site>,
+    /// Road segments reaching into this chunk.
+    pub roads: Vec<RoadPiece>,
+    /// Bridges reaching into this chunk.
+    pub bridges: Vec<Bridge>,
 }
 
 impl TerrainChunk {
@@ -42,15 +50,23 @@ impl TerrainChunk {
         let chunk = world.chunk(cx, cz);
         let pools = pools(&chunk);
         let (x0, z0) = chunk.origin();
+        let x1 = x0 + CHUNK_SIZE;
+        let z1 = z0 + CHUNK_SIZE;
         let rivers = world
-            .river_pieces_in(x0, z0, x0 + CHUNK_SIZE, z0 + CHUNK_SIZE)
+            .river_pieces_in(x0, z0, x1, z1)
             .into_iter()
             .map(|(id, a, b, half)| (id, river(a, b, half)))
             .collect();
+        let sites = world.sites_in(x0, z0, x1, z1);
+        let roads = world.road_pieces_in(x0, z0, x1, z1);
+        let bridges = world.bridges_in(x0, z0, x1, z1);
         Self {
             chunk,
             pools,
             rivers,
+            sites,
+            roads,
+            bridges,
         }
     }
 }
@@ -219,7 +235,9 @@ impl TerrainSource {
     ///
     /// # Errors
     ///
-    /// A cache that can't be written.
+    /// A cache that can't be written, [`crate::TerrainError::BadPin`] or
+    /// [`crate::TerrainError::Unreachable`]
+    /// for a pinned site no road reaches.
     pub fn world(&mut self) -> Result<&Arc<World>, crate::TerrainError> {
         if let Source::Recipe {
             recipe,
@@ -229,7 +247,7 @@ impl TerrainSource {
         {
             let world = match cache {
                 Some(dir) => World::load_or_generate(recipe, dir, *threads)?.0,
-                None => World::generate(recipe, *threads),
+                None => World::try_generate(recipe, *threads)?,
             };
             self.source = Source::Ready(Arc::new(world));
         }
