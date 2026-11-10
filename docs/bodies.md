@@ -12,6 +12,61 @@ runs `tools/bodies/fetch_makehuman.py` (downloads the pack into `target/`, check
 
 The export is reproducible: two runs of `make bodies` on 2026-11-10 wrote byte-identical `woman.glb` and map PNGs (every output SHA-256 in `SOURCES.txt` unchanged, glb `372973e7...`). The rig is unchanged from the undressed body (53 joints, every rest transform equal).
 
+## Dressing a game's body
+
+The export is a library, `tools/bodies/dress.py`; a game's `bodies/<name>.py` only describes its body and imports it. The description is a `dress.Body`: `name` (the outputs are `body/<name>.glb` and `material/<name>_<part>.{base,surface}.png`), MakeHuman macro sliders (`macros`, default `dress.DEFAULT_MACROS`, the female end), `height` in metres, the skin's `.mhmat` and its `Maps`, the `parts` (`Part(name, kind, mhclo, maps, mhmat=None, cap=None, garment=False)`, paths inside MakeHuman's system assets), the levels (`body_levels`, `part_levels`) and `hooks`: `{part: hook(ctx, part)}` for game-specific mesh edits, run on the fitted meshes before the skin is tagged (`ctx.body`, `ctx.objs[part]`, `ctx.delete[part]` the body's delete group, `ctx.zmin`/`ctx.zmax` the body's height range). `Maps(size, roughness, alpha="ao"|"cutout", relief=0.0)` sets a map set; `relief` derives normals from the albedo where the source has none. Outfits are not the script's business: they live in the body's RON. The demo's `games/demo/bodies/woman.py` is a full example, with its `leggings_only` hook.
+
+The script finds oxel through `$OXEL` (the oxel checkout). The library reads the system assets from `$OXEL/target/makehuman-src`. A game in its own repository, beside `../oxel`:
+
+```
+python3 ../oxel/tools/bodies/fetch_makehuman.py ../oxel
+OXEL=../oxel blender -b --python-exit-code 1 --python bodies/player.py -- assets/body/player.glb
+```
+
+A minimal `bodies/player.py`, an undressed body with braided hair:
+
+```python
+import os
+import sys
+
+sys.dont_write_bytecode = True
+OXEL = os.environ.get("OXEL", "../oxel")
+sys.path.insert(0, os.path.join(OXEL, "tools", "bodies"))
+import dress  # noqa: E402
+from dress import Maps, Part  # noqa: E402
+
+dress.export(
+    dress.Body(
+        name="player",
+        height=1.68,
+        macros=dict(dress.DEFAULT_MACROS, muscle=0.6),
+        skin="skins/young_caucasian_female/young_caucasian_female.mhmat",
+        skin_maps=Maps(512, 0.5, "ao", relief=6.0),
+        parts=[
+            Part("hair", "Hair", "hair/braid01/braid01.mhclo", Maps(512, 0.45, "cutout"), cap=3000),
+        ],
+    )
+)
+```
+
+The game writes the RONs that name what was exported:
+
+```ron
+// assets/body/player.ron
+Body(
+    mesh: "player.glb",
+    materials: { "skin": "player_skin", "hair": "player_hair" },
+    outfits: {},
+    lod: [(below_px: 90, mesh: 1), (below_px: 40, mesh: 2), (below_px: 1, cull: true)],
+)
+// assets/material/player_skin.ron
+Material(base: "player_skin.base.png", surface: "player_skin.surface.png", skin: true)
+// assets/material/player_hair.ron
+Material(base: "player_hair.base.png", surface: "player_hair.surface.png", alpha: Cutout, double_sided: true)
+```
+
+and checks it with `oxel preview --assets assets body/player --out player.png`.
+
 ## Parts and outfit
 
 | Part      | Source                                    | Material         | Notes                          |
