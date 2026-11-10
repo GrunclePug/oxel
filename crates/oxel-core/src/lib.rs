@@ -13,6 +13,7 @@ pub mod dump;
 pub mod flicker;
 pub mod game;
 pub mod input;
+pub mod items;
 pub mod sim;
 pub mod snapshot;
 pub mod water;
@@ -31,6 +32,10 @@ pub use dump::{Dump, DumpError};
 pub use flicker::flicker;
 pub use game::{Game, SimRunner};
 pub use input::{Action, InputError, InputFrame, InputScript, MAX_TICKS, Segment, check_actions};
+pub use items::{
+    EquipSlot, Equipment, Inventory, ItemDef, ItemError, ItemEvent, ItemId, ItemLog, ItemTable,
+    Stack,
+};
 pub use oxel_asset::rng::{self, Rng};
 pub use sim::{EntityKey, Sim, TICK_DT, TICK_HZ, Tick};
 pub use snapshot::{
