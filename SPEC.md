@@ -307,11 +307,13 @@ GAME replay   FILE [--res ...] [--dump FILE] [--adapter ...]
                [--profile FILE]                                     windowed playback
 GAME headless --script FILE [--ticks N] [--seed N] [--res WxH]
                 [--shots 60,300,600 | --shot-every N] [--dumps 600 | --dump-every N]
+                [--save-at TICK PATH...] [--load PATH]
                 [--subframes K] [--crawl] [--profile] [--adapter auto|software|NAME]
                 [--stabilize on|off] [--display WxH] --out DIR
 ```
 
 * `headless` renders offscreen and never opens a window. Each frame is drawn at alpha 1, exactly the tick's state, so a screenshot at tick t matches the dump at tick t. With `--subframes K`, it renders K interpolated frames per tick (alpha = 1/K, 2/K, ..., 1) to test interpolation. By default it renders one frame per tick, so render-side state (the stabilizer's anchor) evolves exactly as it would in play.
+* `--save-at TICK PATH` writes a save file atomically at tick `TICK` to `PATH`. `--load PATH` loads that save and starts the run from that tick (the start tick is rendered once, dumps and shots can be taken at it, and runs with `--subframes K` render the start tick once), continuing simulation and rendering from the script's inputs from that tick on.
 * Output directory:
 
 ```
@@ -429,6 +431,17 @@ The engine provides containers and rules; each game defines its own items, and t
 * **Road network:** a connected graph joins all sites via Kruskal's minimum spanning tree with extra loop edges. Routes are found by A* over the global grid (48 moves, so a road can hold a grade across a steep face; a step steeper than the planned grade is prohibitively costly, so the route itself supplies the grade and switches back up steep ground; cliffs and the sea forbidden; every river step charged, so rivers are crossed only where narrow enough to bridge). Paths are simplified and smoothed with Catmull-Rom splines, and vertical profiles are held to the recipe's maximum grade, with the bed within the recipe's `max_cut_m` (default 3 m) of the natural ground outside bridges and pads and at least 0.5 m above any water. `oxel_terrain::switchbacks` finds a road's switchbacks (a heading change of 120° or more over 30 m of arc either side, climbing 15 m within 100 m). Road beds cut and fill into the terrain with banked shoulders, damping high-frequency detail noise across the bed. Each chunk sample receives two road mask channels: `[road_bed, verge]` (`[u8; 2]`) for material blending. Every river crossing is a `Bridge` span (endpoints, deck height, the road points it carries) for deck geometry. `World::try_generate` fails with `TerrainError::Unreachable` when a pinned site cannot be reached by road.
 * **Streaming:** `TerrainSource` is the `ChunkSource` of `TerrainChunk`s: the chunk's samples, road masks, sites, roads, bridges, its sea and lake water as `Pool` rectangles (each wet sample owns the square of one spacing around it, merged into rectangles, in row order) and the river segments whose water reaches it, with their ids. It takes a shared `Arc<World>`, or a recipe it generates on the loader thread when the first chunk is loaded. Terrain chunks are columns: coordinates with `y = 0`; others are an error.
 * **Each tick** the game, whose physics is `Physics::with_floating_origin()`, requires the terrain set around its characters (5.5), moves the physics origin with `Physics::follow`, syncs the heightfield colliders with `Physics::sync_terrain` (5.9) and rebuilds its `Water` with `oxel_terrain::stream::water(view, coords)`: every resident chunk's pools in ascending chunk order, then each river segment once, by ascending id, so the same chunks give the same bodies whatever order they loaded in. Walkers on the ground and swimmers in the generated lakes and sea follow from 5.13 and 5.17.
+
+### 5.20 Save and load (`oxel-core`, `oxel-app`; milestone M4)
+
+A game can save its whole simulation state at any tick to a file and load it back, continuing bit-identically (matching state dumps and screenshots from that tick onwards).
+
+* **Format and header.** A save is a RON file with a versioned header read before the rest: format version (`FORMAT = 1`), the game's ID and the game's data version. It holds the tick, the root RNG, the key allocator (`next_key`), required chunk coordinates, entities grouped by archetype in world iteration order, registered components, and the game's own state (`GameState`).
+* **Header validation and errors.** The header is checked before parsing entities. Loading fails with clear errors when the format is newer or older than supported (`NewerFormat`, `OlderFormat`), the game ID doesn't match (`WrongGame`), the game data version is newer (`NewerVersion`), older game data has no migration (`NoMigration`), or the file is truncated, corrupt or names an unregistered component.
+* **Component registry.** Components are registered explicitly in `Registry` (no reflection or macros): `Registry::engine()` registers `Health` and `AnimState`; `oxel_physics::register` registers `Character`, `Walker` and `Swing`; games register their own with `registry.component::<T>("Name")`, or `component_as::<T, S>("Name", to, from)` for components whose dump representation differs from their saved form (such as `Prop`); `from` returns an error for saved data that doesn't fit (an unknown model name), and the load fails naming the component instead of panicking.
+* **Game state and physics rebuild.** Games declare `Game::SAVES`, `Game::components`, `Game::save` and `Game::load`: `save` puts named values into `GameState`, and `load` restores them and rebuilds transient state (such as static colliders in `Physics` and character hit capsules) from saved components. Entities spawn in archetype order, preserving deterministic query iteration.
+* **Atomic write.** `save::write_atomic(path, text)` writes to a temporary file in the same directory, flushes to disk and renames over the target, so a failed write leaves any previous save intact.
+* **Measurements.** Measured on 5,000 entities with a key, a 5-field body, `Health` and `AnimState`, release build: file size ~1.55 MB, write time ~55 ms, load time ~156 ms. RON text is compact and fast enough for several thousand entities without requiring a binary format.
 
 ### 5.14 Deferred systems
 

@@ -4,8 +4,9 @@
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::hecs::Entity;
 use oxel_core::{
-    Action, ChunkCoord, ChunkSource, ChunkView, Damages, Dump, DumpError, EntityKey, Game, Health,
-    InputFrame, InputScript, NoChunks, Sim, SimRunner, Snapshot,
+    Action, ChunkCoord, ChunkSource, ChunkView, Damages, Dump, DumpError, EntityKey, Game,
+    GameState, Health, InputFrame, InputScript, NoChunks, Registry, SaveError, SaveKind, Sim,
+    SimRunner, Snapshot,
 };
 use oxel_physics::{Capsule, Character, Physics, Swing, SwingArc, SwingTiming};
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,7 @@ const BODY: Capsule = Capsule {
 };
 
 /// The one who swings.
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 struct Fighter;
 
 /// Two damage a hit; a swing as in the melee unit tests.
@@ -57,20 +58,13 @@ struct Duel {
     damages: Damages,
 }
 
-impl Game for Duel {
-    type Action = Act;
-    type Chunk = ();
+const KIND: SaveKind = SaveKind {
+    game: "duel",
+    version: 1,
+};
 
-    fn chunk_source() -> Box<dyn ChunkSource<()>> {
-        Box::new(NoChunks)
-    }
-
-    fn start_chunks() -> Vec<ChunkCoord> {
-        Vec::new()
-    }
-
-    fn new(sim: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
-        let mut physics = Physics::new();
+impl Duel {
+    fn add_colliders(physics: &mut Physics) {
         physics.add_box(
             DVec3::new(0.0, -0.1, 0.0),
             DQuat::IDENTITY,
@@ -82,6 +76,31 @@ impl Game for Duel {
             DQuat::IDENTITY,
             DVec3::new(3.0, 1.5, 0.1),
         );
+    }
+}
+
+impl Game for Duel {
+    type Action = Act;
+    type Chunk = ();
+
+    const SAVES: Option<SaveKind> = Some(KIND);
+
+    fn chunk_source() -> Box<dyn ChunkSource<()>> {
+        Box::new(NoChunks)
+    }
+
+    fn start_chunks() -> Vec<ChunkCoord> {
+        Vec::new()
+    }
+
+    fn components(registry: &mut Registry) {
+        oxel_physics::register(registry);
+        registry.component::<Fighter>("Fighter");
+    }
+
+    fn new(sim: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+        let mut physics = Physics::new();
+        Self::add_colliders(&mut physics);
         sim.spawn((Fighter, Character::new(BODY, DVec3::ZERO), Health::new(10)));
         for (x, z, max) in [(0.0, -1.2, 3), (0.8, -0.8, 5), (0.0, -2.9, 4)] {
             sim.spawn((
@@ -93,6 +112,30 @@ impl Game for Duel {
             physics,
             damages: Damages::new(),
         })
+    }
+
+    fn save(&self, _: &Sim, out: &mut GameState) -> Result<(), SaveError> {
+        out.put("damages", &self.damages)
+    }
+
+    fn load(
+        sim: &mut Sim,
+        _: &ChunkView<'_, Self::Chunk>,
+        state: &GameState,
+    ) -> anyhow::Result<Self> {
+        let damages = state.get::<Damages>("damages")?;
+        let mut physics = Physics::new();
+        Self::add_colliders(&mut physics);
+        for (key, body, health) in sim
+            .world
+            .query::<(&EntityKey, &Character, &Health)>()
+            .iter()
+        {
+            if health.alive() {
+                body.place_hit_capsule(&mut physics, *key);
+            }
+        }
+        Ok(Self { physics, damages })
     }
 
     fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
@@ -238,6 +281,40 @@ fn a_scripted_fight_replays_identically_and_dumps_its_damage() {
     // The swing shows in the dump while it runs.
     assert!(a[6].contains("\"Swing\": (timing: (startup: 3, active: 4, recovery: 5)"));
     assert!(!last.contains("\"Swing\""));
+}
+
+#[test]
+fn mid_fight_saves_continue_identically() {
+    let script: InputScript<Act> = InputScript::parse(SCRIPT).expect("script parses");
+    let frames = script.compile().expect("compiles");
+
+    let straight_dumps = play();
+
+    for save_tick in [8, 32, 50] {
+        let mut runner = SimRunner::<Duel>::new(script.seed).expect("duel builds");
+        for frame in &frames[..save_tick] {
+            runner.step(frame).expect("step");
+        }
+        let saved = runner.save().expect("save");
+
+        let mut loaded = SimRunner::<Duel>::load(&saved).expect("load");
+        assert_eq!(
+            loaded.dump().expect("dump"),
+            straight_dumps[save_tick - 1],
+            "dump at save tick {save_tick} does not match"
+        );
+
+        for (i, frame) in frames[save_tick..].iter().enumerate() {
+            loaded.step(frame).expect("step");
+            let tick = save_tick + i;
+            assert_eq!(
+                loaded.dump().expect("dump"),
+                straight_dumps[tick],
+                "dump mismatch after loading from tick {save_tick} at tick {}",
+                tick + 1
+            );
+        }
+    }
 }
 
 #[test]

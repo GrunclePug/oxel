@@ -117,6 +117,12 @@ pub struct HeadlessArgs {
     /// The anchored canvas: `on`, or `off` for the naive baseline.
     #[arg(long, default_value = "on", value_parser = on_off, action = clap::ArgAction::Set)]
     pub stabilize: bool,
+    /// Save the simulation after tick TICK to PATH; repeatable.
+    #[arg(long, num_args = 2, value_names = ["TICK", "PATH"], action = clap::ArgAction::Append)]
+    pub save_at: Vec<String>,
+    /// Start from this save instead of tick 0, playing the script from the save's tick.
+    #[arg(long, conflicts_with = "seed")]
+    pub load: Option<PathBuf>,
     /// Output directory.
     #[arg(long)]
     pub out: PathBuf,
@@ -150,6 +156,13 @@ impl HeadlessArgs {
                 return Err(format!("{what}: tick {t} is past the run's {ticks} ticks"));
             }
         }
+        for (t, _) in self.saves()? {
+            if t > ticks {
+                return Err(format!(
+                    "--save-at: tick {t} is past the run's {ticks} ticks"
+                ));
+            }
+        }
         for (what, every) in [
             ("--shot-every", self.shot_every),
             ("--dump-every", self.dump_every),
@@ -159,6 +172,24 @@ impl HeadlessArgs {
             }
         }
         Ok(())
+    }
+
+    /// The `--save-at` pairs as ticks and paths.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a tick that isn't a number.
+    pub fn saves(&self) -> Result<Vec<(u64, PathBuf)>, String> {
+        self.save_at
+            .chunks(2)
+            .map(|pair| match pair {
+                [tick, path] => tick
+                    .parse()
+                    .map(|t| (t, PathBuf::from(path)))
+                    .map_err(|_| format!("--save-at: {tick:?} isn't a tick")),
+                _ => Err("--save-at takes a tick and a path".to_string()),
+            })
+            .collect()
     }
 
     /// Whether tick `t` gets a dump.
@@ -302,6 +333,32 @@ mod tests {
         assert_eq!(args.subframes, 4);
         assert!(parse(&["--stabilize", "maybe"]).is_err());
         assert!(parse(&["--subframes", "0"]).is_err());
+    }
+
+    #[test]
+    fn parses_saves_and_loads() {
+        let parse = |extra: &[&str]| {
+            let mut argv = vec!["game", "headless", "--script", "s", "--out", "o"];
+            argv.extend_from_slice(extra);
+            Cli::try_parse_from(argv).map(|cli| match cli.command {
+                Command::Headless(args) => args,
+                _ => panic!("headless"),
+            })
+        };
+        let args =
+            parse(&["--save-at", "300", "a.ron", "--save-at", "602", "b.ron"]).expect("parses");
+        assert_eq!(
+            args.saves().expect("ticks"),
+            [(300, PathBuf::from("a.ron")), (602, PathBuf::from("b.ron"))]
+        );
+        assert!(args.check_schedule(602).is_ok());
+        assert!(args.check_schedule(601).is_err(), "a save past the run");
+        let args = parse(&["--save-at", "x", "a.ron"]).expect("parses");
+        assert!(args.saves().is_err());
+        assert!(parse(&["--save-at", "300"]).is_err(), "no path");
+        let args = parse(&["--load", "a.ron"]).expect("parses");
+        assert_eq!(args.load.as_deref(), Some(std::path::Path::new("a.ron")));
+        assert!(parse(&["--load", "a.ron", "--seed", "3"]).is_err());
     }
 
     #[test]

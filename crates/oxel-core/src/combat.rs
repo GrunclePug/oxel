@@ -6,13 +6,13 @@
 //! then calls [`Damages::apply`] once a tick, after every system that deals
 //! damage, so the order the systems ran in never changes who dies first.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::dump::{Dump, DumpError};
 use crate::sim::{EntityKey, Sim};
 
 /// An entity's health: from 0 (dead) to `max`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Health {
     /// Health left.
     pub current: u32,
@@ -33,7 +33,7 @@ impl Health {
 }
 
 /// Damage waiting to be applied.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Damage {
     /// Who takes it.
     pub target: EntityKey,
@@ -46,7 +46,7 @@ pub struct Damage {
 }
 
 /// Damage that was applied.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dealt {
     /// Who took it.
     pub target: EntityKey,
@@ -61,7 +61,7 @@ pub struct Dealt {
 }
 
 /// A target whose health reached zero.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Died {
     /// Who died.
     pub target: EntityKey,
@@ -71,7 +71,7 @@ pub struct Died {
 
 /// The tick's damage: pushed by systems, applied once by [`Damages::apply`],
 /// and the events of the last apply, kept until the next.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Damages {
     pending: Vec<Damage>,
     next_seq: u32,

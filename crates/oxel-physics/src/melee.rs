@@ -13,7 +13,7 @@ use oxel_core::{EntityKey, libm};
 use rapier3d_f64::parry::query;
 use rapier3d_f64::parry::shape::{RoundShape, Triangle};
 use rapier3d_f64::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::hit::{CHARACTERS, sees};
 use crate::{HitFilter, Physics};
@@ -27,7 +27,7 @@ pub const MAX_PIECE_DEGREES: f64 = 10.0;
 const BLOCK_SLACK: f64 = 0.01;
 
 /// How long each part of a swing lasts, in ticks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwingTiming {
     /// Wind-up before the blade can hit.
     pub startup: u32,
@@ -48,7 +48,7 @@ impl SwingTiming {
 
 /// The blade's path, in the attacker's frame: feet at the origin, facing -Z,
 /// +Y up, turned with the attacker's heading.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SwingArc {
     /// The pivot the blade turns about (a shoulder), from the feet.
     pub pivot: DVec3,
@@ -117,7 +117,7 @@ pub struct MeleeHit {
 
 /// One swing in progress. Games keep it in the attacker's components and
 /// step it once a tick until [`Swing::finished`].
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Swing {
     /// Its timing.
     pub timing: SwingTiming,

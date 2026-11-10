@@ -94,6 +94,34 @@ impl Sim {
     pub fn next_key(&self) -> EntityKey {
         EntityKey(self.next_key)
     }
+
+    /// An empty simulation at `tick` with the RNG and key allocator of a save.
+    pub(crate) fn restored(tick: Tick, rng: Rng, next_key: u64) -> Self {
+        Self {
+            world: World::new(),
+            tick,
+            rng,
+            keys: BTreeMap::new(),
+            next_key,
+        }
+    }
+
+    /// Spawns a loaded entity under the key it was saved with. `builder`
+    /// already holds the key component. Returns false if the key is taken or
+    /// not below the allocator, adding nothing.
+    pub(crate) fn spawn_saved(&mut self, key: EntityKey, builder: &mut EntityBuilder) -> bool {
+        if key.0 >= self.next_key || self.keys.contains_key(&key) {
+            return false;
+        }
+        let entity = self.world.spawn(builder.build());
+        self.keys.insert(key, entity);
+        true
+    }
+
+    /// The raw key counter, for saves.
+    pub(crate) fn key_counter(&self) -> u64 {
+        self.next_key
+    }
 }
 
 #[cfg(test)]

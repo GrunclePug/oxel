@@ -55,8 +55,9 @@ use oxel_asset::{AnimId, AssetSet, ModelId, SceneData};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{
     Action, AnimState, Attached, BodyView, CHUNK_SIZE, CameraState, Carry, ChunkCoord, ChunkSource,
-    ChunkView, Clip, Dump, DumpError, EntityKey, Environment, Game, InputFrame, Instance,
-    InstanceFlags, PointLight, SceneChunks, Sim, Skinned, Snapshot, TICK_DT, Tick, flicker,
+    ChunkView, Clip, Dump, DumpError, EntityKey, Environment, Game, GameState, InputFrame,
+    Instance, InstanceFlags, PointLight, Registry, SaveError, SaveKind, SceneChunks, Sim, Skinned,
+    Snapshot, TICK_DT, Tick, flicker,
 };
 use oxel_physics::{Capsule, Gait, Gaits, Physics, Stride, Walker};
 use serde::{Deserialize, Serialize};
@@ -147,8 +148,42 @@ pub struct Prop {
     pub scale: f32,
 }
 
+#[derive(Serialize, Deserialize)]
+struct PropSave {
+    name: String,
+    pos: DVec3,
+    rot: DQuat,
+    scale: f32,
+}
+
+fn prop_to_save(p: &Prop) -> PropSave {
+    PropSave {
+        name: p.name.to_string(),
+        pos: p.pos,
+        rot: p.rot,
+        scale: p.scale,
+    }
+}
+
+fn prop_from_save(s: PropSave) -> Result<Prop, String> {
+    let (i, m) = ASSETS
+        .models
+        .iter()
+        .enumerate()
+        .find(|(_, m)| m.name == s.name)
+        .ok_or_else(|| format!("unknown prop model {:?}", s.name))?;
+    let model = ModelId(u32::try_from(i).map_err(|_| format!("model index {i} too large"))?);
+    Ok(Prop {
+        model,
+        name: m.name.as_str(),
+        pos: s.pos,
+        rot: s.rot,
+        scale: s.scale,
+    })
+}
+
 /// A point light.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lamp {
     /// Its position.
     pub pos: DVec3,
@@ -163,7 +198,7 @@ pub struct Lamp {
 }
 
 /// The player: body, facing, camera rig and animation.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Player {
     /// The body, the camera rig that holds the look, and the heading.
     pub walker: Walker,
@@ -181,6 +216,51 @@ const LANTERN: Lamp = Lamp {
     radius: 5.0,
     shadows: true,
     flicker: None,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct CameraSave {
+    pos: DVec3,
+    yaw: f64,
+    pitch: f64,
+    roll: f64,
+    vfov: f64,
+}
+
+impl From<CameraState> for CameraSave {
+    fn from(c: CameraState) -> Self {
+        Self {
+            pos: c.pos,
+            yaw: c.yaw,
+            pitch: c.pitch,
+            roll: c.roll,
+            vfov: c.vfov,
+        }
+    }
+}
+
+impl From<CameraSave> for CameraState {
+    fn from(s: CameraSave) -> Self {
+        Self {
+            pos: s.pos,
+            yaw: s.yaw,
+            pitch: s.pitch,
+            roll: s.roll,
+            vfov: s.vfov,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct DemoSave {
+    player: EntityKey,
+    lantern: EntityKey,
+    camera: CameraSave,
+}
+
+const KIND: SaveKind = SaveKind {
+    game: "oxel-demo",
+    version: 1,
 };
 
 /// The demo game.
@@ -251,12 +331,21 @@ impl Game for Demo {
     type Action = Act;
     type Chunk = Option<SceneData>;
 
+    const SAVES: Option<SaveKind> = Some(KIND);
+
     fn chunk_source() -> Box<dyn ChunkSource<Self::Chunk>> {
         Box::new(SceneChunks::new(ASSETS.scenes.clone()))
     }
 
     fn start_chunks() -> Vec<ChunkCoord> {
         vec![GALLERY]
+    }
+
+    fn components(registry: &mut Registry) {
+        registry
+            .component_as::<Prop, PropSave>("Prop", prop_to_save, prop_from_save)
+            .component::<Lamp>("Lamp")
+            .component::<Player>("Player");
     }
 
     fn new(sim: &mut Sim, chunks: &ChunkView<'_, Self::Chunk>) -> anyhow::Result<Self> {
@@ -312,6 +401,57 @@ impl Game for Demo {
         // Settle the player and place the camera before the first snapshot.
         demo.step_player(sim, &InputFrame::default())?;
         Ok(demo)
+    }
+
+    fn save(&self, _: &Sim, out: &mut GameState) -> Result<(), SaveError> {
+        out.put(
+            "demo",
+            &DemoSave {
+                player: self.player,
+                lantern: self.lantern,
+                camera: CameraSave::from(self.camera),
+            },
+        )
+    }
+
+    fn load(
+        sim: &mut Sim,
+        chunks: &ChunkView<'_, Self::Chunk>,
+        state: &GameState,
+    ) -> anyhow::Result<Self> {
+        let save = state.get::<DemoSave>("demo")?;
+        let scene = chunks
+            .get(GALLERY)
+            .and_then(Option::as_ref)
+            .context("no scene fills the gallery's chunk")?;
+        let mut physics = Physics::new();
+        let mut prop_query = sim.world.query::<(&EntityKey, &Prop)>();
+        let mut props: Vec<(&EntityKey, &Prop)> = prop_query.iter().collect();
+        props.sort_by_key(|(k, _)| *k);
+        for (_, prop) in props {
+            let asset = usize::try_from(prop.model.0)
+                .ok()
+                .and_then(|i| ASSETS.models.get(i))
+                .with_context(|| format!("model {:?} doesn't exist", prop.model))?;
+            physics
+                .add_colliders(&asset.colliders, prop.pos, prop.rot, f64::from(prop.scale))
+                .with_context(|| format!("{}: collider", asset.name))?;
+        }
+        let camera = CameraState::from(save.camera);
+        if let Some(mut player) = sim
+            .entity(save.player)
+            .and_then(|entity| sim.world.get::<&mut Player>(entity).ok())
+        {
+            player.walker.rig.set_view(Some(camera));
+        }
+        Ok(Self {
+            physics,
+            player: save.player,
+            lantern: save.lantern,
+            carry: carry::carry(),
+            camera,
+            environment: Environment::from(scene),
+        })
     }
 
     fn required_chunks(&self, _: &Sim, out: &mut Vec<ChunkCoord>) {
@@ -713,5 +853,38 @@ mod tests {
         let feet = walk(&mut runner, &[Act::Right], [0, 0], 400);
         let stop = 11.8 - BODY.radius;
         assert!(feet.z > stop - 0.05 && feet.z < stop + 0.01, "{feet}");
+    }
+
+    #[test]
+    fn demo_save_and_load_round_trips() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        walk(&mut runner, &[Act::Forward], [0, 0], 30);
+        let straight_dump = runner.dump().expect("dump");
+        let saved = runner.save().expect("save");
+
+        let loaded = SimRunner::<Demo>::load(&saved).expect("load");
+        let loaded_dump = loaded.dump().expect("dump");
+        assert_eq!(straight_dump, loaded_dump);
+    }
+
+    #[test]
+    fn a_save_naming_an_unknown_prop_model_fails_to_load() {
+        let runner = SimRunner::<Demo>::new(0).expect("start");
+        let saved = runner.save().expect("save");
+        let quoted = ASSETS
+            .models
+            .iter()
+            .map(|m| format!("\"{}\"", m.name))
+            .find(|q| saved.contains(q.as_str()))
+            .expect("the demo saves at least one prop by model name");
+        let edited = saved.replacen(quoted.as_str(), "\"no_such_model\"", 1);
+        let err = match SimRunner::<Demo>::load(&edited) {
+            Ok(_) => panic!("a save with an unknown prop model loaded"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(
+            err.contains("unknown prop model \"no_such_model\"") && err.contains("Prop"),
+            "{err}"
+        );
     }
 }

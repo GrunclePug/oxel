@@ -7,7 +7,7 @@
 //! the way travelled before a hit.
 
 use glam::{DQuat, DVec3};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::snapshot::CameraState;
 
@@ -28,7 +28,7 @@ pub const FADE_DISTANCE: f64 = 0.8;
 const SKIN: f64 = 0.01;
 
 /// A camera at the eyes.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FirstPersonRig {
     /// Eye height above the feet.
     pub eye_height: f64,
@@ -62,7 +62,7 @@ impl FirstPersonRig {
 
 /// A camera behind the shoulder on a boom that shortens when it would pass
 /// through something.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThirdPersonRig {
     /// Offset from the feet, in the body's yaw frame: shoulder (+x right) and head height.
     pub pivot: DVec3,
@@ -76,7 +76,8 @@ pub struct ThirdPersonRig {
     pub radius: f64,
     /// How far the boom grows back per tick after a hit.
     pub recover: f64,
-    current: f64,
+    #[serde(default)]
+    pub current: f64,
 }
 
 impl Default for ThirdPersonRig {
@@ -156,7 +157,7 @@ impl ThirdPersonRig {
 }
 
 /// Which rig the player sees through.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CameraMode {
     /// At the eyes.
     #[default]
@@ -179,18 +180,18 @@ pub enum BodyView {
 
 /// The player's camera: both rigs, one look direction, and a mode toggle that
 /// blends over [`BLEND_TICKS`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlayerRig {
     /// The first-person rig; its yaw and pitch are the player's look.
     pub first: FirstPersonRig,
     /// The third-person rig.
     pub third: ThirdPersonRig,
-    mode: CameraMode,
-    toggled: bool,
+    pub mode: CameraMode,
+    pub toggled: bool,
     // 0 is first person, BLEND_TICKS full third person.
-    blend: u32,
+    pub blend: u32,
     #[serde(skip)]
-    view: Option<CameraState>,
+    pub view: Option<CameraState>,
 }
 
 impl PlayerRig {
@@ -225,6 +226,16 @@ impl PlayerRig {
         } else {
             CameraMode::FirstPerson
         }
+    }
+
+    /// The camera state from the last update, if one has run.
+    pub fn view(&self) -> Option<CameraState> {
+        self.view
+    }
+
+    /// Sets the camera state from the last update, for restoring saves.
+    pub fn set_view(&mut self, view: Option<CameraState>) {
+        self.view = view;
     }
 
     fn pitch_limits(&self) -> (f64, f64) {

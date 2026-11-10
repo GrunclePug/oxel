@@ -21,10 +21,17 @@ use std::collections::BTreeMap;
 
 use glam::{DQuat, DVec3};
 use oxel_asset::Collider;
-use oxel_core::{ChunkCoord, EntityKey};
+use oxel_core::{ChunkCoord, EntityKey, Registry};
 use rapier3d_f64::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d_f64::parry::query::ShapeCastOptions;
 use rapier3d_f64::prelude::*;
+
+/// Registers physics components with a save registry.
+pub fn register(registry: &mut Registry) {
+    registry.component::<Character>("Character");
+    registry.component::<Walker>("Walker");
+    registry.component::<Swing>("Swing");
+}
 
 /// Errors from building colliders.
 #[derive(Debug, thiserror::Error)]
@@ -44,7 +51,7 @@ pub enum PhysicsError {
 }
 
 /// An upright capsule: the character's shape.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Capsule {
     /// Radius in metres.
     pub radius: f64,
@@ -79,7 +86,7 @@ pub const GRAVITY: f64 = 9.81;
 const DT: f64 = 1.0 / 60.0;
 
 /// A walking character: a capsule with feet, falling under gravity.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Character {
     /// Its shape.
     pub capsule: Capsule,

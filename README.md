@@ -88,7 +88,7 @@ oxel-demo headless --script games/demo/tests/scripts/tour.input.ron \
     --shots 120,400 --dumps 720 --out out/tour
 ```
 
-`out/tour` then holds `run.txt` (seed, adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint` and `Walk`.
+`out/tour` then holds `run.txt` (seed, or `load:` and the save's path for a run started with `--load`; adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint` and `Walk`.
 
 Render any asset to a contact sheet: a turntable and the levels of detail for models, the mip chain and a lit cube for textures, a lit sphere and cube for materials, a turntable at rest and the levels of detail for skinned bodies, and a frame strip across one cycle, from the front and the side, for animations of a body's rig:
 
@@ -159,6 +159,8 @@ oxel diff expected.png actual.png --out diff.png
 | | `--profile` | | Write per-stage CPU and GPU timings to `profile.txt` |
 | | `--stabilize` | `on` | The anchored canvas; `off` renders the naive baseline |
 | | `--display` | | Also save each screenshot as presented at this size (`display-NNNNNN.png`) |
+| | `--save-at` | | `TICK PATH`: save the whole simulation to PATH after tick TICK, written atomically; repeatable |
+| | `--load` | | Start from this save, at its tick, instead of from the start; conflicts with `--seed` |
 | | `--out` | | Output directory |
 | `RUST_LOG` | | `warn` | Log filter, written to stderr |
 | `OXEL_BLESS` | | | In tests only: rewrite golden images and dumps instead of comparing |
