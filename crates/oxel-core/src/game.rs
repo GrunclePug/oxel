@@ -1,8 +1,13 @@
 //! The game interface and the headless simulation runner.
 
+use std::path::Path;
+
+use anyhow::Context as _;
+
 use crate::chunk::{ChunkCoord, ChunkSource, ChunkView, Chunks};
 use crate::dump::{Dump, DumpError};
 use crate::input::{Action, InputFrame};
+use crate::save::{self, GameState, Registry, SaveError, SaveFile, SaveKind};
 use crate::sim::{Sim, Tick};
 use crate::snapshot::Snapshot;
 
@@ -54,6 +59,58 @@ pub trait Game: Sized {
     ///
     /// Returns serialization errors from the dump.
     fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError>;
+
+    /// The game's saves (SPEC 5.19): its id and save data version. `None`,
+    /// the default, for a game that doesn't save.
+    const SAVES: Option<SaveKind> = None;
+
+    /// Adds the game's components to `registry`, which holds the engine's
+    /// already. Every component of a keyed entity must be registered.
+    fn components(registry: &mut Registry) {
+        let _ = registry;
+    }
+
+    /// Writes the game's own state (its fields, not its entities) into `out`.
+    ///
+    /// # Errors
+    ///
+    /// Returns serialization errors from [`GameState::put`].
+    fn save(&self, sim: &Sim, out: &mut GameState) -> Result<(), SaveError> {
+        let _ = (sim, out);
+        Ok(())
+    }
+
+    /// Rebuilds the game from a loaded save: `sim` holds the saved entities,
+    /// `chunks` the chunks the save needs and `state` what [`Game::save`]
+    /// wrote. Rebuild what isn't saved (such as a physics world) from them,
+    /// so the run continues exactly. The default fails: the game can't load.
+    ///
+    /// # Errors
+    ///
+    /// Any error aborts the load.
+    fn load(
+        sim: &mut Sim,
+        chunks: &ChunkView<'_, Self::Chunk>,
+        state: &GameState,
+    ) -> anyhow::Result<Self> {
+        let _ = (sim, chunks, state);
+        anyhow::bail!("this game can't load saves")
+    }
+
+    /// Brings a save of older game data up to the game's current
+    /// [`SaveKind::version`], editing `save` in place and setting its
+    /// version. The default has no migrations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::NoMigration`] when `save` can't be migrated.
+    fn migrate(save: &mut SaveFile) -> Result<(), SaveError> {
+        Err(SaveError::NoMigration {
+            game: save.game.clone(),
+            found: save.version,
+            supported: Self::SAVES.map_or(0, |k| k.version),
+        })
+    }
 }
 
 /// Steps a game tick by tick, keeping the previous and current snapshots.
@@ -127,6 +184,83 @@ impl<G: Game> SimRunner<G> {
         &mut self.chunks
     }
 
+    /// Writes the whole simulation as a save (SPEC 5.19).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SaveError::Unsupported`] for a game without [`Game::SAVES`],
+    /// and the errors of [`save::write`].
+    pub fn save(&self) -> Result<String, SaveError> {
+        let kind = G::SAVES.ok_or(SaveError::Unsupported)?;
+        let mut state = GameState::default();
+        self.game.save(&self.sim, &mut state)?;
+        let mut chunks = Vec::new();
+        self.game.required_chunks(&self.sim, &mut chunks);
+        save::write(kind, &registry::<G>(), &self.sim, &chunks, state)
+    }
+
+    /// Writes a save to `path` atomically ([`save::write_atomic`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`SimRunner::save`] and the write's I/O errors.
+    pub fn save_to(&self, path: &Path) -> Result<(), SaveError> {
+        save::write_atomic(path, &self.save()?)
+    }
+
+    /// Loads a save written by [`SimRunner::save`]: the simulation, the
+    /// chunks it needs and the game, with a snapshot of the loaded tick as
+    /// both the previous and current one. Stepping it continues the saved run
+    /// exactly.
+    ///
+    /// # Errors
+    ///
+    /// Returns the header and parse errors of [`save::read`] (a truncated
+    /// file, another game's save, a newer format or game version), the game's
+    /// migration error for older game data, and chunk and game load errors.
+    pub fn load(text: &str) -> anyhow::Result<Self> {
+        let kind = G::SAVES.ok_or(SaveError::Unsupported)?;
+        let mut file = save::read(text, kind)?;
+        if file.version < kind.version {
+            G::migrate(&mut file)?;
+            if file.version != kind.version {
+                return Err(SaveError::NoMigration {
+                    game: file.game,
+                    found: file.version,
+                    supported: kind.version,
+                }
+                .into());
+            }
+        }
+        let restored = save::restore(file, &registry::<G>())?;
+        let mut sim = restored.sim;
+        let mut chunks = Chunks::new(G::chunk_source())?;
+        chunks.require(&restored.chunks)?;
+        let game = G::load(&mut sim, &chunks.view(), &restored.state).context("load game")?;
+        let mut curr = Snapshot::default();
+        game.extract(&sim, &mut curr);
+        curr.tick = sim.tick;
+        check_sorted(&curr);
+        Ok(Self {
+            game,
+            sim,
+            chunks,
+            needed: Vec::new(),
+            prev: curr.clone(),
+            curr,
+        })
+    }
+
+    /// Loads the save at `path` ([`SimRunner::load`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns read errors and the errors of [`SimRunner::load`].
+    pub fn load_from(path: &Path) -> anyhow::Result<Self> {
+        let text = save::read_file(path)?;
+        Self::load(&text).with_context(|| format!("load {}", path.display()))
+    }
+
     /// Dumps the current state as text.
     ///
     /// # Errors
@@ -137,6 +271,13 @@ impl<G: Game> SimRunner<G> {
         self.game.dump(&self.sim, &mut dump)?;
         Ok(dump.finish())
     }
+}
+
+/// The engine's components and the game's.
+fn registry<G: Game>() -> Registry {
+    let mut registry = Registry::engine();
+    G::components(&mut registry);
+    registry
 }
 
 fn check_sorted(s: &Snapshot) {

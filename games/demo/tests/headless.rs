@@ -93,6 +93,107 @@ fn tour_matches_goldens() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Saving mid-run and loading in a fresh process continues bit-identically:
+/// running 600 ticks straight matches running 300, saving, loading in a fresh
+/// process and running 300 more, both by state dump and screenshot at tick 600.
+/// Saving mid-crossfade (tick 602, while fading into sprint) also continues
+/// identically to tick 610.
+#[test]
+fn save_and_load_continues_bit_identically() {
+    let full_dir = tempfile::tempdir().expect("tempdir");
+    let save_300 = full_dir.path().join("save-300.ron");
+    let save_602 = full_dir.path().join("save-602.ron");
+    let save_300_str = save_300.to_str().expect("path");
+    let save_602_str = save_602.to_str().expect("path");
+
+    // Run straight 610 ticks: taking shots at 600 and 610, dumps at 600 and 610,
+    // and saving at tick 300 and tick 602 (mid-crossfade).
+    headless(
+        &[
+            "--ticks",
+            "610",
+            "--shots",
+            "600,610",
+            "--dumps",
+            "600,610",
+            "--save-at",
+            "300",
+            save_300_str,
+            "--save-at",
+            "602",
+            save_602_str,
+        ],
+        &script("tour"),
+        full_dir.path(),
+    );
+
+    // 1. Load at tick 300 in a fresh process and run to tick 600.
+    let loaded_dir = tempfile::tempdir().expect("tempdir");
+    headless(
+        &[
+            "--load",
+            save_300_str,
+            "--ticks",
+            "600",
+            "--shots",
+            "600",
+            "--dumps",
+            "600",
+        ],
+        &script("tour"),
+        loaded_dir.path(),
+    );
+
+    let dump_straight_600 =
+        std::fs::read_to_string(full_dir.path().join("state-000600.ron")).expect("dump 600");
+    let dump_loaded_600 =
+        std::fs::read_to_string(loaded_dir.path().join("state-000600.ron")).expect("dump 600");
+    assert_eq!(
+        dump_straight_600, dump_loaded_600,
+        "dump at tick 600 differs after loading at tick 300"
+    );
+
+    let shot_straight_600 = Image::read_png(&shot(full_dir.path(), 600)).expect("shot 600");
+    let shot_loaded_600 = Image::read_png(&shot(loaded_dir.path(), 600)).expect("shot 600");
+    assert!(
+        shot_straight_600 == shot_loaded_600,
+        "screenshot at tick 600 differs after loading at tick 300"
+    );
+
+    // 2. Mid-crossfade: load at tick 602 in a fresh process and run to tick 610.
+    let crossfade_dir = tempfile::tempdir().expect("tempdir");
+    headless(
+        &[
+            "--load",
+            save_602_str,
+            "--ticks",
+            "610",
+            "--shots",
+            "610",
+            "--dumps",
+            "610",
+        ],
+        &script("tour"),
+        crossfade_dir.path(),
+    );
+
+    let dump_straight_610 =
+        std::fs::read_to_string(full_dir.path().join("state-000610.ron")).expect("dump 610");
+    let dump_crossfade_610 =
+        std::fs::read_to_string(crossfade_dir.path().join("state-000610.ron")).expect("dump 610");
+    assert_eq!(
+        dump_straight_610, dump_crossfade_610,
+        "dump at tick 610 differs after loading mid-crossfade at tick 602"
+    );
+
+    let shot_straight_610 = Image::read_png(&shot(full_dir.path(), 610)).expect("shot 610");
+    let shot_crossfade_610 = Image::read_png(&shot(crossfade_dir.path(), 610)).expect("shot 610");
+    assert!(
+        shot_straight_610 == shot_crossfade_610,
+        "screenshot at tick 610 differs after loading mid-crossfade at tick 602"
+    );
+}
+
 /// `--crawl`, `--profile`, `--subframes` and `--display` measure without
 /// changing the run.
 #[test]

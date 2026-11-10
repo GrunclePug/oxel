@@ -303,11 +303,13 @@ GAME replay   FILE [--res ...] [--dump FILE] [--adapter ...]
                [--profile FILE]                                     windowed playback
 GAME headless --script FILE [--ticks N] [--seed N] [--res WxH]
                 [--shots 60,300,600 | --shot-every N] [--dumps 600 | --dump-every N]
+                [--save-at TICK PATH...] [--load PATH]
                 [--subframes K] [--crawl] [--profile] [--adapter auto|software|NAME]
                 [--stabilize on|off] [--display WxH] --out DIR
 ```
 
 * `headless` renders offscreen and never opens a window. Each frame is drawn at alpha 1, exactly the tick's state, so a screenshot at tick t matches the dump at tick t. With `--subframes K`, it renders K interpolated frames per tick (alpha = 1/K, 2/K, ..., 1) to test interpolation. By default it renders one frame per tick, so render-side state (the stabilizer's anchor) evolves exactly as it would in play.
+* `--save-at TICK PATH` writes a save file atomically at tick `TICK` to `PATH`. `--load PATH` loads that save and starts the run from that tick (the start tick is rendered once, dumps and shots can be taken at it, and runs with `--subframes K` render the start tick once), continuing simulation and rendering from the script's inputs from that tick on.
 * Output directory:
 
 ```
@@ -417,6 +419,17 @@ The engine provides containers and rules; each game defines its own items, and t
 * **Equipment.** `Equipment<D>` is named slots in the order the game declares them (head, body, main hand), one item each. `equip(table, slot, inventory, from)` checks the item's definition lists the slot (else `NotAccepted`) and moves one item into it. An item already there swaps back into the inventory: into the slot the new one left when that emptied, otherwise added as usual; if it doesn't fit (slots or weight) the call fails with `NoRoom`. `unequip` moves it back the same way. Equipped items don't count toward the inventory's weight.
 * **Events.** `ItemLog::pick_up` adds a stack to an entity's inventory and records a `PickedUp` event with what went in; `drop_from` takes from a slot, records `Dropped`, and hands the stack back for the game to place in the world. The game clears the log once a tick.
 * **Dump.** The game registers `Inventory<D>` and `Equipment<D>` as components; `log.dump::<D>(sim, out)` adds them as `"Inventory"` and `"Equipment"` for every entity, in key order, and the log as the resource `"items"` (5.11).
+
+### 5.19 Save and load (`oxel-core`, `oxel-app`; milestone M4)
+
+A game can save its whole simulation state at any tick to a file and load it back, continuing bit-identically (matching state dumps and screenshots from that tick onwards).
+
+* **Format and header.** A save is a RON file with a versioned header read before the rest: format version (`FORMAT = 1`), the game's ID and the game's data version. It holds the tick, the root RNG, the key allocator (`next_key`), required chunk coordinates, entities grouped by archetype in world iteration order, registered components, and the game's own state (`GameState`).
+* **Header validation and errors.** The header is checked before parsing entities. Loading fails with clear errors when the format is newer or older than supported (`NewerFormat`, `OlderFormat`), the game ID doesn't match (`WrongGame`), the game data version is newer (`NewerVersion`), older game data has no migration (`NoMigration`), or the file is truncated, corrupt or names an unregistered component.
+* **Component registry.** Components are registered explicitly in `Registry` (no reflection or macros): `Registry::engine()` registers `Health` and `AnimState`; `oxel_physics::register` registers `Character`, `Walker` and `Swing`; games register their own with `registry.component::<T>("Name")`, or `component_as::<T, S>("Name", to, from)` for components whose dump representation differs from their saved form (such as `Prop`).
+* **Game state and physics rebuild.** Games declare `Game::SAVES`, `Game::components`, `Game::save` and `Game::load`: `save` puts named values into `GameState`, and `load` restores them and rebuilds transient state (such as static colliders in `Physics` and character hit capsules) from saved components. Entities spawn in archetype order, preserving deterministic query iteration.
+* **Atomic write.** `save::write_atomic(path, text)` writes to a temporary file in the same directory, flushes to disk and renames over the target, so a failed write leaves any previous save intact.
+* **Measurements.** Measured on 5,000 entities with 3 components (key, position, health, memory): file size ~1.55 MB, write time ~61 ms, load time ~157 ms. RON text is compact and fast enough for several thousand entities without requiring a binary format.
 
 ### 5.14 Deferred systems
 

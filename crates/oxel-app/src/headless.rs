@@ -45,13 +45,28 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
     config.stabilizer.enabled = args.stabilize;
     let mut renderer =
         Renderer::new(&gpu, config, &(client.assets)()).context("create renderer")?;
-    let mut runner = SimRunner::<G>::new(seed).context("start game")?;
+
+    let (mut runner, start) = if let Some(path) = &args.load {
+        let runner = SimRunner::<G>::load_from(path).context("load game")?;
+        let start = runner.sim.tick.0;
+        if start > ticks {
+            anyhow::bail!("--load: save at tick {start} is past the run's {ticks} ticks");
+        }
+        (runner, start)
+    } else {
+        (SimRunner::<G>::new(seed).context("start game")?, 0)
+    };
+    let saves = args.saves().map_err(anyhow::Error::msg)?;
 
     std::fs::create_dir_all(&args.out).with_context(|| format!("create {}", args.out.display()))?;
     let mut info = String::new();
     let _ = writeln!(info, "game: {} {}", client.name, client.version);
     let _ = writeln!(info, "script: {}", args.script.display());
-    let _ = writeln!(info, "seed: {seed}");
+    if let Some(load) = &args.load {
+        let _ = writeln!(info, "load: {}", load.display());
+    } else {
+        let _ = writeln!(info, "seed: {seed}");
+    }
     let _ = writeln!(info, "ticks: {ticks}");
     let _ = writeln!(info, "resolution: {}", args.res);
     let _ = writeln!(info, "adapter: {}", gpu.describe());
@@ -69,9 +84,9 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
     }
     let mut crawler = args.crawl.then(Crawler::default);
     let idle = InputFrame::default();
-    for t in 0..=ticks {
+    for t in start..=ticks {
         let mut ticked = std::time::Duration::ZERO;
-        if t > 0 {
+        if t > start {
             let i = usize::try_from(t - 1).context("tick index")?;
             let frame = frames.get(i).unwrap_or(&idle);
             let start = now();
@@ -82,8 +97,8 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
             profile.tick(ticked);
         }
         // Every tick is rendered, so render-side state evolves as it would in
-        // play. Tick 0 has nothing to interpolate from, so it renders once.
-        let k = if t == 0 { 1 } else { args.subframes };
+        // play. The start tick has nothing to interpolate from, so it renders once.
+        let k = if t == start { 1 } else { args.subframes };
         for j in 1..=k {
             let alpha = f64::from(j) / f64::from(k);
             let start = now();
@@ -117,6 +132,13 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
         if args.dump_at(t) {
             let dump = runner.dump().with_context(|| format!("dump at tick {t}"))?;
             write(&args.out.join(format!("state-{t:06}.ron")), &dump)?;
+        }
+        for (save_tick, path) in &saves {
+            if *save_tick == t {
+                runner
+                    .save_to(path)
+                    .with_context(|| format!("save tick {t} to {}", path.display()))?;
+            }
         }
     }
     if let Some(c) = &crawler {

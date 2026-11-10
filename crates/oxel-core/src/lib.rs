@@ -14,6 +14,7 @@ pub mod flicker;
 pub mod game;
 pub mod input;
 pub mod items;
+pub mod save;
 pub mod sim;
 pub mod snapshot;
 pub mod water;
@@ -37,6 +38,7 @@ pub use items::{
     Stack,
 };
 pub use oxel_asset::rng::{self, Rng};
+pub use save::{GameState, Registry, SaveError, SaveFile, SaveKind};
 pub use sim::{EntityKey, Sim, TICK_DT, TICK_HZ, Tick};
 pub use snapshot::{
     Attached, CameraState, Carry, Environment, Fog, HeldOffsets, Instance, InstanceFlags,
