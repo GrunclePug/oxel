@@ -4,7 +4,7 @@ title: Light the outdoors with a sun, a physical sky and cascaded shadows
 milestone: M3
 lane: look
 status: todo
-depends_on: [WP-0023]
+depends_on: [WP-0035]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-render/**, crates/oxel-core/src/snapshot.rs, crates/oxel-asset/**, crates/oxel-tool/**, games/demo/**, SPEC.md, docs/look.md, docs/look/**, docs/stability.md, docs/stability/**, docs/performance.md]

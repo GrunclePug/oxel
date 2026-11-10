@@ -1,4 +1,4 @@
-//! Saves (SPEC 5.19): the whole simulation at a tick as RON text, written
+//! Saves (SPEC 5.20): the whole simulation at a tick as RON text, written
 //! atomically and loaded back so the run continues exactly.
 //!
 //! A save holds the tick, the root RNG, the key allocator, the chunks the next
@@ -667,7 +667,7 @@ mod tests {
         stamina: f64,
     }
 
-    /// RON is small and fast enough for a few thousand entities (SPEC 5.19).
+    /// RON is small and fast enough for a few thousand entities (SPEC 5.20).
     #[test]
     #[expect(
         clippy::disallowed_methods,

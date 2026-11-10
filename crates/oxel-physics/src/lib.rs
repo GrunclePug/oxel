@@ -1,6 +1,6 @@
 //! Physics for Oxel games (SPEC 5.9): static colliders, a capsule character
 //! moved by rapier's kinematic character controller, sphere casts for
-//! cameras, and hit capsules, hit queries and melee swings (SPEC 5.16).
+//! cameras, terrain heightfields streamed with their chunks, and hit capsules, hit queries and melee swings (SPEC 5.16).
 //!
 //! Built on rapier3d-f64 with `enhanced-determinism`, so the same calls give
 //! the same results on every machine. Positions are realm coordinates in f64.
@@ -8,18 +8,20 @@
 mod hit;
 mod melee;
 mod swim;
+mod terrain;
 mod walker;
 
 pub use hit::{Hit, HitFilter, Probe, Target};
 pub use melee::{MAX_PIECE_DEGREES, MeleeHit, Swing, SwingArc, SwingPhase, SwingTiming};
 pub use swim::{Stroke, Swimmer, Swims, WaterMode};
+pub use terrain::{Heightfield, TerrainSync};
 pub use walker::{Gait, Gaits, Stride, Walker};
 
 use std::collections::BTreeMap;
 
 use glam::{DQuat, DVec3};
 use oxel_asset::Collider;
-use oxel_core::{EntityKey, Registry};
+use oxel_core::{ChunkCoord, EntityKey, Registry};
 use rapier3d_f64::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d_f64::parry::query::ShapeCastOptions;
 use rapier3d_f64::prelude::*;
@@ -43,6 +45,9 @@ pub enum PhysicsError {
     /// A model's colliders were placed with a scale that isn't positive and finite.
     #[error("collider scale {0} must be positive and finite")]
     Scale(f64),
+    /// A terrain heightfield has the wrong number of heights, or one that isn't finite.
+    #[error("terrain heightfield: {0}")]
+    Heightfield(String),
 }
 
 /// An upright capsule: the character's shape.
@@ -131,7 +136,28 @@ pub struct Physics {
     swim_controller: KinematicCharacterController,
     synced: bool,
     hit_capsules: BTreeMap<EntityKey, ColliderHandle>,
+    terrain: BTreeMap<ChunkCoord, ColliderHandle>,
+    /// The realm point rapier's coordinates are relative to: a chunk corner
+    /// (see [`Physics::follow`]).
+    origin: DVec3,
+    /// Character feet go on [`FEET_GRID`] ([`Physics::with_floating_origin`]).
+    grid: bool,
 }
+
+/// Character feet are kept on a grid of 2^-36 m (about 1.5e-11 m): every
+/// such position within 2^17 m (131 km) of the realm origin is exact in f64,
+/// and so is its offset from a chunk corner, so a character's motion relative
+/// to the physics origin is bit for bit the same wherever in the realm it is.
+const FEET_GRID: f64 = 68_719_476_736.0;
+
+/// `v` rounded to the feet grid.
+fn on_grid(v: DVec3) -> DVec3 {
+    (v * FEET_GRID).round() / FEET_GRID
+}
+
+/// How far, in metres along x or z, a followed point may get from the physics
+/// origin before [`Physics::follow`] moves the origin to it.
+pub const RECENTER_DISTANCE: f64 = 1024.0;
 
 impl Default for Physics {
     fn default() -> Self {
@@ -166,13 +192,96 @@ impl Physics {
             swim_controller,
             synced: false,
             hit_capsules: BTreeMap::new(),
+            terrain: BTreeMap::new(),
+            origin: DVec3::ZERO,
+            grid: false,
+        }
+    }
+
+    /// An empty world for open worlds: like [`Physics::new`], but character
+    /// feet are kept on a 2^-36 m grid, so with [`Physics::follow`] a
+    /// character moves bit for bit the same relative to its chunk wherever in
+    /// the realm it is. (A world from [`Physics::new`] moves characters
+    /// exactly as before; far from the origin rapier's rounding there then
+    /// grows to about 1e-5 m over a few seconds of walking.)
+    pub fn with_floating_origin() -> Self {
+        Self {
+            grid: true,
+            ..Self::new()
+        }
+    }
+
+    /// `v` on the feet grid, if this world keeps one.
+    fn feet_on_grid(&self, v: DVec3) -> DVec3 {
+        if self.grid { on_grid(v) } else { v }
+    }
+
+    /// The realm point rapier's coordinates are relative to: a chunk corner
+    /// on the ground plane, the realm origin until [`Physics::follow`] or
+    /// [`Physics::recenter`] moves it.
+    pub fn origin(&self) -> DVec3 {
+        self.origin
+    }
+
+    /// Moves the physics origin to the corner of chunk `coord` (its `y` is
+    /// ignored), shifting every collider so nothing moves in the realm.
+    /// Positions in and out of every call stay realm coordinates; only
+    /// rapier's own numbers change, so they stay small near the origin.
+    pub fn recenter(&mut self, coord: ChunkCoord) {
+        let corner = coord.origin();
+        let origin = DVec3::new(corner.x, 0.0, corner.z);
+        let shift = origin - self.origin;
+        if shift == DVec3::ZERO {
+            return;
+        }
+        for (_, collider) in self.world.colliders.iter_mut() {
+            let pos = *collider.position();
+            collider.set_position(Pose::from_parts(pos.translation - shift, pos.rotation));
+        }
+        self.origin = origin;
+        self.synced = false;
+    }
+
+    /// Keeps rapier's coordinates small around `point` (the player, say):
+    /// when it is more than [`RECENTER_DISTANCE`] from the origin along x or
+    /// z, moves the origin to the corner of its chunk. Returns whether it
+    /// moved. Call it at the same point of each tick, so it moves at the same
+    /// ticks on every run.
+    pub fn follow(&mut self, point: DVec3) -> bool {
+        let off = point - self.origin;
+        if off.x.abs() <= RECENTER_DISTANCE && off.z.abs() <= RECENTER_DISTANCE {
+            return false;
+        }
+        let Some(coord) = ChunkCoord::containing(point) else {
+            return false;
+        };
+        self.recenter(coord);
+        true
+    }
+
+    /// `p` in rapier's coordinates. (At the realm origin `p` itself, so not
+    /// even a zero's sign changes.)
+    pub(crate) fn local(&self, p: DVec3) -> DVec3 {
+        if self.origin == DVec3::ZERO {
+            p
+        } else {
+            p - self.origin
+        }
+    }
+
+    /// A point of rapier's in realm coordinates.
+    pub(crate) fn realm(&self, p: DVec3) -> DVec3 {
+        if self.origin == DVec3::ZERO {
+            p
+        } else {
+            p + self.origin
         }
     }
 
     /// Adds a fixed box: `half` extents, centred on `center`, rotated by `rot`.
     pub fn add_box(&mut self, center: DVec3, rot: DQuat, half: DVec3) {
         let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
-            .position(Pose::from_parts(center, rot))
+            .position(Pose::from_parts(self.local(center), rot))
             .collision_groups(world_groups())
             .build();
         self.world.insert_collider(collider, None);
@@ -197,7 +306,7 @@ impl Physics {
         let flags = TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::FIX_INTERNAL_EDGES;
         let collider = ColliderBuilder::trimesh_with_flags(vertices, indices, flags)
             .map_err(|e| PhysicsError::Mesh(format!("{e:?}")))?
-            .position(Pose::from_parts(pos, rot))
+            .position(Pose::from_parts(self.local(pos), rot))
             .collision_groups(world_groups())
             .build();
         self.world.insert_collider(collider, None);
@@ -230,7 +339,7 @@ impl Physics {
         };
         let collider = builder
             .ok_or(PhysicsError::Hull(points.len()))?
-            .position(Pose::from_parts(pos, rot))
+            .position(Pose::from_parts(self.local(pos), rot))
             .collision_groups(world_groups())
             .build();
         self.world.insert_collider(collider, None);
@@ -306,6 +415,10 @@ impl Physics {
     fn move_with(&mut self, swim: bool, capsule: Capsule, feet: DVec3, desired: DVec3) -> Moved {
         self.sync();
         let shape = SharedShape::capsule_y(capsule.half_height(), capsule.radius);
+        // Relative to the origin and (in a floating-origin world) on the feet
+        // grid, both exact, so the controller sees the same numbers wherever
+        // in the realm this is.
+        let feet = self.local(self.feet_on_grid(feet));
         let pos = Pose::from_translation(capsule.center(feet));
         let dt = self.world.integration_parameters.dt;
         let query = self.world.query_pipeline_with_filter(world_only());
@@ -316,7 +429,7 @@ impl Physics {
         };
         let movement = controller.move_shape(dt, &query, &*shape, &pos, desired, |_| {});
         Moved {
-            feet: feet + movement.translation,
+            feet: self.realm(self.feet_on_grid(feet + movement.translation)),
             grounded: movement.grounded,
         }
     }
@@ -326,7 +439,7 @@ impl Physics {
     pub fn sphere_cast(&mut self, from: DVec3, to: DVec3, radius: f64) -> Option<f64> {
         self.sync();
         let shape = Ball::new(radius);
-        let pos = Pose::from_translation(from);
+        let pos = Pose::from_translation(self.local(from));
         // A cast that starts touching something and moves away from or along
         // it is clear; only motion into a collider is a hit.
         let options = ShapeCastOptions {
@@ -382,13 +495,19 @@ fn thickness(points: &[DVec3]) -> Option<f64> {
 impl Physics {
     /// Whether a sphere at `center` overlaps any collider.
     pub fn overlaps_sphere(&mut self, center: DVec3, radius: f64) -> bool {
-        self.overlaps(Pose::from_translation(center), &Ball::new(radius))
+        self.overlaps(
+            Pose::from_translation(self.local(center)),
+            &Ball::new(radius),
+        )
     }
 
     /// Whether a capsule standing at `feet` overlaps any collider.
     pub fn overlaps_capsule(&mut self, capsule: Capsule, feet: DVec3) -> bool {
         let shape = rapier3d_f64::geometry::Capsule::new_y(capsule.half_height(), capsule.radius);
-        self.overlaps(Pose::from_translation(capsule.center(feet)), &shape)
+        self.overlaps(
+            Pose::from_translation(self.local(capsule.center(feet))),
+            &shape,
+        )
     }
 
     fn overlaps(&mut self, pos: Pose, shape: &dyn Shape) -> bool {

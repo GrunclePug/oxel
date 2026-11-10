@@ -60,7 +60,7 @@ pub trait Game: Sized {
     /// Returns serialization errors from the dump.
     fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError>;
 
-    /// The game's saves (SPEC 5.19): its id and save data version. `None`,
+    /// The game's saves (SPEC 5.20): its id and save data version. `None`,
     /// the default, for a game that doesn't save.
     const SAVES: Option<SaveKind> = None;
 
@@ -184,7 +184,7 @@ impl<G: Game> SimRunner<G> {
         &mut self.chunks
     }
 
-    /// Writes the whole simulation as a save (SPEC 5.19).
+    /// Writes the whole simulation as a save (SPEC 5.20).
     ///
     /// # Errors
     ///

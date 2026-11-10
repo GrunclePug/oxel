@@ -565,7 +565,9 @@ mod tests {
     }
 
     /// Recorded from `Walker::step` before swimming was added: games that
-    /// never enter water must keep moving exactly as they did.
+    /// never enter water must keep moving exactly as they did. The floating
+    /// origin (`Physics::with_floating_origin`) is off here, as in every
+    /// world made with `Physics::new`, so these stay as they were too.
     #[test]
     fn walking_matches_the_recorded_walk_exactly() {
         let body = |x: &str, y: &str, z: &str| {

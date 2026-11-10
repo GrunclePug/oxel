@@ -235,6 +235,165 @@ fn every_lake_has_one_outlet_at_its_level() {
     }
 }
 
+/// A chunk of the small world with lake water in it, and the sea corner.
+fn wet_chunks(w: &World) -> [(i32, i32); 2] {
+    let cell = (0..w.lake.len()).find(|&i| w.lake[i] > 0).expect("a lake");
+    let (x, z) = w.cell_centre(cell);
+    let at = |v: f64| {
+        let c = (v / oxel_core::CHUNK_SIZE).floor();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a chunk index of a 4 km world"
+        )]
+        let c = c as i32;
+        c
+    };
+    [(at(x), at(z)), (-31, 30)]
+}
+
+#[test]
+fn streamed_chunks_are_the_same_whatever_order_they_load_in() {
+    use oxel_core::{ChunkCoord, ChunkSource};
+    let w = std::sync::Arc::new(small().clone());
+    let [lake, sea] = wet_chunks(&w);
+    let coords: Vec<ChunkCoord> = [lake, sea, (0, 0), (11, 11), (lake.0 + 1, lake.1)]
+        .iter()
+        .map(|&(x, z)| ChunkCoord::new(x, 0, z))
+        .collect();
+    let mut forward = crate::TerrainSource::new(std::sync::Arc::clone(&w));
+    let mut backward = crate::TerrainSource::new(std::sync::Arc::clone(&w));
+    let a: Vec<_> = coords
+        .iter()
+        .map(|&c| forward.load(c).expect("loads"))
+        .collect();
+    let mut b: Vec<_> = coords
+        .iter()
+        .rev()
+        .map(|&c| backward.load(c).expect("loads"))
+        .collect();
+    b.reverse();
+    assert!(a == b, "chunks differ by load order");
+    for (c, t) in coords.iter().zip(&a) {
+        assert_eq!(*t, crate::TerrainChunk::build(&w, c.x, c.z));
+    }
+    // Generated lazily from a recipe on the loader thread: the same chunks.
+    let mut lazy =
+        crate::TerrainSource::from_recipe(Recipe::parse(SMALL).expect("parses"), None, 2);
+    assert!(lazy.load(coords[0]).expect("loads") == a[0]);
+    // Terrain chunks are columns.
+    assert!(forward.load(ChunkCoord::new(0, 1, 0)).is_err());
+}
+
+#[test]
+fn pools_cover_exactly_the_lake_and_sea_samples() {
+    let w = small();
+    let mut kinds = [0usize; 2];
+    for (cx, cz) in wet_chunks(w).into_iter().chain(HASHED) {
+        let t = crate::TerrainChunk::build(w, cx, cz);
+        let c = &t.chunk;
+        let (x0, z0) = c.origin();
+        for row in 0..c.side {
+            for col in 0..c.side {
+                let i = row * c.side + col;
+                let p = oxel_core::glam::DVec2::new(
+                    x0 + crate::flow::fu(col) * c.spacing,
+                    z0 + crate::flow::fu(row) * c.spacing,
+                );
+                let over: Vec<f64> = t
+                    .pools
+                    .iter()
+                    .filter(|pool| pool.area.contains(p))
+                    .map(|pool| pool.surface)
+                    .collect();
+                match c.water[i] {
+                    WaterKind::Sea | WaterKind::Lake => {
+                        kinds[usize::from(c.water[i] == WaterKind::Lake)] += 1;
+                        assert_eq!(
+                            over,
+                            [f64::from(c.water_level[i])],
+                            "chunk ({cx}, {cz}) sample {i}"
+                        );
+                    }
+                    _ => assert!(
+                        over.is_empty(),
+                        "chunk ({cx}, {cz}) sample {i} is dry: {over:?}"
+                    ),
+                }
+            }
+        }
+        // Merged: far fewer pools than wet samples.
+        let wet = c
+            .water
+            .iter()
+            .filter(|k| matches!(k, WaterKind::Sea | WaterKind::Lake))
+            .count();
+        assert!(
+            t.pools.len() * 4 <= wet.max(4),
+            "{} pools for {wet} samples",
+            t.pools.len()
+        );
+    }
+    assert!(
+        kinds[0] > 0 && kinds[1] > 0,
+        "sea and lake samples seen: {kinds:?}"
+    );
+}
+
+#[test]
+fn the_required_set_is_the_block_around_each_character() {
+    use oxel_core::ChunkCoord;
+    use oxel_core::glam::DVec3;
+    let one = crate::required_around(&[DVec3::new(10.0, 300.0, -10.0)], 1);
+    // Ascending chunk order: by x, then z.
+    let want: Vec<ChunkCoord> = [-1, 0, 1]
+        .iter()
+        .flat_map(|&x| [-2, -1, 0].map(|z| ChunkCoord::new(x, 0, z)))
+        .collect();
+    assert_eq!(one, want);
+    // Two characters a chunk apart share six; the order they come in doesn't matter.
+    let (p, q) = (DVec3::new(10.0, 0.0, -10.0), DVec3::new(70.0, -50.0, -10.0));
+    let two = crate::required_around(&[p, q], 1);
+    assert_eq!(two.len(), 12);
+    assert_eq!(two, crate::required_around(&[q, p, q], 1));
+    assert!(two.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(crate::required_around(&[DVec3::splat(f64::NAN)], 1), []);
+}
+
+#[test]
+fn water_over_resident_chunks_does_not_depend_on_their_order() {
+    use oxel_core::{ChunkCoord, Chunks};
+    let w = std::sync::Arc::new(small().clone());
+    let [lake, _] = wet_chunks(&w);
+    let coords: Vec<ChunkCoord> = (-1..=1)
+        .flat_map(|dz| (-1..=1).map(move |dx| ChunkCoord::new(lake.0 + dx, 0, lake.1 + dz)))
+        .collect();
+    let mut chunks =
+        Chunks::new(crate::TerrainSource::new(std::sync::Arc::clone(&w))).expect("loader");
+    let mut reversed = coords.clone();
+    reversed.reverse();
+    chunks.require(&reversed).expect("loads");
+    let view = chunks.view();
+    let a = crate::stream::water(&view, &coords);
+    let b = crate::stream::water(&view, &reversed);
+    assert_eq!(a, b);
+    assert!(!a.bodies.is_empty());
+    // Each river segment once, though several chunks list it.
+    let listed: usize = coords
+        .iter()
+        .filter_map(|&c| view.get(c))
+        .map(|t| t.rivers.len())
+        .sum();
+    let rivers = a
+        .bodies
+        .iter()
+        .filter(|b| matches!(b, oxel_core::WaterBody::River(_)))
+        .count();
+    assert!(rivers <= listed);
+    // A chunk not resident adds nothing.
+    let far = [ChunkCoord::new(lake.0 + 9, 0, lake.1)];
+    assert!(crate::stream::water(&view, &far).bodies.is_empty());
+}
+
 #[test]
 fn water_and_masks_are_consistent() {
     let w = small();

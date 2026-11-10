@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour profile look look-maps look-bake proto-body bodies preview fmt fmt-check lint ci clean install uninstall
+.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour profile look look-maps look-bake terrain-maps proto-body bodies preview fmt fmt-check lint ci clean install uninstall
 
 all: build
 
@@ -123,3 +123,7 @@ install: build
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/bin/$(APP) $(DESTDIR)$(PREFIX)/bin/$(TOOL)
+
+# Regenerate the terrain maps in docs/terrain/ from the default recipe.
+terrain-maps: sweep
+	$(CARGO) run --release -p oxel-terrain --example maps

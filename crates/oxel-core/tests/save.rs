@@ -1,4 +1,4 @@
-//! Saves (SPEC 5.19): a toy game whose every tick depends on the RNG, the key
+//! Saves (SPEC 5.20): a toy game whose every tick depends on the RNG, the key
 //! allocator, query order and its own state continues after a save and load
 //! exactly as the run that never stopped; bad saves fail with clear errors.
 

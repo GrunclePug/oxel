@@ -30,6 +30,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Skinned bodies**: a body file names a committed glTF with three detail levels skinned to one rig, exported by a script from MakeHuman's CC0 assets; the build checks it and registers its rig as a skeleton.
 * **Animated characters**: keyframe clips on a body's rig, sampled and skinned on the GPU; the demo's player is a woman who idles, walks, runs and sprints with her gait, crossfading between clips.
 * **Viewmodel and carried light**: in first person the player's own arms hold a lantern, drawn over the world with their own field of view; its light, placed by the simulation, lights and shadows the world.
+* **Navigation meshes**: tiled navmeshes built per chunk from level geometry, with deterministic paths through doorways and up stairs, raycasts, off-mesh links and seeded wander points.
 * **Measurement**: headless runs report pixel crawl between frames and per-stage CPU and GPU timings against the frame budget.
 * **Asset previews**: any asset renders to a PNG contact sheet through the real renderer.
 * **Large worlds**: 64-bit positions, rendered relative to the camera.
@@ -187,7 +188,17 @@ Names starting with `preview_` are reserved for the preview tool's helper assets
 cargo run --release -p oxel-terrain --example maps
 ```
 
-[docs/terrain.md](docs/terrain.md) documents the recipe format and the method.
+Games stream it with `oxel_terrain::TerrainSource`: the 3 x 3 chunks around each character become heightfield colliders and lake, sea and river water as she moves, and physics keeps a floating origin so a walk 12 km out moves exactly like one at the centre. [docs/terrain.md](docs/terrain.md) documents the recipe format, the method and streaming.
+
+## Navigation
+
+`oxel-nav` builds a tiled navigation mesh from a level's triangles, one tile per 64 m chunk, for a character of a given radius, height, step and slope. It answers nearest-point, path, raycast and seeded random-point queries, with off-mesh links for ladders and jumps. Tiles rebuild one at a time, and the same input gives the same tile bytes on every machine. Write the top-down images of the test level, a town and a terrain tile to `docs/nav/` and print build and query timings:
+
+```sh
+cargo test --release -p oxel-nav -- --ignored --nocapture evidence
+```
+
+[docs/nav.md](docs/nav.md) documents the parameters and the method.
 
 ## Development
 

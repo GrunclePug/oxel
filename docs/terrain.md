@@ -16,7 +16,7 @@ let chunk = world.chunk(cx, cz); // the chunk spanning x in [cx*64, cx*64+64], z
 
 ## The recipe
 
-Positions are `(x, z)` metres from the world centre, +X east, -Z north. Fields with defaults can be left out. `recipes/isle.ron` is the 16 km demo island; `recipes/small.ron` is a 4 km world the tests use.
+Positions are `(x, z)` metres from the world centre, +X east, -Z north. Fields with defaults can be left out. `recipes/isle.ron` is the 16 km demo island; `recipes/small.ron` is a 4 km world the tests use, and `recipes/trek.ron` the same world with seed 4, whose valley lake (level 84.3 m, 22 m deep) the streaming test walks into.
 
 | Field | Meaning |
 |-------|---------|
@@ -66,6 +66,27 @@ Every sample depends only on its world position and the global grid, never on th
 
 `World::load_or_generate` keeps the global grid in a binary file named by an FNV-1a hash of the recipe's canonical RON and `GENERATOR_VERSION`, written to a temporary file and renamed into place. Bump `GENERATOR_VERSION` when generation changes on purpose; the tests' pinned hash will change with it.
 
+## Streaming
+
+`oxel_terrain::stream` puts the world into a game's simulation (SPEC 5.5, 5.9, 5.19):
+
+* `TerrainSource::new(Arc<World>)`, or `TerrainSource::from_recipe(recipe, cache, threads)` to generate on the loader thread, is the `ChunkSource` of `TerrainChunk`s: a chunk's samples, its sea and lake water as `Pool` rectangles, and the river segments reaching it (`River`, with a current from 0.3 m/s on the flat to 2 m/s, faster on steeper grades). Coordinates are columns at `y = 0`.
+* `required_around(&feet, COLLISION_RADIUS)` is the set each tick requires: the 3 x 3 chunk columns around every character, ascending.
+* The physics world is `Physics::with_floating_origin()`. Each tick: `physics.follow(player_feet)`, then `physics.sync_terrain(...)` with a `Heightfield { side, heights }` per resident required chunk, and `water(view, &coords)` for the water bodies.
+
+```rust
+let coords = required_around(&[feet], COLLISION_RADIUS);
+physics.follow(feet);
+physics.sync_terrain(coords.iter().filter_map(|&c| {
+    view.get(c).map(|t| (c, Heightfield { side: t.chunk.side, heights: &t.chunk.heights }))
+}))?;
+let water = water(view, &coords);
+```
+
+The collider is the samples triangulated, and the generator's `height_at` is bilinear between cells, so the two differ by a few centimetres on curved ground. A capsule on a slope stands with its lowest point `r (1 / cos(slope) - 1)` above the ground under its centre (12 cm for a 0.3 m radius at 45 degrees). Ground steeper than 45 degrees can be walked down but not up.
+
+The streaming test (`crates/oxel-physics/tests/terrain.rs`) walks a 4-minute route on the trek world over 9 chunk boundaries on slopes of up to 0.79, into the valley lake to swim and back out. It replays to identical dumps whether chunks load at once or 0 to 4 ms late with render-side wants mixed in, and on land the feet stay within 0.074 m of resting on the collider. The same walk at 12 km from the origin moves exactly as one at the origin (0 m difference; 2.5e-5 m without the floating origin).
+
 ## Maps
 
 `cargo run --release -p oxel-terrain --example maps -- [recipe] [out dir] [--fresh] [--edit 'old|new']` writes, for the isle by default into `docs/terrain/`:
@@ -86,5 +107,10 @@ On the 16 km isle (1024 x 1024 cells of 16 m), measured on the 16-core developme
 | Global grid, 32 threads | 3.4 to 3.7 s |
 | One chunk (65 x 65 samples), one thread | 1.5 to 1.7 ms |
 | 64 chunks, 32 threads | 8 to 14 ms |
+| `TerrainChunk::build` (samples, pools, rivers), one thread, 512 chunks | median 1.81 ms, 1.68 to 4.06 ms |
+| `Physics::add_terrain` (65 x 65 heightfield), 512 chunks | median 0.008 ms, at most 0.03 ms |
+| First physics step after adding 512 terrain colliders | 0.25 ms |
+
+The streaming timings come from `cargo test --release -p oxel-physics --test terrain -- --ignored --nocapture`, over a 16 x 16 block on the interior plain and range and one around the big lake's outlet down to the coast (586 pools).
 
 The island has 131 km² of land, highest point 2277 m (outside the volcano), 56 km of river channel (3473 river cells, largest catchment 22 km²) and three lakes. The coast is ragged, with bays, headlands and islets off the north and west. The main range runs west to east across the north with snow on its crest, sharp ridges and deep dendritic valleys draining north to the sea and south to the interior; a lower range curves down the west side. The interior plain in the centre is a gently sloped alluvial fill with swells, and its river network joins the largest lake (0.82 km², level 26 m) in the south-centre, which drains south to the coast through its outlet at (-264, 4120). The two small lakes sit at the foot of the main range: 0.14 km² at level 110 m (outlet (1800, -88)) and 0.09 km² at level 56 m (outlet (4632, -712)). The volcano stands inland in the east-centre: a cone with radial gullies from about 100 m at its foot to a rim of 1050 to 1116 m around a sunken lava crater (floor about 910 m), ash on its upper flanks and five lava flows.
