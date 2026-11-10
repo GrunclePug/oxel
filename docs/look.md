@@ -173,6 +173,27 @@ rises with turn speed because the canvas re-anchors more often.
 * Give the metric a perceptual tolerance (for example 2/255 per channel) for continuous-tone
   images.
 
+**After WP-0022.** None of the three levers was needed. Two parts of the look did change on
+re-anchor frames, beyond plain resampling: the mip level came from screen derivatives, which change
+with the anchor, and SSAO was evaluated per canvas pixel. Both now depend on the eye and the
+surface alone, and the mip rounds up, so a texel is never smaller than a pixel along the slant
+(`docs/stability.md` has the cause and the frame pairs). The same turns, measured with
+`oxel look --crawl` on lavapipe (the retro set is gone since WP-0021):
+
+| Path | Set | Crawl before | Shimmer before | Crawl after | Shimmer after |
+|---|---|---|---|---|---|
+| yaw-slow | scanned | 0.632% | 0.305% | 0.289% | 0.020% |
+| yaw-slow | procedural | 0.611% | 0.281% | 0.282% | 0.020% |
+| yaw-medium | scanned | 4.584% | 2.220% | 2.237% | 0.118% |
+| yaw-medium | procedural | 4.401% | 2.029% | 2.159% | 0.114% |
+| both turns | scanned | 1.961% | 0.949% | **0.944%** | **0.053%** |
+
+"Before" is the tree at the start of WP-0022: the table above was measured on an earlier build,
+and the chamber has changed a little since. Over both turns together, as SPEC 8.6 counts rotation,
+the scanned set now meets both targets (1.6% and 0.16%). Re-anchors still crawl, as resampling
+must; between them nothing changes. The coarser mips cost colours: the wide view has 13,016
+distinct colours instead of 21,045, the far floor reading as larger texels.
+
 The third changes SPEC 8.4 and needs the user's decision.
 
 ## Frame times

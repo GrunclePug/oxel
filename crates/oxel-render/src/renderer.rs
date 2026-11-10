@@ -323,7 +323,8 @@ struct GpuFrame {
     sun_along: [f32; 4],
     /// Each cascade: xyz camera-relative centre, w half-width.
     cascades: [[f32; 4]; CASCADES],
-    /// x: tangent of the sun's angular radius.
+    /// x: tangent of the sun's angular radius; y: the pass's focal length in
+    /// canvas pixels, for choosing mips (SPEC 7.6).
     sun_params: [f32; 4],
 }
 
@@ -1206,7 +1207,7 @@ impl Renderer {
             sun_up: sun_axes[1],
             sun_along: sun_axes[2],
             cascades,
-            sun_params: [sun_tan, 0.0, 0.0, 0.0],
+            sun_params: [sun_tan, proj.focal as f32, 0.0, 0.0],
         };
         gpu.queue
             .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&gpu_frame));
@@ -1639,6 +1640,8 @@ impl Renderer {
             let clip = proj.clip_from_relative(VIEWMODEL_NEAR) * cam_m * fov * cam_m.inverse();
             let mut vm_frame = gpu_frame;
             vm_frame.clip_from_rel = clip.as_mat4().to_cols_array_2d();
+            // Its texels' mips follow its own field of view.
+            vm_frame.sun_params[1] = (proj.focal * k) as f32;
             // Sunlit, but unshadowed, like its other lights.
             vm_frame.sun_color[3] = 0.0;
             let keys: Vec<EntityKey> = chosen.iter().map(|(l, _)| l.key).collect();
@@ -3490,6 +3493,10 @@ mod tests {
     /// came to be placed relative to their light instead of the eye
     /// (WP-0038), so a cached face doesn't depend on where the eye was: the
     /// face no longer subtracts the light's position, and every golden holds.
+    /// Re-pinned when the mip level came to be computed from the eye and the
+    /// surface instead of screen derivatives, rounded up, and `canvas_normal`
+    /// came to carry the texel centre's offset for SSAO (WP-0022): the tour
+    /// goldens were re-rendered, one mip coarser in places, light unchanged.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -3503,7 +3510,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            8676815073394121782
+            17459974718747703439
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

@@ -16,7 +16,8 @@ use oxel_core::{
     Skinned, Snapshot, Tick,
 };
 use oxel_render::{
-    AdapterChoice, CrawlCount, CrawlFrame, Gpu, Image, Look, RenderConfig, Renderer, Shading, crawl,
+    AdapterChoice, CrawlCount, CrawlFrame, Gpu, Image, Look, RenderConfig, Renderer, Shading,
+    crawl, crawl_map,
 };
 
 use crate::look::{HEIGHT, WIDTH, distinct_colours};
@@ -59,6 +60,13 @@ pub struct SkyArgs {
     /// Measure pixel crawl on the slow and medium turns at noon.
     #[arg(long)]
     pub crawl: bool,
+    /// With `--crawl`, also write the canvas and a crawl map (crawl red,
+    /// shimmer magenta) for these frames of each anchored turn.
+    #[arg(long, value_delimiter = ',')]
+    pub maps: Vec<u32>,
+    /// With `--crawl`, the variants to measure: anchored-3, surface, raw.
+    #[arg(long, value_delimiter = ',', default_values_t = VARIANTS.map(String::from))]
+    pub variants: Vec<String>,
     /// Measure GPU frame times at noon and at night.
     #[arg(long)]
     pub times: bool,
@@ -209,18 +217,17 @@ fn look_at(from: DVec3, to: DVec3) -> CameraState {
     }
 }
 
-/// Runs `oxel sky`.
-///
-/// # Errors
-///
-/// Returns GPU, asset and I/O errors.
-pub fn run(args: &SkyArgs) -> anyhow::Result<()> {
-    let gpu = Gpu::new(&args.adapter).context("open the GPU")?;
-    let adapter = gpu.adapter.get_info().name;
-    std::fs::create_dir_all(&args.out)?;
-    let (assets, base, scene) = yard(&args.demo, &args.scene)?;
-    let origin = origin(&scene);
-    let mut report = format!("# oxel sky on {adapter}, {WIDTH}x{HEIGHT}\n");
+/// Renders every view at every hour into `args.out`, adds a line per render
+/// to `report`, and writes the sweep sheet.
+fn sweep(
+    args: &SkyArgs,
+    gpu: &Gpu,
+    assets: &AssetSet,
+    base: &Snapshot,
+    scene: &SceneData,
+    report: &mut String,
+) -> anyhow::Result<()> {
+    let origin = origin(scene);
     let mut rows = Vec::new();
     for (view, eye, target) in VIEWS {
         let camera = look_at(
@@ -230,10 +237,10 @@ pub fn run(args: &SkyArgs) -> anyhow::Result<()> {
         let mut shots = Vec::new();
         for (name, hour) in HOURS {
             // A fresh renderer per hour, so nothing carries over.
-            let mut renderer = Renderer::new(&gpu, config(false), &assets)?;
-            let snap = at(&base, &scene, hour, camera);
-            renderer.render(&gpu, &snap, &snap, 1.0);
-            let image = renderer.capture(&gpu)?;
+            let mut renderer = Renderer::new(gpu, config(false), assets)?;
+            let snap = at(base, scene, hour, camera);
+            renderer.render(gpu, &snap, &snap, 1.0);
+            let image = renderer.capture(gpu)?;
             image.write_png(&args.out.join(format!("{view}-{name}.png")))?;
             let sky = snap.environment.sky.context("the yard has a sky")?;
             writeln!(
@@ -252,13 +259,48 @@ pub fn run(args: &SkyArgs) -> anyhow::Result<()> {
     if let Some(dir) = &args.sheets {
         sheet.write_png(&dir.join("sky.png"))?;
     }
+    Ok(())
+}
+
+/// Runs `oxel sky`.
+///
+/// # Errors
+///
+/// Returns GPU, asset and I/O errors.
+pub fn run(args: &SkyArgs) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&args.adapter).context("open the GPU")?;
+    let adapter = gpu.adapter.get_info().name;
+    std::fs::create_dir_all(&args.out)?;
+    let (assets, base, scene) = yard(&args.demo, &args.scene)?;
+    let origin = origin(&scene);
+    let mut report = format!("# oxel sky on {adapter}, {WIDTH}x{HEIGHT}\n");
+    // An indoor scene (no sky) has no hours to sweep; `--crawl` still turns
+    // in it, under its own lights.
+    if scene.sky.is_some() {
+        sweep(args, &gpu, &assets, &base, &scene, &mut report)?;
+    }
     let spawn = origin + scene.spawn.position() + DVec3::new(0.0, 1.62, 0.0);
     if args.crawl {
-        for variant in VARIANTS {
+        for variant in &args.variants {
+            let variant = variant.as_str();
+            anyhow::ensure!(
+                VARIANTS.contains(&variant),
+                "unknown variant {variant:?}: use {}",
+                VARIANTS.join(", ")
+            );
             let mut all = CrawlCount::default();
             for (name, frames, speed) in TURNS {
-                let (count, rebases, crawling, redraws) =
-                    turn(&gpu, &assets, &base, &scene, spawn, frames, speed, variant)?;
+                let maps = Maps {
+                    frames: if variant == "anchored-3" {
+                        &args.maps
+                    } else {
+                        &[]
+                    },
+                    prefix: args.out.join(format!("noon-{variant}-{name}")),
+                };
+                let (count, rebases, crawling, redraws) = turn(
+                    &gpu, &assets, &base, &scene, spawn, frames, speed, variant, &maps,
+                )?;
                 all.add(count);
                 writeln!(
                     report,
@@ -318,6 +360,12 @@ fn column(rows: &[Image]) -> Image {
     sheet
 }
 
+/// The frames of a turn to write crawl maps for, and where.
+struct Maps<'a> {
+    frames: &'a [u32],
+    prefix: PathBuf,
+}
+
 /// Renders a noon turn from `eye` and sums its crawl (SPEC 8.4) on the
 /// canvas before fog: the count, the re-anchors, the frames that crawled
 /// without one, and the cascades redrawn after the first frame. `variant`
@@ -332,6 +380,7 @@ fn turn(
     frames: u32,
     speed: f64,
     variant: &str,
+    maps: &Maps,
 ) -> anyhow::Result<(CrawlCount, u32, u32, u32)> {
     let mut config = config(false);
     config.stabilizer.enabled = variant == "anchored-3";
@@ -364,7 +413,18 @@ fn turn(
         };
         if let Some(p) = &prev {
             redraws += info.cascade_redraws;
-            let c = crawl(p, &frame);
+            let c = if maps.frames.contains(&i) {
+                let (c, map) = crawl_map(p, &frame);
+                let base = PathBuf::from(format!("{}-{i:04}", maps.prefix.display()));
+                map.upscale(2).write_png(&base.with_extension("map.png"))?;
+                frame
+                    .color
+                    .upscale(2)
+                    .write_png(&base.with_extension("canvas.png"))?;
+                c
+            } else {
+                crawl(p, &frame)
+            };
             total.add(c);
             if info.rebased {
                 rebases += 1;

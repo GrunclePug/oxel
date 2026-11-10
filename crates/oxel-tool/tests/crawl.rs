@@ -73,15 +73,13 @@ fn anchored_canvas_keeps_pixels_stable() {
         }
         rotation.extend(rows);
     }
-    // Measured on lavapipe (docs/stability.md) with the physically based
-    // shading at 384x216: 1.67% crawl and 0.434% shimmer over these paths,
-    // against 13.09% and 2.99% for the naive renderer with surface-stable
-    // shading. (The palette path measured 1.32% and 0.128% at 320x180: its
-    // light bands hid most changes of shade.) The bounds leave about 20% for
-    // driver differences.
+    // SPEC 8.6's absolute targets. Measured on lavapipe (docs/stability.md,
+    // WP-0022): 1.136% crawl and 0.058% shimmer. Before WP-0022 (mips from screen
+    // derivatives, SSAO per canvas pixel) these paths measured 1.67% and
+    // 0.434%, which fail here.
     let crawl = pct(&rotation, |r| r.1);
     let shimmer = pct(&rotation, |r| r.2);
-    if crawl > 2.0 || shimmer > 0.52 {
+    if crawl > 1.6 || shimmer > 0.16 {
         failures.push(format!(
             "rotation: crawl {crawl:.3}%, shimmer {shimmer:.3}%"
         ));
@@ -114,16 +112,26 @@ fn run_display(variant: &str, path: &str, out: &Path) -> [f64; 4] {
 fn walking_and_orbiting_are_no_worse_than_surface_stable_shading() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut failures = Vec::new();
-    // Shimmer ceilings: measured 2.50% and 1.65% with the physically based
-    // shading (docs/stability.md), plus about 20%. The palette path's were
-    // 0.75% and 0.5%: continuous shading changes more pixels' shade than
-    // four light bands did.
-    for (kind, paths, ceiling) in [
-        ("translation", &["strafe", "walk"][..], 3.0),
+    // Shimmer ceilings: measured 1.123% and 0.520% (docs/stability.md,
+    // WP-0022), plus about 20%. SPEC 8.6's are 0.75% and 0.5%: continuous
+    // shading changes more pixels' shade than the palette path's four light
+    // bands did.
+    // `before` is the anchored canvas's crawl% and shimmer% measured on
+    // lavapipe before WP-0022 changed the mip rule and SSAO
+    // (docs/stability.md): its changes must not make walking or orbiting
+    // worse. 1% slack for driver differences.
+    for (kind, paths, ceiling, before) in [
+        (
+            "translation",
+            &["strafe", "walk"][..],
+            1.35,
+            (12.3165, 2.5032),
+        ),
         (
             "orbit",
             &["orbit-slow", "orbit-medium", "orbit-tight"][..],
-            2.0,
+            0.63,
+            (9.2675, 1.6520),
         ),
     ] {
         let mut anchored = Vec::new();
@@ -140,6 +148,12 @@ fn walking_and_orbiting_are_no_worse_than_surface_stable_shading() {
                 "{kind}: anchored {ac:.3}% / {as_:.3}%, surface {sc:.3}% / {ss:.3}%"
             ));
         }
+        if ac > before.0 * 1.01 || as_ > before.1 * 1.01 {
+            failures.push(format!(
+                "{kind}: anchored {ac:.3}% / {as_:.3}%, before WP-0022 {:.3}% / {:.3}%",
+                before.0, before.1
+            ));
+        }
         if as_ > ceiling {
             failures.push(format!("{kind}: shimmer {as_:.3}% over {ceiling}%"));
         }
@@ -151,6 +165,55 @@ fn walking_and_orbiting_are_no_worse_than_surface_stable_shading() {
             "walk at 3x: anchored {:.3}% / {:.3}%, surface {:.3}% / {:.3}%",
             a[2], a[3], s[2], s[3]
         ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The demo's scenes with scanned materials, turning in place from the spawn
+/// at SPEC 8.5's `yaw-slow` and `yaw-medium` speeds (`oxel sky --crawl`),
+/// both turns together, hold SPEC 8.6's rotation targets: the sunlit yard at
+/// noon and the gallery the tour walks through, under its lamps. Measured on
+/// lavapipe (docs/stability.md, WP-0022): yard 0.817% crawl and 0.137%
+/// shimmer, gallery 0.903% and 0.071%. Before WP-0022 they measured 1.493% /
+/// 0.596% and 1.789% / 0.669%, which fail here.
+#[test]
+fn demo_scenes_turn_within_the_rotation_targets() {
+    let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+    let mut failures = Vec::new();
+    for scene in ["meadow", "gallery"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let status = Command::new(env!("CARGO_BIN_EXE_oxel"))
+            .args(["sky", "--adapter", "software", "--crawl"])
+            .args(["--variants", "anchored-3", "--scene", scene])
+            .arg("--demo")
+            .arg(&demo)
+            .arg("--out")
+            .arg(dir.path())
+            .status()
+            .expect("run oxel");
+        assert!(status.success(), "oxel sky failed: {status}");
+        let report = std::fs::read_to_string(dir.path().join("report.txt")).expect("report");
+        let line = report
+            .lines()
+            .find(|l| l.starts_with("crawl noon anchored-3 both turns:"))
+            .expect("both turns row");
+        // "... both turns: crawl 0.817% shimmer 0.137%"
+        let f: Vec<f64> = line
+            .split_whitespace()
+            .filter_map(|w| w.strip_suffix('%'))
+            .map(|v| v.parse().expect("percentage"))
+            .collect();
+        if f[0] > 1.6 || f[1] > 0.16 {
+            failures.push(format!("{scene}: crawl {:.3}%, shimmer {:.3}%", f[0], f[1]));
+        }
+        for l in report
+            .lines()
+            .filter(|l| l.starts_with("crawl noon anchored-3 yaw-"))
+        {
+            if !l.contains("crawling frames without a rebase 0,") {
+                failures.push(format!("{scene}: crawl between re-anchors: {l}"));
+            }
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

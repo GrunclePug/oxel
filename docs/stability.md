@@ -203,6 +203,102 @@ Against SPEC 8.6, over both turns (recorded here; meeting the rotation targets u
 
 `raw` is far worse here than in the hall (17%): without mips, the paving's 256-texel-per-metre maps alias into noise across a ground that runs to the horizon, so nearly every pixel changes. The sunlit turn crawls less than the look chamber's turn (0.60 / 4.39) likely because the sky, which isn't counted, fills the top of the frame and the far paving is at coarse mips.
 
+## Re-anchoring without shimmer (WP-0022)
+
+### The cause
+
+Texel snapping makes each texel's shaded value a function of the texel, so a texel seen before and after a re-anchor should keep its colour, and a re-anchored pixel should at worst show a neighbouring texel (crawl), not a colour from none of the four pixels around its old position (shimmer). Two stages broke that, measured by switching each off on the hall's `yaw-medium` and `pitch` (crawl % / shimmer %):
+
+| Build | yaw-medium | pitch |
+|---|---|---|
+| Start of WP-0022 | 2.060 / 0.547 | 1.695 / 0.387 |
+| SSAO off | 1.78 / 0.279 | 1.53 / 0.237 |
+| Albedo only (no lighting, no SSAO) | 1.756 / 0.273 | |
+| Mip one step coarser, everywhere | 1.976 / 0.524 | |
+| Mip from the eye and the surface, SSAO off | 1.583 / 0.094 | |
+
+Lighting adds nothing (albedo only matches SSAO off), and fog isn't in the metric's pre-fog image. The two causes:
+
+1. **The mip level came from screen derivatives.** `dpdx` and `dpdy` of the texture coordinate depend on the canvas projection, which changes on every re-anchor. Each re-anchor moved every mip boundary, and whole bands of texels changed level at once: the shimmering arcs on the floor below. Biasing the mip coarser doesn't help, because the boundaries still move.
+2. **SSAO worked per canvas pixel.** It took the pixel's own point (not the texel's) and a spiral of canvas-pixel neighbours, so its value varied within a texel and changed with the canvas. Re-anchoring moved every sample, which showed as bands of shimmer along each floor-wall crease, where occlusion is strongest.
+
+The hall's `yaw-medium` re-anchor at frame 100, before and after (crawl red, shimmer magenta; `oxel crawl --variants anchored-3 --paths yaw-medium --maps 100`):
+
+| Before | After |
+|---|---|
+| ![Before](stability/reanchor-map-before.png) | ![After](stability/reanchor-map-after.png) |
+| ![Before](stability/reanchor-canvas-before.png) | ![After](stability/reanchor-canvas-after.png) |
+
+Before, magenta bands follow the creases where floor meets wall and pillar (SSAO), and shimmering arcs cross the floor where the mip boundaries jumped. After, the creases and arcs are gone. What is left is red along texel edges: the re-anchored grid shows the neighbouring texel, which the strict crawl measure counts and the eye reads as the pop SPEC 8.3 accepts.
+
+### The fix
+
+* **Mip from the eye and the surface** (SPEC 7.6 step 1). The world pass computes how many texels one pixel's cone spans where it meets the surface, from the eye distance, the slant (`n.v`, clamped at 0.1), the per-face texel axes `T` and `B` and the focal length in pixels: the long axis of the footprint ellipse. None of that depends on the anchor. The level is `floor(log2(rho) + 1)`, rounded up, so a texel is never smaller than a pixel along the slant. Rounding to nearest let texels shrink to 0.7 pixel, and a re-anchor resampled them past each other: the yard's turn shimmered 0.247% rounded to nearest, 0.174% with an offset of 0.75 and 0.137% rounded up. The canvas_normal target now carries the texel centre's offset from the pixel's point, so the composite pass knows each pixel's texel.
+* **SSAO in the world, per texel** (SPEC 7.8). The composite pass rebuilds the texel centre from the distance and that offset, then casts 16 fixed taps over the hemisphere of its geometric normal, in the surface's own axes, out to `Look.ssao_radius`. Each tap is projected into the canvas, and the surface there is rebuilt as a plane (its point and normal) and met along the tap's own ray. The tap is occluded if that surface lies in front of it, rises above the texel's plane and is within twice the radius. The taps are fixed in the world, so a texel's occlusion barely changes when the canvas moves, and every pixel of a texel gets the same value.
+
+`theta`, `phi` and the metric are unchanged.
+
+### The hall, every path (`make crawl`, lavapipe)
+
+Anchored-3, crawl % / shimmer %:
+
+| Path | Before | After | Path | Before | After |
+|---|---|---|---|---|---|
+| idle | 0 / 0 | 0 / 0 | strafe | 5.275 / 0.310 | 5.275 / 0.310 |
+| yaw-slow | 0.307 / 0.088 | 0.196 / 0.012 | walk | 21.717 / 5.432 | 15.345 / 2.209 |
+| yaw-medium | 2.060 / 0.547 | 1.430 / 0.066 | orbit-slow | 6.666 / 1.425 | 5.105 / 0.446 |
+| yaw-fast | 10.224 / 2.802 | 7.102 / 0.335 | orbit-medium | 14.855 / 2.754 | 11.043 / 0.923 |
+| pitch | 1.695 / 0.387 | 1.088 / 0.065 | orbit-tight | 6.580 / 0.859 | 5.681 / 0.222 |
+| yaw-pitched | 1.050 / 0.284 | 0.762 / 0.039 | play | 14.959 / 3.187 | 11.743 / 0.919 |
+| roll | 1.833 / 0.403 | 1.157 / 0.068 | | | |
+
+By kind, before then after:
+
+| Kind | raw | surface | anchored-3 |
+|---|---|---|---|
+| rotation | 16.95 / 5.32, then 16.17 / 4.44 | 13.09 / 2.99, then 9.16 / 0.544 | 1.67 / 0.434, then **1.136 / 0.058** |
+| translation | 15.72 / 4.48, then 15.26 / 3.94 | 12.35 / 2.55, then 9.65 / 1.21 | 12.32 / 2.50, then **9.59 / 1.12** |
+| orbit | 15.37 / 4.39, then 14.65 / 3.67 | 12.38 / 2.42, then 9.21 / 0.657 | 9.27 / 1.65, then **7.22 / 0.520** |
+| play | 24.21 / 6.30, then 22.95 / 4.81 | 21.31 / 4.51, then 16.48 / 1.14 | 14.96 / 3.19, then **11.74 / 0.919** |
+
+`raw` changes too: it has no mips, but it has SSAO. `strafe` is unchanged to the pixel: past a flat wall nothing changes mip and the wall has no crease in view.
+
+### The demo's scenes (`oxel sky --crawl`, lavapipe)
+
+The sunlit yard at noon (`--scene meadow`) and the gallery the tour walks through (`--scene gallery`, under its lamps, without flicker), turning in place from the spawn at the hall's `yaw-slow` and `yaw-medium` speeds. Both turns together, crawl % / shimmer %:
+
+| Scene | raw | surface | anchored-3 before | anchored-3 after |
+|---|---|---|---|---|
+| yard | 93.61 / 92.94 | 9.94 / 1.87 | 1.493 / 0.596 | **0.817 / 0.137** |
+| gallery | 94.96 / 94.22 | 12.03 / 0.810 | 1.789 / 0.669 | **0.903 / 0.071** |
+
+Per turn, after: yard `yaw-slow` 0.303 / 0.059 and `yaw-medium` 1.876 / 0.296; gallery 0.322 / 0.026 and 2.078 / 0.164. Neither crawls on a frame without a re-anchor, and the yard redraws no cascade while turning. The gallery's before numbers come from the start-of-WP renderer built with this WP's `oxel sky`, which could not run an indoor scene before.
+
+The yard's re-anchor at `yaw-medium` frame 108, with the mip rounded to nearest (the two causes fixed) and rounded up (the final build): the scattered magenta on the far paving thins out, the remaining shimmer sits on the thin pole and the far pillars' edges.
+
+| Rounded to nearest | Rounded up |
+|---|---|
+| ![Nearest](stability/yard-reanchor-map-before.png) | ![Up](stability/yard-reanchor-map-after.png) |
+
+### The tour (`make crawl-tour`)
+
+| Variant | crawl % before | shimmer % before | crawl % after | shimmer % after |
+|---|---|---|---|---|
+| naive, surface-stable shading | 40.48 | 16.87 | 22.89 | 4.34 |
+| anchored canvas | 34.86 | 15.30 | **19.72** | **3.94** |
+
+The tour is mostly walking. Its one first-person turn (frames 231 to 349, `oxel crawl --report ... --frames 231-349`) went from 8.79 / 3.17 to 4.37 / 0.445 (naive: 39.56 / 11.95, then 20.55 / 1.81). That segment isn't one of SPEC 8.5's paths: it turns at 0.8 degrees a tick, twice `yaw-medium`, so it re-anchors every 5 frames, and the tour runs with flickering flames and the carried lantern, which SPEC 8.4 leaves out of the metric. Those change 3 to 470 pixels (about 100 on average) on each of the 95 frames between re-anchors, about 0.1 points of the segment's 0.445% shimmer. The 24 re-anchors give the rest, about 0.35%: per re-anchor what the gallery's `yaw-medium` gives (0.164% at one re-anchor in 10 frames), at twice the rate. The rotation targets on the tour's scene are measured in the gallery above, at SPEC 8.5's speeds and with static lights.
+
+### Against SPEC 8.6
+
+* Idle 0, and rotation frames without a re-anchor crawl 0, in the hall, the yard and the gallery. **Met.**
+* Rotation crawl at most 15% of raw and at most 1.6%: hall 7.0% of raw and 1.136%; yard 0.9% of raw and 0.817%; gallery 0.95% of raw and 0.903%. **Met.**
+* Rotation shimmer at most 10% of raw and at most 0.16%: hall 1.3% of raw and 0.058%; yard 0.137%; gallery 0.071%. **Met.** Against surface-stable shading as well: hall 10.7%, yard 7.3%, gallery 8.8% of its shimmer.
+* Translation and orbit no worse than surface-stable shading, and no worse than before: translation 9.59 / 1.12 against surface's 9.65 / 1.21 (before 12.32 / 2.50); orbit 7.22 / 0.520 against 9.21 / 0.657 (before 9.27 / 1.65). **Met.**
+* The absolute shimmer ceilings, translation 0.75% and orbit 0.5%: 1.12% and 0.520%. Still **missed**, by 1.5x and 4%, down from 3.3x each. Walking isn't stabilized (SPEC 8.3); this WP didn't aim at it.
+
+`crates/oxel-tool/tests/crawl.rs` now holds the hall's rotation paths to SPEC's 1.6% and 0.16%, the yard's and the gallery's turns to the same, and translation and orbit to their start-of-WP numbers (12.32 / 2.50 and 9.27 / 1.65, 1% slack) as well as to surface-stable shading. Its shimmer ceilings drop to 1.35% (translation) and 0.63% (orbit), the new numbers plus about 20%.
+
 ## Decisions
 
 Approved on 2026-11-07 and recorded in SPEC 8.3, 8.6 and 15:

@@ -55,6 +55,10 @@ pub struct CrawlArgs {
     /// wrote into these directories.
     #[arg(long, num_args = 1.., conflicts_with = "out")]
     pub report: Vec<PathBuf>,
+    /// With `--report`, also sum the per-frame rows over these inclusive frame
+    /// ranges (`first-last`), one table row per report and range.
+    #[arg(long, value_delimiter = ',', requires = "report")]
+    pub frames: Vec<String>,
 }
 
 impl CrawlArgs {
@@ -157,6 +161,14 @@ pub fn run(args: &CrawlArgs) -> anyhow::Result<()> {
             rows.push((dir.display().to_string(), text));
         }
         print!("{}", summary_table(&rows)?);
+        if !args.frames.is_empty() {
+            let ranges = args
+                .frames
+                .iter()
+                .map(|r| frame_range(r))
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            print!("{}", range_table(&rows, &ranges)?);
+        }
         return Ok(());
     }
     let variants: Vec<Variant> = args
@@ -463,4 +475,101 @@ pub fn summary_table(reports: &[(String, String)]) -> anyhow::Result<String> {
         );
     }
     Ok(out)
+}
+
+/// Parses an inclusive frame range, `first-last`.
+fn frame_range(text: &str) -> anyhow::Result<(u32, u32)> {
+    let (a, b) = text
+        .split_once('-')
+        .with_context(|| format!("frame range {text:?}: expected first-last"))?;
+    let (a, b): (u32, u32) = (
+        a.parse().with_context(|| format!("frame range {text:?}"))?,
+        b.parse().with_context(|| format!("frame range {text:?}"))?,
+    );
+    anyhow::ensure!(a <= b, "frame range {text:?}: first after last");
+    Ok((a, b))
+}
+
+/// Sums the per-frame rows (`frame considered crawl shimmer rebased`) of
+/// `headless --crawl` reports, given as (name, text) pairs, over each
+/// inclusive frame range: crawl%, shimmer%, re-anchors, and the frames that
+/// crawled without one.
+///
+/// # Errors
+///
+/// Fails on a malformed per-frame row.
+pub fn range_table(reports: &[(String, String)], ranges: &[(u32, u32)]) -> anyhow::Result<String> {
+    let width = reports
+        .iter()
+        .map(|(n, _)| n.len())
+        .max()
+        .unwrap_or(0)
+        .max(3);
+    let mut out = format!(
+        "{:<width$} {:>11} {:>7} {:>9} {:>9} {:>8} {:>16}\n",
+        "run", "range", "frames", "crawl%", "shimmer%", "rebases", "crawling-steady"
+    );
+    for (name, text) in reports {
+        let mut rows = Vec::new();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() != 5 || f[0].parse::<u32>().is_err() {
+                continue;
+            }
+            let n = f
+                .iter()
+                .map(|v| v.parse::<u64>())
+                .collect::<Result<Vec<_>, _>>()
+                .with_context(|| format!("{name}: bad row {line:?}"))?;
+            rows.push(n);
+        }
+        for &(a, b) in ranges {
+            let sel: Vec<&Vec<u64>> = rows
+                .iter()
+                .filter(|r| (u64::from(a)..=u64::from(b)).contains(&r[0]))
+                .collect();
+            let considered: u64 = sel.iter().map(|r| r[1]).sum();
+            let crawl: u64 = sel.iter().map(|r| r[2]).sum();
+            let shimmer: u64 = sel.iter().map(|r| r[3]).sum();
+            let rebases = sel.iter().filter(|r| r[4] != 0).count();
+            let steady = sel.iter().filter(|r| r[4] == 0 && r[2] != 0).count();
+            // Pixel counts stay far below 2^53.
+            let pct = |v: u64| 100.0 * v as f64 / considered.max(1) as f64;
+            let _ = writeln!(
+                out,
+                "{name:<width$} {:>11} {:>7} {:>9.4} {:>9.4} {:>8} {:>16}",
+                format!("{a}-{b}"),
+                sel.len(),
+                pct(crawl),
+                pct(shimmer),
+                rebases,
+                steady
+            );
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_table_sums_only_frames_in_range() {
+        let text = "# crawl\nsummary frames 4\nframe considered crawl shimmer rebased\n\
+                    1 100 0 0 0\n2 100 10 2 1\n3 100 0 0 0\n4 100 50 50 0\n";
+        let table = range_table(&[("run".to_string(), text.to_string())], &[(2, 3), (4, 4)])
+            .expect("table");
+        let rows: Vec<Vec<&str>> = table
+            .lines()
+            .skip(1)
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        assert_eq!(rows[0], ["run", "2-3", "2", "5.0000", "1.0000", "1", "0"]);
+        assert_eq!(rows[1], ["run", "4-4", "1", "50.0000", "50.0000", "0", "1"]);
+        for bad in ["5", "3-2", "a-b"] {
+            assert!(frame_range(bad).is_err(), "{bad}");
+        }
+        assert_eq!(frame_range("231-349").expect("range"), (231, 349));
+    }
 }
