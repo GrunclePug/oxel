@@ -57,6 +57,14 @@ fn tour_matches_goldens() {
     let dump_a = std::fs::read_to_string(a.path().join(&dump)).expect("dump");
     let dump_b = std::fs::read_to_string(b.path().join(&dump)).expect("dump");
     assert_eq!(dump_a, dump_b, "two processes disagree");
+    // Recorded from the palette renderer before the switch to the physically
+    // based one, and never re-blessed: rendering must not feed back.
+    let pinned = manifest().join(format!("tests/pinned/tour-{TICKS}-palette.ron"));
+    let pinned = std::fs::read_to_string(&pinned).expect("pinned dump");
+    assert!(
+        dump_a == pinned,
+        "the dump differs from the one the palette renderer made"
+    );
     for t in shots {
         let ia = Image::read_png(&shot(a.path(), t)).expect("shot");
         let ib = Image::read_png(&shot(b.path(), t)).expect("shot");
@@ -101,7 +109,7 @@ fn measuring_leaves_the_simulation_alone() {
         "--subframes",
         "2",
         "--display",
-        "640x360",
+        "768x432",
         "--shots",
         "60",
     ]);
@@ -113,8 +121,8 @@ fn measuring_leaves_the_simulation_alone() {
     );
     let canvas = Image::read_png(&shot(measured.path(), 60)).expect("shot");
     let display = Image::read_png(&measured.path().join("display-000060.png")).expect("display");
-    assert_eq!((canvas.width, canvas.height), (320, 180));
-    assert_eq!((display.width, display.height), (640, 360));
+    assert_eq!((canvas.width, canvas.height), (384, 216));
+    assert_eq!((display.width, display.height), (768, 432));
 
     // One frame at tick 0, then two per tick: 120 frame pairs.
     let crawl = std::fs::read_to_string(measured.path().join("crawl.txt")).expect("crawl.txt");
@@ -164,7 +172,7 @@ fn measuring_leaves_the_simulation_alone() {
         assert_eq!(n, want, "{row}");
     }
     assert!(
-        profile.contains("gpu composite (with present to 640x360)"),
+        profile.contains("gpu composite (with present to 768x432)"),
         "{profile}"
     );
 }

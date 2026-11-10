@@ -34,6 +34,7 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
         width: args.res.width,
         height: args.res.height,
         profile: args.profile,
+        look: client.look,
         display: args.display.map(|d| DisplayConfig {
             width: d.width,
             height: d.height,

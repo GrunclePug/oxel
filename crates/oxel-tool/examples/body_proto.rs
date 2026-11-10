@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use oxel_asset::{AssetSet, MeshData, ModelId, PaletteId, Surface, Vertex};
+use oxel_asset::{AssetSet, MeshData, ModelId, Surface, Vertex};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{
     CameraState, EntityKey, Environment, Fog, Instance, InstanceFlags, PointLight, Snapshot, libm,
@@ -87,15 +87,7 @@ fn main() -> anyhow::Result<()> {
     let floor_id = u32::try_from(meshes.len())?;
     meshes.push(MeshData::cuboid([40.0, 0.2, 80.0], FLOOR));
 
-    let demo = demo_assets()?;
-    let mut set = AssetSet::from_meshes(meshes, demo.textures);
-    set.palettes = demo.palettes;
-    let palette = set
-        .palettes
-        .iter()
-        .position(|p| p.name == "demo")
-        .context("the demo has a palette")?;
-    let palette = PaletteId(u32::try_from(palette)?);
+    let set = AssetSet::from_meshes(meshes, Vec::new());
 
     let gpu = Gpu::new(&AdapterChoice::Software).context("open GPU")?;
     writeln!(report, "adapter: {}", gpu.describe())?;
@@ -145,7 +137,7 @@ fn main() -> anyhow::Result<()> {
             let col = u32::try_from(col)?;
             for (s, (_, slabel)) in SHADINGS.iter().enumerate() {
                 let model = ModelId(col * 2 + u32::try_from(s)?);
-                let snap = snapshot(*camera, model, ModelId(floor_id), palette);
+                let snap = snapshot(*camera, model, ModelId(floor_id));
                 let t = median_frame(&gpu, &mut renderer, &snap)?;
                 write!(line, " {:>10.2}", t.as_secs_f64() * 1000.0)?;
                 renderer.render(&gpu, &snap, &snap, 1.0);
@@ -223,7 +215,7 @@ fn views() -> Vec<(String, String, CameraState)> {
 
 /// One body at the origin facing +Z over the floor, one shadowed light above
 /// and in front of it: the same scene for every level and shading.
-fn snapshot(camera: CameraState, body: ModelId, floor: ModelId, palette: PaletteId) -> Snapshot {
+fn snapshot(camera: CameraState, body: ModelId, floor: ModelId) -> Snapshot {
     Snapshot {
         camera,
         instances: vec![
@@ -257,15 +249,13 @@ fn snapshot(camera: CameraState, body: ModelId, floor: ModelId, palette: Palette
         }],
         environment: Environment {
             ambient: [0.3, 0.3, 0.36],
-            bands: 4,
-            band_dither: false,
-            palette: Some(palette),
             fog: Some(Fog {
                 color: [0.02, 0.025, 0.04],
                 start: 10.0,
                 end: 40.0,
-                steps: 4,
+                steps: 1,
             }),
+            ..Default::default()
         },
         ..Default::default()
     }
@@ -291,17 +281,6 @@ fn median_frame(gpu: &Gpu, renderer: &mut Renderer, snap: &Snapshot) -> anyhow::
     }
     times.sort_unstable();
     Ok(times[FRAMES / 2])
-}
-
-/// The demo's assets, built from its sources (for the palette).
-fn demo_assets() -> anyhow::Result<AssetSet> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
-    let sources = oxel_asset::build::read_sources(&root).map_err(anyhow::Error::msg)?;
-    let refs: Vec<(&str, &str)> = sources
-        .iter()
-        .map(|(p, t)| (p.as_str(), t.as_str()))
-        .collect();
-    AssetSet::build(&refs).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 fn load_obj(path: &Path) -> anyhow::Result<Obj> {

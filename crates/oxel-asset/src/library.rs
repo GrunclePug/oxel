@@ -15,13 +15,17 @@ use crate::format::{
     Alpha, Anim, Body, Flicker, Material, Model, Palette, Part, Scene, Shape, Skeleton, Texture,
     Transform, valid_keys,
 };
-use crate::mesh::{DITHER_SHIFT, FLAG_CUTOUT, FLAG_DITHER, FLAG_EMISSIVE, MeshData, Surface};
+use crate::mesh::{
+    DITHER_SHIFT, FLAG_CUTOUT, FLAG_DITHER, FLAG_EMISSIVE, FLAG_PBR, MeshData, Surface,
+    surface_bits,
+};
 use crate::model::{
     Collider, LodMesh, ModelError, bounding_sphere, build_model, colliders, signed_area,
 };
+use crate::pbr::{MATERIAL_DENSITY, MaterialMaps};
 use crate::rng::Rng;
 use crate::skeleton::{SkeletonData, check as check_skeleton};
-use crate::texture::{TextureData, lut_cell, srgb_to_linear};
+use crate::texture::{TextureData, mean_linear, srgb_to_linear};
 use crate::{MaterialId, ModelId, PaletteId, SkeletonId};
 
 /// The asset kinds, in the order they're listed.
@@ -70,8 +74,18 @@ impl fmt::Display for AssetErrors {
 
 /// The most textures a game may have: the texture array's layer limit.
 pub const MAX_TEXTURES: usize = 256;
-/// The most palettes a game may have: their LUTs stack in one 3D texture.
-pub const MAX_PALETTES: usize = 64;
+/// The most map sets a game may have: the material arrays' layer limit.
+pub const MAX_MAP_SETS: usize = 64;
+
+/// A built material: how its faces are surfaced, and the one colour skinned
+/// bodies (which have no texture coordinates) show it as.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialData {
+    /// The surface model faces get.
+    pub surface: Surface,
+    /// Linear albedo: the flat colour, or the mean of the texture or base map.
+    pub color: [f32; 3],
+}
 
 /// A model, built: its levels of detail and its bounding sphere.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,15 +118,17 @@ pub struct SceneData {
     pub name: String,
     /// The chunk it fills.
     pub chunk: [i32; 3],
-    /// The palette the canvas maps to.
+    /// Always `PaletteId(0)`: scenes no longer name a palette. Kept only
+    /// until `oxel_core::Environment` stops reading it.
     pub palette: PaletteId,
-    /// Linear ambient light, intensity applied.
+    /// Linear sky light, intensity applied.
     pub ambient: [f32; 3],
-    /// Distance fog.
+    /// Height fog.
     pub fog: Option<FogData>,
-    /// Toon light bands; 0 is smooth.
+    /// Always 0 (smooth): there are no light bands. Kept only until
+    /// `oxel_core::Environment` stops reading it.
     pub bands: u32,
-    /// Dither between bands.
+    /// Always false; kept for `oxel_core::Environment` like `bands`.
     pub band_dither: bool,
     /// Where the player starts; scale is always 1.
     pub spawn: Transform,
@@ -124,16 +140,16 @@ pub struct SceneData {
     pub lights: Vec<LightData>,
 }
 
-/// Distance fog in linear colour.
+/// Height fog in linear colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FogData {
     /// Linear colour.
     pub color: [f32; 3],
     /// Where it starts, in metres.
     pub start: f32,
-    /// Where it's complete.
+    /// How far past `start` it hides about 95% at the floor.
     pub end: f32,
-    /// Dithered steps between.
+    /// Always 1: fog is continuous. Kept only until `oxel_core::Fog` drops it.
     pub steps: u32,
 }
 
@@ -162,14 +178,19 @@ pub struct LightData {
 }
 
 /// Everything a game hands the renderer: models indexed by `ModelId`,
-/// textures indexed by `TextureId` (their texture array layer), and palettes
-/// indexed by `PaletteId`.
+/// textures indexed by `TextureId` (their texture array layer), map sets by
+/// their material array layer, materials by `MaterialId`, and palettes by
+/// `PaletteId`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AssetSet {
     /// Models.
     pub models: Vec<ModelAsset>,
     /// Textures.
     pub textures: Vec<TextureData>,
+    /// Map sets, in material name order: the material arrays' layers.
+    pub maps: Vec<MaterialMaps>,
+    /// Materials, in name order.
+    pub materials: Vec<MaterialData>,
     /// Palettes.
     pub palettes: Vec<PaletteData>,
     /// Scenes, in name order. After the models from files come each scene's
@@ -206,6 +227,8 @@ impl AssetSet {
         Self {
             models,
             textures,
+            maps: Vec::new(),
+            materials: Vec::new(),
             palettes: Vec::new(),
             scenes: Vec::new(),
             skeletons: Vec::new(),
@@ -223,8 +246,9 @@ impl AssetSet {
         Self::build_with(sources, &[])
     }
 
-    /// Like [`AssetSet::build`], with the binary files bodies name (their
-    /// glTF meshes) as `(path, bytes)`, such as `("body/woman.glb", ...)`.
+    /// Like [`AssetSet::build`], with the binary files bodies and materials
+    /// name (glTF meshes and map PNGs) as `(path, bytes)`, such as
+    /// `("body/woman.glb", ...)` or `("material/stone.base.png", ...)`.
     ///
     /// # Errors
     ///
@@ -405,17 +429,19 @@ impl Library {
         let mut lib = Self::default();
         let mut errors = Vec::new();
         for &(path, bytes) in binaries {
-            let ok = path
-                .strip_prefix("body/")
-                .is_some_and(|f| f.ends_with(".glb") && !f.contains('/'));
-            if ok {
+            let in_dir = |dir: &str, ext: &str| {
+                path.strip_prefix(dir)
+                    .is_some_and(|f| f.ends_with(ext) && !f.contains('/'))
+            };
+            if in_dir("body/", ".glb") || in_dir("material/", ".png") {
                 lib.binaries.insert(path.to_string(), bytes.to_vec());
             } else {
                 errors.push(AssetError {
                     file: path.to_string(),
                     line: 1,
                     col: 1,
-                    message: "only bodies have binary files: body/<name>.glb".into(),
+                    message: "binary files are bodies' body/<name>.glb and materials' material/<name>.png"
+                        .into(),
                 });
             }
         }
@@ -491,7 +517,7 @@ impl Library {
         };
         let colors = self.check_palettes(&mut r);
         let textures = self.check_textures(&mut r, &colors);
-        let surfaces = self.check_materials(&mut r);
+        let (surfaces, materials, maps) = self.check_materials(&mut r, &textures);
         self.check_models(&mut r);
         let mut bodies = self.load_bodies(&mut r);
         // Hand-written skeletons and the bodies' rigs, in name order.
@@ -594,6 +620,8 @@ impl Library {
         Ok(AssetSet {
             models,
             textures,
+            maps,
+            materials,
             palettes,
             scenes,
             skeletons,
@@ -631,16 +659,6 @@ impl Library {
 
     /// Palette colours by palette and colour name.
     fn check_palettes(&self, r: &mut Report<'_>) -> BTreeMap<String, BTreeMap<String, [u8; 4]>> {
-        if self.palettes.len() > MAX_PALETTES
-            && let Some((file, _)) = self.palettes.values().nth(MAX_PALETTES)
-        {
-            r.exact(
-                file,
-                1,
-                1,
-                format!("a game may have at most {MAX_PALETTES} palettes"),
-            );
-        }
         let mut out = BTreeMap::new();
         for (name, (file, pal)) in &self.palettes {
             let mut colors = BTreeMap::new();
@@ -665,31 +683,6 @@ impl Library {
                         &quoted(hex),
                         format!("{hex:?} isn't a #rrggbb colour"),
                     ),
-                }
-            }
-            // Colours sharing a LUT cell can't be told apart after lighting.
-            let mut cells: BTreeMap<[usize; 3], &str> = BTreeMap::new();
-            for (cname, hex) in &pal.colors {
-                if let Some(c) = parse_hex(hex) {
-                    let cell = [lut_cell(c[0]), lut_cell(c[1]), lut_cell(c[2])];
-                    if let Some(other) = cells.insert(cell, cname) {
-                        r.at(
-                            file,
-                            &quoted(hex),
-                            format!("colours {other:?} and {cname:?} are too close to tell apart after lighting"),
-                        );
-                    }
-                }
-            }
-            for ramp in &pal.ramps {
-                for c in ramp {
-                    if !colors.contains_key(c) {
-                        r.at(
-                            file,
-                            &quoted(c),
-                            format!("ramp colour {c:?} isn't in the palette"),
-                        );
-                    }
                 }
             }
             out.insert(name.clone(), colors);
@@ -817,7 +810,17 @@ impl Library {
         out
     }
 
-    fn check_materials(&self, r: &mut Report<'_>) -> BTreeMap<String, Surface> {
+    /// Builds every material: its surface by name, its data in name order,
+    /// and the map sets (material array layers) in name order.
+    fn check_materials(
+        &self,
+        r: &mut Report<'_>,
+        textures: &[TextureData],
+    ) -> (
+        BTreeMap<String, Surface>,
+        Vec<MaterialData>,
+        Vec<MaterialMaps>,
+    ) {
         let layers: BTreeMap<&str, u32> = self
             .textures
             .keys()
@@ -830,19 +833,58 @@ impl Library {
             })
             .collect();
         let mut out = BTreeMap::new();
+        let mut data = Vec::new();
+        let mut maps: Vec<MaterialMaps> = Vec::new();
         for (name, (file, mat)) in &self.materials {
-            let Some(&layer) = layers.get(mat.texture.as_str()) else {
-                r.at(
+            let kinds = [
+                mat.texture.is_some(),
+                mat.color.is_some(),
+                mat.base.is_some() || mat.surface.is_some(),
+            ];
+            if kinds.iter().filter(|&&k| k).count() != 1 {
+                r.exact(
                     file,
-                    &quoted(&mat.texture),
-                    format!("texture {:?} doesn't exist", mat.texture),
+                    1,
+                    1,
+                    "a material needs exactly one of texture, color, or base and surface maps",
                 );
                 continue;
-            };
-            if !(mat.texel_density.is_finite()
-                && mat.texel_density > 0.0
-                && mat.texel_density <= 1024.0)
-            {
+            }
+            let is_maps = kinds[2];
+            for (field, v) in [("roughness", mat.roughness), ("metallic", mat.metallic)] {
+                if is_maps && v.is_some() {
+                    r.at(
+                        file,
+                        &format!("{field}:"),
+                        format!("{field} comes from the surface map; remove it"),
+                    );
+                } else if v.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+                    r.at(
+                        file,
+                        &format!("{field}:"),
+                        format!("{field} must be 0 to 1"),
+                    );
+                }
+            }
+            if mat.color.is_some() {
+                if mat.texel_density.is_some() {
+                    r.at(file, "texel_density", "a flat colour has no texels");
+                }
+                if mat.alpha != Alpha::Opaque {
+                    r.at(file, "alpha", "a flat colour is opaque");
+                }
+            }
+            if is_maps && mat.alpha == Alpha::Cutout {
+                r.at(
+                    file,
+                    "Cutout",
+                    "map sets have no transparent texels to cut out",
+                );
+            }
+            let density =
+                mat.texel_density
+                    .unwrap_or(if is_maps { MATERIAL_DENSITY } else { 16.0 });
+            if !(density.is_finite() && density > 0.0 && density <= 1024.0) {
                 r.at(
                     file,
                     "texel_density",
@@ -854,7 +896,45 @@ impl Library {
             {
                 r.at(file, "Dither", "dither level must be 1 to 15");
             }
-            let mut surface = Surface::textured(layer, mat.texel_density);
+            let (mut surface, color) = if let Some(texture) = &mat.texture {
+                let Some(&layer) = layers.get(texture.as_str()) else {
+                    r.at(
+                        file,
+                        &quoted(texture),
+                        format!("texture {texture:?} doesn't exist"),
+                    );
+                    continue;
+                };
+                let color = textures
+                    .get(usize::try_from(layer).expect("small"))
+                    .map_or([1.0; 3], mean_linear);
+                (Surface::textured(layer, density), color)
+            } else if let Some(hex) = &mat.color {
+                let Some(color) = linear(r, file, hex) else {
+                    continue;
+                };
+                (Surface::flat(color), color)
+            } else {
+                let Some(m) = self.load_maps(r, file, name, mat) else {
+                    continue;
+                };
+                if maps.len() == MAX_MAP_SETS {
+                    r.exact(
+                        file,
+                        1,
+                        1,
+                        format!("a game may have at most {MAX_MAP_SETS} map sets"),
+                    );
+                    continue;
+                }
+                let layer = u32::try_from(maps.len()).expect("at most MAX_MAP_SETS");
+                let color = m.mean_linear();
+                maps.push(m);
+                let mut s = Surface::textured(layer, density);
+                s.flags |= FLAG_PBR;
+                (s, color)
+            };
+            surface.flags |= surface_bits(mat.roughness, mat.metallic);
             match mat.alpha {
                 Alpha::Opaque => {}
                 Alpha::Cutout => surface.flags |= FLAG_CUTOUT,
@@ -867,8 +947,61 @@ impl Library {
             }
             surface.double_sided = mat.double_sided;
             out.insert(name.clone(), surface);
+            data.push(MaterialData { surface, color });
         }
-        out
+        (out, data, maps)
+    }
+
+    /// Reads a material's map pair, reporting a missing or malformed map at
+    /// its file name.
+    fn load_maps(
+        &self,
+        r: &mut Report<'_>,
+        file: &str,
+        name: &str,
+        mat: &Material,
+    ) -> Option<MaterialMaps> {
+        let mut bytes = Vec::new();
+        let (Some(base), Some(surface)) = (&mat.base, &mat.surface) else {
+            let field = if mat.base.is_none() {
+                "base"
+            } else {
+                "surface"
+            };
+            r.exact(
+                file,
+                1,
+                1,
+                format!("a map set needs both base and surface; {field} is missing"),
+            );
+            return None;
+        };
+        for (field, map) in [("base", base), ("surface", surface)] {
+            let Some(b) = self.binaries.get(&format!("material/{map}")) else {
+                let message = if map.ends_with(".png") && !map.contains('/') {
+                    format!("{field} map {map:?} doesn't exist beside {file}")
+                } else {
+                    format!(
+                        "{field} map {map:?}: name a PNG file beside {file}, such as \"{name}.{field}.png\""
+                    )
+                };
+                r.at(file, &quoted(map), message);
+                return None;
+            };
+            bytes.push((map, b));
+        }
+        match MaterialMaps::from_png(name, bytes[0].1, bytes[1].1) {
+            Ok(m) => Some(m),
+            Err((which, e)) => {
+                let map = if which == "base" {
+                    bytes[0].0
+                } else {
+                    bytes[1].0
+                };
+                r.at(file, &quoted(map), format!("{which} map {map:?}: {e}"));
+                None
+            }
+        }
     }
 
     fn check_models(&self, r: &mut Report<'_>) {
@@ -902,43 +1035,27 @@ impl Library {
                     format!("scene {other:?} already fills chunk {:?}", scene.chunk),
                 );
             }
-            let palette = index(self.palettes.keys().collect(), &scene.palette);
-            if palette.is_none() {
-                r.at(
-                    file,
-                    &quoted(&scene.palette),
-                    format!("palette {:?} doesn't exist", scene.palette),
-                );
-            }
             let env = &scene.environment;
             let (ambient_hex, intensity) = &env.ambient;
             let ambient = linear(r, file, ambient_hex).map(|c| c.map(|v| v * intensity));
             if !(intensity.is_finite() && (0.0..=16.0).contains(intensity)) {
                 r.at(file, "ambient:", "ambient intensity must be 0 to 16");
             }
-            if env.bands > 16 {
-                r.at(file, "bands:", "bands must be 0 (smooth) to 16");
-            }
             let fog = env.fog.as_ref().and_then(|f| {
                 let ok = f.start.is_finite()
                     && f.end.is_finite()
                     && f.start >= 0.0
                     && f.end > f.start
-                    && f.end <= 1e4
-                    && (1..=64).contains(&f.steps);
+                    && f.end <= 1e4;
                 if !ok {
-                    r.at(
-                        file,
-                        "fog:",
-                        "fog needs 0 <= start < end <= 10000 and 1 to 64 steps",
-                    );
+                    r.at(file, "fog:", "fog needs 0 <= start < end <= 10000");
                 }
                 let color = linear(r, file, &f.color)?;
                 ok.then_some(FogData {
                     color,
                     start: f.start,
                     end: f.end,
-                    steps: f.steps,
+                    steps: 1,
                 })
             });
             let spawn = scene.spawn;
@@ -1088,11 +1205,11 @@ impl Library {
             out.push(SceneData {
                 name: name.clone(),
                 chunk: scene.chunk,
-                palette: PaletteId(palette.expect("checked above")),
+                palette: PaletteId(0),
                 ambient: ambient.expect("checked above"),
                 fog,
-                bands: env.bands,
-                band_dither: env.band_dither,
+                bands: 0,
+                band_dither: false,
                 spawn,
                 brushes,
                 props,
@@ -1430,11 +1547,11 @@ mod tests {
 
     const SCENE: &str = r##"Scene(
     chunk: (0, 0, 0),
-    palette: "test",
+    // Lit by its sky and lamps; no palette.
     environment: (
         ambient: ("#808080", 0.5),
-        fog: Some((color: "#ffffff", start: 4.0, end: 20.0, steps: 8)),
-        bands: 4,
+        fog: Some((color: "#ffffff", start: 4.0, end: 20.0)),
+        // Smooth light: no bands.
     ),
     spawn: (pos: (0.0, 0.0, 3.0), rot: (180.0, 0.0, 0.0)),
     brushes: [
@@ -1468,8 +1585,9 @@ mod tests {
         let fog = scene.fog.expect("fog");
         assert_eq!(
             (fog.color, fog.start, fog.end, fog.steps),
-            ([1.0; 3], 4.0, 20.0, 8)
+            ([1.0; 3], 4.0, 20.0, 1)
         );
+        assert_eq!((scene.bands, scene.band_dither), (0, false));
         assert_eq!(scene.spawn.rot, [180.0, 0.0, 0.0]);
         // The brushes are a model after the file's models.
         assert_eq!(scene.brushes, Some(ModelId(1)));
@@ -1570,8 +1688,20 @@ mod tests {
     fn scene_errors_point_at_the_problem() {
         let cases = [
             (
-                SCENE.replace("palette: \"test\"", "palette: \"dusk\""),
-                "scene/hall.ron:3:14: palette \"dusk\" doesn't exist",
+                // The palette renderer's fields are gone.
+                SCENE.replace(
+                    "// Lit by its sky and lamps; no palette.",
+                    "palette: \"test\",",
+                ),
+                "scene/hall.ron:3:5: Unexpected field named `palette`",
+            ),
+            (
+                SCENE.replace("// Smooth light: no bands.", "bands: 4,"),
+                "scene/hall.ron:7:9: Unexpected field named `bands`",
+            ),
+            (
+                SCENE.replace("end: 20.0)", "end: 20.0, steps: 8)"),
+                "scene/hall.ron:6:61: Unexpected field named `steps`",
             ),
             (
                 SCENE.replace("model: \"post\"", "model: \"statue\""),
@@ -1623,10 +1753,6 @@ mod tests {
                 SCENE.replace("\"*\": \"stone\" }, hidden", "\"*\": \"gold\" }, hidden"),
                 "scene/hall.ron:12:78: material \"gold\" doesn't exist",
             ),
-            (
-                SCENE.replace("bands: 4", "bands: 40"),
-                "scene/hall.ron:7:9: bands must be",
-            ),
         ];
         for (text, want) in &cases {
             let err = AssetSet::build(&sources(&[("scene/hall.ron", text)]))
@@ -1657,7 +1783,14 @@ mod tests {
             ("texture/stone.ron", short_row, "row is 7 wide"),
             ("texture/stone.ron", TEXTURE.replace("##..##..\n        #..#..#.\n    \"#", "\n    \"#"), "texture is 8x6"),
             ("palette/test.ron", PALETTE.replace("#4f6b3a", "#4f6b3"), "isn't a #rrggbb colour"),
-            ("palette/test.ron", PALETTE.replace("#4f6b3a", "#16141c"), "too close to tell apart"),
+            ("palette/test.ron", "Palette(colors: [], ramps: [])".into(), "Unexpected field named `ramps`"),
+            ("material/stone.ron", "Material(texture: \"stone\", color: \"#ffffff\")".into(), "material/stone.ron:1:1: a material needs exactly one of"),
+            ("material/stone.ron", "Material()".into(), "material/stone.ron:1:1: a material needs exactly one of"),
+            ("material/stone.ron", "Material(color: \"#fff\")".into(), "material/stone.ron:1:17: \"#fff\" isn't a #rrggbb colour"),
+            ("material/stone.ron", "Material(color: \"#ffffff\", roughness: 1.5)".into(), "material/stone.ron:1:28: roughness must be 0 to 1"),
+            ("material/stone.ron", "Material(color: \"#ffffff\", alpha: Cutout)".into(), "material/stone.ron:1:28: a flat colour is opaque"),
+            ("material/stone.ron", "Material(base: \"stone.base.png\", surface: \"stone.surface.png\")".into(), "material/stone.ron:1:16: base map \"stone.base.png\" doesn't exist beside material/stone.ron"),
+            ("material/stone.ron", "Material(base: \"stone.base.png\")".into(), "a map set needs both base and surface; surface is missing"),
             ("model/post.ron", "Model(parts: [(name: \"p\", shape: Box(size: (1.0, 1.0, 1.0)), material: { \"lid\": \"stone\", \"*\": \"stone\" })])".into(), "has no face \"lid\""),
             ("model/post.ron", "Model(parts: [(name: \"p\", shape: Box(size: (1.0, 1.0, 1.0)), material: { \"top\": \"stone\" })])".into(), "face \"+x\" has no material"),
             ("model/post.ron", "Model(parts: [(name: \"m\", shape: Mirror(part: \"q\", axis: X))])".into(), "missing part \"q\""),
@@ -1679,6 +1812,131 @@ mod tests {
             let err = AssetSet::build(&s).expect_err(path).to_string();
             assert!(err.contains(want), "{path}: {err:?} lacks {want:?}");
         }
+    }
+
+    /// A `w` x `h` PNG of one colour, RGBA or (with three channels) RGB.
+    fn png_of(w: u32, h: u32, px: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(if px.len() == 4 {
+            png::ColorType::Rgba
+        } else {
+            png::ColorType::Rgb
+        });
+        enc.set_depth(png::BitDepth::Eight);
+        let data: Vec<u8> = (0..w * h).flat_map(|_| px.iter().copied()).collect();
+        enc.write_header()
+            .and_then(|mut w| w.write_image_data(&data))
+            .expect("encode");
+        out
+    }
+
+    const MAPS: &str = r#"Material(base: "rock.base.png", surface: "rock.surface.png")"#;
+
+    #[test]
+    fn map_sets_and_flat_colours_build() {
+        let base = png_of(16, 16, &[255, 255, 255, 200]);
+        let surface = png_of(16, 16, &[128, 128, 77, 0]);
+        let flat = r##"Material(color: "#ffffff", roughness: 0.35, metallic: 1.0)"##;
+        let src = sources(&[("material/rock.ron", MAPS), ("material/brass.ron", flat)]);
+        let bins: [(&str, &[u8]); 2] = [
+            ("material/rock.base.png", &base),
+            ("material/rock.surface.png", &surface),
+        ];
+        let set = AssetSet::build_with(&src, &bins).unwrap_or_else(|e| panic!("{e}"));
+        // One map set, in material name order: brass, rock, stone.
+        assert_eq!(set.maps.len(), 1);
+        let m = &set.maps[0];
+        assert_eq!((m.name.as_str(), m.size), ("rock", 16));
+        assert_eq!((m.ao[0], m.roughness[0], m.metallic[0]), (200, 77, 0));
+        // The normal's z is rebuilt: (128, 128) is straight out.
+        assert_eq!(m.normal[0], [128, 128, 255]);
+        let [brass, rock, stone] = set.materials.as_slice() else {
+            panic!("{:?}", set.materials);
+        };
+        assert_eq!(rock.surface.layer, 0);
+        assert_eq!(rock.surface.flags, FLAG_PBR);
+        assert_eq!(rock.surface.density, MATERIAL_DENSITY);
+        assert_eq!(rock.color, [1.0; 3]);
+        assert_eq!(brass.surface.layer, crate::NO_TEXTURE);
+        assert_eq!(brass.surface.flags, surface_bits(Some(0.35), Some(1.0)));
+        assert_eq!(brass.surface.flags >> 24, 255);
+        assert_eq!((brass.surface.flags >> 16) & 255, 89);
+        // The text texture's layer and mean colour (half #14121a, half #5a5e66).
+        assert_eq!((stone.surface.layer, stone.surface.flags), (0, 0));
+        assert!(
+            stone.color[0] > 0.0 && stone.color[0] < 0.11,
+            "{:?}",
+            stone.color
+        );
+    }
+
+    #[test]
+    fn bad_map_sets_name_the_file_and_field() {
+        let good = png_of(16, 16, &[255, 255, 255, 255]);
+        let cases: Vec<(Vec<u8>, Vec<u8>, &str)> = vec![
+            (
+                png_of(16, 8, &[1, 2, 3, 4]),
+                good.clone(),
+                "material/rock.ron:1:16: base map \"rock.base.png\": 16x8: maps must be square",
+            ),
+            (
+                good.clone(),
+                png_of(8, 8, &[1, 2, 3, 4]),
+                "material/rock.ron:1:42: surface map \"rock.surface.png\": 8x8: the base map is 16x16",
+            ),
+            (
+                png_of(1024, 1024, &[1, 2, 3, 4]),
+                good.clone(),
+                "base map \"rock.base.png\": 1024x1024: maps must be square, a power of two from 1 to 512",
+            ),
+            (
+                good.clone(),
+                png_of(16, 16, &[1, 2, 3]),
+                "material/rock.ron:1:42: surface map \"rock.surface.png\": want 8-bit RGBA, found Rgb",
+            ),
+            (
+                b"not a png".to_vec(),
+                good.clone(),
+                "material/rock.ron:1:16: base map \"rock.base.png\": not a PNG",
+            ),
+        ];
+        for (base, surface, want) in &cases {
+            let src = sources(&[("material/rock.ron", MAPS)]);
+            let bins: [(&str, &[u8]); 2] = [
+                ("material/rock.base.png", base),
+                ("material/rock.surface.png", surface),
+            ];
+            let err = AssetSet::build_with(&src, &bins)
+                .expect_err(want)
+                .to_string();
+            assert!(err.contains(want), "{err:?} lacks {want:?}");
+        }
+        // Roughness comes from the surface map.
+        let src = sources(&[(
+            "material/rock.ron",
+            r#"Material(base: "rock.base.png", surface: "rock.surface.png", roughness: 0.5)"#,
+        )]);
+        let bins: [(&str, &[u8]); 2] = [
+            ("material/rock.base.png", &good),
+            ("material/rock.surface.png", &good),
+        ];
+        let err = AssetSet::build_with(&src, &bins)
+            .expect_err("roughness")
+            .to_string();
+        assert!(
+            err.contains("material/rock.ron:1:62: roughness comes from the surface map"),
+            "{err}"
+        );
+        // Binary files live only beside bodies and materials.
+        let bins: [(&str, &[u8]); 1] = [("texture/rock.png", &good)];
+        let err = AssetSet::build_with(&sources(&[]), &bins)
+            .expect_err("misplaced")
+            .to_string();
+        assert!(
+            err.contains("texture/rock.png:1:1: binary files are"),
+            "{err}"
+        );
     }
 
     #[test]

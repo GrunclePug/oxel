@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use oxel_asset::{AnimId, AssetSet, BodyId, MeshData, ModelId, PaletteId};
+use oxel_asset::{AnimId, AssetSet, BodyId, MeshData, ModelId};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{
     AnimState, CameraState, Carry, Clip, EntityKey, Environment, Instance, InstanceFlags,
@@ -27,7 +27,7 @@ const POST: ModelId = ModelId(3);
 const PLAYER: EntityKey = EntityKey(10);
 const LAMP: EntityKey = EntityKey(11);
 
-/// The demo's woman, clips, lantern and palette, and a floor, a wall and a post.
+/// The demo's woman, clips and lantern, and a floor, a wall and a post.
 fn assets() -> AssetSet {
     let demo = |path: &str| {
         let full = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -43,10 +43,6 @@ fn assets() -> AssetSet {
         "material/skin.ron",
         "material/brass.ron",
         "material/glow.ron",
-        "texture/skin.ron",
-        "texture/brass.ron",
-        "texture/glow.ron",
-        "palette/demo.ron",
     ];
     let sources: Vec<(&str, String)> = names.iter().map(|n| (*n, demo(n))).collect();
     let text: Vec<(&str, &str)> = sources.iter().map(|(n, s)| (*n, s.as_str())).collect();
@@ -167,8 +163,6 @@ fn scene(tick: u64, cam: CameraState, anim: AnimId, wall: f64, carried: bool) ->
         lights,
         environment: Environment {
             ambient: [0.12, 0.12, 0.15],
-            bands: 4,
-            palette: Some(PaletteId(0)),
             ..Default::default()
         },
         ..Default::default()
@@ -241,7 +235,8 @@ fn arms_and_lantern_at_rest_and_walking() {
     let covered = vm.iter().filter(|&&v| v).count();
     assert!(covered > 1500, "the arms and lantern cover {covered} px");
     // Lower right: the lantern is held right of centre and below the eye.
-    let (w, h) = (320, 180);
+    let config = fixed();
+    let (w, h) = (config.width as usize, config.height as usize);
     let right_low = vm
         .iter()
         .enumerate()

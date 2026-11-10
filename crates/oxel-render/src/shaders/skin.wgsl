@@ -14,6 +14,8 @@ struct SkinVertexIn {
     @location(2) color: vec3<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
+    // Surface flags: emissive, roughness and metalness bits (mesh.rs).
+    @location(5) surface: u32,
 }
 
 // The matrix taking a rest-pose vertex into the posed body: its four

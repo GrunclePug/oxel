@@ -1,4 +1,4 @@
-// The demo gallery: cool slate walls, warm clay floor tiles, oak, brass lamps.
+// Named colours for the demo's text textures (the crates' cloth) and tests.
 Palette(
     colors: [
         ("void",    "#0a0c12"),
@@ -24,13 +24,5 @@ Palette(
         ("skin_0",  "#5a3a2c"),
         ("skin_1",  "#8a5e46"),
         ("skin_2",  "#b8876a"),
-    ],
-    ramps: [
-        ["void", "slate_0", "slate_1", "slate_2", "slate_3"],
-        ["void", "clay_0", "clay_1", "clay_2", "clay_3"],
-        ["void", "oak_0", "oak_1", "oak_2"],
-        ["void", "brass_0", "brass_1", "brass_2", "glow_0", "glow_1"],
-        ["void", "teal_0", "teal_1", "teal_2"],
-        ["void", "skin_0", "skin_1", "skin_2"],
     ],
 )

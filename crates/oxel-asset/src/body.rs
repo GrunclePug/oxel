@@ -1329,13 +1329,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn binaries_belong_to_bodies() {
+    fn binaries_belong_to_bodies_and_materials() {
         let err = AssetSet::build_with(&sources(&[]), &[("model/x.glb", b"glTF")])
             .map(|_| ())
             .expect_err("a model has no binary");
         assert_eq!(
             err.to_string(),
-            "model/x.glb:1:1: only bodies have binary files: body/<name>.glb"
+            "model/x.glb:1:1: binary files are bodies' body/<name>.glb and materials' material/<name>.png"
         );
     }
 

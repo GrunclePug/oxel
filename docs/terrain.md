@@ -68,7 +68,7 @@ Every sample depends only on its world position and the global grid, never on th
 
 ## Streaming
 
-`oxel_terrain::stream` puts the world into a game's simulation (SPEC 5.5, 5.9, 5.18):
+`oxel_terrain::stream` puts the world into a game's simulation (SPEC 5.5, 5.9, 5.19):
 
 * `TerrainSource::new(Arc<World>)`, or `TerrainSource::from_recipe(recipe, cache, threads)` to generate on the loader thread, is the `ChunkSource` of `TerrainChunk`s: a chunk's samples, its sea and lake water as `Pool` rectangles, and the river segments reaching it (`River`, with a current from 0.3 m/s on the flat to 2 m/s, faster on steeper grades). Coordinates are columns at `y = 0`.
 * `required_around(&feet, COLLISION_RADIUS)` is the set each tick requires: the 3 x 3 chunk columns around every character, ascending.

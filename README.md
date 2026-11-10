@@ -6,7 +6,7 @@ A game engine for 3D pixel-art games, written in Rust on wgpu.
 
 ## Overview
 
-Oxel renders low-resolution, palette-limited 3D under a free perspective camera, in first or third person, with pixels that stay attached to the world while the camera turns. Games are Rust crates linked against the engine, and every asset (palettes, textures, models, scenes) is a plain text file. Every run is deterministic and can be replayed and checked headless, with screenshots and a text dump of the world state. The workspace includes `oxel-demo`, a small walkable gallery that exercises the engine end to end and that the engine's tests run. Games built on Oxel live in their own repositories and depend on its crates.
+Oxel renders high-quality 3D drawn as pixel art: physically based light on scanned material maps, soft shadows, ambient occlusion and height fog, tone-mapped to full colour at 384x216, under a free perspective camera in first or third person, with pixels that stay attached to the world while the camera turns. Games are Rust crates linked against the engine, and every asset (materials, models, scenes, animations) is a plain text file, apart from material maps and body meshes, which are committed beside the scripts that make them. Every run is deterministic and can be replayed and checked headless, with screenshots and a text dump of the world state. The workspace includes `oxel-demo`, a small walkable gallery that exercises the engine end to end and that the engine's tests run. Games built on Oxel live in their own repositories and depend on its crates.
 
 Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the milestone plan.
 
@@ -18,11 +18,14 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Deterministic**: fixed 60 Hz simulation, seeded random numbers and recorded input, so runs replay exactly.
 * **Text input scripts**: input is a readable list of tick ranges, actions and mouse movement.
 * **Stable pixels while turning**: an anchored canvas keeps every pixel on its world direction between re-anchors, so turning doesn't make textures crawl.
-* **Surface-stable shading**: point-sampled palette textures with palette-quantized mips, lighting per texel and toon light bands.
-* **Lighting**: coloured point lights with shadows and seeded flicker, a palette lookup table and dithered distance fog.
+* **Surface-stable shading**: point-sampled material maps with whole-level mips, and lighting, shadows and fog evaluated once per texel.
+* **Physically based light**: diffuse and GGX specular from albedo, normal, roughness, metalness and occlusion maps, in HDR with an AgX tone map.
+* **Lighting**: coloured point lights with soft shadows and seeded flicker, screen-space ambient occlusion, and height fog that scatters the lights' glow.
+* **Scanned materials**: CC0 scans fetched by a script that records each file's URL, licence and SHA-256, packed into two PNGs per material; flat colours and small text textures for simple props.
 * **First and third person**: one camera rig with a toggle; the third-person boom shortens against walls instead of passing through them.
 * **Collision**: a capsule character walks over the level's colliders, sliding along walls and climbing steps, through rapier physics.
 * **Swimming and diving**: lakes, seas and flowing river segments that a character wades through, swims across at the surface and dives under, with buoyancy, drag, currents and a breath meter that drowns.
+* **Items and inventories**: game-defined item tables, inventories with stacks, slot and weight limits, and equipment slots that swap atomically, all in the state dump.
 * **Text assets**: palettes, textures, materials, models, scenes, skeletons and animations are RON files, checked when the game builds.
 * **Skinned bodies**: a body file names a committed glTF with three detail levels skinned to one rig, exported by a script from MakeHuman's CC0 assets; the build checks it and registers its rig as a skeleton.
 * **Animated characters**: keyframe clips on a body's rig, sampled and skinned on the GPU; the demo's player is a woman who idles, walks, runs and sprints with her gait, crossfading between clips.
@@ -84,7 +87,7 @@ oxel-demo headless --script games/demo/tests/scripts/tour.input.ron \
     --shots 120,400 --dumps 720 --out out/tour
 ```
 
-`out/tour` then holds `run.txt` (seed, adapter, resolution), `shot-000120.png` (the 320x180 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint` and `Walk`.
+`out/tour` then holds `run.txt` (seed, adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint` and `Walk`.
 
 Render any asset to a contact sheet: a turntable and the levels of detail for models, the mip chain and a lit cube for textures, a lit sphere and cube for materials, a turntable at rest and the levels of detail for skinned bodies, and a frame strip across one cycle, from the front and the side, for animations of a body's rig:
 
@@ -130,7 +133,7 @@ oxel diff expected.png actual.png --out diff.png
 | Variable | Flag | Default | Description |
 |----------|------|---------|-------------|
 | | `--seed` | `0` | `play`: simulation seed |
-| | `--res` | `320x180` | Internal resolution; the window shows it at the largest whole scale |
+| | `--res` | `384x216` | Internal resolution; the window shows it at the largest whole scale |
 | | `--record` | | `play`: write the session's input here on exit |
 | | `--dump` | | Write the final state dump here on exit |
 | | `--ticks` | | `play`: quit after this many ticks |
@@ -144,7 +147,7 @@ oxel diff expected.png actual.png --out diff.png
 | | `--script` | | Input script to play (`*.input.ron`) |
 | | `--ticks` | script length | Ticks to run; ticks past the script's end have no input |
 | | `--seed` | script seed | Simulation seed |
-| | `--res` | `320x180` | Internal resolution; both sides even |
+| | `--res` | `384x216` | Internal resolution; both sides even |
 | | `--shots` | | Ticks to save screenshots at, comma-separated |
 | | `--shot-every` | | Also save a screenshot every N ticks |
 | | `--dumps` | | Ticks to save state dumps at, comma-separated |
@@ -165,9 +168,9 @@ A game keeps its assets under `assets/`, one directory per kind:
 
 | Kind | Holds |
 |------|-------|
-| `palette/` | Named sRGB colours and the ramps lighting moves along |
+| `palette/` | Named sRGB colours for text textures |
 | `texture/` | Character grids of 8, 16 or 32 texels a side, each character a palette colour |
-| `material/` | A texture with its texel density, transparency and lighting flags |
+| `material/` | A map set (`<name>.base.png` with albedo and occlusion, `<name>.surface.png` with normal, roughness and metalness, sources in `SOURCES.txt`), a flat colour, or a text texture, with texel density, transparency and emission |
 | `model/` | Parts built from boxes, cylinders, cones, spheres, lathes, extrusions, wedges and seeded rocks, plus mirror and array operations, with a material per face and levels of detail |
 | `scene/` | One chunk of a level: brushes (level geometry that also collides), placed models, lights with flicker, fog, ambient light and the spawn point |
 | `body/` | A skinned body: a `.glb` with three detail levels and their rig, its material map and levels of detail; the rig becomes `skeleton/<name>` |
@@ -194,7 +197,8 @@ make golden-ci RUN=<id>   # take the goldens a failed CI run rendered
 make crawl    # pixel-crawl report for all camera paths, in target/crawl
 make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
-make look     # the look prototype's views, crawl and frame times (docs/look.md)
+make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
+make look-maps   # repack the scanned materials from target/look-src (fetched by tools/look/fetch_scanned.py)
 make preview ASSET=model/crate   # contact sheet of one of the demo's assets, in target/preview
 make bodies   # re-export each game's bodies/<name>.py to assets/body/<name>.glb (needs Blender with MPFB2)
 make anims    # regenerate the demo player's animations with oxel anims

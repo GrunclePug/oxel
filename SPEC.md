@@ -9,8 +9,8 @@ Status: approved 2026-11-07 (decisions in section 15).
 * **Compile-time correctness.** Games are Rust crates linked against the engine. There is no scripting language. Asset references are typed constants generated at build time, so a missing or misspelled asset is a build error.
 * **Verifiable without a person.** Every feature can be checked by a headless run: render offscreen, play back recorded input, step N ticks, and write PNG screenshots plus a text dump of the world state. The headless runner comes before any windowed feature and runs on lavapipe (Mesa's software Vulkan driver).
 * **Deterministic.** A fixed 60 Hz simulation tick, seeded RNG, recorded input and platform-independent math. A run replays exactly from its input file, on any machine.
-* **Everything is text.** Scenes, entities, materials, palettes, textures, models, skeletons and animations are plain text files that can be read, written and diffed like code. One generated exception: a skinned body's source is a text script (a Blender + MPFB2 script with its slider values), and the glTF it exports is committed beside it (9.6).
-* **A specific look.** Low-resolution, point-sampled, palette-limited 3D under a free perspective camera, in first or third person, with pixels that stay attached to the world while the camera turns.
+* **Everything is text.** Scenes, entities, materials, palettes, textures, models, skeletons and animations are plain text files that can be read, written and diffed like code. Two generated exceptions, each made by a committed text recipe with its binary output committed beside it: a skinned body's glTF, exported by a Blender + MPFB2 script with its slider values (9.6), and a material's map set, either a CC0 scan fetched by a script that records its URL, licence and SHA-256, or baked by a Blender script (9.3).
+* **A specific look.** Open-world 3D (towns, wilderness, water) at high quality, drawn as pixel art rather than retro: physically based light on scanned material maps, HDR with a tone map, soft shadows, ambient occlusion and height fog, at about 384x216, point-sampled, under a free perspective camera in first or third person, with pixels that stay attached to the world while the camera turns.
 
 Non-goals for now: an editor, a GUI toolkit (egui or similar), scripting, hot reload, Windows and macOS, networking, mobile, and any temporal effect that smears pixels (TAA, motion blur).
 
@@ -22,11 +22,11 @@ Non-goals for now: an editor, a GUI toolkit (egui or similar), scripting, hot re
 * Development machine: AMD Ryzen 9 5950X (16 cores), 64 GB RAM, NVIDIA GeForce RTX 4080 (AD103) on the proprietary driver, displays at 2560x1440 and 1920x1080.
 * Reference machine for tests: lavapipe on a GitHub Actions `ubuntu-24.04` runner (4 vCPUs).
 
-At the default internal resolution of 320x180, both displays are exact integer multiples: 8x at 2560x1440 and 6x at 1920x1080. Other sizes letterbox to the largest integer factor.
+The default internal resolution is 384x216 (games may pick another). It is an exact 5x multiple of 1920x1080; 2560x1440 letterboxes at 6x (2304x1296). Other sizes letterbox to the largest integer factor.
 
 ### Frame budget
 
-The target is a steady 60 fps (16.7 ms) on the development machine, with most of the budget left as headroom. The scene GPU work is small at 320x180; the CPU side and draw submission are what need watching.
+The target is a steady 60 fps (16.7 ms) on the development machine, with most of the budget left as headroom. The scene GPU work is small at 384x216; the CPU side and draw submission are what need watching.
 
 | Stage                                   | Budget (dev machine) | Notes                                                        |
 |-----------------------------------------|----------------------|--------------------------------------------------------------|
@@ -36,10 +36,10 @@ The target is a steady 60 fps (16.7 ms) on the development machine, with most of
 | Encode and submit commands              | 1.0 ms               |                                                              |
 | GPU: shadow maps                        | 1.0 ms               | Cached for static lights; redrawn only when a light moves.   |
 | GPU: world and viewmodel passes         | 1.5 ms               |                                                              |
-| GPU: palette, fog and present           | 0.5 ms               | Present runs at display resolution.                          |
+| GPU: ambient occlusion, fog, tone map and present | 0.5 ms     | Present runs at display resolution.                          |
 | **Total budgeted**                      | **7.0 ms**           | The remaining 9.7 ms is headroom.                            |
 
-Content budget for the first milestone: 100k visible triangles, 1 shadowed point light plus 8 unshadowed lights, 256 textures of up to 32x32.
+Content budget for the first milestone: 100k visible triangles, 1 shadowed point light plus 8 unshadowed lights, 256 materials, each a map set of up to 512x512 texels or a text texture of up to 32x32.
 
 Headless budget on lavapipe: at most 40 ms per rendered frame for the first milestone's scene on the CI runner, so a 600-tick test that renders every tick finishes within 30 seconds.
 
@@ -55,7 +55,7 @@ oxel/
   Makefile, config.mk
   clippy.toml           disallowed types and methods (see Determinism)
   crates/
-    oxel-asset/         text formats: parse, validate, build meshes, textures and LUTs; build-script helper
+    oxel-asset/         text formats: parse, validate, build meshes and material arrays; build-script helper
     oxel-core/          simulation: tick loop, world (ECS), RNG, input, chunks, snapshots, dumps, headless sim runner
     oxel-render/        wgpu pipeline: offscreen targets, camera stabilizer, passes, capture, crawl metric
     oxel-app/           runner: shared CLI, headless and windowed modes, input recording, PNG output
@@ -111,7 +111,7 @@ InputFrame per tick --> Game::tick(sim)  x N ticks (fixed 60 Hz)
          stabilize camera -> cull, LOD -> shadow -> world -> viewmodel
                               |
                               v
-                   palette LUT -> fog -> present (or capture)
+       ambient occlusion -> fog -> tone map -> present (or capture)
 ```
 
 Nothing flows back from rendering into the simulation. The renderer reads snapshots, never the world.
@@ -203,13 +203,13 @@ impl<D> Chunks<D> {
 
 * A loader thread owned by `Chunks` reads chunks and sends them back over `std::sync::mpsc`, serving required chunks before wanted ones. Dropping `Chunks` closes both channels, and the thread exits after its current load.
 * **Determinism rule:** the simulation never sees a chunk earlier or later depending on load speed. A tick doesn't run until every chunk it requires is resident. Render-only chunks (distant LOD) may arrive at any time, because rendering doesn't feed back into the simulation.
-* The first `ChunkSource` reads scene files from the game's embedded assets. `oxel_terrain::TerrainSource` samples terrain chunks from a generated world (5.18).
+* The first `ChunkSource` reads scene files from the game's embedded assets. `oxel_terrain::TerrainSource` samples terrain chunks from a generated world (5.19).
 * **Required set for terrain:** the simulation requires the `(2r + 1)²` block of chunk columns around each active character's chunk (`required_around(points, COLLISION_RADIUS)`, r = 1, so the 3 x 3 block), ascending and deduplicated, computed from simulation state at the start of the tick. A character therefore always has at least 64 m of resident ground in every direction, and a 60 Hz walk or sprint can't leave it within a tick. Every chunk is a pure function of the world and its coordinate, so its contents never depend on load order or timing.
 
 ### 5.6 Assets (`oxel-asset`)
 
-* Every asset is a RON file under the game's `assets/` directory: palettes, textures, materials, models, scenes, skeletons and animations, and skinned bodies, whose RON file names a glTF binary exported from a text script (formats in section 9).
-* The game's `build.rs` calls `oxel_asset::build::compile("assets")`, which parses and validates every file. It checks syntax, palette keys, texture sizes, cross-references (models to materials, materials to textures, scenes to models), value ranges (every number finite and within 10 km), and geometry budgets (at most 100,000 triangles per model level and 256 textures). It also builds every model, so a face that can't be filled is caught. Errors fail the build through `cargo::error` as `assets/file:line:column: message`, located at the offending part, row or texel.
+* Every asset is a RON file under the game's `assets/` directory: palettes, textures, materials, models, scenes, skeletons and animations, and skinned bodies, whose RON file names a glTF binary exported from a text script (formats in section 9). A material may name a map set: two PNGs beside its RON file, made by a committed recipe (9.3).
+* The game's `build.rs` calls `oxel_asset::build::compile("assets")`, which parses and validates every file. It checks syntax, palette keys, texture sizes, material maps (each PNG exists, decodes as 8-bit RGBA, is square, a power of two up to 512, and the same size as its pair), cross-references (models to materials, materials to textures, scenes to models), value ranges (every number finite and within 10 km), and geometry budgets (at most 100,000 triangles per model level and 256 textures). It also builds every model, so a face that can't be filled is caught. Errors fail the build through `cargo::error` as `assets/file:line:column: message`, located at the offending part, row or texel.
 * The same step generates `$OUT_DIR/assets.rs`:
 
 ```rust
@@ -223,11 +223,12 @@ pub static SOURCES: &[(&str, &str)] = &[
 ];
 pub static BINARIES: &[(&str, &[u8])] = &[
     ("body/woman.glb", include_bytes!(".../assets/body/woman.glb")),   // bodies' glTF meshes
+    ("material/stone.base.png", include_bytes!(".../assets/material/stone.base.png")),   // material maps
 ];
 ```
 
   Game code refers to `assets::model::LAMP_POST`, so referring to an asset that doesn't exist is a compile error. Sources are embedded in the binary, so it runs with no files next to it.
-* At startup, `AssetSet::build_with(SOURCES, BINARIES)` turns sources into runtime data on the CPU: meshes with per-face materials, skinned bodies, texture arrays with palette-quantized mip chains, and palette LUTs. Building is deterministic and takes milliseconds at this asset scale, so there is no baked binary format.
+* At startup, `AssetSet::build_with(SOURCES, BINARIES)` turns sources into runtime data on the CPU: meshes with per-face materials, skinned bodies, and two material arrays (albedo with occlusion; normal, roughness and metalness) with mip chains filtered in linear light, where every material, flat, text-textured or mapped, is one layer. Building is deterministic and takes milliseconds at this asset scale, so there is no baked binary format.
 * `cargo` reruns the build script when anything under `assets/` changes (`cargo:rerun-if-changed`).
 
 ### 5.7 Snapshots: the simulation-to-render boundary (`oxel-core`)
@@ -239,7 +240,7 @@ pub struct Snapshot {
     pub instances: Vec<Instance>,     // sorted by key
     pub lights: Vec<PointLight>,
     pub viewmodel: Vec<Instance>,     // camera-attached parts
-    pub environment: Environment,     // ambient, fog, palette
+    pub environment: Environment,     // ambient, fog
 }
 
 pub struct Instance {
@@ -276,9 +277,9 @@ impl Renderer {
 }
 ```
 
-* `RenderConfig` holds the internal resolution (default 320x180), vertical FOV (default 60 degrees), stabilizer settings, shadow map size and debug outputs.
+* `RenderConfig` holds the internal resolution (default 384x216), vertical FOV (default 60 degrees), stabilizer settings, shadow map size, debug outputs and the game's `Look`: exposure, tone map (AgX or ACES), saturation and contrast, ground ambient, bounce, emissive radiance, light size (shadow softness), ambient occlusion strength and radius, and height fog falloff, base and scatter.
 * `FrameInfo` reports what the frame did: the anchor and window used, whether the anchor changed, the display transform and CPU timings. The crawl metric reads it.
-* `Capture` reads back the canvas color, the pre-fog palette image, the view distance, and the static mask as CPU images.
+* `Capture` reads back the canvas color, the tone-mapped image before fog, the view distance, and the static mask as CPU images.
 * The pipeline is in section 7, and the camera stabilizer in section 8.
 
 ### 5.9 Physics (`oxel-physics`)
@@ -300,7 +301,7 @@ Added when the game first walks (milestone M1, step 8).
 Every game's `main` is one call, `oxel_app::run::<Demo>(&Client { name, version, assets, bindings })`, and gets the same CLI (`GAME` below is the game's binary). `Client` holds what only the windowed and headless runner needs: the asset set for the renderer and the binding table, a list of `(Input, Action)` pairs where `Input` is a winit key code (by position, so layouts don't matter) or mouse button. Several inputs may hold one action.
 
 ```
-GAME play     [--seed N] [--res 320x180] [--record FILE] [--dump FILE]
+GAME play     [--seed N] [--res 384x216] [--record FILE] [--dump FILE]
                [--ticks N] [--adapter ...] [--profile FILE]         windowed
 GAME replay   FILE [--res ...] [--dump FILE] [--adapter ...]
                [--profile FILE]                                     windowed playback
@@ -337,6 +338,7 @@ out/
 * A dump is RON: tick, seed, RNG state, resources, then entities sorted by `EntityKey`, with components in registration order. Floats print in Rust's shortest round-trip form, so the dump is exact (format in 9.9).
 * Dumps are compared exactly. Any difference is a determinism bug or a real behaviour change.
 * Combat state (5.16) goes in with one call, `damages.dump(sim, out)`. It adds every entity's `Health` as `"Health"`, and the resource `"damage"`: damage still pending, plus the last apply's `dealt` and `died` events. A game registers its `Swing` components itself.
+* Items (5.18) go in with `log.dump::<D>(sim, out)`: every entity's `"Inventory"` and `"Equipment"`, and the resource `"items"` with the pick-up and drop events since the last clear.
 
 ### 5.12 Tool (`oxel-tool`, binary `oxel`)
 
@@ -409,7 +411,18 @@ These are building blocks for fighting. Every game uses them the same way: sword
 * **Modes** follow the depth of the feet, with a hysteresis band (`Swims::band`, default 0.1 m) so bobbing at a threshold doesn't flicker. Wading starts past `wade` (0.5 m) and slows the gait to `wade_scale` (60%); swimming starts past `swim` (1.25 m). A swimmer floats with its feet at `float` (1.45 m, the eyes out of the water) under buoyancy, moves horizontally at a speed per gait (0.8, 1.4, 2.2 m/s), and doesn't jump. It leaves swimming only standing on the bottom shallower than `swim - band`. Dive input, descend, or swimming forward while looking more than `dive_pitch` down dives, with a downward kick; a diver moves along the look, ascends and descends at `rise`, and sinks at `sink` when idle (neutral buoyancy otherwise). A rising diver above `float - band` swims at the surface again. Velocity eases toward what the input asks at the `drag` rate, and currents carry swimmers and divers, so holding still in a river drifts at the current and swimming upstream drifts at the current less the stroke. A swimmer or wader pushing into a ledge climbs out when its top is no more than `exit` (0.35 m) above the surface. The cameras work under water unchanged.
 * **Breath** drains a second per second while the eyes are under water and refills at `refill` per second out of it, up to `Swims::breath` (30 s). With none left under water, `drown_damage` (10) is owed every `drown_every` ticks (60); `Swimmer::drown(key, damages)` pushes it into `Damages` (5.16) with no source, before `Damages::apply`. The game registers `Swimmer` as a component, so the mode, breath and drowning appear in its dumps (5.11). Every number is a field of `Swims`, the game's tuning, with these defaults.
 
-### 5.18 Terrain (`oxel-terrain`; milestone M3)
+### 5.18 Items, inventories and equipment (`oxel-core`; milestone M4)
+
+The engine provides containers and rules; each game defines its own items, and the engine never names one. Everything lives in `oxel_core::items`, in ordered `Vec`s and `BTreeMap`s. Every operation is a pure function of the state and its inputs, returns an `ItemError` on failure, and changes nothing when it fails.
+
+* **Item table.** `ItemTable<K>` maps an `ItemId(u32)` to an `ItemDef<K>`: `max_stack` (at least 1), `weight` per item (a whole number in the game's unit; 0 is weightless), `slots` (the names of the equipment slots that accept it) and a game-defined `kind: K`. It is a plain serde struct the game builds from its own data (a later asset format can fill it); `ItemTable::new` rejects duplicate IDs and a `max_stack` of 0.
+* **Stacks.** A `Stack<D>` is an item, a count and optional per-stack data `D` the game defines (durability, a unique ID), serde-able for saves. Stacks merge only when item and data are equal.
+* **Inventory.** `Inventory<D>` is ordered slots, a fixed number (empty slots keep their place) or unbounded (no empty slots: it grows and shrinks), with an optional weight limit. `add` merges into matching stacks in slot order, then fills empty slots in order (or appends, if unbounded), up to max stack and the weight limit, and returns what didn't fit. `remove(item, count)` takes from the first stacks onward and fails with `NotEnough` if fewer are held. `take` empties part of one slot; `move_to` moves all or part of a slot to another inventory, and what doesn't fit stays; `move_within` moves a slot onto another (into an empty slot, merging into a matching stack with room, or swapping the two stacks, a full matching stack included); `count` saturates at `u32::MAX`; `split` moves part of a stack to the first empty slot. `sort` orders stacks by a game key, stably, with a fixed inventory's empty slots last.
+* **Equipment.** `Equipment<D>` is named slots in the order the game declares them (head, body, main hand), one item each. `equip(table, slot, inventory, from)` checks the item's definition lists the slot (else `NotAccepted`) and moves one item into it. An item already there swaps back into the inventory: into the slot the new one left when that emptied, otherwise added as usual; if it doesn't fit (slots or weight) the call fails with `NoRoom`. `unequip` moves it back the same way. Equipped items don't count toward the inventory's weight.
+* **Events.** `ItemLog::pick_up` adds a stack to an entity's inventory and records a `PickedUp` event with what went in; `drop_from` takes from a slot, records `Dropped`, and hands the stack back for the game to place in the world. The game clears the log once a tick.
+* **Dump.** The game registers `Inventory<D>` and `Equipment<D>` as components; `log.dump::<D>(sim, out)` adds them as `"Inventory"` and `"Equipment"` for every entity, in key order, and the log as the resource `"items"` (5.11).
+
+### 5.19 Terrain (`oxel-terrain`; milestone M3)
 
 * **Generation:** a recipe (RON) and its seed make a `World`: a global height grid with drainage, lakes, rivers, sea, climate and biomes, bit-identical across runs, machines and thread counts, cached on disk by recipe (`docs/terrain.md`). `World::chunk(cx, cz)` samples one 64 m chunk column: 65 x 65 heights, normals, surface masks and water, edges included.
 * **Streaming:** `TerrainSource` is the `ChunkSource` of `TerrainChunk`s: the chunk's samples, its sea and lake water as `Pool` rectangles (each wet sample owns the square of one spacing around it, merged into rectangles, in row order) and the river segments whose water reaches it, with their ids. It takes a shared `Arc<World>`, or a recipe it generates on the loader thread when the first chunk is loaded. Terrain chunks are columns: coordinates with `y = 0`; others are an error.
@@ -422,7 +435,7 @@ These are out of scope for the first milestone. They shape decisions now, and ea
 | System               | Crate (later)      | What the foundation already provides                                                      |
 |----------------------|--------------------|--------------------------------------------------------------------------------------------|
 | Animation            | `oxel-anim` (M2)   | Skeleton and keyframe formats and skinned bodies (9.6); M2 adds the crate (5.15).          |
-| Terrain              | `oxel-terrain` (M3) | Generation, chunk sampling, streaming with collision and water (5.18); rendering next.     |
+| Terrain              | `oxel-terrain` (M3) | Generation, chunk sampling, streaming with collision and water (5.19); rendering next.     |
 | Audio                | `oxel-audio`       | Simulation emits sound events in snapshots; audio never feeds back.                         |
 | AI and navmesh       | `oxel-ai`          | Deterministic tick, RNG streams, static collision geometry.                                 |
 | Vehicles             | `oxel-vehicle`     | Rapier f64 (it has a ray-cast vehicle controller), fixed tick.                              |
@@ -463,7 +476,7 @@ Not used, and why:
 * **image:** the `png` crate covers every image need.
 * **rand:** see 5.3.
 
-Own implementations: PCG32, OKLab conversion and palette quantization, value and gradient noise for generators, the input script compiler, and the crawl metric.
+Own implementations: PCG32, the tone maps, material mip filtering, value and gradient noise for generators, the input script compiler, and the crawl metric.
 
 ## 7. Rendering pipeline
 
@@ -473,16 +486,18 @@ All passes render into fixed-size internal targets, except the final present.
 
 | Target          | Format            | Size                      | Purpose                                                             |
 |-----------------|-------------------|---------------------------|---------------------------------------------------------------------|
-| `canvas_lit`    | Rgba16Float       | canvas (internal + margin) | Lit colour (rgb) and fog factor (a)                                 |
+| `canvas_lit`    | Rgba16Float       | canvas (internal + margin) | Direct light, HDR (linear rgb)                                      |
+| `canvas_ambient`| Rgba16Float       | canvas                    | Indirect light, HDR, kept apart so ambient occlusion darkens only it |
+| `canvas_normal` | Rgba16Float       | canvas                    | View-space normal and fog distance of the shaded texel centre       |
 | `canvas_depth`  | Depth32Float      | canvas                    | Depth test                                                          |
-| `canvas_color`  | Rgba8UnormSrgb    | canvas                    | Final palette-mapped, fogged canvas                                 |
-| `debug_prefog`  | Rgba8UnormSrgb    | canvas                    | Palette-mapped colour before fog (crawl metric, `--crawl` only)     |
+| `canvas_color`  | Rgba8UnormSrgb    | canvas                    | Final tone-mapped, fogged canvas                                    |
+| `debug_prefog`  | Rgba8UnormSrgb    | canvas                    | Tone-mapped colour before fog (crawl metric)                        |
 | `debug_dist`    | R32Float          | canvas                    | View distance in metres (crawl metric)                              |
 | `debug_mask`    | R8Uint            | canvas                    | Bit 0: static geometry; bit 1: viewmodel                            |
 | `shadow_maps`   | R32Float array    | 256x256, 6 layers per light (4 lights) | Distance from each shadowed light to the nearest caster  |
 | output          | swapchain or offscreen | display or capture   | Present                                                             |
 
-The canvas is larger than the internal resolution by a margin, sized by the stabilizer (section 8). Its default is 24 pixels on each side, about 1.5 times the pixel count of 320x180.
+The canvas is larger than the internal resolution by a margin, sized by the stabilizer (section 8). At the default 384x216 it adds a few dozen pixels on each side.
 
 ### 7.2 Stage 1: extract and interpolate (CPU)
 
@@ -503,25 +518,25 @@ Cull per chunk and per instance against the canvas frustum. Select mesh LODs by 
 * A frame lights at most eight lights. They are the eight whose reach comes nearest the eye: ranked by the distance from the eye to the snapped light less its radius (negative, so first, when its reach covers the eye), ties by key, whatever their order in the snapshot. A light lit last frame counts as 1 m nearer, so it isn't swapped out for one barely nearer, for the same reasons as the shadow margin below; the choice is render state kept across frames. A light entering or leaving the set doesn't fade: with the margin, a swap only happens once eight other reaches are nearer the eye, and fading one out would mean drawing a ninth light.
 * Slots go to the four shadowed lights nearest the camera among the lit ones (distance from the eye to the snapped light, ties by key), whatever their order in the snapshot; the rest light without shadows. A light holding a slot keeps it, at the same slot index, until another shadowed light is more than 1 m nearer, so walking between two lights at nearly equal distance hands the slot over once instead of flickering, and a kept slot stays cached. The margin is well above the grid snap and a carried light's bob, and well below the spacing of torches in a room.
 * Light positions, for lighting and shadows alike, snap to a 1/16 m grid, so a light that moves slightly (a carried torch bobbing) doesn't make its light and shadows creep. A light keeps its grid point until it's three quarters of a cell away, so jitter across a grid line doesn't flip it back and forth.
-* Hard shadows: one distance comparison, no PCF. The bias is a texel and a half, divided by how directly the light faces the surface (at least 0.15), so grazing light near walls and floors doesn't produce acne. Cutout and dithered texels, and faded instances, are cut out of the shadow maps too.
+* Soft shadows (PCSS): a blocker search sizes the penumbra from the emitter's radius (`Look.light_size`), then a fixed 16-tap Vogel disk is filtered in direction space, each tap looking up its own cube face so face seams don't show. The taps are the same everywhere and evaluated at the texel centre (7.6), so a texel's shadow depends only on where it is. `light_size` 0 gives one hard comparison. The bias is a texel and a half, divided by how directly the light faces the surface (at least 0.15), so grazing light near walls and floors doesn't produce acne. Cutout and dithered texels, and faded instances, are cut out of the shadow maps too.
 
 ### 7.6 Stage 5: world pass (GPU, forward)
 
-Draws opaque and cutout geometry front to back into `canvas_lit`, with the canvas projection from stage 2. Per fragment:
+Draws opaque and cutout geometry, static and skinned, front to back into `canvas_lit`, `canvas_ambient` and `canvas_normal`, with the canvas projection from stage 2. Static models and skinned bodies share one shading function, so a body is lit, shadowed and fogged exactly like the room around it. Per fragment:
 
-1. **Texture LOD.** Compute the mip level from UV derivatives (WGSL has no `textureQueryLod`), and sample with `textureSampleLevel` at that integer level, point-sampled. Mip chains are built on the CPU and re-quantized to the texture's palette, so distant surfaces become flat palette colours instead of noise.
+1. **Texture LOD.** Compute the mip level from UV derivatives (WGSL has no `textureQueryLod`), and sample both material arrays with `textureSampleLevel` at that integer level, point-sampled. Mip chains are built on the CPU, box-filtered in linear light; normals are averaged as vectors and the length the average loses widens the roughness, so a distant bumpy surface turns rough instead of sparkling.
 2. **Texel snapping.** Snap the texel coordinate to the texel centre of the chosen mip, and move the world position to match: `P_c = P + T * (u_c - u) + B * (v_c - v)`. Here `T = dP/du` and `B = dP/dv` are per-face vertex attributes. They are known exactly, because the mesh builder generates the UV mapping, so no derivatives are needed. Lighting, shadows and fog are all evaluated at `P_c`, so they're constant across each texel and can't crawl inside it.
-3. **Toon lighting.** For each light, use a windowed falloff `a = saturate(1 - (d/r)^2)^2` times `max(N.L, 0)`. Round the result to the nearest of `bands` lit levels (`k / bands`, default 4) or unlit, with an optional texel-space ordered dither between adjacent bands. Ambient comes from the area's ambient colour plus an optional fill direction, so form survives in dark areas.
-4. **Shadows.** One comparison tap at `P_c`, so shadow edges follow the surface texel grid.
+3. **Physically based light.** Lambert diffuse and GGX specular with height-correlated Smith visibility and Schlick Fresnel, from the texel's own albedo, normal (tangent-space map through T and B), roughness and metalness. Each light falls off with inverse-square distance (softened near the light) times a window `saturate(1 - (d/r)^4)^2`, so it ends at its radius. The light is continuous HDR, not banded. Indirect light is the scene's ambient from above, `Look.ground` times it from below, and a bounce term (`Look.bounce` of each light's unshadowed light), written to `canvas_ambient`. The material's AO map multiplies all light.
+4. **Shadows.** The soft-shadow filter (7.5) at `P_c`, so shadow edges follow the surface texel grid.
 5. **Transparency.** No alpha blending. Cutout uses alpha 0 or 1 from the texture. Partial coverage (`Dither(level)`, LOD cross-fades, foliage) uses a 4x4 Bayer threshold indexed by texel coordinates, so the pattern sticks to the surface and doesn't swim like screen-space dither.
-6. **Fog factor.** Linear distance fog between `start` and `end`, quantized to `steps` levels with texel-space dither, written to alpha.
-7. **Emissive** materials skip lighting.
+6. **Fog distance.** The distance of `P_c` from the eye is written to `canvas_normal`, so fog (7.8) is constant across each texel.
+7. **Emissive** materials skip lighting and emit their colour times `Look.emissive`.
 
 Draw order and instance batching are sorted by (pipeline, material, depth bucket) for a stable, deterministic draw order.
 
 ### 7.7 Stage 6: viewmodel pass (GPU)
 
-Clears depth and draws camera-attached instances into the same canvas, with the true camera orientation and its own FOV. The draw is mapped into canvas pixels through the inverse display transform, so it lands camera-locked on screen while sharing the world's pixel grid. Lighting uses the same lights and toon bands.
+Clears depth and draws camera-attached instances into the same canvas, with the true camera orientation and its own FOV. The draw is mapped into canvas pixels through the inverse display transform, so it lands camera-locked on screen while sharing the world's pixel grid. Lighting uses the same lights and the same physically based shading, writing the same HDR targets, so the arm and the held lamp are tone-mapped and fogged with the world.
 
 * **Its own FOV.** Viewmodel instances are placed in camera axes (`Instance.pos` and `rot` relative to the eye) and drawn with a 60 degree vertical FOV (`RenderConfig.viewmodel_vfov`), whatever the world's FOV: camera-space x and y are scaled by the ratio of the two focal lengths before the world's projection.
 * **Depth only.** The pass clears depth and loads the lit colour, the distance target and the mask; it writes colour, distance and `debug_mask`, so every viewmodel pixel has mask bit 1 set and bit 0 clear. A viewmodel pixel replaces the world's even where a wall is nearer than it, because the world's depth is gone.
@@ -529,16 +544,17 @@ Clears depth and draws camera-attached instances into the same canvas, with the 
 * **Arms.** An `ARMS` instance draws a skinned body's arm subset (5.15). With `HOLD`, a body's right arm takes the hold pose, whether it's drawn as arms in the viewmodel or as the whole body in the world. The viewmodel arms and the first-person body add `STEADY`, so the held hand doesn't bob; a third-person world body holds only the arm and plays the rest of its gait (5.15).
 * **The carried light.** The simulation places a carried light, so its position is in the dump and replays exactly. `oxel_core::Carry` gives the offsets: in first person a fixed point right of, below and ahead of the eye where the held hand is, and in third person the held hand's point in the body's frame for the current clip and phase, from a table measured from the posed clip, blended across crossfades, turned with the body's facing. The simulation looks the table up from the `AnimState` it already owns (each clip's elapsed time, looped, and the crossfade weight, as the renderer samples them), so it never computes bones. The game measures its tables once with `oxel_render::held_offsets` (built on `HeldPoser`, which poses a body on the CPU exactly as it is drawn) and writes them in as constants. The lamp's model is drawn in the viewmodel at the light in first person, and in third person as an attached instance on the held hand (5.15), which the table keeps within the light grid's step (7.5) of the light.
 
-### 7.8 Stage 7: palette and fog (GPU, canvas resolution)
+### 7.8 Stage 7: ambient occlusion, fog and tone map (GPU, canvas resolution)
 
-* `rgb` is clamped to [0, 1] and mapped through a 32x32x32 palette LUT (3D texture, `textureLoad`, no filtering), indexed by the top five bits of each 8-bit sRGB channel. The LUT is generated on the CPU from the scene's palette by nearest colour in OKLab, with hue and saturation weighted twice as much as lightness, so lit colours move along their own colour family. Palette colours must fall in different LUT cells. A palette may also declare ramps for a later ramp-aware LUT; they aren't used yet.
-* Fog is blended after the LUT, in full colour, as the brief allows: `out = mix(lut(rgb), fog_color, fog)`.
-* The pass also writes the pre-fog colour to `debug_prefog`, which the crawl metric reads.
+* **Ambient occlusion.** A screen-space term (a fixed spiral of 16 neighbours within `Look.ssao_radius` metres, strength `Look.ssao`) from `canvas_normal` darkens `canvas_ambient` only. It runs on the anchored canvas, so it moves rigidly with the canvas between re-anchors.
+* **Height fog.** Exponential fog in the scene's fog colour, its density falling with height (`Look.fog`: falloff, base height), using the closed-form optical depth along each ray; the scene's `start` and `end` set where it begins and how thick it is. In-scattering adds a closed-form integral of each lit light's inverse-square light along the ray (`scatter`), so lights have halos. Nothing accumulates over frames.
+* **Tone map.** HDR light times `Look.exposure` goes through AgX (default) or ACES, then an optional saturation and contrast grade, into `canvas_color`. There is no palette, LUT, toon band or shading dither: full colour.
+* The pass also writes the tone-mapped colour before fog to `debug_prefog`, which the crawl metric reads.
 
 ### 7.9 LOD
 
 * **Meshes.** Models declare LOD levels (9.5). Most are generated automatically by reducing `sides` on cylinders, lathes and spheres. A level is chosen by the projected diameter, in canvas pixels, of the model's bounding sphere (centred on its bounding box), with 15% hysteresis when growing back to a finer level.
-* **Textures.** Point-sampled, palette-quantized mips (7.6).
+* **Materials.** Point-sampled, whole-level mips filtered in linear light, with roughness widened by normal spread (7.6).
 * **Skinned bodies.** Three meshes per body from the export (about 12,000, 6,000 and 3,000 triangles), switched like model levels.
 * **Animation frame rate.** The renderer samples animation in distance bands at 60, 20, 10 and 5 Hz. The sample tick is `floor(tick / step) * step`, so stepped animation is deterministic and identical between runs. Close objects get more frames, and far objects step like sprites.
 * **Culling.** Objects below 1 pixel are skipped.
@@ -556,7 +572,7 @@ This is the biggest risk in the project, so it gets its own section, a prototype
 
 ### 8.1 The problem
 
-At 320x180 with a 60 degree vertical FOV, one pixel at the screen centre covers about 0.37 degrees. When a low-resolution perspective camera turns, every surface's projection moves by a non-integer number of pixels. Point sampling and rasterization then pick a slightly different set of texels and edge pixels each frame. Stair steps reshape, thin features blink, and textures appear to swim. That's pixel crawl.
+At 384x216 with a 60 degree vertical FOV, one pixel at the screen centre covers about 0.31 degrees (0.37 at M1's 320x180). When a low-resolution perspective camera turns, every surface's projection moves by a non-integer number of pixels. Point sampling and rasterization then pick a slightly different set of texels and edge pixels each frame. Stair steps reshape, thin features blink, and textures appear to swim. That's pixel crawl.
 
 An orthographic camera avoids it by moving in whole-pixel steps (and shifting the upscaled image by the sub-pixel remainder), because an orthographic shift moves every depth by the same screen distance. A perspective rotation isn't a translation of the image: at the edge of a 90 degree horizontal view, content moves about twice as far as at the centre. So no screen-space shift can make a turning perspective view rigid across the whole screen.
 
@@ -586,7 +602,7 @@ What it gives:
 * **Turning within a cell is crawl-free by construction.** For pure rotation, the anchor and camera position are unchanged, the window moves by whole pixels on a fixed plane, and every canvas pixel keeps its world direction. The rasterized content is identical, apart from floating-point ties, which the metric measures. On screen, the pixels slide smoothly with the world, the way t3ssel8r's offset slides an orthographic image, but for perspective and for all three rotation axes, roll included.
 * **Uniform pixels where you look.** Because the anchor stays within a few degrees of the view direction, canvas pixels near the screen centre are within about 1% of square. The distortion grows toward the edges, to roughly `1 +/- 2*theta` in pixel scale (about 10% at theta = 3 degrees), and resets on every re-anchor. Cubemaps instead vary up to 2x with view direction.
 * **Exact integer upscale at rest.** When the camera sits on a lattice orientation, `H` is a pure integer scale.
-* **Everything else works unchanged.** It's an ordinary forward rasterizer into one target, so dynamic and animated objects, viewmodels, mesh and animation LOD, and shadows need no special handling. Its cost is one canvas about 1.5 times the size of 320x180.
+* **Everything else works unchanged.** It's an ordinary forward rasterizer into one target, so dynamic and animated objects, viewmodels, mesh and animation LOD, and shadows need no special handling. Its cost is one canvas somewhat larger than the screen (about 1.5 times the pixel count at M1's 320x180).
 * **Moving objects share the grid.** Objects render into the same canvas, so they move over the world's pixel grid, not the screen's.
 
 What it costs:
@@ -668,6 +684,8 @@ All formats are RON. Every struct has `#[serde(deny_unknown_fields)]`, so a typo
 
 ### 9.1 Palette (`assets/palette/*.ron`)
 
+Palettes only name colours for text textures (9.2): the renderer draws in full colour and has no palette stage.
+
 ```ron
 Palette(
     colors: [
@@ -683,12 +701,6 @@ Palette(
         ("brass_2", "#c49a44"),
         ("glow_0",  "#f0b45a"),
         ("glow_1",  "#ffe2a0"),
-    ],
-    // Optional: lit colours are pulled along these ramps by the LUT.
-    ramps: [
-        ["void", "slate_0", "slate_1", "slate_2", "slate_3"],
-        ["void", "oak_0", "oak_1", "oak_2"],
-        ["brass_1", "brass_2", "glow_0", "glow_1"],
     ],
 )
 ```
@@ -723,19 +735,41 @@ Texture(
 )
 ```
 
-One character per texel. Leading and trailing whitespace on each row is ignored, and rows must be equal length. Width and height are each 8, 16 or 32. Textures are stored in a 32x32 texture array, tiled to fill each layer: texture coordinates repeat anyway, so a layer shows exactly its texture, and the layer's mip `k` is the texture's own mip `k`. A key may not be whitespace, since rows are trimmed.
+One character per texel. Leading and trailing whitespace on each row is ignored, and rows must be equal length. Width and height are each 8, 16 or 32. A key may not be whitespace, since rows are trimmed. Text textures are a cheap way to author a small albedo map (a pattern on cloth, a sign) as text; a material uses one as its albedo, with flat roughness and metalness (9.3).
 
 ### 9.3 Material (`assets/material/*.ron`)
 
+A material is a physically based surface. Exactly one of three sources says what it looks like:
+
 ```ron
+// A map set: two PNGs beside this file (scanned or baked).
 Material(
-    texture: "slate",
-    texel_density: 16,          // texels per metre; default 16
+    base: "stone.base.png",     // sRGB albedo, ambient occlusion in alpha
+    surface: "stone.surface.png", // normal x, normal y, roughness, metalness
+    texel_density: 256,         // texels per metre; default 256 for maps
+)
+
+// A flat colour: glow, brass trim, simple props.
+Material(
+    color: "#c49a44",
+    roughness: 0.35,            // 0 to 1; default 0.6
+    metallic: 1.0,              // 0 to 1; default 0
+)
+
+// A text texture (9.2) as the albedo.
+Material(
+    texture: "cloth",
+    roughness: 0.9,
+    texel_density: 16,          // default 16 for text textures
     alpha: Opaque,              // Opaque | Cutout | Dither(level: 8)   (level out of 16)
-    emissive: false,
+    emissive: false,            // lit by nothing; glows in its colour times Look.emissive
     double_sided: false,
 )
 ```
+
+* **Map sets.** Both PNGs are 8-bit RGBA, square, the same size, and a power of two up to 512. The normal is tangent-space, x and y stored as `0.5 + 0.5 * n`, z rebuilt. `roughness` and `metallic` apply only to flat and text-textured materials; a map set carries its own. Each set is made by a committed recipe and its packed PNGs are committed beside the RON file: a CC0 scan (ambientCG, Poly Haven) fetched by a script that records its page, URL, licence and SHA-256 in `SOURCES.txt` beside it and packed by `oxel look-maps`, or a Blender script that bakes it.
+* **Arrays.** Every material, flat, text-textured or mapped, becomes one layer of two 512x512 arrays, tiled to fill the layer, so the layer's mip `k` is the material's own mip `k` (7.6).
+* **Validation** (5.6) names the file and field: a map that is missing, not a PNG, not square, not a power of two, too large, or a different size from its pair; more or fewer than one source; a value out of range; and an unknown material named by a model, body or scene.
 
 ### 9.4 Transforms (shared)
 
@@ -864,11 +898,9 @@ Keyframe times are integer ticks. Procedural motion (sway, flicker, bob) is ordi
 ```ron
 Scene(
     chunk: (0, 0, 0),
-    palette: "demo",
     environment: (
-        ambient: ("#5a6478", 1.6),
-        fog: Some((color: "#141a24", start: 9.0, end: 30.0, steps: 8)),
-        bands: 4,
+        ambient: ("#5a6478", 0.03),   // sky light from above, linear; Look.ground sets light from below
+        fog: Some((color: "#0a0d12", start: 2.0, end: 40.0)),   // height fog (7.8)
     ),
     spawn: (pos: (10.0, 0.0, 18.5), rot: (0.0, 0.0, 0.0)),
     brushes: [
@@ -891,7 +923,7 @@ Scene(
 )
 ```
 
-Positions are chunk-local metres, rotations (yaw, pitch, roll) in degrees. Props are static unless the game spawns them as entities, and their scale must be uniform. A scene's brushes build into one model named `scene/<name>`, placed after the models from files, and its props and brushes are the chunk's colliders. Colours are sRGB hex; ambient and light intensities multiply them in linear light. `flicker` is seeded value noise: the intensity dips by up to `depth`, moving to a new level `hz` times a second. The asset build checks that every reference resolves, every value is in range, and no two scenes fill the same chunk; `SceneChunks` serves them to the game as chunks. A prop's `generator_seed` reseeds the model's seeded shapes (its `Rock` parts), so one rock model gives many rocks: each distinct model and seed builds one variant model, named `<model>#<seed>` and placed after the models from files and before the scene's brushes, and a seed on a model with nothing seeded is an error.
+Positions are chunk-local metres, rotations (yaw, pitch, roll) in degrees. Props are static unless the game spawns them as entities, and their scale must be uniform. A scene's brushes build into one model named `scene/<name>`, placed after the models from files, and its props and brushes are the chunk's colliders. Colours are sRGB hex; ambient and light intensities multiply them in linear light, as HDR radiance before the game's exposure and tone map (5.8). `flicker` is seeded value noise: the intensity dips by up to `depth`, moving to a new level `hz` times a second. The asset build checks that every reference resolves, every value is in range, and no two scenes fill the same chunk; `SceneChunks` serves them to the game as chunks. A prop's `generator_seed` reseeds the model's seeded shapes (its `Rock` parts), so one rock model gives many rocks: each distinct model and seed builds one variant model, named `<model>#<seed>` and placed after the models from files and before the scene's brushes, and a seed on a model with nothing seeded is an error.
 
 ### 9.8 Input script and recording (`*.input.ron`)
 
@@ -941,22 +973,22 @@ assets/*.ron, *.glb --(build.rs: oxel_asset::build::compile)--> validated, asset
                                                           |
               startup: AssetSet::build_with(SOURCES, BINARIES)
                                                           |
-             meshes (per-face materials, T/B, LODs) + texture array with palette mips + palette LUTs
+             meshes (per-face materials, T/B, LODs) + two material arrays with linear-light mips
                                                           |
                                          Renderer::new uploads once
 ```
 
 * Validation is complete at build time. Runtime building can't fail on valid input, so failures there are bugs (`expect` with the invariant).
 * Mesh building is deterministic, with the same vertex order every time, so mesh-level unit tests compare exact vertex and index counts and bounds.
-* Reference assets: only CC0 sources, only as reference, never copied into `assets/`. Any reference used is noted in the asset file's header comment.
+* Reference assets: only CC0 sources, only as reference, never copied into `assets/`. Any reference used is noted in the asset file's header comment. The two exceptions (section 1) are committed with their recipes: body glTFs (9.6) and material map sets (9.3), whose scans are fetched by `tools/look/fetch_scanned.py`, recorded in `SOURCES.txt` and packed by `make look-maps`.
 
 ### Preview (`oxel preview`)
 
 Renders any asset to one PNG contact sheet with the real renderer, so its look can be checked.
 
-* **Models:** a turntable of 8 yaw angles at two elevations (10 and 35 degrees), each tile rendered at 96x96 internal pixels with a fixed key light, ambient and the asset's palette LUT. Each tile is integer-upscaled 3x. The tile row also shows LOD levels at their switch distances, a 1 m texel-density grid on the ground, and a label strip (name, triangle count, LOD sizes).
+* **Models:** a turntable of 8 yaw angles at two elevations (10 and 35 degrees), each tile rendered at 96x96 internal pixels with a fixed key light and ambient, through the same physically based path and tone map as the game. Each tile is integer-upscaled 3x. The tile row also shows LOD levels at their switch distances, a 1 m texel-density grid on the ground, and a label strip (name, triangle count, LOD sizes).
 * **Textures:** the texture at 8x, its mip chain, and a lit cube using it.
-* **Materials:** a lit sphere and a cube.
+* **Materials:** lit spheres and cubes, flat, text-textured or mapped.
 * **Scenes:** four fixed overview cameras plus the spawn view.
 * **Animations (M2):** a frame strip at the asset's rate.
 
@@ -976,7 +1008,7 @@ Previews are golden-tested too (section 11), so an asset change that alters its 
 
 | Tier                | What                                                                                                   | Where                          |
 |---------------------|--------------------------------------------------------------------------------------------------------|--------------------------------|
-| Unit                | RNG vectors, input compiler, asset parsing and validation errors, mesh builder, OKLab and LUT, stabilizer math, crawl metric on synthetic images | `#[cfg(test)]` in each crate |
+| Unit                | RNG vectors, input compiler, asset parsing and validation errors, mesh builder, material maps and mips, stabilizer math, crawl metric on synthetic images | `#[cfg(test)]` in each crate |
 | Determinism         | Run a script twice in one process and once in a fresh process: dumps must be byte-identical. Committed dump goldens must match exactly. | `games/demo/tests/`, `crates/oxel-core/tests/` |
 | Render golden       | Engine test scenes, game scenes and asset previews rendered on lavapipe and compared to committed PNGs | `crates/oxel-render/tests/`, `crates/oxel-tool/tests/` (previews and crawl), `games/demo/tests/` |
 | Crawl               | Camera paths from 8.5 with the targets from 8.6                                                        | `crates/oxel-render/tests/`    |
@@ -985,9 +1017,9 @@ Previews are golden-tested too (section 11), so an asset change that alters its 
 ### Golden images
 
 * Golden tests choose the software adapter explicitly (`AdapterChoice::Software`: device type CPU, driver lavapipe), so they render on lavapipe locally even with the NVIDIA driver present. If lavapipe is missing, they fail with an install hint; they never skip silently.
-* Comparison: a pixel differs when any channel differs by more than 8. Palette output makes differences either zero or large. A test fails when more than 0.1% of pixels differ (configurable per test). On failure, the test writes `actual.png`, `expected.png` and a highlighted `diff.png` to `target/oxel-test-out/<test>/`.
+* Comparison: a pixel differs when any channel differs by more than 8. Shading is continuous, so lavapipe's rounding can move a channel by a step or two; the tolerance absorbs that. A test fails when more than 0.1% of pixels differ (configurable per test). On failure, the test writes `actual.png`, `expected.png` and a highlighted `diff.png` to `target/oxel-test-out/<test>/`.
 * `make golden` re-renders every golden on local lavapipe. CI is the reference: when local and CI Mesa versions disagree beyond the tolerance, `make golden-ci RUN=<id>` downloads that CI run's rendered images (`gh run download`), and those are committed.
-* Goldens are 320x180 canvases or preview sheets, a few KB each.
+* Goldens are 384x216 canvases (or a test's own size) or preview sheets, tens of KB each in full colour.
 
 ### Determinism rules (enforced)
 
@@ -1105,7 +1137,7 @@ Skinned, animated characters through the pixel pipeline, a carried light in firs
 | Anchored canvas misses crawl targets, or the warp and re-anchor pops look wrong              | High   | Gate in M1 step 4, measured against the naive baseline, with sweeps and visual review. Fallbacks: naive renderer plus surface-stable shading, or a texel-splatting prototype. |
 | Translation crawl remains visible (parallax has no global fix)                               | Medium | Surface-stable shading removes shimmer. Measured separately. Snapped-eye reprojection is a known follow-up.                         |
 | Lavapipe output differs between local Mesa (26.x) and CI Mesa (Ubuntu 24.04)                 | Medium | Tolerance, CI as the golden reference, `make golden-ci`. If drift is frequent, run CI in an Arch container to match local Mesa.     |
-| Lavapipe is too slow for long crawl paths on 4 vCPUs                                         | Low    | 320x180 is tiny. Paths render only the canvas. Budget is 40 ms per frame. Paths can be shortened.                                   |
+| Lavapipe is too slow for long crawl paths on 4 vCPUs                                         | Medium | 384x216 is small, but the physically based path costs more (about 74 ms a frame on the demo's tour on a 16-core lavapipe, mostly redrawn shadow maps). Paths render only the canvas. Budget is 40 ms per frame. Paths can be shortened.                                   |
 | Floating-point determinism across machines (libm, compiler versions, SIMD)                   | Medium | `libm` everywhere in simulation, clippy bans on std transcendentals, rapier `enhanced-determinism`, exact dump goldens checked in CI on a different machine. |
 | wgpu and winit API churn (wgpu breaks in most majors; winit 0.31 is in beta)                 | Medium | Pin exact versions in `Cargo.lock`, keep wgpu and winit usage inside `oxel-render` and `oxel-app`, upgrade deliberately one crate at a time. |
 | rapier pulls 62 crates and adds compile time; glam version coupling (rapier on 0.33)          | Low    | Physics is its own crate, compiled only by games that use it; dev profile builds dependencies at `opt-level = 2` once.             |
@@ -1128,3 +1160,4 @@ Settled on 2026-11-07:
 7. **Lavapipe** is installed on the development machine through the dotfiles.
 8. **Cameras:** first-person and third-person play, both in M1 (section 5.13).
 9. **Stability gate (M1 step 4):** the anchored canvas is adopted with theta = phi = 3 degrees, a 2 degree lattice, point-sampled presentation and the window fixed per anchor. Translation and orbit are held to "no worse than surface-stable shading" plus absolute ceilings (section 8.6). Internal resolutions are even.
+10. **Look (2026-11-09):** the look prototype (`docs/look.md`) passed with the scanned material set and is the only renderer path: physically based light on material map sets, HDR with an AgX tone map, soft shadows, ambient occlusion and height fog, at 384x216 by default. The palette LUT, toon bands, dithered fog and palette-quantized mips are removed. Materials are map sets (CC0 scans or Blender bakes, committed with their recipes), flat colours, or text textures (9.3). Surface depth (parallax, displacement) comes next.

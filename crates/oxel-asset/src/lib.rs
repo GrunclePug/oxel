@@ -23,18 +23,16 @@ use serde::{Deserialize, Serialize};
 pub use anim::{AnimData, Key, TrackData};
 pub use body::{BodyData, BodyLevel, BodyLodData};
 pub use library::{
-    AssetError, AssetErrors, AssetSet, FogData, LightData, ModelAsset, PaletteData, PropData,
-    SceneData,
+    AssetError, AssetErrors, AssetSet, FogData, LightData, MaterialData, ModelAsset, PaletteData,
+    PropData, SceneData,
 };
-pub use mesh::{MeshData, NO_TEXTURE, Surface, Vertex};
+pub use mesh::{MeshData, NO_TEXTURE, Surface, Vertex, surface_bits};
 pub use model::{Collider, LodMesh};
 pub use pbr::{
     MATERIAL_DENSITY, MATERIAL_MIPS, MATERIAL_SIZE, MaterialArray, MaterialError, MaterialMaps,
 };
 pub use skeleton::{BoneData, SkeletonData};
-pub use texture::{
-    LAYER_SIZE, LUT_SIZE, MIP_LEVELS, TextureArray, TextureData, TextureError, palette_lut,
-};
+pub use texture::{LAYER_SIZE, MIP_LEVELS, TextureArray, TextureData, TextureError};
 
 /// Index of a model in a game's asset set. Games get these as generated constants.
 #[derive(

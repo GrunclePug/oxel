@@ -13,6 +13,7 @@ glam.workspace = true
 gltf.workspace = true
 ron.workspace = true
 libm.workspace = true
+png.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

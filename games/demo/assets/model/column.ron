@@ -13,7 +13,7 @@ Model(
             shape: Lathe(profile: [(0.25, 0.24), (0.26, 1.0), (0.21, 2.5)], sides: 12),
             material: { "*": "slate" },
         ),
-        (name: "collar", shape: Cylinder(radius: 0.235, height: 0.08, sides: 12), material: { "*": "brass" }, at: (pos: (0.0, 2.5, 0.0))),
+        (name: "collar", shape: Cylinder(radius: 0.235, height: 0.08, sides: 12), material: { "*": "iron" }, at: (pos: (0.0, 2.5, 0.0))),
         (
             name: "capital",
             shape: Lathe(profile: [(0.21, 2.54), (0.26, 2.75), (0.38, 2.92), (0.38, 3.0)], sides: 12),

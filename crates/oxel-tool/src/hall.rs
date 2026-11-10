@@ -87,27 +87,11 @@ pub fn hall() -> (AssetSet, Snapshot) {
         }],
         environment: Environment {
             ambient: [0.35, 0.35, 0.4],
-            bands: 4,
-            palette: Some(oxel_asset::PaletteId(0)),
             ..Default::default()
         },
         ..Default::default()
     };
-    // A palette of the textures' own colours plus near-black, so lighting
-    // goes through the palette LUT as it does in a game.
-    let mut colors: Vec<[u8; 4]> = textures
-        .iter()
-        .flat_map(|t| t.pixels.iter().copied())
-        .collect();
-    colors.push([12, 10, 16, 255]);
-    colors.sort_unstable();
-    colors.dedup_by(|a, b| a[..3].iter().zip(&b[..3]).all(|(x, y)| x >> 3 == y >> 3));
-    let mut assets = AssetSet::from_meshes(meshes, textures);
-    assets.palettes = vec![oxel_asset::PaletteData {
-        name: "hall".into(),
-        colors,
-    }];
-    (assets, snapshot)
+    (AssetSet::from_meshes(meshes, textures), snapshot)
 }
 
 fn tex(size: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> TextureData {

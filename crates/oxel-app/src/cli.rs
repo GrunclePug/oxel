@@ -34,7 +34,7 @@ pub struct PlayArgs {
     #[arg(long, default_value_t = 0)]
     pub seed: u64,
     /// Internal resolution.
-    #[arg(long, default_value = "320x180")]
+    #[arg(long, default_value = "384x216")]
     pub res: Resolution,
     /// Write the session's input here on exit, as an input script that replays it.
     #[arg(long)]
@@ -59,7 +59,7 @@ pub struct ReplayArgs {
     /// Recording or input script to play back (`*.input.ron`).
     pub file: PathBuf,
     /// Internal resolution.
-    #[arg(long, default_value = "320x180")]
+    #[arg(long, default_value = "384x216")]
     pub res: Resolution,
     /// Write the final state dump here on exit.
     #[arg(long)]
@@ -85,7 +85,7 @@ pub struct HeadlessArgs {
     #[arg(long)]
     pub seed: Option<u64>,
     /// Internal resolution.
-    #[arg(long, default_value = "320x180")]
+    #[arg(long, default_value = "384x216")]
     pub res: Resolution,
     /// Ticks to save screenshots at, comma-separated.
     #[arg(long, value_delimiter = ',')]
@@ -183,7 +183,7 @@ impl FromStr for Resolution {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let bad = || format!("{s:?} isn't WIDTHxHEIGHT, such as 320x180");
+        let bad = || format!("{s:?} isn't WIDTHxHEIGHT, such as 384x216");
         let (w, h) = s.split_once('x').ok_or_else(bad)?;
         let width: u32 = w.parse().map_err(|_| bad())?;
         let height: u32 = h.parse().map_err(|_| bad())?;
@@ -210,6 +210,7 @@ mod tests {
     #[test]
     fn parses_resolutions() {
         let cases = [
+            ("384x216", Some((384, 216))),
             ("320x180", Some((320, 180))),
             ("640x360", Some((640, 360))),
             ("321x180", None),
@@ -267,8 +268,8 @@ mod tests {
         assert_eq!(
             args.res,
             Resolution {
-                width: 320,
-                height: 180
+                width: 384,
+                height: 216
             }
         );
         let cli = Cli::try_parse_from(["game", "replay", "r.ron"]).expect("parses");

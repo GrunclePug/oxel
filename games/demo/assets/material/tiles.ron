@@ -1,3 +1,5 @@
+// Paving stones: the floor (scanned, SOURCES.txt).
 Material(
-    texture: "tiles",
+    base: "floor.base.png",
+    surface: "floor.surface.png",
 )

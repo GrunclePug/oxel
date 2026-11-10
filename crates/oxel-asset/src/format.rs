@@ -6,18 +6,16 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-/// A palette: named sRGB colours, in order, and optional ramps (SPEC 9.1).
+/// A palette: named sRGB colours that text textures draw with (SPEC 9.1).
+/// Rendering doesn't limit colours to it.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Palette {
     /// `(name, "#rrggbb")` pairs.
     pub colors: Vec<(String, String)>,
-    /// Lists of colour names, dark to light, that lighting moves along.
-    #[serde(default)]
-    pub ramps: Vec<Vec<String>>,
 }
 
-/// A palette-indexed texture written as a character grid (SPEC 9.2).
+/// A small albedo map written as a character grid of palette colours (SPEC 9.2).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Texture {
@@ -47,19 +45,32 @@ pub enum Alpha {
     },
 }
 
-fn default_density() -> f32 {
-    16.0
-}
-
-/// A surface: a texture at a texel density, and how it's lit (SPEC 9.3).
+/// A physically based surface (SPEC 9.3). Exactly one of `texture`, `color`
+/// or the map pair `base` and `surface` says what it looks like.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Material {
-    /// The texture.
-    pub texture: String,
-    /// Texels per metre.
-    #[serde(default = "default_density")]
-    pub texel_density: f32,
+    /// A text texture as the albedo.
+    #[serde(default, deserialize_with = "some_string")]
+    pub texture: Option<String>,
+    /// One sRGB albedo, `"#rrggbb"`.
+    #[serde(default, deserialize_with = "some_string")]
+    pub color: Option<String>,
+    /// The map set's albedo and occlusion PNG, beside the material's file.
+    #[serde(default, deserialize_with = "some_string")]
+    pub base: Option<String>,
+    /// The map set's normal, roughness and metalness PNG.
+    #[serde(default, deserialize_with = "some_string")]
+    pub surface: Option<String>,
+    /// Perceptual roughness, 0 to 1 (texture and colour only; default 0.6).
+    #[serde(default, deserialize_with = "some_f32")]
+    pub roughness: Option<f32>,
+    /// Metalness, 0 to 1 (texture and colour only; default 0).
+    #[serde(default, deserialize_with = "some_f32")]
+    pub metallic: Option<f32>,
+    /// Texels per metre: 16 for a texture, 256 for maps.
+    #[serde(default, deserialize_with = "some_f32")]
+    pub texel_density: Option<f32>,
     /// Transparency.
     #[serde(default)]
     pub alpha: Alpha,
@@ -217,6 +228,11 @@ fn some_keys<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Vec<(u32, [f32; 3])>>, D::Error> {
     Vec::deserialize(d).map(Some)
+}
+
+/// Reads a plain number as `Some`.
+fn some_f32<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    f32::deserialize(d).map(Some)
 }
 
 /// Reads a plain string as `Some`, so a present field needs no `Some(...)`.
@@ -424,8 +440,6 @@ pub fn valid_keys(shape: &Shape) -> Vec<&'static str> {
 pub struct Scene {
     /// The chunk it fills.
     pub chunk: [i32; 3],
-    /// The palette the canvas maps to.
-    pub palette: String,
     /// Light and fog.
     pub environment: SceneEnvironment,
     /// Where the player starts: position and (yaw, pitch, roll) in degrees.
@@ -446,20 +460,15 @@ pub struct Scene {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneEnvironment {
-    /// Ambient light: an sRGB colour and an intensity.
+    /// Sky light: an sRGB colour and an intensity in the renderer's linear
+    /// light units (a lamp's colour times its intensity is the same scale).
     pub ambient: (String, f32),
-    /// Distance fog.
+    /// Height fog.
     #[serde(default)]
     pub fog: Option<SceneFog>,
-    /// Toon light bands; 0 is smooth.
-    #[serde(default)]
-    pub bands: u32,
-    /// Dither between bands per texel.
-    #[serde(default)]
-    pub band_dither: bool,
 }
 
-/// Distance fog.
+/// Height fog: thickest at the floor, thinning upward.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SceneFog {
@@ -467,10 +476,8 @@ pub struct SceneFog {
     pub color: String,
     /// Distance in metres where fog starts.
     pub start: f32,
-    /// Distance where it's complete.
+    /// Distance over which, at the floor, it hides about 95% of what's behind.
     pub end: f32,
-    /// Dithered steps between.
-    pub steps: u32,
 }
 
 /// A piece of level geometry: a model part that also collides.
