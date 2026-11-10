@@ -142,7 +142,7 @@ impl Walker {
 
     /// Picks this tick's gait from the stride and the stamina, then spends or
     /// regains stamina, and returns the gait's speed in m/s.
-    fn pace(&mut self, stride: &Stride, moving: bool, gaits: &Gaits) -> f64 {
+    pub(crate) fn pace(&mut self, stride: &Stride, moving: bool, gaits: &Gaits) -> f64 {
         self.time_tap(stride, gaits);
         if !moving {
             self.sprint_on = false;
@@ -188,6 +188,16 @@ impl Walker {
         gaits: &Gaits,
         turn: f64,
     ) -> CameraState {
+        let wish = self.turn_look(stride);
+        let speed = self.pace(stride, wish != DVec3::ZERO, gaits);
+        self.body
+            .step(physics, wish.normalize_or_zero() * speed * TICK_DT);
+        self.finish(physics, wish, turn)
+    }
+
+    /// Applies the look and the toggle, and returns the walk direction the
+    /// held keys ask for, relative to the new yaw: horizontal, not normalized.
+    pub(crate) fn turn_look(&mut self, stride: &Stride) -> DVec3 {
         self.rig.look(stride.look[0], stride.look[1]);
         if stride.toggle {
             self.rig.toggle();
@@ -207,9 +217,12 @@ impl Walker {
                 wish += dir;
             }
         }
-        let speed = self.pace(stride, wish != DVec3::ZERO, gaits);
-        self.body
-            .step(physics, wish.normalize_or_zero() * speed * TICK_DT);
+        wish
+    }
+
+    /// Turns the body for the walk direction `wish` and updates the camera rig.
+    pub(crate) fn finish(&mut self, physics: &mut Physics, wish: DVec3, turn: f64) -> CameraState {
+        let yaw = self.rig.yaw();
         self.facing = match self.rig.mode() {
             CameraMode::FirstPerson => yaw,
             CameraMode::ThirdPerson if wish != DVec3::ZERO => {
@@ -515,6 +528,120 @@ mod tests {
             .expect("sprints again");
         assert!(seen[first..].iter().all(|&g| g == Gait::Sprint), "{seen:?}");
         assert!(w.stamina < 70.0 && !w.exhausted);
+    }
+
+    /// A mixed walk over a ledge in both camera modes, as `{:?}` of the
+    /// walker's state every 50 ticks.
+    fn mixed_walk() -> Vec<String> {
+        let mut p = floor();
+        p.add_box(
+            DVec3::new(0.0, 0.1, -4.0),
+            glam::DQuat::IDENTITY,
+            DVec3::new(3.0, 0.1, 1.0),
+        );
+        let mut w = Walker::new(BODY, DVec3::new(0.2, 0.5, 0.1), 0.3, -0.1, 80.0);
+        let mut out = Vec::new();
+        for n in 0u32..400 {
+            let stride = Stride {
+                look: [0.004 * f64::from(n % 7) - 0.01, 0.002],
+                toggle: n == 120 || n == 300,
+                forward: n % 90 < 70,
+                back: false,
+                left: n % 130 > 100,
+                right: n % 170 < 20,
+                sprint_pressed: n == 30 || n == 200,
+                sprint_held: (200..260).contains(&n),
+                walk_held: (330..360).contains(&n),
+            };
+            w.step(&mut p, &stride, &Gaits::default(), 0.1);
+            if n % 50 == 49 {
+                out.push(format!(
+                    "{:?} {:?} {:?} {:?}",
+                    w.body, w.facing, w.gait, w.stamina
+                ));
+            }
+        }
+        out
+    }
+
+    /// Recorded from `Walker::step` before swimming was added: games that
+    /// never enter water must keep moving exactly as they did.
+    #[test]
+    fn walking_matches_the_recorded_walk_exactly() {
+        let body = |x: &str, y: &str, z: &str| {
+            format!(
+                "Character {{ capsule: Capsule {{ radius: 0.3, height: 1.8 }}, \
+                 feet: DVec3({x}, {y}, {z}), fall: 0.0, grounded: true }}"
+            )
+        };
+        let want = [
+            (
+                body(
+                    "-0.16690830123011513",
+                    "0.2199999999999996",
+                    "-3.301707754471775",
+                ),
+                "0.38800000000000007 Sprint 79.99833333333356",
+            ),
+            (
+                body(
+                    "-1.222080351216781",
+                    "0.019999999999996864",
+                    "-5.658150110227038",
+                ),
+                "0.48000000000000015 Run 79.99666666666712",
+            ),
+            (
+                body(
+                    "-3.504161803433618",
+                    "0.019999999999999584",
+                    "-7.145575165681091",
+                ),
+                "0.5760000000000002 Run 86.93833333333401",
+            ),
+            (
+                body(
+                    "-3.649565997848541",
+                    "0.020099999999997516",
+                    "-9.008621193076937",
+                ),
+                "0.6760000000000003 Run 93.8800000000009",
+            ),
+            (
+                body(
+                    "-7.584575305033749",
+                    "0.019999999999984634",
+                    "-11.384722196849312",
+                ),
+                "1.5653981633974485 Sprint 83.46333333333448",
+            ),
+            (
+                body(
+                    "-9.603390093181822",
+                    "0.019999999999104862",
+                    "-11.817408432541944",
+                ),
+                "0.8880000000000005 Run 86.9333333333347",
+            ),
+            (
+                body(
+                    "-11.058907491680888",
+                    "0.01999999999999774",
+                    "-13.258821880035493",
+                ),
+                "1.0000000000000004 Walk 93.87500000000159",
+            ),
+            (
+                body(
+                    "-13.11492378377313",
+                    "0.01999999702962032",
+                    "-13.371022705007876",
+                ),
+                "1.0880000000000005 Run 100.0",
+            ),
+        ]
+        .map(|(b, rest)| format!("{b} {rest}"));
+        assert_eq!(mixed_walk(), want);
     }
 
     #[test]
