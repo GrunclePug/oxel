@@ -26,6 +26,7 @@ A game can be played on a generated world: the simulation streams terrain chunks
 - Add a generic way for a game to declare its terrain to the runner, so the windowed client and the headless runner both call `set_terrain` once the world is ready. Keep the simulation's world and the renderer's world the same `Arc<World>`; don't generate it twice. For example, an optional terrain hook on `Client` or `Game` that returns the world, or the runner reading it from the game's `TerrainSource`. Choose, say why in the Handoff, and update SPEC 5.19 and 7.11.
 - Generation of a 16 km world takes several seconds. In a window, show the sky (or a plain loading frame) until the world is ready, without blocking the event loop. Headless, wait for it. The global grid cache (`World::load_or_generate`) goes under `$XDG_CACHE_HOME/<game>/terrain`.
 - The demo: add a playable mode on its island (`crates/oxel-terrain/recipes/small.ron`), for example `oxel-demo play --island`. She walks, swims and climbs the slopes it allows, and the clock moves the sun. Keep the gallery as the default and every existing golden unchanged.
+- WP-0040 added `make flight` but couldn't list it in the README (outside its owns). Add it to the README's Development list: `make flight   # terrain flight benchmark, both patch-building modes, GPU and lavapipe (docs/performance.md)`.
 - barrow (a game in another repository) is waiting on exactly this to put its own land on screen. Keep the API generic and document it in `docs/terrain.md` with a minimal example.
 
 ## Deliverables
