@@ -173,6 +173,16 @@ A game keeps its assets under `assets/`, one directory per kind:
 
 Names starting with `preview_` are reserved for the preview tool's helper assets. The game's build script validates every file and generates typed IDs (`assets::model::LAMP_POST`), so a missing or misspelled asset fails the build with a `file:line:column` error. [SPEC.md](SPEC.md) section 9 documents each format, and `games/demo/assets` has examples.
 
+## Terrain
+
+`oxel-terrain` builds an open-world landscape from a small RON recipe and a seed: coast and sea floor, eroded mountain ranges, rivers, lakes, a volcano, climate and biomes, sampled per 64 m chunk as heights, normals, surface masks and water. Output is bit-identical on every machine and thread count. Write the maps of the demo island (`crates/oxel-terrain/recipes/isle.ron`) to `docs/terrain/`:
+
+```sh
+cargo run --release -p oxel-terrain --example maps
+```
+
+[docs/terrain.md](docs/terrain.md) documents the recipe format and the method.
+
 ## Development
 
 ```sh
