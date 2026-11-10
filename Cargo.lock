@@ -1582,6 +1582,7 @@ dependencies = [
  "oxel-asset",
  "oxel-core",
  "oxel-render",
+ "oxel-terrain",
  "serde",
  "tempfile",
  "wgpu",
@@ -1628,6 +1629,7 @@ dependencies = [
  "oxel-core",
  "oxel-physics",
  "oxel-render",
+ "oxel-terrain",
  "serde",
  "tempfile",
 ]

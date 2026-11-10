@@ -1,0 +1,457 @@
+// Terrain and water (SPEC 5.19, 7.6, docs/terrain.md): appended to
+// world.wgsl, sharing its bindings, light and sky.
+//
+// Terrain vertices morph toward the next coarser level by their 2D distance
+// from the eye. Materials are scanned map sets blended per texel by the
+// generator's weights, the top three by weight, with height blending (each
+// surface map's alpha is its height); textures are projected along the
+// axis the surface faces most (triplanar), so cliffs don't stretch. Like the
+// world pass, everything is evaluated at the centre of the texel a pixel
+// shows (the dominant projection's texel, at a whole mip level): position,
+// normal, weights and macro variation are carried there along the
+// triangle's plane by the screen derivatives, so each texel is one colour.
+
+// Texels per metre of terrain maps: a 512-texel map spans 4 m, which divides
+// every patch's 32 m origin, so maps continue across patches.
+const TERRAIN_RHO: f32 = 128.0;
+// How far below the highest blended height a surface still shows.
+const HEIGHT_DEPTH: f32 = 0.2;
+// How much of the second projection is needed before it is sampled.
+const TRIPLANAR_MIN: f32 = 0.03;
+// The wide maps' scale (a 4 m map spread over 64 m, a power of two so their
+// texels line up with the near maps'), and the distances (m) over which
+// they take over.
+const FAR_SCALE: f32 = 0.0625;
+const FAR_START: f32 = 30.0;
+const FAR_END: f32 = 150.0;
+// Water: reflectance at normal incidence, sun glint roughness, and colours
+// of shallow and deep water.
+const WATER_F0: f32 = 0.02;
+const WATER_ROUGHNESS: f32 = 0.08;
+const WATER_SHALLOW: vec3<f32> = vec3<f32>(0.06, 0.13, 0.11);
+const WATER_DEEP: vec3<f32> = vec3<f32>(0.004, 0.018, 0.028);
+
+// Matches `TerrainVertex` in terrain.rs.
+struct TerrainVertexIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) morph_h: f32,
+    @location(2) normal: vec4<f32>,
+    @location(3) normal_target: vec4<f32>,
+    @location(4) w0: vec4<f32>,
+    @location(5) w1: vec4<f32>,
+    @location(6) w2: vec4<f32>,
+    @location(7) t0: vec4<f32>,
+    @location(8) t1: vec4<f32>,
+    @location(9) t2: vec4<f32>,
+}
+
+struct TerrainOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) rel_pos: vec3<f32>,
+    // x and z from the patch's origin, y the world height: map space.
+    @location(1) local: vec3<f32>,
+    @location(2) normal: vec3<f32>,
+    @location(3) w0: vec4<f32>,
+    @location(4) w1: vec4<f32>,
+    // xy: weights 8 and 9; z: macro variation.
+    @location(5) w2: vec4<f32>,
+    @location(6) @interpolate(flat) consts: u32,
+}
+
+// How far a vertex at `rel_xz` (from the eye) has morphed: params y and z
+// are the morph start and end distances.
+fn terrain_morph(rel_xz: vec2<f32>, params: vec4<u32>) -> f32 {
+    let start = bitcast<f32>(params.y);
+    let end = bitcast<f32>(params.z);
+    return clamp((length(rel_xz) - start) / (end - start), 0.0, 1.0);
+}
+
+@vertex
+fn vs_terrain(v: TerrainVertexIn, @builtin(instance_index) index: u32) -> TerrainOut {
+    let inst = instances[index];
+    let t = inst.rel_from_model[3].xyz;
+    let k = terrain_morph(v.pos.xz + t.xz, inst.params);
+    let local = vec3<f32>(v.pos.x, mix(v.pos.y, v.morph_h, k), v.pos.z);
+    let rel = local + t;
+    var out: TerrainOut;
+    out.clip = frame.clip_from_rel * vec4<f32>(rel, 1.0);
+    out.rel_pos = rel;
+    out.local = local;
+    out.normal = mix(v.normal.xyz, v.normal_target.xyz, k);
+    out.w0 = mix(v.w0, v.t0, k);
+    out.w1 = mix(v.w1, v.t1, k);
+    out.w2 = vec4<f32>(mix(v.w2.xy, v.t2.xy, k), mix(v.normal.w, v.normal_target.w, k), 0.0);
+    out.consts = inst.params.w;
+    return out;
+}
+
+// Map coordinates (m) of `p` projected along `axis` (0: x, 1: y, 2: z);
+// `s` is the sign of the normal along the axis, so side maps read the right
+// way round from either side.
+fn tri_uv(p: vec3<f32>, axis: u32, s: f32) -> vec2<f32> {
+    if axis == 1u {
+        return p.xz;
+    }
+    if axis == 0u {
+        return vec2<f32>(-p.z * s, -p.y);
+    }
+    return vec2<f32>(p.x * s, -p.y);
+}
+
+// The world directions of increasing u and v in projection `axis`.
+fn tri_tangent(axis: u32, s: f32) -> vec3<f32> {
+    if axis == 1u {
+        return vec3<f32>(1.0, 0.0, 0.0);
+    }
+    if axis == 0u {
+        return vec3<f32>(0.0, 0.0, -s);
+    }
+    return vec3<f32>(s, 0.0, 0.0);
+}
+
+fn tri_bitangent(axis: u32) -> vec3<f32> {
+    if axis == 1u {
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    return vec3<f32>(0.0, -1.0, 0.0);
+}
+
+// The whole mip level for map derivatives `dx`, `dy` (texels per pixel).
+fn whole_lod(dx: vec2<f32>, dy: vec2<f32>) -> u32 {
+    if frame.settings.y == 0u {
+        return 0u;
+    }
+    let rho = max(length(dx), length(dy));
+    return min(u32(max(floor(log2(max(rho, 1e-6)) + 0.5), 0.0)), MATERIAL_MAX_LOD);
+}
+
+struct MapTexel {
+    base: vec4<f32>,
+    surf: vec4<f32>,
+}
+
+// Map set `layer`'s texel holding map coordinates `uv` (texels) at `lod`.
+fn map_texel(layer: u32, uv: vec2<f32>, lod: u32) -> MapTexel {
+    let cell = f32(1u << lod);
+    let center = (floor(uv / cell) + 0.5) * cell / MATERIAL_SIZE;
+    var t: MapTexel;
+    t.base = textureSampleLevel(base_maps, point_repeat, center, layer, f32(lod));
+    t.surf = textureSampleLevel(surface_maps, point_repeat, center, layer, f32(lod));
+    return t;
+}
+
+// Map set `layer` at map coordinates `uv` (texels), mixed by `far` toward
+// the same maps spread FAR_SCALE times wider, so tiling doesn't show as a
+// grid at a distance. With whole levels, the wide maps' texels at
+// `lod - 4` cover the same ground as the near maps' at `lod`, so the mix is
+// one colour per texel.
+fn terrain_texel(layer: u32, uv: vec2<f32>, lod: u32, far: f32) -> MapTexel {
+    var t = map_texel(layer, uv, lod);
+    if far > 0.0 {
+        let w = map_texel(layer, uv * FAR_SCALE, max(lod, 4u) - 4u);
+        t.base = mix(t.base, w.base, far);
+        t.surf = mix(t.surf, w.surf, far);
+    }
+    return t;
+}
+
+struct Light2 {
+    direct: vec3<f32>,
+    indirect: vec3<f32>,
+}
+
+// Direct and indirect light on a dielectric at `p` (shading normal `n`,
+// geometric `geo_n`), as world.wgsl's fs_main lights its surfaces.
+fn terrain_light(p: vec3<f32>, n: vec3<f32>, geo_n: vec3<f32>, albedo: vec3<f32>, roughness: f32, ao: f32) -> Light2 {
+    let v = normalize(-p);
+    let nv = max(dot(n, v), 1e-4);
+    let r = clamp(roughness, 0.03, 1.0);
+    let a2 = r * r * r * r;
+    let f0 = vec3<f32>(0.04);
+    var direct = vec3<f32>(0.0);
+    var bounce = vec3<f32>(0.0);
+    for (var i = 0u; i < min(frame.settings.w, MAX_LIGHTS); i++) {
+        let l = frame.lights[i];
+        let to_light = l.pos_radius.xyz - p;
+        let dist = length(to_light);
+        if dist >= l.pos_radius.w {
+            continue;
+        }
+        let ld = to_light / max(dist, 1e-6);
+        let e = l.color.rgb * falloff(dist, l.pos_radius.w);
+        bounce += e * (0.5 + 0.5 * dot(geo_n, ld)) * shade.params.x;
+        let nl = dot(n, ld);
+        if nl <= 0.0 || dot(geo_n, ld) <= -0.05 {
+            continue;
+        }
+        var vis = 1.0;
+        if l.color.w >= 0.0 {
+            vis = soft_shadow(u32(l.color.w), l.pos_radius.xyz, p, geo_n);
+        }
+        let h = normalize(ld + v);
+        let f = fresnel(f0, dot(v, h));
+        let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, nl, a2);
+        let kd = (vec3<f32>(1.0) - f) * albedo / PI;
+        direct += (kd + spec) * nl * e * vis;
+    }
+    if frame.sun_dir.w > 0.0 {
+        let ld = frame.sun_dir.xyz;
+        let nl = dot(n, ld);
+        if nl > 0.0 && dot(geo_n, ld) > -0.05 {
+            var vis = 1.0;
+            if frame.sun_color.w > 0.0 {
+                vis = sun_shadow(p, geo_n);
+            }
+            let h = normalize(ld + v);
+            let f = fresnel(f0, dot(v, h));
+            let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, nl, a2);
+            let kd = (vec3<f32>(1.0) - f) * albedo / PI;
+            direct += (kd + spec) * nl * frame.sun_color.rgb * vis;
+        }
+    }
+    let hemi = mix(shade.ground.rgb, shade.sky.rgb, n.y * 0.5 + 0.5);
+    let env_spec = f0 * (1.0 - r * 0.7);
+    var indirect = (hemi + bounce) * (albedo + env_spec) * ao;
+    if shade.params.w > 0.0 {
+        let e_sky = sky_irradiance(n) / PI;
+        let mirror = sky_radiance(reflect(-v, n));
+        indirect += (e_sky * albedo + mix(mirror, e_sky, r) * env_spec) * ao;
+    }
+    var out: Light2;
+    out.direct = direct;
+    out.indirect = indirect;
+    return out;
+}
+
+@fragment
+fn fs_terrain(in: TerrainOut) -> FragmentOut {
+    // Derivatives first, in uniform control flow.
+    let dp_dx = dpdxFine(in.local);
+    let dp_dy = dpdyFine(in.local);
+    let dn_dx = dpdxFine(in.normal);
+    let dn_dy = dpdyFine(in.normal);
+    let dw0_dx = dpdxFine(in.w0);
+    let dw0_dy = dpdyFine(in.w0);
+    let dw1_dx = dpdxFine(in.w1);
+    let dw1_dy = dpdyFine(in.w1);
+    let dw2_dx = dpdxFine(in.w2);
+    let dw2_dy = dpdyFine(in.w2);
+
+    // The projection the surface faces most picks the texel grid.
+    let n0 = normalize(in.normal);
+    let a0 = abs(n0);
+    var axis = 1u;
+    if a0.x > a0.y && a0.x >= a0.z {
+        axis = 0u;
+    } else if a0.z > a0.y && a0.z > a0.x {
+        axis = 2u;
+    }
+    let sign0 = select(-1.0, 1.0, n0[axis] >= 0.0);
+    let uv = tri_uv(in.local, axis, sign0) * TERRAIN_RHO;
+    let duv_dx = tri_uv(dp_dx, axis, sign0) * TERRAIN_RHO;
+    let duv_dy = tri_uv(dp_dy, axis, sign0) * TERRAIN_RHO;
+    let lod = whole_lod(duv_dx, duv_dy);
+
+    // The screen offset to the texel's centre, along the triangle's plane.
+    var s = vec2<f32>(0.0);
+    if frame.settings.x != 0u {
+        let cell = f32(1u << lod);
+        let d = (floor(uv / cell) + 0.5) * cell - uv;
+        let det = duv_dx.x * duv_dy.y - duv_dy.x * duv_dx.y;
+        if abs(det) > 1e-12 {
+            s = vec2<f32>(d.x * duv_dy.y - duv_dy.x * d.y, duv_dx.x * d.y - d.x * duv_dx.y) / det;
+        }
+    }
+    let local = in.local + dp_dx * s.x + dp_dy * s.y;
+    let p = in.rel_pos + dp_dx * s.x + dp_dy * s.y;
+    let geo_n = normalize(in.normal + dn_dx * s.x + dn_dy * s.y);
+    let w0 = max(in.w0 + dw0_dx * s.x + dw0_dy * s.y, vec4<f32>(0.0));
+    let w1 = max(in.w1 + dw1_dx * s.x + dw1_dy * s.y, vec4<f32>(0.0));
+    let w2 = in.w2 + dw2_dx * s.x + dw2_dy * s.y;
+
+    // The three heaviest materials.
+    var w = array<f32, 10>(w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w, max(w2.x, 0.0), max(w2.y, 0.0));
+    var top = array<f32, 3>(-1.0, -1.0, -1.0);
+    var ids = array<u32, 3>(0u, 0u, 0u);
+    for (var i = 0u; i < 10u; i++) {
+        let x = w[i];
+        if x > top[0] {
+            top[2] = top[1];
+            ids[2] = ids[1];
+            top[1] = top[0];
+            ids[1] = ids[0];
+            top[0] = x;
+            ids[0] = i;
+        } else if x > top[1] {
+            top[2] = top[1];
+            ids[2] = ids[1];
+            top[1] = x;
+            ids[1] = i;
+        } else if x > top[2] {
+            top[2] = x;
+            ids[2] = i;
+        }
+    }
+    var consts = instances[in.consts].rel_from_model;
+
+    // Triplanar weights at the centre, sharpened, and the second projection.
+    let a = abs(geo_n);
+    let a2 = a * a;
+    let a4 = a2 * a2;
+    var b = a4 * a4;
+    b = b / max(b.x + b.y + b.z, 1e-6);
+    var axis2 = 1u;
+    var best = -1.0;
+    for (var k = 0u; k < 3u; k++) {
+        if k != axis && b[k] > best {
+            best = b[k];
+            axis2 = k;
+        }
+    }
+    let use2 = best > TRIPLANAR_MIN;
+    let b1 = select(1.0, b[axis] / (b[axis] + best), use2);
+    let b2 = 1.0 - b1;
+    let sign2 = select(-1.0, 1.0, geo_n[axis2] >= 0.0);
+    let uv1 = tri_uv(local, axis, sign0) * TERRAIN_RHO;
+    let uv2 = tri_uv(local, axis2, sign2) * TERRAIN_RHO;
+    let lod2 = whole_lod(tri_uv(dp_dx, axis2, sign2) * TERRAIN_RHO, tri_uv(dp_dy, axis2, sign2) * TERRAIN_RHO);
+    let t1 = normalize(tri_tangent(axis, sign0) - geo_n * dot(tri_tangent(axis, sign0), geo_n));
+    let bt1 = normalize(tri_bitangent(axis) - geo_n * dot(tri_bitangent(axis), geo_n));
+    let t2 = normalize(tri_tangent(axis2, sign2) - geo_n * dot(tri_tangent(axis2, sign2), geo_n));
+    let bt2 = normalize(tri_bitangent(axis2) - geo_n * dot(tri_bitangent(axis2), geo_n));
+
+    // At the texel's centre, so constant across the texel.
+    let far = clamp((length(p) - FAR_START) / (FAR_END - FAR_START), 0.0, 1.0);
+
+    var base = array<vec4<f32>, 3>();
+    var rough = array<f32, 3>();
+    var height = array<f32, 3>();
+    var normal = array<vec3<f32>, 3>();
+    for (var k = 0u; k < 3u; k++) {
+        if top[k] <= 0.0 {
+            continue;
+        }
+        let m = ids[k];
+        let layer = u32(consts[m / 4u][m % 4u]);
+        let x1 = terrain_texel(layer, uv1, lod, far);
+        let xy1 = x1.surf.rg * 2.0 - 1.0;
+        let z1 = sqrt(max(1.0 - dot(xy1, xy1), 0.0));
+        var nb = (t1 * xy1.x - bt1 * xy1.y + geo_n * z1) * b1;
+        var bs = x1.base * b1;
+        var sf = x1.surf * b1;
+        if use2 {
+            let x2 = terrain_texel(layer, uv2, lod2, far);
+            let xy2 = x2.surf.rg * 2.0 - 1.0;
+            let z2 = sqrt(max(1.0 - dot(xy2, xy2), 0.0));
+            nb += (t2 * xy2.x - bt2 * xy2.y + geo_n * z2) * b2;
+            bs += x2.base * b2;
+            sf += x2.surf * b2;
+        }
+        base[k] = bs;
+        rough[k] = sf.b;
+        height[k] = sf.a;
+        normal[k] = nb;
+    }
+
+    // Height blending: a surface shows where its height plus its weight
+    // comes within HEIGHT_DEPTH of the highest, so stones poke through grass.
+    var hb = array<f32, 3>();
+    var hmax = -1.0;
+    for (var k = 0u; k < 3u; k++) {
+        hb[k] = select(-10.0, top[k] + height[k], top[k] > 0.0);
+        hmax = max(hmax, hb[k]);
+    }
+    var albedo = vec3<f32>(0.0);
+    var ao = 0.0;
+    var roughness = 0.0;
+    var nsum = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var k = 0u; k < 3u; k++) {
+        let f = max(hb[k] - (hmax - HEIGHT_DEPTH), 0.0);
+        albedo += base[k].rgb * f;
+        ao += base[k].a * f;
+        roughness += rough[k] * f;
+        nsum += normal[k] * f;
+        total += f;
+    }
+    let inv = 1.0 / max(total, 1e-6);
+    albedo *= inv;
+    ao *= inv;
+    roughness *= inv;
+    var n = normalize(nsum);
+    if total <= 0.0 {
+        n = geo_n;
+    }
+    // Macro variation breaks the maps' tiling at a distance.
+    let mv = clamp(w2.z, -1.0, 1.0);
+    albedo *= vec3<f32>(1.0 + 0.2 * mv, 1.0 + 0.14 * mv, 1.0 + 0.06 * mv);
+
+    let light = terrain_light(p, n, geo_n, albedo, roughness, ao);
+    var out: FragmentOut;
+    out.lit = vec4<f32>(light.direct, 1.0);
+    out.dist = length(in.rel_pos);
+    out.mask = FLAG_STATIC;
+    out.ambient = vec4<f32>(light.indirect, 1.0);
+    out.normal = vec4<f32>(geo_n, length(p));
+    return out;
+}
+
+// Matches `WaterVertex` in terrain.rs.
+struct WaterVertexIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) depth: f32,
+}
+
+struct WaterOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) rel_pos: vec3<f32>,
+    @location(1) depth: f32,
+}
+
+@vertex
+fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
+    let t = instances[index].rel_from_model[3].xyz;
+    var out: WaterOut;
+    out.rel_pos = v.pos + t;
+    out.clip = frame.clip_from_rel * vec4<f32>(out.rel_pos, 1.0);
+    out.depth = v.depth;
+    return out;
+}
+
+// A still water surface: the sky reflected by Fresnel, the sun's glint, and
+// the water's body tinted deeper with depth. Opaque.
+@fragment
+fn fs_water(in: WaterOut) -> FragmentOut {
+    let n = vec3<f32>(0.0, 1.0, 0.0);
+    let p = in.rel_pos;
+    let v = normalize(-p);
+    let nv = max(v.y, 1e-3);
+    let f = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - nv, 5.0);
+    var sky = shade.sky.rgb;
+    var e_sky = mix(shade.ground.rgb, shade.sky.rgb, 0.75);
+    if shade.params.w > 0.0 {
+        sky = sky_radiance(reflect(-v, n));
+        e_sky = sky_irradiance(n) / PI;
+    }
+    let body = mix(WATER_SHALLOW, WATER_DEEP, 1.0 - exp(-max(in.depth, 0.0) / 3.0));
+    var direct = sky * f;
+    if frame.sun_dir.w > 0.0 && frame.sun_dir.y > 0.0 {
+        let ld = frame.sun_dir.xyz;
+        var vis = 1.0;
+        if frame.sun_color.w > 0.0 {
+            vis = sun_shadow(p, n);
+        }
+        let r = WATER_ROUGHNESS;
+        let a2 = r * r * r * r;
+        let h = normalize(ld + v);
+        let spec = fresnel(vec3<f32>(WATER_F0), dot(v, h)) * ggx(max(h.y, 0.0), a2) * smith(nv, ld.y, a2);
+        direct += (spec * ld.y + body * (1.0 - f) * ld.y / PI) * frame.sun_color.rgb * vis;
+    }
+    var out: FragmentOut;
+    out.lit = vec4<f32>(direct, 1.0);
+    out.dist = length(p);
+    out.mask = FLAG_STATIC;
+    out.ambient = vec4<f32>(body * (1.0 - f) * e_sky, 1.0);
+    out.normal = vec4<f32>(n, length(p));
+    return out;
+}

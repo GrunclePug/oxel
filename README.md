@@ -199,6 +199,12 @@ cargo run --release -p oxel-terrain --example maps
 
 Games stream it with `oxel_terrain::TerrainSource`: the 3 x 3 chunks around each character become heightfield colliders and lake, sea and river water as she moves, and physics keeps a floating origin so a walk 12 km out moves exactly like one at the centre. [docs/terrain.md](docs/terrain.md) documents the recipe format, the method and streaming.
 
+The renderer draws a world to the horizon (`Renderer::set_terrain` with `oxel_app::WorldField`): a quadtree of patches, finer near the eye and morphed by distance so levels meet without cracks or popping, ten scanned CC0 materials height-blended by the generator's masks and projected triplanar on cliffs, still water reflecting the sky, and terrain shadows in the sun's cascades. The demo's terrain walk on a small generated island renders a beach, a river valley, a ridge, a cliff, dusk and an overview, with crawl and frame times:
+
+```sh
+make terrain-walk   # shots and report in target/terrain-walk
+```
+
 ## Navigation
 
 `oxel-nav` builds a tiled navigation mesh from a level's triangles, one tile per 64 m chunk, for a character of a given radius, height, step and slope. It answers nearest-point, path, raycast and seeded random-point queries, with off-mesh links for ladders and jumps. Tiles rebuild one at a time, and the same input gives the same tile bytes on every machine. Write the top-down images of the test level, a town and a terrain tile to `docs/nav/` and print build and query timings:
@@ -220,6 +226,8 @@ make crawl    # pixel-crawl report for all camera paths, in target/crawl
 make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
 make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
+make terrain-walk   # terrain walk shots, rotation crawl and frame times, in target/terrain-walk
+make terrain-materials   # repack the terrain materials from target/terrain-src (fetched by tools/terrain/fetch_terrain.py)
 make look-maps   # repack the scanned materials from target/look-src (fetched by tools/look/fetch_scanned.py)
 make preview ASSET=model/crate   # contact sheet of one of the demo's assets, in target/preview
 make bodies   # fetch MakeHuman's CC0 assets, re-export each game's bodies/<name>.py to assets/body/<name>.glb and its map sets (needs Blender with MPFB2)

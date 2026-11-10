@@ -10,6 +10,8 @@ pub mod assets {
 }
 
 pub mod carry;
+#[cfg(feature = "client")]
+pub mod walk;
 
 /// The client's key bindings and look. The runner keeps Escape for releasing the pointer.
 #[cfg(feature = "client")]

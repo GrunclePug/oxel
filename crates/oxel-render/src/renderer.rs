@@ -21,7 +21,8 @@ use crate::shadow::{
 };
 use crate::sky::{Atmosphere, SkyLight};
 use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size, focal_length};
-use crate::sun::{Basis, CASCADES, RADII};
+use crate::sun::{Basis, CASCADES, Cascade, RADII};
+use crate::terrain::{TERRAIN_MATERIALS, TERRAIN_SURFACES, Terrain, TerrainState};
 use crate::timer::GpuTimer;
 use oxel_core::libm;
 use oxel_core::snapshot::Sky;
@@ -158,6 +159,9 @@ pub struct FrameInfo {
     pub shadow_faces: u32,
     /// Sun cascades redrawn this frame, of four outdoors (cached ones are skipped).
     pub cascade_redraws: u32,
+    /// Terrain patches selected about the eye (before frustum culling), and
+    /// those drawn.
+    pub terrain_patches: (u32, u32),
     /// The light holding each shadow slot, `None` where a slot is free.
     pub shadow_slots: [Option<EntityKey>; MAX_SHADOWS],
     /// The lights drawn this frame, in ascending key order (SPEC 7.5).
@@ -598,6 +602,15 @@ pub struct Renderer {
     /// the same (it steps once a game minute, `Sky::at`), so the light is
     /// rebuilt only when the sky moves and depends on the snapshot alone.
     sky_state: Option<(Sky, SkyLight)>,
+    /// Terrain and water (SPEC 5.19), drawn in the world pass.
+    terrain_pipeline: wgpu::RenderPipeline,
+    water_pipeline: wgpu::RenderPipeline,
+    terrain: Option<TerrainState>,
+    /// Counts `set_terrain` calls; joins the cascade signatures, so a new
+    /// field with the same patch keys still redraws them.
+    terrain_generation: u64,
+    /// Every material's map set layer, for terrain materials.
+    material_layers: Vec<(u32, u32)>,
 }
 
 /// A static caster's signature in a sun cascade: its key, model, shadow
@@ -690,7 +703,8 @@ impl Renderer {
             ),
             buffer_entry(
                 1,
-                wgpu::ShaderStages::VERTEX,
+                // The terrain's fragments read their constants record.
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
                 wgpu::BufferBindingType::Storage { read_only: true },
             ),
             wgpu::BindGroupLayoutEntry {
@@ -832,10 +846,31 @@ impl Renderer {
             device,
             &world_layout,
             world_source.into(),
-            "vs_main",
+            ("vs_main", "fs_main"),
             MeshFormat {
                 stride: size_of::<GpuVertex>() as u64,
                 attributes: &world_attributes,
+            },
+        );
+        let terrain_source = [world_source, include_str!("shaders/terrain.wgsl")].concat();
+        let terrain_pipeline = self::world_pipeline(
+            device,
+            &world_layout,
+            terrain_source.as_str().into(),
+            ("vs_terrain", "fs_terrain"),
+            MeshFormat {
+                stride: size_of::<crate::terrain::TerrainVertex>() as u64,
+                attributes: &crate::terrain::TERRAIN_ATTRIBUTES,
+            },
+        );
+        let water_pipeline = self::world_pipeline(
+            device,
+            &world_layout,
+            terrain_source.into(),
+            ("vs_water", "fs_water"),
+            MeshFormat {
+                stride: size_of::<crate::terrain::WaterVertex>() as u64,
+                attributes: &crate::terrain::WATER_ATTRIBUTES,
             },
         );
         let skin_source = [
@@ -848,7 +883,7 @@ impl Renderer {
             device,
             &skin_layout,
             skin_source.into(),
-            "vs_skinned",
+            ("vs_skinned", "fs_main"),
             skin_format,
         );
 
@@ -963,7 +998,49 @@ impl Renderer {
             look,
             atmosphere: None,
             sky_state: None,
+            terrain_pipeline,
+            water_pipeline,
+            terrain: None,
+            terrain_generation: 0,
+            material_layers: assets
+                .materials
+                .iter()
+                .map(|m| (m.surface.layer, m.surface.flags))
+                .collect(),
         })
+    }
+
+    /// Draws `terrain` from the next frame on, or no terrain with `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::Format`] if a terrain material is missing or
+    /// has no material maps.
+    pub fn set_terrain(&mut self, gpu: &Gpu, terrain: Option<Terrain>) -> Result<(), RenderError> {
+        self.terrain_generation += 1;
+        let Some(terrain) = terrain else {
+            self.terrain = None;
+            return Ok(());
+        };
+        let mut layers = [0.0; TERRAIN_MATERIALS];
+        for ((slot, id), name) in layers
+            .iter_mut()
+            .zip(terrain.materials)
+            .zip(TERRAIN_SURFACES)
+        {
+            let &(layer, flags) = self.material_layers.get(index(id.0)).ok_or_else(|| {
+                RenderError::Format(format!("terrain material {name}: no material {}", id.0))
+            })?;
+            if layer == oxel_asset::NO_TEXTURE || flags & oxel_asset::mesh::FLAG_PBR == 0 {
+                return Err(RenderError::Format(format!(
+                    "terrain material {name} has no material maps"
+                )));
+            }
+            // Map set layers are below 64: exact in f32.
+            *slot = layer as f32;
+        }
+        self.terrain = Some(TerrainState::new(&gpu.device, terrain, layers));
+        Ok(())
     }
 
     /// The sky to draw for `now`, with its light: the one built last frame
@@ -1136,6 +1213,30 @@ impl Renderer {
                 .to_array();
             sun_axes = crate::sun::basis_f32(&basis).map(|v| v.extend(0.0).to_array());
         }
+        // Terrain (SPEC 5.19): the view's patches and each cascade's casters.
+        let terrain_frame = self.terrain.as_mut().map(|t| {
+            let cascades: Vec<(Basis, Cascade)> =
+                sun_casts.iter().map(|c| (c.basis, c.cascade)).collect();
+            let tf = t.prepare(
+                &gpu.device,
+                eye,
+                proj.clip_from_relative(NEAR).as_mat4(),
+                &cascades,
+            );
+            // A cascade redraws when its terrain casters change.
+            for (c, keys) in sun_casts.iter_mut().zip(&tf.casts) {
+                let mut sig = Signature::default();
+                sig.add(c.signature);
+                sig.add(self.terrain_generation);
+                for k in keys {
+                    sig.add(u64::from(k.level));
+                    sig.add(u64::from(k.ix.cast_unsigned()));
+                    sig.add(u64::from(k.iz.cast_unsigned()));
+                }
+                c.signature = sig.value();
+            }
+            tf
+        });
         let sun_tan = libm::tanf(self.look.look.sun_size.to_radians());
         let gpu_frame = GpuFrame {
             clip_from_rel: proj.clip_from_relative(NEAR).as_mat4().to_cols_array_2d(),
@@ -1585,6 +1686,45 @@ impl Renderer {
             gpu.queue
                 .write_buffer(&self.vm_frame_buf, 0, bytemuck::bytes_of(&vm_frame));
         }
+        // Terrain instances: the constants record, then one per patch drawn
+        // by the view or a cascade, then the sea apron.
+        let mut terrain_instances: BTreeMap<crate::terrain::NodeKey, u32> = BTreeMap::new();
+        let mut apron_instance = None;
+        if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
+            let next = |staging: &Vec<GpuInstance>| {
+                u32::try_from(staging.len()).expect("instance count fits in u32")
+            };
+            let consts = next(&self.staging);
+            let (rel_from_model, params) = t.constants();
+            self.staging.push(GpuInstance {
+                rel_from_model,
+                params,
+            });
+            let keys = tf
+                .view
+                .iter()
+                .map(|(k, _)| *k)
+                .chain(tf.casts.iter().flatten().copied());
+            for key in keys {
+                if terrain_instances.contains_key(&key) {
+                    continue;
+                }
+                terrain_instances.insert(key, next(&self.staging));
+                let (rel_from_model, params) = TerrainState::instance(key, eye, consts);
+                self.staging.push(GpuInstance {
+                    rel_from_model,
+                    params,
+                });
+            }
+            if t.apron.is_some() {
+                apron_instance = Some(next(&self.staging));
+                let (rel_from_model, params) = TerrainState::apron_instance(eye, consts);
+                self.staging.push(GpuInstance {
+                    rel_from_model,
+                    params,
+                });
+            }
+        }
         self.lod_state = seen;
         self.pose_state = poses;
         let prepared = now();
@@ -1634,6 +1774,18 @@ impl Renderer {
             (&self.vertex_buf, &self.index_buf),
             (&self.posed_buf, &self.skin_index_buf),
         );
+        let terrain_lists: Vec<Vec<(&wgpu::Buffer, u32)>> = match (&self.terrain, &terrain_frame) {
+            (Some(t), Some(tf)) => tf
+                .casts
+                .iter()
+                .map(|keys| {
+                    keys.iter()
+                        .map(|k| (&t.patches[k].vertices, terrain_instances[k]))
+                        .collect()
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let cascade_redraws = self.shadows.render_cascades(
             &gpu.queue,
             &mut encoder,
@@ -1641,6 +1793,9 @@ impl Renderer {
             &self.shadow_groups,
             (&self.vertex_buf, &self.index_buf),
             (&self.posed_buf, &self.skin_index_buf),
+            self.terrain
+                .as_ref()
+                .map(|t| (&t.indices, terrain_lists.as_slice())),
         );
         if let Some(t) = timer {
             t.mark(&mut encoder, 1);
@@ -1694,6 +1849,33 @@ impl Renderer {
                 pass.set_index_buffer(self.skin_index_buf.slice(..), wgpu::IndexFormat::Uint32);
                 for &(n, first, count, base) in &skin_draws {
                     pass.draw_indexed(first..first + count, base, n..n + 1);
+                }
+            }
+            if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
+                pass.set_pipeline(&self.terrain_pipeline);
+                pass.set_bind_group(0, &self.world_group, &[]);
+                pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                for (key, mask) in &tf.view {
+                    let n = terrain_instances[key];
+                    pass.set_vertex_buffer(0, t.patches[key].vertices.slice(..));
+                    for range in crate::terrain::quadrant_ranges(*mask) {
+                        pass.draw_indexed(range, 0, n..n + 1);
+                    }
+                }
+                pass.set_pipeline(&self.water_pipeline);
+                for (key, _) in &tf.view {
+                    let Some((vertices, indices, count)) = &t.patches[key].water else {
+                        continue;
+                    };
+                    let n = terrain_instances[key];
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, n..n + 1);
+                }
+                if let (Some((vertices, indices, count)), Some(n)) = (&t.apron, apron_instance) {
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, n..n + 1);
                 }
             }
         }
@@ -1814,6 +1996,12 @@ impl Renderer {
             shadow_redraws: u32::try_from(shadow_redraws).expect("at most four"),
             shadow_faces: u32::try_from(shadow_faces).expect("at most 24"),
             cascade_redraws: u32::try_from(cascade_redraws).expect("at most four"),
+            terrain_patches: terrain_frame.as_ref().map_or((0, 0), |tf| {
+                (
+                    u32::try_from(tf.selected).expect("patch count fits in u32"),
+                    u32::try_from(tf.view.len()).expect("patch count fits in u32"),
+                )
+            }),
             shadow_slots: slots,
             lit,
             posed,
@@ -2505,12 +2693,13 @@ fn world_group(
     })
 }
 
-/// The world pipeline over `source`, its vertex stage `entry` reading `format`.
+/// The world pipeline over `source`, its vertex stage `entry` reading
+/// `format` and its fragment stage `fragment`.
 fn world_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     source: std::borrow::Cow<'_, str>,
-    entry: &str,
+    (entry, fragment): (&str, &str),
     format: MeshFormat<'_>,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -2567,7 +2756,7 @@ fn world_pipeline(
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("fs_main"),
+            entry_point: Some(fragment),
             compilation_options: Default::default(),
             targets: &targets,
         }),
@@ -2932,7 +3121,7 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
     Ok((vertices, indices, out))
 }
 
-fn buffer_init(
+pub(crate) fn buffer_init(
     device: &wgpu::Device,
     label: &str,
     data: &[u8],

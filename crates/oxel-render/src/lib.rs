@@ -13,6 +13,7 @@ pub mod shadow;
 pub mod sky;
 pub mod stabilize;
 pub mod sun;
+pub mod terrain;
 mod timer;
 
 use std::path::Path;
@@ -29,6 +30,7 @@ pub use renderer::{
 pub use stabilize::{
     Projection, Stabilized, Stabilizer, StabilizerConfig, canvas_size, focal_length,
 };
+pub use terrain::{TERRAIN_MATERIALS, TERRAIN_SURFACES, Terrain, TerrainField, TerrainSamples};
 
 /// Errors from the renderer.
 #[derive(Debug, thiserror::Error)]

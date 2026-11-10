@@ -755,7 +755,7 @@ pub fn load_maps(dir: &Path) -> anyhow::Result<Vec<MaterialMaps>> {
 }
 
 /// Writes a material's maps in the committed layout [`load_maps`] reads.
-fn write_maps(dir: &Path, m: &MaterialMaps) -> anyhow::Result<()> {
+pub(crate) fn write_maps(dir: &Path, m: &MaterialMaps) -> anyhow::Result<()> {
     let n = usize::try_from(m.size * m.size).context("size")?;
     let mut base = Image::new(m.size, m.size, [0; 4]);
     let mut surface = Image::new(m.size, m.size, [0; 4]);
@@ -784,7 +784,23 @@ fn write_maps(dir: &Path, m: &MaterialMaps) -> anyhow::Result<()> {
 pub fn run_maps(args: &MapsArgs) -> anyhow::Result<()> {
     std::fs::create_dir_all(&args.out)?;
     for (name, source) in SCANNED {
-        let dir = args.src.join(source);
+        let m = scanned_maps(&args.src.join(source), name)?;
+        write_maps(&args.out, &m)?;
+        println!("{name}: {source}");
+    }
+    Ok(())
+}
+
+/// One fetched scanned material in `dir` (`diffuse.png`, `normal.png`, and
+/// `arm.png` or `ao.png`/`rough.png`/`metal.png`), box-filtered to
+/// [`MATERIAL_SIZE`] texels (albedo in linear light, normals renormalized).
+///
+/// # Errors
+///
+/// Returns I/O errors, missing maps and sources whose size isn't a whole
+/// multiple.
+pub fn scanned_maps(dir: &Path, name: &str) -> anyhow::Result<MaterialMaps> {
+    {
         let read = |file: &str| -> anyhow::Result<Option<Image>> {
             let path = dir.join(file);
             if !path.exists() {
@@ -858,14 +874,12 @@ pub fn run_maps(args: &MapsArgs) -> anyhow::Result<()> {
             m.roughness[i] = byte(rough[i]);
             m.metallic[i] = byte(metal[i]);
         }
-        write_maps(&args.out, &m)?;
-        println!("{name}: {source}");
+        Ok(m)
     }
-    Ok(())
 }
 
 /// Box-filters `image` down to `size` square, averaging `f` of each pixel.
-fn downsample(
+pub(crate) fn downsample(
     image: &Image,
     size: u32,
     f: impl Fn([u8; 4]) -> [f64; 3],

@@ -693,13 +693,32 @@ impl World {
     pub fn chunk(&self, cx: i32, cz: i32) -> Chunk {
         let s = self.recipe.sample_m;
         let per = (CHUNK_SIZE / s) as usize;
-        let side = per + 1;
-        let ps = side + 2;
         let x0 = f64::from(cx) * CHUNK_SIZE;
         let z0 = f64::from(cz) * CHUNK_SIZE;
-        let river_cand = self.pieces_in(x0 - s, z0 - s, x0 + CHUNK_SIZE + s, z0 + CHUNK_SIZE + s);
-        let road_cand =
-            self.road_pieces_in_box(x0 - s, z0 - s, x0 + CHUNK_SIZE + s, z0 + CHUNK_SIZE + s);
+        self.sample_block(cx, cz, x0, z0, s, per + 1)
+    }
+
+    /// Samples a square block of `side` x `side` samples at any `spacing`,
+    /// first sample at world `(x0, z0)`: the same per-sample function as
+    /// [`World::chunk`], so a block's samples equal a chunk's where their
+    /// positions and spacing coincide. Far terrain levels sample at coarse
+    /// spacing; the returned `cx`, `cz` name the chunk holding the first
+    /// sample.
+    ///
+    /// # Panics
+    /// If `side` is less than 2.
+    pub fn patch(&self, x0: f64, z0: f64, spacing: f64, side: usize) -> Chunk {
+        assert!(side >= 2, "a patch needs at least two samples per side");
+        let cx = libm::floor(x0 / CHUNK_SIZE) as i32;
+        let cz = libm::floor(z0 / CHUNK_SIZE) as i32;
+        self.sample_block(cx, cz, x0, z0, spacing, side)
+    }
+
+    fn sample_block(&self, cx: i32, cz: i32, x0: f64, z0: f64, s: f64, side: usize) -> Chunk {
+        let ps = side + 2;
+        let span = fu(side - 1) * s;
+        let river_cand = self.pieces_in(x0 - s, z0 - s, x0 + span + s, z0 + span + s);
+        let road_cand = self.road_pieces_in_box(x0 - s, z0 - s, x0 + span + s, z0 + span + s);
         // Padded positions: index k sits at origin + (k - 1) * s, exactly.
         let pos = |k: usize| fu(k) * s - s;
         let mut fine = Vec::with_capacity(ps * ps);

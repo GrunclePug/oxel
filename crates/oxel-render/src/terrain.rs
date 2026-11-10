@@ -1,0 +1,1199 @@
+//! Terrain drawn to the horizon (SPEC 5.19): a quadtree of square patches
+//! over the world, finer near the eye, with heights, normals and material
+//! weights morphed toward the next coarser level by distance so levels meet
+//! without cracks or popping; a water surface over wet samples; and a sea
+//! apron reaching past the world's edge.
+//!
+//! The renderer knows nothing of how terrain is made: a game hands it a
+//! [`TerrainField`] that samples heights, normals, material weights and
+//! water on any square grid. Every sample is a pure function of its
+//! position, so patches sharing an edge agree on it, and a coarse level's
+//! samples are the fine level's at the even positions.
+//!
+//! Levels: a level-`L` node is `32 * 2^L` metres across with 32 quads a
+//! side. A node is drawn at its level where it lies within `RANGE` node
+//! sizes of the eye (2D distance over x and z) but outside the finer level's
+//! range; its vertices morph toward the coarser level over the last part of
+//! that range. At every border between levels `L` and `L + 1` the fine side
+//! is fully morphed and the coarse side not at all, so both sides are the
+//! same surface (see the tests). Selection depends on the eye's position
+//! only, never its direction, so turning never changes what is drawn.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bytemuck::{Pod, Zeroable};
+use oxel_asset::MaterialId;
+use oxel_core::glam::{DVec3, Mat4, Vec4};
+
+use crate::sun::{Basis, Cascade};
+
+/// Terrain materials, in weight order.
+pub const TERRAIN_MATERIALS: usize = 10;
+/// The terrain materials' names, in weight order: what each weight means.
+pub const TERRAIN_SURFACES: [&str; TERRAIN_MATERIALS] = [
+    "grass", "forest", "dirt", "rock", "scree", "sand", "snow", "road", "ash", "lava",
+];
+/// Quads along a patch's side.
+pub const QUADS: usize = 32;
+/// Samples along a patch's side.
+const SIDE: usize = QUADS + 1;
+/// A level-0 node's side in metres.
+pub const BASE_NODE: f64 = 32.0;
+/// The coarsest level: 4096 m nodes.
+pub const TOP_LEVEL: u8 = 7;
+/// A level is drawn out to this many of its node sizes from the eye.
+pub const RANGE: f64 = 2.5;
+/// Where a level starts morphing toward the next, in node sizes: far enough
+/// that a coarse node beside a fine one is not morphing at their border.
+const MORPH_START: f64 = RANGE / 2.0 + 0.71;
+/// Vertices per patch: the grid, then a skirt along each quadrant's edges.
+pub(crate) const PATCH_VERTICES: usize = SIDE * SIDE + 16 * (QUADS / 2 + 1);
+/// Indices per quadrant: its quads, then its skirts wound both ways.
+pub(crate) const QUADRANT_INDICES: u32 = (QUADS / 2 * QUADS / 2 * 6 + 4 * QUADS / 2 * 12) as u32;
+/// How far the sea apron reaches from the world's centre, in metres: far
+/// enough that from a high ridge its edge lies within a pixel of the
+/// horizon (900 m up, 1000 km out is 0.05 degrees below it).
+const APRON: f64 = 1_000_000.0;
+/// Depth under the apron's sea, for its colour.
+const APRON_DEPTH: f32 = 200.0;
+/// The instance flag the world pass reads as static (SPEC 7.1: bit 0).
+const FLAG_STATIC: u32 = 1;
+
+/// A block of terrain samples: `side` x `side`, row-major (`z` rows, `x`
+/// columns), at `origin + (col, row) * spacing`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerrainSamples {
+    /// Samples per side.
+    pub side: usize,
+    /// Ground height (m).
+    pub heights: Vec<f32>,
+    /// Unit ground normals.
+    pub normals: Vec<[f32; 3]>,
+    /// Material weights in [`TERRAIN_SURFACES`] order, summing to 255.
+    pub weights: Vec<[u8; TERRAIN_MATERIALS]>,
+    /// The water surface's height over each sample, NaN where dry.
+    pub water: Vec<f32>,
+}
+
+/// Terrain as the renderer sees it: samples on demand.
+pub trait TerrainField: Send + Sync {
+    /// The world's extent over x and z: (min, max).
+    fn bounds(&self) -> ([f64; 2], [f64; 2]);
+    /// The sea's height, if the world has a sea: it reaches the horizon.
+    fn sea_level(&self) -> Option<f64>;
+    /// Samples a `side` x `side` block at `spacing` metres from `origin`
+    /// (x, z). Must be a pure function of each sample's position and the
+    /// spacing; positions outside the world may return anything plausible
+    /// (the sea floor, say).
+    fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples;
+}
+
+/// Terrain to draw.
+#[derive(Clone)]
+pub struct Terrain {
+    /// Where samples come from.
+    pub field: Arc<dyn TerrainField>,
+    /// The material drawn for each weight, in [`TERRAIN_SURFACES`] order:
+    /// scanned map sets whose surface map's alpha is the height map (see
+    /// docs/terrain.md).
+    pub materials: [MaterialId; TERRAIN_MATERIALS],
+    /// How far terrain is drawn, in metres (2D, from the eye).
+    pub view_distance: f64,
+}
+
+/// A quadtree node: its level and grid index at that level.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NodeKey {
+    /// 0 is finest.
+    pub level: u8,
+    /// Index along x: the node spans `ix * size` to `(ix + 1) * size`.
+    pub ix: i32,
+    /// Index along z.
+    pub iz: i32,
+}
+
+impl NodeKey {
+    /// The node's side in metres.
+    pub fn size(self) -> f64 {
+        node_size(self.level)
+    }
+
+    /// Metres between its samples.
+    pub fn spacing(self) -> f64 {
+        self.size() / QUADS as f64
+    }
+
+    /// World (x, z) of its first sample.
+    pub fn origin(self) -> [f64; 2] {
+        let s = self.size();
+        [f64::from(self.ix) * s, f64::from(self.iz) * s]
+    }
+
+    /// Child `q` (bit 0: +x half, bit 1: +z half), one level finer.
+    fn child(self, q: u8) -> Self {
+        Self {
+            level: self.level - 1,
+            ix: self.ix * 2 + i32::from(q & 1),
+            iz: self.iz * 2 + i32::from(q >> 1),
+        }
+    }
+
+    /// The least 2D distance from `eye` (x, z) to the node's square.
+    fn distance(self, eye: [f64; 2]) -> f64 {
+        let [x0, z0] = self.origin();
+        let s = self.size();
+        let dx = (x0 - eye[0]).max(eye[0] - x0 - s).max(0.0);
+        let dz = (z0 - eye[1]).max(eye[1] - z0 - s).max(0.0);
+        (dx * dx + dz * dz).sqrt()
+    }
+}
+
+/// A level's node side in metres.
+pub fn node_size(level: u8) -> f64 {
+    BASE_NODE * f64::from(1u32 << level)
+}
+
+/// How far from the eye level `level` is drawn.
+pub fn range(level: u8) -> f64 {
+    RANGE * node_size(level)
+}
+
+/// Where level `level` starts and finishes morphing toward the next
+/// coarser level (2D distance from the eye). The top level never morphs.
+pub fn morph_range(level: u8) -> (f64, f64) {
+    if level >= TOP_LEVEL {
+        (1e30, 2e30)
+    } else {
+        (MORPH_START * node_size(level), range(level))
+    }
+}
+
+/// The top-level nodes covering the world.
+pub fn roots(bounds: ([f64; 2], [f64; 2])) -> Vec<NodeKey> {
+    let s = node_size(TOP_LEVEL);
+    let lo = |v: f64| (v / s).floor() as i32;
+    let hi = |v: f64| (v / s).ceil() as i32;
+    let (min, max) = bounds;
+    let mut out = Vec::new();
+    for iz in lo(min[1])..hi(max[1]).max(lo(min[1]) + 1) {
+        for ix in lo(min[0])..hi(max[0]).max(lo(min[0]) + 1) {
+            out.push(NodeKey {
+                level: TOP_LEVEL,
+                ix,
+                iz,
+            });
+        }
+    }
+    out
+}
+
+/// The nodes drawn from `eye` (x, z), each with the quadrants it draws
+/// (bit `q` for child `q`'s quarter), out to `view` metres: the classic
+/// CDLOD selection by 2D distance.
+pub fn select(eye: [f64; 2], roots: &[NodeKey], view: f64) -> Vec<(NodeKey, u8)> {
+    let mut out = Vec::new();
+    for &root in roots {
+        visit(root, eye, view, &mut out);
+    }
+    out
+}
+
+/// Selects `key` or its children; false when `key` is out of its level's
+/// range, so its parent draws that quarter itself.
+fn visit(key: NodeKey, eye: [f64; 2], view: f64, out: &mut Vec<(NodeKey, u8)>) -> bool {
+    let d = key.distance(eye);
+    if d > view {
+        // Past the view distance: covered, with nothing drawn.
+        return true;
+    }
+    if key.level < TOP_LEVEL && d > range(key.level) {
+        return false;
+    }
+    if key.level == 0 || d > range(key.level - 1) {
+        out.push((key, 0b1111));
+        return true;
+    }
+    let mut mask = 0;
+    for q in 0..4 {
+        if !visit(key.child(q), eye, view, out) {
+            mask |= 1 << q;
+        }
+    }
+    if mask != 0 {
+        out.push((key, mask));
+    }
+    true
+}
+
+// Matches `TerrainVertexIn` in shaders/terrain.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct TerrainVertex {
+    /// x and z from the patch's origin; y the world height.
+    pub pos: [f32; 3],
+    /// The height when fully morphed to the coarser level.
+    pub target: f32,
+    /// xyz the normal; w the macro variation, -1 to 1.
+    pub normal: [i16; 4],
+    /// The normal (and macro variation) fully morphed.
+    pub normal_target: [i16; 4],
+    /// The ten material weights, 0 to 255, then two unused.
+    pub weights: [u8; 12],
+    /// The weights fully morphed.
+    pub weights_target: [u8; 12],
+}
+
+/// `TerrainVertex`'s attributes, at offsets 0, 12, 16, 24, 32, 36, 40, 44,
+/// 48 and 52 bytes.
+pub(crate) const TERRAIN_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32, 2 => Snorm16x4, 3 => Snorm16x4, 4 => Unorm8x4,
+    5 => Unorm8x4, 6 => Unorm8x4, 7 => Unorm8x4, 8 => Unorm8x4, 9 => Unorm8x4
+];
+
+// Matches `WaterVertexIn` in shaders/terrain.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct WaterVertex {
+    /// x and z from the patch's origin; y the water's height.
+    pub pos: [f32; 3],
+    /// Water depth over the ground there (m).
+    pub depth: f32,
+}
+
+/// `WaterVertex`'s attributes.
+pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32];
+
+/// A patch's meshes, built on the CPU.
+pub(crate) struct PatchMesh {
+    pub vertices: Vec<TerrainVertex>,
+    /// Lowest and highest vertex, skirts included.
+    pub min_h: f32,
+    pub max_h: f32,
+    pub water: Vec<WaterVertex>,
+    pub water_indices: Vec<u32>,
+}
+
+fn snorm(v: f32) -> i16 {
+    // In range by the clamp.
+    (v.clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+
+fn pack_normal(n: [f32; 3], extra: f32) -> [i16; 4] {
+    [snorm(n[0]), snorm(n[1]), snorm(n[2]), snorm(extra)]
+}
+
+fn pack_weights(w: &[u8; TERRAIN_MATERIALS]) -> [u8; 12] {
+    let mut out = [0; 12];
+    out[..TERRAIN_MATERIALS].copy_from_slice(w);
+    out
+}
+
+/// A lattice value in -1 to 1.
+fn lattice(ix: i64, iz: i64, seed: u64) -> f64 {
+    let mut h = (ix as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ (iz as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f)
+        ^ seed.wrapping_mul(0x1656_67b1_9e37_79f9);
+    h ^= h >> 31;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 29;
+    (h >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+}
+
+/// Smooth value noise of wavelength `wl` metres, -1 to 1.
+fn value_noise(x: f64, z: f64, wl: f64, seed: u64) -> f64 {
+    let (fx, fz) = (x / wl, z / wl);
+    let (x0, z0) = (fx.floor(), fz.floor());
+    let s = |t: f64| t * t * (3.0 - 2.0 * t);
+    let (tx, tz) = (s(fx - x0), s(fz - z0));
+    let (ix, iz) = (x0 as i64, z0 as i64);
+    let a = lattice(ix, iz, seed) + (lattice(ix + 1, iz, seed) - lattice(ix, iz, seed)) * tx;
+    let b = lattice(ix, iz + 1, seed)
+        + (lattice(ix + 1, iz + 1, seed) - lattice(ix, iz + 1, seed)) * tx;
+    a + (b - a) * tz
+}
+
+/// The macro variation at a world point for samples `spacing` apart: two
+/// octaves of value noise (160 m and 37 m), each fading out where the
+/// samples are too sparse to carry it, so far levels don't alias.
+pub(crate) fn macro_variation(x: f64, z: f64, spacing: f64) -> f32 {
+    let mut v = 0.0;
+    for (wl, amp, seed) in [(160.0, 0.6, 1), (37.0, 0.4, 2)] {
+        let keep = ((wl / spacing - 4.0) / 4.0).clamp(0.0, 1.0);
+        if keep > 0.0 {
+            v += amp * keep * value_noise(x, z, wl, seed);
+        }
+    }
+    v as f32
+}
+
+/// The coarse-level vertices a fine vertex at (`i`, `j`) morphs between:
+/// itself at even positions, the ends of its coarse edge on odd ones, and
+/// the ends of the coarse quad's (0,0)-(1,1) diagonal at its centre (every
+/// quad splits on that diagonal), so a fully morphed patch lies exactly on
+/// the coarse level's triangles.
+fn morph_ends(i: usize, j: usize) -> ((usize, usize), (usize, usize)) {
+    match (i % 2, j % 2) {
+        (0, 0) => ((i, j), (i, j)),
+        (1, 0) => ((i - 1, j), (i + 1, j)),
+        (0, _) => ((i, j - 1), (i, j + 1)),
+        _ => ((i - 1, j - 1), (i + 1, j + 1)),
+    }
+}
+
+/// A skirt's depth below its edge at `spacing`: deeper than any rounding
+/// gap between neighbours.
+fn skirt_depth(spacing: f64) -> f32 {
+    (2.0 * spacing + 1.0) as f32
+}
+
+/// The grid vertices along quadrant `q`'s edge `e` (0: -z, 1: +z, 2: -x,
+/// 3: +x), in order.
+fn quadrant_edge(q: usize, e: usize) -> [usize; QUADS / 2 + 1] {
+    let h = QUADS / 2;
+    let (i0, j0) = ((q & 1) * h, (q >> 1) * h);
+    std::array::from_fn(|k| match e {
+        0 => j0 * SIDE + i0 + k,
+        1 => (j0 + h) * SIDE + i0 + k,
+        2 => (j0 + k) * SIDE + i0,
+        _ => (j0 + k) * SIDE + i0 + h,
+    })
+}
+
+/// Builds node `key`'s patch from `field`.
+pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
+    let s = key.spacing();
+    let origin = key.origin();
+    let fine = field.sample(origin, s, SIDE);
+    let half = QUADS / 2 + 1;
+    let coarse = field.sample(origin, 2.0 * s, half);
+    let mut vertices = Vec::with_capacity(PATCH_VERTICES);
+    let (mut min_h, mut max_h) = (f32::MAX, f32::MIN);
+    for j in 0..SIDE {
+        for i in 0..SIDE {
+            let k = j * SIDE + i;
+            let h = fine.heights[k];
+            let (a, b) = morph_ends(i, j);
+            let (fa, fb) = (a.1 * SIDE + a.0, b.1 * SIDE + b.0);
+            let target = 0.5 * (fine.heights[fa] + fine.heights[fb]);
+            let (ca, cb) = (a.1 / 2 * half + a.0 / 2, b.1 / 2 * half + b.0 / 2);
+            let (na, nb) = (coarse.normals[ca], coarse.normals[cb]);
+            let sum = [na[0] + nb[0], na[1] + nb[1], na[2] + nb[2]];
+            let len = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2])
+                .sqrt()
+                .max(1e-6);
+            let nt = sum.map(|c| c / len);
+            let mut wt = [0u8; TERRAIN_MATERIALS];
+            for (m, w) in wt.iter_mut().enumerate() {
+                let total = u16::from(coarse.weights[ca][m]) + u16::from(coarse.weights[cb][m]);
+                *w = u8::try_from(total.div_ceil(2)).expect("the mean of two bytes is a byte");
+            }
+            let x = origin[0] + i as f64 * s;
+            let z = origin[1] + j as f64 * s;
+            let variation = macro_variation(x, z, s);
+            // The coarse level's variation, along its edge like the height.
+            let coarse_at = |(ci, cj): (usize, usize)| {
+                macro_variation(
+                    origin[0] + ci as f64 * s,
+                    origin[1] + cj as f64 * s,
+                    2.0 * s,
+                )
+            };
+            let variation_target = 0.5 * (coarse_at(a) + coarse_at(b));
+            vertices.push(TerrainVertex {
+                pos: [(i as f64 * s) as f32, h, (j as f64 * s) as f32],
+                target,
+                normal: pack_normal(fine.normals[k], variation),
+                normal_target: pack_normal(nt, variation_target),
+                weights: pack_weights(&fine.weights[k]),
+                weights_target: pack_weights(&wt),
+            });
+            min_h = min_h.min(h.min(target));
+            max_h = max_h.max(h.max(target));
+        }
+    }
+    let depth = skirt_depth(s);
+    for q in 0..4 {
+        for e in 0..4 {
+            for g in quadrant_edge(q, e) {
+                let mut v = vertices[g];
+                v.pos[1] -= depth;
+                v.target -= depth;
+                vertices.push(v);
+            }
+        }
+    }
+    min_h -= depth;
+
+    let mut water = Vec::new();
+    let mut water_indices = Vec::new();
+    for j in 0..QUADS {
+        for i in 0..QUADS {
+            let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+            let levels = corners.map(|(ci, cj)| fine.water[cj * SIDE + ci]);
+            let wet: Vec<f32> = levels.iter().copied().filter(|l| !l.is_nan()).collect();
+            if wet.is_empty() {
+                continue;
+            }
+            let mean = wet.iter().sum::<f32>() / wet.len() as f32;
+            let base = u32::try_from(water.len()).expect("a patch's water fits in u32");
+            for ((ci, cj), level) in corners.into_iter().zip(levels) {
+                let level = if level.is_nan() { mean } else { level };
+                water.push(WaterVertex {
+                    pos: [(ci as f64 * s) as f32, level, (cj as f64 * s) as f32],
+                    depth: (level - fine.heights[cj * SIDE + ci]).max(0.0),
+                });
+                max_h = max_h.max(level);
+            }
+            // Corners a, b, c, d = (i,j), (i+1,j), (i+1,j+1), (i,j+1):
+            // the (0,0)-(1,1) diagonal, wound counter-clockwise from above.
+            water_indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+        }
+    }
+    PatchMesh {
+        vertices,
+        min_h,
+        max_h,
+        water,
+        water_indices,
+    }
+}
+
+/// The shared patch index list: four quadrants of [`QUADRANT_INDICES`]
+/// each (child 0's quarter first), each its quads then skirts along its four
+/// edges wound both ways.
+pub(crate) fn patch_indices() -> Vec<u32> {
+    let h = QUADS / 2;
+    let idx = |k: usize| u32::try_from(k).expect("a patch's vertices fit in u32");
+    let mut out = Vec::with_capacity(4 * QUADRANT_INDICES as usize);
+    for q in 0..4 {
+        let (i0, j0) = ((q & 1) * h, (q >> 1) * h);
+        for j in j0..j0 + h {
+            for i in i0..i0 + h {
+                let a = j * SIDE + i;
+                let (b, c, d) = (a + 1, a + SIDE + 1, a + SIDE);
+                // Counter-clockwise seen from +y, split on a-c.
+                out.extend([a, c, b, a, d, c].map(idx));
+            }
+        }
+        for e in 0..4 {
+            let edge = quadrant_edge(q, e);
+            let skirt = SIDE * SIDE + (q * 4 + e) * (h + 1);
+            for k in 0..h {
+                let (a, b) = (edge[k], edge[k + 1]);
+                let (sa, sb) = (skirt + k, skirt + k + 1);
+                out.extend([a, b, sb, a, sb, sa, a, sb, b, a, sa, sb].map(idx));
+            }
+        }
+    }
+    out
+}
+
+/// The index ranges drawing the quadrants in `mask`, adjacent ones joined.
+pub(crate) fn quadrant_ranges(mask: u8) -> Vec<std::ops::Range<u32>> {
+    let mut out: Vec<std::ops::Range<u32>> = Vec::new();
+    for q in 0..4u32 {
+        if mask & (1 << q) == 0 {
+            continue;
+        }
+        let r = q * QUADRANT_INDICES..(q + 1) * QUADRANT_INDICES;
+        match out.last_mut() {
+            Some(last) if last.end == r.start => last.end = r.end,
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// The sea apron: a ring of four quads at `level` from the square `inner`
+/// (min, max over x and z) out to [`APRON`] metres, with world origin
+/// positions.
+fn apron(inner: ([f64; 2], [f64; 2]), level: f64) -> (Vec<WaterVertex>, Vec<u32>) {
+    let (lo, hi) = inner;
+    let v = |x: f64, z: f64| WaterVertex {
+        pos: [x as f32, level as f32, z as f32],
+        depth: APRON_DEPTH,
+    };
+    let (a, b) = (-APRON, APRON);
+    let vertices = vec![
+        v(lo[0], lo[1]),
+        v(hi[0], lo[1]),
+        v(hi[0], hi[1]),
+        v(lo[0], hi[1]),
+        v(a, a),
+        v(b, a),
+        v(b, b),
+        v(a, b),
+    ];
+    // Each side: inner edge (p, q), outer edge (P, Q), counter-clockwise from above.
+    let mut indices = Vec::new();
+    for s in 0..4u32 {
+        let (p, q) = (s, (s + 1) % 4);
+        let (pp, qq) = (p + 4, q + 4);
+        indices.extend([p, qq, pp, p, q, qq]);
+    }
+    (vertices, indices)
+}
+
+/// A patch on the GPU.
+pub(crate) struct GpuPatch {
+    pub vertices: wgpu::Buffer,
+    /// Water vertices, indices and index count, if any sample is wet.
+    pub water: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    /// Bounding sphere, world.
+    pub center: DVec3,
+    pub radius: f64,
+    /// The frame it was last used in.
+    last_used: u64,
+}
+
+/// What the renderer keeps for terrain.
+pub(crate) struct TerrainState {
+    pub terrain: Terrain,
+    /// Each material's map set layer, as floats for the shader.
+    pub layers: [f32; TERRAIN_MATERIALS],
+    roots: Vec<NodeKey>,
+    pub patches: BTreeMap<NodeKey, GpuPatch>,
+    pub indices: wgpu::Buffer,
+    /// The sea apron's vertices, indices and index count.
+    pub apron: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    frame: u64,
+}
+
+/// One frame's terrain: what the world pass and the cascades draw.
+#[derive(Default)]
+pub(crate) struct TerrainFrame {
+    /// Drawn nodes and their quadrants, frustum-culled.
+    pub view: Vec<(NodeKey, u8)>,
+    /// Each cascade's casters, all at the cascade's level.
+    pub casts: Vec<Vec<NodeKey>>,
+    /// Nodes selected before culling, for the stats.
+    pub selected: usize,
+}
+
+/// The patch level each cascade's terrain casters are drawn at, by
+/// cascade: fixed per cascade so cached cascades never depend on the eye.
+pub(crate) const CAST_LEVELS: [u8; crate::sun::CASCADES] = [0, 0, 1, 2];
+
+/// Builds `keys`' patches on up to the machine's threads; results are in
+/// input order and don't depend on the thread count.
+fn build_all(field: &dyn TerrainField, keys: &[NodeKey]) -> Vec<PatchMesh> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .clamp(1, 16);
+    let per = keys.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = keys
+            .chunks(per)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|&k| build_patch(field, k))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("patch builders don't panic"))
+            .collect()
+    })
+}
+
+impl TerrainState {
+    /// Terrain for `device`, its materials at map set `layers`.
+    pub fn new(device: &wgpu::Device, terrain: Terrain, layers: [f32; TERRAIN_MATERIALS]) -> Self {
+        let bounds = terrain.field.bounds();
+        let roots = roots(bounds);
+        let indices = crate::renderer::buffer_init(
+            device,
+            "terrain indices",
+            bytemuck::cast_slice(&patch_indices()),
+            wgpu::BufferUsages::INDEX,
+        );
+        let s = node_size(TOP_LEVEL);
+        let covered = roots
+            .iter()
+            .fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), k| {
+                let o = k.origin();
+                (
+                    [lo[0].min(o[0]), lo[1].min(o[1])],
+                    [hi[0].max(o[0] + s), hi[1].max(o[1] + s)],
+                )
+            });
+        let apron = terrain.field.sea_level().map(|level| {
+            let (v, i) = apron(covered, level);
+            (
+                crate::renderer::buffer_init(
+                    device,
+                    "sea apron",
+                    bytemuck::cast_slice(&v),
+                    wgpu::BufferUsages::VERTEX,
+                ),
+                crate::renderer::buffer_init(
+                    device,
+                    "sea apron indices",
+                    bytemuck::cast_slice(&i),
+                    wgpu::BufferUsages::INDEX,
+                ),
+                u32::try_from(i.len()).expect("a few indices"),
+            )
+        });
+        Self {
+            terrain,
+            layers,
+            roots,
+            patches: BTreeMap::new(),
+            indices,
+            apron,
+            frame: 0,
+        }
+    }
+
+    /// Builds and uploads the patches in `keys` not yet cached, and marks
+    /// every one used this frame.
+    fn ensure(&mut self, device: &wgpu::Device, keys: &[NodeKey]) {
+        let missing: Vec<NodeKey> = keys
+            .iter()
+            .copied()
+            .filter(|k| !self.patches.contains_key(k))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let meshes = build_all(self.terrain.field.as_ref(), &missing);
+        for (key, mesh) in missing.into_iter().zip(meshes) {
+            let [x0, z0] = key.origin();
+            let half = key.size() / 2.0;
+            let mid = 0.5 * (f64::from(mesh.min_h) + f64::from(mesh.max_h));
+            let dy = 0.5 * (f64::from(mesh.max_h) - f64::from(mesh.min_h));
+            let vertices = crate::renderer::buffer_init(
+                device,
+                "terrain patch",
+                bytemuck::cast_slice(&mesh.vertices),
+                wgpu::BufferUsages::VERTEX,
+            );
+            let water = (!mesh.water.is_empty()).then(|| {
+                (
+                    crate::renderer::buffer_init(
+                        device,
+                        "water",
+                        bytemuck::cast_slice(&mesh.water),
+                        wgpu::BufferUsages::VERTEX,
+                    ),
+                    crate::renderer::buffer_init(
+                        device,
+                        "water indices",
+                        bytemuck::cast_slice(&mesh.water_indices),
+                        wgpu::BufferUsages::INDEX,
+                    ),
+                    u32::try_from(mesh.water_indices.len()).expect("a patch's water fits in u32"),
+                )
+            });
+            self.patches.insert(
+                key,
+                GpuPatch {
+                    vertices,
+                    water,
+                    center: DVec3::new(x0 + half, mid, z0 + half),
+                    radius: (2.0 * half * half + dy * dy).sqrt(),
+                    last_used: self.frame,
+                },
+            );
+        }
+        for k in keys {
+            if let Some(p) = self.patches.get_mut(k) {
+                p.last_used = self.frame;
+            }
+        }
+    }
+
+    /// The nodes at `level` whose patches can cast into `cascade`, found
+    /// coarse to fine: a node is kept while its patch's bounds (widened by
+    /// what finer samples could add) reach the cascade.
+    fn cascade_nodes(
+        &mut self,
+        device: &wgpu::Device,
+        basis: &Basis,
+        cascade: &Cascade,
+        level: u8,
+    ) -> Vec<NodeKey> {
+        let mut current = self.roots.clone();
+        loop {
+            self.ensure(device, &current);
+            let lvl = current.first().map_or(level, |k| k.level);
+            let keep: Vec<NodeKey> = current
+                .into_iter()
+                .filter(|k| {
+                    let p = &self.patches[k];
+                    let margin = if k.level > level {
+                        2.0 * k.spacing() + 2.0
+                    } else {
+                        0.0
+                    };
+                    cascade.reaches(basis, p.center, p.radius + margin)
+                })
+                .collect();
+            if lvl <= level || keep.is_empty() {
+                return keep;
+            }
+            current = keep
+                .iter()
+                .flat_map(|k| (0..4).map(move |q| k.child(q)))
+                .collect();
+        }
+    }
+
+    /// Selects and builds this frame's patches about `eye`: the view's,
+    /// culled to `clip_from_rel`'s frustum, and each cascade's casters.
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        eye: DVec3,
+        clip_from_rel: Mat4,
+        cascades: &[(Basis, Cascade)],
+    ) -> TerrainFrame {
+        self.frame += 1;
+        let selected = select([eye.x, eye.z], &self.roots, self.terrain.view_distance);
+        let keys: Vec<NodeKey> = selected.iter().map(|(k, _)| *k).collect();
+        self.ensure(device, &keys);
+        let planes = frustum_planes(clip_from_rel);
+        let view: Vec<(NodeKey, u8)> = selected
+            .iter()
+            .copied()
+            .filter(|(k, _)| {
+                let p = &self.patches[k];
+                sphere_visible(&planes, (p.center - eye).as_vec3().extend(p.radius as f32))
+            })
+            .collect();
+        let casts = cascades
+            .iter()
+            .zip(CAST_LEVELS)
+            .map(|((basis, cascade), level)| self.cascade_nodes(device, basis, cascade, level))
+            .collect();
+        // Keep a minute's worth of unused patches for when the eye comes back.
+        let frame = self.frame;
+        self.patches.retain(|_, p| p.last_used + 3600 >= frame);
+        TerrainFrame {
+            view,
+            casts,
+            selected: selected.len(),
+        }
+    }
+
+    /// The instance a patch of `key` is drawn with about `eye`: its origin
+    /// relative to the eye, and its level's morph range; `consts` is the
+    /// index of the frame's terrain constants record.
+    pub fn instance(key: NodeKey, eye: DVec3, consts: u32) -> ([[f32; 4]; 4], [u32; 4]) {
+        let [x, z] = key.origin();
+        let t = (DVec3::new(x, 0.0, z) - eye).as_vec3();
+        let (start, end) = morph_range(key.level);
+        (
+            Mat4::from_translation(t).to_cols_array_2d(),
+            [
+                FLAG_STATIC,
+                (start as f32).to_bits(),
+                (end as f32).to_bits(),
+                consts,
+            ],
+        )
+    }
+
+    /// The terrain constants record: each material's layer, read by the
+    /// terrain shader through the instance array.
+    pub fn constants(&self) -> ([[f32; 4]; 4], [u32; 4]) {
+        let l = self.layers;
+        (
+            [
+                [l[0], l[1], l[2], l[3]],
+                [l[4], l[5], l[6], l[7]],
+                [l[8], l[9], 0.0, 0.0],
+                [0.0; 4],
+            ],
+            [0; 4],
+        )
+    }
+
+    /// The apron's instance about `eye`.
+    pub fn apron_instance(eye: DVec3, consts: u32) -> ([[f32; 4]; 4], [u32; 4]) {
+        (
+            Mat4::from_translation((-eye).as_vec3()).to_cols_array_2d(),
+            [FLAG_STATIC, 0, 0, consts],
+        )
+    }
+}
+
+/// The four side planes of a frustum (near and far are open: reverse Z to
+/// infinity), from its clip matrix.
+fn frustum_planes(clip: Mat4) -> [Vec4; 4] {
+    let r = |i: usize| clip.row(i);
+    [r(3) + r(0), r(3) - r(0), r(3) + r(1), r(3) - r(1)]
+}
+
+/// Whether a sphere (xyz centre, w radius) can be inside the frustum.
+fn sphere_visible(planes: &[Vec4; 4], s: Vec4) -> bool {
+    planes
+        .iter()
+        .all(|p| p.truncate().dot(s.truncate()) + p.w >= -s.w * p.truncate().length())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxel_core::glam::Vec3;
+    use oxel_core::libm;
+
+    /// A smooth analytic field: hills, a slope, and water below 3 m.
+    struct Hills;
+
+    fn height(x: f64, z: f64) -> f64 {
+        40.0 * libm::sin(x / 97.0) * libm::cos(z / 131.0) + 0.05 * x + 7.0 * libm::sin(z / 13.0)
+    }
+
+    impl TerrainField for Hills {
+        fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+            ([-2048.0, -2048.0], [2048.0, 2048.0])
+        }
+        fn sea_level(&self) -> Option<f64> {
+            Some(3.0)
+        }
+        fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+            let n = side * side;
+            let mut out = TerrainSamples {
+                side,
+                heights: Vec::with_capacity(n),
+                normals: Vec::with_capacity(n),
+                weights: Vec::with_capacity(n),
+                water: Vec::with_capacity(n),
+            };
+            for j in 0..side {
+                for i in 0..side {
+                    let x = origin[0] + i as f64 * spacing;
+                    let z = origin[1] + j as f64 * spacing;
+                    let h = height(x, z);
+                    out.heights.push(h as f32);
+                    out.normals.push([0.0, 1.0, 0.0]);
+                    let mut w = [0u8; TERRAIN_MATERIALS];
+                    w[0] = 255;
+                    out.weights.push(w);
+                    out.water.push(if h < 3.0 { 3.0 } else { f32::NAN });
+                }
+            }
+            out
+        }
+    }
+
+    /// The morphed height of a patch's grid vertex, as the vertex shader
+    /// computes it.
+    fn morph_k(key: NodeKey, v: &TerrainVertex, eye: [f64; 2]) -> f64 {
+        let [x0, z0] = key.origin();
+        let x = x0 + f64::from(v.pos[0]);
+        let z = z0 + f64::from(v.pos[2]);
+        let (dx, dz) = (x - eye[0], z - eye[1]);
+        let d = (dx * dx + dz * dz).sqrt();
+        let (start, end) = morph_range(key.level);
+        ((d - start) / (end - start)).clamp(0.0, 1.0)
+    }
+
+    fn morphed(key: NodeKey, v: &TerrainVertex, eye: [f64; 2]) -> f64 {
+        let k = morph_k(key, v, eye);
+        f64::from(v.pos[1]) + (f64::from(v.target) - f64::from(v.pos[1])) * k
+    }
+
+    /// The morphed macro variation, as the vertex shader mixes it.
+    fn morphed_variation(key: NodeKey, v: &TerrainVertex, eye: [f64; 2]) -> f64 {
+        let k = morph_k(key, v, eye);
+        let (a, b) = (f64::from(v.normal[3]), f64::from(v.normal_target[3]));
+        (a + (b - a) * k) / 32767.0
+    }
+
+    /// Drawn quarter squares: (level, x0, z0, side, node, quadrant).
+    fn quarters(sel: &[(NodeKey, u8)]) -> Vec<(NodeKey, u8, [f64; 2], f64)> {
+        let mut out = Vec::new();
+        for &(k, mask) in sel {
+            let [x0, z0] = k.origin();
+            let h = k.size() / 2.0;
+            for q in 0..4u8 {
+                if mask & (1 << q) != 0 {
+                    let o = [x0 + f64::from(q & 1) * h, z0 + f64::from(q >> 1) * h];
+                    out.push((k, q, o, h));
+                }
+            }
+        }
+        out
+    }
+
+    /// Checks every point where two drawn quarters of different levels meet:
+    /// the fine side's morphed edge vertices must lie on the coarse side's
+    /// edge (linear between its vertices). Returns the largest gap (m) and
+    /// how many edge vertices were checked.
+    fn border_gap(
+        sel: &[(NodeKey, u8)],
+        eye: [f64; 2],
+        meshes: &BTreeMap<NodeKey, PatchMesh>,
+    ) -> (f64, usize) {
+        border_gap_of(sel, eye, meshes, morphed)
+    }
+
+    /// [`border_gap`] for any morphed vertex quantity `value`.
+    fn border_gap_of(
+        sel: &[(NodeKey, u8)],
+        eye: [f64; 2],
+        meshes: &BTreeMap<NodeKey, PatchMesh>,
+        value: fn(NodeKey, &TerrainVertex, [f64; 2]) -> f64,
+    ) -> (f64, usize) {
+        let quarters = quarters(sel);
+        // The morphed value of a quarter's patch along its edge.
+        let edge_height = |k: NodeKey, x: f64, z: f64| -> Option<f64> {
+            let [x0, z0] = k.origin();
+            let s = k.spacing();
+            let (fi, fj) = ((x - x0) / s, (z - z0) / s);
+            let m = &meshes[&k];
+            let at = |i: usize, j: usize| value(k, &m.vertices[j * SIDE + i], eye);
+            let (i0, j0) = (fi.floor() as usize, fj.floor() as usize);
+            let (ti, tj) = (fi - fi.floor(), fj - fj.floor());
+            if tj.abs() < 1e-9 {
+                let i1 = (i0 + 1).min(QUADS);
+                Some(at(i0, j0) + (at(i1, j0) - at(i0, j0)) * ti)
+            } else if ti.abs() < 1e-9 {
+                let j1 = (j0 + 1).min(QUADS);
+                Some(at(i0, j0) + (at(i0, j1) - at(i0, j0)) * tj)
+            } else {
+                None
+            }
+        };
+        let (mut worst, mut checked) = (0.0f64, 0);
+        for &(fk, _, fo, fh) in &quarters {
+            for &(ck, _, co, ch) in &quarters {
+                if ck.level <= fk.level {
+                    continue;
+                }
+                // Shared edge segments: fine quarter's four sides on the
+                // coarse quarter's boundary.
+                let s = fk.spacing();
+                let steps = (fh / s).round() as usize;
+                for side in 0..4 {
+                    for t in 0..=steps {
+                        let u = t as f64 * s;
+                        let (x, z) = match side {
+                            0 => (fo[0] + u, fo[1]),
+                            1 => (fo[0] + u, fo[1] + fh),
+                            2 => (fo[0], fo[1] + u),
+                            _ => (fo[0] + fh, fo[1] + u),
+                        };
+                        let inside = |o: [f64; 2], h: f64| {
+                            x >= o[0] - 1e-9
+                                && x <= o[0] + h + 1e-9
+                                && z >= o[1] - 1e-9
+                                && z <= o[1] + h + 1e-9
+                        };
+                        let on_coarse_edge = inside(co, ch)
+                            && ((x - co[0]).abs() < 1e-9
+                                || (x - co[0] - ch).abs() < 1e-9
+                                || (z - co[1]).abs() < 1e-9
+                                || (z - co[1] - ch).abs() < 1e-9);
+                        if !on_coarse_edge {
+                            continue;
+                        }
+                        let (Some(a), Some(b)) = (edge_height(fk, x, z), edge_height(ck, x, z))
+                        else {
+                            continue;
+                        };
+                        worst = worst.max((a - b).abs());
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        (worst, checked)
+    }
+
+    fn eyes() -> [[f64; 2]; 4] {
+        [
+            [0.0, 0.0],
+            [113.7, -41.2],
+            [-900.3, 511.9],
+            [1500.0, 1499.0],
+        ]
+    }
+
+    #[test]
+    fn levels_meet_without_cracks() {
+        let roots = roots(Hills.bounds());
+        for eye in eyes() {
+            let sel = select(eye, &roots, 1e9);
+            let mut meshes = BTreeMap::new();
+            for &(k, _) in &sel {
+                meshes.insert(k, build_patch(&Hills, k));
+            }
+            let (gap, checked) = border_gap(&sel, eye, &meshes);
+            assert!(checked > 100, "eye {eye:?}: only {checked} border vertices");
+            assert!(gap < 1e-3, "eye {eye:?}: levels part by {gap} m");
+        }
+    }
+
+    /// The macro variation tint meets across level borders too, so no tint
+    /// ring pops as nodes change level. It fades octaves by spacing, so a
+    /// target left at the fine spacing (the old code) parts by up to 0.3.
+    #[test]
+    fn macro_variation_meets_across_levels() {
+        let roots = roots(Hills.bounds());
+        for eye in eyes() {
+            let sel = select(eye, &roots, 1e9);
+            let mut meshes = BTreeMap::new();
+            for &(k, _) in &sel {
+                meshes.insert(k, build_patch(&Hills, k));
+            }
+            let (gap, checked) = border_gap_of(&sel, eye, &meshes, morphed_variation);
+            assert!(checked > 100, "eye {eye:?}: only {checked} border vertices");
+            // Two snorm roundings.
+            assert!(gap < 1e-4, "eye {eye:?}: variation parts by {gap}");
+            let mut unmorphed = meshes;
+            for m in unmorphed.values_mut() {
+                for v in &mut m.vertices {
+                    v.normal_target[3] = v.normal[3];
+                }
+            }
+            let (old, _) = border_gap_of(&sel, eye, &unmorphed, morphed_variation);
+            assert!(
+                old > 0.01,
+                "eye {eye:?}: the check misses an unmorphed tint: {old}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_crack_check_catches_an_unmorphed_border() {
+        // With morphing off (k = 0 everywhere), fine edge vertices sit on
+        // their own samples, off the coarse edge: the check must see it.
+        let roots = roots(Hills.bounds());
+        let eye = eyes()[1];
+        let sel = select(eye, &roots, 1e9);
+        let mut meshes = BTreeMap::new();
+        for &(k, _) in &sel {
+            let mut m = build_patch(&Hills, k);
+            for v in &mut m.vertices {
+                v.target = v.pos[1];
+            }
+            meshes.insert(k, m);
+        }
+        let (gap, _) = border_gap(&sel, eye, &meshes);
+        assert!(gap > 0.05, "an unmorphed border went unnoticed: {gap}");
+    }
+
+    #[test]
+    fn selection_covers_the_world_once_and_steps_one_level() {
+        let roots = roots(Hills.bounds());
+        for eye in eyes() {
+            let sel = select(eye, &roots, 1e9);
+            let q = quarters(&sel);
+            // Area: the roots' squares exactly.
+            let area: f64 = q.iter().map(|(_, _, _, h)| h * h).sum();
+            let want = roots.len() as f64 * node_size(TOP_LEVEL) * node_size(TOP_LEVEL);
+            assert!(
+                (area - want).abs() < 1e-6,
+                "eye {eye:?}: area {area} of {want}"
+            );
+            // Neighbouring quarters differ by at most one level.
+            for a in &q {
+                for b in &q {
+                    let touch = a.2[0] <= b.2[0] + b.3
+                        && b.2[0] <= a.2[0] + a.3
+                        && a.2[1] <= b.2[1] + b.3
+                        && b.2[1] <= a.2[1] + a.3;
+                    if touch {
+                        assert!(
+                            a.0.level.abs_diff(b.0.level) <= 1,
+                            "eye {eye:?}: {a:?} beside {b:?}"
+                        );
+                    }
+                }
+            }
+            // The eye is at full detail.
+            assert!(q.iter().any(|(k, _, o, h)| k.level == 0
+                && eye[0] >= o[0]
+                && eye[0] <= o[0] + h
+                && eye[1] >= o[1]
+                && eye[1] <= o[1] + h));
+        }
+    }
+
+    #[test]
+    fn selection_ignores_the_view_direction_and_tracks_the_view_distance() {
+        let roots = roots(Hills.bounds());
+        let near = select([10.0, 10.0], &roots, 500.0);
+        let far = select([10.0, 10.0], &roots, 1e9);
+        assert!(near.len() < far.len());
+        assert!(near.iter().all(|(k, _)| k.distance([10.0, 10.0]) <= 500.0));
+    }
+
+    #[test]
+    fn index_ranges_join_adjacent_quadrants() {
+        let q = QUADRANT_INDICES;
+        assert_eq!(quadrant_ranges(0b1111), vec![0..4 * q]);
+        assert_eq!(quadrant_ranges(0b1011), vec![0..2 * q, 3 * q..4 * q]);
+        assert_eq!(quadrant_ranges(0b0100), vec![2 * q..3 * q]);
+        let indices = patch_indices();
+        assert_eq!(indices.len(), 4 * q as usize);
+        assert!(indices.iter().all(|&i| (i as usize) < PATCH_VERTICES));
+    }
+
+    #[test]
+    fn water_and_apron_face_up() {
+        let up = |v: &[WaterVertex], i: &[u32]| {
+            i.chunks(3).all(|t| {
+                let p = |k: usize| Vec3::from_array(v[t[k] as usize].pos);
+                (p(1) - p(0)).cross(p(2) - p(0)).y > 0.0
+            })
+        };
+        let (v, i) = apron(([-2048.0, -2048.0], [2048.0, 2048.0]), 0.0);
+        assert_eq!(i.len(), 24);
+        assert!(up(&v, &i), "the apron faces down and is culled");
+        let m = build_patch(
+            &Hills,
+            NodeKey {
+                level: 0,
+                ix: -40,
+                iz: 3,
+            },
+        );
+        assert!(!m.water.is_empty());
+        assert!(up(&m.water, &m.water_indices));
+    }
+
+    #[test]
+    fn water_covers_wet_quads_at_the_level() {
+        let key = NodeKey {
+            level: 0,
+            ix: -40,
+            iz: 3,
+        };
+        let m = build_patch(&Hills, key);
+        let s = Hills.sample(key.origin(), key.spacing(), SIDE);
+        let wet = s.water.iter().filter(|w| !w.is_nan()).count();
+        assert!(wet > 0, "pick a wet patch for this test");
+        assert!(m.water.iter().all(|v| v.pos[1] == 3.0 && v.depth >= 0.0));
+        assert_eq!(m.water.len() % 4, 0);
+        assert_eq!(m.water_indices.len(), m.water.len() / 4 * 6);
+    }
+
+    #[test]
+    fn macro_variation_fades_out_at_coarse_spacing() {
+        let fine = macro_variation(123.0, 456.0, 1.0);
+        let coarse = macro_variation(123.0, 456.0, 128.0);
+        assert!(fine.abs() <= 1.0 && fine != 0.0);
+        assert_eq!(coarse, 0.0);
+    }
+
+    #[test]
+    fn frustum_culls_behind_the_eye() {
+        let proj = oxel_core::glam::camera::rh::proj::directx::perspective_infinite_reverse(
+            1.0, 1.5, 0.05,
+        );
+        let planes = frustum_planes(proj);
+        assert!(sphere_visible(&planes, Vec4::new(0.0, 0.0, -50.0, 1.0)));
+        assert!(!sphere_visible(&planes, Vec4::new(0.0, 0.0, 50.0, 1.0)));
+        assert!(sphere_visible(&planes, Vec4::new(0.0, 0.0, 50.0, 60.0)));
+    }
+}

@@ -1,0 +1,6 @@
+// Terrain snow (scanned polyhaven/snow_02, SOURCES-terrain.txt); the
+// surface map's alpha is height, for height blending.
+Material(
+    base: "terrain_snow.base.png",
+    surface: "terrain_snow.surface.png",
+)

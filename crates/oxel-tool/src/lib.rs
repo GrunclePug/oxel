@@ -10,3 +10,4 @@ pub mod look;
 pub mod paths;
 pub mod preview;
 pub mod sky;
+pub mod terrain_maps;

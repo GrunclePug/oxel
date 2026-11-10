@@ -9,6 +9,7 @@ mod headless;
 mod profile;
 mod router;
 mod session;
+pub mod terrain;
 mod window;
 
 use std::process::ExitCode;
@@ -21,9 +22,12 @@ use oxel_core::{Action, Game, InputScript};
 pub use bindings::{Input, InputState, KeyCode, MouseButton, RELEASE_KEY};
 pub use cli::{Cli, Command, HeadlessArgs, PlayArgs, ReplayArgs, Resolution};
 pub use clock::{Clock, Due, MAX_TICKS_PER_FRAME};
-pub use oxel_render::{Look, LookFog, Tonemap};
+pub use oxel_render::{
+    Look, LookFog, TERRAIN_SURFACES, Terrain, TerrainField, TerrainSamples, Tonemap,
+};
 pub use profile::Profile;
 pub use session::Session;
+pub use terrain::WorldField;
 
 /// What the runner needs beyond the simulation. Kept out of the game's
 /// library, so the simulation never depends on rendering or windowing.

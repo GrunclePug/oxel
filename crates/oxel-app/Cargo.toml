@@ -16,6 +16,7 @@ log.workspace = true
 oxel-asset.workspace = true
 oxel-core.workspace = true
 oxel-render.workspace = true
+oxel-terrain = { path = "../oxel-terrain" }
 wgpu.workspace = true
 winit.workspace = true
 

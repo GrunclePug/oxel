@@ -42,6 +42,29 @@ fn output_is_identical_across_runs_and_thread_counts() {
     assert_eq!(a, PINNED, "generation changed: got {a:#018x}");
 }
 
+#[test]
+fn patches_sample_like_chunks() {
+    let w = small();
+    let c = w.chunk(-12, 3);
+    let (x0, z0) = c.origin();
+    // Same spacing over the same block: identical in every field.
+    let same = w.patch(x0, z0, c.spacing, c.side);
+    assert_eq!(same.hash(), c.hash(), "patch at chunk spacing differs");
+    // Double spacing, offset by one fine sample: heights, masks and water
+    // equal the chunk's samples at the shared positions.
+    let side = (c.side - 1) / 2;
+    let p = w.patch(x0 + c.spacing, z0 + c.spacing, 2.0 * c.spacing, side);
+    for j in 0..side {
+        for i in 0..side {
+            let a = j * side + i;
+            let b = (2 * j + 1) * c.side + 2 * i + 1;
+            assert_eq!(p.heights[a].to_bits(), c.heights[b].to_bits());
+            assert_eq!(p.water[a], c.water[b]);
+            assert_eq!(p.road_masks[a], c.road_masks[b]);
+        }
+    }
+}
+
 fn edge_eq(a: &Chunk, ia: usize, b: &Chunk, ib: usize) -> bool {
     a.heights[ia].to_bits() == b.heights[ib].to_bits()
         && a.normals[ia] == b.normals[ib]
