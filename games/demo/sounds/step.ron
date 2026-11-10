@@ -1,0 +1,12 @@
+// A footstep on stone: a short dull thud under a brief scuff.
+Synth(
+    seconds: 0.14,
+    layers: [
+        Layer(source: Noise(seed: 7), envelope: Envelope(attack: 0.002, hold: 0.004, release: 0.1),
+              gain: 0.7, lowpass: Some(700.0)),
+        Layer(source: Noise(seed: 8), envelope: Envelope(attack: 0.001, hold: 0.0, release: 0.035),
+              gain: 0.25, lowpass: Some(4000.0), highpass: Some(1200.0)),
+        Layer(source: Sine(hz: 95.0, end_hz: Some(60.0)), envelope: Envelope(attack: 0.002, hold: 0.0, release: 0.08),
+              gain: 0.35),
+    ],
+)

@@ -62,6 +62,7 @@ oxel/
     oxel-physics/       rapier3d-f64 wrapper: colliders, character controller, walker   (added when the game walks)
     oxel-anim/          skinned-body animation: clip sampling, crossfades, joint palettes   (M2)
     oxel-terrain/       world generation from a recipe, chunk sampling, the terrain chunk source   (M3)
+    oxel-audio/         pure-Rust mixer: positional sound, loops, buses, synth recipes, outputs   (M4)
     oxel-tool/          the `oxel` binary: preview, crawl report, golden image diff
   games/
     demo/               the demo game `oxel-demo`: lib (simulation) + bin (client);
@@ -91,7 +92,7 @@ oxel-render  --------+
   oxel-demo (bin)  ->  oxel-demo (lib) -> oxel-core, oxel-physics
 ```
 
-`oxel-physics` also depends on `oxel-asset` directly, for the collider shapes models carry. `oxel-anim` (M2) depends on `oxel-asset` for skeletons and animations and on `oxel-core` for `AnimState`, and `oxel-render` on `oxel-anim` to pose skinned bodies; `oxel-core` and the simulation never depend on it. `oxel-terrain` (M3) depends on `oxel-core` only, for chunk coordinates, the `ChunkSource` trait and water bodies; it hands physics plain heights, so `oxel-physics` needs it only for its tests. `oxel-app` depends on it for `WorldField`, which hands a `World` to the renderer as a `TerrainField` (7.11); `oxel-render` itself knows nothing of it. `oxel-core` has no GPU or window dependencies. A game's simulation lives in its library crate and depends only on `oxel-core` and the modules it uses, so a headless server binary is possible later without changes to the engine.
+`oxel-physics` also depends on `oxel-asset` directly, for the collider shapes models carry. `oxel-anim` (M2) depends on `oxel-asset` for skeletons and animations and on `oxel-core` for `AnimState`, and `oxel-render` on `oxel-anim` to pose skinned bodies; `oxel-core` and the simulation never depend on it. `oxel-terrain` (M3) depends on `oxel-core` only, for chunk coordinates, the `ChunkSource` trait and water bodies; it hands physics plain heights, so `oxel-physics` needs it only for its tests. `oxel-app` depends on it for `WorldField`, which hands a `World` to the renderer as a `TerrainField` (7.11); `oxel-render` itself knows nothing of it. `oxel-audio` (M4) depends on no engine crate; `oxel-app` feeds it from snapshots, and the simulation never depends on it. `oxel-core` has no GPU or window dependencies. A game's simulation lives in its library crate and depends only on `oxel-core` and the modules it uses, so a headless server binary is possible later without changes to the engine.
 
 ### Data flow per frame
 
@@ -320,7 +321,7 @@ Added when the game first walks (milestone M1, step 8).
 
 ### 5.10 App runner (`oxel-app`)
 
-Every game's `main` is one call, `oxel_app::run::<Demo>(&Client { name, version, assets, bindings })`, and gets the same CLI (`GAME` below is the game's binary). `Client` holds what only the windowed and headless runner needs: the asset set for the renderer and the binding table, a list of `(Input, Action)` pairs where `Input` is a winit key code (by position, so layouts don't matter) or mouse button. Several inputs may hold one action.
+Every game's `main` is one call, `oxel_app::run::<Demo>(&Client { name, version, assets, look, bindings, sounds })`, and gets the same CLI (`GAME` below is the game's binary). `Client` holds what only the windowed and headless runner needs: the asset set for the renderer, the sound bank (5.21) and the binding table, a list of `(Input, Action)` pairs where `Input` is a winit key code (by position, so layouts don't matter) or mouse button. Several inputs may hold one action.
 
 ```
 GAME play     [--seed N] [--res 384x216] [--record FILE] [--dump FILE]
@@ -330,7 +331,7 @@ GAME replay   FILE [--res ...] [--dump FILE] [--adapter ...]
 GAME headless --script FILE [--ticks N] [--seed N] [--res WxH]
                 [--shots 60,300,600 | --shot-every N] [--dumps 600 | --dump-every N]
                 [--save-at TICK PATH...] [--load PATH]
-                [--subframes K] [--crawl] [--profile] [--adapter auto|software|NAME]
+                [--subframes K] [--crawl] [--profile] [--audio] [--adapter auto|software|NAME]
                 [--stabilize on|off] [--display WxH] --out DIR
 ```
 
@@ -346,6 +347,7 @@ out/
   state-000600.ron        world dump
   crawl.txt               per-frame and summary crawl numbers (with --crawl)
   profile.txt             per-stage timings (with --profile)
+  audio.wav               the run's mixed sound, 48 kHz float stereo (with --audio; 5.21)
 ```
 
 * `--crawl` measures the metric of 8.4 between consecutive rendered frames. The metric covers static geometry under static lights, so a crawl run holds each light at the position, colour and radius it first had (no flicker, and a carried light stays where it started), and only static instances cast shadows. These changes are render-side only; the simulation and its dumps are unchanged.
@@ -468,6 +470,20 @@ A game can save its whole simulation state at any tick to a file and load it bac
 * **Atomic write.** `save::write_atomic(path, text)` writes to a temporary file in the same directory, flushes to disk and renames over the target, so a failed write leaves any previous save intact.
 * **Measurements.** Measured on 5,000 entities with a key, a 5-field body, `Health` and `AnimState`, release build: file size ~1.55 MB, write time ~55 ms, load time ~156 ms. RON text is compact and fast enough for several thousand entities without requiring a binary format.
 
+### 5.21 Audio (`oxel-audio`, `oxel-app`; milestone M4)
+
+Sound is mixed in pure Rust and driven by the simulation's snapshots; nothing flows back. The same calls render the same bits, so headless runs and tests check audio exactly, as they check dumps.
+
+* **Format.** The mixer renders 48 kHz interleaved stereo `f32`, 800 frames per 60 Hz tick. Sounds are mono `f32` at any rate up to 192 kHz, held in a `SoundBank` and named by `SoundId` (index in the order added).
+* **Sound recipes.** A sound is authored as text: a RON `Synth` recipe of layers (a sine with an optional exponential glide, or seeded white noise), each with a linear attack, hold and release envelope, a gain and optional one-pole low- and high-pass filters. Loops crossfade their tail into their start (`loop_fade`) so the seam doesn't click. Unknown fields, empty recipes, frequencies at or over Nyquist and lengths over 60 s are errors.
+* **Voices.** `Mixer::play(Play { sound, bus, pos, volume, pitch, looping })` starts a voice; voices play in start order. Playback position is 32.32 fixed point, advanced by `rate / 48000 * pitch` per frame and linearly interpolated, which resamples and pitches in one step (pitch 1/16 to 16, volume 0 to 16). Up to 64 voices play; one more replaces the oldest one-shot, and if every voice is a loop the play fails. `stop` fades a voice out over 5 ms.
+* **Space.** A listener (the camera's position, yaw and pitch) hears a sound at `pos` with amplitude `reference / max(distance, reference)` (intensity falls with the inverse square; `reference` 1 m), fading to silence over the last fifth of `max` (80 m). Panning is equal-power on the direction's component along the listener's right (`1/sqrt(2)` per ear in front, 1 and 0 hard to a side), and a sound straight behind loses 30% (head shadow). A voice without `pos` (ambience, music) plays centred at `1/sqrt(2)` per ear. Each block, a voice's gains move linearly from where the last block left them to the new ones, so moving sounds and turning heads pan without steps.
+* **Buses.** `Sfx`, `Ambient` and `Music`, each with a gain, under a master gain (0 to 4).
+* **Simulation events.** The simulation emits `SoundEvent { sound, pos: Option<DVec3>, volume, pitch }` in its snapshot (`oxel_core::SoundId` indexes the game's bank). `Snapshot::sounds` holds the one-shots started this tick (footsteps, swings, splashes), played on `Sfx`; `Snapshot::ambience` lists the loops that should be playing now, at most one per sound, played on `Ambient`: the runner (`oxel_app::Sounder`) starts a loop when its sound appears, moves it with its `pos`, and stops it when the sound is no longer listed, so a loaded save resumes its ambience with nothing saved for it. After each tick the runner hears the snapshot from its camera and mixes one tick of frames. The game gives its bank through `Client::sounds`. The simulation never reads audio state, and dumps don't include it.
+* **Headless.** `headless --audio` mixes every tick it steps into `audio.wav` and writes the frame count and checksum to `run.txt`; the run's dumps are the same with and without it.
+* **Outputs.** Mixed blocks go to an `Output`: `MemoryOutput` keeps them (headless runs and tests; `wav::write` saves 32-bit float WAV), `NullOutput` drops them and logs once that play is silent. Windowed play uses the null output until a sound device backend is chosen: cpal (and kira through it) needs ALSA development headers at build time, and a hand-written `dlopen` binding needs `unsafe`; the backend is decided by the owner, behind this trait.
+* **Tests.** Spatial gains and resampling are checked against values worked out by hand; a scene using every feature, rendered tick by tick, is pinned bit for bit by its first samples and a checksum over the whole buffer (FNV-1a over the sample bits). The demo's scripted walk, swing and wade (`sounds.input.ron`) checks each sound kind in its snapshots, and its mix is pinned by checksum, in-process and through `headless --audio` twice.
+
 ### 5.14 Deferred systems
 
 These are out of scope for the first milestone. They shape decisions now, and each becomes a crate when a game needs it.
@@ -476,7 +492,7 @@ These are out of scope for the first milestone. They shape decisions now, and ea
 |----------------------|--------------------|--------------------------------------------------------------------------------------------|
 | Animation            | `oxel-anim` (M2)   | Skeleton and keyframe formats and skinned bodies (9.6); M2 adds the crate (5.15).          |
 | Terrain              | `oxel-terrain` (M3) | Generation, chunk sampling, streaming with collision and water (5.19); rendering (7.11).   |
-| Audio                | `oxel-audio`       | Simulation emits sound events in snapshots; audio never feeds back.                         |
+| Audio                | `oxel-audio` (M4)  | Mixer, sound recipes and headless output built (5.21); the sound device backend is still to choose. |
 | AI and navmesh       | `oxel-ai`          | Deterministic tick, RNG streams, static collision geometry.                                 |
 | Vehicles             | `oxel-vehicle`     | Rapier f64 (it has a ray-cast vehicle controller), fixed tick.                              |
 | Planets and space    | `oxel-planet`      | Realms (separate coordinate spaces), f64, camera-relative rendering, chunk streaming.       |
@@ -511,7 +527,7 @@ Not used, and why:
 
 * **pollster:** wgpu's futures on native backends need only a trivial executor. About 15 lines with `std::task::Wake` and thread parking cover adapter requests and buffer maps.
 * **toml:** nothing in the first milestone has a config file. It's added if game settings need one.
-* **kira 0.12.6 (audio, deferred):** maintained (release 2026-10), but it depends on cpal, which links ALSA through `alsa-sys`. That needs ALSA development headers and pkg-config at build time, which conflicts with the pure-Rust rule. This is decided when audio is needed. Options then: accept `alsa-sys` as a named exception, or find a pure-Rust PipeWire or PulseAudio client.
+* **kira 0.12.6 (audio):** maintained (release 2026-10), but it depends on cpal, which links ALSA through `alsa-sys`. That needs ALSA development headers and pkg-config at build time, which conflicts with the pure-Rust rule. `oxel-audio` mixes on its own instead (5.21). Playing through a sound device is still to decide: accept `alsa-sys` as a named exception, allow `unsafe` for a `dlopen` binding, or use a pure-Rust PipeWire or PulseAudio client.
 * **gltf 1.4.1 (deferred):** the last release was 2024-05. It's only needed for importing CC0 reference models into the text format, as an optional `oxel-tool` feature. That's low risk, because it's read-only and never in a game binary.
 * **image:** the `png` crate covers every image need.
 * **rand:** see 5.3.
@@ -1228,7 +1244,7 @@ Skinned, animated characters through the pixel pipeline, a carried light in firs
 | hecs limits (no change detection, no relations)                                              | Low    | Keep ECS usage behind plain functions in games; change detection isn't needed for a fixed-tick simulation with snapshots.          |
 | Text model format can't express a needed shape                                               | Medium | Add primitives and operations as the game asks; `Rock` shows the generator path; CC0 glTF import for reference only.               |
 | Texel snapping on non-planar or seamed faces (lathe and sphere triangles)                    | Low    | Per-triangle `T`/`B` are exact for planar triangles; seams are visible as at most a one-texel shading step, checked in previews.    |
-| Audio needs ALSA headers (kira and cpal), which conflicts with pure Rust                      | Low now | Decided when audio is needed (M4).                                                                                                 |
+| A sound device needs ALSA headers (cpal) or `unsafe` (`dlopen`), which conflicts with the rules | Low now | Mixing is pure Rust and checked headless (5.21); play is silent until the owner chooses a device backend behind `Output`.           |
 | Scope creep from the long-term targets                                                       | Medium | The game drives the engine: a feature lands only when a game needs it.                                                                                           |
 
 ## 15. Decisions

@@ -1580,6 +1580,7 @@ dependencies = [
  "env_logger",
  "log",
  "oxel-asset",
+ "oxel-audio",
  "oxel-core",
  "oxel-render",
  "oxel-terrain",
@@ -1597,6 +1598,19 @@ dependencies = [
  "gltf",
  "libm",
  "png",
+ "ron",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "oxel-audio"
+version = "0.47.0"
+dependencies = [
+ "glam 0.33.12",
+ "libm",
+ "log",
  "ron",
  "serde",
  "tempfile",
