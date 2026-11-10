@@ -23,6 +23,7 @@ pub(crate) mod stream {
     pub const ROCK: u64 = 13;
     pub const PATCH: u64 = 14;
     pub const ALLUVIUM: u64 = 15;
+    pub const SETTLEMENTS: u64 = 16;
 }
 
 /// Seed for a noise stream.

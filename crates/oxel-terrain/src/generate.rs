@@ -1,6 +1,6 @@
 //! Global generation: uplift and multi-resolution erosion, the volcano, lake
 //! basins, then hydrology (lakes, outlets, rivers), the sea floor, climate,
-//! biomes and lava.
+//! biomes, settlements and roads.
 
 use std::collections::VecDeque;
 
@@ -13,8 +13,9 @@ use crate::recipe::Recipe;
 use crate::shape::{Shape, noise_seed, smoothstep, stream};
 use crate::{Biome, CellKind, Lake, World, erosion};
 
-/// Generates the global grid for `r` with up to `threads` threads.
-pub(crate) fn generate(r: &Recipe, threads: usize) -> World {
+/// Generates the global grid for `r` with up to `threads` threads, with the
+/// pins that can't stand where pinned as `(name, problem)`.
+pub(crate) fn generate(r: &Recipe, threads: usize) -> (World, Vec<(String, String)>) {
     let shape = Shape::new(r);
     let half = r.size_m / 2.0;
     let e = &r.erosion;
@@ -223,7 +224,7 @@ fn dig_basins(h: &mut [f64], sink: &[bool], g: Grid, r: &Recipe, threads: usize)
 
 /// The final drainage: fills small depressions with sediment, keeps the rest
 /// as lakes with one outlet each, routes every cell, accumulates rain into
-/// rivers, then adds the sea floor, climate, biomes and lava.
+/// rivers, then adds the sea floor, climate, biomes, lava, settlements and roads.
 fn hydrology(
     mut h: Vec<f64>,
     sink: &[bool],
@@ -232,7 +233,7 @@ fn hydrology(
     g: Grid,
     r: &Recipe,
     threads: usize,
-) -> World {
+) -> (World, Vec<(String, String)>) {
     let len = g.len();
     let mut level = h.clone();
     flow::flood(&mut level, g, sink, false);
@@ -435,12 +436,19 @@ fn hydrology(
         };
     }
 
-    World {
+    // Heights in world coordinates, as stored; sites are placed only where
+    // the road router (which reads the stored grid) can reach them.
+    let mut height: Vec<f32> = h.iter().map(|&v| (v + r.sea_level_m) as f32).collect();
+    crate::settlement::cut_terraces(r, g, &mut height, &water);
+    let routing = crate::road::Routing::new(g, &height, &kind, &river_width, &r.roads, threads);
+    let (sites, bad_pins) = crate::settlement::place_sites(r, g, &routing, &to_ocean, &to_water);
+
+    let w = World {
         recipe: r.clone(),
         n: g.n,
         cell: g.cell,
         half: g.half,
-        height: h.iter().map(|&v| (v + r.sea_level_m) as f32).collect(),
+        height,
         kind,
         lake,
         lakes,
@@ -452,8 +460,12 @@ fn hydrology(
         moisture,
         biome,
         lava: lava.iter().map(|&v| v as f32).collect(),
+        sites,
+        roads: Vec::new(),
+        bridges: Vec::new(),
         derived: crate::chunk::Derived::default(),
-    }
+    };
+    (w, bad_pins)
 }
 
 /// Ash cover per cell, 0 to 1: the volcano's upper flanks, dry land only.

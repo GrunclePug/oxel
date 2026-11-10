@@ -13,7 +13,7 @@ use oxel_core::{EntityKey, libm};
 use rapier3d_f64::parry::query;
 use rapier3d_f64::parry::shape::{RoundShape, Triangle};
 use rapier3d_f64::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::hit::{CHARACTERS, sees};
 use crate::{HitFilter, Physics};
@@ -27,7 +27,7 @@ pub const MAX_PIECE_DEGREES: f64 = 10.0;
 const BLOCK_SLACK: f64 = 0.01;
 
 /// How long each part of a swing lasts, in ticks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwingTiming {
     /// Wind-up before the blade can hit.
     pub startup: u32,
@@ -48,7 +48,7 @@ impl SwingTiming {
 
 /// The blade's path, in the attacker's frame: feet at the origin, facing -Z,
 /// +Y up, turned with the attacker's heading.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SwingArc {
     /// The pivot the blade turns about (a shoulder), from the feet.
     pub pivot: DVec3,
@@ -117,7 +117,7 @@ pub struct MeleeHit {
 
 /// One swing in progress. Games keep it in the attacker's components and
 /// step it once a tick until [`Swing::finished`].
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Swing {
     /// Its timing.
     pub timing: SwingTiming,
@@ -214,7 +214,7 @@ fn sweep_piece(
     radius: f64,
 ) -> Vec<MeleeHit> {
     physics.sync();
-    let pose = Pose::from_translation(pivot);
+    let pose = Pose::from_translation(physics.local(pivot));
     let slice: Box<dyn Shape> = if (b - a).length() < 1e-9 {
         Box::new(rapier3d_f64::geometry::Capsule::new(DVec3::ZERO, b, radius))
     } else {
@@ -233,10 +233,10 @@ fn sweep_piece(
         .intersect_shape(pose, &*slice, filter)
         .filter_map(|(_, co)| {
             let key = EntityKey(u64::try_from(co.user_data).ok()?);
-            let center = co.position().translation;
+            let center = physics.realm(co.position().translation);
             let (point, normal) =
                 match query::contact(&pose, &*slice, co.position(), co.shape(), 0.0) {
-                    Ok(Some(c)) => (c.point2, c.normal2),
+                    Ok(Some(c)) => (physics.realm(c.point2), c.normal2),
                     // Touching but without a contact (a degenerate overlap): the capsule's axis.
                     _ => (center, (pivot - center).normalize_or_zero()),
                 };

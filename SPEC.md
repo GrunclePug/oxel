@@ -61,6 +61,7 @@ oxel/
     oxel-app/           runner: shared CLI, headless and windowed modes, input recording, PNG output
     oxel-physics/       rapier3d-f64 wrapper: colliders, character controller, walker   (added when the game walks)
     oxel-anim/          skinned-body animation: clip sampling, crossfades, joint palettes   (M2)
+    oxel-terrain/       world generation from a recipe, chunk sampling, the terrain chunk source   (M3)
     oxel-tool/          the `oxel` binary: preview, crawl report, golden image diff
   games/
     demo/               the demo game `oxel-demo`: lib (simulation) + bin (client);
@@ -90,7 +91,7 @@ oxel-render  --------+
   oxel-demo (bin)  ->  oxel-demo (lib) -> oxel-core, oxel-physics
 ```
 
-`oxel-physics` also depends on `oxel-asset` directly, for the collider shapes models carry. `oxel-anim` (M2) depends on `oxel-asset` for skeletons and animations and on `oxel-core` for `AnimState`, and `oxel-render` on `oxel-anim` to pose skinned bodies; `oxel-core` and the simulation never depend on it. `oxel-core` has no GPU or window dependencies. A game's simulation lives in its library crate and depends only on `oxel-core` and the modules it uses, so a headless server binary is possible later without changes to the engine.
+`oxel-physics` also depends on `oxel-asset` directly, for the collider shapes models carry. `oxel-anim` (M2) depends on `oxel-asset` for skeletons and animations and on `oxel-core` for `AnimState`, and `oxel-render` on `oxel-anim` to pose skinned bodies; `oxel-core` and the simulation never depend on it. `oxel-terrain` (M3) depends on `oxel-core` only, for chunk coordinates, the `ChunkSource` trait and water bodies; it hands physics plain heights, so `oxel-physics` needs it only for its tests. `oxel-core` has no GPU or window dependencies. A game's simulation lives in its library crate and depends only on `oxel-core` and the modules it uses, so a headless server binary is possible later without changes to the engine.
 
 ### Data flow per frame
 
@@ -202,7 +203,8 @@ impl<D> Chunks<D> {
 
 * A loader thread owned by `Chunks` reads chunks and sends them back over `std::sync::mpsc`, serving required chunks before wanted ones. Dropping `Chunks` closes both channels, and the thread exits after its current load.
 * **Determinism rule:** the simulation never sees a chunk earlier or later depending on load speed. A tick doesn't run until every chunk it requires is resident. Render-only chunks (distant LOD) may arrive at any time, because rendering doesn't feed back into the simulation.
-* The first `ChunkSource` reads scene files from the game's embedded assets. Procedural sources for terrain come later.
+* The first `ChunkSource` reads scene files from the game's embedded assets. `oxel_terrain::TerrainSource` samples terrain chunks from a generated world (5.19).
+* **Required set for terrain:** the simulation requires the `(2r + 1)²` block of chunk columns around each active character's chunk (`required_around(points, COLLISION_RADIUS)`, r = 1, so the 3 x 3 block), ascending and deduplicated, computed from simulation state at the start of the tick. A character therefore always has at least 64 m of resident ground in every direction, and a 60 Hz walk or sprint can't leave it within a tick. Every chunk is a pure function of the world and its coordinate, so its contents never depend on load order or timing.
 
 ### 5.6 Assets (`oxel-asset`)
 
@@ -300,6 +302,8 @@ Added when the game first walks (milestone M1, step 8).
 * Hulls, not triangle meshes, because the character controller is costly against meshes: a capsule wedged between a wall and a lathed prop took up to 9 ms a tick as a mesh, under 1 ms as a hull. So a concave part collides filled in (a jar's neck, the gap between an operation's copies), and an opening a player walks through is built from several parts. A hull thinner than 1 cm (a flat or nearly flat part) is rounded out to 1 cm, so it collides as a thin slab, not a zero-thickness sheet; the physics crate decides this after scaling, so the asset pipeline and the game can never disagree about it. Triangle-mesh colliders stay available in `oxel-physics` for terrain later.
 * Queries: a sphere cast for camera booms, and sphere and capsule overlap tests. These see world geometry only. Hit capsules on characters, and the ray and shape casts that return the entity they hit, are in 5.16.
 * Swimming: `Physics::move_swimmer` moves a floating character like the walking controller, sliding and stepping up ledges, but without the snap to the ground. `oxel_physics::Swimmer` (5.17) uses it.
+* **Terrain colliders:** each resident terrain chunk is one rapier heightfield (`Physics::add_terrain(coord, Heightfield { side, heights })`, the chunk's samples with both edges, so neighbours share their edge heights exactly) in the world group, with fixed internal edges so a capsule doesn't catch on triangle seams. `Physics::sync_terrain(fields)` makes the terrain colliders exactly the given chunks: it removes the missing ones, then adds the new ones, each in ascending chunk order whatever order they are given in, and keeps the rest untouched. The controller's slope limits apply: it climbs up to 45 degrees and slides down steeper ground, so cliffs are walls.
+* **Floating origin:** rapier's coordinates are relative to a physics origin at a chunk corner; every call takes and returns realm coordinates. `Physics::follow(point)`, called at the same point of each tick, moves the origin to the corner of the point's chunk once the point is more than 1024 m from it along x or z, shifting every collider. Open worlds build their physics with `Physics::with_floating_origin()`, which also keeps character feet on a 2^-36 m grid (about 1.5e-11 m), exact in f64 within 131 km of the realm origin: a character's offset from a chunk corner is then exact, and its motion relative to the origin is bit for bit the same anywhere in the realm. (Without the grid, the controller amplifies rapier's rounding at 12 km to about 1e-5 m within a few seconds of walking.) `Physics::new()` keeps feet as computed, so scene-based games move and dump exactly as before.
 * Physics steps once per simulation tick, with `dt = 1/60`, inside `Game::tick`.
 * Dynamic bodies, joints and queries for gameplay come when the game needs them.
 
@@ -314,11 +318,13 @@ GAME replay   FILE [--res ...] [--dump FILE] [--adapter ...]
                [--profile FILE]                                     windowed playback
 GAME headless --script FILE [--ticks N] [--seed N] [--res WxH]
                 [--shots 60,300,600 | --shot-every N] [--dumps 600 | --dump-every N]
+                [--save-at TICK PATH...] [--load PATH]
                 [--subframes K] [--crawl] [--profile] [--adapter auto|software|NAME]
                 [--stabilize on|off] [--display WxH] --out DIR
 ```
 
 * `headless` renders offscreen and never opens a window. Each frame is drawn at alpha 1, exactly the tick's state, so a screenshot at tick t matches the dump at tick t. With `--subframes K`, it renders K interpolated frames per tick (alpha = 1/K, 2/K, ..., 1) to test interpolation. By default it renders one frame per tick, so render-side state (the stabilizer's anchor) evolves exactly as it would in play.
+* `--save-at TICK PATH` writes a save file atomically at tick `TICK` to `PATH`. `--load PATH` loads that save and starts the run from that tick (the start tick is rendered once, dumps and shots can be taken at it, and runs with `--subframes K` render the start tick once), continuing simulation and rendering from the script's inputs from that tick on.
 * Output directory:
 
 ```
@@ -429,6 +435,25 @@ The engine provides containers and rules; each game defines its own items, and t
 * **Events.** `ItemLog::pick_up` adds a stack to an entity's inventory and records a `PickedUp` event with what went in; `drop_from` takes from a slot, records `Dropped`, and hands the stack back for the game to place in the world. The game clears the log once a tick.
 * **Dump.** The game registers `Inventory<D>` and `Equipment<D>` as components; `log.dump::<D>(sim, out)` adds them as `"Inventory"` and `"Equipment"` for every entity, in key order, and the log as the resource `"items"` (5.11).
 
+### 5.19 Terrain (`oxel-terrain`; milestone M3)
+
+* **Generation:** a recipe (RON) and its seed make a `World`: a global height grid with drainage, lakes, rivers, sea, climate and biomes, bit-identical across runs, machines and thread counts, cached on disk by recipe (`docs/terrain.md`). `World::chunk(cx, cz)` samples one 64 m chunk column: 65 x 65 heights, normals, surface masks, road masks and water, edges included.
+* **Settlements and platforms:** a recipe declares settlement kinds (target size, max slope, elevation range, water preference) and counts, with optional hand-pinned sites (each may cut a level terrace of a given radius into the ground). A pin whose footprint, blend or terrace covers sea, lake or river makes `World::try_generate` fail with `TerrainError::BadPin`. Placement scores candidate cells by footprint flatness, elevation, and proximity to coast or fresh water, keeping sites spaced apart. Procedural sites stay on dry land connected to the pinned ones. Each placed site gets a footprint polygon and a platform plane fit by least squares to the dry ground (its slope capped at half the kind's limit), blended into the terrain over a margin wide enough that no step exceeds a walker's (0.15 m). The platforms and their blends are applied in the chunk height function itself, which every consumer (rendering, collision, water, `World::height_at`, road profiles) reads, so they all agree.
+* **Road network:** a connected graph joins all sites via Kruskal's minimum spanning tree with extra loop edges. Routes are found by A* over the global grid (48 moves, so a road can hold a grade across a steep face; a step steeper than the planned grade is prohibitively costly, so the route itself supplies the grade and switches back up steep ground; cliffs and the sea forbidden; every river step charged, so rivers are crossed only where narrow enough to bridge). Paths are simplified and smoothed with Catmull-Rom splines, and vertical profiles are held to the recipe's maximum grade, with the bed within the recipe's `max_cut_m` (default 3 m) of the natural ground outside bridges and pads and at least 0.5 m above any water. `oxel_terrain::switchbacks` finds a road's switchbacks (a heading change of 120° or more over 30 m of arc either side, climbing 15 m within 100 m). Road beds cut and fill into the terrain with banked shoulders, damping high-frequency detail noise across the bed. Each chunk sample receives two road mask channels: `[road_bed, verge]` (`[u8; 2]`) for material blending. Every river crossing is a `Bridge` span (endpoints, deck height, the road points it carries) for deck geometry. `World::try_generate` fails with `TerrainError::Unreachable` when a pinned site cannot be reached by road.
+* **Streaming:** `TerrainSource` is the `ChunkSource` of `TerrainChunk`s: the chunk's samples, road masks, sites, roads, bridges, its sea and lake water as `Pool` rectangles (each wet sample owns the square of one spacing around it, merged into rectangles, in row order) and the river segments whose water reaches it, with their ids. It takes a shared `Arc<World>`, or a recipe it generates on the loader thread when the first chunk is loaded. Terrain chunks are columns: coordinates with `y = 0`; others are an error.
+* **Each tick** the game, whose physics is `Physics::with_floating_origin()`, requires the terrain set around its characters (5.5), moves the physics origin with `Physics::follow`, syncs the heightfield colliders with `Physics::sync_terrain` (5.9) and rebuilds its `Water` with `oxel_terrain::stream::water(view, coords)`: every resident chunk's pools in ascending chunk order, then each river segment once, by ascending id, so the same chunks give the same bodies whatever order they loaded in. Walkers on the ground and swimmers in the generated lakes and sea follow from 5.13 and 5.17.
+
+### 5.20 Save and load (`oxel-core`, `oxel-app`; milestone M4)
+
+A game can save its whole simulation state at any tick to a file and load it back, continuing bit-identically (matching state dumps and screenshots from that tick onwards).
+
+* **Format and header.** A save is a RON file with a versioned header read before the rest: format version (`FORMAT = 1`), the game's ID and the game's data version. It holds the tick, the root RNG, the key allocator (`next_key`), required chunk coordinates, entities grouped by archetype in world iteration order, registered components, and the game's own state (`GameState`).
+* **Header validation and errors.** The header is checked before parsing entities. Loading fails with clear errors when the format is newer or older than supported (`NewerFormat`, `OlderFormat`), the game ID doesn't match (`WrongGame`), the game data version is newer (`NewerVersion`), older game data has no migration (`NoMigration`), or the file is truncated, corrupt or names an unregistered component.
+* **Component registry.** Components are registered explicitly in `Registry` (no reflection or macros): `Registry::engine()` registers `Health` and `AnimState`; `oxel_physics::register` registers `Character`, `Walker` and `Swing`; games register their own with `registry.component::<T>("Name")`, or `component_as::<T, S>("Name", to, from)` for components whose dump representation differs from their saved form (such as `Prop`); `from` returns an error for saved data that doesn't fit (an unknown model name), and the load fails naming the component instead of panicking.
+* **Game state and physics rebuild.** Games declare `Game::SAVES`, `Game::components`, `Game::save` and `Game::load`: `save` puts named values into `GameState`, and `load` restores them and rebuilds transient state (such as static colliders in `Physics` and character hit capsules) from saved components. Entities spawn in archetype order, preserving deterministic query iteration.
+* **Atomic write.** `save::write_atomic(path, text)` writes to a temporary file in the same directory, flushes to disk and renames over the target, so a failed write leaves any previous save intact.
+* **Measurements.** Measured on 5,000 entities with a key, a 5-field body, `Health` and `AnimState`, release build: file size ~1.55 MB, write time ~55 ms, load time ~156 ms. RON text is compact and fast enough for several thousand entities without requiring a binary format.
+
 ### 5.14 Deferred systems
 
 These are out of scope for the first milestone. They shape decisions now, and each becomes a crate when a game needs it.
@@ -436,7 +461,7 @@ These are out of scope for the first milestone. They shape decisions now, and ea
 | System               | Crate (later)      | What the foundation already provides                                                      |
 |----------------------|--------------------|--------------------------------------------------------------------------------------------|
 | Animation            | `oxel-anim` (M2)   | Skeleton and keyframe formats and skinned bodies (9.6); M2 adds the crate (5.15).          |
-| Terrain              | `oxel-terrain`     | Chunk streaming, f64 positions, seeded generators.                                          |
+| Terrain              | `oxel-terrain` (M3) | Generation, chunk sampling, streaming with collision and water (5.19); rendering next.     |
 | Audio                | `oxel-audio`       | Simulation emits sound events in snapshots; audio never feeds back.                         |
 | AI and navmesh       | `oxel-ai`          | Deterministic tick, RNG streams, static collision geometry.                                 |
 | Vehicles             | `oxel-vehicle`     | Rapier f64 (it has a ray-cast vehicle controller), fixed tick.                              |

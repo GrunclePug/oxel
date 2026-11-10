@@ -1,6 +1,6 @@
 # Terrain generation
 
-`crates/oxel-terrain` turns a recipe (a small RON file) and its seed into a world: a global height grid with its drainage, lakes, sea, climate and biomes, then fine samples per 64 m chunk for rendering and physics. Generation is deterministic: f64 arithmetic with transcendentals through `libm`, no hash maps, seeded noise and PCG32 streams, and threads that each write their own rows, so the output is bit-identical across runs, machines and thread counts.
+`crates/oxel-terrain` turns a recipe (a small RON file) and its seed into a world: a global height grid with its drainage, lakes, sea, climate, biomes, settlement platforms and routed roads, then fine samples per 64 m chunk for rendering and physics. Generation is deterministic: f64 arithmetic with transcendentals through `libm`, no hash maps, seeded noise and PCG32 streams, and threads that each write their own rows, so the output is bit-identical across runs, machines and thread counts.
 
 ![Shaded relief of the demo island](terrain/relief.png)
 
@@ -12,11 +12,11 @@ let (world, from_cache) = oxel_terrain::World::load_or_generate(&recipe, cache_d
 let chunk = world.chunk(cx, cz); // the chunk spanning x in [cx*64, cx*64+64], z likewise
 ```
 
-`World::generate` builds without a cache. `World::chunks` samples many chunks in parallel, in input order. `World::height_at(x, z)` gives the fine ground height anywhere.
+`World::generate` builds without a cache; `World::try_generate` does the same but fails with `TerrainError::BadPin { name, problem }` when a pinned site's footprint, blend or terrace covers sea, lake or river (or its blend can't be made walkable), and with `TerrainError::Unreachable(name)` when a pinned site has no road to the others (cut off by sea, cliffs or a river too wide to bridge); `load_or_generate` and the streaming source use it. `World::chunks` samples many chunks in parallel, in input order. `World::height_at(x, z)` gives the fine ground height anywhere, `World::ground_height_at(x, z)` the same without road beds, and `World::water_surface_at(x, z)` the surface of any sea, lake or river there. `oxel_terrain::switchbacks(&road)` lists a road's switchbacks: points off bridges where the heading 30 m of arc either side turns by 120° or more and the road climbs at least 15 m within 100 m of arc either side. Spatial queries `world.sites_in(x0, z0, x1, z1)` and `world.bridges_in(x0, z0, x1, z1)` return settlement sites and bridges touching an area.
 
 ## The recipe
 
-Positions are `(x, z)` metres from the world centre, +X east, -Z north. Fields with defaults can be left out. `recipes/isle.ron` is the 16 km demo island; `recipes/small.ron` is a 4 km world the tests use.
+Positions are `(x, z)` metres from the world centre, +X east, -Z north. Fields with defaults can be left out. `recipes/isle.ron` is the 16 km demo island; `recipes/small.ron` is a 4 km world the tests use, and `recipes/trek.ron` the same world with seed 4, whose valley lake (level 84.3 m, 22 m deep) the streaming test walks into.
 
 | Field | Meaning |
 |-------|---------|
@@ -37,6 +37,8 @@ Positions are `(x, z)` metres from the world centre, +X east, -Z north. Fields w
 | `climate` | `wind_from_deg` (0 north, 90 east), `sea_level_temp_c`, `lapse_c_per_km`, `north_south_c` (south edge warmer by this), `snow_temp_c`, `rain_shadow` (0 to 1). |
 | `erosion` | `iterations` per resolution level (coarsest first, each level halves the spacing, the last is `cell_m`), `time_step_yr`, `uplift_m_per_yr`, `erodibility` (stream-power K), `diffusion_m2_per_yr` (hillslope), `post_iterations`, `talus_deg`, `thermal_passes`. |
 | `detail` | Chunk detail noise: `amplitude_m` on all land, `rock_amplitude_m` extra ridged detail on steep ground, `scale_m`. |
+| `settlements` | `kinds` definitions (name, count, footprint `radius_m`, `max_slope`, `blend_m`, `min_spacing_m`, `height_range_m`, `water: Coast \| River \| Any \| None`, `tier`), `pinned` hand placements `(name, kind, centre, terrace_m)`, where `terrace_m` (default 0) cuts a level bench of that radius into the global grid around the pin, eased back to the ground over half the radius again, and global `min_spacing_m`. |
+| `roads` | `max_grade` (maximum vertical gradient outside bridges, default 0.15), `main_width_m` (default 6.0), `path_width_m` (default 3.5), `verge_m` (default 2.5), `max_bridge_length_m` (default 160), `max_cut_m` (deepest cut or fill of a road bed below or above the natural ground outside bridges and pads, default 3), `extra_loop_edges` (default 2). |
 
 `Recipe::parse` rejects unknown fields and values out of range with a message naming the field.
 
@@ -50,14 +52,17 @@ Positions are `(x, z)` metres from the world centre, +X east, -Z north. Fields w
 6. **Hydrology.** A priority flood without epsilon finds every depression and its spill level. Depressions passing the `lakes` limits become lakes: each has one outlet, found by following the epsilon-filled flow out of it, and every lake cell is routed breadth-first to that outlet, so the whole lake surface sits at the outlet's height. Smaller, shallower or larger ones are filled with sediment. The fill is an alluvial plain, not a flat: it rises at 5 m per km with distance from where the depression spills, and carries up to 6 m of broad swells (about 1.1 km across) and 2 m of smaller bumps (about 350 m), so rivers branch and wander across it toward the spill point. A lava crater (`crater_lake: false`) is neither filled nor flooded: its cells keep their sunken height, carry no river, and routing passes across the crater to its rim. Everything else routes strictly downhill (epsilon fill), so every cell drains to a lake, the sea or the map edge.
 7. **Rain and rivers.** Rain comes from the prevailing wind: more on windward slopes, less behind higher ground upwind (rain shadow). Rain-weighted drainage area gives each cell its catchment; cells above `min_catchment_km2` carry a river, with width and depth from the catchment.
 8. **Sea floor, climate, biomes, lava.** The sea floor falls across a shelf and then to deeper water. Temperature falls with height and rises southward; moisture combines rain and distance to water. Biomes (beach, grassland, steppe, forest, wetland, alpine, snow, volcanic, lake, ocean) follow from temperature, moisture and slope. Lava flows are traced downhill from seeded points on the crater rim, widening as they go, and blurred.
+9. **Settlements.** A routing grid marks the passable cells (land, slope under 0.55, rivers no wider than `max_bridge_length_m`) and splits them into connected components. Pins with a `terrace_m` get their bench cut into the grid first. Pinned sites are placed first, exactly where pinned; a pin whose footprint, blend (plus one cell) or terrace covers sea, lake or river is a `TerrainError::BadPin`. Procedural sites must lie in the first pinned site's component (else the largest), with the platform and its blend (plus one cell) clear of sea, lake and river; candidates are scored for flatness across the footprint, access to preferred water (coast or river), spacing from other sites, plains, and height. Each site gets a jittered footprint polygon and a platform plane (least squares fit to the dry ground cells only, slope capped at half the kind's limit). Its blend margin is the narrowest, from `blend_m` up in 20% steps, that keeps the eased ground under a 0.13 grade everywhere in the ring, so no step between 1 m samples exceeds a walker's 0.15 m (`WALKER_STEP_M`, matching the physics character's autostep); a procedural candidate whose blend cannot fit is skipped. Platforms and blends are applied in the fine height function (below), not in the global grid.
+10. **Roads.** After the river curves are derived, the sites are joined: all site pairs sorted by distance, Kruskal's algorithm builds a minimum spanning tree, and `extra_loop_edges` more edges add loops. A* routes each edge over the routing grid with 48 moves (the 8 neighbours and moves up to 4 cells long, as shallow as 14° off an axis, so a road can hold its grade across faces as steep as 0.55). A move may not cut a corner past a river or impassable cell, so every river crossing enters a river cell, and it may not pass over a cell further than `max_cut_m` (plus what the ends' slope explains) from the straight line between its ends. A step between cell centres steeper than the planned grade costs 100 000 per metre, so the route itself supplies the grade and turns back on itself up steep ground; every step onto a river cell costs 120 extra, and a step onto a dry cell beside water costs its length again. The planned grade is tried at 0.85, 0.7, 0.55, 0.4 and 0.3 of `max_grade` in turn until the smoothed road stays within `max_cut_m` of the ground and every bridge within `max_bridge_length_m`. Paths are simplified with Ramer-Douglas-Peucker and smoothed into Catmull-Rom splines sampled about every metre. Points within reach of a derived river curve form `Bridge` spans with a level deck at least 1.5 m above the water; the rest of the profile follows the ground, pinned at platforms and decks, and passes forward and backward hold it to 0.95 of `max_grade`. A pinned site outside the network's component is reported by `World::try_generate` as `TerrainError::Unreachable`.
 
 ## Chunks
 
 A chunk holds `(64 / sample_m + 1)²` samples (65 x 65 at 1 m), both edges included, so neighbours share their edge samples. Each sample is:
 
-* **Height:** a Catmull-Rom (bicubic) sample of the global grid, plus small-scale detail noise (soft on all land, ridged on steep rock, faded out near water), with river channels carved in: the river network is turned into smoothed curves (D8 paths with seeded jitter, quadratic Bezier through each corner, bucketed per 256 m block), and each sample near a curve is lowered toward a channel profile below the river's surface, with a bank blending back into the ground.
+* **Height:** a Catmull-Rom (bicubic) sample of the global grid, with settlement platforms graded to planar building pads and smoothed into the terrain across their blend margins; small-scale detail noise (soft on all land, ridged on steep rock, faded out near water and damped across platforms); river channels carved below the water surface; and road beds cut or filled with banked shoulders.
 * **Normal:** central differences over the padded sample grid, so edge normals match across chunks.
 * **Masks:** nine surface weights, indexed by `Surface` (`SURFACES = 9`): rock, scree, grass, forest, sand, snow, bed, lava and ash, summing to exactly 255, from fine slope, coarse slope, temperature, moisture, lava, the volcano's upper flanks (ash), distance to the ocean (beaches) and water, with patch noise breaking up their borders.
+* **Road masks:** two channels `[u8; 2]` per sample, representing road bed surface and verge / shoulder coverage (0 to 255), computed from orthogonal distance to road spline pieces. Within road width, the terrain is cut or filled to the spline's graded bed height, and outside the bed the verge blends back to the natural ground with banked shoulders.
 * **Water:** none, sea, lake or river, with the water surface height.
 
 Every sample depends only on its world position and the global grid, never on the chunk being built, so shared edges are bit-identical.
@@ -66,14 +71,37 @@ Every sample depends only on its world position and the global grid, never on th
 
 `World::load_or_generate` keeps the global grid in a binary file named by an FNV-1a hash of the recipe's canonical RON and `GENERATOR_VERSION`, written to a temporary file and renamed into place. Bump `GENERATOR_VERSION` when generation changes on purpose; the tests' pinned hash will change with it.
 
+## Streaming
+
+`oxel_terrain::stream` puts the world into a game's simulation (SPEC 5.5, 5.9, 5.19):
+
+* `TerrainSource::new(Arc<World>)`, or `TerrainSource::from_recipe(recipe, cache, threads)` to generate on the loader thread, is the `ChunkSource` of `TerrainChunk`s: a chunk's samples, its sea and lake water as `Pool` rectangles, the river segments reaching it (`River`), and the settlement sites, road pieces and bridges touching it. Coordinates are columns at `y = 0`.
+* `required_around(&feet, COLLISION_RADIUS)` is the set each tick requires: the 3 x 3 chunk columns around every character, ascending.
+* The physics world is `Physics::with_floating_origin()`. Each tick: `physics.follow(player_feet)`, then `physics.sync_terrain(...)` with a `Heightfield { side, heights }` per resident required chunk, and `water(view, &coords)` for the water bodies.
+
+```rust
+let coords = required_around(&[feet], COLLISION_RADIUS);
+physics.follow(feet);
+physics.sync_terrain(coords.iter().filter_map(|&c| {
+    view.get(c).map(|t| (c, Heightfield { side: t.chunk.side, heights: &t.chunk.heights }))
+}))?;
+let water = water(view, &coords);
+```
+
+The collider is the samples triangulated, and the generator's `height_at` is bilinear between cells, so the two differ by a few centimetres on curved ground. A capsule on a slope stands with its lowest point `r (1 / cos(slope) - 1)` above the ground under its centre (12 cm for a 0.3 m radius at 45 degrees). Ground steeper than 45 degrees can be walked down but not up.
+
+The streaming test (`crates/oxel-physics/tests/terrain.rs`) walks a 4-minute route on the trek world over 9 chunk boundaries on slopes of up to 0.79, into the valley lake to swim and back out. It replays to identical dumps whether chunks load at once or 0 to 4 ms late with render-side wants mixed in, and on land the feet stay within 0.074 m of resting on the collider. The same walk at 12 km from the origin moves exactly as one at the origin (0 m difference; 2.5e-5 m without the floating origin).
+
 ## Maps
 
 `cargo run --release -p oxel-terrain --example maps -- [recipe] [out dir] [--fresh] [--edit 'old|new']` writes, for the isle by default into `docs/terrain/`:
 
-* `relief.png`: shaded relief, one pixel per 16 m cell, coloured by height.
+* `relief.png`: shaded relief, one pixel per 16 m cell, coloured by height, with routed roads (warm ochre/sand lines), bridges (brick red spans), and settlement platform rings and markers (crimson for cities, amber for towns, gold for villages).
 * `water.png`: rivers (shaded by catchment), lakes and the sea over a grey relief.
 * `biome.png`: biomes over relief, with the larger rivers.
-* `chunks.png`: four 4 x 4 chunk blocks (256 m each, 1 m samples) coloured by their surface masks and water: a mid-size river in a valley, the highest peak, the largest river mouth and the volcano's crater rim.
+* `platform.png`: close-up 4 x 4 chunk tile (256 m, 1 m samples) of the first site, with its footprint ring (white) and blend ring (yellow) and 5 m and 25 m contours. A site wider than the tile is framed on its eastern edge: on the isle, the pinned city Oakhaven (radius 200 m, blend 45 m), whose plain is flat enough that one contour crosses the tile.
+* `switchback.png`: close-up 4 x 4 chunk tile (256 m, 1 m samples) centred on the switchback (by `switchbacks`) that climbs most; the example prints its road, heading change and climb, and exits with an error when no road has one (as on `small.ron`). On the isle it frames road 0 at (-4250, 57), bed 164 m, a 146° turn climbing 18 m within 100 m either side.
+* `chunks.png`: six 4 x 4 chunk blocks (256 m each, 1 m samples) coloured by their surface masks, road beds and water with elevation contours: a mid-size river in a valley, the highest peak, the largest river mouth, the volcano's crater rim, the settlement platform and the road switchback.
 
 `--fresh` rebuilds the grid instead of using the cache and times it; `--edit` substitutes recipe text, for trying variants.
 
@@ -86,5 +114,12 @@ On the 16 km isle (1024 x 1024 cells of 16 m), measured on the 16-core developme
 | Global grid, 32 threads | 3.4 to 3.7 s |
 | One chunk (65 x 65 samples), one thread | 1.5 to 1.7 ms |
 | 64 chunks, 32 threads | 8 to 14 ms |
+| `TerrainChunk::build` (samples, pools, rivers, roads), one thread, 512 chunks | median 1.81 ms, 1.68 to 4.06 ms |
+| `Physics::add_terrain` (65 x 65 heightfield), 512 chunks | median 0.008 ms, at most 0.03 ms |
+| First physics step after adding 512 terrain colliders | 0.25 ms |
+
+The streaming timings come from `cargo test --release -p oxel-physics --test terrain -- --ignored --nocapture`, over a 16 x 16 block on the interior plain and range and one around the big lake's outlet down to the coast (586 pools).
 
 The island has 131 km² of land, highest point 2277 m (outside the volcano), 56 km of river channel (3473 river cells, largest catchment 22 km²) and three lakes. The coast is ragged, with bays, headlands and islets off the north and west. The main range runs west to east across the north with snow on its crest, sharp ridges and deep dendritic valleys draining north to the sea and south to the interior; a lower range curves down the west side. The interior plain in the centre is a gently sloped alluvial fill with swells, and its river network joins the largest lake (0.82 km², level 26 m) in the south-centre, which drains south to the coast through its outlet at (-264, 4120). The two small lakes sit at the foot of the main range: 0.14 km² at level 110 m (outlet (1800, -88)) and 0.09 km² at level 56 m (outlet (4632, -712)). The volcano stands inland in the east-centre: a cone with radial gullies from about 100 m at its foot to a rim of 1050 to 1116 m around a sunken lava crater (floor about 910 m), ash on its upper flanks and five lava flows.
+
+Nine settlement sites stand on the island, four of them pinned: the city Oakhaven (radius 200 m, platform 32.7 m) at (-400, 1080) on the interior plain; the camp Ashfall Lodge (radius 30 m, platform 183.7 m) at (2808, 3144) on the volcano's lower flank; the hamlet Saltcombe (platform 1.5 m) at (-4888, -568) on the west coast; and the lookout Westwatch (platform 177.0 m, on a 90 m terrace) at (-4440, -216) on the western range's face, 570 m from Saltcombe, a straight grade of 0.31. The procedural town and four villages lie on the plain at 33 to 38 m. Ten roads (21.6 km) join them, with eight bridges, the longest 30 m. Road 0, Saltcombe to Westwatch, climbs from 2 m to 184 m over 2653 m with 8 switchbacks; road 7 climbs from 36 m to 196 m with 5; the road to the lodge (road 6) climbs from 26 m to 184 m over 6773 m with none. 13 switchbacks in all. Every road's deepest cut or fill is at most 2.50 m, and no road has sea, lake or river water beside its bed off its bridges.

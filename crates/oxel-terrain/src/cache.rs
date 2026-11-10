@@ -4,6 +4,8 @@
 use std::path::Path;
 
 use crate::chunk::Fnv;
+use crate::road::{Bridge, Road, RoadKind};
+use crate::settlement::Site;
 use crate::{Biome, CellKind, GENERATOR_VERSION, Lake, Recipe, TerrainError, World};
 
 const MAGIC: &[u8; 8] = b"OXTERRA\0";
@@ -28,6 +30,24 @@ fn f32s(out: &mut Vec<u8>, v: &[f32]) {
     }
 }
 
+fn encode_str(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&crate::flow::u(s.len()).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn encode_bridge(out: &mut Vec<u8>, b: &Bridge) {
+    out.extend_from_slice(&b.from.0.to_le_bytes());
+    out.extend_from_slice(&b.from.1.to_le_bytes());
+    out.extend_from_slice(&b.to.0.to_le_bytes());
+    out.extend_from_slice(&b.to.1.to_le_bytes());
+    out.extend_from_slice(&b.deck_height.to_le_bytes());
+    out.extend_from_slice(&b.length_m.to_le_bytes());
+    out.extend_from_slice(&b.width_m.to_le_bytes());
+    out.extend_from_slice(&b.road.to_le_bytes());
+    out.extend_from_slice(&b.first.to_le_bytes());
+    out.extend_from_slice(&b.last.to_le_bytes());
+}
+
 /// Appends the world's fields (not the header) to `out`.
 pub(crate) fn encode(w: &World, out: &mut Vec<u8>) {
     out.extend_from_slice(&crate::flow::u(w.n).to_le_bytes());
@@ -48,6 +68,51 @@ pub(crate) fn encode(w: &World, out: &mut Vec<u8>) {
     f32s(out, &w.moisture);
     out.extend(w.biome.iter().map(|&b| b as u8));
     f32s(out, &w.lava);
+
+    // Sites:
+    out.extend_from_slice(&crate::flow::u(w.sites.len()).to_le_bytes());
+    for s in &w.sites {
+        encode_str(out, &s.name);
+        encode_str(out, &s.kind);
+        out.extend_from_slice(&s.centre.0.to_le_bytes());
+        out.extend_from_slice(&s.centre.1.to_le_bytes());
+        out.extend_from_slice(&s.platform_height.to_le_bytes());
+        out.extend_from_slice(&s.platform_gradient.0.to_le_bytes());
+        out.extend_from_slice(&s.platform_gradient.1.to_le_bytes());
+        out.extend_from_slice(&s.radius_m.to_le_bytes());
+        out.extend_from_slice(&s.blend_m.to_le_bytes());
+        out.extend_from_slice(&s.tier.to_le_bytes());
+        out.extend_from_slice(&s.max_slope.to_le_bytes());
+        out.extend_from_slice(&crate::flow::u(s.footprint.len()).to_le_bytes());
+        for p in &s.footprint {
+            out.extend_from_slice(&p.0.to_le_bytes());
+            out.extend_from_slice(&p.1.to_le_bytes());
+        }
+    }
+
+    // Roads:
+    out.extend_from_slice(&crate::flow::u(w.roads.len()).to_le_bytes());
+    for rd in &w.roads {
+        out.push(rd.kind as u8);
+        out.extend_from_slice(&rd.width_m.to_le_bytes());
+        out.extend_from_slice(&rd.verge_m.to_le_bytes());
+        out.extend_from_slice(&crate::flow::u(rd.points.len()).to_le_bytes());
+        for pt in &rd.points {
+            out.extend_from_slice(&pt[0].to_le_bytes());
+            out.extend_from_slice(&pt[1].to_le_bytes());
+            out.extend_from_slice(&pt[2].to_le_bytes());
+        }
+        out.extend_from_slice(&crate::flow::u(rd.bridges.len()).to_le_bytes());
+        for b in &rd.bridges {
+            encode_bridge(out, b);
+        }
+    }
+
+    // Bridges:
+    out.extend_from_slice(&crate::flow::u(w.bridges.len()).to_le_bytes());
+    for b in &w.bridges {
+        encode_bridge(out, b);
+    }
 }
 
 pub(crate) fn save(w: &World, path: &Path) -> Result<(), TerrainError> {
@@ -77,11 +142,17 @@ impl Reader<'_> {
         self.b = rest;
         Some(a)
     }
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
     fn f32(&mut self) -> Option<f32> {
         Some(f32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn f64(&mut self) -> Option<f64> {
+        Some(f64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
     fn u32s(&mut self, n: usize) -> Option<Vec<u32>> {
         (0..n).map(|_| self.u32()).collect()
@@ -91,6 +162,12 @@ impl Reader<'_> {
     }
     fn bytes(&mut self, n: usize) -> Option<Vec<u8>> {
         Some(self.take(n)?.to_vec())
+    }
+    fn string(&mut self) -> Option<String> {
+        let len = self.u32()? as usize;
+        std::str::from_utf8(self.take(len)?)
+            .ok()
+            .map(|s| s.to_string())
     }
 }
 
@@ -110,6 +187,27 @@ fn biome(b: u8) -> Option<Biome> {
     ]
     .get(usize::from(b))
     .copied()
+}
+
+fn road_kind(b: u8) -> Option<RoadKind> {
+    match b {
+        0 => Some(RoadKind::Main),
+        1 => Some(RoadKind::Path),
+        _ => None,
+    }
+}
+
+fn decode_bridge(rd: &mut Reader) -> Option<Bridge> {
+    Some(Bridge {
+        from: (rd.f64()?, rd.f64()?),
+        to: (rd.f64()?, rd.f64()?),
+        deck_height: rd.f64()?,
+        length_m: rd.f64()?,
+        width_m: rd.f64()?,
+        road: rd.u32()?,
+        first: rd.u32()?,
+        last: rd.u32()?,
+    })
 }
 
 pub(crate) fn load(path: &Path, r: &Recipe, threads: usize) -> Result<World, TerrainError> {
@@ -163,6 +261,72 @@ fn decode(data: &[u8], r: &Recipe) -> Option<World> {
         .map(biome)
         .collect::<Option<Vec<_>>>()?;
     let lava = rd.f32s(len)?;
+
+    // Sites:
+    let num_sites = rd.u32()? as usize;
+    let mut sites = Vec::with_capacity(num_sites);
+    for _ in 0..num_sites {
+        let name = rd.string()?;
+        let kind = rd.string()?;
+        let centre = (rd.f64()?, rd.f64()?);
+        let platform_height = rd.f64()?;
+        let platform_gradient = (rd.f64()?, rd.f64()?);
+        let radius_m = rd.f64()?;
+        let blend_m = rd.f64()?;
+        let tier = rd.u32()?;
+        let max_slope = rd.f64()?;
+        let num_poly = rd.u32()? as usize;
+        let mut footprint = Vec::with_capacity(num_poly);
+        for _ in 0..num_poly {
+            footprint.push((rd.f64()?, rd.f64()?));
+        }
+        sites.push(Site {
+            name,
+            kind,
+            centre,
+            footprint,
+            platform_height,
+            platform_gradient,
+            radius_m,
+            blend_m,
+            tier,
+            max_slope,
+        });
+    }
+
+    // Roads:
+    let num_roads = rd.u32()? as usize;
+    let mut roads = Vec::with_capacity(num_roads);
+    for _ in 0..num_roads {
+        let kind = road_kind(rd.u8()?)?;
+        let width_m = rd.f64()?;
+        let verge_m = rd.f64()?;
+        let num_pts = rd.u32()? as usize;
+        let mut points = Vec::with_capacity(num_pts);
+        for _ in 0..num_pts {
+            points.push([rd.f64()?, rd.f64()?, rd.f64()?]);
+        }
+        let num_br = rd.u32()? as usize;
+        let mut bridges = Vec::with_capacity(num_br);
+        for _ in 0..num_br {
+            bridges.push(decode_bridge(&mut rd)?);
+        }
+        roads.push(Road {
+            kind,
+            width_m,
+            verge_m,
+            points,
+            bridges,
+        });
+    }
+
+    // Bridges:
+    let num_bridges = rd.u32()? as usize;
+    let mut bridges = Vec::with_capacity(num_bridges);
+    for _ in 0..num_bridges {
+        bridges.push(decode_bridge(&mut rd)?);
+    }
+
     if !rd.b.is_empty()
         || receiver.iter().any(|&v| v as usize >= len)
         || lake.iter().any(|&v| v as usize > lakes.len())
@@ -186,6 +350,9 @@ fn decode(data: &[u8], r: &Recipe) -> Option<World> {
         moisture,
         biome: biomes,
         lava,
+        sites,
+        roads,
+        bridges,
         derived: crate::chunk::Derived::default(),
     })
 }

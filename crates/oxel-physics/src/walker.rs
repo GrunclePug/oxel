@@ -3,7 +3,7 @@
 
 use glam::DVec3;
 use oxel_core::{CameraMode, CameraState, PlayerRig, TICK_DT, libm, turn_toward};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Capsule, Character, Physics};
 
@@ -32,7 +32,7 @@ pub struct Stride {
 }
 
 /// How a walker moves this tick.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Gait {
     /// No walk input.
     #[default]
@@ -85,7 +85,7 @@ impl Default for Gaits {
 }
 
 /// A capsule character, the camera rig that holds its look, its heading and its gait.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Walker {
     /// The body.
     pub body: Character,
@@ -565,7 +565,9 @@ mod tests {
     }
 
     /// Recorded from `Walker::step` before swimming was added: games that
-    /// never enter water must keep moving exactly as they did.
+    /// never enter water must keep moving exactly as they did. The floating
+    /// origin (`Physics::with_floating_origin`) is off here, as in every
+    /// world made with `Physics::new`, so these stay as they were too.
     #[test]
     fn walking_matches_the_recorded_walk_exactly() {
         let body = |x: &str, y: &str, z: &str| {

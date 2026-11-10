@@ -1,14 +1,16 @@
 //! Per-chunk fine sampling: the global grid interpolated (Catmull-Rom),
 //! small-scale detail, river channels carved along smoothed river curves,
-//! normals, water and surface masks.
+//! road beds and verges cut and filled, normals, water, surface masks and
+//! road masks.
 //!
 //! Every sample is a pure function of its world position, so samples on a
 //! shared edge are identical in both chunks.
 
-use oxel_core::CHUNK_SIZE;
+use oxel_core::{CHUNK_SIZE, libm};
 
 use crate::flow::{Grid, fu};
 use crate::noise::{Noise, hash2, signed_unit};
+use crate::road::RoadPiece;
 use crate::shape::{noise_seed, segment_distance, smoothstep, stream};
 use crate::{CellKind, World, generate, par};
 
@@ -71,6 +73,8 @@ pub struct Chunk {
     pub normals: Vec<[f32; 3]>,
     /// Surface weights in [`Surface`] order; each sample's weights sum to 255.
     pub masks: Vec<[u8; SURFACES]>,
+    /// Road mask channels: `[road_surface, verge]`, each 0 to 255.
+    pub road_masks: Vec<[u8; 2]>,
     /// Water over each sample.
     pub water: Vec<WaterKind>,
     /// Water surface height where `water` is not `None`, else 0.
@@ -101,6 +105,9 @@ impl Chunk {
         }
         for m in &self.masks {
             h.bytes(m);
+        }
+        for rm in &self.road_masks {
+            h.bytes(rm);
         }
         for (w, l) in self.water.iter().zip(&self.water_level) {
             h.bytes(&[*w as u8]);
@@ -156,6 +163,8 @@ pub(crate) struct Derived {
     /// Piece ids per 256 m block, ascending.
     blocks: Vec<Vec<u32>>,
     blocks_side: usize,
+    road_pieces: Vec<RoadPiece>,
+    road_blocks: Vec<Vec<u32>>,
     detail: Option<(Noise, Noise, Noise)>,
 }
 
@@ -173,6 +182,7 @@ struct RiverHit {
 struct Fine {
     h: f64,
     river: Option<RiverHit>,
+    road_masks: [u8; 2],
 }
 
 impl World {
@@ -184,7 +194,7 @@ impl World {
         }
     }
 
-    /// Builds the derived data (slopes, river curves, their index).
+    /// Builds the derived data (slopes, river curves, road pieces, spatial index).
     pub(crate) fn derive(&mut self, threads: usize) {
         let g = self.grid();
         let h: Vec<f64> = self.height.iter().map(|&v| f64::from(v)).collect();
@@ -225,7 +235,8 @@ impl World {
         };
         let mut pieces = Vec::new();
         let mut push = |a: (f64, f64), b: (f64, f64), sa: (f64, f64, f64), sb: (f64, f64, f64)| {
-            let reach = sa.1.max(sb.1) / 2.0 + bank(sa.1.max(sb.1));
+            let w_max = sa.1.max(sb.1);
+            let reach = w_max / 2.0 + bank(w_max);
             pieces.push(Piece {
                 a,
                 b,
@@ -308,6 +319,7 @@ impl World {
                 }
             }
         }
+
         let n = |s| Noise::new(noise_seed(seed, s));
         let distance_to = |kind: CellKind| {
             let is: Vec<bool> = self.kind.iter().map(|&k| k == kind).collect();
@@ -317,25 +329,81 @@ impl World {
                 .map(|&v| v.min(1e6) as f32)
                 .collect::<Vec<f32>>()
         };
-        let to_ocean = distance_to(CellKind::Ocean);
-        let to_lake = distance_to(CellKind::Lake);
-        let ash = generate::ash(&self.recipe, g, &self.kind);
         self.derived = Derived {
             slope,
-            to_ocean,
-            to_lake,
-            ash,
+            to_ocean: distance_to(CellKind::Ocean),
+            to_lake: distance_to(CellKind::Lake),
+            ash: generate::ash(&self.recipe, g, &self.kind),
             pieces,
             blocks,
             blocks_side,
+            road_pieces: Vec::new(),
+            road_blocks: Vec::new(),
             detail: Some((n(stream::DETAIL), n(stream::ROCK), n(stream::PATCH))),
         };
+        self.derive_roads();
+    }
+
+    /// Builds the road pieces and their spatial index from `self.roads`.
+    pub(crate) fn derive_roads(&mut self) {
+        let side = self.derived.blocks_side;
+        let half = self.half;
+        let cell_of = |v: f64| (((v + half) / BLOCK_M).floor().max(0.0) as usize).min(side - 1);
+        let road_pieces = crate::road::build_road_pieces(&self.roads);
+        let mut road_blocks = vec![Vec::new(); side * side];
+        for (id, p) in road_pieces.iter().enumerate() {
+            for bz in cell_of(p.bbox[1])..=cell_of(p.bbox[3]) {
+                for bx in cell_of(p.bbox[0])..=cell_of(p.bbox[2]) {
+                    road_blocks[bz * side + bx].push(crate::flow::u(id));
+                }
+            }
+        }
+        self.derived.road_pieces = road_pieces;
+        self.derived.road_blocks = road_blocks;
+    }
+
+    /// The highest surface of the river channels whose water comes within
+    /// `margin` of `(x, z)`, if any.
+    pub(crate) fn river_within(&self, x: f64, z: f64, margin: f64) -> Option<f64> {
+        let d = &self.derived;
+        let mut out: Option<f64> = None;
+        for id in self.pieces_in(x - margin, z - margin, x + margin, z + margin) {
+            let p = &d.pieces[id as usize];
+            let (dist, t) = segment_distance((x, z), p.a, p.b);
+            let w = p.width.0 + (p.width.1 - p.width.0) * t;
+            if w > 0.0 && dist <= w / 2.0 + margin {
+                let s = p.surface.0 + (p.surface.1 - p.surface.0) * t;
+                out = Some(out.map_or(s, |o| o.max(s)));
+            }
+        }
+        out
+    }
+
+    /// The highest water surface chunk sampling could put over `(x, z)`:
+    /// the sea level if a cell around it is sea, a lake's level if one is a
+    /// lake, a river's surface inside its channel. `None` where no water can be.
+    pub fn water_surface_at(&self, x: f64, z: f64) -> Option<f64> {
+        let (r0, c0, r1, c1, _, _) = self.corners(x, z);
+        let n = self.n;
+        let mut out = self.river_within(x, z, 0.0);
+        for c in [r0 * n + c0, r0 * n + c1, r1 * n + c0, r1 * n + c1] {
+            let level = match self.kind[c] {
+                CellKind::Ocean => self.recipe.sea_level_m,
+                CellKind::Lake => f64::from(self.lakes[self.lake[c] as usize - 1].level),
+                CellKind::Land => continue,
+            };
+            out = Some(out.map_or(level, |o| o.max(level)));
+        }
+        out
     }
 
     /// Ids of every river piece whose reach overlaps `[x0, z0]..[x1, z1]`, ascending.
     fn pieces_in(&self, x0: f64, z0: f64, x1: f64, z1: f64) -> Vec<u32> {
         let d = &self.derived;
         let side = d.blocks_side;
+        if side == 0 {
+            return Vec::new();
+        }
         let cell_of =
             |v: f64| (((v + self.half) / BLOCK_M).floor().max(0.0) as usize).min(side - 1);
         let mut ids = Vec::new();
@@ -352,6 +420,69 @@ impl World {
         ids.sort_unstable();
         ids.dedup();
         ids
+    }
+
+    /// Ids of every road piece whose reach overlaps `[x0, z0]..[x1, z1]`, ascending.
+    pub(crate) fn road_pieces_in_box(&self, x0: f64, z0: f64, x1: f64, z1: f64) -> Vec<u32> {
+        let d = &self.derived;
+        let side = d.blocks_side;
+        if side == 0 {
+            return Vec::new();
+        }
+        let cell_of =
+            |v: f64| (((v + self.half) / BLOCK_M).floor().max(0.0) as usize).min(side - 1);
+        let mut ids = Vec::new();
+        for bz in cell_of(z0)..=cell_of(z1) {
+            for bx in cell_of(x0)..=cell_of(x1) {
+                for &id in &d.road_blocks[bz * side + bx] {
+                    let b = &d.road_pieces[id as usize].bbox;
+                    if b[0] <= x1 && b[2] >= x0 && b[1] <= z1 && b[3] >= z0 {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// The road pieces reaching into `[x0, z0]..[x1, z1]`.
+    pub fn road_pieces_in(&self, x0: f64, z0: f64, x1: f64, z1: f64) -> Vec<RoadPiece> {
+        self.road_pieces_in_box(x0, z0, x1, z1)
+            .into_iter()
+            .map(|id| self.derived.road_pieces[id as usize].clone())
+            .collect()
+    }
+
+    /// The river pieces whose water reaches into `[x0, z0]..[x1, z1]`, as
+    /// `(piece id, from, to, half width)`, ascending by id. `from` and `to`
+    /// are `(x, surface, z)`, upstream first.
+    pub(crate) fn river_pieces_in(
+        &self,
+        x0: f64,
+        z0: f64,
+        x1: f64,
+        z1: f64,
+    ) -> Vec<(u32, [f64; 3], [f64; 3], f64)> {
+        let d = &self.derived;
+        self.pieces_in(x0, z0, x1, z1)
+            .into_iter()
+            .filter_map(|id| {
+                let p = &d.pieces[id as usize];
+                let half = p.width.0.max(p.width.1) / 2.0;
+                let wet = p.a.0.min(p.b.0) - half <= x1
+                    && p.a.0.max(p.b.0) + half >= x0
+                    && p.a.1.min(p.b.1) - half <= z1
+                    && p.a.1.max(p.b.1) + half >= z0;
+                (wet && half > 0.0).then_some((
+                    id,
+                    [p.a.0, p.surface.0, p.a.1],
+                    [p.b.0, p.surface.1, p.b.1],
+                    half,
+                ))
+            })
+            .collect()
     }
 
     /// Catmull-Rom sample of the global height grid.
@@ -403,7 +534,7 @@ impl World {
         )
     }
 
-    fn fine(&self, x: f64, z: f64, cand: &[u32]) -> Fine {
+    fn fine(&self, x: f64, z: f64, cand: &[u32], road_cand: &[u32]) -> Fine {
         let d = &self.derived;
         let (soft, rough, _) = d.detail.expect("derive() ran");
         let base = self.bicubic(x, z);
@@ -425,6 +556,19 @@ impl World {
         let to_lake = self.lerp_field(&d.to_lake, x, z);
         let mut calm = smoothstep(sea + 0.5, sea + 8.0, base)
             * (0.25 + 0.75 * smoothstep(0.5 * self.cell, 2.5 * self.cell, to_lake));
+
+        // Detail fades over settlement platforms and their blends so building pads
+        // and graded embankments remain smooth and walkable.
+        for s in &self.sites {
+            let (dx, dz) = (x - s.centre.0, z - s.centre.1);
+            let reach = s.radius_m + s.blend_m;
+            let fade_outer = reach + 40.0;
+            if dx * dx + dz * dz < fade_outer * fade_outer {
+                let dist = libm::hypot(dx, dz);
+                calm *= smoothstep(reach, fade_outer, dist);
+            }
+        }
+
         let river = best.map(|(dist, id, t)| {
             let p = &d.pieces[id as usize];
             let w = p.width.0 + (p.width.1 - p.width.0) * t;
@@ -441,6 +585,30 @@ impl World {
         if let Some((hit, _, b)) = &river {
             calm *= smoothstep(hit.half, hit.half + b, hit.d);
         }
+
+        // Road hit: find the nearest land road piece.
+        let mut best_road: Option<(f64, u32, f64)> = None;
+        for &id in road_cand {
+            let p = &d.road_pieces[id as usize];
+            if p.is_bridge {
+                continue; // Bridge deck spans overhead; ground below stays intact.
+            }
+            if x < p.bbox[0] || x > p.bbox[2] || z < p.bbox[1] || z > p.bbox[3] {
+                continue;
+            }
+            let (dist, t) = segment_distance((x, z), (p.from[0], p.from[2]), (p.to[0], p.to[2]));
+            if dist <= p.reach && best_road.is_none_or(|(bd, _, _)| dist < bd) {
+                best_road = Some((dist, id, t));
+            }
+        }
+
+        if let Some((dist, id, _)) = best_road {
+            let p = &d.road_pieces[id as usize];
+            let half_w = p.width_m / 2.0;
+            let verge = p.verge_m;
+            calm *= smoothstep(half_w, half_w + verge, dist);
+        }
+
         let s = det.scale_m;
         let rock = smoothstep(0.45, 0.9, slope_c);
         let detail = det.amplitude_m * soft.fbm(x / s, z / s, 4)
@@ -455,16 +623,64 @@ impl World {
                 h = hit.surface + (h - hit.surface) * t + 0.6 * t * (1.0 - t);
             }
         }
+
+        // Carve settlement platforms and blend smoothly into surrounding terrain:
+        for s in &self.sites {
+            let (dx, dz) = (x - s.centre.0, z - s.centre.1);
+            let reach = s.radius_m + s.blend_m;
+            let dist_sq = dx * dx + dz * dz;
+            if dist_sq < reach * reach {
+                let dist = libm::hypot(dx, dz);
+                let plane_h = s.platform_height_at(x, z);
+                if dist <= s.radius_m {
+                    h = plane_h;
+                } else {
+                    let u = (dist - s.radius_m) / s.blend_m;
+                    let blend = smoothstep(0.0, 1.0, u);
+                    h = plane_h + (h - plane_h) * blend;
+                }
+            }
+        }
+
+        // Cut and fill road bed with banked shoulders:
+        let mut road_masks = [0u8, 0u8];
+        if let Some((dist, id, t)) = best_road {
+            let p = &d.road_pieces[id as usize];
+            let half_w = p.width_m / 2.0;
+            let verge = p.verge_m;
+            let h_bed = p.from[1] + (p.to[1] - p.from[1]) * t;
+            if dist <= half_w {
+                h = h_bed;
+                road_masks = [255, 0];
+            } else if dist <= half_w + verge {
+                let u = (dist - half_w) / verge;
+                let blend = smoothstep(0.0, 1.0, u);
+                h = h_bed + (h - h_bed) * blend;
+                let verge_val = ((1.0 - blend) * 255.0).clamp(0.0, 255.0) as u8;
+                road_masks = [0, verge_val];
+            }
+        }
+
         Fine {
             h,
             river: river.map(|(hit, _, _)| hit),
+            road_masks,
         }
     }
 
     /// Ground height at any world point, as chunk samples compute it.
     pub fn height_at(&self, x: f64, z: f64) -> f64 {
-        let cand = self.pieces_in(x, z, x, z);
-        self.fine(x, z, &cand).h
+        let river_cand = self.pieces_in(x, z, x, z);
+        let road_cand = self.road_pieces_in_box(x, z, x, z);
+        self.fine(x, z, &river_cand, &road_cand).h
+    }
+
+    /// Ground height at any world point without the road beds cut into it:
+    /// the natural ground (platforms included) a road's cut and fill is
+    /// measured from.
+    pub fn ground_height_at(&self, x: f64, z: f64) -> f64 {
+        let river_cand = self.pieces_in(x, z, x, z);
+        self.fine(x, z, &river_cand, &[]).h
     }
 
     /// Chunk indices `lo..hi` covering the world along each axis.
@@ -481,13 +697,15 @@ impl World {
         let ps = side + 2;
         let x0 = f64::from(cx) * CHUNK_SIZE;
         let z0 = f64::from(cz) * CHUNK_SIZE;
-        let cand = self.pieces_in(x0 - s, z0 - s, x0 + CHUNK_SIZE + s, z0 + CHUNK_SIZE + s);
+        let river_cand = self.pieces_in(x0 - s, z0 - s, x0 + CHUNK_SIZE + s, z0 + CHUNK_SIZE + s);
+        let road_cand =
+            self.road_pieces_in_box(x0 - s, z0 - s, x0 + CHUNK_SIZE + s, z0 + CHUNK_SIZE + s);
         // Padded positions: index k sits at origin + (k - 1) * s, exactly.
         let pos = |k: usize| fu(k) * s - s;
         let mut fine = Vec::with_capacity(ps * ps);
         for j in 0..ps {
             for i in 0..ps {
-                fine.push(self.fine(x0 + pos(i), z0 + pos(j), &cand));
+                fine.push(self.fine(x0 + pos(i), z0 + pos(j), &river_cand, &road_cand));
             }
         }
         let mut chunk = Chunk {
@@ -498,6 +716,7 @@ impl World {
             heights: Vec::with_capacity(side * side),
             normals: Vec::with_capacity(side * side),
             masks: Vec::with_capacity(side * side),
+            road_masks: Vec::with_capacity(side * side),
             water: Vec::with_capacity(side * side),
             water_level: Vec::with_capacity(side * side),
         };
@@ -610,6 +829,7 @@ impl World {
                 chunk.heights.push(f.h as f32);
                 chunk.normals.push(normal);
                 chunk.masks.push(mask);
+                chunk.road_masks.push(f.road_masks);
                 chunk.water.push(water);
                 chunk.water_level.push(level as f32);
             }

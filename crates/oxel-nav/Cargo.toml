@@ -1,0 +1,21 @@
+[package]
+name = "oxel-nav"
+description = "Navigation meshes for Oxel: tiled navmesh building from triangle soup and deterministic path queries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+oxel-core.workspace = true
+log.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+oxel-terrain = { path = "../oxel-terrain" }
+png.workspace = true
+
+[lints]
+workspace = true
