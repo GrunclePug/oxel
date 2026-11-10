@@ -105,7 +105,7 @@ bodies:
 	@for script in games/*/bodies/*.py; do \
 		game=$${script%/bodies/*}; name=$$(basename "$$script" .py); \
 		echo "$$script -> $$game/assets/body/$$name.glb"; \
-		blender -b --python-exit-code 1 --python "$$script" -- "$$game/assets/body/$$name.glb" || exit 1; \
+		OXEL="$(CURDIR)" blender -b --python-exit-code 1 --python "$$script" -- "$$game/assets/body/$$name.glb" || exit 1; \
 	done
 
 # Render one of the demo's assets to a contact sheet: make preview ASSET=model/lamp_post

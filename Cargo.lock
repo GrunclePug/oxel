@@ -1563,7 +1563,7 @@ dependencies = [
 
 [[package]]
 name = "oxel-anim"
-version = "0.44.1"
+version = "0.46.0"
 dependencies = [
  "glam 0.33.12",
  "oxel-asset",
@@ -1573,7 +1573,7 @@ dependencies = [
 
 [[package]]
 name = "oxel-app"
-version = "0.44.1"
+version = "0.46.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "oxel-asset"
-version = "0.44.1"
+version = "0.46.0"
 dependencies = [
  "glam 0.33.12",
  "gltf",
@@ -1605,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "oxel-core"
-version = "0.44.1"
+version = "0.46.0"
 dependencies = [
  "anyhow",
  "glam 0.33.12",
@@ -1620,7 +1620,7 @@ dependencies = [
 
 [[package]]
 name = "oxel-demo"
-version = "0.44.1"
+version = "0.46.0"
 dependencies = [
  "anyhow",
  "oxel-anim",
@@ -1636,7 +1636,7 @@ dependencies = [
 
 [[package]]
 name = "oxel-nav"
-version = "0.44.1"
+version = "0.46.0"
 dependencies = [
  "log",
  "oxel-core",
@@ -1647,7 +1647,7 @@ dependencies = [
 
 [[package]]
 name = "oxel-physics"
-version = "0.44.1"
+version = "0.46.0"
 dependencies = [
  "anyhow",
  "glam 0.33.12",
@@ -1661,7 +1661,7 @@ dependencies = [
 
 [[package]]
 name = "oxel-render"
-version = "0.44.1"
+version = "0.46.0"
 dependencies = [
  "bytemuck",
  "log",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "oxel-terrain"
-version = "0.44.1"
+version = "0.46.0"
 dependencies = [
  "oxel-core",
  "png",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "oxel-tool"
-version = "0.44.1"
+version = "0.46.0"
 dependencies = [
  "anyhow",
  "clap",

@@ -84,7 +84,8 @@ The same four surfaces come in two sets.
   box-filters to 512. Normals and AO are derived from the baked height in numpy, and it writes its own
   deterministic PNGs. Two runs gave byte-identical files (SHA-256 of all 8 PNGs checked).
 
-The scanned set is the richer one: 13,000 to 16,000 colours in a room view, against 2,000 to 5,600 for
+The scanned set is the richer one: 13,000 to 16,000 colours in a room view (11,000 to 17,400 since
+WP-0022 changed the mip rule), against 2,000 to 5,600 for
 the procedural set. The scans have more detail at every scale. The procedural stone reads as clean
 cut blocks, the scanned stone as rough rubble. The procedural set is cheaper to vary and has no
 licence trail. A likely mix is scanned bases with procedural variants and trims.
@@ -172,6 +173,29 @@ rises with turn speed because the canvas re-anchors more often.
 * Bias the mip level one step coarser while turning.
 * Give the metric a perceptual tolerance (for example 2/255 per channel) for continuous-tone
   images.
+
+**After WP-0022.** None of the three levers was needed. Two parts of the look did change on
+re-anchor frames, beyond plain resampling: the mip level came from screen derivatives, which change
+with the anchor, and SSAO was evaluated per canvas pixel. Both now depend on the eye and the
+surface alone, and the mip is biased a quarter level coarser before rounding to nearest
+(`docs/stability.md` has the cause, the frame pairs and the bias sweep). The same turns, measured with
+`oxel look --crawl` on lavapipe (the retro set is gone since WP-0021):
+
+| Path | Set | Crawl before | Shimmer before | Crawl after | Shimmer after |
+|---|---|---|---|---|---|
+| yaw-slow | scanned | 0.632% | 0.305% | 0.342% | 0.033% |
+| yaw-slow | procedural | 0.611% | 0.281% | 0.332% | 0.031% |
+| yaw-medium | scanned | 4.584% | 2.220% | 2.525% | 0.163% |
+| yaw-medium | procedural | 4.401% | 2.029% | 2.427% | 0.155% |
+| both turns | scanned | 1.961% | 0.949% | **1.076%** | **0.077%** |
+
+"Before" is the tree at the start of WP-0022: the table above was measured on an earlier build,
+and the chamber has changed a little since. Over both turns together, as SPEC 8.6 counts rotation,
+the scanned set now meets both targets (1.6% and 0.16%). Re-anchors still crawl, as resampling
+must; between them nothing changes. The mips from the eye and the surface cost some colours: the
+wide view has 14,519 distinct colours instead of 21,045, the far floor reading as larger texels.
+Rounding the level up instead (a half-level bias) would have cut it to 13,016 and softened the
+stones, so it wasn't used.
 
 The third changes SPEC 8.4 and needs the user's decision.
 

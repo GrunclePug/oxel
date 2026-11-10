@@ -59,7 +59,8 @@ struct Frame {
     sun_along: vec4<f32>,
     // xyz: camera-relative centre; w: half-width (m).
     cascades: array<vec4<f32>, 4>,
-    // x: tangent of the sun's angular radius.
+    // x: tangent of the sun's angular radius; y: the pass's focal length in
+    // canvas pixels (mip selection).
     sun_params: vec4<f32>,
 }
 
@@ -391,6 +392,46 @@ fn falloff(dist: f32, radius: f32) -> f32 {
     return w * w / (dist * dist + 0.04);
 }
 
+// How many texels one pixel spans, at most, where the surface through `p`
+// (camera-relative, normal `n`, metres per texel `t` along u and `b` along v)
+// meets the ray from the eye: a cone one pixel across (`focal` pixels per
+// radian) cuts an ellipse, longest along the view's slant. A function of the
+// eye and the surface alone, not of the canvas's orientation.
+// The mip is log2(rho) plus MIP_BIAS, rounded to nearest. Texels a little
+// under a pixel resample past each other on a re-anchor (shimmer); a larger
+// bias softens the look. Measured on lavapipe (docs/stability.md, WP-0022),
+// both turns' shimmer, hall / gallery / yard, and the look's wide-view colours:
+// 0: 0.100 / 0.200 / 0.247, 17,106; 0.25: 0.071 / 0.105 / 0.174, 14,519;
+// 0.5: 0.058 / 0.071 / 0.137, 13,016. 0.25 is the smallest that holds the
+// rotation targets (SPEC 8.6).
+const MIP_BIAS: f32 = 0.25;
+
+fn view_footprint(p: vec3<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f32>, focal: f32) -> f32 {
+    let d = length(p);
+    let v = -p / max(d, 1e-6);
+    let nv = max(abs(dot(n, v)), 0.1);
+    let across = d / focal;
+    // The slant direction within the surface, and the one square to it.
+    var m = v - n * dot(n, v);
+    if dot(m, m) < 1e-8 {
+        m = t;
+    }
+    m = normalize(m);
+    let w = cross(n, m);
+    // Texel coordinates of a world vector in the surface (dual basis of t, b).
+    let tt = dot(t, t);
+    let tb = dot(t, b);
+    let bb = dot(b, b);
+    let det = max(tt * bb - tb * tb, 1e-12);
+    let mt = dot(m, t);
+    let mb = dot(m, b);
+    let wt = dot(w, t);
+    let wb = dot(w, b);
+    let duv_m = vec2<f32>(bb * mt - tb * mb, tt * mb - tb * mt) / det;
+    let duv_w = vec2<f32>(bb * wt - tb * wb, tt * wb - tb * wt) / det;
+    return max(length(duv_m) * across / nv, length(duv_w) * across);
+}
+
 struct FragmentOut {
     // rgb: direct light and emission.
     @location(0) lit: vec4<f32>,
@@ -398,16 +439,13 @@ struct FragmentOut {
     @location(2) mask: u32,
     // rgb: indirect light, before ambient occlusion from the screen.
     @location(3) ambient: vec4<f32>,
-    // xyz: geometric normal; w: distance of the shaded point (the texel's centre).
+    // xy: geometric normal, octahedral; zw: the shaded point (the texel's
+    // centre) less this pixel's point, along surface_axes of that normal.
     @location(4) normal: vec4<f32>,
 }
 
 @fragment
 fn fs_main(in: VertexOut) -> FragmentOut {
-    // Derivatives first, in uniform control flow.
-    let duv_dx = dpdxFine(in.uv);
-    let duv_dy = dpdyFine(in.uv);
-
     let geo_n = normalize(in.normal);
     var albedo = in.color;
     var n = geo_n;
@@ -420,9 +458,12 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         let pbr = (in.surface & SURFACE_PBR) != 0u;
         var lod = 0u;
         if frame.settings.y != 0u {
-            let rho = max(length(duv_dx), length(duv_dy));
+            // From the eye and the surface, not from screen derivatives, which
+            // change with the canvas's anchor: a re-anchor would move every
+            // mip boundary (docs/stability.md).
+            let rho = view_footprint(in.rel_pos, geo_n, in.tangent, in.bitangent, frame.sun_params.y);
             let max_lod = select(MAX_LOD, MATERIAL_MAX_LOD, pbr);
-            lod = min(u32(max(floor(log2(max(rho, 1e-6)) + 0.5), 0.0)), max_lod);
+            lod = min(u32(max(floor(log2(max(rho, 1e-6)) + MIP_BIAS + 0.5), 0.0)), max_lod);
         }
         // The centre of the texel (at that mip) this pixel shows.
         let cell = f32(1u << lod);
@@ -563,6 +604,40 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     out.dist = length(in.rel_pos);
     out.mask = (in.flags & FLAG_STATIC) | in.mask;
     out.ambient = vec4<f32>(indirect, 1.0);
-    out.normal = vec4<f32>(geo_n, length(p));
+    // The geometric normal, octahedral and rounded to the target's halves,
+    // and where the texel's centre is from this pixel's point, across that
+    // normal's frame: the composite rebuilds the centre from them.
+    let oct = unpack2x16float(pack2x16float(oct_encode(geo_n)));
+    let axes = surface_axes(oct_decode(oct));
+    let off = p - in.rel_pos;
+    out.normal = vec4<f32>(oct, dot(off, axes[0]), dot(off, axes[1]));
     return out;
+}
+
+// Matches oct_decode and surface_axes in composite.wgsl.
+fn sign_not_zero(v: vec2<f32>) -> vec2<f32> {
+    return select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0));
+}
+
+fn oct_encode(n: vec3<f32>) -> vec2<f32> {
+    let a = n / (abs(n.x) + abs(n.y) + abs(n.z));
+    if a.z < 0.0 {
+        return (vec2<f32>(1.0) - abs(a.yx)) * sign_not_zero(a.xy);
+    }
+    return a.xy;
+}
+
+fn oct_decode(e: vec2<f32>) -> vec3<f32> {
+    var v = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
+    if v.z < 0.0 {
+        v = vec3<f32>((vec2<f32>(1.0) - abs(v.yx)) * sign_not_zero(v.xy), v.z);
+    }
+    return normalize(v);
+}
+
+// Two axes across a surface facing `n`, fixed by `n` alone.
+fn surface_axes(n: vec3<f32>) -> array<vec3<f32>, 2> {
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+    let t = normalize(cross(up, n));
+    return array<vec3<f32>, 2>(t, cross(n, t));
 }

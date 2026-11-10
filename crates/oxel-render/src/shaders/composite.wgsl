@@ -5,6 +5,8 @@
 
 const MAX_LIGHTS: u32 = 8u;
 const SSAO_TAPS: u32 = 16u;
+// Occluded taps to darkening, before `Look.ssao`.
+const SSAO_SCALE: f32 = 0.6;
 // Where nothing was drawn, the fog runs this far.
 const SKY_DISTANCE: f32 = 200.0;
 // The viewmodel's debug_mask bit (SPEC 7.1): drawn with its own projection.
@@ -184,31 +186,87 @@ fn ray(c: vec2<f32>) -> vec3<f32> {
     return normalize((comp.anchor * vec4<f32>(u, -v, -comp.proj.z, 0.0)).xyz);
 }
 
-// Ambient occlusion at pixel `pix` from its neighbours' positions: a fixed
-// spiral, the same for every pixel, sized to `SSAO radius` metres.
-fn ssao(pix: vec2<i32>, p: vec3<f32>, n: vec3<f32>, dist: f32) -> f32 {
-    let size = vec2<i32>(textureDimensions(dist_tex));
+// Where camera-relative point `p` falls on the canvas, or (-1, -1) behind the eye.
+fn to_canvas(p: vec3<f32>) -> vec2<f32> {
+    let a = mat3x3<f32>(comp.anchor[0].xyz, comp.anchor[1].xyz, comp.anchor[2].xyz);
+    let l = transpose(a) * p;
+    if l.z > -1e-4 {
+        return vec2<f32>(-1.0);
+    }
+    let k = comp.proj.z / -l.z;
+    return vec2<f32>(l.x * k - comp.proj.x, -l.y * k - comp.proj.y);
+}
+
+// Matches oct_decode and surface_axes in world.wgsl.
+fn sign_not_zero(v: vec2<f32>) -> vec2<f32> {
+    return select(vec2<f32>(-1.0), vec2<f32>(1.0), v >= vec2<f32>(0.0));
+}
+
+fn oct_decode(e: vec2<f32>) -> vec3<f32> {
+    var v = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
+    if v.z < 0.0 {
+        v = vec3<f32>((vec2<f32>(1.0) - abs(v.yx)) * sign_not_zero(v.xy), v.z);
+    }
+    return normalize(v);
+}
+
+fn surface_axes(n: vec3<f32>) -> array<vec3<f32>, 2> {
+    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9);
+    let t = normalize(cross(up, n));
+    return array<vec3<f32>, 2>(t, cross(n, t));
+}
+
+// Ambient occlusion at the texel centre `c` (camera-relative, normal `n`):
+// a fixed set of points in the hemisphere above it, `SSAO radius` metres
+// across, laid out in the surface's own frame; a point counts as occluded
+// where the canvas shows a surface in front of it that rises above the
+// texel's plane within reach. The points are fixed in the world, and each
+// test has a margin, so turning the canvas to a new anchor leaves a texel's
+// occlusion as it was (SPEC 7.8).
+fn ssao(c: vec3<f32>, n: vec3<f32>) -> f32 {
+    let size = vec2<f32>(textureDimensions(dist_tex));
     let radius = comp.proj.w;
-    let px = clamp(radius * comp.proj.z / max(dist, 1e-3), 1.5, 48.0);
-    var occlusion = 0.0;
+    let axes = surface_axes(n);
+    var occluded = 0.0;
     for (var i = 0u; i < SSAO_TAPS; i++) {
-        let r = (f32(i) + 0.5) / f32(SSAO_TAPS);
+        let r = sqrt((f32(i) + 0.5) / f32(SSAO_TAPS));
         let a = f32(i) * 2.39996323;
-        let o = vec2<f32>(cos(a), sin(a)) * r * px;
-        let q = clamp(pix + vec2<i32>(round(o)), vec2<i32>(0), size - 1);
-        let dq = textureLoad(dist_tex, q, 0).r;
-        if dq <= 0.0 || (textureLoad(mask_tex, q, 0).r & MASK_VIEWMODEL) != 0u {
+        let o = vec2<f32>(cos(a), sin(a)) * r;
+        // Cosine-weighted directions, kept off the plane itself.
+        let up = sqrt(max(1.0 - r * r, 0.0)) + 0.3;
+        let d = normalize(axes[0] * o.x + axes[1] * o.y + n * up);
+        let reach = radius * (0.2 + 0.8 * fract(f32(i) * 0.618034 + 0.31));
+        let tap = c + d * reach;
+        let q = to_canvas(tap);
+        if q.x < 0.0 || q.y < 0.0 || q.x >= size.x || q.y >= size.y {
             continue;
         }
-        let w = ray(vec2<f32>(q) + 0.5) * dq - p;
-        let len2 = dot(w, w);
-        let len = sqrt(len2);
-        let along = dot(w, n) / max(len, 1e-4);
-        // Closer occluders count more; ones beyond the radius fade out.
-        let range = 1.0 / (1.0 + len2 / (radius * radius));
-        occlusion += max(along - 0.15, 0.0) * range;
+        let pix = vec2<i32>(floor(q));
+        let dq = textureLoad(dist_tex, pix, 0).r;
+        if dq <= 0.0 || (textureLoad(mask_tex, pix, 0).r & MASK_VIEWMODEL) != 0u {
+            continue;
+        }
+        // The surface that pixel shows, as a plane, met along the tap's own
+        // ray: the same wherever on that plane the pixel's centre fell.
+        let along = length(tap);
+        let tap_dir = tap / along;
+        let nq = oct_decode(textureLoad(normal_tex, pix, 0).xy);
+        let facing = dot(tap_dir, nq);
+        var hit = ray(vec2<f32>(pix) + 0.5) * dq;
+        if abs(facing) > 0.05 {
+            hit = tap_dir * (dot(hit, nq) / facing);
+        }
+        if dot(hit, tap_dir) >= along {
+            continue;
+        }
+        // What hides the point: it must rise above the texel's plane (not
+        // the plane itself) and lie within reach (not something far in front).
+        let w = hit - c;
+        if dot(w, n) > 0.1 * radius && dot(w, w) < 4.0 * radius * radius {
+            occluded += 1.0;
+        }
     }
-    return clamp(1.0 - comp.fog2.w * occlusion * 2.0 / f32(SSAO_TAPS), 0.0, 1.0);
+    return clamp(1.0 - comp.fog2.w * occluded * SSAO_SCALE / f32(SSAO_TAPS), 0.0, 1.0);
 }
 
 // The fog's optical depth along the ray `dir` from the eye, from the fog's
@@ -301,9 +359,17 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     let ambient = textureLoad(ambient_tex, pix, 0).rgb;
     let nd = textureLoad(normal_tex, pix, 0);
     let viewmodel = (textureLoad(mask_tex, pix, 0).r & MASK_VIEWMODEL) != 0u;
+    // The shaded texel's centre: this pixel's point moved across the surface.
+    // It assumes the canvas projection; viewmodel pixels are drawn through a
+    // narrower one, so theirs is off by a little, which only nudges their fog
+    // at arm's length (they take no SSAO).
+    let n = oct_decode(nd.xy);
+    let axes = surface_axes(n);
+    let center = dir * dist + axes[0] * nd.z + axes[1] * nd.w;
+    let center_dist = length(center);
     var ao = 1.0;
     if dist > 0.0 && comp.fog2.w > 0.0 && !viewmodel {
-        ao = ssao(pix, dir * dist, nd.xyz, dist);
+        ao = ssao(center, n);
     }
     var hdr = lit + ambient * ao;
     let open = comp.sky.x > 0.0;
@@ -316,14 +382,14 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     if open && dist > 0.0 && !viewmodel {
         // Aerial perspective: the air between fades what's far into the
         // sky's colour near the horizon, by its optical depth.
-        let e = comp.extinction.rgb * nd.w * comp.sky.z;
+        let e = comp.extinction.rgb * center_dist * comp.sky.z;
         let transmit = exp(-e);
         let horizon = normalize(vec3<f32>(dir.x, max(dir.y, 0.02), dir.z));
         fogged = fogged * transmit + sky_radiance(horizon) * (vec3<f32>(1.0) - transmit);
     }
     if comp.counts.y != 0u {
         // The shaded point's own distance, constant across its texel.
-        let t = select(SKY_DISTANCE, nd.w, dist > 0.0);
+        let t = select(SKY_DISTANCE, center_dist, dist > 0.0);
         let transmit = exp(-optical_depth(dir, t));
         fogged = fogged * transmit + comp.fog.rgb * (1.0 - transmit) + in_scatter(dir, t);
     }
