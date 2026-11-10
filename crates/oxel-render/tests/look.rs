@@ -1,12 +1,14 @@
-//! The look prototype's renderer path (docs/look.md): deterministic, full
-//! colour, and beside the palette path without changing it.
+//! The renderer's physically based path (docs/look.md): deterministic, full
+//! colour, and every look setting reaches the image.
 
 use std::collections::BTreeSet;
 
 use oxel_asset::mesh::{FLAG_PBR, Surface};
 use oxel_asset::{AssetSet, MATERIAL_DENSITY, MaterialMaps, MeshData, ModelId};
 use oxel_core::glam::{DQuat, DVec3};
-use oxel_core::{CameraState, EntityKey, Instance, InstanceFlags, PointLight, Snapshot};
+use oxel_core::{
+    CameraState, EntityKey, Environment, Fog, Instance, InstanceFlags, PointLight, Snapshot,
+};
 use oxel_render::{AdapterChoice, Gpu, Image, Look, RenderConfig, Renderer};
 
 /// A 512-texel material with a cheap hash pattern in every map, so the
@@ -72,6 +74,16 @@ fn scene() -> (AssetSet, Vec<MaterialMaps>, Snapshot) {
             radius: 9.0,
             shadows: true,
         }],
+        environment: Environment {
+            ambient: [0.02, 0.022, 0.026],
+            fog: Some(Fog {
+                color: [0.02, 0.025, 0.03],
+                start: 2.0,
+                end: 12.0,
+                steps: 1,
+            }),
+            ..Default::default()
+        },
         ..Default::default()
     };
     (
@@ -85,14 +97,14 @@ fn lavapipe() -> Gpu {
     Gpu::new(&AdapterChoice::Software).unwrap_or_else(|e| panic!("{e}"))
 }
 
-fn render(gpu: &Gpu, look: Option<Look>) -> Image {
-    let (assets, materials, snapshot) = scene();
+fn render(gpu: &Gpu, look: Look) -> Image {
+    let (mut assets, materials, snapshot) = scene();
+    assets.maps = materials;
     let config = RenderConfig {
         look,
         ..RenderConfig::default()
     };
-    let mut renderer =
-        Renderer::with_materials(gpu, config, &assets, &materials).expect("renderer");
+    let mut renderer = Renderer::new(gpu, config, &assets).expect("renderer");
     renderer.render(gpu, &snapshot, &snapshot, 1.0);
     renderer.capture_canvas(gpu).expect("capture")
 }
@@ -112,20 +124,18 @@ fn colours(image: &Image) -> usize {
 fn look_renders_are_identical_across_renderers() {
     // Two separate renderers, so nothing carries over between them.
     let gpu = lavapipe();
-    let a = render(&gpu, Some(Look::default()));
-    let b = render(&gpu, Some(Look::default()));
+    let a = render(&gpu, Look::default());
+    let b = render(&gpu, Look::default());
     assert!(a == b, "look renders differ");
 }
 
 #[test]
-fn look_has_full_colour_where_the_palette_path_has_bands() {
+fn look_draws_in_full_colour() {
+    // Maps, specular light, soft shadows and fog in well over a thousand
+    // colours: no palette or light bands limit them.
     let gpu = lavapipe();
-    let look = colours(&render(&gpu, Some(Look::default())));
-    let retro = colours(&render(&gpu, None));
-    // The palette path draws these flat boxes in a few dozen colours; the
-    // look draws maps, specular light, soft shadows and fog in hundreds more.
+    let look = colours(&render(&gpu, Look::default()));
     assert!(look > 1000, "look: {look} colours");
-    assert!(look > retro * 4, "look {look} against palette {retro}");
 }
 
 #[test]
@@ -133,7 +143,7 @@ fn look_settings_change_the_image() {
     // Each setting reaches the GPU: no fog, no ambient occlusion and hard
     // shadows each give a different image from the default.
     let gpu = lavapipe();
-    let base = render(&gpu, Some(Look::default()));
+    let base = render(&gpu, Look::default());
     let cases = [
         (
             "no fog",
@@ -165,7 +175,7 @@ fn look_settings_change_the_image() {
         ),
     ];
     for (name, look) in cases {
-        let other = render(&gpu, Some(look));
+        let other = render(&gpu, look);
         let cmp = oxel_render::compare(&base, &other, 0).expect("same size");
         assert!(
             cmp.differing > 50,

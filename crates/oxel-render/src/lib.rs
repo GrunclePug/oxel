@@ -3,7 +3,6 @@
 //! Renders snapshots from `oxel-core` into a low-resolution canvas, offscreen
 //! or for presentation, and reads frames back for screenshots and tests.
 
-pub mod composite;
 pub mod crawl;
 pub mod frame;
 pub mod gpu;

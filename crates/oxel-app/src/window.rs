@@ -147,6 +147,7 @@ impl<G: Game> App<'_, G> {
             width: res.width,
             height: res.height,
             profile: self.profile.is_some(),
+            look: self.client.look,
             ..RenderConfig::default()
         };
         let renderer =

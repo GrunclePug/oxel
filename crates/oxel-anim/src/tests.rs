@@ -581,14 +581,6 @@ fn demo_set() -> AssetSet {
                 "material/skin.ron",
                 include_str!("../../../games/demo/assets/material/skin.ron"),
             ),
-            (
-                "texture/skin.ron",
-                include_str!("../../../games/demo/assets/texture/skin.ron"),
-            ),
-            (
-                "palette/demo.ron",
-                include_str!("../../../games/demo/assets/palette/demo.ron"),
-            ),
         ],
         &[(
             "body/woman.glb",

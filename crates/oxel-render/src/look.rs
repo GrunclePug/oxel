@@ -1,13 +1,11 @@
-//! The look prototype's renderer path (docs/look.md): physically based
-//! light on material maps into an HDR canvas, soft shadows, ambient
-//! occlusion, height fog with light in-scattering and a tone map, beside the
-//! palette path and selected by [`crate::RenderConfig::look`].
+//! The look (SPEC 7.6 to 7.8, docs/look.md): physically based light on
+//! material maps into an HDR canvas, soft shadows, ambient occlusion, height
+//! fog with light in-scattering and a tone map, tuned by
+//! [`crate::RenderConfig::look`].
 //!
-//! Stage by stage it mirrors SPEC 7.6 to 7.8, keeping what makes the
-//! anchored canvas pixel-stable: lighting is evaluated at texel centres from
-//! the texel's own normal and roughness, mips are point-sampled at a whole
-//! level, and nothing reads earlier frames. What it drops is the palette:
-//! no LUT, no toon bands, no dithered fog.
+//! It keeps what makes the anchored canvas pixel-stable: lighting is
+//! evaluated at texel centres from the texel's own normal and roughness,
+//! mips are point-sampled at a whole level, and nothing reads earlier frames.
 
 use bytemuck::{Pod, Zeroable};
 use oxel_asset::{MATERIAL_MIPS, MATERIAL_SIZE, MaterialArray, MaterialMaps};
@@ -35,13 +33,11 @@ pub enum Tonemap {
     Aces,
 }
 
-/// Exponential height fog with light in-scattering.
+/// How the scene's fog (its colour, start and end, SPEC 9.7) is drawn:
+/// exponential height fog with light in-scattering. The density at `base`
+/// height hides 95% of what lies `end - start` metres past the start.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LookFog {
-    /// Linear RGB of the light the fog scatters from the ambient.
-    pub color: [f32; 3],
-    /// Extinction per metre at `base` height.
-    pub density: f32,
     /// How fast the density falls with height, per metre.
     pub falloff: f32,
     /// The height (realm y) where the density is `density`.
@@ -61,9 +57,8 @@ pub struct Look {
     pub saturation: f32,
     /// Colour grade after the tone map: 1 keeps the contrast.
     pub contrast: f32,
-    /// Linear RGB ambient light from above.
-    pub sky: [f32; 3],
-    /// Linear RGB ambient light from below.
+    /// The ambient light from below, as a fraction of the scene's ambient
+    /// (which comes from above), per channel.
     pub ground: [f32; 3],
     /// The fraction of each light's unshadowed light that comes back as
     /// indirect light (a cheap stand-in for one bounce).
@@ -77,7 +72,7 @@ pub struct Look {
     pub ssao: f32,
     /// Screen-space ambient occlusion radius in metres.
     pub ssao_radius: f32,
-    /// Height fog, if any.
+    /// How the scene's fog is drawn; `None` turns it off.
     pub fog: Option<LookFog>,
 }
 
@@ -88,16 +83,13 @@ impl Default for Look {
             tonemap: Tonemap::Agx,
             saturation: 1.0,
             contrast: 1.0,
-            sky: [0.02, 0.022, 0.03],
-            ground: [0.012, 0.01, 0.009],
+            ground: [0.6, 0.45, 0.3],
             bounce: 0.08,
             emissive: 6.0,
             light_size: 0.08,
             ssao: 0.8,
             ssao_radius: 0.35,
             fog: Some(LookFog {
-                color: [0.004, 0.0045, 0.006],
-                density: 0.06,
                 falloff: 0.35,
                 base: 0.0,
                 scatter: 0.6,
@@ -106,7 +98,7 @@ impl Default for Look {
     }
 }
 
-// Matches `Shade` in shaders/look.wgsl.
+// Matches `Shade` in shaders/world.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct GpuShade {
@@ -116,16 +108,26 @@ pub(crate) struct GpuShade {
 }
 
 impl GpuShade {
-    pub(crate) fn new(look: &Look) -> Self {
+    /// The shading uniform for `look` under the scene's ambient light.
+    pub(crate) fn new(look: &Look, ambient: [f32; 3]) -> Self {
+        let g = look.ground;
         Self {
-            sky: [look.sky[0], look.sky[1], look.sky[2], 0.0],
-            ground: [look.ground[0], look.ground[1], look.ground[2], 0.0],
+            sky: [ambient[0], ambient[1], ambient[2], 0.0],
+            ground: [ambient[0] * g[0], ambient[1] * g[1], ambient[2] * g[2], 0.0],
             params: [look.bounce, look.emissive, look.light_size, 0.0],
         }
     }
 }
 
-// Matches `Light` in shaders/look_composite.wgsl.
+/// The fog the composite draws for the scene's `fog` under `look`: linear
+/// colour and density at the base height, or `None` when either is off.
+/// The density hides 95% (`exp(-3)` transmits 5%) over `end - start` metres.
+pub(crate) fn fog_density(look: &Look, fog: Option<oxel_core::Fog>) -> Option<([f32; 3], f32)> {
+    let (_, fog) = (look.fog?, fog?);
+    Some((fog.color, 3.0 / (fog.end - fog.start).max(0.01)))
+}
+
+// Matches `Light` in shaders/composite.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(crate) struct GpuFogLight {
@@ -135,7 +137,7 @@ pub(crate) struct GpuFogLight {
     pub(crate) color: [f32; 4],
 }
 
-// Matches `Comp` in shaders/look_composite.wgsl.
+// Matches `Comp` in shaders/composite.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GpuComp {
@@ -144,11 +146,12 @@ struct GpuComp {
     tone: [f32; 4],
     fog: [f32; 4],
     fog2: [f32; 4],
+    fog3: [f32; 4],
     counts: [u32; 4],
     lights: [GpuFogLight; MAX_LIGHTS],
 }
 
-/// The look mode's GPU state: its extra canvas targets, material arrays,
+/// The look's GPU state: its extra canvas targets, material arrays,
 /// shading uniform and composite pass.
 pub(crate) struct LookPath {
     pub(crate) look: Look,
@@ -167,6 +170,8 @@ pub(crate) struct CompositeInputs<'a> {
     pub(crate) lit: &'a wgpu::TextureView,
     pub(crate) dist: &'a wgpu::TextureView,
     pub(crate) mask: &'a wgpu::TextureView,
+    /// The lit lights, for fog in-scattering.
+    pub(crate) lights: &'a [GpuFogLight],
 }
 
 impl LookPath {
@@ -188,8 +193,6 @@ impl LookPath {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        gpu.queue
-            .write_buffer(&shade, 0, bytemuck::bytes_of(&GpuShade::new(&look)));
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("look composite"),
             size: size_of::<GpuComp>() as u64,
@@ -241,6 +244,13 @@ impl LookPath {
         })
     }
 
+    /// Writes the shading uniform for the frame's environment.
+    pub(crate) fn write_shade(&self, gpu: &Gpu, env: &oxel_core::Environment) {
+        let shade = GpuShade::new(&self.look, env.ambient);
+        gpu.queue
+            .write_buffer(&self.shade, 0, bytemuck::bytes_of(&shade));
+    }
+
     /// Tone maps and fogs the HDR canvas into `color`, and writes `prefog`
     /// without fog for the crawl metric.
     pub(crate) fn encode(
@@ -248,12 +258,16 @@ impl LookPath {
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         proj: &Projection,
-        lights: &[GpuFogLight],
+        env: &oxel_core::Environment,
         inputs: &CompositeInputs<'_>,
         targets: (&wgpu::TextureView, &wgpu::TextureView),
     ) {
+        let lights = inputs.lights;
         let look = &self.look;
-        let fog = look.fog;
+        let drawn = fog_density(look, env.fog);
+        let fog = look.fog.filter(|_| drawn.is_some());
+        let (fog_color, density) = drawn.unwrap_or(([0.0; 3], 0.0));
+        let start = env.fog.map_or(0.0, |f| f.start.max(0.0));
         // Fog heights relative to the eye, in f64 first, so a far realm
         // position doesn't lose them.
         let base = fog.map_or(0.0, |f| (f.base - proj.eye.y) as f32);
@@ -279,15 +293,14 @@ impl LookPath {
                 look.saturation,
                 look.contrast,
             ],
-            fog: fog.map_or([0.0; 4], |f| {
-                [f.color[0], f.color[1], f.color[2], f.density]
-            }),
+            fog: [fog_color[0], fog_color[1], fog_color[2], density],
             fog2: [
                 fog.map_or(0.0, |f| f.falloff),
                 base,
                 fog.map_or(0.0, |f| f.scatter),
                 look.ssao,
             ],
+            fog3: [start, 0.0, 0.0, 0.0],
             counts: [
                 u32::try_from(lights.len().min(MAX_LIGHTS)).expect("at most 8"),
                 u32::from(fog.is_some()),
@@ -458,7 +471,7 @@ fn composite_pipeline(
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("look composite"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/look_composite.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/composite.wgsl").into()),
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("look composite"),

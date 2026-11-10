@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use oxel_asset::{AnimId, AssetSet, BodyId, MeshData, ModelId, PaletteId};
+use oxel_asset::{AnimId, AssetSet, BodyId, MeshData, ModelId};
 use oxel_core::glam::{DMat4, DQuat, DVec3};
 use oxel_core::{
     AnimState, Attached, CameraState, Clip, EntityKey, Environment, Instance, InstanceFlags,
@@ -37,10 +37,6 @@ fn assets() -> AssetSet {
         "material/skin.ron",
         "material/brass.ron",
         "material/glow.ron",
-        "texture/skin.ron",
-        "texture/brass.ron",
-        "texture/glow.ron",
-        "palette/demo.ron",
     ];
     let sources: Vec<(&str, String)> = names.iter().map(|n| (*n, demo(n))).collect();
     let text: Vec<(&str, &str)> = sources.iter().map(|(n, s)| (*n, s.as_str())).collect();
@@ -140,8 +136,6 @@ fn scene(tick: u64, body: Instance, attached: Vec<Attached>) -> Snapshot {
         }],
         environment: Environment {
             ambient: [0.2, 0.2, 0.22],
-            bands: 4,
-            palette: Some(PaletteId(0)),
             ..Default::default()
         },
         ..Default::default()

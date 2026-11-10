@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use oxel_asset::{AnimId, AssetSet, BodyId, MeshData, ModelId, PaletteId};
+use oxel_asset::{AnimId, AssetSet, BodyId, MeshData, ModelId};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{
     AnimState, CameraState, Clip, EntityKey, Environment, Instance, InstanceFlags, PointLight,
@@ -47,7 +47,7 @@ const WOMAN: BodyId = BodyId(0);
 const FLOOR: ModelId = ModelId(0);
 const KEY: EntityKey = EntityKey(10);
 
-/// The demo's woman and palette, the test animations, and a floor.
+/// The demo's woman and her skin, the test animations, and a floor.
 fn assets() -> AssetSet {
     let mut set = AssetSet::build_with(
         &[
@@ -58,14 +58,6 @@ fn assets() -> AssetSet {
             (
                 "material/skin.ron",
                 include_str!("../../../games/demo/assets/material/skin.ron"),
-            ),
-            (
-                "texture/skin.ron",
-                include_str!("../../../games/demo/assets/texture/skin.ron"),
-            ),
-            (
-                "palette/demo.ron",
-                include_str!("../../../games/demo/assets/palette/demo.ron"),
             ),
             ("anim/mirror.ron", MIRROR),
             ("anim/raise.ron", RAISE),
@@ -92,6 +84,7 @@ fn lavapipe() -> Gpu {
 fn config() -> RenderConfig {
     let mut config = RenderConfig::default();
     config.stabilizer.enabled = false;
+    config.look.exposure = 6.0;
     config
 }
 
@@ -145,9 +138,7 @@ fn scene(tick: u64, body: Instance, camera_z: f64) -> Snapshot {
             shadows: true,
         }],
         environment: Environment {
-            ambient: [0.25, 0.25, 0.3],
-            bands: 4,
-            palette: Some(PaletteId(0)),
+            ambient: [0.025, 0.025, 0.03],
             ..Default::default()
         },
         ..Default::default()

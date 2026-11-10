@@ -368,7 +368,6 @@ fn render_tile_at(
         }],
         environment: Environment {
             ambient: [0.42, 0.42, 0.46],
-            bands: 4,
             ..Default::default()
         },
         ..Default::default()

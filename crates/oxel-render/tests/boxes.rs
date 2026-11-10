@@ -68,7 +68,7 @@ fn boxes_match_golden() {
     let info = renderer.render(&gpu, &snapshot, &snapshot, 1.0);
     assert_eq!(info.drawn, 4);
     let image = renderer.capture(&gpu).expect("capture");
-    assert_eq!((image.width, image.height), (320, 180));
+    assert_eq!((image.width, image.height), (384, 216));
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/boxes.png");
     check_golden(&golden, &image, Tolerance::default()).unwrap_or_else(|e| panic!("{e}"));
 }
@@ -155,8 +155,9 @@ fn many_instances_grow_the_instance_buffer() {
     assert_eq!(info.drawn, 300);
     let image = renderer.capture(&gpu).expect("capture");
     // The far rows of boxes are drawn: the box colour appears near the horizon.
-    let crate_rows = (60..90)
-        .filter(|&y| (0..320).any(|x| image.get(x, y)[0] > image.get(x, y)[2] + 40))
+    let (w, h) = (image.width, image.height);
+    let crate_rows = (h / 3..h / 2)
+        .filter(|&y| (0..w).any(|x| image.get(x, y)[0] > image.get(x, y)[2] + 40))
         .count();
     assert!(crate_rows > 10, "{crate_rows} rows show boxes");
 }

@@ -1,3 +1,5 @@
+// Dressed stone blocks: the walls, columns and boulders (scanned, SOURCES.txt).
 Material(
-    texture: "slate",
+    base: "stone.base.png",
+    surface: "stone.surface.png",
 )

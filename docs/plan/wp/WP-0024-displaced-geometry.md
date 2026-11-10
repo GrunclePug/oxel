@@ -4,7 +4,7 @@ title: Displace near geometry so edges and corners have real shape
 milestone: M3
 lane: look
 status: todo
-depends_on: [WP-0026]
+depends_on: [WP-0023]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-render/**, crates/oxel-asset/**, crates/oxel-tool/**, games/demo/**, SPEC.md, docs/look.md, docs/look/**, docs/stability.md, docs/stability/**, docs/performance.md]

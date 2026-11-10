@@ -1,6 +1,6 @@
 //! The look prototype (docs/look.md): a stone chamber rendered with scanned
-//! and with procedural physically based materials, and in today's palette
-//! path for contrast, from a few views and along a slow turn.
+//! and with procedural physically based materials, from a few views and
+//! along a slow turn.
 //!
 //! `oxel look` renders the views, contact sheets, crawl numbers and frame
 //! times; `oxel look-maps` turns the fetched scanned materials
@@ -14,7 +14,7 @@ use clap::Args;
 use oxel_asset::mesh::{FLAG_EMISSIVE, FLAG_PBR};
 use oxel_asset::{
     AnimId, AssetSet, BodyId, MATERIAL_DENSITY, MATERIAL_SIZE, MaterialMaps, MeshData, ModelId,
-    PaletteId, Surface,
+    Surface,
 };
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::libm;
@@ -93,20 +93,17 @@ pub enum Set {
     Scanned,
     /// Blender-procedural materials through the look path.
     Procedural,
-    /// Today's palette path with its 16-texel textures.
-    Retro,
 }
 
 impl Set {
     /// Every set, in sheet column order.
-    pub const ALL: [Self; 3] = [Self::Scanned, Self::Procedural, Self::Retro];
+    pub const ALL: [Self; 2] = [Self::Scanned, Self::Procedural];
 
     /// The set's name in file names and reports.
     pub fn name(self) -> &'static str {
         match self {
             Self::Scanned => "scanned",
             Self::Procedural => "procedural",
-            Self::Retro => "retro",
         }
     }
 }
@@ -214,25 +211,20 @@ const EYE_LIGHT: DVec3 = DVec3::new(0.18, -0.19, -0.51);
 const ARMS: DVec3 = DVec3::new(0.0483, -1.4791, -0.0804);
 const IN_HAND: DVec3 = DVec3::new(-0.0889, 0.0165, -0.0366);
 
-/// Light colours in the palette path's units; the look's physically based
-/// lights fall off with the inverse square, so they are this many times
-/// brighter.
+/// The chamber's light colours are given at this many times less than the
+/// physically based lights need: they fall off with the inverse square.
 const LOOK_LIGHT: f32 = 6.0;
 const TORCH: [f32; 3] = [1.8, 1.0, 0.42];
 const LANTERN_LIGHT: [f32; 3] = [1.5, 0.85, 0.4];
 const FAR: [f32; 3] = [0.25, 0.32, 0.5];
 
-/// The chamber for `set`: its assets, the materials of the look path, and
-/// the static snapshot (the woman and her light are added per view).
+/// The chamber for `set`: its assets, `set`'s map sets among them, and the
+/// static snapshot (the woman and her light are added per view).
 ///
 /// # Errors
 ///
 /// Returns asset and map loading errors.
-pub fn chamber(
-    set: Set,
-    demo: &Path,
-    materials: &Path,
-) -> anyhow::Result<(AssetSet, Vec<MaterialMaps>, Snapshot)> {
+pub fn chamber(set: Set, demo: &Path, materials: &Path) -> anyhow::Result<(AssetSet, Snapshot)> {
     let names = [
         "body/woman.ron",
         "anim/idle.ron",
@@ -240,10 +232,6 @@ pub fn chamber(
         "material/skin.ron",
         "material/brass.ron",
         "material/glow.ron",
-        "texture/skin.ron",
-        "texture/brass.ron",
-        "texture/glow.ron",
-        "palette/demo.ron",
     ];
     let mut sources = Vec::new();
     for n in names {
@@ -257,22 +245,17 @@ pub fn chamber(
     let text: Vec<(&str, &str)> = sources.iter().map(|(n, s)| (*n, s.as_str())).collect();
     let mut assets = AssetSet::build_with(&text, &[("body/woman.glb", glb.as_slice())])
         .context("build the demo's woman and lantern")?;
-    // The palette path's textures follow the demo's own.
-    let retro_base = u32::try_from(assets.textures.len()).context("texture count")?;
-    assets.textures.extend([
-        crate::hall::stone(),
-        crate::hall::flagstones(),
-        crate::hall::wood(),
-    ]);
+    // The chamber's map sets follow any the demo's materials bring.
+    let first_layer = u32::try_from(assets.maps.len()).context("map set count")?;
+    assets.maps.extend(match set {
+        Set::Scanned => load_maps(&materials.join("scanned"))?,
+        Set::Procedural => load_maps(&materials.join("procedural"))?,
+    });
 
-    let surface = |m: usize| -> Surface {
-        match set {
-            Set::Retro if m == 3 => Surface::flat([0.30, 0.29, 0.28]),
-            Set::Retro => Surface::textured(retro_base + u32::try_from(m).expect("4"), 16.0),
-            _ => Surface {
-                flags: FLAG_PBR,
-                ..Surface::textured(u32::try_from(m).expect("4"), MATERIAL_DENSITY)
-            },
+    let surface = |m: u32| -> Surface {
+        Surface {
+            flags: FLAG_PBR,
+            ..Surface::textured(first_layer + m, MATERIAL_DENSITY)
         }
     };
     let (stone, floor, wood, metal) = (surface(0), surface(1), surface(2), surface(3));
@@ -363,7 +346,7 @@ pub fn chamber(
     let extra = AssetSet::from_meshes(meshes, Vec::new());
     assets.models.extend(extra.models);
 
-    let k = if set == Set::Retro { 1.0 } else { LOOK_LIGHT };
+    let k = LOOK_LIGHT;
     let lights = vec![
         PointLight {
             key: EntityKey(1000),
@@ -385,28 +368,21 @@ pub fn chamber(
         lights,
         environment: Environment {
             ambient: [0.16, 0.16, 0.2],
-            bands: 4,
-            palette: Some(PaletteId(0)),
             fog: Some(Fog {
                 color: [0.02, 0.02, 0.03],
                 start: 4.0,
                 end: 16.0,
-                steps: 4,
+                steps: 1,
             }),
             ..Default::default()
         },
         ..Default::default()
     };
-    let maps = match set {
-        Set::Retro => Vec::new(),
-        Set::Scanned => load_maps(&materials.join("scanned"))?,
-        Set::Procedural => load_maps(&materials.join("procedural"))?,
-    };
-    Ok((assets, maps, snapshot))
+    Ok((assets, snapshot))
 }
 
 /// `base` with the woman as `who` and her lantern's light, seen from `camera`.
-pub fn place(base: &Snapshot, set: Set, camera: CameraState, who: Who) -> Snapshot {
+pub fn place(base: &Snapshot, camera: CameraState, who: Who) -> Snapshot {
     let mut snap = base.clone();
     snap.camera = camera;
     let skinned = Some(Skinned {
@@ -468,11 +444,7 @@ pub fn place(base: &Snapshot, set: Set, camera: CameraState, who: Who) -> Snapsh
         skinned,
     });
     // Half the torch's scale: the lantern sits a hand's width from her arm.
-    let k = if set == Set::Retro {
-        1.0
-    } else {
-        LOOK_LIGHT * 0.5
-    };
+    let k = LOOK_LIGHT * 0.5;
     snap.lights.push(PointLight {
         key: EntityKey(1001),
         pos: light,
@@ -484,13 +456,13 @@ pub fn place(base: &Snapshot, set: Set, camera: CameraState, who: Who) -> Snapsh
     snap
 }
 
-/// The render settings for `set`.
-pub fn config(set: Set, profile: bool) -> RenderConfig {
+/// The render settings: the default look at [`WIDTH`] by [`HEIGHT`].
+pub fn config(profile: bool) -> RenderConfig {
     RenderConfig {
         width: WIDTH,
         height: HEIGHT,
         profile,
-        look: (set != Set::Retro).then(Look::default),
+        look: Look::default(),
         ..RenderConfig::default()
     }
 }
@@ -508,12 +480,12 @@ pub fn run(args: &LookArgs) -> anyhow::Result<()> {
     let mut report = format!("# oxel look on {adapter}, {WIDTH}x{HEIGHT}\n");
     let mut shots: Vec<Vec<Image>> = vec![Vec::new(); views.len()];
     for set in Set::ALL {
-        let (assets, maps, base) = chamber(set, &args.demo, &args.materials)?;
+        let (assets, base) = chamber(set, &args.demo, &args.materials)?;
         for (view, shots) in views.iter().zip(&mut shots) {
             // A fresh renderer per view, so nothing carries over between views.
-            let mut renderer = Renderer::with_materials(&gpu, config(set, false), &assets, &maps)
-                .context("create renderer")?;
-            let snap = place(&base, set, view.camera, view.who);
+            let mut renderer =
+                Renderer::new(&gpu, config(false), &assets).context("create renderer")?;
+            let snap = place(&base, view.camera, view.who);
             renderer.render(&gpu, &snap, &snap, 1.0);
             let image = renderer.capture(&gpu)?;
             image.write_png(&args.out.join(format!("{}-{}.png", view.name, set.name())))?;
@@ -521,8 +493,7 @@ pub fn run(args: &LookArgs) -> anyhow::Result<()> {
         }
         if args.crawl {
             for (name, frames, speed) in TURNS {
-                let (count, rebases, crawling) =
-                    turn(&gpu, set, &assets, &maps, &base, frames, speed)?;
+                let (count, rebases, crawling) = turn(&gpu, &assets, &base, frames, speed)?;
                 writeln!(
                     report,
                     "crawl {} {name}: crawl {:.3}% shimmer {:.3}% ({} of {} pixels), rebases {rebases}, crawling frames without a rebase {crawling}",
@@ -535,7 +506,7 @@ pub fn run(args: &LookArgs) -> anyhow::Result<()> {
             }
         }
         if args.times {
-            let ms = times(&gpu, set, &assets, &maps, &base, &views)?;
+            let ms = times(&gpu, &assets, &base, &views)?;
             writeln!(report, "gpu {} {}", set.name(), ms)?;
         }
     }
@@ -564,19 +535,17 @@ pub fn run(args: &LookArgs) -> anyhow::Result<()> {
 /// the count, the re-anchors, and the frames that crawled without one.
 fn turn(
     gpu: &Gpu,
-    set: Set,
     assets: &AssetSet,
-    maps: &[MaterialMaps],
     base: &Snapshot,
     frames: u32,
     speed: f64,
 ) -> anyhow::Result<(CrawlCount, u32, u32)> {
-    let mut renderer = Renderer::with_materials(gpu, config(set, false), assets, maps)?;
+    let mut renderer = Renderer::new(gpu, config(false), assets)?;
     let mut prev: Option<CrawlFrame> = None;
     let mut total = CrawlCount::default();
     let (mut rebases, mut crawling) = (0, 0);
     for i in 0..frames {
-        let snap = place(base, set, turn_camera(i, speed), SHE);
+        let snap = place(base, turn_camera(i, speed), SHE);
         let info = renderer.render(gpu, &snap, &snap, 1.0);
         let color = renderer.capture_prefog(gpu)?;
         let (dist, mask) = renderer.capture_debug(gpu)?;
@@ -603,19 +572,12 @@ fn turn(
 
 /// Median GPU milliseconds per frame (shadows, world, composite) over 30
 /// frames of each view after a warm-up frame.
-fn times(
-    gpu: &Gpu,
-    set: Set,
-    assets: &AssetSet,
-    maps: &[MaterialMaps],
-    base: &Snapshot,
-    views: &[View],
-) -> anyhow::Result<String> {
+fn times(gpu: &Gpu, assets: &AssetSet, base: &Snapshot, views: &[View]) -> anyhow::Result<String> {
     let mut all = Vec::new();
     let mut parts = [Vec::new(), Vec::new(), Vec::new()];
     for view in views {
-        let mut renderer = Renderer::with_materials(gpu, config(set, true), assets, maps)?;
-        let snap = place(base, set, view.camera, view.who);
+        let mut renderer = Renderer::new(gpu, config(true), assets)?;
+        let snap = place(base, view.camera, view.who);
         renderer.render(gpu, &snap, &snap, 1.0);
         for _ in 0..30 {
             let info = renderer.render(gpu, &snap, &snap, 1.0);

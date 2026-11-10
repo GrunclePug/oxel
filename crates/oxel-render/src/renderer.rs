@@ -10,7 +10,6 @@ use oxel_core::glam::{DMat3, DMat4, DQuat, DVec3, Mat4, Vec3};
 use oxel_core::{AnimState, CameraState, EntityKey, InstanceFlags, Skinned, Snapshot, Tick};
 
 use crate::RenderError;
-use crate::composite::Composite;
 use crate::frame::{Frame, relative};
 use crate::gpu::Gpu;
 use crate::image::Image;
@@ -22,7 +21,7 @@ use crate::shadow::{
 use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size, focal_length};
 use crate::timer::GpuTimer;
 
-/// Colour format of the canvas: palette colours are sRGB, shading is linear.
+/// Colour format of the canvas: tone-mapped display colour, sRGB encoded.
 pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const LIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DIST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -65,19 +64,13 @@ const HOLD_POSE: [(&str, [f32; 3]); 18] = [
 const CURL: [f32; 3] = [26.0, -12.0, 38.0];
 /// Light positions snap to a grid this many steps per metre (SPEC 7.5).
 const LIGHT_GRID: f64 = 16.0;
-const CLEAR: wgpu::Color = wgpu::Color {
-    r: 0.012,
-    g: 0.010,
-    b: 0.018,
-    a: 1.0,
-};
 
 /// Surface-stable shading switches (SPEC 7.6), for comparing against the baseline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shading {
     /// Evaluate lighting at texel centres.
     pub texel_snap: bool,
-    /// Use the palette-quantized mip chain.
+    /// Pick a whole mip level from the texel footprint (off: always level 0).
     pub mips: bool,
 }
 
@@ -120,23 +113,22 @@ pub struct RenderConfig {
     pub display: Option<DisplayConfig>,
     /// Time GPU passes with timestamp queries. Each frame then waits for the GPU.
     pub profile: bool,
-    /// The look prototype's path (physically based light, HDR, tone map)
-    /// instead of the palette path, if set (docs/look.md).
-    pub look: Option<Look>,
+    /// Light, tone map, ambient occlusion and fog settings (docs/look.md).
+    pub look: Look,
 }
 
 impl Default for RenderConfig {
     fn default() -> Self {
         Self {
-            width: 320,
-            height: 180,
+            width: 384,
+            height: 216,
             vfov: 60f64.to_radians(),
             viewmodel_vfov: VIEWMODEL_VFOV_DEG.to_radians(),
             stabilizer: StabilizerConfig::default(),
             shading: Shading::default(),
             display: None,
             profile: false,
-            look: None,
+            look: Look::default(),
         }
     }
 }
@@ -218,16 +210,18 @@ struct GpuSkinVertex {
     color: [f32; 3],
     joints: [u16; 4],
     weights: [f32; 4],
+    surface: u32,
 }
 
-/// `GpuSkinVertex`'s attributes, at offsets 0, 12, 24, 36 and 44 bytes.
-const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
-    0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint16x4, 4 => Float32x4
+/// `GpuSkinVertex`'s attributes, at offsets 0, 12, 24, 36, 44 and 60 bytes.
+const SKIN_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint16x4, 4 => Float32x4, 5 => Uint32
 ];
 
-/// Linear colour of a body's skin. Bodies have no texture coordinates, and
-/// textures, clothes and hair come later (SPEC 5.15), so every body material
-/// is drawn in one colour: the demo palette's `skin_2`, #b8876a.
+/// Linear colour of a body vertex whose material isn't in the asset set
+/// (#b8876a). Bodies have no texture coordinates, and textures, clothes and
+/// hair come later (SPEC 5.15), so a body material is drawn in its flat
+/// colour, roughness and metalness.
 const BODY_COLOR: [f32; 3] = [0.479, 0.242, 0.144];
 
 /// A skinned body on the GPU: its levels of detail like a model's, and what
@@ -299,10 +293,7 @@ struct GpuLight {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GpuFrame {
     clip_from_rel: [[f32; 4]; 4],
-    ambient: [f32; 4],
     settings: [u32; 4],
-    settings2: [u32; 4],
-    fog: [f32; 4],
     faces: [[[f32; 4]; 4]; 6],
     lights: [GpuLight; MAX_LIGHTS],
 }
@@ -415,14 +406,13 @@ pub struct Renderer {
     lit_lights: Vec<EntityKey>,
     shadows: ShadowMaps,
     shadow_groups: ShadowGroups,
-    composite: Composite,
     stabilizer: Stabilizer,
     last: Option<Projection>,
     staging: Vec<GpuInstance>,
     frame_timer: Option<GpuTimer>,
     present_timer: Option<GpuTimer>,
-    /// The look prototype's path, when [`RenderConfig::look`] is set.
-    look: Option<LookPath>,
+    /// The material maps, extra canvas targets and composite pass.
+    look: LookPath,
 }
 
 impl Renderer {
@@ -431,24 +421,8 @@ impl Renderer {
     /// # Errors
     ///
     /// Returns [`RenderError::Format`] for a zero-sized screen, invalid
-    /// textures, or meshes too large to index.
+    /// textures or material maps, or meshes too large to index.
     pub fn new(gpu: &Gpu, config: RenderConfig, assets: &AssetSet) -> Result<Self, RenderError> {
-        Self::with_materials(gpu, config, assets, &[])
-    }
-
-    /// Like [`Renderer::new`], also uploading the physically based
-    /// `materials` the look path ([`RenderConfig::look`]) draws surfaces
-    /// flagged [`oxel_asset::mesh::FLAG_PBR`] with; the palette path ignores them.
-    ///
-    /// # Errors
-    ///
-    /// As [`Renderer::new`], and [`RenderError::Format`] for invalid materials.
-    pub fn with_materials(
-        gpu: &Gpu,
-        config: RenderConfig,
-        assets: &AssetSet,
-        materials: &[oxel_asset::MaterialMaps],
-    ) -> Result<Self, RenderError> {
         // Even sizes keep the screen centre on a canvas pixel corner, so the
         // display transform at rest is an exact whole-pixel upscale.
         if config.width < 2
@@ -483,7 +457,7 @@ impl Renderer {
             CANVAS_FORMAT,
             usage | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        // The look path's composite reads distance and mask too.
+        // The composite reads distance and mask too.
         let read = usage | wgpu::TextureUsages::TEXTURE_BINDING;
         let dist = target(device, "canvas distance", canvas, DIST_FORMAT, read);
         let mask = target(device, "canvas mask", canvas, MASK_FORMAT, read);
@@ -547,7 +521,7 @@ impl Renderer {
                 count: None,
             },
         ];
-        // The look path's material arrays and shading settings.
+        // The material map arrays and shading settings.
         let material_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -568,9 +542,7 @@ impl Renderer {
             ),
         ];
         let mut static_entries = world_entries.to_vec();
-        if config.look.is_some() {
-            static_entries.extend(look_entries);
-        }
+        static_entries.extend(look_entries);
         // The joint palettes, for the skinned pipeline only.
         let mut skin_entries = static_entries.clone();
         skin_entries.push(buffer_entry(
@@ -586,10 +558,7 @@ impl Renderer {
             label: Some("world skinned"),
             entries: &skin_entries,
         });
-        let look = match config.look {
-            Some(l) => Some(LookPath::new(gpu, l, canvas, materials)?),
-            None => None,
-        };
+        let look = LookPath::new(gpu, config.look, canvas, &assets.maps)?;
         let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("frame"),
             size: size_of::<GpuFrame>() as u64,
@@ -607,7 +576,6 @@ impl Renderer {
         let shadows = ShadowMaps::new(device, size_of::<GpuVertex>() as u64, skin_format);
         let shadow_groups =
             shadows.bind_groups(device, &instance_buf, &joint_buf, &texture_view, &sampler);
-        let composite = Composite::new(device, &gpu.queue, assets, &lit.view);
         let resources = WorldResources {
             frame: &frame_buf,
             instances: &instance_buf,
@@ -615,7 +583,7 @@ impl Renderer {
             textures: &texture_view,
             sampler: &sampler,
             shadows: shadows.view(),
-            look: look.as_ref(),
+            look: &look,
         };
         let world_group = world_group(device, &world_layout, &resources, false);
         let skin_group = self::world_group(device, &skin_layout, &resources, true);
@@ -636,11 +604,7 @@ impl Renderer {
             0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2,
             4 => Float32x3, 5 => Float32x3, 6 => Uint32, 7 => Uint32
         ];
-        let world_source = if config.look.is_some() {
-            include_str!("shaders/look.wgsl")
-        } else {
-            include_str!("shaders/world.wgsl")
-        };
+        let world_source = include_str!("shaders/world.wgsl");
         let world_pipeline = world_pipeline(
             device,
             &world_layout,
@@ -650,7 +614,6 @@ impl Renderer {
                 stride: size_of::<GpuVertex>() as u64,
                 attributes: &world_attributes,
             },
-            config.look.is_some(),
         );
         let skin_source = [
             world_source,
@@ -664,7 +627,6 @@ impl Renderer {
             skin_source.into(),
             "vs_skinned",
             skin_format,
-            config.look.is_some(),
         );
 
         let present_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -768,7 +730,6 @@ impl Renderer {
             lit_lights: Vec::new(),
             shadows,
             shadow_groups,
-            composite,
             stabilizer: Stabilizer::default(),
             last: None,
             staging: Vec::new(),
@@ -872,29 +833,15 @@ impl Renderer {
         }
         self.light_state = light_state;
         let env = frame.environment;
-        let fog = env.fog.unwrap_or(oxel_core::Fog {
-            color: [0.0; 3],
-            start: 0.0,
-            end: 1.0,
-            steps: 1,
-        });
+        self.look.write_shade(gpu, &env);
         let gpu_frame = GpuFrame {
             clip_from_rel: proj.clip_from_relative(NEAR).as_mat4().to_cols_array_2d(),
-            ambient: [env.ambient[0], env.ambient[1], env.ambient[2], 0.0],
             settings: [
                 u32::from(self.config.shading.texel_snap),
                 u32::from(self.config.shading.mips),
-                env.bands,
+                0,
                 u32::try_from(chosen.len().min(MAX_LIGHTS)).expect("at most 8"),
             ],
-            settings2: [
-                u32::from(env.band_dither),
-                u32::from(env.fog.is_some()),
-                0,
-                0,
-            ],
-            // Steps are small counts, exact in f32.
-            fog: [fog.start, fog.end, fog.steps.max(1) as f32, 0.0],
             faces: face_views().map(|m| m.to_cols_array_2d()),
             lights,
         };
@@ -1271,22 +1218,13 @@ impl Renderer {
                 })
             };
             let none = wgpu::Color::TRANSPARENT;
-            let mut attachments = vec![
-                clear(
-                    &self.lit.view,
-                    if self.look.is_some() {
-                        wgpu::Color::BLACK
-                    } else {
-                        CLEAR
-                    },
-                ),
+            let attachments = [
+                clear(&self.lit.view, wgpu::Color::BLACK),
                 clear(&self.dist.view, none),
                 clear(&self.mask.view, none),
+                clear(&self.look.ambient, none),
+                clear(&self.look.normal, none),
             ];
-            if let Some(look) = &self.look {
-                attachments.push(clear(&look.ambient, none));
-                attachments.push(clear(&look.normal, none));
-            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &attachments,
@@ -1332,15 +1270,13 @@ impl Renderer {
                     },
                 })
             };
-            let mut attachments = vec![
+            let attachments = [
                 load(&self.lit.view),
                 load(&self.dist.view),
                 load(&self.mask.view),
+                load(&self.look.ambient),
+                load(&self.look.normal),
             ];
-            if let Some(look) = &self.look {
-                attachments.push(load(&look.ambient));
-                attachments.push(load(&look.normal));
-            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("viewmodel"),
                 color_attachments: &attachments,
@@ -1378,7 +1314,7 @@ impl Renderer {
         if let Some(t) = timer {
             t.mark(&mut encoder, 2);
         }
-        if let Some(look) = &self.look {
+        {
             let fog_lights: Vec<crate::look::GpuFogLight> = lights
                 .iter()
                 .take(chosen.len().min(MAX_LIGHTS))
@@ -1387,21 +1323,19 @@ impl Renderer {
                     color: [l.color[0], l.color[1], l.color[2], 0.0],
                 })
                 .collect();
-            look.encode(
+            self.look.encode(
                 gpu,
                 &mut encoder,
                 &proj,
-                &fog_lights,
+                &env,
                 &crate::look::CompositeInputs {
                     lit: &self.lit.view,
                     dist: &self.dist.view,
                     mask: &self.mask.view,
+                    lights: &fog_lights,
                 },
                 (&self.color.view, &self.prefog.view),
             );
-        } else {
-            self.composite
-                .encode(gpu, &mut encoder, &env, &self.color.view, &self.prefog.view);
         }
         if let (Some(display), Some(d)) = (&self.display, self.config.display) {
             self.encode_present(
@@ -1723,7 +1657,7 @@ impl Renderer {
             textures: &self.texture_view,
             sampler: &self.sampler,
             shadows: self.shadows.view(),
-            look: self.look.as_ref(),
+            look: &self.look,
         };
         self.world_group = world_group(&gpu.device, &self.world_layout, &resources, false);
         self.skin_group = world_group(&gpu.device, &self.skin_layout, &resources, true);
@@ -2048,8 +1982,8 @@ struct WorldResources<'a> {
     textures: &'a wgpu::TextureView,
     sampler: &'a wgpu::Sampler,
     shadows: &'a wgpu::TextureView,
-    /// The look path's materials and shading settings (bindings 6 to 8).
-    look: Option<&'a LookPath>,
+    /// The material maps and shading settings (bindings 6 to 8).
+    look: &'a LookPath,
 }
 
 /// The world pass's bind group; `skinned` adds the joint palettes.
@@ -2082,20 +2016,18 @@ fn world_group(
         },
     ];
     let mut entries = entries.to_vec();
-    if let Some(look) = r.look {
-        entries.push(wgpu::BindGroupEntry {
-            binding: 6,
-            resource: wgpu::BindingResource::TextureView(&look.base),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: 7,
-            resource: wgpu::BindingResource::TextureView(&look.surface),
-        });
-        entries.push(wgpu::BindGroupEntry {
-            binding: 8,
-            resource: look.shade.as_entire_binding(),
-        });
-    }
+    entries.push(wgpu::BindGroupEntry {
+        binding: 6,
+        resource: wgpu::BindingResource::TextureView(&r.look.base),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 7,
+        resource: wgpu::BindingResource::TextureView(&r.look.surface),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 8,
+        resource: r.look.shade.as_entire_binding(),
+    });
     if skinned {
         entries.push(wgpu::BindGroupEntry {
             binding: 5,
@@ -2116,7 +2048,6 @@ fn world_pipeline(
     source: std::borrow::Cow<'_, str>,
     entry: &str,
     format: MeshFormat<'_>,
-    look: bool,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("world"),
@@ -2134,7 +2065,7 @@ fn world_pipeline(
             write_mask: wgpu::ColorWrites::ALL,
         })
     };
-    // The look path adds the indirect light and normal targets.
+    // Direct light, distance, mask, indirect light, and normal with distance.
     let targets = [
         target(LIT_FORMAT),
         target(DIST_FORMAT),
@@ -2174,7 +2105,7 @@ fn world_pipeline(
             module: &shader,
             entry_point: Some("fs_main"),
             compilation_options: Default::default(),
-            targets: &targets[..if look { 5 } else { 3 }],
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,
@@ -2420,18 +2351,34 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
                 index_count: u32::try_from(level.triangles.len() * 3).map_err(|_| too_big())?,
                 base_vertex: i32::try_from(vertices.len()).map_err(|_| too_big())?,
             });
+            // Each vertex takes the material of the first triangle using it.
+            let mut vertex_material = vec![None; level.positions.len()];
+            for (tri, id) in level.triangles.iter().zip(&level.materials) {
+                for &v in tri {
+                    if let Some(slot) = vertex_material.get_mut(index(v)) {
+                        slot.get_or_insert(*id);
+                    }
+                }
+            }
             vertices.extend(
                 level
                     .positions
                     .iter()
                     .zip(&level.normals)
                     .zip(level.joints.iter().zip(&level.weights))
-                    .map(|((&pos, &normal), (&joints, &weights))| GpuSkinVertex {
-                        pos,
-                        normal,
-                        color: BODY_COLOR,
-                        joints,
-                        weights,
+                    .zip(&vertex_material)
+                    .map(|(((&pos, &normal), (&joints, &weights)), id)| {
+                        let material = id.and_then(|id: oxel_asset::MaterialId| {
+                            assets.materials.get(index(id.0))
+                        });
+                        GpuSkinVertex {
+                            pos,
+                            normal,
+                            color: material.map_or(BODY_COLOR, |m| m.color),
+                            joints,
+                            weights,
+                            surface: material.map_or(0, |m| m.surface.flags),
+                        }
                     }),
             );
             indices.extend(level.triangles.iter().flatten());
@@ -2607,7 +2554,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let size = (700, 400);
+        let size = (800, 450);
         let mut config = RenderConfig {
             display: Some(DisplayConfig {
                 width: size.0,
@@ -2659,8 +2606,9 @@ mod tests {
         };
         for y in 0..small.1 {
             for x in 0..small.0 {
-                // Screen pixel (x + 60, y + 40), which the 2x display shows at (30, 20) + 2s.
-                let want_px = px(&want.rgba, size.0, 30 + 2 * (x + 60), 20 + 2 * (y + 40));
+                // Screen pixel (x + 92, y + 58) of 384x216, which the 2x display
+                // shows at (16, 9) + 2s.
+                let want_px = px(&want.rgba, size.0, 16 + 2 * (x + 92), 9 + 2 * (y + 58));
                 assert_eq!(px(&got, small.0, x, y), want_px, "({x}, {y})");
             }
         }
@@ -2833,14 +2781,6 @@ mod tests {
                     "material/skin.ron",
                     include_str!("../../../games/demo/assets/material/skin.ron"),
                 ),
-                (
-                    "texture/skin.ron",
-                    include_str!("../../../games/demo/assets/texture/skin.ron"),
-                ),
-                (
-                    "palette/demo.ron",
-                    include_str!("../../../games/demo/assets/palette/demo.ron"),
-                ),
             ],
             &[(
                 "body/woman.glb",
@@ -2864,14 +2804,6 @@ mod tests {
                 (
                     "material/skin.ron",
                     include_str!("../../../games/demo/assets/material/skin.ron"),
-                ),
-                (
-                    "texture/skin.ron",
-                    include_str!("../../../games/demo/assets/texture/skin.ron"),
-                ),
-                (
-                    "palette/demo.ron",
-                    include_str!("../../../games/demo/assets/palette/demo.ron"),
                 ),
             ],
             &[(
@@ -2916,7 +2848,9 @@ mod tests {
     /// they render bit-identically: these values were taken from the code
     /// before skinned bodies were added. world.wgsl's hash was re-pinned
     /// when the viewmodel's `debug_mask` bit (`params.w`, always 0 for world
-    /// instances) was added; the world's goldens are unchanged by it.
+    /// instances) was added; the world's goldens are unchanged by it. It was
+    /// re-pinned again when the physically based shader replaced the palette
+    /// path's (WP-0021), with every golden re-rendered.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -2927,7 +2861,10 @@ mod tests {
             sig.value()
         };
         assert_eq!(std::mem::size_of::<GpuVertex>(), 76);
-        assert_eq!(hash(include_str!("shaders/world.wgsl")), 307815728755904289);
+        assert_eq!(
+            hash(include_str!("shaders/world.wgsl")),
+            4709932754149247989
+        );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),
             8936216098319460591

@@ -73,12 +73,15 @@ fn anchored_canvas_keeps_pixels_stable() {
         }
         rotation.extend(rows);
     }
-    // Measured on lavapipe (docs/stability.md): 1.32% crawl and 0.128% shimmer over
-    // these paths, against 9.67% and 0.83% for the naive renderer with
-    // surface-stable shading. The bounds leave room for driver differences.
+    // Measured on lavapipe (docs/stability.md) with the physically based
+    // shading at 384x216: 1.67% crawl and 0.434% shimmer over these paths,
+    // against 13.09% and 2.99% for the naive renderer with surface-stable
+    // shading. (The palette path measured 1.32% and 0.128% at 320x180: its
+    // light bands hid most changes of shade.) The bounds leave about 20% for
+    // driver differences.
     let crawl = pct(&rotation, |r| r.1);
     let shimmer = pct(&rotation, |r| r.2);
-    if crawl > 1.6 || shimmer > 0.16 {
+    if crawl > 2.0 || shimmer > 0.52 {
         failures.push(format!(
             "rotation: crawl {crawl:.3}%, shimmer {shimmer:.3}%"
         ));
@@ -111,12 +114,16 @@ fn run_display(variant: &str, path: &str, out: &Path) -> [f64; 4] {
 fn walking_and_orbiting_are_no_worse_than_surface_stable_shading() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut failures = Vec::new();
+    // Shimmer ceilings: measured 2.50% and 1.65% with the physically based
+    // shading (docs/stability.md), plus about 20%. The palette path's were
+    // 0.75% and 0.5%: continuous shading changes more pixels' shade than
+    // four light bands did.
     for (kind, paths, ceiling) in [
-        ("translation", &["strafe", "walk"][..], 0.75),
+        ("translation", &["strafe", "walk"][..], 3.0),
         (
             "orbit",
             &["orbit-slow", "orbit-medium", "orbit-tight"][..],
-            0.5,
+            2.0,
         ),
     ] {
         let mut anchored = Vec::new();

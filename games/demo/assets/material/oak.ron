@@ -1,3 +1,5 @@
+// Brown planks: crates, barrels and the dais (scanned, SOURCES.txt).
 Material(
-    texture: "oak",
+    base: "wood.base.png",
+    surface: "wood.surface.png",
 )
