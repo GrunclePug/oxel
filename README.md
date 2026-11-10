@@ -24,6 +24,8 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Scanned materials**: CC0 scans fetched by a script that records each file's URL, licence and SHA-256, packed into two PNGs per material; flat colours and small text textures for simple props.
 * **First and third person**: one camera rig with a toggle; the third-person boom shortens against walls instead of passing through them.
 * **Collision**: a capsule character walks over the level's colliders, sliding along walls and climbing steps, through rapier physics.
+* **Swimming and diving**: lakes, seas and flowing river segments that a character wades through, swims across at the surface and dives under, with buoyancy, drag, currents and a breath meter that drowns.
+* **Items and inventories**: game-defined item tables, inventories with stacks, slot and weight limits, and equipment slots that swap atomically, all in the state dump.
 * **Text assets**: palettes, textures, materials, models, scenes, skeletons and animations are RON files, checked when the game builds.
 * **Skinned bodies**: a body file names a committed glTF with three detail levels skinned to one rig, exported by a script from MakeHuman's CC0 assets; the build checks it and registers its rig as a skeleton.
 * **Animated characters**: keyframe clips on a body's rig, sampled and skinned on the GPU; the demo's player is a woman who idles, walks, runs and sprints with her gait, crossfading between clips.
@@ -174,6 +176,16 @@ A game keeps its assets under `assets/`, one directory per kind:
 | `body/` | A skinned body: a `.glb` with three detail levels and their rig, its material map and levels of detail; the rig becomes `skeleton/<name>` |
 
 Names starting with `preview_` are reserved for the preview tool's helper assets. The game's build script validates every file and generates typed IDs (`assets::model::LAMP_POST`), so a missing or misspelled asset fails the build with a `file:line:column` error. [SPEC.md](SPEC.md) section 9 documents each format, and `games/demo/assets` has examples.
+
+## Terrain
+
+`oxel-terrain` builds an open-world landscape from a small RON recipe and a seed: coast and sea floor, eroded mountain ranges, rivers, lakes, a volcano, climate and biomes, sampled per 64 m chunk as heights, normals, surface masks and water. Output is bit-identical on every machine and thread count. Write the maps of the demo island (`crates/oxel-terrain/recipes/isle.ron`) to `docs/terrain/`:
+
+```sh
+cargo run --release -p oxel-terrain --example maps
+```
+
+[docs/terrain.md](docs/terrain.md) documents the recipe format and the method.
 
 ## Development
 

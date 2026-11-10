@@ -8,12 +8,15 @@
 pub mod anim_state;
 pub mod camera;
 pub mod chunk;
+pub mod combat;
 pub mod dump;
 pub mod flicker;
 pub mod game;
 pub mod input;
+pub mod items;
 pub mod sim;
 pub mod snapshot;
+pub mod water;
 
 pub use glam;
 pub use hecs;
@@ -24,13 +27,19 @@ pub use camera::{BodyView, CameraMode, FirstPersonRig, PlayerRig, ThirdPersonRig
 pub use chunk::{
     CHUNK_SIZE, ChunkCoord, ChunkError, ChunkSource, ChunkView, Chunks, NoChunks, SceneChunks,
 };
+pub use combat::{Damage, Damages, Dealt, Died, Health};
 pub use dump::{Dump, DumpError};
 pub use flicker::flicker;
 pub use game::{Game, SimRunner};
 pub use input::{Action, InputError, InputFrame, InputScript, MAX_TICKS, Segment, check_actions};
+pub use items::{
+    EquipSlot, Equipment, Inventory, ItemDef, ItemError, ItemEvent, ItemId, ItemLog, ItemTable,
+    Stack,
+};
 pub use oxel_asset::rng::{self, Rng};
 pub use sim::{EntityKey, Sim, TICK_DT, TICK_HZ, Tick};
 pub use snapshot::{
     Attached, CameraState, Carry, Environment, Fog, HeldOffsets, Instance, InstanceFlags,
     PointLight, Skinned, Snapshot,
 };
+pub use water::{Area, Pool, River, Water, WaterAt, WaterBody};

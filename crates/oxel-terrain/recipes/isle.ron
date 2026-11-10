@@ -1,0 +1,55 @@
+// The demo world: a 16 km island with a main range in the north, a lower
+// range in the west, plains in the south-east for towns, and a volcano on
+// the east coast. Positions are (x, z) metres from the centre; -Z is north.
+(
+    name: "isle",
+    seed: 20261109,
+    size_m: 16384,
+    cell_m: 16,
+    sample_m: 1,
+    sea_level_m: 0,
+    peak_m: 2300,
+    land: [
+        (centre: (-600, 0), radius_m: 5600),
+        (centre: (2800, -2800), radius_m: 3300),
+        (centre: (-2300, 3800), radius_m: 2500),
+        (centre: (4000, 1400), radius_m: 2400),
+        (centre: (-5400, 4600), radius_m: 1300),
+        (centre: (5600, -4900), radius_m: 1200),
+    ],
+    coast: (noise: 0.4, scale_m: 3800, shelf_depth_m: 60, shelf_width_m: 1500),
+    ranges: [
+        (points: [(-5600, -3600), (-3000, -2700), (-200, -3900), (2800, -3000), (4600, -4300)], width_m: 2300, uplift: 1.0),
+        (points: [(-5200, 800), (-4300, 2900), (-2300, 4700)], width_m: 1700, uplift: 0.55),
+    ],
+    hills: 0.12,
+    plains: [
+        (centre: (800, 2200), radius_m: 2400, flatten: 0.8),
+        (centre: (-1500, 600), radius_m: 1600, flatten: 0.6),
+    ],
+    volcano: Some((
+        centre: (3500, 1300),
+        radius_m: 2600,
+        height_m: 1300,
+        crater_radius_m: 260,
+        crater_depth_m: 110,
+        crater_lake: false,
+        lava_flows: 5,
+        lava_length_m: 3200,
+        lava_width_m: 45,
+    )),
+    lakes: (count: 10, radius_m: (260, 650), depth_m: (18, 40), min_depth_m: 2, min_area_m2: 20000),
+    rivers: (min_catchment_km2: 0.4, width_m_per_sqrt_km2: 3.0, min_width_m: 2.5, max_width_m: 48, depth_per_width: 0.08),
+    climate: (wind_from_deg: 250, sea_level_temp_c: 12, lapse_c_per_km: 6.5, north_south_c: 4, snow_temp_c: -1, rain_shadow: 0.6),
+    erosion: (
+        iterations: [120, 40, 12],
+        time_step_yr: 20000,
+        uplift_m_per_yr: 0.0005,
+        erodibility: 0.000005,
+        diffusion_m2_per_yr: 0.01,
+        post_iterations: 4,
+        talus_deg: 36,
+        thermal_passes: 40,
+    ),
+    detail: (amplitude_m: 1.2, rock_amplitude_m: 4, scale_m: 48),
+)
