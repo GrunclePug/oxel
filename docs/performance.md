@@ -77,6 +77,28 @@ target/release/oxel-demo headless --adapter software --script games/demo/tests/s
 
 Redrawing all four cascades costs about 0.24 ms on the RTX 4080, inside the 1.0 ms shadow budget even every frame. Walking redraws the 8 m cascade often (its texels are 3 cm), the larger ones rarely.
 
+## Parallax occlusion (WP-0023)
+
+Parallax works only in the world pass: a height march per pixel of a material with depth, and up to 16 shadow steps towards each shadowed light that reaches it. GPU milliseconds per frame, median over 30 frames of each view, without and then with parallax (`oxel look --parallax --times` in the look chamber with the demo's map sets; `oxel sky --scene gallery --times`, with and without `--no-parallax`):
+
+| Adapter | Scene | Without: total (world) | With: total (world) |
+|---|---|---|---|
+| lavapipe | look chamber | 8.90 (5.98) | 8.98 (6.17) |
+| lavapipe | gallery, noon | 5.11 (3.52) | 4.95 (3.59) |
+| lavapipe | gallery, night | 5.04 (3.59) | 4.77 (3.45) |
+| RTX 4080 | look chamber | 0.76 (0.41) | 0.82 (0.46) |
+
+On lavapipe the cost is within the noise between runs, at most 0.2 ms of world pass. On the RTX 4080 it is 0.05 ms, inside the world pass's 1.5 ms. The march takes one step per texel crossed at the shading mip, and the depth fades out where it spans under a pixel, so distant and face-on surfaces cost almost nothing.
+
+**The tour with parallax** (always on in the demo), the same commands as above:
+
+| Adapter | CPU frame mean / p95 | GPU shadows | GPU world | GPU composite |
+|---|---|---|---|---|
+| RTX 4080, presenting at 2560x1440 | 1.21 / 1.81 | 0.057 | 0.115 (before 0.092) | 0.050 |
+| lavapipe | 42.33 / 61.68 | 19.83 | 17.24 | 4.01 |
+
+The lavapipe run was taken on a loaded machine. The composite gauge read 4.01 ms against its quiet 2.66, and the shadow pass, which parallax doesn't touch, read 19.83 against its quiet 13.57: both about 1.5x. Scaled by that factor, the world pass is about 11.8 ms against 13.22 before, and the frame about 29 ms against SPEC 2's 40. A run on a quiet machine should confirm this. The gallery itself renders in about 5 ms a frame on lavapipe, either way. The RTX run's prepare stage (0.60 ms mean, against 0.17 before) is CPU work that parallax doesn't change. It reflects the same load.
+
 ## What profiling found
 
 During M1 the first profile of a game scene had one stage far over budget. A tick took 6 to 9 ms while the player was wedged between a wall and a lathed prop, because the character controller is expensive against triangle-mesh colliders. Non-box parts now collide as their convex hulls (SPEC 5.9), and the same squeeze costs under 1 ms.

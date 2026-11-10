@@ -197,6 +197,10 @@ pub(crate) struct LookPath {
     pub(crate) normal: wgpu::TextureView,
     pub(crate) base: wgpu::TextureView,
     pub(crate) surface: wgpu::TextureView,
+    /// The height array (R8, 255 at the surface).
+    pub(crate) height: wgpu::TextureView,
+    /// Each layer's depth in metres (f32, storage), 0 without a height map.
+    pub(crate) depths: wgpu::Buffer,
     pub(crate) shade: wgpu::Buffer,
     /// The sky-view table (`sky::VIEW_W` x `sky::VIEW_H`, Rgba32Float).
     sky_texture: wgpu::Texture,
@@ -229,7 +233,7 @@ impl LookPath {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let ambient = canvas_target(device, "canvas indirect", canvas, AMBIENT_FORMAT, usage);
         let normal = canvas_target(device, "canvas normal", canvas, NORMAL_FORMAT, usage);
-        let (base, surface) = upload_materials(gpu, materials)?;
+        let (base, surface, height, depths) = upload_materials(gpu, materials)?;
         let shade = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("look shade"),
             size: size_of::<GpuShade>() as u64,
@@ -296,6 +300,8 @@ impl LookPath {
             normal,
             base,
             surface,
+            height,
+            depths,
             shade,
             sky_texture,
             sky,
@@ -500,11 +506,8 @@ fn canvas_target(
 
 /// Uploads the material arrays (one flat grey layer if there are none):
 /// the base array (albedo and AO, sRGB) and the surface array (normal,
-/// roughness, metallic, linear).
-fn upload_materials(
-    gpu: &Gpu,
-    materials: &[MaterialMaps],
-) -> Result<(wgpu::TextureView, wgpu::TextureView), RenderError> {
+/// roughness, metallic, linear), the height array and the layers' depths.
+fn upload_materials(gpu: &Gpu, materials: &[MaterialMaps]) -> Result<Materials, RenderError> {
     let fallback = [MaterialMaps::flat("grey", [128, 128, 128], 128, 0)];
     let materials = if materials.is_empty() {
         &fallback[..]
@@ -524,8 +527,30 @@ fn upload_materials(
         wgpu::TextureFormat::Rgba8Unorm,
         &array.surface,
     )?;
-    Ok((base, surface))
+    let height = upload_array(
+        gpu,
+        "material height",
+        wgpu::TextureFormat::R8Unorm,
+        &array.height,
+    )?;
+    let depths = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("material depths"),
+        size: (array.depth.len() * size_of::<f32>()) as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue
+        .write_buffer(&depths, 0, bytemuck::cast_slice(&array.depth));
+    Ok((base, surface, height, depths))
 }
+
+/// The material arrays: base, surface, height, and the depths buffer.
+type Materials = (
+    wgpu::TextureView,
+    wgpu::TextureView,
+    wgpu::TextureView,
+    wgpu::Buffer,
+);
 
 fn upload_array(
     gpu: &Gpu,
@@ -533,6 +558,9 @@ fn upload_array(
     format: wgpu::TextureFormat,
     levels: &[Vec<Vec<u8>>],
 ) -> Result<wgpu::TextureView, RenderError> {
+    let bytes_per_texel = format
+        .block_copy_size(None)
+        .expect("an uncompressed colour format has a texel size");
     let layers = u32::try_from(levels.len())
         .map_err(|_| RenderError::Format("too many materials".into()))?;
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -566,7 +594,7 @@ fn upload_array(
                 bytes,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(edge * 4),
+                    bytes_per_row: Some(edge * bytes_per_texel),
                     rows_per_image: Some(edge),
                 },
                 wgpu::Extent3d {

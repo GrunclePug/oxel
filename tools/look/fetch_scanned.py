@@ -12,7 +12,12 @@ downloads into the committed maps.
 Both sources publish everything as CC0 1.0: Poly Haven
 (https://polyhaven.com/license) and ambientCG (https://ambientcg.com/license).
 
-Usage: python3 tools/look/fetch_scanned.py [repository root]
+Usage: python3 tools/look/fetch_scanned.py [repository root] [record file]
+
+The record file defaults to the prototype's SOURCES.txt. The demo's own
+SOURCES.txt (games/demo/assets/material) lists only the sources it uses,
+copied from a record file, and is checked here too: a URL either file
+records must hash the same.
 """
 
 import hashlib
@@ -58,6 +63,9 @@ POLYHAVEN_MAPS = {
     "ao": ["ao"],
     "metal": ["metal", "metallic", "metalness"],
     "arm": ["arm"],
+    # Height (displacement): white is high. The depth a material gives it
+    # is set in its RON file (SPEC 9.3).
+    "disp": ["disp", "displacement", "height"],
 }
 # ambientCG file name endings for the same maps.
 AMBIENTCG_MAPS = {
@@ -66,6 +74,7 @@ AMBIENTCG_MAPS = {
     "rough": "_Roughness.png",
     "ao": "_AmbientOcclusion.png",
     "metal": "_Metalness.png",
+    "disp": "_Displacement.png",
 }
 
 
@@ -129,8 +138,13 @@ def ambientcg(asset, out, lock, records, surface):
 
 def main():
     root = sys.argv[1] if len(sys.argv) > 1 else "."
-    lock_path = os.path.join(root, "prototypes/look/materials/scanned/SOURCES.txt")
-    lock = load_lock(lock_path)
+    prototype = os.path.join(root, "prototypes/look/materials/scanned/SOURCES.txt")
+    demo = os.path.join(root, "games/demo/assets/material/SOURCES.txt")
+    lock_path = sys.argv[2] if len(sys.argv) > 2 else prototype
+    # Every URL either list records must still hash the same.
+    lock = {}
+    for path in (prototype, demo, lock_path):
+        lock.update(load_lock(path))
     records = []
     failed = []
     for surface, candidates in CANDIDATES.items():

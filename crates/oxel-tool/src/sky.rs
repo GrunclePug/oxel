@@ -70,6 +70,9 @@ pub struct SkyArgs {
     /// Measure GPU frame times at noon and at night.
     #[arg(long)]
     pub times: bool,
+    /// Turn parallax off (for the crawl and the times without it).
+    #[arg(long)]
+    pub no_parallax: bool,
 }
 
 /// The demo's look (games/demo/src/lib.rs): exposure 6 for its indoor
@@ -299,7 +302,15 @@ pub fn run(args: &SkyArgs) -> anyhow::Result<()> {
                     prefix: args.out.join(format!("noon-{variant}-{name}")),
                 };
                 let (count, rebases, crawling, redraws) = turn(
-                    &gpu, &assets, &base, &scene, spawn, frames, speed, variant, &maps,
+                    &gpu,
+                    &assets,
+                    &base,
+                    &scene,
+                    spawn,
+                    (frames, speed),
+                    variant,
+                    !args.no_parallax,
+                    &maps,
                 )?;
                 all.add(count);
                 writeln!(
@@ -322,7 +333,19 @@ pub fn run(args: &SkyArgs) -> anyhow::Result<()> {
     if args.times {
         for (name, hour) in [HOURS[2], HOURS[4]] {
             for (moving, how) in [(false, "cached"), (true, "every cascade redrawn")] {
-                let ms = times(&gpu, &assets, &base, &scene, hour, origin, moving)?;
+                // Indoors there are no cascades to redraw.
+                if moving && scene.sky.is_none() {
+                    continue;
+                }
+                let ms = times(
+                    &gpu,
+                    &assets,
+                    &base,
+                    &scene,
+                    (hour, origin),
+                    moving,
+                    !args.no_parallax,
+                )?;
                 writeln!(report, "gpu {name}, {how}: {ms}")?;
             }
         }
@@ -377,17 +400,19 @@ fn turn(
     base: &Snapshot,
     scene: &SceneData,
     eye: DVec3,
-    frames: u32,
-    speed: f64,
+    (frames, speed): (u32, f64),
     variant: &str,
+    parallax: bool,
     maps: &Maps,
 ) -> anyhow::Result<(CrawlCount, u32, u32, u32)> {
     let mut config = config(false);
     config.stabilizer.enabled = variant == "anchored-3";
+    config.shading.parallax = parallax;
     if variant == "raw" {
         config.shading = Shading {
             texel_snap: false,
             mips: false,
+            parallax: false,
         };
     }
     let mut renderer = Renderer::new(gpu, config, assets)?;
@@ -445,9 +470,9 @@ fn times(
     assets: &AssetSet,
     base: &Snapshot,
     scene: &SceneData,
-    hour: f64,
-    origin: DVec3,
+    (hour, origin): (f64, DVec3),
     moving: bool,
+    parallax: bool,
 ) -> anyhow::Result<String> {
     let mut all = Vec::new();
     let mut parts = [Vec::new(), Vec::new(), Vec::new()];
@@ -456,7 +481,9 @@ fn times(
             origin + DVec3::from_array(eye),
             origin + DVec3::from_array(target),
         );
-        let mut renderer = Renderer::new(gpu, config(true), assets)?;
+        let mut config = config(true);
+        config.shading.parallax = parallax;
+        let mut renderer = Renderer::new(gpu, config, assets)?;
         let snap = at(base, scene, hour, camera);
         renderer.render(gpu, &snap, &snap, 1.0);
         for i in 1..=30 {

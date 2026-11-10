@@ -2,4 +2,6 @@
 Material(
     base: "floor.base.png",
     surface: "floor.surface.png",
+    height: "floor.height.png",
+    depth: 0.03,
 )

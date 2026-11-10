@@ -62,6 +62,14 @@ pub struct Material {
     /// The map set's normal, roughness and metalness PNG.
     #[serde(default, deserialize_with = "some_string")]
     pub surface: Option<String>,
+    /// The map set's height PNG (8-bit greyscale, white at the surface),
+    /// which gives it depth by parallax (SPEC 7.6).
+    #[serde(default, deserialize_with = "some_string")]
+    pub height: Option<String>,
+    /// How far below the surface the height map's black lies, in metres
+    /// (with `height` only; above 0, at most 0.1).
+    #[serde(default, deserialize_with = "some_f32")]
+    pub depth: Option<f32>,
     /// Perceptual roughness, 0 to 1 (texture and colour only; default 0.6).
     #[serde(default, deserialize_with = "some_f32")]
     pub roughness: Option<f32>,

@@ -78,6 +78,9 @@ pub struct Shading {
     pub texel_snap: bool,
     /// Pick a whole mip level from the texel footprint (off: always level 0).
     pub mips: bool,
+    /// March map sets' height fields (parallax occlusion and its
+    /// self-shadow).
+    pub parallax: bool,
 }
 
 impl Default for Shading {
@@ -85,6 +88,7 @@ impl Default for Shading {
         Self {
             texel_snap: true,
             mips: true,
+            parallax: true,
         }
     }
 }
@@ -776,6 +780,12 @@ impl Renderer {
             ),
             unfiltered(9, wgpu::TextureViewDimension::D2),
             unfiltered(10, wgpu::TextureViewDimension::D2Array),
+            material_entry(11),
+            buffer_entry(
+                12,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::BufferBindingType::Storage { read_only: true },
+            ),
         ];
         let mut static_entries = world_entries.to_vec();
         static_entries.extend(look_entries);
@@ -851,11 +861,15 @@ impl Renderer {
             0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2,
             4 => Float32x3, 5 => Float32x3, 6 => Uint32, 7 => Uint32
         ];
-        let world_source = include_str!("shaders/world.wgsl");
+        let world_source = [
+            include_str!("shaders/world.wgsl"),
+            include_str!("shaders/pom.wgsl"),
+        ]
+        .concat();
         let world_pipeline = world_pipeline(
             device,
             &world_layout,
-            world_source.into(),
+            world_source.clone().into(),
             "vs_main",
             MeshFormat {
                 stride: size_of::<GpuVertex>() as u64,
@@ -863,7 +877,7 @@ impl Renderer {
             },
         );
         let skin_source = [
-            world_source,
+            world_source.as_str(),
             include_str!("shaders/skin.wgsl"),
             include_str!("shaders/world_skin.wgsl"),
         ]
@@ -1196,7 +1210,7 @@ impl Renderer {
             settings: [
                 u32::from(self.config.shading.texel_snap),
                 u32::from(self.config.shading.mips),
-                0,
+                u32::from(self.config.shading.parallax),
                 u32::try_from(chosen.len().min(MAX_LIGHTS)).expect("at most 8"),
             ],
             faces: face_views().map(|m| m.to_cols_array_2d()),
@@ -2557,6 +2571,14 @@ fn world_group(
         binding: 10,
         resource: wgpu::BindingResource::TextureView(r.sun),
     });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 11,
+        resource: wgpu::BindingResource::TextureView(&r.look.height),
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 12,
+        resource: r.look.depths.as_entire_binding(),
+    });
     if skinned {
         entries.push(wgpu::BindGroupEntry {
             binding: 5,
@@ -3497,7 +3519,11 @@ mod tests {
     /// surface instead of screen derivatives, rounded up, and `canvas_normal`
     /// came to carry the texel centre's offset for SSAO (WP-0022): the tour
     /// goldens were re-rendered, a mip coarser in places (a quarter-level
-    /// bias, rounded to nearest), light unchanged.
+    /// bias, rounded to nearest), light unchanged. Re-pinned when parallax
+    /// occlusion and its self-shadow march were added (WP-0023, pom.wgsl
+    /// appended): materials with a height map and a depth now shift the
+    /// texel a pixel sees, so the goldens of those surfaces were re-rendered;
+    /// a material with depth 0 shades as before.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -3511,7 +3537,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            7677497082398478884
+            8651006094374174178
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

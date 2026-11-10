@@ -96,6 +96,7 @@ pub fn variant(name: &str) -> anyhow::Result<Variant> {
             Shading {
                 texel_snap: false,
                 mips: false,
+                parallax: false,
             },
         ),
         "surface" => (off, Shading::default()),
