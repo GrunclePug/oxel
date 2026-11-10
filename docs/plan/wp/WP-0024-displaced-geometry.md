@@ -7,7 +7,7 @@ status: todo
 depends_on: [WP-0026]
 builder: code-hard
 reviewer: review
-owns: [crates/oxel-render/**, crates/oxel-asset/**, crates/oxel-tool/**, games/demo/**, SPEC.md, docs/**]
+owns: [crates/oxel-render/**, crates/oxel-asset/**, crates/oxel-tool/**, games/demo/**, SPEC.md, docs/look.md, docs/look/**, docs/stability.md, docs/stability/**, docs/performance.md]
 delegate: none
 mode: single
 skills: []
