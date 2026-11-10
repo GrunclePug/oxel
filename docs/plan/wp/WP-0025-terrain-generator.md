@@ -3,7 +3,7 @@ id: WP-0025
 title: Generate eroded open-world terrain from a text recipe
 milestone: M3
 lane: world
-status: todo
+status: done
 depends_on: []
 builder: code-hard
 reviewer: review
@@ -30,9 +30,9 @@ A new crate, `oxel-terrain`, turns a small text recipe and a seed into a large, 
 - `docs/terrain.md` and `docs/terrain/*.png`; tests.
 
 ## Steps
-- [ ] Recipe, noise and uplift, global grid, cache.
-- [ ] Erosion, depression filling, rivers and lakes; maps looked at and tuned.
-- [ ] Chunk sampling, masks, seams, determinism tests, timings.
+- [x] Recipe, noise and uplift, global grid, cache.
+- [x] Erosion, depression filling, rivers and lakes; maps looked at and tuned.
+- [x] Chunk sampling, masks, seams, determinism tests, timings.
 
 ## Acceptance criteria
 1. Two runs, and a run with a different thread count, give byte-identical chunk data (a test hashes several chunks and compares with a committed constant).
@@ -50,9 +50,240 @@ cargo test -p oxel-terrain
 - Terrain rendering, LOD, collision, streaming, foliage, roads and towns placement.
 
 ## Progress log
+- 2026-11-09 18:20 [runner] round 1 started for builder code-hard
+- 2026-11-09 18:44 [builder claude-opus-medium] Crate oxel-terrain written: recipe, noise, flow, erosion with diffusion, generate, chunk sampling, cache, maps example, tests; 16 km world builds in 3.4 s, chunk 1.5 ms. Next: tune maps (diffusion sweep), small world lakes, pin hash, docs. No blockers
+- 2026-11-09 18:45 [runner] builder session ran on claude-opus-medium
+- 2026-11-09 18:45 [runner] builder session handed off (your context reached 180,258 tokens (the handoff point is 180,000)); round not counted; a fresh session continues from its handoff
+- 2026-11-09 18:45 [runner] round 1 started for builder code-hard
+- 2026-11-09 18:52 [builder claude-opus-medium] Erosion tuned (diffusion 0.01), lake rules (no plains, max area, alluvial fill), crater cut below rim, smooth beach and shore fields, previews fixed; hash pinned; clippy clean; docs/terrain.md, maps, README, Try it and Handoff written. Next: verify
+- 2026-11-09 18:52 [builder claude-opus-medium] Chunk sampling, masks, seams, determinism tests and timings done
+- 2026-11-09 18:52 [runner] builder session ran on claude-opus-medium
+- 2026-11-09 18:52 [runner] verification skipped: the builder's wpo verify passed on this tree (only the WP file changed since)
+- 2026-11-09 18:58 [runner] reviewer session ran on claude-opus-high
+- 2026-11-09 18:58 [runner] review 1 requested changes: R1-F1
+- 2026-11-09 18:58 [runner] round 2 started for builder code-hard
+- 2026-11-09 18:58 [runner] continuing builder session d435fdd1-dd4f-43ce-86ce-1017cdf0b349 on claude-opus-medium (127,543 tokens of context)
+- 2026-11-09 18:59 [builder claude-opus-medium] R1-F1 fixed: volcano lava and crater values validated; doc and timing claims corrected per R1-F4
+- 2026-11-09 19:04 [builder claude-opus-medium] Round 2 orchestrator asks done in code: coast domain warp and islets, ragged plain edge plus sloped alluvial fill, rimmed cone with bowl crater kept sunken, Ash surface 9th mask; isle recipe retuned; maps regenerated; hash repinned; tests and clippy pass. Next: update docs and Handoff, then verify
+- 2026-11-09 19:05 [runner] builder session ran on claude-opus-medium
+- 2026-11-09 19:05 [runner] autofix: rustfmt fixed 3 file(s): crates/oxel-terrain/examples/maps.rs, crates/oxel-terrain/src/generate.rs, crates/oxel-terrain/src/shape.rs
+- 2026-11-09 19:05 [runner] check scope: whole workspace: Cargo.lock belongs to no package
+- 2026-11-09 19:08 [runner] reviewer session ran on claude-opus-high
+- 2026-11-09 19:08 [runner] review 2 requested changes: R2-F1, R2-F2
+- 2026-11-09 19:08 [runner] re-evaluating: 2 rounds failed since the last re-evaluation
+- 2026-11-09 19:09 [runner] evaluator session ran on claude-opus-high
+- 2026-11-09 19:09 [runner] re-evaluation decided continue
+- 2026-11-09 19:09 [runner] round 3 started for builder code-hard
+- 2026-11-09 19:09 [runner] fresh builder session: its context (186,839 tokens) reached the handoff point (180,000)
+- 2026-11-09 19:09 [runner] builder session ran on claude-opus-medium
+- 2026-11-09 19:09 [runner] the previous builder session on claude-opus-medium wrote its handoff (2,860 characters)
+- 2026-11-09 19:11 [builder claude-opus-medium] Docs and Handoff match the current maps (R2-F1, R2-F2); added rivers_skirt_a_lava_crater test (R2-F3); next verify
+- 2026-11-09 19:11 [runner] builder session ran on claude-opus-medium
+- 2026-11-09 19:11 [runner] verification skipped: the builder's wpo verify passed on this tree (only the WP file changed since)
+- 2026-11-09 19:13 [runner] reviewer session ran on claude-opus-high
+- 2026-11-09 19:13 [runner] verified and review passed; done
+
+## Re-evaluation
+### After round 2 (claude-opus-high, 2026-11-09 19:09)
+I'm sending WP-0025 back to the builder unchanged. The two reviews rejected different kinds of problem, the round-2 problems are only documentation, and the next round can fix them from the review as written.
+
+- **Review 1:** the one blocking finding (R1-F1) was a real crash: a recipe could pass validation and then crash generation. It was fixed, and review 2 confirmed the fix.
+- **Review 2:** both blocking findings (R2-F1, R2-F2) say the documents are out of date, not the code. In round 2 the builder reshaped the island (coast, plain, volcano crater, a ninth surface mask, ash), rebuilt the maps and repinned the hash. The session ended before it updated the Handoff and `docs/terrain.md`; its own log says "Next: update docs and Handoff". The reviewer found the code sound: the maps match a fresh build byte for byte, tests and lint pass, and the timings fit the stated range.
+
+Nothing in the WP file misled the builder, and the task does not need a stronger model. (`git diff master --stat` also lists deletions in combat, melee and other WPs' files. Those come from master having moved on since this branch started, not from this WP.)
+
+**What the next round should do, in this order:**
+1. **Change no generation code or recipes** unless step 4 requires it. Any retune makes the docs out of date again. If code does change, regenerate the maps and the pinned hash, and only then write the docs.
+2. **Rewrite the Handoff (R2-F1)** from a fresh run of `cargo run --release -p oxel-terrain --example maps -- --fresh`. Built: nine masks including Ash. Criterion 1: the hash at `tests.rs:30` and the six chunks in `HASHED`. Criterion 4: land 131 km², highest 2277 m, 56 km of channel, the three lakes with their sizes and places (the largest, 0.82 km², in the south-centre, draining south), the sloped alluvial plain with swells, the river-valley preview tile, and the current volcano description. Update the Try it paragraph to match.
+3. **Fix `docs/terrain.md` (R2-F2)** at four places: line 50 (the alluvial fill: 5 m/km grade, up to 6 m of swell and 2 m of bumps, per `generate.rs:302-305`), line 60 (nine masks, with ash), line 76 (the valley preview) and line 90 (the current island figures).
+4. **Cheap but worth doing (R2-F3, not blocking):** add one small test world with `crater_lake: false`. Walk the drainage graph from every river cell and assert that none enters a `lava_pit` cell and that every walk still ends in the sea, a lake or the map edge.
+5. **Answer the findings:** `wpo finding fixed` for R2-F1 and R2-F2, then `wpo verify`.
+
+R2-F4 (lava flows drawn as straight lines along the 16 m grid) is optional. If the builder takes it on, steps 2 and 3 must come after it.
+
+DECISION: continue
 
 ## Review
+### Review 1, round 1 (claude-opus-high for review, 2026-11-09 18:58)
+No open findings were carried into this review, so there are no rulings. One new finding blocks: a recipe that passes validation crashes generation. Everything else is non-blocking.
+
+**What I ran and checked:**
+- `cargo clippy -p oxel-terrain --all-targets --locked -- -D warnings` and `make lint` are both clean.
+- `cargo test -p oxel-terrain` passes 13 of 13 in debug. The pinned-hash test also passes in `--release`.
+- I ran the maps example with `--fresh`, writing to a scratch folder under `target/`. `git diff --no-index` shows the result matches the committed `docs/terrain/*.png` byte for byte, so the maps are deterministic.
+- That run printed 3 lakes, 84 km of channel, a 1.65 km² lake whose outlet is the "valley" preview's centre, and 1.73 MB of PNGs in total. These match the Handoff.
+- I looked at all four PNGs. The relief, water and biome descriptions in the Handoff (snowy northern range, dendritic valleys, western range, river across the plain to the south coast, volcano with lava flows, steppe in the rain shadow) all hold.
+- Acceptance criteria 1, 2, 3 and 5 are met by the tests as described.
+- The Try it commands exist and work.
+- Cargo.lock only adds the new crate's own dependencies, and the README change is just the new Terrain section.
+
+Nothing wrong turned up in:
+- **Determinism:** no hash maps, tie-broken heap keys, libm transcendentals, threaded loops that depend only on each element's index.
+- **Seams:** sample positions are exact and every sample uses the same river-piece candidates in both chunks.
+- **Lakes:** the outlet search and the routing of every lake cell to it are sound.
+- **Cache:** round trip and key are correct.
+
+FINDING R1-F1 BLOCKING crates/oxel-terrain/src/recipe.rs:384 (crash at crates/oxel-terrain/src/generate.rs:539)
+  Basis: a project rule, `~/code/rust/CLAUDE.md` (Rust conventions, Panics): "A panic means a bug, never bad input." `Recipe::parse` says it returns "[`TerrainError::Invalid`] for values out of range". The crash is reproduced on the real code path:
+  - Command: `cargo run -p oxel-terrain --example maps -- crates/oxel-terrain/recipes/small.ron target/review-edit --fresh --edit 'lava_length_m: 700|lava_length_m: 0'`
+  - Output: `panicked at crates/oxel-terrain/src/generate.rs:539:17: attempt to add with overflow`
+  Problem: `validate()` accepts `lava_length_m: 0`. In `lava()`, `run / length` then becomes 0/0 (NaN) and then infinity, so the flow width `w` is infinite. In `stamp`, `(w / g.cell).ceil() as isize` saturates to `isize::MAX`, and the `+ 1` overflows. Debug builds panic; release builds silently wrap. `lava_width_m` and `crater_depth_m` aren't range-checked either.
+  Fix: in `validate()`, require `lava_length_m > 0` and `lava_width_m > 0` (and `crater_depth_m >= 0`) when there is a volcano, and add those cases to `recipes_are_validated`.
+
+FINDING R1-F2 NON-BLOCKING crates/oxel-terrain/src/chunk.rs:513
+  Basis: the Handoff says the chunk previews are "at 1 m with no grid artefacts", and the WP's Context asks for "no grid artefacts".
+  Problem: in `docs/terrain/chunks.png`, the river-mouth tile's sea edge is a straight line with rectangular notches, and the crater-rim tile has a stepped edge. Both are spaced like the 16 m cells. The cause is that `sea_near` and `lake_level` switch on which of the four nearest cells are ocean or lake, so water and sand extents jump at cell-centre lines. The Handoff's own "known limits" note half-admits this, so the claim contradicts it.
+  Fix: decide sea and lake water from a smooth field (for example, an interpolated ocean/lake indicator or the distance field) rather than an any-of-four-cells test, or remove "no grid artefacts" from the Handoff.
+
+FINDING R1-F3 NON-BLOCKING crates/oxel-terrain/src/tests.rs:53
+  Basis: test gaps on the riskiest code paths.
+  Problem:
+  - `neighbouring_chunks_share_their_edges` never asserts that its blocks contain any river or lake samples. The river-piece candidate selection is the main seam risk, and it may go untested.
+  - `water_and_masks_are_consistent` (line 193) only asserts that dry ground and sea appear, so river and lake water levels are never checked.
+  - The drainage and lake-outlet tests run only on the small world, not the isle.
+  - The Handoff's "a valley lake and a crater lake" in the small world isn't asserted.
+  Fix: in those tests, assert that river and lake samples are present (`seen[2] && seen[3]`, or at least one `WaterKind::River` sample in a seam block). Optionally run the drainage walk on the isle in a release-only or ignored test.
+
+FINDING R1-F4 NON-BLOCKING crates/oxel-terrain/src/recipe.rs:28
+  Basis: claims in changed docs that don't match the code or my run.
+  Problem:
+  - The `peak_m` doc comment says the peak is reached "before talus relaxation". `docs/terrain.md` says it is "the highest land outside the volcano". The code rescales after talus rounds 1 and 2 but not round 3; my run gave a highest point of 2284 m against 2300.
+  - `docs/terrain.md:50` says "too-large shallow ones become flat alluvial plains", but the code fills every depression larger than `max_area_m2`, whatever its depth.
+  - The comment at `generate.rs:127` says the crater is cut "below the lowest point of its rim", but the code uses the rim's mean height.
+  - My timing run gave 64 chunks in 14.0 ms on all threads, against the stated 8 ms; global 3.62 s and 1.70 ms per chunk are close to the stated figures.
+  - Try it's `git diff --stat docs/terrain` check means nothing until the PNGs are tracked; right now it shows nothing whatever the output.
+  Fix: make the three descriptions match the code, and quote the timings as a range.
+
+FINDING R1-F5 NON-BLOCKING docs/terrain/relief.png
+  Basis: the WP's Context asks to judge the maps against real terrain ("dendritic rivers ... smooth valley floors, no grid artefacts").
+  Problem: the south-central alluvial plain shows in relief.png as a completely flat, evenly coloured patch with a fairly sharp edge. In water.png, several channels across it are straight vertical or 45° lines, which is the typical look of steepest-descent routing on near-flat ground.
+  Fix: if it matters for the look, give the fill a larger-scale gentle slope toward the outlet, or route across flats by distance to the outlet.
+
+ORCHESTRATOR: Accept the dependency deviation. The Context says the crate "depends only on `oxel-core`", but it also uses `ron`, `serde` and `thiserror`. A RON recipe needs them, and all three are already settled workspace dependencies. The Handoff discloses this.
+
+ORCHESTRATOR: Consider adding a `make terrain-maps` target. `~/code/rust/CLAUDE.md` says "If a command will be needed more than once, add a make target for it", and the maps example regenerates committed images. The Makefile is outside this WP's owns.
+
+VERDICT: CHANGES_REQUESTED
+### Review 2, round 2 (claude-opus-high for review, 2026-11-09 19:08)
+I found two blocking problems and two smaller ones. R1-F1 is fixed. The code itself holds up; what's wrong is that the docs and the Handoff still describe the island as it was before round 2.
+
+**What I ran:**
+- **R1-F1 reproduction:** `cargo run -p oxel-terrain --example maps -- crates/oxel-terrain/recipes/small.ron target/review2-edit --fresh --edit 'lava_length_m: 700|lava_length_m: 0'` now fails cleanly with `Error: Invalid("volcano needs lava_length_m > 0, lava_width_m > 0 and crater_depth_m >= 0")` instead of panicking.
+- **Tests and lint:** `cargo test -p oxel-terrain` passes 13 of 13. `cargo clippy -p oxel-terrain --all-targets --locked -- -D warnings` is clean.
+- **Maps:** `cargo run --release -p oxel-terrain --example maps -- crates/oxel-terrain/recipes/isle.ron target/review2-maps --fresh` printed:
+  - global grid in 3.39 s
+  - `land 131 km², highest 2277 m, river cells 3473 (56 km of channel) ... 3 lakes`
+  - lakes of 0.09 km² (outlet at 4632, -712), 0.14 km² (1800, -88) and 0.82 km² (-264, 4120)
+  - one chunk in 1.50 ms, 64 chunks in 8.0 ms
+- **Map determinism:** `git diff --no-index --stat docs/terrain target/review2-maps` shows no difference, so the committed PNGs match a fresh build byte for byte.
+- **The maps by eye:** they look right. The northern range has sharp ridges, dendritic valleys and a snow crest. The western range, the ragged coast with islets, the sloped plain with a river network joining a south-central lake, and the volcano on the east coast with its sunken crater and five flows are all there.
+
+**Nothing wrong found in:**
+- Cargo.lock: it only adds the new crate.
+- README: it only adds the Terrain section.
+- The Try it commands: they exist, and the timings they quote match my run.
+- `spill_distance`: it is deterministic (sorted lookup, heap keys made of a distance's bits plus an index).
+- The new Ash mask: it is position-based, so it is seam-safe, and the mask-sum test covers the volcano chunk.
+- The validation fix.
+- The timing range in the Handoff: my run fits it.
+
+RULING R1-F1 RESOLVED: `recipe.rs:390-399` now rejects `lava_length_m <= 0`, `lava_width_m <= 0` and a negative or non-finite `crater_depth_m`. `tests.rs:266-274` covers all three cases. The review's reproduction now returns `Invalid` instead of panicking.
+
+FINDING R2-F1 BLOCKING docs/plan/wp/WP-0025-terrain-generator.md:154-157 (also :145, :148)
+  Basis: acceptance criterion 4, "`docs/terrain/` has relief, water and biome maps of a 16 km world; the Handoff describes them (ridges, valleys, river network, coast, volcano) and gives global and per-chunk generation times". The maps run above shows the Handoff describes maps that no longer exist.
+  Problem: round 2 retuned the island and rebuilt the maps, but the Handoff was never updated (the builder's own log at :67 says "Next: update docs and Handoff").
+  - **Volcano and lakes:** the Handoff says the volcano "dams a 1.65 km² lake against the foot of the main range, which spills east to the sea". The actual lakes are 0.09, 0.14 and 0.82 km². The largest sits in the south-centre, west of the volcano, and drains south, as water.png shows.
+  - **Channel length:** the Handoff says "84 km of channel"; the run gives 56 km.
+  - **Plain:** the Handoff says it is "smooth and flat", but it is now a sloped fill with swells.
+  - **Preview tile:** the Handoff names "a lake outlet", but `maps.rs:352-354` now picks "a mid-size river in a valley", and that tile shows no lake.
+  - **Masks:** :145 says "eight masks summing to 255", but `chunk.rs:16` has `SURFACES = 9` (Ash).
+  - **Pinned hash:** :148 quotes `0x2e4362f7f8af5cce` and "five chunks". `tests.rs:30` pins `0x8bc9_fba1_b853_dbdb`, and `HASHED` (`tests.rs:17`) has six chunks.
+  Fix: rewrite the Handoff's Built and Criteria 1 and 4 from the current example output and maps: nine masks, the new hash, six chunks, 56 km, lake sizes and places, the sloped plain and the valley preview.
+
+FINDING R2-F2 BLOCKING docs/terrain.md:60 (also :50, :76, :90)
+  Basis: a defect reproduced on the real code path and data. The isle maps run prints `land 131 km², highest 2277 m, ... 56 km of channel`, and `crates/oxel-terrain/src/chunk.rs:16` is `pub const SURFACES: usize = 9;` with `Surface::Ash = 8`. The delivered format doc contradicts both.
+  Problem: docs/terrain.md is out of date in four places.
+  - **:60** documents the chunk output as "eight surface weights (rock, scree, grass, forest, sand, snow, bed, lava)". The renderer WP that reads this doc would size and index the masks wrong.
+  - **:50** says filled basins become "flat alluvial plains with a 1.5 m undulation". `generate.rs:302-305` adds a 5 m/km grade plus up to 6 m of swell and 2 m of bumps.
+  - **:76** says the first preview is "a lake outlet in a valley".
+  - **:90** gives 156 km² of land, 2284 m high, 84 km of river, and "a long lake ... which spills east to the sea".
+  Fix: list nine masks including ash, and describe the sloped alluvial fill, the river-valley preview and the current island figures from the example output.
+
+FINDING R2-F3 NON-BLOCKING crates/oxel-terrain/src/generate.rs:279-285
+  Basis: this is a new round-2 code path that no test walks. The lava-crater branch keeps pit cells below the epsilon-filled routing surface (`h` is not set to `f` for `lava_pit`, :314), so pit cells route uphill in `h` across the rim. Criterion 3 depends on no river cell ever entering a pit.
+  Problem: `small.ron:20` has `crater_lake: true`. The drainage and lake tests therefore never build a lava crater, and only the isle (not tested) runs this branch.
+  Fix: give one test world a lava crater (or a second small recipe with `crater_lake: false`). Assert that no river cell's receiver chain enters a `lava_pit` cell, and that the walk still ends at the sea, a lake or the edge.
+
+FINDING R2-F4 NON-BLOCKING crates/oxel-terrain/src/generate.rs:598-606
+  Basis: the WP's Context asks to judge the maps against real terrain with "no grid artefacts".
+  Problem: lava flows step along D8 receivers (`rec[c]`). In biome.png the flows are dead-straight horizontal and 45° strokes, the westward one especially. That is a grid artefact on the map and in the lava mask that chunks sample.
+  Fix: trace flows with a jittered or smoothed path, as the chunk river curves already do, or blur the stamped mask along a curve fitted to the D8 path.
+
+VERDICT: CHANGES_REQUESTED
+### Review 3, round 3 (claude-opus-high for review, 2026-11-09 19:13)
+RULING R2-F1 RESOLVED: I checked the Handoff against a fresh build (`cargo run --release -p oxel-terrain --example maps -- crates/oxel-terrain/recipes/isle.ron target/review3-maps --fresh`) and the code, and it now matches both:
+- **Run output:** global grid in 3.66 s; 131 km² of land, highest point 2277 m, 3473 river cells (56 km of channel), largest catchment 22 km², 3 lakes.
+- **Lakes:** 0.09 km² at 56.4 m with its outlet at (4632, -712), 0.14 km² at 110.1 m at (1800, -88), and 0.82 km² at 26.2 m at (-264, 4120).
+- **Volcano profile:** rim at 1050 to 1116 m, centre at 910 m.
+- **Chunk timing:** 1.65 ms per chunk, 64 chunks in 8.7 ms.
+- **Previews:** valley (1912, -1080), peak (904, -3720), river mouth (40, 4648), volcano (3496, 1560).
+- **Code:** `PINNED = 0x8bc9_fba1_b853_dbdb` (`tests.rs:30`) and six `HASHED` chunks (`tests.rs:17`); nine masks with ash; 14 tests pass.
+- **Maps:** `git diff --no-index --stat docs/terrain target/review3-maps` prints nothing, so the committed PNGs match the fresh build byte for byte.
+- **By eye:** water.png and biome.png show what the Handoff says. The largest lake is in the south-centre and its outlet is at its south end. The two small lakes sit at the foot of the main range. The volcano is inland in the east-centre with a sunken crater and five flows.
+- **Try it:** its commands exist and its figures match the run.
+
+RULING R2-F2 RESOLVED: `docs/terrain.md` now matches the code and the run at all four places:
+- **:60** lists nine surface weights including ash and names `SURFACES = 9`.
+- **:50** describes the sloped alluvial fill: 5 m/km (`ALLUVIAL_GRADE = 0.005`, `generate.rs:477`), 6 m of swells at about 1.1 km and 2 m of bumps at about 350 m (`generate.rs:300-305`), plus how a lava crater is handled (`generate.rs:279-285, 314, 361`).
+- **:76** names the river-valley preview (`maps.rs:352`).
+- **:90** gives the current island figures, which match the run above.
+
+I also checked the other Method claims against the code: the isle's iterations `[120, 40, 12]`, talus in three rounds with a rescale between them (`generate.rs:117-123`), the crater cut below the rim's mean height (`generate.rs:127-133`), the lava flows widening and box-blurred (`generate.rs:573, 609`), and the biome list (`lib.rs:67`).
+
+**Other checks:**
+- `cargo test -p oxel-terrain`: 14 of 14 pass, including the new `rivers_skirt_a_lava_crater`.
+- `cargo clippy -p oxel-terrain --all-targets --locked -- -D warnings` is clean.
+- **README:** the only change is the Terrain section.
+- **Cargo.lock:** the only change is the new crate's entry.
+- **New test:** it covers R2-F3. A river stepping into a lava-pit cell would fail its "a river continues as a river" assertion, because pit cells never get a river (`generate.rs:361`).
+- **Small world with a lava crater:** a run with `--edit 'crater_lake: true|crater_lake: false'` shows the crater sunken (centre 231 m, against 239 and 241 m on the rim), so the lava-pit branch does run in that test.
+
+FINDING R3-F1 NON-BLOCKING crates/oxel-terrain/src/tests.rs:136
+  Basis: the test should keep testing the lava-crater path after future changes. In the small world the crater floor is only about 8 to 10 m below the rim (231 m against 239 and 241 m in the profile above).
+  Problem: `rivers_skirt_a_lava_crater` never checks that the crater is still sunken. If a later retune let erosion or talus fill this shallow crater, there would be no lava pit. The test would still pass, because the crater cells would just be dry land with no river, and it would no longer test the pit routing.
+  Fix: also assert that the height at the crater centre is below the lowest rim cell, or that some crater cell sits below its epsilon-filled routing height.
+
+VERDICT: PASS
 
 ## Try it
 
+```
+cargo test -p oxel-terrain
+cargo run --release -p oxel-terrain --example maps -- --fresh
+```
+
+The example rebuilds the 16 km demo island (`crates/oxel-terrain/recipes/isle.ron`) and prints the global time (about 3.4 to 3.7 s), the island's figures (131 km² of land, highest 2277 m, 56 km of channel, three lakes) and the per-chunk time (about 1.5 to 1.7 ms). It rewrites `docs/terrain/relief.png`, `water.png`, `biome.png` and `chunks.png`; once the PNGs are committed, `git diff --stat docs/terrain` shows no change, since output is deterministic. Open the PNGs. You should see a ragged coast with bays and islets, a snow-capped range across the north with sharp ridges and branching valleys, a lower range down the west, a sloped central plain whose rivers join a lake in the south-centre that drains to the south coast, and a volcano inland in the east with a sunken crater and five lava flows. A run without `--fresh` loads the grid from `target/oxel-terrain/`.
+
 ## Handoff
+
+**Built:** the new crate `crates/oxel-terrain`. It has a RON recipe with validation; f64 gradient, fbm and ridged noise; row-parallel scoped threads whose output does not depend on the thread count; priority flood, D8 receivers, stack, accumulation and chamfer distance; implicit stream-power erosion with hillslope diffusion, run coarse to fine (64, 32 and 16 m on the isle); Jacobi talus relaxation; a domain-warped coast with islets; a volcano cone rising to a rim, a bowl crater cut below the rim's mean height (a water lake or, with `crater_lake: false`, a sunken lava crater no river enters) and lava flows; seeded lake basins; and hydrology. Each lake has one outlet, and every lake cell routes breadth-first to it. Depressions outside the lake limits are filled with alluvium that rises 5 m per km from the spill point and carries up to 6 m of swells and 2 m of bumps, so rivers branch across it. Every other cell routes strictly downhill. The crate also derives rain with a rain shadow, rivers with width and depth from catchment, a sea floor, temperature, moisture and biomes. Chunk sampling is Catmull-Rom on the global grid, plus detail noise and river channels carved along smoothed curves. Each sample gets a normal, nine masks summing to 255 (rock, scree, grass, forest, sand, snow, bed, lava, ash; `SURFACES = 9`) and a water kind and level. The global grid is cached in `target/` under the recipe's hash. There is a maps example and docs in `docs/terrain.md`, and the README has a Terrain section.
+
+**Criteria:**
+1. `output_is_identical_across_runs_and_thread_counts` builds the small world on 1, 3 and 4 threads. It hashes the global grid plus the six chunks in `HASHED` (`tests.rs:17`: centre, west coast, range, volcano, plain, open sea) and compares the result with `PINNED = 0x8bc9_fba1_b853_dbdb` (`tests.rs:30`). It passes in both debug and `--release`.
+2. `neighbouring_chunks_share_their_edges` covers two 4 x 4 blocks of chunks (coast, river and plain; volcano). Heights, normals, masks and water must be bit-identical along every shared edge. `edge_test_catches_a_seam` shows the comparison can fail.
+3. `rivers_run_downhill_to_lakes_the_sea_or_the_edge` walks the receiver graph from every river cell. Each step must be downhill or level, and the walk must end in the sea, a lake or the map edge. `every_lake_has_one_outlet_at_its_level` checks that every lake cell drains to the single outlet and that the outlet's height equals the lake level. The small world has a valley lake and a crater lake. `rivers_skirt_a_lava_crater` rebuilds the small world with `crater_lake: false`, checks that no crater cell holds water or a river, and runs the same walk.
+4. Maps are in `docs/terrain/`, at 1024 px with one pixel per 16 m cell. The isle has 131 km² of land, highest point 2277 m, 3473 river cells (56 km of channel), largest catchment 22 km².
+   - **Relief:** the main range runs west to east across the north with a snow crest. Its ridges are sharp and its valleys branch dendritically, draining north to the sea and south to the interior. A lower range curves down the west side. The central plain has a ragged, soft edge and is a gently sloped alluvial fill with low swells, not a flat patch.
+   - **Water:** a dendritic river network with 56 km of channel. Rivers from both ranges cross the plain and join the largest lake (0.82 km², level 26.2 m) in the south-centre, west of the volcano, which drains south to the coast through its outlet at (-264, 4120). Two small lakes lie at the foot of the main range: 0.14 km² at 110.1 m (outlet (1800, -88)) and 0.09 km² at 56.4 m (outlet (4632, -712)). Other rivers run straight off the ranges and the volcano to the sea.
+   - **Coast:** domain-warped and ragged, with bays, headlands and small islets off the north and west, and a sand beach band shown on the biome map.
+   - **Volcano:** inland in the east-centre. A cone with radial gullies rises from about 100 m to a rim of 1050 to 1116 m around a sunken lava crater (floor about 910 m). Five lava flows run out from the rim, and ash covers the upper flanks (the volcanic biome).
+   - **Biomes:** forest on wet lowland and along rivers, grassland on the drier plain, alpine and rock on the ranges, snow on the crest, beach along the coast, and steppe patches in the rain shadow.
+   - **Chunk previews:** a mid-size river in a valley (centre (1912, -1080)), the highest peak (904, -3720), the largest river mouth with a beach (40, 4648) and the volcano's crater rim (3496, 1560), at 1 m. Relief and slopes show no grid artefacts; sea and lake water edges still step on the 16 m cells (see known limits).
+5. `cargo clippy -p oxel-terrain --all-targets -- -D warnings` is clean, and `cargo test -p oxel-terrain` passes 14 tests.
+
+**Timings** (release, 16-core dev machine, 32 threads): the global grid for the 16 km world (1024² cells) takes 3.4 to 3.7 s (3.64 s in this round's run), well under the one-minute budget. One 65 x 65 chunk at 1 m takes 1.5 to 1.7 ms on one thread, and 64 chunks take 8 to 14 ms on all threads.
+
+**Notes for review:**
+- Dependencies go beyond `oxel-core`. The crate also uses `ron`, `serde` and `thiserror`, all existing workspace dependencies, for the recipe and its errors. `png` and `tempfile` are dev-only, for the example and the cache test.
+- Recipe fields that differ from the WP's sketch: `sample_m` must be a power of two from 0.25 to 8, so sample positions are exact and edges match bit for bit. Lakes have a `max_area_m2` limit, because a flooded town plain was the first map's worst flaw.
+- Known limits: the lake shore and sea water extents still use the four surrounding cells, so their outlines follow 16 m cells softened by masks. Rivers are drawn one cell wide on the 1024 px maps. Lava flows show on the biome map only, and they follow D8 steps on the 16 m grid, so they draw as straight and 45° strokes (R2-F4, not addressed).

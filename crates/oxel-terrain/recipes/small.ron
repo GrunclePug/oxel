@@ -1,0 +1,36 @@
+// A 4 km test world: quick to build in debug, with every feature present
+// (range, plain, lakes, rivers, a volcano with a crater lake and lava flows).
+(
+    name: "small",
+    seed: 7,
+    size_m: 4096,
+    cell_m: 32,
+    sample_m: 1,
+    peak_m: 900,
+    land: [(centre: (0, 0), radius_m: 1700)],
+    coast: (noise: 0.25, scale_m: 1200, shelf_depth_m: 30, shelf_width_m: 400),
+    ranges: [(points: [(-1200, -700), (0, -900), (1100, -300)], width_m: 700)],
+    plains: [(centre: (-500, 600), radius_m: 600)],
+    volcano: Some((
+        centre: (750, 750),
+        radius_m: 650,
+        height_m: 380,
+        crater_radius_m: 110,
+        crater_depth_m: 45,
+        crater_lake: true,
+        lava_flows: 2,
+        lava_length_m: 700,
+        lava_width_m: 30,
+    )),
+    lakes: (count: 2, radius_m: (120, 200), depth_m: (8, 15), min_depth_m: 1, min_area_m2: 5000),
+    rivers: (min_catchment_km2: 0.2, width_m_per_sqrt_km2: 3.0, min_width_m: 2.5, max_width_m: 20, depth_per_width: 0.08),
+    erosion: (
+        iterations: [40, 15],
+        time_step_yr: 20000,
+        uplift_m_per_yr: 0.0005,
+        erodibility: 0.000005,
+        post_iterations: 3,
+        talus_deg: 36,
+        thermal_passes: 20,
+    ),
+)
