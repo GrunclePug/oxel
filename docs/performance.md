@@ -99,6 +99,34 @@ On lavapipe the cost is within the noise between runs, at most 0.2 ms of world p
 
 The lavapipe run was taken on a loaded machine. The composite gauge read 4.01 ms against its quiet 2.66, and the shadow pass, which parallax doesn't touch, read 19.83 against its quiet 13.57: both about 1.5x. Scaled by that factor, the world pass is about 11.8 ms against 13.22 before, and the frame about 29 ms against SPEC 2's 40. A run on a quiet machine should confirm this. The gallery itself renders in about 5 ms a frame on lavapipe, either way. The RTX run's prepare stage (0.60 ms mean, against 0.17 before) is CPU work that parallax doesn't change. It reflects the same load.
 
+## Terrain patch generation off the render thread (WP-0040)
+
+Before WP-0040 every frame built the patches it selected that weren't resident, on scoped threads, before it drew. Now a pool of worker threads (`available_parallelism`, 2 to 16) builds them (SPEC 5.5):
+
+* **In a window** (a `Gpu` opened for a surface, so `RenderConfig::terrain_sync` defaults to asynchronous), a frame never waits. It requests each selected patch and every coarser ancestor it lacks, coarse levels first, draws the nearest resident ancestor in place of a patch still building (the 4096 m top-level patches stay resident), uploads at most 8 finished patches, and workers skip requests the view has moved past.
+* **Offscreen** (headless runs, tools and tests), each frame waits for every patch it selects, as before, so goldens stay byte-identical.
+
+The flight benchmark (`crates/oxel-render/tests/flight.rs`, ignored by default because it times by the wall clock) flies over the demo's island (`crates/oxel-terrain/recipes/small.ron`, sampled from the generator the way `WorldField` does, with a simplified material mapping): 300 frames at 10 m a frame (600 m/s at 60 frames a second), diagonally from (-1500, -1500) to about (621, 621), 400 m up, looking ahead and down, sun at 45 degrees so all four cascades take terrain casters, 3 km view distance. A frame is timed from `render` until the GPU has drawn it.
+
+```
+make flight
+```
+
+"Before" is the code at 2b23a22: its `crates/oxel-render/src/terrain.rs` and `renderer.rs` were written over the current ones for one run, with the `terrain_sync: Some(sync), // MODE` line removed from `tests/flight.rs` (2b23a22 has one mode, so both of that run's rows were the same and one is shown). Release build, 2026-11-10, one run each; the numbers vary from run to run with machine load (a later rerun of the current code gave RTX 4080 sync worst 13.77 ms and async p95 2.30 ms, worst 6.42 ms):
+
+| Adapter | Code | Prepare p95 | Prepare worst | Frame p50 | Frame p95 | Frame worst | Frames over 16.7 ms |
+|---|---|---|---|---|---|---|---|
+| RTX 4080 | before (2b23a22) | 5.77 ms | 8.42 ms | 3.77 ms | 6.11 ms | 8.72 ms | 0/300 |
+| RTX 4080 | after, synchronous (offscreen) | 3.48 ms | 5.44 ms | 1.62 ms | 3.82 ms | 5.74 ms | 0/300 |
+| RTX 4080 | after, asynchronous (window) | 0.29 ms | 4.17 ms | 0.53 ms | 0.68 ms | 4.47 ms | 0/300 |
+| lavapipe | before (2b23a22) | 6.19 ms | 7.72 ms | 28.98 ms | 39.43 ms | 44.40 ms | 300/300 |
+| lavapipe | after, synchronous | 3.55 ms | 4.99 ms | 26.29 ms | 36.14 ms | 42.79 ms | 300/300 |
+| lavapipe | after, asynchronous | 0.77 ms | 2.27 ms | 38.03 ms | 52.61 ms | 59.28 ms | 292/300 |
+
+On this flight the pre-WP code never stalled for long: its worst frame was 8.72 ms, not the 64 to 125 ms first reported for WP-0037, which this benchmark doesn't reproduce. Asynchronous building takes patch work off the frame entirely (prepare p95 0.29 ms against 5.77) and its worst frame is 4.47 ms, half the old worst. The asynchronous frames draw about 45 patches against 48, the difference being coarser ancestors standing in for patches still building.
+
+On lavapipe the frame is software rasterization, over 16.7 ms in every version. There the workers share the CPU with lavapipe's own threads, so the whole frame doesn't reliably improve (this run had async slower, a rerun had it faster: p50 36.99 ms against 41.33); prepare still drops from 7.72 ms worst to 2.27. A first run with at most 8 workers made synchronous mode worse than before (29.73 ms worst on the RTX 4080), which is why the pool now goes to 16 like the old scoped build.
+
 ## What profiling found
 
 During M1 the first profile of a game scene had one stage far over budget. A tick took 6 to 9 ms while the player was wedged between a wall and a lathed prop, because the character controller is expensive against triangle-mesh colliders. Non-box parts now collide as their convex hulls (SPEC 5.9), and the same squeeze costs under 1 ms.

@@ -1682,6 +1682,7 @@ dependencies = [
  "oxel-anim",
  "oxel-asset",
  "oxel-core",
+ "oxel-terrain",
  "png",
  "ron",
  "serde",

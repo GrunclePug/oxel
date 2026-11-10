@@ -126,6 +126,13 @@ pub struct RenderConfig {
     pub profile: bool,
     /// Light, tone map, ambient occlusion and fog settings (docs/look.md).
     pub look: Look,
+    /// Whether terrain patches are built synchronously, each frame waiting
+    /// until every patch it selects is built so captures depend on the
+    /// snapshot alone, or asynchronously, drawing a resident coarser patch
+    /// until the finer one is built (SPEC 5.5). `None` picks synchronous for
+    /// an offscreen [`Gpu`] (headless runs, tools and tests) and asynchronous
+    /// for one opened for a window ([`Gpu::windowed`]).
+    pub terrain_sync: Option<bool>,
 }
 
 impl Default for RenderConfig {
@@ -140,6 +147,7 @@ impl Default for RenderConfig {
             display: None,
             profile: false,
             look: Look::default(),
+            terrain_sync: None,
         }
     }
 }
@@ -1116,8 +1124,30 @@ impl Renderer {
             // Map set layers are below 64: exact in f32.
             *slot = layer as f32;
         }
-        self.terrain = Some(TerrainState::new(&gpu.device, terrain, layers));
+        self.terrain = Some(TerrainState::new(
+            &gpu.device,
+            terrain,
+            layers,
+            self.config.terrain_sync.unwrap_or(!gpu.windowed),
+        ));
         Ok(())
+    }
+
+    /// Sets whether terrain patches are built synchronously or asynchronously
+    /// (see [`RenderConfig::terrain_sync`]).
+    pub fn set_terrain_sync(&mut self, sync: bool) {
+        self.config.terrain_sync = Some(sync);
+        if let Some(t) = &mut self.terrain {
+            t.set_sync_mode(sync);
+        }
+    }
+
+    /// Blocks until all terrain patches currently building on worker threads
+    /// finish and upload to the GPU.
+    pub fn sync_terrain(&mut self, gpu: &Gpu) {
+        if let Some(t) = &mut self.terrain {
+            t.sync_in_flight(&gpu.device);
+        }
     }
 
     /// The sky to draw for `now`, with its light: the one built last frame

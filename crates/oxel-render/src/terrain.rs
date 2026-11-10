@@ -19,8 +19,10 @@
 //! same surface (see the tests). Selection depends on the eye's position
 //! only, never its direction, so turning never changes what is drawn.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use bytemuck::{Pod, Zeroable};
 use oxel_asset::MaterialId;
@@ -131,7 +133,7 @@ impl NodeKey {
     }
 
     /// Child `q` (bit 0: +x half, bit 1: +z half), one level finer.
-    fn child(self, q: u8) -> Self {
+    pub fn child(self, q: u8) -> Self {
         Self {
             level: self.level - 1,
             ix: self.ix * 2 + i32::from(q & 1),
@@ -139,8 +141,28 @@ impl NodeKey {
         }
     }
 
+    /// Parent node one level coarser, if below `TOP_LEVEL`.
+    pub fn parent(self) -> Option<Self> {
+        if self.level >= TOP_LEVEL {
+            None
+        } else {
+            Some(Self {
+                level: self.level + 1,
+                ix: self.ix.div_euclid(2),
+                iz: self.iz.div_euclid(2),
+            })
+        }
+    }
+
+    /// Which quadrant (0..4) this node occupies within its parent.
+    pub fn quadrant_in_parent(self) -> u8 {
+        let qx = (self.ix.rem_euclid(2)) as u8;
+        let qz = (self.iz.rem_euclid(2)) as u8;
+        qx | (qz << 1)
+    }
+
     /// The least 2D distance from `eye` (x, z) to the node's square.
-    fn distance(self, eye: [f64; 2]) -> f64 {
+    pub fn distance(self, eye: [f64; 2]) -> f64 {
         let [x0, z0] = self.origin();
         let s = self.size();
         let dx = (x0 - eye[0]).max(eye[0] - x0 - s).max(0.0);
@@ -217,6 +239,66 @@ fn visit(key: NodeKey, eye: [f64; 2], view: f64, out: &mut Vec<(NodeKey, u8)>) -
     let mut mask = 0;
     for q in 0..4 {
         if !visit(key.child(q), eye, view, out) {
+            mask |= 1 << q;
+        }
+    }
+    if mask != 0 {
+        out.push((key, mask));
+    }
+    true
+}
+
+/// Selects nodes using hierarchical fallback: when a finer child patch is not
+/// yet resident in GPU memory (as indicated by `is_ready`), the enclosing
+/// coarser parent node draws that quadrant instead, eliminating visual holes.
+pub fn select_available(
+    eye: [f64; 2],
+    roots: &[NodeKey],
+    view: f64,
+    is_ready: impl Fn(NodeKey) -> bool,
+) -> Vec<(NodeKey, u8)> {
+    let mut out = Vec::new();
+    for &root in roots {
+        visit_available(root, eye, view, &is_ready, &mut out);
+    }
+    out
+}
+
+fn visit_available(
+    key: NodeKey,
+    eye: [f64; 2],
+    view: f64,
+    is_ready: &impl Fn(NodeKey) -> bool,
+    out: &mut Vec<(NodeKey, u8)>,
+) -> bool {
+    let d = key.distance(eye);
+    if d > view {
+        return true;
+    }
+    if key.level < TOP_LEVEL && d > range(key.level) {
+        return false;
+    }
+    if key.level == 0 || d > range(key.level - 1) {
+        out.push((key, 0b1111));
+        return true;
+    }
+    let mut mask = 0;
+    for q in 0..4 {
+        let child = key.child(q);
+        let cd = child.distance(eye);
+        if cd > view {
+            continue;
+        }
+        if child.level < TOP_LEVEL && cd > range(child.level) {
+            mask |= 1 << q;
+            continue;
+        }
+        if is_ready(child) {
+            if !visit_available(child, eye, view, is_ready, out) {
+                mask |= 1 << q;
+            }
+        } else {
+            // Child is not ready yet: fallback to parent drawing this quarter!
             mask |= 1 << q;
         }
     }
@@ -548,6 +630,126 @@ pub(crate) struct GpuPatch {
     last_used: u64,
 }
 
+/// What a worker sends back for a requested patch.
+enum Built {
+    /// The patch's mesh, ready to upload.
+    Mesh(PatchMesh),
+    /// The patch was no longer wanted when a worker took it, so it wasn't built.
+    Stale,
+    /// Building it panicked (a bug in the field).
+    Panicked,
+}
+
+/// Reports a worker's panic for `key` to the render thread, so it never
+/// waits for a patch that won't come.
+struct PanicReport {
+    key: NodeKey,
+    tx: mpsc::Sender<(NodeKey, Built)>,
+    armed: bool,
+}
+
+impl Drop for PanicReport {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.tx.send((self.key, Built::Panicked));
+        }
+    }
+}
+
+/// At most this many finished patches are uploaded in one asynchronous frame,
+/// so a burst of completions spreads over several frames.
+const UPLOADS_PER_FRAME: usize = 8;
+
+/// Worker pool for constructing terrain patch meshes asynchronously off the
+/// render thread.
+struct TerrainWorkers {
+    req_tx: Option<mpsc::Sender<NodeKey>>,
+    res_rx: mpsc::Receiver<(NodeKey, Built)>,
+    /// The patches the render thread still wants. A worker skips a request
+    /// not in it, so requests the view has moved past cost no build.
+    wanted: Arc<Mutex<BTreeSet<NodeKey>>>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl TerrainWorkers {
+    fn new(field: Arc<dyn TerrainField>) -> Self {
+        let (req_tx, req_rx) = mpsc::channel::<NodeKey>();
+        let (res_tx, res_rx) = mpsc::channel();
+        let req_rx = Arc::new(Mutex::new(req_rx));
+        let wanted = Arc::new(Mutex::new(BTreeSet::new()));
+        let count = std::thread::available_parallelism()
+            .map_or(2, std::num::NonZero::get)
+            .clamp(2, 16);
+        let mut threads = Vec::with_capacity(count);
+        for _ in 0..count {
+            let field = Arc::clone(&field);
+            let req_rx = Arc::clone(&req_rx);
+            let wanted = Arc::clone(&wanted);
+            let res_tx = res_tx.clone();
+            threads.push(std::thread::spawn(move || {
+                loop {
+                    let key = {
+                        let Ok(rx) = req_rx.lock() else { break };
+                        match rx.recv() {
+                            Ok(k) => k,
+                            Err(_) => break,
+                        }
+                    };
+                    let live = wanted.lock().is_ok_and(|w| w.contains(&key));
+                    if !live {
+                        if res_tx.send((key, Built::Stale)).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut report = PanicReport {
+                        key,
+                        tx: res_tx.clone(),
+                        armed: true,
+                    };
+                    let mesh = build_patch(field.as_ref(), key);
+                    report.armed = false;
+                    if res_tx.send((key, Built::Mesh(mesh))).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        Self {
+            req_tx: Some(req_tx),
+            res_rx,
+            wanted,
+            threads,
+        }
+    }
+
+    /// Replaces the set of wanted patches.
+    fn set_wanted(&self, keys: BTreeSet<NodeKey>) {
+        if let Ok(mut w) = self.wanted.lock() {
+            *w = keys;
+        }
+    }
+
+    /// Adds `keys` to the set of wanted patches.
+    fn add_wanted(&self, keys: impl IntoIterator<Item = NodeKey>) {
+        if let Ok(mut w) = self.wanted.lock() {
+            w.extend(keys);
+        }
+    }
+}
+
+impl Drop for TerrainWorkers {
+    fn drop(&mut self) {
+        // Nothing is wanted any more: the queued requests are skipped rather
+        // than built, so the render thread waits for at most one patch per worker.
+        self.set_wanted(BTreeSet::new());
+        drop(self.req_tx.take());
+        for h in self.threads.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
 /// What the renderer keeps for terrain.
 pub(crate) struct TerrainState {
     pub terrain: Terrain,
@@ -559,6 +761,9 @@ pub(crate) struct TerrainState {
     /// The sea apron's vertices, indices and index count.
     pub apron: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     frame: u64,
+    workers: TerrainWorkers,
+    in_flight: BTreeSet<NodeKey>,
+    sync_mode: bool,
 }
 
 /// One frame's terrain: what the world pass and the cascades draw.
@@ -576,35 +781,14 @@ pub(crate) struct TerrainFrame {
 /// cascade: fixed per cascade so cached cascades never depend on the eye.
 pub(crate) const CAST_LEVELS: [u8; crate::sun::CASCADES] = [0, 0, 1, 2];
 
-/// Builds `keys`' patches on up to the machine's threads; results are in
-/// input order and don't depend on the thread count.
-fn build_all(field: &dyn TerrainField, keys: &[NodeKey]) -> Vec<PatchMesh> {
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .clamp(1, 16);
-    let per = keys.len().div_ceil(threads).max(1);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = keys
-            .chunks(per)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|&k| build_patch(field, k))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().expect("patch builders don't panic"))
-            .collect()
-    })
-}
-
 impl TerrainState {
     /// Terrain for `device`, its materials at map set `layers`.
-    pub fn new(device: &wgpu::Device, terrain: Terrain, layers: [f32; TERRAIN_MATERIALS]) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        terrain: Terrain,
+        layers: [f32; TERRAIN_MATERIALS],
+        sync_mode: bool,
+    ) -> Self {
         let bounds = terrain.field.bounds();
         let roots = roots(bounds);
         let indices = crate::renderer::buffer_init(
@@ -641,66 +825,147 @@ impl TerrainState {
                 u32::try_from(i.len()).expect("a few indices"),
             )
         });
-        Self {
+        let workers = TerrainWorkers::new(Arc::clone(&terrain.field));
+        let mut state = Self {
             terrain,
             layers,
-            roots,
+            roots: roots.clone(),
             patches: BTreeMap::new(),
             indices,
             apron,
             frame: 0,
+            workers,
+            in_flight: BTreeSet::new(),
+            sync_mode,
+        };
+        // Roots are always pre-built and pinned so resident ancestors always exist.
+        state.sync_keys(device, &roots);
+        state
+    }
+
+    /// Sets whether patch generation operates in synchronous barrier mode.
+    pub fn set_sync_mode(&mut self, sync: bool) {
+        self.sync_mode = sync;
+    }
+
+    /// Uploads a built CPU mesh to GPU memory.
+    fn upload_patch(&mut self, device: &wgpu::Device, key: NodeKey, mesh: PatchMesh) {
+        let [x0, z0] = key.origin();
+        let half = key.size() / 2.0;
+        let mid = 0.5 * (f64::from(mesh.min_h) + f64::from(mesh.max_h));
+        let dy = 0.5 * (f64::from(mesh.max_h) - f64::from(mesh.min_h));
+        let vertices = crate::renderer::buffer_init(
+            device,
+            "terrain patch",
+            bytemuck::cast_slice(&mesh.vertices),
+            wgpu::BufferUsages::VERTEX,
+        );
+        let water = (!mesh.water.is_empty()).then(|| {
+            (
+                crate::renderer::buffer_init(
+                    device,
+                    "water",
+                    bytemuck::cast_slice(&mesh.water),
+                    wgpu::BufferUsages::VERTEX,
+                ),
+                crate::renderer::buffer_init(
+                    device,
+                    "water indices",
+                    bytemuck::cast_slice(&mesh.water_indices),
+                    wgpu::BufferUsages::INDEX,
+                ),
+                u32::try_from(mesh.water_indices.len()).expect("a patch's water fits in u32"),
+            )
+        });
+        self.patches.insert(
+            key,
+            GpuPatch {
+                vertices,
+                water,
+                center: DVec3::new(x0 + half, mid, z0 + half),
+                radius: (2.0 * half * half + dy * dy).sqrt(),
+                last_used: self.frame,
+            },
+        );
+    }
+
+    /// Takes one worker result, uploading its mesh; true when it was a mesh.
+    ///
+    /// # Panics
+    ///
+    /// If the worker building the patch panicked, which is a bug in the field.
+    fn receive(&mut self, device: &wgpu::Device, key: NodeKey, built: Built) -> bool {
+        self.in_flight.remove(&key);
+        match built {
+            Built::Mesh(mesh) => {
+                self.upload_patch(device, key, mesh);
+                true
+            }
+            Built::Stale => false,
+            Built::Panicked => panic!("the terrain worker building patch {key:?} panicked"),
         }
     }
 
-    /// Builds and uploads the patches in `keys` not yet cached, and marks
-    /// every one used this frame.
-    fn ensure(&mut self, device: &wgpu::Device, keys: &[NodeKey]) {
-        let missing: Vec<NodeKey> = keys
+    /// Uploads at most `limit` of the patches the workers have finished,
+    /// without waiting for any.
+    fn poll_completed(&mut self, device: &wgpu::Device, limit: usize) {
+        let mut uploaded = 0;
+        while uploaded < limit {
+            let Ok((key, built)) = self.workers.res_rx.try_recv() else {
+                break;
+            };
+            if self.receive(device, key, built) {
+                uploaded += 1;
+            }
+        }
+    }
+
+    /// Waits for the next worker result.
+    fn wait_result(&self) -> (NodeKey, Built) {
+        self.workers
+            .res_rx
+            .recv()
+            .expect("terrain workers run until the terrain state drops them")
+    }
+
+    /// Sends `key` to the workers unless it is resident or already in flight.
+    fn request(&mut self, key: NodeKey) {
+        if !self.patches.contains_key(&key)
+            && self.in_flight.insert(key)
+            && let Some(tx) = &self.workers.req_tx
+        {
+            let _ = tx.send(key);
+        }
+    }
+
+    /// Waits until every request in flight has come back, uploading what was built.
+    pub fn sync_in_flight(&mut self, device: &wgpu::Device) {
+        while !self.in_flight.is_empty() {
+            let (key, built) = self.wait_result();
+            self.receive(device, key, built);
+        }
+    }
+
+    /// Builds `keys`' patches that aren't resident and waits until all of
+    /// them are uploaded, then marks every one used this frame.
+    pub fn sync_keys(&mut self, device: &wgpu::Device, keys: &[NodeKey]) {
+        let mut needed: BTreeSet<NodeKey> = keys
             .iter()
             .copied()
             .filter(|k| !self.patches.contains_key(k))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
             .collect();
-        let meshes = build_all(self.terrain.field.as_ref(), &missing);
-        for (key, mesh) in missing.into_iter().zip(meshes) {
-            let [x0, z0] = key.origin();
-            let half = key.size() / 2.0;
-            let mid = 0.5 * (f64::from(mesh.min_h) + f64::from(mesh.max_h));
-            let dy = 0.5 * (f64::from(mesh.max_h) - f64::from(mesh.min_h));
-            let vertices = crate::renderer::buffer_init(
-                device,
-                "terrain patch",
-                bytemuck::cast_slice(&mesh.vertices),
-                wgpu::BufferUsages::VERTEX,
-            );
-            let water = (!mesh.water.is_empty()).then(|| {
-                (
-                    crate::renderer::buffer_init(
-                        device,
-                        "water",
-                        bytemuck::cast_slice(&mesh.water),
-                        wgpu::BufferUsages::VERTEX,
-                    ),
-                    crate::renderer::buffer_init(
-                        device,
-                        "water indices",
-                        bytemuck::cast_slice(&mesh.water_indices),
-                        wgpu::BufferUsages::INDEX,
-                    ),
-                    u32::try_from(mesh.water_indices.len()).expect("a patch's water fits in u32"),
-                )
-            });
-            self.patches.insert(
-                key,
-                GpuPatch {
-                    vertices,
-                    water,
-                    center: DVec3::new(x0 + half, mid, z0 + half),
-                    radius: (2.0 * half * half + dy * dy).sqrt(),
-                    last_used: self.frame,
-                },
-            );
+        self.workers.add_wanted(needed.iter().copied());
+        for &k in &needed {
+            self.request(k);
+        }
+        while !needed.is_empty() {
+            let (key, built) = self.wait_result();
+            if self.receive(device, key, built) {
+                needed.remove(&key);
+            } else if needed.contains(&key) {
+                // A request from an earlier frame, skipped before it was wanted again.
+                self.request(key);
+            }
         }
         for k in keys {
             if let Some(p) = self.patches.get_mut(k) {
@@ -712,41 +977,88 @@ impl TerrainState {
     /// The nodes at `level` whose patches can cast into `cascade`, found
     /// coarse to fine: a node is kept while its patch's bounds (widened by
     /// what finer samples could add) reach the cascade.
+    ///
+    /// Synchronous, every node is built before it is tested. Asynchronous,
+    /// the walk goes down only through resident nodes, a node whose children
+    /// aren't all resident casts in their place, and the missing children are
+    /// added to `want`.
     fn cascade_nodes(
         &mut self,
         device: &wgpu::Device,
         basis: &Basis,
         cascade: &Cascade,
         level: u8,
+        want: &mut BTreeSet<NodeKey>,
     ) -> Vec<NodeKey> {
-        let mut current = self.roots.clone();
-        loop {
-            self.ensure(device, &current);
-            let lvl = current.first().map_or(level, |k| k.level);
-            let keep: Vec<NodeKey> = current
-                .into_iter()
-                .filter(|k| {
-                    let p = &self.patches[k];
-                    let margin = if k.level > level {
-                        2.0 * k.spacing() + 2.0
-                    } else {
-                        0.0
-                    };
-                    cascade.reaches(basis, p.center, p.radius + margin)
-                })
-                .collect();
-            if lvl <= level || keep.is_empty() {
-                return keep;
+        let margin = |k: NodeKey| {
+            if k.level > level {
+                2.0 * k.spacing() + 2.0
+            } else {
+                0.0
             }
-            current = keep
-                .iter()
-                .flat_map(|k| (0..4).map(move |q| k.child(q)))
-                .collect();
+        };
+        if self.sync_mode {
+            let mut current = self.roots.clone();
+            loop {
+                self.sync_keys(device, &current);
+                let lvl = current.first().map_or(level, |k| k.level);
+                let keep: Vec<NodeKey> = current
+                    .into_iter()
+                    .filter(|&k| {
+                        let p = &self.patches[&k];
+                        cascade.reaches(basis, p.center, p.radius + margin(k))
+                    })
+                    .collect();
+                if lvl <= level || keep.is_empty() {
+                    return keep;
+                }
+                current = keep
+                    .iter()
+                    .flat_map(|k| (0..4).map(move |q| k.child(q)))
+                    .collect();
+            }
         }
+        let frame = self.frame;
+        let mut casters = Vec::new();
+        let mut stack = self.roots.clone();
+        while let Some(k) = stack.pop() {
+            let Some(p) = self.patches.get_mut(&k) else {
+                continue;
+            };
+            p.last_used = frame;
+            if !cascade.reaches(basis, p.center, p.radius + margin(k)) {
+                continue;
+            }
+            if k.level <= level {
+                casters.push(k);
+                continue;
+            }
+            let children: [NodeKey; 4] = std::array::from_fn(|q| k.child(q as u8));
+            let mut all_ready = true;
+            for c in children {
+                if !self.patches.contains_key(&c) {
+                    want.insert(c);
+                    all_ready = false;
+                }
+            }
+            if all_ready {
+                stack.extend(children);
+            } else {
+                casters.push(k);
+            }
+        }
+        casters.sort();
+        casters
     }
 
-    /// Selects and builds this frame's patches about `eye`: the view's,
-    /// culled to `clip_from_rel`'s frustum, and each cascade's casters.
+    /// Selects this frame's patches about `eye`: the view's, culled to
+    /// `clip_from_rel`'s frustum, and each cascade's casters.
+    ///
+    /// Synchronous, every selected patch is built before this returns, so
+    /// what is drawn depends on the eye alone. Asynchronous, it never waits:
+    /// it uploads what the workers have finished, draws resident ancestors
+    /// in place of patches still building, and requests what is missing,
+    /// coarse levels first.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -755,10 +1067,42 @@ impl TerrainState {
         cascades: &[(Basis, Cascade)],
     ) -> TerrainFrame {
         self.frame += 1;
-        let selected = select([eye.x, eye.z], &self.roots, self.terrain.view_distance);
-        let keys: Vec<NodeKey> = selected.iter().map(|(k, _)| *k).collect();
-        self.ensure(device, &keys);
+        let eye2 = [eye.x, eye.z];
+        let view_distance = self.terrain.view_distance;
         let planes = frustum_planes(clip_from_rel);
+        let mut want = BTreeSet::new();
+
+        let selected: Vec<(NodeKey, u8)> = if self.sync_mode {
+            self.workers.set_wanted(BTreeSet::new());
+            self.poll_completed(device, usize::MAX);
+            let ideal = select(eye2, &self.roots, view_distance);
+            let keys: Vec<NodeKey> = ideal.iter().map(|(k, _)| *k).collect();
+            self.sync_keys(device, &keys);
+            ideal
+        } else {
+            self.poll_completed(device, UPLOADS_PER_FRAME);
+            // Each selected node and every coarser ancestor: the fallback
+            // walk reaches a node only through resident ancestors.
+            for (k, _) in select(eye2, &self.roots, view_distance) {
+                let mut node = Some(k);
+                while let Some(n) = node {
+                    if !want.insert(n) {
+                        break;
+                    }
+                    node = n.parent();
+                }
+            }
+            select_available(eye2, &self.roots, view_distance, |k| {
+                self.patches.contains_key(&k)
+            })
+        };
+
+        for (k, _) in &selected {
+            if let Some(p) = self.patches.get_mut(k) {
+                p.last_used = self.frame;
+            }
+        }
+
         let view: Vec<(NodeKey, u8)> = selected
             .iter()
             .copied()
@@ -767,14 +1111,53 @@ impl TerrainState {
                 sphere_visible(&planes, (p.center - eye).as_vec3().extend(p.radius as f32))
             })
             .collect();
-        let casts = cascades
+
+        let casts: Vec<Vec<NodeKey>> = cascades
             .iter()
             .zip(CAST_LEVELS)
-            .map(|((basis, cascade), level)| self.cascade_nodes(device, basis, cascade, level))
+            .map(|((basis, cascade), level)| {
+                self.cascade_nodes(device, basis, cascade, level, &mut want)
+            })
             .collect();
-        // Keep a minute's worth of unused patches for when the eye comes back.
+
+        for list in &casts {
+            for k in list {
+                if let Some(p) = self.patches.get_mut(k) {
+                    p.last_used = self.frame;
+                }
+            }
+        }
+
+        if !self.sync_mode {
+            let frame = self.frame;
+            let mut missing = Vec::new();
+            for k in &want {
+                match self.patches.get_mut(k) {
+                    Some(p) => p.last_used = frame,
+                    None if !self.in_flight.contains(k) => missing.push(*k),
+                    None => {}
+                }
+            }
+            // Coarse levels first, then nearest first: a coarse patch
+            // unlocks the walk down to its children.
+            missing.sort_by(|a, b| {
+                b.level
+                    .cmp(&a.level)
+                    .then(a.distance(eye2).total_cmp(&b.distance(eye2)))
+                    .then(a.cmp(b))
+            });
+            self.workers.set_wanted(want);
+            for k in missing {
+                self.request(k);
+            }
+        }
+
+        // Keep a minute's worth of unused patches for when the eye comes back,
+        // but never evict the top-level roots so ancestors always remain resident.
         let frame = self.frame;
-        self.patches.retain(|_, p| p.last_used + 3600 >= frame);
+        self.patches
+            .retain(|k, p| k.level == TOP_LEVEL || p.last_used + 3600 >= frame);
+
         TerrainFrame {
             view,
             casts,
@@ -1196,5 +1579,234 @@ mod tests {
         assert!(sphere_visible(&planes, Vec4::new(0.0, 0.0, -50.0, 1.0)));
         assert!(!sphere_visible(&planes, Vec4::new(0.0, 0.0, 50.0, 1.0)));
         assert!(sphere_visible(&planes, Vec4::new(0.0, 0.0, 50.0, 60.0)));
+    }
+
+    #[test]
+    fn node_key_parent_and_quadrant() {
+        for level in 0..TOP_LEVEL {
+            for ix in -10..10 {
+                for iz in -10..10 {
+                    let k = NodeKey { level, ix, iz };
+                    let parent = k.parent().expect("below TOP_LEVEL has parent");
+                    assert_eq!(parent.level, level + 1);
+                    let q = k.quadrant_in_parent();
+                    assert!(q < 4);
+                    assert_eq!(parent.child(q), k);
+                }
+            }
+        }
+        let top = NodeKey {
+            level: TOP_LEVEL,
+            ix: 0,
+            iz: 0,
+        };
+        assert!(top.parent().is_none());
+    }
+
+    #[test]
+    fn select_available_matches_select_when_all_ready() {
+        let roots = roots(Hills.bounds());
+        for eye in eyes() {
+            let sel = select(eye, &roots, 1000.0);
+            let sel_avail = select_available(eye, &roots, 1000.0, |_| true);
+            assert_eq!(sel, sel_avail, "eye {eye:?}");
+        }
+    }
+
+    #[test]
+    fn select_available_falls_back_to_parent_when_child_missing() {
+        let roots = roots(Hills.bounds());
+        let eye = [0.0, 0.0];
+        let full = select(eye, &roots, 500.0);
+        // Find a level-0 node that was selected
+        let level0 = full.iter().find(|(k, _)| k.level == 0).map(|(k, _)| *k);
+        let Some(missing_key) = level0 else {
+            return;
+        };
+
+        // When missing_key is not ready, select_available should select its parent for that quadrant
+        let fallback = select_available(eye, &roots, 500.0, |k| k != missing_key);
+        // missing_key must not be in fallback
+        assert!(!fallback.iter().any(|(k, _)| *k == missing_key));
+
+        let parent = missing_key.parent().unwrap();
+        let q = missing_key.quadrant_in_parent();
+        let parent_entry = fallback.iter().find(|(k, _)| *k == parent);
+        assert!(
+            parent_entry.is_some(),
+            "parent must be selected as fallback"
+        );
+        assert!(
+            parent_entry.unwrap().1 & (1 << q) != 0,
+            "parent must draw quadrant {q}"
+        );
+    }
+
+    #[test]
+    fn select_available_covers_area_during_fallback() {
+        let roots = roots(Hills.bounds());
+        let eye = [50.0, 50.0];
+        // Simulate level 0 and 1 missing (only level 2 and up ready)
+        let sel = select_available(eye, &roots, 1e9, |k| k.level >= 2);
+        let q = quarters(&sel);
+        let area: f64 = q.iter().map(|(_, _, _, h)| h * h).sum();
+        let want = roots.len() as f64 * node_size(TOP_LEVEL) * node_size(TOP_LEVEL);
+        assert!(
+            (area - want).abs() < 1e-6,
+            "fallback total area {area} must match world area {want}"
+        );
+    }
+
+    #[test]
+    fn workers_build_patches_in_background() {
+        let workers = TerrainWorkers::new(Arc::new(Hills));
+        let key = NodeKey {
+            level: 0,
+            ix: 0,
+            iz: 0,
+        };
+        // Not wanted: skipped without a build.
+        workers.req_tx.as_ref().unwrap().send(key).unwrap();
+        let (k, built) = workers.res_rx.recv().unwrap();
+        assert_eq!(k, key);
+        assert!(matches!(built, Built::Stale));
+        // Wanted: built.
+        workers.add_wanted([key]);
+        workers.req_tx.as_ref().unwrap().send(key).unwrap();
+        let (k, built) = workers.res_rx.recv().unwrap();
+        assert_eq!(k, key);
+        let Built::Mesh(mesh) = built else {
+            panic!("a wanted patch is built");
+        };
+        assert_eq!(mesh.vertices.len(), PATCH_VERTICES);
+    }
+
+    #[test]
+    fn a_panicking_field_is_reported_not_awaited() {
+        struct Broken;
+        impl TerrainField for Broken {
+            fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+                Hills.bounds()
+            }
+            fn sea_level(&self) -> Option<f64> {
+                None
+            }
+            fn sample(&self, _: [f64; 2], _: f64, _: usize) -> TerrainSamples {
+                panic!("broken field");
+            }
+        }
+        let workers = TerrainWorkers::new(Arc::new(Broken));
+        let key = NodeKey {
+            level: 0,
+            ix: 0,
+            iz: 0,
+        };
+        workers.add_wanted([key]);
+        workers.req_tx.as_ref().unwrap().send(key).unwrap();
+        let (k, built) = workers.res_rx.recv().unwrap();
+        assert_eq!(k, key);
+        assert!(matches!(built, Built::Panicked));
+    }
+
+    /// Hills whose patches finer than the roots wait until the gate opens
+    /// (or a minute passes), so a test can tell whether a frame waited.
+    struct Gated {
+        open: Mutex<bool>,
+        opened: std::sync::Condvar,
+    }
+
+    impl Gated {
+        fn new() -> Self {
+            Self {
+                open: Mutex::new(false),
+                opened: std::sync::Condvar::new(),
+            }
+        }
+        fn open(&self) {
+            *self.open.lock().unwrap() = true;
+            self.opened.notify_all();
+        }
+    }
+
+    impl TerrainField for Gated {
+        fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+            Hills.bounds()
+        }
+        fn sea_level(&self) -> Option<f64> {
+            Hills.sea_level()
+        }
+        fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+            if spacing < 0.75 * node_size(TOP_LEVEL) / QUADS as f64 {
+                let open = self.open.lock().unwrap();
+                let _ = self
+                    .opened
+                    .wait_timeout_while(open, std::time::Duration::from_secs(60), |o| !*o)
+                    .unwrap();
+            }
+            Hills.sample(origin, spacing, side)
+        }
+    }
+
+    fn terrain_state(field: Arc<dyn TerrainField>, sync: bool) -> (crate::Gpu, TerrainState) {
+        let gpu = crate::Gpu::new(&crate::AdapterChoice::Software).expect("lavapipe");
+        let terrain = Terrain {
+            field,
+            materials: [MaterialId(0); TERRAIN_MATERIALS],
+            view_distance: 3000.0,
+        };
+        let state = TerrainState::new(&gpu.device, terrain, [0.0; TERRAIN_MATERIALS], sync);
+        (gpu, state)
+    }
+
+    /// Criterion 1: an asynchronous frame never waits for a patch build.
+    /// The field blocks every fine patch until the gate opens (or a minute
+    /// passes); the frame returns with none of them built, drawing the roots
+    /// in their place. A frame that waited would come back with fine patches
+    /// resident.
+    #[test]
+    fn an_async_frame_never_waits_for_a_build() {
+        let field = Arc::new(Gated::new());
+        let (gpu, mut state) = terrain_state(field.clone(), false);
+        let eye = DVec3::new(10.0, 50.0, 10.0);
+        let frame = state.prepare(&gpu.device, eye, Mat4::IDENTITY, &[]);
+        let sel = select_available([eye.x, eye.z], &state.roots, 3000.0, |k| {
+            state.patches.contains_key(&k)
+        });
+        let fine_resident = state.patches.keys().any(|k| k.level < TOP_LEVEL);
+        field.open();
+        assert!(!fine_resident, "the frame waited for a fine patch");
+        assert!(
+            !sel.is_empty() && sel.iter().all(|(k, _)| k.level == TOP_LEVEL),
+            "the roots stand in: {sel:?}"
+        );
+        assert_eq!(frame.selected, sel.len());
+        assert!(
+            !state.in_flight.is_empty(),
+            "the missing patches are requested"
+        );
+    }
+
+    /// Criterion 2: with no cascades, stepping asynchronous frames at a
+    /// still eye builds every level down to the selection, and then draws
+    /// exactly what the synchronous selection draws.
+    #[test]
+    fn async_frames_converge_on_the_full_selection() {
+        let (gpu, mut state) = terrain_state(Arc::new(Hills), false);
+        for eye in eyes() {
+            let eye3 = DVec3::new(eye[0], 50.0, eye[1]);
+            let want = select(eye, &state.roots, 3000.0);
+            let mut drawn = Vec::new();
+            for _ in 0..2000 {
+                state.prepare(&gpu.device, eye3, Mat4::IDENTITY, &[]);
+                drawn = select_available(eye, &state.roots, 3000.0, |k| {
+                    state.patches.contains_key(&k)
+                });
+                if drawn == want {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            assert_eq!(drawn, want, "eye {eye:?}");
+        }
     }
 }

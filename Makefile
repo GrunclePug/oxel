@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour terrain-walk profile look look-maps look-bake terrain-maps terrain-materials proto-body bodies preview fmt fmt-check lint ci clean install uninstall
+.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour terrain-walk profile flight look look-maps look-bake terrain-maps terrain-materials proto-body bodies preview fmt fmt-check lint ci clean install uninstall
 
 all: build
 
@@ -60,6 +60,10 @@ profile: sweep
 	$(CARGO) build --release -p $(APP)
 	target/release/$(APP) headless --script games/demo/tests/scripts/tour.input.ron --profile --display 2560x1440 --out target/profile
 	cat target/profile/profile.txt
+
+# Terrain flight benchmark over the demo's island, both patch-building modes, on the GPU and lavapipe (docs/performance.md).
+flight: sweep
+	$(CARGO) test --release -p oxel-render --test flight -- --ignored --nocapture --test-threads 1
 
 # The look prototype (prototypes/look): every view in both material sets on lavapipe, with the
 # slow-turn crawl and frame times, then a second render that must match byte for byte.
