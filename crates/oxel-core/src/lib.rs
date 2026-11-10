@@ -8,6 +8,7 @@
 pub mod anim_state;
 pub mod camera;
 pub mod chunk;
+pub mod combat;
 pub mod dump;
 pub mod flicker;
 pub mod game;
@@ -24,6 +25,7 @@ pub use camera::{BodyView, CameraMode, FirstPersonRig, PlayerRig, ThirdPersonRig
 pub use chunk::{
     CHUNK_SIZE, ChunkCoord, ChunkError, ChunkSource, ChunkView, Chunks, NoChunks, SceneChunks,
 };
+pub use combat::{Damage, Damages, Dealt, Died, Health};
 pub use dump::{Dump, DumpError};
 pub use flicker::flicker;
 pub use game::{Game, SimRunner};

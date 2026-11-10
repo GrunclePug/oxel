@@ -1,16 +1,23 @@
 //! Physics for Oxel games (SPEC 5.9): static colliders, a capsule character
-//! moved by rapier's kinematic character controller, and sphere casts for
-//! cameras.
+//! moved by rapier's kinematic character controller, sphere casts for
+//! cameras, and hit capsules, hit queries and melee swings (SPEC 5.16).
 //!
 //! Built on rapier3d-f64 with `enhanced-determinism`, so the same calls give
 //! the same results on every machine. Positions are realm coordinates in f64.
 
+mod hit;
+mod melee;
 mod walker;
 
+pub use hit::{Hit, HitFilter, Probe, Target};
+pub use melee::{MAX_PIECE_DEGREES, MeleeHit, Swing, SwingArc, SwingPhase, SwingTiming};
 pub use walker::{Gait, Gaits, Stride, Walker};
+
+use std::collections::BTreeMap;
 
 use glam::{DQuat, DVec3};
 use oxel_asset::Collider;
+use oxel_core::EntityKey;
 use rapier3d_f64::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d_f64::parry::query::ShapeCastOptions;
 use rapier3d_f64::prelude::*;
@@ -39,7 +46,7 @@ pub struct Capsule {
 }
 
 impl Capsule {
-    fn half_height(self) -> f64 {
+    pub(crate) fn half_height(self) -> f64 {
         (self.height / 2.0 - self.radius).max(0.0)
     }
 
@@ -111,6 +118,7 @@ pub struct Physics {
     world: PhysicsWorld,
     controller: KinematicCharacterController,
     synced: bool,
+    hit_capsules: BTreeMap<EntityKey, ColliderHandle>,
 }
 
 impl Default for Physics {
@@ -140,6 +148,7 @@ impl Physics {
             world,
             controller,
             synced: false,
+            hit_capsules: BTreeMap::new(),
         }
     }
 
@@ -147,6 +156,7 @@ impl Physics {
     pub fn add_box(&mut self, center: DVec3, rot: DQuat, half: DVec3) {
         let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
             .position(Pose::from_parts(center, rot))
+            .collision_groups(world_groups())
             .build();
         self.world.insert_collider(collider, None);
         self.synced = false;
@@ -171,6 +181,7 @@ impl Physics {
         let collider = ColliderBuilder::trimesh_with_flags(vertices, indices, flags)
             .map_err(|e| PhysicsError::Mesh(format!("{e:?}")))?
             .position(Pose::from_parts(pos, rot))
+            .collision_groups(world_groups())
             .build();
         self.world.insert_collider(collider, None);
         self.synced = false;
@@ -203,6 +214,7 @@ impl Physics {
         let collider = builder
             .ok_or(PhysicsError::Hull(points.len()))?
             .position(Pose::from_parts(pos, rot))
+            .collision_groups(world_groups())
             .build();
         self.world.insert_collider(collider, None);
         self.synced = false;
@@ -268,7 +280,7 @@ impl Physics {
         let shape = SharedShape::capsule_y(capsule.half_height(), capsule.radius);
         let pos = Pose::from_translation(capsule.center(feet));
         let dt = self.world.integration_parameters.dt;
-        let query = self.world.query_pipeline();
+        let query = self.world.query_pipeline_with_filter(world_only());
         let movement = self
             .controller
             .move_shape(dt, &query, &*shape, &pos, desired, |_| {});
@@ -291,9 +303,20 @@ impl Physics {
             ..ShapeCastOptions::with_max_time_of_impact(1.0)
         };
         self.world
-            .cast_shape(&pos, to - from, &shape, options, QueryFilter::default())
+            .cast_shape(&pos, to - from, &shape, options, world_only())
             .map(|(_, hit)| hit.time_of_impact)
     }
+}
+
+/// World geometry's collision groups: in the world group, seen by every query.
+fn world_groups() -> InteractionGroups {
+    InteractionGroups::new(hit::WORLD, Group::ALL, InteractionTestMode::And)
+}
+
+/// A filter for the queries that only see the world: the character
+/// controller, the camera's sphere cast and the overlap tests.
+fn world_only() -> QueryFilter<'static> {
+    QueryFilter::default().groups(hit::sees(hit::WORLD))
 }
 
 /// Hulls thinner than this, in metres, are rounded out to it.
@@ -339,7 +362,7 @@ impl Physics {
 
     fn overlaps(&mut self, pos: Pose, shape: &dyn Shape) -> bool {
         self.sync();
-        let query = self.world.query_pipeline();
+        let query = self.world.query_pipeline_with_filter(world_only());
         query.intersect_shape(pos, shape).next().is_some()
     }
 }
