@@ -4,7 +4,7 @@ title: Save and load the simulation exactly
 milestone: M4
 lane: play
 status: todo
-depends_on: [WP-0027, WP-0021, WP-0029, WP-0031]
+depends_on: [WP-0027, WP-0021, WP-0029, WP-0033]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-core/src/game.rs, crates/oxel-core/src/sim.rs, crates/oxel-core/src/save.rs, crates/oxel-core/src/save/**, crates/oxel-core/src/lib.rs, crates/oxel-core/src/rng.rs, crates/oxel-core/src/combat.rs, crates/oxel-core/src/items.rs, crates/oxel-core/src/water.rs, crates/oxel-core/src/anim_state.rs, crates/oxel-core/tests/**, crates/oxel-core/Cargo.toml, crates/oxel-physics/src/walker.rs, crates/oxel-physics/src/lib.rs, crates/oxel-physics/tests/**, crates/oxel-app/src/headless.rs, crates/oxel-app/src/cli.rs, crates/oxel-app/src/session.rs, games/demo/src/**, games/demo/tests/**, SPEC.md]
