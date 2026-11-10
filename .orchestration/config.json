@@ -94,7 +94,12 @@
     "make anims",
     "make look",
     "cp target/",
-    "make crawl-tour"
+    "make crawl-tour",
+    "make crawl",
+    "make look-maps",
+    "cargo run -p oxel-terrain",
+    "cargo run --release -p oxel-terrain",
+    "cargo test --release"
   ],
   "reviewer_commands": [
     "git status",
@@ -114,7 +119,12 @@
     "target/release/oxel",
     "target/debug/oxel",
     "make proto-body",
-    "make look"
+    "make look",
+    "make crawl",
+    "make look-maps",
+    "cargo run -p oxel-terrain",
+    "cargo run --release -p oxel-terrain",
+    "cargo test --release"
   ],
   "shared_files": [
     {
@@ -132,8 +142,8 @@
       "command": "cargo update --workspace"
     }
   ],
-  "max_active_lanes": 2,
-  "build_slots": 2,
+  "max_active_lanes": 3,
+  "build_slots": 3,
   "environment": [
     "Linux (Arch). Tests render on lavapipe, the software Vulkan driver (vulkan-swrast); headless runs take `--adapter software`. No GPU is needed.",
     "Builds go through make, which keeps target/ small (make sweep). cargo check, cargo test <filter>, cargo clippy, cargo tree and cargo doc may run directly.",
