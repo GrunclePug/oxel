@@ -12,8 +12,6 @@ const DITHER_SHIFT: u32 = 8u;
 // Matches `GpuFace` in shadow.rs.
 struct Face {
     clip_from_light: mat4x4<f32>,
-    // xyz: the light's camera-relative position.
-    light_rel: vec4<f32>,
     // xyz: the way a sun's light travels; w: 1 for a sun cascade.
     dir: vec4<f32>,
 }
@@ -57,9 +55,11 @@ struct VertexOut {
 @vertex
 fn vs_main(v: VertexIn, @builtin(instance_index) index: u32) -> VertexOut {
     let inst = instances[index];
-    let rel = (inst.rel_from_model * vec4<f32>(v.pos, 1.0)).xyz;
     var out: VertexOut;
-    out.from_light = rel - face.light_rel.xyz;
+    // Shadow instances are placed relative to the light or the cascade's
+    // centre, not the eye, so a cached face doesn't depend on where the eye
+    // was when it was drawn (renderer.rs, `shadow_instance`).
+    out.from_light = (inst.rel_from_model * vec4<f32>(v.pos, 1.0)).xyz;
     out.clip = face.clip_from_light * vec4<f32>(out.from_light, 1.0);
     out.uv = v.uv;
     out.layer = v.layer;

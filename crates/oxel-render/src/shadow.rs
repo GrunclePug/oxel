@@ -131,11 +131,10 @@ pub fn face_views() -> [Mat4; 6] {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GpuFace {
     clip_from_light: [[f32; 4]; 4],
-    light_rel: [f32; 4],
     /// xyz: the way a directional light travels; w: 1 for a sun cascade, which
     /// stores depth along it instead of distance from a point.
     dir: [f32; 4],
-    pad: [[f32; 4]; 10],
+    pad: [[f32; 4]; 11],
 }
 
 /// The most parts a caster is cut into: a body's slices (SPEC 7.5).
@@ -226,8 +225,6 @@ impl Part {
 
 /// One sun cascade this frame.
 pub struct SunCascade {
-    /// The cascade's centre relative to the camera.
-    pub origin_rel: Vec3,
     /// Projects a position relative to the centre (see [`crate::sun::Cascade::clip_from_light`]).
     pub clip_from_light: Mat4,
     /// The way the light travels.
@@ -246,8 +243,6 @@ pub struct SunCascade {
 
 /// One shadowed light for this frame.
 pub struct ShadowLight {
-    /// Position relative to the camera.
-    pub light_rel: Vec3,
     /// Identifies the light and its position; with the signatures of the
     /// casters a face sees, it decides whether that face is redrawn.
     pub signature: u64,
@@ -548,9 +543,8 @@ impl ShadowMaps {
             redrawn += 1;
             let face = GpuFace {
                 clip_from_light: c.clip_from_light.to_cols_array_2d(),
-                light_rel: c.origin_rel.extend(0.0).to_array(),
                 dir: c.dir.extend(1.0).to_array(),
-                pad: [[0.0; 4]; 10],
+                pad: [[0.0; 4]; 11],
             };
             let layer = MAX_SHADOWS * 6 + i;
             let offset = FACE_STRIDE * u64::try_from(layer).expect("small");
@@ -734,9 +728,8 @@ impl ShadowMaps {
                 faces_redrawn += 1;
                 let face = GpuFace {
                     clip_from_light: (proj * *view).to_cols_array_2d(),
-                    light_rel: light.light_rel.extend(0.0).to_array(),
                     dir: [0.0; 4],
-                    pad: [[0.0; 4]; 10],
+                    pad: [[0.0; 4]; 11],
                 };
                 let offset = FACE_STRIDE * u64::try_from(layer).expect("small");
                 queue.write_buffer(&self.faces, offset, bytemuck::bytes_of(&face));

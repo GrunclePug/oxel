@@ -7,10 +7,11 @@ use std::time::Instant;
 
 use anyhow::Context;
 use oxel_core::{
-    EntityKey, Game, InputFrame, InputScript, InstanceFlags, PointLight, SimRunner, Snapshot,
+    EntityKey, Game, InputFrame, InputScript, InstanceFlags, PointLight, SimRunner, Snapshot, save,
 };
 use oxel_render::{
-    CrawlCount, CrawlFrame, DisplayConfig, FrameInfo, Gpu, RenderConfig, Renderer, crawl,
+    CrawlCount, CrawlFrame, DisplayConfig, FrameInfo, Gpu, RenderConfig, RenderState, Renderer,
+    crawl,
 };
 
 use crate::Client;
@@ -47,10 +48,26 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
         Renderer::new(&gpu, config, &(client.assets)()).context("create renderer")?;
 
     let (mut runner, start) = if let Some(path) = &args.load {
-        let runner = SimRunner::<G>::load_from(path).context("load game")?;
+        let text = save::read_file(path).context("load game")?;
+        let runner = SimRunner::<G>::load(&text)
+            .with_context(|| format!("load {}", path.display()))
+            .context("load game")?;
         let start = runner.sim.tick.0;
         if start > ticks {
             anyhow::bail!("--load: save at tick {start} is past the run's {ticks} ticks");
+        }
+        // The renderer resumes where the saving run's left off (SPEC 8.8).
+        let section = save::render_of(&text).context("load game")?;
+        if let Some(section) = section {
+            match RenderState::from_ron(&section)
+                .with_context(|| format!("read the render section of {}", path.display()))?
+            {
+                Some(state) => renderer.resume(&state),
+                None => log::warn!(
+                    "{}: the render section is of another version; drawing starts afresh",
+                    path.display()
+                ),
+            }
         }
         (runner, start)
     } else {
@@ -135,9 +152,15 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
         }
         for (save_tick, path) in &saves {
             if *save_tick == t {
-                runner
-                    .save_to(path)
-                    .with_context(|| format!("save tick {t} to {}", path.display()))?;
+                // The simulation, then the render state this tick's frame
+                // left (SPEC 8.8), so a load draws the frames this run does.
+                let result = runner.save().map_err(anyhow::Error::from).and_then(|text| {
+                    let render = renderer.state().to_ron()?;
+                    let text = save::with_render(&text, &render)?;
+                    save::write_atomic(path, &text)?;
+                    Ok(())
+                });
+                result.with_context(|| format!("save tick {t} to {}", path.display()))?;
             }
         }
     }

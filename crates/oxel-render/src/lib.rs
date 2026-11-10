@@ -12,6 +12,7 @@ pub mod renderer;
 pub mod shadow;
 pub mod sky;
 pub mod stabilize;
+pub mod state;
 pub mod sun;
 mod timer;
 
@@ -29,6 +30,7 @@ pub use renderer::{
 pub use stabilize::{
     Projection, Stabilized, Stabilizer, StabilizerConfig, canvas_size, focal_length,
 };
+pub use state::RenderState;
 
 /// Errors from the renderer.
 #[derive(Debug, thiserror::Error)]

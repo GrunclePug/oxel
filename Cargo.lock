@@ -1667,6 +1667,8 @@ dependencies = [
  "oxel-asset",
  "oxel-core",
  "png",
+ "ron",
+ "serde",
  "tempfile",
  "thiserror 2.0.21",
  "wgpu",

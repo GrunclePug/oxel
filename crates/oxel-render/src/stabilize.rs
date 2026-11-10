@@ -131,6 +131,18 @@ pub struct Stabilizer {
 }
 
 impl Stabilizer {
+    /// The anchor kept from the last frame, if any (SPEC 8.8).
+    pub fn anchor(&self) -> Option<DQuat> {
+        self.anchor.map(|a| a.rot)
+    }
+
+    /// A stabilizer that resumes from `anchor`, as kept by [`Stabilizer::anchor`].
+    pub fn resumed(anchor: Option<DQuat>) -> Self {
+        Self {
+            anchor: anchor.map(|rot| Anchor { rot }),
+        }
+    }
+
     /// Chooses this frame's anchor and window for `camera` at screen size
     /// `screen`, on a canvas of size `canvas` (see [`canvas_size`]).
     pub fn update(

@@ -9,9 +9,9 @@ struct PosedIn {
 @vertex
 fn vs_posed(v: PosedIn, @builtin(instance_index) index: u32) -> VertexOut {
     let inst = instances[index];
-    let rel = (inst.rel_from_model * vec4<f32>(v.pos, 1.0)).xyz;
     var out: VertexOut;
-    out.from_light = rel - face.light_rel.xyz;
+    // Shadow instances are placed relative to the light (renderer.rs).
+    out.from_light = (inst.rel_from_model * vec4<f32>(v.pos, 1.0)).xyz;
     out.clip = face.clip_from_light * vec4<f32>(out.from_light, 1.0);
     out.uv = vec2<f32>(0.0);
     out.layer = NO_TEXTURE;
