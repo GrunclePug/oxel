@@ -3496,7 +3496,8 @@ mod tests {
     /// Re-pinned when the mip level came to be computed from the eye and the
     /// surface instead of screen derivatives, rounded up, and `canvas_normal`
     /// came to carry the texel centre's offset for SSAO (WP-0022): the tour
-    /// goldens were re-rendered, one mip coarser in places, light unchanged.
+    /// goldens were re-rendered, a mip coarser in places (a quarter-level
+    /// bias, rounded to nearest), light unchanged.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -3510,7 +3511,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            17459974718747703439
+            7677497082398478884
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

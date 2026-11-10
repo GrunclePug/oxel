@@ -397,12 +397,14 @@ fn falloff(dist: f32, radius: f32) -> f32 {
 // meets the ray from the eye: a cone one pixel across (`focal` pixels per
 // radian) cuts an ellipse, longest along the view's slant. A function of the
 // eye and the surface alone, not of the canvas's orientation.
-// The mip is floor(log2(rho) + LOD_ROUND): with 1, a texel is never
-// smaller than a pixel along the slant. Rounding to nearest (0.5) let texels
-// shrink to 0.7 pixel, and a re-anchor resampled them past each other: the
-// sunlit yard's turn shimmered 0.247% at 0.5, 0.174% at 0.75, 0.137% at 1
-// (docs/stability.md, WP-0022).
-const LOD_ROUND: f32 = 1.0;
+// The mip is log2(rho) plus MIP_BIAS, rounded to nearest. Texels a little
+// under a pixel resample past each other on a re-anchor (shimmer); a larger
+// bias softens the look. Measured on lavapipe (docs/stability.md, WP-0022),
+// both turns' shimmer, hall / gallery / yard, and the look's wide-view colours:
+// 0: 0.100 / 0.200 / 0.247, 17,106; 0.25: 0.071 / 0.105 / 0.174, 14,519;
+// 0.5: 0.058 / 0.071 / 0.137, 13,016. 0.25 is the smallest that holds the
+// rotation targets (SPEC 8.6).
+const MIP_BIAS: f32 = 0.25;
 
 fn view_footprint(p: vec3<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f32>, focal: f32) -> f32 {
     let d = length(p);
@@ -461,7 +463,7 @@ fn fs_main(in: VertexOut) -> FragmentOut {
             // mip boundary (docs/stability.md).
             let rho = view_footprint(in.rel_pos, geo_n, in.tangent, in.bitangent, frame.sun_params.y);
             let max_lod = select(MAX_LOD, MATERIAL_MAX_LOD, pbr);
-            lod = min(u32(max(floor(log2(max(rho, 1e-6)) + LOD_ROUND), 0.0)), max_lod);
+            lod = min(u32(max(floor(log2(max(rho, 1e-6)) + MIP_BIAS + 0.5), 0.0)), max_lod);
         }
         // The centre of the texel (at that mip) this pixel shows.
         let cell = f32(1u << lod);

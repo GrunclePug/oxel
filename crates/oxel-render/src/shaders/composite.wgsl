@@ -360,6 +360,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     let nd = textureLoad(normal_tex, pix, 0);
     let viewmodel = (textureLoad(mask_tex, pix, 0).r & MASK_VIEWMODEL) != 0u;
     // The shaded texel's centre: this pixel's point moved across the surface.
+    // It assumes the canvas projection; viewmodel pixels are drawn through a
+    // narrower one, so theirs is off by a little, which only nudges their fog
+    // at arm's length (they take no SSAO).
     let n = oct_decode(nd.xy);
     let axes = surface_axes(n);
     let center = dir * dist + axes[0] * nd.z + axes[1] * nd.w;
