@@ -142,7 +142,7 @@
       "command": "cargo update --workspace"
     }
   ],
-  "max_active_lanes": 3,
+  "max_active_lanes": 4,
   "build_slots": 3,
   "environment": [
     "Linux (Arch). Tests render on lavapipe, the software Vulkan driver (vulkan-swrast); headless runs take `--adapter software`. No GPU is needed.",
