@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "oxel-nav"
-version = "0.35.0"
+version = "0.37.0"
 dependencies = [
  "log",
  "oxel-core",
