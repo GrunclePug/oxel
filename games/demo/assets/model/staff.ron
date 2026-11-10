@@ -1,0 +1,12 @@
+// A walking staff carried in the left hand. Its origin is the grip, at the
+// height of a hanging hand; the staff runs along +Y, down to the floor.
+Model(
+    parts: [
+        (name: "shaft", shape: Cylinder(radius: 0.018, height: 1.5, sides: 8), material: { "*": "oak" }, at: (pos: (0.0, -0.15, 0.0))),
+        (name: "ferrule", shape: Cylinder(radius: 0.02, height: 0.04, sides: 8), material: { "*": "iron" }, at: (pos: (0.0, -0.88, 0.0))),
+        (name: "knob", shape: Cylinder(radius: 0.03, height: 0.05, sides: 8), material: { "*": "brass" }, at: (pos: (0.0, 0.62, 0.0))),
+    ],
+    lod: [
+        (below_px: 2, cull: true),
+    ],
+)

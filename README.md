@@ -70,6 +70,8 @@ oxel-demo play --record session.input.ron
 | `Shift` | Sprint while held; a tap keeps sprinting until you stop or run out of stamina |
 | Mouse | Look |
 | `V` | Switch between first and third person |
+| `1` `2` `3` | Put on or take off the dress, leggings and boots |
+| `4` | Take up or put away the staff (shown in third person) |
 | `T` | Travel between the gallery and the yard outdoors |
 | `H` (held) | Hasten the yard's clock, half a game hour a second |
 | Left button or `F` | Swing her free arm |

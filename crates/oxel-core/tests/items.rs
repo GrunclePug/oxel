@@ -12,6 +12,8 @@ fn table() -> ItemTable<u8> {
         weight,
         slots: slots.iter().map(|s| (*s).to_string()).collect(),
         kind: 0,
+        garments: Vec::new(),
+        held: None,
     };
     ItemTable::new([
         (COIN, def(50, 1, &[])),

@@ -76,26 +76,132 @@ impl BodyData {
     /// and the body's triangles none of them covers, in part order. `None`
     /// if there's no such outfit.
     pub fn dress(&self, outfit: Option<&str>) -> Option<Vec<BodyLevel>> {
+        Some(self.dress_garments(self.outfit_garments(outfit)?))
+    }
+
+    /// The garments `outfit` wears as a set over [`BodyData::garments`]
+    /// (bit `g` for garment `g`); 0 for `None`. `None` if there's no such
+    /// outfit.
+    pub fn outfit_garments(&self, outfit: Option<&str>) -> Option<u64> {
         let worn: &[String] = match outfit {
             Some(o) => self.outfits.get(o)?,
             None => &[],
         };
-        let mask = self
-            .garments
-            .iter()
-            .zip(0..64)
-            .filter(|(g, _)| worn.contains(g))
-            .fold(0u64, |m, (_, bit)| m | (1 << bit));
+        Some(
+            self.garments
+                .iter()
+                .zip(0..64)
+                .filter(|(g, _)| worn.contains(g))
+                .fold(0u64, |m, (_, bit)| m | (1 << bit)),
+        )
+    }
+
+    /// The detail levels of the body wearing the garments in `worn` (bit `g`
+    /// for garment `g` of [`BodyData::garments`]), like [`BodyData::dress`].
+    pub fn dress_garments(&self, worn: u64) -> Vec<BodyLevel> {
         let mut levels = vec![BodyLevel::default(); LEVELS];
-        for part in &self.parts {
-            if self.garments.contains(&part.name) && !worn.contains(&part.name) {
+        for (p, part) in self.parts.iter().enumerate() {
+            let tags = self.part_tags(p);
+            if !tags.worn(worn) {
                 continue;
             }
             for ((out, level), covers) in levels.iter_mut().zip(&part.levels).zip(&part.covers) {
-                out.append(level, |t| covers.get(t).is_none_or(|c| c & mask == 0));
+                out.append(level, |t| {
+                    covers.get(t).is_none_or(|c| tags.covers(*c).kept(worn))
+                });
             }
         }
-        Some(levels)
+        levels
+    }
+
+    /// Every part at every level side by side, all its triangles kept, with
+    /// what each triangle needs to be drawn: a renderer packs this once and
+    /// draws any set of garments as a subset of its triangles
+    /// ([`Wardrobe::triangles`]).
+    pub fn wardrobe(&self) -> Wardrobe {
+        let mut levels = vec![BodyLevel::default(); LEVELS];
+        let mut tags = vec![Vec::new(); LEVELS];
+        for (p, part) in self.parts.iter().enumerate() {
+            let tag = self.part_tags(p);
+            for (((out, level), covers), list) in levels
+                .iter_mut()
+                .zip(&part.levels)
+                .zip(&part.covers)
+                .zip(&mut tags)
+            {
+                out.append(level, |_| true);
+                list.extend(
+                    (0..level.triangles.len())
+                        .map(|t| tag.covers(covers.get(t).copied().unwrap_or(0))),
+                );
+            }
+        }
+        Wardrobe { levels, tags }
+    }
+
+    /// Part `p`'s garment bit, if it is a garment, with no covers.
+    fn part_tags(&self, p: usize) -> TriangleTag {
+        let name = self.parts.get(p).map_or("", |part| part.name.as_str());
+        let garment = self
+            .garments
+            .iter()
+            .position(|g| g == name)
+            .and_then(|g| u32::try_from(g).ok())
+            .and_then(|g| 1u64.checked_shl(g));
+        TriangleTag { garment, covers: 0 }
+    }
+}
+
+/// What a triangle of a [`Wardrobe`] needs to be drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TriangleTag {
+    /// The bit of the garment whose part it belongs to, if any: drawn only
+    /// while that garment is worn.
+    pub garment: Option<u64>,
+    /// The garments that cover it: left out while any of them is worn.
+    pub covers: u64,
+}
+
+impl TriangleTag {
+    fn covers(self, covers: u64) -> Self {
+        Self { covers, ..self }
+    }
+
+    /// Whether its part is drawn wearing `worn`.
+    fn worn(self, worn: u64) -> bool {
+        self.garment.is_none_or(|g| worn & g != 0)
+    }
+
+    /// Whether the triangle is drawn wearing `worn`.
+    pub fn kept(self, worn: u64) -> bool {
+        self.worn(worn) && self.covers & worn == 0
+    }
+}
+
+/// Every part of a body at every level, all triangles kept, and each
+/// triangle's [`TriangleTag`] (see [`BodyData::wardrobe`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Wardrobe {
+    /// The levels, full detail first.
+    pub levels: Vec<BodyLevel>,
+    /// Per level, per triangle, what drawing it needs.
+    pub tags: Vec<Vec<TriangleTag>>,
+}
+
+impl Wardrobe {
+    /// The triangles of level `level` drawn wearing `worn`, in part order:
+    /// the same triangles, in the same order, as
+    /// [`BodyData::dress_garments`]`(worn)`, over this level's vertices.
+    pub fn triangles(&self, level: usize, worn: u64) -> Vec<[u32; 3]> {
+        let (Some(l), Some(tags)) = (self.levels.get(level), self.tags.get(level)) else {
+            return Vec::new();
+        };
+        l.triangles
+            .iter()
+            .zip(tags)
+            .filter(|(_, t)| t.kept(worn))
+            .map(|(tri, _)| *tri)
+            .collect()
     }
 }
 
@@ -212,6 +318,13 @@ pub fn arm_bones(skeleton: &crate::SkeletonData) -> Vec<bool> {
 /// bones `arm` flags (see [`arm_bones`]). The first-person viewmodel draws
 /// a body as these (SPEC 7.7).
 pub fn arm_triangles(level: &BodyLevel, arm: &[bool]) -> Vec<[u32; 3]> {
+    arm_subset(level, &level.triangles, arm)
+}
+
+/// Those of `triangles` (over `level`'s vertices) that belong to the arms,
+/// in order, as [`arm_triangles`] picks them: the viewmodel's arms in a
+/// garment set other than the body's outfit (see [`Wardrobe`]).
+pub fn arm_subset(level: &BodyLevel, triangles: &[[u32; 3]], arm: &[bool]) -> Vec<[u32; 3]> {
     let on_arm = |v: u32| -> f32 {
         let Ok(v) = usize::try_from(v) else {
             return 0.0;
@@ -226,8 +339,7 @@ pub fn arm_triangles(level: &BodyLevel, arm: &[bool]) -> Vec<[u32; 3]> {
             .map(|(_, w)| *w)
             .sum()
     };
-    level
-        .triangles
+    triangles
         .iter()
         .filter(|t| t.iter().map(|&v| on_arm(v)).sum::<f32>() >= 1.5)
         .copied()
@@ -1915,6 +2027,29 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(tris, [(12_000, 80), (6000, 40), (3000, 20)]);
         assert!(body.dress(Some("court")).is_none());
+        assert_eq!(body.outfit_garments(Some("travel")), Some(1));
+        assert_eq!(body.outfit_garments(None), Some(0));
+        // The wardrobe draws any garment set as the same triangles, in the
+        // same order, as dressing the body in it.
+        let wardrobe = body.wardrobe();
+        let corners = |l: &BodyLevel, tris: &[[u32; 3]]| -> Vec<[[f32; 3]; 3]> {
+            tris.iter()
+                .map(|t| t.map(|v| l.positions[usize::try_from(v).expect("small")]))
+                .collect()
+        };
+        for worn in [0, 1] {
+            let dressed = body.dress_garments(worn);
+            for (k, level) in dressed.iter().enumerate() {
+                let tris = wardrobe.triangles(k, worn);
+                assert_eq!(tris.len(), level.triangles.len(), "worn {worn} level {k}");
+                assert_eq!(
+                    corners(&wardrobe.levels[k], &tris),
+                    corners(level, &level.triangles),
+                    "worn {worn} level {k}"
+                );
+            }
+        }
+        assert_eq!(body.dress_garments(1), body.levels);
 
         let hair = &body.parts[2].levels[0];
         assert_eq!(hair.triangles.len(), 80);

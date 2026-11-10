@@ -202,6 +202,42 @@ fn yard_save_and_load_draws_the_same_sky() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Changing clothes (SPEC 5.18): in third person she takes off her dress
+/// (60) and boots (120), takes the staff (180), walks, runs and sprints,
+/// then dresses again and puts the staff away. Each change shows, against
+/// goldens; the dump records her outfit once changed; and saves with the
+/// dress off and the staff in hand (230) or mid-sprint (390) load into the
+/// same frames for 60 ticks.
+#[test]
+fn dressing_matches_goldens_and_loads() {
+    let shots: [u64; 6] = [50, 100, 170, 230, 390, 599];
+    let list: Vec<String> = shots.iter().map(u64::to_string).collect();
+    let args = ["--shots", &list.join(","), "--dumps", "230,599"];
+    let dir = tempfile::tempdir().expect("tempdir");
+    headless(&args, &script("dress"), dir.path());
+    let read = |t: u64| Image::read_png(&shot(dir.path(), t)).expect("shot");
+    let differ = |a: u64, b: u64| oxel_render::compare(&read(a), &read(b), 8).map(|c| c.differing);
+    // She stands still from 10 to 240, so only her clothes change the frame.
+    for (a, b) in [(50, 100), (100, 170), (170, 230)] {
+        let n = differ(a, b).expect("same size");
+        assert!(n > 100, "{a} to {b}: {n} pixels change");
+    }
+    let dump = |t: u64| std::fs::read_to_string(dir.path().join(format!("state-{t:06}.ron")));
+    let changed = dump(230).expect("dump");
+    assert!(changed.contains("Outfit"), "a changed outfit is dumped");
+    // Dressed again with the staff put away, she dumps as if never changed.
+    assert!(!dump(599).expect("dump").contains("Outfit"));
+    let mut failures = Vec::new();
+    for t in shots {
+        let golden = manifest().join(format!("tests/golden/dress-{t:03}.png"));
+        if let Err(e) = check_golden(&golden, &read(t), Tolerance::default()) {
+            failures.push(e);
+        }
+    }
+    failures.extend(loads_against_straight("dress", "on", &[230, 390]));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// Saving mid-run and loading in a fresh process continues bit-identically:
 /// running 600 ticks straight matches running 300, saving, loading in a fresh
 /// process and running 300 more, both by state dump and screenshot at tick 600.

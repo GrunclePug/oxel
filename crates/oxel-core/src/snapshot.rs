@@ -90,6 +90,37 @@ pub struct Skinned {
     pub body: BodyId,
     /// Its animation state.
     pub anim: AnimState,
+    /// The garments it wears (SPEC 5.18), or `None` for the outfit its body
+    /// file names.
+    pub garments: Option<Garments>,
+}
+
+/// A set of a body's garments (SPEC 5.15, 9.6): bit `g` stands for garment
+/// `g` of the body's garment list, the garments its outfits wear, sorted by
+/// name (at most 64). A worn garment draws, and hides the body's faces it
+/// covers; the others don't draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Garments(pub u64);
+
+impl Garments {
+    /// No garments.
+    pub const NONE: Self = Self(0);
+
+    /// This set with garment `g` added; `g` from 64 on is ignored.
+    pub fn with(self, g: usize) -> Self {
+        match u32::try_from(g).ok().and_then(|g| 1u64.checked_shl(g)) {
+            Some(bit) => Self(self.0 | bit),
+            None => self,
+        }
+    }
+
+    /// Whether garment `g` is in the set.
+    pub fn contains(self, g: usize) -> bool {
+        u32::try_from(g)
+            .ok()
+            .and_then(|g| 1u64.checked_shl(g))
+            .is_some_and(|bit| self.0 & bit != 0)
+    }
 }
 
 /// One drawn model or skinned body.
