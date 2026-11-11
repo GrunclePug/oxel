@@ -1,14 +1,25 @@
-//! Where window input goes: to the game, to the pointer grab, or nowhere (SPEC 5.10).
+//! Where window input goes: to the game, to the UI layer, to the pointer grab, or nowhere (SPEC 5.10).
 //!
 //! Kept apart from winit's event types so the rules can be tested without a window.
 
 use crate::bindings::{Input, KeyCode, MouseButton, RELEASE_KEY};
+
+/// An input event targeted at the immediate-mode UI layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiEvent {
+    /// A key pressed or released.
+    Key(KeyCode, bool),
+    /// A mouse button pressed or released.
+    Button(MouseButton, bool),
+}
 
 /// What to do with an input event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
     /// Pass it to the session.
     Game(Input, bool),
+    /// Pass it to the UI layer.
+    Ui(UiEvent),
     /// Try to capture the pointer, then report with [`Router::grabbed`].
     Grab,
     /// Release the pointer and let go of every held input.
@@ -29,6 +40,7 @@ pub(crate) struct Router {
     live: bool,
     grabbed: bool,
     wanted: bool,
+    ui_focused: bool,
 }
 
 impl Router {
@@ -38,17 +50,44 @@ impl Router {
             live,
             grabbed: false,
             wanted: live,
+            ui_focused: false,
+        }
+    }
+
+    /// Whether the UI layer currently captures input focus.
+    pub(crate) fn is_ui_focused(&self) -> bool {
+        self.ui_focused
+    }
+
+    /// Toggles or sets UI focus. Returns the route needed to adjust the pointer grab.
+    pub(crate) fn set_ui_focus(&mut self, focused: bool) -> Route {
+        if self.ui_focused == focused {
+            return Route::Ignore;
+        }
+        self.ui_focused = focused;
+        if focused {
+            if self.grabbed {
+                self.grabbed = false;
+                Route::Release
+            } else {
+                Route::Ignore
+            }
+        } else if self.live {
+            self.wanted = true;
+            Route::Grab
+        } else {
+            Route::Ignore
         }
     }
 
     /// Whether the pointer should be captured now but isn't.
     pub(crate) fn wants_grab(&self) -> bool {
-        self.wanted && !self.grabbed
+        !self.ui_focused && self.wanted && !self.grabbed
     }
 
     /// Whether pointer motion reaches the game.
     pub(crate) fn is_grabbed(&self) -> bool {
-        self.grabbed
+        !self.ui_focused && self.grabbed
     }
 
     /// Reports whether a grab or release left the pointer captured.
@@ -67,6 +106,12 @@ impl Router {
     ) -> Route {
         if repeat {
             return Route::Ignore;
+        }
+        if self.ui_focused {
+            if synthetic {
+                return Route::Ignore;
+            }
+            return Route::Ui(UiEvent::Key(code, down));
         }
         if code == RELEASE_KEY {
             if !down || synthetic {
@@ -89,6 +134,9 @@ impl Router {
 
     /// A mouse button event.
     pub(crate) fn button(&mut self, button: MouseButton, down: bool) -> Route {
+        if self.ui_focused {
+            return Route::Ui(UiEvent::Button(button, down));
+        }
         if !down || self.grabbed {
             Route::Game(Input::Mouse(button), down)
         } else if self.live {
@@ -157,6 +205,48 @@ mod tests {
         let route = r.key(RELEASE_KEY, true, false, false);
         assert_eq!(apply(&mut r, route), Route::Release);
         assert_eq!(r.key(RELEASE_KEY, true, false, false), Route::Quit);
+    }
+
+    #[test]
+    fn ui_focus_captures_input_and_dismissal_restores_game() {
+        let mut r = Router::new(true);
+        apply(&mut r, Route::Grab);
+        assert!(r.is_grabbed());
+
+        // Focus UI: grabs are released
+        let route = r.set_ui_focus(true);
+        assert_eq!(apply(&mut r, route), Route::Release);
+        assert!(!r.is_grabbed());
+        assert!(r.is_ui_focused());
+        assert!(!r.wants_grab());
+
+        // Inputs are routed to UI, not to Game
+        assert_eq!(
+            r.key(W, true, false, false),
+            Route::Ui(UiEvent::Key(W, true))
+        );
+        assert_eq!(
+            r.button(MouseButton::Left, true),
+            Route::Ui(UiEvent::Button(MouseButton::Left, true))
+        );
+
+        // Escape when UI is focused goes to UI
+        assert_eq!(
+            r.key(RELEASE_KEY, true, false, false),
+            Route::Ui(UiEvent::Key(RELEASE_KEY, true))
+        );
+
+        // Dismiss UI: pointer grab is requested
+        let route = r.set_ui_focus(false);
+        assert_eq!(apply(&mut r, route), Route::Grab);
+        assert!(r.is_grabbed());
+        assert!(!r.is_ui_focused());
+
+        // Game input resumes
+        assert_eq!(
+            r.key(W, true, false, false),
+            Route::Game(Input::Key(W), true)
+        );
     }
 
     #[test]

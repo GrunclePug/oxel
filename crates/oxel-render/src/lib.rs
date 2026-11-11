@@ -16,6 +16,7 @@ pub mod state;
 pub mod sun;
 pub mod terrain;
 mod timer;
+pub mod ui;
 
 use std::path::Path;
 
@@ -33,6 +34,7 @@ pub use stabilize::{
 };
 pub use state::RenderState;
 pub use terrain::{TERRAIN_MATERIALS, TERRAIN_SURFACES, Terrain, TerrainField, TerrainSamples};
+pub use ui::{GpuUi, UiDrawList, UiUniforms, UiVertex};
 
 /// Errors from the renderer.
 #[derive(Debug, thiserror::Error)]

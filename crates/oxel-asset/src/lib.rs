@@ -9,6 +9,7 @@
 pub mod anim;
 pub mod body;
 pub mod build;
+pub mod font;
 pub mod format;
 pub mod library;
 pub mod mesh;
@@ -22,6 +23,10 @@ use serde::{Deserialize, Serialize};
 
 pub use anim::{AnimData, Key, TrackData};
 pub use body::{BodyData, BodyLevel, BodyLodData};
+pub use font::{
+    FontData, FontError, Glyph, GlyphBitmap, PositionedGlyph, TextLayout, compile_font_atlas,
+};
+pub use format::{Font as FontDef, GlyphDef};
 pub use library::{
     AssetError, AssetErrors, AssetSet, FogData, LightData, MaterialData, ModelAsset, PaletteData,
     PropData, SceneData, SkyData,
@@ -82,3 +87,9 @@ pub struct AnimId(pub u32);
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub struct BodyId(pub u32);
+
+/// Index of a font in a game's asset set.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct FontId(pub u32);
