@@ -1,7 +1,8 @@
 //! The global grid's cache file: a header, then every field as little-endian
 //! arrays. Written to a temporary file and renamed into place.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::chunk::Fnv;
 use crate::road::{Bridge, Road, RoadKind};
@@ -115,6 +116,19 @@ pub(crate) fn encode(w: &World, out: &mut Vec<u8>) {
     }
 }
 
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn temp_path(path: &Path) -> PathBuf {
+    let pid = std::process::id();
+    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("cache");
+    let tmp_name = format!(".{file_name}.{pid}.{n}.tmp");
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    }
+}
+
 pub(crate) fn save(w: &World, path: &Path) -> Result<(), TerrainError> {
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
@@ -124,9 +138,16 @@ pub(crate) fn save(w: &World, path: &Path) -> Result<(), TerrainError> {
         path: path.to_path_buf(),
         source,
     };
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, &out).map_err(io)?;
-    std::fs::rename(&tmp, path).map_err(io)
+    let tmp = temp_path(path);
+    if let Err(source) = std::fs::write(&tmp, &out) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io(source));
+    }
+    if let Err(source) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io(source));
+    }
+    Ok(())
 }
 
 struct Reader<'a> {
