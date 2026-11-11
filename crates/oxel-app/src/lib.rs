@@ -1,6 +1,6 @@
 //! Runner for Oxel games: shared command line, headless and windowed modes.
 //!
-//! A game's `main` is one call: `oxel_app::run::<MyGame>(&Client { name, version, assets, look, bindings, sounds, ui, terrain })`.
+//! A game's `main` is one call: `oxel_app::run::<MyGame>(&Client::new(name, version, assets).bindings(BINDINGS))`.
 
 mod bindings;
 mod boot;
@@ -63,6 +63,78 @@ pub struct Client<A: Action + 'static> {
     /// Minutes of play between autosaves in `play` ([`saves::AUTOSAVE_MINUTES`]
     /// by default); 0 turns them off.
     pub autosave_minutes: u32,
+}
+
+/// An empty sound bank: the default for [`Client::sounds`].
+pub fn no_sounds() -> Result<oxel_audio::SoundBank, oxel_audio::AudioError> {
+    Ok(oxel_audio::SoundBank::default())
+}
+
+impl<A: Action + 'static> Client<A> {
+    /// A client with only the fields that have no sensible default. Every other
+    /// option starts at its default: [`Look::default`], no bindings beyond the
+    /// runner's, an empty sound bank, no UI, no terrain and
+    /// [`saves::AUTOSAVE_MINUTES`].
+    /// Set the rest with the chained setters. Every option added later comes
+    /// with a default, so games naming only what they use keep compiling.
+    pub fn new(name: &'static str, version: &'static str, assets: fn() -> AssetSet) -> Self {
+        Self {
+            name,
+            version,
+            assets,
+            look: Look::default(),
+            bindings: &[],
+            ui: None,
+            sounds: no_sounds,
+            terrain: None,
+            autosave_minutes: saves::AUTOSAVE_MINUTES,
+        }
+    }
+
+    /// Sets the terrain hook (SPEC 5.19).
+    #[must_use]
+    pub fn terrain(mut self, terrain: TerrainFn) -> Self {
+        self.terrain = Some(terrain);
+        self
+    }
+
+    /// Sets how the renderer draws the game.
+    #[must_use]
+    pub fn look(mut self, look: Look) -> Self {
+        self.look = look;
+        self
+    }
+
+    /// Sets which inputs hold which actions in `play`.
+    #[must_use]
+    pub fn bindings(mut self, bindings: &'static [(Input, A)]) -> Self {
+        self.bindings = bindings;
+        self
+    }
+
+    /// Sets the UI callback.
+    #[must_use]
+    pub fn ui(mut self, ui: UiFn) -> Self {
+        self.ui = Some(ui);
+        self
+    }
+
+    /// Sets the sound bank.
+    #[must_use]
+    pub fn sounds(
+        mut self,
+        sounds: fn() -> Result<oxel_audio::SoundBank, oxel_audio::AudioError>,
+    ) -> Self {
+        self.sounds = sounds;
+        self
+    }
+
+    /// Sets the minutes of play between autosaves; 0 turns them off.
+    #[must_use]
+    pub fn autosave_minutes(mut self, minutes: u32) -> Self {
+        self.autosave_minutes = minutes;
+        self
+    }
 }
 
 /// Parses the command line and runs the game. Errors are printed to stderr.

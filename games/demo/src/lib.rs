@@ -64,17 +64,18 @@ pub mod client {
 
     /// The gallery's client: the default game.
     pub fn gallery() -> Client<Act> {
-        Client {
-            name: env!("CARGO_PKG_NAME"),
-            version: env!("CARGO_PKG_VERSION"),
-            assets: crate::assets::asset_set,
-            look: look(),
-            bindings: BINDINGS,
-            ui: Some(crate::ui::draw_ui),
-            sounds,
-            terrain: None,
-            autosave_minutes: oxel_app::saves::AUTOSAVE_MINUTES,
-        }
+        base().look(look()).ui(crate::ui::draw_ui)
+    }
+
+    /// What every mode of the demo shares: its name, assets, bindings and sounds.
+    fn base() -> Client<Act> {
+        Client::new(
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+            crate::assets::asset_set,
+        )
+        .bindings(BINDINGS)
+        .sounds(sounds)
     }
 
     /// How far the island's terrain is drawn: all of it (4 km across) from
@@ -84,14 +85,11 @@ pub mod client {
     /// The island's client ([`crate::island`]): the terrain walk's look, and
     /// its world as the renderer's terrain.
     pub fn island() -> Client<Act> {
-        Client {
-            look: crate::walk::look(),
-            ui: None,
-            terrain: Some(island_terrain),
+        base()
+            .look(crate::walk::look())
+            .terrain(island_terrain)
             // The island doesn't save its game state, so nothing autosaves.
-            autosave_minutes: 0,
-            ..gallery()
-        }
+            .autosave_minutes(0)
     }
 
     /// The island's terrain hook: the world the simulation streams from,

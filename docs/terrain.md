@@ -177,7 +177,11 @@ impl Game for Land {
 }
 
 fn main() -> std::process::ExitCode {
-    oxel_app::run::<Land>(&Client { terrain: Some(terrain), ..client() })
+    oxel_app::run::<Land>(
+        &Client::new("land", env!("CARGO_PKG_VERSION"), assets)
+            .bindings(BINDINGS)
+            .terrain(terrain),
+    )
 }
 ```
 

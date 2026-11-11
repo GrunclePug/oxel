@@ -3,7 +3,7 @@ id: WP-0052
 title: Play on generated terrain in a window and headless
 milestone: M3
 lane: world
-status: in_progress
+status: done
 depends_on: [WP-0040]
 builder: code-hard
 reviewer: review
@@ -82,6 +82,11 @@ cargo test -p oxel-demo
 - 2026-11-10 18:59 [runner] builder session ended short of review (status in_progress); round not counted; its session is continued
 - 2026-11-10 18:59 [runner] round 1 started for builder code-hard
 - 2026-11-10 18:59 [runner] continuing builder session adc3d8e1-3279-4ac5-bbbb-be56bedddc20 on claude-opus-medium (80,798 tokens of context)
+- 2026-11-10 19:15 [builder claude-opus-medium] Second merge of master (WP-0053 client defaults) resolved: terrain option via Client::new default and .terrain setter, demo clients on the builder, SPEC 5.10 and docs example updated; make lint clean, make test passes
+- 2026-11-10 19:26 [runner] builder session ran on claude-opus-medium
+- 2026-11-10 19:26 [runner] verification skipped: the builder's wpo verify passed on this tree (only the WP file changed since)
+- 2026-11-10 19:30 [runner] reviewer session ran on claude-opus-high
+- 2026-11-10 19:30 [runner] verified and review passed; done
 
 ## Review
 ### Review 1, round 1 (claude-opus-high for review, 2026-11-10 18:24)
@@ -130,6 +135,46 @@ FINDING R1-F3 NON-BLOCKING games/demo/tests/island.rs:131
   Fix: Optional: a short manual `replay --island ... --dump` run on a nested or offscreen display, with its result recorded in the Handoff.
 
 VERDICT: PASS
+### Review 2, round 1 (claude-opus-high for review, 2026-11-10 19:30)
+No blocking problems on the merged tree; WP-0052 passes review 2. The ledger had no open findings, so there are no rulings to make. Review 1's R1-F1 is fixed: SPEC 5.19, `docs/terrain.md`, the Handoff and the Try it section now all say "a plain frame". I did not raise R1-F2 or R1-F3 again.
+
+**What I ran**
+- **Build and lint:** `make build` succeeded and `make lint` is clean.
+- **Try it, headless:** `target/release/oxel-demo headless --island --adapter software --script games/demo/tests/scripts/island.input.ron --shots 240,780,1200 --dumps 1200 --out target/review2-island` exited 0. Its `state-001200.ron` is byte-identical to `games/demo/tests/golden/island-1200.ron`, so the second merge left the island run unchanged.
+- **Tests:**
+  - `cargo test -p oxel-app` passed: 49 unit tests (the three `boot::tests` among them) and the 2 tests in `tests/client.rs`.
+  - `cargo test -p oxel-demo --test island_world` passed: one shared `Arc<World>`, and `generations() == 1`.
+- **Scope against master:** `git diff master --stat` lists only paths the WP owns, plus the WP file. `Cargo.lock` and `Cargo.toml` have no changes against master; their diff against the branch point is only master's version bump to 0.54.0. The `README.md` changes are limited to the island usage and the `make flight` line.
+
+**Where I found nothing**
+- **Second merge (client defaults):**
+  - `Client::new` sets `terrain: None`, with a `#[must_use]` `.terrain()` setter. The doc comment and SPEC 5.10 both list "no terrain" among the defaults.
+  - `client::gallery()` builds the same client `main.rs` built before: name, version, assets, bindings, sounds, look and UI, with the default autosave.
+  - `client::island()` builds on the same `base()` and adds the look, the terrain hook and `autosave_minutes(0)`.
+- **Conflict markers:** none in SPEC, the `oxel-app` sources, the demo sources, the README or `docs/terrain.md`.
+- **Window and boot paths:**
+  - `start_saves` runs only in live play, once a session exists, and only once.
+  - Until the session starts, game input, mouse motion and `release_all` are skipped.
+  - `Poll::Started` resets `view.last`.
+  - A hook that fails, or a window closed early, ends the run with `(result, None)`, and `play` and `replay` handle both. A dump requested when nothing ran is an error.
+  - `finish_write` still runs after the event loop.
+- **Headless:** the hook runs before `--load` and before the runner, and `set_terrain` comes before tick 0.
+- **`docs/terrain.md` example:** `Terrain { field, materials, view_distance }`, `TerrainEnv { cache, threads }`, the `.terrain()` setter and `oxel_app::Terrain` all match the code.
+- **Determinism:** `start()` uses only `sqrt`, which is exactly rounded, and `libm::atan2`, with ties broken by index. The world is generated once per process, through a `OnceLock`. A world loaded from the cache gives the same golden as a freshly generated one: the replay test generates without a cache and still matches it.
+
+FINDING R2-F1 NON-BLOCKING crates/oxel-app/src/window.rs:268
+  Basis: Island play turns on save keys and a save menu for a game that can't save. It also shares the gallery's save directory, though the orchestrator offered "A dedicated save directory per mode is fine". I traced this in the code; I did not run it in a window.
+  Problem: `Island` leaves `Game::SAVES` at `None`, and `client::island()` only sets `autosave_minutes(0)`. `start_saves` still creates a `SaveManager` in `saves::save_dir("oxel-demo")`, the gallery's directory. In `play --island`:
+  - F5 calls `Session::save`, which returns `SaveError::Unsupported`, so the player sees "save failed".
+  - F6 lists the gallery's saves.
+  - F9, or loading from the menu, fails in `Session::load` with `Unsupported`.
+
+  The failures are handled, but these controls are on screen and can never work.
+  Fix: In `start_saves`, return early when `G::SAVES.is_none()`.
+
+ORCHESTRATOR: The second merge's index still marks `SPEC.md`, `crates/oxel-app/src/lib.rs` and `games/demo/src/main.rs` as unmerged (`UU` in `git status`). The working-tree files are resolved and have no conflict markers, so wpo needs to stage them (`git add`) before it commits the merge.
+
+VERDICT: PASS
 
 ## Try it
 ```
@@ -171,6 +216,13 @@ target/release/oxel-demo play
 - The save helpers read the session through `Boot::session`/`session_mut`, and `redraw` returns `(bool, MenuAction)`; loading frames return `MenuAction::None`.
 - The demo's `client::gallery()` uses `saves::AUTOSAVE_MINUTES`. `client::island()` sets `autosave_minutes: 0`, because the `Island` game doesn't save its state.
 - After the merge: `make lint` is clean, and `make test` exits 0 with 63 test-result lines and none failed. That includes every existing golden, the island goldens and `save_session.rs`.
+
+**Second merge with master (WP-0053, client defaults; approved as WP-0052-A2).** Left uncommitted for wpo.
+- **Conflicts:** they were in `crates/oxel-app/src/lib.rs`, SPEC 5.10 and `games/demo/src/main.rs`.
+- **The terrain option:** it follows the new constructor style. `Client::new` sets `terrain: None`, and a `.terrain(TerrainFn)` setter sets it, documented with the other defaults in the doc comment and in SPEC 5.10. SPEC 5.10 still names `run_with`.
+- **Demo clients:** `client::gallery()` and `client::island()` now build on a shared `base()`, which sets name, version, assets, bindings and sounds. The island adds `.look(walk::look()).terrain(island_terrain).autosave_minutes(0)`.
+- **`docs/terrain.md`:** its example now uses `Client::new(..).bindings(..).terrain(terrain)`.
+- **Checks:** `make lint` is clean, and `make test` exits 0 with 61 test-result lines and none failed.
 
 Review 1 R1-F1 is fixed: SPEC 5.19, `docs/terrain.md` and this Handoff now say "a plain frame", not the sky.
 
