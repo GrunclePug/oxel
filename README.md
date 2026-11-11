@@ -74,6 +74,7 @@ oxel-demo play --record session.input.ron
 | `4` | Take up or put away the staff (shown in third person) |
 | `T` | Travel between the gallery and the yard outdoors |
 | `H` (held) | Hasten the yard's clock, half a game hour a second |
+| Left button or `F` | Swing her free arm |
 | `Escape` | Release the pointer; press again to quit |
 | Click | Capture the pointer again |
 
@@ -93,7 +94,13 @@ oxel-demo headless --script games/demo/tests/scripts/tour.input.ron \
     --shots 120,400 --dumps 720 --out out/tour
 ```
 
-`out/tour` then holds `run.txt` (seed, or `load:` and the save's path for a run started with `--load`; adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint`, `Walk`, `Travel` (to the yard and back) and `Hasten` (the yard's clock).
+`out/tour` then holds `run.txt` (seed, or `load:` and the save's path for a run started with `--load`; adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint`, `Walk`, `Travel` (to the yard and back), `Hasten` (the yard's clock) and `Swing`.
+
+Mix a script's sounds (footsteps, a swing, a splash in the yard's pond, the yard's wind) into `out/sounds/audio.wav`, with its checksum in `run.txt`. Windowed play mixes them too but plays silently: there is no sound device backend yet.
+
+```sh
+oxel-demo headless --script games/demo/tests/scripts/sounds.input.ron --audio --out out/sounds
+```
 
 Render any asset to a contact sheet: a turntable and the levels of detail for models, the mip chain and a lit cube for textures, a lit sphere and cube for materials, a turntable at rest, the levels of detail and face close-ups for skinned bodies, and a frame strip across one cycle, from the front and the side, for animations of a body's rig:
 
@@ -168,6 +175,7 @@ oxel diff expected.png actual.png --out diff.png
 | | `--subframes` | `1` | Frames rendered per tick, interpolated between ticks |
 | | `--crawl` | | Measure pixel crawl between frames into `crawl.txt`; lights are held steady and only static things cast shadows, in the screenshots too |
 | | `--profile` | | Write per-stage CPU and GPU timings to `profile.txt` |
+| | `--audio` | | Mix the snapshots' sounds into `audio.wav` (48 kHz float stereo) and write its checksum to `run.txt` |
 | | `--stabilize` | `on` | The anchored canvas; `off` renders the naive baseline |
 | | `--display` | | Also save each screenshot as presented at this size (`display-NNNNNN.png`) |
 | | `--save-at` | | `TICK PATH`: save the whole simulation to PATH after tick TICK, written atomically; repeatable |
@@ -201,6 +209,12 @@ cargo run --release -p oxel-terrain --example maps
 
 Games stream it with `oxel_terrain::TerrainSource`: the 3 x 3 chunks around each character become heightfield colliders and lake, sea and river water as she moves, and physics keeps a floating origin so a walk 12 km out moves exactly like one at the centre. [docs/terrain.md](docs/terrain.md) documents the recipe format, the method and streaming.
 
+The renderer draws a world to the horizon (`Renderer::set_terrain` with `oxel_app::WorldField`): a quadtree of patches, finer near the eye and morphed by distance so levels meet without cracks or popping, ten scanned CC0 materials height-blended by the generator's masks and projected triplanar on cliffs, still water reflecting the sky, and terrain shadows in the sun's cascades. The demo's terrain walk on a small generated island renders a beach, a river valley, a ridge, a cliff, dusk and an overview, with crawl and frame times:
+
+```sh
+make terrain-walk   # shots and report in target/terrain-walk
+```
+
 ## Navigation
 
 `oxel-nav` builds a tiled navigation mesh from a level's triangles, one tile per 64 m chunk, for a character of a given radius, height, step and slope. It answers nearest-point, path, raycast and seeded random-point queries, with off-mesh links for ladders and jumps. Tiles rebuild one at a time, and the same input gives the same tile bytes on every machine. Write the top-down images of the test level, a town and a terrain tile to `docs/nav/` and print build and query timings:
@@ -222,6 +236,8 @@ make crawl    # pixel-crawl report for all camera paths, in target/crawl
 make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
 make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
+make terrain-walk   # terrain walk shots, rotation crawl and frame times, in target/terrain-walk
+make terrain-materials   # repack the terrain materials from target/terrain-src (fetched by tools/terrain/fetch_terrain.py)
 make look-maps   # repack the scanned materials from target/look-src (fetched by tools/look/fetch_scanned.py)
 make preview ASSET=model/crate   # contact sheet of one of the demo's assets, in target/preview
 make bodies   # fetch MakeHuman's CC0 assets, re-export each game's bodies/<name>.py to assets/body/<name>.glb and its map sets (needs Blender with MPFB2)

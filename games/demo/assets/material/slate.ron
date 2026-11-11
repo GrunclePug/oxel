@@ -2,4 +2,6 @@
 Material(
     base: "stone.base.png",
     surface: "stone.surface.png",
+    height: "stone.height.png",
+    depth: 0.04,
 )

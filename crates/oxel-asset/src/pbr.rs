@@ -9,7 +9,9 @@
 //! `k`. Unlike them, mips are plain box filters in linear light: no palette.
 //! Normals are averaged as vectors, and the length the average loses (how
 //! much the texels below disagree) widens the roughness, so a distant
-//! bumpy surface turns rough instead of sparkling.
+//! bumpy surface turns rough instead of sparkling. Each material also fills
+//! a height array, one byte per texel, whose mips are plain averages: the
+//! parallax march (SPEC 7.6) reads it at the same level as the shading.
 
 /// Edge length of a material array layer, in texels.
 pub const MATERIAL_SIZE: u32 = 512;
@@ -22,8 +24,12 @@ pub const MATERIAL_MIPS: u32 = 10;
 /// memory.
 pub const MATERIAL_DENSITY: f32 = 256.0;
 
+/// The deepest a height map may reach below its surface, in metres. Deeper
+/// relief needs real geometry, not a march inside the surface.
+pub const MAX_DEPTH: f32 = 0.1;
+
 /// One material's maps, rows top to bottom, `size * size` texels each.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MaterialMaps {
     /// Name, for errors.
     pub name: String,
@@ -40,6 +46,12 @@ pub struct MaterialMaps {
     pub metallic: Vec<u8>,
     /// Ambient occlusion, 0 (fully occluded) to 255.
     pub ao: Vec<u8>,
+    /// Height, 0 (deepest) to 255 (the surface itself); all 255 without a
+    /// height map.
+    pub height: Vec<u8>,
+    /// How far below the surface height 0 lies, in metres; 0 without a
+    /// height map (no parallax).
+    pub depth: f32,
 }
 
 /// Errors from building material arrays.
@@ -73,6 +85,8 @@ impl MaterialMaps {
             roughness: vec![roughness],
             metallic: vec![metallic],
             ao: vec![255],
+            height: vec![255],
+            depth: 0.0,
         }
     }
 
@@ -88,6 +102,8 @@ impl MaterialMaps {
             roughness: vec![roughness; n],
             metallic: vec![metallic; n],
             ao: vec![255; n],
+            height: vec![255; n],
+            depth: 0.0,
         }
     }
 
@@ -130,6 +146,8 @@ impl MaterialMaps {
             roughness: Vec::new(),
             metallic: Vec::new(),
             ao: Vec::new(),
+            height: vec![255; idx(bw) * idx(bh)],
+            depth: 0.0,
         };
         for (b, s) in b.as_chunks::<4>().0.iter().zip(s.as_chunks::<4>().0) {
             m.albedo.push([b[0], b[1], b[2]]);
@@ -142,6 +160,31 @@ impl MaterialMaps {
             m.metallic.push(s[3]);
         }
         Ok(m)
+    }
+
+    /// Adds a height map: an 8-bit greyscale PNG the size of the other maps,
+    /// white at the surface, black `depth` metres below it (SPEC 9.3).
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for a PNG that isn't 8-bit greyscale or is another
+    /// size, or a depth outside 0 to [`MAX_DEPTH`].
+    pub fn with_height(mut self, png: &[u8], depth: f32) -> Result<Self, String> {
+        if !(depth.is_finite() && depth > 0.0 && depth <= MAX_DEPTH) {
+            return Err(format!(
+                "depth {depth} must be above 0 and at most {MAX_DEPTH} m"
+            ));
+        }
+        let (w, h, grey) = decode_grey(png)?;
+        if (w, h) != (self.size, self.size) {
+            return Err(format!(
+                "{w}x{h}: the base map is {0}x{0}; all maps must be the same size",
+                self.size
+            ));
+        }
+        self.height = grey;
+        self.depth = depth;
+        Ok(self)
     }
 
     /// The mean albedo in linear light, for surfaces that show the material
@@ -174,6 +217,7 @@ impl MaterialMaps {
             ("roughness", self.roughness.len()),
             ("metallic", self.metallic.len()),
             ("ao", self.ao.len()),
+            ("height", self.height.len()),
         ];
         for (map, got) in lens {
             if got != want {
@@ -210,8 +254,51 @@ fn decode_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((info.width, info.height, buf))
 }
 
-/// All materials as two arrays, per layer and mip level, RGBA8 bytes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Encodes `size * size` bytes as an 8-bit greyscale PNG: the height map
+/// format [`MaterialMaps::with_height`] reads.
+///
+/// # Panics
+///
+/// If `grey` isn't `size * size` bytes.
+pub fn encode_grey(size: u32, grey: &[u8]) -> Vec<u8> {
+    assert_eq!(grey.len(), idx(size) * idx(size), "a square map");
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, size, size);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .expect("writing to memory can't fail");
+    writer
+        .write_image_data(grey)
+        .expect("the length matches the header");
+    writer.finish().expect("writing to memory can't fail");
+    out
+}
+
+/// Decodes an 8-bit greyscale PNG to its width, height and bytes.
+fn decode_grey(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().map_err(|e| format!("not a PNG: {e}"))?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or("the image is too large")?;
+    let mut buf = vec![0; size];
+    let info = reader
+        .next_frame(&mut buf)
+        .map_err(|e| format!("not a PNG: {e}"))?;
+    if info.color_type != png::ColorType::Grayscale || info.bit_depth != png::BitDepth::Eight {
+        return Err(format!(
+            "want 8-bit greyscale, found {:?} {:?}",
+            info.color_type, info.bit_depth
+        ));
+    }
+    buf.truncate(info.buffer_size());
+    Ok((info.width, info.height, buf))
+}
+
+/// All materials as arrays, per layer and mip level.
+#[derive(Clone, Debug, PartialEq)]
 pub struct MaterialArray {
     /// `base[layer][mip]`: albedo (sRGB) in rgb, ambient occlusion in a;
     /// `(MATERIAL_SIZE >> mip)^2 * 4` bytes.
@@ -219,6 +306,11 @@ pub struct MaterialArray {
     /// `surface[layer][mip]`: the normal's x and y (`n * 127.5 + 127.5`;
     /// z is positive and follows from them), roughness, metallic.
     pub surface: Vec<Vec<Vec<u8>>>,
+    /// `height[layer][mip]`: one byte per texel, 255 at the surface;
+    /// `(MATERIAL_SIZE >> mip)^2` bytes.
+    pub height: Vec<Vec<Vec<u8>>>,
+    /// Per layer, how far below the surface height 0 lies, in metres.
+    pub depth: Vec<f32>,
 }
 
 impl MaterialArray {
@@ -230,13 +322,20 @@ impl MaterialArray {
     pub fn build(materials: &[MaterialMaps]) -> Result<Self, MaterialError> {
         let mut base = Vec::with_capacity(materials.len());
         let mut surface = Vec::with_capacity(materials.len());
+        let mut height = Vec::with_capacity(materials.len());
         for m in materials {
             m.validate()?;
-            let (b, s) = layer_mips(m);
+            let (b, s, h) = layer_mips(m);
             base.push(b);
             surface.push(s);
+            height.push(h);
         }
-        Ok(Self { base, surface })
+        Ok(Self {
+            base,
+            surface,
+            height,
+            depth: materials.iter().map(|m| m.depth).collect(),
+        })
     }
 }
 
@@ -250,9 +349,14 @@ struct Texel {
     /// GGX alpha squared (roughness to the fourth).
     alpha2: f64,
     metallic: f64,
+    /// Height, 0 (deepest) to 1 (the surface).
+    height: f64,
 }
 
-fn layer_mips(m: &MaterialMaps) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+/// One layer's levels, largest first.
+type Mips = Vec<Vec<u8>>;
+
+fn layer_mips(m: &MaterialMaps) -> (Mips, Mips, Mips) {
     let mut level: Vec<Texel> = (0..MATERIAL_SIZE * MATERIAL_SIZE)
         .map(|i| {
             let (x, y) = (i % MATERIAL_SIZE, i / MATERIAL_SIZE);
@@ -266,11 +370,13 @@ fn layer_mips(m: &MaterialMaps) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
                 normal: n.map(|c| c / len),
                 alpha2: r * r * r * r,
                 metallic: unit(m.metallic[j]),
+                height: unit(m.height[j]),
             }
         })
         .collect();
     let mut base = Vec::new();
     let mut surface = Vec::new();
+    let mut height = Vec::new();
     let mut size = MATERIAL_SIZE;
     for mip in 0..MATERIAL_MIPS {
         if mip > 0 {
@@ -279,8 +385,9 @@ fn layer_mips(m: &MaterialMaps) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
         }
         base.push(level.iter().flat_map(encode_base).collect());
         surface.push(level.iter().flat_map(encode_surface).collect());
+        height.push(level.iter().map(|t| byte(t.height)).collect());
     }
-    (base, surface)
+    (base, surface, height)
 }
 
 /// Halves a level with a 2x2 box filter.
@@ -299,6 +406,7 @@ fn downsample(src: &[Texel], size: u32) -> Vec<Texel> {
                 t.ao += p.ao / 4.0;
                 t.alpha2 += p.alpha2 / 4.0;
                 t.metallic += p.metallic / 4.0;
+                t.height += p.height / 4.0;
             }
             out.push(t);
         }
@@ -395,6 +503,8 @@ mod tests {
             roughness: vec![64; n],
             metallic: vec![0; n],
             ao: vec![255; n],
+            height: (0..n).map(|i| if i % 4 < 2 { 255 } else { 0 }).collect(),
+            depth: 0.03,
         }
     }
 
@@ -410,6 +520,36 @@ mod tests {
         assert_eq!(one[..4], [188, 188, 188, 255]);
         let last = &array.base[0][9];
         assert_eq!(last[..4], [188, 188, 188, 255]);
+    }
+
+    #[test]
+    fn height_mips_average_and_depth_is_kept() {
+        let array = MaterialArray::build(&[checker("c"), MaterialMaps::flat("f", [9; 3], 9, 9)])
+            .expect("valid");
+        assert_eq!(array.depth, [0.03, 0.0]);
+        let h = &array.height[0];
+        assert_eq!(h.len(), MATERIAL_MIPS as usize);
+        assert_eq!(h[0].len(), (MATERIAL_SIZE as usize).pow(2));
+        // Columns 0 and 1 are the surface, 2 and 3 the deepest.
+        assert_eq!(h[0][..5], [255, 255, 0, 0, 255]);
+        assert_eq!(h[1][..2], [255, 0]);
+        assert_eq!(h[2][0], 128);
+        assert_eq!(h[9], [128]);
+        // A material without a height map is all surface.
+        assert!(array.height[1][0].iter().all(|&b| b == 255));
+        // with_height takes an 8-bit greyscale PNG of the same size.
+        let png = encode_grey(4, &[7; 16]);
+        let m = checker("c").with_height(&png, 0.05).expect("valid");
+        assert_eq!((m.height[3], m.depth), (7, 0.05));
+        for (png, depth, want) in [
+            (encode_grey(2, &[7; 4]), 0.05, "2x2: the base map is 4x4"),
+            (png.clone(), 0.0, "must be above 0"),
+            (png.clone(), 0.2, "at most 0.1"),
+            (b"no".to_vec(), 0.05, "not a PNG"),
+        ] {
+            let err = checker("c").with_height(&png, depth).expect_err(want);
+            assert!(err.contains(want), "{err:?} lacks {want:?}");
+        }
     }
 
     #[test]

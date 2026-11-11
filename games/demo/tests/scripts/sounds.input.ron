@@ -1,0 +1,13 @@
+// Sounds in the yard (Travel): the wind, a walk into the shallow pond ahead
+// of the spawn (a splash, then wading steps), a swing standing in it, then a
+// run out onto dry stone (footsteps).
+InputScript(
+    seed: 0,
+    ticks: 300,
+    segments: [
+        (from: 10, to: 10, press: [Travel]),
+        (from: 30, to: 89, hold: [Forward, Walk]),
+        (from: 100, to: 100, press: [Swing]),
+        (from: 140, to: 279, hold: [Forward]),
+    ],
+)

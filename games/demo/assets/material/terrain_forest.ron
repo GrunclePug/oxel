@@ -1,0 +1,6 @@
+// Terrain forest (scanned polyhaven/forrest_ground_01, SOURCES-terrain.txt); the
+// surface map's alpha is height, for height blending.
+Material(
+    base: "terrain_forest.base.png",
+    surface: "terrain_forest.surface.png",
+)

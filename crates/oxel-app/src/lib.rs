@@ -1,6 +1,6 @@
 //! Runner for Oxel games: shared command line, headless and windowed modes.
 //!
-//! A game's `main` is one call: `oxel_app::run::<MyGame>(&Client { name, version, assets, look, bindings, ui })`.
+//! A game's `main` is one call: `oxel_app::run::<MyGame>(&Client { name, version, assets, look, bindings, sounds, ui })`.
 
 mod bindings;
 mod cli;
@@ -9,6 +9,8 @@ mod headless;
 mod profile;
 mod router;
 mod session;
+mod sound;
+pub mod terrain;
 pub mod ui;
 mod window;
 
@@ -23,13 +25,18 @@ pub use oxel_render::UiDrawList;
 pub use bindings::{Input, InputState, KeyCode, MouseButton, RELEASE_KEY};
 pub use cli::{Cli, Command, HeadlessArgs, PlayArgs, ReplayArgs, Resolution};
 pub use clock::{Clock, Due, MAX_TICKS_PER_FRAME};
-pub use oxel_render::{Look, LookFog, Tonemap};
+pub use oxel_audio;
+pub use oxel_render::{
+    Look, LookFog, TERRAIN_SURFACES, Terrain, TerrainField, TerrainSamples, Tonemap,
+};
 pub use profile::Profile;
 pub use session::Session;
 pub use ui::{DebugStats, UiContext, UiEvent, UiState};
 
 /// Signature for client-provided immediate-mode UI rendering callbacks.
 pub type UiFn = fn(&UiState<'_>, &mut UiContext, &mut UiDrawList);
+pub use sound::Sounder;
+pub use terrain::WorldField;
 
 /// What the runner needs beyond the simulation. Kept out of the game's
 /// library, so the simulation never depends on rendering or windowing.
@@ -46,6 +53,8 @@ pub struct Client<A: Action + 'static> {
     pub bindings: &'static [(Input, A)],
     /// Optional immediate-mode UI rendering callback.
     pub ui: Option<UiFn>,
+    /// The sound bank the snapshots' [`oxel_core::SoundEvent`]s index (SPEC 5.21).
+    pub sounds: fn() -> Result<oxel_audio::SoundBank, oxel_audio::AudioError>,
 }
 
 /// Parses the command line and runs the game. Errors are printed to stderr.
@@ -75,6 +84,7 @@ pub fn run<G: Game>(client: &Client<G::Action>) -> ExitCode {
 
 fn play<G: Game>(args: &PlayArgs, client: &Client<G::Action>) -> anyhow::Result<()> {
     let mut session = Session::<G>::live(args.seed, client.bindings, args.ticks)?;
+    session.set_sounds((client.sounds)().context("build the sound bank")?);
     let options = window::Options {
         res: args.res,
         adapter: &args.adapter,
@@ -113,6 +123,7 @@ fn replay<G: Game>(args: &ReplayArgs, client: &Client<G::Action>) -> anyhow::Res
         .with_context(|| format!("parse {}", args.file.display()))?;
     let mut session =
         Session::<G>::replay(&script).with_context(|| format!("replay {}", args.file.display()))?;
+    session.set_sounds((client.sounds)().context("build the sound bank")?);
     let options = window::Options {
         res: args.res,
         adapter: &args.adapter,

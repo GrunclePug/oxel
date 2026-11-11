@@ -324,6 +324,8 @@ pub struct ShadowMaps {
     layout: wgpu::BindGroupLayout,
     skin_pipeline: wgpu::RenderPipeline,
     skin_layout: wgpu::BindGroupLayout,
+    /// Terrain patches into the cascades.
+    terrain_pipeline: wgpu::RenderPipeline,
     faces: wgpu::Buffer,
     /// Each face's signature when it was last drawn, `MAX_SHADOWS * 6` of them.
     signatures: Vec<Option<u64>>,
@@ -486,7 +488,25 @@ impl ShadowMaps {
             "fs_solid",
             skin,
         );
+        let terrain_source = [
+            include_str!("shaders/shadow.wgsl"),
+            include_str!("shaders/shadow_terrain.wgsl"),
+        ]
+        .concat();
+        let terrain_attributes = [attr(wgpu::VertexFormat::Float32x3, 0, 0)];
+        let terrain_pipeline = self::pipeline(
+            device,
+            &layout,
+            terrain_source.into(),
+            "vs_terrain",
+            "fs_solid",
+            MeshFormat {
+                stride: size_of::<crate::terrain::TerrainVertex>() as u64,
+                attributes: &terrain_attributes,
+            },
+        );
         Self {
+            terrain_pipeline,
             view,
             sun_view,
             sun_layers,
@@ -515,7 +535,13 @@ impl ShadowMaps {
 
     /// Redraws every sun cascade whose signature changed: the light's and
     /// cascade's, with those of the casters reaching into it. Returns how
-    /// many were redrawn.
+    /// many were redrawn. `terrain` is the shared patch index buffer and
+    /// each cascade's terrain patches (vertex buffer, instance); a cascade's
+    /// signature must already cover its patches.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the frame's buffers, passed as they are"
+    )]
     pub fn render_cascades(
         &mut self,
         queue: &wgpu::Queue,
@@ -524,6 +550,7 @@ impl ShadowMaps {
         groups: &ShadowGroups,
         mesh: MeshBuffers<'_>,
         skin_mesh: MeshBuffers<'_>,
+        terrain: Option<TerrainCasts<'_>>,
     ) -> usize {
         let mut redrawn = 0;
         for (i, c) in cascades.iter().enumerate().take(CASCADES) {
@@ -555,6 +582,8 @@ impl ShadowMaps {
                     .map(|k| (k.instance, k.base_vertex, k.ranges_by(keep)))
                     .collect()
             };
+            let patches = terrain
+                .map(|(indices, lists)| (indices, lists.get(i).map_or(&[][..], Vec::as_slice)));
             self.draw_layer(
                 encoder,
                 (&self.sun_layers[i], &self.sun_depth),
@@ -562,12 +591,17 @@ impl ShadowMaps {
                 groups,
                 (mesh, &draws(&c.casters)),
                 (skin_mesh, &draws(&c.skinned)),
+                patches,
             );
         }
         redrawn
     }
 
     /// Clears a layer and draws the given casters' index ranges into it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per kind of caster the layer draws"
+    )]
     fn draw_layer(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -576,6 +610,7 @@ impl ShadowMaps {
         groups: &ShadowGroups,
         plain: (MeshBuffers<'_>, &[LayerDraw]),
         skinned: (MeshBuffers<'_>, &[LayerDraw]),
+        terrain: Option<(&wgpu::Buffer, &[(&wgpu::Buffer, u32)])>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadow layer"),
@@ -620,6 +655,18 @@ impl ShadowMaps {
                 for range in ranges {
                     pass.draw_indexed(range.clone(), *base, *instance..*instance + 1);
                 }
+            }
+        }
+        if let Some((indices, patches)) = terrain
+            && !patches.is_empty()
+        {
+            pass.set_pipeline(&self.terrain_pipeline);
+            pass.set_bind_group(0, &groups.plain, &[dynamic]);
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            let all = 0..4 * crate::terrain::QUADRANT_INDICES;
+            for (vertices, instance) in patches {
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.draw_indexed(all.clone(), 0, *instance..*instance + 1);
             }
         }
     }
@@ -792,6 +839,10 @@ impl ShadowMaps {
 
 /// A mesh's (vertex, index) buffers.
 pub type MeshBuffers<'a> = (&'a wgpu::Buffer, &'a wgpu::Buffer);
+
+/// Terrain casting into the cascades: the shared patch index buffer, and
+/// per cascade its patches' (vertex buffer, instance).
+pub type TerrainCasts<'a> = (&'a wgpu::Buffer, &'a [Vec<(&'a wgpu::Buffer, u32)>]);
 
 /// One caster's draws into a layer: (instance, base vertex, index ranges).
 type LayerDraw = (u32, i32, Vec<std::ops::Range<u32>>);

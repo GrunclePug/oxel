@@ -4,7 +4,7 @@ title: Stream and render foliage with dithered cutout and impostors
 milestone: M3
 lane: world
 status: todo
-depends_on: [WP-0040]
+depends_on: [WP-0052]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-render/**, crates/oxel-terrain/**, crates/oxel-asset/**, games/demo/**, SPEC.md, docs/performance.md, docs/stability.md]

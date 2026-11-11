@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "games/*"]
 
 [workspace.package]
-version = "0.47.0"
+version = "0.50.0"
 edition = "2024"
 rust-version = "1.99"
 license-file = "LICENSE"
@@ -17,6 +17,7 @@ oxel-render = { path = "crates/oxel-render" }
 oxel-app = { path = "crates/oxel-app" }
 oxel-physics = { path = "crates/oxel-physics" }
 oxel-anim = { path = "crates/oxel-anim" }
+oxel-audio = { path = "crates/oxel-audio" }
 
 anyhow = "1.0.104"
 bytemuck = { version = "1.25.2", features = ["derive"] }

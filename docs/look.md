@@ -241,6 +241,36 @@ Columns, left to right: dawn (5.8 h, sun 5 degrees up), morning (8 h, 28 degrees
 
 Indoor scenes (no sky) render as before: the gallery's goldens and the look tests' images are unchanged.
 
+## Parallax occlusion (WP-0023)
+
+The demo's stone (`slate`, 0.04 m deep), cobbles (`tiles`, 0.03 m) and oak (`oak`, 0.008 m) carry a height map: the scan's displacement map (Poly Haven's `disp`, ambientCG's `Displacement`), fetched with the others (`tools/look/fetch_scanned.py` records its URL, licence and SHA-256) and resampled by `oxel look-maps` to `<map>.height.png`. Iron has no height map and stays flat. The world pass marches each pixel's view ray through the height field in tangent space (SPEC 7.6 step 2): one step per texel the ray crosses at the shading mip, so more at grazing angles (2 to 32), then a linear refinement between the last two samples. It snaps the texel it hits to its centre and shades that texel. Each shadowed point light and the sun then march from that texel towards the light, and the soft self-shadow darkens the joints. The depth fades out as the material's depth shrinks on screen, from full at one canvas pixel to none at a quarter pixel, so far walls go flat instead of aliasing. The march samples the same whole mip level as shading. Parallax doesn't write fragment depth: props meet the wall at its flat face, at most 4 cm off.
+
+`oxel look --parallax` renders the look chamber with the demo's map sets, each view without parallax (left) and with it (right):
+
+```
+target/release/oxel look --parallax --crawl --times --adapter software --sheets docs/look --out target/pom
+```
+
+![Wall at a grazing angle](look/parallax-wall-graze.png)
+
+**wall-graze**, along the left wall towards the sconce. Without parallax the stones are paint on a flat plane. With it the near stones stand out, and at this angle each one hides the mortar and pits behind it: the dark gaps show only on the side facing the eye, and the stone tops bunch together towards the far end.
+
+![Floor at a grazing angle](look/parallax-floor-graze.png)
+
+**floor-graze**, low over the cobbles. The cobbles rise and hide the grout behind them, which shows as thin dark lines along each cobble's far edge, narrowing towards the far wall, where the depth fades out.
+
+![Torch close to a wall](look/parallax-torch.png)
+
+**torch**, a sconce on the wall half a metre away. The light grazes the wall from the side, and each stone casts a dark shadow into the joint beside it, on the side away from the flame. Without parallax only the normal map shades them, and the joints are as bright as the stone.
+
+![Corridor in first person](look/parallax-corridor.png)
+
+**corridor**, in first person down the passage. The side walls at a slant gain depth near the eye, and the far end fades to flat.
+
+The `wall` and `wide` views are also in `docs/look/` (`parallax-wall.png`, `parallax-wide.png`). Distinct colours without and with parallax: wall-graze 12,194 and 12,319, floor-graze 11,722 and 11,665, torch 11,827 and 12,192, corridor 14,468 and 14,615, wall 13,155 and 13,440, wide 14,519 and 14,615.
+
+The tour's goldens (`games/demo/tests/golden/tour-*.png`) and the material and model previews in `crates/oxel-tool/tests/golden/` were re-rendered with parallax on. The WP-0021 versions are in git history. Pixel stability is in `docs/stability.md` ("Parallax occlusion"), and cost in `docs/performance.md`.
+
 ## Determinism
 
 `make look` renders every view twice, in separate processes, and compares the PNGs byte for byte.

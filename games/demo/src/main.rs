@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use oxel_demo::Act;
-use oxel_demo::client::{BINDINGS, look};
+use oxel_demo::client::{BINDINGS, look, sounds};
 
 fn main() -> ExitCode {
     oxel_app::run::<oxel_demo::Demo>(&oxel_app::Client::<Act> {
@@ -13,5 +13,6 @@ fn main() -> ExitCode {
         look: look(),
         bindings: BINDINGS,
         ui: Some(oxel_demo::ui::draw_ui),
+        sounds,
     })
 }

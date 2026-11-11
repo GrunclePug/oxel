@@ -1,0 +1,10 @@
+// A swing through the air: a band of noise swelling and falling away.
+Synth(
+    seconds: 0.32,
+    layers: [
+        Layer(source: Noise(seed: 21), envelope: Envelope(attack: 0.12, hold: 0.02, release: 0.17),
+              gain: 0.6, lowpass: Some(2600.0), highpass: Some(500.0)),
+        Layer(source: Noise(seed: 22), envelope: Envelope(attack: 0.1, hold: 0.0, release: 0.12),
+              gain: 0.2, lowpass: Some(6000.0), highpass: Some(3000.0)),
+    ],
+)

@@ -422,3 +422,41 @@ fn measuring_leaves_the_simulation_alone() {
         "{profile}"
     );
 }
+
+/// `--audio` mixes the scripted run into `audio.wav`: the same bits in two
+/// fresh processes, matching the mix `tests/sounds.rs` pins, and the run's
+/// dump is the same as without it.
+#[test]
+fn audio_is_the_same_every_run_and_leaves_the_dump_alone() {
+    let dirs: Vec<_> = (0..3)
+        .map(|_| tempfile::tempdir().expect("tempdir"))
+        .collect();
+    let common = ["--res", "96x54", "--dumps", "300"];
+    let mut with = common.to_vec();
+    with.push("--audio");
+    headless(&with, &script("sounds"), dirs[0].path());
+    headless(&with, &script("sounds"), dirs[1].path());
+    headless(&common, &script("sounds"), dirs[2].path());
+    let read = |dir: &Path, name: &str| std::fs::read(dir.join(name)).expect(name);
+    let wav = read(dirs[0].path(), "audio.wav");
+    assert!(wav == read(dirs[1].path(), "audio.wav"), "audio differs");
+    // 300 ticks of 800 stereo f32 frames after a 44-byte header (with
+    // the float format's fact chunk, 58).
+    let data = 300 * 800 * 2 * 4;
+    assert!(
+        wav.len() >= data + 44 && wav.len() <= data + 58,
+        "{}",
+        wav.len()
+    );
+    let run = String::from_utf8(read(dirs[0].path(), "run.txt")).expect("run.txt");
+    assert!(
+        run.contains("audio: 240000 frames, checksum 91ee0a851b9a9d80"),
+        "{run}"
+    );
+    assert!(!dirs[2].path().join("audio.wav").exists());
+    let dump = |dir: &Path| read(dir, "state-000300.ron");
+    assert!(
+        dump(dirs[0].path()) == dump(dirs[2].path()),
+        "--audio changed the run"
+    );
+}

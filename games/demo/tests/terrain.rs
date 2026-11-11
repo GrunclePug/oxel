@@ -1,0 +1,370 @@
+//! The terrain walk (docs/terrain.md): goldens of every shot, a crack check
+//! over the LOD borders from above, and (ignored, run by `make terrain-walk`)
+//! rotation crawl and frame times.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use oxel_core::CameraState;
+use oxel_core::glam::DVec3;
+use oxel_demo::walk::{self, Shot, Spots, View};
+use oxel_render::{
+    AdapterChoice, CrawlCount, CrawlFrame, Gpu, Image, RenderConfig, Renderer, Tolerance,
+    check_golden, crawl,
+};
+use oxel_terrain::World;
+
+/// Headless view distance: the whole island (4 km across) from anywhere on
+/// it; the sea apron reaches beyond.
+const HEADLESS_VIEW: f64 = 6000.0;
+/// Full view distance, for frame times on a real GPU.
+const FULL_VIEW: f64 = 12_000.0;
+
+fn island() -> &'static Arc<World> {
+    static W: OnceLock<Arc<World>> = OnceLock::new();
+    W.get_or_init(|| walk::world(oxel_terrain::default_threads()))
+}
+
+fn golden_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden")
+}
+
+fn config(profile: bool) -> RenderConfig {
+    RenderConfig {
+        width: 384,
+        height: 216,
+        profile,
+        look: walk::look(),
+        ..RenderConfig::default()
+    }
+}
+
+fn renderer(gpu: &Gpu, view: f64, profile: bool) -> Renderer {
+    let assets = oxel_demo::assets::asset_set();
+    let mut r = Renderer::new(gpu, config(profile), &assets).expect("renderer");
+    r.set_terrain(gpu, Some(walk::terrain(island(), view)))
+        .expect("the terrain materials are map sets");
+    r
+}
+
+/// Pixels the world pass left empty: no surface wrote a distance there.
+fn holes(dist: &[f32]) -> usize {
+    dist.iter().filter(|&&d| d <= 0.0).count()
+}
+
+#[test]
+fn walk_shots_match_goldens() {
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let assets = oxel_demo::assets::asset_set();
+    let spots = Spots::find(island());
+    let mut failures = Vec::new();
+    for shot in walk::shots(&spots) {
+        let mut r = renderer(&gpu, HEADLESS_VIEW, false);
+        let snap = walk::snapshot(&assets, island(), &shot);
+        let info = r.render(&gpu, &snap, &snap, 1.0);
+        assert!(
+            info.terrain_patches.1 > 0,
+            "{}: no terrain drawn",
+            shot.name
+        );
+        let image = r.capture(&gpu).expect("capture");
+        let golden = golden_dir().join(format!("terrain-{}.png", shot.name));
+        if let Err(e) = check_golden(&golden, &image, Tolerance::default()) {
+            failures.push(e);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Terrain casts into the sun cascades relative to each cascade's centre,
+/// never the eye: a cascade drawn with the eye at one place and kept while
+/// the eye moves gives the same frame as one drawn fresh at the new place,
+/// bit for bit, as a loaded run needs (SPEC 7.5, WP-0038). The cliff shot,
+/// whose terrain shadows fall in the far cascade; placing the casters
+/// relative to the eye makes this fail.
+#[test]
+fn cached_terrain_cascades_do_not_depend_on_the_eye() {
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let assets = oxel_demo::assets::asset_set();
+    let spots = Spots::find(island());
+    let shot = walk::shots(&spots)
+        .into_iter()
+        .find(|s| s.name == "cliff")
+        .expect("a cliff shot");
+    let before = walk::snapshot(&assets, island(), &shot);
+    // A move well across the near cascades' texels but inside one of the
+    // far cascade's (1.17 m), which is then kept: the first of a fixed set
+    // of directions that keeps it.
+    let mut kept_frame = None;
+    let moves = [
+        (0.45, 0.0),
+        (-0.45, 0.0),
+        (0.0, 0.45),
+        (0.0, -0.45),
+        (0.32, 0.32),
+        (-0.32, 0.32),
+        (0.32, -0.32),
+        (-0.32, -0.32),
+    ];
+    for (dx, dz) in moves {
+        let mut after = before.clone();
+        after.camera.pos += DVec3::new(dx, 0.0, dz);
+        let mut kept = renderer(&gpu, HEADLESS_VIEW, false);
+        kept.render(&gpu, &before, &before, 1.0);
+        let info = kept.render(&gpu, &after, &after, 1.0);
+        if info.cascade_redraws < 4 {
+            kept_frame = Some((after, kept.capture(&gpu).expect("capture")));
+            break;
+        }
+    }
+    let (after, kept_image) = kept_frame.expect("some move keeps the far cascade");
+
+    let mut fresh = renderer(&gpu, HEADLESS_VIEW, false);
+    let info = fresh.render(&gpu, &after, &after, 1.0);
+    assert!(info.terrain_patches.1 > 0, "no terrain drawn");
+    let fresh_image = fresh.capture(&gpu).expect("capture");
+    let differ = kept_image
+        .rgba
+        .chunks(4)
+        .zip(fresh_image.rgba.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(differ, 0, "pixels differ between kept and fresh cascades");
+}
+
+/// Looking straight down from 250 m, every LOD ring from the finest out is
+/// on screen; a crack between levels would leave a pixel no surface drew.
+#[test]
+fn lod_borders_have_no_cracks_from_above() {
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let assets = oxel_demo::assets::asset_set();
+    let spots = Spots::find(island());
+    for (name, at) in [("valley", spots.valley), ("ridge", spots.ridge)] {
+        let ground = walk::ground(island(), at[0], at[1]);
+        let mut snap = walk::snapshot(
+            &assets,
+            island(),
+            &Shot {
+                name: "above",
+                hour: walk::MORNING,
+                view: View::First { at, toward: at },
+            },
+        );
+        snap.instances.clear();
+        snap.camera = CameraState {
+            pos: DVec3::new(at[0], ground + 250.0, at[1]),
+            yaw: 0.3,
+            pitch: -89f64.to_radians(),
+            ..Default::default()
+        };
+        // The detector sees the empty frame's holes, so it can fail.
+        let mut empty = Renderer::new(&gpu, config(false), &assets).expect("renderer");
+        empty.render(&gpu, &snap, &snap, 1.0);
+        let (dist, _) = empty.capture_debug(&gpu).expect("capture");
+        assert_eq!(holes(&dist), dist.len(), "no terrain, nothing drawn");
+
+        let mut r = renderer(&gpu, HEADLESS_VIEW, false);
+        let info = r.render(&gpu, &snap, &snap, 1.0);
+        let (dist, _) = r.capture_debug(&gpu).expect("capture");
+        assert_eq!(holes(&dist), 0, "{name}: cracks over the LOD borders");
+        assert!(
+            info.terrain_patches.1 >= 8,
+            "{name}: {:?}",
+            info.terrain_patches
+        );
+    }
+}
+
+/// Crawl on slow and medium turns at the valley and on the ridge, and
+/// frame times, into `target/terrain-walk/report.txt`, with every shot.
+#[test]
+#[ignore = "minutes on lavapipe: run by make terrain-walk"]
+fn walk_report() {
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/terrain-walk");
+    std::fs::create_dir_all(&out).expect("out dir");
+    let assets = oxel_demo::assets::asset_set();
+    let spots = Spots::find(island());
+    let mut report = String::new();
+    writeln!(report, "spots: {spots:?}").expect("write");
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    for shot in walk::shots(&spots) {
+        let mut r = renderer(&gpu, HEADLESS_VIEW, false);
+        let snap = walk::snapshot(&assets, island(), &shot);
+        r.render(&gpu, &snap, &snap, 1.0);
+        let image = r.capture(&gpu).expect("capture");
+        image
+            .write_png(&out.join(format!("{}.png", shot.name)))
+            .expect("write");
+    }
+    for (name, at) in [("valley", spots.valley), ("ridge", spots.ridge)] {
+        let mut all = CrawlCount::default();
+        let mut all_bands = [CrawlCount::default(); 2];
+        for (turn, frames, speed) in [("yaw-slow", 600u32, 0.05), ("yaw-medium", 300, 0.4)] {
+            let t = turn_crawl(&gpu, &assets, at, frames, speed);
+            let c = t.total;
+            all.add(c);
+            for (a, b) in all_bands.iter_mut().zip(t.bands) {
+                a.add(b);
+            }
+            writeln!(
+                report,
+                "crawl {name} {turn}: crawl {:.3}% shimmer {:.3}% ({} of {} pixels), rebases {}, crawling frames without a rebase {}",
+                c.crawl_pct(),
+                c.shimmer_pct(),
+                c.crawl,
+                c.considered,
+                t.rebases,
+                t.crawling
+            )
+            .expect("write");
+        }
+        writeln!(
+            report,
+            "crawl {name} both turns: crawl {:.3}% shimmer {:.3}%",
+            all.crawl_pct(),
+            all.shimmer_pct()
+        )
+        .expect("write");
+        for (b, (lo, hi)) in all_bands.iter().zip(BANDS) {
+            writeln!(
+                report,
+                "crawl {name} both turns, {lo} to {hi} m: crawl {:.3}% shimmer {:.3}% of {} pixels ({} crawl, {} shimmer)",
+                b.crawl_pct(),
+                b.shimmer_pct(),
+                b.considered,
+                b.crawl,
+                b.shimmer
+            )
+            .expect("write");
+        }
+    }
+    let adapters = [
+        (AdapterChoice::Software, HEADLESS_VIEW),
+        (AdapterChoice::Auto, FULL_VIEW),
+    ];
+    for (choice, view) in adapters {
+        let Ok(gpu) = Gpu::new(&choice) else {
+            writeln!(report, "times {choice:?}: no adapter").expect("write");
+            continue;
+        };
+        let name = gpu.adapter.get_info().name;
+        let line = times(&gpu, &assets, &spots, view);
+        writeln!(report, "times {name}, view {view} m: {line}").expect("write");
+    }
+    std::fs::write(out.join("report.txt"), &report).expect("write report");
+    print!("{report}");
+}
+
+/// A turn on the spot at `at` (first person, morning).
+fn turn_crawl(
+    gpu: &Gpu,
+    assets: &oxel_asset::AssetSet,
+    at: [f64; 2],
+    frames: u32,
+    speed: f64,
+) -> Turn {
+    let mut r = renderer(gpu, HEADLESS_VIEW, false);
+    let base = walk::snapshot(
+        assets,
+        island(),
+        &Shot {
+            name: "turn",
+            hour: walk::MORNING,
+            view: View::First { at, toward: at },
+        },
+    );
+    let mut prev: Option<CrawlFrame> = None;
+    let mut total = CrawlCount::default();
+    let mut bands = [CrawlCount::default(); 2];
+    let (mut rebases, mut crawling) = (0, 0);
+    for i in 0..frames {
+        let mut snap = base.clone();
+        snap.camera.yaw = (-10.0 + speed * f64::from(i)).to_radians();
+        snap.camera.pitch = -4f64.to_radians();
+        let info = r.render(gpu, &snap, &snap, 1.0);
+        let color = r.capture_prefog(gpu).expect("capture");
+        let (dist, mask) = r.capture_debug(gpu).expect("capture");
+        let frame = CrawlFrame {
+            projection: info.projection,
+            color,
+            dist,
+            mask,
+            display: None,
+        };
+        if let Some(p) = &prev {
+            let c = crawl(p, &frame);
+            total.add(c);
+            // The same frame pair with only one band's pixels considered
+            // (crawl skips pixels with no distance).
+            for (band, (lo, hi)) in bands.iter_mut().zip(BANDS) {
+                let mut f = frame.clone();
+                for d in &mut f.dist {
+                    if *d < lo || *d >= hi {
+                        *d = 0.0;
+                    }
+                }
+                band.add(crawl(p, &f));
+            }
+            if info.rebased {
+                rebases += 1;
+            } else if c.crawl > 0 {
+                crawling += 1;
+            }
+        }
+        prev = Some(frame);
+    }
+    Turn {
+        total,
+        bands,
+        rebases,
+        crawling,
+    }
+}
+
+/// Distance bands (m) the crawl is split by: near ground and far land.
+const BANDS: [(f32, f32); 2] = [(0.0, 1000.0), (1000.0, f32::INFINITY)];
+
+/// A turn's crawl: overall, per [`BANDS`] band, re-anchors, and frames
+/// that crawled without one.
+struct Turn {
+    total: CrawlCount,
+    bands: [CrawlCount; 2],
+    rebases: u32,
+    crawling: u32,
+}
+
+/// Median and worst GPU milliseconds per frame over 20 frames of every
+/// shot, after a first frame that builds the patches (its CPU time, the
+/// patch builds included, is reported apart).
+fn times(gpu: &Gpu, assets: &oxel_asset::AssetSet, spots: &Spots, view: f64) -> String {
+    let mut all = Vec::new();
+    let mut cpu = Vec::new();
+    let mut first = Vec::new();
+    for shot in walk::shots(spots) {
+        let mut r = renderer(gpu, view, true);
+        let snap = walk::snapshot(assets, island(), &shot);
+        let info = r.render(gpu, &snap, &snap, 1.0);
+        first.push((info.cpu.prepare + info.cpu.encode).as_secs_f64() * 1000.0);
+        for _ in 0..20 {
+            let info = r.render(gpu, &snap, &snap, 1.0);
+            let _: Image = r.capture(gpu).expect("capture");
+            let Some(t) = info.gpu else {
+                return "no timestamp queries on this adapter".into();
+            };
+            all.push((t.shadows + t.world + t.composite).as_secs_f64() * 1000.0);
+            cpu.push((info.cpu.prepare + info.cpu.encode).as_secs_f64() * 1000.0);
+        }
+    }
+    all.sort_by(f64::total_cmp);
+    cpu.sort_by(f64::total_cmp);
+    first.sort_by(f64::total_cmp);
+    format!(
+        "gpu median {:.2} ms, worst {:.2} ms; cpu prepare+encode median {:.2} ms; first frame (all patches built) cpu median {:.1} ms, worst {:.1} ms",
+        all[all.len() / 2],
+        all[all.len() - 1],
+        cpu[cpu.len() / 2],
+        first[first.len() / 2],
+        first[first.len() - 1]
+    )
+}

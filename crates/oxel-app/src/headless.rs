@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::Context;
+use oxel_audio::MemoryOutput;
 use oxel_core::{
     EntityKey, Game, InputFrame, InputScript, InstanceFlags, PointLight, SimRunner, Snapshot, save,
 };
@@ -17,6 +18,7 @@ use oxel_render::{
 use crate::Client;
 use crate::cli::HeadlessArgs;
 use crate::profile::Profile;
+use crate::sound::Sounder;
 use crate::ui::{UiContext, UiState};
 
 pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> anyhow::Result<()> {
@@ -100,6 +102,12 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
     if let Some(d) = args.display {
         profile.offscreen_display(d.to_string());
     }
+    let mut sounder = if args.audio {
+        let bank = (client.sounds)().context("build the sound bank")?;
+        Some(Sounder::new(bank, MemoryOutput::default()))
+    } else {
+        None
+    };
     let mut crawler = args.crawl.then(Crawler::default);
     let idle = InputFrame::default();
     // One UI context for the run, so state the game keeps in it lasts.
@@ -115,6 +123,10 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
                 .with_context(|| format!("tick {}", t - 1))?;
             ticked = now() - start;
             profile.tick(ticked);
+            // One tick of frames per tick stepped, read from the snapshot.
+            if let Some(s) = &mut sounder {
+                s.tick(runner.curr());
+            }
         }
         // Every tick is rendered, so render-side state evolves as it would in
         // play. The start tick has nothing to interpolate from, so it renders once.
@@ -191,6 +203,19 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
     }
     if let Some(c) = &crawler {
         write(&args.out.join("crawl.txt"), &c.report(&gpu.describe()))?;
+    }
+    if let Some(s) = sounder {
+        let samples = s.into_output().samples;
+        let path = args.out.join("audio.wav");
+        oxel_audio::wav::write(&path, &samples)
+            .with_context(|| format!("write {}", path.display()))?;
+        let _ = writeln!(
+            info,
+            "audio: {} frames, checksum {:016x}",
+            samples.len() / oxel_audio::CHANNELS,
+            oxel_audio::checksum(&samples)
+        );
+        write(&args.out.join("run.txt"), &info)?;
     }
     if args.profile {
         let header = format!(

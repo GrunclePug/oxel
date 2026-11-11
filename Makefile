@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour profile look look-maps look-bake terrain-maps proto-body bodies preview fmt fmt-check lint ci clean install uninstall
+.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour terrain-walk profile look look-maps look-bake terrain-maps terrain-materials proto-body bodies preview fmt fmt-check lint ci clean install uninstall
 
 all: build
 
@@ -44,6 +44,10 @@ golden-ci:
 crawl: sweep
 	$(CARGO) run --release -p oxel-tool -- crawl --variants raw,surface,anchored-3 --out target/crawl
 
+# Terrain walk shots, rotation crawl and frame times into target/terrain-walk/report.txt.
+terrain-walk: sweep
+	$(CARGO) test --release -p oxel-demo --test terrain walk_report -- --ignored --nocapture
+
 # Pixel crawl along the demo's tour, anchored and naive, on lavapipe.
 crawl-tour: sweep
 	$(CARGO) build --release -p $(APP)
@@ -73,6 +77,10 @@ look: sweep
 look-maps: sweep
 	$(CARGO) run --release -p oxel-tool -- look-maps --src target/look-src --out prototypes/look/materials/scanned
 	$(CARGO) run --release -p oxel-tool -- look-maps --src target/look-src --out games/demo/assets/material
+
+# The terrain's map sets from the sources tools/terrain/fetch_terrain.py fetched.
+terrain-materials: sweep
+	$(CARGO) run --release -p oxel-tool -- terrain-materials --src target/terrain-src --out games/demo/assets/material
 
 # Bake the procedural material set with Blender; deterministic, so a rerun leaves the files unchanged.
 look-bake:

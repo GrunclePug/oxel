@@ -92,6 +92,42 @@ The collider is the samples triangulated, and the generator's `height_at` is bil
 
 The streaming test (`crates/oxel-physics/tests/terrain.rs`) walks a 4-minute route on the trek world over 9 chunk boundaries on slopes of up to 0.79, into the valley lake to swim and back out. It replays to identical dumps whether chunks load at once or 0 to 4 ms late with render-side wants mixed in, and on land the feet stay within 0.074 m of resting on the collider. The same walk at 12 km from the origin moves exactly as one at the origin (0 m difference; 2.5e-5 m without the floating origin).
 
+## Rendering
+
+`oxel-render` draws a world given as a `TerrainField` (`oxel_app::WorldField` for a `World`), as SPEC 7.11 sets out. In short:
+
+* **Levels.** A quadtree of 32 x 32-quad patches from 32 m (1 m samples) to 4096 m nodes, chosen by 2D distance from the eye (2.5 node sizes per level), morphing heights, normals, weights and macro variation toward the next level by distance, with skirts as a backstop. The patches are built on the render thread when first needed (on all cores) and kept for a minute after last use. Beyond the world a sea apron runs 1000 km out.
+* **Materials.** Ten CC0 scans, fetched by `tools/terrain/fetch_terrain.py` into `target/terrain-src` with their URLs, licences and SHA-256 in `games/demo/assets/material/SOURCES-terrain.txt`, repacked by `make terrain-materials` (`oxel terrain-materials`) into `terrain_<surface>` map sets, each with its displacement, stretched over its 1st to 99th percentiles, as the surface map's alpha. `WorldField` maps the generator's surfaces to them (river bed and road verge to dirt, road bed to road).
+* **Height blending.** The three heaviest weights show; each adds its map's height to its weight and shows within 0.2 of the highest, so pebbles and stones of scree and rock poke through grass and dirt instead of cross-fading.
+* **Triplanar and texel snapping.** The axis the geometric normal faces most picks the texel grid: its texel at a whole mip level (from the eye and the surface with the quarter-level bias, as SPEC 7.6 step 1, never from screen derivatives) is the one the pixel snaps to, and position, normal, weights and macro variation are carried to that texel's centre. The second projection (only where its sharpened, eighth-power weight passes 3%) is sampled at that same centre at its own whole level, so a texel stays one colour even on a cliff where the two blend. The far maps (16 times wider, faded in from 30 to 150 m by the snapped point's distance) use level `L - 4`, whose texels cover exactly the near map's texel at `L`.
+* **Water** is still and opaque: sky reflection by Fresnel, the sun's glint, colour by depth. **Shadows:** patches cast into the sun's cascades at levels 0, 0, 1 and 2, within the cascades' 400 m up-light reach, so a ridge 400 m above a valley floor shades it at dusk only within that reach.
+
+### The terrain walk
+
+`games/demo/src/walk.rs` generates `crates/oxel-terrain/recipes/small.ron` (a 4 km island) and picks its spots by rule: a beach (-1136, -1392) at 2.3 m, a river valley (-48, -176) at 92 m, the highest ridge outside the volcano (-752, -720) at 887 m, the steepest slope (-1232, -848), and the place where scree, grass and rock are most evenly mixed (1480, 72). The walk's look scales aerial perspective to 2.5 (the demo's 12 buries the island's far side in white). `games/demo/tests/terrain.rs` renders nine goldens (`terrain-*.png`) at a 6000 m view distance and checks that, looking straight down from 250 m over the valley and the ridge, every pixel holds terrain (no cracks between levels). `make terrain-walk` writes the shots, rotation crawl and frame times to `target/terrain-walk/report.txt`. Measured 2026-11-10:
+
+| Measure | Value |
+|---------|-------|
+| Valley, yaw 0.05°/frame (600 frames) | crawl 0.291%, shimmer 0.055%, 7 re-anchors |
+| Valley, yaw 0.4°/frame (300 frames) | crawl 2.417%, shimmer 0.426%, 30 re-anchors |
+| Ridge, yaw 0.05°/frame | crawl 0.483%, shimmer 0.333%, 7 re-anchors |
+| Ridge, yaw 0.4°/frame | crawl 3.593%, shimmer 2.157%, 30 re-anchors |
+| Both turns overall | valley crawl 0.949%, shimmer 0.170%; ridge crawl 1.507%, shimmer 0.933% |
+| Valley, both turns, ground under 1 km (71.9 M pixels) | crawl 0.941%, shimmer 0.161% |
+| Valley, both turns, ground beyond 1 km (0.11 M pixels) | crawl 6.027%, shimmer 5.885% |
+| Ridge, both turns, ground under 1 km (10.7 M pixels) | crawl 1.334%, shimmer 0.145% |
+| Ridge, both turns, ground beyond 1 km (30.8 M pixels) | crawl 1.567%, shimmer 1.207% |
+| Frames that crawled without a re-anchor | 0 |
+| lavapipe, 6000 m view, 9 shots x 20 frames | GPU median 34.37 ms, worst 50.99 ms; CPU prepare and encode 3.24 ms (machine busy with other builds; on a quiet machine before the mip change: median 27.63 ms, worst 34.80 ms, CPU 2.67 ms) |
+| RTX 4080, 12 000 m view | GPU median 1.09 ms, worst 1.67 ms; CPU 3.11 ms |
+| First frame of a shot, every view and cascade patch built (CPU, 16 cores) | median 94.0 ms, worst 152.7 ms (lavapipe run), 86.0 ms median (RTX run), both under load; 64 to 81 ms on a quiet machine |
+
+The lavapipe and CPU figures depend on what else the machine is running. Lavapipe renders on the same cores, so a parallel build slows it by a quarter or more: one earlier commit measured a median of 28 ms on a quiet machine and 36 ms under load. At the 6000 m headless view distance the median stays within the 40 ms budget; under load, worst frames go over it. The crawl figures are exact and repeat run to run.
+
+Against SPEC 8.6: no frame crawls between re-anchors (target 0, met). Overall crawl meets the 1.6% bound at the valley (0.95%) and at the ridge (1.51%). Shimmer misses the 0.16% bound narrowly at the valley (0.170%) and clearly at the ridge (0.933%). All of it comes at re-anchors, where the canvas is rasterized afresh. Split by distance (the current frame's pixels under and beyond 1 km), ground under 1 km shimmers 0.161% at the valley and 0.145% at the ridge, at the bound. Far land at the ridge shimmers 1.207% and makes up three quarters of the frame, so the ridge misses because of far land. Taking the mip level from the eye and the surface with the quarter-level bias (SPEC 7.6 step 1) brought near-ground shimmer down from 0.45 to 0.6% to the bound. The remaining cause is distant ground at grazing angles (the turns look 4° down) under high-contrast scanned albedo: there a canvas pixel spans several texels along the view, and a fresh rasterization lands on another. The levers are a coarser bias for distant terrain, or the hysteresis SPEC 8.6 names for translation.
+
+The first frame at a new place builds every patch on the render thread: 64 to 81 ms on a quiet machine, up to about 150 ms under load. Later frames build only the few patches the eye moves onto. A teleport therefore hitches by about that much; moving the builds to a loader thread is the fix if a game needs it.
+
 ## Maps
 
 `cargo run --release -p oxel-terrain --example maps -- [recipe] [out dir] [--fresh] [--edit 'old|new']` writes, for the isle by default into `docs/terrain/`:

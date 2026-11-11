@@ -45,7 +45,7 @@ struct Light {
 // Matches `GpuFrame` in renderer.rs.
 struct Frame {
     clip_from_rel: mat4x4<f32>,
-    // x: texel snapping on, y: mips on, z: unused, w: light count.
+    // x: texel snapping on, y: mips on, z: parallax on, w: light count.
     settings: vec4<u32>,
     faces: array<mat4x4<f32>, 6>,
     lights: array<Light, 8>,
@@ -91,6 +91,24 @@ struct InstanceData {
 @group(0) @binding(8) var<uniform> shade: Shade;
 @group(0) @binding(9) var sky_view: texture_2d<f32>;
 @group(0) @binding(10) var sun_maps: texture_2d_array<f32>;
+// Per map-set layer: its height map, and its depth in metres (0: none).
+@group(0) @binding(11) var height_maps: texture_2d_array<f32>;
+@group(0) @binding(12) var<storage, read> depths: array<f32>;
+
+// The height (1 at the surface) of the texel at mip `lod` holding `uv`
+// (mip-0 texels), for pom.wgsl.
+fn pom_height(uv: vec2<f32>, layer: u32, lod: u32) -> f32 {
+    return textureSampleLevel(height_maps, point_repeat, uv / MATERIAL_SIZE, layer, f32(lod)).r;
+}
+
+// Parallax fades out where the depth spans less than about a pixel, from
+// POM_FADE_START canvas pixels to POM_FADE_START + POM_FADE_RANGE, so far
+// walls don't alias.
+const POM_FADE_START: f32 = 0.25;
+const POM_FADE_RANGE: f32 = 0.75;
+// The steepest view the march takes, as a cosine to the surface: below it
+// the offset stops growing.
+const POM_MIN_COS: f32 = 0.2;
 
 // Match VIEW_W and VIEW_H in sky.rs, and SUN_SIZE and CASCADES in sun.rs.
 const SKY_W: i32 = 64;
@@ -432,6 +450,15 @@ fn view_footprint(p: vec3<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f32>, focal:
     return max(length(duv_m) * across / nv, length(duv_w) * across);
 }
 
+// The self-shadow of a parallax surface toward a light in direction `ld`
+// whose angular radius has tangent `tan_size`: pom_shadow from the texel
+// (centre `uv`, depth fraction `s`) the view march found, `depth` metres deep.
+fn pom_light(ld: vec3<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f32>, uv: vec2<f32>, s: f32, depth: f32, tan_size: f32, layer: u32, lod: u32) -> f32 {
+    let nl = max(dot(ld, n), 0.05);
+    let offs = pom_texels(ld - n * dot(ld, n), t, b) * depth / nl;
+    return pom_shadow(uv, s, offs, nl / max(tan_size, 1e-4), layer, lod);
+}
+
 struct FragmentOut {
     // rgb: direct light and emission.
     @location(0) lit: vec4<f32>,
@@ -454,6 +481,13 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     var metallic = f32(in.surface >> METALLIC_SHIFT) / 255.0;
     var map_ao = 1.0;
     var p = in.rel_pos;
+    // Parallax: the material's depth (faded; 0 for none), and the centre
+    // and depth fraction of the texel the march found, for the self-shadow
+    // march toward each light.
+    var pom_depth = 0.0;
+    var pom_s = 0.0;
+    var pom_lod = 0u;
+    var pom_uv = vec2<f32>(0.0);
     if in.layer != NO_TEXTURE {
         let pbr = (in.surface & SURFACE_PBR) != 0u;
         var lod = 0u;
@@ -465,10 +499,31 @@ fn fs_main(in: VertexOut) -> FragmentOut {
             let max_lod = select(MAX_LOD, MATERIAL_MAX_LOD, pbr);
             lod = min(u32(max(floor(log2(max(rho, 1e-6)) + MIP_BIAS + 0.5), 0.0)), max_lod);
         }
+        // The texel this pixel shows: where the view ray meets the height
+        // field, marched at the same mip as the shading, or the surface's
+        // own texel without one.
+        var uv_seen = in.uv;
+        if pbr && frame.settings.z != 0u {
+            let dist = length(in.rel_pos);
+            let px = depths[in.layer] * frame.sun_params.y / max(dist, 1e-3);
+            let depth = depths[in.layer] * clamp((px - POM_FADE_START) / POM_FADE_RANGE, 0.0, 1.0);
+            let d = in.rel_pos / max(dist, 1e-6);
+            let cos_v = -dot(d, geo_n);
+            if depth > 0.0 && cos_v > 0.0 {
+                let offs = pom_texels(d - geo_n * dot(d, geo_n), in.tangent, in.bitangent)
+                    * depth / max(cos_v, POM_MIN_COS);
+                let hit = pom_march(in.uv, offs, in.layer, lod);
+                uv_seen = hit.xy;
+                pom_depth = depth;
+                pom_s = hit.z;
+                pom_lod = lod;
+            }
+        }
         // The centre of the texel (at that mip) this pixel shows.
         let cell = f32(1u << lod);
-        let texel_cell = floor(in.uv / cell);
+        let texel_cell = floor(uv_seen / cell);
         let center = (texel_cell + 0.5) * cell;
+        pom_uv = center;
         let threshold = bayer(vec2<i32>(texel_cell));
         if pbr {
             let uv = center / MATERIAL_SIZE;
@@ -550,6 +605,10 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         var vis = 1.0;
         if l.color.w >= 0.0 {
             vis = soft_shadow(u32(l.color.w), l.pos_radius.xyz, p, geo_n);
+            if pom_depth > 0.0 && vis > 0.0 {
+                let tan_size = shade.params.z / max(dist, 0.05);
+                vis *= pom_light(ld, geo_n, in.tangent, in.bitangent, pom_uv, pom_s, pom_depth, tan_size, in.layer, pom_lod);
+            }
         }
         if vis <= 0.0 {
             continue;
@@ -571,6 +630,9 @@ fn fs_main(in: VertexOut) -> FragmentOut {
             var vis = 1.0;
             if frame.sun_color.w > 0.0 {
                 vis = sun_shadow(p, geo_n);
+                if pom_depth > 0.0 && vis > 0.0 {
+                    vis *= pom_light(ld, geo_n, in.tangent, in.bitangent, pom_uv, pom_s, pom_depth, frame.sun_params.x, in.layer, pom_lod);
+                }
             }
             if vis > 0.0 {
                 let h = normalize(ld + v);

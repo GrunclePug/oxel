@@ -320,6 +320,34 @@ The tour is mostly walking. Its one first-person turn (frames 231 to 349, `oxel 
 
 `crates/oxel-tool/tests/crawl.rs` now holds the hall's rotation paths to SPEC's 1.6% and 0.16%, the gallery's turns to the same, the yard's to the outdoor row (1.6% and 0.25%), and translation and orbit to their start-of-WP numbers (12.32 / 2.50 and 9.27 / 1.65, 1% slack) as well as to surface-stable shading. Its shimmer ceilings drop to 1.35% (translation) and 0.63% (orbit), the new numbers plus 15 to 20%. The gallery holds 0.105% against 0.16%, and the yard 0.174% against 0.25%: about 35% headroom each for a different lavapipe on CI.
 
+## Parallax occlusion (WP-0023)
+
+The demo's stone, cobble and oak surfaces now march their height map (SPEC 7.6 step 2). The march picks which texel a pixel sees and that texel's uv is snapped to its centre afterwards, so a texel is still one colour inside itself. A texel's offset depends on the eye's direction to the surface, not on the canvas, so re-anchoring leaves it alone. Moving the eye shifts it, which is real geometric motion, like a box edge. Each pair below is without parallax, then with it, on lavapipe.
+
+**Rotation (SPEC 8.6),** both turns at `yaw-slow` and `yaw-medium`, crawl % / shimmer % (`oxel sky --scene <scene> --crawl --variants anchored-3,raw`, with and without `--no-parallax`):
+
+| Scene | raw | anchored-3 without | anchored-3 with |
+|---|---|---|---|
+| gallery | 94.96 / 94.22 | 1.079 / 0.105 | **1.106 / 0.131** |
+| yard | 93.61 / 92.94 | 0.945 / 0.174 | **0.943 / 0.182** |
+
+Per turn, with parallax: gallery `yaw-slow` 0.375 / 0.047 and `yaw-medium` 2.583 / 0.302; yard 0.350 / 0.078 and 2.162 / 0.396. In the look chamber with the demo's map sets (`oxel look --parallax --crawl`): `yaw-slow` 0.342 / 0.033 without, 0.349 / 0.040 with; `yaw-medium` 2.525 / 0.163 without, 2.553 / 0.221 with. No frame crawls without a re-anchor, with or without parallax. The gallery stays inside the indoor targets (1.6% / 0.16%), at 1.2% of raw and 0.14% of raw. The yard stays inside the outdoor row (0.25%). **Met.** Parallax adds about 0.03 points of shimmer: the march takes a few more texels across a re-anchor where a stone's edge hides a gap.
+
+**The hall** (`make crawl`) uses text textures without height maps, and every path is unchanged to the pixel: rotation 1.227 / 0.071, translation 10.20 / 1.14, orbit 7.63 / 0.546.
+
+**Translation** in the look chamber (`oxel look --parallax --crawl`), anchored-3:
+
+| Walk | Without | With |
+|---|---|---|
+| strafe along the torch's wall, 1.2 m from it, 1 m/s (240 frames) | 35.61 / 10.54 | 35.87 / 10.58 |
+| forward down the room, 2 m/s (180 frames) | 27.20 / 3.35 | 27.74 / 4.03 |
+
+The strafe faces the wall: every texel slides on screen as the wall does, and parallax barely adds to it. Walking forward shows the floor and the side walls at grazing angles, where the march's offsets change the most as the eye moves. That is where parallax adds 0.7 points of shimmer. This is the motion parallax is there to give. As SPEC 8.3 says, translation isn't stabilized.
+
+**The tour** (`make crawl-tour`, parallax on): anchored 23.06 / 4.94 against 22.57 / 4.43 before, and naive 27.09 / 5.59 against 26.52 / 4.92. It is mostly walking past the gallery's stone and the hall's oak floor.
+
+`crates/oxel-tool/tests/crawl.rs` holds the gallery's and the yard's turns to their targets with parallax on, and passes.
+
 ## Decisions
 
 Approved on 2026-11-07 and recorded in SPEC 8.3, 8.6 and 15:

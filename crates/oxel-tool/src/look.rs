@@ -23,7 +23,7 @@ use oxel_core::{
     PointLight, Skinned, Snapshot, Tick,
 };
 use oxel_render::{
-    AdapterChoice, CrawlCount, CrawlFrame, Gpu, Image, Look, RenderConfig, Renderer, crawl,
+    AdapterChoice, CrawlCount, CrawlFrame, Gpu, Image, Look, RenderConfig, Renderer, Shading, crawl,
 };
 
 /// The canvas size the look is drawn at: a whole 5x of 1920x1080.
@@ -73,6 +73,12 @@ pub struct LookArgs {
     /// `<out>/reference.png` (local only).
     #[arg(long)]
     pub reference: Option<PathBuf>,
+    /// Instead, render the chamber with the demo's map sets (with their
+    /// height maps) without and with parallax: the parallax views' sheets,
+    /// and with `--crawl` and `--times` the turns, two walks and frame
+    /// times both ways.
+    #[arg(long)]
+    pub parallax: bool,
 }
 
 /// Arguments of `oxel look-maps`.
@@ -93,6 +99,8 @@ pub enum Set {
     Scanned,
     /// Blender-procedural materials through the look path.
     Procedural,
+    /// The demo's own map sets, with their height maps (`--parallax`).
+    Demo,
 }
 
 impl Set {
@@ -104,6 +112,7 @@ impl Set {
         match self {
             Self::Scanned => "scanned",
             Self::Procedural => "procedural",
+            Self::Demo => "demo",
         }
     }
 }
@@ -254,6 +263,7 @@ pub fn chamber(set: Set, demo: &Path, materials: &Path) -> anyhow::Result<(Asset
     assets.maps.extend(match set {
         Set::Scanned => load_maps(&materials.join("scanned"))?,
         Set::Procedural => load_maps(&materials.join("procedural"))?,
+        Set::Demo => demo_maps(demo)?,
     });
 
     let surface = |m: u32| -> Surface {
@@ -477,6 +487,9 @@ pub fn config(profile: bool) -> RenderConfig {
 ///
 /// Returns GPU, asset and I/O errors.
 pub fn run(args: &LookArgs) -> anyhow::Result<()> {
+    if args.parallax {
+        return run_parallax(args);
+    }
     let gpu = Gpu::new(&args.adapter).context("open the GPU")?;
     let adapter = gpu.adapter.get_info().name;
     std::fs::create_dir_all(&args.out)?;
@@ -497,7 +510,9 @@ pub fn run(args: &LookArgs) -> anyhow::Result<()> {
         }
         if args.crawl {
             for (name, frames, speed) in TURNS {
-                let (count, rebases, crawling) = turn(&gpu, &assets, &base, frames, speed)?;
+                let path = |i| place(&base, turn_camera(i, speed), SHE);
+                let (count, rebases, crawling) =
+                    walk(&gpu, &assets, frames, Shading::default(), path)?;
                 writeln!(
                     report,
                     "crawl {} {name}: crawl {:.3}% shimmer {:.3}% ({} of {} pixels), rebases {rebases}, crawling frames without a rebase {crawling}",
@@ -510,7 +525,7 @@ pub fn run(args: &LookArgs) -> anyhow::Result<()> {
             }
         }
         if args.times {
-            let ms = times(&gpu, &assets, &base, &views)?;
+            let ms = times(&gpu, &assets, &base, &views, Shading::default())?;
             writeln!(report, "gpu {} {}", set.name(), ms)?;
         }
     }
@@ -535,21 +550,228 @@ pub fn run(args: &LookArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Renders a turn and sums its crawl (SPEC 8.4) on the canvas before fog:
-/// the count, the re-anchors, and the frames that crawled without one.
-fn turn(
+/// The parallax sheets' views: grazing along the torch's wall and the
+/// floor, the torch close up, the corridor in first person, and the
+/// room's wide and wall views.
+fn parallax_views() -> Vec<View> {
+    let all = views();
+    let wide = all[0];
+    let wall = all[1];
+    vec![
+        View {
+            name: "wall-graze",
+            camera: look_at(DVec3::new(-3.3, 1.5, 1.4), DVec3::new(-4.0, 1.7, -4.0)),
+            who: SHE,
+        },
+        View {
+            name: "floor-graze",
+            camera: look_at(DVec3::new(-1.6, 0.5, 1.6), DVec3::new(-1.0, 0.0, -3.0)),
+            who: SHE,
+        },
+        View {
+            name: "torch",
+            camera: look_at(DVec3::new(-3.0, 1.9, -1.9), DVec3::new(-4.0, 2.0, -3.1)),
+            who: SHE,
+        },
+        View {
+            name: "corridor",
+            camera: CameraState {
+                pos: DVec3::new(0.2, 1.62, -7.4),
+                yaw: 8f64.to_radians(),
+                pitch: -6f64.to_radians(),
+                ..Default::default()
+            },
+            who: Who::Eye,
+        },
+        wall,
+        wide,
+    ]
+}
+
+/// The camera at frame `i` of a path.
+type CameraPath = fn(u32) -> CameraState;
+
+/// The snapshot at frame `i` of a path.
+type SnapshotPath<'a> = Box<dyn Fn(u32) -> Snapshot + 'a>;
+
+/// The two walks the parallax crawl runs, at 60 frames a second: name,
+/// frames, and the camera at frame `i`. A strafe along the torch's wall
+/// 1.2 m from it at 1 m/s, facing it; and a walk down the room toward the
+/// doorway at 2 m/s.
+fn parallax_walks() -> [(&'static str, u32, CameraPath); 2] {
+    fn strafe(i: u32) -> CameraState {
+        CameraState {
+            pos: DVec3::new(-2.8, 1.6, 0.8 - f64::from(i) / 60.0),
+            yaw: 70f64.to_radians(),
+            ..Default::default()
+        }
+    }
+    fn forward(i: u32) -> CameraState {
+        CameraState {
+            pos: DVec3::new(0.0, 1.6, 1.4 - 2.0 * f64::from(i) / 60.0),
+            yaw: 10f64.to_radians(),
+            ..Default::default()
+        }
+    }
+    [("strafe", 240, strafe), ("forward", 180, forward)]
+}
+
+/// Runs `oxel look --parallax`: the chamber with the demo's map sets, each
+/// parallax view without and with parallax side by side
+/// (`<out>/parallax-<view>.png`, and in `--sheets`), and with `--crawl`
+/// and `--times` the turns, the walks and the frame times both ways.
+fn run_parallax(args: &LookArgs) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&args.adapter).context("open the GPU")?;
+    let adapter = gpu.adapter.get_info().name;
+    std::fs::create_dir_all(&args.out)?;
+    let (assets, base) = chamber(Set::Demo, &args.demo, &args.materials)?;
+    let mut report = format!("# oxel look --parallax on {adapter}, {WIDTH}x{HEIGHT}\n");
+    let ways = [
+        (
+            "without",
+            Shading {
+                parallax: false,
+                ..Shading::default()
+            },
+        ),
+        ("with", Shading::default()),
+    ];
+    for view in parallax_views() {
+        let mut shots = Vec::new();
+        for (way, shading) in ways {
+            let mut config = config(false);
+            config.shading = shading;
+            let mut renderer = Renderer::new(&gpu, config, &assets).context("create renderer")?;
+            let snap = place(&base, view.camera, view.who);
+            renderer.render(&gpu, &snap, &snap, 1.0);
+            let image = renderer.capture(&gpu)?;
+            image.write_png(&args.out.join(format!("{}-{way}.png", view.name)))?;
+            shots.push(image);
+        }
+        writeln!(
+            report,
+            "colours {}: without {}, with {}",
+            view.name,
+            distinct_colours(&shots[0]),
+            distinct_colours(&shots[1])
+        )?;
+        let sheet = row(&shots.iter().map(|i| i.upscale(2)).collect::<Vec<_>>());
+        let name = format!("parallax-{}.png", view.name);
+        sheet.write_png(&args.out.join(&name))?;
+        if let Some(dir) = &args.sheets {
+            sheet.write_png(&dir.join(&name))?;
+        }
+    }
+    if args.crawl {
+        for (way, shading) in ways {
+            let mut paths: Vec<(&str, u32, SnapshotPath<'_>)> = Vec::new();
+            for (name, frames, speed) in TURNS {
+                let base = &base;
+                paths.push((
+                    name,
+                    frames,
+                    Box::new(move |i| place(base, turn_camera(i, speed), SHE)),
+                ));
+            }
+            for (name, frames, camera) in parallax_walks() {
+                let base = &base;
+                paths.push((name, frames, Box::new(move |i| place(base, camera(i), SHE))));
+            }
+            for (name, frames, path) in paths {
+                let (count, rebases, crawling) = walk(&gpu, &assets, frames, shading, path)?;
+                writeln!(
+                    report,
+                    "crawl {way} {name}: crawl {:.3}% shimmer {:.3}% ({} of {} pixels), rebases {rebases}, crawling frames without a rebase {crawling}",
+                    count.crawl_pct(),
+                    count.shimmer_pct(),
+                    count.crawl,
+                    count.considered,
+                )?;
+            }
+        }
+    }
+    if args.times {
+        for (way, shading) in ways {
+            let ms = times(&gpu, &assets, &base, &parallax_views(), shading)?;
+            writeln!(report, "gpu {way} parallax: {ms}")?;
+        }
+    }
+    std::fs::write(args.out.join("report.txt"), &report)?;
+    print!("{report}");
+    Ok(())
+}
+
+/// The demo's own map sets for the chamber's stone, floor, wood and metal:
+/// its slate, tiles, oak and iron materials, height maps and depths
+/// included, built as the demo's build script builds them.
+///
+/// # Errors
+///
+/// Returns read and asset errors.
+fn demo_maps(demo: &Path) -> anyhow::Result<Vec<MaterialMaps>> {
+    const MATERIALS: [(&str, &str); 4] = [
+        ("slate", "stone"),
+        ("tiles", "floor"),
+        ("oak", "wood"),
+        ("iron", "metal"),
+    ];
+    let mut sources = Vec::new();
+    let mut binaries = Vec::new();
+    for (material, maps) in MATERIALS {
+        let file = format!("material/{material}.ron");
+        let path = demo.join(&file);
+        let text =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        sources.push((file, text));
+        for kind in ["base", "surface", "height"] {
+            let file = format!("material/{maps}.{kind}.png");
+            let path = demo.join(&file);
+            if path.exists() {
+                let bytes =
+                    std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+                binaries.push((file, bytes));
+            }
+        }
+    }
+    let text: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let bins: Vec<(&str, &[u8])> = binaries
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let set = AssetSet::build_with(&text, &bins).context("build the demo's materials")?;
+    MATERIALS
+        .iter()
+        .map(|(material, _)| {
+            set.maps
+                .iter()
+                .find(|m| m.name.trim_start_matches("material/") == *material)
+                .cloned()
+                .with_context(|| format!("no map set {material}"))
+        })
+        .collect()
+}
+
+/// Renders `frames` snapshots of `path` and sums their crawl (SPEC 8.4) on
+/// the canvas before fog: the count, the re-anchors, and the frames that
+/// crawled without one.
+fn walk(
     gpu: &Gpu,
     assets: &AssetSet,
-    base: &Snapshot,
     frames: u32,
-    speed: f64,
+    shading: Shading,
+    path: impl Fn(u32) -> Snapshot,
 ) -> anyhow::Result<(CrawlCount, u32, u32)> {
-    let mut renderer = Renderer::new(gpu, config(false), assets)?;
+    let mut config = config(false);
+    config.shading = shading;
+    let mut renderer = Renderer::new(gpu, config, assets)?;
     let mut prev: Option<CrawlFrame> = None;
     let mut total = CrawlCount::default();
     let (mut rebases, mut crawling) = (0, 0);
     for i in 0..frames {
-        let snap = place(base, turn_camera(i, speed), SHE);
+        let snap = path(i);
         let info = renderer.render(gpu, &snap, &snap, 1.0);
         let color = renderer.capture_prefog(gpu)?;
         let (dist, mask) = renderer.capture_debug(gpu)?;
@@ -576,11 +798,19 @@ fn turn(
 
 /// Median GPU milliseconds per frame (shadows, world, composite) over 30
 /// frames of each view after a warm-up frame.
-fn times(gpu: &Gpu, assets: &AssetSet, base: &Snapshot, views: &[View]) -> anyhow::Result<String> {
+fn times(
+    gpu: &Gpu,
+    assets: &AssetSet,
+    base: &Snapshot,
+    views: &[View],
+    shading: Shading,
+) -> anyhow::Result<String> {
     let mut all = Vec::new();
     let mut parts = [Vec::new(), Vec::new(), Vec::new()];
     for view in views {
-        let mut renderer = Renderer::new(gpu, config(true), assets)?;
+        let mut config = config(true);
+        config.shading = shading;
+        let mut renderer = Renderer::new(gpu, config, assets)?;
         let snap = place(base, view.camera, view.who);
         renderer.render(gpu, &snap, &snap, 1.0);
         for _ in 0..30 {
@@ -756,7 +986,7 @@ pub fn load_maps(dir: &Path) -> anyhow::Result<Vec<MaterialMaps>> {
 }
 
 /// Writes a material's maps in the committed layout [`load_maps`] reads.
-fn write_maps(dir: &Path, m: &MaterialMaps) -> anyhow::Result<()> {
+pub(crate) fn write_maps(dir: &Path, m: &MaterialMaps) -> anyhow::Result<()> {
     let n = usize::try_from(m.size * m.size).context("size")?;
     let mut base = Image::new(m.size, m.size, [0; 4]);
     let mut surface = Image::new(m.size, m.size, [0; 4]);
@@ -785,7 +1015,56 @@ fn write_maps(dir: &Path, m: &MaterialMaps) -> anyhow::Result<()> {
 pub fn run_maps(args: &MapsArgs) -> anyhow::Result<()> {
     std::fs::create_dir_all(&args.out)?;
     for (name, source) in SCANNED {
-        let dir = args.src.join(source);
+        let m = scanned_maps(&args.src.join(source), name)?;
+        write_maps(&args.out, &m)?;
+        // Metal's pitting is too shallow to march; only the others get one.
+        if name != "metal" {
+            write_height(&args.src.join(source), &args.out, name)?;
+        }
+        println!("{name}: {source}");
+    }
+    Ok(())
+}
+
+/// Writes `<name>.height.png` from the fetched `disp.png` in `dir`, if there
+/// is one: box-filtered to [`MATERIAL_SIZE`] and stretched to the full byte
+/// range, so a material's `depth` is the distance from its highest texel to
+/// its lowest.
+///
+/// # Errors
+///
+/// Returns I/O errors and sources whose size isn't a whole multiple.
+fn write_height(dir: &Path, out: &Path, name: &str) -> anyhow::Result<()> {
+    let path = dir.join("disp.png");
+    if !path.exists() {
+        return Ok(());
+    }
+    let disp = Image::read_png_any(&path).with_context(|| format!("read {}", path.display()))?;
+    let size = MATERIAL_SIZE;
+    let h: Vec<f64> = downsample(&disp, size, |p| [f64::from(p[0]) / 255.0; 3])?
+        .into_iter()
+        .map(|v| v[0])
+        .collect();
+    let lo = h.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = h.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let span = (hi - lo).max(1e-9);
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let grey: Vec<u8> = h.iter().map(|v| byte((v - lo) / span)).collect();
+    let path = out.join(format!("{name}.height.png"));
+    std::fs::write(&path, oxel_asset::pbr::encode_grey(size, &grey))
+        .with_context(|| format!("write {}", path.display()))
+}
+
+/// One fetched scanned material in `dir` (`diffuse.png`, `normal.png`, and
+/// `arm.png` or `ao.png`/`rough.png`/`metal.png`), box-filtered to
+/// [`MATERIAL_SIZE`] texels (albedo in linear light, normals renormalized).
+///
+/// # Errors
+///
+/// Returns I/O errors, missing maps and sources whose size isn't a whole
+/// multiple.
+pub fn scanned_maps(dir: &Path, name: &str) -> anyhow::Result<MaterialMaps> {
+    {
         let read = |file: &str| -> anyhow::Result<Option<Image>> {
             let path = dir.join(file);
             if !path.exists() {
@@ -859,14 +1138,12 @@ pub fn run_maps(args: &MapsArgs) -> anyhow::Result<()> {
             m.roughness[i] = byte(rough[i]);
             m.metallic[i] = byte(metal[i]);
         }
-        write_maps(&args.out, &m)?;
-        println!("{name}: {source}");
+        Ok(m)
     }
-    Ok(())
 }
 
 /// Box-filters `image` down to `size` square, averaging `f` of each pixel.
-fn downsample(
+pub(crate) fn downsample(
     image: &Image,
     size: u32,
     f: impl Fn([u8; 4]) -> [f64; 3],

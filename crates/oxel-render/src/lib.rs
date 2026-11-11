@@ -14,6 +14,7 @@ pub mod sky;
 pub mod stabilize;
 pub mod state;
 pub mod sun;
+pub mod terrain;
 mod timer;
 pub mod ui;
 
@@ -32,6 +33,7 @@ pub use stabilize::{
     Projection, Stabilized, Stabilizer, StabilizerConfig, canvas_size, focal_length,
 };
 pub use state::RenderState;
+pub use terrain::{TERRAIN_MATERIALS, TERRAIN_SURFACES, Terrain, TerrainField, TerrainSamples};
 pub use ui::{GpuUi, UiDrawList, UiUniforms, UiVertex};
 
 /// Errors from the renderer.

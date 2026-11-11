@@ -1,0 +1,11 @@
+// Wind over the open yard: low rushing noise, looped with a crossfaded seam.
+Synth(
+    seconds: 6.0,
+    loop_fade: 1.0,
+    layers: [
+        Layer(source: Noise(seed: 41), envelope: Envelope(attack: 0.0, hold: 6.0, release: 0.0),
+              gain: 0.5, lowpass: Some(300.0), highpass: Some(40.0)),
+        Layer(source: Noise(seed: 42), envelope: Envelope(attack: 0.0, hold: 6.0, release: 0.0),
+              gain: 0.08, lowpass: Some(1500.0), highpass: Some(600.0)),
+    ],
+)

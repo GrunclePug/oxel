@@ -23,7 +23,7 @@ use crate::mesh::{
 use crate::model::{
     Collider, LodMesh, ModelError, bounding_sphere, build_model, colliders, signed_area,
 };
-use crate::pbr::{MATERIAL_DENSITY, MaterialMaps};
+use crate::pbr::{MATERIAL_DENSITY, MAX_DEPTH, MaterialMaps};
 use crate::rng::Rng;
 use crate::skeleton::{SkeletonData, check as check_skeleton};
 use crate::texture::{TextureData, mean_linear, srgb_to_linear};
@@ -913,6 +913,20 @@ impl Library {
                 continue;
             }
             let is_maps = kinds[2];
+            if !is_maps {
+                for (field, set) in [
+                    ("height", mat.height.is_some()),
+                    ("depth", mat.depth.is_some()),
+                ] {
+                    if set {
+                        r.at(
+                            file,
+                            &format!("{field}:"),
+                            format!("{field} needs a map set (base and surface)"),
+                        );
+                    }
+                }
+            }
             for (field, v) in [("roughness", mat.roughness), ("metallic", mat.metallic)] {
                 if is_maps && v.is_some() {
                     r.at(
@@ -1055,8 +1069,8 @@ impl Library {
             };
             bytes.push((map, b));
         }
-        match MaterialMaps::from_png(name, bytes[0].1, bytes[1].1) {
-            Ok(m) => Some(m),
+        let m = match MaterialMaps::from_png(name, bytes[0].1, bytes[1].1) {
+            Ok(m) => m,
             Err((which, e)) => {
                 let map = if which == "base" {
                     bytes[0].0
@@ -1064,7 +1078,47 @@ impl Library {
                     bytes[1].0
                 };
                 r.at(file, &quoted(map), format!("{which} map {map:?}: {e}"));
+                return None;
+            }
+        };
+        match (&mat.height, mat.depth) {
+            (None, None) => Some(m),
+            (Some(_), None) => {
+                r.at(
+                    file,
+                    "height:",
+                    "a height map needs depth: how deep its black lies, in metres",
+                );
                 None
+            }
+            (None, Some(_)) => {
+                r.at(file, "depth:", "depth needs a height map");
+                None
+            }
+            (Some(map), Some(depth)) => {
+                let Some(b) = self.binaries.get(&format!("material/{map}")) else {
+                    r.at(
+                        file,
+                        &quoted(map),
+                        format!("height map {map:?} doesn't exist beside {file}"),
+                    );
+                    return None;
+                };
+                if !(depth.is_finite() && depth > 0.0 && depth <= MAX_DEPTH) {
+                    r.at(
+                        file,
+                        "depth:",
+                        format!("depth must be above 0 and at most {MAX_DEPTH} m"),
+                    );
+                    return None;
+                }
+                match m.with_height(b, depth) {
+                    Ok(m) => Some(m),
+                    Err(e) => {
+                        r.at(file, &quoted(map), format!("height map {map:?}: {e}"));
+                        None
+                    }
+                }
             }
         }
     }
@@ -2109,6 +2163,64 @@ mod tests {
             err.contains("material/rock.ron:1:62: roughness comes from the surface map"),
             "{err}"
         );
+        // Height maps need depth, depth needs a height map, both need a map set.
+        let grey = crate::pbr::encode_grey(16, &[100; 256]);
+        let rgba = png_of(16, 16, &[1, 2, 3, 4]);
+        let set =
+            |h: &str| format!(r#"Material(base: "rock.base.png", surface: "rock.surface.png"{h})"#);
+        let cases = [
+            (
+                set(r#", height: "rock.height.png""#),
+                &grey,
+                "material/rock.ron:1:62: a height map needs depth",
+            ),
+            (
+                set(", depth: 0.03"),
+                &grey,
+                "material/rock.ron:1:62: depth needs a height map",
+            ),
+            (
+                set(r#", height: "no.png", depth: 0.03"#),
+                &grey,
+                "height map \"no.png\" doesn't exist beside material/rock.ron",
+            ),
+            (
+                set(r#", height: "rock.height.png", depth: 0.5"#),
+                &grey,
+                "material/rock.ron:1:89: depth must be above 0 and at most 0.1 m",
+            ),
+            (
+                set(r#", height: "rock.height.png", depth: 0.03"#),
+                &rgba,
+                "height map \"rock.height.png\": want 8-bit greyscale",
+            ),
+            (
+                r##"Material(color: "#ffffff", depth: 0.03)"##.to_string(),
+                &grey,
+                "material/rock.ron:1:28: depth needs a map set",
+            ),
+        ];
+        for (text, height, want) in &cases {
+            let src = sources(&[("material/rock.ron", text.as_str())]);
+            let bins: [(&str, &[u8]); 3] = [
+                ("material/rock.base.png", &good),
+                ("material/rock.surface.png", &good),
+                ("material/rock.height.png", height),
+            ];
+            let err = AssetSet::build_with(&src, &bins)
+                .expect_err(want)
+                .to_string();
+            assert!(err.contains(want), "{err:?} lacks {want:?}");
+        }
+        let text = set(r#", height: "rock.height.png", depth: 0.03"#);
+        let src = sources(&[("material/rock.ron", text.as_str())]);
+        let bins: [(&str, &[u8]); 3] = [
+            ("material/rock.base.png", &good),
+            ("material/rock.surface.png", &good),
+            ("material/rock.height.png", &grey),
+        ];
+        let built = AssetSet::build_with(&src, &bins).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((built.maps[0].height[0], built.maps[0].depth), (100, 0.03));
         // Binary files live only beside bodies and materials.
         let bins: [(&str, &[u8]); 1] = [("texture/rock.png", &good)];
         let err = AssetSet::build_with(&sources(&[]), &bins)
