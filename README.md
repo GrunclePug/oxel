@@ -228,6 +228,8 @@ oxel-demo play --island
 oxel-demo headless --island --script games/demo/tests/scripts/island.input.ron --shots 240,780,1200 --out out/island
 ```
 
+`--island` appears in `oxel-demo --help` and works before or after the subcommand. Recordings include the selected scene (`gallery` or `island`); replaying one in the other scene fails before simulation starts. Older scripts without a scene remain accepted in either scene.
+
 ## Navigation
 
 `oxel-nav` builds a tiled navigation mesh from a level's triangles, one tile per 64 m chunk, for a character of a given radius, height, step and slope. It answers nearest-point, path, raycast and seeded random-point queries, with off-mesh links for ladders and jumps. Tiles rebuild one at a time, and the same input gives the same tile bytes on every machine. Write the top-down images of the test level, a town and a terrain tile to `docs/nav/` and print build and query timings:
