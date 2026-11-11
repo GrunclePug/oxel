@@ -1,11 +1,62 @@
-//! A generated world as the renderer's terrain (SPEC 5.19): the generator's
-//! samples, with its surface and road masks mapped onto the renderer's
-//! terrain materials.
+//! A game's terrain for the runner (SPEC 5.19): the hook that hands it to
+//! the renderer, and a generated world as the renderer's terrain (the
+//! generator's samples, with its surface and road masks mapped onto the
+//! renderer's terrain materials).
 
+use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use oxel_render::{TERRAIN_MATERIALS, TerrainField, TerrainSamples};
+use oxel_render::{TERRAIN_MATERIALS, Terrain, TerrainField, TerrainSamples};
 use oxel_terrain::{SURFACES, Surface, WaterKind, World};
+
+/// What the runner gives a game's [`TerrainFn`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerrainEnv {
+    /// Where to cache generated grids ([`World::load_or_generate`]):
+    /// `$XDG_CACHE_HOME/<game>/terrain`, else `~/.cache/<game>/terrain`;
+    /// `None` when neither variable is set.
+    pub cache: Option<PathBuf>,
+    /// How many threads generation may use.
+    pub threads: usize,
+}
+
+impl TerrainEnv {
+    /// The environment for the game called `name`, from the process's
+    /// `XDG_CACHE_HOME` and `HOME`, with [`oxel_terrain::default_threads`].
+    pub fn for_game(name: &str) -> Self {
+        Self {
+            cache: cache_dir(
+                name,
+                std::env::var_os("XDG_CACHE_HOME"),
+                std::env::var_os("HOME"),
+            ),
+            threads: oxel_terrain::default_threads(),
+        }
+    }
+}
+
+/// `<xdg>/<name>/terrain`, or `<home>/.cache/<name>/terrain` when `xdg` is
+/// unset, empty or relative (as the XDG base directory rules say).
+fn cache_dir(name: &str, xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    let base = match xdg.map(PathBuf::from) {
+        Some(x) if x.is_absolute() => x,
+        _ => PathBuf::from(home.filter(|h| !h.is_empty())?).join(".cache"),
+    };
+    Some(base.join(name).join("terrain"))
+}
+
+/// A game's terrain hook ([`crate::Client::terrain`]): builds or loads the
+/// game's world and returns it as the renderer's terrain, typically a
+/// [`WorldField`] over the same `Arc<World>` the game's
+/// `oxel_terrain::TerrainSource` streams from. The runner calls it once
+/// per run, before the simulation starts: headless on the main thread,
+/// windowed on its own thread while the window draws a loading frame.
+///
+/// # Errors
+///
+/// Any error ends the run.
+pub type TerrainFn = fn(&TerrainEnv) -> anyhow::Result<Terrain>;
 
 /// A generated [`World`] sampled for the renderer.
 pub struct WorldField {
@@ -16,6 +67,11 @@ impl WorldField {
     /// The renderer's view of `world`.
     pub fn new(world: Arc<World>) -> Self {
         Self { world }
+    }
+
+    /// The world it samples.
+    pub fn world(&self) -> &Arc<World> {
+        &self.world
     }
 }
 
@@ -104,6 +160,26 @@ impl TerrainField for WorldField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cache_follows_the_xdg_rules() {
+        let os = |s: &str| Some(OsString::from(s));
+        let cases = [
+            (os("/c"), os("/h"), Some("/c/game/terrain")),
+            (os(""), os("/h"), Some("/h/.cache/game/terrain")),
+            (os("rel"), os("/h"), Some("/h/.cache/game/terrain")),
+            (None, os("/h"), Some("/h/.cache/game/terrain")),
+            (None, os(""), None),
+            (None, None, None),
+        ];
+        for (xdg, home, want) in cases {
+            assert_eq!(
+                cache_dir("game", xdg.clone(), home.clone()),
+                want.map(PathBuf::from),
+                "{xdg:?} {home:?}"
+            );
+        }
+    }
 
     #[test]
     fn weights_map_surfaces_and_roads() {

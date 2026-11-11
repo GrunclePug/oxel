@@ -215,6 +215,13 @@ The renderer draws a world to the horizon (`Renderer::set_terrain` with `oxel_ap
 make terrain-walk   # shots and report in target/terrain-walk
 ```
 
+Play on the generated island in a window: she starts on a beach and can walk, swim and climb its slopes while the sun moves (`H` hastens the clock). The first run generates the island into `~/.cache/oxel-demo/terrain`; later runs load it. A game gives the runner its world through `Client::terrain` ([docs/terrain.md](docs/terrain.md) has an example):
+
+```sh
+oxel-demo play --island
+oxel-demo headless --island --script games/demo/tests/scripts/island.input.ron --shots 240,780,1200 --out out/island
+```
+
 ## Navigation
 
 `oxel-nav` builds a tiled navigation mesh from a level's triangles, one tile per 64 m chunk, for a character of a given radius, height, step and slope. It answers nearest-point, path, raycast and seeded random-point queries, with off-mesh links for ladders and jumps. Tiles rebuild one at a time, and the same input gives the same tile bytes on every machine. Write the top-down images of the test level, a town and a terrain tile to `docs/nav/` and print build and query timings:
@@ -237,6 +244,7 @@ make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
 make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
 make terrain-walk   # terrain walk shots, rotation crawl and frame times, in target/terrain-walk
+make flight   # terrain flight benchmark, both patch-building modes, GPU and lavapipe (docs/performance.md)
 make terrain-materials   # repack the terrain materials from target/terrain-src (fetched by tools/terrain/fetch_terrain.py)
 make look-maps   # repack the scanned materials from target/look-src (fetched by tools/look/fetch_scanned.py)
 make preview ASSET=model/crate   # contact sheet of one of the demo's assets, in target/preview

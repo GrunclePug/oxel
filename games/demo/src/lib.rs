@@ -10,6 +10,7 @@ pub mod assets {
 }
 
 pub mod carry;
+pub mod island;
 pub mod outfit;
 #[cfg(feature = "client")]
 pub mod walk;
@@ -18,7 +19,7 @@ pub mod walk;
 #[cfg(feature = "client")]
 pub mod client {
     use oxel_app::oxel_audio::{AudioError, SoundBank, Synth};
-    use oxel_app::{Input, KeyCode, Look, MouseButton};
+    use oxel_app::{Client, Input, KeyCode, Look, MouseButton, Terrain, TerrainEnv};
 
     use crate::Act;
     use crate::sound::RECIPES;
@@ -59,6 +60,46 @@ pub mod client {
             emissive: 1.0,
             ..Look::default()
         }
+    }
+
+    /// The gallery's client: the default game.
+    pub fn gallery() -> Client<Act> {
+        Client {
+            name: env!("CARGO_PKG_NAME"),
+            version: env!("CARGO_PKG_VERSION"),
+            assets: crate::assets::asset_set,
+            look: look(),
+            bindings: BINDINGS,
+            ui: Some(crate::ui::draw_ui),
+            sounds,
+            terrain: None,
+        }
+    }
+
+    /// How far the island's terrain is drawn: all of it (4 km across) from
+    /// anywhere on it, and the sea beyond.
+    pub const ISLAND_VIEW: f64 = 6000.0;
+
+    /// The island's client ([`crate::island`]): the terrain walk's look, and
+    /// its world as the renderer's terrain.
+    pub fn island() -> Client<Act> {
+        Client {
+            look: crate::walk::look(),
+            ui: None,
+            terrain: Some(island_terrain),
+            ..gallery()
+        }
+    }
+
+    /// The island's terrain hook: the world the simulation streams from,
+    /// generated once (through the runner's cache), drawn by the renderer.
+    ///
+    /// # Errors
+    ///
+    /// The generator's and the cache's errors.
+    pub fn island_terrain(env: &TerrainEnv) -> anyhow::Result<Terrain> {
+        let world = crate::island::prepare(env.cache.as_deref(), env.threads)?;
+        Ok(crate::walk::terrain(world, ISLAND_VIEW))
     }
 
     /// The demo's sounds, rendered from their recipes in [`RECIPES`]'s

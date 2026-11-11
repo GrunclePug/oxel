@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
-use oxel_core::Game;
+use oxel_core::{Game, Snapshot};
 use oxel_render::{AdapterChoice, Gpu, RenderConfig, Renderer, UiDrawList};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -18,10 +18,12 @@ use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::Client;
+use crate::boot::{Boot, Poll, Start};
 use crate::cli::Resolution;
 use crate::profile::Profile;
 use crate::router::{Route, Router};
 use crate::session::Session;
+use crate::terrain::TerrainEnv;
 use crate::ui::{UiContext, UiState};
 
 /// How a windowed run is set up.
@@ -32,21 +34,32 @@ pub(crate) struct Options<'a> {
     pub live: bool,
 }
 
-/// Runs `session` in a window until it finishes or the player quits. With
-/// `profile`, collects stage timings into it.
-pub(crate) fn run<G: Game>(
-    session: &mut Session<G>,
-    client: &Client<G::Action>,
-    options: &Options<'_>,
-    profile: Option<&mut Profile>,
-) -> anyhow::Result<()> {
-    let event_loop = EventLoop::new().context("connect to the display")?;
+/// Runs the session `start` makes in a window until it finishes or the
+/// player quits. A game with terrain gets its window at once: the terrain
+/// hook runs on its own thread while the window draws a loading frame and
+/// handles events, and the session starts when the terrain is ready. With
+/// `profile`, collects stage timings into it. Returns how the run ended and
+/// the session, if it started.
+pub(crate) fn run<'a, G: Game>(
+    start: Start<'a, G>,
+    client: &'a Client<G::Action>,
+    options: &'a Options<'a>,
+    profile: Option<&'a mut Profile>,
+) -> (anyhow::Result<()>, Option<Session<G>>) {
+    let boot = match Boot::new(client.terrain, || TerrainEnv::for_game(client.name), start) {
+        Ok(boot) => boot,
+        Err(e) => return (Err(e), None),
+    };
+    let event_loop = match EventLoop::new().context("connect to the display") {
+        Ok(event_loop) => event_loop,
+        Err(e) => return (Err(e), boot.into_session()),
+    };
     // Redraw requests drive the loop; FIFO presentation paces it.
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App {
         client,
         options,
-        session,
+        boot,
         router: Router::new(options.live),
         ui: UiContext::new(),
         profile,
@@ -54,11 +67,12 @@ pub(crate) fn run<G: Game>(
         error: None,
         fps_counter: FpsCounter::new(),
     };
-    event_loop.run_app(&mut app).context("run event loop")?;
-    match app.error {
-        Some(e) => Err(e),
-        None => Ok(()),
-    }
+    let result = event_loop.run_app(&mut app).context("run event loop");
+    let result = match (result, app.error) {
+        (_, Some(e)) | (Err(e), None) => Err(e),
+        (Ok(()), None) => Ok(()),
+    };
+    (result, app.boot.into_session())
 }
 
 struct FpsCounter {
@@ -97,7 +111,7 @@ impl FpsCounter {
 struct App<'a, G: Game> {
     client: &'a Client<G::Action>,
     options: &'a Options<'a>,
-    session: &'a mut Session<G>,
+    boot: Boot<'a, G>,
     router: Router,
     ui: UiContext,
     profile: Option<&'a mut Profile>,
@@ -117,6 +131,8 @@ struct View {
     gpu: Gpu,
     window: Arc<Window>,
     last: Instant,
+    /// When the window opened, for the loading time.
+    opened: Instant,
 }
 
 #[expect(
@@ -198,6 +214,7 @@ impl<G: Game> App<'_, G> {
             gpu,
             window,
             last: now(),
+            opened: now(),
         };
         view.window.request_redraw();
         Ok(view)
@@ -206,7 +223,11 @@ impl<G: Game> App<'_, G> {
     /// Carries out a route.
     fn route(&mut self, event_loop: &ActiveEventLoop, route: Route) {
         match route {
-            Route::Game(input, down) => self.session.input(input, down),
+            Route::Game(input, down) => {
+                if let Some(session) = self.boot.session_mut() {
+                    session.input(input, down);
+                }
+            }
             Route::Ui(event) => {
                 self.ui.on_event(&event);
                 if self.ui.take_escape() {
@@ -225,7 +246,9 @@ impl<G: Game> App<'_, G> {
                     view.grab(false);
                 }
                 self.router.grabbed(false);
-                self.session.release_all();
+                if let Some(session) = self.boot.session_mut() {
+                    session.release_all();
+                }
             }
             Route::Quit => event_loop.exit(),
             Route::Ignore => {}
@@ -236,14 +259,37 @@ impl<G: Game> App<'_, G> {
         let Some(view) = &mut self.view else {
             return Ok(true);
         };
+        match self.boot.poll()? {
+            Poll::Waiting => {
+                view.loading(&mut self.ui)?;
+                return Ok(true);
+            }
+            Poll::Started(terrain) => {
+                view.renderer
+                    .set_terrain(&view.gpu, Some(terrain))
+                    .context("draw the terrain")?;
+                log::info!(
+                    "terrain ready after {} loading frames, {:.2} s",
+                    self.boot.waited,
+                    view.opened.elapsed().as_secs_f64()
+                );
+                // The wait is no time the game should catch up on.
+                view.last = now();
+            }
+            Poll::Running => {}
+        }
+        let session = self
+            .boot
+            .session_mut()
+            .expect("the session runs once the terrain is ready");
         let t = now();
         let elapsed = t.duration_since(view.last);
         view.last = t;
         self.fps_counter.update(elapsed);
-        let before = self.session.ticks();
-        let alpha = self.session.advance(elapsed)?;
+        let before = session.ticks();
+        let alpha = session.advance(elapsed)?;
         let ticked = now();
-        let runner = self.session.runner();
+        let runner = session.runner();
         let info = view
             .renderer
             .render(&view.gpu, runner.prev(), runner.curr(), alpha);
@@ -282,7 +328,7 @@ impl<G: Game> App<'_, G> {
         let present = view.present()?;
         if let Some(p) = &mut self.profile {
             // A frame's ticks are timed together; each gets the average.
-            let ran = self.session.ticks() - before;
+            let ran = session.ticks() - before;
             if ran > 0 {
                 let per = (ticked - t) / u32::try_from(ran).unwrap_or(u32::MAX);
                 for _ in 0..ran {
@@ -293,9 +339,12 @@ impl<G: Game> App<'_, G> {
             p.present_opt(present);
             p.cpu_frame(rendered - t);
         }
-        Ok(!self.session.finished())
+        Ok(!session.finished())
     }
 }
+
+/// What the loading frame says while the terrain is built.
+const LOADING: &str = "Generating the world...";
 
 /// `size`, shrunk to what the device can render to; `None` while it's zero (minimized).
 fn fit(size: PhysicalSize<u32>, gpu: &Gpu) -> Option<PhysicalSize<u32>> {
@@ -327,6 +376,30 @@ impl View {
         };
         self.window.set_cursor_visible(!captured);
         captured
+    }
+
+    /// Draws and presents a loading frame: an empty world under the
+    /// [`LOADING`] line.
+    fn loading(&mut self, ui: &mut UiContext) -> anyhow::Result<()> {
+        let empty = Snapshot::default();
+        self.renderer.render(&self.gpu, &empty, &empty, 1.0);
+        let screen = (self.config.width, self.config.height);
+        let scale = UiContext::recommend_scale(screen.1);
+        ui.begin_frame(screen, scale);
+        let font = self.renderer.ui_font();
+        let mut list = UiDrawList::with_white_uv(font.white_uv());
+        let s = scale as f32;
+        ui.label(
+            &mut list,
+            font,
+            [16.0 * s, screen.1 as f32 - 32.0 * s],
+            LOADING,
+            [0.9, 0.9, 0.9, 1.0],
+        );
+        ui.end_frame();
+        self.renderer.set_ui(Some(list));
+        self.present()?;
+        Ok(())
     }
 
     fn resize(&mut self, size: PhysicalSize<u32>) {
@@ -481,8 +554,9 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = event
             && self.router.is_grabbed()
+            && let Some(session) = self.boot.session_mut()
         {
-            self.session.motion(delta.0, delta.1);
+            session.motion(delta.0, delta.1);
         }
     }
 }

@@ -19,6 +19,7 @@ use crate::Client;
 use crate::cli::HeadlessArgs;
 use crate::profile::Profile;
 use crate::sound::Sounder;
+use crate::terrain::TerrainEnv;
 use crate::ui::{UiContext, UiState};
 
 pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> anyhow::Result<()> {
@@ -49,6 +50,14 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
     config.stabilizer.enabled = args.stabilize;
     let mut renderer =
         Renderer::new(&gpu, config, &(client.assets)()).context("create renderer")?;
+    // The game's terrain, before the simulation starts: it may share the
+    // world the hook builds (SPEC 5.19). Headless waits for it.
+    if let Some(hook) = client.terrain {
+        let terrain = hook(&TerrainEnv::for_game(client.name)).context("build the terrain")?;
+        renderer
+            .set_terrain(&gpu, Some(terrain))
+            .context("draw the terrain")?;
+    }
 
     let (mut runner, start) = if let Some(path) = &args.load {
         let text = save::read_file(path).context("load game")?;

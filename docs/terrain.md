@@ -128,6 +128,61 @@ Against SPEC 8.6: no frame crawls between re-anchors (target 0, met). Overall cr
 
 The first frame at a new place builds every patch on the render thread: 64 to 81 ms on a quiet machine, up to about 150 ms under load. Later frames build only the few patches the eye moves onto. A teleport therefore hitches by about that much; moving the builds to a loader thread is the fix if a game needs it.
 
+## A game on generated terrain
+
+A game declares its terrain to the runner with `Client::terrain` (SPEC 5.10, 5.19): a plain function that builds or loads its `World` and returns it as the renderer's `Terrain`. The runner calls it once per run before the first tick, with a `TerrainEnv` holding the grid cache directory (`$XDG_CACHE_HOME/<game>/terrain`, else `~/.cache/<game>/terrain`) and a thread count. Headless, the runner waits for it; in a window it runs on its own thread while the window keeps handling events and draws the sky with "Generating the world...", then the renderer gets the terrain and the session starts.
+
+The game keeps the world in one process-wide `Arc<World>`, so the simulation (its `TerrainSource` and its own state) and the renderer share it and nothing is generated twice. The hook runs first and fills it through the cache; the game's `chunk_source` and `new` take clones. A minimal game:
+
+```rust
+use std::sync::{Arc, OnceLock};
+
+use oxel_app::{Client, Terrain, TerrainEnv, WorldField};
+use oxel_terrain::{Recipe, TerrainChunk, TerrainSource, World};
+
+static WORLD: OnceLock<Arc<World>> = OnceLock::new();
+
+/// The world, generated (or loaded from `cache`) by the first caller.
+fn world(cache: Option<&std::path::Path>, threads: usize) -> anyhow::Result<&'static Arc<World>> {
+    if let Some(w) = WORLD.get() {
+        return Ok(w);
+    }
+    let recipe = Recipe::parse(include_str!("../land.ron"))?;
+    let w = match cache {
+        Some(dir) => World::load_or_generate(&recipe, dir, threads)?.0,
+        None => World::try_generate(&recipe, threads)?,
+    };
+    Ok(WORLD.get_or_init(|| Arc::new(w)))
+}
+
+/// The terrain hook: the same `Arc` as the renderer's field.
+fn terrain(env: &TerrainEnv) -> anyhow::Result<Terrain> {
+    let w = world(env.cache.as_deref(), env.threads)?;
+    Ok(Terrain {
+        field: Arc::new(WorldField::new(Arc::clone(w))),
+        materials: MATERIALS, // the game's ten terrain map sets, in TERRAIN_SURFACES order
+        view_distance: 6000.0,
+    })
+}
+
+impl Game for Land {
+    type Action = Act;
+    type Chunk = TerrainChunk;
+
+    fn chunk_source() -> Box<dyn ChunkSource<TerrainChunk>> {
+        let w = world(None, oxel_terrain::default_threads()).expect("the land generates");
+        Box::new(TerrainSource::new(Arc::clone(w)))
+    }
+    // new, required_chunks and tick follow "Streaming" above.
+}
+
+fn main() -> std::process::ExitCode {
+    oxel_app::run::<Land>(&Client { terrain: Some(terrain), ..client() })
+}
+```
+
+`world(None, ..)` in `chunk_source` only generates when no hook ran first, as in a test that builds a `SimRunner` alone. The demo's island (`games/demo/src/island.rs`, `oxel-demo play --island`) is this pattern in full: she starts on a beach of `small.ron`, walks, swims and climbs, and the clock moves the sun. Its test (`games/demo/tests/island.rs`) runs a scripted walk down the beach into the sea and back out headless twice, against goldens (`island-*.png`, `island-1200.ron`), and replays it through a windowed replay session to the same dump; `tests/island_world.rs` checks that the simulation and the renderer hold the same `Arc<World>`.
+
 ## Maps
 
 `cargo run --release -p oxel-terrain --example maps -- [recipe] [out dir] [--fresh] [--edit 'old|new']` writes, for the isle by default into `docs/terrain/`:
