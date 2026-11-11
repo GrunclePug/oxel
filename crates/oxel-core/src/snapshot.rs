@@ -315,6 +315,11 @@ pub struct Sky {
     pub illuminance: f32,
     /// Aerosol amount: 1 is a clear day.
     pub haze: f32,
+    /// The share of the sky's light that reaches the view, 0 to 1: 1 under
+    /// the open sky, fading toward 0 through a doorway into an interior
+    /// (SPEC 5.22). The renderer scales the sky, sun, moon and stars by it
+    /// and blends its exposure from the sky's toward the look's.
+    pub daylight: f32,
 }
 
 impl Sky {
@@ -352,6 +357,7 @@ impl Sky {
             pole,
             illuminance: sky.illuminance,
             haze: sky.haze,
+            daylight: 1.0,
         }
     }
 }

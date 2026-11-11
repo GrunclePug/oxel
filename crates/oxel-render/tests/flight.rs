@@ -149,6 +149,7 @@ fn flight(world: &Arc<World>, adapter: &AdapterChoice, label: &str, config: Rend
                 pole: DVec3::new(0.0, 0.7, -0.7).normalize(),
                 illuminance: 8.0,
                 haze: 1.0,
+                daylight: 1.0,
             }),
         },
         ..Default::default()

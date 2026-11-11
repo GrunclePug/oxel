@@ -47,6 +47,7 @@ fn a_column_shadow_reaches_the_ground_where_the_sun_puts_it() {
             pole: DVec3::new(0.0, 0.7, -0.7).normalize(),
             illuminance: 8.0,
             haze: 1.0,
+            daylight: 1.0,
         };
         // The tip of the top's centre line, hand-computed: top + t * -sun at y = 0.
         let top = DVec3::new(0.0, 4.0, 0.0);

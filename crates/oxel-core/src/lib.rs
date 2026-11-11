@@ -10,10 +10,12 @@ pub mod audio;
 pub mod camera;
 pub mod chunk;
 pub mod combat;
+pub mod door;
 pub mod dump;
 pub mod flicker;
 pub mod game;
 pub mod input;
+pub mod interior;
 pub mod items;
 pub mod save;
 pub mod sim;
@@ -31,10 +33,12 @@ pub use chunk::{
     CHUNK_SIZE, ChunkCoord, ChunkError, ChunkSource, ChunkView, Chunks, NoChunks, SceneChunks,
 };
 pub use combat::{Damage, Damages, Dealt, Died, Health};
+pub use door::{Door, DoorState, Hinge};
 pub use dump::{Dump, DumpError};
 pub use flicker::flicker;
 pub use game::{Game, SimRunner};
 pub use input::{Action, InputError, InputFrame, InputScript, MAX_TICKS, Segment, check_actions};
+pub use interior::{Doorway, EnvironmentOverride, IndoorFog, Indoors, InteriorSpace};
 pub use items::{
     EquipSlot, Equipment, Held, Inventory, ItemDef, ItemError, ItemEvent, ItemId, ItemLog,
     ItemTable, Stack,

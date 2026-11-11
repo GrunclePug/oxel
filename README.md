@@ -74,6 +74,8 @@ oxel-demo play --record session.input.ron
 | `4` | Take up or put away the staff (shown in third person) |
 | `T` | Travel between the gallery and the yard outdoors |
 | `H` (held) | Hasten the yard's clock, half a game hour a second |
+| `G` | Go to the village and its cottage, or back to the gallery |
+| `E` | Open or close the door within reach |
 | Left button or `F` | Swing her free arm |
 | `F5` | Quick-save to `$XDG_DATA_HOME/oxel-demo/saves/quicksave.ron` |
 | `F9` | Quick-load that save into the running game |
@@ -97,7 +99,7 @@ oxel-demo headless --script games/demo/tests/scripts/tour.input.ron \
     --shots 120,400 --dumps 720 --out out/tour
 ```
 
-`out/tour` then holds `run.txt` (seed, or `load:` and the save's path for a run started with `--load`; adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint`, `Walk`, `Travel` (to the yard and back), `Hasten` (the yard's clock) and `Swing`.
+`out/tour` then holds `run.txt` (seed, or `load:` and the save's path for a run started with `--load`; adapter, resolution), `shot-000120.png` (the 384x216 canvas) and `state-000720.ron` (the world state as text). The demo's scripts use the actions `Forward`, `Back`, `Left`, `Right`, `Camera` (first and third person), `Sprint`, `Walk`, `Travel` (to the yard and back), `Hasten` (the yard's clock), `Visit` (to the village and back), `Use` (a door) and `Swing`.
 
 Mix a script's sounds (footsteps, a swing, a splash in the yard's pond, the yard's wind) into `out/sounds/audio.wav`, with its checksum in `run.txt`. Windowed play mixes them too but plays silently: there is no sound device backend yet.
 
