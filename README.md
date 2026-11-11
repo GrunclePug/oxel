@@ -34,6 +34,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Navigation meshes**: tiled navmeshes built per chunk from level geometry, with deterministic paths through doorways and up stairs, raycasts, off-mesh links and seeded wander points.
 * **Measurement**: headless runs report pixel crawl between frames and per-stage CPU and GPU timings against the frame budget.
 * **Asset previews**: any asset renders to a PNG contact sheet through the real renderer.
+* **Small game entry point**: a game's `main` builds its client with `Client::new(name, version, assets)` and sets only the options it uses; every option has a default.
 * **Large worlds**: 64-bit positions, rendered relative to the camera.
 * **Pure Rust**: a Cargo workspace with no `unsafe` code, rendering through Vulkan.
 

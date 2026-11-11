@@ -322,7 +322,7 @@ Added when the game first walks (milestone M1, step 8).
 
 ### 5.10 App runner (`oxel-app`)
 
-Every game's `main` is one call, `oxel_app::run::<Demo>(&Client { name, version, assets, look, bindings, sounds })`, and gets the same CLI (`GAME` below is the game's binary). `Client` holds what only the windowed and headless runner needs: the asset set for the renderer, the sound bank (5.21) and the binding table, a list of `(Input, Action)` pairs where `Input` is a winit key code (by position, so layouts don't matter) or mouse button. Several inputs may hold one action.
+Every game's `main` is one call, `oxel_app::run::<Demo>(&Client::new(name, version, assets).look(..).bindings(..).sounds(..).ui(..))`, and gets the same CLI (`GAME` below is the game's binary). `Client` holds what only the windowed and headless runner needs: the asset set for the renderer, the sound bank (5.21) and the binding table, a list of `(Input, Action)` pairs where `Input` is a winit key code (by position, so layouts don't matter) or mouse button. Several inputs may hold one action. `Client::new` takes only the fields with no sensible default (name, version, assets); every other option has a default (`Look::default()`, no bindings beyond the runner's, an empty sound bank, no UI, `saves::AUTOSAVE_MINUTES`) and a chained setter. Every new client option comes with a default and a setter, so a game that names only the options it uses keeps compiling as the engine grows.
 
 ```
 GAME play     [--seed N] [--res 384x216] [--record FILE] [--dump FILE]
