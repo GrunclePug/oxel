@@ -3,6 +3,7 @@
 //! A game's `main` is one call: `oxel_app::run::<MyGame>(&Client::new(name, version, assets).bindings(BINDINGS))`.
 
 mod bindings;
+mod boot;
 mod cli;
 mod clock;
 mod headless;
@@ -37,7 +38,7 @@ pub use ui::{DebugStats, UiContext, UiEvent, UiState};
 /// Signature for client-provided immediate-mode UI rendering callbacks.
 pub type UiFn = fn(&UiState<'_>, &mut UiContext, &mut UiDrawList);
 pub use sound::Sounder;
-pub use terrain::WorldField;
+pub use terrain::{TerrainEnv, TerrainFn, WorldField};
 
 /// What the runner needs beyond the simulation. Kept out of the game's
 /// library, so the simulation never depends on rendering or windowing.
@@ -56,6 +57,9 @@ pub struct Client<A: Action + 'static> {
     pub ui: Option<UiFn>,
     /// The sound bank the snapshots' [`oxel_core::SoundEvent`]s index (SPEC 5.21).
     pub sounds: fn() -> Result<oxel_audio::SoundBank, oxel_audio::AudioError>,
+    /// The game's terrain, if it has one (SPEC 5.19): the runner calls it
+    /// once before the simulation starts and draws what it returns.
+    pub terrain: Option<TerrainFn>,
     /// Minutes of play between autosaves in `play` ([`saves::AUTOSAVE_MINUTES`]
     /// by default); 0 turns them off.
     pub autosave_minutes: u32,
@@ -69,7 +73,8 @@ pub fn no_sounds() -> Result<oxel_audio::SoundBank, oxel_audio::AudioError> {
 impl<A: Action + 'static> Client<A> {
     /// A client with only the fields that have no sensible default. Every other
     /// option starts at its default: [`Look::default`], no bindings beyond the
-    /// runner's, an empty sound bank, no UI and [`saves::AUTOSAVE_MINUTES`].
+    /// runner's, an empty sound bank, no UI, no terrain and
+    /// [`saves::AUTOSAVE_MINUTES`].
     /// Set the rest with the chained setters. Every option added later comes
     /// with a default, so games naming only what they use keep compiling.
     pub fn new(name: &'static str, version: &'static str, assets: fn() -> AssetSet) -> Self {
@@ -81,8 +86,16 @@ impl<A: Action + 'static> Client<A> {
             bindings: &[],
             ui: None,
             sounds: no_sounds,
+            terrain: None,
             autosave_minutes: saves::AUTOSAVE_MINUTES,
         }
+    }
+
+    /// Sets the terrain hook (SPEC 5.19).
+    #[must_use]
+    pub fn terrain(mut self, terrain: TerrainFn) -> Self {
+        self.terrain = Some(terrain);
+        self
     }
 
     /// Sets how the renderer draws the game.
@@ -126,11 +139,21 @@ impl<A: Action + 'static> Client<A> {
 
 /// Parses the command line and runs the game. Errors are printed to stderr.
 pub fn run<G: Game>(client: &Client<G::Action>) -> ExitCode {
+    run_with::<G>(client, std::env::args_os())
+}
+
+/// Runs the game with `args` as its command line (the binary's name
+/// first), for a binary that picks among several games by an argument of
+/// its own and passes the rest on. Errors are printed to stderr.
+pub fn run_with<G: Game>(
+    client: &Client<G::Action>,
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+) -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let matches = Cli::command()
         .name(client.name)
         .version(client.version)
-        .get_matches();
+        .get_matches_from(args);
     let cli = match Cli::from_arg_matches(&matches) {
         Ok(cli) => cli,
         Err(e) => e.exit(),
@@ -150,15 +173,23 @@ pub fn run<G: Game>(client: &Client<G::Action>) -> ExitCode {
 }
 
 fn play<G: Game>(args: &PlayArgs, client: &Client<G::Action>) -> anyhow::Result<()> {
-    let mut session = Session::<G>::live(args.seed, client.bindings, args.ticks)?;
-    session.set_sounds((client.sounds)().context("build the sound bank")?);
+    let bank = (client.sounds)().context("build the sound bank")?;
+    let (seed, ticks) = (args.seed, args.ticks);
+    let start: boot::Start<'_, G> = Box::new(move || {
+        let mut session = Session::<G>::live(seed, client.bindings, ticks)?;
+        session.set_sounds(bank);
+        Ok(session)
+    });
     let options = window::Options {
         res: args.res,
         adapter: &args.adapter,
         live: true,
     };
     let mut profile = args.profile.as_ref().map(|_| Profile::default());
-    let result = window::run(&mut session, client, &options, profile.as_mut());
+    let (result, session) = window::run(start, client, &options, profile.as_mut());
+    let Some(session) = session else {
+        return result.and_then(|()| not_started(args.dump.as_deref()));
+    };
     // Written even when the run failed, since it reproduces the failure; but not
     // when no tick ran, so a run that never started keeps an earlier recording.
     let written = match (&args.record, session.recording()) {
@@ -195,20 +226,43 @@ fn replay<G: Game>(args: &ReplayArgs, client: &Client<G::Action>) -> anyhow::Res
         .with_context(|| format!("read {}", args.file.display()))?;
     let script = InputScript::<G::Action>::parse(&text)
         .with_context(|| format!("parse {}", args.file.display()))?;
-    let mut session =
-        Session::<G>::replay(&script).with_context(|| format!("replay {}", args.file.display()))?;
-    session.set_sounds((client.sounds)().context("build the sound bank")?);
+    let bank = (client.sounds)().context("build the sound bank")?;
+    let file = &args.file;
+    let start: boot::Start<'_, G> = Box::new(move || {
+        let mut session =
+            Session::<G>::replay(&script).with_context(|| format!("replay {}", file.display()))?;
+        session.set_sounds(bank);
+        Ok(session)
+    });
     let options = window::Options {
         res: args.res,
         adapter: &args.adapter,
         live: false,
     };
     let mut profile = args.profile.as_ref().map(|_| Profile::default());
-    window::run(&mut session, client, &options, profile.as_mut())?;
+    let (result, session) = window::run(start, client, &options, profile.as_mut());
+    result?;
+    let Some(session) = session else {
+        return not_started(args.dump.as_deref());
+    };
     if let (Some(path), Some(p)) = (&args.profile, &profile) {
         write_profile(path, p, client, "replay", &session)?;
     }
     finish(&session, args.dump.as_deref())
+}
+
+/// The window closed while the terrain was still being built: nothing ran.
+fn not_started(dump: Option<&std::path::Path>) -> anyhow::Result<()> {
+    match dump {
+        Some(path) => anyhow::bail!(
+            "the window closed before the game started; no dump written to {}",
+            path.display()
+        ),
+        None => {
+            log::info!("the window closed before the game started");
+            Ok(())
+        }
+    }
 }
 
 fn write_profile<G: Game>(

@@ -10,6 +10,7 @@ pub mod assets {
 }
 
 pub mod carry;
+pub mod island;
 pub mod outfit;
 pub mod village;
 #[cfg(feature = "client")]
@@ -19,7 +20,7 @@ pub mod walk;
 #[cfg(feature = "client")]
 pub mod client {
     use oxel_app::oxel_audio::{AudioError, SoundBank, Synth};
-    use oxel_app::{Input, KeyCode, Look, MouseButton};
+    use oxel_app::{Client, Input, KeyCode, Look, MouseButton, Terrain, TerrainEnv};
 
     use crate::Act;
     use crate::sound::RECIPES;
@@ -64,6 +65,47 @@ pub mod client {
             emissive: 1.0,
             ..Look::default()
         }
+    }
+
+    /// The gallery's client: the default game.
+    pub fn gallery() -> Client<Act> {
+        base().look(look()).ui(crate::ui::draw_ui)
+    }
+
+    /// What every mode of the demo shares: its name, assets, bindings and sounds.
+    fn base() -> Client<Act> {
+        Client::new(
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+            crate::assets::asset_set,
+        )
+        .bindings(BINDINGS)
+        .sounds(sounds)
+    }
+
+    /// How far the island's terrain is drawn: all of it (4 km across) from
+    /// anywhere on it, and the sea beyond.
+    pub const ISLAND_VIEW: f64 = 6000.0;
+
+    /// The island's client ([`crate::island`]): the terrain walk's look, and
+    /// its world as the renderer's terrain.
+    pub fn island() -> Client<Act> {
+        base()
+            .look(crate::walk::look())
+            .terrain(island_terrain)
+            // The island doesn't save its game state, so nothing autosaves.
+            .autosave_minutes(0)
+    }
+
+    /// The island's terrain hook: the world the simulation streams from,
+    /// generated once (through the runner's cache), drawn by the renderer.
+    ///
+    /// # Errors
+    ///
+    /// The generator's and the cache's errors.
+    pub fn island_terrain(env: &TerrainEnv) -> anyhow::Result<Terrain> {
+        let world = crate::island::prepare(env.cache.as_deref(), env.threads)?;
+        Ok(crate::walk::terrain(world, ISLAND_VIEW))
     }
 
     /// The demo's sounds, rendered from their recipes in [`RECIPES`]'s
