@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use oxel_core::Game;
-use oxel_render::{AdapterChoice, Gpu, RenderConfig, Renderer, UiDrawList};
+use oxel_render::{AdapterChoice, Gpu, RenderConfig, RenderState, Renderer, UiDrawList};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
@@ -21,6 +21,7 @@ use crate::Client;
 use crate::cli::Resolution;
 use crate::profile::Profile;
 use crate::router::{Route, Router};
+use crate::saves::{self, Autosave, MenuAction, QUICKSAVE, SaveManager, SaveMenu};
 use crate::session::Session;
 use crate::ui::{UiContext, UiState};
 
@@ -53,8 +54,25 @@ pub(crate) fn run<G: Game>(
         view: None,
         error: None,
         fps_counter: FpsCounter::new(),
+        saves: None,
+        autosave: None,
+        menu: None,
+        writing: None,
+        status: None,
     };
+    if options.live {
+        // Saves are the game's data (SPEC 5.20); without a data directory
+        // play goes on, unsaved.
+        match saves::save_dir(client.name) {
+            Ok(dir) => {
+                app.saves = Some(SaveManager::new(dir));
+                app.autosave = Autosave::new(client.autosave_minutes, app.session.ticks());
+            }
+            Err(e) => log::warn!("saving is off: {e:#}"),
+        }
+    }
     event_loop.run_app(&mut app).context("run event loop")?;
+    app.finish_write();
     match app.error {
         Some(e) => Err(e),
         None => Ok(()),
@@ -104,7 +122,19 @@ struct App<'a, G: Game> {
     view: Option<View>,
     error: Option<anyhow::Error>,
     fps_counter: FpsCounter,
+    /// The save directory, in live play.
+    saves: Option<SaveManager>,
+    autosave: Option<Autosave>,
+    /// The save menu, while it is open.
+    menu: Option<SaveMenu>,
+    /// The autosave being written in the background.
+    writing: Option<std::thread::JoinHandle<anyhow::Result<std::path::PathBuf>>>,
+    /// A short message for the player, and the frames it still shows for.
+    status: Option<(String, u32)>,
 }
+
+/// Frames a save or load message stays on screen.
+const STATUS_FRAMES: u32 = 150;
 
 /// The window and everything that draws into it, created once the event loop is running.
 struct View {
@@ -203,6 +233,167 @@ impl<G: Game> App<'_, G> {
         Ok(view)
     }
 
+    fn say(&mut self, message: String) {
+        log::info!("{message}");
+        self.status = Some((message, STATUS_FRAMES));
+    }
+
+    /// The current tick as save text, with the last frame's render state.
+    fn save_text(&self) -> anyhow::Result<String> {
+        let render = match &self.view {
+            Some(view) => Some(view.renderer.state().to_ron()?),
+            None => None,
+        };
+        self.session
+            .save(render.as_deref(), Some(&saves::meta_now()))
+    }
+
+    /// Saves into slot `name`; autosaves are written on a thread, so the
+    /// frame doesn't wait on the disk.
+    fn save(&mut self, name: &str, background: bool) {
+        let Some(manager) = &self.saves else {
+            return;
+        };
+        let path = manager.path(name);
+        let result = path.and_then(|path| Ok((path, self.save_text()?)));
+        let result = result.and_then(|(path, text)| {
+            if background {
+                self.finish_write();
+                self.writing = Some(std::thread::spawn(move || {
+                    saves::write_file(&path, &text).map(|()| path)
+                }));
+                Ok(None)
+            } else {
+                saves::write_file(&path, &text).map(|()| Some(path))
+            }
+        });
+        let tick = self.session.ticks();
+        match result {
+            Ok(Some(path)) => self.say(format!("saved tick {tick} to {}", path.display())),
+            Ok(None) => self.say(format!("autosaving tick {tick} to {name}")),
+            Err(e) => self.say(format!("save failed: {e:#}")),
+        }
+    }
+
+    /// Waits for a background save, reporting how it went.
+    fn finish_write(&mut self) {
+        if let Some(handle) = self.writing.take() {
+            match handle.join() {
+                Ok(Ok(path)) => log::info!("autosaved to {}", path.display()),
+                Ok(Err(e)) => log::error!("autosave failed: {e:#}"),
+                Err(_) => log::error!("autosave thread panicked"),
+            }
+        }
+    }
+
+    /// Loads slot `name` into the running session, then resumes the
+    /// renderer from the save's render state (SPEC 8.8).
+    fn load(&mut self, name: &str) {
+        let Some(manager) = &self.saves else {
+            return;
+        };
+        let text = manager.read(name);
+        let result = text
+            .and_then(|text| self.session.load(&text))
+            .with_context(|| format!("load {name}"));
+        match result {
+            Ok(render) => {
+                let tick = self.session.ticks();
+                if let Some(a) = &mut self.autosave {
+                    a.restart(tick);
+                }
+                if let Some(view) = &mut self.view {
+                    // The time spent loading isn't play time.
+                    view.last = now();
+                    match render.as_deref().map(RenderState::from_ron).transpose() {
+                        Ok(Some(Some(state))) => view.renderer.resume(&state),
+                        Ok(Some(None)) => {
+                            log::warn!("{name}: render state of another version; drawing afresh");
+                        }
+                        Ok(None) => {}
+                        Err(e) => log::warn!("{name}: {e:#}; drawing afresh"),
+                    }
+                }
+                self.say(format!("loaded {name} at tick {tick}"));
+            }
+            Err(e) => self.say(format!("{e:#}")),
+        }
+    }
+
+    fn open_menu(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(manager) = &self.saves else {
+            return;
+        };
+        let entries = manager.list().unwrap_or_else(|e| {
+            log::error!("{e:#}");
+            Vec::new()
+        });
+        self.menu = Some(SaveMenu::new(entries));
+        self.ui.set_interactive(true);
+        let route = self.router.set_ui_focus(true);
+        self.route(event_loop, route);
+    }
+
+    fn close_menu(&mut self, event_loop: &ActiveEventLoop) {
+        self.menu = None;
+        self.ui.set_interactive(false);
+        let route = self.router.set_ui_focus(false);
+        self.route(event_loop, route);
+    }
+
+    /// F5 quick-saves, F9 quick-loads and F6 opens or closes the save menu,
+    /// in live play, unless the game binds the key itself.
+    fn save_key(&mut self, event_loop: &ActiveEventLoop, code: crate::KeyCode) -> bool {
+        use crate::KeyCode;
+        if self.saves.is_none()
+            || !matches!(code, KeyCode::F5 | KeyCode::F6 | KeyCode::F9)
+            || self
+                .client
+                .bindings
+                .iter()
+                .any(|(inp, _)| *inp == crate::Input::Key(code))
+        {
+            return false;
+        }
+        match code {
+            KeyCode::F5 => self.save(QUICKSAVE, false),
+            KeyCode::F9 => {
+                if self.menu.is_some() {
+                    self.close_menu(event_loop);
+                }
+                self.load(QUICKSAVE);
+            }
+            _ if self.menu.is_some() => self.close_menu(event_loop),
+            _ => self.open_menu(event_loop),
+        }
+        true
+    }
+
+    /// Carries out the save menu's choice.
+    fn menu_action(&mut self, event_loop: &ActiveEventLoop, action: MenuAction) {
+        match action {
+            MenuAction::None => {}
+            MenuAction::Load(name) => {
+                self.close_menu(event_loop);
+                self.load(&name);
+            }
+            MenuAction::Delete(name) => {
+                if let Some(manager) = &self.saves {
+                    match manager.delete(&name) {
+                        Ok(()) => self.say(format!("deleted {name}")),
+                        Err(e) => self.say(format!("{e:#}")),
+                    }
+                }
+                self.open_menu(event_loop);
+            }
+            MenuAction::Save => {
+                self.save(QUICKSAVE, false);
+                self.open_menu(event_loop);
+            }
+            MenuAction::Close => self.close_menu(event_loop),
+        }
+    }
+
     /// Carries out a route.
     fn route(&mut self, event_loop: &ActiveEventLoop, route: Route) {
         match route {
@@ -210,6 +401,7 @@ impl<G: Game> App<'_, G> {
             Route::Ui(event) => {
                 self.ui.on_event(&event);
                 if self.ui.take_escape() {
+                    self.menu = None;
                     let grab_route = self.router.set_ui_focus(false);
                     self.ui.set_interactive(false);
                     self.route(event_loop, grab_route);
@@ -232,9 +424,9 @@ impl<G: Game> App<'_, G> {
         }
     }
 
-    fn redraw(&mut self) -> anyhow::Result<bool> {
+    fn redraw(&mut self) -> anyhow::Result<(bool, MenuAction)> {
         let Some(view) = &mut self.view else {
-            return Ok(true);
+            return Ok((true, MenuAction::None));
         };
         let t = now();
         let elapsed = t.duration_since(view.last);
@@ -265,8 +457,30 @@ impl<G: Game> App<'_, G> {
             screen_size,
         };
 
-        if let Some(ui_fn) = self.client.ui {
-            ui_fn(&ui_state, &mut self.ui, &mut ui_list);
+        // The save menu takes the game's UI's place while it is open.
+        let mut action = MenuAction::None;
+        match &mut self.menu {
+            Some(menu) => action = menu.draw(&mut self.ui, &mut ui_list, font),
+            None => {
+                if let Some(ui_fn) = self.client.ui {
+                    ui_fn(&ui_state, &mut self.ui, &mut ui_list);
+                }
+            }
+        }
+        if let Some((message, frames)) = &mut self.status {
+            let s = self.ui.scale() as f32;
+            let y = screen_size.1 as f32 - (font.line_height + 8.0) * s;
+            self.ui.label(
+                &mut ui_list,
+                font,
+                [8.0 * s, y],
+                message,
+                [1.0, 0.95, 0.7, 1.0],
+            );
+            *frames -= 1;
+            if *frames == 0 {
+                self.status = None;
+            }
         }
         self.ui.end_frame();
 
@@ -293,7 +507,7 @@ impl<G: Game> App<'_, G> {
             p.present_opt(present);
             p.cpu_frame(rendered - t);
         }
-        Ok(!self.session.finished())
+        Ok((!self.session.finished(), action))
     }
 }
 
@@ -432,6 +646,14 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
                 is_synthetic,
                 ..
             } => match event.physical_key {
+                PhysicalKey::Code(code)
+                    if event.state == ElementState::Pressed
+                        && !is_synthetic
+                        && !event.repeat
+                        && self.save_key(event_loop, code) =>
+                {
+                    Route::Ignore
+                }
                 PhysicalKey::Code(code) => {
                     if !self.router.is_ui_focused()
                         && event.state == ElementState::Pressed
@@ -463,12 +685,19 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
             }
             WindowEvent::RedrawRequested => {
                 match self.redraw() {
-                    Ok(true) => {
+                    Ok((true, action)) => {
+                        self.menu_action(event_loop, action);
+                        if let Some(a) = &mut self.autosave
+                            && self.menu.is_none()
+                            && let Some(slot) = a.due(self.session.ticks())
+                        {
+                            self.save(&slot, true);
+                        }
                         if let Some(view) = &self.view {
                             view.window.request_redraw();
                         }
                     }
-                    Ok(false) => event_loop.exit(),
+                    Ok((false, _)) => event_loop.exit(),
                     Err(e) => self.fail(event_loop, e),
                 }
                 Route::Ignore

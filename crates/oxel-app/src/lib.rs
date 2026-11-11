@@ -8,6 +8,7 @@ mod clock;
 mod headless;
 mod profile;
 mod router;
+pub mod saves;
 mod session;
 mod sound;
 pub mod terrain;
@@ -55,6 +56,9 @@ pub struct Client<A: Action + 'static> {
     pub ui: Option<UiFn>,
     /// The sound bank the snapshots' [`oxel_core::SoundEvent`]s index (SPEC 5.21).
     pub sounds: fn() -> Result<oxel_audio::SoundBank, oxel_audio::AudioError>,
+    /// Minutes of play between autosaves in `play` ([`saves::AUTOSAVE_MINUTES`]
+    /// by default); 0 turns them off.
+    pub autosave_minutes: u32,
 }
 
 /// Parses the command line and runs the game. Errors are printed to stderr.
@@ -98,6 +102,13 @@ fn play<G: Game>(args: &PlayArgs, client: &Client<G::Action>) -> anyhow::Result<
         (Some(path), Some(recording)) if recording.ticks > 0 => {
             window::write_atomic(path, &recording.to_ron())
                 .with_context(|| format!("record to {}", path.display()))
+        }
+        (Some(path), None) => {
+            log::warn!(
+                "not recording to {}: a save was loaded, so the run no longer replays from its seed",
+                path.display()
+            );
+            Ok(())
         }
         _ => Ok(()),
     };

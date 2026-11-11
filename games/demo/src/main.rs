@@ -14,5 +14,6 @@ fn main() -> ExitCode {
         bindings: BINDINGS,
         ui: Some(oxel_demo::ui::draw_ui),
         sounds,
+        autosave_minutes: oxel_app::saves::AUTOSAVE_MINUTES,
     })
 }
