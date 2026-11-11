@@ -183,6 +183,61 @@ pub struct SaveFile {
     /// frames ([`with_render`]). The simulation never reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render: Option<Box<RawValue>>,
+    /// What a save list shows ([`with_meta`]). The simulation never reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<SaveMeta>,
+}
+
+/// What a save list shows about a save, written by the runner beside the
+/// simulation state. The simulation never reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "Meta")]
+pub struct SaveMeta {
+    /// When it was written, in seconds since the Unix epoch (UTC).
+    pub saved_at: u64,
+    /// The game's own one-line label (a player's name and level), if any.
+    #[serde(default)]
+    pub label: String,
+}
+
+/// A save's header and list metadata, read without building its entities.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "Save")]
+pub struct Summary {
+    /// The save format ([`FORMAT`]).
+    pub format: u32,
+    /// The game's id.
+    pub game: String,
+    /// The version of the game's save data.
+    pub version: u32,
+    /// Ticks completed: the play time at 60 ticks a second.
+    pub tick: Tick,
+    /// The list metadata, if the save has any.
+    #[serde(default)]
+    pub meta: Option<SaveMeta>,
+}
+
+/// Reads a save's [`Summary`]: header, tick and metadata. The entities are
+/// skipped over, never built.
+///
+/// # Errors
+///
+/// Returns [`SaveError::Truncated`] or [`SaveError::Malformed`] if `text`
+/// isn't a save.
+pub fn summary(text: &str) -> Result<Summary, SaveError> {
+    ron::from_str(text).map_err(|e| parse_error(text, e))
+}
+
+/// Adds list metadata to save text written by [`write`]; loading ignores it.
+///
+/// # Errors
+///
+/// Returns [`SaveError::Truncated`] or [`SaveError::Malformed`] if `text`
+/// isn't a save.
+pub fn with_meta(text: &str, meta: &SaveMeta) -> Result<String, SaveError> {
+    let mut file: SaveFile = ron::from_str(text).map_err(|e| parse_error(text, e))?;
+    file.meta = Some(meta.clone());
+    to_text(&file)
 }
 
 /// The entities of one archetype.
@@ -435,6 +490,7 @@ pub fn write(
         groups,
         state: state.values,
         render: None,
+        meta: None,
     };
     to_text(&file)
 }
@@ -783,5 +839,39 @@ mod tests {
         assert!(again == plain, "the render section changed the simulation");
         assert!(with_render(&plain, "Render(").is_err());
         assert!(with_render("Save(format:1", section).is_err());
+    }
+
+    /// List metadata rides along like the render section, and a summary
+    /// reads it with the header and tick, render section or not.
+    #[test]
+    fn a_summary_reads_header_tick_and_meta() {
+        let mut sim = Sim::new(5);
+        sim.spawn((Health::new(4),));
+        sim.tick = Tick(4321);
+        let registry = Registry::engine();
+        let kind = SaveKind {
+            game: "test",
+            version: 2,
+        };
+        let plain = write(kind, &registry, &sim, &[], GameState::default()).expect("write");
+        let bare = summary(&plain).expect("summary");
+        assert_eq!(
+            (bare.game.as_str(), bare.version, bare.tick, bare.meta),
+            ("test", 2, Tick(4321), None)
+        );
+        let meta = SaveMeta {
+            saved_at: 1_794_000_000,
+            label: "Ada, level 3".to_string(),
+        };
+        let with = with_render(&plain, "Render(version:1,anchor:None)").expect("render");
+        let text = with_meta(&with, &meta).expect("meta");
+        let s = summary(&text).expect("summary");
+        assert_eq!((s.tick, s.meta.as_ref()), (Tick(4321), Some(&meta)));
+        assert!(render_of(&text).expect("read").is_some(), "render kept");
+        let restored = restore(read(&text, kind).expect("read"), &registry).expect("restore");
+        let again =
+            write(kind, &registry, &restored.sim, &[], GameState::default()).expect("write");
+        assert!(again == plain, "the metadata changed the simulation");
+        assert!(summary("Save(format:1").is_err());
     }
 }

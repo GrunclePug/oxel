@@ -3,7 +3,7 @@ id: WP-0052
 title: Play on generated terrain in a window and headless
 milestone: M3
 lane: world
-status: done
+status: in_progress
 depends_on: [WP-0040]
 builder: code-hard
 reviewer: review
@@ -28,6 +28,13 @@ A game can be played on a generated world: the simulation streams terrain chunks
 - The demo: add a playable mode on its island (`crates/oxel-terrain/recipes/small.ron`), for example `oxel-demo play --island`. She walks, swims and climbs the slopes it allows, and the clock moves the sun. Keep the gallery as the default and every existing golden unchanged.
 - WP-0040 added `make flight` but couldn't list it in the README (outside its owns). Add it to the README's Development list: `make flight   # terrain flight benchmark, both patch-building modes, GPU and lavapipe (docs/performance.md)`.
 - barrow (a game in another repository) is waiting on exactly this to put its own land on screen. Keep the API generic and document it in `docs/terrain.md` with a minimal example.
+
+- **Orchestrator, after the merge into master conflicted (2026-11-10 18:24).** master now holds WP-0045 (saves in windowed play: `SaveManager`, `Autosave`, `Client.autosave_minutes`, `RenderState` in `window.rs`, a step function returning `(bool, action)`) and WP-0044 (UI). Merge master into this branch and resolve by keeping both features:
+  - `oxel-app/src/lib.rs`: keep both `terrain` and `autosave_minutes`.
+  - `window.rs`: your boot path creates the session after the world is ready, while master sets up saves and autosave from `app.session` before `run_app`, and calls `app.finish_write()` after it. Move the save setup to where the session exists, and keep `finish_write` and your `(result, session)` return.
+  - The step function: both sides changed its return type. Combine them.
+  - `games/demo/src/main.rs` and your `client::island()`/`client::gallery()`: add `autosave_minutes`. A dedicated save directory per mode is fine.
+  - Every existing golden, the island goldens and saves in windowed play must all work. The full `make test` must pass on the merged branch.
 
 ## Deliverables
 - The terrain hook in `oxel-app`, the loading behaviour, the demo's island mode with a scripted walkthrough (dump and screenshot goldens), and the SPEC and docs updates.
@@ -65,6 +72,16 @@ cargo test -p oxel-demo
 - 2026-11-10 18:20 [runner] verification skipped: the builder's wpo verify passed on this tree (only the WP file changed since)
 - 2026-11-10 18:24 [runner] reviewer session ran on claude-opus-high
 - 2026-11-10 18:24 [runner] verified and review passed; done
+- 2026-11-10 18:24 [runner] round 1 started for builder code-hard
+- 2026-11-10 18:25 [runner] builder session ran on claude-opus-medium
+- 2026-11-10 18:25 [runner] builder session ended short of review (status in_progress); round not counted; its session is continued
+- 2026-11-10 18:25 [runner] round 1 started for builder code-hard
+- 2026-11-10 18:25 [runner] continuing builder session adc3d8e1-3279-4ac5-bbbb-be56bedddc20 on claude-opus-medium (42,692 tokens of context)
+- 2026-11-10 18:46 [builder claude-opus-medium] Merged master (WP-0044, WP-0045) with approved no-commit merge, resolved lib.rs, window.rs (saves set up once the session exists), demo main and clients; loading-frame wording fixed; make lint clean, make test passes
+- 2026-11-10 18:59 [runner] builder session ran on claude-opus-medium
+- 2026-11-10 18:59 [runner] builder session ended short of review (status in_progress); round not counted; its session is continued
+- 2026-11-10 18:59 [runner] round 1 started for builder code-hard
+- 2026-11-10 18:59 [runner] continuing builder session adc3d8e1-3279-4ac5-bbbb-be56bedddc20 on claude-opus-medium (80,798 tokens of context)
 
 ## Review
 ### Review 1, round 1 (claude-opus-high for review, 2026-11-10 18:24)
@@ -118,7 +135,7 @@ VERDICT: PASS
 ```
 make build
 target/release/oxel-demo play --island
-# A window opens on the sky with "Generating the world..." for a second or two
+# A window opens on a plain dark frame with "Generating the world..." for a second or two
 # (the first run caches the island under ~/.cache/oxel-demo/terrain; later runs
 # load it), then she stands on a beach facing the sea. Walk (WASD), sprint
 # (Shift) into the water: she wades, then swims; turn back and climb out up
@@ -128,13 +145,14 @@ target/release/oxel-demo headless --island --adapter software \
 target/release/oxel-demo replay --island games/demo/tests/scripts/island.input.ron --dump out/island/window.ron
 # out/island/window.ron equals out/island/state-001200.ron.
 target/release/oxel-demo play
-# Without --island the gallery runs as before.
+# Without --island the gallery runs as before, with saves: F5 saves, F9 loads,
+# F6 opens the save menu.
 ```
 
 ## Handoff
 **Design.** The hook is `Client::terrain: Option<TerrainFn>`, `TerrainFn = fn(&TerrainEnv) -> anyhow::Result<Terrain>` (`crates/oxel-app/src/terrain.rs`). It sits on `Client` rather than `Game` because it returns the renderer's `Terrain`, which the simulation crates (`oxel-core`, a game's sim library) must not depend on; it is generic over any `TerrainField`, not just a generated `World`. `TerrainEnv` carries the cache dir (`$XDG_CACHE_HOME/<game>/terrain`, else `~/.cache/<game>/terrain`; tested by `the_cache_follows_the_xdg_rules`) and a thread count. The game shares its world through a process-wide `OnceLock<Arc<World>>` that both the hook and `Game::chunk_source`/`new` read, so it is generated once (`games/demo/src/island.rs` `prepare`/`world`). A binary that runs several games calls `oxel_app::run_with::<G>(&client, args)` (the demo strips `--island`).
 
-**Loading.** `crates/oxel-app/src/boot.rs`: `Boot` runs the hook on a "terrain" thread; `poll()` never blocks and returns Waiting, Started(Terrain) or Running. In a window (`window.rs`) each Waiting frame draws a loading frame (an empty snapshot, i.e. the sky, plus a "Generating the world..." label); on Started it calls `Renderer::set_terrain` and only then builds the session, so tick 0 is the same as headless. Headless (`headless.rs`) calls the hook on the main thread and `set_terrain` before the runner starts. Criterion 2's event-loop half: `boot::tests::frames_keep_coming_while_the_terrain_builds` polls 200 frames while a gated hook is still running (each poll under 20 ms, measured slowest ~3 us; nothing ticks), then the session starts and replays to the same dump as one that never waited.
+**Loading.** `crates/oxel-app/src/boot.rs`: `Boot` runs the hook on a "terrain" thread; `poll()` never blocks and returns Waiting, Started(Terrain) or Running. In a window (`window.rs`) each Waiting frame draws a loading frame (an empty snapshot, a plain unlit frame, plus a "Generating the world..." label); on Started it calls `Renderer::set_terrain` and only then builds the session, so tick 0 is the same as headless. Headless (`headless.rs`) calls the hook on the main thread and `set_terrain` before the runner starts. Criterion 2's event-loop half: `boot::tests::frames_keep_coming_while_the_terrain_builds` polls 200 frames while a gated hook is still running (each poll under 20 ms, measured slowest ~3 us; nothing ticks), then the session starts and replays to the same dump as one that never waited.
 
 **Island.** `games/demo/src/island.rs`: `Island` game streaming `TerrainChunk`s from `small.ron` with heightfield colliders, floating origin and per-chunk water, a `Swimmer` player, the meadow sky clock (Hasten works), footsteps and splashes. She starts 10 m inland of the beach nearest the highest ridge, facing the nearest sea cell. Script `games/demo/tests/scripts/island.input.ron` (1200 ticks): third person, sprint down the beach, wade (tick ~360), swim (~450), turn back while swimming (510-569), wade out (~720), walk out (~930) and up the slope, ending at y 2.0 m.
 
@@ -145,5 +163,15 @@ target/release/oxel-demo play
 **Criterion 3.** `games/demo/tests/island_world.rs` (its own process, so counts are exact): after the hook, `Arc::strong_count(world) == 2` (the static and the renderer's `WorldField`); after `SimRunner::<Island>::new`, `Arc::ptr_eq(runner.game.world(), world)` and the count is 4 (the game and its `TerrainSource`); `island::generations() == 1`; dropping the terrain gives 3. Code: `client::island_terrain` -> `island::prepare` -> `walk::terrain(world, ..)` -> `WorldField::new(Arc::clone(world))`; `Island::chunk_source` -> `TerrainSource::new(Arc::clone(world()))`.
 
 **Criterion 4.** `docs/terrain.md` "A game on generated terrain" has a minimal example; SPEC 5.10 (Client fields, `run_with`), 5.19 (A game's terrain) and 7.11 (In the runner) updated; README gains the island usage and the `make flight` line. Existing goldens: none were re-blessed (git status shows only new island goldens); `make lint` clean; `make test` exit 0, 59 test binaries ok, none failed, every existing golden passing.
+
+**Merge with master (WP-0044, WP-0045).** Merged with `git merge --no-commit master` (approved as WP-0052-A1). The merge is left uncommitted for wpo to commit. How the conflicts were resolved:
+- `Client` keeps both `terrain` and `autosave_minutes`.
+- `window::run` still returns `(result, session)` and calls `app.finish_write()` after the event loop.
+- Saves and autosave are set up by `App::start_saves` once a session exists. The gallery gets them before `run_app`, as on master. A game with terrain gets them after every redraw, the first being the frame `Poll::Started` creates the session, so the autosave clock starts at the session's first tick. Before that, `saves` is `None`, so F5, F6 and F9 fall through and are ignored like other game input.
+- The save helpers read the session through `Boot::session`/`session_mut`, and `redraw` returns `(bool, MenuAction)`; loading frames return `MenuAction::None`.
+- The demo's `client::gallery()` uses `saves::AUTOSAVE_MINUTES`. `client::island()` sets `autosave_minutes: 0`, because the `Island` game doesn't save its state.
+- After the merge: `make lint` is clean, and `make test` exits 0 with 63 test-result lines and none failed. That includes every existing golden, the island goldens and `save_session.rs`.
+
+Review 1 R1-F1 is fixed: SPEC 5.19, `docs/terrain.md` and this Handoff now say "a plain frame", not the sky.
 
 **Notes.** `oxel-terrain` is now a non-optional dependency of `oxel-demo` (the sim library's island needs it). The headless island test takes about 3 minutes in a debug build (two 1200-tick lavapipe runs).

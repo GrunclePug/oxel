@@ -75,6 +75,9 @@ oxel-demo play --record session.input.ron
 | `T` | Travel between the gallery and the yard outdoors |
 | `H` (held) | Hasten the yard's clock, half a game hour a second |
 | Left button or `F` | Swing her free arm |
+| `F5` | Quick-save to `$XDG_DATA_HOME/oxel-demo/saves/quicksave.ron` |
+| `F9` | Quick-load that save into the running game |
+| `F6` | Open or close the save menu: load, delete or save (autosaves every 5 minutes of play) |
 | `Escape` | Release the pointer; press again to quit |
 | Click | Capture the pointer again |
 

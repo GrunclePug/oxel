@@ -73,6 +73,7 @@ pub mod client {
             ui: Some(crate::ui::draw_ui),
             sounds,
             terrain: None,
+            autosave_minutes: oxel_app::saves::AUTOSAVE_MINUTES,
         }
     }
 
@@ -87,6 +88,8 @@ pub mod client {
             look: crate::walk::look(),
             ui: None,
             terrain: Some(island_terrain),
+            // The island doesn't save its game state, so nothing autosaves.
+            autosave_minutes: 0,
             ..gallery()
         }
     }

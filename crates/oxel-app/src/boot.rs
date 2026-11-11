@@ -120,7 +120,6 @@ impl<'a, G: Game> Boot<'a, G> {
     }
 
     /// The session, once started.
-    #[cfg(test)]
     pub fn session(&self) -> Option<&Session<G>> {
         self.session.as_ref()
     }

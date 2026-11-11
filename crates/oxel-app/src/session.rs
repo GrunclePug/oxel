@@ -32,6 +32,7 @@ pub struct Session<G: Game> {
     source: Source<G::Action>,
     limit: u64,
     failed: bool,
+    loaded: bool,
     audio: Sounder<NullOutput>,
 }
 
@@ -64,6 +65,7 @@ impl<G: Game> Session<G> {
             },
             limit: limit.unwrap_or(MAX_TICKS).min(MAX_TICKS),
             failed: false,
+            loaded: false,
             audio: silent(),
         })
     }
@@ -82,6 +84,7 @@ impl<G: Game> Session<G> {
             source: Source::Replay { frames },
             limit: script.ticks,
             failed: false,
+            loaded: false,
             audio: silent(),
         })
     }
@@ -172,12 +175,56 @@ impl<G: Game> Session<G> {
         self.seed
     }
 
-    /// A live session's input so far, as a script that replays it.
+    /// A live session's input so far, as a script that replays it. `None`
+    /// for replays, and for a session that has loaded a save: its ticks no
+    /// longer follow from the seed.
     pub fn recording(&self) -> Option<InputScript<G::Action>> {
         match &self.source {
+            Source::Live { .. } if self.loaded => None,
             Source::Live { frames, .. } => Some(InputScript::record(self.seed, frames)),
             Source::Replay { .. } => None,
         }
+    }
+
+    /// The current tick as save text (SPEC 5.20), with the renderer's
+    /// frame-to-frame state (SPEC 8.8) and list metadata when given.
+    ///
+    /// # Errors
+    ///
+    /// Returns the game's save errors.
+    pub fn save(
+        &self,
+        render: Option<&str>,
+        meta: Option<&oxel_core::save::SaveMeta>,
+    ) -> anyhow::Result<String> {
+        let mut text = self.runner.save()?;
+        if let Some(render) = render {
+            text = oxel_core::save::with_render(&text, render)?;
+        }
+        if let Some(meta) = meta {
+            text = oxel_core::save::with_meta(&text, meta)?;
+        }
+        Ok(text)
+    }
+
+    /// Replaces the running game with the save `text`, continuing from its
+    /// tick exactly as the saving run did: time not yet run is dropped and
+    /// held input is let go, so nothing from before the load leaks into the
+    /// ticks after it. Returns the save's render section for
+    /// [`oxel_render::Renderer::resume`]. On error the session is unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`SimRunner::load`].
+    pub fn load(&mut self, text: &str) -> anyhow::Result<Option<String>> {
+        let runner = SimRunner::<G>::load(text)?;
+        let render = oxel_core::save::render_of(text)?;
+        self.runner = runner;
+        self.clock = Clock::default();
+        self.failed = false;
+        self.loaded = true;
+        self.release_all();
+        Ok(render)
     }
 }
 

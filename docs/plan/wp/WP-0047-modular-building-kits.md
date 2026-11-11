@@ -4,7 +4,7 @@ title: Assemble modular building kits from text layouts
 milestone: M4
 lane: life
 status: todo
-depends_on: [WP-0036, WP-0046]
+depends_on: [WP-0036, WP-0046, WP-0053]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-asset/**, crates/oxel-terrain/**, crates/oxel-physics/**, crates/oxel-nav/**, SPEC.md, games/demo/**]

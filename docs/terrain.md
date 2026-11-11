@@ -130,7 +130,7 @@ The first frame at a new place builds every patch on the render thread: 64 to 81
 
 ## A game on generated terrain
 
-A game declares its terrain to the runner with `Client::terrain` (SPEC 5.10, 5.19): a plain function that builds or loads its `World` and returns it as the renderer's `Terrain`. The runner calls it once per run before the first tick, with a `TerrainEnv` holding the grid cache directory (`$XDG_CACHE_HOME/<game>/terrain`, else `~/.cache/<game>/terrain`) and a thread count. Headless, the runner waits for it; in a window it runs on its own thread while the window keeps handling events and draws the sky with "Generating the world...", then the renderer gets the terrain and the session starts.
+A game declares its terrain to the runner with `Client::terrain` (SPEC 5.10, 5.19): a plain function that builds or loads its `World` and returns it as the renderer's `Terrain`. The runner calls it once per run before the first tick, with a `TerrainEnv` holding the grid cache directory (`$XDG_CACHE_HOME/<game>/terrain`, else `~/.cache/<game>/terrain`) and a thread count. Headless, the runner waits for it; in a window it runs on its own thread while the window keeps handling events and draws a plain frame with "Generating the world...", then the renderer gets the terrain and the session starts.
 
 The game keeps the world in one process-wide `Arc<World>`, so the simulation (its `TerrainSource` and its own state) and the renderer share it and nothing is generated twice. The hook runs first and fills it through the cache; the game's `chunk_source` and `new` take clones. A minimal game:
 
