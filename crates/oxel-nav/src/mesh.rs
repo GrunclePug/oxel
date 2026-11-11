@@ -70,6 +70,8 @@ pub struct NavMesh {
     pub(crate) tiles: BTreeMap<TileCoord, Tile>,
     pub(crate) ext: BTreeMap<TileCoord, Vec<Vec<ExtLink>>>,
     pub(crate) links: Vec<OffMeshLink>,
+    /// Whether each link may be used now; a closed door's is not.
+    pub(crate) enabled: Vec<bool>,
     /// Outgoing off-mesh steps per polygon: (link index, target polygon, from, to).
     pub(crate) link_steps: BTreeMap<PolyRef, Vec<(usize, PolyRef, DVec3, DVec3)>>,
 }
@@ -84,6 +86,7 @@ impl NavMesh {
             tiles: BTreeMap::new(),
             ext: BTreeMap::new(),
             links: Vec::new(),
+            enabled: Vec::new(),
             link_steps: BTreeMap::new(),
         }
     }
@@ -119,11 +122,30 @@ impl NavMesh {
         self.tiles.values()
     }
 
-    /// Adds an off-mesh link; returns its index.
+    /// Adds an off-mesh link, enabled; returns its index.
     pub fn add_link(&mut self, link: OffMeshLink) -> usize {
         self.links.push(link);
+        self.enabled.push(true);
         self.resolve_links();
         self.links.len() - 1
+    }
+
+    /// Enables or disables link `index` without rebuilding anything: a
+    /// disabled link stays attached but no path uses it (a closed door).
+    /// Returns false, changing nothing, when there is no such link.
+    pub fn set_link_enabled(&mut self, index: usize, enabled: bool) -> bool {
+        match self.enabled.get_mut(index) {
+            Some(e) => {
+                *e = enabled;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether link `index` exists and is enabled.
+    pub fn link_enabled(&self, index: usize) -> bool {
+        self.enabled.get(index).copied().unwrap_or(false)
     }
 
     /// The off-mesh links.
@@ -278,6 +300,9 @@ impl NavMesh {
         }
         if let Some(steps) = self.link_steps.get(&r) {
             for &(link, to, from_pos, to_pos) in steps {
+                if !self.enabled[link] {
+                    continue;
+                }
                 out.push((
                     to,
                     Via::Link {

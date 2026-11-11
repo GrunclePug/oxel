@@ -202,6 +202,85 @@ fn yard_save_and_load_draws_the_same_sky() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Doors and interiors (SPEC 5.22): the village under its afternoon sun
+/// (15), the cottage's front door swinging open (145), the lamplit room
+/// inside with no sky (200), the doorway seen from inside as daylight glare
+/// (300), on the threshold (420) and out on the green again (470), against
+/// goldens. Two processes dump the same door and occupancy, and a save with
+/// the door half open (140) loads into the same frames for 60 ticks.
+#[test]
+fn village_door_and_interior_match_goldens_and_load() {
+    let shots: [u64; 6] = [15, 145, 200, 300, 420, 470];
+    // Every frame while her eye crosses the threshold on the way out
+    // (weight 0.64 at 430, 0.32 at 446).
+    let crossing = 425..=450u64;
+    let list: Vec<String> = shots
+        .iter()
+        .copied()
+        .chain(crossing.clone())
+        .map(|t| t.to_string())
+        .collect();
+    let args = ["--shots", &list.join(","), "--dumps", "200,480"];
+    let a = tempfile::tempdir().expect("tempdir");
+    let b = tempfile::tempdir().expect("tempdir");
+    headless(&args, &script("village"), a.path());
+    headless(&args, &script("village"), b.path());
+    let dump = |dir: &Path, t: u64| {
+        std::fs::read_to_string(dir.join(format!("state-{t:06}.ron"))).expect("dump")
+    };
+    for t in [200, 480] {
+        assert_eq!(
+            dump(a.path(), t),
+            dump(b.path(), t),
+            "tick {t}: two processes disagree"
+        );
+    }
+    let inside = dump(a.path(), 200);
+    assert!(
+        inside.contains("\"Door\": (hinge:") && inside.contains("state: Open"),
+        "{inside}"
+    );
+    assert!(inside.contains("\"Indoors\": (interior: Some("), "{inside}");
+    let read = |t: u64| Image::read_png(&shot(a.path(), t)).expect("shot");
+    let mut failures = Vec::new();
+    for t in shots {
+        assert!(
+            read(t) == Image::read_png(&shot(b.path(), t)).expect("shot"),
+            "tick {t}: two runs differ"
+        );
+        let golden = manifest().join(format!("tests/golden/village-{t:03}.png"));
+        if let Err(e) = check_golden(&golden, &read(t), Tolerance::default()) {
+            failures.push(e);
+        }
+    }
+    // No cut at the threshold: the sky fades in over the frames, so no
+    // frame differs from the one before by more than a small mean step (a
+    // one-frame switch between indoor and outdoor light differs by tens).
+    let mut worst = (0, 0.0f64);
+    for t in crossing.clone().skip(1) {
+        let (p, q) = (read(t - 1), read(t));
+        let sum: u64 = p
+            .rgba
+            .iter()
+            .zip(&q.rgba)
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        let mean = sum as f64 / p.rgba.len() as f64;
+        if mean > worst.1 {
+            worst = (t, mean);
+        }
+    }
+    println!("largest step across the threshold: {worst:?}");
+    assert!(
+        worst.1 < 4.0,
+        "tick {}: the frame jumps by {:.2} on average",
+        worst.0,
+        worst.1
+    );
+    failures.extend(loads_against_straight("village", "on", &[140]));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// Changing clothes (SPEC 5.18): in third person she takes off her dress
 /// (60) and boots (120), takes the staff (180), walks, runs and sprints,
 /// then dresses again and puts the staff away. Each change shows, against

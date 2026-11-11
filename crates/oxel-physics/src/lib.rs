@@ -5,12 +5,14 @@
 //! Built on rapier3d-f64 with `enhanced-determinism`, so the same calls give
 //! the same results on every machine. Positions are realm coordinates in f64.
 
+mod door;
 mod hit;
 mod melee;
 mod swim;
 mod terrain;
 mod walker;
 
+pub use door::{DOOR_CLEARANCE, leaf_touches};
 pub use hit::{Hit, HitFilter, Probe, Target};
 pub use melee::{MAX_PIECE_DEGREES, MeleeHit, Swing, SwingArc, SwingPhase, SwingTiming};
 pub use swim::{Stroke, Swimmer, Swims, WaterMode};
@@ -136,6 +138,8 @@ pub struct Physics {
     swim_controller: KinematicCharacterController,
     synced: bool,
     hit_capsules: BTreeMap<EntityKey, ColliderHandle>,
+    /// Door leaves by their door's key (door.rs).
+    doors: BTreeMap<EntityKey, ColliderHandle>,
     terrain: BTreeMap<ChunkCoord, ColliderHandle>,
     /// The realm point rapier's coordinates are relative to: a chunk corner
     /// (see [`Physics::follow`]).
@@ -192,6 +196,7 @@ impl Physics {
             swim_controller,
             synced: false,
             hit_capsules: BTreeMap::new(),
+            doors: BTreeMap::new(),
             terrain: BTreeMap::new(),
             origin: DVec3::ZERO,
             grid: false,

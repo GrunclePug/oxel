@@ -12,6 +12,7 @@ pub mod assets {
 pub mod carry;
 pub mod island;
 pub mod outfit;
+pub mod village;
 #[cfg(feature = "client")]
 pub mod walk;
 
@@ -26,7 +27,9 @@ pub mod client {
 
     /// WASD or the arrow keys to move, Shift to sprint, Ctrl to walk, V to
     /// switch cameras, the left button or F to swing, 1 to 4 to take off or
-    /// put on her dress, leggings, boots and staff.
+    /// put on her dress, leggings, boots and staff, T to go between the
+    /// gallery and the yard, G to go to the village and back, E to open or
+    /// close a door within reach, H to run the yard's clock fast.
     pub const BINDINGS: &[(Input, Act)] = &[
         (Input::Mouse(MouseButton::Left), Act::Swing),
         (Input::Key(KeyCode::KeyF), Act::Swing),
@@ -49,6 +52,8 @@ pub mod client {
         (Input::Key(KeyCode::KeyV), Act::Camera),
         (Input::Key(KeyCode::KeyT), Act::Travel),
         (Input::Key(KeyCode::KeyH), Act::Hasten),
+        (Input::Key(KeyCode::KeyE), Act::Use),
+        (Input::Key(KeyCode::KeyG), Act::Visit),
     ];
 
     /// The gallery's look: its lamps are given in the scene at a sixth of
@@ -156,9 +161,10 @@ use oxel_core::glam::{DQuat, DVec2, DVec3};
 use oxel_core::snapshot::Sky;
 use oxel_core::{
     Action, AnimState, Area, Attached, BodyView, CHUNK_SIZE, CameraState, Carry, ChunkCoord,
-    ChunkSource, ChunkView, Clip, Dump, DumpError, EntityKey, Environment, Game, GameState,
-    InputFrame, Instance, InstanceFlags, PointLight, Pool, Registry, SaveError, SaveKind,
-    SceneChunks, Sim, Skinned, Snapshot, SoundEvent, TICK_DT, Tick, Water, WaterBody, flicker,
+    ChunkSource, ChunkView, Clip, Door, Dump, DumpError, EntityKey, Environment, Game, GameState,
+    Indoors, InputFrame, Instance, InstanceFlags, InteriorSpace, PointLight, Pool, Registry,
+    SaveError, SaveKind, SceneChunks, Sim, Skinned, Snapshot, SoundEvent, TICK_DT, Tick, Water,
+    WaterBody, flicker,
 };
 use oxel_physics::{Capsule, Gait, Gaits, Physics, Stride, Swing, SwingArc, SwingTiming, Walker};
 use serde::{Deserialize, Serialize};
@@ -257,6 +263,10 @@ pub enum Act {
     Feet,
     /// Take the staff in her left hand, or put it away.
     Staff,
+    /// Open or close the door within reach.
+    Use,
+    /// Go to the village, or from it back to the gallery.
+    Visit,
 }
 
 impl Action for Act {
@@ -275,6 +285,8 @@ impl Action for Act {
         Act::Legs,
         Act::Feet,
         Act::Staff,
+        Act::Use,
+        Act::Visit,
     ];
 
     fn index(self) -> u32 {
@@ -293,6 +305,8 @@ impl Action for Act {
             Act::Feet => 11,
             Act::Staff => 12,
             Act::Swing => 13,
+            Act::Use => 14,
+            Act::Visit => 15,
         }
     }
 }
@@ -468,6 +482,9 @@ struct DemoSave {
     /// What she wears and carries; saves from before default to her travel clothes.
     #[serde(default)]
     outfit: outfit::Outfit,
+    /// The village: `None` never visited, else whether she is there.
+    #[serde(default)]
+    village: Option<bool>,
 }
 
 const KIND: SaveKind = SaveKind {
@@ -498,9 +515,104 @@ pub struct Demo {
     sounds: Vec<SoundEvent>,
     /// What the player wears and carries.
     outfit: outfit::Outfit,
+    /// The village: `None` never visited (it is built then), else whether
+    /// she is there.
+    village: Option<bool>,
+    /// Where her feet are among the interiors, after the last tick.
+    indoors: Indoors,
+    /// The scale on the lamps' light where the camera is (Indoors::light).
+    light_scale: f32,
 }
 
 impl Demo {
+    /// Where the player's feet are among the interiors, after the last tick.
+    pub fn indoors(&self) -> &Indoors {
+        &self.indoors
+    }
+
+    /// The environment the last tick left for the renderer.
+    pub fn environment(&self) -> Environment {
+        self.environment
+    }
+
+    /// Whether the player is at the village.
+    pub fn at_village(&self) -> bool {
+        self.village == Some(true)
+    }
+
+    /// The village's environment where the camera is: its sky outside, the
+    /// cottage's inside, mixed across the doorway. Sets the lamps' scale too.
+    fn village_environment(&mut self, sim: &Sim, chunks: &ChunkView<'_, Option<SceneData>>) {
+        let Some(scene) = chunks.get(village::CHUNK).and_then(Option::as_ref) else {
+            return;
+        };
+        let at_eye = Indoors::at(sim, self.camera.pos);
+        self.environment = at_eye.environment(&Environment::from(scene));
+        self.light_scale = at_eye.light();
+    }
+
+    /// Goes to the village, building it on the first visit, or from it back
+    /// to the gallery: the player stands at the other place's spawn.
+    fn visit(
+        &mut self,
+        sim: &mut Sim,
+        chunks: &ChunkView<'_, Option<SceneData>>,
+    ) -> anyhow::Result<()> {
+        let to = if self.at_village() {
+            self.village = Some(false);
+            self.light_scale = 1.0;
+            self.environment = Self::environment_at(
+                chunks,
+                self.clock.map(|c| Clock {
+                    outside: false,
+                    ..c
+                }),
+            );
+            GALLERY
+        } else {
+            let scene = chunks
+                .get(village::CHUNK)
+                .and_then(Option::as_ref)
+                .context("no scene fills the village's chunk")?;
+            if self.village.is_none() {
+                populate(sim, &mut self.physics, scene)?;
+                village::spawn(sim, &mut self.physics);
+            }
+            self.village = Some(true);
+            village::CHUNK
+        };
+        // Out of the yard either way, so its clock stands still indoors.
+        if let Some(c) = &mut self.clock {
+            c.outside = false;
+        }
+        let scene = chunks
+            .get(to)
+            .and_then(Option::as_ref)
+            .context("no scene fills the chunk")?;
+        self.place_player(sim, scene)
+    }
+
+    /// Stands the player at `scene`'s spawn, looking its way, keeping her
+    /// stamina and camera mode.
+    fn place_player(&mut self, sim: &mut Sim, to: &SceneData) -> anyhow::Result<()> {
+        let entity = sim.entity(self.player).context("the player is gone")?;
+        let mut player = sim
+            .world
+            .get::<&mut Player>(entity)
+            .context("the player has no Player component")?;
+        let [yaw, pitch, _] = to.spawn.rot.map(|d| f64::from(d).to_radians());
+        let feet = chunk_origin(to) + to.spawn.position();
+        let stamina = player.walker.stamina;
+        let view = player.walker.rig;
+        player.walker = Walker::new(BODY, feet, yaw, pitch, stamina);
+        // A fresh rig at the new look, first or third person as before.
+        let rig = &mut player.walker.rig;
+        rig.mode = view.mode;
+        rig.blend = view.blend;
+        player.eye = feet;
+        Ok(())
+    }
+
     /// The yard's clock, once the player has been there.
     pub fn clock(&self) -> Option<Clock> {
         self.clock
@@ -562,23 +674,8 @@ impl Demo {
                 .and_then(Option::as_ref)
                 .context("no scene fills the gallery's chunk")?
         };
-        let entity = sim.entity(self.player).context("the player is gone")?;
-        let mut player = sim
-            .world
-            .get::<&mut Player>(entity)
-            .context("the player has no Player component")?;
-        let [yaw, pitch, _] = to.spawn.rot.map(|d| f64::from(d).to_radians());
-        let feet = chunk_origin(to) + to.spawn.position();
-        let stamina = player.walker.stamina;
-        let view = player.walker.rig;
-        player.walker = Walker::new(BODY, feet, yaw, pitch, stamina);
-        // A fresh rig at the new look, first or third person as before.
-        let rig = &mut player.walker.rig;
-        rig.mode = view.mode;
-        rig.blend = view.blend;
-        player.eye = feet;
         self.clock = Some(clock);
-        Ok(())
+        self.place_player(sim, to)
     }
     /// The physics world, for tests.
     pub fn physics(&mut self) -> &mut Physics {
@@ -674,6 +771,8 @@ impl Game for Demo {
             .component_as::<Prop, PropSave>("Prop", prop_to_save, prop_from_save)
             .component::<Lamp>("Lamp")
             .component::<Player>("Player");
+        oxel_core::door::register(registry);
+        oxel_core::interior::register(registry);
     }
 
     fn new(sim: &mut Sim, chunks: &ChunkView<'_, Self::Chunk>) -> anyhow::Result<Self> {
@@ -709,6 +808,9 @@ impl Game for Demo {
             stride: 0.0,
             sounds: Vec::new(),
             outfit: outfit::Outfit::default(),
+            village: None,
+            indoors: Indoors::default(),
+            light_scale: 1.0,
         };
         // Settle the player and place the camera before the first snapshot.
         demo.step_player(sim, &InputFrame::default())?;
@@ -727,6 +829,7 @@ impl Game for Demo {
                 wet: self.wet,
                 stride: self.stride,
                 outfit: self.outfit.clone(),
+                village: self.village,
             },
         )
     }
@@ -754,6 +857,14 @@ impl Game for Demo {
                 .add_colliders(&asset.colliders, prop.pos, prop.rot, f64::from(prop.scale))
                 .with_context(|| format!("{}: collider", asset.name))?;
         }
+        // Door leaves where the save left them, in key order.
+        let mut door_query = sim.world.query::<(&EntityKey, &Door)>();
+        let mut doors: Vec<(EntityKey, Door)> = door_query.iter().map(|(k, d)| (*k, *d)).collect();
+        drop(door_query);
+        doors.sort_by_key(|(k, _)| *k);
+        for (key, door) in &doors {
+            physics.set_door(*key, door);
+        }
         let camera = CameraState::from(save.camera);
         if let Some(mut player) = sim
             .entity(save.player)
@@ -761,7 +872,7 @@ impl Game for Demo {
         {
             player.walker.rig.set_view(Some(camera));
         }
-        Ok(Self {
+        let mut demo = Self {
             physics,
             player: save.player,
             lantern: save.lantern,
@@ -779,12 +890,22 @@ impl Game for Demo {
             stride: save.stride,
             sounds: Vec::new(),
             outfit: save.outfit,
-        })
+            village: save.village,
+            indoors: Indoors::default(),
+            light_scale: 1.0,
+        };
+        if let Some(player) = demo.player(sim) {
+            demo.indoors = Indoors::at(sim, player.walker.body.feet);
+        }
+        if demo.at_village() {
+            demo.village_environment(sim, chunks);
+        }
+        Ok(demo)
     }
 
     fn required_chunks(&self, _: &Sim, out: &mut Vec<ChunkCoord>) {
-        // The yard too, so Travel can go there on any tick.
-        out.extend([GALLERY, YARD]);
+        // The yard and the village too, so Travel and Visit can go there on any tick.
+        out.extend([GALLERY, YARD, village::CHUNK]);
     }
 
     fn tick(
@@ -794,7 +915,15 @@ impl Game for Demo {
         input: &InputFrame<Self::Action>,
     ) -> anyhow::Result<()> {
         self.sounds.clear();
+        if input.pressed(Act::Visit) {
+            self.visit(sim, chunks)?;
+        }
         if input.pressed(Act::Travel) {
+            if self.at_village() {
+                // Leave the village first; the travel goes on from the gallery.
+                self.village = Some(false);
+                self.light_scale = 1.0;
+            }
             self.travel(sim, chunks)?;
         }
         for (act, slot) in [
@@ -819,11 +948,18 @@ impl Game for Demo {
             }
             self.environment = Self::environment_at(chunks, self.clock);
         }
-        self.physics.step();
         // After a travel, so the jump there is no walk.
         let before = self.player(sim).context("the player is gone")?;
+        self.step_doors(sim, input, &before)?;
+        self.physics.step();
         self.step_player(sim, input)?;
         let after = self.player(sim).context("the player is gone")?;
+        if self.village.is_some() {
+            self.indoors = Indoors::at(sim, after.walker.body.feet);
+        }
+        if self.at_village() {
+            self.village_environment(sim, chunks);
+        }
         self.step_swing(input, &after);
         self.step_sounds(&before, &after, sim.tick);
         Ok(())
@@ -839,6 +975,19 @@ impl Game for Demo {
                 rot: prop.rot,
                 scale: prop.scale,
                 flags: InstanceFlags(InstanceFlags::STATIC.0 | InstanceFlags::CASTS_SHADOW.0),
+                fade: 0,
+                skinned: None,
+            });
+        }
+        let mut door_query = sim.world.query::<(&EntityKey, &Door)>();
+        for (&key, door) in door_query.iter() {
+            out.instances.push(Instance {
+                key,
+                model: assets::model::DOOR,
+                pos: door.hinge.pos,
+                rot: door.rotation(),
+                scale: 1.0,
+                flags: InstanceFlags::CASTS_SHADOW,
                 fade: 0,
                 skinned: None,
             });
@@ -943,7 +1092,7 @@ impl Game for Demo {
         out.instances.sort_by_key(|i| i.key);
         let mut lamp_query = sim.world.query::<(&EntityKey, &Lamp)>();
         for (&key, lamp) in lamp_query.iter() {
-            let k = lamp.flicker.as_ref().map_or(1.0, |f| flicker(f, sim.tick));
+            let k = lamp.flicker.as_ref().map_or(1.0, |f| flicker(f, sim.tick)) * self.light_scale;
             out.lights.push(PointLight {
                 key,
                 pos: lamp.pos,
@@ -956,7 +1105,10 @@ impl Game for Demo {
         out.camera = self.camera;
         out.environment = self.environment;
         out.sounds.extend_from_slice(&self.sounds);
-        if self.clock.is_some_and(|c| c.outside) {
+        // Wind out in the yard, and on the village green outside the cottage.
+        let outdoors =
+            self.clock.is_some_and(|c| c.outside) || (self.at_village() && !self.indoors.inside());
+        if outdoors {
             out.ambience.push(SoundEvent {
                 sound: sound::WIND,
                 pos: None,
@@ -979,11 +1131,45 @@ impl Game for Demo {
         if self.outfit != outfit::Outfit::default() {
             out.resource("Outfit", &self.outfit)?;
         }
+        // The village's door, room and her place among them, once visited.
+        if let Some(here) = self.village {
+            out.resource("Village", &here)?;
+            out.resource("Indoors", &self.indoors)?;
+            out.component::<Door>(sim, "Door")?;
+            out.component::<InteriorSpace>(sim, "InteriorSpace")?;
+        }
         out.component::<Player>(sim, "Player")
     }
 }
 
 impl Demo {
+    /// Toggles the door within reach on a Use press, then swings every door
+    /// a tick in key order, each held back where its leaf would hit her.
+    fn step_doors(
+        &mut self,
+        sim: &mut Sim,
+        input: &InputFrame<Act>,
+        player: &Player,
+    ) -> anyhow::Result<()> {
+        let feet = player.walker.body.feet;
+        if input.pressed(Act::Use)
+            && let Some(key) = oxel_core::door::nearest(sim, feet, village::USE_RANGE)
+        {
+            let entity = sim.entity(key).context("the door is gone")?;
+            sim.world
+                .get::<&mut Door>(entity)
+                .context("the door has no Door component")?
+                .toggle();
+        }
+        let mut query = sim.world.query::<(&EntityKey, &mut Door)>();
+        let mut doors: Vec<(EntityKey, &mut Door)> = query.iter().map(|(k, d)| (*k, d)).collect();
+        doors.sort_by_key(|(k, _)| *k);
+        for (key, door) in doors {
+            self.physics.step_door(key, door, &[(BODY, feet)]);
+        }
+        Ok(())
+    }
+
     /// Starts a swing on a press when none is under way, with its sound at
     /// her shoulder, and steps the one under way.
     fn step_swing(&mut self, input: &InputFrame<Act>, player: &Player) {
@@ -1105,7 +1291,7 @@ impl Demo {
 
 #[cfg(test)]
 mod tests {
-    use oxel_core::{InputFrame, SimRunner};
+    use oxel_core::{DoorState, InputFrame, SimRunner};
 
     use super::*;
 
@@ -1400,5 +1586,152 @@ mod tests {
         let back = runner.game.clock().expect("clock");
         assert!(!back.outside);
         assert!(runner.curr().environment.sky.is_none());
+    }
+
+    fn press(runner: &mut SimRunner<Demo>, act: Act) {
+        let bit = 1 << act.index();
+        runner
+            .step(&InputFrame::new(bit, bit, [0, 0]))
+            .expect("tick");
+    }
+
+    fn feet(runner: &SimRunner<Demo>) -> DVec3 {
+        runner
+            .game
+            .player(&runner.sim)
+            .expect("player")
+            .walker
+            .body
+            .feet
+    }
+
+    fn the_door(runner: &SimRunner<Demo>) -> Door {
+        let mut query = runner.sim.world.query::<&Door>();
+        let doors: Vec<Door> = query.iter().copied().collect();
+        assert_eq!(doors.len(), 1, "the village has one door");
+        doors[0]
+    }
+
+    /// Visits the village and walks up the path into the closed front door.
+    fn at_the_door() -> SimRunner<Demo> {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        press(&mut runner, Act::Visit);
+        assert!(runner.game.at_village());
+        walk(&mut runner, &[Act::Forward], [0, 0], 200);
+        runner
+    }
+
+    /// The village's door holds her out while closed, swings open smoothly
+    /// on Use, and lets her in, where the light is the cottage's: no sky,
+    /// its ambient and fog. Going back out brings the sky back.
+    #[test]
+    fn the_front_door_opens_into_the_cottage() {
+        let o = DVec3::new(32.0 * CHUNK_SIZE, 0.0, 0.0);
+        let mut runner = at_the_door();
+        let closed = the_door(&runner);
+        assert_eq!(closed.state, DoorState::Closed);
+        // Stopped by the leaf (its outer face at z 26.24), not by the doorway.
+        let stop = feet(&runner) - o;
+        assert!(
+            (stop.z - (26.2 + 0.04 + BODY.radius)).abs() < 0.03,
+            "{stop}"
+        );
+        let env = runner.curr().environment;
+        assert!(env.sky.is_some(), "outside the sky is up");
+        assert!(!runner.game.indoors().inside());
+        assert!(runner.dump().expect("dump").contains("Door"));
+
+        // Use: it swings open over half a second, never by more than twice
+        // its average step in a tick.
+        press(&mut runner, Act::Use);
+        assert_eq!(the_door(&runner).state, DoorState::Opening);
+        let mut last = the_door(&runner).angle();
+        for _ in 0..40 {
+            runner.step(&frame(&[], [0, 0])).expect("tick");
+            let a = the_door(&runner).angle();
+            assert!(a >= last && a - last <= 6.0 + 1e-9, "{last} -> {a}");
+            last = a;
+        }
+        let open = the_door(&runner);
+        assert_eq!((open.state, open.angle()), (DoorState::Open, 90.0));
+
+        // In through the doorway, toward the table.
+        let inside = walk(&mut runner, &[Act::Forward], [0, 0], 90) - o;
+        assert!(inside.z < 24.0 && inside.z > 20.0, "{inside}");
+        assert!(runner.game.indoors().inside());
+        let env = runner.curr().environment;
+        assert_eq!(env.sky, None);
+        let room = village::cottage().environment;
+        assert_eq!(env.ambient, room.ambient.map(|c| c * room.exposure));
+        assert!(env.fog.is_some());
+        let dump = runner.dump().expect("dump");
+        assert!(
+            dump.contains("Indoors") && dump.contains("InteriorSpace"),
+            "{dump}"
+        );
+
+        // Back out: the sky returns, the indoor light goes.
+        walk(&mut runner, &[Act::Back], [0, 0], 120);
+        let env = runner.curr().environment;
+        assert!(env.sky.is_some());
+        assert!(!runner.game.indoors().inside());
+    }
+
+    /// Closing the door again shuts her out: walking at it from inside
+    /// stops at the leaf's inner face.
+    #[test]
+    fn a_closed_door_stops_her_from_inside_too() {
+        let o = DVec3::new(32.0 * CHUNK_SIZE, 0.0, 0.0);
+        let mut runner = at_the_door();
+        press(&mut runner, Act::Use);
+        walk(&mut runner, &[], [0, 0], 40);
+        // Inside, clear of the leaf's sweep (1.2 m about the hinge at x
+        // 29.4) but within reach of the doorway's middle (1.6 m).
+        let mut steps = 0;
+        while feet(&runner).z - o.z > 24.75 {
+            walk(&mut runner, &[Act::Forward], [0, 0], 1);
+            steps += 1;
+            assert!(steps < 200, "she never got in");
+        }
+        // Turn about and close it from inside; it swings toward her and shuts.
+        walk(&mut runner, &[], [26, 0], 60);
+        press(&mut runner, Act::Use);
+        walk(&mut runner, &[], [0, 0], 40);
+        assert_eq!(the_door(&runner).state, DoorState::Closed);
+        let stop = walk(&mut runner, &[Act::Forward], [0, 0], 120) - o;
+        assert!(
+            (stop.z - (26.2 - 0.04 - BODY.radius)).abs() < 0.03,
+            "{stop}"
+        );
+    }
+
+    /// A save with the door halfway open loads with the same angle and
+    /// state, and both runs go on identically.
+    #[test]
+    fn a_half_open_door_saves_and_loads_exactly() {
+        let mut runner = at_the_door();
+        press(&mut runner, Act::Use);
+        walk(&mut runner, &[], [0, 0], 14);
+        let half = the_door(&runner);
+        assert_eq!(half.state, DoorState::Opening);
+        assert!(
+            half.angle() > 30.0 && half.angle() < 60.0,
+            "{}",
+            half.angle()
+        );
+
+        let saved = runner.save().expect("save");
+        let mut loaded = SimRunner::<Demo>::load(&saved).expect("load");
+        assert_eq!(the_door(&loaded), half);
+        assert_eq!(loaded.dump().expect("dump"), runner.dump().expect("dump"));
+        for r in [&mut runner, &mut loaded] {
+            walk(r, &[Act::Forward], [0, 0], 90);
+        }
+        assert_eq!(loaded.dump().expect("dump"), runner.dump().expect("dump"));
+        assert_eq!(loaded.curr().environment, runner.curr().environment);
+        assert!(
+            runner.game.indoors().inside(),
+            "she walked in after the load"
+        );
     }
 }

@@ -426,6 +426,36 @@ impl Atmosphere {
     }
 }
 
+impl SkyLight {
+    /// This light with only `daylight` (0 to 1) of it reaching the view, as
+    /// through a doorway into an interior (`Sky::daylight`, SPEC 5.22): the
+    /// sky, sun, moon and stars scaled by it, and the exposure moved
+    /// geometrically from the sky's (at 1) to `indoor` (at 0). At 1 or more
+    /// it is this light unchanged.
+    pub fn dimmed(&self, daylight: f32, indoor: f32) -> SkyLight {
+        if daylight >= 1.0 {
+            return self.clone();
+        }
+        let d = daylight.max(0.0);
+        let mut sh = self.sh;
+        for c in &mut sh {
+            *c *= d;
+        }
+        SkyLight {
+            view: self.view.iter().map(|c| *c * d).collect(),
+            sh,
+            key_dir: self.key_dir,
+            key_color: self.key_color * d,
+            sun_color: self.sun_color * d,
+            moon_color: self.moon_color * d,
+            extinction: self.extinction,
+            night: self.night * d,
+            exposure: libm::powf(indoor.max(1e-6), 1.0 - d)
+                * libm::powf(self.exposure.max(1e-6), d),
+        }
+    }
+}
+
 /// Bilinear lookup of direction `d` in a sky-view table, wrapping in
 /// azimuth. Matches `sky_radiance` in the shaders.
 pub fn sample_view(view: &[Vec3], d: Vec3) -> Vec3 {

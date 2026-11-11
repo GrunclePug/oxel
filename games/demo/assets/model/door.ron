@@ -1,0 +1,21 @@
+// A plank door 1.2 m wide and 2.15 m high, 8 cm thick, with two iron
+// straps and a ring pull. Its origin is the foot of the hinge line: the
+// leaf runs along +x, so turning the model about +y swings it.
+Model(
+    parts: [
+        (name: "leaf", shape: Box(size: (1.2, 2.15, 0.08)), material: { "*": "oak" }, at: (pos: (0.6, 1.075, 0.0))),
+        // Straps across both faces, near the top and the foot.
+        (name: "strap", shape: Box(size: (1.1, 0.07, 0.01)), material: { "*": "iron" }, at: (pos: (0.57, 1.8, 0.045))),
+        (name: "strap_low", shape: Box(size: (1.1, 0.07, 0.01)), material: { "*": "iron" }, at: (pos: (0.57, 0.35, 0.045))),
+        (name: "strap_back", shape: Mirror(part: "strap", axis: Z)),
+        (name: "strap_low_back", shape: Mirror(part: "strap_low", axis: Z)),
+        // A ring pull on each face by the free edge.
+        (name: "pull", shape: Cylinder(radius: 0.05, height: 0.02, sides: 8), material: { "*": "iron" },
+         at: (pos: (1.05, 1.0, 0.05), rot: (0.0, 90.0, 0.0))),
+        (name: "pull_back", shape: Mirror(part: "pull", axis: Z)),
+    ],
+    lod: [
+        (below_px: 8, drop: ["strap", "strap_low", "strap_back", "strap_low_back", "pull", "pull_back"]),
+        (below_px: 1, cull: true),
+    ],
+)

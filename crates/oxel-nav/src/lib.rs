@@ -23,6 +23,7 @@
 mod compact;
 mod contour;
 mod detail;
+mod door;
 mod geom;
 mod heightfield;
 mod mesh;
@@ -30,6 +31,7 @@ mod polymesh;
 mod query;
 mod tile;
 
+pub use door::DOOR_LINK_REACH;
 pub use geom::{Geometry, TileInput};
 pub use mesh::{NavMesh, OffMeshLink, PolyRef};
 pub use query::{Corridor, Filter, Path, RayHit, Waypoint, WaypointKind};

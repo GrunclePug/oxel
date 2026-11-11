@@ -657,6 +657,9 @@ pub struct Renderer {
     /// the same (it steps once a game minute, `Sky::at`), so the light is
     /// rebuilt only when the sky moves and depends on the snapshot alone.
     sky_state: Option<(Sky, SkyLight)>,
+    /// The daylight (`Sky::daylight`, as bits) of the sky-view table last
+    /// uploaded, so a dimmed table is uploaded only when it changes.
+    sky_drawn: Option<u32>,
     ui_gpu: GpuUi,
     ui_list: Option<UiDrawList>,
     ui_font: FontData,
@@ -1090,6 +1093,7 @@ impl Renderer {
             look,
             atmosphere: None,
             sky_state: None,
+            sky_drawn: None,
             ui_gpu,
             ui_list: None,
             ui_font,
@@ -1177,17 +1181,37 @@ impl Renderer {
     }
 
     /// The sky to draw for `now`, with its light: the one built last frame
-    /// while the sky is the same, otherwise built afresh (and uploaded).
+    /// while the sky is the same, otherwise built afresh, then dimmed by its
+    /// daylight (SPEC 5.22). The sky-view table is uploaded when either changes.
     fn update_sky(&mut self, gpu: &Gpu, now: Option<Sky>) -> Option<(Sky, SkyLight)> {
         let Some(now) = now else {
             self.sky_state = None;
+            self.sky_drawn = None;
             return None;
         };
+        let daylight = now.daylight.clamp(0.0, 1.0);
+        let base = Sky {
+            daylight: 1.0,
+            ..now
+        };
+        let light = self.sky_light(base);
+        let drawn = light.dimmed(daylight, self.look.look.exposure);
+        if self.sky_drawn != Some(daylight.to_bits()) {
+            self.look.write_sky(gpu, &drawn);
+            self.sky_drawn = Some(daylight.to_bits());
+        }
+        Some((now, drawn))
+    }
+
+    /// The undimmed light of `now`: the one built last frame while the sky
+    /// is the same, otherwise built afresh (and the upload marked stale).
+    fn sky_light(&mut self, now: Sky) -> SkyLight {
         if let Some((kept, light)) = &self.sky_state
             && *kept == now
         {
-            return Some((*kept, light.clone()));
+            return light.clone();
         }
+        self.sky_drawn = None;
         if self
             .atmosphere
             .as_ref()
@@ -1200,9 +1224,8 @@ impl Renderer {
             .as_ref()
             .expect("built just above")
             .light(&now);
-        self.look.write_sky(gpu, &light);
         self.sky_state = Some((now, light.clone()));
-        Some((now, light))
+        light
     }
 
     /// The state the last frame leaves for the next (SPEC 8.8), for a save.

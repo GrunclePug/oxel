@@ -274,7 +274,11 @@ fn ssao(c: vec3<f32>, n: vec3<f32>) -> f32 {
 fn optical_depth(dir: vec3<f32>, t: f32) -> f32 {
     let falloff = comp.fog2.x;
     let start = comp.fog3.x;
-    let len = max(t - start, 0.0);
+    let len = t - start;
+    // Short of the fog: none (and no overflow from a far start below).
+    if len <= 0.0 {
+        return 0.0;
+    }
     // Density where the ray enters the fog.
     let at_start = comp.fog.w * exp(falloff * (comp.fog2.y - dir.y * start));
     let k = falloff * dir.y * len;
