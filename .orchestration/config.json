@@ -1,5 +1,5 @@
 {
-  "$comment": "wpo project settings. Every key overrides its default (skills/wp-orchestration/wpo/project.py DEFAULTS). Closed source: routing and workers leave out the free family (OpenCode Zen, OpenRouter); GPT runs through my own Codex login.",
+  "$comment": "wpo project settings. Every key overrides its default (DEFAULTS in wpo/project.py of the wpo repository). Closed source: routing and workers leave out the free family (OpenCode Zen, OpenRouter); GPT runs through my own Codex login.",
   "name": "oxel",
   "main_branch": "master",
   "wp_dir": "docs/plan/wp",
