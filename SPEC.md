@@ -208,7 +208,7 @@ impl<D> Chunks<D> {
 
 ### 5.6 Assets (`oxel-asset`)
 
-* Every asset is a RON file under the game's `assets/` directory: palettes, textures, materials, models, scenes, skeletons and animations, and skinned bodies, whose RON file names a glTF binary exported from a text script (formats in section 9). A material may name a map set: two PNGs beside its RON file, made by a committed recipe (9.3).
+* Every asset is a RON file under the game's `assets/` directory: palettes, textures, materials, models, scenes, skeletons and animations, bitmap fonts, and skinned bodies, whose RON file names a glTF binary exported from a text script (formats in section 9). A material may name a map set: two PNGs beside its RON file, made by a committed recipe (9.3).
 * The game's `build.rs` calls `oxel_asset::build::compile("assets")`, which parses and validates every file. It checks syntax, palette keys, texture sizes, material maps (each PNG exists, decodes as 8-bit RGBA, is square, a power of two up to 512, and the same size as its pair), cross-references (models to materials, materials to textures, scenes to models), value ranges (every number finite and within 10 km), and geometry budgets (at most 100,000 triangles per model level and 256 textures). It also builds every model, so a face that can't be filled is caught. Errors fail the build through `cargo::error` as `assets/file:line:column: message`, located at the offending part, row or texel.
 * The same step generates `$OUT_DIR/assets.rs`:
 
@@ -227,7 +227,7 @@ pub static BINARIES: &[(&str, &[u8])] = &[
 ];
 ```
 
-  Game code refers to `assets::model::LAMP_POST`, so referring to an asset that doesn't exist is a compile error. Sources are embedded in the binary, so it runs with no files next to it.
+  Game code refers to `assets::model::LAMP_POST`, so referring to an asset that doesn't exist is a compile error. Each kind has its own ID type (`ModelId`, `MaterialId`, ..., and `FontId` for `assets::font::*`, an index into `AssetSet::fonts`), so an ID of one kind can't stand for another. Fonts are validated by the same step (9.10), and their errors are located at the offending glyph. Sources are embedded in the binary, so it runs with no files next to it.
 * At startup, `AssetSet::build_with(SOURCES, BINARIES)` turns sources into runtime data on the CPU: meshes with per-face materials, skinned bodies, and two material arrays (albedo with occlusion; normal, roughness and metalness) with mip chains filtered in linear light, where every material, flat, text-textured or mapped, is one layer. Building is deterministic and takes milliseconds at this asset scale, so there is no baked binary format.
 * `cargo` reruns the build script when anything under `assets/` changes (`cargo:rerun-if-changed`).
 
@@ -355,6 +355,14 @@ out/
 * The windowed loop's core is `Session`, which has no window: it takes input events and elapsed real time, runs the ticks that are due (5.1) and keeps every input frame it fed the game. An input that goes down and up between two ticks counts as held for one tick. `replay` runs a `Session` from a script instead, and ends at the script's end. A tick that fails ends the session: its input is recorded once, and nothing runs after it. Tests drive a `Session` directly with synthetic events and frame times.
 * A recording replays headless to the same dump as the windowed session that made it: `headless --script FILE --dumps N`, with N the recording's length, matches `play --dump`.
 
+* **Text and UI layer (`UiContext`, `UiDrawList`, `GpuUi`):**
+  * **Native presentation with integer scale:** UI renders after the display transform at native display resolution with an integer scale factor (`UiContext::recommend_scale`: 1x under 720 px high, 2x from 720 to 1440, 3x above 1440 up to 2160, 4x above 2160). Text and borders stay sharp, and the 384x216 canvas underneath is untouched. Quad edges snap to whole display pixels and the atlas is sampled nearest, so every glyph texel covers the same number of pixels.
+  * **Fonts:** bitmap fonts in `oxel-asset` (`FontData`): text font assets (9.10), packed by `compile_font_atlas` into one RGBA8 atlas (white ink, coverage in alpha, plus a white cell for filled quads), with `measure` and word-wrapping `layout`. A character the font lacks draws as its fallback glyph. Without a font asset, a built-in 8x16 font covers printable ASCII, falling back to `?`. The renderer uploads the asset set's first font (or the built-in one), and the UI callback lays text out with that same font (`UiState::font`).
+  * **Immediate-mode layout:** the game's UI callback (`Client::ui`) runs once per presented frame with a `UiState` (snapshot, world, font, frame timing, screen size) and the `UiContext`, and fills a `UiDrawList` of textured quads: glyphs, filled rects, outlines and 9-patches. Widgets are `panel`, `button`, `list` (selectable and scrolling: a click selects, Up and Down move the selection while it has focus, the wheel scrolls it while hovered, and the selection stays in view), `progress_bar`, `progress_bar_labeled`, `crosshair`, `label` and `debug_overlay`. `UiContext::memory` keeps small per-widget values (such as a selection) between frames. Input that arrives between frames stays visible to that frame's widgets: `begin_frame` applies Tab focus moves, and `end_frame` clears clicks, key presses and scrolling after the callback.
+  * **Input routing:** while a menu is open (`UiContext::is_interactive`) the runner's router sends keys and mouse buttons to the UI as `UiEvent`s instead of the game's actions, releases the pointer and its held inputs, and drops pointer motion, so the camera and movement don't respond. Cursor position and the wheel go to the UI directly. Tab (unless the game binds it) opens the menu; while it is open Tab and Shift+Tab move keyboard focus, Enter or Space press the focused button; Escape closes the menu and recaptures the pointer.
+  * **Debug overlay:** shows the tick, the frame rate and frame time (in headless runs the fixed 60 Hz, marked as such), the player's position (the game fills `DebugStats::player_pos`; the demo uses the player's feet), the camera's position, yaw and pitch, and instance and light counts.
+  * **Headless testing:** `--display WxH` headless runs render the UI into `display-{tick:06}.png`, verified by golden tests.
+
 ### 5.11 State dumps (`oxel-core`)
 
 * The game registers dumpable components explicitly: `dump.register::<Transform>("Transform")` for any `T: Serialize`. There is no reflection.
@@ -480,7 +488,7 @@ These are out of scope for the first milestone. They shape decisions now, and ea
 | Vehicles             | `oxel-vehicle`     | Rapier f64 (it has a ray-cast vehicle controller), fixed tick.                              |
 | Planets and space    | `oxel-planet`      | Realms (separate coordinate spaces), f64, camera-relative rendering, chunk streaming.       |
 | Networking           | `oxel-net`         | Simulation/render split, snapshots as plain data, input frames per tick (lockstep or server). |
-| Debug text overlay   | in `oxel-render`   | Display-resolution present pass.                                                            |
+| Text and UI layer    | `oxel-asset`, `oxel-render`, `oxel-app` | Immediate-mode UI, font atlas, HUD, input routing, display-resolution present pass (5.10). |
 
 ## 6. Crate choices
 
@@ -1037,6 +1045,34 @@ Dump(
 )
 ```
 
+### 9.10 Font (`assets/font/*.ron`)
+
+```ron
+Font(
+    line_height: 10,            // pixels from one line's top to the next
+    fallback: '?',              // drawn for characters the font lacks; default '?'
+    glyphs: [
+        (ch: '?', rows: "
+            .###.
+            #...#
+            ...#.
+            ..#..
+            .....
+            ..#..
+        ", y_offset: 1),
+        (ch: 'i', rows: "
+            #
+            .
+            #
+            #
+            #
+        ", y_offset: 2, advance: Some(2)),
+    ],
+)
+```
+
+A bitmap font for the UI (5.10), drawn as text like a text texture (9.2): one character per pixel, `#` ink and `.` empty, with leading and trailing whitespace on each row ignored and rows of equal length. `y_offset` (default 0) is the pixels from the top of the line to the glyph's first row; `advance` (default the glyph's width plus one) is how far the pen moves after it. The build checks that `line_height` is 1 to 64, that there are 1 to 256 glyphs with no character twice and no control characters, that each glyph is 1 to 32 pixels wide and 1 to 64 high with only `#` and `.`, that `y_offset` is at most 64 and `advance` 1 to 64, and that the fallback has a glyph. `AssetSet::build` packs the glyphs into one square power-of-two RGBA8 atlas, white with the coverage in alpha, in a 16-column grid of cells sized to the largest glyph; cell 0 is solid white, for filled quads. A font is authored here as text, so its licence is the game's own; a font drawn from an outside bitmap font must come from a CC0 source, recorded in a comment in the file.
+
 ## 10. Asset pipeline and preview tool
 
 ### Pipeline
@@ -1201,7 +1237,7 @@ Skinned, animated characters through the pixel pipeline, a carried light in firs
 ### Later milestones (outline, to be specified when reached)
 
 * **M3: outside.** Terrain chunks from a seeded generator, streaming of many chunks, foliage with dithered cutout, mesh LOD at range, sky and sun with shadows.
-* **M4: life.** NPC AI and navmesh, doors, items and inventory, save and load (serde, atomic write), debug text overlay, audio.
+* **M4: life.** NPC AI and navmesh, doors, items and inventory, save and load (serde, atomic write), text and UI layer (immediate-mode UI, font atlas, HUD elements, debug overlay), audio.
 * **Beyond:** vehicles, networking, planets, Windows support.
 
 ## 14. Risks

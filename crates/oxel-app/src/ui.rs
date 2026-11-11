@@ -1,0 +1,886 @@
+//! Immediate-mode UI layout and widget interaction (SPEC 5.10, 13).
+
+use oxel_asset::FontData;
+use oxel_core::Snapshot;
+use oxel_core::hecs::World;
+use oxel_render::UiDrawList;
+
+use crate::bindings::{KeyCode, MouseButton};
+pub use crate::router::UiEvent;
+
+/// Runtime debug statistics for the UI performance overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DebugStats {
+    /// Current simulation tick.
+    pub tick: u64,
+    /// Estimated frames per second.
+    pub fps: f32,
+    /// CPU frame time in milliseconds.
+    pub frame_time_ms: f32,
+    /// Whether the frame rate is measured rather than the headless fixed rate.
+    pub measured: bool,
+    /// The player's position in world space, when the game supplies one.
+    pub player_pos: Option<[f64; 3]>,
+    /// Camera position in world space.
+    pub camera_pos: [f64; 3],
+    /// Camera yaw in degrees.
+    pub camera_yaw_deg: f64,
+    /// Camera pitch in degrees.
+    pub camera_pitch_deg: f64,
+    /// Count of drawn instances.
+    pub instances: usize,
+    /// Count of point lights in the scene.
+    pub lights: usize,
+}
+
+/// The state handed to client UI callbacks per frame.
+pub struct UiState<'a> {
+    /// World state snapshot of the current tick.
+    pub snapshot: &'a Snapshot,
+    /// Simulation ECS world for entity/component queries.
+    pub world: &'a World,
+    /// The font the renderer's atlas holds; lay text out with this one.
+    pub font: &'a FontData,
+    /// Current estimated frames per second.
+    pub fps: f32,
+    /// Last frame CPU duration in milliseconds.
+    pub frame_time_ms: f32,
+    /// Whether `fps` and `frame_time_ms` are measured (windowed play), not the
+    /// fixed 60 Hz a headless run reports.
+    pub measured: bool,
+    /// Present surface dimensions in display pixels.
+    pub screen_size: (u32, u32),
+}
+
+impl UiState<'_> {
+    /// Gathers debug statistics from the frame snapshot and timings. The
+    /// player's position is the game's to fill in.
+    pub fn debug_stats(&self) -> DebugStats {
+        let cam = &self.snapshot.camera;
+        DebugStats {
+            tick: self.snapshot.tick.0,
+            fps: self.fps,
+            frame_time_ms: self.frame_time_ms,
+            measured: self.measured,
+            player_pos: None,
+            camera_pos: [cam.pos.x, cam.pos.y, cam.pos.z],
+            camera_yaw_deg: cam.yaw.to_degrees(),
+            camera_pitch_deg: cam.pitch.to_degrees(),
+            instances: self.snapshot.instances.len(),
+            lights: self.snapshot.lights.len(),
+        }
+    }
+}
+
+/// Immediate-mode UI layout and interaction context.
+#[derive(Clone, Debug, Default)]
+pub struct UiContext {
+    /// Screen display resolution in physical pixels.
+    screen_size: (u32, u32),
+    /// Integer UI scale factor (1x, 2x, etc.).
+    scale: u32,
+    /// Mouse pointer position in screen coordinates.
+    cursor_pos: Option<[f32; 2]>,
+    /// Mouse primary button is currently down.
+    mouse_down: bool,
+    /// Mouse primary button went down this frame.
+    mouse_clicked: bool,
+    /// Mouse primary button went up this frame.
+    mouse_released: bool,
+    /// Active widget ID (pressed/held).
+    active_id: Option<u64>,
+    /// Widget ID holding keyboard focus.
+    focused_id: Option<u64>,
+    /// Widget IDs registered this frame in layout order.
+    focus_order: Vec<u64>,
+    /// Widget IDs registered in the previous frame.
+    prev_focus_order: Vec<u64>,
+    /// Whether modal interactive UI (menu) is open.
+    interactive: bool,
+    /// Tab navigation pressed.
+    tab_pressed: bool,
+    /// Shift key is held down.
+    shift_held: bool,
+    /// Enter key was pressed this frame.
+    enter_pressed: bool,
+    /// Space key was pressed this frame.
+    space_pressed: bool,
+    /// Up arrow was pressed this frame.
+    up_pressed: bool,
+    /// Down arrow was pressed this frame.
+    down_pressed: bool,
+    /// Escape was pressed this frame.
+    escape_pressed: bool,
+    /// Vertical scroll delta accumulated this frame.
+    scroll_delta: f32,
+    /// Each list's first visible item, by widget ID.
+    scroll: Vec<(u64, usize)>,
+    /// Values the game keeps between frames, by widget ID ([`UiContext::memory`]).
+    memory: Vec<(u64, usize)>,
+}
+
+/// The entry for `id` in a small ID-keyed table, added as 0 if missing.
+fn slot(table: &mut Vec<(u64, usize)>, id: u64) -> &mut usize {
+    let i = match table.iter().position(|(k, _)| *k == id) {
+        Some(i) => i,
+        None => {
+            table.push((id, 0));
+            table.len() - 1
+        }
+    };
+    &mut table[i].1
+}
+
+impl UiContext {
+    /// Creates a fresh UI context.
+    pub fn new() -> Self {
+        Self {
+            scale: 1,
+            ..Default::default()
+        }
+    }
+
+    /// Whether interactive modal UI mode is currently active.
+    pub fn is_interactive(&self) -> bool {
+        self.interactive
+    }
+
+    /// Sets whether interactive mode is active.
+    pub fn set_interactive(&mut self, interactive: bool) {
+        self.interactive = interactive;
+        if !interactive {
+            self.active_id = None;
+        }
+    }
+
+    /// Toggles interactive mode and returns the new state.
+    pub fn toggle_interactive(&mut self) -> bool {
+        self.set_interactive(!self.interactive);
+        self.interactive
+    }
+
+    /// Current display screen size in pixels.
+    pub fn screen_size(&self) -> (u32, u32) {
+        self.screen_size
+    }
+
+    /// Current integer scale factor.
+    pub fn scale(&self) -> u32 {
+        self.scale
+    }
+
+    /// Sets the integer scale factor.
+    pub fn set_scale(&mut self, scale: u32) {
+        self.scale = scale.max(1);
+    }
+
+    /// Recommends an integer scale factor for a given display height:
+    /// 1x for < 720p, 2x for 720p - 1440p, 3x for 1440p - 2160p, 4x for >= 2160p.
+    pub fn recommend_scale(height: u32) -> u32 {
+        if height < 720 {
+            1
+        } else if height <= 1440 {
+            2
+        } else if height <= 2160 {
+            3
+        } else {
+            4
+        }
+    }
+
+    /// Current cursor position in screen pixels, if inside the window.
+    pub fn cursor_pos(&self) -> Option<[f32; 2]> {
+        self.cursor_pos
+    }
+
+    /// Whether the cursor is currently inside a rectangle `[x, y, w, h]`.
+    pub fn is_hovered(&self, rect: [f32; 4]) -> bool {
+        if let Some([cx, cy]) = self.cursor_pos {
+            cx >= rect[0] && cx <= rect[0] + rect[2] && cy >= rect[1] && cy <= rect[1] + rect[3]
+        } else {
+            false
+        }
+    }
+
+    /// Delivers an input event from the router to the UI context.
+    pub fn on_event(&mut self, event: &UiEvent) {
+        match *event {
+            UiEvent::Button(MouseButton::Left, down) => {
+                if down {
+                    self.mouse_down = true;
+                    self.mouse_clicked = true;
+                } else {
+                    self.mouse_down = false;
+                    self.mouse_released = true;
+                }
+            }
+            UiEvent::Button(_, _) => {}
+            UiEvent::Key(code, down) => match code {
+                KeyCode::ShiftLeft | KeyCode::ShiftRight => {
+                    self.shift_held = down;
+                }
+                KeyCode::Tab if down => {
+                    self.tab_pressed = true;
+                }
+                KeyCode::Enter | KeyCode::NumpadEnter if down => {
+                    self.enter_pressed = true;
+                }
+                KeyCode::Space if down => {
+                    self.space_pressed = true;
+                }
+                KeyCode::ArrowUp if down => {
+                    self.up_pressed = true;
+                }
+                KeyCode::ArrowDown if down => {
+                    self.down_pressed = true;
+                }
+                KeyCode::Escape if down => {
+                    self.escape_pressed = true;
+                }
+                _ => {}
+            },
+        }
+    }
+
+    /// Updates the cursor position in screen display pixels.
+    pub fn on_cursor(&mut self, x: f32, y: f32) {
+        self.cursor_pos = Some([x, y]);
+    }
+
+    /// Clears cursor position when the pointer leaves the window.
+    pub fn on_cursor_left(&mut self) {
+        self.cursor_pos = None;
+    }
+
+    /// Adds vertical mouse scroll delta.
+    pub fn on_scroll(&mut self, delta: f32) {
+        self.scroll_delta += delta;
+    }
+
+    /// A value the game keeps between frames under `id`, such as a list's
+    /// selection; 0 until first set.
+    pub fn memory(&mut self, id: u64) -> &mut usize {
+        slot(&mut self.memory, id)
+    }
+
+    /// Index of the first item list `id` shows.
+    pub fn scroll_offset(&self, id: u64) -> usize {
+        self.scroll
+            .iter()
+            .find(|(k, _)| *k == id)
+            .map_or(0, |(_, v)| *v)
+    }
+
+    /// Starts a frame: takes the screen size and scale, and moves keyboard
+    /// focus for a Tab pressed since the last frame. Input that arrived since
+    /// the last frame stays visible to this frame's widgets until [`Self::end_frame`].
+    pub fn begin_frame(&mut self, screen_size: (u32, u32), scale: u32) {
+        self.screen_size = screen_size;
+        self.scale = scale.max(1);
+        self.prev_focus_order = std::mem::take(&mut self.focus_order);
+
+        // Process tab keyboard navigation across previous frame's widgets
+        if self.tab_pressed && !self.prev_focus_order.is_empty() {
+            let n = self.prev_focus_order.len();
+            match self.focused_id {
+                Some(cur) => {
+                    if let Some(idx) = self.prev_focus_order.iter().position(|&id| id == cur) {
+                        let next_idx = if self.shift_held {
+                            if idx == 0 { n - 1 } else { idx - 1 }
+                        } else {
+                            (idx + 1) % n
+                        };
+                        self.focused_id = Some(self.prev_focus_order[next_idx]);
+                    } else {
+                        self.focused_id = Some(self.prev_focus_order[0]);
+                    }
+                }
+                None => {
+                    self.focused_id = Some(self.prev_focus_order[0]);
+                }
+            }
+        }
+        self.tab_pressed = false;
+    }
+
+    /// Ends a frame after the widgets ran: clears the one-shot input (clicks,
+    /// releases, key presses, scrolling) they have seen.
+    pub fn end_frame(&mut self) {
+        self.mouse_clicked = false;
+        self.mouse_released = false;
+        self.tab_pressed = false;
+        self.enter_pressed = false;
+        self.space_pressed = false;
+        self.up_pressed = false;
+        self.down_pressed = false;
+        self.escape_pressed = false;
+        self.scroll_delta = 0.0;
+    }
+
+    /// Checks if Escape was pressed during this frame, clearing the flag.
+    pub fn take_escape(&mut self) -> bool {
+        let esc = self.escape_pressed;
+        self.escape_pressed = false;
+        esc
+    }
+
+    /// Widget ID currently holding keyboard focus.
+    pub fn focused_id(&self) -> Option<u64> {
+        self.focused_id
+    }
+
+    /// Sets keyboard focus to a widget ID.
+    pub fn set_focus(&mut self, id: Option<u64>) {
+        self.focused_id = id;
+    }
+
+    /// Draws a styled panel background with an optional title bar.
+    pub fn panel(
+        &mut self,
+        list: &mut UiDrawList,
+        font: &FontData,
+        rect: [f32; 4],
+        title: Option<&str>,
+    ) {
+        let s = self.scale as f32;
+        // Panel background
+        list.push_rect(rect, [0.07, 0.08, 0.11, 0.94]);
+        // Panel outline
+        list.push_rect_outline(rect, 2.0 * s, [0.28, 0.33, 0.42, 1.0]);
+
+        if let Some(title_text) = title {
+            let bar_height = 24.0 * s;
+            let bar_rect = [rect[0], rect[1], rect[2], bar_height];
+            list.push_rect(bar_rect, [0.12, 0.15, 0.20, 0.96]);
+            list.push_rect(
+                [rect[0], rect[1] + bar_height, rect[2], 1.0 * s],
+                [0.28, 0.33, 0.42, 1.0],
+            );
+            let [tw, th] = font.measure(title_text, s);
+            let tx = rect[0] + (rect[2] - tw) * 0.5;
+            let ty = rect[1] + (bar_height - th) * 0.5;
+            list.push_text(font, title_text, [tx, ty], s, [0.95, 0.95, 0.95, 1.0], None);
+        }
+    }
+
+    /// Draws an interactive button. Returns `true` when clicked or activated with Enter/Space.
+    pub fn button(
+        &mut self,
+        list: &mut UiDrawList,
+        font: &FontData,
+        id: u64,
+        rect: [f32; 4],
+        text: &str,
+    ) -> bool {
+        self.focus_order.push(id);
+        let s = self.scale as f32;
+        let hovered = self.is_hovered(rect);
+        if hovered && self.mouse_clicked {
+            self.active_id = Some(id);
+            self.focused_id = Some(id);
+        }
+
+        let is_active = self.active_id == Some(id);
+        let is_focused = self.focused_id == Some(id);
+
+        let mut triggered = false;
+        if is_active && self.mouse_released {
+            if hovered {
+                triggered = true;
+            }
+            self.active_id = None;
+        }
+        if is_focused && (self.enter_pressed || self.space_pressed) {
+            triggered = true;
+        }
+
+        let bg_color = if is_active {
+            [0.10, 0.12, 0.16, 0.98]
+        } else if hovered {
+            [0.24, 0.29, 0.38, 0.95]
+        } else {
+            [0.14, 0.17, 0.22, 0.90]
+        };
+
+        let border_color = if is_focused {
+            [0.96, 0.78, 0.22, 1.0] // gold focus outline
+        } else if hovered {
+            [0.45, 0.52, 0.65, 1.0]
+        } else {
+            [0.28, 0.33, 0.42, 1.0]
+        };
+
+        let border_thickness = if is_focused { 2.0 * s } else { 1.0 * s };
+        list.push_rect(rect, bg_color);
+        list.push_rect_outline(rect, border_thickness, border_color);
+
+        let [tw, th] = font.measure(text, s);
+        let tx = rect[0] + (rect[2] - tw) * 0.5;
+        let ty = rect[1] + (rect[3] - th) * 0.5;
+        let text_color = if is_active {
+            [0.80, 0.80, 0.80, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        };
+        list.push_text(font, text, [tx, ty], s, text_color, None);
+
+        triggered
+    }
+
+    /// Draws a selectable, scrolling list of items. Returns `true` if the
+    /// selection changed. A click selects; Up and Down move the selection
+    /// while the list has focus; the wheel scrolls it while the pointer is
+    /// over it; and the selected item is kept in view.
+    pub fn list(
+        &mut self,
+        list: &mut UiDrawList,
+        font: &FontData,
+        id: u64,
+        rect: [f32; 4],
+        items: &[&str],
+        selected: &mut usize,
+    ) -> bool {
+        self.focus_order.push(id);
+        let s = self.scale as f32;
+        let is_focused = self.focused_id == Some(id);
+        let mut changed = false;
+        let item_height = 20.0 * s;
+        let pad = 3.0 * s;
+        // How many whole rows fit, each an item plus the gap above it.
+        // A float-to-int `as` saturates, and the count is at least 1.
+        let visible = (((rect[3] - pad) / (item_height + pad)).floor() as usize).max(1);
+        let max_first = items.len().saturating_sub(visible);
+
+        if is_focused {
+            if self.up_pressed && *selected > 0 {
+                *selected -= 1;
+                changed = true;
+            }
+            if self.down_pressed && *selected + 1 < items.len() {
+                *selected += 1;
+                changed = true;
+            }
+        }
+
+        let mut first = self.scroll_offset(id).min(max_first);
+        if self.scroll_delta != 0.0 && self.is_hovered(rect) {
+            // The wheel's positive delta scrolls up, toward the first item.
+            let lines = self.scroll_delta.abs().ceil() as usize;
+            first = if self.scroll_delta > 0.0 {
+                first.saturating_sub(lines)
+            } else {
+                (first + lines).min(max_first)
+            };
+            self.scroll_delta = 0.0;
+        }
+        if changed {
+            if *selected < first {
+                first = *selected;
+            } else if *selected >= first + visible {
+                first = *selected + 1 - visible;
+            }
+        }
+        *slot(&mut self.scroll, id) = first;
+
+        let border_color = if is_focused {
+            [0.96, 0.78, 0.22, 1.0]
+        } else {
+            [0.28, 0.33, 0.42, 1.0]
+        };
+        list.push_rect(rect, [0.09, 0.11, 0.14, 0.92]);
+        list.push_rect_outline(
+            rect,
+            if is_focused { 2.0 * s } else { 1.0 * s },
+            border_color,
+        );
+
+        // A scroll bar on the right when not every item fits.
+        let bar_w = if items.len() > visible { 4.0 * s } else { 0.0 };
+        if bar_w > 0.0 {
+            let track = [
+                rect[0] + rect[2] - pad - bar_w,
+                rect[1] + pad,
+                bar_w,
+                rect[3] - 2.0 * pad,
+            ];
+            list.push_rect(track, [0.16, 0.19, 0.24, 0.9]);
+            let n = items.len() as f32;
+            let thumb_h = track[3] * visible as f32 / n;
+            let thumb_y = track[1] + track[3] * first as f32 / n;
+            list.push_rect([track[0], thumb_y, bar_w, thumb_h], [0.45, 0.52, 0.65, 1.0]);
+        }
+        let mut y = rect[1] + pad;
+
+        for (i, item) in items.iter().enumerate().skip(first).take(visible) {
+            let item_w = rect[2] - 2.0 * pad - if bar_w > 0.0 { bar_w + pad } else { 0.0 };
+            let item_rect = [rect[0] + pad, y, item_w, item_height];
+            let hovered = self.is_hovered(item_rect);
+            if hovered && self.mouse_clicked {
+                *selected = i;
+                self.focused_id = Some(id);
+                changed = true;
+            }
+
+            if *selected == i {
+                list.push_rect(item_rect, [0.22, 0.36, 0.58, 0.95]);
+                list.push_rect_outline(item_rect, 1.0 * s, [0.45, 0.65, 0.95, 1.0]);
+            } else if hovered {
+                list.push_rect(item_rect, [0.18, 0.23, 0.30, 0.85]);
+            }
+
+            let text_y = y + (item_height - font.line_height * s) * 0.5;
+            list.push_text(
+                font,
+                item,
+                [rect[0] + pad * 2.0, text_y],
+                s,
+                [0.95, 0.95, 0.95, 1.0],
+                None,
+            );
+            y += item_height + pad;
+        }
+
+        changed
+    }
+
+    /// Draws a progress bar.
+    pub fn progress_bar(
+        &self,
+        list: &mut UiDrawList,
+        rect: [f32; 4],
+        fraction: f32,
+        fill_color: [f32; 4],
+        bg_color: [f32; 4],
+    ) {
+        let s = self.scale as f32;
+        list.push_progress_bar(
+            rect,
+            fraction,
+            bg_color,
+            fill_color,
+            [0.25, 0.28, 0.35, 1.0],
+        );
+        list.push_rect_outline(rect, 1.0 * s, [0.25, 0.28, 0.35, 1.0]);
+    }
+
+    /// Draws a progress bar with a centered text label.
+    pub fn progress_bar_labeled(
+        &self,
+        list: &mut UiDrawList,
+        font: &FontData,
+        rect: [f32; 4],
+        fraction: f32,
+        fill_color: [f32; 4],
+        label: &str,
+    ) {
+        self.progress_bar(list, rect, fraction, fill_color, [0.10, 0.12, 0.15, 0.9]);
+        let s = self.scale as f32;
+        let [tw, th] = font.measure(label, s);
+        let tx = rect[0] + (rect[2] - tw) * 0.5;
+        let ty = rect[1] + (rect[3] - th) * 0.5;
+        list.push_text(font, label, [tx, ty], s, [1.0, 1.0, 1.0, 1.0], None);
+    }
+
+    /// Draws a HUD crosshair at screen coordinates.
+    pub fn crosshair(&self, list: &mut UiDrawList, center: [f32; 2], radius: f32, color: [f32; 4]) {
+        let s = self.scale as f32;
+        list.push_crosshair(center, radius * s, 1.0 * s, 2.0 * s, color);
+    }
+
+    /// Draws text at position.
+    pub fn label(
+        &self,
+        list: &mut UiDrawList,
+        font: &FontData,
+        pos: [f32; 2],
+        text: &str,
+        color: [f32; 4],
+    ) {
+        list.push_text(font, text, pos, self.scale as f32, color, None);
+    }
+
+    /// Draws a compact debug performance overlay.
+    pub fn debug_overlay(
+        &self,
+        list: &mut UiDrawList,
+        font: &FontData,
+        pos: [f32; 2],
+        stats: &DebugStats,
+    ) {
+        let s = self.scale as f32;
+        let line_height = 18.0 * s;
+        let pad = 6.0 * s;
+
+        let lines = debug_lines(stats);
+
+        let mut max_width: f32 = 0.0;
+        for line in &lines {
+            let [w, _] = font.measure(line, s);
+            if w > max_width {
+                max_width = w;
+            }
+        }
+
+        let total_w = max_width + pad * 2.0;
+        let total_h = line_height * lines.len() as f32 + pad * 2.0;
+        let bg_rect = [pos[0], pos[1], total_w, total_h];
+
+        list.push_rect(bg_rect, [0.05, 0.06, 0.08, 0.85]);
+        list.push_rect_outline(bg_rect, 1.0 * s, [0.30, 0.35, 0.45, 0.9]);
+
+        let mut y = pos[1] + pad;
+        for line in &lines {
+            list.push_text(
+                font,
+                line,
+                [pos[0] + pad, y],
+                s,
+                [0.90, 0.95, 1.0, 1.0],
+                None,
+            );
+            y += line_height;
+        }
+    }
+}
+
+/// The debug overlay's text, one string per line.
+pub fn debug_lines(stats: &DebugStats) -> Vec<String> {
+    let fps = if stats.measured {
+        format!("FPS:  {:.1} ({:.2} ms)", stats.fps, stats.frame_time_ms)
+    } else {
+        format!("FPS:  {:.1} (fixed, headless)", stats.fps)
+    };
+    let player = match stats.player_pos {
+        Some([x, y, z]) => format!("POS:  {x:.2}, {y:.2}, {z:.2}"),
+        None => "POS:  -".to_string(),
+    };
+    let [cx, cy, cz] = stats.camera_pos;
+    vec![
+        format!("TICK: {}", stats.tick),
+        fps,
+        player,
+        format!("CAM:  {cx:.2}, {cy:.2}, {cz:.2}"),
+        format!(
+            "LOOK: yaw {:.1} pitch {:.1} deg",
+            stats.camera_yaw_deg, stats.camera_pitch_deg
+        ),
+        format!(
+            "OBJS: {} instances, {} lights",
+            stats.instances, stats.lights
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recommend_scale_ladder() {
+        assert_eq!(UiContext::recommend_scale(480), 1);
+        assert_eq!(UiContext::recommend_scale(720), 2);
+        assert_eq!(UiContext::recommend_scale(1080), 2);
+        assert_eq!(UiContext::recommend_scale(1440), 2);
+        assert_eq!(UiContext::recommend_scale(1441), 3);
+        assert_eq!(UiContext::recommend_scale(2160), 3);
+        assert_eq!(UiContext::recommend_scale(2880), 4);
+    }
+
+    /// One frame in the order windowed play uses: the input that arrived since
+    /// the last frame, then `begin_frame`, the widgets, and `end_frame`.
+    fn frame<T>(
+        ui: &mut UiContext,
+        events: &[UiEvent],
+        widgets: impl FnOnce(&mut UiContext, &mut UiDrawList, &FontData) -> T,
+    ) -> T {
+        let font = FontData::default_font();
+        for e in events {
+            ui.on_event(e);
+        }
+        ui.begin_frame((800, 600), 1);
+        let mut list = UiDrawList::new();
+        let out = widgets(ui, &mut list, &font);
+        ui.end_frame();
+        out
+    }
+
+    const BTN: [f32; 4] = [10.0, 10.0, 100.0, 40.0];
+    const DOWN: UiEvent = UiEvent::Button(MouseButton::Left, true);
+    const UP: UiEvent = UiEvent::Button(MouseButton::Left, false);
+
+    fn key(code: KeyCode) -> UiEvent {
+        UiEvent::Key(code, true)
+    }
+
+    #[test]
+    fn a_click_between_frames_reaches_the_button() {
+        let mut ui = UiContext::new();
+        ui.on_cursor(50.0, 30.0);
+        let button =
+            |ui: &mut UiContext, l: &mut UiDrawList, f: &FontData| ui.button(l, f, 1, BTN, "Test");
+        assert!(
+            !frame(&mut ui, &[DOWN], button),
+            "triggers on release, not press"
+        );
+        assert_eq!(ui.active_id, Some(1));
+        assert!(frame(&mut ui, &[UP], button), "released over the button");
+        assert_eq!(ui.active_id, None);
+        assert!(!frame(&mut ui, &[], button), "a click triggers once");
+        // A whole click between two frames still counts.
+        assert!(frame(&mut ui, &[DOWN, UP], button));
+        // Released off the button: no trigger.
+        frame(&mut ui, &[DOWN], button);
+        ui.on_cursor(500.0, 500.0);
+        assert!(!frame(&mut ui, &[UP], button));
+    }
+
+    #[test]
+    fn enter_and_space_trigger_the_focused_button() {
+        let mut ui = UiContext::new();
+        let button =
+            |ui: &mut UiContext, l: &mut UiDrawList, f: &FontData| ui.button(l, f, 42, BTN, "OK");
+        frame(&mut ui, &[], button);
+        assert!(
+            !frame(&mut ui, &[key(KeyCode::Enter)], button),
+            "not focused yet"
+        );
+        assert!(
+            !frame(&mut ui, &[key(KeyCode::Tab)], button),
+            "Tab only focuses"
+        );
+        assert_eq!(ui.focused_id(), Some(42));
+        assert!(frame(&mut ui, &[key(KeyCode::Enter)], button));
+        assert!(frame(&mut ui, &[key(KeyCode::Space)], button));
+        assert!(!frame(&mut ui, &[], button));
+    }
+
+    #[test]
+    fn tab_navigation_cycles_widgets() {
+        let mut ui = UiContext::new();
+        let three = |ui: &mut UiContext, l: &mut UiDrawList, f: &FontData| {
+            ui.button(l, f, 10, [0.0, 0.0, 50.0, 20.0], "B1");
+            ui.button(l, f, 20, [0.0, 30.0, 50.0, 20.0], "B2");
+            ui.button(l, f, 30, [0.0, 60.0, 50.0, 20.0], "B3");
+            ui.focused_id()
+        };
+        assert_eq!(frame(&mut ui, &[], three), None);
+        assert_eq!(frame(&mut ui, &[key(KeyCode::Tab)], three), Some(10));
+        assert_eq!(frame(&mut ui, &[key(KeyCode::Tab)], three), Some(20));
+        let shift_tab = [key(KeyCode::ShiftLeft), key(KeyCode::Tab)];
+        assert_eq!(frame(&mut ui, &shift_tab, three), Some(10));
+        assert_eq!(frame(&mut ui, &shift_tab, three), Some(30), "wraps around");
+    }
+
+    const ITEMS: [&str; 6] = ["Ash", "Birch", "Cedar", "Elm", "Fir", "Oak"];
+    /// Room for three rows: 3 + 3 * (20 + 3) = 72.
+    const LIST: [f32; 4] = [0.0, 0.0, 100.0, 74.0];
+
+    /// Runs one frame of the list; returns whether it changed and the first item shown.
+    fn list_frame(ui: &mut UiContext, events: &[UiEvent], selected: &mut usize) -> (bool, usize) {
+        let changed = frame(ui, events, |ui, l, f| {
+            ui.list(l, f, 99, LIST, &ITEMS, selected)
+        });
+        (changed, ui.scroll_offset(99))
+    }
+
+    #[test]
+    fn list_keys_move_the_selection_and_keep_it_in_view() {
+        let mut ui = UiContext::new();
+        let mut sel = 0;
+        list_frame(&mut ui, &[], &mut sel);
+        list_frame(&mut ui, &[key(KeyCode::Tab)], &mut sel);
+        assert_eq!(ui.focused_id(), Some(99));
+        let down = [key(KeyCode::ArrowDown)];
+        assert_eq!(list_frame(&mut ui, &down, &mut sel), (true, 0));
+        assert_eq!(sel, 1);
+        list_frame(&mut ui, &down, &mut sel);
+        assert_eq!(
+            (sel, ui.scroll_offset(99)),
+            (2, 0),
+            "item 2 is the last in view"
+        );
+        assert_eq!(
+            list_frame(&mut ui, &down, &mut sel),
+            (true, 1),
+            "scrolls to show item 3"
+        );
+        list_frame(&mut ui, &down, &mut sel);
+        list_frame(&mut ui, &down, &mut sel);
+        assert_eq!((sel, ui.scroll_offset(99)), (5, 3));
+        assert_eq!(
+            list_frame(&mut ui, &down, &mut sel),
+            (false, 3),
+            "stops at the end"
+        );
+        let up = [key(KeyCode::ArrowUp)];
+        for _ in 0..3 {
+            list_frame(&mut ui, &up, &mut sel);
+        }
+        assert_eq!((sel, ui.scroll_offset(99)), (2, 2));
+        list_frame(&mut ui, &up, &mut sel);
+        assert_eq!(
+            (sel, ui.scroll_offset(99)),
+            (1, 1),
+            "scrolls back up to item 1"
+        );
+    }
+
+    #[test]
+    fn the_wheel_scrolls_a_hovered_list_and_clicks_pick_shown_items() {
+        let mut ui = UiContext::new();
+        let mut sel = 0;
+        list_frame(&mut ui, &[], &mut sel);
+        // Not hovered: the wheel leaves it alone.
+        ui.on_scroll(-2.0);
+        assert_eq!(list_frame(&mut ui, &[], &mut sel), (false, 0));
+        ui.on_cursor(50.0, 10.0);
+        ui.on_scroll(-2.0);
+        assert_eq!(list_frame(&mut ui, &[], &mut sel), (false, 2));
+        ui.on_scroll(-10.0);
+        assert_eq!(
+            list_frame(&mut ui, &[], &mut sel).1,
+            3,
+            "clamped to the last page"
+        );
+        // The first row now shows item 3; clicking it selects item 3.
+        ui.on_cursor(50.0, 8.0);
+        assert_eq!(list_frame(&mut ui, &[DOWN, UP], &mut sel), (true, 3));
+        assert_eq!(sel, 3);
+        ui.on_scroll(1.0);
+        assert_eq!(list_frame(&mut ui, &[], &mut sel).1, 2, "scrolls up");
+        // The frame used the scroll up.
+        assert_eq!(list_frame(&mut ui, &[], &mut sel).1, 2);
+    }
+
+    #[test]
+    fn memory_keeps_values_between_frames() {
+        let mut ui = UiContext::new();
+        assert_eq!(*ui.memory(7), 0);
+        *ui.memory(7) = 3;
+        *ui.memory(8) = 5;
+        frame(&mut ui, &[], |_, _, _| ());
+        assert_eq!((*ui.memory(7), *ui.memory(8)), (3, 5));
+    }
+
+    #[test]
+    fn the_overlay_shows_the_player_and_marks_fixed_rates() {
+        let mut stats = DebugStats {
+            tick: 400,
+            fps: 60.0,
+            frame_time_ms: 16.67,
+            player_pos: Some([12.32, 0.14, 7.21]),
+            camera_pos: [9.3, 1.74, 7.23],
+            ..Default::default()
+        };
+        let lines = debug_lines(&stats);
+        assert_eq!(lines[0], "TICK: 400");
+        assert_eq!(lines[1], "FPS:  60.0 (fixed, headless)");
+        assert_eq!(lines[2], "POS:  12.32, 0.14, 7.21");
+        assert_eq!(lines[3], "CAM:  9.30, 1.74, 7.23");
+        stats.measured = true;
+        stats.player_pos = None;
+        let lines = debug_lines(&stats);
+        assert_eq!(lines[1], "FPS:  60.0 (16.67 ms)");
+        assert_eq!(lines[2], "POS:  -");
+    }
+}

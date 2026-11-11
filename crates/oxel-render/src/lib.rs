@@ -15,6 +15,7 @@ pub mod stabilize;
 pub mod state;
 pub mod sun;
 mod timer;
+pub mod ui;
 
 use std::path::Path;
 
@@ -31,6 +32,7 @@ pub use stabilize::{
     Projection, Stabilized, Stabilizer, StabilizerConfig, canvas_size, focal_length,
 };
 pub use state::RenderState;
+pub use ui::{GpuUi, UiDrawList, UiUniforms, UiVertex};
 
 /// Errors from the renderer.
 #[derive(Debug, thiserror::Error)]

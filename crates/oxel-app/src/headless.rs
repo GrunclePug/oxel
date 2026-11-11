@@ -11,12 +11,13 @@ use oxel_core::{
 };
 use oxel_render::{
     CrawlCount, CrawlFrame, DisplayConfig, FrameInfo, Gpu, RenderConfig, RenderState, Renderer,
-    crawl,
+    UiDrawList, crawl,
 };
 
 use crate::Client;
 use crate::cli::HeadlessArgs;
 use crate::profile::Profile;
+use crate::ui::{UiContext, UiState};
 
 pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> anyhow::Result<()> {
     let text = std::fs::read_to_string(&args.script)
@@ -101,6 +102,8 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
     }
     let mut crawler = args.crawl.then(Crawler::default);
     let idle = InputFrame::default();
+    // One UI context for the run, so state the game keeps in it lasts.
+    let mut ui_ctx = UiContext::new();
     for t in start..=ticks {
         let mut ticked = std::time::Duration::ZERO;
         if t > start {
@@ -119,6 +122,28 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
         for j in 1..=k {
             let alpha = f64::from(j) / f64::from(k);
             let start = now();
+            if let Some(d) = args.display {
+                let screen_size = (d.width, d.height);
+                let scale = UiContext::recommend_scale(screen_size.1);
+                ui_ctx.begin_frame(screen_size, scale);
+                let font = renderer.ui_font();
+                let mut ui_list = UiDrawList::with_white_uv(font.white_uv());
+                // No real frames to time: report the tick rate, marked as fixed.
+                let ui_state = UiState {
+                    snapshot: runner.curr(),
+                    world: &runner.sim.world,
+                    font,
+                    fps: 60.0,
+                    frame_time_ms: 1000.0 / 60.0,
+                    measured: false,
+                    screen_size,
+                };
+                if let Some(ui_fn) = client.ui {
+                    ui_fn(&ui_state, &mut ui_ctx, &mut ui_list);
+                }
+                ui_ctx.end_frame();
+                renderer.set_ui(Some(ui_list));
+            }
             let info = match &mut crawler {
                 Some(c) => {
                     let (prev, curr) = (c.steady(runner.prev()), c.steady(runner.curr()));

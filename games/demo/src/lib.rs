@@ -56,6 +56,10 @@ pub mod client {
     }
 }
 
+/// HUD elements, debug performance overlay and demo menu.
+#[cfg(feature = "client")]
+pub mod ui;
+
 use std::sync::LazyLock;
 
 use anyhow::Context;

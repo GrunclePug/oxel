@@ -12,5 +12,6 @@ fn main() -> ExitCode {
         assets: oxel_demo::assets::asset_set,
         look: look(),
         bindings: BINDINGS,
+        ui: Some(oxel_demo::ui::draw_ui),
     })
 }

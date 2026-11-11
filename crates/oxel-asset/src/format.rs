@@ -1,4 +1,4 @@
-//! The text formats (SPEC 9.1 to 9.7), as serde types read from RON.
+//! The text formats (SPEC 9.1 to 9.8), as serde types read from RON.
 //!
 //! Every struct denies unknown fields, so a misspelled field is an error.
 
@@ -597,6 +597,41 @@ pub struct Flicker {
     pub depth: f32,
     /// Seed of its noise.
     pub seed: u64,
+}
+
+/// A bitmap font (SPEC 9.10): each glyph is drawn as text rows, `#` for ink
+/// and `.` for empty, and the build packs them into one atlas.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Font {
+    /// Distance between lines in font pixels.
+    pub line_height: u32,
+    /// The glyph drawn for characters the font lacks.
+    #[serde(default = "default_fallback")]
+    pub fallback: char,
+    /// The font's glyphs.
+    pub glyphs: Vec<GlyphDef>,
+}
+
+fn default_fallback() -> char {
+    '?'
+}
+
+/// One glyph of a [`Font`].
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GlyphDef {
+    /// The character it draws.
+    pub ch: char,
+    /// Rows from top to bottom, one character per pixel: `#` ink, `.` empty.
+    /// Leading and trailing whitespace on each row is ignored.
+    pub rows: String,
+    /// Pixels from the top of the line to the glyph's first row.
+    #[serde(default)]
+    pub y_offset: u32,
+    /// Pen advance in pixels; defaults to the glyph's width plus one.
+    #[serde(default)]
+    pub advance: Option<u32>,
 }
 
 #[cfg(test)]

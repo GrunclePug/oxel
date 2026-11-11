@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow};
 use oxel_core::Game;
-use oxel_render::{AdapterChoice, Gpu, RenderConfig, Renderer};
+use oxel_render::{AdapterChoice, Gpu, RenderConfig, Renderer, UiDrawList};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
@@ -22,6 +22,7 @@ use crate::cli::Resolution;
 use crate::profile::Profile;
 use crate::router::{Route, Router};
 use crate::session::Session;
+use crate::ui::{UiContext, UiState};
 
 /// How a windowed run is set up.
 pub(crate) struct Options<'a> {
@@ -47,9 +48,11 @@ pub(crate) fn run<G: Game>(
         options,
         session,
         router: Router::new(options.live),
+        ui: UiContext::new(),
         profile,
         view: None,
         error: None,
+        fps_counter: FpsCounter::new(),
     };
     event_loop.run_app(&mut app).context("run event loop")?;
     match app.error {
@@ -58,14 +61,49 @@ pub(crate) fn run<G: Game>(
     }
 }
 
+struct FpsCounter {
+    frames: u32,
+    accumulated: Duration,
+    fps: f32,
+    last_frame_ms: f32,
+}
+
+impl FpsCounter {
+    fn new() -> Self {
+        Self {
+            frames: 0,
+            accumulated: Duration::ZERO,
+            fps: 60.0,
+            last_frame_ms: 16.67,
+        }
+    }
+
+    fn update(&mut self, elapsed: Duration) {
+        self.frames += 1;
+        self.accumulated += elapsed;
+        let ms = elapsed.as_secs_f32() * 1000.0;
+        self.last_frame_ms = ms;
+        if self.accumulated >= Duration::from_millis(500) {
+            let secs = self.accumulated.as_secs_f32();
+            if secs > 0.0 {
+                self.fps = (f64::from(self.frames) / f64::from(secs)) as f32;
+            }
+            self.frames = 0;
+            self.accumulated = Duration::ZERO;
+        }
+    }
+}
+
 struct App<'a, G: Game> {
     client: &'a Client<G::Action>,
     options: &'a Options<'a>,
     session: &'a mut Session<G>,
     router: Router,
+    ui: UiContext,
     profile: Option<&'a mut Profile>,
     view: Option<View>,
     error: Option<anyhow::Error>,
+    fps_counter: FpsCounter,
 }
 
 /// The window and everything that draws into it, created once the event loop is running.
@@ -169,6 +207,14 @@ impl<G: Game> App<'_, G> {
     fn route(&mut self, event_loop: &ActiveEventLoop, route: Route) {
         match route {
             Route::Game(input, down) => self.session.input(input, down),
+            Route::Ui(event) => {
+                self.ui.on_event(&event);
+                if self.ui.take_escape() {
+                    let grab_route = self.router.set_ui_focus(false);
+                    self.ui.set_interactive(false);
+                    self.route(event_loop, grab_route);
+                }
+            }
             Route::Grab => {
                 if let Some(view) = &self.view {
                     self.router.grabbed(view.grab(true));
@@ -193,6 +239,7 @@ impl<G: Game> App<'_, G> {
         let t = now();
         let elapsed = t.duration_since(view.last);
         view.last = t;
+        self.fps_counter.update(elapsed);
         let before = self.session.ticks();
         let alpha = self.session.advance(elapsed)?;
         let ticked = now();
@@ -201,6 +248,37 @@ impl<G: Game> App<'_, G> {
             .renderer
             .render(&view.gpu, runner.prev(), runner.curr(), alpha);
         let rendered = now();
+
+        let screen_size = (view.config.width, view.config.height);
+        let scale = UiContext::recommend_scale(screen_size.1);
+        self.ui.begin_frame(screen_size, scale);
+
+        let font = view.renderer.ui_font();
+        let mut ui_list = UiDrawList::with_white_uv(font.white_uv());
+        let ui_state = UiState {
+            snapshot: runner.curr(),
+            world: &runner.sim.world,
+            font,
+            fps: self.fps_counter.fps,
+            frame_time_ms: self.fps_counter.last_frame_ms,
+            measured: true,
+            screen_size,
+        };
+
+        if let Some(ui_fn) = self.client.ui {
+            ui_fn(&ui_state, &mut self.ui, &mut ui_list);
+        }
+        self.ui.end_frame();
+
+        if !self.ui.is_interactive() && self.router.is_ui_focused() {
+            self.router.set_ui_focus(false);
+            if self.options.live {
+                self.router.grabbed(view.grab(true));
+            }
+        }
+
+        view.renderer.set_ui(Some(ui_list));
+
         let present = view.present()?;
         if let Some(p) = &mut self.profile {
             // A frame's ticks are timed together; each gets the average.
@@ -332,17 +410,52 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
                 Route::Ignore
             }
             WindowEvent::Focused(focused) => self.router.focus(focused),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.ui.on_cursor(position.x as f32, position.y as f32);
+                Route::Ignore
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.ui.on_cursor_left();
+                Route::Ignore
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => self.ui.on_scroll(y),
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => {
+                        self.ui.on_scroll((pos.y / 20.0) as f32)
+                    }
+                }
+                Route::Ignore
+            }
             WindowEvent::KeyboardInput {
                 event,
                 is_synthetic,
                 ..
             } => match event.physical_key {
-                PhysicalKey::Code(code) => self.router.key(
-                    code,
-                    event.state == ElementState::Pressed,
-                    event.repeat,
-                    is_synthetic,
-                ),
+                PhysicalKey::Code(code) => {
+                    if !self.router.is_ui_focused()
+                        && event.state == ElementState::Pressed
+                        && !is_synthetic
+                        && !event.repeat
+                        && code == crate::KeyCode::Tab
+                        && !self
+                            .client
+                            .bindings
+                            .iter()
+                            .any(|(inp, _)| *inp == crate::Input::Key(crate::KeyCode::Tab))
+                    {
+                        let route = self.router.set_ui_focus(true);
+                        self.ui.set_interactive(true);
+                        route
+                    } else {
+                        self.router.key(
+                            code,
+                            event.state == ElementState::Pressed,
+                            event.repeat,
+                            is_synthetic,
+                        )
+                    }
+                }
                 PhysicalKey::Unidentified(_) => Route::Ignore,
             },
             WindowEvent::MouseInput { state, button, .. } => {

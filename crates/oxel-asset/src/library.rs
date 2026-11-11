@@ -11,9 +11,10 @@ use std::fmt;
 
 use crate::anim::{AnimData, check as check_anim};
 use crate::body::{BodyData, BodyMaterial, Loaded, load as load_body};
+use crate::font::FontData;
 use crate::format::{
-    Alpha, Anim, Body, Flicker, Material, Model, Palette, Part, Scene, Shape, Skeleton, Texture,
-    Transform, valid_keys,
+    Alpha, Anim, Body, Flicker, Font as FontDef, Material, Model, Palette, Part, Scene, Shape,
+    Skeleton, Texture, Transform, valid_keys,
 };
 use crate::mesh::{
     DITHER_SHIFT, FLAG_CUTOUT, FLAG_DITHER, FLAG_EMISSIVE, FLAG_PBR, FLAG_SKIN, MeshData,
@@ -26,11 +27,11 @@ use crate::pbr::{MATERIAL_DENSITY, MaterialMaps};
 use crate::rng::Rng;
 use crate::skeleton::{SkeletonData, check as check_skeleton};
 use crate::texture::{TextureData, mean_linear, srgb_to_linear};
-use crate::{MaterialId, ModelId, SkeletonId};
+use crate::{FontId, MaterialId, ModelId, SkeletonId};
 
 /// The asset kinds, in the order they're listed.
-pub const KINDS: [&str; 8] = [
-    "palette", "texture", "material", "model", "scene", "skeleton", "anim", "body",
+pub const KINDS: [&str; 9] = [
+    "palette", "texture", "material", "model", "scene", "skeleton", "anim", "body", "font",
 ];
 
 /// One problem in one asset file, with a location.
@@ -213,9 +214,24 @@ pub struct AssetSet {
     pub anims: Vec<AnimData>,
     /// Skinned bodies, in name order.
     pub bodies: Vec<BodyData>,
+    /// Fonts, in name order.
+    pub fonts: Vec<FontData>,
 }
 
 impl AssetSet {
+    /// Returns the default font, either the first loaded font or the built-in 8x16 font.
+    pub fn default_font(&self) -> FontData {
+        self.fonts
+            .first()
+            .cloned()
+            .unwrap_or_else(FontData::default_font)
+    }
+
+    /// Returns the font with the given ID, if it exists.
+    pub fn font(&self, id: FontId) -> Option<&FontData> {
+        usize::try_from(id.0).ok().and_then(|i| self.fonts.get(i))
+    }
+
     /// An asset set of single-level models made in code (test scenes).
     pub fn from_meshes(meshes: Vec<MeshData>, textures: Vec<TextureData>) -> Self {
         let models = meshes
@@ -245,6 +261,7 @@ impl AssetSet {
             skeletons: Vec::new(),
             anims: Vec::new(),
             bodies: Vec::new(),
+            fonts: Vec::new(),
         }
     }
 
@@ -282,6 +299,7 @@ struct Library {
     skeletons: BTreeMap<String, (String, Skeleton)>,
     anims: BTreeMap<String, (String, Anim)>,
     bodies: BTreeMap<String, (String, Body)>,
+    fonts: BTreeMap<String, (String, FontDef)>,
     binaries: BTreeMap<String, Vec<u8>>,
     texts: BTreeMap<String, String>,
 }
@@ -330,6 +348,7 @@ pub fn validate_with(
             ("skeleton", skeletons.into_iter().collect()),
             ("anim", lib.anims.keys().cloned().collect()),
             ("body", lib.bodies.keys().cloned().collect()),
+            ("font", lib.fonts.keys().cloned().collect()),
         ],
     })
 }
@@ -501,6 +520,9 @@ impl Library {
                 "body" => ron::from_str(text).map(|v| {
                     lib.bodies.insert(name.into(), (path.into(), v));
                 }),
+                "font" => ron::from_str(text).map(|v| {
+                    lib.fonts.insert(name.into(), (path.into(), v));
+                }),
                 _ => {
                     errors.push(err(
                         format!("unknown asset kind {kind:?}: use {}", KINDS.join(", ")),
@@ -628,6 +650,21 @@ impl Library {
                     .collect(),
             })
             .collect();
+
+        let mut fonts = Vec::new();
+        for (name, (file, font_def)) in &self.fonts {
+            match FontData::from_def(name, font_def) {
+                Ok(f) => fonts.push(f),
+                Err(e) => match e.glyph() {
+                    Some(c) => r.at(file, &format!("{c:?}"), e.to_string()),
+                    None => r.at(file, "glyphs", e.to_string()),
+                },
+            }
+        }
+        if !r.errors.is_empty() {
+            return Err(AssetErrors(r.errors));
+        }
+
         Ok(AssetSet {
             models,
             textures,
@@ -638,6 +675,7 @@ impl Library {
             skeletons,
             anims,
             bodies,
+            fonts,
         })
     }
 
@@ -1595,6 +1633,49 @@ mod tests {
         assert_eq!(set.models[0].center, [0.0, 0.5, 0.0]);
         let names = validate(&sources(&[])).expect("valid");
         assert_eq!(names.kinds[3], ("model", vec!["post".to_string()]));
+        assert_eq!(set.font(FontId(0)), None);
+    }
+
+    #[test]
+    fn builds_a_text_font_and_locates_its_errors() {
+        let font = r##"Font(
+    line_height: 4,
+    glyphs: [
+        (ch: '?', rows: "
+            ##
+            .#
+        "),
+        (ch: 'I', rows: "
+            #
+            #
+            #
+        "),
+    ],
+)"##;
+        let set =
+            AssetSet::build(&sources(&[("font/tiny.ron", font)])).unwrap_or_else(|e| panic!("{e}"));
+        let tiny = set.font(FontId(0)).expect("one font");
+        assert_eq!(tiny.name, "tiny");
+        assert_eq!(tiny.glyphs.len(), 2);
+        assert_eq!(set.default_font().name, "tiny");
+        // The glyph's ink is in the atlas, not a solid block.
+        let g = tiny.glyphs[&'?'];
+        let a = |x: u32, y: u32| {
+            tiny.data[usize::try_from((y * tiny.width + x) * 4 + 3).expect("fits")]
+        };
+        assert_eq!(
+            [a(g.rect[0], g.rect[1] + 1), a(g.rect[0] + 1, g.rect[1] + 1)],
+            [0, 255]
+        );
+
+        let ragged = font.replace("            .#\n", "            .##\n");
+        let err = AssetSet::build(&sources(&[("font/tiny.ron", &ragged)]))
+            .expect_err("ragged")
+            .to_string();
+        assert!(
+            err.contains("font/tiny.ron:4:14: glyph '?': rows must be equal length"),
+            "{err}"
+        );
     }
 
     const SCENE: &str = r##"Scene(

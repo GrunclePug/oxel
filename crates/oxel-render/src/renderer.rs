@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use oxel_anim::{AnimError, BonePose, Joint, Rig};
-use oxel_asset::{AnimData, AssetSet, LAYER_SIZE, MIP_LEVELS, MeshData, TextureArray};
+use oxel_asset::{AnimData, AssetSet, FontData, LAYER_SIZE, MIP_LEVELS, MeshData, TextureArray};
 use oxel_core::glam::{DMat3, DMat4, DQuat, DVec3, Mat4, Vec3, Vec4};
 use oxel_core::{AnimState, CameraState, EntityKey, InstanceFlags, Skinned, Snapshot, Tick};
 
@@ -24,6 +24,7 @@ use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size, fo
 use crate::state::RenderState;
 use crate::sun::{Basis, CASCADES, RADII};
 use crate::timer::GpuTimer;
+use crate::ui::{GpuUi, UiDrawList};
 use oxel_core::libm;
 use oxel_core::snapshot::Sky;
 
@@ -640,6 +641,9 @@ pub struct Renderer {
     /// the same (it steps once a game minute, `Sky::at`), so the light is
     /// rebuilt only when the sky moves and depends on the snapshot alone.
     sky_state: Option<(Sky, SkyLight)>,
+    ui_gpu: GpuUi,
+    ui_list: Option<UiDrawList>,
+    ui_font: FontData,
 }
 
 /// Appends `instance` to the frame's instances and returns its index.
@@ -968,6 +972,9 @@ impl Renderer {
             wgpu::BufferUsages::INDEX,
         );
 
+        let ui_font = assets.default_font().clone();
+        let ui_gpu = GpuUi::new(gpu, &ui_font, CANVAS_FORMAT);
+
         Ok(Self {
             config,
             canvas,
@@ -1026,7 +1033,26 @@ impl Renderer {
             look,
             atmosphere: None,
             sky_state: None,
+            ui_gpu,
+            ui_list: None,
+            ui_font,
         })
+    }
+
+    /// Sets or clears the UI draw list to be composited over the presented frame.
+    pub fn set_ui(&mut self, list: Option<UiDrawList>) {
+        self.ui_list = list;
+    }
+
+    /// Reference to the default UI font.
+    pub fn ui_font(&self) -> &FontData {
+        &self.ui_font
+    }
+
+    /// Updates the UI font and recreates the UI font atlas texture.
+    pub fn set_ui_font(&mut self, gpu: &Gpu, font: FontData) {
+        self.ui_gpu = GpuUi::new(gpu, &font, CANVAS_FORMAT);
+        self.ui_font = font;
     }
 
     /// The sky to draw for `now`, with its light: the one built last frame
@@ -1724,8 +1750,7 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("frame"),
             });
-        let timer = self.frame_timer.as_ref();
-        if let Some(t) = timer {
+        if let Some(t) = &self.frame_timer {
             t.mark(&mut encoder, 0);
         }
         let shadow_lights: Vec<Option<ShadowLight>> = shadow_lights
@@ -1748,7 +1773,7 @@ impl Renderer {
             (&self.vertex_buf, &self.index_buf),
             (&self.posed_buf, &self.skin_index_buf),
         );
-        if let Some(t) = timer {
+        if let Some(t) = &self.frame_timer {
             t.mark(&mut encoder, 1);
         }
         {
@@ -1857,7 +1882,7 @@ impl Renderer {
                 }
             }
         }
-        if let Some(t) = timer {
+        if let Some(t) = &self.frame_timer {
             t.mark(&mut encoder, 2);
         }
         {
@@ -1884,29 +1909,36 @@ impl Renderer {
                 (&self.color.view, &self.prefog.view),
             );
         }
-        if let (Some(display), Some(d)) = (&self.display, self.config.display) {
+        let display_view = self.display.as_ref().map(|d| d.view.clone());
+        if let (Some(view), Some(d)) = (display_view, self.config.display) {
+            let pipeline = self.present_pipeline.clone();
             self.encode_present(
                 gpu,
                 &mut encoder,
-                &self.present_pipeline,
+                &pipeline,
                 &proj,
-                &display.view,
+                &view,
+                CANVAS_FORMAT,
                 (d.width, d.height),
                 d.sharp,
             );
         }
-        if let Some(t) = timer {
+        if let Some(t) = &self.frame_timer {
             t.mark(&mut encoder, 3);
             t.finish(&mut encoder);
         }
         gpu.queue.submit([encoder.finish()]);
         let encoded = now();
         self.last = Some(proj);
-        let gpu_times = timer.and_then(|t| t.read(gpu)).map(|d| GpuTimes {
-            shadows: d[0],
-            world: d[1],
-            composite: d[2],
-        });
+        let gpu_times = self
+            .frame_timer
+            .as_ref()
+            .and_then(|t| t.read(gpu))
+            .map(|d| GpuTimes {
+                shadows: d[0],
+                world: d[1],
+                composite: d[2],
+            });
 
         FrameInfo {
             tick: frame.tick,
@@ -1952,25 +1984,36 @@ impl Renderer {
             self.surface_pipeline = Some((format, pipeline));
         }
         let pipeline = match &self.surface_pipeline {
-            Some((f, p)) if *f == format => p,
-            _ => &self.present_pipeline,
+            Some((f, p)) if *f == format => p.clone(),
+            _ => self.present_pipeline.clone(),
         };
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("present"),
             });
-        let timer = self.present_timer.as_ref();
-        if let Some(t) = timer {
+        if let Some(t) = &self.present_timer {
             t.mark(&mut encoder, 0);
         }
-        self.encode_present(gpu, &mut encoder, pipeline, &proj, view, size, sharp);
-        if let Some(t) = timer {
+        self.encode_present(
+            gpu,
+            &mut encoder,
+            &pipeline,
+            &proj,
+            view,
+            format,
+            size,
+            sharp,
+        );
+        if let Some(t) = &self.present_timer {
             t.mark(&mut encoder, 1);
             t.finish(&mut encoder);
         }
         gpu.queue.submit([encoder.finish()]);
-        timer.and_then(|t| t.read(gpu)).map(|d| d[0])
+        self.present_timer
+            .as_ref()
+            .and_then(|t| t.read(gpu))
+            .map(|d| d[0])
     }
 
     #[expect(
@@ -1978,12 +2021,13 @@ impl Renderer {
         reason = "one private call site per target"
     )]
     fn encode_present(
-        &self,
+        &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         pipeline: &wgpu::RenderPipeline,
         proj: &Projection,
         view: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
         size: (u32, u32),
         sharp: bool,
     ) {
@@ -2046,6 +2090,12 @@ impl Renderer {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
+        drop(pass);
+
+        if let Some(ui_list) = &self.ui_list {
+            self.ui_gpu
+                .render(gpu, encoder, view, format, size, ui_list);
+        }
     }
 
     /// Reads back the part of the canvas that shows the screen: the canonical screenshot.
@@ -3413,6 +3463,43 @@ mod tests {
                 assert_eq!(px(&got, small.0, x, y), want_px, "({x}, {y})");
             }
         }
+    }
+
+    #[test]
+    fn ui_layer_draws_over_present_and_display() {
+        let gpu = Gpu::new(&crate::AdapterChoice::Software).unwrap_or_else(|e| panic!("{e}"));
+        let mesh = oxel_asset::MeshData::cuboid([1.0, 1.0, 1.0], [0.7, 0.35, 0.15]);
+        let assets = AssetSet::from_meshes(vec![mesh], Vec::new());
+        let snapshot = Snapshot::default();
+        let size = (400, 300);
+        let config = RenderConfig {
+            display: Some(DisplayConfig {
+                width: size.0,
+                height: size.1,
+                sharp: false,
+            }),
+            ..RenderConfig::default()
+        };
+        let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+
+        // Push a bright cyan rect in UI at (10, 10, 50, 50).
+        let mut ui = UiDrawList::default();
+        ui.push_rect([10.0, 10.0, 50.0, 50.0], [0.0, 1.0, 1.0, 1.0]);
+        renderer.set_ui(Some(ui));
+
+        renderer.render(&gpu, &snapshot, &snapshot, 1.0);
+        let display = renderer
+            .capture_display(&gpu)
+            .expect("capture")
+            .expect("display target");
+
+        // Verify that pixel (20, 20) in the display image has cyan color [0, 255, 255, 255].
+        let idx = ((20 * size.0 + 20) * 4) as usize;
+        assert_eq!(
+            &display.rgba[idx..idx + 4],
+            &[0, 255, 255, 255],
+            "UI rect pixel should be cyan"
+        );
     }
 
     #[test]
