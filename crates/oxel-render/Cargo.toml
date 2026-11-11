@@ -21,6 +21,8 @@ thiserror.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+# The flight benchmark flies over the demo's generated island.
+oxel-terrain = { path = "../oxel-terrain" }
 tempfile.workspace = true
 
 [lints]

@@ -54,6 +54,9 @@ pub struct Gpu {
     pub device: wgpu::Device,
     /// Its queue.
     pub queue: wgpu::Queue,
+    /// Whether it was opened for a window surface ([`Gpu::open`] with one):
+    /// an interactive run rather than an offscreen capture.
+    pub windowed: bool,
 }
 
 impl Gpu {
@@ -115,6 +118,7 @@ impl Gpu {
             adapter,
             device,
             queue,
+            windowed: surface.is_some(),
         })
     }
 
