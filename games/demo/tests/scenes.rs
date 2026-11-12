@@ -14,7 +14,14 @@ fn headless_and_replay_reject_other_scenes_before_starting() {
     .expect("write script");
     for mode in ["headless", "replay"] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_oxel-demo"));
-        command.arg(mode);
+        // No display: `replay` opens a window once the scene check passes, so if
+        // that check ever moved after the window, this fails instead of opening
+        // one in the session running the tests.
+        command
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("DISPLAY")
+            .arg(mode);
         if mode == "headless" {
             command
                 .arg("--script")
