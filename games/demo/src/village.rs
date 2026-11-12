@@ -68,9 +68,68 @@ pub fn cottage() -> InteriorSpace {
 
 /// Spawns the door, with its collider, and the interior. Returns the door's key.
 pub fn spawn(sim: &mut Sim, physics: &mut Physics) -> EntityKey {
+    spawn_halls(sim, physics);
     let door = front_door();
     let (_, key) = sim.spawn((door,));
     physics.set_door(key, &door);
     sim.spawn((cottage(),));
     key
+}
+
+/// Two independently authored modular halls on the flat village green.
+/// The same platform transform is used for props and collision.
+fn spawn_halls(sim: &mut Sim, physics: &mut Physics) {
+    let o = origin();
+    let platform = oxel_terrain::Site {
+        name: "green".into(),
+        kind: "village".into(),
+        centre: (o.x + 48.0, 40.0),
+        footprint: vec![
+            (o.x + 38.0, 28.0),
+            (o.x + 60.0, 28.0),
+            (o.x + 60.0, 58.0),
+            (o.x + 38.0, 58.0),
+        ],
+        platform_height: 0.0,
+        platform_gradient: (0.0, 0.0),
+        radius_m: 20.0,
+        blend_m: 0.0,
+        tier: 1,
+        max_slope: 0.0,
+    };
+    let building = &crate::ASSETS.buildings[crate::assets::building::HALL.0 as usize];
+    for (x, z) in [(o.x + 44.0, 40.0), (o.x + 54.0, 48.0)] {
+        let (origin, tilt) = platform
+            .platform_frame(x, z)
+            .expect("hall origin is inside the green");
+        let pose = oxel_asset::building::BuildingPose::on_platform(origin, tilt, 0);
+        for instance in &building.instances {
+            let (pos, rot) = pose.instance(instance);
+            crate::place(sim, physics, instance.model, pos, rot, 1.0)
+                .expect("hall models were validated at build time");
+        }
+        for (name, bounds) in &building.rooms {
+            let [min, max] = pose.bounds(*bounds);
+            let doorways = building
+                .room_openings(name)
+                .map(|opening| {
+                    let (center, inward) = opening.world_frame(pose);
+                    Doorway {
+                        center,
+                        inward,
+                        half_width: opening.half_width,
+                        height: opening.height,
+                    }
+                })
+                .collect();
+            sim.spawn((InteriorSpace {
+                name: format!("hall-{x}-{name}"),
+                min,
+                max,
+                doorways,
+                blend: 0.5,
+                environment: cottage().environment,
+            },));
+        }
+    }
 }

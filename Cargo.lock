@@ -1641,6 +1641,7 @@ dependencies = [
  "oxel-app",
  "oxel-asset",
  "oxel-core",
+ "oxel-nav",
  "oxel-physics",
  "oxel-render",
  "oxel-terrain",
@@ -1653,6 +1654,7 @@ name = "oxel-nav"
 version = "0.56.0"
 dependencies = [
  "log",
+ "oxel-asset",
  "oxel-core",
  "oxel-terrain",
  "png",

@@ -255,6 +255,8 @@ fn generate(files: &[(String, PathBuf)]) -> Result<String, String> {
             "model" => "ModelId",
             "body" => "BodyId",
             "font" => "FontId",
+            "kit" => "KitId",
+            "building" => "BuildingId",
             _ => unreachable!("every kind in KINDS has an ID type"),
         };
         let _ = writeln!(

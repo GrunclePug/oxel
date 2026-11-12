@@ -390,6 +390,31 @@ impl Physics {
         Ok(())
     }
 
+    /// Adds the composite collision shapes of a validated modular building.
+    ///
+    /// # Panics
+    /// If `building` was resolved against a different model table.
+    ///
+    /// # Errors
+    /// Returns a hull error if a source model contains degenerate collision.
+    pub fn add_building(
+        &mut self,
+        building: &oxel_asset::building::BuildingData,
+        assets: &oxel_asset::AssetSet,
+        pose: oxel_asset::building::BuildingPose,
+    ) -> Result<(), PhysicsError> {
+        for instance in &building.instances {
+            let (pos, rot) = pose.instance(instance);
+            self.add_colliders(
+                &assets.models[instance.model.0 as usize].colliders,
+                pos,
+                rot,
+                1.0,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Steps the world one tick. Call once per simulation tick; with only
     /// static colliders and the kinematic character, nothing moves on its own.
     pub fn step(&mut self) {

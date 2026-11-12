@@ -20,6 +20,34 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    /// Adds full-detail modular building geometry with the same transform
+    /// used for its render instances and composite collision shapes.
+    ///
+    /// # Panics
+    /// If the blueprint was resolved against a different model table, or
+    /// the geometry would hold more than `u32::MAX` vertices.
+    pub fn add_building(
+        &mut self,
+        building: &oxel_asset::building::BuildingData,
+        assets: &oxel_asset::AssetSet,
+        pose: oxel_asset::building::BuildingPose,
+    ) {
+        for instance in &building.instances {
+            let (pos, rot) = pose.instance(instance);
+            if let Some(mesh) = assets.models[instance.model.0 as usize]
+                .lods
+                .first()
+                .and_then(|lod| lod.mesh.as_ref())
+            {
+                for tri in mesh.indices.as_chunks::<3>().0 {
+                    let p = tri.map(|i| {
+                        pos + rot * DVec3::from_array(mesh.vertices[i as usize].pos.map(f64::from))
+                    });
+                    self.add_triangle(p[0], p[1], p[2], Area::WALK);
+                }
+            }
+        }
+    }
     /// Empty geometry.
     pub fn new() -> Self {
         Self::default()
