@@ -4,9 +4,10 @@
 use oxel_core::glam::{DQuat, DVec2, DVec3};
 use oxel_core::{
     Action, Area, ChunkCoord, ChunkSource, ChunkView, Damages, Dump, DumpError, EntityKey, Game,
-    Health, InputFrame, InputScript, NoChunks, Pool, Sim, SimRunner, Snapshot, Water, WaterBody,
+    GameState, Health, InputFrame, InputScript, NoChunks, Pool, Registry, SaveError, SaveKind, Sim,
+    SimRunner, Snapshot, Water, WaterBody,
 };
-use oxel_physics::{Capsule, Gaits, Physics, Stride, Stroke, Swimmer, Swims, Walker};
+use oxel_physics::{Capsule, Gaits, Physics, Stride, Stroke, Swimmer, Swims, Walker, WaterMode};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -45,20 +46,13 @@ struct Dip {
     damages: Damages,
 }
 
-impl Game for Dip {
-    type Action = Act;
-    type Chunk = ();
+const KIND: SaveKind = SaveKind {
+    game: "dip",
+    version: 1,
+};
 
-    fn chunk_source() -> Box<dyn ChunkSource<()>> {
-        Box::new(NoChunks)
-    }
-
-    fn start_chunks() -> Vec<ChunkCoord> {
-        Vec::new()
-    }
-
-    fn new(sim: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
-        // A lake 10 m deep.
+impl Dip {
+    fn make_physics_and_water() -> (Physics, Water) {
         let mut physics = Physics::new();
         physics.add_box(
             DVec3::new(0.0, -10.5, 0.0),
@@ -74,12 +68,54 @@ impl Game for Dip {
                 },
             })],
         };
+        (physics, water)
+    }
+}
+
+impl Game for Dip {
+    type Action = Act;
+    type Chunk = ();
+
+    const SAVES: Option<SaveKind> = Some(KIND);
+
+    fn chunk_source() -> Box<dyn ChunkSource<()>> {
+        Box::new(NoChunks)
+    }
+
+    fn start_chunks() -> Vec<ChunkCoord> {
+        Vec::new()
+    }
+
+    fn components(registry: &mut Registry) {
+        oxel_physics::register(registry);
+    }
+
+    fn new(sim: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+        let (physics, water) = Self::make_physics_and_water();
         let walker = Walker::new(BODY, DVec3::new(0.0, -swims().float, 0.0), 0.0, 0.0, 100.0);
         sim.spawn((Swimmer::new(walker, &swims()), Health::new(100)));
         Ok(Self {
             physics,
             water,
             damages: Damages::new(),
+        })
+    }
+
+    fn save(&self, _: &Sim, out: &mut GameState) -> Result<(), SaveError> {
+        out.put("damages", &self.damages)
+    }
+
+    fn load(
+        _sim: &mut Sim,
+        _: &ChunkView<'_, Self::Chunk>,
+        state: &GameState,
+    ) -> anyhow::Result<Self> {
+        let damages = state.get::<Damages>("damages")?;
+        let (physics, water) = Self::make_physics_and_water();
+        Ok(Self {
+            physics,
+            water,
+            damages,
         })
     }
 
@@ -214,4 +250,99 @@ fn staying_at_the_surface_never_drowns() {
         "{last}"
     );
     assert_ne!(Some(last), play(SCRIPT).last());
+}
+
+#[test]
+fn swimmer_in_each_water_mode_round_trips_through_ron() {
+    let walker = Walker::new(BODY, DVec3::new(1.0, 2.0, 3.0), 0.5, -0.2, 85.0);
+    for mode in [
+        WaterMode::Walking,
+        WaterMode::Wading,
+        WaterMode::Swimming,
+        WaterMode::Diving,
+    ] {
+        let swimmer = Swimmer {
+            walker,
+            mode,
+            velocity: DVec3::new(1.2, -0.5, 3.4),
+            speed: 3.64,
+            breath: 12.5,
+            head_under: true,
+            drowning: 15,
+            owed: 20,
+        };
+        let mut state = GameState::default();
+        state.put("swimmer", &swimmer).expect("serializes to RON");
+        let back: Swimmer = state.get("swimmer").expect("deserializes from RON");
+        assert_eq!(back.mode, mode);
+        assert_eq!(back.velocity, swimmer.velocity);
+        assert_eq!(back.speed, swimmer.speed);
+        assert_eq!(back.breath, swimmer.breath);
+        assert_eq!(back.head_under, swimmer.head_under);
+        assert_eq!(back.drowning, swimmer.drowning);
+        assert_eq!(back.owed, swimmer.owed);
+        assert_eq!(swimmer, back);
+    }
+}
+
+#[test]
+fn mid_swim_saves_continue_identically() {
+    let script: InputScript<Act> = InputScript::parse(SCRIPT).expect("script parses");
+    let frames = script.compile().expect("compiles");
+
+    let straight_dumps = play(SCRIPT);
+
+    // Save at the surface (Swimming) and under water (Diving, with breath below full).
+    for save_tick in [4, 60] {
+        let mut runner = SimRunner::<Dip>::new(script.seed).expect("dip builds");
+        for frame in &frames[..save_tick] {
+            runner.step(frame).expect("step");
+        }
+        let straight_dump = &straight_dumps[save_tick - 1];
+        if save_tick == 4 {
+            assert!(
+                straight_dump.contains("mode: Swimming"),
+                "expected Swimming at tick {save_tick}, got:\n{straight_dump}"
+            );
+        } else if save_tick == 60 {
+            assert!(
+                straight_dump.contains("mode: Diving"),
+                "expected Diving at tick {save_tick}, got:\n{straight_dump}"
+            );
+            assert!(
+                straight_dump.contains("head_under: true"),
+                "expected head_under at tick {save_tick}, got:\n{straight_dump}"
+            );
+            let start = straight_dump.find("breath: ").expect("breath dumped") + 8;
+            let end = straight_dump[start..]
+                .find(',')
+                .expect("comma after breath")
+                + start;
+            let breath: f64 = straight_dump[start..end].parse().expect("breath float");
+            assert!(
+                breath < 2.0,
+                "expected breath below full (2.0) at tick {save_tick}, got {breath}"
+            );
+        }
+
+        let saved = runner.save().expect("save");
+
+        let mut loaded = SimRunner::<Dip>::load(&saved).expect("load");
+        assert_eq!(
+            loaded.dump().expect("dump"),
+            straight_dumps[save_tick - 1],
+            "dump at save tick {save_tick} does not match"
+        );
+
+        for (i, frame) in frames[save_tick..].iter().enumerate() {
+            loaded.step(frame).expect("step");
+            let tick = save_tick + i;
+            assert_eq!(
+                loaded.dump().expect("dump"),
+                straight_dumps[tick],
+                "dump mismatch after loading from tick {save_tick} at tick {}",
+                tick + 1
+            );
+        }
+    }
 }
