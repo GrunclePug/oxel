@@ -32,6 +32,7 @@ use rapier3d_f64::prelude::*;
 pub fn register(registry: &mut Registry) {
     registry.component::<Character>("Character");
     registry.component::<Walker>("Walker");
+    registry.component::<Swimmer>("Swimmer");
     registry.component::<Swing>("Swing");
 }
 
