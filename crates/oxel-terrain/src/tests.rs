@@ -476,6 +476,95 @@ fn the_cache_round_trips_and_is_keyed_by_recipe() {
 }
 
 #[test]
+fn concurrent_writers_all_succeed_and_leave_valid_cache() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cache_path = dir.path().join("concurrent.bin");
+    let w = small();
+    let thread_count = 8;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(thread_count));
+    let mut handles = Vec::with_capacity(thread_count);
+    for _ in 0..thread_count {
+        let b = std::sync::Arc::clone(&barrier);
+        let path = cache_path.clone();
+        handles.push(std::thread::spawn(move || {
+            b.wait();
+            crate::cache::save(w, &path)
+        }));
+    }
+    for h in handles {
+        let res = h.join().expect("thread join");
+        assert!(res.is_ok(), "concurrent save failed: {res:?}");
+    }
+    let loaded = crate::cache::load(&cache_path, &w.recipe, 1).expect("loads");
+    assert_eq!(w.hash(), loaded.hash());
+    for entry in std::fs::read_dir(dir.path()).expect("read_dir") {
+        let entry = entry.expect("entry");
+        let name = entry.file_name();
+        let s = name.to_str().unwrap_or("");
+        assert!(!s.ends_with(".tmp"), "temporary file left behind: {s}");
+    }
+}
+
+#[test]
+fn temporary_names_are_unique_contain_pid_and_share_directory() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let cache_path = dir.path().join("world.bin");
+    let a = crate::cache::temp_path(&cache_path);
+    let b = crate::cache::temp_path(&cache_path);
+    assert_ne!(a, b, "temporary names must differ");
+    let pid = std::process::id().to_string();
+    let a_name = a.file_name().and_then(|s| s.to_str()).expect("a name");
+    let b_name = b.file_name().and_then(|s| s.to_str()).expect("b name");
+    assert!(
+        a_name.contains(&pid),
+        "temporary name {a_name} does not contain PID {pid}"
+    );
+    assert!(
+        b_name.contains(&pid),
+        "temporary name {b_name} does not contain PID {pid}"
+    );
+    assert_eq!(
+        a.parent(),
+        cache_path.parent(),
+        "temporary path a not in cache directory"
+    );
+    assert_eq!(
+        b.parent(),
+        cache_path.parent(),
+        "temporary path b not in cache directory"
+    );
+}
+
+#[test]
+fn save_failure_returns_io_and_cleans_up_temporary_file() {
+    let dir = tempfile::tempdir().expect("temp dir");
+
+    // Rename fails because target is a directory:
+    let cache_path = dir.path().join("directory_target");
+    std::fs::create_dir(&cache_path).expect("create target directory");
+    let result = crate::cache::save(small(), &cache_path);
+    assert!(
+        matches!(result, Err(TerrainError::Io { .. })),
+        "expected TerrainError::Io, got {result:?}"
+    );
+
+    // Write fails because parent directory does not exist:
+    let missing = dir.path().join("missing_dir").join("world.bin");
+    let missing_result = crate::cache::save(small(), &missing);
+    assert!(
+        matches!(missing_result, Err(TerrainError::Io { .. })),
+        "expected TerrainError::Io, got {missing_result:?}"
+    );
+
+    for entry in std::fs::read_dir(dir.path()).expect("read_dir") {
+        let entry = entry.expect("entry");
+        let name = entry.file_name();
+        let s = name.to_str().unwrap_or("");
+        assert!(!s.ends_with(".tmp"), "temporary file left behind: {s}");
+    }
+}
+
+#[test]
 fn recipes_are_validated() {
     assert!(
         Recipe::parse(ISLE).is_ok(),
