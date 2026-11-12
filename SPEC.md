@@ -322,7 +322,9 @@ Added when the game first walks (milestone M1, step 8).
 
 ### 5.10 App runner (`oxel-app`)
 
-Every game's `main` is one call, `oxel_app::run::<Demo>(&Client::new(name, version, assets).look(..).bindings(..).sounds(..).ui(..))`, and gets the same CLI (`GAME` below is the game's binary). `Client` holds what only the windowed and headless runner needs: the asset set for the renderer, the sound bank (5.21), the optional terrain hook (`.terrain(..)`, 5.19) and the binding table, a list of `(Input, Action)` pairs where `Input` is a winit key code (by position, so layouts don't matter) or mouse button. Several inputs may hold one action. `Client::new` takes only the fields with no sensible default (name, version, assets); every other option has a default (`Look::default()`, no bindings beyond the runner's, an empty sound bank, no UI, no terrain, `saves::AUTOSAVE_MINUTES`) and a chained setter. Every new client option comes with a default and a setter, so a game that names only the options it uses keeps compiling as the engine grows. A binary that runs more than one game picks one and passes its own arguments with `oxel_app::run_with::<G>(&client, args)`.
+For game-specific options, flatten `oxel_app::Cli` into a clap parser and pass the parsed engine options to `oxel_app::run_cli::<G>(cli, &client)`. Clap is re-exported as `oxel_app::clap`. Configure the parser with the client's name and version. `run` and `run_with` retain their signatures and parse before calling `run_cli`, which initializes logging once (default filter `warn`), prints errors as `<name>: <error chain>` and returns the same success or failure exit codes. `Client::scene(..)` sets an optional scene identity, defaulting to none, for recording and replay validation. The demo names its scenes `gallery` and `island`.
+
+A game with no options of its own has a `main` of one call, `oxel_app::run::<Demo>(&Client::new(name, version, assets).look(..).bindings(..).sounds(..).ui(..))`; one with its own options parses them as above and calls `run_cli`. Either way it gets the same CLI (`GAME` below is the game's binary). `Client` holds what only the windowed and headless runner needs: the asset set for the renderer, the sound bank (5.21), the optional terrain hook (`.terrain(..)`, 5.19) and the binding table, a list of `(Input, Action)` pairs where `Input` is a winit key code (by position, so layouts don't matter) or mouse button. Several inputs may hold one action. `Client::new` takes only the fields with no sensible default (name, version, assets); every other option has a default (`Look::default()`, no bindings beyond the runner's, an empty sound bank, no UI, no terrain, `saves::AUTOSAVE_MINUTES`) and a chained setter. Every new client option comes with a default and a setter, so a game that names only the options it uses keeps compiling as the engine grows. A binary that runs more than one game picks one and passes its own arguments with `oxel_app::run_with::<G>(&client, args)`.
 
 ```
 GAME play     [--seed N] [--res 384x216] [--record FILE] [--dump FILE]
@@ -336,6 +338,9 @@ GAME headless --script FILE [--ticks N] [--seed N] [--res WxH]
                 [--stabilize on|off] [--display WxH] --out DIR
 ```
 
+Games may add options beside these commands. The demo accepts `--island` globally, before or after the subcommand, and lists it in `--help`.
+
+* Before starting, `replay` and `headless --script` check the recording's optional scene against the client's scene. A named recording requires the same named scene; a different scene or no client scene fails before the first tick, naming both identities. Scripts without a scene remain accepted everywhere.
 * `headless` renders offscreen and never opens a window. Each frame is drawn at alpha 1, exactly the tick's state, so a screenshot at tick t matches the dump at tick t. With `--subframes K`, it renders K interpolated frames per tick (alpha = 1/K, 2/K, ..., 1) to test interpolation. By default it renders one frame per tick, so render-side state (the stabilizer's anchor) evolves exactly as it would in play.
 * `--save-at TICK PATH` writes a save file atomically at tick `TICK` to `PATH`. `--load PATH` loads that save and starts the run from that tick (the start tick is rendered once, dumps and shots can be taken at it, and runs with `--subframes K` render the start tick once), continuing simulation and rendering from the script's inputs from that tick on.
 * In `play`, F5 quick-saves, F9 quick-loads and F6 opens the save menu (5.20), unless the game binds the key. `Client::autosave_minutes` sets the autosave interval (`saves::AUTOSAVE_MINUTES = 5` by default, 0 turns it off). A session that has loaded a save writes no `--record` file, since its ticks no longer follow from the seed.
@@ -1069,6 +1074,8 @@ InputScript(
 ```
 
 Action names are the game's `Action` variants, checked when the script is compiled. Recordings use the same format, with run-length segments merged automatically.
+
+An optional `scene: Some("island")` field identifies the scene. It defaults to none and is omitted when absent, preserving existing recording bytes. `InputScript::record(seed, frames)` keeps its signature and starts without a scene. `play --record` attaches the client's optional scene. Replay and headless reject a named scene that differs from the client's (including a client with none); scene-less scripts are accepted in every scene.
 
 ### 9.9 State dump (`state-NNNNNN.ron`)
 

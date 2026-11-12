@@ -28,6 +28,7 @@ enum Source<A: oxel_core::Action> {
 pub struct Session<G: Game> {
     runner: SimRunner<G>,
     seed: u64,
+    scene: Option<String>,
     clock: Clock,
     source: Source<G::Action>,
     limit: u64,
@@ -58,6 +59,7 @@ impl<G: Game> Session<G> {
         Ok(Self {
             runner: SimRunner::new(seed).context("start game")?,
             seed,
+            scene: None,
             clock: Clock::default(),
             source: Source::Live {
                 input: InputState::new(bindings),
@@ -80,6 +82,7 @@ impl<G: Game> Session<G> {
         Ok(Self {
             runner: SimRunner::new(script.seed).context("start game")?,
             seed: script.seed,
+            scene: script.scene.clone(),
             clock: Clock::default(),
             source: Source::Replay { frames },
             limit: script.ticks,
@@ -181,9 +184,18 @@ impl<G: Game> Session<G> {
     pub fn recording(&self) -> Option<InputScript<G::Action>> {
         match &self.source {
             Source::Live { .. } if self.loaded => None,
-            Source::Live { frames, .. } => Some(InputScript::record(self.seed, frames)),
+            Source::Live { frames, .. } => {
+                let mut script = InputScript::record(self.seed, frames);
+                script.scene = self.scene.clone();
+                Some(script)
+            }
             Source::Replay { .. } => None,
         }
+    }
+
+    /// Sets the scene identity attached to live recordings.
+    pub fn set_scene(&mut self, scene: Option<String>) {
+        self.scene = scene;
     }
 
     /// The current tick as save text (SPEC 5.20), with the renderer's
@@ -314,6 +326,11 @@ mod tests {
     #[test]
     fn live_sessions_stop_at_their_limit() {
         let mut s = Session::<Counter>::live(1, BINDINGS, Some(2)).expect("start");
+        s.set_scene(Some("island".to_owned()));
+        assert_eq!(
+            s.recording().expect("live recording").scene.as_deref(),
+            Some("island")
+        );
         assert_eq!(s.advance(TICK * 4).expect("ticks"), 1.0);
         assert_eq!(s.ticks(), 2);
         assert!(s.finished());

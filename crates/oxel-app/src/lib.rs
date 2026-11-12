@@ -19,6 +19,8 @@ mod window;
 use std::process::ExitCode;
 
 use anyhow::Context;
+/// Clap is re-exported so games can extend the shared command without another dependency.
+pub use clap;
 use clap::{CommandFactory, FromArgMatches};
 use oxel_asset::AssetSet;
 use oxel_core::{Action, Game, InputScript};
@@ -43,6 +45,8 @@ pub use terrain::{TerrainEnv, TerrainFn, WorldField};
 /// What the runner needs beyond the simulation. Kept out of the game's
 /// library, so the simulation never depends on rendering or windowing.
 pub struct Client<A: Action + 'static> {
+    /// Scene identity attached to recordings; absent by default.
+    pub scene: Option<String>,
     /// Binary name, for the command line, the window title and messages.
     pub name: &'static str,
     /// Version, for `--version`.
@@ -79,6 +83,7 @@ impl<A: Action + 'static> Client<A> {
     /// with a default, so games naming only what they use keep compiling.
     pub fn new(name: &'static str, version: &'static str, assets: fn() -> AssetSet) -> Self {
         Self {
+            scene: None,
             name,
             version,
             assets,
@@ -95,6 +100,13 @@ impl<A: Action + 'static> Client<A> {
     #[must_use]
     pub fn terrain(mut self, terrain: TerrainFn) -> Self {
         self.terrain = Some(terrain);
+        self
+    }
+
+    /// Sets the scene identity used for recording and replay validation.
+    #[must_use]
+    pub fn scene(mut self, scene: impl Into<String>) -> Self {
+        self.scene = Some(scene.into());
         self
     }
 
@@ -149,7 +161,6 @@ pub fn run_with<G: Game>(
     client: &Client<G::Action>,
     args: impl IntoIterator<Item = std::ffi::OsString>,
 ) -> ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let matches = Cli::command()
         .name(client.name)
         .version(client.version)
@@ -158,6 +169,15 @@ pub fn run_with<G: Game>(
         Ok(cli) => cli,
         Err(e) => e.exit(),
     };
+    run_cli::<G>(cli, client)
+}
+
+/// Runs an already parsed command, allowing games to add their own CLI options.
+/// Games should configure their parser with the client's name and version.
+/// Errors are printed as `<name>: <error>` and return a failure exit code.
+pub fn run_cli<G: Game>(cli: Cli, client: &Client<G::Action>) -> ExitCode {
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
+        .try_init();
     let result = match cli.command {
         Command::Play(args) => play::<G>(&args, client),
         Command::Replay(args) => replay::<G>(&args, client),
@@ -177,6 +197,7 @@ fn play<G: Game>(args: &PlayArgs, client: &Client<G::Action>) -> anyhow::Result<
     let (seed, ticks) = (args.seed, args.ticks);
     let start: boot::Start<'_, G> = Box::new(move || {
         let mut session = Session::<G>::live(seed, client.bindings, ticks)?;
+        session.set_scene(client.scene.clone());
         session.set_sounds(bank);
         Ok(session)
     });
@@ -226,6 +247,7 @@ fn replay<G: Game>(args: &ReplayArgs, client: &Client<G::Action>) -> anyhow::Res
         .with_context(|| format!("read {}", args.file.display()))?;
     let script = InputScript::<G::Action>::parse(&text)
         .with_context(|| format!("parse {}", args.file.display()))?;
+    check_scene(script.scene.as_deref(), client.scene.as_deref())?;
     let bank = (client.sounds)().context("build the sound bank")?;
     let file = &args.file;
     let start: boot::Start<'_, G> = Box::new(move || {
@@ -249,6 +271,17 @@ fn replay<G: Game>(args: &ReplayArgs, client: &Client<G::Action>) -> anyhow::Res
         write_profile(path, p, client, "replay", &session)?;
     }
     finish(&session, args.dump.as_deref())
+}
+
+fn check_scene(recorded: Option<&str>, current: Option<&str>) -> anyhow::Result<()> {
+    if let Some(scene) = recorded {
+        anyhow::ensure!(
+            Some(scene) == current,
+            "recording is for scene {scene:?}, but this run is scene {}",
+            current.map_or_else(|| "none".to_owned(), |s| format!("{s:?}"))
+        );
+    }
+    Ok(())
 }
 
 /// The window closed while the terrain was still being built: nothing ran.
@@ -293,4 +326,24 @@ fn finish<G: Game>(session: &Session<G>, dump: Option<&std::path::Path>) -> anyh
         window::write_atomic(path, &text)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod scene_tests {
+    #[test]
+    fn scene_compatibility() {
+        for current in [None, Some("gallery"), Some("island")] {
+            assert!(super::check_scene(None, current).is_ok());
+        }
+        assert!(super::check_scene(Some("island"), Some("island")).is_ok());
+        for current in [None, Some("gallery")] {
+            let err = super::check_scene(Some("island"), current)
+                .expect_err("mismatch")
+                .to_string();
+            assert!(
+                err.contains("island") && err.contains(current.unwrap_or("none")),
+                "{err}"
+            );
+        }
+    }
 }

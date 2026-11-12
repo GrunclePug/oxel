@@ -27,6 +27,7 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
         .with_context(|| format!("read {}", args.script.display()))?;
     let script = InputScript::<G::Action>::parse(&text)
         .with_context(|| format!("parse {}", args.script.display()))?;
+    crate::check_scene(script.scene.as_deref(), client.scene.as_deref())?;
     let frames = script
         .compile()
         .with_context(|| format!("compile {}", args.script.display()))?;
