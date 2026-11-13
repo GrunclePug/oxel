@@ -78,6 +78,8 @@ oxel-demo play --record session.input.ron
 | `T` | Travel between the gallery and the yard outdoors |
 | `H` (held) | Hasten the yard's clock, half a game hour a second |
 | `G` | Go to the village and its cottage, or back to the gallery |
+| `J` | Open the sample guide dialogue |
+| `K` / `L` | Select the first / second authored dialogue response |
 | `E` | Open or close the door within reach |
 | Left button or `F` | Swing her free arm |
 | `F5` | Quick-save to `$XDG_DATA_HOME/oxel-demo/saves/quicksave.ron` |
@@ -243,6 +245,10 @@ cargo test --release -p oxel-nav -- --ignored --nocapture evidence
 ```
 
 [docs/nav.md](docs/nav.md) documents the parameters and the method.
+
+## Quests and dialogue
+
+`J` opens the sample guide conversation. `K` accepts a welcome token and completes the sample quest; `L` declines. Dialogue and journal text appear at the bottom of the screen. RON assets live in `games/demo/assets/quest` and `dialogue`, with item names and NPC keys declared in `story-catalog.ron`. The token uses a story item ledger; games synchronize this ledger with their inventory before evaluating conditions. Story state, including the current dialogue node, is saved and dumped after the first conversation. Recorded inputs use `Talk`, `ChooseFirst` and `ChooseSecond`.
 
 ## Development
 

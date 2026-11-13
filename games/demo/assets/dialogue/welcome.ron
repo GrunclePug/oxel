@@ -1,0 +1,14 @@
+(
+    id: "welcome", npc: 1,
+    nodes: [(
+        id: "greeting", speaker: "Guide", lines: ["Welcome. Will you accept a small gift?"],
+        choices: [
+            (text: "Accept the gift", conditions: [QuestNotStarted("welcome")],
+             effects: [SetQuestStage("welcome", "gift"), GiveItem("token", 1)], next: Some("farewell")),
+            (text: "Leave", conditions: [], effects: [], next: None),
+        ],
+    ), (
+        id: "farewell", speaker: "Guide", lines: ["Safe travels."],
+        choices: [(text: "Goodbye", conditions: [HasItem("token", 1)], effects: [], next: None)],
+    )],
+)
