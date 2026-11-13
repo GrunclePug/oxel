@@ -567,6 +567,15 @@ mod tests {
                     .collect();
             assert_eq!(found, [at], "{joins}: {e}");
         }
+        // Spaces before the colon are still RON, and the pair is still found.
+        let spaced = building.replace("joins: [(0,1)]", "joins : [(0,0)]");
+        let e = check(kit, &spaced).unwrap_err();
+        let found: Vec<_> =
+            e.0.iter()
+                .filter(|e| e.message.contains("join needs"))
+                .map(|e| (e.line, e.col))
+                .collect();
+        assert_eq!(found, [(4, 13)], "{e}");
         for bounds in [
             "((0.0,0.0,0.0),(0.0,1.0,1.0))",
             "((NaN,0.0,0.0),(1.0,1.0,1.0))",
