@@ -112,8 +112,10 @@ impl InteriorSpace {
     /// smoothstep) from 0 at `blend` outside the threshold through 0.5 on it
     /// to 1 at `blend` inside, and beside the opening it eases back to the
     /// box's value over another `blend`, so it never jumps where it can be
-    /// seen. Where two doorways' bands overlap, the first one's counts;
-    /// the door-aware query skips fully closed doors before choosing a band.
+    /// seen. Where two doorways' bands overlap, the first one's counts.
+    /// The door-aware query mixes each band in by its door's eased
+    /// openness, over what the later bands give, so a closing door's band
+    /// fades out smoothly and a closed one leaves the others visible.
     /// This geometric query treats all doors as open; use [`Indoors::at`]
     /// to include their current simulation state.
     pub fn weight(&self, p: DVec3) -> f64 {
@@ -123,6 +125,8 @@ impl InteriorSpace {
     fn weight_with(&self, p: DVec3, openness: impl Fn(EntityKey) -> f64) -> f64 {
         let base = if self.contains(p) { 1.0 } else { 0.0 };
         let blend = self.blend.max(1e-6);
+        // Each band's value and its door's openness, in doorway order.
+        let mut bands = Vec::new();
         for d in &self.doorways {
             let off = p - d.center;
             let along = off.dot(d.inward);
@@ -137,12 +141,15 @@ impl InteriorSpace {
             let through = smoothstep((along + blend) / (2.0 * blend));
             let near = 1.0 - smoothstep(beside / blend);
             let open = d.door.map_or(1.0, &openness);
-            if open == 0.0 {
-                continue;
-            }
-            return base + (through - base) * near * open;
+            bands.push((base + (through - base) * near, open));
         }
-        base
+        // Earlier bands take precedence: each mixes over the later ones by
+        // its openness, so a fully open first band is all that counts and a
+        // shut one counts for nothing.
+        bands
+            .iter()
+            .rev()
+            .fold(base, |under, &(value, open)| under + (value - under) * open)
     }
 }
 
@@ -374,6 +381,58 @@ mod tests {
             assert!((weight - previous).abs() <= 0.15625 * 1.5 * 0.01 + 1e-12);
             previous = weight;
         }
+    }
+
+    #[test]
+    fn closing_door_over_an_open_band_eases_to_the_last_tick() {
+        use crate::door::{Door, Hinge};
+        let mut sim = Sim::new(0);
+        let (entity, key) = sim.spawn((Door::new(
+            Hinge {
+                pos: DVec3::ZERO,
+                yaw: 0.0,
+                swing: 90.0,
+            },
+            DVec3::new(1.2, 2.1, 0.08),
+        ),));
+        let mut room = house();
+        let mut linked = room.doorways[0];
+        linked.center += DVec3::new(-1.0, 0.0, 0.3);
+        linked.door = Some(key);
+        room.doorways.insert(0, linked);
+        sim.spawn((room.clone(),));
+        let p = DVec3::new(2.0, 1.0, 5.7);
+        // The linked band alone, and the open band alone.
+        let linked_only = room.weight_with(p, |_| 1.0);
+        let open_only = room.weight_with(p, |_| 0.0);
+        assert!((linked_only - open_only).abs() > 0.2);
+        sim.world.get::<&mut Door>(entity).unwrap().toggle();
+        for _ in 0..200 {
+            sim.world.get::<&mut Door>(entity).unwrap().step();
+        }
+        assert!((Indoors::at(&sim, p).weight - linked_only).abs() < 1e-12);
+        sim.world.get::<&mut Door>(entity).unwrap().toggle();
+        let mut last = Indoors::at(&sim, p).weight;
+        let mut last_open = 1.0;
+        let mut closed = false;
+        for _ in 0..200 {
+            let open = {
+                let mut door = sim.world.get::<&mut Door>(entity).unwrap();
+                door.step();
+                smoothstep(door.open)
+            };
+            let weight = Indoors::at(&sim, p).weight;
+            assert!(
+                (weight - last).abs()
+                    <= (linked_only - open_only).abs() * (open - last_open).abs() + 1e-12,
+                "open {open}: {last} -> {weight}"
+            );
+            closed |= open == 0.0;
+            last = weight;
+            last_open = open;
+        }
+        assert!(closed);
+        assert!((last - open_only).abs() < 1e-12);
     }
 
     fn house() -> InteriorSpace {
