@@ -76,7 +76,7 @@ fn sync(quests: &mut QuestManager, pack: &mut Inventory<()>) {
 }
 
 /// One tick of the story: Talk opens the guide's dialogue, K and L pick the
-/// first and second available responses, given items go into `pack`, and the
+/// first and second available responses (J picks the third while open), given items go into `pack`, and the
 /// quests update.
 pub fn tick(
     sim: &mut Sim,
@@ -95,14 +95,19 @@ pub fn tick(
     };
     let story = crate::assets::story();
     let state = &mut *state;
-    if input.pressed(crate::Act::Talk) {
+    let was_open = state.dialogue.current(story).is_some();
+    if input.pressed(crate::Act::Talk) && !was_open {
         state
             .dialogue
             .start(story, "welcome")
             .map_err(anyhow::Error::msg)?;
     }
-    for (action, nth) in [(crate::Act::ChooseFirst, 0), (crate::Act::ChooseSecond, 1)] {
-        if !input.pressed(action) {
+    for (action, nth) in [
+        (crate::Act::ChooseFirst, 0),
+        (crate::Act::ChooseSecond, 1),
+        (crate::Act::Talk, 2),
+    ] {
+        if !input.pressed(action) || (action == crate::Act::Talk && !was_open) {
             continue;
         }
         let index = state
@@ -131,6 +136,23 @@ mod tests {
     use super::*;
     use crate::outfit::{Outfit, STAFF, TOKEN};
     use oxel_core::quest::Status;
+
+    #[test]
+    fn story_third_response_leaves_unstarted_and_replays() {
+        use oxel_core::{Action, SimRunner};
+        let mut a = SimRunner::<crate::Demo>::new(17).unwrap();
+        let mut b = SimRunner::<crate::Demo>::new(17).unwrap();
+        for action in [Some(crate::Act::Talk), None, Some(crate::Act::Talk)] {
+            let frame = InputFrame::new(0, action.map_or(0, |a| 1 << a.index()), [0, 0]);
+            a.step(&frame).unwrap();
+            b.step(&frame).unwrap();
+            assert_eq!(a.dump().unwrap(), b.dump().unwrap());
+        }
+        let mut query = a.sim.world.query::<&State>();
+        let state = query.iter().next().unwrap();
+        assert!(state.dialogue.current(crate::assets::story()).is_none());
+        assert!(state.quests.quests.is_empty());
+    }
 
     fn accept(pack: &mut Inventory<()>) -> State {
         let story = crate::assets::story();

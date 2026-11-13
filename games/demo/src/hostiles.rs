@@ -217,6 +217,12 @@ pub(crate) fn step(
         }
         if let Some(swing) = &mut f.swing {
             for hit in swing.step(physics, key, f.walker.body.feet, f.walker.facing) {
+                if sim
+                    .entity(hit.target)
+                    .is_some_and(|e| sim.world.satisfies::<&Hostile>(e))
+                {
+                    continue;
+                }
                 damages.push(hit.target, Some(key), 10);
             }
             if swing.finished() {
@@ -266,6 +272,72 @@ mod tests {
             [0, 0],
         )
     }
+    #[test]
+    fn hostile_melee_reaches_ally_without_damage() {
+        let mut r = SimRunner::<crate::Demo>::new(17).unwrap();
+        r.step(&frame(&[crate::Act::Visit])).unwrap();
+        r.step(&frame(&[crate::Act::Hostiles])).unwrap();
+        let keys: Vec<_> = r
+            .sim
+            .world
+            .query::<(&EntityKey, &Fighter)>()
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let origin = DVec3::new(2078.0, 0.0, 32.0);
+        let attacker = r.sim.entity(keys[0]).unwrap();
+        let ally = r.sim.entity(keys[1]).unwrap();
+        {
+            let mut f = r.sim.world.get::<&mut Fighter>(attacker).unwrap();
+            f.walker.body.feet = origin;
+            f.walker.facing = 0.0;
+            let mut swing = Swing::new(crate::SWING_TIMING, crate::SWING_ARC);
+            swing.elapsed = swing.timing.startup;
+            f.swing = Some(swing);
+        }
+        r.sim
+            .world
+            .get::<&mut Fighter>(ally)
+            .unwrap()
+            .walker
+            .body
+            .feet = origin + DVec3::new(0.0, 0.0, 0.7);
+        place_capsules(&r.sim, &mut r.game.physics);
+        // Probe each slice with the pose used by the real swing.
+        let mut probe = r
+            .sim
+            .world
+            .get::<&Fighter>(attacker)
+            .unwrap()
+            .swing
+            .clone()
+            .unwrap();
+        let mut reached = false;
+        for _ in 0..crate::SWING_TIMING.active {
+            step(
+                &mut r.sim,
+                &mut r.game.physics,
+                r.game.navigation.as_ref().unwrap(),
+                &frame(&[]),
+                r.game.player,
+                origin + DVec3::new(0.0, 0.0, -4.0),
+            )
+            .unwrap();
+            let f = r.sim.world.get::<&Fighter>(attacker).unwrap();
+            reached |= probe
+                .step(
+                    &mut r.game.physics,
+                    keys[0],
+                    f.walker.body.feet,
+                    f.walker.facing,
+                )
+                .iter()
+                .any(|h| h.target == keys[1]);
+        }
+        assert!(reached);
+        assert_eq!(r.sim.world.get::<&Health>(ally).unwrap().current, 100);
+    }
+
     #[test]
     fn active_player_swing_save_replays_exactly() {
         let script: oxel_core::InputScript<crate::Act> =

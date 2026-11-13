@@ -107,6 +107,20 @@ mod tests {
     }
 
     #[test]
+    fn cycle_location_excludes_its_predecessor() {
+        let (root, error) = broken("dialogue/welcome.ron", |_| {
+            "(id: \"welcome\", npc: 1, nodes: [\n (id: \"greeting\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"loop\"))]),\n (id: \"loop\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"spin\"))]),\n (id: \"spin\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"loop\"))])])".into()
+        });
+        assert_eq!(
+            error,
+            format!(
+                "{}/dialogue/welcome.ron:3:2: dialogue/welcome/nodes/1: dialogue/welcome/node/loop: cycle without exit through loop, spin",
+                root.path().display()
+            )
+        );
+    }
+
+    #[test]
     fn demo_source_locations() {
         let source =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
@@ -613,9 +627,34 @@ impl Story {
                 .enumerate()
                 .filter(|(_, n)| !exits.contains(&n.id))
                 .collect();
-            if let Some((ni, first)) = stuck.first() {
+            if let Some((_, first)) = stuck.first() {
+                // Every stuck node has a successor that is also stuck. Follow
+                // one deterministic edge until a node repeats; the prefix is
+                // merely an approach to the cycle and must not be reported.
+                let mut path = Vec::new();
+                let mut node = *first;
+                let cycle_start = loop {
+                    if let Some(index) = path.iter().position(|id| *id == node.id.as_str()) {
+                        break index;
+                    }
+                    path.push(node.id.as_str());
+                    let next = node
+                        .choices
+                        .iter()
+                        .find_map(|c| c.next.as_ref())
+                        .expect("stuck nodes have successors");
+                    node = stuck
+                        .iter()
+                        .find(|(_, n)| n.id == *next)
+                        .expect("stuck successors cannot reach exits")
+                        .1;
+                };
+                let ids = &path[cycle_start..];
+                let (ni, first) = stuck
+                    .iter()
+                    .find(|(_, n)| n.id == ids[0])
+                    .expect("cycle member is stuck");
                 location.1 = format!("/nodes/{ni}");
-                let ids: Vec<_> = stuck.iter().map(|(_, n)| n.id.as_str()).collect();
                 return Err(format!(
                     "dialogue/{id}/node/{}: cycle without exit through {}",
                     first.id,
