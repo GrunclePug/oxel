@@ -19,6 +19,12 @@ struct Light {
 }
 
 // Matches `GpuComp` in look.rs.
+struct WaterFrame {
+    eye_time: vec4<f32>,
+    submerged: vec4<f32>,
+    absorption: vec4<f32>,
+    scatter: vec4<f32>,
+}
 struct Comp {
     // The anchor's rotation: canvas directions to camera-relative world.
     anchor: mat4x4<f32>,
@@ -48,6 +54,7 @@ struct Comp {
     pole: vec4<f32>,
     // rgb: the air's extinction per metre.
     extinction: vec4<f32>,
+    water: WaterFrame,
     lights: array<Light, 8>,
 }
 
@@ -403,10 +410,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
         let depth = comp.fog3.y;
         let visibility = clamp(30.0 - depth, 15.0, 30.0);
         let distance = select(visibility, center_dist, dist > 0.0);
-        let extinction = vec3<f32>(0.48, 0.095, 0.045);
+        let extinction = comp.water.absorption.rgb;
         let light = exp(-extinction * depth);
         let transmission = exp(-max(extinction, vec3<f32>(3.0 / visibility)) * distance);
-        let water_color = vec3<f32>(0.004, 0.035, 0.055) * light;
+        let water_color = comp.water.scatter.rgb * light;
         let ground_depth = depth - center.y;
         if dist > 0.0 && ground_depth > 0.0 && ground_depth < 5.0 && comp.sun.y > 0.0 && !viewmodel {
             let projected = center.xz + comp.sun.xz * ground_depth / max(comp.sun.y, 0.05) + comp.fog3.zw;
