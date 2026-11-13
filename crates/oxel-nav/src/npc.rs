@@ -124,6 +124,7 @@ pub fn step(
         npc.destination = anchor(activity);
         npc.avoidance.clear();
         npc.blocked_ticks = 0;
+        npc.retrying = false;
         npc.path.clear();
         npc.waypoint = 0;
         npc.state = NpcState::Idle;
@@ -149,6 +150,7 @@ pub fn step(
         });
         npc.avoidance.clear();
         npc.blocked_ticks = 0;
+        npc.retrying = false;
         npc.path.clear();
     }
     if npc.path.is_empty()
@@ -248,6 +250,7 @@ pub fn step(
         npc.blocked_ticks = if progress < DETOUR_PROGRESS {
             npc.blocked_ticks.saturating_add(1)
         } else {
+            npc.retrying = false;
             0
         };
     }
@@ -429,6 +432,13 @@ fn steer(
                 });
                 if valid {
                     npc.avoidance = route.to_vec();
+                    // Detours found while she waits do not extend the wait.
+                    // One found after it ran out gets a single fresh try;
+                    // once that try runs out too she keeps waiting.
+                    if npc.blocked_ticks >= tuning.wait_ticks && !npc.retrying {
+                        npc.blocked_ticks = 0;
+                        npc.retrying = true;
+                    }
                     break;
                 }
             }
@@ -454,6 +464,7 @@ fn steer(
         Some(next - feet)
     } else {
         npc.blocked_ticks = 0;
+        npc.retrying = false;
         Some(direction)
     }
 }
@@ -1011,6 +1022,188 @@ mod tests {
         assert!(a.1.body.feet.z < 4.15, "{:?}", a.1.body.feet);
         assert!(b.1.body.feet.z > 15.85, "{:?}", b.1.body.feet);
     }
+    #[test]
+    fn detour_opens_after_wait_timeout() {
+        let (nav, mut physics) = street(4.0);
+        let mut state = resident(12.0);
+        let goal = DVec3::new(8.0, 0.02, 4.0);
+        let tuning = Tuning {
+            wait_ticks: 30,
+            ..tuning()
+        };
+        let mut blockers = [Blocker {
+            feet: DVec3::new(8.0, 0.02, 10.0),
+            capsule: Capsule {
+                radius: 1.4,
+                ..BODY
+            },
+        }];
+        for _ in 0..600 {
+            assert!(
+                steer(
+                    &mut state.0,
+                    &state.1,
+                    &nav,
+                    &mut physics,
+                    &blockers,
+                    &[],
+                    &tuning,
+                    goal - state.1.body.feet
+                )
+                .is_none()
+            );
+        }
+        assert!(state.0.blocked_ticks > tuning.wait_ticks);
+        blockers[0].feet.x = 9.2;
+        assert!(!clear_capsules(
+            state.1.body.feet,
+            goal,
+            BODY,
+            &blockers,
+            tuning.clearance
+        ));
+        assert!(
+            steer(
+                &mut state.0,
+                &state.1,
+                &nav,
+                &mut physics,
+                &blockers,
+                &[],
+                &tuning,
+                goal - state.1.body.feet
+            )
+            .is_some()
+        );
+        let mut detoured = false;
+        for tick in 600..1800 {
+            advance(
+                &mut state,
+                tick,
+                goal,
+                &nav,
+                &mut physics,
+                &blockers,
+                &[],
+                &tuning,
+            );
+            detoured |= !state.0.avoidance.is_empty();
+        }
+        assert!(detoured);
+        assert!(
+            flat(state.1.body.feet - goal).length() < 0.15,
+            "{:?}",
+            state.1.body.feet
+        );
+    }
+
+    #[test]
+    fn moving_blockers_do_not_extend_the_wait() {
+        // The blocker shifts every three ticks: aside it leaves a detour,
+        // nearer her it closes the detour she just took and leaves none.
+        let (nav, mut physics) = street(4.0);
+        let goal = DVec3::new(8.0, 0.02, 4.0);
+        for (fallback, legacy_save) in [
+            (Fallback::TurnBack, false),
+            (Fallback::Wait, false),
+            (Fallback::Wait, true),
+        ] {
+            let tuning = Tuning {
+                fallback,
+                wait_ticks: 30,
+                ..tuning()
+            };
+            // Keep the walker stalled while still exercising step and its progress accounting.
+            let tuning = Tuning {
+                gaits: Gaits {
+                    walk: 0.0,
+                    run: 0.0,
+                    ..tuning.gaits
+                },
+                ..tuning
+            };
+            let mut state = resident(12.0);
+            state.0.destination = Some(goal);
+            let mut last_detour = None;
+            let mut retries = Vec::new();
+            let mut turned = None;
+            for tick in 0..900_u64 {
+                if legacy_save && tick == 47 {
+                    assert_eq!(state.0.blocked_ticks, 17);
+                    assert!(state.0.retrying);
+                    let text = ron::to_string(&state.0)
+                        .expect("save NPC")
+                        .replace("blocked_ticks:17", "blocked_ticks:4611686018427387921")
+                        .replace("retrying:true,", "");
+                    state.0 = ron::from_str(&text).expect("load legacy retry");
+                    assert_eq!(state.0.blocked_ticks, 17);
+                    assert!(state.0.retrying);
+                }
+                let feet = if (tick / 3) % 2 == 0 {
+                    DVec3::new(9.2, 0.02, 10.0)
+                } else {
+                    DVec3::new(8.0, 0.02, 11.0)
+                };
+                let blockers = [Blocker {
+                    feet,
+                    capsule: Capsule {
+                        radius: 1.4,
+                        ..BODY
+                    },
+                }];
+                let was_retrying = state.0.retrying;
+                let blocked_before = state.0.blocked_ticks;
+                advance(
+                    &mut state,
+                    tick,
+                    goal,
+                    &nav,
+                    &mut physics,
+                    &blockers,
+                    &[],
+                    &tuning,
+                );
+                let moved = (!state.0.avoidance.is_empty()).then_some(());
+                if state.0.retrying && !was_retrying {
+                    retries.push(tick);
+                }
+                if fallback == Fallback::Wait && tick == 59 {
+                    assert_eq!(state.0.blocked_ticks, tuning.wait_ticks);
+                    assert!(state.0.retrying);
+                }
+                if moved.is_some() {
+                    last_detour = Some(tick);
+                }
+                // A tick adds at most one blocked tick, so the tick she turns
+                // back on is the one that brings the count to `wait_ticks`.
+                assert!(
+                    state.0.blocked_ticks <= blocked_before + 1 || state.0.blocked_ticks == 0,
+                    "tick {tick}: blocked ticks {blocked_before} -> {}",
+                    state.0.blocked_ticks
+                );
+                if turned.is_none() && state.0.destination != Some(goal) {
+                    turned = Some(tick);
+                    assert_eq!(blocked_before + 1, tuning.wait_ticks);
+                }
+            }
+            match fallback {
+                Fallback::TurnBack => {
+                    let turned = turned.expect("she turns back");
+                    assert_eq!(turned, tuning.wait_ticks - 1);
+                    assert!(retries.is_empty());
+                }
+                Fallback::Wait => {
+                    assert_eq!(turned, None);
+                    let last = last_detour.expect("she tries the detour");
+                    // The wait, then one fresh try of the same length.
+                    assert_eq!(last, 56);
+                    assert_eq!(retries, [30]);
+                    assert!(state.0.blocked_ticks >= tuning.wait_ticks);
+                }
+            }
+        }
+    }
+
     #[test]
     fn narrow_doorway_waits_then_returns_or_keeps_waiting() {
         for fallback in [Fallback::Wait, Fallback::TurnBack] {

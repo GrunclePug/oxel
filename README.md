@@ -102,7 +102,7 @@ For the headless run, `--dumps` takes the tick count from the recording's `ticks
 
 In the village (`G`), two residents walk to work in the halls east of the cottage. Their routine is `games/demo/data/daily.ron`: travel at 06:00, work at 08:00, wander at 17:00 and sleep at 21:00. The village clock starts at 15:30 on the first visit and advances one day per 24 minutes while you are there. Approach a resident from the front to make her stop and face you; move away to let her resume.
 
-Press `N` in the village to spawn two hostile characters. They notice you by sight and movement noise, pursue using the shared navmesh follower, attack with melee swings or arrows, retreat when hurt and return home after losing you. Swing within reach to fight back, or run away. Their RON tuning lives in `games/demo/data/melee.ron` and `archer.ron`; perception, memory, routes and cooldowns survive saves. Recorded inputs use `Hostiles`.
+Press `N` in the village to spawn two hostile characters. When summoned from the village spawn point, the melee opponent starts behind the cottage west wall; make noise to draw it around the corner. They pursue using the shared navmesh follower, attack with melee swings or arrows, retreat when hurt and return home after losing you. One player hit makes the melee opponent retreat; hostile arrows do not damage allies. Swing within reach to fight back, or run away. Their RON tuning lives in `games/demo/data/melee.ron` and `archer.ron`; perception, memory, routes and cooldowns survive saves. Recorded inputs use `Hostiles`.
 
 Play an input script offscreen, saving screenshots and state dumps:
 

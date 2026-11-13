@@ -20,10 +20,11 @@ static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
     })
 });
 
-// Enumerating adapters and opening devices on the shared instance can also
-// race inside the NVIDIA driver (a crash in `libnvidia-glcore` with three
-// threads in `vkEnumeratePhysicalDevices`), so opening a device is serialized
-// too. Rendering on opened devices is not.
+// Adapter discovery and device opening on the shared instance appear to race
+// inside the NVIDIA driver too: one crash dump had three threads discovering
+// adapters at once (two in `vkEnumeratePhysicalDevices`, one in
+// `expose_adapter`) with the fault in `libnvidia-glcore`. Opening a device is
+// serialized as a mitigation; rendering on opened devices is not.
 static OPEN: Mutex<()> = Mutex::new(());
 
 /// Which adapter to render with.
