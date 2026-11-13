@@ -20,8 +20,9 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    /// Adds full-detail modular building geometry with the same transform
-    /// used for its render instances and composite collision shapes.
+    /// Adds a modular building's walkable geometry by each part's collision
+    /// choice, with the transform its render instances use: a `None` part
+    /// adds nothing, a `Box` part its box, and a `Model` part its full model.
     ///
     /// # Panics
     /// If the blueprint was resolved against a different model table, or
