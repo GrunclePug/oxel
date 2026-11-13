@@ -262,7 +262,7 @@ fn village_door_and_interior_match_goldens_and_load() {
         .chain(crossing.clone())
         .map(|t| t.to_string())
         .collect();
-    let args = ["--shots", &list.join(","), "--dumps", "200,480"];
+    let args = ["--shots", &list.join(","), "--dumps", "129,200,480"];
     let a = tempfile::tempdir().expect("tempdir");
     let b = tempfile::tempdir().expect("tempdir");
     headless(&args, &script("village"), a.path());
@@ -270,13 +270,18 @@ fn village_door_and_interior_match_goldens_and_load() {
     let dump = |dir: &Path, t: u64| {
         std::fs::read_to_string(dir.join(format!("state-{t:06}.ron"))).expect("dump")
     };
-    for t in [200, 480] {
+    for t in [129, 200, 480] {
         assert_eq!(
             dump(a.path(), t),
             dump(b.path(), t),
             "tick {t}: two processes disagree"
         );
     }
+    let closed = dump(a.path(), 129);
+    assert!(
+        closed.contains("\"Indoors\": (interior: None, weight: 0.0)"),
+        "{closed}"
+    );
     let inside = dump(a.path(), 200);
     assert!(
         inside.contains("\"Door\": (hinge:") && inside.contains("state: Open"),

@@ -524,6 +524,8 @@ Sound is mixed in pure Rust and driven by the simulation's snapshots; nothing fl
 
 ### 5.22 Doors and interiors (`oxel-core`, `oxel-physics`, `oxel-nav`; milestone M4)
 
+Where doorway bands overlap, the door-aware query skips fully closed doors (including missing door entities) and uses the first remaining band. A closed doorway therefore cannot hide an overlapping open doorway.
+
 Doors open and close a doorway for walking, pathfinding and saves alike; interiors give a room its own light and air, changing smoothly across its doorways.
 
 * **Door.** `oxel_core::Door` is a component: a `Hinge` (foot of the hinge line, closed heading `yaw` and full `swing`, both in degrees; a positive swing moves the free edge toward the closed leaf's -Z side), the leaf's width, height and thickness, a `DoorState` (`Closed`, `Opening`, `Open`, `Closing`), how far open `open` (0 to 1), `swing_speed` (degrees per second, default 180), an optional `auto_close` wait in ticks, and the ticks it has stood open. The leaf's angle is `swing` times `open` eased by a smoothstep, so it starts and stops gently and never turns more than twice its average step in a tick. `toggle` starts it opening or closing from wherever it is, reversing mid-swing; `stepped`/`step` advance it a tick and stop exactly at either end. `door::nearest(sim, point, range)` picks the door an interaction toggles: the nearest doorway middle within `range` metres horizontally, the lowest key on a tie. The game decides who may toggle (locks and keys are the game's).
@@ -535,6 +537,8 @@ Doors open and close a doorway for walking, pathfinding and saves alike; interio
 * **Tests.** Unit tests check the eased swing, reversal, auto-close and nearest-door choice; a leaf held back by a character in its way; a navmesh path refused through a closed door and found through an open one; the doorway weight's continuity, a linked door that seals its doorway closed and eases the band as it opens, and the environment mix. A toy game saves a half-open door and continues identically after loading. The demo checks that a closed door stops the player from either side, that Use swings it open smoothly and lets her in, that indoors has no sky and the room's ambient, and that a save with the door half open loads and runs on identically; `village.input.ron` renders the door and room against goldens and loads a mid-swing save into the same frames.
 
 ### 5.14 Scheduled NPCs and deferred systems
+
+A newly valid avoidance detour starts a fresh wait budget, including after the previous wait timeout has expired. This lets a waiting resident recover when a blocker shifts enough to open a detour while the direct route remains blocked.
 
 Daily NPC routines use `oxel_core::Schedule`, a RON list of strictly increasing hours in [0, 24) and `Activity` values: `TravelTo` a world position, `Work` at an activity entity, `Sleep` at a bed entity, or `Wander` within a positive radius. Selection wraps across midnight. `Npc` retains the selected slot, activity start tick, destination, world-space waypoints, next waypoint index, wander origin and `Idle`, `Navigating`, `Interacting` or `Alarmed` state. `npc::register` adds both components to saves.
 

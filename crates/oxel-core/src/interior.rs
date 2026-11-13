@@ -112,7 +112,8 @@ impl InteriorSpace {
     /// smoothstep) from 0 at `blend` outside the threshold through 0.5 on it
     /// to 1 at `blend` inside, and beside the opening it eases back to the
     /// box's value over another `blend`, so it never jumps where it can be
-    /// seen. Where two doorways' bands overlap, the first one's counts.
+    /// seen. Where two doorways' bands overlap, the first one's counts;
+    /// the door-aware query skips fully closed doors before choosing a band.
     /// This geometric query treats all doors as open; use [`Indoors::at`]
     /// to include their current simulation state.
     pub fn weight(&self, p: DVec3) -> f64 {
@@ -136,6 +137,9 @@ impl InteriorSpace {
             let through = smoothstep((along + blend) / (2.0 * blend));
             let near = 1.0 - smoothstep(beside / blend);
             let open = d.door.map_or(1.0, &openness);
+            if open == 0.0 {
+                continue;
+            }
             return base + (through - base) * near * open;
         }
         base
@@ -350,6 +354,26 @@ mod tests {
         assert_eq!(inside.environment(&outdoor()).sky, None);
         sim.despawn(key);
         assert_eq!(Indoors::at(&sim, DVec3::new(3.0, 1.0, 5.7)).weight, 0.0);
+    }
+
+    #[test]
+    fn closed_door_does_not_hide_overlapping_open_band() {
+        let mut room = house();
+        let mut closed = room.doorways[0];
+        closed.center.x -= 1.0;
+        closed.door = Some(EntityKey(1));
+        room.doorways.insert(0, closed);
+        let mut previous = 0.0;
+        for cm in 0..=400 {
+            let x = 1.0 + f64::from(cm) / 100.0;
+            let weight = room.weight_with(DVec3::new(x, 1.0, 5.7), |_| 0.0);
+            // At z 5.7 the open band's through weight is 0.15625.
+            let beside = (x - 3.0).abs() - 0.6;
+            let expected = 0.15625 * (1.0 - smoothstep(beside));
+            assert!((weight - expected).abs() < 1e-12, "x {x}: {weight}");
+            assert!((weight - previous).abs() <= 0.15625 * 1.5 * 0.01 + 1e-12);
+            previous = weight;
+        }
     }
 
     fn house() -> InteriorSpace {

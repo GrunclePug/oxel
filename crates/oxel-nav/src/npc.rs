@@ -380,6 +380,8 @@ fn steer(
                 });
                 if valid {
                     npc.avoidance = route.to_vec();
+                    // A new route gets its own opportunity to make progress.
+                    npc.blocked_ticks = 0;
                     break;
                 }
             }
@@ -852,6 +854,81 @@ mod tests {
         assert!(a.1.body.feet.z < 4.15, "{:?}", a.1.body.feet);
         assert!(b.1.body.feet.z > 15.85, "{:?}", b.1.body.feet);
     }
+    #[test]
+    fn detour_opens_after_wait_timeout() {
+        let (nav, mut physics) = street(4.0);
+        let mut state = resident(12.0);
+        let goal = DVec3::new(8.0, 0.02, 4.0);
+        let tuning = Tuning {
+            wait_ticks: 30,
+            ..tuning()
+        };
+        let mut blockers = [Blocker {
+            feet: DVec3::new(8.0, 0.02, 10.0),
+            capsule: Capsule {
+                radius: 1.4,
+                ..BODY
+            },
+        }];
+        for _ in 0..600 {
+            assert!(
+                steer(
+                    &mut state.0,
+                    &state.1,
+                    &nav,
+                    &mut physics,
+                    &blockers,
+                    &[],
+                    &tuning,
+                    goal - state.1.body.feet
+                )
+                .is_none()
+            );
+        }
+        assert!(state.0.blocked_ticks > tuning.wait_ticks);
+        blockers[0].feet.x = 9.2;
+        assert!(!clear_capsules(
+            state.1.body.feet,
+            goal,
+            BODY,
+            &blockers,
+            tuning.clearance
+        ));
+        assert!(
+            steer(
+                &mut state.0,
+                &state.1,
+                &nav,
+                &mut physics,
+                &blockers,
+                &[],
+                &tuning,
+                goal - state.1.body.feet
+            )
+            .is_some()
+        );
+        let mut detoured = false;
+        for tick in 600..1800 {
+            advance(
+                &mut state,
+                tick,
+                goal,
+                &nav,
+                &mut physics,
+                &blockers,
+                &[],
+                &tuning,
+            );
+            detoured |= !state.0.avoidance.is_empty();
+        }
+        assert!(detoured);
+        assert!(
+            flat(state.1.body.feet - goal).length() < 0.15,
+            "{:?}",
+            state.1.body.feet
+        );
+    }
+
     #[test]
     fn narrow_doorway_waits_then_returns_or_keeps_waiting() {
         for fallback in [Fallback::Wait, Fallback::TurnBack] {
