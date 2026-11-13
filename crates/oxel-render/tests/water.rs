@@ -52,6 +52,7 @@ fn fixture() -> (AssetSet, Snapshot) {
         environment: oxel_core::Environment {
             ambient: [0.2; 3],
             fog: None,
+            weather: Default::default(),
             sky: Some(oxel_core::snapshot::Sky {
                 hour: 12.0,
                 sun: DVec3::new(-0.5, 0.8, 0.3).normalize(),

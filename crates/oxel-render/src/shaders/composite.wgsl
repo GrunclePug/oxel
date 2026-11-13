@@ -54,6 +54,8 @@ struct Comp {
     pole: vec4<f32>,
     // rgb: the air's extinction per metre.
     extinction: vec4<f32>,
+    weather: vec4<f32>,
+    wind: vec4<f32>,
     water: WaterFrame,
     lights: array<Light, 8>,
 }
@@ -356,6 +358,43 @@ fn display(hdr: vec3<f32>) -> vec3<f32> {
     return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Integer hashes on angular world-ray cells: the canvas anchor, rather
+// than the moving display camera, determines every sample. No frame history.
+fn weather_hash(cell: vec2<i32>) -> f32 {
+    let c = bitcast<vec2<u32>>(cell);
+    var h = c.x * 1597334677u ^ c.y * 3812015801u;
+    h = (h ^ (h >> 16u)) * 2246822519u;
+    return f32(h >> 8u) / 16777216.0;
+}
+
+fn precipitation(color: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let t = comp.weather.w;
+    let horizontal = max(length(dir.xz), 0.2);
+    let tangent = vec2<f32>(-dir.z, dir.x) / horizontal;
+    let wind = dot(comp.wind.xz, tangent);
+    let uv = vec2<f32>(atan2(dir.x, -dir.z), dir.y / horizontal) * 90.0;
+    // Along each ray the precipitation falls down with the horizontal wind.
+    let rain_uv = vec2<f32>(uv.x + uv.y * wind / 16.0, uv.y + t * 85.0);
+    let rain_cell = vec2<i32>(floor(rain_uv / vec2<f32>(4.0, 14.0)));
+    let rain_local = fract(rain_uv / vec2<f32>(4.0, 14.0));
+    let rain_offset = 0.2 + weather_hash(rain_cell + vec2<i32>(31, 7)) * 0.6;
+    let rain = select(0.0, 0.3, weather_hash(rain_cell) < comp.weather.x * 0.65
+        && abs(rain_local.x - rain_offset) < 0.09 && rain_local.y < 0.48);
+    let fall = uv + vec2<f32>(-wind * t * 0.6, t * 12.0);
+    let cell = vec2<i32>(floor(fall / 6.0));
+    let offset = vec2<f32>(weather_hash(cell + vec2<i32>(13, 5)), weather_hash(cell + vec2<i32>(7, 23)));
+    let local = fract(fall / 6.0) - (0.2 + offset * 0.6);
+    let flake = select(0.0, 0.75, weather_hash(cell) < comp.weather.y * 0.7 && length(local) < 0.14);
+    let ash_uv = uv + vec2<f32>(-wind * t * 0.3, t * 5.0);
+    let ash_cell = vec2<i32>(floor(ash_uv / 7.0));
+    let ash = select(0.0, 0.6, weather_hash(ash_cell) < comp.weather.z * 0.7
+        && length(fract(ash_uv / 7.0) - vec2<f32>(0.5)) < 0.11);
+    var c = mix(color, vec3<f32>(0.66, 0.75, 0.82), rain);
+    c = mix(c, vec3<f32>(0.85, 0.92, 1.0), flake);
+    return mix(c, mix(vec3<f32>(0.22), vec3<f32>(1.0, 0.25, 0.03),
+        select(0.0, 1.0, weather_hash(ash_cell + vec2<i32>(1)) > 0.92)), ash);
+}
+
 struct Out {
     @location(0) color: vec4<f32>,
     @location(1) prefog: vec4<f32>,
@@ -424,6 +463,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
         }
         fogged = hdr * light * transmission + water_color * (vec3<f32>(1.0) - transmission);
     }
-    out.color = vec4<f32>(display(fogged), 1.0);
+    var color = display(fogged);
+    if !viewmodel && comp.fog3.y <= 0.0 {
+        color = precipitation(color, dir);
+    }
+    out.color = vec4<f32>(color, 1.0);
     return out;
 }

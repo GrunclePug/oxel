@@ -272,6 +272,42 @@ fn a_loaded_run_continues_exactly() {
     assert_eq!(again, save);
     // The private field the dump leaves out is in the save.
     assert!(save.contains("\"Memory\""), "{save}");
+    assert!(at_save.contains("\"weather\""));
+}
+
+#[test]
+fn weather_runs_once_per_tick_and_resumes_mid_transition() {
+    use oxel_core::weather::{WeatherClimate, WeatherState};
+    let mut a = SimRunner::<Bugs>::new(5).unwrap();
+    let mut repeat = SimRunner::<Bugs>::new(5).unwrap();
+    let mut other = SimRunner::<Bugs>::new(6).unwrap();
+    let mut expected = WeatherState::new(&a.sim.rng);
+    assert_eq!(a.curr().environment.weather, expected.conditions());
+    for _ in 0..120 {
+        expected.step(WeatherClimate::default());
+        step(&mut a);
+        step(&mut repeat);
+        step(&mut other);
+        assert_eq!(a.sim.weather, expected);
+        assert_eq!(a.curr().environment.weather, expected.conditions());
+        assert_eq!(a.dump().unwrap(), repeat.dump().unwrap());
+    }
+    assert_ne!(a.sim.weather, other.sim.weather);
+    let before = a.sim.weather.conditions();
+    let mut loaded = SimRunner::<Bugs>::load(&a.save().unwrap()).unwrap();
+    assert_eq!(loaded.sim.weather, a.sim.weather);
+    assert_eq!(loaded.curr().environment.weather, before);
+    for _ in 0..7500 {
+        step(&mut a);
+        step(&mut loaded);
+        assert_eq!(a.sim.weather, loaded.sim.weather);
+        assert_eq!(
+            a.curr().environment.weather,
+            loaded.curr().environment.weather
+        );
+    }
+    assert_ne!(before, a.curr().environment.weather);
+    assert_eq!(a.dump().unwrap(), loaded.dump().unwrap());
 }
 
 #[test]

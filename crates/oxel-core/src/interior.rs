@@ -215,6 +215,7 @@ impl Indoors {
             return Environment {
                 ambient: indoor_ambient,
                 fog: indoor_fog,
+                weather: outdoor.weather,
                 sky: None,
             };
         }
@@ -250,6 +251,7 @@ impl Indoors {
         Environment {
             ambient,
             fog,
+            weather: outdoor.weather,
             sky: outdoor.sky.map(|s| Sky {
                 daylight: s.daylight * (1.0 - g),
                 ..s
@@ -378,6 +380,7 @@ mod tests {
         Environment {
             ambient: [0.002, 0.002, 0.003],
             fog: None,
+            weather: Default::default(),
             sky: Some(Sky {
                 hour: 15.0,
                 sun: DVec3::Y,
