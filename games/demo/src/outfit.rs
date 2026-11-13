@@ -159,6 +159,7 @@ mod tests {
             .map(|(_, id)| *id)
             .collect();
         let mut sorted = ids.clone();
+        sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), ids.len());
         for id in &ids {

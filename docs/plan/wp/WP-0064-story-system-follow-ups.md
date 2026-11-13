@@ -156,7 +156,7 @@ grep -o '"Outfit".*' target/story/state-000008.ron | head -c 400; echo
 grep -o '"Story".*' target/story/state-000008.ron
 cargo test -p oxel-asset errors_locate_their_own_node_and_file
 cargo test -p oxel-demo refusing_fails_the_quest
-make run ARGS="play"   # J, then L: the journal stays empty and the guide only offers Leave
+make run ARGS="play"   # J, L, then J again: the journal stays empty and the guide only offers Leave
 ```
 Look for: an `Outfit` entry whose pack holds item `(5)` (the token) and a `Story` entry with the welcome quest `Completed` and `items: {"token": 1}`; the asset test prints nothing on success, and its expected strings show each error's file, line, column and node ID.
 
