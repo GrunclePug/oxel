@@ -80,6 +80,7 @@ oxel-demo play --record session.input.ron
 | `G` | Go to the village and its cottage, or back to the gallery |
 | `E` | Open or close the door within reach |
 | Left button or `F` | Swing her free arm |
+| Hold `B`, then release | Draw and fire the test bow; first use places a target dummy in the gallery |
 | `F5` | Quick-save to `$XDG_DATA_HOME/oxel-demo/saves/quicksave.ron` |
 | `F9` | Quick-load that save into the running game |
 | `F6` | Open or close the save menu: load, delete or save (autosaves every 5 minutes of play) |
@@ -153,6 +154,12 @@ oxel sky --sheets docs/look --crawl --times --out out/sky
 
 ```sh
 oxel diff expected.png actual.png --out diff.png
+```
+
+The test bow uses a linear draw curve from 12 to 45 m/s over 60 ticks. Its arrows sweep the world and character capsules every tick, stick in walls and take 25 health from the dummy. Replay the two test shots with:
+
+```sh
+oxel-demo headless --adapter software --script games/demo/tests/scripts/ranged.input.ron --shots 63,90,162,180 --dumps 90,180 --out out/ranged
 ```
 
 ### Configuration
@@ -256,6 +263,7 @@ make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
 make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
 make terrain-walk   # terrain walk shots, rotation crawl and frame times, in target/terrain-walk
+make -C games/demo ranged-goldens   # rebless the four ranged goldens
 make -C games/demo foliage-report   # forest rotation stability and frame budget, in target/foliage
 make -C games/demo foliage-report-full   # full 600/300-frame forest acceptance paths
 make -C games/demo foliage-tour   # island foliage overhead <=15 ms and gallery <=40 ms (after make build; Python 3)

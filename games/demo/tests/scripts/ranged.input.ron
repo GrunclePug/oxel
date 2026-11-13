@@ -1,0 +1,11 @@
+// Draw toward the right partition, then turn back and shoot the dummy.
+InputScript(
+    seed: 0,
+    ticks: 180,
+    segments: [
+        (from: 1, to: 1, look: (175, 0)),
+        (from: 2, to: 61, hold: [Bow]),
+        (from: 100, to: 100, look: (-175, 0)),
+        (from: 101, to: 160, hold: [Bow]),
+    ],
+)

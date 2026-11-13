@@ -2,6 +2,10 @@
 foliage:
 	python tools/foliage.py
 
+.PHONY: ranged-goldens
+ranged-goldens:
+	OXEL_BLESS=1 cargo test -p oxel-demo --test headless ranged_shots_match_goldens_and_load -- --nocapture
+
 foliage-goldens:
 	cargo test -p oxel-demo --test foliage rebuild_foliage_goldens -- --ignored --nocapture
 

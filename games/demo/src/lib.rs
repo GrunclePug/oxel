@@ -15,6 +15,7 @@ mod foliage;
 pub mod island;
 pub mod npc;
 pub mod outfit;
+mod ranged;
 pub mod village;
 #[cfg(feature = "client")]
 pub mod walk;
@@ -36,6 +37,7 @@ pub mod client {
     pub const BINDINGS: &[(Input, Act)] = &[
         (Input::Mouse(MouseButton::Left), Act::Swing),
         (Input::Key(KeyCode::KeyF), Act::Swing),
+        (Input::Key(KeyCode::KeyB), Act::Bow),
         (Input::Key(KeyCode::Digit1), Act::Chest),
         (Input::Key(KeyCode::Digit2), Act::Legs),
         (Input::Key(KeyCode::Digit3), Act::Feet),
@@ -270,6 +272,8 @@ pub enum Act {
     Use,
     /// Go to the village, or from it back to the gallery.
     Visit,
+    /// Hold to draw the test bow, release to fire.
+    Bow,
 }
 
 impl Action for Act {
@@ -290,6 +294,7 @@ impl Action for Act {
         Act::Staff,
         Act::Use,
         Act::Visit,
+        Act::Bow,
     ];
 
     fn index(self) -> u32 {
@@ -310,6 +315,7 @@ impl Action for Act {
             Act::Swing => 13,
             Act::Use => 14,
             Act::Visit => 15,
+            Act::Bow => 16,
         }
     }
 }
@@ -792,6 +798,7 @@ impl Game for Demo {
         oxel_core::door::register(registry);
         oxel_core::interior::register(registry);
         npc::register(registry);
+        ranged::register(registry);
     }
 
     fn new(sim: &mut Sim, chunks: &ChunkView<'_, Self::Chunk>) -> anyhow::Result<Self> {
@@ -1011,12 +1018,19 @@ impl Game for Demo {
             self.village_environment(sim, chunks);
         }
         self.step_swing(input, &after);
+        ranged::step(sim, &mut self.physics, input, self.camera, self.player);
         self.step_sounds(&before, &after, sim.tick);
         Ok(())
     }
 
     fn extract(&self, sim: &Sim, out: &mut Snapshot) {
         npc::extract(sim, out);
+        let player = self.player(sim).expect("player exists during extraction");
+        let first_person = matches!(
+            player.walker.rig.body_view(player.walker.body.feet),
+            BodyView::ShadowOnly
+        );
+        ranged::extract(sim, out, first_person);
         let mut prop_query = sim.world.query::<(&EntityKey, &Prop)>();
         for (&key, prop) in prop_query.iter() {
             out.instances.push(Instance {
@@ -1170,6 +1184,7 @@ impl Game for Demo {
     }
 
     fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError> {
+        ranged::dump(sim, out)?;
         out.component::<Prop>(sim, "Prop")?;
         out.component::<Lamp>(sim, "Lamp")?;
         if let Some(clock) = &self.clock {
@@ -1243,7 +1258,7 @@ impl Demo {
             self.sounds.push(SoundEvent::at(sound::SWING, shoulder));
         }
         if let Some(swing) = &mut self.swing {
-            // Nobody in the demo can be hit, so the blade only sweeps.
+            // Melee hits are intentionally ignored; the bow damages the dummy.
             swing.step(&mut self.physics, self.player, feet, facing);
             if swing.finished() {
                 self.swing = None;
@@ -1453,6 +1468,32 @@ mod tests {
             .expect("the player is skinned");
         assert_eq!(skinned.body, assets::body::WOMAN);
         assert_eq!(skinned.anim, anim(&runner));
+    }
+
+    #[test]
+    fn the_bow_viewmodel_follows_camera_mode() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        runner.step(&frame(&[Act::Bow], [0, 0])).expect("draw");
+        runner.step(&frame(&[], [0, 0])).expect("release");
+        let has_bow = |r: &SimRunner<Demo>| {
+            r.curr()
+                .viewmodel
+                .iter()
+                .any(|i| i.model == assets::model::BOW)
+        };
+        assert!(has_bow(&runner));
+        let toggle = 1 << Act::Camera.index();
+        runner
+            .step(&InputFrame::new(toggle, toggle, [0, 0]))
+            .expect("third person");
+        assert!(runner.curr().viewmodel.is_empty());
+        walk(&mut runner, &[], [0, 0], 60);
+        assert!(runner.curr().viewmodel.is_empty());
+        runner
+            .step(&InputFrame::new(toggle, toggle, [0, 0]))
+            .expect("first person");
+        walk(&mut runner, &[], [0, 0], 60);
+        assert!(has_bow(&runner));
     }
 
     /// The carried light sits before the eye in first person, with the arms

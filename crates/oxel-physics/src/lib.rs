@@ -8,6 +8,7 @@
 mod door;
 mod hit;
 mod melee;
+mod projectile;
 mod swim;
 mod terrain;
 mod walker;
@@ -15,6 +16,9 @@ mod walker;
 pub use door::{DOOR_CLEARANCE, leaf_touches};
 pub use hit::{Hit, HitFilter, Probe, Target};
 pub use melee::{MAX_PIECE_DEGREES, MeleeHit, Swing, SwingArc, SwingPhase, SwingTiming};
+pub use projectile::{
+    Draw, Payload, Projectile, ProjectileHit, ProjectileState, dump_projectiles, step_projectiles,
+};
 pub use swim::{Stroke, Swimmer, Swims, WaterMode};
 pub use terrain::{Heightfield, TerrainSync};
 pub use walker::{Gait, Gaits, Stride, Walker};
@@ -34,6 +38,7 @@ pub fn register(registry: &mut Registry) {
     registry.component::<Walker>("Walker");
     registry.component::<Swimmer>("Swimmer");
     registry.component::<Swing>("Swing");
+    registry.component::<Projectile>("Projectile");
 }
 
 /// Errors from building colliders.

@@ -38,6 +38,42 @@ fn shot(dir: &Path, t: u64) -> PathBuf {
     dir.join(format!("shot-{t:06}.png"))
 }
 
+/// A wall impact remains as a model instance; a dummy takes 25 health.
+/// Flight and stuck saves resume through both shots to the same dumps.
+#[test]
+fn ranged_shots_match_goldens_and_load() {
+    let out = tempfile::tempdir().unwrap();
+    headless(
+        &["--shots", "63,90,162,180", "--dumps", "90,180"],
+        &script("ranged"),
+        out.path(),
+    );
+    let wall = std::fs::read_to_string(out.path().join("state-000090.ron")).unwrap();
+    let end = std::fs::read_to_string(out.path().join("state-000180.ron")).unwrap();
+    assert!(wall.contains("Stuck"), "{wall}");
+    assert!(end.contains("current: 75"), "{end}");
+    for t in [63, 90, 162, 180] {
+        let image = Image::read_png(&shot(out.path(), t)).unwrap();
+        // The wall arrow is seen end-on. Allow channel rounding, but no
+        // differing pixels: the whole-frame allowance can hide its disappearance.
+        let tolerance = if t == 90 {
+            Tolerance {
+                channel: 8,
+                max_fraction: 0.0,
+            }
+        } else {
+            Tolerance::default()
+        };
+        check_golden(
+            &manifest().join(format!("tests/golden/ranged-{t:03}.png")),
+            &image,
+            tolerance,
+        )
+        .unwrap();
+    }
+    assert!(loads_against_straight("ranged", "on", &[63, 90, 162]).is_empty());
+}
+
 /// Through the doorway onto the dais, then third person: the woman standing
 /// (359), running past a lamp (400), standing through a camera swing (539),
 /// walking (580, 600), fading into a sprint (604) and sprinting (640); back to
