@@ -3,7 +3,7 @@ id: WP-0070
 title: Stop residents backing up and looping on detours
 milestone: M4
 lane: life
-status: todo
+status: done
 depends_on: [WP-0067]
 builder: code
 reviewer: review
@@ -27,9 +27,9 @@ A resident who has to step around the player goes round her without first backin
 - No backing up on a side brush; bounded detours; the SPEC sentence; tests for both.
 
 ## Steps
-- [ ] First detour point when the blocker is beside her; test.
-- [ ] Detour cap or stalled ticks; test.
-- [ ] SPEC 5.14 sentence.
+- [x] First detour point when the blocker is beside her; test.
+- [x] Detour cap or stalled ticks; test.
+- [x] SPEC 5.14 sentence.
 
 ## Acceptance criteria
 1. With a player overlapping her from the side, she moves backwards no more than 0.05 m before going round (tested).
@@ -48,9 +48,36 @@ cargo test -p oxel-demo
 - Crowds, formations, any game's residents.
 
 ## Progress log
+- 2026-11-13 00:18 [runner] round 1 started for builder code
+- 2026-11-13 00:24 [builder claude-opus-low] First detour point moved forward, stalled detour ticks count as blocked, SPEC 5.14 sentences, two tests; running verify
+- 2026-11-13 00:24 [builder claude-opus-low] steps 2 and 3 done
+- 2026-11-13 00:24 [builder claude-opus-low] spec done
+- 2026-11-13 00:41 [runner] builder session ran on claude-opus-low
+- 2026-11-13 00:41 [runner] verification skipped: the builder's wpo verify passed on this tree (only the WP file changed since)
+- 2026-11-13 00:41 [runner] independent review: routes of claude models are left out (the builder's)
+- 2026-11-13 00:45 [runner] reviewer session ran on gpt-sol-xhigh
+- 2026-11-13 00:45 [runner] verified and review passed; done
 
 ## Review
+### Review 1, round 1 (gpt-sol-xhigh for review, 2026-11-13 00:45)
+FINDING R1-F1 NON-BLOCKING crates/oxel-nav/src/npc.rs:401  
+  Basis: Timeout recovery with the default `Fallback::Wait` is untested; this scenario was not reproduced on game data.  
+  Problem: Once `blocked_ticks` reaches `wait_ticks`, newly valid detours are immediately discarded using the expired counter. If an obstruction shifts enough to permit a detour while still blocking the direct route, the resident remains stationary.  
+  Fix: Add a recovery test and allow a newly valid detour to retry after timeout.
+
+No other findings in side-brush handling, clearance wording, or determinism. The “Try it” command passed all 11 tests with the documented measurements. Navigation tests: 21 passed, 1 ignored. Demo NPC tests: 10 passed, including the existing positions, render golden, and exact save continuation. No files edited.
+
+VERDICT: PASS
 
 ## Try it
+```
+cargo test -p oxel-nav npc::tests -- --nocapture
+```
+Look for `side brush backwards 0.0000 m` (0.6139 m before this WP) and `abandoned at Some(195), gap 0.0741 m` (never abandoned before).
 
 ## Handoff
+- First detour point: when it lies behind her along her heading it is moved forward, level with her, so she steps sideways first (`crates/oxel-nav/src/npc.rs`, `steer`). Dropping the point instead left no valid detour in the side case, so moving it was chosen.
+- Endless detour: after each step, a tick whose progress toward the current detour point is under `DETOUR_PROGRESS` (2 mm) increments `blocked_ticks`, otherwise resets it; steering no longer resets it on detour ticks. Once `blocked_ticks >= wait_ticks` the detour is abandoned and `waiting` applies the timeout or fallback. Stated limit: `wait_ticks` stalled ticks.
+- Tests: `side_brush_goes_round_without_backing_up` (player 0.5 m away, 70 degrees off heading; asserts at most 0.05 m backwards and arrival; measured 0.0000 m, unchanged code 0.6139 m) and `unreachable_detour_point_is_abandoned` (a head-height beam that local_clear sphere sweeps miss keeps her 0.074 m from the point; TurnBack with wait_ticks 60; abandoned at tick 195 with the destination set to the origin; unchanged code never abandons). Both fail with their fix disabled.
+- SPEC 5.14: added the required clearance-exception sentence, plus one sentence each on the moved first point and on stalled detour ticks counting as blocked (they describe this WP's behaviour).
+- Existing oxel-nav npc tests pass unchanged; demo dumps and goldens are checked by the Verify run, none changed by name.
