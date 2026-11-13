@@ -49,7 +49,8 @@ pub struct WeatherClimate {
 pub enum WeatherMode {
     /// Run the seeded process with this local climate.
     Dynamic(WeatherClimate),
-    /// Ease to a fixed regime without drawing new random values.
+    /// Keep the running regime target (including wind), or ease to another
+    /// regime's fixed conditions, without drawing new random values.
     Hold(WeatherKind),
     /// Ease to neutral sky, lighting, fog and surface conditions.
     Off,
@@ -183,13 +184,18 @@ impl WeatherState {
             WeatherMode::Off => Control::Off,
         };
         if self.control != Some(control) {
+            let keep_target = self.control != Some(Control::Off)
+                && matches!(control, Control::Hold(kind) if kind == self.target.kind);
             self.control = Some(control);
-            self.from = self.conditions;
-            self.target = match control {
-                Control::Hold(kind) => WeatherConditions::for_kind(kind),
-                Control::Off => WeatherConditions::neutral(),
-            };
-            self.blend_tick = 0;
+            // Continue any transition already in progress toward a held regime.
+            if !keep_target {
+                self.from = self.conditions;
+                self.target = match control {
+                    Control::Hold(kind) => WeatherConditions::for_kind(kind),
+                    Control::Off => WeatherConditions::neutral(),
+                };
+                self.blend_tick = 0;
+            }
         }
         self.blend_tick = (self.blend_tick + 1).min(TRANSITION_TICKS);
         self.conditions = WeatherConditions::blend(
@@ -270,6 +276,89 @@ impl WeatherState {
 mod tests {
     use super::*;
     use crate::Sim;
+
+    fn storm() -> WeatherState {
+        let mut state = WeatherState::new(&Rng::new(42));
+        for _ in 0..100_000 {
+            state.step(WeatherClimate::default());
+            if state.target.kind == WeatherKind::Thunderstorm
+                && state.blend_tick == TRANSITION_TICKS
+            {
+                assert_ne!(state.conditions.wind, DVec3::ZERO);
+                return state;
+            }
+        }
+        panic!("seed must reach a settled storm");
+    }
+
+    #[test]
+    fn weather_hold_running_storm_keeps_conditions_for_ten_minutes() {
+        let mut state = storm();
+        let conditions = state.conditions;
+        assert_eq!(
+            conditions.wind,
+            DVec3::new(3.9827677179984224, 0.0, -3.396738547012365)
+        );
+        let rng = state.rng.clone();
+        for _ in 0..36_000 {
+            state.step_mode(WeatherMode::Hold(WeatherKind::Thunderstorm));
+            assert_eq!(state.conditions, conditions);
+        }
+        assert_eq!(state.rng, rng);
+    }
+
+    #[test]
+    fn weather_hold_during_transition_keeps_original_target_and_progress() {
+        let mut dynamic = WeatherState::new(&Rng::new(42));
+        dynamic.step(WeatherClimate::default());
+        let mut held = dynamic.clone();
+        let kind = dynamic.target.kind;
+        for _ in 1..TRANSITION_TICKS {
+            dynamic.step(WeatherClimate::default());
+            held.step_mode(WeatherMode::Hold(kind));
+            assert_eq!(dynamic.conditions, held.conditions);
+            assert_eq!(dynamic.target, held.target);
+            assert_eq!(dynamic.blend_tick, held.blend_tick);
+        }
+    }
+
+    #[test]
+    fn weather_mid_regime_switches_ease_and_replay() {
+        for sequence in [
+            [WeatherMode::Off, WeatherMode::Hold(WeatherKind::Snow)],
+            [
+                WeatherMode::Hold(WeatherKind::Rain),
+                WeatherMode::Hold(WeatherKind::Fog),
+            ],
+        ] {
+            let mut a = storm();
+            let mut b = a.clone();
+            for mode in sequence {
+                let from = a.conditions;
+                let target = match mode {
+                    WeatherMode::Off => WeatherConditions::neutral(),
+                    WeatherMode::Hold(kind) => WeatherConditions::for_kind(kind),
+                    _ => unreachable!(),
+                };
+                let rng = a.rng.clone();
+                for tick in 1..=TRANSITION_TICKS {
+                    a.step_mode(mode);
+                    b.step_mode(mode);
+                    // The normal transition is linear over exactly 300 ticks.
+                    assert_eq!(
+                        a.conditions,
+                        WeatherConditions::blend(
+                            from,
+                            target,
+                            f64::from(tick) / f64::from(TRANSITION_TICKS)
+                        )
+                    );
+                    assert_eq!(ron::to_string(&a).unwrap(), ron::to_string(&b).unwrap());
+                }
+                assert_eq!(a.rng, rng);
+            }
+        }
+    }
 
     #[test]
     fn controlled_modes_hold_resume_and_serialize_exactly() {
