@@ -53,6 +53,11 @@ pub trait Game: Sized {
     /// Fills `out` (already cleared) with what the renderer needs. Instances must be sorted by key.
     fn extract(&self, sim: &Sim, out: &mut Snapshot);
 
+    /// Weather control; by default runs the seeded process with the local climate.
+    fn weather_mode(&self, sim: &Sim) -> crate::weather::WeatherMode {
+        crate::weather::WeatherMode::Dynamic(self.weather_climate(sim))
+    }
+
     /// Local biome climate, selected by the game without a core terrain dependency.
     fn weather_climate(&self, sim: &Sim) -> crate::weather::WeatherClimate {
         let _ = sim;
@@ -167,7 +172,9 @@ impl<G: Game> SimRunner<G> {
         self.game.required_chunks(&self.sim, &mut self.needed);
         self.chunks.require(&self.needed)?;
         self.game.tick(&mut self.sim, &self.chunks.view(), input)?;
-        self.sim.weather.step(self.game.weather_climate(&self.sim));
+        self.sim
+            .weather
+            .step_mode(self.game.weather_mode(&self.sim));
         self.sim.tick = Tick(self.sim.tick.0 + 1);
         std::mem::swap(&mut self.prev, &mut self.curr);
         self.curr.clear();

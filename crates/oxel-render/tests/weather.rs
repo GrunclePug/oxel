@@ -99,6 +99,16 @@ fn added_fog_fades_continuously_from_clear() {
     let (assets, mut scene) = fixture();
     let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
     let clear = render(&mut renderer, &gpu, &scene);
+    // Existing Clear has zero precipitation, neutral density and cloud 0.1.
+    // The renderer subtracts 0.1 before cloud attenuation, so this is the
+    // unchanged shading baseline with every weather contribution zero.
+    scene.environment.weather = WeatherConditions::neutral();
+    assert_eq!(
+        clear,
+        render(&mut renderer, &gpu, &scene),
+        "Off: zero pixel tolerance"
+    );
+    scene.environment.weather = Default::default();
     // The first Clear -> Overcast tick in the seed-1 island reproduction.
     // Freeze everything else to isolate the added fog from sky and animation.
     // The abrupt layer changed RGB by 2.316536 levels on average here.
