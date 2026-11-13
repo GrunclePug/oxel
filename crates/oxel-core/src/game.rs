@@ -58,7 +58,8 @@ pub trait Game: Sized {
         crate::weather::WeatherMode::Dynamic(self.weather_climate(sim))
     }
 
-    /// Local biome climate, selected by the game without a core terrain dependency.
+    /// Local biome climate used by the default `weather_mode` implementation.
+    /// Selected by the game without a core terrain dependency.
     fn weather_climate(&self, sim: &Sim) -> crate::weather::WeatherClimate {
         let _ = sim;
         crate::weather::WeatherClimate::default()
