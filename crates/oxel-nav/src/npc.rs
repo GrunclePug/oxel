@@ -240,6 +240,17 @@ pub fn step(
         *walker = before;
         walker.step(physics, &Stride::default(), &gaits, tuning.turn);
     }
+    if let Some(&next) = npc.avoidance.first()
+        && npc.state == NpcState::Navigating
+    {
+        let progress =
+            self::flat(next - feet).length() - self::flat(next - walker.body.feet).length();
+        npc.blocked_ticks = if progress < DETOUR_PROGRESS {
+            npc.blocked_ticks.saturating_add(1)
+        } else {
+            0
+        };
+    }
     let anim = clips(walker.gait);
     let shown = Tick(tick.0 + 1);
     if anim_state.current.anim != anim {
@@ -267,6 +278,9 @@ pub fn step(
 
     false
 }
+
+/// Least progress per tick toward a detour point, in metres, that counts as moving.
+const DETOUR_PROGRESS: f64 = 0.002;
 
 fn blocked_door(doors: &[Door], capsule: Capsule, from: DVec3, to: DVec3) -> bool {
     doors.iter().any(|door| {
@@ -346,10 +360,17 @@ fn steer(
             let radius = capsule.radius + other.capsule.radius + tuning.clearance + 0.15;
             for side in [1.0, -1.0] {
                 let centre = DVec3::new(other.feet.x, feet.y, other.feet.z);
-                let route = [
+                let mut route = [
                     centre - forward * radius + right * radius * side,
                     centre + forward * radius + right * radius * side,
                 ];
+                // A blocker already beside her puts the first point behind
+                // her. Move it forward, level with her, so she steps aside
+                // instead of backing up.
+                let behind = forward.dot(flat(feet - route[0]));
+                if behind > 0.0 {
+                    route[0] += forward * behind;
+                }
                 let mut from = feet;
                 let valid = route.iter().all(|to| {
                     let ok = local_clear(nav, physics, capsule, from, *to, doors)
@@ -375,7 +396,12 @@ fn steer(
             npc.avoidance.clear();
             return waiting(npc, tuning);
         }
-        npc.blocked_ticks = 0;
+        // Ticks without progress toward a detour point count as blocked, so a
+        // point she cannot reach is abandoned after `wait_ticks`.
+        if npc.blocked_ticks >= tuning.wait_ticks {
+            npc.avoidance.clear();
+            return waiting(npc, tuning);
+        }
         Some(next - feet)
     } else {
         npc.blocked_ticks = 0;
@@ -671,6 +697,92 @@ mod tests {
             }
             assert!(flat(state.1.body.feet - goal).length() < 0.15);
         }
+    }
+
+    #[test]
+    fn side_brush_goes_round_without_backing_up() {
+        // A player overlapping her from the side, 70 degrees off her heading.
+        let (nav, mut physics) = street(4.0);
+        let mut state = resident(16.0);
+        let angle = 70.0_f64.to_radians();
+        let blockers = [Blocker {
+            feet: DVec3::new(
+                8.0 + 0.5 * oxel_core::libm::sin(angle),
+                0.02,
+                16.0 - 0.5 * oxel_core::libm::cos(angle),
+            ),
+            capsule: BODY,
+        }];
+        let goal = DVec3::new(8.0, 0.02, 4.0);
+        let mut back: f64 = 0.0;
+        for tick in 0..600 {
+            advance(
+                &mut state,
+                tick,
+                goal,
+                &nav,
+                &mut physics,
+                &blockers,
+                &[],
+                &tuning(),
+            );
+            back = back.max(state.1.body.feet.z - 16.0);
+        }
+        println!("side brush backwards {back:.4} m");
+        assert!(back <= 0.05, "backed up {back} m");
+        assert!(
+            flat(state.1.body.feet - goal).length() < 0.15,
+            "{:?} {:?}",
+            state.1.body.feet,
+            state.0
+        );
+    }
+
+    #[test]
+    fn unreachable_detour_point_is_abandoned() {
+        // A low beam at head height stops the body, but local_clear sweeps
+        // spheres only up to 1.54 m, so the detour stays valid.
+        let (nav, mut physics) = street(4.0);
+        physics.add_box(
+            DVec3::new(8.0, 1.8, 12.0),
+            DQuat::IDENTITY,
+            DVec3::new(2.0, 0.18, 0.1),
+        );
+        let mut state = resident(16.0);
+        let goal = DVec3::new(8.0, 0.02, 4.0);
+        let tuning = Tuning {
+            wait_ticks: 60,
+            fallback: Fallback::TurnBack,
+            ..tuning()
+        };
+        advance(&mut state, 0, goal, &nav, &mut physics, &[], &[], &tuning);
+        // The body stops at about z 12.39; the point is a few centimetres past.
+        let point = DVec3::new(8.0, 0.02, 12.33);
+        state.0.avoidance = vec![point];
+        let mut abandoned = None;
+        for tick in 1..600 {
+            advance(
+                &mut state,
+                tick,
+                goal,
+                &nav,
+                &mut physics,
+                &[],
+                &[],
+                &tuning,
+            );
+            if state.0.avoidance.is_empty() {
+                abandoned = Some(tick);
+                break;
+            }
+        }
+        let gap = flat(state.1.body.feet - point).length();
+        println!("abandoned at {abandoned:?}, gap {gap:.4} m");
+        assert!(gap > 0.03, "point was reachable: {gap}");
+        let tick = abandoned.expect("detour followed forever");
+        // Travel to the beam takes about 150 ticks, then `wait_ticks`.
+        assert!(tick <= 260, "abandoned at tick {tick}");
+        assert_eq!(state.0.destination, Some(state.0.wander_origin));
     }
 
     #[test]
