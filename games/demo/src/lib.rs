@@ -312,9 +312,9 @@ impl Action for Act {
 
     fn index(self) -> u32 {
         match self {
-            Act::Talk => 16,
-            Act::ChooseFirst => 17,
-            Act::ChooseSecond => 18,
+            Act::Talk => 17,
+            Act::ChooseFirst => 18,
+            Act::ChooseSecond => 19,
             Act::Forward => 0,
             Act::Back => 1,
             Act::Left => 2,
