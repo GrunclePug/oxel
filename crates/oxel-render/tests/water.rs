@@ -171,6 +171,69 @@ fn water_goldens_and_observable_effects() {
         Tolerance::default(),
     )
     .expect("coast golden");
+    // The committed fixtures predate configurable looks. Pin exact pixels,
+    // independently of the tolerance-based golden comparisons above.
+    for (name, image) in [
+        ("lake", lake),
+        ("river", river),
+        ("underwater", underwater),
+        ("coast", coast),
+    ] {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/water-{name}.png"));
+        assert_eq!(
+            image,
+            Image::read_png(&path).unwrap(),
+            "default look: {name}"
+        );
+    }
+}
+
+#[test]
+fn bodies_can_have_different_looks() {
+    use oxel_core::water::{WaterLook, WaterScene};
+    use std::sync::Arc;
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let (assets, mut scene) = fixture();
+    let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
+    let mut water = pool();
+    let WaterBody::Pool(left) = &mut water.bodies[0] else {
+        unreachable!()
+    };
+    let mut right = left.clone();
+    left.area = Area::Rect {
+        min: DVec2::splat(-20.0),
+        max: DVec2::new(0.0, 20.0),
+    };
+    right.area = Area::Rect {
+        min: DVec2::new(0.0, -20.0),
+        max: DVec2::splat(20.0),
+    };
+    water.add(WaterBody::Pool(right));
+    scene.water = Some(Arc::new(WaterScene {
+        water: water.clone(),
+        looks: vec![],
+    }));
+    let default = render(&mut renderer, &gpu, &scene);
+    scene.water = Some(Arc::new(WaterScene {
+        water,
+        looks: vec![
+            WaterLook::default(),
+            WaterLook {
+                scatter: [0.2, 0.02, 0.005],
+                absorption: [0.1, 0.8, 1.0],
+                foam_strength: 0.0,
+                ..Default::default()
+            },
+        ],
+    }));
+    let styled = render(&mut renderer, &gpu, &scene);
+    assert_ne!(default, styled);
+    let changes = (0..styled.height)
+        .flat_map(|y| (0..styled.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| styled.get(x, y) != default.get(x, y))
+        .count();
+    assert!(changes > 100, "a body look changes visible pixels");
 }
 
 #[test]

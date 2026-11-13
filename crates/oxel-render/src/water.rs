@@ -6,6 +6,33 @@ use oxel_core::water::{Area, Water, WaterBody};
 
 use crate::{Gpu, terrain::WaterVertex};
 
+// Exact bodies replace sampled patches in the 64 m columns they occupy.
+// Keep distant sampled water, including between disconnected resident bodies.
+pub(crate) fn replaces_patch(water: &Water, key: crate::terrain::NodeKey) -> bool {
+    let [x, z] = key.origin();
+    let end = DVec2::new(x + key.size(), z + key.size());
+    let start = DVec2::new(x, z);
+    water.bodies.iter().any(|body| {
+        let (min, max) = match body {
+            WaterBody::Pool(pool) => match &pool.area {
+                Area::Rect { min, max } => (*min, *max),
+                Area::Polygon(points) => points.iter().fold(
+                    (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)),
+                    |(min, max), p| (min.min(*p), max.max(*p)),
+                ),
+            },
+            WaterBody::River(river) => {
+                let a = DVec2::new(river.from.x, river.from.z);
+                let b = DVec2::new(river.to.x, river.to.z);
+                (a.min(b) - river.half_width, a.max(b) + river.half_width)
+            }
+        };
+        let min = (min / 64.0).floor() * 64.0;
+        let max = (max / 64.0).ceil() * 64.0;
+        start.x < max.x && start.y < max.y && end.x > min.x && end.y > min.y
+    })
+}
+
 // Matches WaterFrame in terrain.wgsl. Positions are relative to the eye;
 // the eye restores world-aligned wave coordinates, time is simulation time.
 #[repr(C)]
@@ -146,8 +173,17 @@ impl WaterPass {
 /// Camera-relative triangles. Negative depth marks exact body vertices in
 /// vs_water; terrain vertices retain their local instance transform.
 pub(crate) fn mesh(water: &Water, eye: DVec3) -> Vec<WaterVertex> {
+    mesh_with_looks(water, &[], eye)
+}
+
+pub(crate) fn mesh_with_looks(
+    water: &Water,
+    looks: &[oxel_core::water::WaterLook],
+    eye: DVec3,
+) -> Vec<WaterVertex> {
     let mut out = Vec::new();
-    for body in &water.bodies {
+    for (index, body) in water.bodies.iter().enumerate() {
+        let look = looks.get(index).copied().unwrap_or_default();
         let (corners, flow) = match body {
             WaterBody::Pool(p) => {
                 let corners = match &p.area {
@@ -224,6 +260,9 @@ pub(crate) fn mesh(water: &Water, eye: DVec3) -> Vec<WaterVertex> {
                     pos: (corners[j] - eye).as_vec3().to_array(),
                     depth: -1.0,
                     flow,
+                    scatter: look.scatter,
+                    absorption: look.absorption,
+                    foam: [look.foam_depth, look.foam_strength],
                 });
             }
             indices.remove(i);
@@ -236,6 +275,39 @@ pub(crate) fn mesh(water: &Water, eye: DVec3) -> Vec<WaterVertex> {
 mod tests {
     use super::*;
     use oxel_core::water::{Pool, River};
+
+    #[test]
+    fn exact_water_only_replaces_occupied_columns() {
+        let water = Water {
+            bodies: vec![WaterBody::Pool(Pool {
+                surface: 0.0,
+                area: Area::Rect {
+                    min: DVec2::splat(-64.0),
+                    max: DVec2::ZERO,
+                },
+            })],
+        };
+        for (ix, iz, expected) in [
+            (-1, -1, true),
+            (-2, -1, true),
+            (0, 0, false),
+            (-3, -1, false),
+            (8, 8, false),
+        ] {
+            assert_eq!(
+                replaces_patch(&water, crate::terrain::NodeKey { level: 0, ix, iz }),
+                expected
+            );
+        }
+        assert!(!replaces_patch(
+            &Water::new(),
+            crate::terrain::NodeKey {
+                level: 0,
+                ix: -1,
+                iz: -1
+            }
+        ));
+    }
 
     #[test]
     fn river_vertices_follow_slope_and_speed() {
