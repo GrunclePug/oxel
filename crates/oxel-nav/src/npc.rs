@@ -1152,6 +1152,7 @@ mod tests {
                     },
                 }];
                 let was_retrying = state.0.retrying;
+                let blocked_before = state.0.blocked_ticks;
                 advance(
                     &mut state,
                     tick,
@@ -1173,8 +1174,16 @@ mod tests {
                 if moved.is_some() {
                     last_detour = Some(tick);
                 }
+                // A tick adds at most one blocked tick, so the tick she turns
+                // back on is the one that brings the count to `wait_ticks`.
+                assert!(
+                    state.0.blocked_ticks <= blocked_before + 1 || state.0.blocked_ticks == 0,
+                    "tick {tick}: blocked ticks {blocked_before} -> {}",
+                    state.0.blocked_ticks
+                );
                 if turned.is_none() && state.0.destination != Some(goal) {
                     turned = Some(tick);
+                    assert_eq!(blocked_before + 1, tuning.wait_ticks);
                 }
             }
             match fallback {
