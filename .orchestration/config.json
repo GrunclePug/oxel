@@ -21,6 +21,12 @@
   "verify_workspace": [
     "make test"
   ],
+  "verify_neutral_paths": [
+    "SPEC.md",
+    "README.md",
+    "docs/*.md",
+    "docs/**/*.md"
+  ],
   "check_scope": {
     "kind": "cargo"
   },
