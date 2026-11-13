@@ -155,12 +155,12 @@ Final quiet measurements (2026-11-12):
 
 | Run | Frames | Mean frame time | Limit |
 |-----|--------|-----------------|-------|
-| Island with foliage (CPU) | 1201 | 46.810 ms | Matched overhead |
-| Same island without foliage (CPU) | 1201 | 41.742 ms | Reference |
-| Foliage overhead | | 5.068 ms | 15 ms |
-| Gallery (CPU) | 721 | 33.572 ms | 40 ms |
-| Forest slow turn (GPU) | 600 | 34.68 ms | 40 ms |
-| Forest medium turn (GPU) | 300 | 35.28 ms | 40 ms |
+| Island with foliage (CPU) | 1201 | 47.013 ms | Matched overhead |
+| Same island without foliage (CPU) | 1201 | 41.466 ms | Reference |
+| Foliage overhead | | 5.547 ms | 15 ms |
+| Gallery (CPU) | 721 | 33.702 ms | 40 ms |
+| Forest slow turn (GPU) | 600 | 34.64 ms | 40 ms |
+| Forest medium turn (GPU) | 300 | 35.29 ms | 40 ms |
 
 Terrain caster comparison, measured on the same island replay:
 

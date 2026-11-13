@@ -2590,7 +2590,9 @@ impl Renderer {
     }
 
     /// The level of detail `key` was drawn at last frame (an index into its
-    /// model's or body's LOD list), or `None` if it wasn't drawn.
+    /// model's or body's LOD list), or `None` if it wasn't drawn. Single-level
+    /// models and renderer-only visuals keep no level history, so they also
+    /// give `None` when drawn.
     pub fn lod_level(&self, key: EntityKey) -> Option<usize> {
         self.lod_state.get(&key).copied()
     }
