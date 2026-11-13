@@ -5,8 +5,10 @@ InputScript(
         (from: 1, to: 1, press: [Visit]),
         (from: 2, to: 2, press: [Hostiles]),
         (from: 80, to: 80, press: [Swing]),
-        (from: 120, to: 120, press: [Swing]),
-        (from: 160, to: 160, press: [Swing]),
-        (from: 200, to: 799, hold: [Back, Sprint]),
+        (from: 270, to: 270, look: (-780, 0)),
+        (from: 280, to: 280, press: [Swing]),
+        (from: 320, to: 320, press: [Swing]),
+        (from: 390, to: 390, look: (780, 0)),
+        (from: 400, to: 799, hold: [Back, Sprint]),
     ],
 )

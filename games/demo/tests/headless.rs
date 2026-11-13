@@ -46,7 +46,7 @@ fn hostile_encounter_goldens_fresh_processes_and_save() {
         headless(
             &[
                 "--shots",
-                "20,100,180,400,600",
+                "20,200,300,400,600",
                 "--dumps",
                 "100,180,400,600,1100",
             ],
@@ -61,7 +61,7 @@ fn hostile_encounter_goldens_fresh_processes_and_save() {
             std::fs::read(b.path().join(&path)).unwrap()
         );
     }
-    for tick in [20, 100, 180, 400, 600] {
+    for tick in [20, 200, 300, 400, 600] {
         let image = Image::read_png(&shot(a.path(), tick)).unwrap();
         check_golden(
             &manifest().join(format!("tests/golden/hostiles-{tick:03}.png")),
@@ -70,8 +70,8 @@ fn hostile_encounter_goldens_fresh_processes_and_save() {
         )
         .unwrap();
     }
-    // Tick 170 saves during the player's active swing, before it hits the melee fighter.
-    let failures = loads_against_straight("hostiles", "on", &[100, 170]);
+    // Tick 290 saves during the player's active swing, before it hits the melee fighter.
+    let failures = loads_against_straight("hostiles", "on", &[100, 290]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

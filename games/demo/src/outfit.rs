@@ -5,10 +5,7 @@
 
 use std::sync::LazyLock;
 
-use oxel_core::glam::{DQuat, DVec3};
-use oxel_core::{
-    Equipment, Garments, Held, Inventory, ItemDef, ItemError, ItemId, ItemTable, Stack,
-};
+use oxel_core::{Equipment, Garments, Inventory, ItemError, ItemId, ItemTable, Stack};
 use serde::{Deserialize, Serialize};
 
 use crate::assets;
@@ -20,6 +17,8 @@ pub enum Kind {
     Clothing,
     /// Held in a hand.
     Tool,
+    /// Kept in the pack.
+    Keepsake,
 }
 
 /// Her dress: the chest slot, with sleeves.
@@ -30,6 +29,16 @@ pub const LEGGINGS: ItemId = ItemId(2);
 pub const BOOTS: ItemId = ItemId(3);
 /// A walking staff, held in her left hand.
 pub const STAFF: ItemId = ItemId(4);
+/// The welcome token the guide gives (`token` in the story).
+pub const TOKEN: ItemId = ItemId(5);
+
+/// The table ID of a story item name, from [`crate::item_names::ITEM_NAMES`].
+pub fn story_item(name: &str) -> Option<ItemId> {
+    crate::item_names::ITEM_NAMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, id)| ItemId(*id))
+}
 
 /// The equipment slots, in order.
 pub const SLOTS: [&str; 4] = ["chest", "legs", "feet", "hand_l"];
@@ -37,44 +46,19 @@ pub const SLOTS: [&str; 4] = ["chest", "legs", "feet", "hand_l"];
 /// The bone the staff hangs from.
 pub const STAFF_BONE: &str = "hand_l";
 
-fn clothing(slot: &str, garment: &str) -> ItemDef<Kind> {
-    ItemDef {
-        max_stack: 1,
-        weight: 500,
-        slots: vec![slot.into()],
-        kind: Kind::Clothing,
-        garments: vec![garment.into()],
-        held: None,
-    }
-}
-
-/// The demo's item table.
+/// The demo's item table, built from the same declarations used by asset validation.
 pub static ITEMS: LazyLock<ItemTable<Kind>> = LazyLock::new(|| {
-    ItemTable::new([
-        (DRESS, clothing("chest", "dress")),
-        (LEGGINGS, clothing("legs", "leggings")),
-        (BOOTS, clothing("feet", "boots")),
-        (
-            STAFF,
-            ItemDef {
-                max_stack: 1,
-                weight: 1200,
-                slots: vec!["hand_l".into()],
-                kind: Kind::Tool,
-                garments: Vec::new(),
-                held: Some(Held {
-                    model: assets::model::STAFF,
-                    bone: STAFF_BONE.into(),
-                    // Through her fist, upright while she idles: the
-                    // inverse of `hand_l`'s idle rotation in body axes,
-                    // measured with `oxel_render::HeldPoser` (tests/outfit.rs).
-                    pos: DVec3::new(0.0, 0.08, 0.0),
-                    rot: DQuat::from_xyzw(-0.855813, 0.147251, -0.390442, -0.305706).normalize(),
-                }),
-            },
-        ),
-    ])
-    .expect("the demo's items are valid")
+    ItemTable::new(
+        crate::item_names::definitions(
+            Kind::Clothing,
+            Kind::Tool,
+            Kind::Keepsake,
+            assets::model::STAFF,
+        )
+        .into_iter()
+        .map(|(_, id, def)| (id, def)),
+    )
+    .expect("the demo items are valid")
 });
 
 /// What she wears and carries: equipment slots, and a pack for what she
@@ -148,6 +132,51 @@ impl Outfit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn story_validation_uses_the_item_declarations() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let mut catalog = oxel_asset::story::Catalog {
+            items: crate::item_names::ITEM_NAMES
+                .iter()
+                .map(|(name, _)| (*name).into())
+                .collect(),
+            npcs: [1].into(),
+        };
+        assert!(oxel_asset::story::Story::load(&root, &catalog).is_ok());
+        // Removing the declaration removes its build catalog entry too.
+        catalog.items.remove("token");
+        let error = oxel_asset::story::Story::load(&root, &catalog).unwrap_err();
+        assert!(error.contains("unknown item token"), "{error}");
+    }
+
+    /// Every story item name maps to the item with that ID in the table, and
+    /// the named constants agree with the names.
+    #[test]
+    fn story_item_names_match_the_table() {
+        let ids: Vec<u32> = crate::item_names::ITEM_NAMES
+            .iter()
+            .map(|(_, id)| *id)
+            .collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len());
+        for id in &ids {
+            assert!(ITEMS.get(ItemId(*id)).is_ok(), "{id}");
+        }
+        assert!(ITEMS.get(ItemId(ids.iter().max().unwrap() + 1)).is_err());
+        for (name, id) in [
+            ("dress", DRESS),
+            ("leggings", LEGGINGS),
+            ("boots", BOOTS),
+            ("staff", STAFF),
+            ("token", TOKEN),
+        ] {
+            assert_eq!(story_item(name), Some(id));
+        }
+        assert_eq!(story_item("gift"), None);
+    }
 
     /// She starts in her body's own outfit, and each slot takes its item
     /// off and puts it back.

@@ -45,7 +45,7 @@ pub(crate) fn step(
     {
         for (offset, text) in [
             (
-                DVec3::new(-1.0, 0.0, -4.0),
+                DVec3::new(-6.0, 0.0, -10.0),
                 include_str!("../data/melee.ron"),
             ),
             (
@@ -217,6 +217,12 @@ pub(crate) fn step(
         }
         if let Some(swing) = &mut f.swing {
             for hit in swing.step(physics, key, f.walker.body.feet, f.walker.facing) {
+                if sim
+                    .entity(hit.target)
+                    .is_some_and(|e| sim.world.satisfies::<&Hostile>(e))
+                {
+                    continue;
+                }
                 damages.push(hit.target, Some(key), 10);
             }
             if swing.finished() {
@@ -267,16 +273,82 @@ mod tests {
         )
     }
     #[test]
+    fn hostile_melee_reaches_ally_without_damage() {
+        let mut r = SimRunner::<crate::Demo>::new(17).unwrap();
+        r.step(&frame(&[crate::Act::Visit])).unwrap();
+        r.step(&frame(&[crate::Act::Hostiles])).unwrap();
+        let keys: Vec<_> = r
+            .sim
+            .world
+            .query::<(&EntityKey, &Fighter)>()
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        let origin = DVec3::new(2078.0, 0.0, 32.0);
+        let attacker = r.sim.entity(keys[0]).unwrap();
+        let ally = r.sim.entity(keys[1]).unwrap();
+        {
+            let mut f = r.sim.world.get::<&mut Fighter>(attacker).unwrap();
+            f.walker.body.feet = origin;
+            f.walker.facing = 0.0;
+            let mut swing = Swing::new(crate::SWING_TIMING, crate::SWING_ARC);
+            swing.elapsed = swing.timing.startup;
+            f.swing = Some(swing);
+        }
+        r.sim
+            .world
+            .get::<&mut Fighter>(ally)
+            .unwrap()
+            .walker
+            .body
+            .feet = origin + DVec3::new(0.0, 0.0, 0.7);
+        place_capsules(&r.sim, &mut r.game.physics);
+        // Probe each slice with the pose used by the real swing.
+        let mut probe = r
+            .sim
+            .world
+            .get::<&Fighter>(attacker)
+            .unwrap()
+            .swing
+            .clone()
+            .unwrap();
+        let mut reached = false;
+        for _ in 0..crate::SWING_TIMING.active {
+            step(
+                &mut r.sim,
+                &mut r.game.physics,
+                r.game.navigation.as_ref().unwrap(),
+                &frame(&[]),
+                r.game.player,
+                origin + DVec3::new(0.0, 0.0, -4.0),
+            )
+            .unwrap();
+            let f = r.sim.world.get::<&Fighter>(attacker).unwrap();
+            reached |= probe
+                .step(
+                    &mut r.game.physics,
+                    keys[0],
+                    f.walker.body.feet,
+                    f.walker.facing,
+                )
+                .iter()
+                .any(|h| h.target == keys[1]);
+        }
+        assert!(reached);
+        assert_eq!(r.sim.world.get::<&Health>(ally).unwrap().current, 100);
+    }
+
+    #[test]
     fn active_player_swing_save_replays_exactly() {
         let script: oxel_core::InputScript<crate::Act> =
             ron::from_str(include_str!("../tests/scripts/hostiles.input.ron")).unwrap();
         let frames = script.compile().unwrap();
         let mut straight = SimRunner::<crate::Demo>::new(script.seed).unwrap();
-        for input in &frames[..170] {
+        for input in &frames[..290] {
             straight.step(input).unwrap();
         }
         let mut loaded = SimRunner::<crate::Demo>::load(&straight.save().unwrap()).unwrap();
-        for (tick, input) in frames.iter().enumerate().take(230).skip(170) {
+        for (tick, input) in frames.iter().enumerate().take(350).skip(290) {
             straight.step(input).unwrap();
             loaded.step(input).unwrap();
             assert_eq!(
@@ -291,7 +363,8 @@ mod tests {
         let mut r = SimRunner::<crate::Demo>::new(17).unwrap();
         r.step(&frame(&[crate::Act::Visit])).unwrap();
         r.step(&frame(&[crate::Act::Hostiles])).unwrap();
-        for _ in 0..240 {
+        r.step(&frame(&[crate::Act::Swing])).unwrap();
+        for _ in 0..400 {
             r.step(&frame(&[])).unwrap();
         }
         let saved = r.save().unwrap();
@@ -313,45 +386,123 @@ mod tests {
         reason = "profiling only; elapsed time is printed and never affects simulation"
     )]
     fn fifty_hostiles_think_cost() {
-        let kind = Kind::parse("melee", include_str!("../data/melee.ron")).unwrap();
-        let mut hostiles: Vec<_> = (0..50).map(|_| Hostile::new(DVec3::ZERO)).collect();
+        let mut r = SimRunner::<crate::Demo>::new(17).unwrap();
+        r.step(&frame(&[crate::Act::Visit])).unwrap();
+        r.step(&frame(&[crate::Act::Hostiles])).unwrap();
+        let template = r
+            .sim
+            .world
+            .query::<&Fighter>()
+            .iter()
+            .next()
+            .unwrap()
+            .clone();
+        let old: Vec<_> = r
+            .sim
+            .world
+            .query::<(&EntityKey, &Hostile)>()
+            .iter()
+            .map(|(k, _)| *k)
+            .collect();
+        for key in old {
+            r.sim.despawn(key);
+            r.game.physics.remove_hit_capsule(key);
+        }
+        let feet = DVec3::new(2078.0, 0.0, 32.0);
+        for i in 0..50 {
+            let home = if i == 0 {
+                feet + DVec3::new(0.0, 0.0, 0.7)
+            } else {
+                DVec3::new(
+                    2048.0 + 22.0 + f64::from(i % 10) * 1.8,
+                    0.0,
+                    28.0 + f64::from(i / 10) * 2.0,
+                )
+            };
+            let mut fighter = template.clone();
+            let toward_player = feet - home;
+            let yaw = (-toward_player.x).atan2(-toward_player.z);
+            fighter.walker = Walker::new(crate::BODY, home, yaw, 0.0, 100.0);
+            r.sim.spawn((
+                Hostile::new(home),
+                Kind::parse("melee", include_str!("../data/melee.ron")).unwrap(),
+                Health::new(100),
+                fighter,
+            ));
+        }
+        let load = std::fs::read_to_string("/proc/loadavg").unwrap();
         let start = std::time::Instant::now();
         for tick in 0..600 {
-            let mut slots = MeleeSlots::default();
-            for (i, h) in hostiles.iter_mut().enumerate() {
-                h.perceive(
-                    &kind.senses,
-                    &View {
-                        tick: oxel_core::Tick(tick),
-                        key: EntityKey(u64::try_from(i).unwrap()),
-                        eyes: DVec3::ZERO,
-                        forward: DVec3::NEG_Z,
-                        target: Some((EntityKey(100), DVec3::NEG_Z)),
-                    },
-                    &[],
-                    |_, _| true,
-                );
-                std::hint::black_box(h.think(
-                    &kind,
-                    oxel_core::Tick(tick),
-                    DVec3::ZERO,
-                    Health::new(100),
-                    &mut slots,
-                ));
-            }
+            r.sim.tick = oxel_core::Tick(tick);
+            let player = r.sim.entity(r.game.player).unwrap();
+            *r.sim.world.get::<&mut Health>(player).unwrap() = Health::new(100);
+            step(
+                &mut r.sim,
+                &mut r.game.physics,
+                r.game.navigation.as_ref().unwrap(),
+                &frame(&[]),
+                r.game.player,
+                feet,
+            )
+            .unwrap();
         }
         println!(
-            "50 hostiles, 600 ticks: {:?}; decision and perception math, excluding physics and navigation",
-            start.elapsed()
+            "50 village fighters, 600 ticks including raycasts, navigation, avoidance and melee: {:?}; loadavg {}",
+            start.elapsed(),
+            load.trim()
         );
+        assert_eq!(r.sim.world.query::<&Hostile>().iter().count(), 50);
+        let mut attackers = 0;
+        for hostile in r.sim.world.query::<&Hostile>().iter() {
+            assert!(!hostile.transitions.is_empty(), "fighter never left Idle");
+            if hostile.transitions.iter().any(|t| t.state == State::Attack) {
+                attackers += 1;
+            }
+        }
+        assert!(attackers > 0, "no fighter executed melee combat");
+        println!("50 fighters engaged; {attackers} reached Attack");
     }
     #[test]
     fn recorded_fight_hurts_retreats_and_goes_home() {
         let script: oxel_core::InputScript<crate::Act> =
             ron::from_str(include_str!("../tests/scripts/hostiles.input.ron")).unwrap();
         let mut r = SimRunner::<crate::Demo>::new(script.seed).unwrap();
-        for input in script.compile().unwrap() {
+        for (tick, input) in script.compile().unwrap().into_iter().enumerate() {
             r.step(&input).unwrap();
+            for (k, f, health) in r.sim.world.query::<(&Kind, &Fighter, &Health)>().iter() {
+                if k.melee_range > 0.0 {
+                    assert_eq!(
+                        health.current,
+                        if tick < 290 { 100 } else { 60 },
+                        "tick {tick}"
+                    );
+                    // Pin positions either side of the cottage corner, in world coordinates.
+                    if tick == 150 {
+                        assert!(
+                            (f.walker.body.feet
+                                - DVec3::new(
+                                    2072.82090536924,
+                                    0.020099997643545312,
+                                    25.940104817044872
+                                ))
+                            .length()
+                                < 1e-9
+                        );
+                    }
+                    if tick == 200 {
+                        assert!(
+                            (f.walker.body.feet
+                                - DVec3::new(
+                                    2074.436186635204,
+                                    0.02000000000000009,
+                                    28.259840138537378
+                                ))
+                            .length()
+                                < 1e-9
+                        );
+                    }
+                }
+            }
         }
         for (h, k, health) in r.sim.world.query::<(&Hostile, &Kind, &Health)>().iter() {
             println!(
@@ -359,20 +510,18 @@ mod tests {
                 k.ranged_range, health.current, h.transitions
             );
             if k.melee_range > 0.0 {
-                assert!(health.current < 100);
+                assert_eq!(health.current, 60);
                 assert_eq!(
                     h.transitions
                         .iter()
                         .map(|t| (t.tick.0, t.state))
                         .collect::<Vec<_>>(),
                     [
-                        (4, State::Chase),
                         (82, State::Alert),
-                        (88, State::Chase),
-                        (154, State::Attack),
-                        (170, State::Flee),
-                        (633, State::Home),
-                        (657, State::Idle)
+                        (142, State::Chase),
+                        (284, State::Attack),
+                        (290, State::Flee),
+                        (802, State::Home)
                     ]
                 );
                 for state in [State::Chase, State::Attack, State::Flee, State::Home] {

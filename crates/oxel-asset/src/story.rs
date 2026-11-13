@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// References available from the game item table and stable NPC keys.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Catalog {
-    /// Item names in the game table.
+    /// Item names in the game table. A game that hands its item table's names
+    /// to [`crate::build::compile_with_items`] leaves this out of the file.
+    #[serde(default)]
     pub items: BTreeSet<String>,
     /// NPC keys in the game world.
     pub npcs: BTreeSet<u64>,
@@ -37,6 +39,83 @@ mod tests {
             format!(
                 "{}:5:12: dialogue/welcome/nodes/0/choices/0/effects/0: dialogue/welcome/node/greeting/choice/0: unknown item gift",
                 path.display()
+            )
+        );
+    }
+
+    /// Copies the demo story into a temporary root, applies `edit` to the
+    /// named file's text (or writes a new file), and returns the load error.
+    fn broken(file: &str, edit: impl Fn(&str) -> String) -> (tempfile::TempDir, String) {
+        let source =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["quest", "dialogue"] {
+            std::fs::create_dir(root.path().join(dir)).unwrap();
+            let rel = format!("{dir}/welcome.ron");
+            let text = std::fs::read_to_string(source.join(&rel)).unwrap();
+            let text = if rel == file { edit(&text) } else { text };
+            std::fs::write(root.path().join(&rel), text).unwrap();
+        }
+        if !file.ends_with("welcome.ron") {
+            std::fs::write(root.path().join(file), edit("")).unwrap();
+        }
+        let catalog = Catalog {
+            items: ["token".to_owned()].into(),
+            npcs: [1].into(),
+        };
+        let error = Story::load(root.path(), &catalog).unwrap_err();
+        (root, error)
+    }
+
+    /// Graph errors and empty quests point at their own node or file, never
+    /// at a location an earlier check left behind (the three cases a review
+    /// of the first story change reproduced, and a self-successor stage).
+    #[test]
+    fn errors_locate_their_own_node_and_file() {
+        let extra = |node: &'static str| {
+            move |text: &str| text.replacen("    )],\n)", &format!("    ), {node}],\n)"), 1)
+        };
+        let orphan = "(\n        id: \"orphan\", speaker: \"Guide\", lines: [],\n        choices: [(text: \"Bye\", conditions: [], effects: [], next: None)],\n    )";
+        let cycle = "(\n        id: \"loop\", speaker: \"Guide\", lines: [],\n        choices: [(text: \"Again\", conditions: [], effects: [], next: Some(\"spin\"))],\n    ), (\n        id: \"spin\", speaker: \"Guide\", lines: [],\n        choices: [(text: \"Again\", conditions: [], effects: [], next: Some(\"loop\"))],\n    )";
+        type Edit = Box<dyn Fn(&str) -> String>;
+        let cases: [(&str, Edit, &str); 4] = [
+            (
+                "quest/zzz.ron",
+                Box::new(|_: &str| "(\n    id: \"zzz\", title: \"Z\",\n    stages: [],\n)".into()),
+                "quest/zzz.ron:3:13: quest/zzz/stages: quest/zzz: empty stages",
+            ),
+            (
+                "dialogue/welcome.ron",
+                Box::new(extra(orphan)),
+                "dialogue/welcome.ron:14:8: dialogue/welcome/nodes/2: dialogue/welcome/node/orphan: unreachable",
+            ),
+            (
+                "dialogue/welcome.ron",
+                Box::new(extra(cycle)),
+                "dialogue/welcome.ron:14:8: dialogue/welcome/nodes/2: dialogue/welcome/node/loop: cycle without exit through loop, spin",
+            ),
+            (
+                "quest/welcome.ron",
+                Box::new(|text: &str| text.replacen("next: None", "next: Some(\"gift\")", 1)),
+                "quest/welcome.ron:6:58: quest/welcome/stages/0/next/0: quest/welcome/stage/gift: stage names itself as next",
+            ),
+        ];
+        for (file, edit, expected) in cases {
+            let (root, error) = broken(file, edit);
+            assert_eq!(error, format!("{}/{expected}", root.path().display()));
+        }
+    }
+
+    #[test]
+    fn cycle_location_excludes_its_predecessor() {
+        let (root, error) = broken("dialogue/welcome.ron", |_| {
+            "(id: \"welcome\", npc: 1, nodes: [\n (id: \"greeting\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"loop\"))]),\n (id: \"loop\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"spin\"))]),\n (id: \"spin\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"loop\"))])])".into()
+        });
+        assert_eq!(
+            error,
+            format!(
+                "{}/dialogue/welcome.ron:3:2: dialogue/welcome/nodes/1: dialogue/welcome/node/loop: cycle without exit through loop, spin",
+                root.path().display()
             )
         );
     }
@@ -95,7 +174,7 @@ mod tests {
                 "dialogue",
                 "HasItem(\"token\", 1)",
                 "HasItem(\"gift\", 1)",
-                12,
+                13,
                 50,
                 "/nodes/1/choices/0/conditions/0",
                 "dialogue/welcome/node/farewell/choice/0: unknown item gift",
@@ -227,8 +306,11 @@ pub enum Condition {
 /// A deterministic state effect.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Effect {
-    /// Grant items to the story inventory ledger.
+    /// Grant items: queued in the quest manager for the game to put in the
+    /// receiving inventory.
     GiveItem(String, u32),
+    /// Fail a quest. A quest already completed or failed stays as it is.
+    FailQuest(String),
     /// Start or move a quest to a stage.
     SetQuestStage(String, String),
     /// Set a persistent flag.
@@ -415,17 +497,25 @@ impl Story {
         let effect = |e: &Effect| match e {
             Effect::GiveItem(i, _) => item(i),
             Effect::StartCombat(n) => npc(n),
+            Effect::FailQuest(q) if !self.quests.contains_key(q) => {
+                Err(format!("unknown quest {q}"))
+            }
             Effect::SetQuestStage(q, s) if !stage(q, s) => {
                 Err(format!("unknown quest/stage {q}/{s}"))
             }
             _ => Ok(()),
         };
         for (id, q) in &self.quests {
-            if id != &q.id || q.stages.is_empty() {
-                return Err(format!("quest/{id}: invalid ID or empty stages"));
+            // Each quest sets its own location first, so no error inherits another's.
+            *location = (format!("quest/{id}"), "/id".into());
+            if id != &q.id {
+                return Err(format!("quest/{id}: invalid ID"));
+            }
+            location.1 = "/stages".into();
+            if q.stages.is_empty() {
+                return Err(format!("quest/{id}: empty stages"));
             }
             let mut ids = BTreeSet::new();
-            location.0 = format!("quest/{id}");
             for (si, s) in q.stages.iter().enumerate() {
                 location.1 = format!("/stages/{si}");
                 let check = || -> Result<(), String> {
@@ -435,6 +525,9 @@ impl Story {
                     location.1 = format!("/stages/{si}/next/0");
                     if s.next.as_ref().is_some_and(|n| !stage(id, n)) {
                         return Err("unknown successor".into());
+                    }
+                    if s.next.as_ref() == Some(&s.id) {
+                        return Err("stage names itself as next".into());
                     }
                     for (ci, c) in s.conditions.iter().enumerate() {
                         location.1 = format!("/stages/{si}/conditions/{ci}");
@@ -471,12 +564,17 @@ impl Story {
             }
         }
         for (id, d) in &self.dialogues {
-            location.0 = format!("dialogue/{id}");
+            // Each dialogue sets its own location first, so no error inherits another's.
+            *location = (format!("dialogue/{id}"), "/id".into());
+            if id != &d.id {
+                return Err(format!("dialogue/{id}: invalid ID"));
+            }
+            location.1 = "/nodes".into();
+            if d.nodes.is_empty() {
+                return Err(format!("dialogue/{id}: empty nodes"));
+            }
             location.1 = "/npc".into();
             npc(&d.npc).map_err(|e| format!("dialogue/{id}: {e}"))?;
-            if id != &d.id || d.nodes.is_empty() {
-                return Err(format!("dialogue/{id}: invalid ID or empty nodes"));
-            }
             let mut ids = BTreeSet::new();
             for (ni, n) in d.nodes.iter().enumerate() {
                 location.1 = format!("/nodes/{ni}");
@@ -523,8 +621,45 @@ impl Story {
                     break;
                 }
             }
-            if exits.len() != d.nodes.len() {
-                return Err(format!("dialogue/{id}: cycle without exit"));
+            let stuck: Vec<_> = d
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| !exits.contains(&n.id))
+                .collect();
+            if let Some((_, first)) = stuck.first() {
+                // Every stuck node has a successor that is also stuck. Follow
+                // one deterministic edge until a node repeats; the prefix is
+                // merely an approach to the cycle and must not be reported.
+                let mut path = Vec::new();
+                let mut node = *first;
+                let cycle_start = loop {
+                    if let Some(index) = path.iter().position(|id| *id == node.id.as_str()) {
+                        break index;
+                    }
+                    path.push(node.id.as_str());
+                    let next = node
+                        .choices
+                        .iter()
+                        .find_map(|c| c.next.as_ref())
+                        .expect("stuck nodes have successors");
+                    node = stuck
+                        .iter()
+                        .find(|(_, n)| n.id == *next)
+                        .expect("stuck successors cannot reach exits")
+                        .1;
+                };
+                let ids = &path[cycle_start..];
+                let (ni, first) = stuck
+                    .iter()
+                    .find(|(_, n)| n.id == ids[0])
+                    .expect("cycle member is stuck");
+                location.1 = format!("/nodes/{ni}");
+                return Err(format!(
+                    "dialogue/{id}/node/{}: cycle without exit through {}",
+                    first.id,
+                    ids.join(", ")
+                ));
             }
             let mut reachable = BTreeSet::from([d.nodes[0].id.clone()]);
             loop {
@@ -542,8 +677,14 @@ impl Story {
                     break;
                 }
             }
-            if reachable.len() != d.nodes.len() {
-                return Err(format!("dialogue/{id}: unreachable node"));
+            if let Some((ni, n)) = d
+                .nodes
+                .iter()
+                .enumerate()
+                .find(|(_, n)| !reachable.contains(&n.id))
+            {
+                location.1 = format!("/nodes/{ni}");
+                return Err(format!("dialogue/{id}/node/{}: unreachable", n.id));
             }
         }
         Ok(())
