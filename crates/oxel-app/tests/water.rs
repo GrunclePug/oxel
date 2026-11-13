@@ -187,3 +187,64 @@ fn streamed_water_replay_and_save_resume_are_exact() {
     snapshot.clear();
     assert!(snapshot.water.is_none());
 }
+
+#[test]
+fn headless_runner_saves_and_loads_beside_a_river() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("water.input.ron");
+    std::fs::write(&script, "InputScript(seed: 0, ticks: 5, segments: [])").unwrap();
+    let save = dir.path().join("river.save.ron");
+    let assets = || {
+        AssetSet::from_meshes(
+            vec![MeshData::cuboid([40.0, 0.2, 40.0], [0.48, 0.42, 0.28])],
+            vec![],
+        )
+    };
+    let client = oxel_app::Client::new("water-test", "0.1.0", assets);
+    for (name, extra) in [
+        (
+            "straight",
+            vec![
+                "--save-at".into(),
+                "2".into(),
+                save.clone().into_os_string(),
+            ],
+        ),
+        (
+            "loaded",
+            vec!["--load".into(), save.clone().into_os_string()],
+        ),
+    ] {
+        let out = dir.path().join(name);
+        let mut args: Vec<std::ffi::OsString> = vec![
+            "water-test".into(),
+            "headless".into(),
+            "--script".into(),
+            script.clone().into_os_string(),
+            "--adapter".into(),
+            "software".into(),
+            "--shots".into(),
+            "2,3,4,5".into(),
+            "--out".into(),
+            out.into_os_string(),
+        ];
+        args.extend(extra);
+        assert_eq!(
+            oxel_app::run_with::<World>(&client, args),
+            std::process::ExitCode::SUCCESS
+        );
+    }
+    for tick in 2..=5 {
+        let shot = format!("shot-{tick:06}.png");
+        assert_eq!(
+            std::fs::read(dir.path().join("straight").join(&shot)).unwrap(),
+            std::fs::read(dir.path().join("loaded").join(&shot)).unwrap(),
+            "tick {tick}"
+        );
+    }
+    assert_ne!(
+        std::fs::read(dir.path().join("straight/shot-000003.png")).unwrap(),
+        std::fs::read(dir.path().join("straight/shot-000004.png")).unwrap(),
+        "river is visible before residency removes it"
+    );
+}

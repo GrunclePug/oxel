@@ -2280,7 +2280,7 @@ impl Renderer {
         let exact = self.snapshot_water.as_ref();
         let bodies = exact.map_or(&self.water_bodies, |s| &s.water);
         let underwater = bodies.depth_at(eye) as f32;
-        let underwater = if underwater > 0.0 || exact.is_some() {
+        let underwater = if underwater > 0.0 || exact.is_some_and(|s| s.water.bodies.is_empty()) {
             underwater
         } else {
             self.terrain.as_ref().map_or(0.0, |t| {
@@ -2292,7 +2292,10 @@ impl Renderer {
                 }
             })
         };
-        self.water.write(gpu, eye, frame.sample_tick, underwater);
+        let eye_look = crate::water::eye_look(bodies, exact.map_or(&[], |s| &s.looks), eye);
+        let water_frame = self
+            .water
+            .write(gpu, eye, frame.sample_tick, underwater, eye_look);
         let body_mesh = if let Some(scene) = exact {
             crate::water::mesh_with_looks(bodies, &scene.looks, eye)
         } else {
@@ -2344,19 +2347,25 @@ impl Renderer {
             if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
                 pass.set_bind_group(0, &self.world_group, &[]);
                 pass.set_pipeline(&self.water_pipeline);
-                for (key, _) in &tf.view {
-                    if exact.is_some_and(|s| s.water.bodies.is_empty())
-                        || crate::water::replaces_patch(bodies, *key)
-                    {
+                for (key, mask) in &tf.view {
+                    if exact.is_some_and(|s| s.water.bodies.is_empty()) {
                         continue;
                     }
-                    let Some((vertices, indices, count)) = &t.patches[key].water else {
+                    let Some((vertices, indices, _)) = &t.patches[key].water else {
                         continue;
                     };
                     let n = terrain_instances[key];
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..*count, 0, n..n + 1);
+                    for q in 0_u8..4 {
+                        if mask & (1 << q) != 0 && !crate::water::replaces_patch(bodies, *key, q) {
+                            pass.draw_indexed(
+                                t.patches[key].water_ranges[usize::from(q)].clone(),
+                                0,
+                                n..n + 1,
+                            );
+                        }
+                    }
                 }
                 if let (Some((vertices, indices, count)), Some(n), false) = (
                     &t.apron,
@@ -2450,6 +2459,7 @@ impl Renderer {
                 &proj,
                 &env,
                 &crate::look::CompositeInputs {
+                    water: water_frame,
                     lit: &self.lit.view,
                     dist: &self.dist.view,
                     mask: &self.mask.view,

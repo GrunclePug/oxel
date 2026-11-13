@@ -365,6 +365,7 @@ pub(crate) struct PatchMesh {
     pub max_h: f32,
     pub water: Vec<WaterVertex>,
     pub water_indices: Vec<u32>,
+    pub water_ranges: [std::ops::Range<u32>; 4],
 }
 
 fn snorm(v: f32) -> i16 {
@@ -520,42 +521,49 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
 
     let mut water = Vec::new();
     let mut water_indices = Vec::new();
-    for j in 0..QUADS {
-        for i in 0..QUADS {
-            let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
-            let levels = corners.map(|(ci, cj)| fine.water[cj * SIDE + ci]);
-            let wet: Vec<f32> = levels.iter().copied().filter(|l| !l.is_nan()).collect();
-            if wet.is_empty() {
-                continue;
+    let water_ranges = std::array::from_fn(|q| {
+        let start = u32::try_from(water_indices.len()).expect("patch indices fit u32");
+        let x = (q & 1) * (QUADS / 2);
+        let z = (q >> 1) * (QUADS / 2);
+        for j in z..z + QUADS / 2 {
+            for i in x..x + QUADS / 2 {
+                let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                let levels = corners.map(|(ci, cj)| fine.water[cj * SIDE + ci]);
+                let wet: Vec<f32> = levels.iter().copied().filter(|l| !l.is_nan()).collect();
+                if wet.is_empty() {
+                    continue;
+                }
+                let mean = wet.iter().sum::<f32>() / wet.len() as f32;
+                let base = u32::try_from(water.len()).expect("a patch's water fits in u32");
+                for ((ci, cj), level) in corners.into_iter().zip(levels) {
+                    let level = if level.is_nan() { mean } else { level };
+                    water.push(WaterVertex {
+                        pos: [(ci as f64 * s) as f32, level, (cj as f64 * s) as f32],
+                        depth: (level - fine.heights[cj * SIDE + ci]).max(0.0),
+                        flow: [0.0; 2],
+                        scatter: oxel_core::water::WaterLook::default().scatter,
+                        absorption: oxel_core::water::WaterLook::default().absorption,
+                        foam: [
+                            oxel_core::water::WaterLook::default().foam_depth,
+                            oxel_core::water::WaterLook::default().foam_strength,
+                        ],
+                    });
+                    max_h = max_h.max(level);
+                }
+                // Corners a, b, c, d = (i,j), (i+1,j), (i+1,j+1), (i,j+1):
+                // the (0,0)-(1,1) diagonal, wound counter-clockwise from above.
+                water_indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
             }
-            let mean = wet.iter().sum::<f32>() / wet.len() as f32;
-            let base = u32::try_from(water.len()).expect("a patch's water fits in u32");
-            for ((ci, cj), level) in corners.into_iter().zip(levels) {
-                let level = if level.is_nan() { mean } else { level };
-                water.push(WaterVertex {
-                    pos: [(ci as f64 * s) as f32, level, (cj as f64 * s) as f32],
-                    depth: (level - fine.heights[cj * SIDE + ci]).max(0.0),
-                    flow: [0.0; 2],
-                    scatter: oxel_core::water::WaterLook::default().scatter,
-                    absorption: oxel_core::water::WaterLook::default().absorption,
-                    foam: [
-                        oxel_core::water::WaterLook::default().foam_depth,
-                        oxel_core::water::WaterLook::default().foam_strength,
-                    ],
-                });
-                max_h = max_h.max(level);
-            }
-            // Corners a, b, c, d = (i,j), (i+1,j), (i+1,j+1), (i,j+1):
-            // the (0,0)-(1,1) diagonal, wound counter-clockwise from above.
-            water_indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
         }
-    }
+        start..u32::try_from(water_indices.len()).expect("patch indices fit u32")
+    });
     PatchMesh {
         vertices,
         min_h,
         max_h,
         water,
         water_indices,
+        water_ranges,
     }
 }
 
@@ -644,6 +652,7 @@ fn apron(inner: ([f64; 2], [f64; 2]), level: f64) -> (Vec<WaterVertex>, Vec<u32>
 
 /// A patch on the GPU.
 pub(crate) struct GpuPatch {
+    pub water_ranges: [std::ops::Range<u32>; 4],
     pub vertices: wgpu::Buffer,
     /// Unmorphed positions retained for compact sun-caster batches.
     shadow_positions: Vec<[f32; 3]>,
@@ -998,6 +1007,7 @@ impl TerrainState {
         self.patches.insert(
             key,
             GpuPatch {
+                water_ranges: mesh.water_ranges,
                 vertices,
                 shadow_positions: mesh.vertices.iter().map(|v| v.pos).collect(),
                 water,

@@ -187,6 +187,87 @@ fn exact_water_shots_match_goldens() {
     }
 }
 
+// A flat seabed isolates sampled sea from island land and river geometry.
+struct SeaField;
+impl oxel_render::TerrainField for SeaField {
+    fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+        ([-512.0; 2], [512.0; 2])
+    }
+    fn sea_level(&self) -> Option<f64> {
+        Some(0.0)
+    }
+    fn sample(&self, _: [f64; 2], _: f64, side: usize) -> oxel_render::TerrainSamples {
+        let mut weights = [0; oxel_render::TERRAIN_MATERIALS];
+        weights[0] = 255;
+        oxel_render::TerrainSamples {
+            side,
+            heights: vec![-30.0; side * side],
+            normals: vec![[0.0, 1.0, 0.0]; side * side],
+            weights: vec![weights; side * side],
+            water: vec![0.0; side * side],
+        }
+    }
+}
+
+#[test]
+fn chunk_corner_keeps_distant_sea_and_sampled_submersion() {
+    use oxel_core::glam::DVec2;
+    use oxel_core::water::{Area, Pool, Water, WaterBody, WaterScene};
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let mut terrain = walk::terrain(island(), 1000.0);
+    terrain.field = Arc::new(SeaField);
+    let assets = oxel_demo::assets::asset_set();
+    let mut r = Renderer::new(&gpu, config(false), &assets).unwrap();
+    r.set_terrain(&gpu, Some(terrain)).unwrap();
+    let mut snap = oxel_core::Snapshot::default();
+    snap.camera.pos = DVec3::new(63.9, 20.0, 63.9);
+    snap.camera.pitch = -0.12;
+    let resident = Arc::new(WaterScene {
+        water: Water {
+            bodies: vec![WaterBody::Pool(Pool {
+                surface: 0.0,
+                area: Area::Rect {
+                    min: DVec2::splat(-64.0),
+                    max: DVec2::splat(128.0),
+                },
+            })],
+        },
+        looks: vec![],
+    });
+    r.render(&gpu, &snap, &snap, 1.0);
+    let sampled = r.capture_canvas(&gpu).unwrap();
+    let (distance, _) = r.capture_debug(&gpu).unwrap();
+    snap.water = Some(resident.clone());
+    r.render(&gpu, &snap, &snap, 1.0);
+    let exact = r.capture_canvas(&gpu).unwrap();
+    let mut compared = 0;
+    for (i, d) in distance.iter().enumerate() {
+        if (200.0..300.0).contains(d) {
+            assert_eq!(
+                &sampled.rgba[i * 4..i * 4 + 4],
+                &exact.rgba[i * 4..i * 4 + 4],
+                "sea beyond resident columns at pixel {i}"
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 100);
+    // A free camera outside exact columns still sees sampled underwater fog.
+    snap.camera.pos = DVec3::new(200.0, -2.0, 63.9);
+    snap.water = None;
+    r.render(&gpu, &snap, &snap, 1.0);
+    let submerged = r.capture_canvas(&gpu).unwrap();
+    snap.water = Some(resident);
+    r.render(&gpu, &snap, &snap, 1.0);
+    assert!(
+        submerged == r.capture_canvas(&gpu).unwrap(),
+        "non-empty bodies retain sampled underwater fog outside their columns"
+    );
+    snap.water = Some(Arc::default());
+    r.render(&gpu, &snap, &snap, 1.0);
+    assert_ne!(submerged, r.capture_canvas(&gpu).unwrap());
+}
+
 /// Terrain casts into the sun cascades relative to each cascade's centre,
 /// never the eye: a cascade drawn with the eye at one place and kept while
 /// the eye moves gives the same frame as one drawn fresh at the new place,

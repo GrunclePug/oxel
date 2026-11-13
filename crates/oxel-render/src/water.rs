@@ -8,38 +8,101 @@ use crate::{Gpu, terrain::WaterVertex};
 
 // Exact bodies replace sampled patches in the 64 m columns they occupy.
 // Keep distant sampled water, including between disconnected resident bodies.
-pub(crate) fn replaces_patch(water: &Water, key: crate::terrain::NodeKey) -> bool {
+pub(crate) fn replaces_patch(water: &Water, key: crate::terrain::NodeKey, quadrant: u8) -> bool {
     let [x, z] = key.origin();
-    let end = DVec2::new(x + key.size(), z + key.size());
-    let start = DVec2::new(x, z);
-    water.bodies.iter().any(|body| {
-        let (min, max) = match body {
-            WaterBody::Pool(pool) => match &pool.area {
-                Area::Rect { min, max } => (*min, *max),
-                Area::Polygon(points) => points.iter().fold(
-                    (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)),
-                    |(min, max), p| (min.min(*p), max.max(*p)),
-                ),
-            },
-            WaterBody::River(river) => {
-                let a = DVec2::new(river.from.x, river.from.z);
-                let b = DVec2::new(river.to.x, river.to.z);
-                (a.min(b) - river.half_width, a.max(b) + river.half_width)
+    let half = key.size() / 2.0;
+    let start = DVec2::new(
+        x + f64::from(quadrant & 1) * half,
+        z + f64::from(quadrant >> 1) * half,
+    );
+    let end = start + half;
+    let columns: Vec<_> = water
+        .bodies
+        .iter()
+        .map(|body| {
+            let (min, max) = match body {
+                WaterBody::Pool(pool) => match &pool.area {
+                    Area::Rect { min, max } => (*min, *max),
+                    Area::Polygon(points) => points.iter().fold(
+                        (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)),
+                        |(min, max), p| (min.min(*p), max.max(*p)),
+                    ),
+                },
+                WaterBody::River(river) => {
+                    let a = DVec2::new(river.from.x, river.from.z);
+                    let b = DVec2::new(river.to.x, river.to.z);
+                    (a.min(b) - river.half_width, a.max(b) + river.half_width)
+                }
+            };
+            let min = (min / 64.0).floor() * 64.0;
+            let max = (max / 64.0).ceil() * 64.0;
+            (min, max)
+        })
+        .collect();
+    // A coarse quadrant may extend beyond the resident bodies. Suppress it
+    // only if every 64 m column it draws has exact replacement geometry.
+    let mut x = (start.x / 64.0).floor() * 64.0;
+    while x < end.x {
+        let mut z = (start.y / 64.0).floor() * 64.0;
+        while z < end.y {
+            if !columns
+                .iter()
+                .any(|(min, max)| x >= min.x && x < max.x && z >= min.y && z < max.y)
+            {
+                return false;
             }
-        };
-        let min = (min / 64.0).floor() * 64.0;
-        let max = (max / 64.0).ceil() * 64.0;
-        start.x < max.x && start.y < max.y && end.x > min.x && end.y > min.y
-    })
+            z += 64.0;
+        }
+        x += 64.0;
+    }
+    true
 }
 
 // Matches WaterFrame in terrain.wgsl. Positions are relative to the eye;
 // the eye restores world-aligned wave coordinates, time is simulation time.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct WaterFrame {
+pub(crate) struct WaterFrame {
     eye_time: [f32; 4],
     submerged: [f32; 4],
+    absorption: [f32; 4],
+    scatter: [f32; 4],
+}
+
+// Match Water::at: highest surface wins, and the first body wins ties.
+pub(crate) fn eye_look(
+    water: &Water,
+    looks: &[oxel_core::water::WaterLook],
+    eye: DVec3,
+) -> oxel_core::water::WaterLook {
+    let mut depth = 0.0;
+    let mut look = Default::default();
+    let p = DVec2::new(eye.x, eye.z);
+    for (i, body) in water.bodies.iter().enumerate() {
+        let surface = match body {
+            WaterBody::Pool(pool) if pool.area.contains(p) => pool.surface,
+            WaterBody::River(river) => {
+                let a = DVec2::new(river.from.x, river.from.z);
+                let b = DVec2::new(river.to.x, river.to.z);
+                let ab = b - a;
+                if ab.length_squared() <= 0.0 {
+                    continue;
+                }
+                let t = (p - a).dot(ab) / ab.length_squared();
+                if !(0.0..=1.0).contains(&t) || (p - (a + ab * t)).length() > river.half_width {
+                    continue;
+                }
+                river.from.y + (river.to.y - river.from.y) * t
+            }
+            _ => continue,
+        };
+        let d = surface - eye.y;
+        if d > depth {
+            depth = d;
+            look = looks.get(i).copied().unwrap_or_default();
+        }
+    }
+    look
 }
 
 pub(crate) struct WaterPass {
@@ -155,7 +218,14 @@ impl WaterPass {
         }
     }
 
-    pub fn write(&self, gpu: &Gpu, eye: DVec3, tick: f64, depth: f32) {
+    pub fn write(
+        &self,
+        gpu: &Gpu,
+        eye: DVec3,
+        tick: f64,
+        depth: f32,
+        look: oxel_core::water::WaterLook,
+    ) -> WaterFrame {
         let data = WaterFrame {
             eye_time: [
                 eye.x.rem_euclid(32.0) as f32,
@@ -164,9 +234,28 @@ impl WaterPass {
                 (tick / 60.0) as f32,
             ],
             submerged: [depth, 0.0, 0.0, 0.0],
+            absorption: [
+                look.absorption[0],
+                look.absorption[1],
+                look.absorption[2],
+                0.0,
+            ],
+            // Preserve the original underwater radiance exactly for default looks.
+            // Surface scattering has always been darker than underwater scattering.
+            scatter: if look.scatter == oxel_core::water::WaterLook::default().scatter {
+                [0.004, 0.035, 0.055, 0.0]
+            } else {
+                [
+                    look.scatter[0],
+                    look.scatter[1] * (0.035 / 0.018),
+                    look.scatter[2] * (0.055 / 0.028),
+                    0.0,
+                ]
+            },
         };
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
+        data
     }
 }
 
@@ -277,6 +366,50 @@ mod tests {
     use oxel_core::water::{Pool, River};
 
     #[test]
+    fn containing_look_matches_highest_surface_and_first_tie() {
+        use oxel_core::water::WaterLook;
+        let body = |surface| {
+            WaterBody::Pool(Pool {
+                surface,
+                area: Area::Rect {
+                    min: DVec2::splat(-10.0),
+                    max: DVec2::splat(10.0),
+                },
+            })
+        };
+        let a = WaterLook {
+            absorption: [0.1, 0.2, 0.3],
+            ..Default::default()
+        };
+        let b = WaterLook {
+            scatter: [0.3, 0.2, 0.1],
+            ..Default::default()
+        };
+        let mut water = Water {
+            bodies: vec![body(1.0), body(2.0)],
+        };
+        assert_eq!(eye_look(&water, &[a, b], DVec3::ZERO), b);
+        assert_eq!(eye_look(&water, &[a], DVec3::ZERO), WaterLook::default());
+        water.bodies[1] = body(1.0);
+        assert_eq!(eye_look(&water, &[a, b], DVec3::ZERO), a);
+        assert_eq!(
+            eye_look(&water, &[a, b], DVec3::splat(20.0)),
+            WaterLook::default()
+        );
+        water.bodies = vec![WaterBody::River(River {
+            from: DVec3::new(0.0, 3.0, 0.0),
+            to: DVec3::new(0.0, 1.0, 10.0),
+            half_width: 1.0,
+            speed: 1.0,
+        })];
+        assert_eq!(eye_look(&water, &[b], DVec3::new(0.0, 1.0, 5.0)), b);
+        assert_eq!(
+            eye_look(&water, &[b], DVec3::new(0.0, 2.5, 5.0)),
+            WaterLook::default()
+        );
+    }
+
+    #[test]
     fn exact_water_only_replaces_occupied_columns() {
         let water = Water {
             bodies: vec![WaterBody::Pool(Pool {
@@ -295,7 +428,7 @@ mod tests {
             (8, 8, false),
         ] {
             assert_eq!(
-                replaces_patch(&water, crate::terrain::NodeKey { level: 0, ix, iz }),
+                replaces_patch(&water, crate::terrain::NodeKey { level: 0, ix, iz }, 0),
                 expected
             );
         }
@@ -305,7 +438,8 @@ mod tests {
                 level: 0,
                 ix: -1,
                 iz: -1
-            }
+            },
+            0
         ));
     }
 

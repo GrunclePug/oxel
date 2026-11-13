@@ -442,6 +442,8 @@ struct WaterOut {
 struct WaterFrame {
     eye_time: vec4<f32>,
     submerged: vec4<f32>,
+    absorption: vec4<f32>,
+    scatter: vec4<f32>,
 }
 @group(1) @binding(0) var<uniform> water_frame: WaterFrame;
 @group(1) @binding(1) var opaque_lit: texture_2d<f32>;
