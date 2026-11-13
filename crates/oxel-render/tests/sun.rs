@@ -70,6 +70,7 @@ fn a_column_shadow_reaches_the_ground_where_the_sun_puts_it() {
             environment: Environment {
                 ambient: [0.0; 3],
                 fog: None,
+                weather: Default::default(),
                 sky: Some(sky),
             },
             ..Default::default()

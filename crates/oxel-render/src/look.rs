@@ -186,6 +186,9 @@ struct GpuComp {
     pole: [f32; 4],
     // rgb: the air's extinction per metre.
     extinction: [f32; 4],
+    // xyz: rain, snow, ash; w: fixed-tick time in seconds.
+    weather: [f32; 4],
+    wind: [f32; 4],
     lights: [GpuFogLight; MAX_LIGHTS],
 }
 
@@ -322,7 +325,10 @@ impl LookPath {
         env: &oxel_core::Environment,
         sky: Option<&SkyLight>,
     ) {
-        let shade = GpuShade::new(&self.look, env.ambient, sky);
+        let mut shade = GpuShade::new(&self.look, env.ambient, sky);
+        let outdoors = env.sky.map_or(0.0, |s| s.daylight);
+        shade.sky[3] = env.weather.rain as f32 * outdoors;
+        shade.ground[3] = env.weather.snow as f32 * outdoors;
         gpu.queue
             .write_buffer(&self.shade, 0, bytemuck::bytes_of(&shade));
     }
@@ -391,7 +397,9 @@ impl LookPath {
         let start = env.fog.map_or(0.0, |f| f.start.max(0.0));
         // Fog heights relative to the eye, in f64 first, so a far realm
         // position doesn't lose them.
-        let base = fog.map_or(0.0, |f| (f.base - proj.eye.y) as f32);
+        let outdoors = env.sky.map_or(0.0, |s| s.daylight);
+        let base = fog.map_or(0.0, |f| (f.base - proj.eye.y) as f32)
+            + (env.weather.fog_density as f32 - 1.0) * 0.15 * outdoors;
         let mut gpu_lights = [GpuFogLight::zeroed(); MAX_LIGHTS];
         for (slot, l) in gpu_lights.iter_mut().zip(lights) {
             *slot = *l;
@@ -418,7 +426,7 @@ impl LookPath {
             fog2: [
                 fog.map_or(0.0, |f| f.falloff),
                 base,
-                fog.map_or(0.0, |f| f.scatter),
+                fog.map_or(0.0, |f| f.scatter) * (1.0 + env.weather.rain as f32 * outdoors),
                 look.ssao,
             ],
             fog3: [
@@ -440,6 +448,13 @@ impl LookPath {
             moon_color,
             pole,
             extinction,
+            weather: [
+                env.weather.rain as f32 * env.sky.map_or(0.0, |s| s.daylight),
+                env.weather.snow as f32 * env.sky.map_or(0.0, |s| s.daylight),
+                env.weather.ash as f32 * env.sky.map_or(0.0, |s| s.daylight),
+                inputs.water_time,
+            ],
+            wind: env.weather.wind.as_vec3().extend(0.0).to_array(),
             lights: gpu_lights,
         };
         gpu.queue

@@ -1485,6 +1485,34 @@ impl Renderer {
         }
         self.light_state = light_state;
         let mut env = frame.environment;
+        if let Some(s) = &mut env.sky {
+            let cloud = ((env.weather.cloud as f32 - 0.1) / 0.9).clamp(0.0, 1.0);
+            s.illuminance *= 1.0 - cloud * 0.75;
+            s.haze += cloud * 1.5 + env.weather.ash as f32 * 2.0;
+            let density = 1.0 + (env.weather.fog_density as f32 - 1.0) * s.daylight;
+            if density > 1.0 {
+                let added = env.fog.is_none();
+                let fog = env.fog.get_or_insert(oxel_core::Fog {
+                    color: [0.22, 0.25, 0.29],
+                    start: 5.0,
+                    end: 300.0,
+                });
+                fog.start /= density;
+                fog.end /= density;
+                if added {
+                    // Fade newly supplied fog in from zero optical depth at
+                    // clear. At density 2 it reaches the full outdoor layer;
+                    // denser banks then shorten its range as usual.
+                    let strength = (density - 1.0).min(1.0);
+                    fog.end = fog.start + (fog.end - fog.start) / strength;
+                }
+                let snow = env.weather.snow as f32;
+                let ash = env.weather.ash as f32;
+                for (i, color) in fog.color.iter_mut().enumerate() {
+                    *color = *color * (1.0 - ash * 0.6) + snow * [0.02, 0.04, 0.08][i];
+                }
+            }
+        }
         let sky = self.update_sky(gpu, env.sky);
         // The sky as drawn, for the composite too.
         env.sky = sky.as_ref().map(|(s, _)| *s);
@@ -4462,6 +4490,8 @@ mod tests {
     /// village, yard and exact save/load image checks hold unchanged.
     /// Foliage lighting may force early tests after coverage has filled
     /// depth; this leaves the forest goldens unchanged too.
+    /// Re-pinned for weather-driven wetness and snow scattering (WP-0043).
+    /// Indoor gallery, dressing, ranged, village and yard goldens still pass.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -4475,7 +4505,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            15960831439452192408
+            8698215238618928720
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

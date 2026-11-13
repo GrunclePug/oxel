@@ -406,6 +406,9 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     let mv = clamp(w2.z, -1.0, 1.0);
     albedo *= vec3<f32>(1.0 + 0.2 * mv, 1.0 + 0.14 * mv, 1.0 + 0.06 * mv);
 
+    albedo *= 1.0 - 0.35 * shade.sky.w;
+    albedo = mix(albedo, vec3<f32>(0.65, 0.72, 0.82), shade.ground.w * max(geo_n.y, 0.0) * 0.5);
+    roughness = mix(roughness, 0.12, shade.sky.w * 0.8);
     let light = terrain_light(p, n, geo_n, albedo, roughness, ao);
     var out: FragmentOut;
     out.lit = vec4<f32>(light.direct, 1.0);

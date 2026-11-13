@@ -365,6 +365,8 @@ impl Sky {
 /// Scene-wide lighting settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Environment {
+    /// Seeded conditions at the snapshot tick; interiors may attenuate them.
+    pub weather: crate::weather::WeatherConditions,
     /// Linear RGB ambient light.
     pub ambient: [f32; 3],
     /// Distance fog, if any.
@@ -378,6 +380,7 @@ impl From<&SceneData> for Environment {
     fn from(s: &SceneData) -> Self {
         Self {
             ambient: s.ambient,
+            weather: Default::default(),
             fog: s.fog.map(|f| Fog {
                 color: f.color,
                 start: f.start,
@@ -392,6 +395,7 @@ impl Default for Environment {
     fn default() -> Self {
         Self {
             ambient: [0.25, 0.25, 0.25],
+            weather: Default::default(),
             fog: None,
             sky: None,
         }
