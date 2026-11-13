@@ -1657,8 +1657,10 @@ dependencies = [
  "log",
  "oxel-asset",
  "oxel-core",
+ "oxel-physics",
  "oxel-terrain",
  "png",
+ "ron",
  "thiserror 2.0.21",
 ]
 
