@@ -166,6 +166,12 @@ pub struct FrameInfo {
     pub rebased: bool,
     /// Instances drawn.
     pub drawn: u32,
+    /// Triangles the world and viewmodel passes drew, after culling and
+    /// level choice (SPEC 2's visible-triangle budget).
+    pub triangles: u64,
+    /// Triangles drawn into shadow faces and sun cascades this frame (cached
+    /// ones cost nothing).
+    pub shadow_triangles: u64,
     /// Shadow maps with any face redrawn this frame (cached ones are skipped).
     pub shadow_redraws: u32,
     /// Shadow faces redrawn this frame, of six per shadowed light: only the
@@ -456,6 +462,8 @@ fn viewmodel_lights(
     }
 }
 
+const BODY_SLICES: usize = 8;
+
 /// A body level's triangles cut into slices of its rest pose's height, for
 /// the shadow faces (SPEC 7.5): each face draws only the slices whose posed
 /// bounds reach into it.
@@ -463,7 +471,7 @@ struct SliceLevel {
     /// The level's first index, to find it by its mesh.
     first_index: u32,
     /// Each slice's (first index, index count).
-    ranges: [(u32, u32); CASTER_PARTS],
+    ranges: [(u32, u32); BODY_SLICES],
     /// The level's vertices: rest position, joints and weights.
     vertices: Vec<([f32; 3], [u16; 4], [f32; 4])>,
     /// The vertices each slice's triangles use.
@@ -475,7 +483,7 @@ struct SliceLevel {
 struct PosedLevel {
     first_index: u32,
     positions: Vec<[f32; 3]>,
-    bounds: [Vec4; CASTER_PARTS],
+    bounds: [Vec4; BODY_SLICES],
 }
 
 impl SliceLevel {
@@ -492,13 +500,13 @@ impl SliceLevel {
         let slice = |t: &[u32; 3]| {
             let c = (y(t[0]) + y(t[1]) + y(t[2])) / 3.0;
             // The slice boundaries below the centre.
-            (1..CASTER_PARTS)
-                .filter(|&s| c >= lo + (hi - lo) * s as f32 / CASTER_PARTS as f32)
+            (1..BODY_SLICES)
+                .filter(|&s| c >= lo + (hi - lo) * s as f32 / BODY_SLICES as f32)
                 .count()
         };
         triangles.sort_by_key(slice);
-        let mut ranges = [(0, 0); CASTER_PARTS];
-        let mut used = vec![BTreeSet::new(); CASTER_PARTS];
+        let mut ranges = [(0, 0); BODY_SLICES];
+        let mut used = vec![BTreeSet::new(); BODY_SLICES];
         for (i, t) in triangles.iter().enumerate() {
             let s = slice(t);
             if ranges[s].1 == 0 {
@@ -543,7 +551,7 @@ impl SliceLevel {
                     .to_array()
             })
             .collect();
-        let mut bounds = [Vec4::ZERO; CASTER_PARTS];
+        let mut bounds = [Vec4::ZERO; BODY_SLICES];
         for (slot, used) in bounds.iter_mut().zip(&self.used) {
             let posed: Vec<Vec3> = used
                 .iter()
@@ -577,6 +585,35 @@ struct GpuMesh {
     first_index: u32,
     index_count: u32,
     base_vertex: i32,
+    parts: [Part; crate::shadow::CASTER_PARTS],
+}
+
+impl GpuMesh {
+    fn caster(
+        self,
+        instance: u32,
+        inst: &oxel_core::Instance,
+        light: DVec3,
+        signature: u64,
+    ) -> Caster {
+        let mut parts = self.parts;
+        for part in &mut parts {
+            let b = part.sphere;
+            let center = inst.pos + inst.rot * (b.truncate().as_dvec3() * f64::from(inst.scale));
+            part.sphere = (center - light).as_vec3().extend(b.w * inst.scale);
+            part.axes = part.axes.map(|axes| {
+                axes.map(|a| (inst.rot * (a.as_dvec3() * f64::from(inst.scale))).as_vec3())
+            });
+            // A fading instance is dithered out of the shadows too.
+            part.solid &= inst.fade == 0;
+        }
+        Caster {
+            instance,
+            base_vertex: self.base_vertex,
+            parts,
+            signature,
+        }
+    }
 }
 
 struct Target {
@@ -704,6 +741,7 @@ fn static_signature(inst: &oxel_core::Instance, model: u64, mesh: GpuMesh) -> u6
         sig.add(c.to_bits());
     }
     sig.add(u64::from(inst.scale.to_bits()));
+    sig.add(u64::from(inst.fade));
     sig.value()
 }
 
@@ -1670,14 +1708,17 @@ impl Renderer {
                                 + inst.rot * (b.truncate().as_dvec3() * f64::from(inst.scale));
                             *part = Part {
                                 sphere: (at - *pos).as_vec3().extend(b.w * inst.scale),
+                                axes: None,
                                 first_index: first,
                                 index_count: count,
+                                solid: false,
                             };
                         }
                         match i.checked_sub(MAX_SHADOWS) {
                             Some(k) => sun_casts[k].skinned.push(caster),
                             None => {
-                                if let Some((light, _, _)) = &mut shadow_lights[i] {
+                                if let Some((light, _, reach)) = &mut shadow_lights[i] {
+                                    caster.keep_within(*reach as f32);
                                     light.skinned.push(caster);
                                 }
                             }
@@ -1726,17 +1767,10 @@ impl Renderer {
                             sig.add(c.to_bits());
                         }
                         sig.add(u64::from(inst.scale.to_bits()));
-                        light.casters.push(Caster::whole(
-                            i,
-                            (
-                                shadow_mesh.first_index,
-                                shadow_mesh.index_count,
-                                shadow_mesh.base_vertex,
-                            ),
-                            (center - *pos).as_vec3(),
-                            radius as f32,
-                            sig.value(),
-                        ));
+                        sig.add(u64::from(inst.fade));
+                        let mut caster = shadow_mesh.caster(i, inst, *pos, sig.value());
+                        caster.keep_within(*reach as f32);
+                        light.casters.push(caster);
                     }
                     // The sun's cascades: detail by its size in their texels.
                     for c in &mut sun_casts {
@@ -1751,15 +1785,10 @@ impl Renderer {
                             &mut self.staging,
                             shadow_instance(inst, c.cascade.center, gpu_instance.params),
                         );
-                        c.casters.push(Caster::whole(
+                        c.casters.push(shadow_mesh.caster(
                             i,
-                            (
-                                shadow_mesh.first_index,
-                                shadow_mesh.index_count,
-                                shadow_mesh.base_vertex,
-                            ),
-                            (center - c.cascade.center).as_vec3(),
-                            radius as f32,
+                            inst,
+                            c.cascade.center,
                             static_signature(inst, u64::from(inst.model.0), shadow_mesh),
                         ));
                     }
@@ -1976,7 +2005,7 @@ impl Renderer {
             .into_iter()
             .map(|s| s.map(|(l, _, _)| l))
             .collect();
-        let (shadow_redraws, shadow_faces) = self.shadows.render(
+        let (shadow_redraws, shadow_faces, cube_triangles) = self.shadows.render(
             &gpu.queue,
             &mut encoder,
             &shadow_lights,
@@ -1998,7 +2027,7 @@ impl Renderer {
                 .collect(),
             _ => Vec::new(),
         };
-        let cascade_redraws = self.shadows.render_cascades(
+        let (cascade_redraws, cascade_triangles) = self.shadows.render_cascades(
             &gpu.queue,
             &mut encoder,
             &sun_casts,
@@ -2203,11 +2232,28 @@ impl Renderer {
                 composite: d[2],
             });
 
+        let mut triangles: u64 = [&draws, &skin_draws, &vm_draws, &vm_skin_draws]
+            .iter()
+            .flat_map(|d| d.iter())
+            .map(|&(_, _, count, _)| u64::from(count) / 3)
+            .sum();
+        if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
+            for (key, mask) in &tf.view {
+                for range in crate::terrain::quadrant_ranges(*mask) {
+                    triangles += u64::from(range.end - range.start) / 3;
+                }
+                if let Some((_, _, count)) = &t.patches[key].water {
+                    triangles += u64::from(*count) / 3;
+                }
+            }
+        }
         FrameInfo {
             tick: frame.tick,
             camera: frame.camera,
             projection: proj,
             rebased: stab.rebased,
+            triangles,
+            shadow_triangles: cube_triangles + cascade_triangles,
             drawn: u32::try_from(
                 draws.len() + skin_draws.len() + vm_draws.len() + vm_skin_draws.len(),
             )
@@ -3215,16 +3261,92 @@ fn sample_tick(band: usize, render_tick: f64, whole_tick: Tick) -> f64 {
 
 type Packed = (Vec<GpuVertex>, Vec<u32>, Vec<GpuModel>);
 
+// Partition only after displacement and contact pinning. Triangle membership
+// changes here; positions, adjacency, colliders and LOD selection do not.
+fn spatial_parts(mesh: &MeshData, first: u32, parts: &mut [Part]) -> Vec<u32> {
+    fn split(mesh: &MeshData, triangles: &mut [[u32; 3]], slots: &mut [Part], first: u32) {
+        if triangles.is_empty() {
+            return;
+        }
+        let point = |i: u32| Vec3::from_array(mesh.vertices[index(i)].pos);
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for p in triangles.iter().flatten().map(|&i| point(i)) {
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        if slots.len() == 1 || triangles.len() == 1 {
+            let center = (lo + hi) * 0.5;
+            let radius = triangles
+                .iter()
+                .flatten()
+                .map(|&i| point(i).distance(center))
+                .fold(0.0_f32, f32::max);
+            slots[0] = Part {
+                sphere: center.extend(radius + 0.01),
+                axes: Some([
+                    Vec3::X * ((hi.x - lo.x) * 0.5 + 0.01),
+                    Vec3::Y * ((hi.y - lo.y) * 0.5 + 0.01),
+                    Vec3::Z * ((hi.z - lo.z) * 0.5 + 0.01),
+                ]),
+                first_index: first,
+                index_count: u32::try_from(triangles.len() * 3).expect("mesh index count fits u32"),
+                solid: triangles.iter().flatten().all(|&i| {
+                    let v = &mesh.vertices[index(i)];
+                    v.layer == oxel_asset::mesh::NO_TEXTURE
+                        || v.flags & (oxel_asset::mesh::FLAG_CUTOUT | oxel_asset::mesh::FLAG_DITHER)
+                            == 0
+                }),
+            };
+            return;
+        }
+        let extent = hi - lo;
+        let axis = if extent.x >= extent.y && extent.x >= extent.z {
+            0
+        } else if extent.y >= extent.z {
+            1
+        } else {
+            2
+        };
+        let centroid =
+            |t: &[u32; 3]| (point(t[0])[axis] + point(t[1])[axis] + point(t[2])[axis]) / 3.0;
+        triangles.sort_by(|a, b| centroid(a).total_cmp(&centroid(b)));
+        let middle = triangles.len() / 2;
+        let (left, right) = triangles.split_at_mut(middle);
+        let count = slots.len() / 2;
+        let (a, b) = slots.split_at_mut(count);
+        split(mesh, left, a, first);
+        split(
+            mesh,
+            right,
+            b,
+            first + u32::try_from(middle * 3).expect("mesh index count fits u32"),
+        );
+    }
+    let mut triangles = mesh.indices.as_chunks::<3>().0.to_vec();
+    split(mesh, &mut triangles, parts, first);
+    triangles.into_iter().flatten().collect()
+}
+
 fn pack(assets: &AssetSet) -> Result<Packed, RenderError> {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     let mut out = Vec::new();
     let too_big = || RenderError::Format("meshes exceed 2^31 vertices or 2^32 indices".into());
     let add = |mesh: &MeshData, vertices: &mut Vec<GpuVertex>, indices: &mut Vec<u32>| {
+        let first_index = u32::try_from(indices.len()).map_err(|_| too_big())?;
+        let shadow_first = indices
+            .len()
+            .checked_add(mesh.indices.len())
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(too_big)?;
+        let mut parts = [Part::default(); CASTER_PARTS];
+        let ordered = spatial_parts(mesh, shadow_first, &mut parts);
         let gpu = GpuMesh {
-            first_index: u32::try_from(indices.len()).map_err(|_| too_big())?,
+            first_index,
             index_count: u32::try_from(mesh.indices.len()).map_err(|_| too_big())?,
             base_vertex: i32::try_from(vertices.len()).map_err(|_| too_big())?,
+            parts,
         };
         vertices.extend(mesh.vertices.iter().map(|v| GpuVertex {
             pos: v.pos,
@@ -3237,6 +3359,7 @@ fn pack(assets: &AssetSet) -> Result<Packed, RenderError> {
             flags: v.flags,
         }));
         indices.extend_from_slice(&mesh.indices);
+        indices.extend_from_slice(&ordered);
         Ok::<_, RenderError>(gpu)
     };
     for model in &assets.models {
@@ -3251,10 +3374,31 @@ fn pack(assets: &AssetSet) -> Result<Packed, RenderError> {
         if lods.is_empty() {
             lods.push((f32::INFINITY, None));
         }
+        // Displacement shrinks the finest level; coarser base geometry can
+        // extend beyond it. Broad culling must cover every selectable level.
+        let points = || {
+            model
+                .lods
+                .iter()
+                .filter_map(|l| l.mesh.as_ref())
+                .flat_map(|m| &m.vertices)
+                .map(|v| Vec3::from_array(v.pos))
+        };
+        let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for p in points() {
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        let center = if lo.x.is_finite() {
+            (lo + hi) * 0.5
+        } else {
+            Vec3::ZERO
+        };
+        let radius = points().map(|p| p.distance(center)).fold(0.0_f32, f32::max) + 0.01;
         out.push(GpuModel {
             lods,
-            center: Vec3::from_array(model.center),
-            radius: model.radius,
+            center,
+            radius,
         });
     }
     // wgpu rejects zero-sized buffers; keep one dummy element so empty asset sets work.
@@ -3331,6 +3475,7 @@ fn pack_dressing(
             first_index,
             index_count: u32::try_from(triangles.len() * 3).map_err(|_| too_big())?,
             base_vertex,
+            parts: [Part::default(); crate::shadow::CASTER_PARTS],
         });
         // In slices of height, so a shadow face draws only the slices it sees.
         let mut sliced = triangles.clone();
@@ -3345,6 +3490,7 @@ fn pack_dressing(
                 first_index: u32::try_from(indices.len()).map_err(|_| too_big())?,
                 index_count: u32::try_from(arm.len() * 3).map_err(|_| too_big())?,
                 base_vertex: full.base_vertex,
+                parts: [Part::default(); crate::shadow::CASTER_PARTS],
             };
             indices.extend(arm.iter().flatten());
             (mesh.index_count > 0).then_some(mesh)
@@ -3594,7 +3740,7 @@ mod tests {
     /// lies inside its slice's sphere.
     #[test]
     fn body_slices_cover_the_triangles_and_bound_the_pose() {
-        let n = CASTER_PARTS;
+        let n = BODY_SLICES;
         // Triangle k spans heights k + 0.2 to k + 0.8, so it falls in slice k.
         let mut positions = Vec::new();
         for k in 0..n {
@@ -3781,11 +3927,229 @@ mod tests {
     }
 
     #[test]
+    fn spatial_ranges_cover_gallery_at_every_level_and_bound_final_vertices() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+        let (sources, binaries) = oxel_asset::build::read_assets(&root).expect("demo assets");
+        let text: Vec<(&str, &str)> = sources
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.as_str()))
+            .collect();
+        let bins: Vec<(&str, &[u8])> = binaries
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        let assets = AssetSet::build_with(&text, &bins).expect("demo brushes build");
+        let (_, _, packed) = pack(&assets).expect("demo meshes pack");
+        for (model, bounds) in assets.models.iter().zip(&packed) {
+            for mesh in model.lods.iter().filter_map(|l| l.mesh.as_ref()) {
+                for v in &mesh.vertices {
+                    let distance = Vec3::from_array(v.pos).distance(bounds.center);
+                    assert!(
+                        distance <= bounds.radius + 1e-5,
+                        "{} level extends beyond its culling sphere by {} m",
+                        model.name,
+                        distance - bounds.radius
+                    );
+                }
+            }
+        }
+        let gallery = assets
+            .models
+            .iter()
+            .find(|m| m.name == "scene/gallery")
+            .expect("gallery brush model");
+        for level in &gallery.lods {
+            let Some(mesh) = &level.mesh else {
+                continue;
+            };
+            let mut parts = [Part::default(); CASTER_PARTS];
+            let ordered = spatial_parts(mesh, 123, &mut parts);
+            for count in [1, 8, 16, 32, 64, 128] {
+                let mut grid = vec![Part::default(); count];
+                spatial_parts(mesh, 0, &mut grid);
+                let mut submitted = 0_u64;
+                let mut draws = 0;
+                for light in [
+                    Vec3::ZERO,
+                    Vec3::new(6.0, 1.5, -6.0),
+                    Vec3::new(12.0, 1.5, -12.0),
+                ] {
+                    for face in 0..6 {
+                        for p in &grid {
+                            let mut at_light = *p;
+                            at_light.sphere = (p.sphere.truncate() - light).extend(p.sphere.w);
+                            if at_light.touches(face) {
+                                submitted += u64::from(p.index_count) / 3;
+                                draws += 1;
+                            }
+                        }
+                    }
+                }
+                println!(
+                    "gallery LOD {}: {count} parts, {submitted} shadow triangles, {draws} ranges over three lights",
+                    level.below_px
+                );
+            }
+            let mut before = mesh.indices.as_chunks::<3>().0.to_vec();
+            let mut after = ordered.as_chunks::<3>().0.to_vec();
+            before.sort();
+            after.sort();
+            assert_eq!(
+                before, after,
+                "all original triangles exactly once, with winding and contacts unchanged"
+            );
+            let mut next = 123;
+            for p in parts.iter().filter(|p| p.index_count > 0) {
+                assert_eq!(p.first_index, next);
+                next += p.index_count;
+                for &i in &ordered[index(p.first_index - 123)..index(next - 123)] {
+                    let delta = Vec3::from_array(mesh.vertices[index(i)].pos) - p.sphere.truncate();
+                    let axes = p.axes.expect("static ranges have box bounds");
+                    for axis in 0..3 {
+                        assert!(delta[axis].abs() <= axes[axis][axis]);
+                    }
+                    assert!(
+                        Vec3::from_array(mesh.vertices[index(i)].pos).distance(p.sphere.truncate())
+                            <= p.sphere.w
+                    );
+                }
+            }
+            assert_eq!(index(next - 123), mesh.indices.len());
+            let caster = Caster {
+                instance: 0,
+                base_vertex: 0,
+                parts,
+                signature: 0,
+            };
+            assert!(
+                (0..6).any(|f| caster
+                    .ranges(f)
+                    .iter()
+                    .map(|r| r.end - r.start)
+                    .sum::<u32>()
+                    < u32::try_from(mesh.indices.len()).unwrap()),
+                "spatial culling must omit irrelevant gallery triangles"
+            );
+            for face in 0..6 {
+                let ranges = caster.ranges(face);
+                // Every vertex in a face's cone must have its entire range
+                // submitted, including geometry behind the eye.
+                for p in parts.iter().filter(|p| p.index_count > 0) {
+                    let start = index(p.first_index - 123);
+                    let end = start + index(p.index_count);
+                    if ordered[start..end].iter().any(|&i| {
+                        crate::shadow::touches_face(
+                            face,
+                            Vec3::from_array(mesh.vertices[index(i)].pos),
+                            0.0,
+                        )
+                    }) {
+                        assert!(
+                            ranges.iter().any(|r| r.start <= p.first_index
+                                && r.end >= p.first_index + p.index_count)
+                        );
+                    }
+                }
+            }
+            for direction in [DVec3::Y, DVec3::new(1.0, 1.0, 1.0).normalize()] {
+                let basis = crate::sun::Basis::toward(direction);
+                let cascade = crate::sun::cascade(&basis, DVec3::ZERO, 8.0);
+                let ranges = caster.ranges_by(|p| p.reaches(&basis, &cascade));
+                for p in parts.iter().filter(|p| p.index_count > 0) {
+                    let start = index(p.first_index - 123);
+                    let end = start + index(p.index_count);
+                    if ordered[start..end].iter().any(|&i| {
+                        cascade.reaches(
+                            &basis,
+                            Vec3::from_array(mesh.vertices[index(i)].pos).as_dvec3(),
+                            0.0,
+                        )
+                    }) {
+                        assert!(
+                            ranges.iter().any(|r| r.start <= p.first_index
+                                && r.end >= p.first_index + p.index_count)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ranges holding a cutout or dithered texel keep the discarding shadow
+    /// stage, as does every range of a fading instance; untextured surfaces
+    /// with the flag can't cut anything out and stay solid.
+    #[test]
+    fn shadow_ranges_are_solid_only_without_cutouts_or_fades() {
+        use oxel_asset::mesh::{FLAG_CUTOUT, FLAG_DITHER};
+        let cases = [
+            (0, 0, true),
+            (0, FLAG_CUTOUT, false),
+            (0, FLAG_DITHER, false),
+            (oxel_asset::mesh::NO_TEXTURE, FLAG_CUTOUT, true),
+            (0, oxel_asset::mesh::FLAG_EMISSIVE, true),
+        ];
+        for (layer, flags, want) in cases {
+            // A plain box at the origin and the tested one 5 m along x.
+            let plain = MeshData::cuboid([1.0; 3], [0.5; 3]);
+            let mut tested = MeshData::cuboid([1.0; 3], [0.5; 3]);
+            for v in &mut tested.vertices {
+                v.pos[0] += 5.0;
+                v.layer = layer;
+                v.flags = flags;
+            }
+            let base = u32::try_from(plain.vertices.len()).expect("small");
+            let mesh = MeshData {
+                vertices: [plain.vertices.clone(), tested.vertices].concat(),
+                indices: plain
+                    .indices
+                    .iter()
+                    .copied()
+                    .chain(tested.indices.iter().map(|i| i + base))
+                    .collect(),
+            };
+            let mut parts = [Part::default(); 2];
+            spatial_parts(&mesh, 0, &mut parts);
+            let near = |p: &Part| p.sphere.x < 2.5;
+            let (a, b) = (parts[0], parts[1]);
+            let (plain_part, tested_part) = if near(&a) { (a, b) } else { (b, a) };
+            assert!(plain_part.solid, "layer {layer} flags {flags}");
+            assert_eq!(tested_part.solid, want, "layer {layer} flags {flags}");
+            // A fading instance is never solid.
+            let gpu = GpuMesh {
+                first_index: 0,
+                index_count: 72,
+                base_vertex: 0,
+                parts: {
+                    let mut all = [Part::default(); CASTER_PARTS];
+                    all[..2].copy_from_slice(&parts);
+                    all
+                },
+            };
+            for (fade, solid) in [(0, true), (5, false)] {
+                let inst = oxel_core::Instance {
+                    key: EntityKey(0),
+                    model: oxel_asset::ModelId(0),
+                    pos: DVec3::ZERO,
+                    rot: DQuat::IDENTITY,
+                    scale: 1.0,
+                    flags: InstanceFlags::default(),
+                    fade,
+                    skinned: None,
+                };
+                let caster = gpu.caster(0, &inst, DVec3::ZERO, 0);
+                let plain_after = caster.parts[..2].iter().find(|p| near(p)).expect("near");
+                assert_eq!(plain_after.solid, solid, "fade {fade}");
+            }
+        }
+    }
+
+    #[test]
     fn lod_selection_has_hysteresis() {
         let m = GpuMesh {
             first_index: 0,
             index_count: 3,
             base_vertex: 0,
+            parts: [Part::default(); crate::shadow::CASTER_PARTS],
         };
         let lods = [
             (f32::INFINITY, Some(m)),
@@ -4018,7 +4382,9 @@ mod tests {
     /// occlusion and its self-shadow march were added (WP-0023, pom.wgsl
     /// appended): materials with a height map and a depth now shift the
     /// texel a pixel sees, so the goldens of those surfaces were re-rendered;
-    /// a material with depth 0 shades as before.
+    /// a material with depth 0 shades as before. WP-0024 re-pins the shadow
+    /// shader after skipping alpha reads for opaque casters; cutout, dither
+    /// and fade behavior is covered by the shadow integration tests.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -4036,7 +4402,7 @@ mod tests {
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),
-            16915809336392207230
+            1420632890379889467
         );
     }
 }

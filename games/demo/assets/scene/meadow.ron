@@ -14,7 +14,7 @@ Scene(
     brushes: [
         // The ground, its top at y = 0.
         (shape: Box(size: (160.0, 0.4, 160.0)), at: (pos: (32.0, -0.2, 32.0)),
-         material: { "top": "tiles", "*": "slate" }),
+         material: { "*": "tiles" }),
         // A low wall on the far side, broken in the middle.
         (shape: Box(size: (14.0, 1.2, 0.6)), at: (pos: (21.0, 0.6, 18.0)), material: { "*": "slate" }),
         (shape: Box(size: (10.0, 0.8, 0.6)), at: (pos: (41.0, 0.4, 18.0)), material: { "*": "slate" }),

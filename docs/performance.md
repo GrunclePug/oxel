@@ -127,6 +127,35 @@ On this flight the pre-WP code never stalled for long: its worst frame was 8.72 
 
 On lavapipe the frame is software rasterization, over 16.7 ms in every version. There the workers share the CPU with lavapipe's own threads, so the whole frame doesn't reliably improve (this run had async slower, a rerun had it faster: p50 36.99 ms against 41.33); prepare still drops from 7.72 ms worst to 2.27. A first run with at most 8 workers made synchronous mode worse than before (29.73 ms worst on the RTX 4080), which is why the pool now goes to 16 like the old scoped build.
 
+## Displaced geometry (WP-0024)
+
+Slate stays at `displace: 0.4`, walls get their depth from parallax, and the boulder demonstrates material-shaped outlines. No near-field silhouette cut is used. Static shadow meshes use up to 32 spatial ranges with conservative final-vertex box bounds; each light face or sun cascade selects its own LOD independently of the eye. All-LOD model bounds and opaque alpha-read skipping also remain.
+
+Restored-input measurements (2026-11-12), 384x216:
+
+| Scene / adapter | Flat | Displaced | Composite flat / displaced |
+|---|---:|---:|---:|
+| Chamber, lavapipe GPU median (loaded) | 12.06 ms | 12.59 ms | 3.89 / 3.91 ms |
+| Chamber, RTX 4080 GPU median | 0.82 ms | 0.86 ms | 0.35 / 0.35 ms |
+
+The chamber has 474 / 4,288 full-detail triangles flat / displaced; maximum visible submissions are 21,270 / 25,084 and shadow submissions 10,980 / 19,384. Model triangle counts (full / medium / flat) are boulder 180 / 42 / 42, gallery 3,518 / 896 / 120, meadow 3,956 / 884 / 36, village 1,886 / 596 / 132. The column retains its declared levels: 1,636 / 596 / 140 / 252 / 0.
+
+The per-tick tour regression reports maxima of 29,960 visible and 177,942 submitted shadow triangles; every tick is below 100,000 visible. The first restored-input full tour was loaded by concurrent software rendering: CPU mean 72.459 ms, p50 72.720, p95 91.842, p99 97.856; GPU shadows 36.948, world 26.023, composite 6.678 ms. This overrun is diagnostic, not a passing budget measurement. Its final state dump matches the committed tour dump exactly. Earlier higher-amplitude and outline-focused measurements are historical and do not establish the restored inputs' budget.
+
+A second full tour after the golden refresh, without concurrent work in this checkout, remained loaded: CPU mean 78.880 ms, p50 60.989, p95 257.400, p99 334.671; GPU shadows 35.429, world 32.632, composite 8.119 ms. The final dump again matches exactly. Neither restored-input run establishes the 40 ms budget.
+
+A third full tour after all workspace checks: CPU mean 48.119 ms, p50 47.105, p95 58.685, p99 75.261; GPU shadows 24.285, world 18.607, composite 3.601 ms. Other software-rendering jobs remained active in other checkouts. The final dump matches exactly, but this run also exceeds 40 ms. A quiet current-input measurement remains outstanding; no load-normalized estimate is counted as passing.
+
+Two shadow-pass changes followed (2026-11-12, SPEC 7.5). A point light now drops caster ranges and body slices whose bounds lie wholly beyond its radius, and a static range with no cutout or dithered texel, of an instance that isn't fading, draws with the fragment stage that never discards, so depth is tested before shading. The stored distances are unchanged; `make test` passed with every golden unblessed. Over the tour, 87.0M shadow triangles are submitted in all, about 18.3M of them static and the rest posed bodies, which this work package doesn't change. Loaded full tours with these changes:
+
+| Run | CPU mean | p50 | p95 | p99 | GPU shadows | world | composite |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Before the changes | 49.617 | 49.436 | 66.069 | 71.226 | 25.392 | 18.897 | 3.520 |
+| Reach culling only | 45.469 | 44.187 | 61.131 | 64.471 | 22.711 | 17.960 | 3.277 |
+| Both changes | 47.054 | 46.268 | 59.553 | 65.259 | 21.762 | 19.529 | 4.017 |
+
+At a heavier gauge (4.02 against 3.52 ms), the shadow pass fell from 25.4 to 21.8 ms. All final dumps match `tour-720.ron` exactly. None of these runs is quiet, and none passes 40 ms; the quiet measurement remains outstanding.
+
 ## What profiling found
 
 During M1 the first profile of a game scene had one stage far over budget. A tick took 6 to 9 ms while the player was wedged between a wall and a lathed prop, because the character controller is expensive against triangle-mesh colliders. Non-box parts now collide as their convex hulls (SPEC 5.9), and the same squeeze costs under 1 ms.

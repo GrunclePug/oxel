@@ -70,6 +70,11 @@ pub struct Material {
     /// (with `height` only; above 0, at most 0.1).
     #[serde(default, deserialize_with = "some_f32")]
     pub depth: Option<f32>,
+    /// How many times `depth` displaced geometry sinks by (SPEC 9.5), with
+    /// `height` only: 0 turns displacement off, default 1; `depth` times
+    /// this is at most 0.1. Parallax keeps `depth` itself.
+    #[serde(default, deserialize_with = "some_f32")]
+    pub displace: Option<f32>,
     /// Perceptual roughness, 0 to 1 (texture and colour only; default 0.6).
     #[serde(default, deserialize_with = "some_f32")]
     pub roughness: Option<f32>,

@@ -1,5 +1,7 @@
 //! CPU meshes, as built from model descriptions and uploaded by the renderer.
 
+use std::sync::Arc;
+
 /// Texture layer value meaning "no texture": the vertex colour alone.
 pub const NO_TEXTURE: u32 = u32::MAX;
 
@@ -57,8 +59,81 @@ pub struct Vertex {
     pub flags: u32,
 }
 
+/// A material's height map, kept on the CPU so the model builder can
+/// displace near geometry by it (SPEC 9.5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Displacement {
+    /// Edge length in texels.
+    pub size: u32,
+    /// How far below the surface height 0 lies, in metres (above 0).
+    pub depth: f32,
+    /// `size * size` heights, rows top to bottom: 255 at the surface, 0 deepest.
+    pub height: Arc<[u8]>,
+}
+
+impl Displacement {
+    /// The height map of a map set, or `None` when it has no depth (no
+    /// height map) or its heights don't fill the square.
+    pub fn from_maps(maps: &crate::pbr::MaterialMaps) -> Option<Arc<Self>> {
+        let texels = usize::try_from(maps.size).ok()?.checked_pow(2)?;
+        if maps.depth <= 0.0 || maps.size == 0 || maps.height.len() != texels {
+            return None;
+        }
+        Some(Arc::new(Self {
+            size: maps.size,
+            depth: maps.depth,
+            height: Arc::from(maps.height.as_slice()),
+        }))
+    }
+
+    /// The height, 0 (deepest) to 1 (the surface), bilinear between texel
+    /// centres at `uv` in texels; the map repeats.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "floored repeating coordinates are nonnegative and bounded by the map size"
+    )]
+    pub fn height_at(&self, uv: [f32; 2]) -> f32 {
+        let size = usize::try_from(self.size).expect("u32 fits in usize");
+        if size == 0 || self.height.len() != size * size {
+            return 1.0;
+        }
+        // Sizes are at most 512, exact in f32.
+        let s = f32::from(u16::try_from(self.size).expect("validated map sizes are at most 512"));
+        let (x, y) = ((uv[0] - 0.5).rem_euclid(s), (uv[1] - 0.5).rem_euclid(s));
+        let (fx, fy) = (x - libm::floorf(x), y - libm::floorf(y));
+        // In 0..size after the rem_euclid (s itself can come back for tiny
+        // negatives, so wrap once more).
+        let (x0, y0) = (
+            (libm::floorf(x) as usize) % size,
+            (libm::floorf(y) as usize) % size,
+        );
+        let (x1, y1) = ((x0 + 1) % size, (y0 + 1) % size);
+        let h = |x: usize, y: usize| f32::from(self.height[y * size + x]) / 255.0;
+        let top = h(x0, y0) * (1.0 - fx) + h(x1, y0) * fx;
+        let bottom = h(x0, y1) * (1.0 - fx) + h(x1, y1) * fx;
+        top * (1.0 - fy) + bottom * fy
+    }
+
+    /// How far below the surface the height map lies around `uv` (texels),
+    /// in metres: the mean of a 4x4 grid of samples over a square `width`
+    /// texels across, so a vertex grid coarser than the texels doesn't alias.
+    pub fn sink(&self, uv: [f32; 2], width: f32) -> f32 {
+        let mut sum = 0.0;
+        for j in 0_u16..4 {
+            for i in 0_u16..4 {
+                // (k + 0.5) / 4 - 0.5 for k in 0..4: offsets -0.375 to 0.375.
+                let du = (f32::from(i) + 0.5) / 4.0 - 0.5;
+                let dv = (f32::from(j) + 0.5) / 4.0 - 0.5;
+                sum += self.height_at([uv[0] + du * width, uv[1] + dv * width]);
+            }
+        }
+        (1.0 - sum / 16.0) * self.depth
+    }
+}
+
 /// How a face is surfaced.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Surface {
     /// Texture array layer, or [`NO_TEXTURE`].
     pub layer: u32,
@@ -70,6 +145,9 @@ pub struct Surface {
     pub flags: u32,
     /// Drawn from both sides: the builder adds a back-facing copy of each face.
     pub double_sided: bool,
+    /// The material's height map, by which the model builder displaces near
+    /// geometry (SPEC 9.5); `None` for flat faces.
+    pub displacement: Option<Arc<Displacement>>,
 }
 
 impl Surface {
@@ -81,6 +159,7 @@ impl Surface {
             tint: color,
             flags: 0,
             double_sided: false,
+            displacement: None,
         }
     }
 
@@ -92,6 +171,7 @@ impl Surface {
             tint: [1.0, 1.0, 1.0],
             flags: 0,
             double_sided: false,
+            displacement: None,
         }
     }
 }
@@ -116,6 +196,8 @@ impl MeshData {
     /// Each face has its own four vertices, so normals are flat. Texture
     /// coordinates are the face position in metres times the texel density,
     /// with v pointing down the face, so texels are the same size everywhere.
+    /// The box is never displaced: [`crate::model::boxes_mesh`] builds a
+    /// displaced one.
     pub fn cuboid_surfaced(size: [f32; 3], surface: Surface) -> Self {
         let h = [size[0] / 2.0, size[1] / 2.0, size[2] / 2.0];
         // (normal, two in-face axes) per face; corners are n + s*u + t*v.
@@ -201,6 +283,35 @@ mod tests {
             for (p, extent) in v.pos.iter().zip([1.0, 2.0, 3.0]) {
                 assert_eq!(p.abs(), extent);
             }
+        }
+    }
+
+    #[test]
+    fn heights_sample_between_texel_centres_and_repeat() {
+        // A 2x2 map: white, black / black, white.
+        let d = Displacement {
+            size: 2,
+            depth: 0.04,
+            height: Arc::from(&[255u8, 0, 0, 255][..]),
+        };
+        let cases = [
+            ([0.5, 0.5], 1.0),
+            ([1.5, 0.5], 0.0),
+            ([1.0, 0.5], 0.5),
+            ([2.5, 2.5], 1.0),
+            ([-0.5, 0.5], 0.0),
+        ];
+        for (uv, want) in cases {
+            assert!((d.height_at(uv) - want).abs() < 1e-6, "{uv:?}");
+        }
+        // All white sinks nothing; all black sinks the full depth.
+        for (byte, want) in [(255u8, 0.0), (0, 0.04)] {
+            let flat = Displacement {
+                size: 4,
+                depth: 0.04,
+                height: Arc::from(vec![byte; 16]),
+            };
+            assert!((flat.sink([1.3, 2.7], 3.0) - want).abs() < 1e-6);
         }
     }
 }

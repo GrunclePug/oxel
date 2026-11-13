@@ -137,8 +137,8 @@ struct GpuFace {
     pad: [[f32; 4]; 11],
 }
 
-/// The most parts a caster is cut into: a body's slices (SPEC 7.5).
-pub const CASTER_PARTS: usize = 8;
+/// The most parts a caster is cut into: body slices or static spatial ranges.
+pub const CASTER_PARTS: usize = 32;
 
 /// A part of a caster: a range of its mesh's indices and a sphere bounding
 /// its triangles as drawn this frame.
@@ -146,10 +146,17 @@ pub const CASTER_PARTS: usize = 8;
 pub struct Part {
     /// Bounding sphere relative to the light: xyz centre, w radius.
     pub sphere: Vec4,
+    /// Oriented box half axes around the sphere centre for static ranges.
+    /// Posed body slices use their sphere instead.
+    pub axes: Option<[Vec3; 3]>,
     /// First index of the range.
     pub first_index: u32,
     /// Indices in the range; 0 for an unused part.
     pub index_count: u32,
+    /// Whether nothing in the range can be cut out (no cutout or dithered
+    /// texels, no instance fade), so it draws with the fragment stage that
+    /// never discards and depth is tested before shading. Same result.
+    pub solid: bool,
 }
 
 /// One shadow caster of a light: its mesh ranges, where they are and what
@@ -160,7 +167,7 @@ pub struct Caster {
     pub instance: u32,
     /// Base vertex of its mesh.
     pub base_vertex: i32,
-    /// Its mesh in parts: a model is one part, a body one per slice. A face
+    /// Its mesh in parts: spatial ranges for a model, slices for a body. A face
     /// draws only the parts reaching into it.
     pub parts: [Part; CASTER_PARTS],
     /// Identifies its mesh, placement and pose: a face it reaches into is
@@ -181,14 +188,27 @@ impl Caster {
         let mut parts = [Part::default(); CASTER_PARTS];
         parts[0] = Part {
             sphere: center.extend(radius),
+            axes: None,
             first_index: first,
             index_count: count,
+            solid: false,
         };
         Self {
             instance,
             base_vertex,
             parts,
             signature,
+        }
+    }
+
+    /// Drops the parts lying wholly beyond `reach` of the light. Such a part
+    /// can't come between the light and a receiver it lights: those are
+    /// within `reach`, and an occluder is nearer the light than its receiver.
+    pub fn keep_within(&mut self, reach: f32) {
+        for part in &mut self.parts {
+            if !part.within(reach) {
+                part.index_count = 0;
+            }
         }
     }
 
@@ -218,8 +238,64 @@ impl Caster {
 }
 
 impl Part {
-    fn touches(&self, face: usize) -> bool {
-        self.index_count > 0 && touches_face(face, self.sphere.truncate(), self.sphere.w)
+    /// Whether this part's bounds come within `reach` of the light: the exact
+    /// distance to its box (orthogonal half axes) or its sphere, with a
+    /// centimetre of slack for rounding.
+    pub fn within(&self, reach: f32) -> bool {
+        let center = self.sphere.truncate();
+        let distance = match self.axes {
+            Some(axes) => axes
+                .iter()
+                .map(|a| {
+                    let half = a.length();
+                    if half <= 0.0 {
+                        return 0.0;
+                    }
+                    let out = (center.dot(*a) / half).abs() - half;
+                    out.max(0.0) * out.max(0.0)
+                })
+                .sum::<f32>()
+                .sqrt(),
+            None => center.length() - self.sphere.w,
+        };
+        distance <= reach + 0.01
+    }
+
+    /// Whether this range conservatively reaches a point-light face.
+    pub fn touches(&self, face: usize) -> bool {
+        if self.index_count == 0 {
+            return false;
+        }
+        let Some(axes) = self.axes else {
+            return touches_face(face, self.sphere.truncate(), self.sphere.w);
+        };
+        let (f, u) = FACES[face];
+        let s = f.cross(u);
+        [u, -u, s, -s].into_iter().all(|a| {
+            let n = (f + a) * std::f32::consts::FRAC_1_SQRT_2;
+            let support: f32 = axes.iter().map(|axis| axis.dot(n).abs()).sum();
+            n.dot(self.sphere.truncate()) + support >= -0.01
+        })
+    }
+
+    /// Whether this range conservatively casts into a sun cascade, including
+    /// the cascade's off-camera up-light reach.
+    pub fn reaches(&self, basis: &crate::sun::Basis, cascade: &crate::sun::Cascade) -> bool {
+        if self.index_count == 0 {
+            return false;
+        }
+        let Some(axes) = self.axes else {
+            return crate::sun::part_reaches(basis, cascade, self.sphere);
+        };
+        let q = basis.to_light(self.sphere.truncate().as_dvec3());
+        let support = |n: oxel_core::glam::DVec3| {
+            axes.iter().map(|a| a.as_dvec3().dot(n).abs()).sum::<f64>() + 0.01
+        };
+        let z = support(basis.dir);
+        q.x.abs() <= cascade.radius + support(basis.right)
+            && q.y.abs() <= cascade.radius + support(basis.up)
+            && q.z >= -crate::sun::REACH - z
+            && q.z <= cascade.radius + z
     }
 }
 
@@ -321,6 +397,8 @@ pub struct ShadowMaps {
     face_views: Vec<wgpu::TextureView>,
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
+    /// Static casters' solid ranges: the same vertex stage, no discard.
+    solid_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     skin_pipeline: wgpu::RenderPipeline,
     skin_layout: wgpu::BindGroupLayout,
@@ -463,17 +541,21 @@ impl ShadowMaps {
             attr(wgpu::VertexFormat::Uint32, 68, 6),
             attr(wgpu::VertexFormat::Uint32, 72, 7),
         ];
-        let pipeline = pipeline(
-            device,
-            &layout,
-            include_str!("shaders/shadow.wgsl").into(),
-            "vs_main",
-            "fs_main",
-            MeshFormat {
-                stride: vertex_stride,
-                attributes: &attributes,
-            },
-        );
+        let static_pipeline = |fragment| {
+            pipeline(
+                device,
+                &layout,
+                include_str!("shaders/shadow.wgsl").into(),
+                "vs_main",
+                fragment,
+                MeshFormat {
+                    stride: vertex_stride,
+                    attributes: &attributes,
+                },
+            )
+        };
+        let pipeline = static_pipeline("fs_main");
+        let solid_pipeline = static_pipeline("fs_solid");
         let skin_source = [
             include_str!("shaders/shadow.wgsl"),
             include_str!("shaders/skin.wgsl"),
@@ -515,6 +597,7 @@ impl ShadowMaps {
             face_views,
             depth,
             pipeline,
+            solid_pipeline,
             layout,
             skin_pipeline,
             skin_layout,
@@ -551,8 +634,8 @@ impl ShadowMaps {
         mesh: MeshBuffers<'_>,
         skin_mesh: MeshBuffers<'_>,
         terrain: Option<TerrainCasts<'_>>,
-    ) -> usize {
-        let mut redrawn = 0;
+    ) -> (usize, u64) {
+        let (mut redrawn, mut triangles) = (0, 0);
         for (i, c) in cascades.iter().enumerate().take(CASCADES) {
             let mut sig = Signature::default();
             sig.add(c.signature);
@@ -576,28 +659,36 @@ impl ShadowMaps {
             let layer = MAX_SHADOWS * 6 + i;
             let offset = FACE_STRIDE * u64::try_from(layer).expect("small");
             queue.write_buffer(&self.faces, offset, bytemuck::bytes_of(&face));
-            let keep = |p: &Part| crate::sun::part_reaches(&c.basis, &c.cascade, p.sphere);
-            let draws = |list: &[Caster]| -> Vec<LayerDraw> {
+            let keep = |p: &Part| p.reaches(&c.basis, &c.cascade);
+            let draws = |list: &[Caster], solid: Option<bool>| -> Vec<LayerDraw> {
                 list.iter()
-                    .map(|k| (k.instance, k.base_vertex, k.ranges_by(keep)))
+                    .map(|k| {
+                        let ranges = k.ranges_by(|p| keep(p) && solid.is_none_or(|s| p.solid == s));
+                        (k.instance, k.base_vertex, ranges)
+                    })
                     .collect()
             };
             let patches = terrain
                 .map(|(indices, lists)| (indices, lists.get(i).map_or(&[][..], Vec::as_slice)));
-            self.draw_layer(
+            triangles += self.draw_layer(
                 encoder,
                 (&self.sun_layers[i], &self.sun_depth),
                 u32::try_from(offset).expect("offsets are small"),
                 groups,
-                (mesh, &draws(&c.casters)),
-                (skin_mesh, &draws(&c.skinned)),
+                (
+                    mesh,
+                    &draws(&c.casters, Some(true)),
+                    &draws(&c.casters, Some(false)),
+                ),
+                (skin_mesh, &draws(&c.skinned, None)),
                 patches,
             );
         }
-        redrawn
+        (redrawn, triangles)
     }
 
-    /// Clears a layer and draws the given casters' index ranges into it.
+    /// Clears a layer and draws the given casters' index ranges into it,
+    /// returning the triangles drawn.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per kind of caster the layer draws"
@@ -608,10 +699,11 @@ impl ShadowMaps {
         (color, depth): (&wgpu::TextureView, &wgpu::TextureView),
         dynamic: u32,
         groups: &ShadowGroups,
-        plain: (MeshBuffers<'_>, &[LayerDraw]),
+        plain: (MeshBuffers<'_>, &[LayerDraw], &[LayerDraw]),
         skinned: (MeshBuffers<'_>, &[LayerDraw]),
         terrain: Option<(&wgpu::Buffer, &[(&wgpu::Buffer, u32)])>,
-    ) {
+    ) -> u64 {
+        let mut triangles = 0;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("shadow layer"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -640,8 +732,11 @@ impl ShadowMaps {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        // Solid static ranges first, then those that may cut texels out.
+        let (mesh, solid, textured) = plain;
         for (pipeline, group, ((vertices, indices), list)) in [
-            (&self.pipeline, &groups.plain, plain),
+            (&self.solid_pipeline, &groups.plain, (mesh, solid)),
+            (&self.pipeline, &groups.plain, (mesh, textured)),
             (&self.skin_pipeline, &groups.skinned, skinned),
         ] {
             if list.is_empty() {
@@ -653,6 +748,7 @@ impl ShadowMaps {
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             for (instance, base, ranges) in list {
                 for range in ranges {
+                    triangles += u64::from(range.end - range.start) / 3;
                     pass.draw_indexed(range.clone(), *base, *instance..*instance + 1);
                 }
             }
@@ -665,10 +761,12 @@ impl ShadowMaps {
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             let all = 0..4 * crate::terrain::QUADRANT_INDICES;
             for (vertices, instance) in patches {
+                triangles += u64::from(all.end) / 3;
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.draw_indexed(all.clone(), 0, *instance..*instance + 1);
             }
         }
+        triangles
     }
 
     /// The pass's bind groups over the frame's instance buffer, the joint
@@ -737,8 +835,9 @@ impl ShadowMaps {
         groups: &ShadowGroups,
         mesh: (&wgpu::Buffer, &wgpu::Buffer),
         skin_mesh: (&wgpu::Buffer, &wgpu::Buffer),
-    ) -> (usize, usize) {
+    ) -> (usize, usize, u64) {
         let (vertices, indices) = mesh;
+        let mut triangles = 0;
         let proj = oxel_core::glam::camera::rh::proj::directx::perspective_infinite_reverse(
             std::f32::consts::FRAC_PI_2,
             1.0,
@@ -808,14 +907,19 @@ impl ShadowMaps {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                pass.set_pipeline(&self.pipeline);
                 let dynamic = u32::try_from(offset).expect("offsets are small");
                 pass.set_bind_group(0, &groups.plain, &[dynamic]);
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                for c in &casters {
-                    for range in c.ranges(f) {
-                        pass.draw_indexed(range, c.base_vertex, c.instance..c.instance + 1);
+                // Solid ranges first, with depth tested before shading; then
+                // those that may cut texels out.
+                for (pipeline, solid) in [(&self.solid_pipeline, true), (&self.pipeline, false)] {
+                    pass.set_pipeline(pipeline);
+                    for c in &casters {
+                        for range in c.ranges_by(|p| p.touches(f) && p.solid == solid) {
+                            triangles += u64::from(range.end - range.start) / 3;
+                            pass.draw_indexed(range, c.base_vertex, c.instance..c.instance + 1);
+                        }
                     }
                 }
                 if skinned.is_empty() {
@@ -827,13 +931,14 @@ impl ShadowMaps {
                 pass.set_index_buffer(skin_mesh.1.slice(..), wgpu::IndexFormat::Uint32);
                 for c in &skinned {
                     for range in c.ranges(f) {
+                        triangles += u64::from(range.end - range.start) / 3;
                         pass.draw_indexed(range, c.base_vertex, c.instance..c.instance + 1);
                     }
                 }
             }
             lights_redrawn += usize::from(any);
         }
-        (lights_redrawn, faces_redrawn)
+        (lights_redrawn, faces_redrawn, triangles)
     }
 }
 
@@ -1096,6 +1201,129 @@ mod tests {
     }
 
     #[test]
+    fn parts_beyond_the_light_reach_are_dropped_and_nearer_ones_kept() {
+        let rot = oxel_core::glam::DQuat::from_rotation_y(0.6);
+        let axes =
+            [Vec3::X * 4.0, Vec3::Y * 1.5, Vec3::Z * 0.2].map(|a| (rot * a.as_dvec3()).as_vec3());
+        let reach = 9.0;
+        let part = |center: Vec3| Part {
+            sphere: center.extend(4.3),
+            axes: Some(axes),
+            first_index: 0,
+            index_count: 3,
+            solid: false,
+        };
+        // Across a grid of placements, a part is kept exactly when one of its
+        // box's corners or face points lies within reach (its nearest point
+        // to the light is on that box), and every corner of a dropped part is
+        // beyond reach.
+        let samples = |center: Vec3| {
+            let steps = [-1.0, -0.5, 0.0, 0.5, 1.0];
+            let mut out = Vec::new();
+            for x in steps {
+                for y in steps {
+                    for z in steps {
+                        out.push(center + axes[0] * x + axes[1] * y + axes[2] * z);
+                    }
+                }
+            }
+            out
+        };
+        let mut kept = 0;
+        let mut dropped = 0;
+        for i in -6..=6 {
+            for k in -6..=6 {
+                let center = Vec3::new(i as f32 * 2.0, 0.5, k as f32 * 2.0);
+                let p = part(center);
+                let nearest = samples(center)
+                    .iter()
+                    .map(|q| q.length())
+                    .fold(f32::INFINITY, f32::min);
+                if p.within(reach) {
+                    kept += 1;
+                } else {
+                    dropped += 1;
+                    assert!(
+                        nearest > reach,
+                        "{center}: dropped with a point {nearest} m away"
+                    );
+                }
+            }
+        }
+        assert!(kept > 0 && dropped > 0, "kept {kept}, dropped {dropped}");
+        // Exactly at the boundary: the box face 9 m out along its own axis.
+        let x = (rot * oxel_core::glam::DVec3::X).as_vec3();
+        assert!(part(x * 13.0).within(reach));
+        assert!(!part(x * 13.1).within(reach));
+        // A caster keeps only its parts within reach; bodies' spheres too.
+        let mut caster = Caster::whole(0, (0, 3, 0), Vec3::new(20.0, 0.0, 0.0), 1.0, 0);
+        caster.parts[1] = part(Vec3::new(3.0, 0.0, 0.0));
+        caster.keep_within(reach);
+        assert_eq!(caster.parts[0].index_count, 0);
+        assert_eq!(caster.parts[1].index_count, 3);
+        let mut near = Caster::whole(0, (0, 3, 0), Vec3::new(9.5, 0.0, 0.0), 1.0, 0);
+        near.keep_within(reach);
+        assert_eq!(near.parts[0].index_count, 3);
+    }
+
+    #[test]
+    fn box_ranges_cull_thin_parts_and_keep_off_camera_casters() {
+        let basis = crate::sun::Basis::toward(oxel_core::glam::DVec3::Y);
+        let cascade = crate::sun::cascade(&basis, oxel_core::glam::DVec3::ZERO, 8.0);
+        let mut part = Part {
+            sphere: Vec3::new(3.0, 0.0, 0.0).extend(2.51),
+            axes: Some([Vec3::X * 0.1, Vec3::Y * 2.5, Vec3::Z * 0.1]),
+            first_index: 0,
+            index_count: 3,
+            solid: false,
+        };
+        assert!(touches_face(2, part.sphere.truncate(), part.sphere.w));
+        assert!(
+            !part.touches(2),
+            "the box does not reach +Y, though its sphere does"
+        );
+        part.sphere = Vec3::new(12.0, 0.0, 0.0).extend(8.1);
+        part.axes = Some([Vec3::X * 0.1, Vec3::Y * 8.0, Vec3::Z * 0.1]);
+        assert!(crate::sun::part_reaches(&basis, &cascade, part.sphere));
+        assert!(!part.reaches(&basis, &cascade));
+        part.sphere = Vec3::new(0.0, 200.0, 0.0).extend(1.0);
+        part.axes = Some([Vec3::X, Vec3::Y, Vec3::Z]);
+        assert!(
+            part.reaches(&basis, &cascade),
+            "up-light off-camera casters remain included"
+        );
+        for angle in [0.0, 0.7, 1.9] {
+            let rot = oxel_core::glam::DQuat::from_rotation_y(angle);
+            part.axes = Some(
+                [Vec3::X, Vec3::Y * 2.5, Vec3::Z * 0.1].map(|a| (rot * a.as_dvec3()).as_vec3()),
+            );
+            for center in [
+                Vec3::new(3.0, 0.0, 0.0),
+                Vec3::new(0.0, 20.0, 0.0),
+                Vec3::new(8.0, 0.0, 0.0),
+            ] {
+                part.sphere = center.extend(3.0);
+                for x in [-1.0, 1.0] {
+                    for y in [-1.0, 1.0] {
+                        for z in [-1.0, 1.0] {
+                            let a = part.axes.unwrap();
+                            let point = center + a[0] * x + a[1] * y + a[2] * z;
+                            for face in 0..6 {
+                                if touches_face(face, point, 0.0) {
+                                    assert!(part.touches(face));
+                                }
+                            }
+                            if cascade.reaches(&basis, point.as_dvec3(), 0.0) {
+                                assert!(part.reaches(&basis, &cascade));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_face_draws_only_the_parts_reaching_into_it_with_ranges_joined() {
         let mut c = Caster::whole(0, (0, 0, 0), Vec3::ZERO, 0.0, 0);
         // Four parts, each 30 indices: two above the light (+Y), one level
@@ -1110,8 +1338,10 @@ mod tests {
             let i = u32::try_from(i).expect("small");
             c.parts[usize::try_from(i).expect("small")] = Part {
                 sphere: s.extend(0.2),
+                axes: None,
                 first_index: 100 + 30 * i,
                 index_count: 30,
+                solid: false,
             };
         }
         // +Y: the two upper parts, one joined range.

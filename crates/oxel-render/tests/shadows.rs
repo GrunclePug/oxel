@@ -42,6 +42,61 @@ fn brightness(p: [u8; 4]) -> u32 {
 }
 
 #[test]
+fn opaque_alpha_and_cutout_coverage_match_and_fades_redraw() {
+    let gpu = lavapipe();
+    let surface = oxel_asset::Surface::textured(0, 16.0);
+    let meshes = vec![
+        MeshData::cuboid_surfaced([0.4; 3], surface.clone()),
+        MeshData::cuboid_surfaced([6.0, 6.0, 0.1], surface),
+    ];
+    let snapshot = Snapshot {
+        camera: look(DVec3::new(1.4, 0.3, 0.6), DVec3::new(0.0, 0.0, 2.95)),
+        instances: vec![place(1, 0, DVec3::Z), place(2, 1, DVec3::Z * 3.0)],
+        lights: vec![PointLight {
+            key: EntityKey(9),
+            pos: DVec3::ZERO,
+            color: [1.5; 3],
+            radius: 12.0,
+            shadows: true,
+        }],
+        ..Default::default()
+    };
+    let mut expected = None;
+    for cutout in [false, true] {
+        let mut input = meshes.clone();
+        if cutout {
+            for v in input.iter_mut().flat_map(|m| &mut m.vertices) {
+                v.flags |= oxel_asset::mesh::FLAG_CUTOUT;
+            }
+        }
+        let texture = oxel_asset::TextureData {
+            width: 8,
+            height: 8,
+            pixels: vec![[255; 4]; 64],
+        };
+        let assets = AssetSet::from_meshes(input, vec![texture]);
+        let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).expect("renderer");
+        for fade in [0, 4, 0] {
+            let mut frame = snapshot.clone();
+            frame.instances[0].fade = fade;
+            let info = renderer.render(&gpu, &frame, &frame, 1.0);
+            assert!(
+                info.shadow_faces > 0,
+                "fade changes invalidate cached shadows"
+            );
+            if fade == 0 {
+                let image = renderer.capture_canvas(&gpu).expect("capture");
+                if let Some(ref want) = expected {
+                    assert_eq!(&image, want);
+                } else {
+                    expected = Some(image);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn shadows_fall_behind_casters_on_every_axis() {
     let gpu = lavapipe();
     let axes = [

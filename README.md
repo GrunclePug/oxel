@@ -145,6 +145,14 @@ Render the demo's yard at dawn, morning, noon, dusk and night, with its crawl un
 oxel sky --sheets docs/look --crawl --times --out out/sky
 ```
 
+Compare flat and displaced geometry at corners, doorways, floor contacts and a boulder:
+
+```sh
+oxel look --displaced --times --out out/displaced
+```
+
+The four sheets put flat geometry on the left and displacement on the right. Height-mapped materials can set `displace` (default 1, zero disables geometric displacement); parallax keeps its own depth. Meshes reduce displacement detail with distance, and colliders keep the base shape. [docs/look.md](docs/look.md) records the visual limits and measurements.
+
 [docs/performance.md](docs/performance.md) has the development machine's numbers. Compare two images with the golden tests' tolerance, writing the differing pixels in magenta:
 
 ```sh

@@ -80,7 +80,7 @@ pub const MAX_MAP_SETS: usize = 64;
 
 /// A built material: how its faces are surfaced, and the one colour skinned
 /// bodies (which have no texture coordinates) show it as.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MaterialData {
     /// The surface model faces get.
     pub surface: Surface,
@@ -917,6 +917,7 @@ impl Library {
                 for (field, set) in [
                     ("height", mat.height.is_some()),
                     ("depth", mat.depth.is_some()),
+                    ("displace", mat.displace.is_some()),
                 ] {
                     if set {
                         r.at(
@@ -998,9 +999,20 @@ impl Library {
                 }
                 let layer = u32::try_from(maps.len()).expect("at most MAX_MAP_SETS");
                 let color = m.mean_linear();
-                maps.push(m);
                 let mut s = Surface::textured(layer, density);
                 s.flags |= FLAG_PBR;
+                // Faces with a height map are displaced near (SPEC 9.5),
+                // by `displace` times the depth.
+                let scale = mat.displace.unwrap_or(1.0);
+                s.displacement = crate::mesh::Displacement::from_maps(&m)
+                    .filter(|_| scale > 0.0)
+                    .map(|d| {
+                        std::sync::Arc::new(crate::mesh::Displacement {
+                            depth: d.depth * scale,
+                            ..(*d).clone()
+                        })
+                    });
+                maps.push(m);
                 (s, color)
             };
             surface.flags |= surface_bits(mat.roughness, mat.metallic);
@@ -1025,7 +1037,7 @@ impl Library {
                 surface.flags |= FLAG_SKIN;
             }
             surface.double_sided = mat.double_sided;
-            out.insert(name.clone(), surface);
+            out.insert(name.clone(), surface.clone());
             data.push(MaterialData { surface, color });
         }
         (out, data, maps)
@@ -1082,6 +1094,10 @@ impl Library {
             }
         };
         match (&mat.height, mat.depth) {
+            (None, None) if mat.displace.is_some() => {
+                r.at(file, "displace:", "displace needs a height map");
+                None
+            }
             (None, None) => Some(m),
             (Some(_), None) => {
                 r.at(
@@ -1109,6 +1125,18 @@ impl Library {
                         file,
                         "depth:",
                         format!("depth must be above 0 and at most {MAX_DEPTH} m"),
+                    );
+                    return None;
+                }
+                if let Some(k) = mat.displace
+                    && !(k.is_finite() && k >= 0.0 && depth * k <= MAX_DEPTH)
+                {
+                    r.at(
+                        file,
+                        "displace:",
+                        format!(
+                            "displace must be 0 or more, and depth times it at most {MAX_DEPTH} m"
+                        ),
                     );
                     return None;
                 }
@@ -2199,6 +2227,22 @@ mod tests {
                 &grey,
                 "material/rock.ron:1:28: depth needs a map set",
             ),
+            (
+                set(r#", height: "rock.height.png", depth: 0.04, displace: 3.0"#),
+                &grey,
+                "displace must be 0 or more, and depth times it at most 0.1 m",
+            ),
+            (
+                set(r#", height: "rock.height.png", depth: 0.04, displace: -1.0"#),
+                &grey,
+                "displace must be 0 or more",
+            ),
+            (set(", displace: 2.0"), &grey, "displace needs a height map"),
+            (
+                r##"Material(color: "#ffffff", displace: 2.0)"##.to_string(),
+                &grey,
+                "displace needs a map set",
+            ),
         ];
         for (text, height, want) in &cases {
             let src = sources(&[("material/rock.ron", text.as_str())]);
@@ -2221,6 +2265,24 @@ mod tests {
         ];
         let built = AssetSet::build_with(&src, &bins).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!((built.maps[0].height[0], built.maps[0].depth), (100, 0.03));
+        let depth = |m: &AssetSet| {
+            m.materials[0]
+                .surface
+                .displacement
+                .as_ref()
+                .map(|d| d.depth)
+        };
+        assert_eq!(depth(&built), Some(0.03), "displace defaults to 1");
+        // displace scales the displaced depth, not the parallax depth; 0 is off.
+        for (k, want) in [("2.5", Some(0.075)), ("0.0", None)] {
+            let text = set(&format!(
+                r#", height: "rock.height.png", depth: 0.03, displace: {k}"#
+            ));
+            let src = sources(&[("material/rock.ron", text.as_str())]);
+            let built = AssetSet::build_with(&src, &bins).unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(built.maps[0].depth, 0.03);
+            assert_eq!(depth(&built).map(|d| (d * 1e4).round() / 1e4), want, "{k}");
+        }
         // Binary files live only beside bodies and materials.
         let bins: [(&str, &[u8]); 1] = [("texture/rock.png", &good)];
         let err = AssetSet::build_with(&sources(&[]), &bins)
