@@ -34,7 +34,7 @@ pub enum WeatherKind {
 }
 
 /// Local biome influences supplied by the game at each tick.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WeatherClimate {
     /// Cold enough for precipitation to fall as snow.
     pub cold: bool,
@@ -42,6 +42,29 @@ pub struct WeatherClimate {
     pub humid: bool,
     /// Close enough to volcanic terrain for ash fall.
     pub volcanic: bool,
+}
+
+/// Game control of the weather process, evaluated each fixed tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WeatherMode {
+    /// Run the seeded process with this local climate.
+    Dynamic(WeatherClimate),
+    /// Ease to a fixed regime without drawing new random values.
+    Hold(WeatherKind),
+    /// Ease to neutral sky, lighting, fog and surface conditions.
+    Off,
+}
+
+impl Default for WeatherMode {
+    fn default() -> Self {
+        Self::Dynamic(WeatherClimate::default())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+enum Control {
+    Hold(WeatherKind),
+    Off,
 }
 
 /// Copyable simulation-to-render weather parameters.
@@ -70,6 +93,14 @@ impl Default for WeatherConditions {
 }
 
 impl WeatherConditions {
+    /// Conditions with no weather contribution to rendering.
+    pub fn neutral() -> Self {
+        Self {
+            cloud: 0.0,
+            ..Self::default()
+        }
+    }
+
     fn for_kind(kind: WeatherKind) -> Self {
         let (rain, snow, ash, cloud, fog_density) = match kind {
             WeatherKind::Clear => (0.0, 0.0, 0.0, 0.1, 1.0),
@@ -114,6 +145,8 @@ pub struct WeatherState {
     rng: Rng,
     remaining: u32,
     blend_tick: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    control: Option<Control>,
 }
 
 impl WeatherState {
@@ -127,12 +160,43 @@ impl WeatherState {
             rng: root.fork(WEATHER_STREAM),
             remaining: 0,
             blend_tick: 0,
+            control: None,
         }
     }
 
     /// Conditions at the last completed weather tick.
     pub fn conditions(&self) -> WeatherConditions {
         self.conditions
+    }
+
+    /// Advances game-controlled weather, preserving transitions and the RNG in saves.
+    pub fn step_mode(&mut self, mode: WeatherMode) {
+        let control = match mode {
+            WeatherMode::Dynamic(climate) => {
+                if self.control.take().is_some() {
+                    self.remaining = 0;
+                }
+                self.step(climate);
+                return;
+            }
+            WeatherMode::Hold(kind) => Control::Hold(kind),
+            WeatherMode::Off => Control::Off,
+        };
+        if self.control != Some(control) {
+            self.control = Some(control);
+            self.from = self.conditions;
+            self.target = match control {
+                Control::Hold(kind) => WeatherConditions::for_kind(kind),
+                Control::Off => WeatherConditions::neutral(),
+            };
+            self.blend_tick = 0;
+        }
+        self.blend_tick = (self.blend_tick + 1).min(TRANSITION_TICKS);
+        self.conditions = WeatherConditions::blend(
+            self.from,
+            self.target,
+            f64::from(self.blend_tick) / f64::from(TRANSITION_TICKS),
+        );
     }
 
     /// Advances exactly one 60 Hz tick, choosing a regime every 30–120 seconds.
@@ -206,6 +270,76 @@ impl WeatherState {
 mod tests {
     use super::*;
     use crate::Sim;
+
+    #[test]
+    fn controlled_modes_hold_resume_and_serialize_exactly() {
+        for mode in [
+            WeatherMode::Off,
+            WeatherMode::Hold(WeatherKind::Clear),
+            WeatherMode::Hold(WeatherKind::Overcast),
+            WeatherMode::Hold(WeatherKind::Rain),
+            WeatherMode::Hold(WeatherKind::Thunderstorm),
+            WeatherMode::Hold(WeatherKind::Fog),
+            WeatherMode::Hold(WeatherKind::Snow),
+            WeatherMode::Hold(WeatherKind::Ash),
+        ] {
+            let mut a = WeatherState::new(&Rng::new(42));
+            let mut b = a.clone();
+            let rng = a.rng.clone();
+            for tick in 0..36_000 {
+                a.step_mode(mode);
+                b.step_mode(mode);
+                assert_eq!(a, b);
+                if tick == 120 {
+                    b = ron::from_str(&ron::to_string(&a).unwrap()).unwrap();
+                }
+                if tick >= TRANSITION_TICKS {
+                    assert_eq!(
+                        a.conditions,
+                        match mode {
+                            WeatherMode::Off => WeatherConditions::neutral(),
+                            WeatherMode::Hold(kind) => WeatherConditions::for_kind(kind),
+                            _ => unreachable!(),
+                        }
+                    );
+                }
+            }
+            assert_eq!(a.rng, rng);
+            b = ron::from_str(&ron::to_string(&a).unwrap()).unwrap();
+            let from = a.conditions;
+            for tick in 1..=TRANSITION_TICKS {
+                a.step_mode(WeatherMode::default());
+                b.step_mode(WeatherMode::default());
+                assert_eq!(a, b);
+                assert_eq!(
+                    a.conditions,
+                    WeatherConditions::blend(
+                        from,
+                        a.target,
+                        f64::from(tick) / f64::from(TRANSITION_TICKS)
+                    )
+                );
+            }
+            let dump = |state: &WeatherState| {
+                let mut dump = Dump::new(&Sim::new(42));
+                state.dump(&mut dump).unwrap();
+                dump.finish()
+            };
+            assert_eq!(dump(&a), dump(&b));
+        }
+    }
+
+    #[test]
+    fn default_mode_preserves_original_process_and_dump_schema() {
+        let mut old = WeatherState::new(&Rng::new(7));
+        let mut current = old.clone();
+        for _ in 0..36_000 {
+            old.step(WeatherClimate::default());
+            current.step_mode(WeatherMode::default());
+            assert_eq!(old, current);
+        }
+        assert!(!ron::to_string(&current).unwrap().contains("control"));
+    }
 
     #[test]
     fn root_draws_do_not_change_weather_and_save_resumes_it() {
