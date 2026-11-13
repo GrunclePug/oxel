@@ -68,6 +68,10 @@ pub struct EnvironmentOverride {
 /// An opening into an interior that the environment changes across.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Doorway {
+    /// Door sealing this opening; absent for an open arch. A missing linked
+    /// entity is treated as closed. Openness is derived from the saved door.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub door: Option<EntityKey>,
     /// The middle of the threshold on the floor, in the plane of the wall.
     pub center: DVec3,
     /// Horizontal unit vector pointing into the interior.
@@ -109,7 +113,13 @@ impl InteriorSpace {
     /// to 1 at `blend` inside, and beside the opening it eases back to the
     /// box's value over another `blend`, so it never jumps where it can be
     /// seen. Where two doorways' bands overlap, the first one's counts.
+    /// This geometric query treats all doors as open; use [`Indoors::at`]
+    /// to include their current simulation state.
     pub fn weight(&self, p: DVec3) -> f64 {
+        self.weight_with(p, |_| 1.0)
+    }
+
+    fn weight_with(&self, p: DVec3, openness: impl Fn(EntityKey) -> f64) -> f64 {
         let base = if self.contains(p) { 1.0 } else { 0.0 };
         let blend = self.blend.max(1e-6);
         for d in &self.doorways {
@@ -125,7 +135,8 @@ impl InteriorSpace {
             }
             let through = smoothstep((along + blend) / (2.0 * blend));
             let near = 1.0 - smoothstep(beside / blend);
-            return base + (through - base) * near;
+            let open = d.door.map_or(1.0, &openness);
+            return base + (through - base) * near * open;
         }
         base
     }
@@ -143,7 +154,9 @@ fn smoothstep(t: f64) -> f64 {
 pub struct Indoors {
     /// The interior, if the point is in one or near one's doorway.
     pub interior: Option<EntityKey>,
-    /// How far inside, 0 to 1 ([`InteriorSpace::weight`]).
+    /// How far inside, 0 to 1: the door-aware weight from [`Indoors::at`],
+    /// which equals [`InteriorSpace::weight`] only where every linked door is
+    /// fully open.
     pub weight: f64,
     /// The interior's environment.
     #[serde(skip)]
@@ -157,7 +170,11 @@ impl Indoors {
         let mut query = sim.world.query::<(&EntityKey, &InteriorSpace)>();
         let mut best = Self::default();
         for (&key, space) in query.iter() {
-            let w = space.weight(p);
+            let w = space.weight_with(p, |key| {
+                sim.entity(key)
+                    .and_then(|e| sim.world.get::<&crate::door::Door>(e).ok())
+                    .map_or(0.0, |door| smoothstep(door.open))
+            });
             if w > best.weight
                 || (w == best.weight && w > 0.0 && best.interior.is_none_or(|b| key < b))
             {
@@ -261,6 +278,80 @@ impl Indoors {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_linked_door_seals_and_eases_the_original_band() {
+        use crate::door::{Door, Hinge};
+        let mut sim = Sim::new(0);
+        let (entity, key) = sim.spawn((Door::new(
+            Hinge {
+                pos: DVec3::ZERO,
+                yaw: 0.0,
+                swing: 90.0,
+            },
+            DVec3::new(1.2, 2.1, 0.08),
+        ),));
+        let mut room = house();
+        room.doorways[0].door = Some(key);
+        sim.spawn((room.clone(),));
+        // Original smoothstep samples, recorded from the pre-change formula:
+        // along -1, -0.5, 0, 0.5, 1 with blend 1.
+        for (z, original) in [
+            (6.2, 0.0),
+            (5.7, 0.15625),
+            (5.2, 0.5),
+            (4.7, 0.84375),
+            (4.2, 1.0),
+        ] {
+            let p = DVec3::new(3.0, 1.0, z);
+            let base = if room.contains(p) { 1.0 } else { 0.0 };
+            assert_eq!(Indoors::at(&sim, p).weight, base);
+            assert!((house().weight(p) - original).abs() < 1e-12);
+            sim.world.get::<&mut Door>(entity).unwrap().toggle();
+            let mut last = base;
+            let mut last_open = 0.0;
+            for _ in 0..30 {
+                let open = {
+                    let mut door = sim.world.get::<&mut Door>(entity).unwrap();
+                    door.step();
+                    door.angle() / 90.0
+                };
+                let weight = Indoors::at(&sim, p).weight;
+                assert!(
+                    (weight - last).abs() <= (original - base).abs() * (open - last_open) + 1e-12
+                );
+                assert!((weight - base).abs() + 1e-12 >= (last - base).abs());
+                last = weight;
+                last_open = open;
+            }
+            assert!((last - original).abs() < 1e-12);
+            *sim.world.get::<&mut Door>(entity).unwrap() = Door::new(
+                Hinge {
+                    pos: DVec3::ZERO,
+                    yaw: 0.0,
+                    swing: 90.0,
+                },
+                DVec3::new(1.2, 2.1, 0.08),
+            );
+        }
+        for x in [0.0, 2.0, 3.0, 4.0, 6.0] {
+            for i in 0..=40 {
+                let p = DVec3::new(x, 1.0, 4.2 + f64::from(i) * 0.05);
+                assert_eq!(
+                    Indoors::at(&sim, p).weight,
+                    if room.contains(p) { 1.0 } else { 0.0 }
+                );
+            }
+        }
+        let outside = Indoors::at(&sim, DVec3::new(3.0, 1.0, 5.7));
+        assert_eq!(outside.environment(&outdoor()), outdoor());
+        assert_eq!(outside.light(), 1.0);
+        let inside = Indoors::at(&sim, DVec3::new(3.0, 1.0, 4.7));
+        assert_eq!(inside.weight, 1.0);
+        assert_eq!(inside.environment(&outdoor()).sky, None);
+        sim.despawn(key);
+        assert_eq!(Indoors::at(&sim, DVec3::new(3.0, 1.0, 5.7)).weight, 0.0);
+    }
+
     fn house() -> InteriorSpace {
         InteriorSpace {
             name: "house".into(),
@@ -268,6 +359,7 @@ mod tests {
             max: DVec3::new(6.0, 3.0, 5.0),
             // In the south wall at z = 5, facing north into the room.
             doorways: vec![Doorway {
+                door: None,
                 center: DVec3::new(3.0, 0.0, 5.2),
                 inward: DVec3::NEG_Z,
                 half_width: 0.6,

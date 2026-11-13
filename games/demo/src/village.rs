@@ -45,6 +45,7 @@ pub fn cottage() -> InteriorSpace {
         min: o + DVec3::new(26.0, 0.0, 20.0),
         max: o + DVec3::new(34.0, 3.0, 26.0),
         doorways: vec![Doorway {
+            door: None,
             center: o + DVec3::new(30.0, 0.05, 26.2),
             inward: DVec3::NEG_Z,
             half_width: 0.6,
@@ -72,7 +73,9 @@ pub fn spawn(sim: &mut Sim, physics: &mut Physics) -> EntityKey {
     let door = front_door();
     let (_, key) = sim.spawn((door,));
     physics.set_door(key, &door);
-    sim.spawn((cottage(),));
+    let mut room = cottage();
+    room.doorways[0].door = Some(key);
+    sim.spawn((room,));
     key
 }
 
@@ -115,6 +118,7 @@ fn spawn_halls(sim: &mut Sim, physics: &mut Physics) {
                 .map(|opening| {
                     let (center, inward) = opening.world_frame(pose);
                     Doorway {
+                        door: None,
                         center,
                         inward,
                         half_width: opening.half_width,
