@@ -18,13 +18,15 @@ struct Light {
     color: vec4<f32>,
 }
 
-// Matches `GpuComp` in look.rs.
+// Matches `WaterFrame` in water.rs.
 struct WaterFrame {
     eye_time: vec4<f32>,
     submerged: vec4<f32>,
     absorption: vec4<f32>,
     scatter: vec4<f32>,
 }
+
+// Matches `GpuComp` in look.rs.
 struct Comp {
     // The anchor's rotation: canvas directions to camera-relative world.
     anchor: mat4x4<f32>,
