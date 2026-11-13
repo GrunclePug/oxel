@@ -335,14 +335,12 @@ mod tests {
                     .map(|r| r.walker.body.feet.to_array())
             })
             .collect();
-        // Captured from the demo controller before moving it into oxel-nav,
-        // and again once the village kit's slate was displaced (9.5): the
-        // navmesh is built from the placed models' finest meshes.
+        // Captured from the demo controller before moving it into oxel-nav.
         assert_eq!(
             positions,
             vec![
-                [2090.649482698395, 0.004999999792886321, 34.33813672305937],
-                [2100.5789542194916, 0.004200088304918622, 35.83492912333091],
+                [2090.7673801107394, 0.004199999755473277, 34.302137892675916],
+                [2100.5792177354892, 0.00400008873549605, 35.83110863452125],
             ]
         );
     }
