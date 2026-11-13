@@ -21,7 +21,7 @@ use crate::mesh::{
     NO_TEXTURE, Surface, surface_bits,
 };
 use crate::model::{
-    Collider, LodMesh, ModelError, bounding_sphere, build_model, colliders, signed_area,
+    Collider, LodMesh, ModelError, bounding_sphere, build_base, build_model, colliders, signed_area,
 };
 use crate::pbr::{MATERIAL_DENSITY, MAX_DEPTH, MaterialMaps};
 use crate::rng::Rng;
@@ -102,6 +102,21 @@ pub struct ModelAsset {
     pub radius: f32,
     /// Static collision shapes in model space.
     pub colliders: Vec<Collider>,
+    /// The full-detail mesh at its base shape, before displacement (SPEC
+    /// 9.5), when the first level is displaced; `None` when the first level
+    /// already is the base shape. Read it through [`ModelAsset::base_mesh`].
+    pub base: Option<MeshData>,
+}
+
+impl ModelAsset {
+    /// The full-detail mesh at its base shape, before displacement: the
+    /// geometry simulation builds on (navigation), never the displaced
+    /// render levels. `None` for a model whose first level draws nothing.
+    pub fn base_mesh(&self) -> Option<&MeshData> {
+        self.base
+            .as_ref()
+            .or_else(|| self.lods.first()?.mesh.as_ref())
+    }
 }
 
 /// A palette's colours, in authored order.
@@ -249,6 +264,7 @@ impl AssetSet {
                     center,
                     radius,
                     colliders: Vec::new(),
+                    base: None,
                     lods: vec![LodMesh {
                         below_px: f32::INFINITY,
                         mesh: Some(mesh),
@@ -1680,9 +1696,10 @@ fn build_one(
     model: &Model,
     surfaces: &BTreeMap<String, Surface>,
 ) -> Option<ModelAsset> {
-    let built = build_model(model, surfaces).and_then(|lods| Ok((lods, colliders(model)?)));
+    let built = build_model(model, surfaces)
+        .and_then(|lods| Ok((lods, colliders(model)?, build_base(model, surfaces)?)));
     match built {
-        Ok((lods, colliders)) => {
+        Ok((lods, colliders, base)) => {
             let (center, radius) = lods[0]
                 .mesh
                 .as_ref()
@@ -1693,6 +1710,7 @@ fn build_one(
                 center,
                 radius,
                 colliders,
+                base,
             })
         }
         Err(e) => {

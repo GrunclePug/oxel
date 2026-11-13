@@ -109,6 +109,13 @@ pub fn spawn(sim: &mut Sim) -> anyhow::Result<()> {
 /// Bake the actual placed geometry, so routes use the same walls and halls
 /// as collision. Closed leaves split the mesh; dynamic links join their sides.
 pub fn navigation(sim: &Sim) -> anyhow::Result<NavMesh> {
+    navigation_from(sim, &crate::ASSETS)
+}
+
+/// [`navigation`] over `assets`: each prop at its base shape, before any
+/// displacement, as its colliders are, so a material's look never moves a
+/// route.
+fn navigation_from(sim: &Sim, assets: &oxel_asset::AssetSet) -> anyhow::Result<NavMesh> {
     // Resolve the cottage's 5 cm floor separately from its underside.
     let cfg = Config {
         cell_height: 0.025,
@@ -126,11 +133,7 @@ pub fn navigation(sim: &Sim) -> anyhow::Result<NavMesh> {
         if !(2040.0..2120.0).contains(&prop.pos.x) {
             continue;
         }
-        if let Some(mesh) = crate::ASSETS.models[prop.model.0 as usize]
-            .lods
-            .first()
-            .and_then(|l| l.mesh.as_ref())
-        {
+        if let Some(mesh) = assets.models[prop.model.0 as usize].base_mesh() {
             for tri in mesh.indices.as_chunks::<3>().0 {
                 let p = tri.map(|i| {
                     prop.pos
@@ -316,6 +319,49 @@ mod tests {
         r.step(&InputFrame::new(visit, visit, [0, 0]))
             .expect("visit");
         r
+    }
+    /// Displacement is render only: the village navmesh is the same with
+    /// every material's displacement turned off, though the village's props
+    /// are drawn displaced.
+    #[test]
+    fn displacement_never_moves_the_village_navmesh() {
+        let flat: Vec<(String, String)> = crate::assets::SOURCES
+            .iter()
+            .map(|&(name, text)| {
+                if !(name.starts_with("material/") && text.contains("height:")) {
+                    return (name.to_string(), text.to_string());
+                }
+                let mut lines: Vec<&str> = text
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("displace:"))
+                    .collect();
+                let at = lines
+                    .iter()
+                    .position(|l| l.trim_start().starts_with("height:"))
+                    .expect("a height map's material names it on a line of its own");
+                lines.insert(at + 1, "    displace: 0.0,");
+                (name.to_string(), lines.join("\n"))
+            })
+            .collect();
+        let sources: Vec<(&str, &str)> =
+            flat.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+        let flat = oxel_asset::AssetSet::build_with(&sources, crate::assets::BINARIES)
+            .expect("the demo assets build without displacement");
+        let r = village();
+        let drawn_differently = r
+            .sim
+            .world
+            .query::<&crate::Prop>()
+            .iter()
+            .filter(|p| (2040.0..2120.0).contains(&p.pos.x))
+            .any(|p| {
+                let m = p.model.0 as usize;
+                crate::ASSETS.models[m].lods[0].mesh != flat.models[m].lods[0].mesh
+            });
+        assert!(drawn_differently, "some village prop is drawn displaced");
+        let displaced = navigation_from(&r.sim, &crate::ASSETS).expect("navmesh");
+        let base = navigation_from(&r.sim, &flat).expect("navmesh");
+        assert_eq!(format!("{displaced:?}"), format!("{base:?}"));
     }
     #[test]
     fn recorded_resident_positions() {

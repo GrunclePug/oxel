@@ -22,7 +22,9 @@ pub struct Geometry {
 impl Geometry {
     /// Adds a modular building's walkable geometry by each part's collision
     /// choice, with the transform its render instances use: a `None` part
-    /// adds nothing, a `Box` part its box, and a `Model` part its full model.
+    /// adds nothing, a `Box` part its box, and a `Model` part its full model
+    /// at its base shape ([`oxel_asset::ModelAsset::base_mesh`]), never the
+    /// displaced render levels.
     ///
     /// # Panics
     /// If the blueprint was resolved against a different model table, or
@@ -61,11 +63,8 @@ impl Geometry {
                 }
                 oxel_asset::building::Collision::Model => {}
             }
-            if let Some(mesh) = assets.models[instance.model.0 as usize]
-                .lods
-                .first()
-                .and_then(|lod| lod.mesh.as_ref())
-            {
+            // The base shape, as collision has it: displacement is render only.
+            if let Some(mesh) = assets.models[instance.model.0 as usize].base_mesh() {
                 for tri in mesh.indices.as_chunks::<3>().0 {
                     let p = tri.map(|i| {
                         pos + rot * DVec3::from_array(mesh.vertices[i as usize].pos.map(f64::from))

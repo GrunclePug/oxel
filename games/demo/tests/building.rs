@@ -346,10 +346,10 @@ fn joined_navigation_has_continuous_roof_and_clear_trim_route() {
         .map(|(i, c)| match c {
             oxel_asset::building::Collision::None => 0,
             oxel_asset::building::Collision::Box(_) => 12,
+            // Navigation takes the base shape, never the displaced level.
             oxel_asset::building::Collision::Model => {
-                assets.models[i.model.0 as usize].lods[0]
-                    .mesh
-                    .as_ref()
+                assets.models[i.model.0 as usize]
+                    .base_mesh()
                     .unwrap()
                     .indices
                     .len()

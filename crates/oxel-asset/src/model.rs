@@ -175,6 +175,22 @@ pub fn build_model(
     Ok(levels)
 }
 
+/// The full-detail level of `model` with no face displaced: the base shape
+/// (SPEC 9.5) that simulation geometry such as navigation is built from, as
+/// the colliders are. `None` when the model has no displaced faces, so its
+/// full level already is that shape.
+///
+/// # Errors
+///
+/// Returns [`ModelError`] as [`build_model`] does.
+pub fn build_base(
+    model: &Model,
+    surfaces: &BTreeMap<String, Surface>,
+) -> Result<Option<MeshData>, ModelError> {
+    let (mesh, displaced) = build_level(model, surfaces, 1.0, 0.0, &[])?;
+    Ok(displaced.then_some(mesh))
+}
+
 /// A static collision shape in model space.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Collider {
@@ -1752,6 +1768,27 @@ mod tests {
                 count.get(&(key(b), key(a))).copied().unwrap_or(0) < count[&(key(a), key(b))]
             })
             .collect()
+    }
+
+    /// The base level is the model built with no displacement at all, while
+    /// the displaced full level differs; an undisplaced model has none.
+    #[test]
+    fn base_level_is_the_undisplaced_shape() {
+        let wall = r#"(parts: [(name: "wall", shape: Box(size: (1.2, 2.0, 0.4)), material: { "*": "stone" }, at: (pos: (0.3, 1.0, -2.0)))])"#;
+        let base = build_base(&parse(wall), &with_stone())
+            .expect("builds")
+            .expect("a displaced model has a base level");
+        let mut flat = with_stone();
+        flat.insert(
+            "stone".into(),
+            Surface {
+                displacement: None,
+                ..stone()
+            },
+        );
+        assert_eq!(base, full(wall, &flat));
+        assert_ne!(base, full(wall, &with_stone()));
+        assert_eq!(build_base(&parse(wall), &flat).expect("builds"), None);
     }
 
     #[test]
