@@ -154,7 +154,9 @@ fn smoothstep(t: f64) -> f64 {
 pub struct Indoors {
     /// The interior, if the point is in one or near one's doorway.
     pub interior: Option<EntityKey>,
-    /// How far inside, 0 to 1 ([`InteriorSpace::weight`]).
+    /// How far inside, 0 to 1: the door-aware weight from [`Indoors::at`],
+    /// which equals [`InteriorSpace::weight`] only where every linked door is
+    /// fully open.
     pub weight: f64,
     /// The interior's environment.
     #[serde(skip)]
