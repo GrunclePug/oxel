@@ -346,11 +346,13 @@ pub(crate) struct WaterVertex {
     pub pos: [f32; 3],
     /// Water depth over the ground there (m).
     pub depth: f32,
+    /// Horizontal current in metres per second.
+    pub flow: [f32; 2],
 }
 
 /// `WaterVertex`'s attributes.
-pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32];
+pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2];
 
 /// A patch's meshes, built on the CPU.
 pub(crate) struct PatchMesh {
@@ -530,6 +532,7 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
                 water.push(WaterVertex {
                     pos: [(ci as f64 * s) as f32, level, (cj as f64 * s) as f32],
                     depth: (level - fine.heights[cj * SIDE + ci]).max(0.0),
+                    flow: [0.0; 2],
                 });
                 max_h = max_h.max(level);
             }
@@ -601,6 +604,7 @@ fn apron(inner: ([f64; 2], [f64; 2]), level: f64) -> (Vec<WaterVertex>, Vec<u32>
     let v = |x: f64, z: f64| WaterVertex {
         pos: [x as f32, level as f32, z as f32],
         depth: APRON_DEPTH,
+        flow: [0.0; 2],
     };
     let (a, b) = (-APRON, APRON);
     let vertices = vec![

@@ -397,6 +397,26 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
         let transmit = exp(-optical_depth(dir, t));
         fogged = fogged * transmit + comp.fog.rgb * (1.0 - transmit) + in_scatter(dir, t);
     }
+    if comp.fog3.y > 0.0 {
+        // Underwater replaces air fog: visibility closes from 30 to 15 m
+        // with depth; red light disappears first. No frame history.
+        let depth = comp.fog3.y;
+        let visibility = clamp(30.0 - depth, 15.0, 30.0);
+        let distance = select(visibility, center_dist, dist > 0.0);
+        let extinction = vec3<f32>(0.48, 0.095, 0.045);
+        let light = exp(-extinction * depth);
+        let transmission = exp(-max(extinction, vec3<f32>(3.0 / visibility)) * distance);
+        let water_color = vec3<f32>(0.004, 0.035, 0.055) * light;
+        let ground_depth = depth - center.y;
+        if dist > 0.0 && ground_depth > 0.0 && ground_depth < 5.0 && comp.sun.y > 0.0 && !viewmodel {
+            let projected = center.xz + comp.sun.xz * ground_depth / max(comp.sun.y, 0.05) + comp.fog3.zw;
+            let uv = (floor(projected * 16.0) + 0.5) / 16.0 * 2.0 + comp.extinction.w * 0.12;
+            let pattern = sin(uv.x * PI + sin(uv.y * PI * 0.5)) * sin(uv.y * PI - sin(uv.x * PI * 0.5));
+            let caustic = pow(max(pattern, 0.0), 8.0) * (1.0 - smoothstep(0.0, 5.0, ground_depth));
+            hdr *= 1.0 + caustic * comp.sun.y * 0.35;
+        }
+        fogged = hdr * light * transmission + water_color * (vec3<f32>(1.0) - transmission);
+    }
     out.color = vec4<f32>(display(fogged), 1.0);
     return out;
 }

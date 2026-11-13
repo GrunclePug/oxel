@@ -212,6 +212,8 @@ pub(crate) struct LookPath {
 
 /// The canvas views the composite reads.
 pub(crate) struct CompositeInputs<'a> {
+    pub(crate) underwater: f32,
+    pub(crate) water_time: f32,
     pub(crate) lit: &'a wgpu::TextureView,
     pub(crate) dist: &'a wgpu::TextureView,
     pub(crate) mask: &'a wgpu::TextureView,
@@ -230,7 +232,9 @@ impl LookPath {
         materials: &[MaterialMaps],
     ) -> Result<Self, RenderError> {
         let device = &gpu.device;
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC;
         let ambient = canvas_target(device, "canvas indirect", canvas, AMBIENT_FORMAT, usage);
         let normal = canvas_target(device, "canvas normal", canvas, NORMAL_FORMAT, usage);
         let (base, surface, height, depths) = upload_materials(gpu, materials)?;
@@ -380,6 +384,7 @@ impl LookPath {
             extinction = light.extinction.extend(0.0).to_array();
             exposure = light.exposure;
         }
+        extinction[3] = inputs.water_time;
         let drawn = fog_density(look, env.fog);
         let fog = look.fog.filter(|_| drawn.is_some());
         let (fog_color, density) = drawn.unwrap_or(([0.0; 3], 0.0));
@@ -416,7 +421,12 @@ impl LookPath {
                 fog.map_or(0.0, |f| f.scatter),
                 look.ssao,
             ],
-            fog3: [start, 0.0, 0.0, 0.0],
+            fog3: [
+                start,
+                inputs.underwater,
+                proj.eye.x.rem_euclid(32.0) as f32,
+                proj.eye.z.rem_euclid(32.0) as f32,
+            ],
             counts: [
                 u32::try_from(lights.len().min(MAX_LIGHTS)).expect("at most 8"),
                 u32::from(fog.is_some()),
