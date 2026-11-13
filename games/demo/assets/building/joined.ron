@@ -1,0 +1,15 @@
+Building(
+kit: "hall",
+pieces: [
+    (piece: "floor", cell: (0,0,0)),
+    (piece: "floor", cell: (0,0,-1)),
+    (piece: "wall", cell: (-1,0,-1), rotation: 90),
+    (piece: "wall", cell: (1,0,-1), rotation: 90),
+    (piece: "doorway", cell: (0,0,-2)),
+    (piece: "roof", cell: (0,2,-1)),
+    (piece: "roof", cell: (0,2,0)),
+    (piece: "chimney", cell: (0,2,-1)),
+    (piece: "trim", cell: (0,0,0)),
+],
+joins: [(5,7)],
+)

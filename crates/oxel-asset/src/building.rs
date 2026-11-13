@@ -88,6 +88,9 @@ pub struct Kit {
 pub struct Piece {
     /// Model asset name.
     pub model: String,
+    /// Collision and navigation geometry; omitted keeps the model geometry.
+    #[serde(default)]
+    pub collision: Collision,
     /// Connection points in local metres.
     #[serde(default)]
     pub sockets: BTreeMap<String, Socket>,
@@ -97,6 +100,37 @@ pub struct Piece {
     /// Empty local volume required for a doorway (min, max).
     #[serde(default)]
     pub doorway: Option<[[f64; 3]; 2]>,
+}
+
+/// Collision policy for a whole kit piece, in model-local metres.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub enum Collision {
+    /// Preserve the model colliders and full-detail navigation triangles.
+    #[default]
+    Model,
+    /// Draw only; still checked against doorway clearance.
+    None,
+    /// Replace collision and navigation with an axis-aligned box (min, max).
+    Box([[f64; 3]; 2]),
+}
+
+impl Collision {
+    /// Resolves the chosen collision shapes in model coordinates.
+    pub fn colliders(&self, model: &ModelAsset) -> Vec<crate::Collider> {
+        match self {
+            Self::Model => model.colliders.clone(),
+            Self::None => Vec::new(),
+            Self::Box([lo, hi]) => {
+                let lo = DVec3::from_array(*lo);
+                let hi = DVec3::from_array(*hi);
+                vec![crate::Collider::Box {
+                    center: ((lo + hi) * 0.5).as_vec3(),
+                    half: ((hi - lo) * 0.5).as_vec3(),
+                    rot: glam::Quat::IDENTITY,
+                }]
+            }
+        }
+    }
 }
 
 /// A socket faces one of four horizontal directions, starting at +Z.
@@ -122,6 +156,9 @@ pub struct Building {
     /// Pairs of `(instance index, socket name)`.
     #[serde(default)]
     pub connections: Vec<[(usize, String); 2]>,
+    /// Placement pairs permitted to overlap, independent of socket connections.
+    #[serde(default)]
+    pub joins: Vec<[usize; 2]>,
     /// Named interior room bounds in local metres (min, max).
     #[serde(default)]
     pub rooms: BTreeMap<String, [[f64; 3]; 2]>,
@@ -187,6 +224,8 @@ pub struct BuildingData {
     pub name: String,
     /// Module instances.
     pub instances: Vec<Instance>,
+    /// Collision policies in the same order as instances.
+    pub collision: Vec<Collision>,
     /// Local room bounds.
     pub rooms: BTreeMap<String, [[f64; 3]; 2]>,
     /// Doorway clearance bounds, in building coordinates.
@@ -220,6 +259,7 @@ pub(crate) enum ErrorSite {
     Kit,
     Placement(usize),
     Connection(usize),
+    Join,
     Room(String),
     Opening(String),
 }
@@ -236,6 +276,7 @@ pub(crate) fn assemble(
     let mut out = BuildingData {
         name: name.into(),
         instances: Vec::new(),
+        collision: Vec::new(),
         rooms: b.rooms.clone(),
         doorways: Vec::new(),
         openings: b.openings.clone(),
@@ -244,6 +285,20 @@ pub(crate) fn assemble(
         errors.push((Kit, "kit grid must be 2 or 4 metres".into()));
     }
     let mut solid = Vec::new();
+    let mut clearance = Vec::new();
+    let mut joins = BTreeSet::new();
+    for &[a, c] in &b.joins {
+        if a == c
+            || a >= b.pieces.len()
+            || c >= b.pieces.len()
+            || !joins.insert((a.min(c), a.max(c)))
+        {
+            errors.push((
+                ErrorSite::Join,
+                "join needs two distinct existing placements and must not be repeated".into(),
+            ));
+        }
+    }
     for (i, p) in b.pieces.iter().enumerate() {
         let Some(piece) = kit.pieces.get(&p.piece) else {
             errors.push((Placement(i), format!("piece {:?} does not exist", p.piece)));
@@ -272,9 +327,17 @@ pub(crate) fn assemble(
             pos,
             turns,
         });
+        out.collision.push(piece.collision.clone());
         // Boxes and hulls use their actual vertices, rather than whole-module
         // bounds, so a lintel and jambs leave their opening empty.
-        for collider in &models[m].colliders {
+        let colliders = piece.collision.colliders(&models[m]);
+        for (colliding, collider) in colliders.iter().map(|c| (true, c)).chain(
+            models[m]
+                .colliders
+                .iter()
+                .filter(|_| piece.collision != Collision::Model)
+                .map(|c| (false, c)),
+        ) {
             let points = match collider {
                 crate::Collider::Box { center, rot, half } => (0..8)
                     .map(|n| {
@@ -292,7 +355,10 @@ pub(crate) fn assemble(
                 (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
                 |(lo, hi), v| (lo.min(v), hi.max(v)),
             );
-            solid.push((i, lo, hi));
+            if colliding {
+                solid.push((i, lo, hi));
+            }
+            clearance.push((i, lo, hi));
         }
         if let Some(bounds) = piece.doorway {
             if !bounds_ok(&bounds) {
@@ -308,10 +374,12 @@ pub(crate) fn assemble(
         |a: DVec3, b: DVec3, c: DVec3, d: DVec3| (b.min(d) - a.max(c)).min_element() > 1e-5;
     for (n, &(i, a, b)) in solid.iter().enumerate() {
         for &(j, c, d) in &solid[..n] {
-            if i != j && overlap(a, b, c, d) {
+            if i != j && !joins.contains(&(i.min(j), i.max(j))) && overlap(a, b, c, d) {
                 errors.push((Placement(i), format!("collision overlaps placement {j}")));
             }
         }
+    }
+    for &(i, a, b) in &clearance {
         for door in &out.doorways {
             if overlap(a, b, DVec3::from_array(door[0]), DVec3::from_array(door[1])) {
                 errors.push((Placement(i), "doorway is obstructed".into()));
@@ -440,6 +508,72 @@ mod tests {
 
     const KIT: &str = "Kit(grid: 4.0, pieces: {\"floor\": (model: \"slab\", sockets: {\"edge\": (pos: (2.0,0.0,0.0), facing: 1, kind: \"floor\")})})";
     const BUILDING: &str = "Building(kit: \"test\", pieces: [\n(piece: \"floor\", cell: (0,0,0)),\n(piece: \"floor\", cell: (1,0,0), rotation: 180),\n], connections: [((0,\"edge\"),(1,\"edge\"))])";
+
+    #[test]
+    fn declared_joins_and_visual_clearance() {
+        let kit = r#"Kit(grid: 4.0, pieces: {
+            "roof": (model: "slab"),
+            "chimney": (model: "chimney"),
+            "trim": (model: "chimney", collision: None),
+            "door": (model: "slab", doorway: Some(((-0.5,0.0,-0.5),(0.5,2.0,0.5)))),
+        })"#;
+        let building = "Building(kit: \"test\", pieces: [\n(piece: \"roof\", cell: (0,0,0)),\n(piece: \"chimney\", cell: (0,0,0)),\n], joins: [(0,1)])";
+        let chimney = r#"Model(parts: [(name: "shaft", shape: Box(size: (0.8,3.0,0.8)), material: {"*": "plain"})])"#;
+        let check = |kit: &str, building: &str| {
+            let mut s = sources(kit, building);
+            s.push(("model/chimney.ron", chimney));
+            AssetSet::build(&s)
+        };
+        check(kit, building).unwrap();
+        let e = check(kit, &building.replace("joins: [(0,1)]", "joins: []")).unwrap_err();
+        assert!(
+            e.0.iter().any(|e| e.file == "building/test.ron"
+                && e.line == 3
+                && e.message.contains("collision overlaps placement 0")),
+            "{e}"
+        );
+        check(
+            kit,
+            &building
+                .replace("piece: \"chimney\"", "piece: \"trim\"")
+                .replace("joins: [(0,1)]", "joins: []"),
+        )
+        .unwrap();
+        // Joins never waive doorway clearance, including visual-only trim.
+        let e = check(
+            kit,
+            &building
+                .replace("piece: \"roof\"", "piece: \"door\"")
+                .replace("piece: \"chimney\"", "piece: \"trim\""),
+        )
+        .unwrap_err();
+        assert!(
+            e.0.iter()
+                .any(|e| e.line == 3 && e.message.contains("doorway is obstructed")),
+            "{e}"
+        );
+        for joins in ["[(0,0)]", "[(0,9)]", "[(0,1),(1,0)]"] {
+            let e = check(kit, &building.replace("[(0,1)]", joins)).unwrap_err();
+            assert!(
+                e.0.iter()
+                    .any(|e| e.line == 4 && e.message.contains("join needs")),
+                "{e}"
+            );
+        }
+        for bounds in [
+            "((0.0,0.0,0.0),(0.0,1.0,1.0))",
+            "((NaN,0.0,0.0),(1.0,1.0,1.0))",
+            "((0.0,0.0,0.0),(10001.0,1.0,1.0))",
+        ] {
+            assert!(
+                check(
+                    &kit.replace("collision: None", &format!("collision: Box({bounds})")),
+                    building
+                )
+                .is_err()
+            );
+        }
+    }
 
     const ROOMS: &str = "Building(kit: \"test\", pieces: [], rooms: {\n\"a\": ((-2.0,0.0,0.0),(2.0,3.0,4.0)),\n\"b\": ((2.0,0.0,0.0),(6.0,3.0,4.0)),\n}, openings: {\n\"front_a\": (room: \"a\", center: (0.0,0.0,0.0), facing: 0, half_width: 1.0, height: 2.0),\n\"front_b\": (room: \"b\", center: (4.0,0.0,0.0), facing: 0, half_width: 1.0, height: 2.0),\n})";
 
