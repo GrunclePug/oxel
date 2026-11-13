@@ -233,7 +233,7 @@ The renderer draws a world to the horizon (`Renderer::set_terrain` with `oxel_ap
 make terrain-walk   # shots and report in target/terrain-walk
 ```
 
-Underwater absorption and scattering follow the body containing the camera, so a brown river keeps its colour below the surface. Outside resident body columns, sampled sea and its underwater atmosphere remain available; an explicitly empty water set removes both.
+Underwater absorption and scattering follow the body containing the camera, so a brown river keeps its colour below the surface. Outside resident body columns, sampled sea remains drawn, and wherever the camera is in no exact body (even inside those columns) the sampled underwater atmosphere still applies; an explicitly empty water set removes both.
 
 Play on the generated island in a window: she starts on a beach and can walk, swim and climb its slopes while the sun moves (`H` hastens the clock). Trees, shrubs and grass follow the biome and moisture masks, with cutout leaf cards, mesh detail levels and eight-view tree impostors. The first run generates the island into `~/.cache/oxel-demo/terrain`; later runs load it. A game gives the runner its world through `Client::terrain` ([docs/terrain.md](docs/terrain.md) has an example):
 

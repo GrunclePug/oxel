@@ -2347,6 +2347,7 @@ impl Renderer {
             if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
                 pass.set_bind_group(0, &self.world_group, &[]);
                 pass.set_pipeline(&self.water_pipeline);
+                let columns = crate::water::column_rects(bodies);
                 for (key, mask) in &tf.view {
                     if exact.is_some_and(|s| s.water.bodies.is_empty()) {
                         continue;
@@ -2358,7 +2359,8 @@ impl Renderer {
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     for q in 0_u8..4 {
-                        if mask & (1 << q) != 0 && !crate::water::replaces_patch(bodies, *key, q) {
+                        if mask & (1 << q) != 0 && !crate::water::replaces_patch(&columns, *key, q)
+                        {
                             pass.draw_indexed(
                                 t.patches[key].water_ranges[usize::from(q)].clone(),
                                 0,

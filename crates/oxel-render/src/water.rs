@@ -8,7 +8,12 @@ use crate::{Gpu, terrain::WaterVertex};
 
 // Exact bodies replace sampled patches in the 64 m columns they occupy.
 // Keep distant sampled water, including between disconnected resident bodies.
-pub(crate) fn replaces_patch(water: &Water, key: crate::terrain::NodeKey, quadrant: u8) -> bool {
+// `columns` comes from `column_rects`, computed once per frame.
+pub(crate) fn replaces_patch(
+    columns: &[(DVec2, DVec2)],
+    key: crate::terrain::NodeKey,
+    quadrant: u8,
+) -> bool {
     let [x, z] = key.origin();
     let half = key.size() / 2.0;
     let start = DVec2::new(
@@ -16,7 +21,28 @@ pub(crate) fn replaces_patch(water: &Water, key: crate::terrain::NodeKey, quadra
         z + f64::from(quadrant >> 1) * half,
     );
     let end = start + half;
-    let columns: Vec<_> = water
+    // A coarse quadrant may extend beyond the resident bodies. Suppress it
+    // only if every 64 m column it draws has exact replacement geometry.
+    let mut x = (start.x / 64.0).floor() * 64.0;
+    while x < end.x {
+        let mut z = (start.y / 64.0).floor() * 64.0;
+        while z < end.y {
+            if !columns
+                .iter()
+                .any(|(min, max)| x >= min.x && x < max.x && z >= min.y && z < max.y)
+            {
+                return false;
+            }
+            z += 64.0;
+        }
+        x += 64.0;
+    }
+    true
+}
+
+// Each body's bounds rounded out to 64 m columns, in body order.
+pub(crate) fn column_rects(water: &Water) -> Vec<(DVec2, DVec2)> {
+    water
         .bodies
         .iter()
         .map(|body| {
@@ -38,30 +64,13 @@ pub(crate) fn replaces_patch(water: &Water, key: crate::terrain::NodeKey, quadra
             let max = (max / 64.0).ceil() * 64.0;
             (min, max)
         })
-        .collect();
-    // A coarse quadrant may extend beyond the resident bodies. Suppress it
-    // only if every 64 m column it draws has exact replacement geometry.
-    let mut x = (start.x / 64.0).floor() * 64.0;
-    while x < end.x {
-        let mut z = (start.y / 64.0).floor() * 64.0;
-        while z < end.y {
-            if !columns
-                .iter()
-                .any(|(min, max)| x >= min.x && x < max.x && z >= min.y && z < max.y)
-            {
-                return false;
-            }
-            z += 64.0;
-        }
-        x += 64.0;
-    }
-    true
+        .collect()
 }
 
-// Matches WaterFrame in terrain.wgsl. Positions are relative to the eye;
+// Matches WaterFrame in terrain.wgsl and composite.wgsl. Positions are relative to the eye;
 // the eye restores world-aligned wave coordinates, time is simulation time.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct WaterFrame {
     eye_time: [f32; 4],
     submerged: [f32; 4],
@@ -226,36 +235,35 @@ impl WaterPass {
         depth: f32,
         look: oxel_core::water::WaterLook,
     ) -> WaterFrame {
-        let data = WaterFrame {
-            eye_time: [
-                eye.x.rem_euclid(32.0) as f32,
-                eye.y as f32,
-                eye.z.rem_euclid(32.0) as f32,
-                (tick / 60.0) as f32,
-            ],
-            submerged: [depth, 0.0, 0.0, 0.0],
-            absorption: [
-                look.absorption[0],
-                look.absorption[1],
-                look.absorption[2],
-                0.0,
-            ],
-            // Preserve the original underwater radiance exactly for default looks.
-            // Surface scattering has always been darker than underwater scattering.
-            scatter: if look.scatter == oxel_core::water::WaterLook::default().scatter {
-                [0.004, 0.035, 0.055, 0.0]
-            } else {
-                [
-                    look.scatter[0],
-                    look.scatter[1] * (0.035 / 0.018),
-                    look.scatter[2] * (0.055 / 0.028),
-                    0.0,
-                ]
-            },
-        };
+        let data = frame(eye, tick, depth, look);
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
         data
+    }
+}
+
+fn frame(eye: DVec3, tick: f64, depth: f32, look: oxel_core::water::WaterLook) -> WaterFrame {
+    WaterFrame {
+        eye_time: [
+            eye.x.rem_euclid(32.0) as f32,
+            eye.y as f32,
+            eye.z.rem_euclid(32.0) as f32,
+            (tick / 60.0) as f32,
+        ],
+        submerged: [depth, 0.0, 0.0, 0.0],
+        absorption: [
+            look.absorption[0],
+            look.absorption[1],
+            look.absorption[2],
+            0.0,
+        ],
+        // The default look keeps the original underwater radiance exactly;
+        // an authored scatter reaches the composite as written.
+        scatter: if look.scatter == oxel_core::water::WaterLook::default().scatter {
+            [0.004, 0.035, 0.055, 0.0]
+        } else {
+            [look.scatter[0], look.scatter[1], look.scatter[2], 0.0]
+        },
     }
 }
 
@@ -410,6 +418,22 @@ mod tests {
     }
 
     #[test]
+    fn underwater_scatter_reaches_composite_as_authored() {
+        use oxel_core::water::WaterLook;
+        let brown = WaterLook {
+            absorption: [0.12, 0.3, 0.6],
+            scatter: [0.06, 0.025, 0.008],
+            ..Default::default()
+        };
+        let f = frame(DVec3::ZERO, 0.0, 1.0, brown);
+        assert_eq!(f.scatter, [0.06, 0.025, 0.008, 0.0]);
+        assert_eq!(f.absorption, [0.12, 0.3, 0.6, 0.0]);
+        // Pinned from before this change: the default look keeps its radiance.
+        let f = frame(DVec3::ZERO, 0.0, 1.0, WaterLook::default());
+        assert_eq!(f.scatter, [0.004, 0.035, 0.055, 0.0]);
+    }
+
+    #[test]
     fn exact_water_only_replaces_occupied_columns() {
         let water = Water {
             bodies: vec![WaterBody::Pool(Pool {
@@ -428,12 +452,16 @@ mod tests {
             (8, 8, false),
         ] {
             assert_eq!(
-                replaces_patch(&water, crate::terrain::NodeKey { level: 0, ix, iz }, 0),
+                replaces_patch(
+                    &column_rects(&water),
+                    crate::terrain::NodeKey { level: 0, ix, iz },
+                    0
+                ),
                 expected
             );
         }
         assert!(!replaces_patch(
-            &Water::new(),
+            &column_rects(&Water::new()),
             crate::terrain::NodeKey {
                 level: 0,
                 ix: -1,
