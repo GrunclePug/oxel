@@ -6,6 +6,17 @@ use oxel_core::{
     quest::{Event, QuestManager, Status},
 };
 
+/// Puts queued gifts straight into the item counts, as a game with room for
+/// everything would.
+fn ledger(q: &mut QuestManager) {
+    let mut items = q.items.clone();
+    q.deliver(|i, n| {
+        *items.entry(i.to_owned()).or_default() += n;
+        0
+    });
+    q.items = items;
+}
+
 fn fixture() -> Story {
     Story {
         quests: [(
@@ -66,6 +77,7 @@ fn locked_branch_and_saved_cursor_continue_exactly() {
     assert!(d.select(&story, &mut q, 1).is_err());
     assert!(q.flags.is_empty());
     d.select(&story, &mut q, 0).unwrap();
+    ledger(&mut q);
     q.update(&story, &Event::Refresh).unwrap();
     assert_eq!(q.quests["gift"].counts, [1]);
     assert_eq!(q.journal, ["Find two tokens"]);
@@ -77,6 +89,7 @@ fn locked_branch_and_saved_cursor_continue_exactly() {
     assert_eq!(loaded_d.current(&story).unwrap().id, "hello");
     for (q, d) in [(&mut q, &mut d), (&mut loaded_q, &mut loaded_d)] {
         d.select(&story, q, 0).unwrap();
+        ledger(q);
         q.update(&story, &Event::Refresh).unwrap();
         assert_eq!(q.quests["gift"].status, Status::Completed);
         assert_eq!(q.quests["gift"].counts, [2]);
@@ -181,11 +194,17 @@ fn world_objectives_and_stage_transition() {
     assert_eq!(q.quests["gift"].counts, [0]);
     assert_eq!(q.quests["gift"].status, Status::Active);
     assert_eq!(q.journal, ["Find two tokens", "Return to the guide"]);
+    assert_eq!(q.gives, [("token".to_owned(), 1)]);
+    ledger(&mut q);
     assert_eq!(q.items["token"], 1);
     q.update(&story, &Event::Talk(7)).unwrap();
     assert_eq!(q.quests["gift"].status, Status::Completed);
-    assert!(q.enter(&story, "gift", "collect").is_err());
+    // Entering a completed quest changes nothing and is no error.
+    q.enter(&story, "gift", "collect").unwrap();
+    assert_eq!(q.quests["gift"].status, Status::Completed);
+    assert_eq!(q.quests["gift"].stage, "return");
     q.update(&story, &Event::Talk(7)).unwrap();
+    assert!(q.gives.is_empty());
     assert_eq!(q.items["token"], 1);
     assert_eq!(q.journal.len(), 2);
 }
@@ -200,10 +219,27 @@ fn demo_conversation_cannot_repeat_rewards() {
         },
     )
     .unwrap();
+    // Refusing fails the quest, and the gift can't be taken afterwards.
+    {
+        let mut q = QuestManager::default();
+        let mut d = DialogueRunner::default();
+        d.start(&story, "welcome").unwrap();
+        d.select(&story, &mut q, 1).unwrap();
+        assert_eq!(q.quests["welcome"].status, Status::Failed);
+        d.start(&story, "welcome").unwrap();
+        assert_eq!(
+            d.choices(&story, &q)
+                .iter()
+                .map(|(i, _)| *i)
+                .collect::<Vec<_>>(),
+            [2]
+        );
+    }
     let mut q = QuestManager::default();
     let mut d = DialogueRunner::default();
     d.start(&story, "welcome").unwrap();
     d.select(&story, &mut q, 0).unwrap();
+    ledger(&mut q);
     q.update(&story, &Event::Refresh).unwrap();
     d.select(&story, &mut q, 0).unwrap();
     d.start(&story, "welcome").unwrap();
@@ -212,10 +248,83 @@ fn demo_conversation_cannot_repeat_rewards() {
             .iter()
             .map(|(i, _)| *i)
             .collect::<Vec<_>>(),
-        [1]
+        [2]
     );
     assert!(d.select(&story, &mut q, 0).is_err());
+    assert!(d.select(&story, &mut q, 1).is_err());
+    ledger(&mut q);
     q.update(&story, &Event::Refresh).unwrap();
     assert_eq!(q.items["token"], 1);
     assert_eq!(q.journal, ["Collect the welcome token."]);
+}
+
+/// A quest failed by an effect stays failed: a later `SetQuestStage` from an
+/// ungated choice is a no-op instead of an error, nothing is repaid, and a save
+/// taken after the failure loads and replays to the same state.
+#[test]
+fn failed_quest_saves_and_ignores_later_stage_changes() {
+    let mut story = fixture();
+    let nodes = &mut story.dialogues.get_mut("guide").unwrap().nodes;
+    nodes[0].choices.push(Choice {
+        text: "Refuse".into(),
+        conditions: vec![],
+        effects: vec![Effect::FailQuest("gift".into())],
+        next: Some("hello".into()),
+    });
+    let catalog = Catalog {
+        items: ["token".into()].into(),
+        npcs: [7].into(),
+    };
+    story.validate(&catalog).unwrap();
+    let mut q = QuestManager::default();
+    let mut d = DialogueRunner::default();
+    d.start(&story, "guide").unwrap();
+    d.select(&story, &mut q, 0).unwrap();
+    ledger(&mut q);
+    d.select(&story, &mut q, 2).unwrap();
+    assert_eq!(q.quests["gift"].status, Status::Failed);
+    let mut save = GameState::default();
+    save.put("quests", &q).unwrap();
+    save.put("dialogue", &d).unwrap();
+    let mut loaded_q: QuestManager = save.get("quests").unwrap();
+    let mut loaded_d: DialogueRunner = save.get("dialogue").unwrap();
+    for (q, d) in [(&mut q, &mut d), (&mut loaded_q, &mut loaded_d)] {
+        // Choice 0 is ungated and sets the failed quest's stage again.
+        d.select(&story, q, 0).unwrap();
+        ledger(q);
+        q.update(&story, &Event::Refresh).unwrap();
+        assert_eq!(q.quests["gift"].status, Status::Failed);
+        assert_eq!(q.items["token"], 2);
+        assert!(!q.flags.contains_key("done"));
+        assert_eq!(q.journal, ["Find two tokens"]);
+        d.select(&story, q, 1).unwrap();
+    }
+    assert_eq!(
+        ron::to_string(&q).unwrap(),
+        ron::to_string(&loaded_q).unwrap()
+    );
+    assert!(ron::to_string(&q).unwrap().contains("Failed"));
+    let mut broken = story.clone();
+    broken.dialogues.get_mut("guide").unwrap().nodes[0].choices[2].effects =
+        vec![Effect::FailQuest("missing".into())];
+    assert!(
+        broken
+            .validate(&catalog)
+            .unwrap_err()
+            .contains("unknown quest missing")
+    );
+}
+
+/// A failed quest that was never started fails at its first stage.
+#[test]
+fn failing_an_unstarted_quest_records_it() {
+    let story = fixture();
+    let mut q = QuestManager::default();
+    q.effect(&story, &Effect::FailQuest("gift".into())).unwrap();
+    assert_eq!(q.quests["gift"].stage, "collect");
+    assert_eq!(q.quests["gift"].status, Status::Failed);
+    assert!(!q.allows(&Condition::QuestNotStarted("gift".into())));
+    q.enter(&story, "gift", "collect").unwrap();
+    assert_eq!(q.quests["gift"].status, Status::Failed);
+    assert!(q.journal.is_empty());
 }

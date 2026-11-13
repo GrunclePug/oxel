@@ -13,6 +13,10 @@ pub struct DialogueRunner {
 }
 impl DialogueRunner {
     /// Start a conversation. Unknown IDs leave the cursor unchanged.
+    ///
+    /// # Errors
+    ///
+    /// An unknown or empty dialogue.
     pub fn start(&mut self, story: &Story, id: &str) -> Result<(), String> {
         let first = story
             .dialogues
@@ -44,7 +48,13 @@ impl DialogueRunner {
             })
             .unwrap_or_default()
     }
-    /// Select an authored index, rechecking prerequisites. Invalid choices change nothing.
+    /// Select an authored index, rechecking prerequisites, and apply its
+    /// effects atomically. Invalid choices change nothing.
+    ///
+    /// # Errors
+    ///
+    /// An unknown choice, unmet prerequisites, or an effect naming an unknown
+    /// quest or stage.
     pub fn select(
         &mut self,
         story: &Story,

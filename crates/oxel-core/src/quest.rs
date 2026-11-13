@@ -3,14 +3,14 @@ use oxel_asset::story::{Condition, Effect, Objective, Story};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Quest lifecycle.
+/// Quest lifecycle. Completed and failed quests are terminal: nothing moves them again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     /// Objectives are being tracked.
     Active,
     /// The final stage completed.
     Completed,
-    /// The game marked the quest as failed.
+    /// A [`Effect::FailQuest`] failed the quest.
     Failed,
 }
 /// Saved progress of a quest.
@@ -30,14 +30,20 @@ pub struct QuestManager {
     pub quests: BTreeMap<String, Progress>,
     /// Persistent flags.
     pub flags: BTreeMap<String, bool>,
-    /// Story item ledger; games synchronize their inventory before evaluating.
+    /// Counts of story items the player holds, by name. The game writes them
+    /// from its inventory before evaluating conditions and objectives.
     pub items: BTreeMap<String, u32>,
+    /// Items given by effects and not yet in an inventory, in order. The game
+    /// drains them with [`QuestManager::deliver`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gives: Vec<(String, u32)>,
     /// Journal entries in occurrence order.
     pub journal: Vec<String>,
     /// Combat requests for the game to drain in order.
     pub combat: Vec<u64>,
 }
 /// Recorded world event, supplied by the game simulation.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// Player position.
     Position([f64; 3]),
@@ -61,7 +67,13 @@ impl QuestManager {
                 .is_some_and(|p| p.status == Status::Active && &p.stage == s),
         }
     }
-    /// Enter a stage, recording its journal entry. Unknown IDs and terminal quests return an error.
+    /// Enter a stage, recording its journal entry. Entering a completed or
+    /// failed quest changes nothing, so a late `SetQuestStage` can't revive
+    /// it or stop the game.
+    ///
+    /// # Errors
+    ///
+    /// An unknown quest or stage.
     pub fn enter(&mut self, story: &Story, quest: &str, stage: &str) -> Result<(), String> {
         let s = story
             .quests
@@ -73,7 +85,7 @@ impl QuestManager {
             .get(quest)
             .is_some_and(|p| p.status != Status::Active)
         {
-            return Err(format!("quest {quest} is terminal"));
+            return Ok(());
         }
         if self
             .quests
@@ -94,12 +106,14 @@ impl QuestManager {
         Ok(())
     }
     /// Apply a validated effect.
+    ///
+    /// # Errors
+    ///
+    /// An unknown quest or stage in the effect.
     pub fn effect(&mut self, story: &Story, effect: &Effect) -> Result<(), String> {
         match effect {
-            Effect::GiveItem(i, n) => {
-                let count = self.items.entry(i.clone()).or_default();
-                *count = count.saturating_add(*n);
-            }
+            Effect::GiveItem(i, n) => self.gives.push((i.clone(), *n)),
+            Effect::FailQuest(q) => self.fail(story, q)?,
             Effect::SetFlag(f, b) => {
                 self.flags.insert(f.clone(), *b);
             }
@@ -108,7 +122,46 @@ impl QuestManager {
         }
         Ok(())
     }
+    /// Fail a quest: an active one keeps its stage and counts, and one never
+    /// started fails at its first stage. A terminal quest stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// An unknown or empty quest.
+    pub fn fail(&mut self, story: &Story, quest: &str) -> Result<(), String> {
+        let first = story
+            .quests
+            .get(quest)
+            .and_then(|q| q.stages.first())
+            .ok_or_else(|| format!("unknown quest {quest}"))?;
+        let p = self.quests.entry(quest.into()).or_insert_with(|| Progress {
+            stage: first.id.clone(),
+            counts: vec![0; first.objectives.len()],
+            status: Status::Active,
+        });
+        if p.status == Status::Active {
+            p.status = Status::Failed;
+        }
+        Ok(())
+    }
+    /// Hand queued items to the game in order. `put` places a grant in the
+    /// receiving inventory and returns how many didn't fit; those stay queued,
+    /// in order, for the next call.
+    pub fn deliver(&mut self, mut put: impl FnMut(&str, u32) -> u32) {
+        let mut left = Vec::new();
+        for (item, n) in std::mem::take(&mut self.gives) {
+            let rest = put(&item, n);
+            if rest > 0 {
+                left.push((item, rest));
+            }
+        }
+        self.gives = left;
+    }
     /// Update objectives and complete satisfied stages. One event applies only to the stage active at its arrival.
+    ///
+    /// # Errors
+    ///
+    /// A saved stage or objective count that no longer matches the story.
     pub fn update(&mut self, story: &Story, event: &Event) -> Result<(), String> {
         let ids: Vec<_> = self.quests.keys().cloned().collect();
         for id in ids {

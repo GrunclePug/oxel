@@ -45,15 +45,15 @@ pub fn draw_ui(state: &UiState<'_>, ui: &mut UiContext, list: &mut UiDrawList) {
     if let Some(story_state) = state.world.query::<&crate::story::State>().iter().next() {
         let story = crate::assets::story();
         let mut lines = Vec::new();
-        if let Some(node) = story_state.dialogue.current(&story) {
+        if let Some(node) = story_state.dialogue.current(story) {
             lines.push(node.speaker.clone());
             lines.extend(node.lines.iter().cloned());
-            for (i, choice) in story_state.dialogue.choices(&story, &story_state.quests) {
-                lines.push(format!(
-                    "{}: {}",
-                    if i == 0 { "K" } else { "L" },
-                    choice.text
-                ));
+            // K and L pick the first and second available responses.
+            for (key, (_, choice)) in ["K", "L"]
+                .into_iter()
+                .zip(story_state.dialogue.choices(story, &story_state.quests))
+            {
+                lines.push(format!("{key}: {}", choice.text));
             }
         }
         lines.extend(story_state.quests.journal.iter().cloned());

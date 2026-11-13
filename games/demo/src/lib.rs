@@ -162,6 +162,7 @@ pub mod sound {
 #[cfg(feature = "client")]
 pub mod ui;
 
+mod item_names;
 mod story;
 use std::sync::LazyLock;
 
@@ -248,9 +249,9 @@ pub fn gait_anim(gait: Gait) -> AnimId {
 pub enum Act {
     /// Open the sample dialogue.
     Talk,
-    /// Select the first authored dialogue response.
+    /// Select the first available dialogue response.
     ChooseFirst,
-    /// Select the second authored dialogue response.
+    /// Select the second available dialogue response.
     ChooseSecond,
     /// Walk forward.
     Forward,
@@ -974,7 +975,7 @@ impl Game for Demo {
         input: &InputFrame<Self::Action>,
     ) -> anyhow::Result<()> {
         self.sounds.clear();
-        story::tick(sim, self.player, input)?;
+        story::tick(sim, self.player, input, &mut self.outfit.pack)?;
         if input.pressed(Act::Visit) {
             self.visit(sim, chunks)?;
         }
@@ -1679,6 +1680,43 @@ mod tests {
             press(r, Act::ChooseFirst);
         }
         assert_eq!(runner.dump().unwrap(), loaded.dump().unwrap());
+    }
+
+    /// The story dump after accepting the gift, recorded before the story
+    /// was parsed once and items went into the pack: neither changes it.
+    #[test]
+    fn accepting_the_gift_dumps_as_before_and_fills_the_pack() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        press(&mut runner, Act::Talk);
+        press(&mut runner, Act::ChooseFirst);
+        press(&mut runner, Act::ChooseFirst);
+        let dump = runner.dump().unwrap();
+        assert!(dump.contains(r#""Story": (quests: (quests: {"welcome": (stage: "gift", counts: [1], status: Completed)}, flags: {"welcomed": true}, items: {"token": 1}, journal: ["Collect the welcome token."], combat: []), dialogue: (dialogue: None, node: None)),"#), "{dump}");
+        assert_eq!(runner.game.outfit().pack.count(outfit::TOKEN), 1);
+    }
+
+    /// L refuses the gift and fails the quest; a save taken after it loads
+    /// and replays to identical dumps.
+    #[test]
+    fn refusing_fails_the_quest_and_resumes_exactly() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        press(&mut runner, Act::Talk);
+        press(&mut runner, Act::ChooseSecond);
+        let dump = runner.dump().unwrap();
+        assert!(
+            dump.contains(r#"{"welcome": (stage: "gift", counts: [0], status: Failed)}"#),
+            "{dump}"
+        );
+        let saved = runner.save().expect("save");
+        let mut loaded = SimRunner::<Demo>::load(&saved).expect("load");
+        for r in [&mut runner, &mut loaded] {
+            press(r, Act::Talk);
+            // Only Leave is left: K takes it, and nothing is given.
+            press(r, Act::ChooseFirst);
+            assert_eq!(r.game.outfit().pack.count(outfit::TOKEN), 0);
+        }
+        assert_eq!(runner.dump().unwrap(), loaded.dump().unwrap());
+        assert!(runner.dump().unwrap().contains("Failed"));
     }
 
     #[test]

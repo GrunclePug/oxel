@@ -81,7 +81,7 @@ oxel-demo play --record session.input.ron
 | `G` | Go to the village and its cottage, or back to the gallery |
 | `N` | Start the village combat encounter: a melee opponent and an archer |
 | `J` | Open the sample guide dialogue |
-| `K` / `L` | Select the first / second authored dialogue response |
+| `K` / `L` | Select the first / second available dialogue response |
 | `E` | Open or close the door within reach |
 | Left button or `F` | Swing her free arm |
 | Hold `B`, then release | Draw and fire the test bow; first use places a target dummy in the gallery |
@@ -261,7 +261,7 @@ cargo test --release -p oxel-nav -- --ignored --nocapture evidence
 
 ## Quests and dialogue
 
-`J` opens the sample guide conversation. `K` accepts a welcome token and completes the sample quest; `L` declines. Dialogue and journal text appear at the bottom of the screen. RON assets live in `games/demo/assets/quest` and `dialogue`, with item names and NPC keys declared in `story-catalog.ron`. The token uses a story item ledger; games synchronize this ledger with their inventory before evaluating conditions. Story state, including the current dialogue node, is saved and dumped after the first conversation. Recorded inputs use `Talk`, `ChooseFirst` and `ChooseSecond`.
+`J` opens the sample guide conversation. `K` accepts a welcome token, which goes into her pack and completes the sample quest; `L` refuses it and fails the quest. Dialogue and journal text appear at the bottom of the screen. RON assets live in `games/demo/assets/quest` and `dialogue`, with NPC keys declared in `story-catalog.ron`; the story's item names come from the demo's item table (`games/demo/src/item_names.rs`), so naming an item the table lacks fails the build, and so does an unreachable node or a cycle without an exit, at that node's line and column. A given item waits in the quest manager until the pack has room. Story state, including the current dialogue node, is saved and dumped after the first conversation. Recorded inputs use `Talk`, `ChooseFirst` and `ChooseSecond`.
 
 ## Development
 
