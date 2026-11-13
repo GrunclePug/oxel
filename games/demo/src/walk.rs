@@ -453,6 +453,7 @@ pub fn snapshot(assets: &AssetSet, world: &World, shot: &Shot) -> Snapshot {
         camera,
         instances,
         environment: Environment {
+            weather: Default::default(),
             ambient: meadow.ambient,
             fog: None,
             sky: Some(Sky::at(shot.hour, sky)),

@@ -3,6 +3,7 @@ Dump(
     seed: 0,
     rng: (seed: 0, stream: 0, state: 6364136223846793006, inc: 1),
     resources: {
+        "weather": (conditions: (kind: Clear, rain: 0.0, snow: 0.0, ash: 0.0, cloud: 0.1, fog_density: 1.0, wind: (-1.0783178341133963, 0.0, -0.49271375184162913)), from: (kind: Clear, rain: 0.0, snow: 0.0, ash: 0.0, cloud: 0.1, fog_density: 1.0, wind: (0.0, 0.0, 0.0)), target: (kind: Clear, rain: 0.0, snow: 0.0, ash: 0.0, cloud: 0.1, fog_density: 1.0, wind: (-1.0783178341133963, 0.0, -0.49271375184162913)), rng: (seed: 0, stream: 6158251800055377831, state: 11906196516060903080, inc: 12316503600110755663), remaining: 5340, blend_tick: 300),
     },
     entities: [
         (key: 1, components: {

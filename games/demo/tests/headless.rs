@@ -97,8 +97,14 @@ fn tour_matches_goldens() {
     // based one, and never re-blessed: rendering must not feed back.
     let pinned = manifest().join(format!("tests/pinned/tour-{TICKS}-palette.ron"));
     let pinned = std::fs::read_to_string(&pinned).expect("pinned dump");
+    // The historical renderer predates the automatic weather resource. Keep
+    // every historical value pinned; the current golden below pins weather too.
+    let legacy_dump: String = dump_a
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("        \"weather\": "))
+        .collect();
     assert!(
-        dump_a == pinned,
+        legacy_dump == pinned,
         "the dump differs from the one the palette renderer made"
     );
     for t in shots {

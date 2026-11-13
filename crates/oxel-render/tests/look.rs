@@ -81,6 +81,7 @@ fn scene() -> (AssetSet, Vec<MaterialMaps>, Snapshot) {
                 start: 2.0,
                 end: 12.0,
             }),
+            weather: Default::default(),
             sky: None,
         },
         ..Default::default()
