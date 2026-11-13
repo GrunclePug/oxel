@@ -79,6 +79,7 @@ oxel-demo play --record session.input.ron
 | `T` | Travel between the gallery and the yard outdoors |
 | `H` (held) | Hasten the yard's clock, half a game hour a second |
 | `G` | Go to the village and its cottage, or back to the gallery |
+| `N` | Start the village combat encounter: a melee opponent and an archer |
 | `J` | Open the sample guide dialogue |
 | `K` / `L` | Select the first / second authored dialogue response |
 | `E` | Open or close the door within reach |
@@ -100,6 +101,8 @@ oxel-demo headless --script session.input.ron --dumps 600 --out out/session
 For the headless run, `--dumps` takes the tick count from the recording's `ticks` field; `play --dump FILE` writes the state that dump should match.
 
 In the village (`G`), two residents walk to work in the halls east of the cottage. Their routine is `games/demo/data/daily.ron`: travel at 06:00, work at 08:00, wander at 17:00 and sleep at 21:00. The village clock starts at 15:30 on the first visit and advances one day per 24 minutes while you are there. Approach a resident from the front to make her stop and face you; move away to let her resume.
+
+Press `N` in the village to spawn two hostile characters. They notice you by sight and movement noise, pursue using the shared navmesh follower, attack with melee swings or arrows, retreat when hurt and return home after losing you. Swing within reach to fight back, or run away. Their RON tuning lives in `games/demo/data/melee.ron` and `archer.ron`; perception, memory, routes and cooldowns survive saves. Recorded inputs use `Hostiles`.
 
 Play an input script offscreen, saving screenshots and state dumps:
 
