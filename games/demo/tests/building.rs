@@ -417,18 +417,55 @@ fn joined_navigation_has_continuous_roof_and_clear_trim_route() {
             assert!(nav.path(start, point, &filter).unwrap().corridor.complete);
         }
     }
-    for iz in -17..=-3 {
-        let point = p(-2.6, f64::from(iz) * 0.2);
-        let (_, near) = nav
-            .nearest(point, DVec3::new(0.15, 0.2, 0.15), &filter)
-            .expect("trim blocks outside route");
-        assert!(near.distance(point) < 0.16, "trim narrows route: {near:?}");
+    assert_eq!(trim_narrowing(&nav), None, "trim narrows route");
+    // The check can fail: the same building with solid trim narrows it.
+    let mut solid = building.clone();
+    let trim = solid
+        .collision
+        .iter_mut()
+        .rfind(|c| **c == oxel_asset::building::Collision::None)
+        .expect("joined building has visual-only trim");
+    *trim = oxel_asset::building::Collision::Model;
+    let mut geometry = Geometry::new();
+    geometry.add_building(&solid, &assets, pose());
+    geometry.add_triangle(
+        p(-5.0, -5.0),
+        p(-5.0, 2.0),
+        p(5.0, 2.0),
+        oxel_nav::Area::WALK,
+    );
+    geometry.add_triangle(
+        p(-5.0, -5.0),
+        p(5.0, 2.0),
+        p(5.0, -5.0),
+        oxel_nav::Area::WALK,
+    );
+    let mut solid_nav = NavMesh::new(&cfg);
+    for coord in geometry.tiles(&cfg) {
+        solid_nav.add_tile(build_tile(&geometry.tile_input(coord, &cfg), &cfg).unwrap());
     }
+    assert!(
+        trim_narrowing(&solid_nav).is_some(),
+        "solid trim went unnoticed"
+    );
     let path = nav.path(p(-2.6, -3.5), p(-2.6, -0.5), &filter).unwrap();
     assert!(path.corridor.complete);
     for waypoint in path.waypoints {
         assert!((waypoint.pos.y - pose().origin.y).abs() < 0.2);
     }
+}
+
+/// The first sample along the outside trim route, where the trim overhangs
+/// at x = -2.55, that has no walkable surface within 0.16 m.
+fn trim_narrowing(nav: &oxel_nav::NavMesh) -> Option<DVec3> {
+    let filter = oxel_nav::Filter::walking();
+    (-17..=-3).find_map(|iz| {
+        let point = pose().origin + DVec3::new(-2.55, 0.0, f64::from(iz) * 0.2);
+        match nav.nearest(point, DVec3::new(0.15, 0.2, 0.15), &filter) {
+            Some((_, near)) if near.distance(point) < 0.16 => None,
+            _ => Some(point),
+        }
+    })
 }
 
 #[test]
@@ -475,4 +512,87 @@ fn joined_building_matches_goldens() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn village_placement_respects_collision_choices() {
+    use oxel_asset::building::Collision;
+    let assets = assets::asset_set();
+    let building = &assets.buildings[assets::building::JOINED.0 as usize];
+    let mut sim = oxel_core::Sim::new(0);
+    let mut physics = oxel_physics::Physics::new();
+    oxel_demo::village::place_building(&mut sim, &mut physics, building, pose()).unwrap();
+    // Every part, whatever its collision, is still spawned for rendering.
+    assert_eq!(
+        sim.world.query::<&oxel_demo::Prop>().iter().count(),
+        building.instances.len()
+    );
+    // What the parts' own model colliders would have made solid.
+    let mut by_model = oxel_physics::Physics::new();
+    for instance in &building.instances {
+        let (pos, rot) = pose().instance(instance);
+        by_model
+            .add_colliders(
+                &assets.models[instance.model.0 as usize].colliders,
+                pos,
+                rot,
+                1.0,
+            )
+            .unwrap();
+    }
+    let mut seen = [false; 2];
+    for (instance, collision) in building.instances.iter().zip(&building.collision) {
+        let (pos, rot) = pose().instance(instance);
+        // Points just inside each of the part's model colliders.
+        let inner: Vec<DVec3> = assets.models[instance.model.0 as usize]
+            .colliders
+            .iter()
+            .flat_map(|c| match c {
+                oxel_asset::Collider::Box { center, rot, half } => (0..8)
+                    .map(|i| {
+                        let corner = DVec3::new(
+                            if i & 1 == 0 { -0.9 } else { 0.9 },
+                            if i & 2 == 0 { -0.9 } else { 0.9 },
+                            if i & 4 == 0 { -0.9 } else { 0.9 },
+                        );
+                        center.as_dvec3() + rot.as_dquat() * (corner * half.as_dvec3())
+                    })
+                    .collect::<Vec<_>>(),
+                oxel_asset::Collider::Hull { points } => {
+                    let points: Vec<DVec3> = points.iter().map(|p| p.as_dvec3()).collect();
+                    let mid = points.iter().sum::<DVec3>() / points.len() as f64;
+                    points.iter().map(|p| mid.lerp(*p, 0.9)).collect()
+                }
+            })
+            .map(|p| pos + rot * p)
+            .collect();
+        match collision {
+            Collision::None => {
+                // Somewhere the part's model is solid and nothing else is.
+                assert!(
+                    inner.iter().any(|at| by_model.overlaps_sphere(*at, 0.01)
+                        && !physics.overlaps_sphere(*at, 0.01)),
+                    "None part collides"
+                );
+                seen[0] = true;
+            }
+            Collision::Box(bounds) => {
+                let inside = DVec3::from_array(bounds[0]).midpoint(DVec3::from_array(bounds[1]));
+                assert!(physics.overlaps_sphere(pos + rot * inside, 0.01));
+                // Just outside the box, but inside the wider model cap.
+                let outside = pose().origin + DVec3::new(0.46, 5.7, -3.0);
+                assert!(
+                    by_model.overlaps_sphere(outside, 0.01),
+                    "cap model is wider"
+                );
+                assert!(
+                    !physics.overlaps_sphere(outside, 0.01),
+                    "Box part uses its model"
+                );
+                seen[1] = true;
+            }
+            Collision::Model => {}
+        }
+    }
+    assert_eq!(seen, [true, true]);
 }

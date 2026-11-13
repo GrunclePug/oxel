@@ -439,8 +439,13 @@ impl Report<'_> {
     }
 
     fn connection(&mut self, file: &str, index: usize, message: impl Into<String>) {
+        self.entry(file, "connections:", index, message);
+    }
+
+    /// Records an error at the `index`-th parenthesised entry of the list after `key`.
+    fn entry(&mut self, file: &str, key: &str, index: usize, message: impl Into<String>) {
         let text = self.text(file);
-        let start = find_all(text, "connections:").first().copied().unwrap_or(0);
+        let start = find_all(text, key).first().copied().unwrap_or(0);
         let mut delimiters: Vec<_> = ["(", ")", "]"]
             .into_iter()
             .flat_map(|token| {
@@ -760,7 +765,7 @@ impl Library {
                         match site {
                             ErrorSite::Placement(index) => r.nth(file, "piece:", index, message),
                             ErrorSite::Connection(index) => r.connection(file, index, message),
-                            ErrorSite::Join => r.at(file, "joins:", message),
+                            ErrorSite::Join(index) => r.entry(file, "joins:", index, message),
                             ErrorSite::Room(name) => r.at(file, &format!("{name:?}:"), message),
                             ErrorSite::Opening(name) => r.opening(file, &name, message),
                             ErrorSite::Kit => r.at(file, "kit:", message),

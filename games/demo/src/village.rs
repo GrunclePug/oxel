@@ -76,6 +76,35 @@ pub fn spawn(sim: &mut Sim, physics: &mut Physics) -> EntityKey {
     key
 }
 
+/// Adds a modular building's colliders by each part's collision choice
+/// and spawns its parts as props, all at `pose`.
+///
+/// # Errors
+/// If a part's collider can't be added.
+pub fn place_building(
+    sim: &mut Sim,
+    physics: &mut Physics,
+    building: &oxel_asset::building::BuildingData,
+    pose: oxel_asset::building::BuildingPose,
+) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    physics
+        .add_building(building, &crate::ASSETS, pose)
+        .with_context(|| format!("{}: collider", building.name))?;
+    for instance in &building.instances {
+        let (pos, rot) = pose.instance(instance);
+        let asset = &crate::ASSETS.models[instance.model.0 as usize];
+        sim.spawn((crate::Prop {
+            model: instance.model,
+            name: &asset.name,
+            pos,
+            rot,
+            scale: 1.0,
+        },));
+    }
+    Ok(())
+}
+
 /// Two independently authored modular halls on the flat village green.
 /// The same platform transform is used for props and collision.
 fn spawn_halls(sim: &mut Sim, physics: &mut Physics) {
@@ -103,11 +132,8 @@ fn spawn_halls(sim: &mut Sim, physics: &mut Physics) {
             .platform_frame(x, z)
             .expect("hall origin is inside the green");
         let pose = oxel_asset::building::BuildingPose::on_platform(origin, tilt, 0);
-        for instance in &building.instances {
-            let (pos, rot) = pose.instance(instance);
-            crate::place(sim, physics, instance.model, pos, rot, 1.0)
-                .expect("hall models were validated at build time");
-        }
+        place_building(sim, physics, building, pose)
+            .expect("hall models were validated at build time");
         for (name, bounds) in &building.rooms {
             let [min, max] = pose.bounds(*bounds);
             let doorways = building
