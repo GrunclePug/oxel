@@ -22,6 +22,8 @@ A point light's cached shadow face is redrawn whenever the set of geometry range
 - **R3-F2, floor sheet caption (`crates/oxel-tool/src/look.rs:321`, `docs/look.md:294`).** The displaced chamber rebuilds floor displacement straight from the height map, bypassing tiles' `displace: 0`, so its floor has 3 cm displacement while the caption says it keeps base geometry. Honour the tile material's displacement setting, or describe the chamber's exception accurately; say which in the Handoff.
 - **Merge question, the shadow triangle total.** WP-0024's Handoff recorded 86,983,147 shadow triangles in all over the tour (maxima 29,960 visible, 175,148 shadow); after the merge with master the displacement test reports 86,850,311, with both maxima unchanged. That is 132,836 fewer (0.153%). The merge reviewer ruled out the new per-instance counting (this tour has no streamed foliage and its casters are single-instance) and found no lost or duplicated draw, but nothing explains it. Find the first tick where the per-tick totals differ between WP-0024's parent tree (`d8d0151`) and the merge, and name the change on master that causes it (for example LOD selection, culling or cascade changes in master's 94 commits); if it is a lost draw, fix it.
 
+- **From the review of WP-0024's base-shape navigation fix (bd8bd5d), both non-blocking.** (a) `crates/oxel-asset/src/library.rs` (around 1700): `build_base` rebuilds and triangulates every model at load, then discards the result for models whose level 0 isn't displaced; reuse the first build's displacement flag so only displaced models pay for it. (b) `games/demo/tests/headless.rs:57`: the hostile and ranged dump checks compare a run against its own save continuation, so after re-blessing their goldens they can't show the hostiles still move exactly as on master. Pin the hostiles' positions at a few ticks, like the residents' `recorded_resident_positions`.
+
 ## Deliverables
 - Face signatures that include retained ranges, with a test; the floor sheet and its caption consistent; a written account of the triangle-total change (and a fix if it reveals a lost draw).
 
@@ -33,8 +35,9 @@ A point light's cached shadow face is redrawn whenever the set of geometry range
 ## Acceptance criteria
 1. A test grows a point light's radius so a second range of a caster comes into reach while the first stays; the face is redrawn and the new range's shadow appears (fails before the fix).
 2. The displaced floor contact sheet and `docs/look.md` agree, and the regenerated software sheets byte-match the committed evidence where nothing was meant to change.
-3. The Handoff names the first differing tick and the cause of the 132,836-triangle difference, with numbers; any lost draw is fixed and tested.
-4. Tour goldens and dumps are unchanged unless the fix changes them, each change named. `make lint` and `make test` pass.
+3. `build_base` runs only for models with a displaced level 0, and the hostile encounter's positions are pinned at a few ticks (tests).
+4. The Handoff names the first differing tick and the cause of the 132,836-triangle difference, with numbers; any lost draw is fixed and tested.
+5. Tour goldens and dumps are unchanged unless the fix changes them, each change named. `make lint` and `make test` pass.
 
 ## Verify
 ```
