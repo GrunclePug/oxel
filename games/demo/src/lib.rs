@@ -247,7 +247,8 @@ pub fn gait_anim(gait: Gait) -> AnimId {
 /// Player input actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Act {
-    /// Open the sample dialogue.
+    /// Open the sample dialogue; while it is open, pick the third available
+    /// response, or close it when there is none.
     Talk,
     /// Select the first available dialogue response.
     ChooseFirst,

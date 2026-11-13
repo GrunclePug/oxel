@@ -75,9 +75,10 @@ fn sync(quests: &mut QuestManager, pack: &mut Inventory<()>) {
         .collect();
 }
 
-/// One tick of the story: Talk opens the guide's dialogue, K and L pick the
-/// first and second available responses (J picks the third while open), given items go into `pack`, and the
-/// quests update.
+/// One tick of the story: Talk (J) opens the guide's dialogue, K and L pick
+/// the first and second available responses, and J while it is open picks
+/// the third or, when there is none, closes the conversation, so it can
+/// always be left. Given items go into `pack`, and the quests update.
 pub fn tick(
     sim: &mut Sim,
     player: oxel_core::EntityKey,
@@ -120,6 +121,8 @@ pub fn tick(
                 .dialogue
                 .select(story, &mut state.quests, index)
                 .map_err(anyhow::Error::msg)?;
+        } else if action == crate::Act::Talk {
+            state.dialogue = DialogueRunner::default();
         }
     }
     sync(&mut state.quests, pack);
@@ -152,6 +155,28 @@ mod tests {
         let state = query.iter().next().unwrap();
         assert!(state.dialogue.current(crate::assets::story()).is_none());
         assert!(state.quests.quests.is_empty());
+    }
+
+    /// J closes a conversation whose node has no third response, here the
+    /// farewell after accepting the gift.
+    #[test]
+    fn talk_closes_a_node_without_a_third_response() {
+        use oxel_core::{Action, SimRunner};
+        let mut runner = SimRunner::<crate::Demo>::new(17).unwrap();
+        for action in [
+            Some(crate::Act::Talk),
+            None,
+            Some(crate::Act::ChooseFirst),
+            None,
+            Some(crate::Act::Talk),
+        ] {
+            let frame = InputFrame::new(0, action.map_or(0, |a| 1 << a.index()), [0, 0]);
+            runner.step(&frame).unwrap();
+        }
+        let mut query = runner.sim.world.query::<&State>();
+        let state = query.iter().next().unwrap();
+        assert!(state.dialogue.current(crate::assets::story()).is_none());
+        assert_eq!(state.quests.quests["welcome"].status, Status::Completed);
     }
 
     fn accept(pack: &mut Inventory<()>) -> State {
