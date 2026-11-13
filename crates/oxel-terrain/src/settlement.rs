@@ -53,6 +53,24 @@ pub struct Site {
 }
 
 impl Site {
+    /// Returns the origin and up-alignment rotation on the fitted platform
+    /// plane. Returns `None` outside the footprint.
+    pub fn platform_frame(
+        &self,
+        x: f64,
+        z: f64,
+    ) -> Option<(oxel_core::glam::DVec3, oxel_core::glam::DQuat)> {
+        use oxel_core::glam::{DQuat, DVec3};
+        if !self.contains(x, z) {
+            return None;
+        }
+        let normal =
+            DVec3::new(-self.platform_gradient.0, 1.0, -self.platform_gradient.1).normalize();
+        Some((
+            DVec3::new(x, self.platform_height_at(x, z), z),
+            DQuat::from_rotation_arc(DVec3::Y, normal),
+        ))
+    }
     /// Platform height at `(x, z)`.
     pub fn platform_height_at(&self, x: f64, z: f64) -> f64 {
         self.platform_height

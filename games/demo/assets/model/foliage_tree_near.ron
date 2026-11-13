@@ -1,0 +1,15 @@
+Model(parts: [
+(name: "trunk", shape: Cylinder(radius: 0.22, height: 5.5, sides: 8), material: {"*": "foliage_bark"}, at: (pos: (0, 0, 0), rot: (0, 0, 0))),
+(name: "c0_0", shape: Card(size: (3.4, 3.4)), material: {"*": "foliage_leaf"}, at: (pos: (-1.3, 3.3999999999999995, 0), rot: (0, 0, 0))),
+(name: "c0_60", shape: Card(size: (3.4, 3.4)), material: {"*": "foliage_leaf"}, at: (pos: (-1.3, 3.3999999999999995, 0), rot: (60, 0, 0))),
+(name: "c0_120", shape: Card(size: (3.4, 3.4)), material: {"*": "foliage_leaf"}, at: (pos: (-1.3, 3.3999999999999995, 0), rot: (120, 0, 0))),
+(name: "c1_0", shape: Card(size: (3.6, 3.6)), material: {"*": "foliage_leaf"}, at: (pos: (1.2, 3.7, 0.3), rot: (0, 0, 0))),
+(name: "c1_60", shape: Card(size: (3.6, 3.6)), material: {"*": "foliage_leaf"}, at: (pos: (1.2, 3.7, 0.3), rot: (60, 0, 0))),
+(name: "c1_120", shape: Card(size: (3.6, 3.6)), material: {"*": "foliage_leaf"}, at: (pos: (1.2, 3.7, 0.3), rot: (120, 0, 0))),
+(name: "c2_0", shape: Card(size: (3.4, 3.4)), material: {"*": "foliage_leaf"}, at: (pos: (-0.3, 4.6, -0.5), rot: (0, 0, 0))),
+(name: "c2_60", shape: Card(size: (3.4, 3.4)), material: {"*": "foliage_leaf"}, at: (pos: (-0.3, 4.6, -0.5), rot: (60, 0, 0))),
+(name: "c2_120", shape: Card(size: (3.4, 3.4)), material: {"*": "foliage_leaf"}, at: (pos: (-0.3, 4.6, -0.5), rot: (120, 0, 0))),
+(name: "branch0", shape: Cylinder(radius: 0.08, height: 2.0, sides: 5), material: {"*": "foliage_bark"}, at: (pos: (-0.52, 3.7, 0), rot: (0, 0, 0))),
+(name: "branch1", shape: Cylinder(radius: 0.08, height: 2.0, sides: 5), material: {"*": "foliage_bark"}, at: (pos: (0.48, 3.7, 0.3), rot: (0, 0, 0))),
+(name: "branch2", shape: Cylinder(radius: 0.08, height: 2.0, sides: 5), material: {"*": "foliage_bark"}, at: (pos: (-0.12, 3.7, -0.5), rot: (0, 0, 0)))
+])

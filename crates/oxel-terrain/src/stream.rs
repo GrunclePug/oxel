@@ -28,6 +28,8 @@ pub const COLLISION_RADIUS: i32 = 1;
 /// A loaded terrain chunk: its samples, water, sites, roads and bridges over it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerrainChunk {
+    /// Deterministic foliage rooted in this column.
+    pub foliage: Vec<crate::foliage::Plant>,
     /// The samples: heights for the collider, normals, surface masks and road masks.
     pub chunk: Chunk,
     /// Sea and lake water over the chunk: flat pools over rectangles of
@@ -61,6 +63,7 @@ impl TerrainChunk {
         let roads = world.road_pieces_in(x0, z0, x1, z1);
         let bridges = world.bridges_in(x0, z0, x1, z1);
         Self {
+            foliage: world.foliage(cx, cz),
             chunk,
             pools,
             rivers,

@@ -4,6 +4,7 @@
 //! or for presentation, and reads frames back for screenshots and tests.
 
 pub mod crawl;
+pub mod foliage;
 pub mod frame;
 pub mod gpu;
 pub mod image;
@@ -17,6 +18,7 @@ pub mod sun;
 pub mod terrain;
 mod timer;
 pub mod ui;
+mod water;
 
 use std::path::Path;
 

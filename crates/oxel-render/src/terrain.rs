@@ -80,6 +80,11 @@ pub struct TerrainSamples {
 
 /// Terrain as the renderer sees it: samples on demand.
 pub trait TerrainField: Send + Sync {
+    /// Plants rooted in a half-open 64 metre chunk column. Empty by default.
+    /// This must depend only on the column coordinate and the field.
+    fn foliage(&self, _cx: i32, _cz: i32) -> Vec<crate::foliage::Plant> {
+        Vec::new()
+    }
     /// The world's extent over x and z: (min, max).
     fn bounds(&self) -> ([f64; 2], [f64; 2]);
     /// The sea's height, if the world has a sea: it reaches the horizon.
@@ -341,11 +346,16 @@ pub(crate) struct WaterVertex {
     pub pos: [f32; 3],
     /// Water depth over the ground there (m).
     pub depth: f32,
+    /// Horizontal current in metres per second.
+    pub flow: [f32; 2],
+    pub scatter: [f32; 3],
+    pub absorption: [f32; 3],
+    pub foam: [f32; 2],
 }
 
 /// `WaterVertex`'s attributes.
-pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32];
+pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2,
+        3 => Float32x3, 4 => Float32x3, 5 => Float32x2];
 
 /// A patch's meshes, built on the CPU.
 pub(crate) struct PatchMesh {
@@ -355,6 +365,7 @@ pub(crate) struct PatchMesh {
     pub max_h: f32,
     pub water: Vec<WaterVertex>,
     pub water_indices: Vec<u32>,
+    pub water_ranges: [std::ops::Range<u32>; 4],
 }
 
 fn snorm(v: f32) -> i16 {
@@ -510,35 +521,49 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
 
     let mut water = Vec::new();
     let mut water_indices = Vec::new();
-    for j in 0..QUADS {
-        for i in 0..QUADS {
-            let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
-            let levels = corners.map(|(ci, cj)| fine.water[cj * SIDE + ci]);
-            let wet: Vec<f32> = levels.iter().copied().filter(|l| !l.is_nan()).collect();
-            if wet.is_empty() {
-                continue;
+    let water_ranges = std::array::from_fn(|q| {
+        let start = u32::try_from(water_indices.len()).expect("patch indices fit u32");
+        let x = (q & 1) * (QUADS / 2);
+        let z = (q >> 1) * (QUADS / 2);
+        for j in z..z + QUADS / 2 {
+            for i in x..x + QUADS / 2 {
+                let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                let levels = corners.map(|(ci, cj)| fine.water[cj * SIDE + ci]);
+                let wet: Vec<f32> = levels.iter().copied().filter(|l| !l.is_nan()).collect();
+                if wet.is_empty() {
+                    continue;
+                }
+                let mean = wet.iter().sum::<f32>() / wet.len() as f32;
+                let base = u32::try_from(water.len()).expect("a patch's water fits in u32");
+                for ((ci, cj), level) in corners.into_iter().zip(levels) {
+                    let level = if level.is_nan() { mean } else { level };
+                    water.push(WaterVertex {
+                        pos: [(ci as f64 * s) as f32, level, (cj as f64 * s) as f32],
+                        depth: (level - fine.heights[cj * SIDE + ci]).max(0.0),
+                        flow: [0.0; 2],
+                        scatter: oxel_core::water::WaterLook::default().scatter,
+                        absorption: oxel_core::water::WaterLook::default().absorption,
+                        foam: [
+                            oxel_core::water::WaterLook::default().foam_depth,
+                            oxel_core::water::WaterLook::default().foam_strength,
+                        ],
+                    });
+                    max_h = max_h.max(level);
+                }
+                // Corners a, b, c, d = (i,j), (i+1,j), (i+1,j+1), (i,j+1):
+                // the (0,0)-(1,1) diagonal, wound counter-clockwise from above.
+                water_indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
             }
-            let mean = wet.iter().sum::<f32>() / wet.len() as f32;
-            let base = u32::try_from(water.len()).expect("a patch's water fits in u32");
-            for ((ci, cj), level) in corners.into_iter().zip(levels) {
-                let level = if level.is_nan() { mean } else { level };
-                water.push(WaterVertex {
-                    pos: [(ci as f64 * s) as f32, level, (cj as f64 * s) as f32],
-                    depth: (level - fine.heights[cj * SIDE + ci]).max(0.0),
-                });
-                max_h = max_h.max(level);
-            }
-            // Corners a, b, c, d = (i,j), (i+1,j), (i+1,j+1), (i,j+1):
-            // the (0,0)-(1,1) diagonal, wound counter-clockwise from above.
-            water_indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
         }
-    }
+        start..u32::try_from(water_indices.len()).expect("patch indices fit u32")
+    });
     PatchMesh {
         vertices,
         min_h,
         max_h,
         water,
         water_indices,
+        water_ranges,
     }
 }
 
@@ -596,6 +621,13 @@ fn apron(inner: ([f64; 2], [f64; 2]), level: f64) -> (Vec<WaterVertex>, Vec<u32>
     let v = |x: f64, z: f64| WaterVertex {
         pos: [x as f32, level as f32, z as f32],
         depth: APRON_DEPTH,
+        flow: [0.0; 2],
+        scatter: oxel_core::water::WaterLook::default().scatter,
+        absorption: oxel_core::water::WaterLook::default().absorption,
+        foam: [
+            oxel_core::water::WaterLook::default().foam_depth,
+            oxel_core::water::WaterLook::default().foam_strength,
+        ],
     };
     let (a, b) = (-APRON, APRON);
     let vertices = vec![
@@ -620,7 +652,10 @@ fn apron(inner: ([f64; 2], [f64; 2]), level: f64) -> (Vec<WaterVertex>, Vec<u32>
 
 /// A patch on the GPU.
 pub(crate) struct GpuPatch {
+    pub water_ranges: [std::ops::Range<u32>; 4],
     pub vertices: wgpu::Buffer,
+    /// Unmorphed positions retained for compact sun-caster batches.
+    shadow_positions: Vec<[f32; 3]>,
     /// Water vertices, indices and index count, if any sample is wet.
     pub water: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     /// Bounding sphere, world.
@@ -752,6 +787,11 @@ impl Drop for TerrainWorkers {
 
 /// What the renderer keeps for terrain.
 pub(crate) struct TerrainState {
+    pub shadow_vertices: wgpu::Buffer,
+    pub shadow_indices: wgpu::Buffer,
+    shadow_node_capacity: usize,
+    shadow_positions: Vec<[f32; 3]>,
+    pub foliage: crate::foliage::Cache,
     pub terrain: Terrain,
     /// Each material's map set layer, as floats for the shader.
     pub layers: [f32; TERRAIN_MATERIALS],
@@ -779,9 +819,81 @@ pub(crate) struct TerrainFrame {
 
 /// The patch level each cascade's terrain casters are drawn at, by
 /// cascade: fixed per cascade so cached cascades never depend on the eye.
-pub(crate) const CAST_LEVELS: [u8; crate::sun::CASCADES] = [0, 0, 1, 2];
+pub(crate) const CAST_LEVELS: [u8; crate::sun::CASCADES] = [0, 1, 2, 3];
 
 impl TerrainState {
+    /// Packs the same patch triangles relative to each cascade centre. The
+    /// f32 addition matches the former vertex shader, preserving positions.
+    /// Indices are a reusable prefix; each cascade supplies its base vertex.
+    pub fn shadow_mesh(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        casts: &[Vec<NodeKey>],
+        origins: &[Vec<[f32; 3]>],
+    ) -> Vec<(u32, i32)> {
+        let nodes = casts.iter().map(Vec::len).max().unwrap_or(0);
+        if nodes > self.shadow_node_capacity {
+            let capacity = nodes.next_power_of_two();
+            let patch = patch_indices();
+            let mut indices = Vec::with_capacity(capacity * patch.len());
+            for node in 0..capacity {
+                let offset = u32::try_from(node * PATCH_VERTICES).expect("shadow vertices fit u32");
+                indices.extend(
+                    patch
+                        .iter()
+                        .map(|&i| i.checked_add(offset).expect("shadow indices fit u32")),
+                );
+            }
+            self.shadow_indices = crate::renderer::buffer_init(
+                device,
+                "terrain shadow indices",
+                bytemuck::cast_slice(&indices),
+                wgpu::BufferUsages::INDEX,
+            );
+            self.shadow_node_capacity = capacity;
+        }
+        self.shadow_positions.clear();
+        let mut draws = Vec::with_capacity(casts.len());
+        for (keys, origins) in casts.iter().zip(origins) {
+            assert_eq!(
+                keys.len(),
+                origins.len(),
+                "every shadow patch has an origin"
+            );
+            let base = i32::try_from(self.shadow_positions.len()).expect("shadow vertices fit i32");
+            for (key, o) in keys.iter().zip(origins) {
+                self.shadow_positions.extend(
+                    self.patches[key]
+                        .shadow_positions
+                        .iter()
+                        .map(|p| [p[0] + o[0], p[1] + o[1], p[2] + o[2]]),
+                );
+            }
+            draws.push((
+                u32::try_from(keys.len() * 4 * QUADRANT_INDICES as usize)
+                    .expect("shadow indices fit u32"),
+                base,
+            ));
+        }
+        let bytes = bytemuck::cast_slice(&self.shadow_positions);
+        if !bytes.is_empty() {
+            if u64::try_from(bytes.len()).expect("buffer size fits u64")
+                > self.shadow_vertices.size()
+            {
+                self.shadow_vertices = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("terrain shadow positions"),
+                    size: u64::try_from(bytes.len().next_power_of_two())
+                        .expect("buffer size fits u64"),
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+            }
+            queue.write_buffer(&self.shadow_vertices, 0, bytes);
+        }
+        draws
+    }
+
     /// Terrain for `device`, its materials at map set `layers`.
     pub fn new(
         device: &wgpu::Device,
@@ -827,6 +939,21 @@ impl TerrainState {
         });
         let workers = TerrainWorkers::new(Arc::clone(&terrain.field));
         let mut state = Self {
+            shadow_vertices: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("terrain shadow positions"),
+                size: 12,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            shadow_indices: crate::renderer::buffer_init(
+                device,
+                "terrain shadow indices",
+                bytemuck::cast_slice(&[0u32]),
+                wgpu::BufferUsages::INDEX,
+            ),
+            shadow_node_capacity: 0,
+            shadow_positions: Vec::new(),
+            foliage: crate::foliage::Cache::default(),
             terrain,
             layers,
             roots: roots.clone(),
@@ -880,7 +1007,9 @@ impl TerrainState {
         self.patches.insert(
             key,
             GpuPatch {
+                water_ranges: mesh.water_ranges,
                 vertices,
+                shadow_positions: mesh.vertices.iter().map(|v| v.pos).collect(),
                 water,
                 center: DVec3::new(x0 + half, mid, z0 + half),
                 radius: (2.0 * half * half + dy * dy).sqrt(),
@@ -1210,13 +1339,13 @@ impl TerrainState {
 
 /// The four side planes of a frustum (near and far are open: reverse Z to
 /// infinity), from its clip matrix.
-fn frustum_planes(clip: Mat4) -> [Vec4; 4] {
+pub(crate) fn frustum_planes(clip: Mat4) -> [Vec4; 4] {
     let r = |i: usize| clip.row(i);
     [r(3) + r(0), r(3) - r(0), r(3) + r(1), r(3) - r(1)]
 }
 
 /// Whether a sphere (xyz centre, w radius) can be inside the frustum.
-fn sphere_visible(planes: &[Vec4; 4], s: Vec4) -> bool {
+pub(crate) fn sphere_visible(planes: &[Vec4; 4], s: Vec4) -> bool {
     planes
         .iter()
         .all(|p| p.truncate().dot(s.truncate()) + p.w >= -s.w * p.truncate().length())

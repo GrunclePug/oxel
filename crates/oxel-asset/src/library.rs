@@ -30,8 +30,9 @@ use crate::texture::{TextureData, mean_linear, srgb_to_linear};
 use crate::{FontId, MaterialId, ModelId, SkeletonId};
 
 /// The asset kinds, in the order they're listed.
-pub const KINDS: [&str; 9] = [
-    "palette", "texture", "material", "model", "scene", "skeleton", "anim", "body", "font",
+pub const KINDS: [&str; 11] = [
+    "palette", "texture", "material", "model", "scene", "skeleton", "anim", "body", "font", "kit",
+    "building",
 ];
 
 /// One problem in one asset file, with a location.
@@ -195,6 +196,10 @@ pub struct LightData {
 /// `PaletteId`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AssetSet {
+    /// Modular kits, in name order.
+    pub kits: Vec<crate::building::Kit>,
+    /// Validated building blueprints, in name order.
+    pub buildings: Vec<crate::building::BuildingData>,
     /// Models.
     pub models: Vec<ModelAsset>,
     /// Textures.
@@ -252,6 +257,8 @@ impl AssetSet {
             })
             .collect();
         Self {
+            kits: Vec::new(),
+            buildings: Vec::new(),
             models,
             textures,
             maps: Vec::new(),
@@ -291,6 +298,8 @@ impl AssetSet {
 
 #[derive(Default)]
 struct Library {
+    kits: BTreeMap<String, (String, crate::building::Kit)>,
+    buildings: BTreeMap<String, (String, crate::building::Building)>,
     palettes: BTreeMap<String, (String, Palette)>,
     textures: BTreeMap<String, (String, Texture)>,
     materials: BTreeMap<String, (String, Material)>,
@@ -349,6 +358,8 @@ pub fn validate_with(
             ("anim", lib.anims.keys().cloned().collect()),
             ("body", lib.bodies.keys().cloned().collect()),
             ("font", lib.fonts.keys().cloned().collect()),
+            ("kit", lib.kits.keys().cloned().collect()),
+            ("building", lib.buildings.keys().cloned().collect()),
         ],
     })
 }
@@ -371,6 +382,17 @@ fn find_all(text: &str, needle: &str) -> Vec<usize> {
         line_start += line.len();
     }
     out
+}
+
+/// Byte offset of the first field named `name` outside comments: `name`
+/// not preceded by an identifier character and followed by optional spaces
+/// and a colon.
+fn find_field(text: &str, name: &str) -> Option<usize> {
+    find_all(text, name).into_iter().find(|&at| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].trim_start_matches([' ', '\t']);
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && after.starts_with(':')
+    })
 }
 
 /// 1-based line and column of byte offset `at`.
@@ -424,6 +446,71 @@ impl Report<'_> {
     /// Records an error at the `n`-th appearance of `near`.
     fn nth(&mut self, file: &str, near: &str, n: usize, message: impl Into<String>) {
         let (line, col) = locate_nth(self.text(file), near, n);
+        self.exact(file, line, col, message);
+    }
+
+    fn connection(&mut self, file: &str, index: usize, message: impl Into<String>) {
+        self.entry(file, "connections", index, message);
+    }
+
+    /// Records an error at the `index`-th parenthesised entry of the list
+    /// after the field `key` (`key:`, with any spaces before the colon).
+    fn entry(&mut self, file: &str, key: &str, index: usize, message: impl Into<String>) {
+        let text = self.text(file);
+        let start = find_field(text, key).unwrap_or(0);
+        let mut delimiters: Vec<_> = ["(", ")", "]"]
+            .into_iter()
+            .flat_map(|token| {
+                find_all(text, token)
+                    .into_iter()
+                    .filter(move |at| *at > start)
+                    .map(move |at| (at, token))
+            })
+            .collect();
+        delimiters.sort_by_key(|(at, _)| *at);
+        let (mut depth, mut entry, mut offset) = (0_usize, 0_usize, start);
+        for (at, token) in delimiters {
+            match token {
+                "]" => break,
+                "(" => {
+                    if depth == 0 {
+                        if entry == index {
+                            offset = at;
+                            break;
+                        }
+                        entry += 1;
+                    }
+                    depth += 1;
+                }
+                _ => depth = depth.saturating_sub(1),
+            }
+        }
+        let (line, col) = position(text, offset);
+        self.exact(file, line, col, message);
+    }
+
+    fn opening(&mut self, file: &str, name: &str, message: impl Into<String>) {
+        let text = self.text(file);
+        let start = find_all(text, "openings:").first().copied().unwrap_or(0);
+        let offset = find_all(text, &format!("{name:?}:"))
+            .into_iter()
+            .find(|at| *at > start)
+            .unwrap_or(start);
+        let (line, col) = position(text, offset);
+        self.exact(file, line, col, message);
+    }
+
+    fn socket(&mut self, file: &str, piece: &str, socket: &str, message: impl Into<String>) {
+        let text = self.text(file);
+        let start = find_all(text, &format!("{piece:?}:"))
+            .first()
+            .copied()
+            .unwrap_or(0);
+        let offset = find_all(text, &format!("{socket:?}:"))
+            .into_iter()
+            .find(|at| *at > start)
+            .unwrap_or(start);
+        let (line, col) = position(text, offset);
         self.exact(file, line, col, message);
     }
 
@@ -496,6 +583,12 @@ impl Library {
                 continue;
             };
             let parsed = match kind {
+                "kit" => ron::from_str(text).map(|v| {
+                    lib.kits.insert(name.into(), (path.into(), v));
+                }),
+                "building" => ron::from_str(text).map(|v| {
+                    lib.buildings.insert(name.into(), (path.into(), v));
+                }),
                 "palette" => ron::from_str(text).map(|v| {
                     lib.palettes.insert(name.into(), (path.into(), v));
                 }),
@@ -635,6 +728,64 @@ impl Library {
             }
         }
         let scenes = self.build_scenes(&mut r, &surfaces, &mut models);
+        let mut buildings = Vec::new();
+        for (file, kit) in self.kits.values() {
+            if !matches!(kit.grid, 2.0 | 4.0) {
+                r.at(file, "grid:", "kit grid must be 2 or 4 metres");
+            }
+            for (piece_name, piece) in &kit.pieces {
+                if let crate::building::Collision::Box(bounds) = &piece.collision
+                    && (!bounds
+                        .iter()
+                        .flatten()
+                        .all(|v| v.is_finite() && v.abs() <= 1e4)
+                        || !(0..3).all(|i| bounds[0][i] < bounds[1][i]))
+                {
+                    r.at(
+                        file,
+                        &quoted(piece_name),
+                        "collision box bounds must be finite, ordered and within 10000 metres",
+                    );
+                }
+                if !self.models.contains_key(&piece.model) {
+                    r.at(file, &quoted(&piece.model), "kit model does not exist");
+                }
+                for (name, socket) in &piece.sockets {
+                    if socket.facing > 3
+                        || socket.pos.iter().any(|v| !v.is_finite() || v.abs() > 1e4)
+                    {
+                        r.socket(
+                            file,
+                            piece_name,
+                            name,
+                            "socket needs a finite position and facing 0 to 3",
+                        );
+                    }
+                }
+            }
+        }
+        for (name, (file, building)) in &self.buildings {
+            let Some((_, kit)) = self.kits.get(&building.kit) else {
+                r.at(file, &quoted(&building.kit), "kit does not exist");
+                continue;
+            };
+            match crate::building::assemble(name, building, kit, &models) {
+                Ok(b) => buildings.push(b),
+                Err(errors) => {
+                    for (site, message) in errors {
+                        use crate::building::ErrorSite;
+                        match site {
+                            ErrorSite::Placement(index) => r.nth(file, "piece:", index, message),
+                            ErrorSite::Connection(index) => r.connection(file, index, message),
+                            ErrorSite::Join(index) => r.entry(file, "joins", index, message),
+                            ErrorSite::Room(name) => r.at(file, &format!("{name:?}:"), message),
+                            ErrorSite::Opening(name) => r.opening(file, &name, message),
+                            ErrorSite::Kit => r.at(file, "kit:", message),
+                        }
+                    }
+                }
+            }
+        }
         if !r.errors.is_empty() {
             return Err(AssetErrors(r.errors));
         }
@@ -666,6 +817,8 @@ impl Library {
         }
 
         Ok(AssetSet {
+            kits: self.kits.values().map(|(_, k)| k.clone()).collect(),
+            buildings,
             models,
             textures,
             maps,
@@ -1025,6 +1178,9 @@ impl Library {
             }
             if mat.emissive {
                 surface.flags |= FLAG_EMISSIVE;
+            }
+            if mat.foliage {
+                surface.flags |= crate::mesh::FLAG_FOLIAGE;
             }
             if mat.skin {
                 if mat.emissive {
@@ -1626,6 +1782,13 @@ fn shape_problem(shape: &Shape) -> Option<String> {
                 None
             }
         }
+        Shape::Card { size } => {
+            if size.iter().all(|&v| positive(v)) {
+                None
+            } else {
+                Some("card width and height must be positive, within 10 km".into())
+            }
+        }
         Shape::Extrude { outline, depth } => {
             let finite = outline
                 .iter()
@@ -1665,6 +1828,16 @@ fn shape_problem(shape: &Shape) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn foliage_cards_reject_invalid_dimensions() {
+        use super::*;
+        assert!(shape_problem(&Shape::Card { size: [2.0, 3.0] }).is_none());
+        for value in [0.0, -1.0, f32::NAN, f32::INFINITY, 10001.0] {
+            for size in [[value, 1.0], [1.0, value]] {
+                assert!(shape_problem(&Shape::Card { size }).is_some());
+            }
+        }
+    }
     use glam::Vec3;
 
     use super::*;
@@ -2122,6 +2295,18 @@ mod tests {
             set.materials[0].surface.flags,
             FLAG_PBR | FLAG_CUTOUT | FLAG_SKIN
         );
+        let leaf = r#"Material(texture: "stone", alpha: Dither(level: 14), double_sided: true, foliage: true)"#;
+        let set = AssetSet::build(&sources(&[("material/leaf.ron", leaf)])).unwrap();
+        let leaf = set
+            .materials
+            .iter()
+            .find(|m| m.surface.flags & crate::mesh::FLAG_FOLIAGE != 0)
+            .unwrap();
+        assert_eq!(
+            leaf.surface.flags & (FLAG_CUTOUT | FLAG_DITHER),
+            FLAG_CUTOUT | FLAG_DITHER
+        );
+        assert!(leaf.surface.double_sided);
         let glow = r##"Material(color: "#ffffff", emissive: true, skin: true)"##;
         let err = AssetSet::build(&sources(&[("material/glow.ron", glow)]))
             .expect_err("emissive skin")

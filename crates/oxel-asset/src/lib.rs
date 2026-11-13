@@ -9,6 +9,7 @@
 pub mod anim;
 pub mod body;
 pub mod build;
+pub mod building;
 pub mod font;
 pub mod format;
 pub mod library;
@@ -17,6 +18,7 @@ pub mod model;
 pub mod pbr;
 pub mod rng;
 pub mod skeleton;
+pub mod story;
 pub mod texture;
 
 use serde::{Deserialize, Serialize};
@@ -93,3 +95,11 @@ pub struct BodyId(pub u32);
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 pub struct FontId(pub u32);
+
+/// A modular kit in name order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct KitId(pub u32);
+
+/// A validated building blueprint in name order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct BuildingId(pub u32);

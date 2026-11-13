@@ -168,3 +168,42 @@ During M3 the physically based look took the lavapipe tour over its budget, almo
 * **The CI runner.** SPEC 2 allows 40 ms a frame on a 4-vCPU runner with lavapipe. It hasn't been measured yet.
 
 Budgets are checked by hand at the end of each milestone; CI doesn't gate on timings.
+
+## Forest foliage measurement (WP-0041)
+
+`make -C games/demo foliage-tour` profiles the same 1,200-tick island
+replay with and without foliage, serially on lavapipe at 384x216. Its guard
+allows 15 ms added mean CPU frame time and holds the 720-tick gallery to
+40 ms. `make -C games/demo foliage-report-full` measures GPU cost for
+600 slow-turn and 300 medium-turn frames, including the first frame;
+each turn must average at most 40 ms. Measurements require a quiet machine
+and are unadjusted. Profiles are written under `target/foliage-tour/`,
+`target/foliage-bare-tour/`, `target/foliage-gallery/` and `target/foliage-full/`.
+
+Final quiet measurements (2026-11-12):
+
+| Run | Frames | Mean frame time | Limit |
+|-----|--------|-----------------|-------|
+| Island with foliage (CPU) | 1201 | 47.013 ms | Matched overhead |
+| Same island without foliage (CPU) | 1201 | 41.466 ms | Reference |
+| Foliage overhead | | 5.547 ms | 15 ms |
+| Gallery (CPU) | 721 | 33.702 ms | 40 ms |
+| Forest slow turn (GPU) | 600 | 34.64 ms | 40 ms |
+| Forest medium turn (GPU) | 300 | 35.29 ms | 40 ms |
+
+Terrain caster comparison, measured on the same island replay:
+
+| Terrain caster levels | CPU mean | GPU shadows |
+|-----------------------|----------|-------------|
+| Original (0, 0, 1, 2) | 70.712 ms | 32.972 ms |
+| Coarser (0, 1, 2, 3) | 47.091 ms | 10.989 ms |
+
+The coarse-caster measurement also includes the subsequent restriction of
+foliage casting to the two near cascades (8 m and 24 m). This comparison
+does not isolate the caster-level change alone. The nearest terrain
+cascade retains full precision. The changed cliff shadow edge was
+inspected without new acne, detached shadows or holes; terrain goldens,
+crack checks and strict cached-cascade tests pass. Foliage receives all
+four cascades. A separate work package will bring the island tour itself
+to 40 ms. Terrain's existing ridge shimmer miss remains unresolved; see
+[stability](stability.md).

@@ -165,6 +165,8 @@ pub struct Part {
 pub struct Caster {
     /// Index into the frame's instance buffer.
     pub instance: u32,
+    /// Contiguous instances of the same mesh (one for unbatched casters).
+    pub instance_count: u32,
     /// Base vertex of its mesh.
     pub base_vertex: i32,
     /// Its mesh in parts: spatial ranges for a model, slices for a body. A face
@@ -195,6 +197,7 @@ impl Caster {
         };
         Self {
             instance,
+            instance_count: 1,
             base_vertex,
             parts,
             signature,
@@ -583,7 +586,7 @@ impl ShadowMaps {
             "vs_terrain",
             "fs_solid",
             MeshFormat {
-                stride: size_of::<crate::terrain::TerrainVertex>() as u64,
+                stride: size_of::<[f32; 3]>() as u64,
                 attributes: &terrain_attributes,
             },
         );
@@ -664,12 +667,14 @@ impl ShadowMaps {
                 list.iter()
                     .map(|k| {
                         let ranges = k.ranges_by(|p| keep(p) && solid.is_none_or(|s| p.solid == s));
-                        (k.instance, k.base_vertex, ranges)
+                        (k.instance, k.instance_count, k.base_vertex, ranges)
                     })
                     .collect()
             };
-            let patches = terrain
-                .map(|(indices, lists)| (indices, lists.get(i).map_or(&[][..], Vec::as_slice)));
+            let patches = terrain.and_then(|(vertices, indices, draws)| {
+                let &(count, base) = draws.get(i)?;
+                (count > 0).then_some((vertices, indices, count, base))
+            });
             triangles += self.draw_layer(
                 encoder,
                 (&self.sun_layers[i], &self.sun_depth),
@@ -701,7 +706,7 @@ impl ShadowMaps {
         groups: &ShadowGroups,
         plain: (MeshBuffers<'_>, &[LayerDraw], &[LayerDraw]),
         skinned: (MeshBuffers<'_>, &[LayerDraw]),
-        terrain: Option<(&wgpu::Buffer, &[(&wgpu::Buffer, u32)])>,
+        terrain: Option<(&wgpu::Buffer, &wgpu::Buffer, u32, i32)>,
     ) -> u64 {
         let mut triangles = 0;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -746,25 +751,20 @@ impl ShadowMaps {
             pass.set_bind_group(0, group, &[dynamic]);
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            for (instance, base, ranges) in list {
+            for (instance, count, base, ranges) in list {
                 for range in ranges {
-                    triangles += u64::from(range.end - range.start) / 3;
-                    pass.draw_indexed(range.clone(), *base, *instance..*instance + 1);
+                    triangles += u64::from(range.end - range.start) / 3 * u64::from(*count);
+                    pass.draw_indexed(range.clone(), *base, *instance..*instance + *count);
                 }
             }
         }
-        if let Some((indices, patches)) = terrain
-            && !patches.is_empty()
-        {
+        if let Some((vertices, indices, count, base)) = terrain {
             pass.set_pipeline(&self.terrain_pipeline);
             pass.set_bind_group(0, &groups.plain, &[dynamic]);
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            let all = 0..4 * crate::terrain::QUADRANT_INDICES;
-            for (vertices, instance) in patches {
-                triangles += u64::from(all.end) / 3;
-                pass.set_vertex_buffer(0, vertices.slice(..));
-                pass.draw_indexed(all.clone(), 0, *instance..*instance + 1);
-            }
+            triangles += u64::from(count) / 3;
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.draw_indexed(0..count, base, 0..1);
         }
         triangles
     }
@@ -917,8 +917,13 @@ impl ShadowMaps {
                     pass.set_pipeline(pipeline);
                     for c in &casters {
                         for range in c.ranges_by(|p| p.touches(f) && p.solid == solid) {
-                            triangles += u64::from(range.end - range.start) / 3;
-                            pass.draw_indexed(range, c.base_vertex, c.instance..c.instance + 1);
+                            triangles += u64::from(range.end - range.start) / 3
+                                * u64::from(c.instance_count);
+                            pass.draw_indexed(
+                                range,
+                                c.base_vertex,
+                                c.instance..c.instance + c.instance_count,
+                            );
                         }
                     }
                 }
@@ -931,8 +936,13 @@ impl ShadowMaps {
                 pass.set_index_buffer(skin_mesh.1.slice(..), wgpu::IndexFormat::Uint32);
                 for c in &skinned {
                     for range in c.ranges(f) {
-                        triangles += u64::from(range.end - range.start) / 3;
-                        pass.draw_indexed(range, c.base_vertex, c.instance..c.instance + 1);
+                        triangles +=
+                            u64::from(range.end - range.start) / 3 * u64::from(c.instance_count);
+                        pass.draw_indexed(
+                            range,
+                            c.base_vertex,
+                            c.instance..c.instance + c.instance_count,
+                        );
                     }
                 }
             }
@@ -945,12 +955,12 @@ impl ShadowMaps {
 /// A mesh's (vertex, index) buffers.
 pub type MeshBuffers<'a> = (&'a wgpu::Buffer, &'a wgpu::Buffer);
 
-/// Terrain casting into the cascades: the shared patch index buffer, and
-/// per cascade its patches' (vertex buffer, instance).
-pub type TerrainCasts<'a> = (&'a wgpu::Buffer, &'a [Vec<(&'a wgpu::Buffer, u32)>]);
+/// Terrain casting into the cascades: packed Float32x3 positions, shared
+/// prefix indices, and each cascade's (index count, base vertex).
+pub type TerrainCasts<'a> = (&'a wgpu::Buffer, &'a wgpu::Buffer, &'a [(u32, i32)]);
 
-/// One caster's draws into a layer: (instance, base vertex, index ranges).
-type LayerDraw = (u32, i32, Vec<std::ops::Range<u32>>);
+/// One caster's draws: (first instance, instance count, base vertex, ranges).
+type LayerDraw = (u32, u32, i32, Vec<std::ops::Range<u32>>);
 
 /// A layered R32Float texture of `size` square with its array view, its
 /// layer views and a depth target for drawing one layer.
@@ -1018,6 +1028,14 @@ fn pipeline(
     fragment: &str,
     format: MeshFormat<'_>,
 ) -> wgpu::RenderPipeline {
+    let source = if device
+        .features()
+        .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST)
+    {
+        source
+    } else {
+        std::borrow::Cow::Owned(source.replace("@early_depth_test(force)", ""))
+    };
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("shadow"),
         source: wgpu::ShaderSource::Wgsl(source),

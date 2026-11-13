@@ -368,3 +368,62 @@ Approved on 2026-11-07 and recorded in SPEC 8.3, 8.6 and 15:
 1. The anchored canvas is adopted with theta = phi = 3 degrees, a 2 degree lattice, point-sampled presentation, and the window fixed per anchor.
 2. Translation and orbit are held to "no worse than surface-stable shading" (and within 10% of it at 3x display), with absolute shimmer ceilings of 0.75% (translation) and 0.5% (orbit) as regression guards.
 3. Internal resolutions are even.
+
+## Forest foliage sample (WP-0041)
+
+`make -C games/demo foliage-report-full` renders the generated forest on
+lavapipe at 384x216 with surface-locked cutout coverage and eight-angle
+tree impostors. The full release report uses 600/300-frame paths and
+checks outdoor bounds on combined pixel counts. The shorter
+`foliage-report` target is a 120/60-frame diagnostic. Raw counts and
+timings are written to `target/foliage-full/report.txt`.
+
+| Path | Frames | Degrees/frame | Crawl | Shimmer | Crawl without re-anchor |
+|------|--------|---------------|-------|---------|-------------------------|
+| yaw-slow | 600 | 0.05 | 0.148% | 0.054% | 0 |
+| yaw-medium | 300 | 0.4 | 1.199% | 0.588% | 0 |
+| Combined | 900 | | 0.464% | 0.215% | 0 |
+
+The combined sample meets SPEC 8.6's outdoor 1.6% crawl / 0.25% shimmer
+bounds; the individual medium-turn shimmer exceeds 0.25%. Idle frames
+match exactly and all three forest golden views pass. The final quiet
+GPU means are 34.68/35.28 ms; see [performance](performance.md).
+
+`make terrain-walk` checks the valley against SPEC's outdoor bounds and
+the ridge against regression bounds with about 10% headroom for driver
+differences. Both paths require zero crawl between re-anchors.
+
+| Terrain path | Pinned crawl / shimmer | Crawl / shimmer guard |
+|--------------|------------------------|-----------------------|
+| Valley | 0.949% / 0.170% | 1.6% / 0.25% |
+| Ridge | 1.507% / 0.933% | 1.66% / 1.03% |
+
+The ridge baseline in [terrain](terrain.md) was reproduced with the
+original (0, 0, 1, 2) terrain casters and remains unchanged with the
+approved (0, 1, 2, 3) casters. Its shimmer still misses SPEC 8.6. Passing
+the regression guard does not certify that the ridge meets that target.
+
+## Water (WP-0042)
+
+The sunlit lake fixture in `crates/oxel-render/tests/water.rs`, at 384x216
+on lavapipe, holds the simulation tick fixed while turning. The fixture has
+a shallow shelf, deeper bottom, contact foam, sky reflection and caustics.
+
+| Path | Frames | Degrees/frame | Crawl | Shimmer |
+|------|--------|---------------|-------|---------|
+| yaw-slow | 600 | 0.05 | 0.2330% | 0.0507% |
+| yaw-medium | 300 | 0.4 | 2.0564% | 0.4426% |
+| Combined | 900 | | 0.8297% | 0.1790% |
+
+The combined 58,433,272 compared pixels meet the outdoor rotation targets
+of 1.6% crawl and 0.25% shimmer, using the same combined-path convention as
+the forest. The medium path alone exceeds both bounds. Every frame pair
+without a re-anchor has exactly zero crawl; repeated idle captures match
+exactly. These measurements isolate camera movement; surface animation
+advances with simulation time and is tested separately.
+
+Distance-based whole texel levels and filtering of narrow caustic peaks
+avoid undersampling distant patterns. The opaque bottom is reconstructed
+as a plane from its preserved normal and distance, then intersected with
+the snapped surface texel ray, keeping optical depth and caustics fixed
+over a water texel.

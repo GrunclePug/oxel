@@ -46,7 +46,16 @@ pub fn compile(dir: &str) -> Result<(), String> {
     for (_, path) in &files {
         println!("cargo::rerun-if-changed={}", path.display());
     }
-    let code = generate(&files).map_err(prefix)?;
+    let mut code = generate(&files).map_err(prefix)?;
+    if root.join("quest").exists() || root.join("dialogue").exists() {
+        let catalog_path = root.join("story-catalog.ron");
+        let text = std::fs::read_to_string(&catalog_path).map_err(|e| e.to_string())?;
+        let catalog =
+            ron::from_str(&text).map_err(|e| format!("{}:{e}", catalog_path.display()))?;
+        let story = crate::story::Story::load(&root, &catalog)?;
+        let text = ron::to_string(&story).map_err(|e| e.to_string())?;
+        writeln!(code, "pub fn story() -> oxel_asset::story::Story {{ ron::from_str({text:?}).expect(\"story validated at build time\") }}").expect("write to string");
+    }
     let target = Path::new(&out).join("assets.rs");
     std::fs::write(&target, code).map_err(|e| format!("write {}: {e}", target.display()))
 }
@@ -172,6 +181,9 @@ fn collect(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
         if ignored(&name) {
             continue;
         }
+        if name == "quest" || name == "dialogue" || name == "story-catalog.ron" {
+            continue;
+        }
         if is_dir && !KINDS.contains(&name.as_str()) {
             return Err(format!(
                 "{name}/: not an asset kind; use {}",
@@ -255,6 +267,8 @@ fn generate(files: &[(String, PathBuf)]) -> Result<String, String> {
             "model" => "ModelId",
             "body" => "BodyId",
             "font" => "FontId",
+            "kit" => "KitId",
+            "building" => "BuildingId",
             _ => unreachable!("every kind in KINDS has an ID type"),
         };
         let _ = writeln!(

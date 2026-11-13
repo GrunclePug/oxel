@@ -1,5 +1,5 @@
 // A stone cottage on a paved green, two kilometres east of the gallery,
-// on a still afternoon (the clock stands here). The player starts on the
+// with a 24-minute day beginning in the afternoon. The player starts on the
 // path before its front door; the door and the room inside, with its own
 // light and air, are added by the game (games/demo/src/village.rs): the
 // room is the inside of the walls, x 26 to 34, z 20 to 26, 3 m high, and
@@ -9,7 +9,7 @@ Scene(
     environment: (
         // The open sky lights the shade; this is only a trace.
         ambient: ("#8090a8", 0.002),
-        sky: Some((hour: 15.5, day_minutes: 0.0, latitude: 45.0, declination: 10.0, north: 20.0)),
+        sky: Some((hour: 15.5, day_minutes: 24.0, latitude: 45.0, declination: 10.0, north: 20.0)),
     ),
     spawn: (pos: (30.0, 0.0, 32.0)),
     brushes: [

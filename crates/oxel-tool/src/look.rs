@@ -520,6 +520,7 @@ fn chamber_with(
                 start: 4.0,
                 end: 16.0,
             }),
+            weather: Default::default(),
             sky: None,
         },
         ..Default::default()

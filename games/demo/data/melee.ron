@@ -1,0 +1,5 @@
+(
+    senses: (range: 24.0, half_angle: 80.0, hearing: 16.0, cadence: 6, memory_ticks: 300),
+    melee_range: 0.95, ranged_range: 0.0, cooldown: 90, melee_limit: 1,
+    flee_fraction: 0.6, flee_distance: 4.0, leash: 30.0,
+)

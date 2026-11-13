@@ -8,6 +8,7 @@
 mod door;
 mod hit;
 mod melee;
+mod projectile;
 mod swim;
 mod terrain;
 mod walker;
@@ -15,6 +16,9 @@ mod walker;
 pub use door::{DOOR_CLEARANCE, leaf_touches};
 pub use hit::{Hit, HitFilter, Probe, Target};
 pub use melee::{MAX_PIECE_DEGREES, MeleeHit, Swing, SwingArc, SwingPhase, SwingTiming};
+pub use projectile::{
+    Draw, Payload, Projectile, ProjectileHit, ProjectileState, dump_projectiles, step_projectiles,
+};
 pub use swim::{Stroke, Swimmer, Swims, WaterMode};
 pub use terrain::{Heightfield, TerrainSync};
 pub use walker::{Gait, Gaits, Stride, Walker};
@@ -32,7 +36,9 @@ use rapier3d_f64::prelude::*;
 pub fn register(registry: &mut Registry) {
     registry.component::<Character>("Character");
     registry.component::<Walker>("Walker");
+    registry.component::<Swimmer>("Swimmer");
     registry.component::<Swing>("Swing");
+    registry.component::<Projectile>("Projectile");
 }
 
 /// Errors from building colliders.
@@ -386,6 +392,31 @@ impl Physics {
                     self.add_hull(pos, rot, &points)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Adds the composite collision shapes of a validated modular building.
+    ///
+    /// # Panics
+    /// If `building` was resolved against a different model table.
+    ///
+    /// # Errors
+    /// Returns a hull error if a source model contains degenerate collision.
+    pub fn add_building(
+        &mut self,
+        building: &oxel_asset::building::BuildingData,
+        assets: &oxel_asset::AssetSet,
+        pose: oxel_asset::building::BuildingPose,
+    ) -> Result<(), PhysicsError> {
+        for (instance, collision) in building.instances.iter().zip(&building.collision) {
+            let (pos, rot) = pose.instance(instance);
+            self.add_colliders(
+                &collision.colliders(&assets.models[instance.model.0 as usize]),
+                pos,
+                rot,
+                1.0,
+            )?;
         }
         Ok(())
     }

@@ -597,4 +597,49 @@ mod tests {
         };
         assert_eq!(run(), run());
     }
+
+    #[test]
+    fn hostile_sight_checks_world_occlusion() {
+        use oxel_core::{
+            Tick,
+            hostile::{Hostile, Senses, View},
+        };
+        let mut physics = yard();
+        let senses = Senses {
+            range: 20.0,
+            half_angle: 60.0,
+            hearing: 10.0,
+            cadence: 1,
+            memory_ticks: 60,
+        };
+        for (point, seen) in [
+            (DVec3::new(0.0, 1.2, -3.0), true),
+            (DVec3::new(0.0, 1.2, -8.0), false),
+            (DVec3::new(5.0, 1.2, 0.0), false),
+        ] {
+            let mut h = Hostile::new(DVec3::ZERO);
+            h.perceive(
+                &senses,
+                &View {
+                    tick: Tick(0),
+                    key: ME,
+                    eyes: CHEST,
+                    forward: AHEAD,
+                    target: Some((EntityKey(9), point)),
+                },
+                &[],
+                |a, b| {
+                    physics
+                        .ray_cast(
+                            a,
+                            (b - a).normalize_or_zero(),
+                            a.distance(b),
+                            HitFilter::WORLD,
+                        )
+                        .is_none()
+                },
+            );
+            assert_eq!(h.visible, seen);
+        }
+    }
 }

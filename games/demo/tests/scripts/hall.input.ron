@@ -1,0 +1,12 @@
+// Enter the east modular hall and climb its stairs onto the outdoor deck.
+InputScript(
+    seed: 0,
+    ticks: 550,
+    segments: [
+        (from: 10, to: 10, press: [Visit]),
+        (from: 20, to: 29, look: (78, 0)),
+        (from: 40, to: 279, hold: [Forward]),
+        (from: 290, to: 299, look: (78, 0)),
+        (from: 310, to: 549, hold: [Forward]),
+    ],
+)

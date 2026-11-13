@@ -1,0 +1,8 @@
+(
+    id: "welcome", title: "A welcome gift",
+    stages: [(
+        id: "gift", journal: "Collect the welcome token.",
+        objectives: [CollectItems("token", 1)], conditions: [],
+        rewards: [SetFlag("welcomed", true)], next: None,
+    )],
+)
