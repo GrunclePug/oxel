@@ -197,12 +197,21 @@ fn walk_report() {
             .write_png(&out.join(format!("{}.png", shot.name)))
             .expect("write");
     }
-    for (name, at) in [("valley", spots.valley), ("ridge", spots.ridge)] {
+    // Valley uses SPEC 8.6 outdoor bounds. Ridge allows about 10% above
+    // its pinned 1.507% / 0.933% baseline (docs/terrain.md), leaving room
+    // for driver differences while detecting larger regressions. Its
+    // existing shimmer miss still does not meet SPEC 8.6.
+    for (name, at, crawl_limit, shimmer_limit) in [
+        ("valley", spots.valley, 1.6, 0.25),
+        ("ridge", spots.ridge, 1.66, 1.03),
+    ] {
         let mut all = CrawlCount::default();
         let mut all_bands = [CrawlCount::default(); 2];
+        let mut unanchored_crawl = 0;
         for (turn, frames, speed) in [("yaw-slow", 600u32, 0.05), ("yaw-medium", 300, 0.4)] {
             let t = turn_crawl(&gpu, &assets, at, frames, speed);
             let c = t.total;
+            unanchored_crawl += t.crawling;
             all.add(c);
             for (a, b) in all_bands.iter_mut().zip(t.bands) {
                 a.add(b);
@@ -226,6 +235,13 @@ fn walk_report() {
             all.shimmer_pct()
         )
         .expect("write");
+        assert_eq!(unanchored_crawl, 0, "{name}: crawl without a re-anchor");
+        assert!(
+            all.crawl_pct() <= crawl_limit && all.shimmer_pct() <= shimmer_limit,
+            "{name}: terrain regression: crawl {:.3}%, shimmer {:.3}%",
+            all.crawl_pct(),
+            all.shimmer_pct()
+        );
         for (b, (lo, hi)) in all_bands.iter().zip(BANDS) {
             writeln!(
                 report,

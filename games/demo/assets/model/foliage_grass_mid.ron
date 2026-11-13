@@ -1,0 +1,4 @@
+Model(parts: [
+(name: "blade0", shape: Card(size: (0.7, 0.65)), material: {"*": "foliage_leaf"}, at: (pos: (0, 0, 0), rot: (0, 0, 0))),
+(name: "blade90", shape: Card(size: (0.7, 0.65)), material: {"*": "foliage_leaf"}, at: (pos: (0, 0, 0), rot: (90, 0, 0)))
+])

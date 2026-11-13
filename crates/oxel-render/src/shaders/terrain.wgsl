@@ -242,6 +242,7 @@ fn terrain_light(p: vec3<f32>, n: vec3<f32>, geo_n: vec3<f32>, albedo: vec3<f32>
 }
 
 @fragment
+@early_depth_test(force)
 fn fs_terrain(in: TerrainOut) -> FragmentOut {
     // Derivatives first, in uniform control flow.
     let dp_dx = dpdxFine(in.local);
@@ -439,6 +440,7 @@ fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
 // A still water surface: the sky reflected by Fresnel, the sun's glint, and
 // the water's body tinted deeper with depth. Opaque.
 @fragment
+@early_depth_test(force)
 fn fs_water(in: WaterOut) -> FragmentOut {
     let n = vec3<f32>(0.0, 1.0, 0.0);
     let p = in.rel_pos;

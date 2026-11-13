@@ -106,10 +106,11 @@ impl Gpu {
             })?;
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("oxel"),
-            // Timestamps between passes, for profiling, where the adapter has them.
+            // Optional pass timing and early rejection for coverage-tested foliage.
             required_features: adapter.features()
                 & (wgpu::Features::TIMESTAMP_QUERY
-                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS),
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                    | wgpu::Features::SHADER_EARLY_DEPTH_TEST),
             required_limits: wgpu::Limits::default(),
             ..Default::default()
         }))?;
