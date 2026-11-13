@@ -186,6 +186,7 @@ struct GpuComp {
     pole: [f32; 4],
     // rgb: the air's extinction per metre.
     extinction: [f32; 4],
+    water: crate::water::WaterFrame,
     lights: [GpuFogLight; MAX_LIGHTS],
 }
 
@@ -212,6 +213,7 @@ pub(crate) struct LookPath {
 
 /// The canvas views the composite reads.
 pub(crate) struct CompositeInputs<'a> {
+    pub(crate) water: crate::water::WaterFrame,
     pub(crate) underwater: f32,
     pub(crate) water_time: f32,
     pub(crate) lit: &'a wgpu::TextureView,
@@ -397,6 +399,7 @@ impl LookPath {
             *slot = *l;
         }
         let uniform = GpuComp {
+            water: inputs.water,
             anchor: DMat4::from_quat(proj.anchor).as_mat4().to_cols_array_2d(),
             // Canvas origins and the focal length are a few thousand pixels at most.
             proj: [

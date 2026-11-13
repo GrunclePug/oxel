@@ -237,6 +237,83 @@ fn bodies_can_have_different_looks() {
 }
 
 #[test]
+fn submerged_body_uses_its_absorption_and_scatter() {
+    use oxel_core::water::{WaterLook, WaterScene};
+    use std::sync::Arc;
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let (assets, mut scene) = fixture();
+    scene.camera.pos.y = -1.0;
+    let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
+    let mut water = Water {
+        bodies: vec![WaterBody::River(River {
+            from: DVec3::new(0.0, 0.0, 20.0),
+            to: DVec3::new(0.0, 0.0, -20.0),
+            half_width: 20.0,
+            speed: 1.0,
+        })],
+    };
+    // Start with the default golden-backed look, then change only absorption,
+    // then only scattering. Each must independently affect the composite.
+    let draw = |renderer: &mut Renderer, scene: &mut Snapshot, water: &Water, look| {
+        scene.water = Some(Arc::new(WaterScene {
+            water: water.clone(),
+            looks: vec![look],
+        }));
+        render(renderer, &gpu, scene)
+    };
+    let default = draw(&mut renderer, &mut scene, &water, WaterLook::default());
+    let brown = WaterLook {
+        absorption: [0.12, 0.3, 0.6],
+        scatter: [0.06, 0.025, 0.008],
+        ..Default::default()
+    };
+    let absorbing = draw(
+        &mut renderer,
+        &mut scene,
+        &water,
+        WaterLook {
+            scatter: WaterLook::default().scatter,
+            ..brown
+        },
+    );
+    let scattering = draw(
+        &mut renderer,
+        &mut scene,
+        &water,
+        WaterLook {
+            absorption: WaterLook::default().absorption,
+            ..brown
+        },
+    );
+    // Downward rays through the bottom quarter hit only opaque seabed,
+    // so changed surface shading cannot satisfy these composite checks.
+    let bottom = default.rgba.len() * 3 / 4;
+    assert!(
+        default.rgba[bottom..] != absorbing.rgba[bottom..],
+        "underwater absorption changes seabed pixels"
+    );
+    assert!(
+        default.rgba[bottom..] != scattering.rgba[bottom..],
+        "underwater scattering changes seabed pixels"
+    );
+    let river = draw(&mut renderer, &mut scene, &water, brown);
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/water-underwater-brown.png");
+    river.write_png(&out).unwrap();
+    // A styled body away from the eye must not tint the containing default body.
+    water.bodies.push(WaterBody::River(River {
+        from: DVec3::new(40.0, 10.0, 0.0),
+        to: DVec3::new(40.0, 0.0, 30.0),
+        half_width: 1.0,
+        speed: 1.0,
+    }));
+    scene.water = Some(Arc::new(WaterScene {
+        water,
+        looks: vec![WaterLook::default(), brown],
+    }));
+    assert_eq!(default, render(&mut renderer, &gpu, &scene));
+}
+
+#[test]
 fn water_rotation_stability() {
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let (assets, mut scene) = fixture();
