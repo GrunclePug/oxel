@@ -4,11 +4,21 @@ use std::fmt;
 use std::future::Future;
 use std::pin::pin;
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use crate::RenderError;
+
+// Vulkan loader driver discovery/negotiation can race between Instance::new
+// calls (observed with NVIDIA alongside lavapipe). Initialize once and retain
+// the instance for the process, avoiding concurrent initialization or teardown.
+static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
+    wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    })
+});
 
 /// Which adapter to render with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -60,12 +70,9 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// The Vulkan instance every [`Gpu`] is opened from.
+    /// A handle to the shared process-wide Vulkan instance.
     pub fn instance() -> wgpu::Instance {
-        wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        })
+        INSTANCE.clone()
     }
 
     /// Opens a Vulkan device on the chosen adapter, with no window.
