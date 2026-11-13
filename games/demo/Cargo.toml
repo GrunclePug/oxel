@@ -16,11 +16,12 @@ required-features = ["client"]
 [features]
 default = ["client"]
 # The windowed and headless client. Without it, only the simulation library builds.
-client = ["dep:oxel-app"]
+client = ["dep:oxel-app", "dep:oxel-render"]
 
 [dependencies]
 anyhow.workspace = true
 oxel-app = { workspace = true, optional = true }
+oxel-render = { workspace = true, optional = true }
 oxel-asset.workspace = true
 oxel-core.workspace = true
 oxel-physics.workspace = true

@@ -1,0 +1,3 @@
+Model(parts: [
+(name: "impostor", shape: Card(size: (8, 8)), material: {"*": "foliage_tree_view7"}, at: (pos: (0, 0, 0), rot: (0, 0, 0)))
+])

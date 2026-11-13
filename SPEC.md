@@ -463,6 +463,7 @@ The engine provides containers and rules; each game defines its own items, and t
 ### 5.19 Terrain (`oxel-terrain`; milestone M3)
 
 * **Generation:** a recipe (RON) and its seed make a `World`: a global height grid with drainage, lakes, rivers, sea, climate and biomes, bit-identical across runs, machines and thread counts, cached on disk by recipe (`docs/terrain.md`). `World::chunk(cx, cz)` samples one 64 m chunk column: 65 x 65 heights, normals, surface masks, road masks and water, edges included.
+* **Foliage:** `World::foliage(cx, cz)` scatters tree, shrub and grass layers on separate jittered cell lattices within half-open 64 m columns. Biome and moisture set density; fine ground samples reject water, steep faces, roads and settlement pads. Candidate hashes depend only on the recipe seed, layer and global cell coordinate. `TerrainChunk::foliage` carries the same placements into streaming. Games map placements to their own typed model IDs through `TerrainField::foliage`, empty by default; the renderer retains nearby columns and evicts them on movement, independently of simulation residency.
 * **Settlements and platforms:** a recipe declares settlement kinds (target size, max slope, elevation range, water preference) and counts, with optional hand-pinned sites (each may cut a level terrace of a given radius into the ground). A pin whose footprint, blend or terrace covers sea, lake or river makes `World::try_generate` fail with `TerrainError::BadPin`. Placement scores candidate cells by footprint flatness, elevation, and proximity to coast or fresh water, keeping sites spaced apart. Procedural sites stay on dry land connected to the pinned ones. Each placed site gets a footprint polygon and a platform plane fit by least squares to the dry ground (its slope capped at half the kind's limit), blended into the terrain over a margin wide enough that no step exceeds a walker's (0.15 m). The platforms and their blends are applied in the chunk height function itself, which every consumer (rendering, collision, water, `World::height_at`, road profiles) reads, so they all agree.
 * **Road network:** a connected graph joins all sites via Kruskal's minimum spanning tree with extra loop edges. Routes are found by A* over the global grid (48 moves, so a road can hold a grade across a steep face; a step steeper than the planned grade is prohibitively costly, so the route itself supplies the grade and switches back up steep ground; cliffs and the sea forbidden; every river step charged, so rivers are crossed only where narrow enough to bridge). Paths are simplified and smoothed with Catmull-Rom splines, and vertical profiles are held to the recipe's maximum grade, with the bed within the recipe's `max_cut_m` (default 3 m) of the natural ground outside bridges and pads and at least 0.5 m above any water. `oxel_terrain::switchbacks` finds a road's switchbacks (a heading change of 120° or more over 30 m of arc either side, climbing 15 m within 100 m). Road beds cut and fill into the terrain with banked shoulders, damping high-frequency detail noise across the bed. Each chunk sample receives two road mask channels: `[road_bed, verge]` (`[u8; 2]`) for material blending. Every river crossing is a `Bridge` span (endpoints, deck height, the road points it carries) for deck geometry. `World::try_generate` fails with `TerrainError::Unreachable` when a pinned site cannot be reached by road.
 * **Streaming:** `TerrainSource` is the `ChunkSource` of `TerrainChunk`s: the chunk's samples, road masks, sites, roads, bridges, its sea and lake water as `Pool` rectangles (each wet sample owns the square of one spacing around it, merged into rectangles, in row order) and the river segments whose water reaches it, with their ids. It takes a shared `Arc<World>`, or a recipe it generates on the loader thread when the first chunk is loaded. Terrain chunks are columns: coordinates with `y = 0`; others are an error.
@@ -621,6 +622,8 @@ Draws opaque and cutout geometry, static and skinned, front to back into `canvas
 
 Draw order and instance batching are sorted by (pipeline, material, depth bucket) for a stable, deterministic draw order.
 
+Foliage uses two-sided cutout cards with texel-space Bayer coverage and wrapped diffuse transmission (`Material.foliage`, default false), using `max((N.L + 0.6) / 1.6, 0)` in each colour channel. Skin wrap takes precedence when both flags are set. Near branches and cards crossfade to reduced meshes, then to one of eight precomputed orthographic impostor views. Distance and eye position choose the representation and world-facing view; turning in place cannot move it. The demo builds its original text assets and eight views from `games/demo/tools/foliage.py`. Complementary Bayer comparisons fade representations over distance bands; a final distance band fades vegetation away. Fixed mesh proxies cast into the two near sun cascades independently of the visual representation, while visual cards receive all terrain and foliage shadow cascades through the world shader.
+
 ### 7.7 Stage 6: viewmodel pass (GPU)
 
 Clears depth and draws camera-attached instances into the same canvas, with the true camera orientation and its own FOV. The draw is mapped into canvas pixels through the inverse display transform, so it lands camera-locked on screen while sharing the world's pixel grid. Lighting uses the same lights and the same physically based shading, writing the same HDR targets, so the arm and the held lamp are tone-mapped and fogged with the world.
@@ -663,7 +666,7 @@ Clears depth and draws camera-attached instances into the same canvas, with the 
 * **Materials.** Each terrain material is a scanned map set (9.3), CC0, fetched with its source recorded (`tools/terrain/fetch_terrain.py`, `oxel terrain-materials`); its surface map's alpha is its height. A texel shows the three heaviest weights, height-blended: a material shows where its weight plus its height comes within 0.2 of the highest, so stones push through grass at a transition instead of a soft cross-fade. Maps are projected along the axis the surface faces most (triplanar), adding the second projection where it holds more than 3% of the sharpened (eighth-power) blend, so cliffs don't stretch. A 512-texel map spans 4 m, dividing every patch origin, so maps continue across patches. Beyond 30 m the same maps spread 16 times wider fade in (fully by 150 m), so tiling doesn't read as a grid at a distance, and the generator's macro variation tints the albedo.
 * **Stability.** As in 7.6: the dominant projection's texel at a whole mip level picks the snap, the level chosen from the eye and the surface as 7.6 step 1 says (the texel axes are the projection's), and position, normal, weights, macro variation and the far fade are carried to that texel's centre along the triangle's plane by the screen derivatives, so each texel is one colour. The second projection samples at its own whole level at the snapped point; the wide maps' texels at level `L - 4` cover the same ground as the near maps' at `L`. A morphing vertex moves with the eye's position, never its direction.
 * **Water.** Every wet sample's square at the water's level, still and opaque: the sky reflected by Schlick Fresnel (F0 0.02), the sun's GGX glint (roughness 0.08) shadowed by the cascades, and a body colour from shallow green to deep blue by depth under the surface. Waves, refraction and underwater come later.
-* **Shadows.** Terrain receives the sun's cascades like any surface, and casts into them: each cascade draws the patches whose bounds reach into it, at a fixed level per cascade (0, 0, 1 and 2 for 8, 24, 80 and 300 m), within the cascades' 400 m up-light reach (7.5). Their keys join the cascade's signature, and with a count of `set_terrain` calls, so a cascade is redrawn only when its terrain patches or the terrain change.
+* **Shadows.** Terrain receives the sun's cascades like any surface, and casts into them: each cascade draws the patches whose bounds reach into it, at a fixed level per cascade (0, 1, 2 and 3 for 8, 24, 80 and 300 m), within the cascades' 400 m up-light reach (7.5). Their keys join the cascade's signature, and with a count of `set_terrain` calls, so a cascade is redrawn only when its terrain patches or the terrain change.
 * **In the runner.** The windowed client and the headless runner both draw a game's terrain from its `Client::terrain` hook (5.19), set once before the first tick. In a window, patches are built on worker threads and a patch not yet built is drawn by its coarser ancestor; headless, each frame waits for its patches, so shots are the same every run. Dumps never depend on either.
 
 ## 8. Pixel stability under a perspective camera
@@ -879,6 +882,7 @@ Material(
     alpha: Opaque,              // Opaque | Cutout | Dither(level: 8)   (level out of 16)
     emissive: false,            // lit by nothing; glows in its colour times Look.emissive
     double_sided: false,
+    foliage: false,             // thin-leaf wrapped diffuse (7.6); default false
 )
 ```
 
@@ -894,6 +898,9 @@ Material(
 ```
 
 `rot` is (yaw, pitch, roll) in degrees. Every field defaults (zero position, no rotation, unit scale), so `()` is the identity.
+
+These transforms also place `Card` parts (9.5): their local XY plane rotates
+with the part; `Material.foliage` changes shading, not the transform.
 
 ### 9.5 Model (`assets/model/*.ron`)
 
@@ -958,6 +965,11 @@ First-milestone primitives:
 | `Lathe(profile, sides)`                 | `side top bottom`: profile segments facing more up than sideways are `top`, more down are `bottom`; ends with a nonzero radius are capped as `top` and `bottom`. The profile runs bottom to top around the outside. |
 | `Extrude(outline, depth)`               | `front back edge`                      |
 | `Wedge(size)`                           | `slope back bottom sides`              |
+
+M3 adds `Card(size: (width, height))`, face `front`: a zero-thickness XY
+rectangle centered on X, based at Y=0, with front normal +Z. Both dimensions
+must be finite and positive. As with other shapes, `double_sided` materials
+add the reverse face; `foliage: true` selects thin-leaf shading (7.6).
 
 First-milestone operations: `Mirror(part, axis)`, `Array(part, count, step)`, and transforms on every part. `"*"` is the fallback face name. A material key that matches no face the shape produces is an error. CSG booleans and bevels are deferred until a model needs them. Seeded generators are shapes too: `Rock(seed, size, detail)` produces a low-poly sphere with seeded jitter, the same rock at every level of detail.
 

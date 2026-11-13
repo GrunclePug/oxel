@@ -19,6 +19,9 @@ const SURFACE_EMISSIVE: u32 = 2u;
 const SURFACE_DITHER: u32 = 4u;
 const SURFACE_PBR: u32 = 8u;
 const SURFACE_SKIN: u32 = 16u;
+const SURFACE_FOLIAGE: u32 = 32u;
+// Renderer-private visual LOD flag; foliage shadow proxies never carry it.
+const FLAG_INCOMING: u32 = 1u << 30u;
 // How far skin's diffuse light wraps past the terminator, per channel (as a
 // cosine), and its specular's scale (docs/bodies.md).
 const SKIN_WRAP: vec3<f32> = vec3<f32>(0.45, 0.2, 0.1);
@@ -128,7 +131,7 @@ struct VertexIn {
 }
 
 struct VertexOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) rel_pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec3<f32>,
@@ -473,6 +476,60 @@ struct FragmentOut {
 
 @fragment
 fn fs_main(in: VertexOut) -> FragmentOut {
+    return shade_world(in);
+}
+
+@fragment
+@early_depth_test(force)
+fn fs_foliage_shade(in: VertexOut) -> FragmentOut {
+    // Coverage has already filled depth, and this pass never writes it.
+    // Reject hidden leaves before lighting without sealing cutout holes.
+    return shade_world(in);
+}
+
+// Match the shaded pass's eye-based mip, cutout and complementary fade.
+@fragment
+fn fs_foliage_depth(in: VertexOut) -> FragmentOut {
+    if in.layer != NO_TEXTURE {
+        let pbr = (in.surface & SURFACE_PBR) != 0u;
+        var lod = 0u;
+        if frame.settings.y != 0u {
+            let rho = view_footprint(in.rel_pos, normalize(in.normal), in.tangent, in.bitangent, frame.sun_params.y);
+            lod = min(u32(max(floor(log2(max(rho, 1e-6)) + MIP_BIAS + 0.5), 0.0)), select(MAX_LOD, MATERIAL_MAX_LOD, pbr));
+        }
+        var uv_seen = in.uv;
+        if pbr && frame.settings.z != 0u {
+            let dist = length(in.rel_pos);
+            let px = depths[in.layer] * frame.sun_params.y / max(dist, 1e-3);
+            let depth = depths[in.layer] * clamp((px - POM_FADE_START) / POM_FADE_RANGE, 0.0, 1.0);
+            let d = in.rel_pos / max(dist, 1e-6);
+            let cos_v = -dot(d, normalize(in.normal));
+            if depth > 0.0 && cos_v > 0.0 {
+                let geo_n = normalize(in.normal);
+                let offs = pom_texels(d - geo_n * dot(d, geo_n), in.tangent, in.bitangent)
+                    * depth / max(cos_v, POM_MIN_COS);
+                uv_seen = pom_march(in.uv, offs, in.layer, lod).xy;
+            }
+        }
+        let cell = floor(uv_seen / f32(1u << lod));
+        let center = (cell + 0.5) * f32(1u << lod);
+        var alpha = 1.0;
+        if pbr {
+            alpha = textureSampleLevel(base_maps, point_repeat, center / MATERIAL_SIZE, in.layer, f32(lod)).a;
+        } else {
+            alpha = textureSampleLevel(textures, point_repeat, center / LAYER_SIZE, in.layer, f32(lod)).a;
+        }
+        if (in.surface & SURFACE_CUTOUT) != 0u && alpha < 0.5 { discard; }
+        let threshold = bayer(vec2<i32>(cell));
+        if (in.surface & SURFACE_DITHER) != 0u && threshold >= f32((in.surface >> DITHER_SHIFT) & 15u) / 16.0 { discard; }
+        let coverage = f32(16u - min(in.fade, 16u)) / 16.0;
+        if select(threshold >= coverage, threshold < 1.0 - coverage, (in.flags & FLAG_INCOMING) != 0u) { discard; }
+    }
+    var out: FragmentOut;
+    return out;
+}
+
+fn shade_world(in: VertexOut) -> FragmentOut {
     let geo_n = normalize(in.normal);
     var albedo = in.color;
     var n = geo_n;
@@ -559,7 +616,9 @@ fn fs_main(in: VertexOut) -> FragmentOut {
                 discard;
             }
         }
-        if in.fade > 0u && threshold >= f32(16u - min(in.fade, 16u)) / 16.0 {
+        let incoming = (in.flags & FLAG_INCOMING) != 0u;
+        let coverage = f32(16u - min(in.fade, 16u)) / 16.0;
+        if select(threshold >= coverage, threshold < 1.0 - coverage, incoming) {
             discard;
         }
         if frame.settings.x != 0u {
@@ -580,7 +639,8 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     // red furthest, so diffuse light wraps by channel; its oily layer is
     // softer than plain GGX at f0 0.04.
     let skin = (in.surface & SURFACE_SKIN) != 0u;
-    let wrap = select(vec3<f32>(0.0), SKIN_WRAP, skin);
+    let foliage = (in.surface & SURFACE_FOLIAGE) != 0u;
+    let wrap = select(select(vec3<f32>(0.0), vec3<f32>(0.6), foliage), SKIN_WRAP, skin);
     let spec_scale = select(1.0, SKIN_SPECULAR, skin);
 
     var direct = vec3<f32>(0.0);

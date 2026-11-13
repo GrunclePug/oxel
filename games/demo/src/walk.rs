@@ -72,6 +72,14 @@ pub fn terrain(world: &Arc<World>, view_distance: f64) -> Terrain {
     }
 }
 
+/// Terrain with streamed vegetation, as used by the island client.
+pub fn forest_terrain(world: &Arc<World>, view_distance: f64) -> Terrain {
+    Terrain {
+        field: Arc::new(crate::foliage::Field::new(world)),
+        ..terrain(world, view_distance)
+    }
+}
+
 /// The ground height at `(x, z)`, from the fine samples.
 pub fn ground(world: &World, x: f64, z: f64) -> f64 {
     f64::from(world.patch(x, z, 1.0, 2).heights[0])

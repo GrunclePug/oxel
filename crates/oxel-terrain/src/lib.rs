@@ -18,6 +18,7 @@ mod cache;
 pub mod chunk;
 mod erosion;
 mod flow;
+pub mod foliage;
 mod generate;
 mod noise;
 mod par;

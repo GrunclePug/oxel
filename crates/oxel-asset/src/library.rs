@@ -1014,6 +1014,9 @@ impl Library {
             if mat.emissive {
                 surface.flags |= FLAG_EMISSIVE;
             }
+            if mat.foliage {
+                surface.flags |= crate::mesh::FLAG_FOLIAGE;
+            }
             if mat.skin {
                 if mat.emissive {
                     r.at(
@@ -1598,6 +1601,13 @@ fn shape_problem(shape: &Shape) -> Option<String> {
                 None
             }
         }
+        Shape::Card { size } => {
+            if size.iter().all(|&v| positive(v)) {
+                None
+            } else {
+                Some("card width and height must be positive, within 10 km".into())
+            }
+        }
         Shape::Extrude { outline, depth } => {
             let finite = outline
                 .iter()
@@ -1637,6 +1647,16 @@ fn shape_problem(shape: &Shape) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn foliage_cards_reject_invalid_dimensions() {
+        use super::*;
+        assert!(shape_problem(&Shape::Card { size: [2.0, 3.0] }).is_none());
+        for value in [0.0, -1.0, f32::NAN, f32::INFINITY, 10001.0] {
+            for size in [[value, 1.0], [1.0, value]] {
+                assert!(shape_problem(&Shape::Card { size }).is_some());
+            }
+        }
+    }
     use glam::Vec3;
 
     use super::*;
@@ -2094,6 +2114,18 @@ mod tests {
             set.materials[0].surface.flags,
             FLAG_PBR | FLAG_CUTOUT | FLAG_SKIN
         );
+        let leaf = r#"Material(texture: "stone", alpha: Dither(level: 14), double_sided: true, foliage: true)"#;
+        let set = AssetSet::build(&sources(&[("material/leaf.ron", leaf)])).unwrap();
+        let leaf = set
+            .materials
+            .iter()
+            .find(|m| m.surface.flags & crate::mesh::FLAG_FOLIAGE != 0)
+            .unwrap();
+        assert_eq!(
+            leaf.surface.flags & (FLAG_CUTOUT | FLAG_DITHER),
+            FLAG_CUTOUT | FLAG_DITHER
+        );
+        assert!(leaf.surface.double_sided);
         let glow = r##"Material(color: "#ffffff", emissive: true, skin: true)"##;
         let err = AssetSet::build(&sources(&[("material/glow.ron", glow)]))
             .expect_err("emissive skin")

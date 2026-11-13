@@ -16,6 +16,8 @@ pub const FLAG_PBR: u32 = 1 << 3;
 /// Surface flag: shaded as skin, with light wrapping past the terminator
 /// and a softer specular (SPEC 7.6).
 pub const FLAG_SKIN: u32 = 1 << 4;
+/// Thin vegetation with wrapped diffuse transmission.
+pub const FLAG_FOLIAGE: u32 = 1 << 5;
 /// Bit position of the dither coverage in the surface flags.
 pub const DITHER_SHIFT: u32 = 8;
 /// Bit position of a surface's roughness byte (`roughness * 255`, rounded)

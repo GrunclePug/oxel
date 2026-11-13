@@ -4,6 +4,7 @@
 //! or for presentation, and reads frames back for screenshots and tests.
 
 pub mod crawl;
+pub mod foliage;
 pub mod frame;
 pub mod gpu;
 pub mod image;

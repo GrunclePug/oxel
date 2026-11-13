@@ -10,6 +10,8 @@ pub mod assets {
 }
 
 pub mod carry;
+#[cfg(feature = "client")]
+mod foliage;
 pub mod island;
 pub mod outfit;
 pub mod village;
@@ -105,7 +107,7 @@ pub mod client {
     /// The generator's and the cache's errors.
     pub fn island_terrain(env: &TerrainEnv) -> anyhow::Result<Terrain> {
         let world = crate::island::prepare(env.cache.as_deref(), env.threads)?;
-        Ok(crate::walk::terrain(world, ISLAND_VIEW))
+        Ok(crate::walk::forest_terrain(world, ISLAND_VIEW))
     }
 
     /// The demo's sounds, rendered from their recipes in [`RECIPES`]'s

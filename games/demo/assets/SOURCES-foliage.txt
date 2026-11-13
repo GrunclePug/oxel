@@ -1,0 +1,5 @@
+Foliage models, bark and leaf text textures, and eight tree impostor views
+are original procedural artwork covered by the repository's LICENSE.
+Recipe: ../tools/foliage.py (Python standard library only).
+Rebuild from the repository root: make -C games/demo foliage
+No external assets or downloads are used.

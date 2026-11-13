@@ -596,6 +596,8 @@ pub struct Renderer {
     depth: Target,
     display: Option<Target>,
     world_pipeline: wgpu::RenderPipeline,
+    foliage_depth_pipeline: wgpu::RenderPipeline,
+    foliage_shade_pipeline: wgpu::RenderPipeline,
     world_layout: wgpu::BindGroupLayout,
     world_group: wgpu::BindGroup,
     frame_buf: wgpu::Buffer,
@@ -705,6 +707,83 @@ fn static_signature(inst: &oxel_core::Instance, model: u64, mesh: GpuMesh) -> u6
     }
     sig.add(u64::from(inst.scale.to_bits()));
     sig.value()
+}
+
+/// Pack each foliage mesh into one instanced draw. Shadow indices already
+/// refer to the original records, so append copies without moving those.
+fn foliage_batches(
+    draws: &[(u32, u32, u32, i32)],
+    staging: &mut Vec<GpuInstance>,
+) -> Vec<(u32, u32, u32, i32, u32)> {
+    let mut out = Vec::new();
+    let mut groups: BTreeMap<(u32, u32, i32), Vec<u32>> = BTreeMap::new();
+    for &(n, first, count, base) in draws {
+        if staging[n as usize].params[0] & crate::foliage::VISUAL == 0 {
+            out.push((n, first, count, base, 1));
+        } else {
+            groups.entry((first, count, base)).or_default().push(n);
+        }
+    }
+    for ((first, count, base), mut group) in groups {
+        let depth = |n: u32| {
+            let p = staging[n as usize].rel_from_model[3];
+            p[0] * p[0] + p[1] * p[1] + p[2] * p[2]
+        };
+        group.sort_by(|a, b| depth(*a).total_cmp(&depth(*b)));
+        let start = u32::try_from(staging.len()).expect("instance count fits u32");
+        let len = u32::try_from(group.len()).expect("instance count fits u32");
+        for n in group {
+            staging.push(staging[n as usize]);
+        }
+        out.push((start, first, count, base, len));
+    }
+    out
+}
+
+/// Cull each proxy before packing, so grouping cannot add a caster to a
+/// cascade. Preserve the source records used by point-light faces.
+fn foliage_shadow_batches(
+    casters: &mut Vec<Caster>,
+    staging: &mut Vec<GpuInstance>,
+    keep: impl Fn(&Part) -> bool,
+) {
+    let mut groups: BTreeMap<(u32, u32, i32), Vec<Caster>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for caster in std::mem::take(casters) {
+        if staging[caster.instance as usize].params[0] & crate::foliage::SHADOW == 0 {
+            out.push(caster);
+        } else if caster.parts[0].index_count > 0 && keep(&caster.parts[0]) {
+            let p = &caster.parts[0];
+            groups
+                .entry((p.first_index, p.index_count, caster.base_vertex))
+                .or_default()
+                .push(caster);
+        }
+    }
+    for ((first, count, base), group) in groups {
+        let center = group[0].parts[0].sphere.truncate();
+        let radius = group
+            .iter()
+            .map(|c| {
+                let s = c.parts[0].sphere;
+                (s.truncate() - center).length() + s.w
+            })
+            .fold(0.0, f32::max);
+        let start = u32::try_from(staging.len()).expect("instance count fits u32");
+        let mut sig = Signature::default();
+        for c in group {
+            sig.add(c.signature);
+            sig.add(u64::from(c.instance_count));
+            for offset in 0..c.instance_count {
+                staging.push(staging[(c.instance + offset) as usize]);
+            }
+        }
+        let end = u32::try_from(staging.len()).expect("instance count fits u32");
+        let mut batch = Caster::whole(start, (first, count, base), center, radius, sig.value());
+        batch.instance_count = end - start;
+        out.push(batch);
+    }
+    *casters = out;
 }
 
 impl Renderer {
@@ -932,11 +1011,39 @@ impl Renderer {
             include_str!("shaders/pom.wgsl"),
         ]
         .concat();
+        let world_source = if device
+            .features()
+            .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST)
+        {
+            world_source
+        } else {
+            world_source.replace("@early_depth_test(force)", "")
+        };
         let world_pipeline = world_pipeline(
             device,
             &world_layout,
             world_source.clone().into(),
             ("vs_main", "fs_main"),
+            MeshFormat {
+                stride: size_of::<GpuVertex>() as u64,
+                attributes: &world_attributes,
+            },
+        );
+        let foliage_depth_pipeline = self::world_pipeline(
+            device,
+            &world_layout,
+            world_source.clone().into(),
+            ("vs_main", "fs_foliage_depth"),
+            MeshFormat {
+                stride: size_of::<GpuVertex>() as u64,
+                attributes: &world_attributes,
+            },
+        );
+        let foliage_shade_pipeline = self::world_pipeline(
+            device,
+            &world_layout,
+            world_source.clone().into(),
+            ("vs_main", "fs_foliage_shade"),
             MeshFormat {
                 stride: size_of::<GpuVertex>() as u64,
                 attributes: &world_attributes,
@@ -1046,6 +1153,8 @@ impl Renderer {
             depth,
             display,
             world_pipeline,
+            foliage_depth_pipeline,
+            foliage_shade_pipeline,
             world_layout,
             world_group,
             frame_buf,
@@ -1273,7 +1382,7 @@ impl Renderer {
     /// and presents it to the display target if there is one.
     pub fn render(&mut self, gpu: &Gpu, prev: &Snapshot, curr: &Snapshot, alpha: f64) -> FrameInfo {
         let start = now();
-        let frame = Frame::interpolate(prev, curr, alpha);
+        let mut frame = Frame::interpolate(prev, curr, alpha);
         self.dress_bodies(gpu, &frame);
         let interpolated = now();
         let screen = (self.config.width, self.config.height);
@@ -1282,6 +1391,14 @@ impl Renderer {
                 .update(&self.config.stabilizer, &frame.camera, screen, self.canvas);
         let proj = stab.projection;
         let eye = frame.camera.pos;
+        if let Some(t) = &mut self.terrain {
+            t.foliage.append(
+                t.terrain.field.as_ref(),
+                eye,
+                proj.clip_from_relative(NEAR).as_mat4(),
+                &mut frame.instances,
+            );
+        }
 
         // Lights sit on a 1/16 m grid, so one that moves slightly (a carried
         // torch bobbing) doesn't make its lighting and shadows creep (SPEC 7.5).
@@ -1487,12 +1604,14 @@ impl Renderer {
                         let size = 2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
                         if size >= 1.0 {
                             // f32 is plenty for a pixel size.
-                            let level = select_lod(
+                            let level = instance_lod(
                                 &dress.lods,
                                 size as f32,
-                                self.lod_state.get(&inst.key).copied(),
+                                inst.key,
+                                inst.flags,
+                                &self.lod_state,
+                                &mut seen,
                             );
-                            seen.insert(inst.key, level);
                             mesh = dress.lods[level].1;
                         }
                     }
@@ -1773,12 +1892,14 @@ impl Renderer {
                     continue;
                 }
                 // f32 is plenty for a pixel size.
-                let level = select_lod(
+                let level = instance_lod(
                     &model.lods,
                     size as f32,
-                    self.lod_state.get(&inst.key).copied(),
+                    inst.key,
+                    inst.flags,
+                    &self.lod_state,
+                    &mut seen,
                 );
-                seen.insert(inst.key, level);
                 let Some(mesh) = model.lods[level].1 else {
                     continue;
                 };
@@ -1884,11 +2005,11 @@ impl Renderer {
             gpu.queue
                 .write_buffer(&self.vm_frame_buf, 0, bytemuck::bytes_of(&vm_frame));
         }
-        // Terrain instances: the constants record, then one per patch drawn
-        // by the view or a cascade, then the sea apron.
+        // Terrain instances: constants, the view's patches and the sea apron.
+        // Shadow positions are packed relative to each cascade below.
         let mut terrain_instances: BTreeMap<crate::terrain::NodeKey, u32> = BTreeMap::new();
         let mut apron_instance = None;
-        let mut cast_instances: Vec<Vec<u32>> = Vec::new();
+        let mut cast_origins: Vec<Vec<[f32; 3]>> = Vec::new();
         if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
             let next = |staging: &Vec<GpuInstance>| {
                 u32::try_from(staging.len()).expect("instance count fits in u32")
@@ -1916,15 +2037,12 @@ impl Renderer {
             for (c, keys) in sun_casts.iter().zip(&tf.casts) {
                 let mut list = Vec::with_capacity(keys.len());
                 for key in keys {
-                    list.push(next(&self.staging));
-                    let (rel_from_model, params) =
+                    let (rel_from_model, _) =
                         TerrainState::instance(*key, c.cascade.center, consts);
-                    self.staging.push(GpuInstance {
-                        rel_from_model,
-                        params,
-                    });
+                    let p = rel_from_model[3];
+                    list.push([p[0], p[1], p[2]]);
                 }
-                cast_instances.push(list);
+                cast_origins.push(list);
             }
             if t.apron.is_some() {
                 apron_instance = Some(next(&self.staging));
@@ -1938,6 +2056,18 @@ impl Renderer {
         self.lod_state = seen;
         self.pose_state = poses;
         self.resumed_bands.clear();
+        for (cascade, c) in sun_casts.iter_mut().enumerate() {
+            foliage_shadow_batches(&mut c.casters, &mut self.staging, |p| {
+                // Foliage casts into the near sun cascades; terrain and
+                // ordinary snapshot instances retain all four cascades.
+                cascade < 2 && crate::sun::part_reaches(&c.basis, &c.cascade, p.sphere)
+            });
+        }
+        let world_draws = foliage_batches(&draws, &mut self.staging);
+        let terrain_shadow_draws = match (&mut self.terrain, &terrain_frame) {
+            (Some(t), Some(tf)) => t.shadow_mesh(&gpu.device, &gpu.queue, &tf.casts, &cast_origins),
+            _ => Vec::new(),
+        };
         let prepared = now();
         self.ensure_capacity(
             gpu,
@@ -1984,20 +2114,6 @@ impl Renderer {
             (&self.vertex_buf, &self.index_buf),
             (&self.posed_buf, &self.skin_index_buf),
         );
-        let terrain_lists: Vec<Vec<(&wgpu::Buffer, u32)>> = match (&self.terrain, &terrain_frame) {
-            (Some(t), Some(tf)) => tf
-                .casts
-                .iter()
-                .zip(&cast_instances)
-                .map(|(keys, instances)| {
-                    keys.iter()
-                        .zip(instances)
-                        .map(|(k, &i)| (&t.patches[k].vertices, i))
-                        .collect()
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
         let cascade_redraws = self.shadows.render_cascades(
             &gpu.queue,
             &mut encoder,
@@ -2005,9 +2121,13 @@ impl Renderer {
             &self.shadow_groups,
             (&self.vertex_buf, &self.index_buf),
             (&self.posed_buf, &self.skin_index_buf),
-            self.terrain
-                .as_ref()
-                .map(|t| (&t.indices, terrain_lists.as_slice())),
+            self.terrain.as_ref().map(|t| {
+                (
+                    &t.shadow_vertices,
+                    &t.shadow_indices,
+                    terrain_shadow_draws.as_slice(),
+                )
+            }),
         );
         if let Some(t) = &self.frame_timer {
             t.mark(&mut encoder, 1);
@@ -2047,33 +2167,21 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.world_pipeline);
+            // Coverage first: terrain and lit cards can both reject pixels
+            // hidden by the nearest surviving leaf texel.
             pass.set_bind_group(0, &self.world_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
             pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            for &(n, first, count, base) in &draws {
-                pass.draw_indexed(first..first + count, base, n..n + 1);
-            }
-            if !skin_draws.is_empty() {
-                pass.set_pipeline(&self.skin_pipeline);
-                pass.set_bind_group(0, &self.skin_group, &[]);
-                pass.set_vertex_buffer(0, self.skin_vertex_buf.slice(..));
-                pass.set_index_buffer(self.skin_index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                for &(n, first, count, base) in &skin_draws {
-                    pass.draw_indexed(first..first + count, base, n..n + 1);
+            pass.set_pipeline(&self.foliage_depth_pipeline);
+            for &(n, first, count, base, instances) in &world_draws {
+                if self.staging[n as usize].params[0] & crate::foliage::VISUAL != 0 {
+                    pass.draw_indexed(first..first + count, base, n..n + instances);
                 }
             }
             if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
-                pass.set_pipeline(&self.terrain_pipeline);
+                // Water is opaque and shades its own depth tint. Fill its
+                // depth first so the hidden seabed does no material work.
                 pass.set_bind_group(0, &self.world_group, &[]);
-                pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
-                for (key, mask) in &tf.view {
-                    let n = terrain_instances[key];
-                    pass.set_vertex_buffer(0, t.patches[key].vertices.slice(..));
-                    for range in crate::terrain::quadrant_ranges(*mask) {
-                        pass.draw_indexed(range, 0, n..n + 1);
-                    }
-                }
                 pass.set_pipeline(&self.water_pipeline);
                 for (key, _) in &tf.view {
                     let Some((vertices, indices, count)) = &t.patches[key].water else {
@@ -2088,6 +2196,40 @@ impl Renderer {
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..*count, 0, n..n + 1);
+                }
+                pass.set_pipeline(&self.terrain_pipeline);
+                pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                for (key, mask) in &tf.view {
+                    let n = terrain_instances[key];
+                    pass.set_vertex_buffer(0, t.patches[key].vertices.slice(..));
+                    for range in crate::terrain::quadrant_ranges(*mask) {
+                        pass.draw_indexed(range, 0, n..n + 1);
+                    }
+                }
+            }
+            // Fill ground depth before leaf cards. Front-to-back models then
+            // reject hidden fragments before their lighting and shadow work.
+            pass.set_pipeline(&self.world_pipeline);
+            pass.set_bind_group(0, &self.world_group, &[]);
+            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+            pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            for &(n, first, count, base, instances) in &world_draws {
+                pass.set_pipeline(
+                    if self.staging[n as usize].params[0] & crate::foliage::VISUAL != 0 {
+                        &self.foliage_shade_pipeline
+                    } else {
+                        &self.world_pipeline
+                    },
+                );
+                pass.draw_indexed(first..first + count, base, n..n + instances);
+            }
+            if !skin_draws.is_empty() {
+                pass.set_pipeline(&self.skin_pipeline);
+                pass.set_bind_group(0, &self.skin_group, &[]);
+                pass.set_vertex_buffer(0, self.skin_vertex_buf.slice(..));
+                pass.set_index_buffer(self.skin_index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                for &(n, first, count, base) in &skin_draws {
+                    pass.draw_indexed(first..first + count, base, n..n + 1);
                 }
             }
         }
@@ -3000,6 +3142,14 @@ fn world_pipeline(
     (entry, fragment): (&str, &str),
     format: MeshFormat<'_>,
 ) -> wgpu::RenderPipeline {
+    let source = if device
+        .features()
+        .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST)
+    {
+        source
+    } else {
+        std::borrow::Cow::Owned(source.replace("@early_depth_test(force)", ""))
+    };
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("world"),
         source: wgpu::ShaderSource::Wgsl(source),
@@ -3013,7 +3163,11 @@ fn world_pipeline(
         Some(wgpu::ColorTargetState {
             format,
             blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
+            write_mask: if fragment == "fs_foliage_depth" {
+                wgpu::ColorWrites::empty()
+            } else {
+                wgpu::ColorWrites::ALL
+            },
         })
     };
     // Direct light, distance, mask, indirect light, and normal with distance.
@@ -3045,9 +3199,14 @@ fn world_pipeline(
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(fragment != "fs_foliage_shade"),
             // Reverse Z: near is 1, infinity is 0.
-            depth_compare: Some(wgpu::CompareFunction::Greater),
+            depth_compare: Some(match fragment {
+                "fs_foliage_shade" => wgpu::CompareFunction::Equal,
+                // Preserve the old land-first tie result at the shoreline.
+                "fs_terrain" => wgpu::CompareFunction::GreaterEqual,
+                _ => wgpu::CompareFunction::Greater,
+            }),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -3167,6 +3326,27 @@ fn upload_textures(gpu: &Gpu, assets: &AssetSet) -> Result<wgpu::TextureView, Re
 }
 
 /// The level of detail for a model `size` canvas pixels across, given the level it had.
+fn instance_lod(
+    lods: &[(f32, Option<GpuMesh>)],
+    size: f32,
+    key: EntityKey,
+    flags: InstanceFlags,
+    previous: &BTreeMap<EntityKey, usize>,
+    seen: &mut BTreeMap<EntityKey, usize>,
+) -> usize {
+    let track = lods.len() > 1 && flags.0 & crate::foliage::VISUAL == 0;
+    let level = select_lod(
+        lods,
+        size,
+        track.then(|| previous.get(&key).copied()).flatten(),
+    );
+    if track {
+        seen.insert(key, level);
+    }
+    level
+}
+
+/// Select a level with hysteresis when a previous choice exists.
 fn select_lod(lods: &[(f32, Option<GpuMesh>)], size: f32, previous: Option<usize>) -> usize {
     // The coarsest level whose threshold the size is under.
     let target = lods
@@ -3559,6 +3739,102 @@ fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, bpp: u32) -> Result<Vec<u8>,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn foliage_shadow_batches_keep_visible_members_and_invalidate_on_changes() {
+        use super::*;
+        let source: Vec<_> = (0..4)
+            .map(|i| GpuInstance {
+                rel_from_model: Mat4::from_translation(Vec3::new(i as f32, 0.0, 0.0))
+                    .to_cols_array_2d(),
+                params: [
+                    if i < 3 {
+                        crate::foliage::SHADOW
+                    } else {
+                        InstanceFlags::STATIC.0
+                    },
+                    i,
+                    0,
+                    0,
+                ],
+            })
+            .collect();
+        let casters = || {
+            (0..4)
+                .map(|i| {
+                    Caster::whole(
+                        i,
+                        (6, 12, -2),
+                        Vec3::new(i as f32, 0.0, 0.0),
+                        1.0,
+                        u64::from(i),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let keep = |p: &Part| p.sphere.x < 1.5;
+        let mut staging = source.clone();
+        let mut list = casters();
+        foliage_shadow_batches(&mut list, &mut staging, keep);
+        assert_eq!(list.len(), 2);
+        assert_eq!(
+            (list[0].instance, list[0].instance_count, list[0].signature),
+            (3, 1, 3)
+        );
+        assert_eq!((list[1].instance, list[1].instance_count), (4, 2));
+        assert_eq!(list[1].parts[0].sphere, Vec4::new(0.0, 0.0, 0.0, 2.0));
+        assert_eq!(staging.len(), 6);
+        for (a, b) in staging.iter().take(4).zip(&source) {
+            assert_eq!(a.params, b.params);
+            assert_eq!(a.rel_from_model, b.rel_from_model);
+        }
+        for (copy, original) in [(4, 0), (5, 1)] {
+            assert_eq!(staging[copy].params, source[original].params);
+            assert_eq!(
+                staging[copy].rel_from_model,
+                source[original].rel_from_model
+            );
+        }
+        let signature = list[1].signature;
+        let mut changed = casters();
+        changed[1].signature += 100;
+        foliage_shadow_batches(&mut changed, &mut source.clone(), keep);
+        assert_ne!(changed[1].signature, signature);
+        // Far cascades omit foliage while retaining ordinary scene casters.
+        let mut far = casters();
+        foliage_shadow_batches(&mut far, &mut source.clone(), |_| false);
+        assert_eq!(far.len(), 1);
+        assert_eq!((far[0].instance, far[0].signature), (3, 3));
+    }
+    #[test]
+    fn foliage_batches_preserve_transforms_fades_and_original_shadow_records() {
+        use super::*;
+        let mut staging: Vec<_> = (0..4)
+            .map(|i| GpuInstance {
+                rel_from_model: Mat4::from_translation(Vec3::new(i as f32, 0.0, 0.0))
+                    .to_cols_array_2d(),
+                params: [crate::foliage::VISUAL, i, 0, 0],
+            })
+            .collect();
+        staging[3].params[0] = InstanceFlags::STATIC.0;
+        let originals = staging.clone();
+        let draws = [(0, 0, 6, 0), (1, 6, 12, 4), (2, 0, 6, 0), (3, 0, 6, 0)];
+        let batches = foliage_batches(&draws, &mut staging);
+        assert_eq!(
+            batches,
+            [(3, 0, 6, 0, 1), (4, 0, 6, 0, 2), (6, 6, 12, 4, 1)]
+        );
+        for (a, b) in staging.iter().zip(&originals) {
+            assert_eq!(a.params, b.params);
+            assert_eq!(a.rel_from_model, b.rel_from_model);
+        }
+        for (index, original) in [(4, 0), (5, 2), (6, 1)] {
+            assert_eq!(staging[index].params, originals[original].params);
+            assert_eq!(
+                staging[index].rel_from_model,
+                originals[original].rel_from_model
+            );
+        }
+    }
     use super::*;
 
     /// Only the light whose entity the viewmodel draws is dimmed on it; a
@@ -3778,6 +4054,50 @@ mod tests {
             &[0, 255, 255, 255],
             "UI rect pixel should be cyan"
         );
+    }
+
+    #[test]
+    fn lod_history_only_tracks_ordinary_multilevel_instances() {
+        let lods = [(f32::INFINITY, None), (40.0, None)];
+        let key = EntityKey(7);
+        let previous = BTreeMap::from([(key, 1)]);
+        let mut seen = BTreeMap::new();
+        // Growing through 40 pixels retains level 1 until 46 pixels.
+        assert_eq!(
+            instance_lod(&lods, 41.0, key, InstanceFlags(0), &previous, &mut seen),
+            1
+        );
+        assert_eq!(seen.get(&key), Some(&1));
+        assert_eq!(
+            instance_lod(&lods, 47.0, key, InstanceFlags(0), &previous, &mut seen),
+            0
+        );
+        seen.clear();
+        // Renderer-only visuals select the actual level without persistent history.
+        assert_eq!(
+            instance_lod(
+                &lods,
+                41.0,
+                key,
+                InstanceFlags(crate::foliage::VISUAL),
+                &previous,
+                &mut seen
+            ),
+            0
+        );
+        assert!(seen.is_empty());
+        assert_eq!(
+            instance_lod(
+                &lods[..1],
+                41.0,
+                key,
+                InstanceFlags(0),
+                &previous,
+                &mut seen
+            ),
+            0
+        );
+        assert!(seen.is_empty());
     }
 
     #[test]
@@ -4019,6 +4339,12 @@ mod tests {
     /// appended): materials with a height map and a depth now shift the
     /// texel a pixel sees, so the goldens of those surfaces were re-rendered;
     /// a material with depth 0 shades as before.
+    /// Re-pinned for foliage transmission, complementary texel-space fades
+    /// and the coverage depth entry points (WP-0041). Vertex positions are
+    /// invariant across the depth and lighting pipelines; the gallery,
+    /// village, yard and exact save/load image checks hold unchanged.
+    /// Foliage lighting may force early tests after coverage has filled
+    /// depth; this leaves the forest goldens unchanged too.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -4032,11 +4358,11 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            8651006094374174178
+            15960831439452192408
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),
-            16915809336392207230
+            4824323977635628752
         );
     }
 }

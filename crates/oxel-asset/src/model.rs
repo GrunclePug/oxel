@@ -456,6 +456,17 @@ fn primitive(shape: &Shape, sides: f32) -> Vec<Face> {
                 .collect();
             revolve(&profile, scaled(n, sides, 3), Revolve::Sphere)
         }
+        Shape::Card {
+            size: [width, height],
+        } => vec![face(
+            "front",
+            vec![
+                Vec3::new(-width / 2.0, 0.0, 0.0),
+                Vec3::new(width / 2.0, 0.0, 0.0),
+                Vec3::new(width / 2.0, height, 0.0),
+                Vec3::new(-width / 2.0, height, 0.0),
+            ],
+        )],
         Shape::Extrude { ref outline, depth } => extrude_faces(outline, depth),
         Shape::Wedge { size } => wedge_faces(Vec3::from_array(size)),
         // Rocks are low-poly already; every level shows the same rock.
@@ -1153,6 +1164,37 @@ mod tests {
             .clone()
             .expect("drawn");
         assert_eq!(double.indices.len(), 2 * single.indices.len());
+    }
+
+    #[test]
+    fn foliage_card_has_four_two_sided_triangles_and_exact_texel_axes() {
+        let model = parse(
+            r#"(parts: [(name: "leaf", shape: Card(size: (2.0, 3.0)), material: {"*": "cloth"})])"#,
+        );
+        let mesh = build_model(&model, &surfaces()).unwrap()[0]
+            .mesh
+            .clone()
+            .unwrap();
+        assert_eq!(mesh.indices.len(), 12);
+        assert!(
+            mesh.vertices
+                .iter()
+                .all(|v| v.pos[2] == 0.0 && v.pos[1] >= 0.0 && v.pos[1] <= 3.0)
+        );
+        for n in [-1.0, 1.0] {
+            assert_eq!(
+                mesh.vertices
+                    .iter()
+                    .filter(|v| v.normal == [0.0, 0.0, n])
+                    .count(),
+                6
+            );
+        }
+        for a in &mesh.vertices {
+            let rebuilt =
+                Vec3::from_array(a.tangent) * a.uv[0] + Vec3::from_array(a.bitangent) * a.uv[1];
+            assert!((rebuilt - Vec3::from_array(a.pos)).length() < 1e-6);
+        }
     }
 
     #[test]

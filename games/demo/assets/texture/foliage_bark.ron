@@ -1,0 +1,10 @@
+Texture(palette: "foliage", keys: [('L', "leaf"), ('S', "shade"), ('B', "bark")], transparent: Some('.'), rows: r#"
+BSBBBSBB
+BSBBSBBB
+BSBBSBBB
+BBBBSBBB
+BSBBSBSB
+BSBBBSBB
+BSBBSBBB
+BSBBSBBB
+"#)

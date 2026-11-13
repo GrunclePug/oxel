@@ -221,7 +221,7 @@ The renderer draws a world to the horizon (`Renderer::set_terrain` with `oxel_ap
 make terrain-walk   # shots and report in target/terrain-walk
 ```
 
-Play on the generated island in a window: she starts on a beach and can walk, swim and climb its slopes while the sun moves (`H` hastens the clock). The first run generates the island into `~/.cache/oxel-demo/terrain`; later runs load it. A game gives the runner its world through `Client::terrain` ([docs/terrain.md](docs/terrain.md) has an example):
+Play on the generated island in a window: she starts on a beach and can walk, swim and climb its slopes while the sun moves (`H` hastens the clock). Trees, shrubs and grass follow the biome and moisture masks, with cutout leaf cards, mesh detail levels and eight-view tree impostors. The first run generates the island into `~/.cache/oxel-demo/terrain`; later runs load it. A game gives the runner its world through `Client::terrain` ([docs/terrain.md](docs/terrain.md) has an example):
 
 ```sh
 oxel-demo play --island
@@ -250,6 +250,9 @@ make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
 make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
 make terrain-walk   # terrain walk shots, rotation crawl and frame times, in target/terrain-walk
+make -C games/demo foliage-report   # forest rotation stability and frame budget, in target/foliage
+make -C games/demo foliage-report-full   # full 600/300-frame forest acceptance paths
+make -C games/demo foliage-tour   # island foliage overhead <=15 ms and gallery <=40 ms (after make build; Python 3)
 make flight   # terrain flight benchmark, both patch-building modes, GPU and lavapipe (docs/performance.md)
 make terrain-materials   # repack the terrain materials from target/terrain-src (fetched by tools/terrain/fetch_terrain.py)
 make look-maps   # repack the scanned materials from target/look-src (fetched by tools/look/fetch_scanned.py)

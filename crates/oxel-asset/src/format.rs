@@ -92,6 +92,9 @@ pub struct Material {
     /// blue, and the specular is softer (SPEC 7.6).
     #[serde(default)]
     pub skin: bool,
+    /// Thin vegetation: diffuse light transmits through the leaf.
+    #[serde(default)]
+    pub foliage: bool,
 }
 
 fn one3() -> [f32; 3] {
@@ -274,6 +277,12 @@ pub enum Axis {
 /// A part's shape: a primitive, a generator, or an operation on another part (SPEC 9.5).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub enum Shape {
+    /// A zero-thickness rectangle in XY, centred on X with its base at Y=0.
+    /// Face `front` points toward +Z; double-sided materials add its back.
+    Card {
+        /// Width and height in metres.
+        size: [f32; 2],
+    },
     /// A box centred on the origin. Faces `+x -x +y -y +z -z`, aliases `top bottom sides`.
     Box {
         /// Size in metres.
@@ -409,6 +418,7 @@ impl Shape {
     /// their faces from the part they refer to).
     pub fn faces(&self) -> Option<&'static [&'static str]> {
         Some(match self {
+            Self::Card { .. } => &["front"],
             Self::Box { .. } => &["+x", "-x", "+y", "-y", "+z", "-z"],
             Self::Cylinder { .. } | Self::Lathe { .. } => &["side", "top", "bottom"],
             Self::Cone { .. } => &["side", "bottom"],
