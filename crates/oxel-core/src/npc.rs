@@ -94,6 +94,12 @@ pub enum NpcState {
 /// beside this component and resolve entity anchors themselves.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Npc {
+    /// Local detour waypoints, retained across saves.
+    #[serde(default)]
+    pub avoidance: Vec<DVec3>,
+    /// Consecutive ticks waiting for character clearance.
+    #[serde(default)]
+    pub blocked_ticks: u64,
     /// Selected routine slot.
     pub slot: Option<usize>,
     /// Current behavior.
@@ -113,6 +119,8 @@ pub struct Npc {
 impl Default for Npc {
     fn default() -> Self {
         Self {
+            avoidance: Vec::new(),
+            blocked_ticks: 0,
             slot: None,
             state: NpcState::Idle,
             started: Tick(0),
