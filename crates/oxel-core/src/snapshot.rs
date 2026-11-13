@@ -405,6 +405,9 @@ impl Default for Environment {
 /// Everything the renderer needs for one tick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    /// Exact resident water, shared until it changes. `None` uses the
+    /// renderer terrain fallback; `Some` with no bodies explicitly clears it.
+    pub water: Option<std::sync::Arc<crate::water::WaterScene>>,
     /// The tick this snapshot was taken after.
     pub tick: Tick,
     /// The camera.
@@ -431,6 +434,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// Empties the snapshot for reuse, keeping its allocations.
     pub fn clear(&mut self) {
+        self.water = None;
         self.tick = Tick(0);
         self.camera = CameraState::default();
         self.camera_cut = false;

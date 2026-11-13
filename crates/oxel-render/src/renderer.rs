@@ -670,6 +670,7 @@ pub struct Renderer {
     water_pipeline: wgpu::RenderPipeline,
     water: crate::water::WaterPass,
     water_bodies: oxel_core::water::Water,
+    snapshot_water: Option<std::sync::Arc<oxel_core::water::WaterScene>>,
     terrain: Option<TerrainState>,
     /// Counts `set_terrain` calls; joins the cascade signatures, so a new
     /// field with the same patch keys still redraws them.
@@ -1216,6 +1217,7 @@ impl Renderer {
             water_pipeline,
             water,
             water_bodies: Default::default(),
+            snapshot_water: None,
             terrain: None,
             terrain_generation: 0,
             material_layers: assets
@@ -1231,6 +1233,14 @@ impl Renderer {
     /// from the same data as swimming; rendering never changes that data.
     pub fn set_water(&mut self, water: oxel_core::water::Water) {
         self.water_bodies = water;
+    }
+
+    /// Exact water currently selected by the last rendered snapshot, or the
+    /// explicitly registered water when the snapshot uses terrain fallback.
+    pub fn water_bodies(&self) -> &oxel_core::water::Water {
+        self.snapshot_water
+            .as_ref()
+            .map_or(&self.water_bodies, |s| &s.water)
     }
 
     /// Sets or clears the UI draw list to be composited over the presented frame.
@@ -1396,6 +1406,7 @@ impl Renderer {
     /// Draws the frame between `prev` and `curr` at `alpha` into the canvas,
     /// and presents it to the display target if there is one.
     pub fn render(&mut self, gpu: &Gpu, prev: &Snapshot, curr: &Snapshot, alpha: f64) -> FrameInfo {
+        self.snapshot_water = curr.water.clone();
         let start = now();
         let mut frame = Frame::interpolate(prev, curr, alpha);
         self.dress_bodies(gpu, &frame);
@@ -2266,8 +2277,10 @@ impl Renderer {
             &self.dist.texture,
             self.look.normal.texture(),
         );
-        let underwater = self.water_bodies.depth_at(eye) as f32;
-        let underwater = if underwater > 0.0 {
+        let exact = self.snapshot_water.as_ref();
+        let bodies = exact.map_or(&self.water_bodies, |s| &s.water);
+        let underwater = bodies.depth_at(eye) as f32;
+        let underwater = if underwater > 0.0 || exact.is_some() {
             underwater
         } else {
             self.terrain.as_ref().map_or(0.0, |t| {
@@ -2280,7 +2293,11 @@ impl Renderer {
             })
         };
         self.water.write(gpu, eye, frame.sample_tick, underwater);
-        let body_mesh = crate::water::mesh(&self.water_bodies, eye);
+        let body_mesh = if let Some(scene) = exact {
+            crate::water::mesh_with_looks(bodies, &scene.looks, eye)
+        } else {
+            crate::water::mesh(bodies, eye)
+        };
         let body_buffer = (!body_mesh.is_empty()).then(|| {
             buffer_init(
                 &gpu.device,
@@ -2328,8 +2345,10 @@ impl Renderer {
                 pass.set_bind_group(0, &self.world_group, &[]);
                 pass.set_pipeline(&self.water_pipeline);
                 for (key, _) in &tf.view {
-                    if !self.water_bodies.bodies.is_empty() {
-                        break;
+                    if exact.is_some_and(|s| s.water.bodies.is_empty())
+                        || crate::water::replaces_patch(bodies, *key)
+                    {
+                        continue;
                     }
                     let Some((vertices, indices, count)) = &t.patches[key].water else {
                         continue;
@@ -2339,7 +2358,11 @@ impl Renderer {
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..*count, 0, n..n + 1);
                 }
-                if let (Some((vertices, indices, count)), Some(n)) = (&t.apron, apron_instance) {
+                if let (Some((vertices, indices, count)), Some(n), false) = (
+                    &t.apron,
+                    apron_instance,
+                    exact.is_some_and(|s| s.water.bodies.is_empty()),
+                ) {
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..*count, 0, n..n + 1);

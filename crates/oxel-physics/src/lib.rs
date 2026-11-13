@@ -409,10 +409,10 @@ impl Physics {
         assets: &oxel_asset::AssetSet,
         pose: oxel_asset::building::BuildingPose,
     ) -> Result<(), PhysicsError> {
-        for instance in &building.instances {
+        for (instance, collision) in building.instances.iter().zip(&building.collision) {
             let (pos, rot) = pose.instance(instance);
             self.add_colliders(
-                &assets.models[instance.model.0 as usize].colliders,
+                &collision.colliders(&assets.models[instance.model.0 as usize]),
                 pos,
                 rot,
                 1.0,

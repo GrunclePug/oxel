@@ -8,10 +8,24 @@ procedural surface normal, rejecting samples in front of the water. Deep water
 converges on blue-green scattering. Schlick Fresnel uses F0 0.02, sky-view
 radiance and the sun glint with roughness 0.08.
 
-`Renderer::set_water(Water)` accepts the simulation bodies. Rectangular and
+Games on `oxel-app` set `Snapshot::water` to `Some(Arc<WaterScene>)`, sharing
+the same value until resident water or its looks change. Both runners draw
+that exact set in play, replay and headless, including after load. An empty
+set clears water, including sampled surfaces, the sea apron and sampled
+submersion; `None` keeps the original fallback described below. Games rebuild
+the snapshot from their loaded simulation and resident chunks.
+
+`WaterScene` holds the simulation `Water` plus `looks`, a table indexed by
+body order. Missing entries use `WaterLook::default()`: linear scattering
+colour [0.004, 0.018, 0.028], absorption per metre [0.48, 0.095, 0.045],
+foam contact depth 0.3 m and strength 0.8. Override those fields to give
+each body its own optics. These values never affect simulation queries.
+
+For direct rendering, `Renderer::set_water(Water)` accepts the simulation bodies. Rectangular and
 simple concave polygon pools are triangulated; rivers are sloped ribbons whose
 horizontal current is the centreline direction times `River::speed`. Supplying
-bodies replaces sampled terrain water, while the distant sea apron remains.
+bodies replaces sampled terrain water in patches intersecting each body's bounds
+rounded out to 64 m columns; other sampled patches and the distant sea apron remain.
 With no explicit bodies, terrain water continues to use the sampled surface.
 Sampled terrain has no current channel; use `set_water` for flowing rivers.
 

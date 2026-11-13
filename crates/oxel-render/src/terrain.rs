@@ -348,11 +348,14 @@ pub(crate) struct WaterVertex {
     pub depth: f32,
     /// Horizontal current in metres per second.
     pub flow: [f32; 2],
+    pub scatter: [f32; 3],
+    pub absorption: [f32; 3],
+    pub foam: [f32; 2],
 }
 
 /// `WaterVertex`'s attributes.
-pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
-    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2];
+pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2,
+        3 => Float32x3, 4 => Float32x3, 5 => Float32x2];
 
 /// A patch's meshes, built on the CPU.
 pub(crate) struct PatchMesh {
@@ -533,6 +536,12 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
                     pos: [(ci as f64 * s) as f32, level, (cj as f64 * s) as f32],
                     depth: (level - fine.heights[cj * SIDE + ci]).max(0.0),
                     flow: [0.0; 2],
+                    scatter: oxel_core::water::WaterLook::default().scatter,
+                    absorption: oxel_core::water::WaterLook::default().absorption,
+                    foam: [
+                        oxel_core::water::WaterLook::default().foam_depth,
+                        oxel_core::water::WaterLook::default().foam_strength,
+                    ],
                 });
                 max_h = max_h.max(level);
             }
@@ -605,6 +614,12 @@ fn apron(inner: ([f64; 2], [f64; 2]), level: f64) -> (Vec<WaterVertex>, Vec<u32>
         pos: [x as f32, level as f32, z as f32],
         depth: APRON_DEPTH,
         flow: [0.0; 2],
+        scatter: oxel_core::water::WaterLook::default().scatter,
+        absorption: oxel_core::water::WaterLook::default().absorption,
+        foam: [
+            oxel_core::water::WaterLook::default().foam_depth,
+            oxel_core::water::WaterLook::default().foam_strength,
+        ],
     };
     let (a, b) = (-APRON, APRON);
     let vertices = vec![

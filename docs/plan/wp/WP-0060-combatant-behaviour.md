@@ -4,7 +4,7 @@ title: Give hostile characters behaviour: notice, chase, fight and flee
 milestone: M4
 lane: life
 status: todo
-depends_on: [WP-0048, WP-0049, WP-0059]
+depends_on: [WP-0048, WP-0049, WP-0059, WP-0067]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-core/src/**, crates/oxel-core/tests/**, crates/oxel-nav/**, crates/oxel-physics/src/**, games/demo/**, SPEC.md, README.md, docs/**]

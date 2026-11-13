@@ -4,7 +4,7 @@ title: Fail quests, locate dialogue graph errors and parse the story once
 milestone: M4
 lane: life
 status: todo
-depends_on: [WP-0049]
+depends_on: [WP-0049, WP-0067]
 builder: code
 reviewer: review
 owns: [crates/oxel-core/src/quest.rs, crates/oxel-core/src/lib.rs, crates/oxel-core/src/dialogue.rs, crates/oxel-core/tests/**, crates/oxel-asset/**, games/demo/src/**, games/demo/build.rs, games/demo/assets/**, games/demo/tests/**, SPEC.md, README.md]

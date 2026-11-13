@@ -227,7 +227,7 @@ cargo run --release -p oxel-terrain --example maps
 
 Games stream it with `oxel_terrain::TerrainSource`: the 3 x 3 chunks around each character become heightfield colliders and lake, sea and river water as she moves, and physics keeps a floating origin so a walk 12 km out moves exactly like one at the centre. [docs/terrain.md](docs/terrain.md) documents the recipe format, the method and streaming.
 
-The renderer draws a world to the horizon (`Renderer::set_terrain` with `oxel_app::WorldField`): a quadtree of patches, finer near the eye and morphed by distance so levels meet without cracks or popping, ten scanned CC0 materials height-blended by the generator's masks and projected triplanar on cliffs, water with depth absorption, refraction, sky reflection, shoreline foam and caustics, and terrain shadows in the sun's cascades. Underwater, light attenuates with depth and visibility closes. `Renderer::set_water` accepts exact pools and flowing river ribbons ([water rendering](docs/look/water.md)). The demo's terrain walk on a small generated island renders a beach, a river valley, a ridge, a cliff, dusk and an overview, with crawl and frame times:
+The renderer draws a world to the horizon (`Renderer::set_terrain` with `oxel_app::WorldField`): a quadtree of patches, finer near the eye and morphed by distance so levels meet without cracks or popping, ten scanned CC0 materials height-blended by the generator's masks and projected triplanar on cliffs, water with depth absorption, refraction, sky reflection, shoreline foam and caustics, and terrain shadows in the sun's cascades. Underwater, light attenuates with depth and visibility closes. `Snapshot::water` sends exact resident pools and flowing river ribbons through both runners, including replay and loaded saves. Share an `Arc<oxel_core::water::WaterScene>` until the bodies change; its `looks` table assigns scattering colour, absorption and foam by body index, with original defaults for missing entries. `Some` with no bodies clears water; `None` uses terrain sampling. The island uses grey-green pools and brown rivers. Direct rendering also accepts bodies through `Renderer::set_water` ([water rendering](docs/look/water.md)). The demo's terrain walk on a small generated island renders a beach, a river valley, a ridge, a cliff, dusk and an overview, with crawl and frame times:
 
 ```sh
 make terrain-walk   # shots and report in target/terrain-walk
@@ -267,6 +267,7 @@ make terrain-walk   # terrain walk shots, rotation crawl and frame times, in tar
 make -C games/demo ranged-goldens   # rebless the four ranged goldens
 make -C games/demo foliage-report   # forest rotation stability and frame budget, in target/foliage
 make -C games/demo foliage-report-full   # full 600/300-frame forest acceptance paths
+make -C games/demo water-goldens # regenerate island sea and flowing-river fixtures
 make -C games/demo foliage-tour   # island foliage overhead <=15 ms and gallery <=40 ms (after make build; Python 3)
 make flight   # terrain flight benchmark, both patch-building modes, GPU and lavapipe (docs/performance.md)
 make terrain-materials   # repack the terrain materials from target/terrain-src (fetched by tools/terrain/fetch_terrain.py)
