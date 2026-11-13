@@ -384,6 +384,17 @@ fn find_all(text: &str, needle: &str) -> Vec<usize> {
     out
 }
 
+/// Byte offset of the first field named `name` outside comments: `name`
+/// not preceded by an identifier character and followed by optional spaces
+/// and a colon.
+fn find_field(text: &str, name: &str) -> Option<usize> {
+    find_all(text, name).into_iter().find(|&at| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].trim_start_matches([' ', '\t']);
+        !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && after.starts_with(':')
+    })
+}
+
 /// 1-based line and column of byte offset `at`.
 fn position(text: &str, at: usize) -> (usize, usize) {
     let before = &text[..at];
@@ -439,8 +450,14 @@ impl Report<'_> {
     }
 
     fn connection(&mut self, file: &str, index: usize, message: impl Into<String>) {
+        self.entry(file, "connections", index, message);
+    }
+
+    /// Records an error at the `index`-th parenthesised entry of the list
+    /// after the field `key` (`key:`, with any spaces before the colon).
+    fn entry(&mut self, file: &str, key: &str, index: usize, message: impl Into<String>) {
         let text = self.text(file);
-        let start = find_all(text, "connections:").first().copied().unwrap_or(0);
+        let start = find_field(text, key).unwrap_or(0);
         let mut delimiters: Vec<_> = ["(", ")", "]"]
             .into_iter()
             .flat_map(|token| {
@@ -760,7 +777,7 @@ impl Library {
                         match site {
                             ErrorSite::Placement(index) => r.nth(file, "piece:", index, message),
                             ErrorSite::Connection(index) => r.connection(file, index, message),
-                            ErrorSite::Join => r.at(file, "joins:", message),
+                            ErrorSite::Join(index) => r.entry(file, "joins", index, message),
                             ErrorSite::Room(name) => r.at(file, &format!("{name:?}:"), message),
                             ErrorSite::Opening(name) => r.opening(file, &name, message),
                             ErrorSite::Kit => r.at(file, "kit:", message),
