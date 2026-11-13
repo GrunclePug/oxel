@@ -142,6 +142,7 @@ fn flight(world: &Arc<World>, adapter: &AdapterChoice, label: &str, config: Rend
         environment: Environment {
             ambient: [0.0; 3],
             fog: None,
+            weather: Default::default(),
             sky: Some(Sky {
                 hour: 15.0,
                 sun,

@@ -53,6 +53,12 @@ pub trait Game: Sized {
     /// Fills `out` (already cleared) with what the renderer needs. Instances must be sorted by key.
     fn extract(&self, sim: &Sim, out: &mut Snapshot);
 
+    /// Local biome climate, selected by the game without a core terrain dependency.
+    fn weather_climate(&self, sim: &Sim) -> crate::weather::WeatherClimate {
+        let _ = sim;
+        crate::weather::WeatherClimate::default()
+    }
+
     /// Adds the components and resources that make up the game's state.
     ///
     /// # Errors
@@ -138,6 +144,7 @@ impl<G: Game> SimRunner<G> {
         let game = G::new(&mut sim, &chunks.view())?;
         let mut curr = Snapshot::default();
         game.extract(&sim, &mut curr);
+        curr.environment.weather = sim.weather.conditions();
         curr.tick = sim.tick;
         check_sorted(&curr);
         Ok(Self {
@@ -160,10 +167,12 @@ impl<G: Game> SimRunner<G> {
         self.game.required_chunks(&self.sim, &mut self.needed);
         self.chunks.require(&self.needed)?;
         self.game.tick(&mut self.sim, &self.chunks.view(), input)?;
+        self.sim.weather.step(self.game.weather_climate(&self.sim));
         self.sim.tick = Tick(self.sim.tick.0 + 1);
         std::mem::swap(&mut self.prev, &mut self.curr);
         self.curr.clear();
         self.game.extract(&self.sim, &mut self.curr);
+        self.curr.environment.weather = self.sim.weather.conditions();
         self.curr.tick = self.sim.tick;
         check_sorted(&self.curr);
         Ok(())
@@ -239,6 +248,7 @@ impl<G: Game> SimRunner<G> {
         let game = G::load(&mut sim, &chunks.view(), &restored.state).context("load game")?;
         let mut curr = Snapshot::default();
         game.extract(&sim, &mut curr);
+        curr.environment.weather = sim.weather.conditions();
         curr.tick = sim.tick;
         check_sorted(&curr);
         Ok(Self {
@@ -268,6 +278,7 @@ impl<G: Game> SimRunner<G> {
     /// Returns serialization errors from the game's dump.
     pub fn dump(&self) -> Result<String, DumpError> {
         let mut dump = Dump::new(&self.sim);
+        self.sim.weather.dump(&mut dump)?;
         self.game.dump(&self.sim, &mut dump)?;
         Ok(dump.finish())
     }
