@@ -30,8 +30,9 @@ use crate::texture::{TextureData, mean_linear, srgb_to_linear};
 use crate::{FontId, MaterialId, ModelId, SkeletonId};
 
 /// The asset kinds, in the order they're listed.
-pub const KINDS: [&str; 9] = [
-    "palette", "texture", "material", "model", "scene", "skeleton", "anim", "body", "font",
+pub const KINDS: [&str; 11] = [
+    "palette", "texture", "material", "model", "scene", "skeleton", "anim", "body", "font", "kit",
+    "building",
 ];
 
 /// One problem in one asset file, with a location.
@@ -195,6 +196,10 @@ pub struct LightData {
 /// `PaletteId`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AssetSet {
+    /// Modular kits, in name order.
+    pub kits: Vec<crate::building::Kit>,
+    /// Validated building blueprints, in name order.
+    pub buildings: Vec<crate::building::BuildingData>,
     /// Models.
     pub models: Vec<ModelAsset>,
     /// Textures.
@@ -252,6 +257,8 @@ impl AssetSet {
             })
             .collect();
         Self {
+            kits: Vec::new(),
+            buildings: Vec::new(),
             models,
             textures,
             maps: Vec::new(),
@@ -291,6 +298,8 @@ impl AssetSet {
 
 #[derive(Default)]
 struct Library {
+    kits: BTreeMap<String, (String, crate::building::Kit)>,
+    buildings: BTreeMap<String, (String, crate::building::Building)>,
     palettes: BTreeMap<String, (String, Palette)>,
     textures: BTreeMap<String, (String, Texture)>,
     materials: BTreeMap<String, (String, Material)>,
@@ -349,6 +358,8 @@ pub fn validate_with(
             ("anim", lib.anims.keys().cloned().collect()),
             ("body", lib.bodies.keys().cloned().collect()),
             ("font", lib.fonts.keys().cloned().collect()),
+            ("kit", lib.kits.keys().cloned().collect()),
+            ("building", lib.buildings.keys().cloned().collect()),
         ],
     })
 }
@@ -427,6 +438,65 @@ impl Report<'_> {
         self.exact(file, line, col, message);
     }
 
+    fn connection(&mut self, file: &str, index: usize, message: impl Into<String>) {
+        let text = self.text(file);
+        let start = find_all(text, "connections:").first().copied().unwrap_or(0);
+        let mut delimiters: Vec<_> = ["(", ")", "]"]
+            .into_iter()
+            .flat_map(|token| {
+                find_all(text, token)
+                    .into_iter()
+                    .filter(move |at| *at > start)
+                    .map(move |at| (at, token))
+            })
+            .collect();
+        delimiters.sort_by_key(|(at, _)| *at);
+        let (mut depth, mut entry, mut offset) = (0_usize, 0_usize, start);
+        for (at, token) in delimiters {
+            match token {
+                "]" => break,
+                "(" => {
+                    if depth == 0 {
+                        if entry == index {
+                            offset = at;
+                            break;
+                        }
+                        entry += 1;
+                    }
+                    depth += 1;
+                }
+                _ => depth = depth.saturating_sub(1),
+            }
+        }
+        let (line, col) = position(text, offset);
+        self.exact(file, line, col, message);
+    }
+
+    fn opening(&mut self, file: &str, name: &str, message: impl Into<String>) {
+        let text = self.text(file);
+        let start = find_all(text, "openings:").first().copied().unwrap_or(0);
+        let offset = find_all(text, &format!("{name:?}:"))
+            .into_iter()
+            .find(|at| *at > start)
+            .unwrap_or(start);
+        let (line, col) = position(text, offset);
+        self.exact(file, line, col, message);
+    }
+
+    fn socket(&mut self, file: &str, piece: &str, socket: &str, message: impl Into<String>) {
+        let text = self.text(file);
+        let start = find_all(text, &format!("{piece:?}:"))
+            .first()
+            .copied()
+            .unwrap_or(0);
+        let offset = find_all(text, &format!("{socket:?}:"))
+            .into_iter()
+            .find(|at| *at > start)
+            .unwrap_or(start);
+        let (line, col) = position(text, offset);
+        self.exact(file, line, col, message);
+    }
+
     /// Records an error at the definition of `part`.
     fn part(&mut self, file: &str, part: &str, message: impl Into<String>) {
         let (needle, n) = part_needle(file, self.text(file), part);
@@ -496,6 +566,12 @@ impl Library {
                 continue;
             };
             let parsed = match kind {
+                "kit" => ron::from_str(text).map(|v| {
+                    lib.kits.insert(name.into(), (path.into(), v));
+                }),
+                "building" => ron::from_str(text).map(|v| {
+                    lib.buildings.insert(name.into(), (path.into(), v));
+                }),
                 "palette" => ron::from_str(text).map(|v| {
                     lib.palettes.insert(name.into(), (path.into(), v));
                 }),
@@ -635,6 +711,50 @@ impl Library {
             }
         }
         let scenes = self.build_scenes(&mut r, &surfaces, &mut models);
+        let mut buildings = Vec::new();
+        for (file, kit) in self.kits.values() {
+            if !matches!(kit.grid, 2.0 | 4.0) {
+                r.at(file, "grid:", "kit grid must be 2 or 4 metres");
+            }
+            for (piece_name, piece) in &kit.pieces {
+                if !self.models.contains_key(&piece.model) {
+                    r.at(file, &quoted(&piece.model), "kit model does not exist");
+                }
+                for (name, socket) in &piece.sockets {
+                    if socket.facing > 3
+                        || socket.pos.iter().any(|v| !v.is_finite() || v.abs() > 1e4)
+                    {
+                        r.socket(
+                            file,
+                            piece_name,
+                            name,
+                            "socket needs a finite position and facing 0 to 3",
+                        );
+                    }
+                }
+            }
+        }
+        for (name, (file, building)) in &self.buildings {
+            let Some((_, kit)) = self.kits.get(&building.kit) else {
+                r.at(file, &quoted(&building.kit), "kit does not exist");
+                continue;
+            };
+            match crate::building::assemble(name, building, kit, &models) {
+                Ok(b) => buildings.push(b),
+                Err(errors) => {
+                    for (site, message) in errors {
+                        use crate::building::ErrorSite;
+                        match site {
+                            ErrorSite::Placement(index) => r.nth(file, "piece:", index, message),
+                            ErrorSite::Connection(index) => r.connection(file, index, message),
+                            ErrorSite::Room(name) => r.at(file, &format!("{name:?}:"), message),
+                            ErrorSite::Opening(name) => r.opening(file, &name, message),
+                            ErrorSite::Kit => r.at(file, "kit:", message),
+                        }
+                    }
+                }
+            }
+        }
         if !r.errors.is_empty() {
             return Err(AssetErrors(r.errors));
         }
@@ -666,6 +786,8 @@ impl Library {
         }
 
         Ok(AssetSet {
+            kits: self.kits.values().map(|(_, k)| k.clone()).collect(),
+            buildings,
             models,
             textures,
             maps,

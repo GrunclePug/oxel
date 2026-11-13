@@ -8,12 +8,12 @@
 
 use glam::DVec3;
 use oxel_core::{CameraState, Damages, EntityKey, TICK_DT, Water, libm};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{Gait, Gaits, Physics, Stride, Walker};
 
 /// How a swimmer moves: on land, through shallow water, at the surface or under it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WaterMode {
     /// On land, or in water below [`Swims::wade`]: an ordinary walk.
     #[default]
@@ -136,7 +136,7 @@ impl Swims {
 
 /// A walker in water: the walker, its mode, its velocity through the water
 /// and its breath. Games keep it in the player's component and dump it.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Swimmer {
     /// The walker: body, camera rig, heading, gait and stamina.
     pub walker: Walker,

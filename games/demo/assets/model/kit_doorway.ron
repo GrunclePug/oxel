@@ -1,0 +1,5 @@
+Model(parts: [
+(name: "left", shape: Box(size: (0.6, 4.0, 0.2)), at: (pos: (-1.7, 2.0, 0.0)), material: {"*": "slate"}),
+(name: "right", shape: Box(size: (0.6, 4.0, 0.2)), at: (pos: (1.7, 2.0, 0.0)), material: {"*": "slate"}),
+(name: "lintel", shape: Box(size: (2.8, 1.6, 0.2)), at: (pos: (0.0, 3.2, 0.0)), material: {"*": "slate"}),
+])

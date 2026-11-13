@@ -1,0 +1,1 @@
+Model(parts: [(name: "slab", shape: Box(size: (4.0, 0.2, 2.0)), at: (pos: (0.0, -0.1, -1.0)), material: {"*": "oak"})])

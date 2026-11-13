@@ -133,6 +133,9 @@ fn is_zero(look: &(i32, i32)) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InputScript<A> {
+    /// Optional scene identity; older scripts are accepted in any scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
     /// Simulation seed the script was written or recorded with.
     pub seed: u64,
     /// Number of ticks.
@@ -220,6 +223,7 @@ impl<A: Action> InputScript<A> {
         Self {
             seed,
             ticks: to_u64(frames.len()),
+            scene: None,
             segments,
         }
     }
@@ -238,6 +242,14 @@ impl<A: Action> InputScript<A> {
             out.push_str(",\n");
         }
         out.push_str("    ],\n)\n");
+        if let Some(scene) = &self.scene {
+            let encoded = ron::to_string(scene).expect("strings serialize as RON");
+            out = out.replacen(
+                "    seed:",
+                &format!("    scene: Some({encoded}),\n    seed:"),
+                1,
+            );
+        }
         out
     }
 }
@@ -377,6 +389,7 @@ mod tests {
     #[test]
     fn rejects_duplicate_action_indices() {
         let script = InputScript::<Clash> {
+            scene: None,
             seed: 0,
             ticks: 1,
             segments: Vec::new(),
@@ -411,5 +424,20 @@ mod tests {
         let parsed = InputScript::<Act>::parse(&text).expect("recorded text parses");
         assert_eq!(parsed, script);
         assert_eq!(parsed.compile().expect("compiles"), frames);
+    }
+
+    #[test]
+    fn optional_scene_preserves_legacy_bytes() {
+        // Pinned from the serializer before scene identities were added.
+        let legacy = "InputScript(\n    seed: 3,\n    ticks: 0,\n    segments: [\n    ],\n)\n";
+        let mut script = InputScript::<Act>::parse(legacy).expect("legacy parses");
+        assert_eq!(script.to_ron(), legacy);
+        script.scene = Some("island\"\\\n".to_owned());
+        let text = script.to_ron();
+        assert_eq!(
+            InputScript::<Act>::parse(&text).expect("scene parses"),
+            script
+        );
+        assert!(text.contains("scene: Some("));
     }
 }

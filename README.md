@@ -28,6 +28,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Swimming and diving**: lakes, seas and flowing river segments that a character wades through, swims across at the surface and dives under, with buoyancy, drag, currents and a breath meter that drowns.
 * **Items and inventories**: game-defined item tables, inventories with stacks, slot and weight limits, and equipment slots that swap atomically, all in the state dump.
 * **Text assets**: palettes, textures, materials, models, scenes, skeletons and animations are RON files, checked when the game builds.
+* **Modular buildings**: text kits and blueprints snap model pieces to a 2 m or 4 m grid, validate sockets and door clearances at build time, and share placement across drawing, collision and navigation; two sample halls stand east of the village cottage, with room-owned openings that blend indoor lighting at the entry and stair exit, and stairs to outdoor decks.
 * **Skinned bodies**: a body file names a committed glTF with three detail levels skinned to one rig, exported by a script from MakeHuman's CC0 assets: textured skin, eyes, brows, cutout hair and garments grouped into outfits; the build checks it and registers its rig as a skeleton.
 * **Animated characters**: keyframe clips on a body's rig, sampled and skinned on the GPU; the demo's player is a woman who idles, walks, runs and sprints with her gait, crossfading between clips.
 * **Viewmodel and carried light**: in first person the player's own arms hold a lantern, drawn over the world with their own field of view; its light, placed by the simulation, lights and shadows the world.
@@ -227,6 +228,8 @@ Play on the generated island in a window: she starts on a beach and can walk, sw
 oxel-demo play --island
 oxel-demo headless --island --script games/demo/tests/scripts/island.input.ron --shots 240,780,1200 --out out/island
 ```
+
+`--island` appears in `oxel-demo --help` and works before or after the subcommand. Recordings include the selected scene (`gallery` or `island`); replaying one in the other scene fails before simulation starts. Older scripts without a scene remain accepted in either scene.
 
 ## Navigation
 
