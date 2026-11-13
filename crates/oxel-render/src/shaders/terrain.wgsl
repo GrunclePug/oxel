@@ -509,7 +509,9 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     let caustic_detail = 1.0 - smoothstep(0.025, 0.1, footprint);
     let caustic = caustic_detail * pow(max(water_pattern(bottom_uv * 2.0 + time * 0.12), 0.0), 8.0);
     let shallow = (1.0 - smoothstep(0.0, 5.0, vertical_depth));
-    if frame.sun_dir.w > 0.0 && frame.sun_dir.y > 0.0 && bottom_distance > 0.0 {
+    // Caustics vanish over far or deep water: skip their shadow lookup there,
+    // where it would only be multiplied by zero.
+    if frame.sun_dir.w > 0.0 && frame.sun_dir.y > 0.0 && bottom_distance > 0.0 && caustic * shallow > 0.0 {
         var visibility = 1.0;
         if frame.sun_color.w > 0.0 { visibility = sun_shadow(bottom, up); }
         transmitted += frame.sun_color.rgb * caustic * shallow * frame.sun_dir.y * visibility * 0.1;

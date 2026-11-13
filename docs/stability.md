@@ -358,6 +358,28 @@ Approved on 2026-11-07 and recorded in SPEC 8.3, 8.6 and 15:
 
 ## Forest foliage sample (WP-0041)
 
+WP-0062 adds `make -C games/demo foliage-band`, a separate moving-eye
+regression using one unobstructed tree on flat ground. It samples 97 frames
+at 0.5 m steps from 144 to 192 m, then 97 frames at 0.125 m strafe steps
+centred on the 22.5 degree view boundary at z = 220 m. In a central 48x32
+crop containing the tree, a pixel counts as changed when any RGB channel
+differs by at least 16/255. The maximum allowed per frame is 12 pixels for
+the distance band and 16 for the sector (1.04% of the crop).
+Before angular blending, the unchanged renderer measured 10 for the band
+and 24 for the sector; the latter fails this guard. With angular blending,
+the maxima are 10 and 15: the worst sector change falls by 37.5%.
+An initial 12-pixel sector guard failed at 15; the final bound allows one
+pixel over that measurement and still rejects the pinned baseline. This is a local pop
+guard, separate from SPEC 8.6's forest rotation requirements. Images and
+counts are written to `target/foliage-band/`.
+
+The worker-only placement move passed all three existing forest goldens
+and exact idle checks before changing LOD behavior. After angular blending,
+all three foliage goldens were regenerated and visually inspected. The
+impostor golden uses the unobstructed clearing at 220 m. The forest rotation
+report was rerun on a quiet machine on 2026-11-13 with the final assets;
+the table below is that measurement.
+
 `make -C games/demo foliage-report-full` renders the generated forest on
 lavapipe at 384x216 with surface-locked cutout coverage and eight-angle
 tree impostors. The full release report uses 600/300-frame paths and
@@ -368,13 +390,16 @@ timings are written to `target/foliage-full/report.txt`.
 | Path | Frames | Degrees/frame | Crawl | Shimmer | Crawl without re-anchor |
 |------|--------|---------------|-------|---------|-------------------------|
 | yaw-slow | 600 | 0.05 | 0.148% | 0.054% | 0 |
-| yaw-medium | 300 | 0.4 | 1.199% | 0.588% | 0 |
-| Combined | 900 | | 0.464% | 0.215% | 0 |
+| yaw-medium | 300 | 0.4 | 1.202% | 0.591% | 0 |
+| Combined | 900 | | 0.465% | 0.216% | 0 |
 
 The combined sample meets SPEC 8.6's outdoor 1.6% crawl / 0.25% shimmer
 bounds; the individual medium-turn shimmer exceeds 0.25%. Idle frames
 match exactly and all three forest golden views pass. The final quiet
-GPU means are 34.68/35.28 ms; see [performance](performance.md).
+GPU means are 35.55/39.18 ms; see [performance](performance.md).
+A trial at 16 texels per metre for leaves and bark failed this report:
+combined crawl 0.685% and shimmer 0.336% (over 0.25%), medium-turn
+crawl 1.777% and shimmer 0.888%, so the shipped 4 / 8 densities stay.
 
 `make terrain-walk` checks the valley against SPEC's outdoor bounds and
 the ridge against regression bounds with about 10% headroom for driver

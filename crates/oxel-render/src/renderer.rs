@@ -127,10 +127,11 @@ pub struct RenderConfig {
     pub profile: bool,
     /// Light, tone map, ambient occlusion and fog settings (docs/look.md).
     pub look: Look,
-    /// Whether terrain patches are built synchronously, each frame waiting
-    /// until every patch it selects is built so captures depend on the
-    /// snapshot alone, or asynchronously, drawing a resident coarser patch
-    /// until the finer one is built (SPEC 5.5). `None` picks synchronous for
+    /// Whether terrain patches and foliage columns are built synchronously,
+    /// each frame waiting for its selected patches and wanted columns so
+    /// captures depend on the snapshot alone, or asynchronously, drawing a
+    /// resident coarser patch and adding foliage as columns arrive (SPEC 5.5).
+    /// `None` picks synchronous for
     /// an offscreen [`Gpu`] (headless runs, tools and tests) and asynchronous
     /// for one opened for a window ([`Gpu::windowed`]).
     pub terrain_sync: Option<bool>,
@@ -1287,7 +1288,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// Sets whether terrain patches are built synchronously or asynchronously
+    /// Sets whether terrain patches and foliage columns build synchronously or asynchronously
     /// (see [`RenderConfig::terrain_sync`]).
     pub fn set_terrain_sync(&mut self, sync: bool) {
         self.config.terrain_sync = Some(sync);
@@ -1407,8 +1408,8 @@ impl Renderer {
         let proj = stab.projection;
         let eye = frame.camera.pos;
         if let Some(t) = &mut self.terrain {
+            t.update_foliage(eye);
             t.foliage.append(
-                t.terrain.field.as_ref(),
                 eye,
                 proj.clip_from_relative(NEAR).as_mat4(),
                 &mut frame.instances,
@@ -2299,17 +2300,25 @@ impl Renderer {
             if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
                 pass.set_bind_group(0, &self.world_group, &[]);
                 pass.set_pipeline(&self.water_pipeline);
-                for (key, _) in &tf.view {
+                for (key, mask) in &tf.view {
                     if !self.water_bodies.bodies.is_empty() {
                         break;
                     }
-                    let Some((vertices, indices, count)) = &t.patches[key].water else {
+                    let Some((vertices, indices, quadrants)) = &t.patches[key].water else {
                         continue;
                     };
+                    // Only the quadrants no finer patch covers, as for the
+                    // ground: a parent's sea under its children is hidden.
+                    let ranges = crate::terrain::split_ranges(*mask, quadrants);
+                    if ranges.is_empty() {
+                        continue;
+                    }
                     let n = terrain_instances[key];
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..*count, 0, n..n + 1);
+                    for range in ranges {
+                        pass.draw_indexed(range, 0, n..n + 1);
+                    }
                 }
                 if let (Some((vertices, indices, count)), Some(n)) = (&t.apron, apron_instance) {
                     pass.set_vertex_buffer(0, vertices.slice(..));
@@ -4462,6 +4471,9 @@ mod tests {
     /// village, yard and exact save/load image checks hold unchanged.
     /// Foliage lighting may force early tests after coverage has filled
     /// depth; this leaves the forest goldens unchanged too.
+    /// Re-pinned for the independent angular foliage coverage mask (WP-0062).
+    /// Non-foliage instances skip it; tour, yard, village and island image
+    /// and save/load checks pass without changing their goldens.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -4475,7 +4487,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            15960831439452192408
+            16241681525784152326
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

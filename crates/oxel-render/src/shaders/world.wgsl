@@ -173,6 +173,15 @@ fn bayer(cell: vec2<i32>) -> f32 {
     return (f32(m[i]) + 0.5) / 16.0;
 }
 
+// Match foliage.rs: independent angular and distance coverage tests. Use
+// surface texels in both passes, never screen coordinates.
+fn angular_coverage(flags: u32, cell: vec2<i32>) -> bool {
+    if (flags & (1u << 27u)) == 0u { return true; }
+    let weight = f32((flags >> 21u) & 31u) / 16.0;
+    let threshold = bayer(cell.yx + vec2<i32>(1, 2));
+    return select(threshold >= weight, threshold < weight, (flags & (1u << 26u)) != 0u);
+}
+
 // The distance stored in shadow slot `slot` along direction `d` from the light.
 fn stored_distance(slot: u32, d: vec3<f32>) -> f32 {
     let a = abs(d);
@@ -524,6 +533,7 @@ fn fs_foliage_depth(in: VertexOut) -> FragmentOut {
         if (in.surface & SURFACE_DITHER) != 0u && threshold >= f32((in.surface >> DITHER_SHIFT) & 15u) / 16.0 { discard; }
         let coverage = f32(16u - min(in.fade, 16u)) / 16.0;
         if select(threshold >= coverage, threshold < 1.0 - coverage, (in.flags & FLAG_INCOMING) != 0u) { discard; }
+        if !angular_coverage(in.flags, vec2<i32>(cell)) { discard; }
     }
     var out: FragmentOut;
     return out;
@@ -621,6 +631,7 @@ fn shade_world(in: VertexOut) -> FragmentOut {
         if select(threshold >= coverage, threshold < 1.0 - coverage, incoming) {
             discard;
         }
+        if !angular_coverage(in.flags, vec2<i32>(texel_cell)) { discard; }
         if frame.settings.x != 0u {
             // Light the texel's centre, so lighting is constant across each texel.
             let d = center - in.uv;
