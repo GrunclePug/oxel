@@ -18,6 +18,7 @@ pub mod model;
 pub mod pbr;
 pub mod rng;
 pub mod skeleton;
+pub mod story;
 pub mod texture;
 
 use serde::{Deserialize, Serialize};

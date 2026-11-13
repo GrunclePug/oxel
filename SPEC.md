@@ -538,6 +538,8 @@ Doors open and close a doorway for walking, pathfinding and saves alike; interio
 
 ### 5.14 Scheduled NPCs and deferred systems
 
+Quest and dialogue assets use `oxel_asset::story`: RON quests under `assets/quest`, conversations under `assets/dialogue`, and a `story-catalog.ron` of item names and stable NPC keys. Build compilation checks identifiers, stage and branch references, prerequisites, effects, unreachable dialogue nodes and cycles without exits. `QuestManager` retains stage objective counts, lifecycle status, journal entries, flags, an item ledger and ordered combat requests; games supply recorded world events and synchronize inventory counts. `DialogueRunner` retains the conversation and node, filters responses by prerequisites and applies effects atomically on selection. Both serialize through the existing save and dump APIs. The demo registers a story component on first conversation (`Talk`, J), displays its dialogue and journal through the UI callback, and selects authored response indices with K/L.
+
 A newly valid avoidance detour starts a fresh wait budget, including after the previous wait timeout has expired. This lets a waiting resident recover when a blocker shifts enough to open a detour while the direct route remains blocked.
 
 Daily NPC routines use `oxel_core::Schedule`, a RON list of strictly increasing hours in [0, 24) and `Activity` values: `TravelTo` a world position, `Work` at an activity entity, `Sleep` at a bed entity, or `Wander` within a positive radius. Selection wraps across midnight. `Npc` retains the selected slot, activity start tick, destination, world-space waypoints, next waypoint index, wander origin and `Idle`, `Navigating`, `Interacting` or `Alarmed` state. `npc::register` adds both components to saves.
