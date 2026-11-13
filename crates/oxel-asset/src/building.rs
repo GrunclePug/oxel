@@ -259,7 +259,7 @@ pub(crate) enum ErrorSite {
     Kit,
     Placement(usize),
     Connection(usize),
-    Join,
+    Join(usize),
     Room(String),
     Opening(String),
 }
@@ -287,14 +287,14 @@ pub(crate) fn assemble(
     let mut solid = Vec::new();
     let mut clearance = Vec::new();
     let mut joins = BTreeSet::new();
-    for &[a, c] in &b.joins {
+    for (index, &[a, c]) in b.joins.iter().enumerate() {
         if a == c
             || a >= b.pieces.len()
             || c >= b.pieces.len()
             || !joins.insert((a.min(c), a.max(c)))
         {
             errors.push((
-                ErrorSite::Join,
+                ErrorSite::Join(index),
                 "join needs two distinct existing placements and must not be repeated".into(),
             ));
         }
@@ -552,25 +552,46 @@ mod tests {
                 .any(|e| e.line == 3 && e.message.contains("doorway is obstructed")),
             "{e}"
         );
-        for joins in ["[(0,0)]", "[(0,9)]", "[(0,1),(1,0)]"] {
+        // Each bad pair is reported at its own entry: (line, column).
+        for (joins, at) in [
+            ("[(0,0)]", (4, 12)),
+            ("[(0,9)]", (4, 12)),
+            ("[(0,1),(1,0)]", (4, 18)),
+            ("[(0,1),\n(1,1)]", (5, 1)),
+        ] {
             let e = check(kit, &building.replace("[(0,1)]", joins)).unwrap_err();
-            assert!(
+            let found: Vec<_> =
                 e.0.iter()
-                    .any(|e| e.line == 4 && e.message.contains("join needs")),
-                "{e}"
-            );
+                    .filter(|e| e.message.contains("join needs"))
+                    .map(|e| (e.line, e.col))
+                    .collect();
+            assert_eq!(found, [at], "{joins}: {e}");
         }
+        // Spaces before the colon are still RON, and the pair is still found.
+        let spaced = building.replace("joins: [(0,1)]", "joins : [(0,0)]");
+        let e = check(kit, &spaced).unwrap_err();
+        let found: Vec<_> =
+            e.0.iter()
+                .filter(|e| e.message.contains("join needs"))
+                .map(|e| (e.line, e.col))
+                .collect();
+        assert_eq!(found, [(4, 13)], "{e}");
         for bounds in [
             "((0.0,0.0,0.0),(0.0,1.0,1.0))",
             "((NaN,0.0,0.0),(1.0,1.0,1.0))",
             "((0.0,0.0,0.0),(10001.0,1.0,1.0))",
         ] {
+            let e = check(
+                &kit.replace("collision: None", &format!("collision: Box({bounds})")),
+                building,
+            )
+            .unwrap_err();
+            // At the offending piece: line 4, column 13 of the kit.
             assert!(
-                check(
-                    &kit.replace("collision: None", &format!("collision: Box({bounds})")),
-                    building
-                )
-                .is_err()
+                e.0.iter().any(|e| e.file == "kit/test.ron"
+                    && (e.line, e.col) == (4, 13)
+                    && e.message.contains("collision box bounds")),
+                "{e}"
             );
         }
     }
