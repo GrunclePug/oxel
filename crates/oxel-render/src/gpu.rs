@@ -4,7 +4,7 @@ use std::fmt;
 use std::future::Future;
 use std::pin::pin;
 use std::str::FromStr;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
@@ -19,6 +19,12 @@ static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     })
 });
+
+// Enumerating adapters and opening devices on the shared instance can also
+// race inside the NVIDIA driver (a crash in `libnvidia-glcore` with three
+// threads in `vkEnumeratePhysicalDevices`), so opening a device is serialized
+// too. Rendering on opened devices is not.
+static OPEN: Mutex<()> = Mutex::new(());
 
 /// Which adapter to render with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -96,6 +102,9 @@ impl Gpu {
         choice: &AdapterChoice,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, RenderError> {
+        // Held until the device is open; a panic while holding it leaves
+        // nothing half-initialized that a later opener could trip over.
+        let _open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
         let all = block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
         let usable: Vec<wgpu::Adapter> = all
             .iter()
