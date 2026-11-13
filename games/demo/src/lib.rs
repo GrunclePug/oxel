@@ -59,6 +59,9 @@ pub mod client {
         (Input::Key(KeyCode::KeyH), Act::Hasten),
         (Input::Key(KeyCode::KeyE), Act::Use),
         (Input::Key(KeyCode::KeyG), Act::Visit),
+        (Input::Key(KeyCode::KeyJ), Act::Talk),
+        (Input::Key(KeyCode::KeyK), Act::ChooseFirst),
+        (Input::Key(KeyCode::KeyL), Act::ChooseSecond),
     ];
 
     /// The gallery's look: its lamps are given in the scene at a sixth of
@@ -157,6 +160,7 @@ pub mod sound {
 #[cfg(feature = "client")]
 pub mod ui;
 
+mod story;
 use std::sync::LazyLock;
 
 use anyhow::Context;
@@ -240,6 +244,12 @@ pub fn gait_anim(gait: Gait) -> AnimId {
 /// Player input actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Act {
+    /// Open the sample dialogue.
+    Talk,
+    /// Select the first authored dialogue response.
+    ChooseFirst,
+    /// Select the second authored dialogue response.
+    ChooseSecond,
     /// Walk forward.
     Forward,
     /// Walk backward.
@@ -278,6 +288,9 @@ pub enum Act {
 
 impl Action for Act {
     const ALL: &'static [Self] = &[
+        Act::Talk,
+        Act::ChooseFirst,
+        Act::ChooseSecond,
         Act::Forward,
         Act::Back,
         Act::Left,
@@ -299,6 +312,9 @@ impl Action for Act {
 
     fn index(self) -> u32 {
         match self {
+            Act::Talk => 17,
+            Act::ChooseFirst => 18,
+            Act::ChooseSecond => 19,
             Act::Forward => 0,
             Act::Back => 1,
             Act::Left => 2,
@@ -794,6 +810,7 @@ impl Game for Demo {
         registry
             .component_as::<Prop, PropSave>("Prop", prop_to_save, prop_from_save)
             .component::<Lamp>("Lamp")
+            .component::<story::State>("Story")
             .component::<Player>("Player");
         oxel_core::door::register(registry);
         oxel_core::interior::register(registry);
@@ -950,6 +967,7 @@ impl Game for Demo {
         input: &InputFrame<Self::Action>,
     ) -> anyhow::Result<()> {
         self.sounds.clear();
+        story::tick(sim, self.player, input)?;
         if input.pressed(Act::Visit) {
             self.visit(sim, chunks)?;
         }
@@ -1187,6 +1205,7 @@ impl Game for Demo {
         ranged::dump(sim, out)?;
         out.component::<Prop>(sim, "Prop")?;
         out.component::<Lamp>(sim, "Lamp")?;
+        out.component::<story::State>(sim, "Story")?;
         if let Some(clock) = &self.clock {
             out.resource("Clock", clock)?;
         }
@@ -1613,6 +1632,23 @@ mod tests {
         let loaded = SimRunner::<Demo>::load(&saved).expect("load");
         let loaded_dump = loaded.dump().expect("dump");
         assert_eq!(straight_dump, loaded_dump);
+    }
+
+    #[test]
+    fn dialogue_cursor_and_quest_dump_resume_exactly() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        press(&mut runner, Act::Talk);
+        let saved = runner.save().expect("save mid dialogue");
+        let mut loaded = SimRunner::<Demo>::load(&saved).expect("restore cursor");
+        assert_eq!(runner.dump().unwrap(), loaded.dump().unwrap());
+        for r in [&mut runner, &mut loaded] {
+            press(r, Act::ChooseFirst);
+            let dump = r.dump().unwrap();
+            assert!(dump.contains("welcomed"));
+            assert!(dump.contains("Completed"));
+            press(r, Act::ChooseFirst);
+        }
+        assert_eq!(runner.dump().unwrap(), loaded.dump().unwrap());
     }
 
     #[test]
