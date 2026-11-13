@@ -29,6 +29,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Items and inventories**: game-defined item tables, inventories with stacks, slot and weight limits, and equipment slots that swap atomically, all in the state dump.
 * **Text assets**: palettes, textures, materials, models, scenes, skeletons and animations are RON files, checked when the game builds.
 * **Modular buildings**: text kits and blueprints snap model pieces to a 2 m or 4 m grid, validate sockets and door clearances at build time, and share placement across drawing, collision and navigation; two sample halls stand east of the village cottage, with room-owned openings that blend indoor lighting at the entry and stair exit, and stairs to outdoor decks.
+* **Scheduled residents**: two village residents follow daily RON routines, walk navmesh routes to hall activity anchors, run when late, wait for closed doors and face a nearby player; saves retain their paths, gait and animation phase.
 * **Skinned bodies**: a body file names a committed glTF with three detail levels skinned to one rig, exported by a script from MakeHuman's CC0 assets: textured skin, eyes, brows, cutout hair and garments grouped into outfits; the build checks it and registers its rig as a skeleton.
 * **Animated characters**: keyframe clips on a body's rig, sampled and skinned on the GPU; the demo's player is a woman who idles, walks, runs and sprints with her gait, crossfading between clips.
 * **Viewmodel and carried light**: in first person the player's own arms hold a lantern, drawn over the world with their own field of view; its light, placed by the simulation, lights and shadows the world.
@@ -93,6 +94,8 @@ oxel-demo headless --script session.input.ron --dumps 600 --out out/session
 ```
 
 For the headless run, `--dumps` takes the tick count from the recording's `ticks` field; `play --dump FILE` writes the state that dump should match.
+
+In the village (`G`), two residents walk to work in the halls east of the cottage. Their routine is `games/demo/data/daily.ron`: travel at 06:00, work at 08:00, wander at 17:00 and sleep at 21:00. The village clock starts at 15:30 on the first visit and advances one day per 24 minutes while you are there. Approach a resident from the front to make her stop and face you; move away to let her resume.
 
 Play an input script offscreen, saving screenshots and state dumps:
 

@@ -17,6 +17,7 @@ pub mod game;
 pub mod input;
 pub mod interior;
 pub mod items;
+pub mod npc;
 pub mod save;
 pub mod sim;
 pub mod snapshot;
@@ -43,6 +44,7 @@ pub use items::{
     EquipSlot, Equipment, Held, Inventory, ItemDef, ItemError, ItemEvent, ItemId, ItemLog,
     ItemTable, Stack,
 };
+pub use npc::{Activity, Npc, NpcState, Schedule, Slot};
 pub use oxel_asset::rng::{self, Rng};
 pub use save::{GameState, Registry, SaveError, SaveFile, SaveKind};
 pub use sim::{EntityKey, Sim, TICK_DT, TICK_HZ, Tick};
