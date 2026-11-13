@@ -11,6 +11,7 @@ pub mod assets {
 
 pub mod carry;
 pub mod island;
+pub mod npc;
 pub mod outfit;
 pub mod village;
 #[cfg(feature = "client")]
@@ -485,6 +486,9 @@ struct DemoSave {
     /// The village: `None` never visited, else whether she is there.
     #[serde(default)]
     village: Option<bool>,
+    /// The village's clock, once it has been visited.
+    #[serde(default)]
+    village_clock: Option<npc::VillageClock>,
 }
 
 const KIND: SaveKind = SaveKind {
@@ -494,6 +498,9 @@ const KIND: SaveKind = SaveKind {
 
 /// The demo game.
 pub struct Demo {
+    navigation: Option<oxel_nav::NavMesh>,
+    /// The village's clock, from the first visit on (it is built then).
+    village_clock: Option<npc::VillageClock>,
     physics: Physics,
     player: EntityKey,
     /// The lamp the player carries.
@@ -547,7 +554,11 @@ impl Demo {
             return;
         };
         let at_eye = Indoors::at(sim, self.camera.pos);
-        self.environment = at_eye.environment(&Environment::from(scene));
+        let mut outdoor = Environment::from(scene);
+        if let (Some(clock), Some(sky)) = (self.village_clock, &scene.sky) {
+            outdoor.sky = Some(Sky::at(clock.hour, sky));
+        }
+        self.environment = at_eye.environment(&outdoor);
         self.light_scale = at_eye.light();
     }
 
@@ -577,6 +588,11 @@ impl Demo {
             if self.village.is_none() {
                 populate(sim, &mut self.physics, scene)?;
                 village::spawn(sim, &mut self.physics);
+                npc::spawn(sim)?;
+                self.navigation = Some(npc::navigation(sim)?);
+                self.village_clock = scene.sky.as_ref().map(npc::VillageClock::start);
+            } else {
+                npc::resume(sim);
             }
             self.village = Some(true);
             village::CHUNK
@@ -773,6 +789,7 @@ impl Game for Demo {
             .component::<Player>("Player");
         oxel_core::door::register(registry);
         oxel_core::interior::register(registry);
+        npc::register(registry);
     }
 
     fn new(sim: &mut Sim, chunks: &ChunkView<'_, Self::Chunk>) -> anyhow::Result<Self> {
@@ -795,6 +812,8 @@ impl Game for Demo {
         // Placed by the first step_player below.
         let (_, lantern) = sim.spawn((LANTERN,));
         let mut demo = Self {
+            navigation: None,
+            village_clock: None,
             physics,
             player,
             lantern,
@@ -830,6 +849,7 @@ impl Game for Demo {
                 stride: self.stride,
                 outfit: self.outfit.clone(),
                 village: self.village,
+                village_clock: self.village_clock,
             },
         )
     }
@@ -873,6 +893,12 @@ impl Game for Demo {
             player.walker.rig.set_view(Some(camera));
         }
         let mut demo = Self {
+            navigation: if save.village.is_some() {
+                Some(npc::navigation(sim)?)
+            } else {
+                None
+            },
+            village_clock: save.village_clock,
             physics,
             player: save.player,
             lantern: save.lantern,
@@ -952,6 +978,28 @@ impl Game for Demo {
         let before = self.player(sim).context("the player is gone")?;
         self.step_doors(sim, input, &before)?;
         self.physics.step();
+        if self.at_village()
+            && let Some(clock) = &mut self.village_clock
+            && let Some(sky) = chunks
+                .get(village::CHUNK)
+                .and_then(Option::as_ref)
+                .and_then(|s| s.sky.as_ref())
+        {
+            *clock = clock.step(sky);
+        }
+        if self.at_village()
+            && let Some(nav) = &mut self.navigation
+            && let Some(clock) = self.village_clock
+        {
+            npc::step(
+                sim,
+                &mut self.physics,
+                nav,
+                clock.hour,
+                before.walker.body.feet,
+                &mut self.sounds,
+            )?;
+        }
         self.step_player(sim, input)?;
         let after = self.player(sim).context("the player is gone")?;
         if self.village.is_some() {
@@ -966,6 +1014,7 @@ impl Game for Demo {
     }
 
     fn extract(&self, sim: &Sim, out: &mut Snapshot) {
+        npc::extract(sim, out);
         let mut prop_query = sim.world.query::<(&EntityKey, &Prop)>();
         for (&key, prop) in prop_query.iter() {
             out.instances.push(Instance {
@@ -1137,6 +1186,13 @@ impl Game for Demo {
             out.resource("Indoors", &self.indoors)?;
             out.component::<Door>(sim, "Door")?;
             out.component::<InteriorSpace>(sim, "InteriorSpace")?;
+            if let Some(clock) = &self.village_clock {
+                out.resource("VillageClock", clock)?;
+            }
+            out.component::<oxel_core::Npc>(sim, "Npc")?;
+            out.component::<oxel_core::Schedule>(sim, "Schedule")?;
+            out.component::<npc::Resident>(sim, "Resident")?;
+            out.component::<npc::Anchor>(sim, "ActivityAnchor")?;
         }
         out.component::<Player>(sim, "Player")
     }
@@ -1161,11 +1217,15 @@ impl Demo {
                 .context("the door has no Door component")?
                 .toggle();
         }
+        let mut characters = vec![(BODY, feet)];
+        for r in sim.world.query::<&npc::Resident>().iter() {
+            characters.push((BODY, r.walker.body.feet));
+        }
         let mut query = sim.world.query::<(&EntityKey, &mut Door)>();
         let mut doors: Vec<(EntityKey, &mut Door)> = query.iter().map(|(k, d)| (*k, d)).collect();
         doors.sort_by_key(|(k, _)| *k);
         for (key, door) in doors {
-            self.physics.step_door(key, door, &[(BODY, feet)]);
+            self.physics.step_door(key, door, &characters);
         }
         Ok(())
     }

@@ -1645,6 +1645,7 @@ dependencies = [
  "oxel-physics",
  "oxel-render",
  "oxel-terrain",
+ "ron",
  "serde",
  "tempfile",
 ]
