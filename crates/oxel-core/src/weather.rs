@@ -323,6 +323,53 @@ mod tests {
     }
 
     #[test]
+    fn weather_hold_of_the_kind_being_left_eases_back_from_where_it_is() {
+        let mut state = WeatherState::new(&Rng::new(42));
+        for _ in 0..100_000 {
+            state.step(WeatherClimate::default());
+            if state.blend_tick == TRANSITION_TICKS / 2 && state.from.kind != state.target.kind {
+                break;
+            }
+        }
+        assert_eq!(
+            state.blend_tick,
+            TRANSITION_TICKS / 2,
+            "seed must reach a mid-transition"
+        );
+        let leaving = state.from.kind;
+        let from = state.conditions;
+        let rng = state.rng.clone();
+        for tick in 1..=TRANSITION_TICKS {
+            state.step_mode(WeatherMode::Hold(leaving));
+            assert_eq!(
+                state.conditions,
+                WeatherConditions::blend(
+                    from,
+                    WeatherConditions::for_kind(leaving),
+                    f64::from(tick) / f64::from(TRANSITION_TICKS)
+                )
+            );
+        }
+        assert_eq!(state.conditions.kind, leaving);
+        assert_eq!(state.rng, rng);
+    }
+
+    #[test]
+    fn weather_hold_clear_after_off_eases_to_clear_not_neutral() {
+        let mut state = storm();
+        for _ in 0..TRANSITION_TICKS {
+            state.step_mode(WeatherMode::Off);
+        }
+        assert_eq!(state.conditions, WeatherConditions::neutral());
+        for _ in 0..TRANSITION_TICKS {
+            state.step_mode(WeatherMode::Hold(WeatherKind::Clear));
+        }
+        let clear = WeatherConditions::for_kind(WeatherKind::Clear);
+        assert_eq!(state.conditions, clear);
+        assert_eq!(state.conditions.cloud, 0.1);
+    }
+
+    #[test]
     fn weather_mid_regime_switches_ease_and_replay() {
         for sequence in [
             [WeatherMode::Off, WeatherMode::Hold(WeatherKind::Snow)],
@@ -332,7 +379,12 @@ mod tests {
             ],
         ] {
             let mut a = storm();
-            let mut b = a.clone();
+            let mut b = storm();
+            let dump = |state: &WeatherState| {
+                let mut dump = Dump::new(&Sim::new(42));
+                state.dump(&mut dump).unwrap();
+                dump.finish()
+            };
             for mode in sequence {
                 let from = a.conditions;
                 let target = match mode {
@@ -353,7 +405,7 @@ mod tests {
                             f64::from(tick) / f64::from(TRANSITION_TICKS)
                         )
                     );
-                    assert_eq!(ron::to_string(&a).unwrap(), ron::to_string(&b).unwrap());
+                    assert_eq!(dump(&a), dump(&b));
                 }
                 assert_eq!(a.rng, rng);
             }
