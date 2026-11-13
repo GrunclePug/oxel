@@ -1,0 +1,288 @@
+//! Seeded weather, advanced once per fixed simulation tick.
+//!
+//! The game supplies local climate without coupling the core to terrain.
+//! Serialize the whole state, including its independent RNG and countdown,
+//! to resume the same sequence after loading.
+
+use glam::DVec3;
+use serde::{Deserialize, Serialize};
+
+use crate::{Dump, DumpError, Rng, TICK_HZ};
+
+// ASCII "weather", a frozen numeric stream name for Rng::fork.
+const WEATHER_STREAM: u64 = 0x0077_6561_7468_6572;
+const TRANSITION_TICKS: u32 = 5 * TICK_HZ;
+
+/// The prevailing weather regime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WeatherKind {
+    /// Little cloud and no precipitation.
+    #[default]
+    Clear,
+    /// A continuous cloud layer.
+    Overcast,
+    /// Liquid precipitation.
+    Rain,
+    /// Heavy rain and strong wind.
+    Thunderstorm,
+    /// Dense near-ground fog.
+    Fog,
+    /// Frozen precipitation in cold regions.
+    Snow,
+    /// Volcanic airborne ash.
+    Ash,
+}
+
+/// Local biome influences supplied by the game at each tick.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WeatherClimate {
+    /// Cold enough for precipitation to fall as snow.
+    pub cold: bool,
+    /// Wetland or humid forest: favours rain and fog.
+    pub humid: bool,
+    /// Close enough to volcanic terrain for ash fall.
+    pub volcanic: bool,
+}
+
+/// Copyable simulation-to-render weather parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WeatherConditions {
+    /// Current regime; intensities approach it over five seconds.
+    pub kind: WeatherKind,
+    /// Rain strength in the inclusive range zero to one.
+    pub rain: f64,
+    /// Snow strength in the inclusive range zero to one.
+    pub snow: f64,
+    /// Ash strength in the inclusive range zero to one.
+    pub ash: f64,
+    /// Cloud coverage in the inclusive range zero to one.
+    pub cloud: f64,
+    /// Multiplier for the scene's height-fog density, at least one.
+    pub fog_density: f64,
+    /// Horizontal wind in metres per second; Y is always zero.
+    pub wind: DVec3,
+}
+
+impl Default for WeatherConditions {
+    fn default() -> Self {
+        Self::for_kind(WeatherKind::Clear)
+    }
+}
+
+impl WeatherConditions {
+    fn for_kind(kind: WeatherKind) -> Self {
+        let (rain, snow, ash, cloud, fog_density) = match kind {
+            WeatherKind::Clear => (0.0, 0.0, 0.0, 0.1, 1.0),
+            WeatherKind::Overcast => (0.0, 0.0, 0.0, 0.9, 1.5),
+            WeatherKind::Rain => (0.65, 0.0, 0.0, 1.0, 2.5),
+            WeatherKind::Thunderstorm => (1.0, 0.0, 0.0, 1.0, 3.5),
+            WeatherKind::Fog => (0.0, 0.0, 0.0, 0.65, 10.0),
+            WeatherKind::Snow => (0.0, 0.8, 0.0, 0.9, 3.0),
+            WeatherKind::Ash => (0.0, 0.0, 0.7, 0.8, 4.0),
+        };
+        Self {
+            kind,
+            rain,
+            snow,
+            ash,
+            cloud,
+            fog_density,
+            wind: DVec3::ZERO,
+        }
+    }
+
+    fn blend(from: Self, to: Self, t: f64) -> Self {
+        let mix = |a: f64, b: f64| a + (b - a) * t;
+        Self {
+            kind: to.kind,
+            rain: mix(from.rain, to.rain),
+            snow: mix(from.snow, to.snow),
+            ash: mix(from.ash, to.ash),
+            cloud: mix(from.cloud, to.cloud),
+            fog_density: mix(from.fog_density, to.fog_density),
+            wind: from.wind + (to.wind - from.wind) * t,
+        }
+    }
+}
+
+/// A persistent Markov weather process with an isolated random stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WeatherState {
+    conditions: WeatherConditions,
+    from: WeatherConditions,
+    target: WeatherConditions,
+    rng: Rng,
+    remaining: u32,
+    blend_tick: u32,
+}
+
+impl WeatherState {
+    /// Starts clear, deriving the weather stream without advancing `root`.
+    pub fn new(root: &Rng) -> Self {
+        let conditions = WeatherConditions::default();
+        Self {
+            conditions,
+            from: conditions,
+            target: conditions,
+            rng: root.fork(WEATHER_STREAM),
+            remaining: 0,
+            blend_tick: 0,
+        }
+    }
+
+    /// Conditions at the last completed weather tick.
+    pub fn conditions(&self) -> WeatherConditions {
+        self.conditions
+    }
+
+    /// Advances exactly one 60 Hz tick, choosing a regime every 30–120 seconds.
+    /// Climate gates snow and ash at regime selection; existing precipitation
+    /// fades out over the normal transition when leaving a region.
+    pub fn step(&mut self, climate: WeatherClimate) {
+        if self.remaining == 0 {
+            self.from = self.conditions;
+            self.target = WeatherConditions::for_kind(self.choose(climate));
+            let speed = if self.target.kind == WeatherKind::Thunderstorm {
+                12.0
+            } else {
+                4.0
+            };
+            self.target.wind = DVec3::new(
+                self.rng.range_f64(-speed, speed),
+                0.0,
+                self.rng.range_f64(-speed, speed),
+            );
+            self.remaining = (30 + self.rng.below(91)) * TICK_HZ;
+            self.blend_tick = 0;
+        }
+        self.remaining -= 1;
+        self.blend_tick = (self.blend_tick + 1).min(TRANSITION_TICKS);
+        let t = f64::from(self.blend_tick) / f64::from(TRANSITION_TICKS);
+        self.conditions = WeatherConditions::blend(self.from, self.target, t);
+    }
+
+    fn choose(&mut self, climate: WeatherClimate) -> WeatherKind {
+        use WeatherKind::*;
+        let precipitation = if climate.cold { Snow } else { Rain };
+        let wet = if climate.humid { 3 } else { 1 };
+        let choices = [
+            (Clear, 30),
+            (Overcast, 25),
+            (precipitation, 15 * wet),
+            (Thunderstorm, if climate.cold { 0 } else { 5 * wet }),
+            (Fog, 10 * wet),
+            (Ash, if climate.volcanic { 40 } else { 0 }),
+        ];
+        // Persistence makes this a Markov chain rather than independent draws.
+        let weight = |kind, base| {
+            if kind == self.target.kind {
+                base * 2
+            } else {
+                base
+            }
+        };
+        let total = choices.iter().map(|&(k, w)| weight(k, w)).sum();
+        let mut draw = self.rng.below(total);
+        for (kind, base) in choices {
+            let w = weight(kind, base);
+            if draw < w {
+                return kind;
+            }
+            draw -= w;
+        }
+        unreachable!("positive weather weights partition the bounded draw")
+    }
+
+    /// Adds the complete process state as the resource `weather`.
+    ///
+    /// # Errors
+    /// Returns a dump serialization error if the state cannot be encoded.
+    pub fn dump(&self, out: &mut Dump) -> Result<(), DumpError> {
+        out.resource("weather", self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Sim;
+
+    #[test]
+    fn root_draws_do_not_change_weather_and_save_resumes_it() {
+        let mut root = Rng::new(42);
+        let mut a = WeatherState::new(&root);
+        for _ in 0..100 {
+            root.next_u32();
+        }
+        let mut b = WeatherState::new(&root);
+        let climate = WeatherClimate {
+            humid: true,
+            ..Default::default()
+        };
+        for _ in 0..9000 {
+            a.step(climate);
+            b.step(climate);
+        }
+        assert_eq!(a, b);
+        let text = ron::to_string(&a).unwrap();
+        let mut restored: WeatherState = ron::from_str(&text).unwrap();
+        for _ in 0..9000 {
+            a.step(climate);
+            restored.step(climate);
+        }
+        assert_eq!(a, restored);
+        let dump = |weather: &WeatherState| {
+            let mut dump = Dump::new(&Sim::new(42));
+            weather.dump(&mut dump).unwrap();
+            dump.finish()
+        };
+        assert_eq!(dump(&a), dump(&restored));
+        assert!(dump(&a).contains("\"weather\":"));
+    }
+
+    #[test]
+    fn climate_gates_and_all_regimes_have_bounded_parameters() {
+        for climate in [
+            WeatherClimate::default(),
+            WeatherClimate {
+                cold: true,
+                humid: true,
+                volcanic: true,
+            },
+        ] {
+            let mut state = WeatherState::new(&Rng::new(7));
+            let mut kinds = Vec::new();
+            for _ in 0..1000 {
+                let kind = state.choose(climate);
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+                assert!(climate.volcanic || kind != WeatherKind::Ash);
+                assert!(climate.cold || kind != WeatherKind::Snow);
+                assert!(
+                    !climate.cold || !matches!(kind, WeatherKind::Rain | WeatherKind::Thunderstorm)
+                );
+                let p = WeatherConditions::for_kind(kind);
+                for v in [p.rain, p.snow, p.ash, p.cloud] {
+                    assert!((0.0..=1.0).contains(&v));
+                }
+                assert!(p.fog_density >= 1.0);
+            }
+            assert_eq!(kinds.len(), 5);
+        }
+    }
+
+    #[test]
+    fn transitions_finish_at_exact_target_and_countdown_is_fixed() {
+        let mut state = WeatherState::new(&Rng::new(7));
+        state.step(WeatherClimate::default());
+        let remaining = state.remaining;
+        assert!((30 * TICK_HZ - 1..=120 * TICK_HZ - 1).contains(&remaining));
+        for _ in 1..TRANSITION_TICKS {
+            state.step(WeatherClimate::default());
+        }
+        assert_eq!(state.conditions, state.target);
+        assert_eq!(state.remaining, remaining - (TRANSITION_TICKS - 1));
+        assert_eq!(state.conditions.wind.y, 0.0);
+    }
+}

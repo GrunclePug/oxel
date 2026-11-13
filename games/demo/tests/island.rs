@@ -147,5 +147,10 @@ fn a_replay_session_reaches_the_headless_dump() {
     assert_eq!(session.ticks(), TICKS);
     let got = session.runner().dump().expect("dump");
     let want = std::fs::read_to_string(golden_dump()).expect("golden dump; run `make golden`");
+    if got != want {
+        let out = manifest().join("../../target/oxel-test-out/games/demo/tests/golden");
+        std::fs::create_dir_all(&out).expect("test output directory");
+        std::fs::write(out.join(format!("island-{TICKS}.ron")), &got).expect("actual dump");
+    }
     assert!(got == want, "the replay differs from the headless run");
 }

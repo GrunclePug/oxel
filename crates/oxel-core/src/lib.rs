@@ -24,6 +24,7 @@ pub mod save;
 pub mod sim;
 pub mod snapshot;
 pub mod water;
+pub mod weather;
 
 pub use glam;
 pub use hecs;

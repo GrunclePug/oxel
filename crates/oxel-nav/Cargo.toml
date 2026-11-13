@@ -11,10 +11,12 @@ repository.workspace = true
 [dependencies]
 oxel-asset.workspace = true
 oxel-core.workspace = true
+oxel-physics.workspace = true
 log.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+ron.workspace = true
 oxel-terrain = { path = "../oxel-terrain" }
 png.workspace = true
 

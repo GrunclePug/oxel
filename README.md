@@ -12,6 +12,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 
 ## Features
 
+* **Dynamic weather**: seeded rain, snow, fog and volcanic ash change light, air and surfaces, with wind-driven precipitation and exact save continuation.
 * **Windowed play**: a window with a locked pointer, keyboard and mouse bindings, and frames interpolated between 60 Hz ticks.
 * **Recording and replay**: a play session records its input to a text script that replays it exactly, in a window or headless.
 * **Headless runs**: play an input script offscreen and save screenshots and world dumps.
@@ -29,7 +30,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Items and inventories**: game-defined item tables, inventories with stacks, slot and weight limits, and equipment slots that swap atomically, all in the state dump.
 * **Text assets**: palettes, textures, materials, models, scenes, skeletons and animations are RON files, checked when the game builds.
 * **Modular buildings**: text kits and blueprints snap model pieces to a 2 m or 4 m grid, validate sockets and door clearances at build time, and share placement across drawing, collision and navigation; two sample halls stand east of the village cottage, with room-owned openings that blend indoor lighting at the entry and stair exit, and stairs to outdoor decks.
-* **Scheduled residents**: two village residents follow daily RON routines, walk navmesh routes to hall activity anchors, run when late, wait for closed doors and face a nearby player; saves retain their paths, gait and animation phase.
+* **Scheduled residents**: two village residents follow daily RON routines, walk navmesh routes to hall activity anchors, run when late, wait for closed doors, step around character capsules and optionally face a nearby player; saves retain their paths, avoidance, gait and animation phase. Games reuse `oxel_nav::npc::step` with their own movement and reaction tuning.
 * **Skinned bodies**: a body file names a committed glTF with three detail levels skinned to one rig, exported by a script from MakeHuman's CC0 assets: textured skin, eyes, brows, cutout hair and garments grouped into outfits; the build checks it and registers its rig as a skeleton.
 * **Animated characters**: keyframe clips on a body's rig, sampled and skinned on the GPU; the demo's player is a woman who idles, walks, runs and sprints with her gait, crossfading between clips.
 * **Viewmodel and carried light**: in first person the player's own arms hold a lantern, drawn over the world with their own field of view; its light, placed by the simulation, lights and shadows the world.
@@ -82,6 +83,7 @@ oxel-demo play --record session.input.ron
 | `K` / `L` | Select the first / second authored dialogue response |
 | `E` | Open or close the door within reach |
 | Left button or `F` | Swing her free arm |
+| Hold `B`, then release | Draw and fire the test bow; first use places a target dummy in the gallery |
 | `F5` | Quick-save to `$XDG_DATA_HOME/oxel-demo/saves/quicksave.ron` |
 | `F9` | Quick-load that save into the running game |
 | `F6` | Open or close the save menu: load, delete or save (autosaves every 5 minutes of play) |
@@ -157,6 +159,12 @@ oxel sky --sheets docs/look --crawl --times --out out/sky
 oxel diff expected.png actual.png --out diff.png
 ```
 
+The test bow uses a linear draw curve from 12 to 45 m/s over 60 ticks. Its arrows sweep the world and character capsules every tick, stick in walls and take 25 health from the dummy. Replay the two test shots with:
+
+```sh
+oxel-demo headless --adapter software --script games/demo/tests/scripts/ranged.input.ron --shots 63,90,162,180 --dumps 90,180 --out out/ranged
+```
+
 ### Configuration
 
 `play` and `replay` take these flags:
@@ -221,11 +229,13 @@ cargo run --release -p oxel-terrain --example maps
 
 Games stream it with `oxel_terrain::TerrainSource`: the 3 x 3 chunks around each character become heightfield colliders and lake, sea and river water as she moves, and physics keeps a floating origin so a walk 12 km out moves exactly like one at the centre. [docs/terrain.md](docs/terrain.md) documents the recipe format, the method and streaming.
 
-The renderer draws a world to the horizon (`Renderer::set_terrain` with `oxel_app::WorldField`): a quadtree of patches, finer near the eye and morphed by distance so levels meet without cracks or popping, ten scanned CC0 materials height-blended by the generator's masks and projected triplanar on cliffs, still water reflecting the sky, and terrain shadows in the sun's cascades. The demo's terrain walk on a small generated island renders a beach, a river valley, a ridge, a cliff, dusk and an overview, with crawl and frame times:
+The renderer draws a world to the horizon (`Renderer::set_terrain` with `oxel_app::WorldField`): a quadtree of patches, finer near the eye and morphed by distance so levels meet without cracks or popping, ten scanned CC0 materials height-blended by the generator's masks and projected triplanar on cliffs, water with depth absorption, refraction, sky reflection, shoreline foam and caustics, and terrain shadows in the sun's cascades. Underwater, light attenuates with depth and visibility closes. `Snapshot::water` sends exact resident pools and flowing river ribbons through both runners, including replay and loaded saves. Share an `Arc<oxel_core::water::WaterScene>` until the bodies change; its `looks` table assigns scattering colour, absorption and foam by body index, with original defaults for missing entries. `Some` with no bodies clears water; `None` uses terrain sampling. The island uses grey-green pools and brown rivers. Direct rendering also accepts bodies through `Renderer::set_water` ([water rendering](docs/look/water.md)). The demo's terrain walk on a small generated island renders a beach, a river valley, a ridge, a cliff, dusk and an overview, with crawl and frame times:
 
 ```sh
 make terrain-walk   # shots and report in target/terrain-walk
 ```
+
+Underwater absorption and scattering follow the body containing the camera, so a brown river keeps its colour below the surface. Outside resident body columns, sampled sea remains drawn, and wherever the camera is in no exact body (even inside those columns) the sampled underwater atmosphere still applies; an explicitly empty water set removes both.
 
 Play on the generated island in a window: she starts on a beach and can walk, swim and climb its slopes while the sun moves (`H` hastens the clock). Trees, shrubs and grass follow the biome and moisture masks, with cutout leaf cards, mesh detail levels and eight-view tree impostors. The first run generates the island into `~/.cache/oxel-demo/terrain`; later runs load it. A game gives the runner its world through `Client::terrain` ([docs/terrain.md](docs/terrain.md) has an example):
 
@@ -262,8 +272,10 @@ make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
 make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
 make terrain-walk   # terrain walk shots, rotation crawl and frame times, in target/terrain-walk
+make -C games/demo ranged-goldens   # rebless the four ranged goldens
 make -C games/demo foliage-report   # forest rotation stability and frame budget, in target/foliage
 make -C games/demo foliage-report-full   # full 600/300-frame forest acceptance paths
+make -C games/demo water-goldens # regenerate island sea and flowing-river fixtures
 make -C games/demo foliage-tour   # island foliage overhead <=15 ms and gallery <=40 ms (after make build; Python 3)
 make flight   # terrain flight benchmark, both patch-building modes, GPU and lavapipe (docs/performance.md)
 make terrain-materials   # repack the terrain materials from target/terrain-src (fetched by tools/terrain/fetch_terrain.py)

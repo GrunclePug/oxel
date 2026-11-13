@@ -2,6 +2,15 @@
 foliage:
 	python tools/foliage.py
 
+.PHONY: ranged-goldens
+.PHONY: water-goldens
+water-goldens:
+	OXEL_BLESS=1 cargo test -p oxel-demo --test terrain exact_water_shots_match_goldens -- --nocapture
+	OXEL_BLESS=1 cargo test -p oxel-demo --test island -- --nocapture
+
+ranged-goldens:
+	OXEL_BLESS=1 cargo test -p oxel-demo --test headless ranged_shots_match_goldens_and_load -- --nocapture
+
 foliage-goldens:
 	cargo test -p oxel-demo --test foliage rebuild_foliage_goldens -- --ignored --nocapture
 

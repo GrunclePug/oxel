@@ -27,6 +27,7 @@ mod door;
 mod geom;
 mod heightfield;
 mod mesh;
+pub mod npc;
 mod polymesh;
 mod query;
 mod tile;

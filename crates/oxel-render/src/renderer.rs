@@ -668,6 +668,9 @@ pub struct Renderer {
     /// Terrain and water (SPEC 5.19), drawn in the world pass.
     terrain_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
+    water: crate::water::WaterPass,
+    water_bodies: oxel_core::water::Water,
+    snapshot_water: Option<std::sync::Arc<oxel_core::water::WaterScene>>,
     terrain: Option<TerrainState>,
     /// Counts `set_terrain` calls; joins the cascade signatures, so a new
     /// field with the same patch keys still redraws them.
@@ -818,7 +821,9 @@ impl Renderer {
             "canvas lit",
             canvas,
             LIT_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
         );
         let prefog = target(device, "canvas before fog", canvas, CANVAS_FORMAT, usage);
         let color = target(
@@ -1060,11 +1065,13 @@ impl Renderer {
                 attributes: &crate::terrain::TERRAIN_ATTRIBUTES,
             },
         );
-        let water_pipeline = self::world_pipeline(
+        let water = crate::water::WaterPass::new(device, canvas);
+        let water_pipeline = water_world_pipeline(
             device,
             &world_layout,
             terrain_source.into(),
             ("vs_water", "fs_water"),
+            Some(&water.layout),
             MeshFormat {
                 stride: size_of::<crate::terrain::WaterVertex>() as u64,
                 attributes: &crate::terrain::WATER_ATTRIBUTES,
@@ -1208,6 +1215,9 @@ impl Renderer {
             ui_font,
             terrain_pipeline,
             water_pipeline,
+            water,
+            water_bodies: Default::default(),
+            snapshot_water: None,
             terrain: None,
             terrain_generation: 0,
             material_layers: assets
@@ -1216,6 +1226,21 @@ impl Renderer {
                 .map(|m| (m.surface.layer, m.surface.flags))
                 .collect(),
         })
+    }
+
+    /// Sets simulation water bodies for exact pool and river surfaces.
+    /// Call again when resident bodies change. Camera submersion is queried
+    /// from the same data as swimming; rendering never changes that data.
+    pub fn set_water(&mut self, water: oxel_core::water::Water) {
+        self.water_bodies = water;
+    }
+
+    /// Exact water currently selected by the last rendered snapshot, or the
+    /// explicitly registered water when the snapshot uses terrain fallback.
+    pub fn water_bodies(&self) -> &oxel_core::water::Water {
+        self.snapshot_water
+            .as_ref()
+            .map_or(&self.water_bodies, |s| &s.water)
     }
 
     /// Sets or clears the UI draw list to be composited over the presented frame.
@@ -1381,6 +1406,7 @@ impl Renderer {
     /// Draws the frame between `prev` and `curr` at `alpha` into the canvas,
     /// and presents it to the display target if there is one.
     pub fn render(&mut self, gpu: &Gpu, prev: &Snapshot, curr: &Snapshot, alpha: f64) -> FrameInfo {
+        self.snapshot_water = curr.water.clone();
         let start = now();
         let mut frame = Frame::interpolate(prev, curr, alpha);
         self.dress_bodies(gpu, &frame);
@@ -1470,6 +1496,34 @@ impl Renderer {
         }
         self.light_state = light_state;
         let mut env = frame.environment;
+        if let Some(s) = &mut env.sky {
+            let cloud = ((env.weather.cloud as f32 - 0.1) / 0.9).clamp(0.0, 1.0);
+            s.illuminance *= 1.0 - cloud * 0.75;
+            s.haze += cloud * 1.5 + env.weather.ash as f32 * 2.0;
+            let density = 1.0 + (env.weather.fog_density as f32 - 1.0) * s.daylight;
+            if density > 1.0 {
+                let added = env.fog.is_none();
+                let fog = env.fog.get_or_insert(oxel_core::Fog {
+                    color: [0.22, 0.25, 0.29],
+                    start: 5.0,
+                    end: 300.0,
+                });
+                fog.start /= density;
+                fog.end /= density;
+                if added {
+                    // Fade newly supplied fog in from zero optical depth at
+                    // clear. At density 2 it reaches the full outdoor layer;
+                    // denser banks then shorten its range as usual.
+                    let strength = (density - 1.0).min(1.0);
+                    fog.end = fog.start + (fog.end - fog.start) / strength;
+                }
+                let snow = env.weather.snow as f32;
+                let ash = env.weather.ash as f32;
+                for (i, color) in fog.color.iter_mut().enumerate() {
+                    *color = *color * (1.0 - ash * 0.6) + snow * [0.02, 0.04, 0.08][i];
+                }
+            }
+        }
         let sky = self.update_sky(gpu, env.sky);
         // The sky as drawn, for the composite too.
         env.sky = sky.as_ref().map(|(s, _)| *s);
@@ -2179,24 +2233,6 @@ impl Renderer {
                 }
             }
             if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
-                // Water is opaque and shades its own depth tint. Fill its
-                // depth first so the hidden seabed does no material work.
-                pass.set_bind_group(0, &self.world_group, &[]);
-                pass.set_pipeline(&self.water_pipeline);
-                for (key, _) in &tf.view {
-                    let Some((vertices, indices, count)) = &t.patches[key].water else {
-                        continue;
-                    };
-                    let n = terrain_instances[key];
-                    pass.set_vertex_buffer(0, vertices.slice(..));
-                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..*count, 0, n..n + 1);
-                }
-                if let (Some((vertices, indices, count)), Some(n)) = (&t.apron, apron_instance) {
-                    pass.set_vertex_buffer(0, vertices.slice(..));
-                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..*count, 0, n..n + 1);
-                }
                 pass.set_pipeline(&self.terrain_pipeline);
                 pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
                 for (key, mask) in &tf.view {
@@ -2231,6 +2267,126 @@ impl Renderer {
                 for &(n, first, count, base) in &skin_draws {
                     pass.draw_indexed(first..first + count, base, n..n + 1);
                 }
+            }
+        }
+        // Preserve the opaque scene before any water writes to the canvas.
+        self.water.copy(
+            &mut encoder,
+            &self.lit.texture,
+            self.look.ambient.texture(),
+            &self.dist.texture,
+            self.look.normal.texture(),
+        );
+        let exact = self.snapshot_water.as_ref();
+        let bodies = exact.map_or(&self.water_bodies, |s| &s.water);
+        let underwater = bodies.depth_at(eye) as f32;
+        let underwater = if underwater > 0.0 || exact.is_some_and(|s| s.water.bodies.is_empty()) {
+            underwater
+        } else {
+            self.terrain.as_ref().map_or(0.0, |t| {
+                let s = t.terrain.field.sample([eye.x, eye.z], 1.0, 2);
+                if s.water[0].is_finite() && eye.y > f64::from(s.heights[0]) {
+                    (s.water[0] - eye.y as f32).max(0.0)
+                } else {
+                    0.0
+                }
+            })
+        };
+        let eye_look = crate::water::eye_look(bodies, exact.map_or(&[], |s| &s.looks), eye);
+        let water_frame = self
+            .water
+            .write(gpu, eye, frame.sample_tick, underwater, eye_look);
+        let body_mesh = if let Some(scene) = exact {
+            crate::water::mesh_with_looks(bodies, &scene.looks, eye)
+        } else {
+            crate::water::mesh(bodies, eye)
+        };
+        let body_buffer = (!body_mesh.is_empty()).then(|| {
+            buffer_init(
+                &gpu.device,
+                "water bodies",
+                bytemuck::cast_slice(&body_mesh),
+                wgpu::BufferUsages::VERTEX,
+            )
+        });
+        {
+            let load = |view| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            let attachments = [
+                load(&self.lit.view),
+                load(&self.dist.view),
+                load(&self.mask.view),
+                load(&self.look.ambient),
+                load(&self.look.normal),
+            ];
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("water"),
+                color_attachments: &attachments,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(1, &self.water.group, &[]);
+            if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
+                pass.set_bind_group(0, &self.world_group, &[]);
+                pass.set_pipeline(&self.water_pipeline);
+                let columns = crate::water::column_rects(bodies);
+                for (key, mask) in &tf.view {
+                    if exact.is_some_and(|s| s.water.bodies.is_empty()) {
+                        continue;
+                    }
+                    let Some((vertices, indices, _)) = &t.patches[key].water else {
+                        continue;
+                    };
+                    let n = terrain_instances[key];
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    for q in 0_u8..4 {
+                        if mask & (1 << q) != 0 && !crate::water::replaces_patch(&columns, *key, q)
+                        {
+                            pass.draw_indexed(
+                                t.patches[key].water_ranges[usize::from(q)].clone(),
+                                0,
+                                n..n + 1,
+                            );
+                        }
+                    }
+                }
+                if let (Some((vertices, indices, count)), Some(n), false) = (
+                    &t.apron,
+                    apron_instance,
+                    exact.is_some_and(|s| s.water.bodies.is_empty()),
+                ) {
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, n..n + 1);
+                }
+            }
+            if let Some(buffer) = &body_buffer {
+                pass.set_pipeline(&self.water_pipeline);
+                pass.set_bind_group(0, &self.world_group, &[]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(
+                    0..u32::try_from(body_mesh.len()).expect("water mesh fits u32"),
+                    0..1,
+                );
             }
         }
         if has_viewmodel {
@@ -2305,11 +2461,14 @@ impl Renderer {
                 &proj,
                 &env,
                 &crate::look::CompositeInputs {
+                    water: water_frame,
                     lit: &self.lit.view,
                     dist: &self.dist.view,
                     mask: &self.mask.view,
                     lights: &fog_lights,
                     sky: sky_light,
+                    underwater,
+                    water_time: (frame.sample_tick / 60.0) as f32,
                 },
                 (&self.color.view, &self.prefog.view),
             );
@@ -3144,6 +3303,17 @@ fn world_pipeline(
     (entry, fragment): (&str, &str),
     format: MeshFormat<'_>,
 ) -> wgpu::RenderPipeline {
+    water_world_pipeline(device, layout, source, (entry, fragment), None, format)
+}
+
+fn water_world_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    source: std::borrow::Cow<'_, str>,
+    (entry, fragment): (&str, &str),
+    water_layout: Option<&wgpu::BindGroupLayout>,
+    format: MeshFormat<'_>,
+) -> wgpu::RenderPipeline {
     let source = if device
         .features()
         .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST)
@@ -3158,7 +3328,11 @@ fn world_pipeline(
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("world"),
-        bind_group_layouts: &[Some(layout)],
+        bind_group_layouts: &if let Some(w) = water_layout {
+            vec![Some(layout), Some(w)]
+        } else {
+            vec![Some(layout)]
+        },
         immediate_size: 0,
     });
     let target = |format| {
@@ -3196,7 +3370,11 @@ fn world_pipeline(
         primitive: wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,
             front_face: wgpu::FrontFace::Ccw,
-            cull_mode: Some(wgpu::Face::Back),
+            cull_mode: if fragment == "fs_water" {
+                None
+            } else {
+                Some(wgpu::Face::Back)
+            },
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
@@ -4347,6 +4525,8 @@ mod tests {
     /// village, yard and exact save/load image checks hold unchanged.
     /// Foliage lighting may force early tests after coverage has filled
     /// depth; this leaves the forest goldens unchanged too.
+    /// Re-pinned for weather-driven wetness and snow scattering (WP-0043).
+    /// Indoor gallery, dressing, ranged, village and yard goldens still pass.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -4360,7 +4540,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            15960831439452192408
+            8698215238618928720
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

@@ -11,6 +11,38 @@ fn pose() -> BuildingPose {
 }
 
 #[test]
+fn legacy_collider_bytes() {
+    let assets = assets::asset_set();
+    for building in &assets.buildings {
+        if building.name != "hall" {
+            continue;
+        }
+        let bytes = format!(
+            "{:?}",
+            building
+                .instances
+                .iter()
+                .map(|i| &assets.models[i.model.0 as usize].colliders)
+                .collect::<Vec<_>>()
+        );
+        let hash = bytes.bytes().fold(14695981039346656037_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(1099511628211)
+        });
+        assert_eq!((bytes.len(), hash), (2755, 13287797293823991901));
+        let chosen = format!(
+            "{:?}",
+            building
+                .instances
+                .iter()
+                .zip(&building.collision)
+                .map(|(i, c)| c.colliders(&assets.models[i.model.0 as usize]))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(chosen, bytes);
+    }
+}
+
+#[test]
 fn village_hall_blends_at_doorway_and_deck_stays_outdoors() {
     use oxel_core::{Indoors, Sim};
     let mut sim = Sim::new(0);
@@ -248,4 +280,199 @@ fn modular_hall_matches_golden() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/modular-hall.png");
     check_golden(&path, &image, Tolerance::default()).unwrap();
+}
+
+#[test]
+fn joined_building_blocks_chimney_and_roof_but_trim_does_not_snag() {
+    let assets = assets::asset_set();
+    let building = &assets.buildings[assets::building::JOINED.0 as usize];
+    let mut physics = oxel_physics::Physics::new();
+    physics.add_building(building, &assets, pose()).unwrap();
+    // The render cap is wider than the selected simple box.
+    assert!(physics.overlaps_sphere(pose().origin + DVec3::new(0.35, 5.7, -3.0), 0.01));
+    assert!(!physics.overlaps_sphere(pose().origin + DVec3::new(0.46, 5.7, -3.0), 0.01));
+    physics.add_box(
+        pose().origin + DVec3::new(0.0, -0.1, -2.0),
+        DQuat::IDENTITY,
+        DVec3::new(5.0, 0.1, 5.0),
+    );
+    let capsule = oxel_physics::Capsule {
+        radius: 0.2,
+        height: 1.8,
+    };
+    let mut walker =
+        oxel_physics::Character::new(capsule, pose().origin + DVec3::new(-2.4, 0.03, -4.5));
+    for _ in 0..110 {
+        walker.step(&mut physics, DVec3::new(0.0, 0.0, 0.05));
+    }
+    assert!(
+        walker.feet.z > pose().origin.z - 0.1,
+        "trim snag: {:?}",
+        walker.feet
+    );
+    // Approach the chimney while standing on the roof, from both sides.
+    for direction in [-1.0, 1.0] {
+        let mut walker = oxel_physics::Character::new(
+            capsule,
+            pose().origin + DVec3::new(direction * 1.5, 4.23, -3.0),
+        );
+        for _ in 0..70 {
+            walker.step(&mut physics, DVec3::new(-direction * 0.05, 0.0, 0.0));
+        }
+        assert!(
+            direction * (walker.feet.x - pose().origin.x) > 0.55,
+            "chimney passed: {:?}",
+            walker.feet
+        );
+        assert!(
+            (walker.feet.y - 4.2).abs() < 0.08,
+            "roof passed: {:?}",
+            walker.feet
+        );
+    }
+}
+
+#[test]
+fn joined_navigation_has_continuous_roof_and_clear_trim_route() {
+    use oxel_nav::{Config, Filter, Geometry, NavMesh, build_tile};
+    let assets = assets::asset_set();
+    let building = &assets.buildings[assets::building::JOINED.0 as usize];
+    let mut geometry = Geometry::new();
+    geometry.add_building(building, &assets, pose());
+    let expected_triangles: usize = building
+        .instances
+        .iter()
+        .zip(&building.collision)
+        .map(|(i, c)| match c {
+            oxel_asset::building::Collision::None => 0,
+            oxel_asset::building::Collision::Box(_) => 12,
+            oxel_asset::building::Collision::Model => {
+                assets.models[i.model.0 as usize].lods[0]
+                    .mesh
+                    .as_ref()
+                    .unwrap()
+                    .indices
+                    .len()
+                    / 3
+            }
+        })
+        .sum();
+    assert_eq!(geometry.tris.len(), expected_triangles);
+    // A broad approach floor also covers the outside trim route.
+    let p = |x, z| pose().origin + DVec3::new(x, 0.0, z);
+    geometry.add_triangle(
+        p(-5.0, -5.0),
+        p(-5.0, 2.0),
+        p(5.0, 2.0),
+        oxel_nav::Area::WALK,
+    );
+    geometry.add_triangle(
+        p(-5.0, -5.0),
+        p(5.0, 2.0),
+        p(5.0, -5.0),
+        oxel_nav::Area::WALK,
+    );
+    let cfg = Config::default();
+    let mut nav = NavMesh::new(&cfg);
+    for coord in geometry.tiles(&cfg) {
+        nav.add_tile(build_tile(&geometry.tile_input(coord, &cfg), &cfg).unwrap());
+    }
+    let filter = Filter::walking();
+    for tile in nav.tiles() {
+        for poly in &tile.polys {
+            let vertices: Vec<_> = poly
+                .vertex_indices()
+                .iter()
+                .map(|i| tile.verts[usize::from(*i)].as_dvec3())
+                .collect();
+            let area = (1..vertices.len() - 1)
+                .map(|i| {
+                    (vertices[i] - vertices[0])
+                        .cross(vertices[i + 1] - vertices[0])
+                        .length()
+                        * 0.5
+                })
+                .sum::<f64>();
+            assert!(area >= 0.019, "sub-cell navigation sliver: {area}");
+        }
+    }
+    // Sample a dense grid straddling the roof seam and chimney perimeter.
+    // Require nearby roof-height polygons and complete routes at every sample.
+    let start = pose().origin + DVec3::new(1.3, 4.2, -3.0);
+    for ix in -6..=6 {
+        for iz in -17..=-3 {
+            let x = f64::from(ix) * 0.2;
+            let z = f64::from(iz) * 0.2;
+            if x.abs() < 1.0 && z < -2.1 {
+                continue;
+            }
+            let point = pose().origin + DVec3::new(x, 4.2, z);
+            let (_, near) = nav
+                .nearest(point, DVec3::splat(0.25), &filter)
+                .expect("roof hole");
+            assert!(
+                (near.y - point.y).abs() < 0.2 && near.distance(point) < 0.3,
+                "roof sliver or hole at {point:?}: {near:?}"
+            );
+            assert!(nav.path(start, point, &filter).unwrap().corridor.complete);
+        }
+    }
+    for iz in -17..=-3 {
+        let point = p(-2.6, f64::from(iz) * 0.2);
+        let (_, near) = nav
+            .nearest(point, DVec3::new(0.15, 0.2, 0.15), &filter)
+            .expect("trim blocks outside route");
+        assert!(near.distance(point) < 0.16, "trim narrows route: {near:?}");
+    }
+    let path = nav.path(p(-2.6, -3.5), p(-2.6, -0.5), &filter).unwrap();
+    assert!(path.corridor.complete);
+    for waypoint in path.waypoints {
+        assert!((waypoint.pos.y - pose().origin.y).abs() < 0.2);
+    }
+}
+
+#[test]
+fn joined_building_matches_goldens() {
+    use oxel_core::{EntityKey, Instance, InstanceFlags, Snapshot};
+    use oxel_render::{AdapterChoice, Gpu, RenderConfig, Renderer, Tolerance, check_golden};
+    let assets = assets::asset_set();
+    let building = &assets.buildings[assets::building::JOINED.0 as usize];
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
+    let mut failures = Vec::new();
+    for (shot, eye) in [
+        ("front", DVec3::new(7.0, 7.0, -10.0)),
+        ("trim", DVec3::new(-7.0, 3.0, -7.0)),
+        ("rear", DVec3::new(6.0, 7.0, 6.0)),
+    ] {
+        let mut snapshot = Snapshot {
+            camera: oxel_demo::walk::look_at(
+                pose().origin + eye,
+                pose().origin + DVec3::new(0.0, 2.0, -2.0),
+            ),
+            environment: (&assets.scenes[assets::scene::VILLAGE.0 as usize]).into(),
+            ..Default::default()
+        };
+        for (i, instance) in building.instances.iter().enumerate() {
+            let (pos, rot) = pose().instance(instance);
+            snapshot.instances.push(Instance {
+                key: EntityKey(i as u64),
+                model: instance.model,
+                pos,
+                rot,
+                scale: 1.0,
+                flags: InstanceFlags::CASTS_SHADOW,
+                fade: 0,
+                skinned: None,
+            });
+        }
+        renderer.render(&gpu, &snapshot, &snapshot, 1.0);
+        let image = renderer.capture(&gpu).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/golden/joined-{shot}.png"));
+        if let Err(error) = check_golden(&path, &image, Tolerance::default()) {
+            failures.push(error);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
