@@ -56,7 +56,12 @@ pub(crate) fn step(
             },))
                 .1
         }
-        None => return,
+        None => {
+            let mut damages = Damages::new();
+            step_projectiles(sim, physics, &mut damages);
+            damages.apply(sim);
+            return;
+        }
     };
     for (key, dummy) in sim.world.query::<(&EntityKey, &Dummy)>().iter() {
         physics.set_hit_capsule(

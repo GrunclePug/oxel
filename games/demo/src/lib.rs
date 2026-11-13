@@ -12,6 +12,7 @@ pub mod assets {
 pub mod carry;
 #[cfg(feature = "client")]
 mod foliage;
+mod hostiles;
 pub mod island;
 pub mod npc;
 pub mod outfit;
@@ -38,6 +39,7 @@ pub mod client {
         (Input::Mouse(MouseButton::Left), Act::Swing),
         (Input::Key(KeyCode::KeyF), Act::Swing),
         (Input::Key(KeyCode::KeyB), Act::Bow),
+        (Input::Key(KeyCode::KeyN), Act::Hostiles),
         (Input::Key(KeyCode::Digit1), Act::Chest),
         (Input::Key(KeyCode::Digit2), Act::Legs),
         (Input::Key(KeyCode::Digit3), Act::Feet),
@@ -284,6 +286,8 @@ pub enum Act {
     Visit,
     /// Hold to draw the test bow, release to fire.
     Bow,
+    /// Spawn the opt-in village combat encounter.
+    Hostiles,
 }
 
 impl Action for Act {
@@ -308,6 +312,7 @@ impl Action for Act {
         Act::Use,
         Act::Visit,
         Act::Bow,
+        Act::Hostiles,
     ];
 
     fn index(self) -> u32 {
@@ -332,6 +337,7 @@ impl Action for Act {
             Act::Use => 14,
             Act::Visit => 15,
             Act::Bow => 16,
+            Act::Hostiles => 20,
         }
     }
 }
@@ -816,6 +822,7 @@ impl Game for Demo {
         oxel_core::interior::register(registry);
         npc::register(registry);
         ranged::register(registry);
+        hostiles::register(registry);
     }
 
     fn new(sim: &mut Sim, chunks: &ChunkView<'_, Self::Chunk>) -> anyhow::Result<Self> {
@@ -1035,7 +1042,20 @@ impl Game for Demo {
         if self.at_village() {
             self.village_environment(sim, chunks);
         }
-        self.step_swing(input, &after);
+        hostiles::place_capsules(sim, &mut self.physics);
+        self.step_swing(sim, input, &after);
+        if self.at_village()
+            && let Some(nav) = &self.navigation
+        {
+            hostiles::step(
+                sim,
+                &mut self.physics,
+                nav,
+                input,
+                self.player,
+                after.walker.body.feet,
+            )?;
+        }
         ranged::step(sim, &mut self.physics, input, self.camera, self.player);
         self.step_sounds(&before, &after, sim.tick);
         Ok(())
@@ -1043,6 +1063,7 @@ impl Game for Demo {
 
     fn extract(&self, sim: &Sim, out: &mut Snapshot) {
         npc::extract(sim, out);
+        hostiles::extract(sim, out);
         let player = self.player(sim).expect("player exists during extraction");
         let first_person = matches!(
             player.walker.rig.body_view(player.walker.body.feet),
@@ -1203,6 +1224,7 @@ impl Game for Demo {
 
     fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError> {
         ranged::dump(sim, out)?;
+        hostiles::dump(sim, out)?;
         out.component::<Prop>(sim, "Prop")?;
         out.component::<Lamp>(sim, "Lamp")?;
         out.component::<story::State>(sim, "Story")?;
@@ -1268,7 +1290,7 @@ impl Demo {
 
     /// Starts a swing on a press when none is under way, with its sound at
     /// her shoulder, and steps the one under way.
-    fn step_swing(&mut self, input: &InputFrame<Act>, player: &Player) {
+    fn step_swing(&mut self, sim: &mut Sim, input: &InputFrame<Act>, player: &Player) {
         let walker = &player.walker;
         let (feet, facing) = (walker.body.feet, walker.facing);
         if input.pressed(Act::Swing) && self.swing.is_none() {
@@ -1277,8 +1299,16 @@ impl Demo {
             self.sounds.push(SoundEvent::at(sound::SWING, shoulder));
         }
         if let Some(swing) = &mut self.swing {
-            // Melee hits are intentionally ignored; the bow damages the dummy.
-            swing.step(&mut self.physics, self.player, feet, facing);
+            let mut damages = oxel_core::Damages::new();
+            for hit in swing.step(&mut self.physics, self.player, feet, facing) {
+                if sim
+                    .entity(hit.target)
+                    .is_some_and(|e| sim.world.satisfies::<&oxel_core::hostile::Hostile>(e))
+                {
+                    damages.push(hit.target, Some(self.player), 40);
+                }
+            }
+            damages.apply(sim);
             if swing.finished() {
                 self.swing = None;
             }

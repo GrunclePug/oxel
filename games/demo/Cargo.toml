@@ -32,6 +32,7 @@ serde.workspace = true
 
 [build-dependencies]
 oxel-asset.workspace = true
+oxel-core.workspace = true
 
 [dev-dependencies]
 oxel-anim.workspace = true

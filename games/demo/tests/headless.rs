@@ -38,6 +38,43 @@ fn shot(dir: &Path, t: u64) -> PathBuf {
     dir.join(format!("shot-{t:06}.png"))
 }
 
+#[test]
+fn hostile_encounter_goldens_fresh_processes_and_save() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    for out in [a.path(), b.path()] {
+        headless(
+            &[
+                "--shots",
+                "20,100,180,400,600",
+                "--dumps",
+                "100,180,400,600,1100",
+            ],
+            &script("hostiles"),
+            out,
+        );
+    }
+    for tick in [100, 180, 400, 600, 1100] {
+        let path = format!("state-{tick:06}.ron");
+        assert_eq!(
+            std::fs::read(a.path().join(&path)).unwrap(),
+            std::fs::read(b.path().join(&path)).unwrap()
+        );
+    }
+    for tick in [20, 100, 180, 400, 600] {
+        let image = Image::read_png(&shot(a.path(), tick)).unwrap();
+        check_golden(
+            &manifest().join(format!("tests/golden/hostiles-{tick:03}.png")),
+            &image,
+            Tolerance::default(),
+        )
+        .unwrap();
+    }
+    // Tick 170 saves during the player's active swing, before it hits the melee fighter.
+    let failures = loads_against_straight("hostiles", "on", &[100, 170]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A wall impact remains as a model instance; a dummy takes 25 health.
 /// Flight and stuck saves resume through both shots to the same dumps.
 #[test]

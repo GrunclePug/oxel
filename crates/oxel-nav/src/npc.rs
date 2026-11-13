@@ -282,6 +282,55 @@ pub fn step(
 /// Least progress per tick toward a detour point, in metres, that counts as moving.
 const DETOUR_PROGRESS: f64 = 0.002;
 
+/// Follows an externally chosen destination using the routine follower's
+/// navigation, avoidance, gaits and animations. `None` stops at the current
+/// position. Replans when the destination moves by at least half a metre.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "same explicit dependencies as the routine follower"
+)]
+pub fn move_to(
+    destination: Option<DVec3>,
+    npc: &mut Npc,
+    walker: &mut Walker,
+    anim: &mut AnimState,
+    rng: &mut Rng,
+    physics: &mut Physics,
+    nav: &NavMesh,
+    context: &Context<'_>,
+    tuning: &Tuning,
+    clips: impl Fn(Gait) -> AnimId,
+) -> bool {
+    let goal = destination.unwrap_or(walker.body.feet);
+    if npc.destination.is_none_or(|old| old.distance(goal) >= 0.5) || destination.is_none() {
+        npc.slot = None;
+    }
+    let schedule = Schedule {
+        slots: vec![oxel_core::Slot {
+            hour: 0.0,
+            activity: Activity::TravelTo(goal),
+        }],
+    };
+    let tuning = Tuning {
+        face_player: false,
+        run_after: 0,
+        ..*tuning
+    };
+    step(
+        npc,
+        walker,
+        anim,
+        &schedule,
+        rng,
+        physics,
+        nav,
+        context,
+        &tuning,
+        |_| Some(goal),
+        clips,
+    )
+}
+
 fn blocked_door(doors: &[Door], capsule: Capsule, from: DVec3, to: DVec3) -> bool {
     doors.iter().any(|door| {
         if door.state == oxel_core::DoorState::Open {
@@ -511,6 +560,116 @@ mod tests {
             Gait::Walk => 1,
             _ => 2,
         })
+    }
+    #[test]
+    fn hostile_follows_shared_route_around_blocker_then_flees_and_returns() {
+        use oxel_core::{
+            EntityKey, Health,
+            hostile::{Hostile, Kind, MeleeSlots, State, View},
+        };
+        let (nav, mut physics) = street(8.0);
+        let (mut npc, mut walker, mut anim, mut rng) = resident(16.0);
+        let home = walker.body.feet;
+        let mut hostile = Hostile::new(home);
+        let kind = Kind {
+            senses: oxel_core::hostile::Senses {
+                range: 20.0,
+                half_angle: 180.0,
+                hearing: 10.0,
+                cadence: 1,
+                memory_ticks: 12,
+            },
+            melee_range: 1.5,
+            ranged_range: 0.0,
+            cooldown: 60,
+            melee_limit: 1,
+            flee_fraction: 0.3,
+            flee_distance: 4.0,
+            leash: 30.0,
+        };
+        let goal = DVec3::new(8.0, 0.02, 3.0);
+        let blockers = [Blocker {
+            feet: DVec3::new(8.0, 0.0, 10.0),
+            capsule: BODY,
+        }];
+        let mut went_round = false;
+        for tick in 0..700 {
+            hostile.perceive(
+                &kind.senses,
+                &View {
+                    tick: Tick(tick),
+                    key: EntityKey(1),
+                    eyes: walker.body.feet,
+                    forward: DVec3::NEG_Z,
+                    target: (tick < 300).then_some((EntityKey(9), goal)),
+                },
+                &[],
+                |_, _| true,
+            );
+            let health = Health {
+                current: if tick < 300 { 100 } else { 20 },
+                max: 100,
+            };
+            let intent = hostile.think(
+                &kind,
+                Tick(tick),
+                walker.body.feet,
+                health,
+                &mut MeleeSlots::default(),
+            );
+            move_to(
+                intent.destination,
+                &mut npc,
+                &mut walker,
+                &mut anim,
+                &mut rng,
+                &mut physics,
+                &nav,
+                &Context {
+                    tick: Tick(tick),
+                    hour: 0.0,
+                    player: goal,
+                    blockers: &blockers,
+                    doors: &[],
+                },
+                &tuning(),
+                clips,
+            );
+            went_round |= (walker.body.feet.x - 8.0).abs() > 0.6;
+        }
+        println!("hostile route transitions: {:?}", hostile.transitions);
+        assert!(went_round);
+        for state in [
+            State::Chase,
+            State::Attack,
+            State::Flee,
+            State::Home,
+            State::Idle,
+        ] {
+            assert!(
+                hostile.transitions.iter().any(|t| t.state == state),
+                "{state:?}"
+            );
+        }
+        assert_eq!(
+            hostile
+                .transitions
+                .iter()
+                .map(|t| (t.tick.0, t.state))
+                .collect::<Vec<_>>(),
+            [
+                (0, State::Chase),
+                (201, State::Attack),
+                (300, State::Flee),
+                (311, State::Home),
+                (500, State::Idle)
+            ]
+        );
+        assert!(
+            walker.body.feet.distance(home) < 0.3,
+            "{:?}",
+            walker.body.feet
+        );
     }
     #[expect(clippy::too_many_arguments, reason = "test fixture")]
     fn advance(
