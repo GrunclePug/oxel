@@ -243,6 +243,7 @@ impl Island {
         Environment {
             ambient: meadow.ambient,
             fog: None,
+            weather: Default::default(),
             sky: meadow.sky.as_ref().map(|s| Sky::at(hour, s)),
         }
     }
@@ -391,6 +392,19 @@ impl Game for Island {
         self.step_player(sim, input)?;
         self.physics.step();
         Ok(())
+    }
+
+    fn weather_climate(&self, _: &Sim) -> oxel_core::weather::WeatherClimate {
+        use oxel_terrain::Biome;
+        let biome = self
+            .world
+            .cell_at(self.camera.pos.x, self.camera.pos.z)
+            .map(|i| self.world.biome[i]);
+        oxel_core::weather::WeatherClimate {
+            cold: matches!(biome, Some(Biome::Snow | Biome::Alpine)),
+            humid: matches!(biome, Some(Biome::Forest | Biome::Wetland)),
+            volcanic: matches!(biome, Some(Biome::Volcanic)),
+        }
     }
 
     fn extract(&self, sim: &Sim, out: &mut Snapshot) {

@@ -36,6 +36,8 @@ pub struct Sim {
     pub tick: Tick,
     /// The root random stream (stream 0 of the seed).
     pub rng: Rng,
+    /// Independent, persistent weather process, stepped by the runner.
+    pub weather: crate::weather::WeatherState,
     keys: BTreeMap<EntityKey, Entity>,
     next_key: u64,
 }
@@ -47,6 +49,7 @@ impl Sim {
             world: World::new(),
             tick: Tick(0),
             rng: Rng::new(seed),
+            weather: crate::weather::WeatherState::new(&Rng::new(seed)),
             keys: BTreeMap::new(),
             next_key: 1,
         }
@@ -100,6 +103,7 @@ impl Sim {
         Self {
             world: World::new(),
             tick,
+            weather: crate::weather::WeatherState::new(&rng),
             rng,
             keys: BTreeMap::new(),
             next_key,
