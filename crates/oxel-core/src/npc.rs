@@ -93,13 +93,17 @@ pub enum NpcState {
 /// Serializable routine progress. Games keep their walker and animation
 /// beside this component and resolve entity anchors themselves.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SavedNpc")]
 pub struct Npc {
     /// Local detour waypoints, retained across saves.
     #[serde(default)]
     pub avoidance: Vec<DVec3>,
-    /// Consecutive ticks waiting for character clearance.
+    /// Elapsed ticks without clearance or sufficient detour progress.
     #[serde(default)]
     pub blocked_ticks: u64,
+    /// Whether the single extra detour try after a timeout has begun.
+    #[serde(default)]
+    pub retrying: bool,
     /// Selected routine slot.
     pub slot: Option<usize>,
     /// Current behavior.
@@ -116,11 +120,58 @@ pub struct Npc {
     pub wander_origin: DVec3,
 }
 
+#[derive(Deserialize)]
+struct SavedNpc {
+    /// Local detour waypoints, retained across saves.
+    #[serde(default)]
+    pub avoidance: Vec<DVec3>,
+    /// Elapsed ticks without clearance or sufficient detour progress.
+    #[serde(default)]
+    pub blocked_ticks: u64,
+    /// Whether the single extra detour try after a timeout has begun.
+    #[serde(default)]
+    pub retrying: bool,
+    /// Selected routine slot.
+    pub slot: Option<usize>,
+    /// Current behavior.
+    pub state: NpcState,
+    /// Tick when the current activity began (used for lateness).
+    pub started: Tick,
+    /// Current target, retained during reactions.
+    pub destination: Option<DVec3>,
+    /// World-space waypoints from the navigation query.
+    pub path: Vec<DVec3>,
+    /// Next waypoint to reach.
+    pub waypoint: usize,
+    /// Centre for a wander activity.
+    pub wander_origin: DVec3,
+}
+
+impl From<SavedNpc> for Npc {
+    fn from(saved: SavedNpc) -> Self {
+        // Saves predating the separate retry field used bit 62 as its base.
+        let legacy = saved.blocked_ticks >= (1_u64 << 62);
+        Self {
+            avoidance: saved.avoidance,
+            blocked_ticks: saved.blocked_ticks - if legacy { 1_u64 << 62 } else { 0 },
+            retrying: saved.retrying || legacy,
+            slot: saved.slot,
+            state: saved.state,
+            started: saved.started,
+            destination: saved.destination,
+            path: saved.path,
+            waypoint: saved.waypoint,
+            wander_origin: saved.wander_origin,
+        }
+    }
+}
+
 impl Default for Npc {
     fn default() -> Self {
         Self {
             avoidance: Vec::new(),
             blocked_ticks: 0,
+            retrying: false,
             slot: None,
             state: NpcState::Idle,
             started: Tick(0),
@@ -142,6 +193,20 @@ pub fn register(registry: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn npc_loads_legacy_retry_counter() {
+        for (blocked, retrying, elapsed) in [(7, false, 7), ((1_u64 << 62) + 17, true, 17)] {
+            let text = format!(
+                "(blocked_ticks:{blocked},slot:None,state:Idle,started:Tick(0),destination:None,path:[],waypoint:0,wander_origin:(0.0,0.0,0.0))"
+            );
+            let npc: Npc = ron::from_str(&text).expect("legacy NPC");
+            assert_eq!(npc.blocked_ticks, elapsed);
+            assert_eq!(npc.retrying, retrying);
+            let saved = ron::to_string(&npc).expect("save");
+            assert_eq!(ron::from_str::<Npc>(&saved).expect("reload"), npc);
+        }
+    }
+
     #[test]
     fn daily_boundaries_and_invalid_data() {
         let mut s = Schedule {
