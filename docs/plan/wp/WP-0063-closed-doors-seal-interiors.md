@@ -4,7 +4,7 @@ title: Let a closed door seal its doorway's light and air
 milestone: M4
 lane: life
 status: todo
-depends_on: []
+depends_on: [WP-0067]
 builder: code
 reviewer: review
 owns: [crates/oxel-core/src/interior.rs, crates/oxel-core/src/door.rs, crates/oxel-core/tests/**, games/demo/src/village.rs, games/demo/src/lib.rs, games/demo/tests/**, SPEC.md, docs/**]

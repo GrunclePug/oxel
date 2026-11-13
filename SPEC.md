@@ -234,6 +234,8 @@ pub static BINARIES: &[(&str, &[u8])] = &[
 * `cargo` reruns the build script when anything under `assets/` changes (`cargo:rerun-if-changed`).
 * **Modular buildings:** `kit/<name>.ron` defines a 2 m or 4 m grid and named pieces referencing standard models, with named sockets (local metric position, horizontal quarter-turn facing and connection kind), optional doorway clearance bounds and a stair marker. `building/<name>.ron` places pieces at integer cells with 0/90/180/270 degree yaw, declares socket connections and named room bounds. The same build step generates `KitId` and `BuildingId` constants and rejects missing references, invalid rotations, overlapping piece collision bounds, obstructed doorway clearances, mismatched socket connections and stairs without connected lower and upper landings, with source locations. Authors must keep stair risers within the character controller step budget; the kit validator does not enforce riser height. Runtime blueprints resolve to model instances; full-detail model triangles feed navigation, and model collision shapes compose the structure. Room and doorway bounds remain available for the game to create its interior and door components (5.22).
 
+  Pieces may override `collision` with `None` (visual only) or `Box((min,max))` (simple solid geometry); omitted `Model` preserves existing model colliders and full-detail navigation triangles. Navigation omits visual-only pieces and uses box surfaces for box overrides. Layout `joins` lists placement index pairs permitted to overlap; undeclared positive collision-AABB overlaps remain errors. Self joins, missing placements and duplicate pairs (including reversed pairs) are errors. Joins never waive doorway checks, which test both selected collision bounds and original visible part bounds, including visual-only pieces. Overlapping solids rasterize into merged navigation spans; internal faces do not create walkable cracks.
+
   Building blueprints also declare named `openings`, each with an owning `room`, floor threshold `center` in local metres, inward `facing` (quarter turns about +Y starting at +Z, 0 to 3), `half_width` and `height`. An opening need not have a door leaf or model. Validation requires an existing room, finite coordinates, positive dimensions, a threshold on the room floor boundary, inward facing, and dimensions fitting that boundary; diagnostics point to the opening declaration. Resolved openings retain their names and room ownership. Games construct each room's runtime doorways from only its owned openings, transforming threshold points and inward vectors through the building pose. Piece doorway clearance bounds remain separate for obstruction checks. The demo hall entry owns its front and open stair exit; its open deck is outdoors.
 
 ### 5.7 Snapshots: the simulation-to-render boundary (`oxel-core`)
@@ -1157,6 +1159,23 @@ Font(
 ```
 
 A bitmap font for the UI (5.10), drawn as text like a text texture (9.2): one character per pixel, `#` ink and `.` empty, with leading and trailing whitespace on each row ignored and rows of equal length. `y_offset` (default 0) is the pixels from the top of the line to the glyph's first row; `advance` (default the glyph's width plus one) is how far the pen moves after it. The build checks that `line_height` is 1 to 64, that there are 1 to 256 glyphs with no character twice and no control characters, that each glyph is 1 to 32 pixels wide and 1 to 64 high with only `#` and `.`, that `y_offset` is at most 64 and `advance` 1 to 64, and that the fallback has a glyph. `AssetSet::build` packs the glyphs into one square power-of-two RGBA8 atlas, white with the coverage in alpha, in a 16-column grid of cells sized to the largest glyph; cell 0 is solid white, for filled quads. A font is authored here as text, so its licence is the game's own; a font drawn from an outside bitmap font must come from a CC0 source, recorded in a comment in the file.
+
+### 9.11 Modular kits and buildings (`assets/kit`, `assets/building`)
+
+```ron
+Kit(grid: 2.0, pieces: {
+    "roof": (model: "roof"), // collision: Model is the default
+    "chimney": (model: "chimney", collision: Box(((-0.4,3.4,-0.4),(0.4,5.8,0.4)))),
+    "trim": (model: "trim", collision: None),
+})
+Building(kit: "house", pieces: [
+    (piece: "roof", cell: (0,0,0)),
+    (piece: "chimney", cell: (0,0,0)),
+    (piece: "trim", cell: (0,0,0)),
+], joins: [(0,1)])
+```
+
+`collision` applies to the entire reusable piece. Box min/max coordinates must be finite, strictly ordered on every axis and within 10000 metres. Its local box follows the placement rotation and building pose in both physics and navigation. `joins` defaults to empty and uses zero-based placement indices; a pair permits all selected collision shapes of those two placements to intersect. It grants no permission for any third placement or doorway obstruction. Socket `connections`, stair landing rules, room bounds and named openings are independent of joins. Visual-only pieces still contribute their original visible part bounds to doorway clearance. Models and their render meshes are unchanged by these policies.
 
 ## 10. Asset pipeline and preview tool
 

@@ -717,6 +717,19 @@ impl Library {
                 r.at(file, "grid:", "kit grid must be 2 or 4 metres");
             }
             for (piece_name, piece) in &kit.pieces {
+                if let crate::building::Collision::Box(bounds) = &piece.collision
+                    && (!bounds
+                        .iter()
+                        .flatten()
+                        .all(|v| v.is_finite() && v.abs() <= 1e4)
+                        || !(0..3).all(|i| bounds[0][i] < bounds[1][i]))
+                {
+                    r.at(
+                        file,
+                        &quoted(piece_name),
+                        "collision box bounds must be finite, ordered and within 10000 metres",
+                    );
+                }
                 if !self.models.contains_key(&piece.model) {
                     r.at(file, &quoted(&piece.model), "kit model does not exist");
                 }
@@ -747,6 +760,7 @@ impl Library {
                         match site {
                             ErrorSite::Placement(index) => r.nth(file, "piece:", index, message),
                             ErrorSite::Connection(index) => r.connection(file, index, message),
+                            ErrorSite::Join => r.at(file, "joins:", message),
                             ErrorSite::Room(name) => r.at(file, &format!("{name:?}:"), message),
                             ErrorSite::Opening(name) => r.opening(file, &name, message),
                             ErrorSite::Kit => r.at(file, "kit:", message),
