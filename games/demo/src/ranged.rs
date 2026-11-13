@@ -59,7 +59,7 @@ pub(crate) fn step(
         None => {
             let mut damages = Damages::new();
             step_projectiles(sim, physics, &mut damages);
-            damages.apply(sim);
+            apply_arrow_damage(sim, &mut damages);
             return;
         }
     };
@@ -104,11 +104,27 @@ pub(crate) fn step(
             .damages,
     );
     step_projectiles(sim, physics, &mut damages);
-    damages.apply(sim);
+    apply_arrow_damage(sim, &mut damages);
     sim.world
         .get::<&mut Bow>(entity)
         .expect("bow component")
         .damages = damages;
+}
+
+fn apply_arrow_damage(sim: &mut Sim, damages: &mut Damages) {
+    // Arrow impacts still stop on allies, but allied impacts deal no damage.
+    let mut filtered = Damages::new();
+    for hit in damages.pending() {
+        let hostile = |key| {
+            sim.entity(key)
+                .is_some_and(|e| sim.world.satisfies::<&oxel_core::hostile::Hostile>(e))
+        };
+        if !(hostile(hit.target) && hit.source.is_some_and(hostile)) {
+            filtered.push(hit.target, hit.source, hit.amount);
+        }
+    }
+    filtered.apply(sim);
+    *damages = filtered;
 }
 
 pub(crate) fn extract(sim: &Sim, out: &mut Snapshot, first_person: bool) {
@@ -159,4 +175,25 @@ pub(crate) fn dump(sim: &Sim, out: &mut Dump) -> Result<(), DumpError> {
     out.component::<Bow>(sim, "Bow")?;
     out.component::<Dummy>(sim, "Dummy")?;
     out.component::<Health>(sim, "Health")
+}
+
+#[cfg(test)]
+mod hostile_arrow_tests {
+    use super::*;
+    use oxel_core::{SimRunner, hostile::Hostile};
+
+    #[test]
+    fn hostile_arrows_spare_allies_but_player_arrows_hurt_them() {
+        let mut r = SimRunner::<crate::Demo>::new(17).unwrap();
+        let (_, ally) = r.sim.spawn((Hostile::new(DVec3::ZERO), Health::new(100)));
+        let (_, archer) = r.sim.spawn((Hostile::new(DVec3::ZERO),));
+        let mut damages = Damages::new();
+        damages.push(ally, Some(archer), 10);
+        apply_arrow_damage(&mut r.sim, &mut damages);
+        let e = r.sim.entity(ally).unwrap();
+        assert_eq!(r.sim.world.get::<&Health>(e).unwrap().current, 100);
+        damages.push(ally, Some(r.game.player), 40);
+        apply_arrow_damage(&mut r.sim, &mut damages);
+        assert_eq!(r.sim.world.get::<&Health>(e).unwrap().current, 60);
+    }
 }
