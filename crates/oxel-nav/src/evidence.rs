@@ -388,6 +388,167 @@ fn time<T>(runs: usize, mut f: impl FnMut() -> T) -> (Duration, Duration, T) {
     (times[0], times[runs / 2], last.expect("at least one run"))
 }
 
+fn soup(side: u32) -> Geometry {
+    let mut g = Geometry::new();
+    let verts: Vec<_> = (0..=side)
+        .flat_map(|z| (0..=side).map(move |x| DVec3::new(f64::from(x), 0.0, f64::from(z))))
+        .collect();
+    let mut tris = Vec::new();
+    for z in 0..side {
+        for x in 0..side {
+            let a = z * (side + 1) + x;
+            let b = a + side + 1;
+            tris.extend([[a, b, b + 1], [a, b + 1, a + 1]]);
+        }
+    }
+    g.add_mesh(&verts, &tris, Area::WALK);
+    g
+}
+
+#[test]
+#[ignore = "coarse release stage profile"]
+fn stage_profile() {
+    let cfg = Config::default();
+    for _ in 0..3 {
+        let g = town(5, 3);
+        crate::profile::reset();
+        let (_, total, _) = time(1, || {
+            for z in 0..5 {
+                for x in 0..5 {
+                    build_tile(&g.tile_input(TileCoord::new(x, z), &cfg), &cfg)
+                        .expect("town builds");
+                }
+            }
+        });
+        let stages = crate::profile::report();
+        println!("town total {total:?}, stage sum {stages:?}");
+    }
+    for side in [64, 128, 256] {
+        let g = soup(side);
+        let coord = TileCoord::new(0, 0);
+        let (_, preparation, prepared) = time(1, || g.prepare());
+        let (_, indexed, _) = time(20, || prepared.tile_input(coord, &cfg));
+        let (_, indexed_bake, _) = time(5, || {
+            build_tile(&prepared.tile_input(coord, &cfg), &cfg).expect("prepared soup builds")
+        });
+        println!(
+            "prepared soup {} triangles cold {preparation:?} warm selection {indexed:?} complete bake {indexed_bake:?}",
+            g.tris.len()
+        );
+        let (_, cold, _) = time(1, || g.tile_input(coord, &cfg));
+        assert_eq!(prepared.tile_input(coord, &cfg), g.tile_input(coord, &cfg));
+        crate::profile::reset();
+        let (_, selection, _) = time(20, || g.tile_input(coord, &cfg));
+        let (_, bake, _) = time(5, || {
+            build_tile(&g.tile_input(coord, &cfg), &cfg).expect("soup builds")
+        });
+        println!(
+            "soup {} triangles cold {cold:?} warm selection {selection:?} complete bake {bake:?}",
+            g.tris.len()
+        );
+        crate::profile::report();
+    }
+}
+
+#[test]
+#[ignore = "full legacy town classification is expensive; run in release"]
+fn shared_classification_matches_per_tile() {
+    let cfg = Config::default();
+    for g in [town(5, 3), soup(65)] {
+        let prepared = g.prepare();
+        for coord in g.tiles(&cfg) {
+            let old = g.tile_input_uncached(coord, &cfg);
+            let new = g.tile_input(coord, &cfg);
+            assert_eq!(old, new, "{coord:?}");
+            assert_eq!(old, prepared.tile_input(coord, &cfg), "prepared {coord:?}");
+            assert_eq!(
+                build_tile(&old, &cfg).expect("old builds").to_bytes(),
+                build_tile(&new, &cfg).expect("new builds").to_bytes()
+            );
+        }
+    }
+}
+
+#[test]
+fn prepared_selection_matches_mutable_geometry() {
+    let cfg = Config::default();
+    for mut g in [town(2, 1), soup(17), Geometry::default()] {
+        {
+            let prepared = g.prepare();
+            for coord in g.tiles(&cfg) {
+                assert_eq!(prepared.tile_input(coord, &cfg), g.tile_input(coord, &cfg));
+            }
+            let coord = TileCoord::new(-20, -20);
+            assert_eq!(prepared.tile_input(coord, &cfg), g.tile_input(coord, &cfg));
+        }
+        // Direct vector edits remain possible after dropping the borrowed index.
+        for v in &mut g.verts {
+            v.x += 100.0;
+        }
+        let prepared = g.prepare();
+        for coord in g.tiles(&cfg) {
+            assert_eq!(prepared.tile_input(coord, &cfg), g.tile_input(coord, &cfg));
+        }
+    }
+}
+
+#[test]
+#[ignore = "release classification baseline and scaling measurements"]
+fn classification_timings() {
+    let cfg = Config::default();
+    for (name, g) in [
+        ("town", town(5, 3)),
+        ("soup64", soup(64)),
+        ("soup256", soup(256)),
+    ] {
+        let coords = g.tiles(&cfg);
+        let coord = TileCoord::new(0, 0);
+        let (_, old, _) = time(1, || g.tile_input_uncached(coord, &cfg));
+        let (_, cold, _) = time(1, || g.tile_input(coord, &cfg));
+        let (_, warm, _) = time(5, || g.tile_input(coord, &cfg));
+        let (_, all_old, _) = time(1, || {
+            for &c in &coords {
+                g.tile_input_uncached(c, &cfg);
+            }
+        });
+        let (_, all_new, _) = time(1, || {
+            for &c in &coords {
+                g.tile_input(c, &cfg);
+            }
+        });
+        println!(
+            "{name}: {} triangles {} tiles; input old {old:?}, cold {cold:?}, warm {warm:?}; all inputs old {all_old:?}, warm {all_new:?}",
+            g.tris.len(),
+            coords.len()
+        );
+    }
+}
+
+#[test]
+#[ignore = "release complete town bake baseline"]
+fn town_bake_comparison() {
+    let cfg = Config::default();
+    let g = town(5, 3);
+    for cached in [false, true] {
+        let (_, elapsed, _) = time(1, || {
+            let mut mesh = NavMesh::new(&cfg);
+            for x in 0..5 {
+                for z in 0..5 {
+                    let c = TileCoord::new(x, z);
+                    let input = if cached {
+                        g.tile_input(c, &cfg)
+                    } else {
+                        g.tile_input_uncached(c, &cfg)
+                    };
+                    mesh.add_tile(build_tile(&input, &cfg).expect("town builds"));
+                }
+            }
+            mesh
+        });
+        println!("town complete bake cached={cached}: {elapsed:?}");
+    }
+}
+
 #[test]
 #[ignore = "writes docs/nav images and prints timings; run in release"]
 fn evidence() {
@@ -439,6 +600,8 @@ fn evidence() {
 
     // A 5 by 5 tile town: one tile's build time, the whole town, a 300 m path.
     let town = town(5, 3);
+    let (_, cold, _) = time(1, || town.tile_input(TileCoord::new(2, 2), &cfg));
+    println!("town cold classification and selection: {cold:?}");
     let inputs: Vec<_> = town
         .tiles(&cfg)
         .into_iter()
@@ -453,6 +616,7 @@ fn evidence() {
         tile.polys.len()
     );
     let (all, _, tm) = time(1, || {
+        let town = town.clone(); // Include the first classification in the full bake.
         let mut tm = NavMesh::new(&cfg);
         for &c in &inputs {
             tm.add_tile(build_tile(&town.tile_input(c, &cfg), &cfg).expect("town builds"));

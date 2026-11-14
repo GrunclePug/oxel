@@ -16,8 +16,9 @@ geometry.add_mesh(&verts, &indices, Area::WALK); // f64 world positions
 geometry.add_mesh(&pond_verts, &pond_indices, Area::WATER);
 
 let mut mesh = NavMesh::new(&cfg);
+let prepared = geometry.prepare();
 for coord in geometry.tiles(&cfg) {
-    mesh.add_tile(build_tile(&geometry.tile_input(coord, &cfg), &cfg)?);
+    mesh.add_tile(build_tile(&prepared.tile_input(coord, &cfg), &cfg)?);
 }
 mesh.add_link(OffMeshLink { start, end, radius: 0.5, bidirectional: true, area: Area::GAME, id: 7 });
 
@@ -34,6 +35,13 @@ neighbour's erosion, so the neighbour must be rebuilt too.
 `Geometry::tiles` on a geometry holding just the changed triangles lists
 the tiles to rebuild.
 
+For repeated baking, `Geometry::prepare` classifies once and builds a spatial
+index. Its borrowed view prevents edits to the source until it is dropped;
+prepare again after changing geometry. Selection visits spatially overlapping
+nodes and remaps only candidate vertices, preserving source triangle order.
+The convenience `Geometry::tile_input` still checks public vectors exactly on
+each request and scans the source. Use the prepared view for large worlds.
+
 ## Input
 
 * **Triangles** in world space with f64 positions. `Geometry::tile_input`
@@ -48,6 +56,12 @@ the tiles to rebuild.
   marks the cell as water.
 * **Closed solids.** Exact-position welded boundaries are recovered before
   tile selection by matching opposite directed half-edges into closed shells.
+  Shells require bit-identical shared positions, matching edges without
+  T-junctions, and nonzero-area triangles. Invalid boundaries may recover no
+  shell, leaving the interior walkable. Classification is cached per geometry;
+  additions and direct edits to its public vectors invalidate the cached result
+  on the next tile request. Validation compares the source data exactly and
+  retains a copy of it; tile selection still scans the input triangles.
   Candidate partners follow signed angular order around the edge, with
   canonical vertex coordinates breaking ties. Backtracking rejects incomplete
   boundaries and nonpositive enclosed volume, including coincident sheets.
@@ -207,14 +221,66 @@ inner edges light, tile edges magenta; paths yellow with red waypoints.
 * `docs/nav/terrain.png`: a terrain tile of the small test world with a
   river, and paths to random points around one spot.
 
-Historical timings before closed-boundary classification, release build,
-one thread (these do not include the current topology pass). Review measured
-the previous prototype at 58.1 ms per town tile and 1.46 s for all 25 tiles;
-classification still runs per tile and performance remains a follow-up:
+Release timings on the shared build machine use one bake thread. Reproduce
+the evidence with:
 
-| What | Time |
-|------|------|
-| Town tile (1630 input triangles, 477 polygons) | 24 to 30 ms |
-| Terrain tile, 1 m samples (10378 input triangles, 300 polygons) | 48 to 51 ms |
-| Whole town, 25 tiles | 0.61 to 0.68 s |
-| Path query across the town, 311 m straight, 367 m walked, 74 polygons | 0.78 to 0.89 ms |
+```sh
+cargo test --release -p oxel-nav --lib evidence::evidence -- --ignored --nocapture
+cargo test --release -p oxel-nav stage_profile -- --ignored --nocapture
+```
+
+Sequential paired evidence runs compare pre-WP-0084 `df276b4` with the current
+code, using the same configuration, seed and 25 town coordinates. Current
+whole-town times include cold classification, source validation and selection.
+Load averages were read immediately after each pair:
+
+| Baseline (ms) | Current (ms) | Current / baseline | Load (1 / 5 / 15 minutes) |
+|--------------:|-------------:|-------------------:|--------------------------|
+| 761.825 | 774.246 | 1.0163 | 54.53 / 39.66 / 27.98 |
+| 858.545 | 822.116 | 0.9576 | 51.85 / 39.35 / 27.94 |
+
+Both ratios meet the 1.10 threshold. The last run measured tile (2, 2),
+1630 input triangles and 477 polygons, at 29.111 / 31.210 ms minimum / median.
+The 10378-triangle terrain tile produced 300 polygons in 72.066 / 72.853 ms.
+The town route remains 367.1 m through 74 polygons and 26 waypoints; path
+queries took 0.819 / 1.077 ms minimum / median.
+
+Test-only stage timers account for 888.649 ms of an 888.975 ms complete town
+bake. Nested topology subphases are excluded from the stage sum:
+
+| Stage | Milliseconds |
+|-------|-------------:|
+| Cold snapshot and topology | 39.563 |
+| Warm source validation / selection | 16.051 / 6.393 |
+| Surface rasterization | 231.035 |
+| Crossing generation / fill | 51.995 / 24.322 |
+| Filtering | 142.529 |
+| Compact field, erosion and regions | 223.155 |
+| Contours, polygons and detail | 106.100 |
+| Initialization / assembly / scratch destruction | 4.192 / 1.136 / 42.178 |
+
+Cold topology splits into welding and canonical faces (8.049 ms), sorted
+edge indexing (7.409 ms), opposite-edge resolution and unsupported propagation
+(12.133 ms), and shell recovery (10.939 ms). Following measured costs,
+opposite-edge slices replace repeated tree lookups, crossings above the last
+queried gap are omitted, and horizontal triangle interiors bypass polygon
+clipping. Boundary cells retain conservative clipping; a reference test compares
+all spans against the full clipping path.
+
+For a fixed terrain tile with identical local triangles, growing only distant
+geometry gives the following complete prepared-path measurements:
+
+| World triangles | Cold preparation (ms) | Warm selection (ms) | Complete warm bake (ms) |
+|----------------:|----------------------:|--------------------:|------------------------:|
+| 8192 | 6.424 | 1.073 | 29.764 |
+| 32768 | 29.931 | 0.962 | 34.146 |
+| 131072 | 211.957 | 1.415 | 38.085 |
+
+Preparation includes classification and the spatial index and grows with the
+world. Warm selection visits overlapping tree nodes and remaps local vertices;
+it performs no full-source validation or culling scan. Shared load varies during
+the run: a preceding run measured warm selection 0.784 / 0.864 / 0.851 ms and
+complete bakes 19.264 / 19.938 / 19.211 ms on the same three fixtures. Cold
+preparation is paid once. Use `Geometry::prepare` for repeated large-world baking;
+the convenience `Geometry::tile_input` still compares the complete source exactly
+and scans it, so its warm cost grows with world size.
