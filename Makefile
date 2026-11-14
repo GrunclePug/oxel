@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour terrain-walk profile flight look look-maps look-bake terrain-maps terrain-materials proto-body bodies preview fmt fmt-check lint ci clean install uninstall
+.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour terrain-walk profile flight look look-maps look-bake terrain-maps terrain-materials proto-body bodies bodies-test preview fmt fmt-check lint ci clean install uninstall
 
 all: build
 
@@ -99,6 +99,10 @@ proto-body: sweep
 # speeds (oxel_physics::Gaits); then cargo test -p oxel-demo --test anims.
 anims: sweep
 	$(CARGO) run --release -p oxel-tool -- anims --assets games/demo/assets body/woman --speeds 1.6,3.5,6.0 --out games/demo/assets/anim
+
+# Tests that two bodies dressed into one directory keep separate source records (Blender).
+bodies-test:
+	blender -b --python-exit-code 1 --python tools/bodies/test_sources.py
 
 # Skinned bodies (SPEC 9.6): run every games/*/bodies/<name>.py with Blender + MPFB2, writing
 # games/*/assets/body/<name>.glb, dressed from MakeHuman's CC0 system assets, which

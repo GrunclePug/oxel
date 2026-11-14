@@ -1,6 +1,6 @@
 // The demo's first body: an adult woman with MPFB's game-engine rig, her
 // eyes, brows, lashes and hair, and the garments her outfits wear, all
-// MakeHuman's (CC0, SOURCES.txt). woman.glb and the woman_* maps are
+// MakeHuman's (CC0, SOURCES-woman.txt). woman.glb and the woman_* maps are
 // exported by bodies/woman.py (make bodies).
 Body(
     mesh: "woman.glb",
