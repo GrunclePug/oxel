@@ -1,4 +1,4 @@
-// The woman's hair: MakeHuman's braid01 (CC0, body/SOURCES.txt), cut out by
+// The woman's hair: MakeHuman's braid01 (CC0, body/SOURCES-woman.txt), cut out by
 // coverage and seen from both sides. Exported by bodies/woman.py.
 Material(
     base: "woman_hair.base.png",

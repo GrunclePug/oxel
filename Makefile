@@ -100,13 +100,14 @@ proto-body: sweep
 anims: sweep
 	$(CARGO) run --release -p oxel-tool -- anims --assets games/demo/assets body/woman --speeds 1.6,3.5,6.0 --out games/demo/assets/anim
 
+# Tests that two bodies dressed into one directory keep separate source records (Blender).
+bodies-test:
+	blender -b --python-exit-code 1 --python tools/bodies/test_sources.py
+
 # Skinned bodies (SPEC 9.6): run every games/*/bodies/<name>.py with Blender + MPFB2, writing
 # games/*/assets/body/<name>.glb, dressed from MakeHuman's CC0 system assets, which
 # tools/bodies/fetch_makehuman.py fetches into target/makehuman-src first. Only on a machine
 # with both; the outputs are committed.
-bodies-test:
-	blender -b --python-exit-code 1 --python tools/bodies/test_sources.py
-
 bodies:
 	python3 tools/bodies/fetch_makehuman.py .
 	@for script in games/*/bodies/*.py; do \
