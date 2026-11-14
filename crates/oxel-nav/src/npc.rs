@@ -235,6 +235,7 @@ pub fn step_with_doors(
     }
     let mut action = None;
     let mut hold = false;
+    let mut exiting_door = None;
     if let Some(mut progress) = npc.door_progress.clone() {
         if let Some(d) = doors.iter().find(|d| d.key == progress.key) {
             let distance =
@@ -327,6 +328,15 @@ pub fn step_with_doors(
                 (feet - d.door.doorway()).dot(d.door.across()) * progress.side < -distance;
             if progress.crossing && far_side {
                 if progress.opened && npc.close_doors {
+                    // Closing is housekeeping after successful traversal. Its
+                    // timeout must not send her back through the doorway.
+                    if npc.blocked_ticks.saturating_add(1) >= tuning.wait_ticks {
+                        npc.door_progress = None;
+                        npc.path.clear();
+                        npc.avoidance.clear();
+                        npc.blocked_ticks = 0;
+                        return (false, None);
+                    }
                     hold = true;
                     let occupied = context.blockers.iter().any(|b| {
                         flat(b.feet - d.door.hinge.pos).length()
@@ -345,7 +355,27 @@ pub fn step_with_doors(
                     npc.path.clear();
                 }
             } else if progress.crossing && !d.door.passable() {
-                hold = true;
+                if (feet - d.door.doorway()).dot(d.door.across()) * progress.side > 0.0
+                    && flat(feet - d.door.hinge.pos).length() >= distance
+                {
+                    // Still outside the swing: resume the validated approach
+                    // and opening operation rather than waiting on the route.
+                    progress.crossing = false;
+                    npc.door_progress = Some(progress);
+                    npc.path.clear();
+                    npc.avoidance.clear();
+                    return (false, None);
+                }
+                // Already committed inside the swing. Physics protects her
+                // capsule; allow the existing exit route past the door plane.
+                exiting_door = Some(d.door);
+                if npc.door_keys.contains(&d.key)
+                    && matches!(d.door.state, DoorState::Closed | DoorState::Closing)
+                {
+                    action = Some(d.key);
+                    progress.opened = true;
+                    npc.door_progress = Some(progress);
+                }
             } else if !progress.crossing
                 && !progress.recovering
                 && flat(feet - progress.approach).length() <= tuning.arrival_radius
@@ -399,8 +429,28 @@ pub fn step_with_doors(
     }
     let before = walker.body;
     let blocked_before = npc.blocked_ticks;
+    let exit_doors: Vec<_> = context
+        .doors
+        .iter()
+        .copied()
+        .filter(|door| Some(*door) != exiting_door)
+        .collect();
+    let exit_context = Context {
+        doors: &exit_doors,
+        ..*context
+    };
     let sound = step(
-        npc, walker, anim, schedule, rng, physics, nav, context, tuning, anchor, clips,
+        npc,
+        walker,
+        anim,
+        schedule,
+        rng,
+        physics,
+        nav,
+        &exit_context,
+        tuning,
+        anchor,
+        clips,
     );
     if let Some(progress) = npc.door_progress.clone()
         && let Some(d) = doors.iter().find(|d| d.key == progress.key)
