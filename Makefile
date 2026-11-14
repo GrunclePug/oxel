@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour terrain-walk profile flight look look-maps look-bake terrain-maps terrain-materials proto-body bodies preview fmt fmt-check lint ci clean install uninstall
+.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour terrain-walk profile flight look look-maps look-bake terrain-maps terrain-materials proto-body bodies bodies-test preview fmt fmt-check lint ci clean install uninstall
 
 all: build
 
@@ -104,6 +104,9 @@ anims: sweep
 # games/*/assets/body/<name>.glb, dressed from MakeHuman's CC0 system assets, which
 # tools/bodies/fetch_makehuman.py fetches into target/makehuman-src first. Only on a machine
 # with both; the outputs are committed.
+bodies-test:
+	blender -b --python-exit-code 1 --python tools/bodies/test_sources.py
+
 bodies:
 	python3 tools/bodies/fetch_makehuman.py .
 	@for script in games/*/bodies/*.py; do \

@@ -293,6 +293,7 @@ make terrain-materials   # repack the terrain materials from target/terrain-src 
 make look-maps   # repack the scanned materials from target/look-src (fetched by tools/look/fetch_scanned.py)
 make preview ASSET=model/crate   # contact sheet of one of the demo's assets, in target/preview
 make bodies   # fetch MakeHuman's CC0 assets, re-export each game's bodies/<name>.py to assets/body/<name>.glb and its map sets (needs Blender with MPFB2)
+make bodies-test # check separate source records for two bodies (needs fetched assets and Blender with MPFB2)
 make anims    # regenerate the demo player's animations with oxel anims
 make lint     # clippy, warnings as errors
 make fmt      # format the code
