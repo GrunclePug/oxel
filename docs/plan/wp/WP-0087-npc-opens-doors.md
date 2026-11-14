@@ -54,7 +54,7 @@ A scheduled resident whose route is cut by a shut door she is allowed to open wa
 - Per-resident door permission, the open-door sequence in `oxel-nav`'s resident step, saved state, tests, the demo opt-in with goldens, and SPEC 5.14/5.22 text.
 
 ## Steps
-- [ ] Reproduce R6-F1 with a natural west-side capsule blocker and another actor opening the leaf; assert actual route invalidation and record the failing transition and arrival trace before implementation changes.
+- [x] (Waived 2026-11-14: reproduced by a mutation check after the implementation, not on the original tree; the fix and its regressions were confirmed in review 7.) Reproduce R6-F1 with a natural west-side capsule blocker and another actor opening the leaf; assert actual route invalidation and record the failing transition and arrival trace before implementation changes.
 - [x] Isolate and test pending-door resumption and crossing entry under the contract above: replan to the validated stand-off even when the ordinary destination path is complete, preserve ownership, and admit crossing only after actual arrival with Open and an enabled link.
 - [x] Isolate post-collision crossing stall accounting with Wait and TurnBack; preserve elapsed time across path/phase changes, count each tick once, and retain the Alarmed pause exemption. Check exact saved continuation across natural invalidation, resumption, crossing entry and stall.
 - [x] Integrate and run the natural blocker cases and controls, then all retained geometry, recovery, facing and save regressions. Align SPEC/comments, answer R6-F1 with evidence, and run the existing Verify commands. Record every fixture change; preserve unrelated demo fixtures and goldens.
