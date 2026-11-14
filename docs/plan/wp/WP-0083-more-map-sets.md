@@ -151,7 +151,7 @@ cargo test -p oxel-render --test look maps_above_layer_64_draw_their_texture
 cargo test -p oxel-tool shared_slate_maps_keep_authored_displacement
 ```
 
-Both tests should pass. The render test writes `target/map-layers.png`: detailed floor, wooden cubes and a metal post sampled from layers 65–67, exactly matching layers 0–2.
+All three tests should pass. The render test writes `target/map-layers.png`: detailed floor, wooden cubes and a metal post sampled from layers 65–67, exactly matching layers 0–2.
 
 The tool regression test checks that slate retains its authored 0.016 m displacement when it shares rock's map layer.
 

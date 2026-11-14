@@ -886,14 +886,21 @@ fn demo_maps(demo: &Path) -> anyhow::Result<Vec<MaterialMaps>> {
         .map(|(n, b)| (n.as_str(), b.as_slice()))
         .collect();
     let set = AssetSet::build_with(&text, &bins).context("build the demo's materials")?;
+    // Each material's own layer, not a map set's name: materials with
+    // byte-identical maps share one set, named after the first of them.
+    // Materials are ordered by name.
+    let mut names: Vec<&str> = MATERIALS.iter().map(|(material, _)| *material).collect();
+    names.sort_unstable();
     MATERIALS
         .iter()
         .map(|(material, _)| {
-            set.maps
+            names
                 .iter()
-                .find(|m| m.name.trim_start_matches("material/") == *material)
+                .position(|n| n == material)
+                .and_then(|i| set.materials.get(i))
+                .and_then(|m| set.maps.get(usize::try_from(m.surface.layer).ok()?))
                 .cloned()
-                .with_context(|| format!("no map set {material}"))
+                .with_context(|| format!("no map set for material {material}"))
         })
         .collect()
 }
@@ -1490,5 +1497,13 @@ mod tests {
             .flatten()
             .expect("slate has displacement");
         assert!((slate.depth - 0.016).abs() < 0.000001);
+    }
+
+    #[test]
+    fn demo_maps_follow_each_material_to_its_set() {
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+        let maps = demo_maps(&demo).expect("the demo's map sets");
+        let names: Vec<&str> = maps.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["slate", "tiles", "oak", "iron"]);
     }
 }
