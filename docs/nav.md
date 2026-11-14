@@ -46,13 +46,19 @@ the tiles to rebuild.
   (road, mud, a ladder link). Where two surfaces lie within one step in a
   cell, the larger area wins, so a water surface just above a river bed
   marks the cell as water.
-* **Closed solids.** A downward-facing triangle (the underside of a box,
-  a lintel, a ceiling slab) marks the space above it, up to the next
-  surface in the column, as solid. Closed meshes therefore voxelize as
-  solid volumes, and the floor inside a closed box is not walkable.
-  Geometry should be closed, or made of upward-facing surfaces only; a
-  lone downward-facing plane with an unrelated surface far above it would
-  fill the gap between them.
+* **Closed solids.** Exact-position welded boundaries are recovered before
+  tile selection by matching opposite directed half-edges into closed shells.
+  Candidate partners follow signed angular order around the edge, with
+  canonical vertex coordinates breaking ties. Backtracking rejects incomplete
+  boundaries and nonpositive enclosed volume, including coincident sheets.
+  Exact same-facing triangles count once; alternate triangulations may supply
+  a shell boundary but unused sheets contribute no crossings. Attached open
+  terrain and decks therefore retain surface coverage without opening a shell.
+  Only recovered boundaries contribute signed column-centre crossings:
+  downward entries and upward exits use the same symmetric normal test.
+  Positive occupancy fills gaps between conservative surface spans; overlapping
+  shells retain their occupied union. Crossings precede height clipping, so
+  a slab extending below the bake range remains solid.
 * Triangles steeper than `max_slope_deg` are solid but not walkable.
 
 Terrain chunks from `oxel-terrain` become a grid of two triangles per
@@ -91,8 +97,10 @@ The Recast method, step by step (`crates/oxel-nav/src`):
    cells it covers, and each cell keeps a sorted list of solid spans. A
    span's top is walkable when its triangle is flat enough; spans that
    touch merge, and the larger area wins within one step of the top. Then
-   the spans under downward-facing surfaces are joined to the span above
-   (closed solids), and three filters run: low unwalkable spans just
+   closed-shell occupancy (after opposite half-edge matching and
+   rejection of open or zero-volume boundaries) fills the gaps, independently of open surface
+   coverage. Crossings retain exact heights, shared diagonals count once,
+   and exits precede entries at equal heights. Three filters run: low unwalkable spans just
    above walkable ones become walkable (kerbs), spans next to a drop
    deeper than a step become unwalkable (ledges), and spans without
    headroom become unwalkable.
@@ -199,7 +207,10 @@ inner edges light, tile edges magenta; paths yellow with red waypoints.
 * `docs/nav/terrain.png`: a terrain tile of the small test world with a
   river, and paths to random points around one spot.
 
-Timings on the development machine, release build, one thread:
+Historical timings before closed-boundary classification, release build,
+one thread (these do not include the current topology pass). Review measured
+the previous prototype at 58.1 ms per town tile and 1.46 s for all 25 tiles;
+classification still runs per tile and performance remains a follow-up:
 
 | What | Time |
 |------|------|

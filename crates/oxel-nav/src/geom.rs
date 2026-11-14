@@ -1,6 +1,7 @@
 //! Input geometry: world triangle soup and the per-tile slices of it.
 
 use oxel_core::glam::{DVec3, Vec3};
+use std::collections::BTreeMap;
 
 use crate::{Area, Config, TileCoord};
 
@@ -146,7 +147,8 @@ impl Geometry {
         );
         let mut remap = vec![u32::MAX; self.verts.len()];
         let mut input = TileInput::new(coord);
-        for (t, area) in &self.tris {
+        let closed = closed_faces(&self.verts, &self.tris);
+        for (face, (t, area)) in self.tris.iter().enumerate() {
             let v = t.map(|i| self.verts[i as usize]);
             let tmin = v[0].min(v[1]).min(v[2]);
             let tmax = v[0].max(v[1]).max(v[2]);
@@ -165,6 +167,7 @@ impl Geometry {
                 *slot
             });
             input.tris.push((idx, *area));
+            input.closed.push(closed[face]);
         }
         input
     }
@@ -172,6 +175,9 @@ impl Geometry {
 
 /// The geometry one tile is built from, in metres relative to the tile's
 /// origin ([`TileCoord::origin`]).
+/// Use [`Geometry::tile_input`] for culled geometry: it preserves boundary
+/// classification from the complete geometry. Manually populated inputs must
+/// contain complete shells to recover closed-volume occupancy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TileInput {
     /// The tile.
@@ -180,6 +186,7 @@ pub struct TileInput {
     pub verts: Vec<Vec3>,
     /// Triangles as vertex indices, with their area.
     pub tris: Vec<([u32; 3], Area)>,
+    pub(crate) closed: Vec<bool>,
 }
 
 impl TileInput {
@@ -189,6 +196,174 @@ impl TileInput {
             coord,
             verts: Vec::new(),
             tris: Vec::new(),
+            closed: Vec::new(),
         }
     }
+}
+
+/// Recover closed shells by matching opposite half-edges before tile selection.
+pub(crate) fn closed_faces(verts: &[DVec3], tris: &[([u32; 3], Area)]) -> Vec<bool> {
+    shell_faces(verts, tris)
+}
+
+// Solve matched half-edge boundaries, rejecting zero-volume sheets.
+fn shell_faces(verts: &[DVec3], tris: &[([u32; 3], Area)]) -> Vec<bool> {
+    let key = |v: DVec3| v.to_array().map(|x| if x == 0.0 { 0 } else { x.to_bits() });
+    let positions: BTreeMap<_, _> = verts.iter().map(|&v| (key(v), v)).collect();
+    let ids: BTreeMap<_, _> = positions.keys().enumerate().map(|(i, &k)| (k, i)).collect();
+    let points: Vec<_> = positions.values().copied().collect();
+    let faces: Vec<_> = tris
+        .iter()
+        .map(|(t, _)| {
+            let t = t.map(|i| ids[&key(verts[i as usize])]);
+            [t, [t[1], t[2], t[0]], [t[2], t[0], t[1]]]
+                .into_iter()
+                .min()
+                .expect("three rotations")
+        })
+        .collect();
+    let mut edges: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
+    let mut available = vec![true; faces.len()];
+    let mut unique = BTreeMap::new();
+    for (i, &t) in faces.iter().enumerate() {
+        let canonical = [t, [t[1], t[2], t[0]], [t[2], t[0], t[1]]]
+            .into_iter()
+            .min()
+            .expect("three rotations");
+        if unique.insert(canonical, i).is_some()
+            || (points[t[1]] - points[t[0]])
+                .cross(points[t[2]] - points[t[0]])
+                .length_squared()
+                == 0.0
+        {
+            available[i] = false;
+            continue;
+        }
+        for e in 0..3 {
+            edges
+                .entry((t[e], t[(e + 1) % 3]))
+                .or_default()
+                .push((i, e));
+        }
+    }
+    // Remove unsupported faces only. An attached sheet cannot propagate
+    // openness through a half-edge that still has a shell partner.
+    loop {
+        let remove: Vec<_> = faces
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                (available[i]
+                    && (0..3).any(|e| {
+                        !edges
+                            .get(&(t[(e + 1) % 3], t[e]))
+                            .is_some_and(|v| v.iter().any(|&(j, _)| available[j]))
+                    }))
+                .then_some(i)
+            })
+            .collect();
+        if remove.is_empty() {
+            break;
+        }
+        for i in remove {
+            available[i] = false;
+        }
+    }
+    let mut starts: Vec<_> = (0..faces.len()).collect();
+    starts.sort_by_key(|&i| faces[i]);
+    let mut result = vec![false; faces.len()];
+    for start in starts {
+        if !available[start] {
+            continue;
+        }
+        let mut included = vec![false; faces.len()];
+        included[start] = true;
+        let mut paired = vec![[false; 3]; faces.len()];
+        if recover_shell(
+            &faces,
+            &points,
+            &edges,
+            &available,
+            &mut included,
+            &mut paired,
+        ) {
+            for (i, &inside) in included.iter().enumerate() {
+                if inside {
+                    result[i] = true;
+                    available[i] = false;
+                }
+            }
+        }
+    }
+    result
+}
+
+fn recover_shell(
+    faces: &[[usize; 3]],
+    points: &[DVec3],
+    edges: &BTreeMap<(usize, usize), Vec<(usize, usize)>>,
+    available: &[bool],
+    included: &mut [bool],
+    paired: &mut [[bool; 3]],
+) -> bool {
+    let next = included
+        .iter()
+        .enumerate()
+        .filter(|(_, yes)| **yes)
+        .find_map(|(i, _)| (0..3).find(|&e| !paired[i][e]).map(|e| (i, e)));
+    let Some((i, e)) = next else {
+        let origin = points[faces[included.iter().position(|&v| v).expect("shell has a seed")][0]];
+        let volume: f64 = included
+            .iter()
+            .enumerate()
+            .filter(|(_, yes)| **yes)
+            .map(|(i, _)| {
+                let [a, b, c] = faces[i].map(|v| points[v] - origin);
+                a.dot(b.cross(c))
+            })
+            .sum();
+        return volume > 1e-12;
+    };
+    let t = faces[i];
+    let mut candidates = edges
+        .get(&(t[(e + 1) % 3], t[e]))
+        .cloned()
+        .unwrap_or_default();
+    let normal = |t: [usize; 3]| {
+        (points[t[1]] - points[t[0]])
+            .cross(points[t[2]] - points[t[0]])
+            .normalize_or_zero()
+    };
+    let axis = (points[t[(e + 1) % 3]] - points[t[e]]).normalize_or_zero();
+    let n = normal(t);
+    let angle = |j| {
+        let m = normal(faces[j]);
+        let a = oxel_core::libm::atan2(axis.dot(n.cross(m)), n.dot(m));
+        if a <= 0.0 {
+            a + std::f64::consts::TAU
+        } else {
+            a
+        }
+    };
+    candidates.sort_by(|a, b| {
+        angle(a.0)
+            .total_cmp(&angle(b.0))
+            .then_with(|| faces[a.0].cmp(&faces[b.0]))
+    });
+    for (j, f) in candidates {
+        if j == i || !available[j] || paired[j][f] {
+            continue;
+        }
+        let was = included[j];
+        included[j] = true;
+        paired[i][e] = true;
+        paired[j][f] = true;
+        if recover_shell(faces, points, edges, available, included, paired) {
+            return true;
+        }
+        paired[j][f] = false;
+        paired[i][e] = false;
+        included[j] = was;
+    }
+    false
 }

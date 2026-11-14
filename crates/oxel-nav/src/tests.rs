@@ -519,3 +519,512 @@ fn config_validation() {
         );
     }
 }
+
+#[test]
+fn roof_overlap_room_routes_and_loft_clearance() {
+    let cfg = Config::default();
+    for extra in [false, true] {
+        let mut g = crate::heightfield::tests::roofs(extra);
+        if extra {
+            lvl::add_box(
+                &mut g,
+                DVec3::new(8.0, 3.0, 4.0),
+                DVec3::new(16.0, 3.4, 20.0),
+            );
+            // A connected wing of the loft has a lower underside, while its
+            // top remains level with the main deck.
+            lvl::add_box(&mut g, DVec3::new(4.0, 1.4, 4.0), DVec3::new(8.5, 3.4, 8.0));
+        }
+        // Resolve independent building pieces through the runtime model path.
+        let template = oxel_asset::MeshData::cuboid([1.0; 3], [1.0; 3]).vertices[0];
+        let meshes = g
+            .verts
+            .as_chunks::<36>()
+            .0
+            .iter()
+            .map(|piece| oxel_asset::MeshData {
+                vertices: piece
+                    .iter()
+                    .map(|p| oxel_asset::Vertex {
+                        pos: p.as_vec3().to_array(),
+                        ..template
+                    })
+                    .collect(),
+                indices: (0..36).collect(),
+            })
+            .collect();
+        let assets = oxel_asset::AssetSet::from_meshes(meshes, Vec::new());
+        let building = oxel_asset::building::BuildingData {
+            name: "overlapping-roofs".into(),
+            instances: (0..assets.models.len())
+                .map(|i| oxel_asset::building::Instance {
+                    model: oxel_asset::ModelId(u32::try_from(i).unwrap()),
+                    pos: DVec3::ZERO,
+                    turns: 0,
+                })
+                .collect(),
+            collision: vec![oxel_asset::building::Collision::Model; assets.models.len()],
+            rooms: Default::default(),
+            doorways: Vec::new(),
+            openings: Default::default(),
+        };
+        let mut g = Geometry::new();
+        g.add_building(
+            &building,
+            &assets,
+            oxel_asset::building::BuildingPose {
+                origin: DVec3::ZERO,
+                rotation: oxel_core::glam::DQuat::IDENTITY,
+            },
+        );
+        let mut mesh = NavMesh::new(&cfg);
+        mesh.add_tile(
+            build_tile(&g.tile_input(TileCoord::new(0, 0), &cfg), &cfg).expect("room builds"),
+        );
+        let filter = Filter::walking();
+        assert!(
+            mesh.path(
+                DVec3::new(5.0, 0.0, 12.0),
+                DVec3::new(19.0, 0.0, 12.0),
+                &filter
+            )
+            .unwrap()
+            .corridor
+            .complete
+        );
+        for x in 10..15 {
+            for z in 10..15 {
+                for y in if extra { vec![0.0, 3.4] } else { vec![0.0] } {
+                    assert!(
+                        mesh.nearest(
+                            DVec3::new(f64::from(x), y, f64::from(z)),
+                            DVec3::splat(0.25),
+                            &filter
+                        )
+                        .is_some(),
+                        "missing floor at {x},{y},{z}"
+                    );
+                    assert!(
+                        mesh.path(
+                            DVec3::new(12.0, y, 12.0),
+                            DVec3::new(f64::from(x), y, f64::from(z)),
+                            &filter
+                        )
+                        .unwrap()
+                        .corridor
+                        .complete
+                    );
+                }
+            }
+        }
+        if extra {
+            assert!(
+                mesh.nearest(DVec3::new(5.5, 0.0, 6.0), DVec3::splat(0.25), &filter)
+                    .is_none()
+            );
+            assert!(
+                mesh.nearest(DVec3::new(12.0, 3.1, 12.0), DVec3::splat(0.1), &filter)
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn overlapping_plinth_and_block_stay_solid() {
+    let cfg = Config::default();
+    for top in [1.02, 1.05, 1.09, 1.15] {
+        let mut g = Geometry::new();
+        lvl::add_box(
+            &mut g,
+            DVec3::new(0.0, -0.5, 0.0),
+            DVec3::new(20.0, 0.0, 20.0),
+        );
+        lvl::add_box(&mut g, DVec3::new(4.0, 0.0, 4.0), DVec3::new(8.0, top, 8.0));
+        lvl::add_box(&mut g, DVec3::new(3.0, 1.0, 3.0), DVec3::new(9.0, 4.0, 9.0));
+        let mut mesh = NavMesh::new(&cfg);
+        mesh.add_tile(build_tile(&g.tile_input(TileCoord::new(0, 0), &cfg), &cfg).unwrap());
+        assert!(
+            mesh.nearest(
+                DVec3::new(6.0, 1.1, 6.0),
+                DVec3::splat(0.3),
+                &Filter::walking()
+            )
+            .is_none(),
+            "top={top}"
+        );
+    }
+}
+
+#[test]
+fn open_surfaces_do_not_hollow_closed_solids() {
+    let cfg = Config::default();
+    for case in ['A', 'B', 'C', 'E', 'F'] {
+        for top in [1.02, 1.05, 1.09] {
+            for reverse in [false, true] {
+                let mut g = Geometry::new();
+                if case == 'E' || case == 'F' {
+                    lvl::add_box(
+                        &mut g,
+                        DVec3::new(0.0, if case == 'E' { -2000.0 } else { -0.5 }, 0.0),
+                        DVec3::new(20.0, 0.0, 20.0),
+                    );
+                } else {
+                    lvl::quad(
+                        &mut g,
+                        [
+                            DVec3::new(0.0, 0.0, 0.0),
+                            DVec3::new(0.0, 0.0, 20.0),
+                            DVec3::new(20.0, 0.0, 20.0),
+                            DVec3::new(20.0, 0.0, 0.0),
+                        ],
+                        Area::WALK,
+                    );
+                }
+                if case == 'F' {
+                    lvl::quad(
+                        &mut g,
+                        [
+                            DVec3::new(0.0, 0.5, 0.0),
+                            DVec3::new(0.0, 0.5, 20.0),
+                            DVec3::new(20.0, 0.5, 20.0),
+                            DVec3::new(20.0, 0.5, 0.0),
+                        ],
+                        Area::WALK,
+                    );
+                }
+                let plinth = case == 'B' || case == 'F';
+                if plinth {
+                    lvl::add_box(&mut g, DVec3::new(4.0, 0.0, 4.0), DVec3::new(8.0, top, 8.0));
+                }
+                let bottom = if plinth {
+                    1.0
+                } else if case == 'C' {
+                    0.2
+                } else {
+                    0.0
+                };
+                let (lo, hi) = if plinth { (3.0, 9.0) } else { (4.0, 8.0) };
+                lvl::add_box(
+                    &mut g,
+                    DVec3::new(lo, bottom, lo),
+                    DVec3::new(hi, if plinth { 4.0 } else { 3.0 }, hi),
+                );
+                if reverse {
+                    g.tris.reverse();
+                }
+                let mut mesh = NavMesh::new(&cfg);
+                mesh.add_tile(build_tile(&g.tile_input(TileCoord::new(0, 0), &cfg), &cfg).unwrap());
+                assert!(
+                    mesh.nearest(
+                        DVec3::new(6.0, if plinth { 1.1 } else { bottom + 0.1 }, 6.0),
+                        DVec3::new(0.3, 0.5, 0.3),
+                        &Filter::walking()
+                    )
+                    .is_none(),
+                    "case={case} top={top} reverse={reverse}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shared_edge_open_surfaces_keep_boxes_solid() {
+    // The box crosses tile edges at 5 m: shell recovery must precede culling.
+    let cfg = Config {
+        tile_size: 5.0,
+        ..Config::default()
+    };
+    for variant in 0..5 {
+        let grid = variant < 2;
+        for top in [1.02, 1.05, 1.09] {
+            for reverse in [false, true] {
+                let mut g = Geometry::new();
+                if grid {
+                    for x in 0..5 {
+                        for z in 0..5 {
+                            let (x, z) = (f64::from(x * 4), f64::from(z * 4));
+                            lvl::quad(
+                                &mut g,
+                                [
+                                    DVec3::new(x, 0.0, z),
+                                    DVec3::new(x, 0.0, z + 4.0),
+                                    DVec3::new(x + 4.0, 0.0, z + 4.0),
+                                    DVec3::new(x + 4.0, 0.0, z),
+                                ],
+                                Area::WALK,
+                            );
+                        }
+                    }
+                    lvl::add_box(&mut g, DVec3::new(4.0, 0.0, 4.0), DVec3::new(8.0, 3.0, 8.0));
+                    if variant == 1 {
+                        for v in &mut g.verts {
+                            if v.x == 0.0 || v.x == 20.0 || v.z == 0.0 || v.z == 20.0 {
+                                v.y = 1.0;
+                            }
+                        }
+                    }
+                } else if variant == 4 {
+                    lvl::quad(
+                        &mut g,
+                        [
+                            DVec3::ZERO,
+                            DVec3::new(0.0, 0.0, 20.0),
+                            DVec3::new(20.0, 0.0, 20.0),
+                            DVec3::new(20.0, 0.0, 0.0),
+                        ],
+                        Area::WALK,
+                    );
+                    lvl::add_box(&mut g, DVec3::new(4.0, 0.0, 4.0), DVec3::new(8.0, 3.0, 8.0));
+                    lvl::quad(
+                        &mut g,
+                        [
+                            DVec3::new(8.0, 3.0, 4.0),
+                            DVec3::new(8.0, 3.0, 8.0),
+                            DVec3::new(12.0, 3.0, 8.0),
+                            DVec3::new(12.0, 3.0, 4.0),
+                        ],
+                        Area::WALK,
+                    );
+                } else {
+                    lvl::add_box(
+                        &mut g,
+                        DVec3::new(0.0, -0.5, 0.0),
+                        DVec3::new(20.0, 0.0, 20.0),
+                    );
+                    lvl::add_box(&mut g, DVec3::new(4.0, 0.0, 4.0), DVec3::new(8.0, top, 8.0));
+                    lvl::add_box(&mut g, DVec3::new(3.0, 1.0, 3.0), DVec3::new(9.0, 4.0, 9.0));
+                    let start = g.verts.len();
+                    lvl::quad(
+                        &mut g,
+                        [
+                            DVec3::new(3.0, 4.0, 3.0),
+                            DVec3::new(3.0, 4.0, 9.0),
+                            DVec3::new(9.0, 4.0, 9.0),
+                            DVec3::new(9.0, 4.0, 3.0),
+                        ],
+                        Area::WALK,
+                    );
+                    if variant == 3 {
+                        g.verts.truncate(start);
+                        g.tris.truncate(g.tris.len() - 2);
+                        lvl::quad(
+                            &mut g,
+                            [
+                                DVec3::new(3.0, 4.0, 9.0),
+                                DVec3::new(9.0, 4.0, 9.0),
+                                DVec3::new(9.0, 4.0, 3.0),
+                                DVec3::new(3.0, 4.0, 3.0),
+                            ],
+                            Area::WALK,
+                        );
+                    }
+                }
+                if reverse {
+                    let old = g;
+                    g = Geometry::new();
+                    for (t, area) in old.tris.iter().rev() {
+                        let [a, b, c] = t.map(|i| old.verts[i as usize]);
+                        g.add_triangle(a, b, c, *area);
+                    }
+                }
+                let intervals = shell_column_intervals(&g, 6.13, 6.17);
+                let mut without_sheet = Geometry::new();
+                if grid || variant == 4 {
+                    lvl::add_box(
+                        &mut without_sheet,
+                        DVec3::new(4.0, 0.0, 4.0),
+                        DVec3::new(8.0, 3.0, 8.0),
+                    );
+                } else {
+                    lvl::add_box(
+                        &mut without_sheet,
+                        DVec3::new(0.0, -0.5, 0.0),
+                        DVec3::new(20.0, 0.0, 20.0),
+                    );
+                    lvl::add_box(
+                        &mut without_sheet,
+                        DVec3::new(4.0, 0.0, 4.0),
+                        DVec3::new(8.0, top, 8.0),
+                    );
+                    lvl::add_box(
+                        &mut without_sheet,
+                        DVec3::new(3.0, 1.0, 3.0),
+                        DVec3::new(9.0, 4.0, 9.0),
+                    );
+                }
+                assert_eq!(
+                    intervals,
+                    shell_column_intervals(&without_sheet, 6.13, 6.17)
+                );
+                let expected = if grid || variant == 4 {
+                    vec![(0.0, 3.0)]
+                } else {
+                    vec![(-0.5, 4.0)]
+                };
+                assert_eq!(intervals, expected, "variant={variant} reverse={reverse}");
+                let mut mesh = NavMesh::new(&cfg);
+                for tile in g.tiles(&cfg) {
+                    mesh.add_tile(build_tile(&g.tile_input(tile, &cfg), &cfg).unwrap());
+                }
+                assert!(
+                    mesh.nearest(
+                        DVec3::new(6.0, if grid || variant == 4 { 0.1 } else { 1.1 }, 6.0),
+                        DVec3::new(0.3, 0.5, 0.3),
+                        &Filter::walking()
+                    )
+                    .is_none(),
+                    "grid={grid} top={top} reverse={reverse}"
+                );
+                for p in [
+                    DVec3::new(6.0, if grid || variant == 4 { 3.1 } else { 4.1 }, 6.0),
+                    DVec3::new(14.0, 0.1, 10.0),
+                ] {
+                    assert!(
+                        mesh.nearest(p, DVec3::new(0.3, 0.5, 0.3), &Filter::walking())
+                            .is_some(),
+                        "exposed {p:?} variant={variant}"
+                    );
+                }
+                if variant == 4 {
+                    assert!(
+                        mesh.nearest(
+                            DVec3::new(10.0, 3.1, 6.0),
+                            DVec3::new(0.3, 0.5, 0.3),
+                            &Filter::walking()
+                        )
+                        .is_some()
+                    );
+                }
+            }
+        }
+    }
+}
+
+// Probe away from triangle diagonals; production half-open arithmetic has its
+// own regression. This checks boundary recovery independently of voxel filling.
+fn shell_column_intervals(g: &Geometry, x: f64, z: f64) -> Vec<(f64, f64)> {
+    let closed = crate::geom::closed_faces(&g.verts, &g.tris);
+    let mut crossings = Vec::new();
+    for ((t, _), closed) in g.tris.iter().zip(closed) {
+        if !closed {
+            continue;
+        }
+        let [a, b, c] = t.map(|i| g.verts[i as usize]);
+        let n = (b - a).cross(c - a);
+        if n.y == 0.0 {
+            continue;
+        }
+        let edge = |a: DVec3, b: DVec3| (b.x - a.x) * (z - a.z) - (b.z - a.z) * (x - a.x);
+        let e = [edge(a, b), edge(b, c), edge(c, a)];
+        if !(e.iter().all(|&v| v >= 0.0) || e.iter().all(|&v| v <= 0.0)) {
+            continue;
+        }
+        let y = a.y - (n.x * (x - a.x) + n.z * (z - a.z)) / n.y;
+        crossings.push((y, if n.y < 0.0 { 1 } else { -1 }));
+    }
+    crossings.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut depth = 0;
+    let mut start = 0.0;
+    let mut out = Vec::new();
+    for (y, delta) in crossings {
+        if depth == 0 && delta > 0 {
+            start = y;
+        }
+        depth += delta;
+        if depth == 0 && y > start {
+            if let Some((_, hi)) = out.last_mut().filter(|(_, hi)| *hi == start) {
+                *hi = y;
+            } else {
+                out.push((start, y));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn tilted_abutting_floor_seam() {
+    use oxel_core::glam::DQuat;
+    let pose = DQuat::from_xyzw(
+        -0.0031141501739440696,
+        0.7071032408362269,
+        0.0005618420634875949,
+        0.7071032408362269,
+    );
+    for max_height in [2.0, 8.0] {
+        let mut cfg = Config {
+            cell_height: 0.025,
+            radius: 0.3,
+            height: 1.75,
+            min_height: -2.0,
+            max_height,
+            ..Config::default()
+        };
+        let mut g = Geometry::new();
+        for z in [0.0, 8.0] {
+            lvl::add_box(
+                &mut g,
+                DVec3::new(-4.0, -0.2, z - 4.0),
+                DVec3::new(4.0, 0.0, z + 4.0),
+            );
+            lvl::add_box(
+                &mut g,
+                DVec3::new(-4.0, 3.04, z - 4.0),
+                DVec3::new(4.0, 3.2, z + 4.0),
+            );
+            for x in [-3.0, 0.0, 3.0] {
+                lvl::add_box(
+                    &mut g,
+                    DVec3::new(x - 0.09, 2.8, z - 4.0),
+                    DVec3::new(x + 0.09, 3.08, z + 4.0),
+                );
+            }
+            for (x, angle) in [(-2.18, -29.0_f64), (2.18, 29.0_f64)] {
+                let start = g.verts.len();
+                lvl::add_box(
+                    &mut g,
+                    DVec3::new(-2.625, -0.11, -4.4),
+                    DVec3::new(2.625, 0.11, 4.4),
+                );
+                for v in &mut g.verts[start..] {
+                    *v = DQuat::from_rotation_z(angle.to_radians()) * *v + DVec3::new(x, 4.3, z);
+                }
+            }
+        }
+        for v in &mut g.verts {
+            *v = pose * *v;
+        }
+        if max_height == 8.0 {
+            let (lo, hi) = g.bounds().expect("posed geometry");
+            cfg.min_height = (lo.y - 2.0) as f32;
+            cfg.max_height = (hi.y + 2.0) as f32;
+        }
+        eprintln!("range={max_height} bounds={:?}", g.bounds());
+        let mut mesh = NavMesh::new(&cfg);
+        for tile in g.tiles(&cfg) {
+            mesh.add_tile(build_tile(&g.tile_input(tile, &cfg), &cfg).unwrap());
+        }
+        for x in [-2.0, 0.0, 2.0] {
+            for i in 0..=10 {
+                let p = pose * DVec3::new(x, 0.0, 3.5 + f64::from(i) * 0.1);
+                assert!(
+                    mesh.nearest(p, DVec3::splat(0.2), &Filter::walking())
+                        .is_some(),
+                    "range={max_height} x={x} i={i}"
+                );
+            }
+            assert!(
+                mesh.path(
+                    pose * DVec3::new(x, 0.0, 3.0),
+                    pose * DVec3::new(x, 0.0, 5.0),
+                    &Filter::walking()
+                )
+                .expect("cross-seam route")
+                .corridor
+                .complete
+            );
+        }
+    }
+}
