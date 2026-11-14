@@ -15,6 +15,11 @@ fn world() -> &'static Arc<World> {
 }
 
 fn root() -> DVec3 {
+    static ROOT: OnceLock<DVec3> = OnceLock::new();
+    *ROOT.get_or_init(find_root)
+}
+
+fn find_root() -> DVec3 {
     let w = world();
     let mut cells: Vec<_> = w
         .biome
@@ -84,6 +89,135 @@ fn golden(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/foliage-{name}.png"))
 }
 
+/// A single full-size tree on flat ground: no nearer stand or hill can
+/// hide the mid/impostor transition or the eight-view sector boundaries.
+struct Clearing;
+struct BareClearing;
+impl oxel_render::TerrainField for BareClearing {
+    fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+        Clearing.bounds()
+    }
+    fn sea_level(&self) -> Option<f64> {
+        None
+    }
+    fn sample(&self, p: [f64; 2], spacing: f64, side: usize) -> oxel_render::TerrainSamples {
+        Clearing.sample(p, spacing, side)
+    }
+}
+impl oxel_render::TerrainField for Clearing {
+    fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+        ([-512.0; 2], [512.0; 2])
+    }
+    fn sea_level(&self) -> Option<f64> {
+        None
+    }
+    fn sample(&self, _: [f64; 2], _: f64, side: usize) -> oxel_render::TerrainSamples {
+        let mut weights = [0; oxel_render::TERRAIN_MATERIALS];
+        weights[0] = 255;
+        oxel_render::TerrainSamples {
+            side,
+            heights: vec![0.0; side * side],
+            normals: vec![[0.0, 1.0, 0.0]; side * side],
+            weights: vec![weights; side * side],
+            water: vec![f32::NAN; side * side],
+        }
+    }
+    fn foliage(&self, x: i32, z: i32) -> Vec<oxel_render::foliage::Plant> {
+        if (x, z) != (0, 0) {
+            return Vec::new();
+        }
+        let field = walk::forest_terrain(world(), 512.0).field;
+        let p = root();
+        let mut tree = field
+            .foliage((p.x / 64.0).floor() as i32, (p.z / 64.0).floor() as i32)
+            .into_iter()
+            .find(|p| p.near == oxel_demo::assets::model::FOLIAGE_TREE_NEAR)
+            .unwrap();
+        tree.pos = DVec3::ZERO;
+        tree.scale = 1.0;
+        tree.yaw = 0.0;
+        vec![tree]
+    }
+}
+
+fn clearing(gpu: &Gpu) -> Renderer {
+    let mut r = renderer(gpu, false, false);
+    let mut t = walk::terrain(world(), 512.0);
+    t.field = Arc::new(Clearing);
+    r.set_terrain(gpu, Some(t)).unwrap();
+    r
+}
+
+fn clearing_snapshot(x: f64, z: f64) -> Snapshot {
+    static BASE: OnceLock<Snapshot> = OnceLock::new();
+    let mut s = BASE.get_or_init(|| snapshot(14.0)).clone();
+    s.instances.clear();
+    let eye = DVec3::new(x, 4.0, z);
+    s.camera = walk::look_at(eye, DVec3::Y * 4.0);
+    s
+}
+
+#[test]
+#[ignore = "moving-eye evidence: make -C games/demo foliage-band"]
+fn impostor_band_and_sector() {
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/foliage-band");
+    std::fs::create_dir_all(&out).unwrap();
+    for name in ["band", "sector"] {
+        let mut r = clearing(&gpu);
+        let mut prev: Option<Image> = None;
+        let mut max_pop = 0;
+        for i in 0..=96 {
+            let (x, z) = if name == "band" {
+                (0.0, 144.0 + f64::from(i) * 0.5)
+            } else {
+                (
+                    220.0 * oxel_core::libm::tan(std::f64::consts::PI / 8.0)
+                        + (f64::from(i) - 48.0) * 0.125,
+                    220.0,
+                )
+            };
+            let s = clearing_snapshot(x, z);
+            r.render(&gpu, &s, &s, 1.0);
+            let image = r.capture(&gpu).unwrap();
+            if let Some(p) = prev {
+                // Central 48x32 crop contains the entire isolated tree.
+                // A changed pixel differs by at least 16/255 in one RGB channel.
+                let mut pop = 0;
+                for y in 92..124 {
+                    for x in 168..216 {
+                        let k = (y * 384 + x) * 4;
+                        if (0..3).any(|c| p.rgba[k + c].abs_diff(image.rgba[k + c]) >= 16) {
+                            pop += 1;
+                        }
+                    }
+                }
+                max_pop = max_pop.max(pop);
+            }
+            if [0, 48, 96].contains(&i) {
+                image
+                    .write_png(&out.join(format!("{name}-{i}.png")))
+                    .unwrap();
+            }
+            prev = Some(image);
+        }
+        println!("{name}: maximum changed tree pixels {max_pop}");
+        std::fs::write(
+            out.join(format!("{name}.txt")),
+            format!("maximum changed tree pixels: {max_pop}\n"),
+        )
+        .unwrap();
+        // Recorded from the unchanged nearest-view selection: band 10,
+        // sector 24. This bound rejects that sector swap rather than comparing
+        // the blended renderer against another invocation of itself.
+        let bound = if name == "band" { 12 } else { 16 };
+        assert!(
+            max_pop <= bound,
+            "{name}: pop bound of {bound} changed pixels exceeded: {max_pop}"
+        );
+    }
+}
+
 fn shots() -> [(&'static str, f64); 3] {
     [("near", 14.0), ("mid", 110.0), ("impostor", 220.0)]
 }
@@ -92,14 +226,27 @@ fn shots() -> [(&'static str, f64); 3] {
 fn forest_shots_and_idle_are_stable() {
     let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
     for (name, d) in shots() {
-        let snap = snapshot(d);
-        let mut r = renderer(&gpu, true, false);
+        let snap = if name == "impostor" {
+            clearing_snapshot(0.0, d)
+        } else {
+            snapshot(d)
+        };
+        let mut r = if name == "impostor" {
+            clearing(&gpu)
+        } else {
+            renderer(&gpu, true, false)
+        };
         r.render(&gpu, &snap, &snap, 1.0);
         let a = r.capture(&gpu).unwrap();
         r.render(&gpu, &snap, &snap, 1.0);
         assert_eq!(a.rgba, r.capture(&gpu).unwrap().rgba, "idle {name}");
         check_golden(&golden(name), &a, Tolerance::default()).unwrap();
         let mut bare = renderer(&gpu, false, false);
+        if name == "impostor" {
+            let mut t = walk::terrain(world(), 512.0);
+            t.field = Arc::new(BareClearing);
+            bare.set_terrain(&gpu, Some(t)).unwrap();
+        }
         bare.render(&gpu, &snap, &snap, 1.0);
         let b = bare.capture(&gpu).unwrap();
         let changed = a
@@ -111,7 +258,7 @@ fn forest_shots_and_idle_are_stable() {
             .filter(|(a, b)| a != b)
             .count();
         assert!(
-            changed > 50,
+            changed > if name == "impostor" { 2 } else { 50 },
             "{name}: foliage must change visible pixels ({changed})"
         );
     }
@@ -123,10 +270,29 @@ fn rebuild_foliage_goldens() {
     let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
     let mut r = renderer(&gpu, true, false);
     for (name, d) in shots() {
-        let s = snapshot(d);
+        if name == "impostor" {
+            r = clearing(&gpu);
+        }
+        let s = if name == "impostor" {
+            clearing_snapshot(0.0, d)
+        } else {
+            snapshot(d)
+        };
         r.render(&gpu, &s, &s, 1.0);
         r.capture(&gpu).unwrap().write_png(&golden(name)).unwrap();
     }
+}
+
+#[test]
+#[ignore = "capture density trial before restoring assets: make -C games/demo foliage-density-shot"]
+fn foliage_density_shot() {
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let mut r = renderer(&gpu, true, false);
+    let s = snapshot(14.0);
+    r.render(&gpu, &s, &s, 1.0);
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/evidence/foliage-density-16.png");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    r.capture(&gpu).unwrap().write_png(&out).unwrap();
 }
 
 #[test]

@@ -5,9 +5,14 @@ covered by the repository's LICENSE.
 Run from any directory; committed RON output is validated by the asset build.
 """
 import math
+import argparse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "assets"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--density", type=int, choices=[4, 8, 16], default=4,
+                    help="leaf density trial; default preserves the shipped artwork")
+args = parser.parse_args()
 
 
 def write(kind, name, text):
@@ -36,7 +41,7 @@ def texture(name, rows):
 
 texture("foliage_leaf", ["..LSSL..", ".LLSSSL.", "LLSLSLSL", "SSLLSLLS", "LSLLSSLL", ".SLLSLS.", "..LSLS..", "...SS..."])
 texture("foliage_bark", ["BSBBBSBB", "BSBBSBBB", "BSBBSBBB", "BBBBSBBB", "BSBBSBSB", "BSBBBSBB", "BSBBSBBB", "BSBBSBBB"])
-for name, tex, density, thin in [("foliage_leaf", "foliage_leaf", 4, True), ("foliage_bark", "foliage_bark", 8, False)]:
+for name, tex, density, thin in [("foliage_leaf", "foliage_leaf", args.density, True), ("foliage_bark", "foliage_bark", max(8, args.density), False)]:
     write("material", name, f'Material(texture: "{tex}", texel_density: {density}, roughness: 0.95, alpha: ' + ('Dither(level: 14), double_sided: true, foliage: true)' if thin else 'Opaque)'))
 
 crowns = [(-1.3, 5.1, 0, 1.7), (1.2, 5.5, 0.3, 1.8), (-0.3, 6.3, -0.5, 1.7)]

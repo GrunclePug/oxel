@@ -127,10 +127,11 @@ pub struct RenderConfig {
     pub profile: bool,
     /// Light, tone map, ambient occlusion and fog settings (docs/look.md).
     pub look: Look,
-    /// Whether terrain patches are built synchronously, each frame waiting
-    /// until every patch it selects is built so captures depend on the
-    /// snapshot alone, or asynchronously, drawing a resident coarser patch
-    /// until the finer one is built (SPEC 5.5). `None` picks synchronous for
+    /// Whether terrain patches and foliage columns are built synchronously,
+    /// each frame waiting for its selected patches and wanted columns so
+    /// captures depend on the snapshot alone, or asynchronously, drawing a
+    /// resident coarser patch and adding foliage as columns arrive (SPEC 5.5).
+    /// `None` picks synchronous for
     /// an offscreen [`Gpu`] (headless runs, tools and tests) and asynchronous
     /// for one opened for a window ([`Gpu::windowed`]).
     pub terrain_sync: Option<bool>,
@@ -1374,7 +1375,7 @@ impl Renderer {
         Ok(())
     }
 
-    /// Sets whether terrain patches are built synchronously or asynchronously
+    /// Sets whether terrain patches and foliage columns build synchronously or asynchronously
     /// (see [`RenderConfig::terrain_sync`]).
     pub fn set_terrain_sync(&mut self, sync: bool) {
         self.config.terrain_sync = Some(sync);
@@ -1495,8 +1496,8 @@ impl Renderer {
         let proj = stab.projection;
         let eye = frame.camera.pos;
         if let Some(t) = &mut self.terrain {
+            t.update_foliage(eye);
             t.foliage.append(
-                t.terrain.field.as_ref(),
                 eye,
                 proj.clip_from_relative(NEAR).as_mat4(),
                 &mut frame.instances,
@@ -2420,21 +2421,27 @@ impl Renderer {
                     if exact.is_some_and(|s| s.water.bodies.is_empty()) {
                         continue;
                     }
-                    let Some((vertices, indices, _)) = &t.patches[key].water else {
+                    let Some((vertices, indices, quadrants)) = &t.patches[key].water else {
                         continue;
                     };
+                    // Only the quadrants no finer patch covers, as for the
+                    // ground: a parent's sea under its children is hidden.
+                    // Quadrants whose columns exact bodies replace are skipped.
+                    let mut mask = *mask;
+                    for q in 0_u8..4 {
+                        if mask & (1 << q) != 0 && crate::water::replaces_patch(&columns, *key, q) {
+                            mask &= !(1 << q);
+                        }
+                    }
+                    let ranges = crate::terrain::split_ranges(mask, quadrants);
+                    if ranges.is_empty() {
+                        continue;
+                    }
                     let n = terrain_instances[key];
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    for q in 0_u8..4 {
-                        if mask & (1 << q) != 0 && !crate::water::replaces_patch(&columns, *key, q)
-                        {
-                            pass.draw_indexed(
-                                t.patches[key].water_ranges[usize::from(q)].clone(),
-                                0,
-                                n..n + 1,
-                            );
-                        }
+                    for range in ranges {
+                        pass.draw_indexed(range, 0, n..n + 1);
                     }
                 }
                 if let (Some((vertices, indices, count)), Some(n), false) = (
@@ -2582,8 +2589,8 @@ impl Renderer {
                 for range in crate::terrain::quadrant_ranges(*mask) {
                     triangles += u64::from(range.end - range.start) / 3;
                 }
-                if let Some((_, _, count)) = &t.patches[key].water {
-                    triangles += u64::from(*count) / 3;
+                if let Some((_, _, quadrants)) = &t.patches[key].water {
+                    triangles += u64::from(quadrants[4]) / 3;
                 }
             }
         }
@@ -4978,6 +4985,9 @@ mod tests {
     /// Indoor gallery, dressing, ranged, village and yard goldens still pass.
     /// Re-pinned when WP-0024's opaque-caster skip merged with those
     /// changes; the shader is both sides' edits, unchanged otherwise.
+    /// Re-pinned for the independent angular foliage coverage mask (WP-0062),
+    /// and again when that merged with the above; non-foliage instances skip
+    /// the mask.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -4991,7 +5001,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            8698215238618928720
+            10460095100073795214
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

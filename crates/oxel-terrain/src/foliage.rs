@@ -154,13 +154,9 @@ mod tests {
     }
 
     #[test]
-    fn actual_scatter_distributions_follow_the_masks_and_stream_into_chunks() {
+    fn actual_scatter_distributions_follow_the_masks() {
         let recipe = crate::Recipe::parse(include_str!("../recipes/small.ron")).unwrap();
         let mut world = World::generate(&recipe, 1);
-        assert_eq!(
-            crate::TerrainChunk::build(&world, 0, 0).foliage,
-            world.foliage(0, 0)
-        );
         let count = |w: &World| {
             let mut counts = [0; 3];
             for cx in -2..=2 {
