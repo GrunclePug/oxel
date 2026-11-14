@@ -1,11 +1,9 @@
 //! Scheduled village residents, driven by the same capsule and gaits as the player.
 use oxel_asset::SkyData;
 use oxel_core::glam::{DQuat, DVec3};
-use oxel_core::{
-    Activity, AnimState, Clip, EntityKey, Npc, NpcState, Schedule, Sim, Snapshot, SoundEvent, Tick,
-};
-use oxel_nav::{Config, Filter, Geometry, NavMesh, TileCoord};
-use oxel_physics::{Gaits, Physics, Stride, Walker};
+use oxel_core::{Activity, AnimState, Clip, EntityKey, Npc, Schedule, Sim, Snapshot, SoundEvent};
+use oxel_nav::{Config, Geometry, NavMesh, TileCoord};
+use oxel_physics::{Physics, Walker};
 use serde::{Deserialize, Serialize};
 
 /// The village's clock, from the first visit on: its solar hour, which
@@ -111,6 +109,13 @@ pub fn spawn(sim: &mut Sim) -> anyhow::Result<()> {
 /// Bake the actual placed geometry, so routes use the same walls and halls
 /// as collision. Closed leaves split the mesh; dynamic links join their sides.
 pub fn navigation(sim: &Sim) -> anyhow::Result<NavMesh> {
+    navigation_from(sim, &crate::ASSETS)
+}
+
+/// [`navigation`] over `assets`: each prop at its base shape, before any
+/// displacement, as its colliders are, so a material's look never moves a
+/// route.
+fn navigation_from(sim: &Sim, assets: &oxel_asset::AssetSet) -> anyhow::Result<NavMesh> {
     // Resolve the cottage's 5 cm floor separately from its underside.
     let cfg = Config {
         cell_height: 0.025,
@@ -128,11 +133,7 @@ pub fn navigation(sim: &Sim) -> anyhow::Result<NavMesh> {
         if !(2040.0..2120.0).contains(&prop.pos.x) {
             continue;
         }
-        if let Some(mesh) = crate::ASSETS.models[prop.model.0 as usize]
-            .lods
-            .first()
-            .and_then(|l| l.mesh.as_ref())
-        {
+        if let Some(mesh) = assets.models[prop.model.0 as usize].base_mesh() {
             for tri in mesh.indices.as_chunks::<3>().0 {
                 let p = tri.map(|i| {
                     prop.pos
@@ -216,26 +217,6 @@ fn target(sim: &Sim, activity: &Activity) -> Option<DVec3> {
     }
 }
 
-fn blocked_door(sim: &Sim, from: DVec3, to: DVec3) -> bool {
-    sim.world.query::<&oxel_core::Door>().iter().any(|door| {
-        if door.state == oxel_core::DoorState::Open {
-            return false;
-        }
-        let inverse = DQuat::from_rotation_y(-door.hinge.yaw.to_radians());
-        let a = inverse * (from - door.hinge.pos);
-        let b = inverse * (to - door.hinge.pos);
-        if a.z * b.z > 0.0 || (a.z - b.z).abs() < 1e-9 {
-            return false;
-        }
-        let t = a.z / (a.z - b.z);
-        let x = a.x + (b.x - a.x) * t;
-        x >= -crate::BODY.radius
-            && x <= door.leaf.x + crate::BODY.radius
-            && a.y < door.leaf.y
-            && a.y + crate::BODY.height > 0.0
-    })
-}
-
 pub fn step(
     sim: &mut Sim,
     physics: &mut Physics,
@@ -244,7 +225,8 @@ pub fn step(
     player: DVec3,
     sounds: &mut Vec<SoundEvent>,
 ) -> anyhow::Result<()> {
-    for (index, (_, door)) in doors(sim).iter().enumerate() {
+    let doors: Vec<_> = doors(sim).into_iter().map(|(_, d)| d).collect();
+    for (index, door) in doors.iter().enumerate() {
         nav.sync_door(index, door);
     }
     let keys: Vec<_> = sim
@@ -254,132 +236,48 @@ pub fn step(
                 .is_some_and(|e| sim.world.satisfies::<&Npc>(e))
         })
         .collect();
-    for key in keys {
-        let e = sim.entity(key).expect("collected live resident");
+    for key in &keys {
+        let e = sim.entity(*key).expect("collected live resident");
         let mut npc = (*sim.world.get::<&Npc>(e)?).clone();
         let mut resident = (*sim.world.get::<&Resident>(e)?).clone();
         let schedule = (*sim.world.get::<&Schedule>(e)?).clone();
-        let Some(slot) = schedule.at(hour) else {
-            continue;
-        };
-        let activity = &schedule.slots[slot].activity;
-        let feet = resident.walker.body.feet;
-        if npc.slot != Some(slot) {
-            npc.slot = Some(slot);
-            npc.started = sim.tick;
-            npc.wander_origin = feet;
-            npc.destination = target(sim, activity);
-            npc.path.clear();
-            npc.waypoint = 0;
-            npc.state = NpcState::Idle;
-        }
-        if let Activity::Wander(radius) = activity
-            && (npc.destination.is_none()
-                || (npc.state == NpcState::Idle && sim.tick.0.is_multiple_of(120)))
-        {
-            // Sample the disk itself: random_point_around samples entire
-            // polygons, which can extend far beyond the requested radius.
-            npc.destination = (0..8).find_map(|_| {
-                let angle = sim.rng.unit_f64() * std::f64::consts::TAU;
-                let distance = oxel_core::libm::sqrt(sim.rng.unit_f64()) * radius;
-                let candidate = npc.wander_origin
-                    + DVec3::new(
-                        oxel_core::libm::cos(angle) * distance,
-                        0.0,
-                        oxel_core::libm::sin(angle) * distance,
-                    );
-                nav.nearest(candidate, DVec3::new(0.5, 2.0, 0.5), &Filter::walking())
-                    .map(|(_, p)| p)
-                    .filter(|p| p.distance(npc.wander_origin) <= *radius)
+        let mut blockers = vec![oxel_nav::npc::Blocker {
+            feet: player,
+            capsule: crate::BODY,
+        }];
+        for other in keys.iter().filter(|other| *other != key) {
+            let body = sim
+                .world
+                .get::<&Resident>(sim.entity(*other).expect("live resident"))?
+                .walker
+                .body;
+            blockers.push(oxel_nav::npc::Blocker {
+                feet: body.feet,
+                capsule: body.capsule,
             });
-            npc.path.clear();
         }
-        if npc.path.is_empty()
-            && let Some(destination) = npc.destination
-            && let Some(path) = nav.path(feet, destination, &Filter::walking())
-            && path.corridor.complete
-        {
-            npc.path = path.waypoints.iter().map(|p| p.pos).collect();
-            npc.waypoint = 0;
-        }
-        while npc.waypoint < npc.path.len() {
-            let d = npc.path[npc.waypoint] - feet;
-            if DVec3::new(d.x, 0.0, d.z).length() > 0.10 {
-                break;
-            }
-            npc.waypoint += 1;
-        }
-        let delta = player - feet;
-        let flat = DVec3::new(delta.x, 0.0, delta.z);
-        let forward = DVec3::new(
-            -oxel_core::libm::sin(resident.walker.facing),
-            0.0,
-            -oxel_core::libm::cos(resident.walker.facing),
-        );
-        let aware = flat.length() < 2.5
-            && delta.y.abs() < 2.0
-            && (npc.state == NpcState::Alarmed || forward.dot(flat.normalize_or_zero()) >= 0.5);
-        let mut stride = Stride::default();
-        let direction = if aware {
-            npc.state = NpcState::Alarmed;
-            Some(flat)
-        } else if let Some(next) = npc.path.get(npc.waypoint) {
-            let blocked = blocked_door(sim, feet, *next);
-            npc.state = if blocked {
-                NpcState::Idle
-            } else {
-                NpcState::Navigating
-            };
-            stride.forward = !blocked;
-            stride.walk_held = sim.tick.0.saturating_sub(npc.started.0) < 600;
-            Some(*next - feet)
-        } else {
-            npc.state = if !npc.path.is_empty()
-                && matches!(activity, Activity::Work(_) | Activity::Sleep(_))
-            {
-                NpcState::Interacting
-            } else {
-                NpcState::Idle
-            };
-            None
-        };
-        if let Some(d) = direction
-            && d.x * d.x + d.z * d.z > 1e-12
-        {
-            let yaw = oxel_core::libm::atan2(-d.x, -d.z);
-            stride.look[0] = yaw - resident.walker.rig.yaw();
-        }
-        // Do not overshoot a close waypoint at a running pace.
-        let mut gaits = Gaits::default();
-        if let Some(p) = npc.path.get(npc.waypoint) {
-            let d = *p - feet;
-            let limit = DVec3::new(d.x, 0.0, d.z).length() / oxel_core::TICK_DT;
-            gaits.walk = gaits.walk.min(limit);
-            gaits.run = gaits.run.min(limit);
-        }
-        resident.walker.step(physics, &stride, &gaits, 0.1);
-        let anim = crate::gait_anim(resident.walker.gait);
-        let shown = Tick(sim.tick.0 + 1);
-        if resident.anim.current.anim != anim {
-            resident.anim.play(Clip::new(anim, shown), 8);
-        }
-        let moved = resident.walker.body.feet - feet;
-        // The authored cycles land alternating feet every 24 walk ticks
-        // or 20 run ticks. Use the clip phase, including across saves.
-        let half_cycle = match resident.walker.gait {
-            oxel_physics::Gait::Walk => 24,
-            oxel_physics::Gait::Run => 20,
-            _ => 0,
-        };
-        if resident.walker.body.grounded
-            && moved.length_squared() > 1e-8
-            && half_cycle > 0
-            && shown.0 > resident.anim.current.start.0
-            && shown
-                .0
-                .saturating_sub(resident.anim.current.start.0)
-                .is_multiple_of(half_cycle)
-        {
+        let destination = schedule
+            .at(hour)
+            .and_then(|slot| target(sim, &schedule.slots[slot].activity));
+        if oxel_nav::npc::step(
+            &mut npc,
+            &mut resident.walker,
+            &mut resident.anim,
+            &schedule,
+            &mut sim.rng,
+            physics,
+            nav,
+            &oxel_nav::npc::Context {
+                tick: sim.tick,
+                hour,
+                player,
+                blockers: &blockers,
+                doors: &doors,
+            },
+            &oxel_nav::npc::Tuning::default(),
+            |_| destination,
+            crate::gait_anim,
+        ) {
             sounds.push(SoundEvent::at(
                 crate::sound::STEP,
                 resident.walker.body.feet,
@@ -413,13 +311,84 @@ pub fn extract(sim: &Sim, out: &mut Snapshot) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxel_core::{Action, InputFrame, SimRunner};
+    use oxel_core::{Action, InputFrame, NpcState, SimRunner, Tick};
+    use oxel_nav::Filter;
     fn village() -> SimRunner<crate::Demo> {
         let mut r = SimRunner::<crate::Demo>::new(17).expect("demo");
         let visit = 1 << crate::Act::Visit.index();
         r.step(&InputFrame::new(visit, visit, [0, 0]))
             .expect("visit");
         r
+    }
+    /// Displacement is render only: the village navmesh is the same with
+    /// every material's displacement turned off, though the village's props
+    /// are drawn displaced.
+    #[test]
+    fn displacement_never_moves_the_village_navmesh() {
+        let flat: Vec<(String, String)> = crate::assets::SOURCES
+            .iter()
+            .map(|&(name, text)| {
+                if !(name.starts_with("material/") && text.contains("height:")) {
+                    return (name.to_string(), text.to_string());
+                }
+                let mut lines: Vec<&str> = text
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("displace:"))
+                    .collect();
+                let at = lines
+                    .iter()
+                    .position(|l| l.trim_start().starts_with("height:"))
+                    .expect("a height map's material names it on a line of its own");
+                lines.insert(at + 1, "    displace: 0.0,");
+                (name.to_string(), lines.join("\n"))
+            })
+            .collect();
+        let sources: Vec<(&str, &str)> =
+            flat.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+        let flat = oxel_asset::AssetSet::build_with(&sources, crate::assets::BINARIES)
+            .expect("the demo assets build without displacement");
+        let r = village();
+        let drawn_differently = r
+            .sim
+            .world
+            .query::<&crate::Prop>()
+            .iter()
+            .filter(|p| (2040.0..2120.0).contains(&p.pos.x))
+            .any(|p| {
+                let m = p.model.0 as usize;
+                crate::ASSETS.models[m].lods[0].mesh != flat.models[m].lods[0].mesh
+            });
+        assert!(drawn_differently, "some village prop is drawn displaced");
+        let displaced = navigation_from(&r.sim, &crate::ASSETS).expect("navmesh");
+        let base = navigation_from(&r.sim, &flat).expect("navmesh");
+        assert_eq!(format!("{displaced:?}"), format!("{base:?}"));
+    }
+    #[test]
+    fn recorded_resident_positions() {
+        let mut r = village();
+        for _ in 0..90 {
+            r.step(&InputFrame::default()).unwrap();
+        }
+        let positions: Vec<_> = r
+            .sim
+            .keys()
+            .filter_map(|k| {
+                let e = r.sim.entity(k)?;
+                r.sim
+                    .world
+                    .get::<&Resident>(e)
+                    .ok()
+                    .map(|r| r.walker.body.feet.to_array())
+            })
+            .collect();
+        // Captured from the demo controller before moving it into oxel-nav.
+        assert_eq!(
+            positions,
+            vec![
+                [2090.7673801107394, 0.004199999755473277, 34.302137892675916],
+                [2100.5792177354892, 0.00400008873549605, 35.83110863452125],
+            ]
+        );
     }
     #[cfg(feature = "client")]
     #[test]

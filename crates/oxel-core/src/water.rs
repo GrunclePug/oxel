@@ -9,6 +9,43 @@
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
+/// Optical properties of one water body, in linear RGB.
+/// These values affect rendering only.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaterLook {
+    /// Deep-water scattering colour.
+    pub scatter: [f32; 3],
+    /// Beer-Lambert extinction per metre, by channel.
+    pub absorption: [f32; 3],
+    /// Contact depth in metres where foam disappears (greater than 0.03).
+    pub foam_depth: f32,
+    /// Fraction of the lit foam colour mixed over the surface.
+    pub foam_strength: f32,
+}
+
+impl Default for WaterLook {
+    fn default() -> Self {
+        Self {
+            scatter: [0.004, 0.018, 0.028],
+            absorption: [0.48, 0.095, 0.045],
+            foam_depth: 0.3,
+            foam_strength: 0.8,
+        }
+    }
+}
+
+/// Exact resident water and optional looks, indexed in body order.
+/// Missing look entries use [`WaterLook::default`]. Games can share this
+/// through an `Arc` in snapshots until residency or a look changes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WaterScene {
+    /// The same bodies used for simulation queries.
+    pub water: Water,
+    /// Per-body optical properties; missing entries use the default.
+    #[serde(default)]
+    pub looks: Vec<WaterLook>,
+}
+
 /// An area in the xz plane.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Area {

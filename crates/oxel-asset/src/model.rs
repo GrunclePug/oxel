@@ -22,6 +22,21 @@ pub const MAX_POLYGONS: usize = 50_000;
 /// The most triangles one model level may have.
 pub const MAX_TRIANGLES: usize = 100_000;
 
+/// The edge length, in metres, displaced faces are cut to at full detail
+/// (SPEC 9.5). A level with `sides` below 1 cuts to `DISPLACE_EDGE / sides`.
+pub const DISPLACE_EDGE: f32 = 0.2;
+/// The most triangles displacement may make in one model level; a model
+/// with more displaced area gets a longer edge length, the same everywhere.
+pub const DISPLACE_TRIANGLES: usize = 4_000;
+/// Levels with `sides` below this keep displaced faces flat: the base shape.
+const DISPLACE_MIN_SIDES: f32 = 0.5;
+/// Where a displaced model's levels step down (SPEC 7.9): a level drawn at
+/// the first size or more is displaced as its `sides` say, one drawn down to
+/// the second at most at `sides` 0.5, and one drawn smaller stays flat.
+const DISPLACE_STEPS_PX: [f32; 2] = [80.0, 30.0];
+/// The levels a displaced model without its own gets: (below px, sides).
+const DISPLACED_LODS: [(f32, f32); 2] = [(80.0, 0.5), (30.0, 0.25)];
+
 /// Where a polygon sits in a strip around a round shape's axis.
 #[derive(Clone, Copy, Debug)]
 struct Column {
@@ -104,22 +119,76 @@ pub fn build_model(
     model: &Model,
     surfaces: &BTreeMap<String, Surface>,
 ) -> Result<Vec<LodMesh>, ModelError> {
+    let (full, displaced) = build_level(model, surfaces, 1.0, 1.0, &[])?;
     let mut levels = vec![LodMesh {
         below_px: f32::INFINITY,
-        mesh: Some(build_level(model, surfaces, 1.0, &[])?),
+        mesh: Some(full),
     }];
-    for lod in &model.lod {
-        let mesh = if lod.cull {
+    if model.lod.is_empty() && displaced {
+        // Displaced models get their own levels: half the displacement at a
+        // coarser grid, then the base shape (SPEC 7.9).
+        for (below_px, sides) in DISPLACED_LODS {
+            levels.push(LodMesh {
+                below_px,
+                mesh: Some(build_level(model, surfaces, sides, sides, &[])?.0),
+            });
+        }
+        return Ok(levels);
+    }
+    // Declared levels: (below px, sides, dropped parts, culled), the full
+    // level first. A displaced model's level that spans one of the
+    // displacement steps is split there, keeping its shape.
+    let mut spans: Vec<(f32, f32, &[String], bool)> = vec![(f32::INFINITY, 1.0, &[], false)];
+    spans.extend(
+        model
+            .lod
+            .iter()
+            .map(|l| (l.below_px, l.sides, l.drop.as_slice(), l.cull)),
+    );
+    if displaced {
+        for step in DISPLACE_STEPS_PX {
+            let Some(i) = spans.iter().rposition(|s| s.0 > step) else {
+                continue;
+            };
+            if spans.get(i + 1).is_none_or(|s| s.0 < step) && !spans[i].3 {
+                spans.insert(i + 1, (step, spans[i].1, spans[i].2, false));
+            }
+        }
+    }
+    for (i, &(below_px, sides, drop, cull)) in spans.iter().enumerate().skip(1) {
+        // A level's displacement follows the smallest size it is drawn at.
+        let smallest = spans.get(i + 1).map_or(0.0, |s| s.0);
+        let detail = if smallest >= DISPLACE_STEPS_PX[0] {
+            sides
+        } else if smallest >= DISPLACE_STEPS_PX[1] {
+            sides.min(DISPLACE_MIN_SIDES)
+        } else {
+            0.0
+        };
+        let mesh = if cull {
             None
         } else {
-            Some(build_level(model, surfaces, lod.sides, &lod.drop)?)
+            Some(build_level(model, surfaces, sides, detail, drop)?.0)
         };
-        levels.push(LodMesh {
-            below_px: lod.below_px,
-            mesh,
-        });
+        levels.push(LodMesh { below_px, mesh });
     }
     Ok(levels)
+}
+
+/// The full-detail level of `model` with no face displaced: the base shape
+/// (SPEC 9.5) that simulation geometry such as navigation is built from, as
+/// the colliders are. `None` when the model has no displaced faces, so its
+/// full level already is that shape.
+///
+/// # Errors
+///
+/// Returns [`ModelError`] as [`build_model`] does.
+pub fn build_base(
+    model: &Model,
+    surfaces: &BTreeMap<String, Surface>,
+) -> Result<Option<MeshData>, ModelError> {
+    let (mesh, displaced) = build_level(model, surfaces, 1.0, 0.0, &[])?;
+    Ok(displaced.then_some(mesh))
 }
 
 /// A static collision shape in model space.
@@ -211,12 +280,15 @@ struct Builder<'a> {
     visiting: Vec<String>,
 }
 
+/// One level: round shapes at `sides`, displaced faces at `detail` (flat
+/// below 0.5), `drop`ped parts left out.
 fn build_level(
     model: &Model,
     surfaces: &BTreeMap<String, Surface>,
     sides: f32,
+    detail: f32,
     drop: &[String],
-) -> Result<MeshData, ModelError> {
+) -> Result<(MeshData, bool), ModelError> {
     let mut b = Builder {
         parts: model.parts.iter().map(|p| (p.name.as_str(), p)).collect(),
         sides,
@@ -233,20 +305,397 @@ fn build_level(
             return Err(too_big(&part.name, "polygons", MAX_POLYGONS));
         }
     }
+    emit_all(&polys, surfaces, detail)
+}
+
+/// One box of [`boxes_mesh`].
+#[derive(Clone, Debug)]
+pub struct PlacedBox {
+    /// Size in metres.
+    pub size: [f32; 3],
+    /// Its one surface.
+    pub surface: Surface,
+    /// Where its centre goes, in metres.
+    pub pos: [f32; 3],
+    /// Its turn about +Y, in degrees.
+    pub yaw: f32,
+}
+
+/// Boxes as one mesh, built as one model's `Box` parts are at `sides`
+/// detail: faces whose surface has a height map are displaced, within one
+/// budget, as scene brushes are.
+///
+/// # Errors
+///
+/// Returns [`ModelError::TooBig`] when the boxes are over the triangle budget.
+pub fn boxes_mesh(boxes: &[PlacedBox], sides: f32) -> Result<MeshData, ModelError> {
+    let mut polys = Vec::new();
+    let mut surfaces = BTreeMap::new();
+    for (i, b) in boxes.iter().enumerate() {
+        let name = format!("box{i}");
+        let local = box_faces(Vec3::from_array(b.size))
+            .into_iter()
+            .map(|f| Poly {
+                part: name.clone(),
+                material: name.clone(),
+                pts: f.pts,
+                column: None,
+            })
+            .collect();
+        let at = Transform {
+            pos: b.pos,
+            rot: [b.yaw, 0.0, 0.0],
+            scale: [1.0; 3],
+        };
+        polys.extend(transform(local, &at));
+        surfaces.insert(name, b.surface.clone());
+    }
+    Ok(emit_all(&polys, &surfaces, sides)?.0)
+}
+
+/// Whether faces in `surface` are displaced at fine enough levels: it has a
+/// height map and one side (a two-sided sheet has no inside to sink into).
+fn displaceable(surface: &Surface) -> bool {
+    surface.displacement.is_some() && !surface.double_sided
+}
+
+/// The mesh of `polys` at `sides` detail, and whether any face is
+/// displaceable (whatever this level does with it).
+fn emit_all(
+    polys: &[Poly],
+    surfaces: &BTreeMap<String, Surface>,
+    sides: f32,
+) -> Result<(MeshData, bool), ModelError> {
     let mut mesh = MeshData::default();
-    for poly in &polys {
+    let mut any = false;
+    let mut displaced = Vec::new();
+    for poly in polys {
         let surface = surfaces
             .get(&poly.material)
             .ok_or_else(|| ModelError::UnknownMaterial(poly.material.clone()))?;
-        emit(&mut mesh, poly, *surface, false)?;
+        if displaceable(surface) {
+            any = true;
+            if sides >= DISPLACE_MIN_SIDES {
+                if let Some(frame) = frame(poly, surface, false)? {
+                    displaced.push((poly, surface, frame));
+                }
+                continue;
+            }
+        }
+        emit(&mut mesh, poly, surface, false)?;
         if surface.double_sided {
-            emit(&mut mesh, poly, *surface, true)?;
+            emit(&mut mesh, poly, surface, true)?;
         }
         if mesh.indices.len() / 3 > MAX_TRIANGLES {
             return Err(too_big(&poly.part, "triangles", MAX_TRIANGLES));
         }
     }
-    Ok(mesh)
+    if let Some((first, _, _)) = displaced.first() {
+        let part = first.part.clone();
+        let mut contacts = Vec::new();
+        for poly in polys {
+            if let Some(f) = frame(poly, &Surface::flat([1.0; 3]), false)? {
+                contacts.push(Contact::new(poly, f));
+            }
+        }
+        displace(&mut mesh, &displaced, &contacts, sides);
+        if mesh.indices.len() / 3 > MAX_TRIANGLES {
+            return Err(too_big(&part, "triangles", MAX_TRIANGLES));
+        }
+    }
+    Ok((mesh, any))
+}
+
+/// How far from a face a point may be and still lie on it, in metres.
+const ON_FACE: f32 = 1e-4;
+
+/// A face of the model that displaced vertices may touch: where a vertex
+/// lies on a face that isn't one of its own (a box standing on a floor, a
+/// lintel's end against a wall), it stays at the base shape, so the two
+/// meet there instead of each sinking into its own side.
+struct Contact<'a> {
+    poly: &'a Poly,
+    frame: Frame,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+impl<'a> Contact<'a> {
+    fn new(poly: &'a Poly, frame: Frame) -> Self {
+        let (lo, hi) = frame
+            .pts
+            .iter()
+            .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(l, h), &p| {
+                (l.min(p), h.max(p))
+            });
+        let pad = Vec3::splat(ON_FACE);
+        Self {
+            poly,
+            frame,
+            lo: lo - pad,
+            hi: hi + pad,
+        }
+    }
+
+    /// Whether `p` lies on the face, within [`ON_FACE`] of it.
+    fn holds(&self, p: Vec3) -> bool {
+        if p.cmplt(self.lo).any() || p.cmpgt(self.hi).any() {
+            return false;
+        }
+        let f = &self.frame;
+        if (p - f.pts[0]).dot(f.n).abs() > ON_FACE {
+            return false;
+        }
+        f.tris.iter().any(|&[a, b, c]| {
+            [(a, b), (b, c), (c, a)].into_iter().all(|(i, j)| {
+                let e = f.pts[j] - f.pts[i];
+                // The distance of p inside the edge, in metres.
+                e.cross(p - f.pts[i]).dot(f.n) >= -ON_FACE * e.length()
+            })
+        })
+    }
+}
+
+/// A vertex position's identity: its bits, with -0 folded into 0. Faces
+/// built from the same corners share them exactly.
+type Key = [u32; 3];
+
+fn key(p: Vec3) -> Key {
+    (p + Vec3::ZERO).to_array().map(f32::to_bits)
+}
+
+/// A triangle being cut, and which of its edges (`pts[i]` to `pts[i + 1]`)
+/// lie on the rim of the displaced surface, where it stays at the base shape.
+#[derive(Clone, Copy)]
+struct Cut {
+    pts: [Vec3; 3],
+    rim: [bool; 3],
+}
+
+impl Cut {
+    /// The same triangle starting at corner `k`.
+    fn turned(self, k: usize) -> Cut {
+        Cut {
+            pts: std::array::from_fn(|i| self.pts[(i + k) % 3]),
+            rim: std::array::from_fn(|i| self.rim[(i + k) % 3]),
+        }
+    }
+}
+
+/// Deep enough for a 1 km face bisected to 1 cm triangles; cutting always
+/// ends far sooner.
+const MAX_CUTS: u32 = 64;
+
+/// Cuts `t` until no edge is longer than `edge`, halving its longest edge at
+/// its midpoint each time, so thin faces are cut into well-shaped triangles
+/// rather than thinner copies of themselves. Every edge longer than `edge`
+/// is eventually halved, and its halves again while they are long, whatever
+/// order the triangles around it are cut in, so the faces either side of an
+/// edge cut it the same way and their vertices meet. Midpoints of rim edges
+/// go into `pinned`.
+fn cut(t: Cut, edge: f32, depth: u32, out: &mut Vec<Cut>, pinned: &mut BTreeSet<Key>) {
+    let len: [f32; 3] = std::array::from_fn(|i| t.pts[i].distance_squared(t.pts[(i + 1) % 3]));
+    // The longest edge, the first of equals.
+    let k = (1..3).fold(0, |k, i| if len[i] > len[k] { i } else { k });
+    if len[k] <= edge * edge || depth >= MAX_CUTS {
+        out.push(t);
+        return;
+    }
+    let t = t.turned(k);
+    let [p0, p1, p2] = t.pts;
+    let [r0, r1, r2] = t.rim;
+    let m0 = (p0 + p1) * 0.5;
+    if r0 {
+        pinned.insert(key(m0));
+    }
+    let halves = [
+        Cut {
+            pts: [p0, m0, p2],
+            rim: [r0, false, r2],
+        },
+        Cut {
+            pts: [m0, p1, p2],
+            rim: [r0, r1, false],
+        },
+    ];
+    for h in halves {
+        cut(h, edge, depth + 1, out, pinned);
+    }
+}
+
+/// Appends displaced faces (SPEC 9.5): each is cut to the level's edge
+/// length, and every vertex sinks below the base surface by the height maps
+/// of the faces that share it, averaged, along their averaged normal,
+/// scaled so each face's plane sinks by that amount. Vertices are shared
+/// exactly between faces, so seams don't open; where a face meets one that
+/// isn't displaced (or an open edge), the rim stays at the base shape, and
+/// so does every vertex lying on another face it touches ([`Contact`]).
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "triangle counts are bounded below 2^24 by the displacement budget"
+)]
+fn displace(
+    mesh: &mut MeshData,
+    faces: &[(&Poly, &Surface, Frame)],
+    contacts: &[Contact],
+    sides: f32,
+) {
+    let detail = sides.min(1.0);
+    // Outline edges with no reverse on another displaced face are rims.
+    let mut outline: BTreeSet<(Key, Key)> = BTreeSet::new();
+    for (_, _, f) in faces {
+        for i in 0..f.pts.len() {
+            outline.insert((key(f.pts[i]), key(f.pts[(i + 1) % f.pts.len()])));
+        }
+    }
+    // Cutting leaves edges between half and the whole of `edge` long, about
+    // 4 triangles per edge squared of area: start where that fits the budget,
+    // then lengthen the edge until the count does.
+    let area: f32 = faces.iter().map(|(_, _, f)| f.area).sum();
+    // Coarser levels get a smaller budget, so they cost less even when the
+    // budget sets the edge length. Budgets are far below 2^24, exact in f32.
+    let budget = DISPLACE_TRIANGLES as f32 * detail * detail;
+    let mut edge = (DISPLACE_EDGE / detail).max(libm::sqrtf(4.0 * area / budget));
+    loop {
+        let (cuts, pinned) = cut_faces(faces, &outline, edge);
+        let count: usize = cuts.iter().map(Vec::len).sum();
+        // Counts are under 2^24 here (the budget's fourfold at most), exact.
+        if count as f32 <= budget {
+            sink_faces(mesh, faces, contacts, &cuts, &pinned, edge, detail);
+            return;
+        }
+        edge *= libm::sqrtf(count as f32 / budget) * 1.05;
+    }
+}
+
+/// Cuts each face to `edge`, returning the triangles and the vertices that
+/// stay at the base shape.
+fn cut_faces(
+    faces: &[(&Poly, &Surface, Frame)],
+    outline: &BTreeSet<(Key, Key)>,
+    edge: f32,
+) -> (Vec<Vec<Cut>>, BTreeSet<Key>) {
+    let mut pinned: BTreeSet<Key> = BTreeSet::new();
+    let mut cuts: Vec<Vec<Cut>> = Vec::with_capacity(faces.len());
+    for (_, _, f) in faces {
+        // Edges inside the polygon (its triangulation's diagonals) appear
+        // both ways among its triangles.
+        let mut inner: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for &[a, b, c] in &f.tris {
+            inner.extend([(a, b), (b, c), (c, a)]);
+        }
+        let mut out = Vec::new();
+        for &[a, b, c] in &f.tris {
+            let rim = [(a, b), (b, c), (c, a)].map(|(i, j)| {
+                !inner.contains(&(j, i)) && !outline.contains(&(key(f.pts[j]), key(f.pts[i])))
+            });
+            for (i, j) in [(a, b), (b, c), (c, a)].into_iter().zip(rim) {
+                if j {
+                    pinned.extend([key(f.pts[i.0]), key(f.pts[i.1])]);
+                }
+            }
+            let t = Cut {
+                pts: [f.pts[a], f.pts[b], f.pts[c]],
+                rim,
+            };
+            cut(t, edge, 0, &mut out, &mut pinned);
+        }
+        cuts.push(out);
+    }
+    (cuts, pinned)
+}
+
+/// Appends the cut faces with every vertex not pinned sunk by the height
+/// maps of the faces around it.
+fn sink_faces(
+    mesh: &mut MeshData,
+    faces: &[(&Poly, &Surface, Frame)],
+    contacts: &[Contact],
+    cuts: &[Vec<Cut>],
+    pinned: &BTreeSet<Key>,
+    edge: f32,
+    detail: f32,
+) {
+    // The displaced faces each vertex belongs to.
+    let mut own: BTreeMap<Key, Vec<&Poly>> = BTreeMap::new();
+    for ((poly, _, _), out) in faces.iter().zip(cuts) {
+        for c in out {
+            for p in c.pts {
+                let v = own.entry(key(p)).or_default();
+                if !v.iter().any(|q| std::ptr::eq(*q, *poly)) {
+                    v.push(poly);
+                }
+            }
+        }
+    }
+    // Vertices on a face not their own (a contact) stay at the base shape.
+    let mut pinned = pinned.clone();
+    for (k, polys) in &own {
+        if pinned.contains(k) {
+            continue;
+        }
+        let p = Vec3::from_array(k.map(f32::from_bits));
+        let touches = contacts
+            .iter()
+            .any(|c| !polys.iter().any(|q| std::ptr::eq(*q, c.poly)) && c.holds(p));
+        if touches {
+            pinned.insert(*k);
+        }
+    }
+    // Per vertex: the faces' normals and sinks, each face counted once.
+    let mut normal: BTreeMap<Key, (Vec3, f32, u32)> = BTreeMap::new();
+    let mut seen: BTreeSet<(Key, usize)> = BTreeSet::new();
+    for (fi, ((_, surface, f), out)) in faces.iter().zip(cuts).enumerate() {
+        let disp = surface
+            .displacement
+            .as_deref()
+            .expect("displaced faces have a height map");
+        for c in out {
+            for p in c.pts {
+                let k = key(p);
+                if pinned.contains(&k) || !seen.insert((k, fi)) {
+                    continue;
+                }
+                let sink = disp.sink(f.uv(p), 0.5 * edge * f.density);
+                let e = normal.entry(k).or_insert((Vec3::ZERO, 0.0, 0));
+                e.0 += f.n;
+                e.1 += sink;
+                e.2 += 1;
+            }
+        }
+    }
+    let moved = |p: Vec3| -> Vec3 {
+        let Some(&(sum, sink, count)) = normal.get(&key(p)) else {
+            return p;
+        };
+        // Faces are at most a few thousand around one point, exact in f32.
+        let n = f32::from(u16::try_from(count).expect("at most 50000 faces meet at a vertex"));
+        // How far along the averaged normal each face's plane moves per metre.
+        let along = sum.length() / n;
+        if along < 0.25 {
+            return p;
+        }
+        p - sum.normalize() * (sink / n * detail / along.max(0.5))
+    };
+    for ((_, surface, f), out) in faces.iter().zip(cuts) {
+        for c in out {
+            let base = u32::try_from(mesh.vertices.len())
+                .expect("budgets keep meshes under 2^32 vertices");
+            for p in c.pts {
+                mesh.vertices.push(Vertex {
+                    pos: moved(p).to_array(),
+                    normal: f.n.to_array(),
+                    color: surface.tint,
+                    uv: f.uv(p),
+                    tangent: (f.u / f.density).to_array(),
+                    bitangent: (f.v / f.density).to_array(),
+                    layer: surface.layer,
+                    flags: surface.flags,
+                });
+            }
+            mesh.indices.extend([base, base + 1, base + 2]);
+        }
+    }
 }
 
 fn too_big(part: &str, what: &'static str, limit: usize) -> ModelError {
@@ -668,8 +1117,33 @@ fn newell(pts: &[Vec3]) -> Vec3 {
     n
 }
 
-/// Appends a polygon as flat triangles, or its back-facing copy with `back`.
-fn emit(mesh: &mut MeshData, poly: &Poly, surface: Surface, back: bool) -> Result<(), ModelError> {
+/// A polygon ready to emit: its outline, plane, texture projection and
+/// triangulation.
+struct Frame {
+    pts: Vec<Vec3>,
+    n: Vec3,
+    /// In-plane axes: texel coordinates are `((p.u + shift) d, p.v d)`.
+    u: Vec3,
+    v: Vec3,
+    shift: f32,
+    density: f32,
+    area: f32,
+    tris: Vec<[usize; 3]>,
+}
+
+impl Frame {
+    /// Texel coordinates of a point in the polygon's plane.
+    fn uv(&self, p: Vec3) -> [f32; 2] {
+        [
+            (p.dot(self.u) + self.shift) * self.density,
+            p.dot(self.v) * self.density,
+        ]
+    }
+}
+
+/// The frame of a polygon, or of its back-facing copy with `back`; `None`
+/// for a polygon with no area.
+fn frame(poly: &Poly, surface: &Surface, back: bool) -> Result<Option<Frame>, ModelError> {
     let pts: Vec<Vec3> = if back {
         poly.pts.iter().rev().copied().collect()
     } else {
@@ -678,7 +1152,7 @@ fn emit(mesh: &mut MeshData, poly: &Poly, surface: Surface, back: bool) -> Resul
     let area2 = newell(&pts);
     let n = area2.normalize_or_zero();
     if n == Vec3::ZERO {
-        return Ok(());
+        return Ok(None);
     }
     // Two orthonormal axes in the polygon's plane, v pointing down the face.
     let horizontal = n.y.abs() > FRAC_1_SQRT_2;
@@ -706,13 +1180,6 @@ fn emit(mesh: &mut MeshData, poly: &Poly, surface: Surface, back: bool) -> Resul
         }
         _ => 0.0,
     };
-    let d = surface.density;
-    let uv: Vec<[f32; 2]> = pts
-        .iter()
-        .map(|p| [(p.dot(u) + shift) * d, p.dot(v) * d])
-        .collect();
-    // Exact for an isometric projection: one texel along u or v is 1/d metres.
-    let (t, bt) = (u / d, v / d);
     let tris = triangulate(&pts, n);
     let filled: f32 = tris
         .iter()
@@ -722,15 +1189,34 @@ fn emit(mesh: &mut MeshData, poly: &Poly, surface: Surface, back: bool) -> Resul
     if (filled - area).abs() > area * 0.01 {
         return Err(ModelError::BadPolygon(poly.part.clone()));
     }
-    for [a, b, c] in tris {
+    Ok(Some(Frame {
+        pts,
+        n,
+        u,
+        v,
+        shift,
+        density: surface.density,
+        area,
+        tris,
+    }))
+}
+
+/// Appends a polygon as flat triangles, or its back-facing copy with `back`.
+fn emit(mesh: &mut MeshData, poly: &Poly, surface: &Surface, back: bool) -> Result<(), ModelError> {
+    let Some(f) = frame(poly, surface, back)? else {
+        return Ok(());
+    };
+    // Exact for an isometric projection: one texel along u or v is 1/d metres.
+    let (t, bt) = (f.u / f.density, f.v / f.density);
+    for &[a, b, c] in &f.tris {
         let base =
             u32::try_from(mesh.vertices.len()).expect("budgets keep meshes under 2^32 vertices");
         for i in [a, b, c] {
             mesh.vertices.push(Vertex {
-                pos: pts[i].to_array(),
-                normal: n.to_array(),
+                pos: f.pts[i].to_array(),
+                normal: f.n.to_array(),
                 color: surface.tint,
-                uv: uv[i],
+                uv: f.uv(f.pts[i]),
                 tangent: t.to_array(),
                 bitangent: bt.to_array(),
                 layer: surface.layer,
@@ -1228,6 +1714,260 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_eq!(a[0].mesh, a[1].mesh);
+    }
+
+    /// Blocks 8 texels across with 2-texel joints, 4 cm deep, at 64 texels a
+    /// metre (12.5 cm blocks): the shape of the demo's dressed stone.
+    fn stone() -> Surface {
+        let height: Vec<u8> = (0..32 * 32)
+            .map(|i| {
+                let (x, y) = (i % 32, i / 32);
+                if x % 8 < 2 || y % 8 < 2 {
+                    40
+                } else {
+                    u8::try_from(230 + (x * 7 + y * 13) % 25).expect("under 255")
+                }
+            })
+            .collect();
+        Surface {
+            displacement: Some(std::sync::Arc::new(crate::mesh::Displacement {
+                size: 32,
+                depth: 0.04,
+                height: std::sync::Arc::from(height),
+            })),
+            ..Surface::textured(0, 64.0)
+        }
+    }
+
+    fn with_stone() -> BTreeMap<String, Surface> {
+        let mut out = surfaces();
+        out.insert("stone".into(), stone());
+        out
+    }
+
+    fn full(model: &str, surfaces: &BTreeMap<String, Surface>) -> MeshData {
+        build_model(&parse(model), surfaces).expect("builds")[0]
+            .mesh
+            .clone()
+            .expect("drawn")
+    }
+
+    /// Triangle edges whose reverse no other triangle has, by exact positions.
+    fn open_edges(mesh: &MeshData) -> Vec<(Vec3, Vec3)> {
+        let mut count: BTreeMap<(Key, Key), i32> = BTreeMap::new();
+        let mut all = Vec::new();
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let p = tri.map(|i| Vec3::from_array(mesh.vertices[i as usize].pos));
+            for (a, b) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
+                *count.entry((key(a), key(b))).or_default() += 1;
+                all.push((a, b));
+            }
+        }
+        all.into_iter()
+            .filter(|&(a, b)| {
+                count.get(&(key(b), key(a))).copied().unwrap_or(0) < count[&(key(a), key(b))]
+            })
+            .collect()
+    }
+
+    /// The base level is the model built with no displacement at all, while
+    /// the displaced full level differs; an undisplaced model has none.
+    #[test]
+    fn base_level_is_the_undisplaced_shape() {
+        let wall = r#"(parts: [(name: "wall", shape: Box(size: (1.2, 2.0, 0.4)), material: { "*": "stone" }, at: (pos: (0.3, 1.0, -2.0)))])"#;
+        let base = build_base(&parse(wall), &with_stone())
+            .expect("builds")
+            .expect("a displaced model has a base level");
+        let mut flat = with_stone();
+        flat.insert(
+            "stone".into(),
+            Surface {
+                displacement: None,
+                ..stone()
+            },
+        );
+        assert_eq!(base, full(wall, &flat));
+        assert_ne!(base, full(wall, &with_stone()));
+        assert_eq!(build_base(&parse(wall), &flat).expect("builds"), None);
+    }
+
+    #[test]
+    fn displaced_box_has_no_gaps_along_edges() {
+        let wall = r#"(parts: [(name: "wall", shape: Box(size: (1.2, 2.0, 0.4)), material: { "*": "stone" }, at: (pos: (0.3, 1.0, -2.0)))])"#;
+        let mesh = full(wall, &with_stone());
+        assert!(mesh.indices.len() / 3 > 1000, "cut to about 20 cm");
+        // Every edge's vertices are shared, exactly, by the triangle across it.
+        assert_eq!(open_edges(&mesh), Vec::new());
+        // The stones sink into the base box, never out of it, and its corner
+        // lines aren't straight: vertices on them sink too.
+        let (center, half) = (Vec3::new(0.3, 1.0, -2.0), Vec3::new(0.6, 1.0, 0.2));
+        let (mut sunk, mut corners) = (0, 0);
+        for v in &mesh.vertices {
+            let d = (Vec3::from_array(v.pos) - center).abs();
+            assert!(d.cmple(half + 1e-5).all(), "{d} pokes out of {half}");
+            let gap = half - d;
+            if gap.min_element() > 0.005 {
+                sunk += 1;
+            }
+            // Near the vertical edges at the box's x and z extremes.
+            if gap.x < 0.06 && gap.z < 0.06 && gap.x > 0.005 && gap.z > 0.005 {
+                corners += 1;
+            }
+        }
+        assert!(sunk > mesh.vertices.len() / 4, "{sunk} sunk");
+        assert!(corners > 20, "{corners} corner vertices sunk");
+    }
+
+    #[test]
+    fn displacement_seams_follow_rotated_and_mirrored_parts() {
+        let model = r#"(parts: [
+            (name: "a", shape: Box(size: (1.0, 0.6, 0.3)), material: { "*": "stone" }, at: (pos: (1.0, 0.0, 0.0), rot: (30.0, 10.0, 0.0))),
+            (name: "b", shape: Mirror(part: "a", axis: X)),
+            (name: "c", shape: Wedge(size: (0.8, 0.5, 0.6)), material: { "*": "stone" }, at: (pos: (0.0, 1.0, 0.0))),
+        ])"#;
+        let mesh = full(model, &with_stone());
+        assert_eq!(open_edges(&mesh), Vec::new());
+    }
+
+    #[test]
+    fn displaced_faces_meet_flat_ones_at_the_base_shape() {
+        let slab = r#"(parts: [(name: "slab", shape: Box(size: (1.0, 0.5, 1.0)), material: { "+y": "iron", "*": "stone" })])"#;
+        let mesh = full(slab, &with_stone());
+        // The displaced sides end in T-junctions along the flat top's edges:
+        // each open edge lies on that outline, unmoved.
+        let open = open_edges(&mesh);
+        assert!(!open.is_empty());
+        for (a, b) in open {
+            for p in [a, b] {
+                assert_eq!(p.y, 0.25, "{a} {b}");
+                assert!(p.x.abs() == 0.5 || p.z.abs() == 0.5, "{a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn touching_displaced_boxes_meet_without_a_slit() {
+        // A wall (x 0..1) on a floor (top at y 0), and a lintel (x -1..0,
+        // y 0.6..1) against the wall's side: the doorway and floor line.
+        let model = r#"(parts: [
+            (name: "wall", shape: Box(size: (1.0, 1.0, 0.4)), material: { "*": "stone" }, at: (pos: (0.5, 0.5, 0.0))),
+            (name: "lintel", shape: Box(size: (1.0, 0.4, 0.4)), material: { "*": "stone" }, at: (pos: (-0.5, 0.8, 0.0))),
+            (name: "floor", shape: Box(size: (3.0, 0.2, 2.0)), material: { "*": "stone" }, at: (pos: (0.0, -0.1, 0.0))),
+        ])"#;
+        for level in build_model(&parse(model), &with_stone()).expect("contact model builds") {
+            let Some(mesh) = level.mesh else {
+                continue;
+            };
+            assert_eq!(open_edges(&mesh), Vec::new());
+            let (mut seam, mut foot, mut under) = (0, 0, 0);
+            for v in &mesh.vertices {
+                let [x, y, z] = v.pos;
+                // The front and back faces where the lintel meets the wall: cut
+                // vertices nearest the seam are 6 cm from it, less 4 cm sink.
+                if v.normal[2].abs() > 0.5 && x.abs() < 0.02 && y > 0.6 && y < 1.0 {
+                    assert_eq!(x, 0.0, "slit at the lintel: {:?}", v.pos);
+                    seam += 1;
+                }
+                // The wall's sides at its foot.
+                if v.normal[1] == 0.0
+                    && (-0.02..1.02).contains(&x)
+                    && y.abs() < 0.02
+                    && z.abs() < 0.25
+                {
+                    assert_eq!(y, 0.0, "slit under the wall: {:?}", v.pos);
+                    foot += 1;
+                }
+                // The floor's top under the wall.
+                if v.normal[1] > 0.5 && (0.0..=1.0).contains(&x) && z.abs() <= 0.2 && y < 0.05 {
+                    assert_eq!(y, 0.0, "the floor sinks under the wall: {:?}", v.pos);
+                    under += 1;
+                }
+            }
+            if mesh.indices.len() / 3 > 36 {
+                assert!(seam > 0 && foot > 0 && under > 0, "{seam} {foot} {under}");
+            }
+        }
+    }
+
+    #[test]
+    fn displaced_models_get_levels_ending_at_the_base_shape() {
+        let rock = r#"(parts: [(name: "r", shape: Rock(seed: 3, size: 1.5, detail: 1), material: { "*": "stone" })])"#;
+        let lods = build_model(&parse(rock), &with_stone()).expect("builds");
+        assert_eq!(
+            lods,
+            build_model(&parse(rock), &with_stone()).expect("builds")
+        );
+        let below: Vec<f32> = lods.iter().map(|l| l.below_px).collect();
+        assert_eq!(below, [f32::INFINITY, 80.0, 30.0]);
+        let tris = |i: usize| lods[i].mesh.as_ref().expect("drawn").indices.len() / 3;
+        assert!(
+            tris(0) > tris(1) && tris(1) > tris(2),
+            "{tris:?}",
+            tris = [tris(0), tris(1), tris(2)]
+        );
+        for l in &lods {
+            assert_eq!(open_edges(l.mesh.as_ref().expect("drawn")), Vec::new());
+        }
+        // The coarsest level is the rock without displacement.
+        let plain =
+            build_model(&parse(&rock.replace("stone", "iron")), &surfaces()).expect("builds");
+        assert_eq!(plain.len(), 1, "flat models keep their levels");
+        let pos = |m: &MeshData| m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>();
+        assert_eq!(
+            pos(lods[2].mesh.as_ref().expect("drawn")),
+            pos(plain[0].mesh.as_ref().expect("drawn"))
+        );
+        // Models that declare their own levels keep them, split where
+        // displacement steps down; levels drawn under 30 px are flat even at
+        // full sides (a column's level that only drops a part).
+        let declared = r#"(parts: [
+            (name: "r", shape: Rock(seed: 3, size: 1.5, detail: 1), material: { "*": "stone" }),
+            (name: "x", shape: Box(size: (0.1, 0.1, 0.1)), material: { "*": "iron" }, at: (pos: (0.0, 2.0, 0.0))),
+        ], lod: [(below_px: 20, sides: 0.5), (below_px: 8, drop: ["x"]), (below_px: 2, cull: true)])"#;
+        let counts = |lods: &[LodMesh]| -> Vec<usize> {
+            lods.iter()
+                .map(|l| l.mesh.as_ref().map_or(0, |m| m.indices.len() / 3))
+                .collect()
+        };
+        let lods = build_model(&parse(declared), &with_stone()).expect("builds");
+        let below: Vec<f32> = lods.iter().map(|l| l.below_px).collect();
+        assert_eq!(below, [f32::INFINITY, 80.0, 30.0, 20.0, 8.0, 2.0]);
+        let tris = counts(&lods);
+        // The same levels unsplit, without displacement.
+        let flat = counts(
+            &build_model(&parse(&declared.replace("stone", "iron")), &surfaces()).expect("builds"),
+        );
+        assert_eq!(flat.len(), 4);
+        assert!(tris[0] > tris[1] && tris[1] > flat[0], "{tris:?}");
+        assert_eq!(tris[2], flat[0], "drawn under 30 px: {tris:?}");
+        assert_eq!(tris[3..], flat[1..], "{tris:?} against flat {flat:?}");
+    }
+
+    #[test]
+    fn big_displaced_models_keep_to_the_displacement_budget() {
+        let hall = r#"(parts: [(name: "hall", shape: Box(size: (40.0, 6.0, 40.0)), material: { "*": "stone" })])"#;
+        let mesh = full(hall, &with_stone());
+        let tris = mesh.indices.len() / 3;
+        assert!(
+            (DISPLACE_TRIANGLES / 4..=DISPLACE_TRIANGLES).contains(&tris),
+            "{tris} triangles"
+        );
+        assert_eq!(open_edges(&mesh), Vec::new());
+    }
+
+    #[test]
+    fn two_sided_and_flat_faces_are_not_displaced() {
+        let mut s = with_stone();
+        let mut sheet = stone();
+        sheet.double_sided = true;
+        s.insert("sheet".into(), sheet);
+        for mat in ["iron", "sheet"] {
+            let model = format!(
+                r#"(parts: [(name: "a", shape: Box(size: (1.0, 1.0, 1.0)), material: {{ "*": "{mat}" }})])"#
+            );
+            let lods = build_model(&parse(&model), &s).expect("builds");
+            assert_eq!(lods.len(), 1, "{mat}");
+        }
     }
 
     #[test]

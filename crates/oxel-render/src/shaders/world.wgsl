@@ -639,6 +639,10 @@ fn shade_world(in: VertexOut) -> FragmentOut {
         }
     }
 
+    // The same texel-space material response for maps and plain surfaces.
+    albedo *= 1.0 - 0.35 * shade.sky.w;
+    albedo = mix(albedo, vec3<f32>(0.65, 0.72, 0.82), shade.ground.w * max(geo_n.y, 0.0) * 0.5);
+    roughness = mix(roughness, 0.12, shade.sky.w * 0.8);
     let v = normalize(-p);
     let nv = max(dot(n, v), 1e-4);
     let r = clamp(roughness, 0.03, 1.0);

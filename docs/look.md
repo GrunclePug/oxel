@@ -271,6 +271,36 @@ The `wall` and `wide` views are also in `docs/look/` (`parallax-wall.png`, `para
 
 The tour's goldens (`games/demo/tests/golden/tour-*.png`) and the material and model previews in `crates/oxel-tool/tests/golden/` were re-rendered with parallax on. The WP-0021 versions are in git history. Pixel stability is in `docs/stability.md` ("Parallax occlusion"), and cost in `docs/performance.md`.
 
+## Displaced geometry (WP-0024)
+
+Faces whose material has a height map and nonzero `displace` are subdivided at build time and sunk inward by the map (SPEC 9.5). Longest-edge bisection targets 0.2 m edges, lengthened when needed to fit 4,000 displaced triangles per model; distant levels reduce detail and amplitude, then keep the base shape. Parallax (WP-0023) remains at full material depth.
+
+`oxel look --displaced` builds the chamber twice, flat and displaced, with a stone pillar and the demo's boulder added and the doorway's wooden posts removed so its stone jambs show. Each sheet is flat on the left and displaced on the right:
+
+```
+target/release/oxel look --displaced --times --sheets docs/look --out target/look-displaced
+```
+
+![Wall corner before and after displacement](look/displaced-corner.png)
+
+**corner**, grazing along the pillar to its far corner. Walls retain slate `displace: 0.4` for SPEC 8.6 stability; parallax supplies their depth at 384x216. The owner accepted this wall result under AC2 on 2026-11-11. The lintel contact stays closed.
+
+![Doorway opening before and after displacement](look/displaced-doorway.png)
+
+**doorway**, the left stone jamb against the corridor. Its geometric change remains subtle; the wall result is accepted under the owner's AC2 ruling. No extra near-field silhouette cut is used.
+
+![Floor line before and after displacement](look/displaced-floor.png)
+
+**floor**, grazing along the wall's foot. Tiles keep their base geometry (`displace: 0`); parallax supplies their relief. The wall's foot is pinned at the contact plane, so no gap opens underneath. The same pinning closes inside corners and a lintel against the wall beside it.
+
+![Boulder before and after displacement](look/displaced-boulder.png)
+
+**boulder**, the demo's boulder close up. Flat, it is 42 facets with straight edges; displaced, its outline is uneven and its faces carry hollows. Its separate `rock` material uses `displace: 2.5`; sinking also makes it smaller. This is the clearest change of the four.
+
+Scene brushes retain their model and colliders. Up to 32 bounded spatial ranges cull their shadow submissions per face and cascade; every range uses the light-selected LOD. Counts and timings are in `docs/performance.md`.
+
+Known limits: parallax retains full material depth on displaced faces. The owner accepted the existing wall appearance under AC2: slate stays at 0.4, walls get their depth from parallax, and the boulder demonstrates material-shaped outlines. Oak and tiles use parallax alone. Physics retains the base shapes and state dumps remain unchanged.
+
 ## Determinism
 
 `make look` renders every view twice, in separate processes, and compares the PNGs byte for byte.

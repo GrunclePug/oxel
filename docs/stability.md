@@ -348,6 +348,19 @@ The strafe faces the wall: every texel slides on screen as the wall does, and pa
 
 `crates/oxel-tool/tests/crawl.rs` holds the gallery's and the yard's turns to their targets with parallax on, and passes.
 
+## Displaced geometry (WP-0024)
+
+Slate stays at `displace: 0.4`; walls get their depth from parallax and the boulder demonstrates material-shaped outlines. No near-field silhouette cut is used. Spatial shadow ranges, conservative all-LOD bounds and opaque alpha-read skipping retain the existing geometry and shading.
+
+Restored-input lavapipe measurements (2026-11-12), slow and medium turns together at 384x216:
+
+| Scene | Crawl | Shimmer | Limits crawl / shimmer |
+|---|---:|---:|---:|
+| Gallery | 1.106% | 0.137% | 1.6% / 0.16% |
+| Meadow | 0.944% | 0.185% | 1.6% / 0.25% |
+
+Both scenes have zero crawling frames without a rebase on both turns. The existing regression `demo_scenes_turn_within_the_rotation_targets` passes with unchanged thresholds. Earlier higher-amplitude and outline-focused measurements are historical.
+
 ## Decisions
 
 Approved on 2026-11-07 and recorded in SPEC 8.3, 8.6 and 15:

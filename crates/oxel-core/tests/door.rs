@@ -54,6 +54,7 @@ fn room() -> InteriorSpace {
         min: DVec3::ZERO,
         max: DVec3::new(6.0, 3.0, 5.0),
         doorways: vec![Doorway {
+            door: None,
             center: DVec3::new(3.0, 0.0, 5.2),
             inward: DVec3::NEG_Z,
             half_width: 0.6,
@@ -87,8 +88,10 @@ impl Game for House {
     }
 
     fn new(sim: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
-        sim.spawn((front_door(),));
-        sim.spawn((room(),));
+        let (_, key) = sim.spawn((front_door(),));
+        let mut interior = room();
+        interior.doorways[0].door = Some(key);
+        sim.spawn((interior,));
         Ok(Self {
             walker: DVec3::new(3.0, 0.0, 8.0),
         })

@@ -42,6 +42,31 @@ pub fn draw_ui(state: &UiState<'_>, ui: &mut UiContext, list: &mut UiDrawList) {
     let (sw, sh) = (state.screen_size.0 as f32, state.screen_size.1 as f32);
     // A bar fits one line of text with a pixel of room above and below.
     let bar_h = (font.line_height + 2.0) * s;
+    if let Some(story_state) = state.world.query::<&crate::story::State>().iter().next() {
+        let story = crate::assets::story();
+        let mut lines = Vec::new();
+        if let Some(node) = story_state.dialogue.current(story) {
+            lines.push(node.speaker.clone());
+            lines.extend(node.lines.iter().cloned());
+            // J selects the third response while the conversation is open.
+            for (key, (_, choice)) in ["K", "L", "J"]
+                .into_iter()
+                .zip(story_state.dialogue.choices(story, &story_state.quests))
+            {
+                lines.push(format!("{key}: {}", choice.text));
+            }
+        }
+        lines.extend(story_state.quests.journal.iter().cloned());
+        for (i, line) in lines.iter().enumerate() {
+            ui.label(
+                list,
+                font,
+                [16.0 * s, sh - (lines.len() - i) as f32 * bar_h - 16.0 * s],
+                line,
+                [1.0; 4],
+            );
+        }
+    }
 
     // 1. HUD bars (top left), from the player's own components.
     let mut players = state.world.query::<(&Player, Option<&Health>)>();

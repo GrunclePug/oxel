@@ -77,6 +77,197 @@ fn walk_shots_match_goldens() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Exact streamed bodies with the gameplay palette, separate from the
+/// unchanged sampled-terrain fixtures.
+#[test]
+fn exact_water_shots_match_goldens() {
+    use oxel_core::Chunks;
+    use oxel_core::water::WaterBody;
+    use oxel_terrain::stream::{TerrainSource, required_around, water};
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let spots = Spots::find(island());
+    let assets = oxel_demo::assets::asset_set();
+    for (name, at) in [("sea", spots.beach), ("river", spots.valley)] {
+        let feet = DVec3::new(at[0], walk::ground(island(), at[0], at[1]), at[1]);
+        let coords = required_around(&[feet], 1);
+        let mut chunks = Chunks::new(Box::new(TerrainSource::new(island().clone()))).unwrap();
+        chunks.require(&coords).unwrap();
+        let resident = water(&chunks.view(), &coords);
+        let mut snap = walk::snapshot(&assets, island(), &walk::shots(&spots)[1]);
+        if name == "river" {
+            let river = resident
+                .bodies
+                .iter()
+                .find_map(|b| match b {
+                    WaterBody::River(r) => Some(r),
+                    _ => None,
+                })
+                .expect("valley river");
+            assert!(river.speed > 0.0);
+            let center = (river.from + river.to) * 0.5;
+            snap.camera = walk::look_at(center + DVec3::new(3.0, 3.0, 6.0), center);
+        }
+        snap.instances.clear();
+        snap.water = Some(Arc::new(oxel_demo::island::water_scene(resident)));
+        let mut r = renderer(&gpu, HEADLESS_VIEW, false);
+        r.render(&gpu, &snap, &snap, 1.0);
+        let first = r.capture(&gpu).unwrap();
+        if name == "sea" {
+            let exact_canvas = r.capture_canvas(&gpu).unwrap();
+            let (distances, _) = r.capture_debug(&gpu).unwrap();
+            let water = snap.water.take();
+            r.render(&gpu, &snap, &snap, 1.0);
+            let sampled = r.capture_canvas(&gpu).unwrap();
+            snap.water = Some(Arc::default());
+            r.render(&gpu, &snap, &snap, 1.0);
+            let dry = r.capture_canvas(&gpu).unwrap();
+            let distant_water: Vec<_> = distances
+                .iter()
+                .enumerate()
+                .filter(|(i, d)| {
+                    **d > 512.0 && sampled.rgba[i * 4..i * 4 + 3] != dry.rgba[i * 4..i * 4 + 3]
+                })
+                .map(|(i, _)| i)
+                .collect();
+            assert!(
+                distant_water.len() > 100,
+                "visible sampled sea beyond residency"
+            );
+            for i in distant_water {
+                assert_eq!(
+                    &exact_canvas.rgba[i * 4..i * 4 + 3],
+                    &sampled.rgba[i * 4..i * 4 + 3],
+                    "distant sea survives exact resident water"
+                );
+            }
+            snap.water = water;
+        }
+        check_golden(
+            &golden_dir().join(format!("exact-water-{name}.png")),
+            &first,
+            Tolerance::default(),
+        )
+        .unwrap();
+        if name == "sea" {
+            snap.water = Some(Arc::default());
+            r.render(&gpu, &snap, &snap, 1.0);
+            assert!(r.water_bodies().bodies.is_empty());
+            let cleared = r.capture(&gpu).unwrap();
+            snap.water = None;
+            r.render(&gpu, &snap, &snap, 1.0);
+            assert_ne!(
+                cleared,
+                r.capture(&gpu).unwrap(),
+                "explicit empty water suppresses sampled sea and apron"
+            );
+        }
+        if name == "river" {
+            let styled = snap.water.take().unwrap();
+            let mut default = (*styled).clone();
+            default.looks.clear();
+            snap.water = Some(Arc::new(default));
+            r.render(&gpu, &snap, &snap, 1.0);
+            assert_ne!(
+                first,
+                r.capture(&gpu).unwrap(),
+                "the demo river palette differs from the default"
+            );
+            snap.water = Some(styled);
+            snap.tick = oxel_core::Tick(120);
+            r.render(&gpu, &snap, &snap, 1.0);
+            let flowing = r.capture(&gpu).unwrap();
+            assert_ne!(first, flowing, "current advects the river");
+            check_golden(
+                &golden_dir().join("exact-water-river-flow.png"),
+                &flowing,
+                Tolerance::default(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+// A flat seabed isolates sampled sea from island land and river geometry.
+struct SeaField;
+impl oxel_render::TerrainField for SeaField {
+    fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+        ([-512.0; 2], [512.0; 2])
+    }
+    fn sea_level(&self) -> Option<f64> {
+        Some(0.0)
+    }
+    fn sample(&self, _: [f64; 2], _: f64, side: usize) -> oxel_render::TerrainSamples {
+        let mut weights = [0; oxel_render::TERRAIN_MATERIALS];
+        weights[0] = 255;
+        oxel_render::TerrainSamples {
+            side,
+            heights: vec![-30.0; side * side],
+            normals: vec![[0.0, 1.0, 0.0]; side * side],
+            weights: vec![weights; side * side],
+            water: vec![0.0; side * side],
+        }
+    }
+}
+
+#[test]
+fn chunk_corner_keeps_distant_sea_and_sampled_submersion() {
+    use oxel_core::glam::DVec2;
+    use oxel_core::water::{Area, Pool, Water, WaterBody, WaterScene};
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let mut terrain = walk::terrain(island(), 1000.0);
+    terrain.field = Arc::new(SeaField);
+    let assets = oxel_demo::assets::asset_set();
+    let mut r = Renderer::new(&gpu, config(false), &assets).unwrap();
+    r.set_terrain(&gpu, Some(terrain)).unwrap();
+    let mut snap = oxel_core::Snapshot::default();
+    snap.camera.pos = DVec3::new(63.9, 20.0, 63.9);
+    snap.camera.pitch = -0.12;
+    let resident = Arc::new(WaterScene {
+        water: Water {
+            bodies: vec![WaterBody::Pool(Pool {
+                surface: 0.0,
+                area: Area::Rect {
+                    min: DVec2::splat(-64.0),
+                    max: DVec2::splat(128.0),
+                },
+            })],
+        },
+        looks: vec![],
+    });
+    r.render(&gpu, &snap, &snap, 1.0);
+    let sampled = r.capture_canvas(&gpu).unwrap();
+    let (distance, _) = r.capture_debug(&gpu).unwrap();
+    snap.water = Some(resident.clone());
+    r.render(&gpu, &snap, &snap, 1.0);
+    let exact = r.capture_canvas(&gpu).unwrap();
+    let mut compared = 0;
+    for (i, d) in distance.iter().enumerate() {
+        if (200.0..300.0).contains(d) {
+            assert_eq!(
+                &sampled.rgba[i * 4..i * 4 + 4],
+                &exact.rgba[i * 4..i * 4 + 4],
+                "sea beyond resident columns at pixel {i}"
+            );
+            compared += 1;
+        }
+    }
+    assert!(compared > 100);
+    // A free camera outside exact columns still sees sampled underwater fog.
+    snap.camera.pos = DVec3::new(200.0, -2.0, 63.9);
+    snap.water = None;
+    r.render(&gpu, &snap, &snap, 1.0);
+    let submerged = r.capture_canvas(&gpu).unwrap();
+    snap.water = Some(resident);
+    r.render(&gpu, &snap, &snap, 1.0);
+    assert!(
+        submerged == r.capture_canvas(&gpu).unwrap(),
+        "non-empty bodies retain sampled underwater fog outside their columns"
+    );
+    snap.water = Some(Arc::default());
+    r.render(&gpu, &snap, &snap, 1.0);
+    assert_ne!(submerged, r.capture_canvas(&gpu).unwrap());
+}
+
 /// Terrain casts into the sun cascades relative to each cascade's centre,
 /// never the eye: a cascade drawn with the eye at one place and kept while
 /// the eye moves gives the same frame as one drawn fresh at the new place,

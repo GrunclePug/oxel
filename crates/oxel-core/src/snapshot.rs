@@ -365,6 +365,8 @@ impl Sky {
 /// Scene-wide lighting settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Environment {
+    /// Seeded conditions at the snapshot tick; interiors may attenuate them.
+    pub weather: crate::weather::WeatherConditions,
     /// Linear RGB ambient light.
     pub ambient: [f32; 3],
     /// Distance fog, if any.
@@ -378,6 +380,7 @@ impl From<&SceneData> for Environment {
     fn from(s: &SceneData) -> Self {
         Self {
             ambient: s.ambient,
+            weather: Default::default(),
             fog: s.fog.map(|f| Fog {
                 color: f.color,
                 start: f.start,
@@ -392,6 +395,7 @@ impl Default for Environment {
     fn default() -> Self {
         Self {
             ambient: [0.25, 0.25, 0.25],
+            weather: Default::default(),
             fog: None,
             sky: None,
         }
@@ -401,6 +405,9 @@ impl Default for Environment {
 /// Everything the renderer needs for one tick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    /// Exact resident water, shared until it changes. `None` uses the
+    /// renderer terrain fallback; `Some` with no bodies explicitly clears it.
+    pub water: Option<std::sync::Arc<crate::water::WaterScene>>,
     /// The tick this snapshot was taken after.
     pub tick: Tick,
     /// The camera.
@@ -427,6 +434,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// Empties the snapshot for reuse, keeping its allocations.
     pub fn clear(&mut self) {
+        self.water = None;
         self.tick = Tick(0);
         self.camera = CameraState::default();
         self.camera_cut = false;

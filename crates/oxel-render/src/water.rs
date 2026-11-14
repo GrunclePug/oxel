@@ -6,13 +6,112 @@ use oxel_core::water::{Area, Water, WaterBody};
 
 use crate::{Gpu, terrain::WaterVertex};
 
-// Matches WaterFrame in terrain.wgsl. Positions are relative to the eye;
+// Exact bodies replace sampled patches in the 64 m columns they occupy.
+// Keep distant sampled water, including between disconnected resident bodies.
+// `columns` comes from `column_rects`, computed once per frame.
+pub(crate) fn replaces_patch(
+    columns: &[(DVec2, DVec2)],
+    key: crate::terrain::NodeKey,
+    quadrant: u8,
+) -> bool {
+    let [x, z] = key.origin();
+    let half = key.size() / 2.0;
+    let start = DVec2::new(
+        x + f64::from(quadrant & 1) * half,
+        z + f64::from(quadrant >> 1) * half,
+    );
+    let end = start + half;
+    // A coarse quadrant may extend beyond the resident bodies. Suppress it
+    // only if every 64 m column it draws has exact replacement geometry.
+    let mut x = (start.x / 64.0).floor() * 64.0;
+    while x < end.x {
+        let mut z = (start.y / 64.0).floor() * 64.0;
+        while z < end.y {
+            if !columns
+                .iter()
+                .any(|(min, max)| x >= min.x && x < max.x && z >= min.y && z < max.y)
+            {
+                return false;
+            }
+            z += 64.0;
+        }
+        x += 64.0;
+    }
+    true
+}
+
+// Each body's bounds rounded out to 64 m columns, in body order.
+pub(crate) fn column_rects(water: &Water) -> Vec<(DVec2, DVec2)> {
+    water
+        .bodies
+        .iter()
+        .map(|body| {
+            let (min, max) = match body {
+                WaterBody::Pool(pool) => match &pool.area {
+                    Area::Rect { min, max } => (*min, *max),
+                    Area::Polygon(points) => points.iter().fold(
+                        (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)),
+                        |(min, max), p| (min.min(*p), max.max(*p)),
+                    ),
+                },
+                WaterBody::River(river) => {
+                    let a = DVec2::new(river.from.x, river.from.z);
+                    let b = DVec2::new(river.to.x, river.to.z);
+                    (a.min(b) - river.half_width, a.max(b) + river.half_width)
+                }
+            };
+            let min = (min / 64.0).floor() * 64.0;
+            let max = (max / 64.0).ceil() * 64.0;
+            (min, max)
+        })
+        .collect()
+}
+
+// Matches WaterFrame in terrain.wgsl and composite.wgsl. Positions are relative to the eye;
 // the eye restores world-aligned wave coordinates, time is simulation time.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct WaterFrame {
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(crate) struct WaterFrame {
     eye_time: [f32; 4],
     submerged: [f32; 4],
+    absorption: [f32; 4],
+    scatter: [f32; 4],
+}
+
+// Match Water::at: highest surface wins, and the first body wins ties.
+pub(crate) fn eye_look(
+    water: &Water,
+    looks: &[oxel_core::water::WaterLook],
+    eye: DVec3,
+) -> oxel_core::water::WaterLook {
+    let mut depth = 0.0;
+    let mut look = Default::default();
+    let p = DVec2::new(eye.x, eye.z);
+    for (i, body) in water.bodies.iter().enumerate() {
+        let surface = match body {
+            WaterBody::Pool(pool) if pool.area.contains(p) => pool.surface,
+            WaterBody::River(river) => {
+                let a = DVec2::new(river.from.x, river.from.z);
+                let b = DVec2::new(river.to.x, river.to.z);
+                let ab = b - a;
+                if ab.length_squared() <= 0.0 {
+                    continue;
+                }
+                let t = (p - a).dot(ab) / ab.length_squared();
+                if !(0.0..=1.0).contains(&t) || (p - (a + ab * t)).length() > river.half_width {
+                    continue;
+                }
+                river.from.y + (river.to.y - river.from.y) * t
+            }
+            _ => continue,
+        };
+        let d = surface - eye.y;
+        if d > depth {
+            depth = d;
+            look = looks.get(i).copied().unwrap_or_default();
+        }
+    }
+    look
 }
 
 pub(crate) struct WaterPass {
@@ -128,26 +227,60 @@ impl WaterPass {
         }
     }
 
-    pub fn write(&self, gpu: &Gpu, eye: DVec3, tick: f64, depth: f32) {
-        let data = WaterFrame {
-            eye_time: [
-                eye.x.rem_euclid(32.0) as f32,
-                eye.y as f32,
-                eye.z.rem_euclid(32.0) as f32,
-                (tick / 60.0) as f32,
-            ],
-            submerged: [depth, 0.0, 0.0, 0.0],
-        };
+    pub fn write(
+        &self,
+        gpu: &Gpu,
+        eye: DVec3,
+        tick: f64,
+        depth: f32,
+        look: oxel_core::water::WaterLook,
+    ) -> WaterFrame {
+        let data = frame(eye, tick, depth, look);
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
+        data
+    }
+}
+
+fn frame(eye: DVec3, tick: f64, depth: f32, look: oxel_core::water::WaterLook) -> WaterFrame {
+    WaterFrame {
+        eye_time: [
+            eye.x.rem_euclid(32.0) as f32,
+            eye.y as f32,
+            eye.z.rem_euclid(32.0) as f32,
+            (tick / 60.0) as f32,
+        ],
+        submerged: [depth, 0.0, 0.0, 0.0],
+        absorption: [
+            look.absorption[0],
+            look.absorption[1],
+            look.absorption[2],
+            0.0,
+        ],
+        // The default look keeps the original underwater radiance exactly;
+        // an authored scatter reaches the composite as written.
+        scatter: if look.scatter == oxel_core::water::WaterLook::default().scatter {
+            [0.004, 0.035, 0.055, 0.0]
+        } else {
+            [look.scatter[0], look.scatter[1], look.scatter[2], 0.0]
+        },
     }
 }
 
 /// Camera-relative triangles. Negative depth marks exact body vertices in
 /// vs_water; terrain vertices retain their local instance transform.
 pub(crate) fn mesh(water: &Water, eye: DVec3) -> Vec<WaterVertex> {
+    mesh_with_looks(water, &[], eye)
+}
+
+pub(crate) fn mesh_with_looks(
+    water: &Water,
+    looks: &[oxel_core::water::WaterLook],
+    eye: DVec3,
+) -> Vec<WaterVertex> {
     let mut out = Vec::new();
-    for body in &water.bodies {
+    for (index, body) in water.bodies.iter().enumerate() {
+        let look = looks.get(index).copied().unwrap_or_default();
         let (corners, flow) = match body {
             WaterBody::Pool(p) => {
                 let corners = match &p.area {
@@ -224,6 +357,9 @@ pub(crate) fn mesh(water: &Water, eye: DVec3) -> Vec<WaterVertex> {
                     pos: (corners[j] - eye).as_vec3().to_array(),
                     depth: -1.0,
                     flow,
+                    scatter: look.scatter,
+                    absorption: look.absorption,
+                    foam: [look.foam_depth, look.foam_strength],
                 });
             }
             indices.remove(i);
@@ -236,6 +372,104 @@ pub(crate) fn mesh(water: &Water, eye: DVec3) -> Vec<WaterVertex> {
 mod tests {
     use super::*;
     use oxel_core::water::{Pool, River};
+
+    #[test]
+    fn containing_look_matches_highest_surface_and_first_tie() {
+        use oxel_core::water::WaterLook;
+        let body = |surface| {
+            WaterBody::Pool(Pool {
+                surface,
+                area: Area::Rect {
+                    min: DVec2::splat(-10.0),
+                    max: DVec2::splat(10.0),
+                },
+            })
+        };
+        let a = WaterLook {
+            absorption: [0.1, 0.2, 0.3],
+            ..Default::default()
+        };
+        let b = WaterLook {
+            scatter: [0.3, 0.2, 0.1],
+            ..Default::default()
+        };
+        let mut water = Water {
+            bodies: vec![body(1.0), body(2.0)],
+        };
+        assert_eq!(eye_look(&water, &[a, b], DVec3::ZERO), b);
+        assert_eq!(eye_look(&water, &[a], DVec3::ZERO), WaterLook::default());
+        water.bodies[1] = body(1.0);
+        assert_eq!(eye_look(&water, &[a, b], DVec3::ZERO), a);
+        assert_eq!(
+            eye_look(&water, &[a, b], DVec3::splat(20.0)),
+            WaterLook::default()
+        );
+        water.bodies = vec![WaterBody::River(River {
+            from: DVec3::new(0.0, 3.0, 0.0),
+            to: DVec3::new(0.0, 1.0, 10.0),
+            half_width: 1.0,
+            speed: 1.0,
+        })];
+        assert_eq!(eye_look(&water, &[b], DVec3::new(0.0, 1.0, 5.0)), b);
+        assert_eq!(
+            eye_look(&water, &[b], DVec3::new(0.0, 2.5, 5.0)),
+            WaterLook::default()
+        );
+    }
+
+    #[test]
+    fn underwater_scatter_reaches_composite_as_authored() {
+        use oxel_core::water::WaterLook;
+        let brown = WaterLook {
+            absorption: [0.12, 0.3, 0.6],
+            scatter: [0.06, 0.025, 0.008],
+            ..Default::default()
+        };
+        let f = frame(DVec3::ZERO, 0.0, 1.0, brown);
+        assert_eq!(f.scatter, [0.06, 0.025, 0.008, 0.0]);
+        assert_eq!(f.absorption, [0.12, 0.3, 0.6, 0.0]);
+        // Pinned from before this change: the default look keeps its radiance.
+        let f = frame(DVec3::ZERO, 0.0, 1.0, WaterLook::default());
+        assert_eq!(f.scatter, [0.004, 0.035, 0.055, 0.0]);
+    }
+
+    #[test]
+    fn exact_water_only_replaces_occupied_columns() {
+        let water = Water {
+            bodies: vec![WaterBody::Pool(Pool {
+                surface: 0.0,
+                area: Area::Rect {
+                    min: DVec2::splat(-64.0),
+                    max: DVec2::ZERO,
+                },
+            })],
+        };
+        for (ix, iz, expected) in [
+            (-1, -1, true),
+            (-2, -1, true),
+            (0, 0, false),
+            (-3, -1, false),
+            (8, 8, false),
+        ] {
+            assert_eq!(
+                replaces_patch(
+                    &column_rects(&water),
+                    crate::terrain::NodeKey { level: 0, ix, iz },
+                    0
+                ),
+                expected
+            );
+        }
+        assert!(!replaces_patch(
+            &column_rects(&Water::new()),
+            crate::terrain::NodeKey {
+                level: 0,
+                ix: -1,
+                iz: -1
+            },
+            0
+        ));
+    }
 
     #[test]
     fn river_vertices_follow_slope_and_speed() {

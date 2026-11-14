@@ -28,6 +28,22 @@ use crate::library::{KINDS, validate_with};
 /// Returns every asset problem, one per line as `dir/file:line:column: message`,
 /// or a problem reading the directory.
 pub fn compile(dir: &str) -> Result<(), String> {
+    compile_story(dir, None)
+}
+
+/// Like [`compile`], but the story's item names come from the game's item
+/// table instead of `story-catalog.ron`, so the two can't drift: a quest or
+/// dialogue naming an item outside `items` fails the build. The catalog file
+/// then holds only NPC keys; listing items in it too is an error.
+///
+/// # Errors
+///
+/// As [`compile`].
+pub fn compile_with_items(dir: &str, items: &[&str]) -> Result<(), String> {
+    compile_story(dir, Some(items))
+}
+
+fn compile_story(dir: &str, items: Option<&[&str]>) -> Result<(), String> {
     let manifest =
         std::env::var("CARGO_MANIFEST_DIR").map_err(|e| format!("CARGO_MANIFEST_DIR: {e}"))?;
     let out = std::env::var("OUT_DIR").map_err(|e| format!("OUT_DIR: {e}"))?;
@@ -46,7 +62,26 @@ pub fn compile(dir: &str) -> Result<(), String> {
     for (_, path) in &files {
         println!("cargo::rerun-if-changed={}", path.display());
     }
-    let code = generate(&files).map_err(prefix)?;
+    let mut code = generate(&files).map_err(prefix)?;
+    if root.join("quest").exists() || root.join("dialogue").exists() {
+        let catalog_path = root.join("story-catalog.ron");
+        let text = std::fs::read_to_string(&catalog_path).map_err(|e| e.to_string())?;
+        let mut catalog: crate::story::Catalog =
+            ron::from_str(&text).map_err(|e| format!("{}:{e}", catalog_path.display()))?;
+        if let Some(items) = items {
+            if !catalog.items.is_empty() {
+                return Err(format!(
+                    "{}: items come from the game's item table; remove them here",
+                    catalog_path.display()
+                ));
+            }
+            catalog.items = items.iter().map(|i| (*i).to_owned()).collect();
+        }
+        let story = crate::story::Story::load(&root, &catalog)?;
+        let text = ron::to_string(&story).map_err(|e| e.to_string())?;
+        // Parsed once per process, on first use.
+        writeln!(code, "/// The validated story, parsed once on first use.\npub fn story() -> &'static oxel_asset::story::Story {{ static STORY: std::sync::LazyLock<oxel_asset::story::Story> = std::sync::LazyLock::new(|| ron::from_str({text:?}).expect(\"story validated at build time\")); &STORY }}").expect("write to string");
+    }
     let target = Path::new(&out).join("assets.rs");
     std::fs::write(&target, code).map_err(|e| format!("write {}: {e}", target.display()))
 }
@@ -170,6 +205,9 @@ fn collect(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
             .map_err(|e| format!("{name}: {e}"))?
             .is_dir();
         if ignored(&name) {
+            continue;
+        }
+        if name == "quest" || name == "dialogue" || name == "story-catalog.ron" {
             continue;
         }
         if is_dir && !KINDS.contains(&name.as_str()) {

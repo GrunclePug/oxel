@@ -261,6 +261,7 @@ fn add_lod_copies(set: &mut AssetSet, name: &str) -> anyhow::Result<Vec<Option<M
             center: asset.center,
             radius: asset.radius,
             colliders: Vec::new(),
+            base: None,
         });
     }
     Ok(out)

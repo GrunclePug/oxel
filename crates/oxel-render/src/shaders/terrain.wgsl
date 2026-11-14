@@ -30,7 +30,6 @@ const WATER_F0: f32 = 0.02;
 const WATER_ROUGHNESS: f32 = 0.08;
 const FOAM_ALBEDO: f32 = 0.75;
 const WATER_SHALLOW: vec3<f32> = vec3<f32>(0.06, 0.13, 0.11);
-const WATER_DEEP: vec3<f32> = vec3<f32>(0.004, 0.018, 0.028);
 
 // Matches `TerrainVertex` in terrain.rs.
 struct TerrainVertexIn {
@@ -406,6 +405,9 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     let mv = clamp(w2.z, -1.0, 1.0);
     albedo *= vec3<f32>(1.0 + 0.2 * mv, 1.0 + 0.14 * mv, 1.0 + 0.06 * mv);
 
+    albedo *= 1.0 - 0.35 * shade.sky.w;
+    albedo = mix(albedo, vec3<f32>(0.65, 0.72, 0.82), shade.ground.w * max(geo_n.y, 0.0) * 0.5);
+    roughness = mix(roughness, 0.12, shade.sky.w * 0.8);
     let light = terrain_light(p, n, geo_n, albedo, roughness, ao);
     var out: FragmentOut;
     out.lit = vec4<f32>(light.direct, 1.0);
@@ -421,6 +423,9 @@ struct WaterVertexIn {
     @location(0) pos: vec3<f32>,
     @location(1) depth: f32,
     @location(2) flow: vec2<f32>,
+    @location(3) scatter: vec3<f32>,
+    @location(4) absorption: vec3<f32>,
+    @location(5) foam: vec2<f32>,
 }
 
 struct WaterOut {
@@ -429,11 +434,16 @@ struct WaterOut {
     @location(1) depth: f32,
     @location(2) uv: vec2<f32>,
     @location(3) flow: vec2<f32>,
+    @location(4) @interpolate(flat) scatter: vec3<f32>,
+    @location(5) @interpolate(flat) absorption: vec3<f32>,
+    @location(6) @interpolate(flat) foam: vec2<f32>,
 }
 
 struct WaterFrame {
     eye_time: vec4<f32>,
     submerged: vec4<f32>,
+    absorption: vec4<f32>,
+    scatter: vec4<f32>,
 }
 @group(1) @binding(0) var<uniform> water_frame: WaterFrame;
 @group(1) @binding(1) var opaque_lit: texture_2d<f32>;
@@ -456,6 +466,9 @@ fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
     out.depth = v.depth;
     out.uv = select(v.pos.xz, v.pos.xz + water_frame.eye_time.xz, v.depth < 0.0);
     out.flow = v.flow;
+    out.scatter = v.scatter;
+    out.absorption = v.absorption;
+    out.foam = v.foam;
     return out;
 }
 
@@ -501,7 +514,7 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     // Reject an offset that would refract an object in front of the surface.
     let q = select(pix, shifted, textureLoad(opaque_dist, shifted, 0).r > surface_distance);
     var transmitted = textureLoad(opaque_lit, q, 0).rgb + textureLoad(opaque_ambient, q, 0).rgb;
-    let extinction = vec3<f32>(0.48, 0.095, 0.045);
+    let extinction = in.absorption;
     let transmit = exp(-extinction * depth);
     let bottom = normalize(in.rel_pos) * bottom_distance;
     let sun_projected = bottom.xz + frame.sun_dir.xz * max(in.rel_pos.y - bottom.y, 0.0) / max(frame.sun_dir.y, 0.05) + water_frame.eye_time.xz;
@@ -523,7 +536,7 @@ fn fs_water(in: WaterOut) -> FragmentOut {
         if under && f < 1.0 { sky = sky_radiance(refract(-v, n, 1.333)); }
         e_sky = sky_irradiance(n) / PI;
     }
-    let body = WATER_DEEP;
+    let body = in.scatter;
     var direct = sky * f;
     if under {
         // Past the critical angle the lower scene is reflected back into
@@ -533,14 +546,14 @@ fn fs_water(in: WaterOut) -> FragmentOut {
         let reflected_pixel = clamp(vec2<i32>((ndc * vec2<f32>(0.5, -0.5) + 0.5) * vec2<f32>(size)), vec2<i32>(0), size - 1);
         let lower_scene = textureLoad(opaque_lit, reflected_pixel, 0).rgb + textureLoad(opaque_ambient, reflected_pixel, 0).rgb;
         let reflected_distance = textureLoad(opaque_dist, reflected_pixel, 0).r;
-        let reflection = mix(lower_scene, WATER_DEEP * e_sky, 1.0 - exp(-0.1 * reflected_distance));
+        let reflection = mix(lower_scene, in.scatter * e_sky, 1.0 - exp(-0.1 * reflected_distance));
         direct = reflection * f;
         if f < 1.0 { direct += sky * (1.0 - f); }
     }
     if !under {
         direct += (transmitted * transmit + body * e_sky * (vec3<f32>(1.0) - transmit)) * (1.0 - f);
     }
-    let foam = (1.0 - smoothstep(0.03, 0.3, vertical_depth)) * mix(0.5, smoothstep(-0.5, 0.5, water_pattern(uv * 2.0 + time * 0.15)), detail);
+    let foam = (1.0 - smoothstep(0.03, max(in.foam.x, 0.03001), vertical_depth)) * mix(0.5, smoothstep(-0.5, 0.5, water_pattern(uv * 2.0 + time * 0.15)), detail);
     let sun_up = frame.sun_dir.w > 0.0 && frame.sun_dir.y > 0.0;
     var vis = 1.0;
     if sun_up && frame.sun_color.w > 0.0 {
@@ -553,7 +566,7 @@ fn fs_water(in: WaterOut) -> FragmentOut {
         if sun_up {
             foam_light += frame.sun_color.rgb * max(dot(up, frame.sun_dir.xyz), 0.0) * vis / PI;
         }
-        direct = mix(direct, FOAM_ALBEDO * foam_light, foam * 0.8);
+        direct = mix(direct, FOAM_ALBEDO * foam_light, foam * in.foam.y);
     }
     if sun_up {
         let ld = frame.sun_dir.xyz;

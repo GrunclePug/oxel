@@ -12,9 +12,11 @@ pub mod assets {
 pub mod carry;
 #[cfg(feature = "client")]
 mod foliage;
+mod hostiles;
 pub mod island;
 pub mod npc;
 pub mod outfit;
+mod ranged;
 pub mod village;
 #[cfg(feature = "client")]
 pub mod walk;
@@ -36,6 +38,8 @@ pub mod client {
     pub const BINDINGS: &[(Input, Act)] = &[
         (Input::Mouse(MouseButton::Left), Act::Swing),
         (Input::Key(KeyCode::KeyF), Act::Swing),
+        (Input::Key(KeyCode::KeyB), Act::Bow),
+        (Input::Key(KeyCode::KeyN), Act::Hostiles),
         (Input::Key(KeyCode::Digit1), Act::Chest),
         (Input::Key(KeyCode::Digit2), Act::Legs),
         (Input::Key(KeyCode::Digit3), Act::Feet),
@@ -57,6 +61,9 @@ pub mod client {
         (Input::Key(KeyCode::KeyH), Act::Hasten),
         (Input::Key(KeyCode::KeyE), Act::Use),
         (Input::Key(KeyCode::KeyG), Act::Visit),
+        (Input::Key(KeyCode::KeyJ), Act::Talk),
+        (Input::Key(KeyCode::KeyK), Act::ChooseFirst),
+        (Input::Key(KeyCode::KeyL), Act::ChooseSecond),
     ];
 
     /// The gallery's look: its lamps are given in the scene at a sixth of
@@ -155,6 +162,8 @@ pub mod sound {
 #[cfg(feature = "client")]
 pub mod ui;
 
+mod item_names;
+mod story;
 use std::sync::LazyLock;
 
 use anyhow::Context;
@@ -238,6 +247,13 @@ pub fn gait_anim(gait: Gait) -> AnimId {
 /// Player input actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Act {
+    /// Open the sample dialogue; while it is open, pick the third available
+    /// response, or close it when there is none.
+    Talk,
+    /// Select the first available dialogue response.
+    ChooseFirst,
+    /// Select the second available dialogue response.
+    ChooseSecond,
     /// Walk forward.
     Forward,
     /// Walk backward.
@@ -270,10 +286,17 @@ pub enum Act {
     Use,
     /// Go to the village, or from it back to the gallery.
     Visit,
+    /// Hold to draw the test bow, release to fire.
+    Bow,
+    /// Spawn the opt-in village combat encounter.
+    Hostiles,
 }
 
 impl Action for Act {
     const ALL: &'static [Self] = &[
+        Act::Talk,
+        Act::ChooseFirst,
+        Act::ChooseSecond,
         Act::Forward,
         Act::Back,
         Act::Left,
@@ -290,10 +313,15 @@ impl Action for Act {
         Act::Staff,
         Act::Use,
         Act::Visit,
+        Act::Bow,
+        Act::Hostiles,
     ];
 
     fn index(self) -> u32 {
         match self {
+            Act::Talk => 17,
+            Act::ChooseFirst => 18,
+            Act::ChooseSecond => 19,
             Act::Forward => 0,
             Act::Back => 1,
             Act::Left => 2,
@@ -310,6 +338,8 @@ impl Action for Act {
             Act::Swing => 13,
             Act::Use => 14,
             Act::Visit => 15,
+            Act::Bow => 16,
+            Act::Hostiles => 20,
         }
     }
 }
@@ -788,10 +818,13 @@ impl Game for Demo {
         registry
             .component_as::<Prop, PropSave>("Prop", prop_to_save, prop_from_save)
             .component::<Lamp>("Lamp")
+            .component::<story::State>("Story")
             .component::<Player>("Player");
         oxel_core::door::register(registry);
         oxel_core::interior::register(registry);
         npc::register(registry);
+        ranged::register(registry);
+        hostiles::register(registry);
     }
 
     fn new(sim: &mut Sim, chunks: &ChunkView<'_, Self::Chunk>) -> anyhow::Result<Self> {
@@ -943,6 +976,7 @@ impl Game for Demo {
         input: &InputFrame<Self::Action>,
     ) -> anyhow::Result<()> {
         self.sounds.clear();
+        story::tick(sim, self.player, input, &mut self.outfit.pack)?;
         if input.pressed(Act::Visit) {
             self.visit(sim, chunks)?;
         }
@@ -1010,13 +1044,34 @@ impl Game for Demo {
         if self.at_village() {
             self.village_environment(sim, chunks);
         }
-        self.step_swing(input, &after);
+        hostiles::place_capsules(sim, &mut self.physics);
+        self.step_swing(sim, input, &after);
+        if self.at_village()
+            && let Some(nav) = &self.navigation
+        {
+            hostiles::step(
+                sim,
+                &mut self.physics,
+                nav,
+                input,
+                self.player,
+                after.walker.body.feet,
+            )?;
+        }
+        ranged::step(sim, &mut self.physics, input, self.camera, self.player);
         self.step_sounds(&before, &after, sim.tick);
         Ok(())
     }
 
     fn extract(&self, sim: &Sim, out: &mut Snapshot) {
         npc::extract(sim, out);
+        hostiles::extract(sim, out);
+        let player = self.player(sim).expect("player exists during extraction");
+        let first_person = matches!(
+            player.walker.rig.body_view(player.walker.body.feet),
+            BodyView::ShadowOnly
+        );
+        ranged::extract(sim, out, first_person);
         let mut prop_query = sim.world.query::<(&EntityKey, &Prop)>();
         for (&key, prop) in prop_query.iter() {
             out.instances.push(Instance {
@@ -1170,8 +1225,11 @@ impl Game for Demo {
     }
 
     fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError> {
+        ranged::dump(sim, out)?;
+        hostiles::dump(sim, out)?;
         out.component::<Prop>(sim, "Prop")?;
         out.component::<Lamp>(sim, "Lamp")?;
+        out.component::<story::State>(sim, "Story")?;
         if let Some(clock) = &self.clock {
             out.resource("Clock", clock)?;
         }
@@ -1234,7 +1292,7 @@ impl Demo {
 
     /// Starts a swing on a press when none is under way, with its sound at
     /// her shoulder, and steps the one under way.
-    fn step_swing(&mut self, input: &InputFrame<Act>, player: &Player) {
+    fn step_swing(&mut self, sim: &mut Sim, input: &InputFrame<Act>, player: &Player) {
         let walker = &player.walker;
         let (feet, facing) = (walker.body.feet, walker.facing);
         if input.pressed(Act::Swing) && self.swing.is_none() {
@@ -1243,8 +1301,16 @@ impl Demo {
             self.sounds.push(SoundEvent::at(sound::SWING, shoulder));
         }
         if let Some(swing) = &mut self.swing {
-            // Nobody in the demo can be hit, so the blade only sweeps.
-            swing.step(&mut self.physics, self.player, feet, facing);
+            let mut damages = oxel_core::Damages::new();
+            for hit in swing.step(&mut self.physics, self.player, feet, facing) {
+                if sim
+                    .entity(hit.target)
+                    .is_some_and(|e| sim.world.satisfies::<&oxel_core::hostile::Hostile>(e))
+                {
+                    damages.push(hit.target, Some(self.player), 40);
+                }
+            }
+            damages.apply(sim);
             if swing.finished() {
                 self.swing = None;
             }
@@ -1455,6 +1521,32 @@ mod tests {
         assert_eq!(skinned.anim, anim(&runner));
     }
 
+    #[test]
+    fn the_bow_viewmodel_follows_camera_mode() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        runner.step(&frame(&[Act::Bow], [0, 0])).expect("draw");
+        runner.step(&frame(&[], [0, 0])).expect("release");
+        let has_bow = |r: &SimRunner<Demo>| {
+            r.curr()
+                .viewmodel
+                .iter()
+                .any(|i| i.model == assets::model::BOW)
+        };
+        assert!(has_bow(&runner));
+        let toggle = 1 << Act::Camera.index();
+        runner
+            .step(&InputFrame::new(toggle, toggle, [0, 0]))
+            .expect("third person");
+        assert!(runner.curr().viewmodel.is_empty());
+        walk(&mut runner, &[], [0, 0], 60);
+        assert!(runner.curr().viewmodel.is_empty());
+        runner
+            .step(&InputFrame::new(toggle, toggle, [0, 0]))
+            .expect("first person");
+        walk(&mut runner, &[], [0, 0], 60);
+        assert!(has_bow(&runner));
+    }
+
     /// The carried light sits before the eye in first person, with the arms
     /// and lantern in the viewmodel; in third person it moves with the body
     /// and the lantern is a world instance.
@@ -1572,6 +1664,60 @@ mod tests {
         let loaded = SimRunner::<Demo>::load(&saved).expect("load");
         let loaded_dump = loaded.dump().expect("dump");
         assert_eq!(straight_dump, loaded_dump);
+    }
+
+    #[test]
+    fn dialogue_cursor_and_quest_dump_resume_exactly() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        press(&mut runner, Act::Talk);
+        let saved = runner.save().expect("save mid dialogue");
+        let mut loaded = SimRunner::<Demo>::load(&saved).expect("restore cursor");
+        assert_eq!(runner.dump().unwrap(), loaded.dump().unwrap());
+        for r in [&mut runner, &mut loaded] {
+            press(r, Act::ChooseFirst);
+            let dump = r.dump().unwrap();
+            assert!(dump.contains("welcomed"));
+            assert!(dump.contains("Completed"));
+            press(r, Act::ChooseFirst);
+        }
+        assert_eq!(runner.dump().unwrap(), loaded.dump().unwrap());
+    }
+
+    /// The story dump after accepting the gift, recorded before the story
+    /// was parsed once and items went into the pack: neither changes it.
+    #[test]
+    fn accepting_the_gift_dumps_as_before_and_fills_the_pack() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        press(&mut runner, Act::Talk);
+        press(&mut runner, Act::ChooseFirst);
+        press(&mut runner, Act::ChooseFirst);
+        let dump = runner.dump().unwrap();
+        assert!(dump.contains(r#""Story": (quests: (quests: {"welcome": (stage: "gift", counts: [1], status: Completed)}, flags: {"welcomed": true}, items: {"token": 1}, journal: ["Collect the welcome token."], combat: []), dialogue: (dialogue: None, node: None)),"#), "{dump}");
+        assert_eq!(runner.game.outfit().pack.count(outfit::TOKEN), 1);
+    }
+
+    /// L refuses the gift and fails the quest; a save taken after it loads
+    /// and replays to identical dumps.
+    #[test]
+    fn refusing_fails_the_quest_and_resumes_exactly() {
+        let mut runner = SimRunner::<Demo>::new(0).expect("start");
+        press(&mut runner, Act::Talk);
+        press(&mut runner, Act::ChooseSecond);
+        let dump = runner.dump().unwrap();
+        assert!(
+            dump.contains(r#"{"welcome": (stage: "gift", counts: [0], status: Failed)}"#),
+            "{dump}"
+        );
+        let saved = runner.save().expect("save");
+        let mut loaded = SimRunner::<Demo>::load(&saved).expect("load");
+        for r in [&mut runner, &mut loaded] {
+            press(r, Act::Talk);
+            // Only Leave is left: K takes it, and nothing is given.
+            press(r, Act::ChooseFirst);
+            assert_eq!(r.game.outfit().pack.count(outfit::TOKEN), 0);
+        }
+        assert_eq!(runner.dump().unwrap(), loaded.dump().unwrap());
+        assert!(runner.dump().unwrap().contains("Failed"));
     }
 
     #[test]

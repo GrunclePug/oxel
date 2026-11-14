@@ -20,8 +20,11 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    /// Adds full-detail modular building geometry with the same transform
-    /// used for its render instances and composite collision shapes.
+    /// Adds a modular building's walkable geometry by each part's collision
+    /// choice, with the transform its render instances use: a `None` part
+    /// adds nothing, a `Box` part its box, and a `Model` part its full model
+    /// at its base shape ([`oxel_asset::ModelAsset::base_mesh`]), never the
+    /// displaced render levels.
     ///
     /// # Panics
     /// If the blueprint was resolved against a different model table, or
@@ -32,13 +35,36 @@ impl Geometry {
         assets: &oxel_asset::AssetSet,
         pose: oxel_asset::building::BuildingPose,
     ) {
-        for instance in &building.instances {
+        for (instance, collision) in building.instances.iter().zip(&building.collision) {
             let (pos, rot) = pose.instance(instance);
-            if let Some(mesh) = assets.models[instance.model.0 as usize]
-                .lods
-                .first()
-                .and_then(|lod| lod.mesh.as_ref())
-            {
+            match collision {
+                oxel_asset::building::Collision::None => continue,
+                oxel_asset::building::Collision::Box(bounds) => {
+                    let p: [DVec3; 8] = std::array::from_fn(|i| {
+                        pos + rot
+                            * DVec3::new(
+                                bounds[i & 1][0],
+                                bounds[(i >> 1) & 1][1],
+                                bounds[(i >> 2) & 1][2],
+                            )
+                    });
+                    for [a, b, c, d] in [
+                        [0, 4, 6, 2],
+                        [1, 3, 7, 5],
+                        [0, 1, 5, 4],
+                        [2, 6, 7, 3],
+                        [0, 2, 3, 1],
+                        [4, 5, 7, 6],
+                    ] {
+                        self.add_triangle(p[a], p[b], p[c], Area::WALK);
+                        self.add_triangle(p[a], p[c], p[d], Area::WALK);
+                    }
+                    continue;
+                }
+                oxel_asset::building::Collision::Model => {}
+            }
+            // The base shape, as collision has it: displacement is render only.
+            if let Some(mesh) = assets.models[instance.model.0 as usize].base_mesh() {
                 for tri in mesh.indices.as_chunks::<3>().0 {
                     let p = tri.map(|i| {
                         pos + rot * DVec3::from_array(mesh.vertices[i as usize].pos.map(f64::from))
