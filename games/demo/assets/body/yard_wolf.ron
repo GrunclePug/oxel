@@ -1,0 +1,6 @@
+Body(
+    rig: Quadruped,
+    mesh: "yard_wolf.glb",
+    materials: {"coat": "yard_wolf_coat", "belly": "yard_wolf_belly", "dark": "yard_wolf_dark", "eye": "yard_wolf_eye"},
+    lod: [(below_px: 90, mesh: 1), (below_px: 40, mesh: 2), (below_px: 1, cull: true)],
+)
