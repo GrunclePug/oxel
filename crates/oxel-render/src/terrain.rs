@@ -364,8 +364,11 @@ pub(crate) struct PatchMesh {
     pub min_h: f32,
     pub max_h: f32,
     pub water: Vec<WaterVertex>,
+    /// Water quads grouped by quadrant, so a parent draws only the
+    /// quadrants its children leave to it, like the ground.
     pub water_indices: Vec<u32>,
-    pub water_ranges: [std::ops::Range<u32>; 4],
+    /// Where each quadrant's water indices start; the last is their total.
+    pub water_quadrants: [u32; 5],
 }
 
 fn snorm(v: f32) -> i16 {
@@ -521,49 +524,48 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
 
     let mut water = Vec::new();
     let mut water_indices = Vec::new();
-    let water_ranges = std::array::from_fn(|q| {
-        let start = u32::try_from(water_indices.len()).expect("patch indices fit u32");
-        let x = (q & 1) * (QUADS / 2);
-        let z = (q >> 1) * (QUADS / 2);
-        for j in z..z + QUADS / 2 {
-            for i in x..x + QUADS / 2 {
-                let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
-                let levels = corners.map(|(ci, cj)| fine.water[cj * SIDE + ci]);
-                let wet: Vec<f32> = levels.iter().copied().filter(|l| !l.is_nan()).collect();
-                if wet.is_empty() {
-                    continue;
-                }
-                let mean = wet.iter().sum::<f32>() / wet.len() as f32;
-                let base = u32::try_from(water.len()).expect("a patch's water fits in u32");
-                for ((ci, cj), level) in corners.into_iter().zip(levels) {
-                    let level = if level.is_nan() { mean } else { level };
-                    water.push(WaterVertex {
-                        pos: [(ci as f64 * s) as f32, level, (cj as f64 * s) as f32],
-                        depth: (level - fine.heights[cj * SIDE + ci]).max(0.0),
-                        flow: [0.0; 2],
-                        scatter: oxel_core::water::WaterLook::default().scatter,
-                        absorption: oxel_core::water::WaterLook::default().absorption,
-                        foam: [
-                            oxel_core::water::WaterLook::default().foam_depth,
-                            oxel_core::water::WaterLook::default().foam_strength,
-                        ],
-                    });
-                    max_h = max_h.max(level);
-                }
-                // Corners a, b, c, d = (i,j), (i+1,j), (i+1,j+1), (i,j+1):
-                // the (0,0)-(1,1) diagonal, wound counter-clockwise from above.
-                water_indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+    let mut water_quadrants = [0u32; 5];
+    let h = QUADS / 2;
+    for (q, start) in water_quadrants.iter_mut().take(4).enumerate() {
+        *start = u32::try_from(water_indices.len()).expect("a patch's water fits in u32");
+        let (i0, j0) = ((q & 1) * h, (q >> 1) * h);
+        for (j, i) in (j0..j0 + h).flat_map(|j| (i0..i0 + h).map(move |i| (j, i))) {
+            let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+            let levels = corners.map(|(ci, cj)| fine.water[cj * SIDE + ci]);
+            let wet: Vec<f32> = levels.iter().copied().filter(|l| !l.is_nan()).collect();
+            if wet.is_empty() {
+                continue;
             }
+            let mean = wet.iter().sum::<f32>() / wet.len() as f32;
+            let base = u32::try_from(water.len()).expect("a patch's water fits in u32");
+            for ((ci, cj), level) in corners.into_iter().zip(levels) {
+                let level = if level.is_nan() { mean } else { level };
+                water.push(WaterVertex {
+                    pos: [(ci as f64 * s) as f32, level, (cj as f64 * s) as f32],
+                    depth: (level - fine.heights[cj * SIDE + ci]).max(0.0),
+                    flow: [0.0; 2],
+                    scatter: oxel_core::water::WaterLook::default().scatter,
+                    absorption: oxel_core::water::WaterLook::default().absorption,
+                    foam: [
+                        oxel_core::water::WaterLook::default().foam_depth,
+                        oxel_core::water::WaterLook::default().foam_strength,
+                    ],
+                });
+                max_h = max_h.max(level);
+            }
+            // Corners a, b, c, d = (i,j), (i+1,j), (i+1,j+1), (i,j+1):
+            // the (0,0)-(1,1) diagonal, wound counter-clockwise from above.
+            water_indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
         }
-        start..u32::try_from(water_indices.len()).expect("patch indices fit u32")
-    });
+    }
+    water_quadrants[4] = u32::try_from(water_indices.len()).expect("a patch's water fits in u32");
     PatchMesh {
         vertices,
         min_h,
         max_h,
         water,
         water_indices,
-        water_ranges,
+        water_quadrants,
     }
 }
 
@@ -599,12 +601,19 @@ pub(crate) fn patch_indices() -> Vec<u32> {
 
 /// The index ranges drawing the quadrants in `mask`, adjacent ones joined.
 pub(crate) fn quadrant_ranges(mask: u8) -> Vec<std::ops::Range<u32>> {
+    let starts: [u32; 5] = std::array::from_fn(|q| q as u32 * QUADRANT_INDICES);
+    split_ranges(mask, &starts)
+}
+
+/// The index ranges of the quadrants in `mask`, where quadrant `q` spans
+/// `starts[q]..starts[q + 1]`; adjacent ones joined, empty ones skipped.
+pub(crate) fn split_ranges(mask: u8, starts: &[u32; 5]) -> Vec<std::ops::Range<u32>> {
     let mut out: Vec<std::ops::Range<u32>> = Vec::new();
-    for q in 0..4u32 {
-        if mask & (1 << q) == 0 {
+    for q in 0..4 {
+        if mask & (1 << q) == 0 || starts[q] == starts[q + 1] {
             continue;
         }
-        let r = q * QUADRANT_INDICES..(q + 1) * QUADRANT_INDICES;
+        let r = starts[q]..starts[q + 1];
         match out.last_mut() {
             Some(last) if last.end == r.start => last.end = r.end,
             _ => out.push(r),
@@ -652,15 +661,17 @@ fn apron(inner: ([f64; 2], [f64; 2]), level: f64) -> (Vec<WaterVertex>, Vec<u32>
 
 /// A patch on the GPU.
 pub(crate) struct GpuPatch {
-    pub water_ranges: [std::ops::Range<u32>; 4],
     pub vertices: wgpu::Buffer,
     /// Unmorphed positions retained for compact sun-caster batches.
     shadow_positions: Vec<[f32; 3]>,
-    /// Water vertices, indices and index count, if any sample is wet.
-    pub water: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    /// Water vertices, indices and each quadrant's first index (the last
+    /// entry the total), if any sample is wet.
+    pub water: Option<(wgpu::Buffer, wgpu::Buffer, [u32; 5])>,
     /// Bounding sphere, world.
     pub center: DVec3,
     pub radius: f64,
+    /// Half the height the patch spans, skirts and water included.
+    pub half_height: f64,
     /// The frame it was last used in.
     last_used: u64,
 }
@@ -695,11 +706,20 @@ impl Drop for PanicReport {
 /// so a burst of completions spreads over several frames.
 const UPLOADS_PER_FRAME: usize = 8;
 
-/// Worker pool for constructing terrain patch meshes asynchronously off the
-/// render thread.
+/// Requests shared by terrain mesh and foliage placement jobs.
+enum Work {
+    Patch(NodeKey),
+    Foliage((i32, i32)),
+}
+
+type FoliageResult = ((i32, i32), Result<Option<Vec<crate::foliage::Plant>>, ()>);
+
+/// Worker pool for terrain patch meshes and foliage columns.
 struct TerrainWorkers {
-    req_tx: Option<mpsc::Sender<NodeKey>>,
+    req_tx: Option<mpsc::Sender<Work>>,
     res_rx: mpsc::Receiver<(NodeKey, Built)>,
+    foliage_rx: mpsc::Receiver<FoliageResult>,
+    foliage_wanted: Arc<Mutex<BTreeSet<(i32, i32)>>>,
     /// The patches the render thread still wants. A worker skips a request
     /// not in it, so requests the view has moved past cost no build.
     wanted: Arc<Mutex<BTreeSet<NodeKey>>>,
@@ -708,8 +728,10 @@ struct TerrainWorkers {
 
 impl TerrainWorkers {
     fn new(field: Arc<dyn TerrainField>) -> Self {
-        let (req_tx, req_rx) = mpsc::channel::<NodeKey>();
+        let (req_tx, req_rx) = mpsc::channel::<Work>();
         let (res_tx, res_rx) = mpsc::channel();
+        let (foliage_tx, foliage_rx) = mpsc::channel();
+        let foliage_wanted = Arc::new(Mutex::new(BTreeSet::new()));
         let req_rx = Arc::new(Mutex::new(req_rx));
         let wanted = Arc::new(Mutex::new(BTreeSet::new()));
         let count = std::thread::available_parallelism()
@@ -721,6 +743,8 @@ impl TerrainWorkers {
             let req_rx = Arc::clone(&req_rx);
             let wanted = Arc::clone(&wanted);
             let res_tx = res_tx.clone();
+            let foliage_tx = foliage_tx.clone();
+            let foliage_wanted = Arc::clone(&foliage_wanted);
             threads.push(std::thread::spawn(move || {
                 loop {
                     let key = {
@@ -728,6 +752,24 @@ impl TerrainWorkers {
                         match rx.recv() {
                             Ok(k) => k,
                             Err(_) => break,
+                        }
+                    };
+                    let key = match key {
+                        Work::Patch(key) => key,
+                        Work::Foliage(key) => {
+                            let live = foliage_wanted.lock().is_ok_and(|w| w.contains(&key));
+                            let plants = if live {
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    Some(field.foliage(key.0, key.1))
+                                }))
+                                .map_err(|_| ())
+                            } else {
+                                Ok(None)
+                            };
+                            if foliage_tx.send((key, plants)).is_err() {
+                                break;
+                            }
+                            continue;
                         }
                     };
                     let live = wanted.lock().is_ok_and(|w| w.contains(&key));
@@ -753,6 +795,8 @@ impl TerrainWorkers {
         Self {
             req_tx: Some(req_tx),
             res_rx,
+            foliage_rx,
+            foliage_wanted,
             wanted,
             threads,
         }
@@ -778,6 +822,9 @@ impl Drop for TerrainWorkers {
         // Nothing is wanted any more: the queued requests are skipped rather
         // than built, so the render thread waits for at most one patch per worker.
         self.set_wanted(BTreeSet::new());
+        if let Ok(mut w) = self.foliage_wanted.lock() {
+            w.clear();
+        }
         drop(self.req_tx.take());
         for h in self.threads.drain(..) {
             let _ = h.join();
@@ -803,6 +850,7 @@ pub(crate) struct TerrainState {
     frame: u64,
     workers: TerrainWorkers,
     in_flight: BTreeSet<NodeKey>,
+    foliage_in_flight: BTreeSet<(i32, i32)>,
     sync_mode: bool,
 }
 
@@ -822,6 +870,63 @@ pub(crate) struct TerrainFrame {
 pub(crate) const CAST_LEVELS: [u8; crate::sun::CASCADES] = [0, 1, 2, 3];
 
 impl TerrainState {
+    /// Requests missing columns without doing placement work on this thread.
+    /// Deterministic headless frames wait for all wanted columns.
+    pub fn update_foliage(&mut self, eye: DVec3) {
+        let wanted = self.foliage.wanted(eye);
+        *self
+            .workers
+            .foliage_wanted
+            .lock()
+            .expect("foliage wanted lock") = wanted.clone();
+        // Drain old completions before requesting: a skipped column from a
+        // previous view must be requested again when returning to that view.
+        while let Ok((key, result)) = self.workers.foliage_rx.try_recv() {
+            self.foliage_in_flight.remove(&key);
+            if wanted.contains(&key)
+                && let Some(plants) = result.expect("foliage worker panicked")
+            {
+                self.foliage.columns.insert(key, plants);
+            }
+        }
+        for &key in &wanted {
+            if !self.foliage.columns.contains_key(&key) && self.foliage_in_flight.insert(key) {
+                self.workers
+                    .req_tx
+                    .as_ref()
+                    .expect("terrain worker sender")
+                    .send(Work::Foliage(key))
+                    .expect("terrain workers remain alive");
+            }
+        }
+        if self.sync_mode {
+            while wanted
+                .iter()
+                .any(|key| !self.foliage.columns.contains_key(key))
+            {
+                let (key, result) = self
+                    .workers
+                    .foliage_rx
+                    .recv()
+                    .expect("terrain workers remain alive");
+                self.foliage_in_flight.remove(&key);
+                if wanted.contains(&key) {
+                    if let Some(plants) = result.expect("foliage worker panicked") {
+                        self.foliage.columns.insert(key, plants);
+                    } else {
+                        self.foliage_in_flight.insert(key);
+                        self.workers
+                            .req_tx
+                            .as_ref()
+                            .expect("terrain worker sender")
+                            .send(Work::Foliage(key))
+                            .expect("terrain workers remain alive");
+                    }
+                }
+            }
+        }
+    }
+
     /// Packs the same patch triangles relative to each cascade centre. The
     /// f32 addition matches the former vertex shader, preserving positions.
     /// Indices are a reusable prefix; each cascade supplies its base vertex.
@@ -963,6 +1068,7 @@ impl TerrainState {
             frame: 0,
             workers,
             in_flight: BTreeSet::new(),
+            foliage_in_flight: BTreeSet::new(),
             sync_mode,
         };
         // Roots are always pre-built and pinned so resident ancestors always exist.
@@ -1001,18 +1107,18 @@ impl TerrainState {
                     bytemuck::cast_slice(&mesh.water_indices),
                     wgpu::BufferUsages::INDEX,
                 ),
-                u32::try_from(mesh.water_indices.len()).expect("a patch's water fits in u32"),
+                mesh.water_quadrants,
             )
         });
         self.patches.insert(
             key,
             GpuPatch {
-                water_ranges: mesh.water_ranges,
                 vertices,
                 shadow_positions: mesh.vertices.iter().map(|v| v.pos).collect(),
                 water,
                 center: DVec3::new(x0 + half, mid, z0 + half),
                 radius: (2.0 * half * half + dy * dy).sqrt(),
+                half_height: dy,
                 last_used: self.frame,
             },
         );
@@ -1063,7 +1169,7 @@ impl TerrainState {
             && self.in_flight.insert(key)
             && let Some(tx) = &self.workers.req_tx
         {
-            let _ = tx.send(key);
+            let _ = tx.send(Work::Patch(key));
         }
     }
 
@@ -1232,12 +1338,21 @@ impl TerrainState {
             }
         }
 
+        // Each drawn quadrant culled too: a coarse patch is a kilometre or
+        // more across, and its quadrants behind the eye are only vertex work.
+        // A patch whose quadrants are all culled stays listed, drawing nothing.
         let view: Vec<(NodeKey, u8)> = selected
             .iter()
             .copied()
             .filter(|(k, _)| {
                 let p = &self.patches[k];
                 sphere_visible(&planes, (p.center - eye).as_vec3().extend(p.radius as f32))
+            })
+            .map(|(k, mask)| {
+                (
+                    k,
+                    mask & visible_quadrants(&planes, &self.patches[&k], k, eye),
+                )
             })
             .collect();
 
@@ -1342,6 +1457,24 @@ impl TerrainState {
 pub(crate) fn frustum_planes(clip: Mat4) -> [Vec4; 4] {
     let r = |i: usize| clip.row(i);
     [r(3) + r(0), r(3) - r(0), r(3) + r(1), r(3) - r(1)]
+}
+
+/// The quadrants of `key`'s patch whose bounding spheres can be inside the
+/// frustum, as a mask: bit `q` for quadrant `q` (x half `q & 1`, z half `q >> 1`).
+fn visible_quadrants(planes: &[Vec4; 4], patch: &GpuPatch, key: NodeKey, eye: DVec3) -> u8 {
+    let quarter = key.size() / 4.0;
+    let radius = (2.0 * quarter * quarter + patch.half_height * patch.half_height).sqrt();
+    let [x0, z0] = key.origin();
+    let mut mask = 0;
+    for q in 0..4u8 {
+        let x = x0 + f64::from(1 + 2 * (q & 1)) * quarter;
+        let z = z0 + f64::from(1 + 2 * (q >> 1)) * quarter;
+        let center = DVec3::new(x, patch.center.y, z) - eye;
+        if sphere_visible(planes, center.as_vec3().extend(radius as f32)) {
+            mask |= 1 << q;
+        }
+    }
+    mask
 }
 
 /// Whether a sphere (xyz centre, w radius) can be inside the frustum.
@@ -1691,6 +1824,53 @@ mod tests {
         assert_eq!(m.water_indices.len(), m.water.len() / 4 * 6);
     }
 
+    /// Each quadrant's water range holds only that quadrant's quads, so a
+    /// parent drawing the quadrants in its mask draws no sea under a child.
+    #[test]
+    fn water_is_grouped_by_quadrant() {
+        let m = build_patch(
+            &Hills,
+            NodeKey {
+                level: 0,
+                ix: -40,
+                iz: 3,
+            },
+        );
+        let w = m.water_quadrants;
+        assert_eq!(w[0], 0);
+        assert_eq!(w[4] as usize, m.water_indices.len());
+        let half = (QUADS / 2) as f32
+            * NodeKey {
+                level: 0,
+                ix: 0,
+                iz: 0,
+            }
+            .spacing() as f32;
+        let mut wet_quadrants = 0;
+        for q in 0..4 {
+            assert!(w[q] <= w[q + 1] && w[q].is_multiple_of(6));
+            wet_quadrants += usize::from(w[q] < w[q + 1]);
+            for &i in &m.water_indices[w[q] as usize..w[q + 1] as usize] {
+                let [x, _, z] = m.water[i as usize].pos;
+                let (qx, qz) = (usize::from(x > half), usize::from(z > half));
+                let on_x = x == half && qx != q & 1;
+                let on_z = z == half && qz != q >> 1;
+                assert!(
+                    (qx == q & 1 || on_x) && (qz == q >> 1 || on_z),
+                    "quadrant {q} holds water at ({x}, {z})"
+                );
+            }
+        }
+        assert!(wet_quadrants > 1, "pick a patch wet in several quadrants");
+        assert_eq!(split_ranges(0b1111, &w), vec![0..w[4]]);
+        let skipped = split_ranges(0b0110, &w);
+        assert!(skipped.iter().all(|r| r.start >= w[1] && r.end <= w[3]));
+        assert_eq!(split_ranges(0, &w), vec![]);
+        assert_eq!(split_ranges(0b0001, &[0, 0, 6, 6, 6]), vec![]);
+        assert_eq!(split_ranges(0b0101, &[0, 6, 6, 12, 12]), vec![0..12]);
+        assert_eq!(split_ranges(0b1001, &[0, 6, 6, 12, 18]), vec![0..6, 12..18]);
+    }
+
     #[test]
     fn macro_variation_fades_out_at_coarse_spacing() {
         let fine = macro_variation(123.0, 456.0, 1.0);
@@ -1795,13 +1975,23 @@ mod tests {
             iz: 0,
         };
         // Not wanted: skipped without a build.
-        workers.req_tx.as_ref().unwrap().send(key).unwrap();
+        workers
+            .req_tx
+            .as_ref()
+            .unwrap()
+            .send(Work::Patch(key))
+            .unwrap();
         let (k, built) = workers.res_rx.recv().unwrap();
         assert_eq!(k, key);
         assert!(matches!(built, Built::Stale));
         // Wanted: built.
         workers.add_wanted([key]);
-        workers.req_tx.as_ref().unwrap().send(key).unwrap();
+        workers
+            .req_tx
+            .as_ref()
+            .unwrap()
+            .send(Work::Patch(key))
+            .unwrap();
         let (k, built) = workers.res_rx.recv().unwrap();
         assert_eq!(k, key);
         let Built::Mesh(mesh) = built else {
@@ -1831,7 +2021,12 @@ mod tests {
             iz: 0,
         };
         workers.add_wanted([key]);
-        workers.req_tx.as_ref().unwrap().send(key).unwrap();
+        workers
+            .req_tx
+            .as_ref()
+            .unwrap()
+            .send(Work::Patch(key))
+            .unwrap();
         let (k, built) = workers.res_rx.recv().unwrap();
         assert_eq!(k, key);
         assert!(matches!(built, Built::Panicked));
@@ -1885,6 +2080,44 @@ mod tests {
         };
         let state = TerrainState::new(&gpu.device, terrain, [0.0; TERRAIN_MATERIALS], sync);
         (gpu, state)
+    }
+
+    #[test]
+    fn foliage_columns_are_built_only_on_workers_and_reused_at_crossings() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Checked {
+            render_thread: std::thread::ThreadId,
+            calls: AtomicUsize,
+        }
+        impl TerrainField for Checked {
+            fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+                Hills.bounds()
+            }
+            fn sea_level(&self) -> Option<f64> {
+                None
+            }
+            fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+                Hills.sample(origin, spacing, side)
+            }
+            fn foliage(&self, _: i32, _: i32) -> Vec<crate::foliage::Plant> {
+                assert_ne!(std::thread::current().id(), self.render_thread);
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                Vec::new()
+            }
+        }
+        let field = Arc::new(Checked {
+            render_thread: std::thread::current().id(),
+            calls: AtomicUsize::new(0),
+        });
+        let (_gpu, mut state) = terrain_state(field.clone(), true);
+        state.update_foliage(DVec3::ZERO);
+        assert_eq!(field.calls.load(Ordering::Relaxed), 225);
+        state.update_foliage(DVec3::new(63.99, 0.0, 0.0));
+        assert_eq!(field.calls.load(Ordering::Relaxed), 225);
+        state.update_foliage(DVec3::new(64.0, 0.0, 0.0));
+        assert_eq!(field.calls.load(Ordering::Relaxed), 240);
+        assert_eq!(state.foliage.columns.len(), 225);
+        assert!(state.foliage_in_flight.is_empty());
     }
 
     /// Criterion 1: an asynchronous frame never waits for a patch build.
