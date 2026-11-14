@@ -291,7 +291,7 @@ target/release/oxel look --displaced --times --sheets docs/look --out target/loo
 
 ![Floor line before and after displacement](look/displaced-floor.png)
 
-**floor**, grazing along the wall's foot. Tiles keep their base geometry (`displace: 0`); parallax supplies their relief. The wall's foot is pinned at the contact plane, so no gap opens underneath. The same pinning closes inside corners and a lintel against the wall beside it.
+**floor**, grazing along the wall's foot. This comparison chamber deliberately rebuilds the floor from its height map with 3 cm displacement, bypassing the demo tiles' `displace: 0`. Demo floors keep their base geometry and use parallax for relief. The wall's foot is pinned at the contact plane, so no gap opens underneath. The same pinning closes inside corners and a lintel against the wall beside it.
 
 ![Boulder before and after displacement](look/displaced-boulder.png)
 

@@ -21,7 +21,8 @@ use crate::mesh::{
     NO_TEXTURE, Surface, surface_bits,
 };
 use crate::model::{
-    Collider, LodMesh, ModelError, bounding_sphere, build_base, build_model, colliders, signed_area,
+    Collider, LodMesh, ModelError, bounding_sphere, build_base, build_model_with_displacement,
+    colliders, signed_area,
 };
 use crate::pbr::{MATERIAL_DENSITY, MAX_DEPTH, MaterialMaps};
 use crate::rng::Rng;
@@ -1696,8 +1697,14 @@ fn build_one(
     model: &Model,
     surfaces: &BTreeMap<String, Surface>,
 ) -> Option<ModelAsset> {
-    let built = build_model(model, surfaces)
-        .and_then(|lods| Ok((lods, colliders(model)?, build_base(model, surfaces)?)));
+    let built = build_model_with_displacement(model, surfaces).and_then(|(lods, displaced)| {
+        let base = if displaced {
+            build_base(model, surfaces)?
+        } else {
+            None
+        };
+        Ok((lods, colliders(model)?, base))
+    });
     match built {
         Ok((lods, colliders, base)) => {
             let (center, radius) = lods[0]
@@ -2485,6 +2492,10 @@ mod tests {
             let built = AssetSet::build_with(&src, &bins).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(built.maps[0].depth, 0.03);
             assert_eq!(depth(&built).map(|d| (d * 1e4).round() / 1e4), want, "{k}");
+            let model: Model = ron::from_str(r#"(parts: [(name: "wall", shape: Box(size: (1.0, 1.0, 1.0)), material: {"*": "rock"})])"#).expect("model");
+            let surfaces = BTreeMap::from([("rock".into(), built.materials[0].surface.clone())]);
+            let (_, displaced) = build_model_with_displacement(&model, &surfaces).expect("builds");
+            assert_eq!(displaced, want.is_some(), "displace {k}");
         }
         // Binary files live only beside bodies and materials.
         let bins: [(&str, &[u8]); 1] = [("texture/rock.png", &good)];

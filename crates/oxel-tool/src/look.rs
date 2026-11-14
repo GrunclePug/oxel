@@ -318,6 +318,8 @@ fn chamber_with(
     let heights: Vec<_> = (0..2)
         .map(|m| match displaced {
             Some(true) if m == 0 && slate.is_some() => slate.clone().flatten(),
+            // Comparison chamber exception: show floor geometry at full map
+            // depth even though demo tiles disable geometric displacement.
             Some(true) => assets
                 .maps
                 .get(usize::try_from(first_layer + m).expect("u32 fits"))

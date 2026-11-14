@@ -1554,8 +1554,8 @@ impl Renderer {
                 shadow_slot = index as f32;
                 let mut sig = Signature::default();
                 sig.add(light.key.0);
-                // Not the radius: stored distances don't depend on it, and a
-                // flickering radius mustn't redraw shadows every tick.
+                // Stored distances don't depend on radius. Radius changes
+                // redraw faces only when their retained caster ranges change.
                 for c in pos.to_array() {
                     sig.add(c.to_bits());
                 }
