@@ -1084,14 +1084,7 @@ The build checks the glTF: three `body` meshes of about 12,000, 6,000 and 3,000 
 
 Generated quadrupeds use `creatures/<name>.py` recipes calling `tools/creatures/generate.py`. `make creatures` builds the mesh, skin, rig, materials and three detail levels without third-party sources, exporting `assets/body/<name>.glb` and `SOURCES-<name>.txt` beside the RON body. Outputs are committed; builds need no Blender. Any CC0 material maps use the source records of 9.3.
 
-`Body.rig` defaults to `Humanoid`. `Quadruped` selects body mesh
-budgets of 6,000 / 3,000 / 1,500 triangles, with the existing 25% tolerance;
-other parts cannot gain detail. Human budgets and height checks are unchanged.
-`BodyData.height` remains the full-detail body's Y extent. A quadruped also
-reports shoulder height (the highest front upper-leg joint above the lowest
-foot joint in rest pose), required to be 0.6–1.0 m, and body length (the full
-body mesh's Z extent, including head and tail), required to be 0.8–2.5 m.
-All bones must fit the full-detail body bounds grown by 5 cm.
+`Body.rig` defaults to `Humanoid`. `Quadruped` selects body mesh budgets of 6,000 / 3,000 / 1,500 triangles, with the existing 25% tolerance; other parts cannot gain detail. Human budgets and height checks are unchanged. `BodyData.height` remains the full-detail body's Y extent. A quadruped also reports shoulder height (the highest front upper-leg joint above the lowest foot joint in rest pose), required to be 0.6–1.0 m, and body length (the full body mesh's Z extent, including head and tail), required to be 0.8–2.5 m. All bones must fit the full-detail body bounds grown by 5 cm.
 
 The stable required quadruped hierarchy is:
 
@@ -1099,15 +1092,9 @@ The stable required quadruped hierarchy is:
 * `spine_01` → `spine_02` → `spine_03` descends from `pelvis`.
 * `neck` → `head` → `jaw` descends from `spine_03`.
 * `tail_01` → `tail_02` → `tail_03` descends from `pelvis`.
-* Each leg has `upperleg_SUFFIX` → `lowerleg_SUFFIX` → `foot_SUFFIX` →
-  `toe_SUFFIX`, for front left `fl`, front right `fr`, hind left `hl` and hind right `hr`. Front legs descend from
-  `spine_03`, hind legs from `pelvis`.
+* Each leg has `upperleg_SUFFIX` → `lowerleg_SUFFIX` → `foot_SUFFIX` → `toe_SUFFIX`, for front left `fl`, front right `fr`, hind left `hl` and hind right `hr`. Front legs descend from `spine_03`, hind legs from `pelvis`.
 
-Rest-space checks require shoulders above feet (+Y up), toes towards -Z,
-left leg joints strictly on -X and right leg joints strictly on +X (no centreline joints), the head forward of the neck and the
-front spine forward of the pelvis, and the tail behind the pelvis.
-Additional bones are allowed within the same tree and mesh-fit bounds.
-Missing bones and wrong parents fail with the body's file name.
+Rest-space checks require shoulders above feet (+Y up), toes towards -Z, left leg joints strictly on -X and right leg joints strictly on +X (no centreline joints), the head forward of the neck and the front spine forward of the pelvis, and the tail behind the pelvis. Additional bones are allowed within the same tree and mesh-fit bounds. Missing bones and wrong parents fail with the body's file name.
 
 Keyframe times are integer ticks. Procedural motion (sway, flicker, bob) is ordinary Rust in the game, driven by tick and seed.
 
