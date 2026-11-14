@@ -31,9 +31,13 @@ fn noisy(name: &str, tint: [u8; 3], metallic: u8) -> MaterialMaps {
 }
 
 fn scene() -> (AssetSet, Vec<MaterialMaps>, Snapshot) {
+    scene_at(0)
+}
+
+fn scene_at(first_layer: u32) -> (AssetSet, Vec<MaterialMaps>, Snapshot) {
     let pbr = |layer| Surface {
         flags: FLAG_PBR,
-        ..Surface::textured(layer, MATERIAL_DENSITY)
+        ..Surface::textured(layer + first_layer, MATERIAL_DENSITY)
     };
     let meshes = vec![
         MeshData::cuboid_surfaced([12.0, 0.2, 12.0], pbr(0)),
@@ -91,6 +95,27 @@ fn scene() -> (AssetSet, Vec<MaterialMaps>, Snapshot) {
         materials,
         snapshot,
     )
+}
+
+#[test]
+fn maps_above_layer_64_draw_their_texture() {
+    let gpu = lavapipe();
+    let draw = |first| {
+        let (mut assets, maps, snapshot) = scene_at(first);
+        assets.maps = (0..first)
+            .map(|_| MaterialMaps::flat("unused", [255, 0, 255], 255, 0))
+            .chain(maps)
+            .collect();
+        let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
+        renderer.render(&gpu, &snapshot, &snapshot, 1.0);
+        renderer.capture_canvas(&gpu).unwrap()
+    };
+    let low = draw(0);
+    let high = draw(65);
+    assert!(colours(&low) > 1000);
+    assert_eq!(low, high, "high layers must sample the same detailed maps");
+    high.write_png(std::path::Path::new("../../target/map-layers.png"))
+        .unwrap();
 }
 
 fn lavapipe() -> Gpu {

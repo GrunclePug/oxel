@@ -243,6 +243,24 @@ pub fn chamber(set: Set, demo: &Path, materials: &Path) -> anyhow::Result<(Asset
     chamber_with(set, demo, materials, None)
 }
 
+// Material IDs follow sorted material names, independently of shared map layers.
+fn material_displacement(
+    sources: &[(&str, &str)],
+    assets: &AssetSet,
+    name: &str,
+) -> Option<Option<std::sync::Arc<Displacement>>> {
+    let mut names: Vec<_> = sources
+        .iter()
+        .filter_map(|(path, _)| path.strip_prefix("material/")?.strip_suffix(".ron"))
+        .collect();
+    names.sort_unstable();
+    names
+        .iter()
+        .position(|n| *n == name)
+        .and_then(|i| assets.materials.get(i))
+        .map(|m| m.surface.displacement.clone())
+}
+
 /// The chamber, or with `displaced` the displaced sheets' chamber: a stone
 /// pillar and the demo's boulder are added, and the boxes are built as model
 /// boxes are, displaced by the stone and floor height maps when `displaced`
@@ -303,21 +321,12 @@ fn chamber_with(
     });
     // Stone and floor (map sets 0 and 1) carry their height maps; the stone
     // is displaced as the demo's slate material says (its `displace`).
-    let slate = assets
-        .maps
-        .iter()
-        .position(|m| m.name.trim_start_matches("material/") == "slate")
-        .and_then(|i| u32::try_from(i).ok())
-        .and_then(|layer| {
-            assets
-                .materials
-                .iter()
-                .find(|m| m.surface.flags & FLAG_PBR != 0 && m.surface.layer == layer)
-        })
-        .map(|m| m.surface.displacement.clone());
+    let slate = material_displacement(&text, &assets, "slate");
     let heights: Vec<_> = (0..2)
         .map(|m| match displaced {
             Some(true) if m == 0 && slate.is_some() => slate.clone().flatten(),
+            // Comparison chamber exception: show floor geometry at full map
+            // depth even though demo tiles disable geometric displacement.
             Some(true) => assets
                 .maps
                 .get(usize::try_from(first_layer + m).expect("u32 fits"))
@@ -879,14 +888,21 @@ fn demo_maps(demo: &Path) -> anyhow::Result<Vec<MaterialMaps>> {
         .map(|(n, b)| (n.as_str(), b.as_slice()))
         .collect();
     let set = AssetSet::build_with(&text, &bins).context("build the demo's materials")?;
+    // Each material's own layer, not a map set's name: materials with
+    // byte-identical maps share one set, named after the first of them.
+    // Materials are ordered by name.
+    let mut names: Vec<&str> = MATERIALS.iter().map(|(material, _)| *material).collect();
+    names.sort_unstable();
     MATERIALS
         .iter()
         .map(|(material, _)| {
-            set.maps
+            names
                 .iter()
-                .find(|m| m.name.trim_start_matches("material/") == *material)
+                .position(|n| n == material)
+                .and_then(|i| set.materials.get(i))
+                .and_then(|m| set.maps.get(usize::try_from(m.surface.layer).ok()?))
                 .cloned()
-                .with_context(|| format!("no map set {material}"))
+                .with_context(|| format!("no map set for material {material}"))
         })
         .collect()
 }
@@ -1445,4 +1461,51 @@ pub fn run_displaced(args: &LookArgs) -> anyhow::Result<()> {
     std::fs::write(args.out.join("report.txt"), &report)?;
     print!("{report}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_slate_maps_keep_authored_displacement() {
+        let sources = [
+            (
+                "material/slate.ron",
+                include_str!("../../../games/demo/assets/material/slate.ron"),
+            ),
+            (
+                "material/rock.ron",
+                include_str!("../../../games/demo/assets/material/rock.ron"),
+            ),
+        ];
+        let binaries: &[(&str, &[u8])] = &[
+            (
+                "material/stone.base.png",
+                include_bytes!("../../../games/demo/assets/material/stone.base.png"),
+            ),
+            (
+                "material/stone.surface.png",
+                include_bytes!("../../../games/demo/assets/material/stone.surface.png"),
+            ),
+            (
+                "material/stone.height.png",
+                include_bytes!("../../../games/demo/assets/material/stone.height.png"),
+            ),
+        ];
+        let assets = AssetSet::build_with(&sources, binaries).expect("demo materials validate");
+        assert_eq!(assets.maps.len(), 1);
+        let slate = material_displacement(&sources, &assets, "slate")
+            .flatten()
+            .expect("slate has displacement");
+        assert!((slate.depth - 0.016).abs() < 0.000001);
+    }
+
+    #[test]
+    fn demo_maps_follow_each_material_to_its_set() {
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+        let maps = demo_maps(&demo).expect("the demo's map sets");
+        let names: Vec<&str> = maps.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["slate", "tiles", "oak", "iron"]);
+    }
 }

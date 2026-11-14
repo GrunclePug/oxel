@@ -119,6 +119,14 @@ pub fn build_model(
     model: &Model,
     surfaces: &BTreeMap<String, Surface>,
 ) -> Result<Vec<LodMesh>, ModelError> {
+    build_model_with_displacement(model, surfaces).map(|(levels, _)| levels)
+}
+
+/// Builds levels and preserves whether level zero needs separate base geometry.
+pub(crate) fn build_model_with_displacement(
+    model: &Model,
+    surfaces: &BTreeMap<String, Surface>,
+) -> Result<(Vec<LodMesh>, bool), ModelError> {
     let (full, displaced) = build_level(model, surfaces, 1.0, 1.0, &[])?;
     let mut levels = vec![LodMesh {
         below_px: f32::INFINITY,
@@ -133,7 +141,7 @@ pub fn build_model(
                 mesh: Some(build_level(model, surfaces, sides, sides, &[])?.0),
             });
         }
-        return Ok(levels);
+        return Ok((levels, displaced));
     }
     // Declared levels: (below px, sides, dropped parts, culled), the full
     // level first. A displaced model's level that spans one of the
@@ -172,7 +180,7 @@ pub fn build_model(
         };
         levels.push(LodMesh { below_px, mesh });
     }
-    Ok(levels)
+    Ok((levels, displaced))
 }
 
 /// The full-detail level of `model` with no face displaced: the base shape
@@ -1789,6 +1797,12 @@ mod tests {
         assert_eq!(base, full(wall, &flat));
         assert_ne!(base, full(wall, &with_stone()));
         assert_eq!(build_base(&parse(wall), &flat).expect("builds"), None);
+        for (surfaces, expected) in [(&with_stone(), true), (&flat, false)] {
+            let (levels, displaced) =
+                build_model_with_displacement(&parse(wall), surfaces).expect("builds");
+            assert_eq!(displaced, expected);
+            assert_eq!(levels, build_model(&parse(wall), surfaces).expect("builds"));
+        }
     }
 
     #[test]

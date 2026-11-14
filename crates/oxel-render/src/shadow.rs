@@ -220,6 +220,19 @@ impl Caster {
         self.parts.iter().any(|p| p.touches(face))
     }
 
+    /// Mesh, pose and retained index ranges drawn into this face.
+    fn face_signature(&self, face: usize) -> u64 {
+        let mut sig = Signature::default();
+        sig.add(self.signature);
+        for part in &self.parts {
+            if part.index_count > 0 && part.touches(face) {
+                sig.add(u64::from(part.first_index));
+                sig.add(u64::from(part.index_count));
+            }
+        }
+        sig.value()
+    }
+
     /// The index ranges face `face` draws: the parts reaching into it, with
     /// neighbouring ranges joined.
     pub fn ranges(&self, face: usize) -> Vec<std::ops::Range<u32>> {
@@ -859,12 +872,12 @@ impl ShadowMaps {
                 let mut sig = Signature::default();
                 sig.add(light.signature);
                 for c in &casters {
-                    sig.add(c.signature);
+                    sig.add(c.face_signature(f));
                 }
                 // Marks where the skinned casters start.
                 sig.add(u64::MAX);
                 for c in &skinned {
-                    sig.add(c.signature);
+                    sig.add(c.face_signature(f));
                 }
                 if self.signatures[layer] == Some(sig.value()) {
                     continue;
@@ -1115,6 +1128,29 @@ impl Signature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn radius_expansion_changes_retained_face_signature() {
+        for axes in [None, Some([Vec3::X, Vec3::Y, Vec3::Z])] {
+            let mut full = Caster::whole(0, (0, 3, 0), Vec3::X * 3.0, 1.0, 42);
+            full.parts[0].axes = axes;
+            full.parts[1] = Part {
+                sphere: (Vec3::X * 8.0).extend(1.0),
+                axes,
+                first_index: 3,
+                index_count: 3,
+                solid: false,
+            };
+            let mut small = full;
+            small.keep_within(5.0);
+            let mut large = full;
+            large.keep_within(10.0);
+            assert!(small.touches(0) && large.touches(0));
+            assert_eq!(small.ranges(0), vec![0..3]);
+            assert_eq!(large.ranges(0), vec![0..6]);
+            assert_ne!(small.face_signature(0), large.face_signature(0));
+        }
+    }
 
     fn keys(slots: &[Option<EntityKey>; MAX_SHADOWS]) -> Vec<u64> {
         let mut k: Vec<u64> = slots.iter().flatten().map(|k| k.0).collect();
