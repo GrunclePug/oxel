@@ -7,7 +7,7 @@ status: done
 depends_on: []
 builder: code
 reviewer: review
-owns: [tools/bodies/**, games/demo/assets/body/**, games/demo/bodies/**, Makefile, SPEC.md, README.md, docs/**]
+owns: [tools/bodies/**, games/demo/assets/body/**, games/demo/assets/material/woman_*.ron, games/demo/bodies/**, Makefile, SPEC.md, README.md, docs/**]
 delegate: none
 mode: single
 skills: []
