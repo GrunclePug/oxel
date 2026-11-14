@@ -385,6 +385,18 @@ impl NavMesh {
         end: DVec3,
         filter: &Filter,
     ) -> Corridor {
+        self.find_path_with_links(start_ref, start, end_ref, end, filter, &[])
+    }
+
+    fn find_path_with_links(
+        &self,
+        start_ref: PolyRef,
+        start: DVec3,
+        end_ref: PolyRef,
+        end: DVec3,
+        filter: &Filter,
+        allowed: &[usize],
+    ) -> Corridor {
         const H_SCALE: f64 = 0.999;
         let mut nodes = vec![Node {
             r: start_ref,
@@ -417,7 +429,7 @@ impl NavMesh {
             };
             let cur_cost = filter.cost(cp.area);
             let (cur_pos, cur_g) = (nodes[ni].pos, nodes[ni].g);
-            self.steps(cur, &mut steps);
+            self.steps_with_links(cur, &mut steps, allowed);
             for &(to, via) in &steps {
                 let Some((_, tp)) = self.poly(to) else {
                     continue;
@@ -548,10 +560,22 @@ impl NavMesh {
     /// Nearest polygons to `start` and `end` (within 2 m in plan and the
     /// character's height), the corridor between them and its waypoints.
     pub fn path(&self, start: DVec3, end: DVec3, filter: &Filter) -> Option<Path> {
+        self.path_with_links(start, end, filter, &[])
+    }
+
+    /// Discovery query treating the listed link indices as enabled locally.
+    /// Does not change shared passability; waypoints retain link IDs.
+    pub fn path_with_links(
+        &self,
+        start: DVec3,
+        end: DVec3,
+        filter: &Filter,
+        allowed: &[usize],
+    ) -> Option<Path> {
         let ext = DVec3::new(2.0, self.height, 2.0);
         let (sr, sp) = self.nearest(start, ext, filter)?;
         let (er, ep) = self.nearest(end, ext, filter)?;
-        let corridor = self.find_path(sr, sp, er, ep, filter);
+        let corridor = self.find_path_with_links(sr, sp, er, ep, filter, allowed);
         let waypoints = self.straight_path(&corridor, sp, ep);
         Some(Path {
             corridor,

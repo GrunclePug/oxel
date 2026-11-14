@@ -266,6 +266,15 @@ impl NavMesh {
 
     /// The steps from polygon `r` to its neighbours.
     pub(crate) fn steps(&self, r: PolyRef, out: &mut Vec<(PolyRef, Via)>) {
+        self.steps_with_links(r, out, &[]);
+    }
+
+    pub(crate) fn steps_with_links(
+        &self,
+        r: PolyRef,
+        out: &mut Vec<(PolyRef, Via)>,
+        allowed: &[usize],
+    ) {
         out.clear();
         let Some((tile, p)) = self.poly(r) else {
             return;
@@ -300,7 +309,7 @@ impl NavMesh {
         }
         if let Some(steps) = self.link_steps.get(&r) {
             for &(link, to, from_pos, to_pos) in steps {
-                if !self.enabled[link] {
+                if !self.enabled[link] && !allowed.contains(&link) {
                     continue;
                 }
                 out.push((

@@ -84,6 +84,365 @@ pub struct Context<'a> {
     pub doors: &'a [Door],
 }
 
+/// A stable door identity and its mesh link index, supplied by the game.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyedDoor {
+    /// Saved entity identity.
+    pub key: oxel_core::EntityKey,
+    /// Index returned by `NavMesh::add_link`.
+    pub link: usize,
+    /// Current simulation state.
+    pub door: Door,
+}
+
+/// Advances a resident with permission to operate doors.
+/// Returns the footstep flag and an optional door to toggle. Apply actions
+/// in resident key order before stepping the next resident, refreshing snapshots.
+/// Actions avoid borrowing the world's doors while stepping its walker.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit game state and dependencies"
+)]
+pub fn step_with_doors(
+    npc: &mut Npc,
+    walker: &mut Walker,
+    anim: &mut AnimState,
+    schedule: &Schedule,
+    rng: &mut Rng,
+    physics: &mut Physics,
+    nav: &NavMesh,
+    context: &Context<'_>,
+    tuning: &Tuning,
+    doors: &[KeyedDoor],
+    anchor: impl Fn(&Activity) -> Option<DVec3>,
+    clips: impl Fn(Gait) -> AnimId,
+) -> (bool, Option<oxel_core::EntityKey>) {
+    use oxel_core::{DoorState, npc::DoorProgress};
+    let feet = walker.body.feet;
+    // An empty approach route is a saved invalidation marker. Retain the
+    // pending operation if discovery fails, and preserve its elapsed wait.
+    let pending = if npc.slot == schedule.at(context.hour) {
+        npc.door_progress.clone()
+    } else {
+        None
+    };
+    if npc.slot != schedule.at(context.hour) {
+        npc.door_progress = None;
+    }
+    if npc.door_progress.is_none()
+        && !npc.door_keys.is_empty()
+        && npc.slot == schedule.at(context.hour)
+        && let Some(goal) = npc.destination
+        && nav
+            .path(feet, goal, &Filter::walking())
+            .is_some_and(|p| !p.corridor.complete)
+    {
+        let allowed: Vec<_> = doors
+            .iter()
+            .filter(|d| npc.door_keys.contains(&d.key))
+            .map(|d| d.link)
+            .collect();
+        if let Some(path) = nav.path_with_links(feet, goal, &Filter::walking(), &allowed)
+            && path.corridor.complete
+        {
+            let door = path.corridor.vias.iter().find_map(|via| {
+                let crate::mesh::Via::Link { link, from, .. } = via else {
+                    return None;
+                };
+                doors
+                    .iter()
+                    .filter(|d| {
+                        d.link == *link && !d.door.passable() && npc.door_keys.contains(&d.key)
+                    })
+                    .min_by_key(|d| d.key)
+                    .map(|d| (d, *from))
+            });
+            if let Some((d, entry)) = door {
+                let side = if (entry - d.door.doorway()).dot(d.door.across()) < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                // A full-width radius conservatively encloses the entire swing,
+                // including swings beyond a quarter turn and either sign.
+                let distance = d.door.leaf.x
+                    + d.door.leaf.z / 2.0
+                    + walker.body.capsule.radius
+                    + tuning.clearance
+                    + tuning.arrival_radius;
+                for attempt in 0..8 {
+                    let approach = d.door.doorway()
+                        + d.door.across() * side * distance * (1.0 + f64::from(attempt) * 0.5);
+                    if let Some(p) = nav.path(feet, approach, &Filter::walking())
+                        && p.corridor.complete
+                    {
+                        // Corners on the approach can cut through the swing even
+                        // when the destination itself is clear. Validate every
+                        // segment, trying a farther stand-off when necessary.
+                        let mut previous = feet;
+                        let safe = p.waypoints.iter().all(|w| {
+                            if flat(w.pos - previous).length() <= tuning.arrival_radius {
+                                return true;
+                            }
+                            // A follower departs anywhere in the arrival disk.
+                            // Inflate nominal segments by that disk's radius.
+                            let margin = Tuning {
+                                clearance: tuning.clearance + tuning.arrival_radius,
+                                ..*tuning
+                            };
+                            let safe =
+                                door_segment(d.door, walker.body.capsule, &margin, previous, w.pos);
+                            previous = w.pos;
+                            safe
+                        });
+                        if !safe
+                            || p.waypoints
+                                .last()
+                                .is_none_or(|w| flat(w.pos - d.door.hinge.pos).length() < distance)
+                        {
+                            continue;
+                        }
+                        npc.path = p.waypoints.iter().map(|p| p.pos).collect();
+                        npc.waypoint = 0;
+                        npc.door_progress = Some(DoorProgress {
+                            key: d.key,
+                            approach: p.waypoints.last().map_or(approach, |w| w.pos),
+                            side,
+                            opened: false,
+                            crossing: false,
+                            recovering: flat(feet - d.door.hinge.pos).length()
+                                < distance - tuning.arrival_radius,
+                        });
+                        break;
+                    }
+                }
+                if npc.door_progress.is_none() {
+                    npc.door_progress = Some(DoorProgress {
+                        key: d.key,
+                        approach: feet,
+                        side,
+                        opened: false,
+                        crossing: false,
+                        recovering: true,
+                    });
+                    npc.path.clear();
+                }
+            }
+        }
+    }
+    if npc.door_progress.is_none() {
+        npc.door_progress = pending;
+    }
+    let mut action = None;
+    let mut hold = false;
+    if let Some(mut progress) = npc.door_progress.clone() {
+        if let Some(d) = doors.iter().find(|d| d.key == progress.key) {
+            let distance =
+                d.door.leaf.x + d.door.leaf.z / 2.0 + walker.body.capsule.radius + tuning.clearance;
+            if progress.recovering {
+                if flat(feet - d.door.hinge.pos).length() >= distance + 2.0 * tuning.arrival_radius
+                {
+                    if npc.path.is_empty() {
+                        waiting(npc, tuning);
+                    }
+                    progress.recovering = false;
+                    progress.approach = d.door.doorway()
+                        + d.door.across() * progress.side * (distance + tuning.arrival_radius);
+                    npc.door_progress = Some(progress);
+                    npc.path.clear();
+                    npc.avoidance.clear();
+                    // Resume the same operation from recovered actual feet.
+                    return (false, None);
+                }
+                let radial = flat(feet - d.door.hinge.pos).normalize_or_zero();
+                let along = DVec3::new(d.door.across().z, 0.0, -d.door.across().x);
+                let retreat = [radial, d.door.across() * progress.side, -along, along]
+                    .into_iter()
+                    .map(|direction| feet + direction * (distance + tuning.arrival_radius))
+                    .find(|to| {
+                        door_segment(d.door, walker.body.capsule, tuning, feet, *to)
+                            && local_clear_from(
+                                nav,
+                                physics,
+                                walker.body.capsule,
+                                feet,
+                                *to,
+                                context.doors,
+                                walker.body.capsule.radius,
+                            )
+                    });
+                npc.path = retreat.into_iter().collect();
+                npc.waypoint = 0;
+                npc.avoidance.clear();
+                progress.approach = retreat.unwrap_or(feet);
+            }
+            if !progress.recovering && !progress.crossing && npc.path.is_empty() {
+                // Route invalidation never implies arrival, even if another
+                // actor has enabled the link in the meantime.
+                for attempt in 0..8 {
+                    let approach = if attempt == 0 {
+                        progress.approach
+                    } else {
+                        d.door.doorway()
+                            + d.door.across()
+                                * progress.side
+                                * (distance + tuning.arrival_radius)
+                                * (1.0 + f64::from(attempt) * 0.5)
+                    };
+                    if let Some(path) = nav.path(feet, approach, &Filter::walking())
+                        && path.corridor.complete
+                    {
+                        let margin = Tuning {
+                            clearance: tuning.clearance + tuning.arrival_radius,
+                            ..*tuning
+                        };
+                        let mut previous = feet;
+                        let safe = path.waypoints.iter().all(|w| {
+                            if flat(w.pos - previous).length() <= tuning.arrival_radius {
+                                return true;
+                            }
+                            let safe =
+                                door_segment(d.door, walker.body.capsule, &margin, previous, w.pos);
+                            previous = w.pos;
+                            safe
+                        });
+                        if safe
+                            && path.waypoints.last().is_some_and(|w| {
+                                flat(w.pos - d.door.hinge.pos).length()
+                                    >= distance + tuning.arrival_radius
+                            })
+                        {
+                            progress.approach =
+                                path.waypoints.last().expect("validated endpoint").pos;
+                            npc.path = path.waypoints.iter().map(|w| w.pos).collect();
+                            npc.waypoint = 0;
+                            break;
+                        }
+                    }
+                }
+                hold = npc.path.is_empty();
+            }
+            npc.door_progress = Some(progress.clone());
+            let far_side =
+                (feet - d.door.doorway()).dot(d.door.across()) * progress.side < -distance;
+            if progress.crossing && far_side {
+                if progress.opened && npc.close_doors {
+                    hold = true;
+                    let occupied = context.blockers.iter().any(|b| {
+                        flat(b.feet - d.door.hinge.pos).length()
+                            < d.door.leaf.x + b.capsule.radius + tuning.clearance
+                    });
+                    if d.door.state == DoorState::Open && !occupied {
+                        action = Some(d.key);
+                    }
+                    if d.door.state == DoorState::Closed {
+                        npc.door_progress = None;
+                        npc.path.clear();
+                        hold = false;
+                    }
+                } else {
+                    npc.door_progress = None;
+                    npc.path.clear();
+                }
+            } else if progress.crossing && !d.door.passable() {
+                hold = true;
+            } else if !progress.crossing
+                && !progress.recovering
+                && flat(feet - progress.approach).length() <= tuning.arrival_radius
+                && flat(feet - d.door.hinge.pos).length() >= distance
+            {
+                hold = true;
+                if !progress.recovering
+                    && flat(feet - d.door.hinge.pos).length() >= distance
+                    && matches!(d.door.state, DoorState::Closed | DoorState::Closing)
+                {
+                    action = Some(d.key);
+                    progress.opened = true;
+                }
+                if d.door.passable() && nav.link_enabled(d.link) {
+                    // Cross this door independently: another closed door
+                    // farther along must not prevent this crossing route.
+                    let exit = d.door.doorway()
+                        - d.door.across()
+                            * progress.side
+                            * (distance + tuning.arrival_radius + 0.1);
+                    if let Some(path) = nav.path(feet, exit, &Filter::walking())
+                        && path.corridor.complete
+                    {
+                        progress.crossing = true;
+                        npc.path = path.waypoints.iter().map(|p| p.pos).collect();
+                        npc.waypoint = 0;
+                        npc.avoidance.clear();
+                        hold = false;
+                    }
+                }
+                npc.door_progress = Some(progress);
+            }
+        } else {
+            npc.door_progress = None;
+            npc.path.clear();
+        }
+    }
+    if hold {
+        waiting(npc, tuning);
+        if tuning.fallback == Fallback::TurnBack && npc.blocked_ticks >= tuning.wait_ticks {
+            npc.door_progress = None;
+        }
+        let destination = npc.destination.replace(feet);
+        let path = std::mem::take(&mut npc.path);
+        let sound = step(
+            npc, walker, anim, schedule, rng, physics, nav, context, tuning, &anchor, clips,
+        );
+        npc.destination = destination;
+        npc.path = path;
+        return (sound, action);
+    }
+    let before = walker.body;
+    let blocked_before = npc.blocked_ticks;
+    let sound = step(
+        npc, walker, anim, schedule, rng, physics, nav, context, tuning, anchor, clips,
+    );
+    if let Some(progress) = npc.door_progress.clone()
+        && let Some(d) = doors.iter().find(|d| d.key == progress.key)
+    {
+        if !progress.crossing
+            && !door_segment(d.door, walker.body.capsule, tuning, feet, walker.body.feet)
+        {
+            walker.body = before;
+        }
+        if npc.state != NpcState::Alarmed
+            && flat(walker.body.feet - feet).length() < DETOUR_PROGRESS
+        {
+            npc.blocked_ticks = blocked_before;
+            waiting(npc, tuning);
+            if tuning.fallback == Fallback::TurnBack && npc.blocked_ticks >= tuning.wait_ticks {
+                npc.door_progress = None;
+            } else if !progress.recovering && !progress.crossing {
+                npc.path.clear();
+                npc.avoidance.clear();
+            }
+        }
+    }
+    (sound, action)
+}
+
+// Distance along a segment is nondecreasing exactly when its initial radial
+// derivative is nonnegative. Outside the bound, check its closest point.
+fn door_segment(door: Door, capsule: Capsule, tuning: &Tuning, from: DVec3, to: DVec3) -> bool {
+    let a = flat(from - door.hinge.pos);
+    let delta = flat(to - from);
+    let radius = door.leaf.x + door.leaf.z / 2.0 + capsule.radius + tuning.clearance;
+    if a.length() < radius {
+        return a.dot(delta) >= -1e-12;
+    }
+    let t = if delta.length_squared() > 0.0 {
+        (-a.dot(delta) / delta.length_squared()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (a + delta * t).length() >= radius
+}
+
 /// Advances a resident and returns whether a footstep should sound this tick.
 /// Games resolve anchors and map gaits to their own animation IDs. By default,
 /// walk and run clips have foot contacts every 24 and 20 ticks respectively.
@@ -489,11 +848,24 @@ fn local_clear(
     b: DVec3,
     doors: &[Door],
 ) -> bool {
+    local_clear_from(nav, physics, capsule, a, b, doors, 0.05)
+}
+
+fn local_clear_from(
+    nav: &NavMesh,
+    physics: &mut Physics,
+    capsule: Capsule,
+    a: DVec3,
+    b: DVec3,
+    doors: &[Door],
+    projection_tolerance: f64,
+) -> bool {
     let filter = Filter::walking();
-    let Some((poly, projected)) = nav.nearest(a, DVec3::new(0.1, 0.5, 0.1), &filter) else {
+    let extent = projection_tolerance.max(0.1);
+    let Some((poly, projected)) = nav.nearest(a, DVec3::new(extent, 0.5, extent), &filter) else {
         return false;
     };
-    if flat(projected - a).length() > 0.05
+    if flat(projected - a).length() > projection_tolerance
         || nav.raycast(poly, projected, b, &filter).t.is_some()
         || blocked_door(doors, capsule, a, b)
     {
