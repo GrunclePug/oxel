@@ -152,9 +152,10 @@ make creature-strips
 ```
 
 Tests must pass at all three sizes, including every ordered crossfade pair
-at 8 and 12 ticks. Open docs/creature-idle.png: feet stay planted with subtle
-head and tail sway. The strip samples every 23 ticks; the period regression
-checks all keys of the 45-tick cycle.
+at 8 and 12 ticks. Open docs/creature-idle.png: feet stay planted. The strip
+samples every 23 ticks, about half the 45-tick sway period, so its frames land
+near rest and don't show the sway; the period and per-bone excursion tests
+check every key of the cycle instead.
 
 ## Handoff
 

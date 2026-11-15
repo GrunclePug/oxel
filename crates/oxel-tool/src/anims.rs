@@ -1256,8 +1256,17 @@ mod tests {
                         "45 tick {bone} sway"
                     );
                 }
-                assert!(keys[11].value[0] > 0.8, "visible resting sway");
-                assert!(keys[34].value[0] < -0.8, "full resting cycle");
+                // The eased sway peaks at amplitude * atan(1.5) / 1.5; require most
+                // of each bone's own excursion, so a shrunken swing fails.
+                let excursion = amplitude * libm::atan(1.5) / 1.5;
+                assert!(
+                    f64::from(keys[11].value[0]) > 0.75 * excursion,
+                    "visible resting sway: {bone}"
+                );
+                assert!(
+                    f64::from(keys[34].value[0]) < -0.75 * excursion,
+                    "full resting cycle: {bone}"
+                );
             }
             let sk = &set.skeletons[0];
             let rig = Rig::new(SkeletonId(0), sk);
