@@ -76,9 +76,12 @@ quadrupeds require two finite, rising speeds and use body-prefixed filenames.
 The walk is a four-beat lateral sequence (hind left, front left, hind right,
 front right). The run is a diagonal trot, chosen for symmetric support without
 needing a gallop's spinal flexion. Both solve each leg from its own rest pivots,
-keep the foot level and lift it on the swing. Speeds outside leg reach fail.
+centering toe travel below the hip and articulating the paw for reach. The
+pelvis stays 3 cm below idle; smaller bodies also pitch the chest slightly
+through the existing spine joint. No bones are stretched. Speeds outside leg reach fail.
 Idle breathes through the chest, counteracting the shoulder displacement to
-hold the feet still, with small head and tail movement.
+hold the feet still. Its 180-tick breath accompanies a small 20-tick head and
+tail swish, allowing smooth fades between unrelated idle phases.
 
 The non-looping 48-tick lunge springs forward visually and returns to rest.
 Its RON header contains `strike_tick: 18`, also available as the public
@@ -97,12 +100,43 @@ pose at tick 48. Front and side views keep the body in frame.
 The gait test samples each toe eight times per tick at shoulder-height / total
 body-length pairs 0.6 / 0.8 m, the demo 0.745 / 2.034 m, and 1.0 / 2.5 m.
 Interior stance excludes one tick at each transition, remains within 1 mm of
-ground, and covers at least 25% of the cycle. Measured shares are 60.7–60.9%
-for walk, 38.3% for trot and 100% for idle. Worst velocity errors were
-0.0434 m/s walking and 0.1978 m/s trotting (4.34% and 7.91%, below 15%).
-All ordered clip pairs are crossfaded over 12 ticks at eight phases of each
-clip, with both clocks advancing. The largest composed-joint step was 0.11942 m
-against the 0.18 m bound. Cycle endpoint keys match exactly; the lunge returns
+ground, and covers at least 25% of the cycle. The expanded contact test includes
+every pair of samples within 3 mm of ground, including touchdown and toe-off.
+Toe lift begins during the final stance keys while horizontal velocity stays
+constant. The swing retains that tangent across contact key intervals before
+its Hermite return. Both checks use composed runtime poses, including key
+interpolation, rather than the analytic target alone.
+
+WP-0098 measurements (maximum error over all four feet, in m/s):
+
+| Shoulder height / body length | Walk error | Trot error | Minimum ankle reach margin |
+| --- | --- | --- | --- |
+| 0.6 / 0.8 m | 0.1456 | 0.2974 | 0.001657 m |
+| Demo | 0.1368 | 0.2027 | 0.074271 m |
+| 1.0 / 2.5 m | 0.1313 | 0.2142 | 0.045108 m |
+
+Limits are 0.15 m/s for walk and 0.375 m/s for trot. Expanded contact covers
+64.3–64.6% of walk and 43.8–45.0% of trot; idle remains fully planted.
+The tightest transition is the smallest trot hind-left at tick 14 (hind-right
+at 29): composed ankle approximately (-0.15, 0.07133, -0.10112) m, foot
+orientation -127.93 degrees in the Y/Z plane, toe clearance 0.01018 m.
+Reach margins and composed ankle/foot/toe diagnostics sample the entire cycle
+at eight samples per tick, including both transitions. Pelvis height is checked
+against unchanged idle at the same sample rate.
+
+An independent crossfade test exercises all 16 ordered clip pairs at eight
+phases of each clip, including same-clip pairs with different phases, with
+both clocks advancing. Each pair has its own bound: 1.5 times the larger
+single-tick composed-joint step of its two clips, measured at eight starting
+samples per tick. Both 8- and 12-tick fades include their first and final steps.
+Largest fade steps across all pairs are 0.11779 / 0.11668 / 0.12052 m for
+smallest / demo / largest. Every pair passes its own bound.
+
+Before the correction, the independent smallest idle-to-idle 8-tick fade
+measured 0.00258942 m against its 0.00055611 m bound. The original contact
+test failed with 3.19007 m/s error on the smallest trot. These regressions
+are covered independently so a contact failure cannot hide a fade failure.
+Cycle endpoint keys match exactly; the lunge returns
 to the skeleton rest pose and has a forward head displacement at strike.
 
 Human animation SHA-256 baselines, recorded before changing the generator:
