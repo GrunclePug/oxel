@@ -142,7 +142,24 @@ mod tests {
                         if scenario == 4 && tick == 2 {
                             let progress = npc.door_progress.as_mut().expect("door discovered");
                             progress.approach =
-                                DVec3::new(10.0, 0.0, if start == OUTSIDE { 22.0 } else { -2.0 });
+                                DVec3::new(10.0, 0.0, if start == OUTSIDE { 22.0 } else { 6.2 });
+                            if start == INSIDE {
+                                // Inside the north wall's eroded margin: the saved
+                                // target must move inward, rather than use a fallback
+                                // stand-off near the south doorway.
+                                let (_, projected) = nav
+                                    .nearest(
+                                        progress.approach,
+                                        DVec3::splat(2.0),
+                                        &Filter::walking(),
+                                    )
+                                    .unwrap();
+                                // Horizontal distance only: the mesh surface sits
+                                // about 0.1 m above the requested point, so a 3D
+                                // distance would pass even for a point on the mesh.
+                                let offset = projected - progress.approach;
+                                assert!(offset.x * offset.x + offset.z * offset.z > 0.05 * 0.05);
+                            }
                             npc.path.clear();
                         }
                         if scenario < 2
@@ -228,10 +245,12 @@ mod tests {
                             ron::to_string(&(&n, w, a, &r, expected)).unwrap()
                         );
                         if scenario == 4 && tick == 2 {
-                            assert!(
-                                (0.0..20.0)
-                                    .contains(&npc.door_progress.as_ref().unwrap().approach.z)
-                            );
+                            let approach = npc.door_progress.as_ref().unwrap().approach;
+                            assert!((0.0..20.0).contains(&approach.z));
+                            if start == INSIDE {
+                                assert!((6.1..13.9).contains(&approach.x));
+                                assert!(approach.z > 6.2 && approach.z < 7.0, "{approach:?}");
+                            }
                         }
                         if actual.1.is_some() {
                             door.toggle();
@@ -249,8 +268,11 @@ mod tests {
                             characters.push((capsule, DVec3::new(10.5, 0.0, 13.5)));
                         }
                         characters.extend(blockers.iter().map(|b| (b.capsule, b.feet)));
+                        // Exclude the resident's close-behind toggle above.
+                        let state_before_step = door.state;
                         physics.step_door(key, &mut door, &characters);
                         if scenario == 5
+                            && state_before_step == DoorState::Open
                             && door.state == DoorState::Closing
                             && npc.door_progress.as_ref().is_some_and(|p| p.crossing)
                         {
