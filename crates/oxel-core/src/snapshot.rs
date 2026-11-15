@@ -103,10 +103,29 @@ impl Skinned {
     ///
     /// ```
     /// use oxel_asset::{AnimId, BodyId};
+    /// use oxel_core::anim_state::{FootContact, GroundPose};
     /// use oxel_core::{AnimState, Clip, Skinned, Tick};
     /// let anim = AnimState::new(Clip::new(AnimId(0), Tick(0)));
-    /// let skinned = Skinned::new(BodyId(0), anim).with_ground(None);
-    /// assert_eq!(skinned.ground, None);
+    /// let foot = FootContact {
+    ///     yaw: 0.0,
+    ///     authored_height: 0.0,
+    ///     height_offset: 0.02,
+    ///     sole: [0.0, 0.02, 0.0],
+    ///     normal: [0.0, 1.0, 0.0],
+    ///     weight: 1.0,
+    /// };
+    /// let ground = GroundPose {
+    ///     shape: None,
+    ///     flat_ticks: 0,
+    ///     origin: [0.0; 3],
+    ///     facing: 0.0,
+    ///     elevation: 0.0,
+    ///     feet: [foot; 2],
+    ///     lowering: 0.02,
+    /// };
+    /// let skinned = Skinned::new(BodyId(0), anim).with_ground(Some(ground));
+    /// assert_eq!(skinned.ground, Some(ground));
+    /// assert_eq!(Skinned::new(BodyId(0), anim).ground, None);
     /// ```
     pub fn new(body: BodyId, anim: AnimState) -> Self {
         Self {

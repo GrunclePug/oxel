@@ -286,7 +286,13 @@ pub struct Instance {
     pub skinned: Option<Skinned>,     // a skinned body and its AnimState: clips, start ticks, speeds, crossfade (5.15)
 }
 
-pub struct Skinned { pub body: BodyId, pub anim: AnimState, pub garments: Option<Garments> } // None: the body's own outfit
+#[non_exhaustive] // built with Skinned::new and with_ methods
+pub struct Skinned {
+    pub body: BodyId,
+    pub anim: AnimState,
+    pub garments: Option<Garments>,  // None: the body's own outfit
+    pub ground: Option<GroundPose>,  // None: no terrain correction (5.15)
+}
 ```
 
 * The runner keeps the previous and current snapshots. The renderer interpolates matching keys: positions linearly in f64, rotations with slerp, the camera per angle. `TELEPORTED` disables interpolation for that tick.
