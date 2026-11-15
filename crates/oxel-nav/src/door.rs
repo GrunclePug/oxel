@@ -154,7 +154,11 @@ mod tests {
                                         &Filter::walking(),
                                     )
                                     .unwrap();
-                                assert!(projected.distance(progress.approach) > 0.05);
+                                // Horizontal distance only: the mesh surface sits
+                                // about 0.1 m above the requested point, so a 3D
+                                // distance would pass even for a point on the mesh.
+                                let offset = projected - progress.approach;
+                                assert!(offset.x * offset.x + offset.z * offset.z > 0.05 * 0.05);
                             }
                             npc.path.clear();
                         }
