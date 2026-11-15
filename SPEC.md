@@ -248,6 +248,7 @@ pub struct Snapshot {
     pub water: Option<Arc<WaterScene>>, // exact resident bodies and per-body looks
     pub camera: CameraState,          // pos: DVec3, yaw/pitch/roll: f64, vfov: f64
     pub instances: Vec<Instance>,     // sorted by key
+    pub bobbers: Vec<Bobber>,         // keyed line attachment and bobber positions
     pub lights: Vec<PointLight>,
     pub viewmodel: Vec<Instance>,     // camera-attached parts
     pub environment: Environment,     // ambient, fog, sky
@@ -300,7 +301,7 @@ pub struct Skinned {
 * A skinned instance (`skinned`) carries its body and animation state, never its pose: the renderer samples its bones (5.15). Games construct it with `Skinned::new(body, anim)`, which defaults optional fields to `None`, and set them with `with_garments` and `with_ground`; the struct is non-exhaustive. Dumps record the state, so animation is deterministic and replayable without the simulation computing bones.
 * The simulation owns the time of day. `Sky::at(hour, &SkyData)` places the sun from the scene's latitude, declination and north (9.7): the hour rounded to the nearest game minute (kept as `Sky.hour`), hour angle `(hour - 12) * 15` degrees, the moon opposite. So the sky steps once a game minute and is a function of the snapshot alone. A game keeps its clock as a resource, so the hour is in the dump and replays exactly, and puts the sky in the environment each tick; the renderer only reads it. The demo's yard (`scene/meadow`) runs a day in the scene's `day_minutes` of real time, and Hasten (H) runs it at half a game hour per second; its `Clock` resource appears in dumps and saves from the first visit (Travel, T).
 
-Snapshots optionally carry `water: Option<Arc<WaterScene>>`: the exact resident simulation `Water` and a per-body `WaterLook` table in body order. Missing table entries use the default look. Games reuse the same shared value until residency or looks change. `None` keeps the terrain-sampled fallback (and direct renderer registration); `Some` with no bodies explicitly removes all water, including sampled water, the apron and sampled submersion. Non-empty bodies replace sampled water in their bounds rounded out to 64 m columns: replacement respects each patch's drawn quadrants and keeps a coarse quadrant extending outside those columns. Other sampled water and the distant sea apron remain. For non-empty sets, sampled submersion remains a fallback wherever the eye is in no exact body, including inside a body's replaced columns. Underwater absorption and scattering come from the body containing the eye (highest surface, first body on a tie), with the original underwater appearance for default looks and sampled sea. Water is discrete tick state, never interpolated. Games reconstruct it during load from their restored simulation and resident chunks.
+Snapshots optionally carry `water: Option<Arc<WaterScene>>`: the exact resident simulation `Water` and a per-body `WaterLook` table in body order. Missing table entries use the default look. Games reuse the same shared value until residency or looks change. `None` keeps the terrain-sampled fallback (and direct renderer registration); `Some` with no bodies explicitly removes all water, including sampled water, the apron and sampled submersion. Non-empty bodies replace sampled water in their bounds rounded out to 64 m columns: replacement respects each patch's drawn quadrants and keeps a coarse quadrant extending outside those columns. Other sampled water and the distant sea apron remain. For non-empty sets, sampled submersion remains a fallback wherever the eye is in no exact body, including inside a body's replaced columns. Underwater absorption and scattering come from the body containing the eye (highest surface, first body on a tie), with the original underwater appearance for default looks and sampled sea. Bobbers match by character key and interpolate both endpoints linearly in f64; new keys use current geometry and removed keys disappear. Their phase comes from the current snapshot. Water is discrete tick state, never interpolated. Games reconstruct it during load from their restored simulation and resident chunks.
 
 ### 5.8 Renderer (`oxel-render`)
 
@@ -495,7 +496,7 @@ These are building blocks for fighting. Every game uses them the same way: sword
 #### Fishing
 
 `oxel_core::fishing::FishingLine` is a saved component with casting, waiting,
-bite, reeling and done phases. Games supply a seed, a stable `BodyId`, a runtime
+bite, reeling and done phases. Games supply a seed, a stable `WaterBodyId`, a runtime
 `CatchTable` of item IDs and weights, and `Timing`: cast range, allowed movement,
 casting and reeling durations, inclusive minimum/maximum bite wait and window
 length, all in fixed ticks. Construction validates finite distances, positive

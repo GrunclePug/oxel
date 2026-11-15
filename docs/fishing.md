@@ -5,7 +5,7 @@ their `ItemTable`. Empty, zero-total, overflowing and unknown-item tables fail.
 Each entry represents one item. The game supplies the fish, balance and input.
 
 Call `FishingLine::cast` with a character key, character position, an above-target
-point, resident water, an index-to-stable-`BodyId` mapping, timing, table and seed.
+point, resident water, an index-to-stable-`WaterBodyId` mapping, timing, table and seed.
 The probe chooses the highest surface below the target, including equality;
 dry, unidentified or out-of-range targets return `None`. Use a new game seed per
 cast. Mapping IDs from persistent world data keeps streams independent of resident
@@ -22,7 +22,11 @@ Register `FishingLine` with `fishing::register`, dump it with `fishing::dump`, a
 save the inventory and item log through the normal game state. The component
 retains all cast tuning and random state. Extract `line.bobber()` into the
 snapshot in stable character order and send the same water via `Snapshot::water`.
-Completed lines return no geometry. Rendering consumes the current tick's geometry.
+Completed lines return no geometry. Rendering matches bobbers by character key
+and interpolates both endpoints between snapshots. The line uses overlapping
+pixel-sized segments, sized from camera distance and native canvas resolution.
+Save decoding validates timing, weight totals and phase invariants; malformed
+casts return a load error.
 
 The demo's independently authored sea jetty scenario uses two fish items, a
 one-slot pack and recorded commands in `games/demo/data/fishing-script.ron`.
@@ -35,3 +39,6 @@ cargo test -p oxel-demo --test fishing
 
 The second command checks the script dump and software-rendered bobber golden
 at `games/demo/tests/golden/fishing-bobber.png`.
+The demo SaveLoad command uses the engine save writer and restorer, and dump
+headers carry the scenario tick. A 25-frame turn with the line out measured
+0.4617% crawl and 0.0841% shimmer on lavapipe (SPEC 8.6 limits: 1.6% and 0.16%).

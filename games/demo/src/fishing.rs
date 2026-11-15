@@ -93,7 +93,7 @@ impl State {
                         ORIGIN,
                         DVec3::new(0.0, 3.0, -1.0),
                         &water(),
-                        |_| Some(BodyId(42)),
+                        |_| Some(WaterBodyId(42)),
                         Timing {
                             range: 8.0,
                             movement: 0.5,
@@ -123,9 +123,23 @@ impl State {
                     l.cancel();
                 }
             }
-            Step::SaveLoad => *self = ron::from_str(&ron::to_string(self)?)?,
+            Step::SaveLoad => {
+                let mut sim = Sim::new(101);
+                sim.tick = Tick(self.tick);
+                let kind = SaveKind {
+                    game: "fishing-demo",
+                    version: 1,
+                };
+                let registry = Registry::engine();
+                let mut state = GameState::default();
+                state.put("fishing", self)?;
+                let text = save::write(kind, &registry, &sim, &[], state)?;
+                let loaded = save::restore(save::read(&text, kind)?, &registry)?;
+                *self = loaded.state.get("fishing")?;
+            }
         }
-        let sim = Sim::new(101);
+        let mut sim = Sim::new(101);
+        sim.tick = Tick(self.tick);
         let mut dump = Dump::new(&sim);
         dump.resource("fishing", self)?;
         Ok(dump.finish())

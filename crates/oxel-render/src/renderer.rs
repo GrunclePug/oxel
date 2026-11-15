@@ -1489,7 +1489,15 @@ impl Renderer {
         self.snapshot_water = curr.water.clone();
         let start = now();
         let mut frame = Frame::interpolate(prev, curr, alpha);
-        crate::bobber::append(&curr.bobbers, self.bobber_model, &mut frame.instances);
+        crate::bobber::append(
+            &prev.bobbers,
+            &curr.bobbers,
+            alpha,
+            frame.camera,
+            self.config.height,
+            self.bobber_model,
+            &mut frame.instances,
+        );
         self.dress_bodies(gpu, &frame);
         let interpolated = now();
         let screen = (self.config.width, self.config.height);

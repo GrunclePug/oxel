@@ -71,6 +71,33 @@ fn fishing_bobber_on_sea_golden() {
         "/tests/golden/fishing-bobber.png"
     ));
     check_golden(path, &actual, Tolerance::default()).unwrap();
+    let mut previous = None;
+    let mut total = oxel_render::CrawlCount::default();
+    for i in 0..25 {
+        shot.camera.yaw = 0.3 + f64::from(i) * 0.005;
+        renderer.render(&gpu, &shot, &shot, 1.0);
+        let (dist, mask) = renderer.capture_debug(&gpu).unwrap();
+        let frame = oxel_render::CrawlFrame {
+            projection: renderer.last_projection().unwrap(),
+            color: renderer.capture_prefog(&gpu).unwrap(),
+            dist,
+            mask,
+            display: None,
+        };
+        if let Some(old) = previous {
+            total.add(oxel_render::crawl(&old, &frame));
+        }
+        previous = Some(frame);
+    }
+    eprintln!(
+        "fishing turn: crawl {:.4}%, shimmer {:.4}%",
+        total.crawl_pct(),
+        total.shimmer_pct()
+    );
+    assert!(total.considered > 0);
+    assert!(total.crawl_pct() <= 1.6);
+    assert!(total.shimmer_pct() <= 0.16);
+    shot.camera.yaw = 0.3;
     shot.bobbers[0].phase = oxel_core::fishing::Phase::Bite;
     renderer.render(&gpu, &shot, &shot, 1.0);
     assert_ne!(

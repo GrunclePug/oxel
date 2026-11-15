@@ -10,7 +10,7 @@ Dump(
 )
 
 Dump(
-    tick: 0,
+    tick: 3,
     seed: 101,
     rng: (seed: 101, stream: 0, state: 3505852252538579951, inc: 1),
     resources: {
@@ -21,7 +21,7 @@ Dump(
 )
 
 Dump(
-    tick: 0,
+    tick: 3,
     seed: 101,
     rng: (seed: 101, stream: 0, state: 3505852252538579951, inc: 1),
     resources: {
@@ -32,7 +32,7 @@ Dump(
 )
 
 Dump(
-    tick: 0,
+    tick: 9,
     seed: 101,
     rng: (seed: 101, stream: 0, state: 3505852252538579951, inc: 1),
     resources: {
@@ -43,7 +43,7 @@ Dump(
 )
 
 Dump(
-    tick: 0,
+    tick: 10,
     seed: 101,
     rng: (seed: 101, stream: 0, state: 3505852252538579951, inc: 1),
     resources: {
@@ -54,7 +54,7 @@ Dump(
 )
 
 Dump(
-    tick: 0,
+    tick: 15,
     seed: 101,
     rng: (seed: 101, stream: 0, state: 3505852252538579951, inc: 1),
     resources: {
@@ -65,7 +65,7 @@ Dump(
 )
 
 Dump(
-    tick: 0,
+    tick: 15,
     seed: 101,
     rng: (seed: 101, stream: 0, state: 3505852252538579951, inc: 1),
     resources: {
@@ -76,7 +76,7 @@ Dump(
 )
 
 Dump(
-    tick: 0,
+    tick: 23,
     seed: 101,
     rng: (seed: 101, stream: 0, state: 3505852252538579951, inc: 1),
     resources: {
@@ -87,7 +87,7 @@ Dump(
 )
 
 Dump(
-    tick: 0,
+    tick: 24,
     seed: 101,
     rng: (seed: 101, stream: 0, state: 3505852252538579951, inc: 1),
     resources: {
@@ -98,7 +98,7 @@ Dump(
 )
 
 Dump(
-    tick: 0,
+    tick: 29,
     seed: 101,
     rng: (seed: 101, stream: 0, state: 3505852252538579951, inc: 1),
     resources: {

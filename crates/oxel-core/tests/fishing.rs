@@ -48,7 +48,7 @@ fn line() -> FishingLine {
         DVec3::ZERO,
         DVec3::Y * 5.0,
         &water(),
-        |_| Some(BodyId(77)),
+        |_| Some(WaterBodyId(77)),
         timing(),
         CatchTable::new(vec![(ItemId(0), 1), (ItemId(1), 3)], &items()).unwrap(),
         7,
@@ -88,7 +88,7 @@ fn surface_range_identity_and_table_validation() {
                 origin,
                 target,
                 &water(),
-                |_| Some(BodyId(1)),
+                |_| Some(WaterBodyId(1)),
                 timing(),
                 table.clone(),
                 0
@@ -191,7 +191,7 @@ fn seeded_bites_are_local_and_weighted_catches_use_the_game_table() {
             DVec3::ZERO,
             DVec3::Y * 5.0,
             &water(),
-            |_| Some(BodyId(body)),
+            |_| Some(WaterBodyId(body)),
             time,
             CatchTable::new(vec![(ItemId(0), 0), (ItemId(1), 10)], &items()).unwrap(),
             seed,
@@ -323,5 +323,37 @@ fn each_phase_saves_through_registry_and_continues_with_identical_dumps() {
         log2.dump::<()>(&loaded.sim, &mut b).unwrap();
         b.resource("drops", &drops2).unwrap();
         assert_eq!(a.finish(), b.finish(), "continued from phase at tick {t}");
+    }
+}
+
+#[test]
+fn invalid_saved_fishing_state_is_rejected() {
+    let saved = ron::to_string(&line()).unwrap();
+    for (from, to) in [
+        ("total:4", "total:0"),
+        ("casting:2", "casting:0"),
+        ("phase:Casting", "phase:Reeling"),
+        ("elapsed:0", "elapsed:18446744073709551615"),
+        ("bite:5", "bite:18446744073709551615"),
+    ] {
+        assert!(saved.contains(from), "{saved}");
+        assert!(ron::from_str::<FishingLine>(&saved.replace(from, to)).is_err());
+    }
+    let mut sim = Sim::new(7);
+    sim.spawn((line(),));
+    let mut registry = Registry::engine();
+    register(&mut registry);
+    let kind = SaveKind {
+        game: "fishing-test",
+        version: 1,
+    };
+    let text = save::write(kind, &registry, &sim, &[], GameState::default()).unwrap();
+    for (from, to) in [
+        ("total: 4", "total: 0"),
+        ("phase: Casting", "phase: Reeling"),
+    ] {
+        assert!(text.contains(from));
+        let file = save::read(&text.replace(from, to), kind).unwrap();
+        assert!(save::restore(file, &registry).is_err());
     }
 }
