@@ -35,7 +35,7 @@ const LIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DIST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const NEAR: f64 = 0.05;
+pub(crate) const NEAR: f64 = 0.05;
 /// The viewmodel's near plane: a held lamp and the hands come close to the eye.
 const VIEWMODEL_NEAR: f64 = 0.02;
 /// The viewmodel's default vertical field of view, in degrees.

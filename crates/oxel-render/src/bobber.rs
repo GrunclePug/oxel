@@ -64,7 +64,7 @@ pub(crate) fn append(
             1.0,
         ));
         let forward = camera.rotation() * -DVec3::Z;
-        let near = 0.05; // World-pass near plane (renderer::NEAR).
+        let near = crate::renderer::NEAR; // The world pass's near plane.
         let from_depth = (b.from - camera.pos).dot(forward);
         let end_depth = (centre - camera.pos).dot(forward);
         if from_depth < near && end_depth < near {
