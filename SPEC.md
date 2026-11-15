@@ -1256,13 +1256,19 @@ Previews are golden-tested too (section 11), so an asset change that alters its 
 
 ### Gait cycles (`oxel anims`)
 
-The existing gait generator and humanoid sole-track baking apply only to humanoid bodies and clips; creature bodies and clips are excluded.
+Humanoid sole-track baking applies only to humanoid bodies and clips; creature bodies and clips are excluded from that bake. The gait generator dispatches on `Body.rig`.
 
 `oxel anims --assets DIR body/<name> --speeds 1.6,3.5,6.0 --out DIR/anim` writes a humanoid skinned body's player movement as text animations (9.6) on `skeleton/<name>`: `idle.ron` (a 3 s breath), and `walk.ron`, `run.ron` and `sprint.ron` at the given walk, run and sprint speeds in m/s, which should be the game's gait speeds.
 
 * The rig needs MPFB's game-engine bones (`pelvis`, `spine_01` to `spine_03`, `head`, `thigh_*`, `calf_*`, `foot_*`, `ball_*`, `clavicle_*`, `upperarm_*`, `lowerarm_*`, `hand_l`); a missing one is an error naming it.
 * Rest positions come from the body: each bone's rest transform composed to body space. Legs are planar two-bone IK in the body's (Y, Z) plane: the ball of a planted foot moves back at the gait's speed, so feet hold still when the body moves at that speed; the heel lifts before toe-off, the swing foot arcs forward, and the hips bob, lowered where a planted leg needs the reach. Swing height, stance placement and hip bob scale with the body's leg length; arms swing against the legs about their own elbow hinges.
 * Output is deterministic (`libm`, fixed decimals), so regenerating is byte-identical. Each cycle loops, and its planted foot moves within 15% of its speed; tested at the demo's speeds on bodies from 1.4 to 2.1 m. A speed the legs cannot reach is an error, not a cycle. The demo's cycles come from `make anims`.
+
+Quadrupeds take two finite, positive, rising speeds (walk, run): `oxel anims --assets DIR body/<name> --speeds 1.0,2.5 --out DIR/anim`. Outputs are `<name>_idle.ron`, `<name>_walk.ron`, `<name>_run.ron` and `<name>_lunge.ron`, using the required quadruped bones (9.6). A 48-tick four-beat lateral walk plants each foot for 65% of its cycle; a 30-tick diagonal trot plants for 45%. A trot gives symmetric diagonal support without a gallop's spine flexion. Per-leg rest-space planar IK holds toes on the ground moving back at the selected speed, with a lifted swing and a shared lowered pelvis chosen for reach. Unreachable speeds fail with the clip, speed and reach error. Idle has a 180-tick breath with small head and tail motion and fixed feet.
+
+The 48-tick lunge springs forward with head and jaw motion, is non-looping and returns exactly to its starting stance. Its header records `strike_tick: 18` at 60 Hz, also exposed as `oxel_tool::anims::CREATURE_STRIKE_TICK` for gameplay timing; this is a generated-text convention, not an animation-format event field. Locomotion remains in place; the lunge's root displacement is visual and returns to zero.
+
+Creature generation is deterministic (`libm`, fixed decimals), and cycle endpoints are identical. Tests sample every toe at eight samples per tick: the interior stance (one tick clear of touchdown and toeoff key intervals) must cover at least 25% of each cycle, stay within 1 mm of ground and have velocity error at most 15% of the selected speed. Idle feet remain stationary. Tests cover the demo and rigs scaled independently to the supported shoulder-height/body-length endpoints (0.6 m / 0.8 m and 1.0 m / 2.5 m). All ordered pairs of idle, walk, run and lunge, at eight phases of each clip, must keep every composed joint's consecutive-tick displacement within 0.18 m during a 12-tick linear crossfade, with both clocks advancing. Human output remains byte-identical. `make anims` regenerates both demo bodies' clips; inspected creature frame strips live in `docs/`.
 
 ## 11. Headless runner and test strategy
 

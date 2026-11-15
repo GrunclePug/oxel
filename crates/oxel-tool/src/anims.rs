@@ -1,4 +1,4 @@
-//! `oxel anims`: a skinned body's idle, walk, run and sprint cycles as text
+//! `oxel anims`: humanoid gait cycles and quadruped gaits and lunge as text
 //! animations on its rig (SPEC 9.6, 10).
 //!
 //! Keys are offsets from rest about the body's axes (X right, Y up, Z back). A
@@ -27,10 +27,10 @@ pub struct AnimsArgs {
     pub assets: PathBuf,
     /// The body: `body/<name>`. The cycles animate `skeleton/<name>`.
     pub body: String,
-    /// Walk, run and sprint speeds in m/s, comma-separated, such as 1.6,3.5,6.0.
+    /// Speeds in m/s: humanoid walk, run, sprint; quadruped walk, run.
     #[arg(long, value_delimiter = ',', required = true)]
     pub speeds: Vec<f64>,
-    /// The directory to write idle.ron, walk.ron, run.ron and sprint.ron to.
+    /// Output directory. Creature clip names are prefixed with the body name.
     #[arg(long)]
     pub out: PathBuf,
 }
@@ -73,7 +73,6 @@ pub fn run(args: &AnimsArgs) -> anyhow::Result<()> {
     let Some(name) = args.body.strip_prefix("body/") else {
         bail!("name the body as body/<name>, such as body/woman");
     };
-    let speeds = check_speeds(&args.speeds)?;
     let (sources, binaries) =
         oxel_asset::build::read_assets(&args.assets).map_err(anyhow::Error::msg)?;
     // The cycles being replaced needn't build.
@@ -93,7 +92,13 @@ pub fn run(args: &AnimsArgs) -> anyhow::Result<()> {
         .find(|b| b.name == name)
         .with_context(|| format!("{} has no body/{name}.ron", args.assets.display()))?;
     let skeleton = &set.skeletons[usize::try_from(body.skeleton.0).context("skeleton index")?];
-    let files = cycles(name, skeleton, speeds).with_context(|| format!("body/{name}"))?;
+    let files = match body.rig {
+        oxel_asset::format::RigKind::Humanoid => {
+            cycles(name, skeleton, check_speeds(&args.speeds)?)
+        }
+        oxel_asset::format::RigKind::Quadruped => creature_cycles(name, skeleton, &args.speeds),
+    }
+    .with_context(|| format!("body/{name}"))?;
     std::fs::create_dir_all(&args.out).with_context(|| format!("create {}", args.out.display()))?;
     for (file, text) in &files {
         let path = args.out.join(format!("{file}.ron"));
@@ -680,6 +685,231 @@ fn idle(skeleton: &str, rest: &Rest) -> String {
     write(skeleton, &comment, length, &tracks)
 }
 
+/// Strike tick in the generated non-looping creature lunge (60 Hz).
+/// Also recorded as `strike_tick: 18` in the clip header for consumers.
+pub const CREATURE_STRIKE_TICK: u32 = 18;
+
+const FEET: [&str; 4] = ["fl", "fr", "hl", "hr"];
+
+/// Generates idle, lateral walk, diagonal trot and lunge on a quadruped rig.
+/// Names are body-prefixed. Speeds are walk and run in m/s.
+///
+/// # Errors
+/// Returns an error for invalid speeds, missing rig bones or unreachable strides.
+pub fn creature_cycles(
+    name: &str,
+    skeleton: &SkeletonData,
+    speeds: &[f64],
+) -> anyhow::Result<Vec<(String, String)>> {
+    let &[walk, run] = speeds else {
+        bail!("quadruped --speeds takes two speeds in m/s (walk, run)");
+    };
+    if !(walk.is_finite() && run.is_finite() && walk > 0.0 && run > walk) {
+        bail!("quadruped --speeds must be finite, positive and rising: walk < run");
+    }
+    let mut world: Vec<DMat4> = Vec::new();
+    for bone in &skeleton.bones {
+        let r = &bone.rest;
+        world.push(
+            bone.parent.map_or(DMat4::IDENTITY, |p| world[p])
+                * DMat4::from_scale_rotation_translation(
+                    DVec3::from_array(r.scale.map(f64::from)),
+                    r.rotation(),
+                    r.position(),
+                ),
+        );
+    }
+    let at = |name: &str| -> anyhow::Result<V2> {
+        let i = skeleton
+            .bones
+            .iter()
+            .position(|b| b.name == name)
+            .with_context(|| format!("quadruped rig lacks {name}"))?;
+        let p = world[i].w_axis;
+        Ok([p.y, p.z])
+    };
+    for b in [
+        "pelvis", "spine_01", "spine_02", "spine_03", "neck", "head", "jaw", "tail_01", "tail_02",
+        "tail_03",
+    ] {
+        at(b)?;
+    }
+    let mut legs = Vec::new();
+    for side in FEET {
+        legs.push(Leg::new(&Rest {
+            hip: at(&format!("upperleg_{side}"))?,
+            knee: at(&format!("lowerleg_{side}"))?,
+            ankle: at(&format!("foot_{side}"))?,
+            ball: at(&format!("toe_{side}"))?,
+            upper: DVec3::ZERO,
+            lower: DVec3::ZERO,
+        }));
+    }
+    let scale = legs.iter().map(|l| l.max).fold(f64::INFINITY, f64::min);
+    let mut files = Vec::new();
+    for (clip, ticks, speed, duty, phases) in [
+        ("idle", 180, 0.0, 1.0, [0.0; 4]),
+        // Touchdown order: hind left, front left, hind right, front right.
+        ("walk", 48, walk, 0.65, [0.75, 0.25, 0.0, 0.5]),
+        ("run", 30, run, 0.45, [0.0, 0.5, 0.5, 0.0]),
+        ("lunge", 48, 0.0, 1.0, [0.0; 4]),
+    ] {
+        let moving = speed > 0.0;
+        let stride = speed * duty * f64::from(ticks) / 60.0;
+        let mut drop: f64 = 0.0;
+        if moving {
+            for leg in &legs {
+                let ankle = sub(leg.ball, leg.foot);
+                let dz = (ankle[1] - leg.hip[1]).abs() + stride / 2.0;
+                // Leave knee bend at full stride: near-straight chains have
+                // poor between-key interpolation even when the keys reach.
+                let reach = leg.max * 0.97;
+                if dz >= reach {
+                    bail!("{clip} speed {speed} m/s: legs cannot reach stride {stride:.3} m");
+                }
+                drop = drop.min(ankle[0] + libm::sqrt(reach * reach - dz * dz) - leg.hip[0]);
+            }
+        }
+        let mut tracks = Tracks::new();
+        for tick in 0..=ticks {
+            let p = f64::from(tick % ticks) / f64::from(ticks);
+            let wave = libm::sin(2.0 * std::f64::consts::PI * p);
+            let spring = if clip == "lunge" {
+                let t = f64::from(tick);
+                if tick <= CREATURE_STRIKE_TICK {
+                    smooth(t / f64::from(CREATURE_STRIKE_TICK))
+                } else {
+                    1.0 - smooth(
+                        (t - f64::from(CREATURE_STRIKE_TICK))
+                            / f64::from(ticks - CREATURE_STRIKE_TICK),
+                    )
+                }
+            } else {
+                0.0
+            };
+            put(
+                &mut tracks,
+                "pelvis",
+                true,
+                tick,
+                [0.0, drop + scale * 0.10 * spring, -scale * 0.5 * spring],
+            );
+            let breath = if clip == "idle" {
+                0.003 * (1.0 - libm::cos(2.0 * std::f64::consts::PI * p))
+            } else {
+                0.0
+            };
+            put(&mut tracks, "spine_02", true, tick, [0.0, breath, 0.0]);
+            put(
+                &mut tracks,
+                "head",
+                false,
+                tick,
+                [wave * 1.5, -12.0 * spring, 0.0],
+            );
+            put(&mut tracks, "jaw", false, tick, [0.0, -24.0 * spring, 0.0]);
+            for (i, bone) in ["tail_01", "tail_02", "tail_03"].iter().enumerate() {
+                put(
+                    &mut tracks,
+                    bone,
+                    false,
+                    tick,
+                    [
+                        wave * (3.0 + f64::from(u32::try_from(i).expect("three tail bones"))),
+                        -8.0 * spring,
+                        0.0,
+                    ],
+                );
+            }
+            for ((leg, side), phase) in legs.iter().zip(FEET).zip(phases) {
+                // Cancel chest breathing at the shoulders so idle feet stay planted.
+                put(
+                    &mut tracks,
+                    &format!("upperleg_{side}"),
+                    true,
+                    tick,
+                    [0.0, if side.starts_with('f') { -breath } else { 0.0 }, 0.0],
+                );
+                let (upper, lower) = if moving {
+                    let q = (p + phase).rem_euclid(1.0);
+                    let (z, lift) = if q < duty {
+                        (-stride / 2.0 + speed * q * f64::from(ticks) / 60.0, 0.0)
+                    } else {
+                        let s = (q - duty) / (1.0 - duty);
+                        let lift = libm::sin(std::f64::consts::PI * s);
+                        (stride * (0.5 - smooth(s)), scale * 0.16 * lift * lift)
+                    };
+                    let ankle = add(sub(leg.ball, leg.foot), [lift, z]);
+                    let hip = add(leg.hip, [drop, 0.0]);
+                    let dv = sub(ankle, hip);
+                    let d = length(dv);
+                    if d >= leg.max || d <= (leg.lt - leg.ls).abs() {
+                        bail!("{clip} speed {speed} m/s: {side} leg cannot reach at tick {tick}");
+                    }
+                    let c = ((leg.lt * leg.lt + d * d - leg.ls * leg.ls) / (2.0 * leg.lt * d))
+                        .clamp(-1.0, 1.0);
+                    let bend = if leg.thigh[0] * leg.shin[1] - leg.thigh[1] * leg.shin[0] > 0.0 {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    let a = ang(dv) + bend * libm::acos(c);
+                    let knee = add(hip, [leg.lt * libm::cos(a), leg.lt * libm::sin(a)]);
+                    (
+                        wrap(a - ang(leg.thigh)).to_degrees(),
+                        wrap(ang(sub(ankle, knee)) - ang(leg.shin)).to_degrees(),
+                    )
+                } else {
+                    (spring * 18.0, spring * -22.0)
+                };
+                put(
+                    &mut tracks,
+                    &format!("upperleg_{side}"),
+                    false,
+                    tick,
+                    [0.0, upper, 0.0],
+                );
+                put(
+                    &mut tracks,
+                    &format!("lowerleg_{side}"),
+                    false,
+                    tick,
+                    [0.0, lower - upper, 0.0],
+                );
+                put(
+                    &mut tracks,
+                    &format!("foot_{side}"),
+                    false,
+                    tick,
+                    [0.0, -lower, 0.0],
+                );
+            }
+        }
+        let mut comment = vec![format!(
+            "Quadruped {clip}, speed {speed} m/s. Written by oxel anims."
+        )];
+        if clip == "lunge" {
+            comment.push(format!(
+                "strike_tick: {CREATURE_STRIKE_TICK} (60 Hz, non-looping; returns to stance)."
+            ));
+        }
+        let mut text = write(name, &comment, ticks, &tracks);
+        // A track can contain both position and rotation keys. The humanoid
+        // writer has historically emitted one channel per bone.
+        for side in FEET {
+            text = text.replace(
+                &format!("        ]),\n        (bone: \"upperleg_{side}\", rot: ["),
+                "        ], rot: [",
+            );
+        }
+        if clip == "lunge" {
+            text = text.replacen("looped: true", "looped: false", 1);
+        }
+        files.push((format!("{name}_{clip}"), text));
+    }
+    Ok(files)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -839,6 +1069,231 @@ mod tests {
         assert!((small.upper - r.upper * k).length() < 1e-5);
     }
 
+    fn creature_set(sk: &SkeletonData, files: &[(String, String)]) -> AssetSet {
+        let mut sources = vec![("skeleton/test.ron".to_string(), skeleton_ron(sk, 1.0))];
+        sources.extend(
+            files
+                .iter()
+                .map(|(n, s)| (format!("anim/{n}.ron"), s.clone())),
+        );
+        let refs: Vec<_> = sources
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.as_str()))
+            .collect();
+        AssetSet::build(&refs).expect("creature clips build")
+    }
+
+    #[test]
+    fn creature_feet_loops_strike_and_crossfades() {
+        let demo = demo();
+        let body = demo
+            .bodies
+            .iter()
+            .find(|b| b.name == "yard_wolf")
+            .expect("wolf");
+        let original = &demo.skeletons[usize::try_from(body.skeleton.0).expect("index")];
+        for (height, extent) in [
+            (0.6, 0.8),
+            (
+                body.shoulder_height.expect("height"),
+                body.body_length.expect("length"),
+            ),
+            (1.0, 2.5),
+        ] {
+            // Independently scale shoulder height and total length to the
+            // supported endpoints, preserving each rest bone orientation.
+            let mut sk = original.clone();
+            let sy = f64::from(height / body.shoulder_height.expect("height"));
+            let sz = f64::from(extent / body.body_length.expect("length"));
+            let mut world: Vec<DMat4> = Vec::new();
+            let mut scaled: Vec<DMat4> = Vec::new();
+            for b in &mut sk.bones {
+                let local = DMat4::from_scale_rotation_translation(
+                    DVec3::from_array(b.rest.scale.map(f64::from)),
+                    b.rest.rotation(),
+                    b.rest.position(),
+                );
+                let w = b.parent.map_or(DMat4::IDENTITY, |i| world[i]) * local;
+                let mut target = w;
+                target.w_axis.y *= sy;
+                target.w_axis.z *= sz;
+                let new_local = b.parent.map_or(DMat4::IDENTITY, |i| scaled[i].inverse()) * target;
+                b.rest.pos = new_local.w_axis.truncate().as_vec3().to_array();
+                world.push(w);
+                scaled.push(target);
+            }
+            let files = creature_cycles("test", &sk, &[1.0, 2.5]).expect("gaits");
+            assert_eq!(
+                files,
+                creature_cycles("test", &sk, &[1.0, 2.5]).expect("repeat")
+            );
+            let set = creature_set(&sk, &files);
+            let sk = &set.skeletons[0];
+            let rig = Rig::new(SkeletonId(0), sk);
+            let all: Vec<_> = (0..rig.len()).collect();
+            for a in &set.anims {
+                assert_eq!(a.looped, a.name != "test_lunge");
+                for track in &a.tracks {
+                    for keys in [&track.pos, &track.rot] {
+                        if let (Some(first), Some(last)) = (keys.first(), keys.last()) {
+                            assert_eq!((first.tick, last.tick), (0, a.length));
+                            assert_eq!(first.value, last.value, "{}", a.name);
+                        }
+                    }
+                }
+                for side in FEET {
+                    let foot = bone(sk, &format!("toe_{side}"));
+                    if a.name == "test_lunge" {
+                        continue;
+                    }
+                    let rest = compose(&rig, &rig.rest()).expect("rest")[foot].w_axis.y;
+                    let mut count = 0u32;
+                    let mut worst: f64 = 0.0;
+                    for i in 0..a.length * SUB {
+                        let t = f64::from(i) / f64::from(SUB);
+                        let p = at(&rig, a, &[foot], t)[0];
+                        let q = at(&rig, a, &[foot], t + 1.0 / f64::from(SUB))[0];
+                        let phases = if a.name == "test_walk" {
+                            [0.75, 0.25, 0.0, 0.5]
+                        } else {
+                            [0.0, 0.5, 0.5, 0.0]
+                        };
+                        let phase = (t / f64::from(a.length)
+                            + phases[FEET.iter().position(|s| *s == side).expect("side")])
+                        .rem_euclid(1.0);
+                        let duty = if a.name == "test_walk" { 0.65 } else { 0.45 };
+                        // A key interval crossing toeoff/touchdown includes
+                        // swing motion. Measure the interior stance, one tick
+                        // clear of both transitions, at eight samples per tick.
+                        let margin = 1.0 / f64::from(a.length);
+                        if a.name == "test_idle" || (phase >= margin && phase + margin < duty) {
+                            assert!(
+                                (p.y - rest).abs() < 0.001 && (q.y - rest).abs() < 0.001,
+                                "stance left ground {} {side} at {t}: {} {} vs {rest}",
+                                a.name,
+                                p.y,
+                                q.y
+                            );
+                            let v = if a.name == "test_walk" {
+                                1.0
+                            } else if a.name == "test_run" {
+                                2.5
+                            } else {
+                                0.0
+                            };
+                            let error = ((q - p) * (60.0 * f64::from(SUB)) - DVec3::Z * v).length();
+                            worst = worst.max(error);
+                            count += 1;
+                        }
+                    }
+                    let share = f64::from(count) / f64::from(a.length * SUB);
+                    println!(
+                        "{height}/{extent} {} {side}: stance {share:.3}, max velocity error {worst:.4}",
+                        a.name
+                    );
+                    assert!(
+                        share >= 0.25,
+                        "each foot must have a measured stance interval"
+                    );
+                    let bound = if a.name == "test_idle" {
+                        0.03
+                    } else if a.name == "test_walk" {
+                        0.15
+                    } else {
+                        0.375
+                    };
+                    assert!(worst <= bound, "{} {side}: {worst}", a.name);
+                }
+            }
+            // All ordered clip pairs, 8 source and target phases, advancing
+            // both clips through a 12-tick linear crossfade. Bound measures
+            // every composed joint, including the first and final fade steps.
+            let mut largest: f64 = 0.0;
+            for from in &set.anims {
+                for to in &set.anims {
+                    for fp in 0..8 {
+                        for tp in 0..8 {
+                            let mut previous: Option<Vec<DVec3>> = None;
+                            for t in 0..=12 {
+                                let a = sample_clip(
+                                    &rig,
+                                    from,
+                                    f64::from(fp * from.length) / 8.0 + f64::from(t),
+                                )
+                                .expect("source");
+                                let b = sample_clip(
+                                    &rig,
+                                    to,
+                                    f64::from(tp * to.length) / 8.0 + f64::from(t),
+                                )
+                                .expect("target");
+                                let pose = oxel_anim::crossfade(&a, &b, f64::from(t) / 12.0)
+                                    .expect("fade");
+                                let now: Vec<_> = compose(&rig, &pose)
+                                    .expect("compose")
+                                    .iter()
+                                    .map(|m| m.w_axis.truncate())
+                                    .collect();
+                                if let Some(prev) = previous {
+                                    for (p, q) in now.iter().zip(&prev) {
+                                        largest = largest.max((*p - *q).length());
+                                    }
+                                }
+                                previous = Some(now);
+                            }
+                        }
+                    }
+                }
+            }
+            println!("{height}/{extent}: largest crossfade joint step {largest:.5} m");
+            assert!(largest <= 0.18, "crossfade continuity: {largest}");
+            let lunge = anim(&set, "test_lunge");
+            let start = at(&rig, lunge, &all, 0.0);
+            let end = at(&rig, lunge, &all, f64::from(lunge.length));
+            assert_eq!(start, end);
+            let rest_positions: Vec<_> = compose(&rig, &rig.rest())
+                .expect("rest pose")
+                .iter()
+                .map(|m| m.w_axis.truncate())
+                .collect();
+            for (a, b) in start.iter().zip(rest_positions) {
+                // Sampling normalizes keyed rest quaternions; FK can differ
+                // from the unkeyed rest pose by floating point roundoff.
+                assert!((*a - b).length() < 1e-12);
+            }
+            let strike = at(
+                &rig,
+                lunge,
+                &[bone(sk, "head")],
+                f64::from(CREATURE_STRIKE_TICK),
+            )[0];
+            assert!(strike.z < start[bone(sk, "head")].z - 0.1);
+            assert!(files[3].1.contains("strike_tick: 18"));
+            assert!(
+                creature_cycles("test", sk, &[10.0, 20.0])
+                    .expect_err("unreachable")
+                    .to_string()
+                    .contains("reach")
+            );
+            for speeds in [
+                &[1.0][..],
+                &[2.0, 1.0],
+                &[f64::NAN, 2.0],
+                &[1.0, f64::INFINITY],
+            ] {
+                assert!(creature_cycles("test", sk, speeds).is_err());
+            }
+            let mut missing = sk.clone();
+            missing.bones[bone(sk, "toe_fl")].name = "missing".into();
+            assert!(
+                creature_cycles("test", &missing, &[1.0, 2.5])
+                    .expect_err("missing toe")
+                    .to_string()
+                    .contains("toe_fl")
+            );
+        }
+    }
+
     #[test]
     fn strides_match_the_speeds_and_cycles_loop_on_any_body() {
         let (_, height) = woman();
@@ -961,9 +1416,21 @@ mod tests {
         let (a, b) = (dir.path().join("a"), dir.path().join("b"));
         run(&args(&a)).expect("first run");
         run(&args(&b)).expect("second run");
-        for name in ["idle", "walk", "run", "sprint"] {
+        // Fingerprints of the unchanged human files whose pre-edit SHA-256
+        // baselines are recorded in docs/creatures.md. Regenerating the
+        // committed clips cannot silently redefine this regression baseline.
+        for (name, baseline) in [
+            ("idle", 0xe26c3ed75985c940u64),
+            ("walk", 0x1ea454390a84f2c9),
+            ("run", 0xec3bb4b0ab23b115),
+            ("sprint", 0x39d7f84093b913cc),
+        ] {
             let file = format!("{name}.ron");
             let first = std::fs::read(a.join(&file)).expect("written");
+            let fingerprint = first.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+            });
+            assert_eq!(fingerprint, baseline, "human {name} changed");
             assert_eq!(first, std::fs::read(b.join(&file)).expect("written"));
             // The committed cycles are the command's output (make anims).
             let committed = std::fs::read(Path::new(DEMO).join("anim").join(&file))
@@ -976,5 +1443,38 @@ mod tests {
         })
         .expect_err("no such body");
         assert!(e.to_string().ends_with("has no body/nobody.ron"), "{e}");
+    }
+
+    #[test]
+    fn creature_command_is_repeatable_and_committed() {
+        let dir = tempfile::tempdir().expect("directory");
+        let args = |out: PathBuf| AnimsArgs {
+            assets: DEMO.into(),
+            body: "body/yard_wolf".into(),
+            speeds: vec![1.0, 2.5],
+            out,
+        };
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        run(&args(a.clone())).expect("first generation");
+        run(&args(b.clone())).expect("repeat generation");
+        for clip in ["idle", "walk", "run", "lunge"] {
+            let name = format!("yard_wolf_{clip}.ron");
+            let bytes = std::fs::read(a.join(&name)).expect("generated");
+            assert_eq!(bytes, std::fs::read(b.join(&name)).expect("repeat"));
+            assert_eq!(
+                bytes,
+                std::fs::read(Path::new(DEMO).join("anim").join(&name))
+                    .expect("committed creature clip"),
+                "run make anims"
+            );
+        }
+        assert!(!a.join("walk.ron").exists());
+        let error = run(&AnimsArgs {
+            speeds: vec![1.0, 2.5, 4.0],
+            ..args(a)
+        })
+        .expect_err("wrong count");
+        assert!(format!("{error:#}").contains("takes two speeds"));
     }
 }

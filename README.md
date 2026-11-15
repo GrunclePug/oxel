@@ -133,6 +133,14 @@ Write a skinned body's idle, walk, run and sprint cycles, fitted to its legs, wi
 oxel anims --assets games/demo/assets body/woman --speeds 1.6,3.5,6.0 --out games/demo/assets/anim
 ```
 
+Quadrupeds take walk and run speeds and write body-prefixed idle, walk, trot
+(`run`) and non-looping lunge clips. The lunge header records strike tick 18
+at 60 Hz. See [creature clips](docs/creatures.md) for bounds and frame strips.
+
+```sh
+oxel anims --assets games/demo/assets body/yard_wolf --speeds 1.0,2.5 --out games/demo/assets/anim
+```
+
 Measure pixel stability along camera paths through a test hall (on lavapipe):
 
 ```sh
@@ -297,7 +305,8 @@ make bodies-test # check separate source records for two bodies (needs fetched a
 make creatures # regenerate quadruped bodies from game recipes (Blender, no downloaded sources)
 make creatures-test # compare two Blender exports with the committed creature and check pinned human hashes
 make creatures-golden # update only the standing creature render golden on lavapipe
-make anims    # regenerate the demo player's animations with oxel anims
+make anims    # regenerate the demo player and creature animations with oxel anims
+make creature-strips # render all creature animation frame strips on lavapipe
 make lint     # clippy, warnings as errors
 make fmt      # format the code
 make ci       # format check, lint and tests, as CI runs them

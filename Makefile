@@ -114,6 +114,13 @@ proto-body: sweep
 # speeds (oxel_physics::Gaits); then cargo test -p oxel-demo --test anims.
 anims: sweep
 	$(CARGO) run --release -p oxel-tool -- anims --assets games/demo/assets body/woman --speeds 1.6,3.5,6.0 --out games/demo/assets/anim
+	$(CARGO) run --release -p oxel-tool -- anims --assets games/demo/assets body/yard_wolf --speeds 1.0,2.5 --out games/demo/assets/anim
+
+.PHONY: creature-strips
+creature-strips: sweep
+	@for clip in idle walk run lunge; do \
+		$(CARGO) run --release -p oxel-tool -- preview --assets games/demo/assets anim/yard_wolf_$$clip --out docs/creature-$$clip.png || exit $$?; \
+	done
 
 # Tests that two bodies dressed into one directory keep separate source records (Blender).
 bodies-test:
