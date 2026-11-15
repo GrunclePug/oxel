@@ -92,7 +92,7 @@ pub fn load(root: &Path, items: &[&str]) -> Result<Vec<(String, Kind)>, String> 
         return Ok(Vec::new());
     }
     let mut paths = std::fs::read_dir(&dir)
-        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("gather: {e}"))?
         .map(|e| e.map(|e| e.path()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;

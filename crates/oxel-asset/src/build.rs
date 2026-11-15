@@ -73,7 +73,7 @@ fn compile_story(dir: &str, items: Option<&[&str]>, stations: &[&str]) -> Result
     let mut code = generate(&files).map_err(prefix)?;
     println!("cargo::rerun-if-changed={}", root.join("recipe").display());
     if root.join("recipe").exists() {
-        let recipes = crate::craft::load(&root, items.unwrap_or(&[]), stations)?;
+        let recipes = crate::craft::load(&root, items.unwrap_or(&[]), stations).map_err(prefix)?;
         code.push_str("pub mod recipe {\n");
         for (index, (name, _)) in recipes.iter().enumerate() {
             writeln!(code, "/// Validated recipe.\npub const {}: oxel_asset::craft::RecipeId = oxel_asset::craft::RecipeId({index});", name.to_uppercase()).expect("write to string");
@@ -84,7 +84,7 @@ fn compile_story(dir: &str, items: Option<&[&str]>, stations: &[&str]) -> Result
     }
     println!("cargo::rerun-if-changed={}", root.join("gather").display());
     if root.join("gather").exists() {
-        let kinds = crate::gather::load(&root, items.unwrap_or(&[]))?;
+        let kinds = crate::gather::load(&root, items.unwrap_or(&[])).map_err(prefix)?;
         code.push_str("pub mod gather {\n");
         for (index, (name, _)) in kinds.iter().enumerate() {
             writeln!(code, "/// Validated resource kind.\npub const {}: oxel_asset::gather::KindId = oxel_asset::gather::KindId({index});", name.to_uppercase()).expect("write to string");
