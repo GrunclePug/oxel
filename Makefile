@@ -4,6 +4,8 @@ include config.mk
 
 all: build
 
+.PHONY: terrain-street
+
 # cargo never deletes a stale build: each version bump, dependency update or feature mix leaves a
 # whole copy behind. Over TARGET_MAX GiB, drop the workspace's own builds (dependencies stay
 # built); if that is not enough, everything.
@@ -47,6 +49,19 @@ crawl: sweep
 # Terrain walk shots, rotation crawl and frame times into target/terrain-walk/report.txt.
 terrain-walk: sweep
 	$(CARGO) test --release -p oxel-demo --test terrain walk_report -- --ignored --nocapture
+
+# The same nine-shot frame timing harness, without the rotation metrics.
+.PHONY: terrain-timing
+terrain-timing: sweep
+	$(CARGO) test --release -p oxel-demo --test terrain timing_report -- --ignored --nocapture
+
+.PHONY: terrain-attribution
+terrain-attribution: sweep
+	$(CARGO) test --release --locked -p oxel-demo --test terrain timing_attribution -- --ignored --nocapture --test-threads 1
+
+# Original standing-height, 120-frame Haven turn; WP-0089 report only.
+terrain-street: sweep
+	$(CARGO) test --release -p oxel-demo --test terrain street_full_probe -- --ignored --nocapture
 
 # Pixel crawl along the demo's tour, anchored and naive, on lavapipe.
 crawl-tour: sweep

@@ -283,6 +283,9 @@ make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
 make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
 make terrain-walk   # terrain walk shots, rotation crawl and frame times, in target/terrain-walk
+make terrain-timing # the same frame timings alone; requires a quiet host
+make terrain-attribution # per-shot/frame/pass diagnostics, full look then SSAO off; no acceptance result
+make terrain-street # independent standing-height Haven street report (WP-0089)
 make -C games/demo ranged-goldens   # rebless the four ranged goldens
 make -C games/demo foliage-report   # forest rotation stability and frame budget, in target/foliage
 make -C games/demo foliage-report-full   # full 600/300-frame forest acceptance paths

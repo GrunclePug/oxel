@@ -377,6 +377,7 @@ fn walk_report() {
     let assets = oxel_demo::assets::asset_set();
     let spots = Spots::find(island());
     let mut report = String::new();
+    let mut failures = Vec::new();
     writeln!(report, "spots: {spots:?}").expect("write");
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     for shot in walk::shots(&spots) {
@@ -388,18 +389,26 @@ fn walk_report() {
             .write_png(&out.join(format!("{}.png", shot.name)))
             .expect("write");
     }
-    // Valley uses SPEC 8.6 outdoor bounds. Ridge allows about 10% above
-    // its pinned 1.507% / 0.933% baseline (docs/terrain.md), leaving room
-    // for driver differences while detecting larger regressions. Its
-    // existing shimmer miss still does not meet SPEC 8.6.
+    // Valley/ridge are WP-0071 acceptance paths. The unchanged street
+    // fixture is reported here and independently by terrain-street for WP-0089.
+    let street = island()
+        .sites
+        .iter()
+        .find(|s| s.name == "Haven")
+        .expect("pinned town");
     for (name, at, crawl_limit, shimmer_limit) in [
         ("valley", spots.valley, 1.6, 0.25),
-        ("ridge", spots.ridge, 1.66, 1.03),
+        ("ridge", spots.ridge, 1.6, 0.25),
+        ("street", [street.centre.0, street.centre.1], 1.6, 0.25),
     ] {
         let mut all = CrawlCount::default();
         let mut all_bands = [CrawlCount::default(); 2];
         let mut unanchored_crawl = 0;
         for (turn, frames, speed) in [("yaw-slow", 600u32, 0.05), ("yaw-medium", 300, 0.4)] {
+            if name == "street" && turn == "yaw-slow" {
+                continue;
+            }
+            let frames = if name == "street" { 120 } else { frames };
             let t = turn_crawl(&gpu, &assets, at, frames, speed);
             let c = t.total;
             unanchored_crawl += t.crawling;
@@ -418,6 +427,7 @@ fn walk_report() {
                 t.crawling
             )
             .expect("write");
+            std::fs::write(out.join("report.txt"), &report).expect("write partial report");
         }
         writeln!(
             report,
@@ -426,13 +436,6 @@ fn walk_report() {
             all.shimmer_pct()
         )
         .expect("write");
-        assert_eq!(unanchored_crawl, 0, "{name}: crawl without a re-anchor");
-        assert!(
-            all.crawl_pct() <= crawl_limit && all.shimmer_pct() <= shimmer_limit,
-            "{name}: terrain regression: crawl {:.3}%, shimmer {:.3}%",
-            all.crawl_pct(),
-            all.shimmer_pct()
-        );
         for (b, (lo, hi)) in all_bands.iter().zip(BANDS) {
             writeln!(
                 report,
@@ -444,6 +447,35 @@ fn walk_report() {
                 b.shimmer
             )
             .expect("write");
+        }
+        std::fs::write(out.join("report.txt"), &report).expect("write bands");
+        if name != "street" {
+            assert_eq!(unanchored_crawl, 0, "{name}: crawl without a re-anchor");
+        }
+        // Valley retains its unchanged-renderer count. The ridge ceiling is
+        // re-pinned by the 2026-11-14 contract-fix scope decision. Compare
+        // ratios so the guards also work if visibility changes.
+        let baseline = match name {
+            "valley" => Some((116_045u64, 71_938_626u64)),
+            "ridge" => Some((15_748, 10_691_078)),
+            _ => None,
+        };
+        if let Some((shimmer, considered)) = baseline {
+            let near = all_bands[0];
+            assert!(near.considered > 0);
+            if u128::from(near.shimmer) * u128::from(considered)
+                > u128::from(shimmer) * u128::from(near.considered)
+            {
+                failures.push(format!("{name}: near shimmer exceeds pinned baseline"));
+            }
+        }
+        if name != "street" && (all.crawl_pct() > crawl_limit || all.shimmer_pct() > shimmer_limit)
+        {
+            failures.push(format!(
+                "{name}: terrain regression: crawl {:.3}%, shimmer {:.3}%",
+                all.crawl_pct(),
+                all.shimmer_pct()
+            ));
         }
     }
     let adapters = [
@@ -461,6 +493,7 @@ fn walk_report() {
     }
     std::fs::write(out.join("report.txt"), &report).expect("write report");
     print!("{report}");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// A turn on the spot at `at` (first person, morning).
@@ -471,7 +504,24 @@ fn turn_crawl(
     frames: u32,
     speed: f64,
 ) -> Turn {
-    let mut r = renderer(gpu, HEADLESS_VIEW, false);
+    turn_crawl_with_ssao(gpu, assets, at, frames, speed, true)
+}
+
+fn turn_crawl_with_ssao(
+    gpu: &Gpu,
+    assets: &oxel_asset::AssetSet,
+    at: [f64; 2],
+    frames: u32,
+    speed: f64,
+    ssao: bool,
+) -> Turn {
+    let mut cfg = config(false);
+    if !ssao {
+        cfg.look.ssao = 0.0;
+    }
+    let mut r = Renderer::new(gpu, cfg, assets).unwrap();
+    r.set_terrain(gpu, Some(walk::terrain(island(), HEADLESS_VIEW)))
+        .unwrap();
     let base = walk::snapshot(
         assets,
         island(),
@@ -529,6 +579,44 @@ fn turn_crawl(
     }
 }
 
+#[test]
+#[ignore = "diagnostic knockout, never acceptance"]
+fn street_ssao_probe() {
+    street_probe(false);
+}
+
+#[test]
+#[ignore = "short diagnostic; full walk remains acceptance"]
+fn street_full_probe() {
+    street_probe(true);
+}
+
+fn street_probe(ssao: bool) {
+    std::fs::create_dir_all(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/terrain-walk"),
+    )
+    .unwrap();
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    let street = island().sites.iter().find(|s| s.name == "Haven").unwrap();
+    let t = turn_crawl_with_ssao(
+        &gpu,
+        &assets,
+        [street.centre.0, street.centre.1],
+        120,
+        0.4,
+        ssao,
+    );
+    assert_eq!(t.crawling, 0);
+    println!(
+        "SSAO_{ssao} street: {:.4}/{:.4}; near {:.4}; no-rebase {}",
+        t.total.crawl_pct(),
+        t.total.shimmer_pct(),
+        t.bands[0].shimmer_pct(),
+        t.crawling
+    );
+}
+
 /// Distance bands (m) the crawl is split by: near ground and far land.
 const BANDS: [(f32, f32); 2] = [(0.0, 1000.0), (1000.0, f32::INFINITY)];
 
@@ -541,11 +629,91 @@ struct Turn {
     crawling: u32,
 }
 
+#[test]
+#[ignore = "quiet host required: run by make terrain-timing"]
+fn timing_report() {
+    let assets = oxel_demo::assets::asset_set();
+    let spots = Spots::find(island());
+    for (choice, view) in [
+        (AdapterChoice::Software, HEADLESS_VIEW),
+        (AdapterChoice::Auto, FULL_VIEW),
+    ] {
+        let gpu = Gpu::new(&choice).expect("timing adapter");
+        println!(
+            "times {}, view {view} m: {}",
+            gpu.adapter.get_info().name,
+            times(&gpu, &assets, &spots, view)
+        );
+    }
+}
+
+/// Detailed samples for contract-cost attribution; preserves the timing path.
+#[test]
+#[ignore = "diagnostic only: retains shot/frame/pass samples; requires an authorized interval"]
+fn timing_attribution() {
+    attribution(true);
+}
+
+#[test]
+#[ignore = "diagnostic only: SSAO knockout; never acceptance evidence"]
+fn timing_attribution_no_ssao() {
+    attribution(false);
+}
+
+fn attribution(ssao: bool) {
+    let assets = oxel_demo::assets::asset_set();
+    let spots = Spots::find(island());
+    for (choice, view) in [
+        (AdapterChoice::Software, HEADLESS_VIEW),
+        (AdapterChoice::Auto, FULL_VIEW),
+    ] {
+        let gpu = Gpu::new(&choice).expect("timing adapter");
+        let mut records = Vec::new();
+        for shot in walk::shots(&spots) {
+            let mut cfg = config(true);
+            if !ssao {
+                cfg.look.ssao = 0.0;
+            }
+            let mut r = Renderer::new(&gpu, cfg, &assets).expect("renderer");
+            r.set_terrain(&gpu, Some(walk::terrain(island(), view)))
+                .expect("terrain maps");
+            let snap = walk::snapshot(&assets, island(), &shot);
+            r.render(&gpu, &snap, &snap, 1.0);
+            for frame in 0..20 {
+                let info = r.render(&gpu, &snap, &snap, 1.0);
+                let _: Image = r.capture(&gpu).expect("capture");
+                let t = info.gpu.expect("timestamp queries");
+                records.push((shot.name, frame, [t.shadows, t.world, t.composite]));
+            }
+        }
+        let mut totals: Vec<_> = records
+            .iter()
+            .map(|(_, _, t)| (t[0] + t[1] + t[2]).as_secs_f64() * 1000.0)
+            .collect();
+        totals.sort_by(f64::total_cmp);
+        // Emit only after sampling, so recording cannot perturb measured frames.
+        println!(
+            "ATTR adapter={:?} view={view} ssao={ssao} median={:.6}",
+            gpu.adapter.get_info().name,
+            totals[totals.len() / 2]
+        );
+        for (shot, frame, t) in records {
+            println!(
+                "SAMPLE {shot} {frame} {:.6} {:.6} {:.6}",
+                t[0].as_secs_f64() * 1000.0,
+                t[1].as_secs_f64() * 1000.0,
+                t[2].as_secs_f64() * 1000.0
+            );
+        }
+    }
+}
+
 /// Median and worst GPU milliseconds per frame over 20 frames of every
 /// shot, after a first frame that builds the patches (its CPU time, the
 /// patch builds included, is reported apart).
 fn times(gpu: &Gpu, assets: &oxel_asset::AssetSet, spots: &Spots, view: f64) -> String {
     let mut all = Vec::new();
+    let mut stages = [0.0; 3];
     let mut cpu = Vec::new();
     let mut first = Vec::new();
     for shot in walk::shots(spots) {
@@ -560,12 +728,22 @@ fn times(gpu: &Gpu, assets: &oxel_asset::AssetSet, spots: &Spots, view: f64) -> 
                 return "no timestamp queries on this adapter".into();
             };
             all.push((t.shadows + t.world + t.composite).as_secs_f64() * 1000.0);
+            for (sum, time) in stages.iter_mut().zip([t.shadows, t.world, t.composite]) {
+                *sum += time.as_secs_f64() * 1000.0;
+            }
             cpu.push((info.cpu.prepare + info.cpu.encode).as_secs_f64() * 1000.0);
         }
     }
     all.sort_by(f64::total_cmp);
     cpu.sort_by(f64::total_cmp);
     first.sort_by(f64::total_cmp);
+    let samples = f64::from(u32::try_from(all.len()).expect("frame count fits u32"));
+    println!(
+        "stage means: shadows {:.3} ms, world {:.3} ms, composite {:.3} ms",
+        stages[0] / samples,
+        stages[1] / samples,
+        stages[2] / samples
+    );
     format!(
         "gpu median {:.2} ms, worst {:.2} ms; cpu prepare+encode median {:.2} ms; first frame (all patches built) cpu median {:.1} ms, worst {:.1} ms",
         all[all.len() / 2],

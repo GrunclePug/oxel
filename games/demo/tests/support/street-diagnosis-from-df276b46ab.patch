@@ -1,0 +1,1017 @@
+--- a/crates/oxel-render/src/renderer.rs
++++ b/crates/oxel-render/src/renderer.rs
+@@ -706,6 +706,8 @@
+     ui_font: FontData,
+     /// Terrain and water (SPEC 5.19), drawn in the world pass.
+     terrain_pipeline: wgpu::RenderPipeline,
++    terrain_probe_mode: u32,
++    terrain_probe_pipelines: std::collections::BTreeMap<u32, wgpu::RenderPipeline>,
+     water_pipeline: wgpu::RenderPipeline,
+     water: crate::water::WaterPass,
+     water_bodies: oxel_core::water::Water,
+@@ -1133,11 +1135,13 @@
+             },
+         );
+         let terrain_source = [world_source.as_str(), include_str!("shaders/terrain.wgsl")].concat();
+-        let terrain_pipeline = self::world_pipeline(
++        let terrain_layout = crate::terrain::shading_layout(device);
++        let terrain_pipeline = water_world_pipeline(
+             device,
+             &world_layout,
+             terrain_source.as_str().into(),
+             ("vs_terrain", "fs_terrain"),
++            Some(&terrain_layout),
+             MeshFormat {
+                 stride: size_of::<crate::terrain::TerrainVertex>() as u64,
+                 attributes: &crate::terrain::TERRAIN_ATTRIBUTES,
+@@ -1292,6 +1296,8 @@
+             ui_list: None,
+             ui_font,
+             terrain_pipeline,
++            terrain_probe_mode: 0,
++            terrain_probe_pipelines: std::collections::BTreeMap::new(),
+             water_pipeline,
+             water,
+             water_bodies: Default::default(),
+@@ -2306,6 +2312,7 @@
+                 pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                 for (key, mask) in &tf.view {
+                     let n = terrain_instances[key];
++                    pass.set_bind_group(1, &t.patches[key].shading, &[]);
+                     pass.set_vertex_buffer(0, t.patches[key].vertices.slice(..));
+                     for range in crate::terrain::quadrant_ranges(*mask) {
+                         pass.draw_indexed(range, 0, n..n + 1);
+@@ -2801,6 +2808,93 @@
+         })
+     }
+
++    /// Selects a terrain diagnostic field (0 restores normal rendering).
++    ///
++    /// Diagnostic fields preserve each f32 bit through four byte-valued half
++    /// channels, rather than using the half precision attachment as a key.
++    /// This is intended for offline stability investigation only.
++    ///
++    /// # Panics
++    /// Panics if `mode` is greater than 17.
++    #[doc(hidden)]
++    pub fn set_terrain_probe(&mut self, gpu: &Gpu, mode: u32) {
++        assert!(mode <= 17);
++        if mode == self.terrain_probe_mode {
++            return;
++        }
++        let pipeline = self.terrain_probe_pipelines.remove(&mode).unwrap_or_else(|| {
++            let field = match mode {
++                1 => "vec3<f32>(floor((uv + tri_uv(vec3<f32>(in.probe_source.x, 0.0, in.probe_source.y), axis, sign0) * TERRAIN_RHO) / f32(1u << lod)), f32(lod * 8u + axis * 2u + select(0u, 1u, sign0 > 0.0)))",
++                2 => "p",
++                3 => "geo_n",
++                4 => "w0.xyz",
++                5 => "vec3<f32>(w0.w, w1.xy)",
++                6 => "vec3<f32>(w1.zw, w2.x)",
++                7 => "vec3<f32>(w2.yz, far)",
++                8 => "albedo",
++                9 => "n",
++                10 => "light.direct",
++                11 => "light.indirect",
++                12 => "vec3<f32>(length(off - axes[0] * unpack2x16float(pack2x16float(vec2<f32>(dot(off, axes[0]), dot(off, axes[1])))).x - axes[1] * unpack2x16float(pack2x16float(vec2<f32>(dot(off, axes[0]), dot(off, axes[1])))).y), length(off), abs(dot(off, oct_decode(oct))))",
++                13 => "in.probe_source",
++                14 => "probe_lookup",
++                15 => "probe_triangle",
++                16 => "vec3<f32>(sun_shadow(p, geo_n), 0.0, 0.0)",
++                17 => "axes[0] * unpack2x16float(pack2x16float(vec2<f32>(dot(off, axes[0]), dot(off, axes[1])))).x + axes[1] * unpack2x16float(pack2x16float(vec2<f32>(dot(off, axes[0]), dot(off, axes[1])))).y",
++                _ => unreachable!("normal pipeline is cached before enabling diagnostics"),
++            };
++            let helper = "\nfn probe_bytes(v: f32) -> vec4<f32> { let b = bitcast<u32>(v); return vec4<f32>(f32(b & 255u), f32((b >> 8u) & 255u), f32((b >> 16u) & 255u), f32(b >> 24u)); }\n";
++            let terrain = include_str!("shaders/terrain.wgsl").replace(
++                "out.normal = vec4<f32>(oct, dot(off, axes[0]), dot(off, axes[1]));",
++                &format!("let probe = {field}; out.lit = probe_bytes(probe.x); out.ambient = probe_bytes(probe.y); out.normal = probe_bytes(probe.z); out.mask = FLAG_STATIC | 128u;"),
++            );
++            let source = [include_str!("shaders/world.wgsl"), include_str!("shaders/pom.wgsl"), &terrain, helper].concat();
++            water_world_pipeline(&gpu.device, &self.world_layout, source.into(), ("vs_terrain", "fs_terrain"), Some(&crate::terrain::shading_layout(&gpu.device)), MeshFormat {
++                stride: size_of::<crate::terrain::TerrainVertex>() as u64,
++                attributes: &crate::terrain::TERRAIN_ATTRIBUTES,
++            })
++        });
++        let previous = std::mem::replace(&mut self.terrain_pipeline, pipeline);
++        self.terrain_probe_pipelines
++            .insert(self.terrain_probe_mode, previous);
++        self.terrain_probe_mode = mode;
++    }
++
++    /// Reads exact diagnostic f32 triples written by [`Self::set_terrain_probe`].
++    /// Only pixels with mask bit 7 set contain terrain diagnostic data.
++    ///
++    /// # Errors
++    /// Returns [`RenderError::Map`] if a readback fails.
++    #[doc(hidden)]
++    pub fn capture_terrain_probe(&self, gpu: &Gpu) -> Result<Vec<[f32; 3]>, RenderError> {
++        let mut out =
++            vec![[0.0; 3]; usize::try_from(self.canvas.0 * self.canvas.1).expect("canvas fits")];
++        for (channel, texture) in [
++            &self.lit.texture,
++            self.look.ambient.texture(),
++            self.look.normal.texture(),
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            let bytes = read_texture(gpu, texture, 8)?;
++            for (p, half) in out.iter_mut().zip(bytes.as_chunks::<8>().0) {
++                let mut word = [0u8; 4];
++                for (b, h) in word.iter_mut().zip(half.as_chunks::<2>().0) {
++                    let bits = u16::from_le_bytes(*h);
++                    let value = if bits == 0 {
++                        0.0
++                    } else {
++                        f32::from_bits((u32::from(bits & 0x7fff) + 0x1c000) << 13)
++                    };
++                    *b = value as u8;
++                }
++                p[channel] = f32::from_le_bytes(word);
++            }
++        }
++        Ok(out)
++    }
++
+     /// Reads back the canvas's view distances (metres) and static mask.
+     ///
+     /// # Errors
+@@ -4111,6 +4205,119 @@
+
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn terrain_attachment_encodes_normal_and_texel_offset() {
++        use super::*;
++        use crate::terrain::{TerrainField, TerrainSamples};
++        struct Plane(bool);
++        impl TerrainField for Plane {
++            fn bounds(&self) -> ([f64; 2], [f64; 2]) {
++                ([-128.0; 2], [128.0; 2])
++            }
++            fn sea_level(&self) -> Option<f64> {
++                None
++            }
++            fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
++                let mut weights = [0; TERRAIN_MATERIALS];
++                weights[0] = 255;
++                TerrainSamples {
++                    side,
++                    heights: (0..side * side)
++                        .map(|i| {
++                            if self.0 {
++                                (origin[0] + (i % side) as f64 * spacing) as f32
++                            } else {
++                                0.0
++                            }
++                        })
++                        .collect(),
++                    normals: vec![
++                        if self.0 {
++                            [
++                                -std::f32::consts::FRAC_1_SQRT_2,
++                                std::f32::consts::FRAC_1_SQRT_2,
++                                0.0,
++                            ]
++                        } else {
++                            [0.0, 1.0, 0.0]
++                        };
++                        side * side
++                    ],
++                    weights: vec![weights; side * side],
++                    water: vec![f32::NAN; side * side],
++                }
++            }
++        }
++        let gpu = Gpu::new(&crate::AdapterChoice::Software).unwrap();
++        let mut assets = AssetSet::from_meshes(vec![], vec![]);
++        assets
++            .maps
++            .push(oxel_asset::MaterialMaps::filled("flat", [128; 3], 200, 0));
++        assets.materials.push(oxel_asset::MaterialData {
++            surface: oxel_asset::mesh::Surface {
++                flags: oxel_asset::mesh::FLAG_PBR,
++                ..oxel_asset::mesh::Surface::textured(0, 128.0)
++            },
++            color: [0.5; 3],
++        });
++        for (sloped, expected) in [(false, [0, 0x3c00]), (true, [0xb800, 0x3800])] {
++            for snap in [false, true] {
++                let mut config = RenderConfig::default();
++                config.shading.texel_snap = snap;
++                config.shading.mips = false;
++                let mut r = Renderer::new(&gpu, config, &assets).unwrap();
++                r.set_terrain(
++                    &gpu,
++                    Some(Terrain {
++                        field: std::sync::Arc::new(Plane(sloped)),
++                        materials: [oxel_asset::MaterialId(0); TERRAIN_MATERIALS],
++                        view_distance: 100.0,
++                    }),
++                )
++                .unwrap();
++                let mut scene = Snapshot::default();
++                scene.camera.pos = DVec3::new(0.13, 1.62, 0.27);
++                scene.camera.pitch = -0.6;
++                r.render(&gpu, &scene, &scene, 1.0);
++                let (dist, _) = r.capture_debug(&gpu).unwrap();
++                let normal = read_texture(&gpu, r.look.normal.texture(), 8).unwrap();
++                let mut count = 0;
++                let mut shifted = 0;
++                for (d, bytes) in dist.iter().zip(normal.as_chunks::<8>().0) {
++                    // Keep the contract fixture away from patch skirts and
++                    // the finite field boundary at the edge of this scene.
++                    if *d <= 0.0 || *d > 20.0 {
++                        continue;
++                    }
++                    let h: Vec<_> = bytes
++                        .as_chunks::<2>()
++                        .0
++                        .iter()
++                        .map(|b| u16::from_le_bytes([b[0], b[1]]))
++                        .collect();
++                    assert_eq!(&h[..2], &expected, "normal must be octahedrally encoded");
++                    for offset in &h[2..] {
++                        let magnitude = offset & 0x7fff;
++                        if snap {
++                            assert!(
++                                magnitude < 0x2000,
++                                "offset is less than one projected mip-zero texel on either plane: d={d}, bits={magnitude:x}"
++                            );
++                            shifted += usize::from(magnitude != 0);
++                        } else {
++                            assert_eq!(magnitude, 0, "unsnapped centre equals the pixel point");
++                        }
++                    }
++                    count += 1;
++                }
++                assert!(count > 1000, "fixture must render terrain");
++                if snap {
++                    assert!(shifted > 1000, "fixture exercises texel offsets");
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn foliage_shadow_batches_keep_visible_members_and_invalidate_on_changes() {
+         use super::*;
+--- a/crates/oxel-render/src/shaders/terrain.wgsl
++++ b/crates/oxel-render/src/shaders/terrain.wgsl
+@@ -56,6 +56,8 @@
+     // xy: weights 8 and 9; z: macro variation.
+     @location(5) w2: vec4<f32>,
+     @location(6) @interpolate(flat) consts: u32,
++    @location(7) @interpolate(flat) instance: u32,
++    @location(8) @interpolate(flat) probe_source: vec3<f32>,
+ }
+
+ // How far a vertex at `rel_xz` (from the eye) has morphed: params y and z
+@@ -67,7 +69,7 @@
+ }
+
+ @vertex
+-fn vs_terrain(v: TerrainVertexIn, @builtin(instance_index) index: u32) -> TerrainOut {
++fn vs_terrain(v: TerrainVertexIn, @builtin(instance_index) index: u32, @builtin(vertex_index) vertex: u32) -> TerrainOut {
+     let inst = instances[index];
+     let t = inst.rel_from_model[3].xyz;
+     let k = terrain_morph(v.pos.xz + t.xz, inst.params);
+@@ -82,6 +84,8 @@
+     out.w1 = mix(v.w1, v.t1, k);
+     out.w2 = vec4<f32>(mix(v.w2.xy, v.t2.xy, k), mix(v.normal.w, v.normal_target.w, k), 0.0);
+     out.consts = inst.params.w;
++    out.instance = index;
++    out.probe_source = vec3<f32>(t.x, t.z, f32(vertex));
+     return out;
+ }
+
+@@ -241,6 +245,75 @@
+     return out;
+ }
+
++// Packed TerrainVertex words, shared with the vertex fetch buffer. Resolve
++// on the same eye-morphed mesh rather than extrapolating carried attributes.
++@group(1) @binding(5) var<storage, read> terrain_words: array<u32>;
++
++struct TerrainPoint {
++    lookup: vec3<f32>,
++    triangle: vec3<f32>,
++    local: vec3<f32>,
++    normal: vec3<f32>,
++    w0: vec4<f32>,
++    w1: vec4<f32>,
++    w2: vec4<f32>,
++}
++
++fn terrain_vertex(i: u32, instance: u32) -> TerrainPoint {
++    let o = i * 14u;
++    var p: TerrainPoint;
++    p.local = vec3<f32>(bitcast<f32>(terrain_words[o]), bitcast<f32>(terrain_words[o+1u]), bitcast<f32>(terrain_words[o+2u]));
++    let inst = instances[instance];
++    let k = terrain_morph(p.local.xz + inst.rel_from_model[3].xz, inst.params);
++    p.local.y = mix(p.local.y, bitcast<f32>(terrain_words[o+3u]), k);
++    let n = mix(vec4<f32>(unpack2x16snorm(terrain_words[o+4u]), unpack2x16snorm(terrain_words[o+5u])), vec4<f32>(unpack2x16snorm(terrain_words[o+6u]), unpack2x16snorm(terrain_words[o+7u])), k);
++    p.normal = n.xyz;
++    p.w0 = mix(unpack4x8unorm(terrain_words[o+8u]), unpack4x8unorm(terrain_words[o+11u]), k);
++    p.w1 = mix(unpack4x8unorm(terrain_words[o+9u]), unpack4x8unorm(terrain_words[o+12u]), k);
++    p.w2 = mix(unpack4x8unorm(terrain_words[o+10u]), unpack4x8unorm(terrain_words[o+13u]), k);
++    p.w2.z = n.w;
++    return p;
++}
++
++fn terrain_centre(guess: vec3<f32>, centre: vec2<f32>, axis: u32, sign0: f32, instance: u32) -> TerrainPoint {
++    let spacing = bitcast<f32>(terrain_words[14u]);
++    var xz = guess.xz;
++    var result: TerrainPoint;
++    // Top projection is a direct grid lookup. Side projections walk the
++    // projected mesh triangles until the intersection lies inside one.
++    for (var step = 0u; step < 8u; step++) {
++        let grid = clamp(floor(xz / spacing), vec2<f32>(0.0), vec2<f32>(31.0));
++        let f = xz / spacing - grid;
++        result.lookup.x = max(result.lookup.x, select(0.0, 1.0, any(xz < vec2<f32>(0.0)) || any(xz >= vec2<f32>(32.0 * spacing))));
++        let a = u32(grid.y) * 33u + u32(grid.x);
++        var b = a + 34u;
++        var c = a + 1u;
++        if f.y > f.x { b = a + 33u; c = a + 34u; }
++        let va = terrain_vertex(a, instance);
++        let vb = terrain_vertex(b, instance);
++        let vc = terrain_vertex(c, instance);
++        let ua = tri_uv(va.local, axis, sign0);
++        let ub = tri_uv(vb.local, axis, sign0) - ua;
++        let uc = tri_uv(vc.local, axis, sign0) - ua;
++        let d = centre - ua;
++        let det = ub.x * uc.y - ub.y * uc.x;
++        let v = (d.x * uc.y - d.y * uc.x) / det;
++        let w = (ub.x * d.y - ub.y * d.x) / det;
++        let u = 1.0 - v - w;
++        result.local = va.local * u + vb.local * v + vc.local * w;
++        result.normal = va.normal * u + vb.normal * v + vc.normal * w;
++        result.w0 = va.w0 * u + vb.w0 * v + vc.w0 * w;
++        result.w1 = va.w1 * u + vb.w1 * v + vc.w1 * w;
++        result.w2 = va.w2 * u + vb.w2 * v + vc.w2 * w;
++        result.lookup.y = select(0.0, 1.0, min(u, min(v, w)) >= -0.00001);
++        result.lookup.z = f32(step + 1u);
++        result.triangle = vec3<f32>(instances[instance].rel_from_model[3].xz, f32(a * 2u + select(0u, 1u, f.y > f.x)));
++        if min(u, min(v, w)) >= -0.00001 { break; }
++        xz = result.local.xz;
++    }
++    return result;
++}
++
+ @fragment
+ @early_depth_test(force)
+ fn fs_terrain(in: TerrainOut) -> FragmentOut {
+@@ -281,12 +354,29 @@
+             s = vec2<f32>(d.x * duv_dy.y - duv_dy.x * d.y, duv_dx.x * d.y - d.x * duv_dx.y) / det;
+         }
+     }
+-    let local = in.local + dp_dx * s.x + dp_dy * s.y;
+-    let p = in.rel_pos + dp_dx * s.x + dp_dy * s.y;
+-    let geo_n = normalize(in.normal + dn_dx * s.x + dn_dy * s.y);
+-    let w0 = max(in.w0 + dw0_dx * s.x + dw0_dy * s.y, vec4<f32>(0.0));
+-    let w1 = max(in.w1 + dw1_dx * s.x + dw1_dy * s.y, vec4<f32>(0.0));
+-    let w2 = in.w2 + dw2_dx * s.x + dw2_dy * s.y;
++    var local = in.local + dp_dx * s.x + dp_dy * s.y;
++    var geo_n = normalize(in.normal + dn_dx * s.x + dn_dy * s.y);
++    var w0 = max(in.w0 + dw0_dx * s.x + dw0_dy * s.y, vec4<f32>(0.0));
++    var w1 = max(in.w1 + dw1_dx * s.x + dw1_dy * s.y, vec4<f32>(0.0));
++    var w2 = in.w2 + dw2_dx * s.x + dw2_dy * s.y;
++    var probe_lookup = vec3<f32>(0.0);
++    var probe_triangle = vec3<f32>(0.0);
++    if frame.settings.x != 0u {
++        let cell = f32(1u << lod);
++        let centre = (floor(uv / cell) + 0.5) * cell / TERRAIN_RHO;
++        let resolved = terrain_centre(local, centre, axis, sign0, in.instance);
++        probe_lookup = resolved.lookup;
++        probe_triangle = resolved.triangle;
++        local = resolved.local;
++        geo_n = normalize(resolved.normal);
++        w0 = max(resolved.w0, vec4<f32>(0.0));
++        w1 = max(resolved.w1, vec4<f32>(0.0));
++        w2 = resolved.w2;
++    }
++    var p = in.rel_pos;
++    if frame.settings.x != 0u {
++        p = local + instances[in.instance].rel_from_model[3].xyz;
++    }
+
+     // The three heaviest materials.
+     var w = array<f32, 10>(w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w, max(w2.x, 0.0), max(w2.y, 0.0));
+@@ -414,7 +504,12 @@
+     out.dist = length(in.rel_pos);
+     out.mask = FLAG_STATIC;
+     out.ambient = vec4<f32>(light.indirect, 1.0);
+-    out.normal = vec4<f32>(geo_n, length(p));
++    // Match the world/composite attachment contract, including the half
++    // precision normal used by the consumer to choose the surface axes.
++    let oct = unpack2x16float(pack2x16float(oct_encode(geo_n)));
++    let axes = surface_axes(oct_decode(oct));
++    let off = p - in.rel_pos;
++    out.normal = vec4<f32>(oct, dot(off, axes[0]), dot(off, axes[1]));
+     return out;
+ }
+
+--- a/crates/oxel-render/src/terrain.rs
++++ b/crates/oxel-render/src/terrain.rs
+@@ -660,8 +660,26 @@
+ }
+
+ /// A patch on the GPU.
++pub(crate) fn shading_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
++    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
++        label: Some("terrain centre lookup"),
++        entries: &[wgpu::BindGroupLayoutEntry {
++            binding: 5,
++            visibility: wgpu::ShaderStages::FRAGMENT,
++            ty: wgpu::BindingType::Buffer {
++                ty: wgpu::BufferBindingType::Storage { read_only: true },
++                has_dynamic_offset: false,
++                min_binding_size: None,
++            },
++            count: None,
++        }],
++    })
++}
++
++/// A patch on the GPU.
+ pub(crate) struct GpuPatch {
+     pub vertices: wgpu::Buffer,
++    pub shading: wgpu::BindGroup,
+     /// Unmorphed positions retained for compact sun-caster batches.
+     shadow_positions: Vec<[f32; 3]>,
+     /// Water vertices, indices and each quadrant's first index (the last
+@@ -834,6 +852,7 @@
+
+ /// What the renderer keeps for terrain.
+ pub(crate) struct TerrainState {
++    pub shading_layout: wgpu::BindGroupLayout,
+     pub shadow_vertices: wgpu::Buffer,
+     pub shadow_indices: wgpu::Buffer,
+     shadow_node_capacity: usize,
+@@ -1044,6 +1063,7 @@
+         });
+         let workers = TerrainWorkers::new(Arc::clone(&terrain.field));
+         let mut state = Self {
++            shading_layout: shading_layout(device),
+             shadow_vertices: device.create_buffer(&wgpu::BufferDescriptor {
+                 label: Some("terrain shadow positions"),
+                 size: 12,
+@@ -1091,8 +1111,16 @@
+             device,
+             "terrain patch",
+             bytemuck::cast_slice(&mesh.vertices),
+-            wgpu::BufferUsages::VERTEX,
++            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
+         );
++        let shading = device.create_bind_group(&wgpu::BindGroupDescriptor {
++            label: Some("terrain centre lookup"),
++            layout: &self.shading_layout,
++            entries: &[wgpu::BindGroupEntry {
++                binding: 5,
++                resource: vertices.as_entire_binding(),
++            }],
++        });
+         let water = (!mesh.water.is_empty()).then(|| {
+             (
+                 crate::renderer::buffer_init(
+@@ -1114,6 +1142,7 @@
+             key,
+             GpuPatch {
+                 vertices,
++                shading,
+                 shadow_positions: mesh.vertices.iter().map(|v| v.pos).collect(),
+                 water,
+                 center: DVec3::new(x0 + half, mid, z0 + half),
+--- a/games/demo/tests/terrain.rs
++++ b/games/demo/tests/terrain.rs
+@@ -20,6 +20,9 @@
+ const HEADLESS_VIEW: f64 = 6000.0;
+ /// Full view distance, for frame times on a real GPU.
+ const FULL_VIEW: f64 = 12_000.0;
++
++#[path = "support/terrain_diagnosis.rs"]
++mod diagnosis;
+
+ fn island() -> &'static Arc<World> {
+     static W: OnceLock<Arc<World>> = OnceLock::new();
+@@ -377,6 +380,7 @@
+     let assets = oxel_demo::assets::asset_set();
+     let spots = Spots::find(island());
+     let mut report = String::new();
++    let mut failures = Vec::new();
+     writeln!(report, "spots: {spots:?}").expect("write");
+     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+     for shot in walk::shots(&spots) {
+@@ -388,18 +392,26 @@
+             .write_png(&out.join(format!("{}.png", shot.name)))
+             .expect("write");
+     }
+-    // Valley uses SPEC 8.6 outdoor bounds. Ridge allows about 10% above
+-    // its pinned 1.507% / 0.933% baseline (docs/terrain.md), leaving room
+-    // for driver differences while detecting larger regressions. Its
+-    // existing shimmer miss still does not meet SPEC 8.6.
++    // Valley/ridge are WP-0071 acceptance paths. The unchanged street
++    // fixture is reported here and independently by terrain-street for WP-0089.
++    let street = island()
++        .sites
++        .iter()
++        .find(|s| s.name == "Haven")
++        .expect("pinned town");
+     for (name, at, crawl_limit, shimmer_limit) in [
+         ("valley", spots.valley, 1.6, 0.25),
+-        ("ridge", spots.ridge, 1.66, 1.03),
++        ("ridge", spots.ridge, 1.6, 0.25),
++        ("street", [street.centre.0, street.centre.1], 1.6, 0.25),
+     ] {
+         let mut all = CrawlCount::default();
+         let mut all_bands = [CrawlCount::default(); 2];
+         let mut unanchored_crawl = 0;
+         for (turn, frames, speed) in [("yaw-slow", 600u32, 0.05), ("yaw-medium", 300, 0.4)] {
++            if name == "street" && turn == "yaw-slow" {
++                continue;
++            }
++            let frames = if name == "street" { 120 } else { frames };
+             let t = turn_crawl(&gpu, &assets, at, frames, speed);
+             let c = t.total;
+             unanchored_crawl += t.crawling;
+@@ -418,6 +430,7 @@
+                 t.crawling
+             )
+             .expect("write");
++            std::fs::write(out.join("report.txt"), &report).expect("write partial report");
+         }
+         writeln!(
+             report,
+@@ -426,13 +439,6 @@
+             all.shimmer_pct()
+         )
+         .expect("write");
+-        assert_eq!(unanchored_crawl, 0, "{name}: crawl without a re-anchor");
+-        assert!(
+-            all.crawl_pct() <= crawl_limit && all.shimmer_pct() <= shimmer_limit,
+-            "{name}: terrain regression: crawl {:.3}%, shimmer {:.3}%",
+-            all.crawl_pct(),
+-            all.shimmer_pct()
+-        );
+         for (b, (lo, hi)) in all_bands.iter().zip(BANDS) {
+             writeln!(
+                 report,
+@@ -444,6 +450,34 @@
+                 b.shimmer
+             )
+             .expect("write");
++        }
++        std::fs::write(out.join("report.txt"), &report).expect("write bands");
++        if name != "street" {
++            assert_eq!(unanchored_crawl, 0, "{name}: crawl without a re-anchor");
++        }
++        // Exact unchanged-renderer counts, captured before WP-0071 edits;
++        // compare ratios so the guard also works if visibility changes.
++        let baseline = match name {
++            "valley" => Some((116_045u64, 71_938_626u64)),
++            "ridge" => Some((15_457, 10_691_078)),
++            _ => None,
++        };
++        if let Some((shimmer, considered)) = baseline {
++            let near = all_bands[0];
++            assert!(near.considered > 0);
++            if u128::from(near.shimmer) * u128::from(considered)
++                > u128::from(shimmer) * u128::from(near.considered)
++            {
++                failures.push(format!("{name}: near shimmer exceeds pinned baseline"));
++            }
++        }
++        if name != "street" && (all.crawl_pct() > crawl_limit || all.shimmer_pct() > shimmer_limit)
++        {
++            failures.push(format!(
++                "{name}: terrain regression: crawl {:.3}%, shimmer {:.3}%",
++                all.crawl_pct(),
++                all.shimmer_pct()
++            ));
+         }
+     }
+     let adapters = [
+@@ -461,6 +495,7 @@
+     }
+     std::fs::write(out.join("report.txt"), &report).expect("write report");
+     print!("{report}");
++    assert!(failures.is_empty(), "{}", failures.join("\n"));
+ }
+
+ /// A turn on the spot at `at` (first person, morning).
+@@ -471,7 +506,24 @@
+     frames: u32,
+     speed: f64,
+ ) -> Turn {
+-    let mut r = renderer(gpu, HEADLESS_VIEW, false);
++    turn_crawl_with_ssao(gpu, assets, at, frames, speed, true)
++}
++
++fn turn_crawl_with_ssao(
++    gpu: &Gpu,
++    assets: &oxel_asset::AssetSet,
++    at: [f64; 2],
++    frames: u32,
++    speed: f64,
++    ssao: bool,
++) -> Turn {
++    let mut cfg = config(false);
++    if !ssao {
++        cfg.look.ssao = 0.0;
++    }
++    let mut r = Renderer::new(gpu, cfg, assets).unwrap();
++    r.set_terrain(gpu, Some(walk::terrain(island(), HEADLESS_VIEW)))
++        .unwrap();
+     let base = walk::snapshot(
+         assets,
+         island(),
+@@ -490,6 +542,15 @@
+         snap.camera.yaw = (-10.0 + speed * f64::from(i)).to_radians();
+         snap.camera.pitch = -4f64.to_radians();
+         let info = r.render(gpu, &snap, &snap, 1.0);
++        if i == 0 {
++            r.capture(gpu)
++                .expect("capture turn")
++                .write_png(&Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
++                    "../../target/terrain-walk/turn-{}-{}.png",
++                    at[0], at[1]
++                )))
++                .expect("write turn");
++        }
+         let color = r.capture_prefog(gpu).expect("capture");
+         let (dist, mask) = r.capture_debug(gpu).expect("capture");
+         let frame = CrawlFrame {
+@@ -529,6 +590,73 @@
+     }
+ }
+
++#[test]
++#[ignore = "parameter probe on lavapipe"]
++fn distant_mip_probe() {
++    std::fs::create_dir_all(
++        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/terrain-walk"),
++    )
++    .unwrap();
++    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
++    let assets = oxel_demo::assets::asset_set();
++    let spots = Spots::find(island());
++    let street = island().sites.iter().find(|s| s.name == "Haven").unwrap();
++    for (name, at) in [
++        ("valley", spots.valley),
++        ("ridge", spots.ridge),
++        ("street", [street.centre.0, street.centre.1]),
++    ] {
++        let t = turn_crawl(&gpu, &assets, at, 120, 0.4);
++        assert_eq!(t.crawling, 0, "{name}: crawl without a re-anchor");
++        println!(
++            "PROBE {name}: {:.4}/{:.4}; near {:.4}; far {:.4}; no-rebase {}",
++            t.total.crawl_pct(),
++            t.total.shimmer_pct(),
++            t.bands[0].shimmer_pct(),
++            t.bands[1].shimmer_pct(),
++            t.crawling
++        );
++    }
++}
++
++#[test]
++#[ignore = "diagnostic knockout, never acceptance"]
++fn street_ssao_probe() {
++    street_probe(false);
++}
++
++#[test]
++#[ignore = "short diagnostic; full walk remains acceptance"]
++fn street_full_probe() {
++    street_probe(true);
++}
++
++fn street_probe(ssao: bool) {
++    std::fs::create_dir_all(
++        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/terrain-walk"),
++    )
++    .unwrap();
++    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
++    let assets = oxel_demo::assets::asset_set();
++    let street = island().sites.iter().find(|s| s.name == "Haven").unwrap();
++    let t = turn_crawl_with_ssao(
++        &gpu,
++        &assets,
++        [street.centre.0, street.centre.1],
++        120,
++        0.4,
++        ssao,
++    );
++    assert_eq!(t.crawling, 0);
++    println!(
++        "SSAO_{ssao} street: {:.4}/{:.4}; near {:.4}; no-rebase {}",
++        t.total.crawl_pct(),
++        t.total.shimmer_pct(),
++        t.bands[0].shimmer_pct(),
++        t.crawling
++    );
++}
++
+ /// Distance bands (m) the crawl is split by: near ground and far land.
+ const BANDS: [(f32, f32); 2] = [(0.0, 1000.0), (1000.0, f32::INFINITY)];
+
+--- /dev/null
++++ b/games/demo/tests/support/terrain_diagnosis.rs
+@@ -0,0 +1,298 @@
++// Included by terrain.rs so the pinned world, camera and configuration are shared.
++use super::*;
++
++/// A centre on another triangle need not lie in the normal's tangent plane.
++/// Two offsets cannot encode that displacement, even at infinite precision.
++#[test]
++fn tangent_offsets_discard_nonplanar_centre_displacement() {
++    let n = DVec3::Y;
++    let t = DVec3::Z;
++    let b = DVec3::X;
++    for (offset, lost) in [
++        (DVec3::new(0.25, 0.0, -0.125), 0.0),
++        (DVec3::new(0.25, 0.5, -0.125), 0.5),
++        (DVec3::new(0.25, -0.5, -0.125), 0.5),
++    ] {
++        let rebuilt = t * offset.dot(t) + b * offset.dot(b);
++        assert_eq!((offset - rebuilt).length(), lost);
++        assert_eq!(rebuilt.dot(n), 0.0);
++        // A signed third coordinate recovers both sides of the plane.
++        assert_eq!(rebuilt + n * offset.dot(n), offset);
++    }
++}
++
++#[test]
++#[ignore = "correlated street diagnosis on lavapipe"]
++fn street_correlated_diagnosis() {
++    use oxel_core::glam::DVec2;
++    use oxel_render::crawl_map;
++    use std::collections::BTreeMap;
++
++    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
++    let assets = oxel_demo::assets::asset_set();
++    let mut r = renderer(&gpu, HEADLESS_VIEW, false);
++    let mut cfg = config(false);
++    cfg.look.ssao = 0.0;
++    let mut no_ao = Renderer::new(&gpu, cfg, &assets).unwrap();
++    no_ao
++        .set_terrain(&gpu, Some(walk::terrain(island(), HEADLESS_VIEW)))
++        .unwrap();
++    let site = island().sites.iter().find(|s| s.name == "Haven").unwrap();
++    let at = [site.centre.0, site.centre.1];
++    let base = walk::snapshot(
++        &assets,
++        island(),
++        &Shot {
++            name: "turn",
++            hour: walk::MORNING,
++            view: View::First { at, toward: at },
++        },
++    );
++    // Full-look pixel counts indexed by re-anchor, distance band and surface.
++    let mut counts = [[[CrawlCount::default(); 2]; 2]; 2];
++    let mut pass_counts = [CrawlCount::default(); 6];
++    let mut correlated = [[0u64; 24]; 2];
++    type ProbeFrame = (CrawlFrame, CrawlFrame, Vec<Vec<[f32; 3]>>, Vec<u8>);
++    let mut prev: Option<ProbeFrame> = None;
++    let mut max_error = 0.0f32;
++    let mut max_composite_error = 0.0f64;
++    let mut max_normal_loss = 0.0f32;
++    let mut max_tangent_rounding = 0.0f32;
++    let mut normal_loss_counts = [0u64; 2];
++    let mut report = String::new();
++    for frame_no in 0..120 {
++        let mut snap = base.clone();
++        snap.camera.yaw = (-10.0 + 0.4 * f64::from(frame_no)).to_radians();
++        snap.camera.pitch = -4f64.to_radians();
++        r.set_terrain_probe(&gpu, 0);
++        let info = r.render(&gpu, &snap, &snap, 1.0);
++        let (dist, mask) = r.capture_debug(&gpu).unwrap();
++        let f = CrawlFrame {
++            projection: info.projection,
++            color: r.capture_prefog(&gpu).unwrap(),
++            dist,
++            mask,
++            display: None,
++        };
++        no_ao.render(&gpu, &snap, &snap, 1.0);
++        let mut a = f.clone();
++        a.color = no_ao.capture_prefog(&gpu).unwrap();
++        let mut fields = Vec::new();
++        let mut terrain = Vec::new();
++        for mode in 1..=17 {
++            r.set_terrain_probe(&gpu, mode);
++            r.render(&gpu, &snap, &snap, 1.0);
++            fields.push(r.capture_terrain_probe(&gpu).unwrap());
++            if mode == 1 {
++                let (d, m) = r.capture_debug(&gpu).unwrap();
++                assert_eq!(d, f.dist, "diagnostics preserve geometry");
++                terrain = m;
++                for (key, mask) in fields[0].iter().zip(&terrain) {
++                    if mask & 128 != 0 {
++                        assert!(key.iter().all(|v| v.is_finite() && v.fract() == 0.0));
++                    }
++                }
++            }
++        }
++        if let Some((p, pa, pf, pt)) = &prev {
++            let (count, map) = crawl_map(p, &f);
++            if !info.rebased {
++                assert_eq!(count.crawl, 0);
++            }
++            for (band, (lo, hi)) in BANDS.into_iter().enumerate() {
++                for (surface, count) in counts[usize::from(info.rebased)][band]
++                    .iter_mut()
++                    .enumerate()
++                {
++                    let mut selected = f.clone();
++                    for (i, d) in selected.dist.iter_mut().enumerate() {
++                        if *d < lo || *d >= hi || usize::from(terrain[i] & 128 != 0) != surface {
++                            *d = 0.0;
++                        }
++                    }
++                    count.add(crawl(p, &selected));
++                }
++            }
++            let (_, ao_map) = crawl_map(pa, &a);
++            // Diagnostic pass metrics retain the metric geometry and quantize
++            // linear albedo, mapped normal and HDR direct/indirect separately.
++            for (pass, mode) in [8usize, 9, 10, 11, 0, 16].into_iter().enumerate() {
++                if mode == 0 {
++                    pass_counts[pass].add(crawl(pa, &a));
++                    continue;
++                }
++                let image = |field: &[[f32; 3]], normal: bool| {
++                    let mut image = f.color.clone();
++                    for (rgba, v) in image.rgba.as_chunks_mut::<4>().0.iter_mut().zip(field) {
++                        for k in 0..3 {
++                            rgba[k] = ((if normal { v[k] * 0.5 + 0.5 } else { v[k] })
++                                .clamp(0.0, 1.0)
++                                * 255.0)
++                                .round() as u8;
++                        }
++                    }
++                    image
++                };
++                let mut cp = p.clone();
++                let mut cf = f.clone();
++                cp.color = image(&pf[mode - 1], mode == 9);
++                cf.color = image(&fields[mode - 1], mode == 9);
++                for (i, d) in cf.dist.iter_mut().enumerate() {
++                    if terrain[i] & 128 == 0 {
++                        *d = 0.0;
++                    }
++                }
++                pass_counts[pass].add(crawl(&cp, &cf));
++            }
++            let mut identities: BTreeMap<[u32; 3], Vec<usize>> = BTreeMap::new();
++            for (i, key) in pf[0].iter().enumerate() {
++                if pt[i] & 128 != 0 {
++                    identities.entry(key.map(f32::to_bits)).or_default().push(i);
++                }
++            }
++            for (i, rgba) in map.rgba.as_chunks::<4>().0.iter().enumerate() {
++                let shimmer = *rgba == [255, 0, 255, 255];
++                let crawling = shimmer || *rgba == [255, 40, 40, 255];
++                if !crawling || terrain[i] & 128 == 0 {
++                    continue;
++                }
++                max_error = max_error.max(fields[11][i][0]);
++                let normal_loss = fields[11][i][2];
++                max_normal_loss = max_normal_loss.max(normal_loss);
++                // The rounded normal defines orthogonal surface axes, so
++                // Pythagoras separates discarded normal displacement from
++                // rounding of the two stored tangent coordinates.
++                let total_error = fields[11][i][0];
++                let tangent_rounding = (total_error * total_error - normal_loss * normal_loss)
++                    .max(0.0)
++                    .sqrt();
++                max_tangent_rounding = max_tangent_rounding.max(tangent_rounding);
++                normal_loss_counts[0] += u64::from(normal_loss > 0.001);
++                normal_loss_counts[1] += u64::from(shimmer && normal_loss > 0.001);
++                let x = u32::try_from(i).unwrap() % f.color.width;
++                let y = u32::try_from(i).unwrap() / f.color.width;
++                let ray_point = f
++                    .projection
++                    .canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5))
++                    * f64::from(f.dist[i]);
++                let composite = ray_point + DVec3::from_array(fields[16][i].map(f64::from));
++                let full_error =
++                    (composite - DVec3::from_array(fields[1][i].map(f64::from))).length();
++                max_composite_error = max_composite_error.max(full_error);
++                let q = p
++                    .projection
++                    .world_to_canvas(f.projection.eye + ray_point)
++                    .unwrap();
++                let bx = (q.x - 0.5).floor() as u32;
++                let by = (q.y - 0.5).floor() as u32;
++                let key = fields[0][i].map(f32::to_bits);
++                let same_key = |x: u32, y: u32| {
++                    let j = usize::try_from(y * p.color.width + x).unwrap();
++                    pt[j] & 128 != 0 && pf[0][j].map(f32::to_bits) == key
++                };
++                let four_match = [(bx, by), (bx + 1, by), (bx, by + 1), (bx + 1, by + 1)]
++                    .into_iter()
++                    .any(|(x, y)| same_key(x, y));
++                for c in correlated.iter_mut().take(1 + usize::from(shimmer)) {
++                    c[0] += 1;
++                    c[1] += u64::from(fields[13][i][0] != 0.0);
++                    c[2] += u64::from(fields[13][i][1] == 0.0);
++                    c[3] += u64::from(fields[11][i][0] > 0.001);
++                    c[4] += u64::from(ao_map.rgba[i * 4..i * 4 + 4] == [255, 0, 255, 255]);
++                    c[21] += u64::from(full_error > 0.001);
++                    c[22] += u64::from(!four_match);
++                    c[23] += u64::from(!same_key(q.x.floor() as u32, q.y.floor() as u32));
++                    let Some(js) = identities.get(&fields[0][i].map(f32::to_bits)) else {
++                        c[5] += 1;
++                        continue;
++                    };
++                    // Closest shaded centre among exact identity matches; no
++                    // half-precision position key or approximate texel match.
++                    let j = *js
++                        .iter()
++                        .min_by(|&&j, &&k| {
++                            let distance = |q: usize| {
++                                (0..3)
++                                    .map(|v| (pf[1][q][v] - fields[1][i][v]).abs())
++                                    .sum::<f32>()
++                            };
++                            distance(j).total_cmp(&distance(k))
++                        })
++                        .unwrap();
++                    for (field, (previous, current)) in
++                        pf.iter().zip(&fields).enumerate().take(16).skip(1)
++                    {
++                        if field == 11 {
++                            continue;
++                        }
++                        let eps = if field == 1 { 0.0001 } else { 0.00001 };
++                        c[5 + field] +=
++                            u64::from((0..3).any(|k| (previous[j][k] - current[i][k]).abs() > eps));
++                    }
++                    // Ensure the metric's correspondence is available as a
++                    // separate reference, rather than treating matching keys
++                    // as proof of visibility or of equal source triangles.
++                    let x = u32::try_from(i).unwrap() % f.color.width;
++                    let y = u32::try_from(i).unwrap() / f.color.width;
++                    let point = f.projection.eye
++                        + f.projection
++                            .canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5))
++                            * f64::from(f.dist[i]);
++                    assert!(p.projection.world_to_canvas(point).is_some());
++                }
++            }
++        }
++        prev = Some((f, a, fields, terrain));
++        if frame_no % 20 == 0 {
++            eprintln!("street diagnosis frame {frame_no}/120");
++        }
++    }
++    for (rebase, bands) in counts.iter().enumerate() {
++        for (band, surfaces) in bands.iter().enumerate() {
++            for (terrain, c) in surfaces.iter().enumerate() {
++                writeln!(
++                    report,
++                    "rebase={rebase} band={band} terrain={terrain}: {c:?}"
++                )
++                .unwrap();
++            }
++        }
++    }
++    for (name, c) in [
++        "albedo-linear",
++        "mapped-normal",
++        "direct-HDR-clamped",
++        "indirect-HDR-clamped",
++        "full-no-SSAO",
++        "sun-shadow",
++    ]
++    .into_iter()
++    .zip(pass_counts)
++    {
++        writeln!(
++            report,
++            "pass {name}: {c:?}; {:.4}/{:.4}%",
++            c.crawl_pct(),
++            c.shimmer_pct()
++        )
++        .unwrap();
++    }
++    writeln!(report, "correlation columns: pixels, patch-crossing, lookup-miss, offset-error>1mm, also-shimmer-without-SSAO, no-exact-key, changed-position, changed-geo-normal, changed-weights012, changed-weights345, changed-weights678, changed-weight9-macro-fade, changed-albedo, changed-mapped-normal, changed-direct, changed-indirect, unused, changed-raster-source, changed-lookup-status, changed-resolved-source, changed-shadow, full-composite-error>1mm, no-key-in-metric-four, nearest-key-differs").unwrap();
++    writeln!(
++        report,
++        "crawl {:?}\nshimmer {:?}\nmax offset error among failing pixels {max_error} m; max full composite error {max_composite_error} m",
++        correlated[0], correlated[1]
++    )
++    .unwrap();
++    writeln!(report, "offset decomposition: max discarded normal {max_normal_loss} m; max tangent rounding {max_tangent_rounding} m; normal loss >1mm crawl/shimmer {normal_loss_counts:?}").unwrap();
++    assert!(
++        max_normal_loss > 0.01,
++        "probe must expose a missing normal component"
++    );
++    println!("{report}");
++    std::fs::write(
++        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/street-correlated-report.txt"),
++        report,
++    )
++    .unwrap();
++}

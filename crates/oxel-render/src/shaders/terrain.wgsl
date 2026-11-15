@@ -414,7 +414,12 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     out.dist = length(in.rel_pos);
     out.mask = FLAG_STATIC;
     out.ambient = vec4<f32>(light.indirect, 1.0);
-    out.normal = vec4<f32>(geo_n, length(p));
+    // Match the world/composite attachment contract, including the half
+    // precision normal used by the consumer to choose the surface axes.
+    let oct = unpack2x16float(pack2x16float(oct_encode(geo_n)));
+    let axes = surface_axes(oct_decode(oct));
+    let off = p - in.rel_pos;
+    out.normal = vec4<f32>(oct, dot(off, axes[0]), dot(off, axes[1]));
     return out;
 }
 

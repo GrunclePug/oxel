@@ -4112,6 +4112,119 @@ fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, bpp: u32) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     #[test]
+    fn terrain_attachment_encodes_normal_and_texel_offset() {
+        use super::*;
+        use crate::terrain::{TerrainField, TerrainSamples};
+        struct Plane(bool);
+        impl TerrainField for Plane {
+            fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+                ([-128.0; 2], [128.0; 2])
+            }
+            fn sea_level(&self) -> Option<f64> {
+                None
+            }
+            fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+                let mut weights = [0; TERRAIN_MATERIALS];
+                weights[0] = 255;
+                TerrainSamples {
+                    side,
+                    heights: (0..side * side)
+                        .map(|i| {
+                            if self.0 {
+                                (origin[0] + (i % side) as f64 * spacing) as f32
+                            } else {
+                                0.0
+                            }
+                        })
+                        .collect(),
+                    normals: vec![
+                        if self.0 {
+                            [
+                                -std::f32::consts::FRAC_1_SQRT_2,
+                                std::f32::consts::FRAC_1_SQRT_2,
+                                0.0,
+                            ]
+                        } else {
+                            [0.0, 1.0, 0.0]
+                        };
+                        side * side
+                    ],
+                    weights: vec![weights; side * side],
+                    water: vec![f32::NAN; side * side],
+                }
+            }
+        }
+        let gpu = Gpu::new(&crate::AdapterChoice::Software).unwrap();
+        let mut assets = AssetSet::from_meshes(vec![], vec![]);
+        assets
+            .maps
+            .push(oxel_asset::MaterialMaps::filled("flat", [128; 3], 200, 0));
+        assets.materials.push(oxel_asset::MaterialData {
+            surface: oxel_asset::mesh::Surface {
+                flags: oxel_asset::mesh::FLAG_PBR,
+                ..oxel_asset::mesh::Surface::textured(0, 128.0)
+            },
+            color: [0.5; 3],
+        });
+        for (sloped, expected) in [(false, [0, 0x3c00]), (true, [0xb800, 0x3800])] {
+            for snap in [false, true] {
+                let mut config = RenderConfig::default();
+                config.shading.texel_snap = snap;
+                config.shading.mips = false;
+                let mut r = Renderer::new(&gpu, config, &assets).unwrap();
+                r.set_terrain(
+                    &gpu,
+                    Some(Terrain {
+                        field: std::sync::Arc::new(Plane(sloped)),
+                        materials: [oxel_asset::MaterialId(0); TERRAIN_MATERIALS],
+                        view_distance: 100.0,
+                    }),
+                )
+                .unwrap();
+                let mut scene = Snapshot::default();
+                scene.camera.pos = DVec3::new(0.13, 1.62, 0.27);
+                scene.camera.pitch = -0.6;
+                r.render(&gpu, &scene, &scene, 1.0);
+                let (dist, _) = r.capture_debug(&gpu).unwrap();
+                let normal = read_texture(&gpu, r.look.normal.texture(), 8).unwrap();
+                let mut count = 0;
+                let mut shifted = 0;
+                for (d, bytes) in dist.iter().zip(normal.as_chunks::<8>().0) {
+                    // Keep the contract fixture away from patch skirts and
+                    // the finite field boundary at the edge of this scene.
+                    if *d <= 0.0 || *d > 20.0 {
+                        continue;
+                    }
+                    let h: Vec<_> = bytes
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+                        .collect();
+                    assert_eq!(&h[..2], &expected, "normal must be octahedrally encoded");
+                    for offset in &h[2..] {
+                        let magnitude = offset & 0x7fff;
+                        if snap {
+                            assert!(
+                                magnitude < 0x2000,
+                                "offset is less than one projected mip-zero texel on either plane: d={d}, bits={magnitude:x}"
+                            );
+                            shifted += usize::from(magnitude != 0);
+                        } else {
+                            assert_eq!(magnitude, 0, "unsnapped centre equals the pixel point");
+                        }
+                    }
+                    count += 1;
+                }
+                assert!(count > 1000, "fixture must render terrain");
+                if snap {
+                    assert!(shifted > 1000, "fixture exercises texel offsets");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn foliage_shadow_batches_keep_visible_members_and_invalidate_on_changes() {
         use super::*;
         let source: Vec<_> = (0..4)

@@ -4,6 +4,55 @@
 
 ![Shaded relief of the demo island](terrain/relief.png)
 
+## Terrain attachment correction
+
+Terrain now writes the shared attachment contract: octahedral geometric
+normal in XY and texel-centre tangent offsets in ZW. Surface axes use the
+normal rounded to attachment half precision, matching world geometry and
+the composite. No extra filtering or colour history is used.
+
+| View | Before crawl / shimmer | Corrected crawl / shimmer | Near shimmer / considered |
+|---|---|---|---|
+| Valley | 0.950% / 0.170% | 0.927% / 0.148% | 100246 / 71938626 |
+| Ridge | 0.900% / 0.183% | 0.899% / 0.183% | 15748 / 10691078 |
+| Haven street | 2.921% / 0.900% | 3.172% / 1.220% | 115544 / 9472812 |
+
+Both combined valley/ridge paths meet 1.6% crawl / 0.25% shimmer with zero
+crawl between re-anchors. Exact near-band ceilings are 116045 / 71938626
+for valley and 15748 / 10691078 for ridge. The original standing-height,
+120-frame street report remains independent (`make terrain-street`), with
+its unresolved stability tracked in WP-0089.
+
+Near material detail remains sharp: inspected
+[scree before](../games/demo/tests/support/wp71-contract-validation/scree-before.png),
+[scree after](../games/demo/tests/support/wp71-contract-validation/scree-after.png),
+[ridge before](../games/demo/tests/support/wp71-contract-validation/ridge-before.png) and
+[ridge after](../games/demo/tests/support/wp71-contract-validation/ridge-after.png).
+The 17 changed goldens cover terrain-beach, terrain-beach-sea,
+terrain-valley, terrain-valley-dusk, terrain-cliff, terrain-overview;
+foliage-near, foliage-mid, foliage-impostor; exact-water-sea,
+exact-water-river, exact-water-river-flow; island-0000, island-0240,
+island-0420, island-0540, island-0780. Their changes follow corrected
+normal and point reconstruction for fog, occlusion and water-bottom planes.
+
+Quiet timing fails the declared three-pair confirmation: lavapipe deltas
+are +1.13, +1.14 and +0.48 ms; RTX deltas are +0.04, +0.03 and +0.05 ms.
+RTX passes the every-pair +1 ms limit. The lavapipe delta limit was waived
+for this correctness fix on 2026-11-15; its full-look cost attribution
+remains unresolved. SPEC 2's software budget is unchanged and is tracked
+in WP-0061 with the corrected renderer. All six preflights passed.
+Earlier valid deltas, including the +1.75 ms failure, remain
+recorded. The [evidence report](../games/demo/tests/support/REPORT.md)
+preserves timings, preflights, hashes, filtering trials and the rejected
+containing-triangle lookup's cost breakdown. The [archive instructions](../games/demo/tests/support/README.md)
+reproduce the historical experiments on pinned source exports, without
+replacing live production files. The lookup investigation is WP-0091.
+
+The [contract-cost attribution](../games/demo/tests/support/attribution.md)
+records per-shot and per-frame pass timings, the paired SSAO knockout and
+a rejected fixed-index SSAO candidate. Loaded software timings remain
+inconclusive; no performance optimization is retained.
+
 ## Use
 
 ```rust
@@ -104,7 +153,7 @@ The streaming test (`crates/oxel-physics/tests/terrain.rs`) walks a 4-minute rou
 
 ### The terrain walk
 
-`games/demo/src/walk.rs` generates `crates/oxel-terrain/recipes/small.ron` (a 4 km island) and picks its spots by rule: a beach (-1136, -1392) at 2.3 m, a river valley (-48, -176) at 92 m, the highest ridge outside the volcano (-752, -720) at 887 m, the steepest slope (-1232, -848), and the place where scree, grass and rock are most evenly mixed (1480, 72). The walk's look scales aerial perspective to 2.5 (the demo's 12 buries the island's far side in white). `games/demo/tests/terrain.rs` renders nine goldens (`terrain-*.png`) at a 6000 m view distance and checks that, looking straight down from 250 m over the valley and the ridge, every pixel holds terrain (no cracks between levels). `make terrain-walk` writes the shots, rotation crawl and frame times to `target/terrain-walk/report.txt`. Measured 2026-11-10:
+`games/demo/src/walk.rs` generates `crates/oxel-terrain/recipes/small.ron` (a 4 km island) and picks its spots by rule: a beach (-1136, -1392) at 2.3 m, a river valley (-48, -176) at 92 m, the highest ridge outside the volcano (-752, -720) at 887 m, the steepest slope (-1232, -848), and the place where scree, grass and rock are most evenly mixed (1480, 72). The walk's look scales aerial perspective to 2.5 (the demo's 12 buries the island's far side in white). `games/demo/tests/terrain.rs` renders nine goldens (`terrain-*.png`) at a 6000 m view distance and checks that, looking straight down from 250 m over the valley and the ridge, every pixel holds terrain (no cracks between levels). `make terrain-walk` writes the shots, rotation crawl and frame times to `target/terrain-walk/report.txt`. Historical measurements from 2026-11-10 (superseded by the attachment-correction table above):
 
 | Measure | Value |
 |---------|-------|
@@ -124,7 +173,13 @@ The streaming test (`crates/oxel-physics/tests/terrain.rs`) walks a 4-minute rou
 
 The lavapipe and CPU figures depend on what else the machine is running. Lavapipe renders on the same cores, so a parallel build slows it by a quarter or more: one earlier commit measured a median of 28 ms on a quiet machine and 36 ms under load. At the 6000 m headless view distance the median stays within the 40 ms budget; under load, worst frames go over it. The crawl figures are exact and repeat run to run.
 
-Against SPEC 8.6: no frame crawls between re-anchors (target 0, met). Overall crawl meets the 1.6% bound at the valley (0.95%) and at the ridge (1.51%). Shimmer misses the 0.16% bound narrowly at the valley (0.170%) and clearly at the ridge (0.933%). All of it comes at re-anchors, where the canvas is rasterized afresh. Split by distance (the current frame's pixels under and beyond 1 km), ground under 1 km shimmers 0.161% at the valley and 0.145% at the ridge, at the bound. Far land at the ridge shimmers 1.207% and makes up three quarters of the frame, so the ridge misses because of far land. Taking the mip level from the eye and the surface with the quarter-level bias (SPEC 7.6 step 1) brought near-ground shimmer down from 0.45 to 0.6% to the bound. The remaining cause is distant ground at grazing angles (the turns look 4° down) under high-contrast scanned albedo: there a canvas pixel spans several texels along the view, and a fresh rasterization lands on another. The levers are a coarser bias for distant terrain, or the hysteresis SPEC 8.6 names for translation.
+The table above is historical. Its ridge result did not reproduce on the
+unchanged pre-correction renderer (0.900% / 0.183%). The current contract
+correction meets SPEC 8.6's outdoor 1.6% crawl / 0.25% shimmer bounds at
+both valley and ridge with zero crawl between re-anchors. Near shimmer is
+100246 / 71938626 and 15748 / 10691078 respectively; the exact ceilings
+are 116045 / 71938626 and 15748 / 10691078. Filtering trials did not
+resolve the independent street failure; see the evidence report above.
 
 The first frame at a new place builds every patch on the render thread: 64 to 81 ms on a quiet machine, up to about 150 ms under load. Later frames build only the few patches the eye moves onto. A teleport therefore hitches by about that much; moving the builds to a loader thread is the fix if a game needs it.
 
