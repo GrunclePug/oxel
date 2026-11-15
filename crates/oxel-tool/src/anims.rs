@@ -756,34 +756,34 @@ pub fn creature_cycles(
     ] {
         let moving = speed > 0.0;
         let stride = speed * duty * f64::from(ticks) / 60.0;
-        let mut drop: f64 = 0.0;
-        if moving {
-            for leg in &legs {
-                let ankle = sub(leg.ball, leg.foot);
-                let dz = (ankle[1] - leg.hip[1]).abs() + stride / 2.0;
-                // Leave knee bend at full stride: near-straight chains have
-                // poor between-key interpolation even when the keys reach.
-                let reach = leg.max * 0.97;
-                if dz >= reach {
-                    bail!("{clip} speed {speed} m/s: legs cannot reach stride {stride:.3} m");
-                }
-                drop = drop.min(ankle[0] + libm::sqrt(reach * reach - dz * dz) - leg.hip[0]);
-            }
-        }
+        // Spend at most 3 cm of standing height. Small bodies also pitch the
+        // chest slightly, using the existing spine pivot to reach transitions.
+        let drop = if moving { -0.03 } else { 0.0 };
+        let pitch: f64 = if moving {
+            -6.0 * ((0.8 - scale) / 0.2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let pivot = at("spine_01")?;
         let mut tracks = Tracks::new();
         for tick in 0..=ticks {
             let p = f64::from(tick % ticks) / f64::from(ticks);
-            let wave = libm::sin(2.0 * std::f64::consts::PI * p);
+            // A small 20-tick head/tail swish can blend at unrelated phases.
+            // The independent chest breath retains its 180-tick period.
+            let wave =
+                libm::sin(2.0 * std::f64::consts::PI * p * if clip == "idle" { 9.0 } else { 1.0 });
             let spring = if clip == "lunge" {
                 let t = f64::from(tick);
-                if tick <= CREATURE_STRIKE_TICK {
+                let envelope = if tick <= CREATURE_STRIKE_TICK {
                     smooth(t / f64::from(CREATURE_STRIKE_TICK))
                 } else {
                     1.0 - smooth(
                         (t - f64::from(CREATURE_STRIKE_TICK))
                             / f64::from(ticks - CREATURE_STRIKE_TICK),
                     )
-                }
+                };
+                let square = envelope * envelope;
+                square * square
             } else {
                 0.0
             };
@@ -792,13 +792,14 @@ pub fn creature_cycles(
                 "pelvis",
                 true,
                 tick,
-                [0.0, drop + scale * 0.10 * spring, -scale * 0.5 * spring],
+                [0.0, drop + scale * 0.05 * spring, -scale * 0.18 * spring],
             );
             let breath = if clip == "idle" {
                 0.003 * (1.0 - libm::cos(2.0 * std::f64::consts::PI * p))
             } else {
                 0.0
             };
+            put(&mut tracks, "spine_01", false, tick, [0.0, pitch, 0.0]);
             put(&mut tracks, "spine_02", true, tick, [0.0, breath, 0.0]);
             put(
                 &mut tracks,
@@ -830,21 +831,74 @@ pub fn creature_cycles(
                     tick,
                     [0.0, if side.starts_with('f') { -breath } else { 0.0 }, 0.0],
                 );
-                let (upper, lower) = if moving {
+                let (upper, lower, foot_pitch) = if moving {
                     let q = (p + phase).rem_euclid(1.0);
                     let (z, lift) = if q < duty {
-                        (-stride / 2.0 + speed * q * f64::from(ticks) / 60.0, 0.0)
+                        // Begin the millimetric heel lift while still moving at
+                        // stance speed. One tick inside contact stays below 1 mm.
+                        let edge = q.min(duty - q) * f64::from(ticks);
+                        let lift = if edge < 1.0 {
+                            0.003 - 0.00205 * edge
+                        } else if edge < 2.0 {
+                            0.00095 * (2.0 - edge) * (2.0 - edge)
+                        } else {
+                            0.0
+                        };
+                        (-stride / 2.0 + speed * q * f64::from(ticks) / 60.0, lift)
                     } else {
                         let s = (q - duty) / (1.0 - duty);
-                        let lift = libm::sin(std::f64::consts::PI * s);
-                        (stride * (0.5 - smooth(s)), scale * 0.16 * lift * lift)
+                        let tangent = speed * (1.0 - duty) * f64::from(ticks) / 60.0;
+                        let edge = if clip == "walk" { 1.0 } else { 0.6 }
+                            / ((1.0 - duty) * f64::from(ticks));
+                        // Retain the stance tangent across the key interval at
+                        // each contact, then use a Hermite return between them.
+                        let middle = ((s - edge) / (1.0 - 2.0 * edge)).clamp(0.0, 1.0);
+                        let span = stride + 2.0 * tangent * edge;
+                        let z = if s < edge {
+                            stride / 2.0 + tangent * s
+                        } else if s > 1.0 - edge {
+                            -stride / 2.0 + tangent * (s - 1.0)
+                        } else {
+                            span * (0.5 - smooth(middle))
+                                + tangent
+                                    * (1.0 - 2.0 * edge)
+                                    * middle
+                                    * (1.0 - middle)
+                                    * (1.0 - 2.0 * middle)
+                        };
+                        let distance = s.min(1.0 - s) * (1.0 - duty) * f64::from(ticks);
+                        let arc = libm::sin(std::f64::consts::PI * s);
+                        let lift = 0.003 + 0.002 * distance.min(1.0) + scale * 0.24 * (arc * arc);
+                        (z, lift)
                     };
-                    let ankle = add(sub(leg.ball, leg.foot), [lift, z]);
-                    let hip = add(leg.hip, [drop, 0.0]);
+                    let hip = add(
+                        if side.starts_with('f') {
+                            add(pivot, rot(sub(leg.hip, pivot), pitch.to_radians()))
+                        } else {
+                            leg.hip
+                        },
+                        [drop, 0.0],
+                    );
+                    let toe = [leg.ball[0] + lift, leg.hip[1] + z];
+                    let ray = sub(toe, hip);
+                    // Articulate the paw toward the hip-to-toe line for reach.
+                    // Taller legs can keep a flatter paw. A smooth angle avoids
+                    // a knee/ankle kink when a reach constraint becomes active.
+                    let foot_angle = ang(ray) + 0.4 + 1.5 * (scale - 0.6).max(0.0);
+                    let ankle = sub(
+                        toe,
+                        [
+                            length(leg.foot) * libm::cos(foot_angle),
+                            length(leg.foot) * libm::sin(foot_angle),
+                        ],
+                    );
                     let dv = sub(ankle, hip);
                     let d = length(dv);
                     if d >= leg.max || d <= (leg.lt - leg.ls).abs() {
-                        bail!("{clip} speed {speed} m/s: {side} leg cannot reach at tick {tick}");
+                        bail!(
+                            "{clip} speed {speed} m/s: {side} leg cannot reach at tick {tick}: ankle {ankle:?}, toe {toe:?}, hip {hip:?}, d {d}, max {}",
+                            leg.max
+                        );
                     }
                     let c = ((leg.lt * leg.lt + d * d - leg.ls * leg.ls) / (2.0 * leg.lt * d))
                         .clamp(-1.0, 1.0);
@@ -858,16 +912,28 @@ pub fn creature_cycles(
                     (
                         wrap(a - ang(leg.thigh)).to_degrees(),
                         wrap(ang(sub(ankle, knee)) - ang(leg.shin)).to_degrees(),
+                        wrap(foot_angle - ang(leg.foot)).to_degrees(),
                     )
+                } else if side.starts_with('f') {
+                    (spring * -12.0, spring * 15.0, 0.0)
                 } else {
-                    (spring * 18.0, spring * -22.0)
+                    (spring * -8.0, spring * -10.0, 0.0)
                 };
                 put(
                     &mut tracks,
                     &format!("upperleg_{side}"),
                     false,
                     tick,
-                    [0.0, upper, 0.0],
+                    [
+                        0.0,
+                        upper
+                            - if moving && side.starts_with('f') {
+                                pitch
+                            } else {
+                                0.0
+                            },
+                        0.0,
+                    ],
                 );
                 put(
                     &mut tracks,
@@ -881,7 +947,7 @@ pub fn creature_cycles(
                     &format!("foot_{side}"),
                     false,
                     tick,
-                    [0.0, -lower, 0.0],
+                    [0.0, foot_pitch - lower, 0.0],
                 );
             }
         }
@@ -1085,6 +1151,15 @@ mod tests {
 
     #[test]
     fn creature_feet_loops_strike_and_crossfades() {
+        creature_checks(true);
+    }
+
+    #[test]
+    fn creature_crossfades_independent() {
+        creature_checks(false);
+    }
+
+    fn creature_checks(feet: bool) {
         let demo = demo();
         let body = demo
             .bodies
@@ -1132,6 +1207,9 @@ mod tests {
             let rig = Rig::new(SkeletonId(0), sk);
             let all: Vec<_> = (0..rig.len()).collect();
             for a in &set.anims {
+                if !feet {
+                    continue;
+                }
                 assert_eq!(a.looped, a.name != "test_lunge");
                 for track in &a.tracks {
                     for keys in [&track.pos, &track.rot] {
@@ -1148,27 +1226,71 @@ mod tests {
                     }
                     let rest = compose(&rig, &rig.rest()).expect("rest")[foot].w_axis.y;
                     let mut count = 0u32;
+                    let mut interior = 0u32;
                     let mut worst: f64 = 0.0;
+                    let mut worst_phase = 0.0;
+                    let rest_pose = compose(&rig, &rig.rest()).expect("rest");
+                    let hip = bone(sk, &format!("upperleg_{side}"));
+                    let knee = bone(sk, &format!("lowerleg_{side}"));
+                    let ankle = bone(sk, &format!("foot_{side}"));
+                    let reach = (rest_pose[hip].w_axis - rest_pose[knee].w_axis).length()
+                        + (rest_pose[knee].w_axis - rest_pose[ankle].w_axis).length();
+                    let mut margin = f64::INFINITY;
+                    let mut reach_pose = String::new();
                     for i in 0..a.length * SUB {
                         let t = f64::from(i) / f64::from(SUB);
+                        if a.name == "test_walk" || a.name == "test_run" {
+                            let pose = at(&rig, a, &[hip, ankle, foot], t);
+                            let remaining = reach - (pose[1] - pose[0]).length();
+                            assert!(
+                                remaining > 0.0,
+                                "runtime ankle reach {} {side} at {t}: {remaining}",
+                                a.name
+                            );
+                            assert!(
+                                pose[2].y >= rest - PLANTED,
+                                "toe penetrated ground {} {side} at {t}",
+                                a.name
+                            );
+                            if remaining < margin {
+                                margin = remaining;
+                                let foot_angle =
+                                    libm::atan2(pose[2].z - pose[1].z, pose[2].y - pose[1].y)
+                                        .to_degrees();
+                                reach_pose = format!(
+                                    "tick {t}, ankle {:?}, foot angle {foot_angle:.3} deg, toe clearance {:.6}",
+                                    pose[1],
+                                    pose[2].y - rest
+                                );
+                            }
+                        }
                         let p = at(&rig, a, &[foot], t)[0];
                         let q = at(&rig, a, &[foot], t + 1.0 / f64::from(SUB))[0];
-                        let phases = if a.name == "test_walk" {
-                            [0.75, 0.25, 0.0, 0.5]
-                        } else {
-                            [0.0, 0.5, 0.5, 0.0]
-                        };
-                        let phase = (t / f64::from(a.length)
-                            + phases[FEET.iter().position(|s| *s == side).expect("side")])
-                        .rem_euclid(1.0);
-                        let duty = if a.name == "test_walk" { 0.65 } else { 0.45 };
-                        // A key interval crossing toeoff/touchdown includes
-                        // swing motion. Measure the interior stance, one tick
-                        // clear of both transitions, at eight samples per tick.
-                        let margin = 1.0 / f64::from(a.length);
-                        if a.name == "test_idle" || (phase >= margin && phase + margin < duty) {
+                        if a.name == "test_walk" || a.name == "test_run" {
+                            let index = FEET.iter().position(|s| *s == side).expect("foot");
+                            let (duty, offset) = if a.name == "test_walk" {
+                                (0.65, [0.75, 0.25, 0.0, 0.5][index])
+                            } else {
+                                (0.45, [0.0, 0.5, 0.5, 0.0][index])
+                            };
+                            let phase =
+                                (t + offset * f64::from(a.length)).rem_euclid(f64::from(a.length));
+                            if phase >= 1.0
+                                && phase + 1.0 / f64::from(SUB) <= duty * f64::from(a.length) - 1.0
+                            {
+                                assert!(
+                                    (p.y - rest).abs() <= 0.001 && (q.y - rest).abs() <= 0.001,
+                                    "interior {} {side} t {t}: {} {}",
+                                    a.name,
+                                    p.y - rest,
+                                    q.y - rest
+                                );
+                                interior += 1;
+                            }
+                        }
+                        if p.y <= rest + PLANTED && q.y <= rest + PLANTED {
                             assert!(
-                                (p.y - rest).abs() < 0.001 && (q.y - rest).abs() < 0.001,
+                                p.y >= rest - PLANTED && q.y >= rest - PLANTED,
                                 "stance left ground {} {side} at {t}: {} {} vs {rest}",
                                 a.name,
                                 p.y,
@@ -1182,13 +1304,25 @@ mod tests {
                                 0.0
                             };
                             let error = ((q - p) * (60.0 * f64::from(SUB)) - DVec3::Z * v).length();
-                            worst = worst.max(error);
+                            if error > worst {
+                                worst = error;
+                                worst_phase = t;
+                            }
                             count += 1;
                         }
                     }
                     let share = f64::from(count) / f64::from(a.length * SUB);
+                    if a.name != "test_idle" {
+                        println!(
+                            "reach {height}/{extent} {} {side}: margin {margin:.6}, {reach_pose}",
+                            a.name
+                        );
+                    }
+                    if a.name != "test_idle" {
+                        assert!(f64::from(interior) / f64::from(a.length * SUB) >= 0.25);
+                    }
                     println!(
-                        "{height}/{extent} {} {side}: stance {share:.3}, max velocity error {worst:.4}",
+                        "{height}/{extent} {} {side}: stance {share:.3}, max velocity error {worst:.4} at {worst_phase}",
                         a.name
                     );
                     assert!(
@@ -1204,49 +1338,104 @@ mod tests {
                     };
                     assert!(worst <= bound, "{} {side}: {worst}", a.name);
                 }
-            }
-            // All ordered clip pairs, 8 source and target phases, advancing
-            // both clips through a 12-tick linear crossfade. Bound measures
-            // every composed joint, including the first and final fade steps.
-            let mut largest: f64 = 0.0;
-            for from in &set.anims {
-                for to in &set.anims {
-                    for fp in 0..8 {
-                        for tp in 0..8 {
-                            let mut previous: Option<Vec<DVec3>> = None;
-                            for t in 0..=12 {
-                                let a = sample_clip(
-                                    &rig,
-                                    from,
-                                    f64::from(fp * from.length) / 8.0 + f64::from(t),
-                                )
-                                .expect("source");
-                                let b = sample_clip(
-                                    &rig,
-                                    to,
-                                    f64::from(tp * to.length) / 8.0 + f64::from(t),
-                                )
-                                .expect("target");
-                                let pose = oxel_anim::crossfade(&a, &b, f64::from(t) / 12.0)
-                                    .expect("fade");
-                                let now: Vec<_> = compose(&rig, &pose)
-                                    .expect("compose")
-                                    .iter()
-                                    .map(|m| m.w_axis.truncate())
-                                    .collect();
-                                if let Some(prev) = previous {
-                                    for (p, q) in now.iter().zip(&prev) {
-                                        largest = largest.max((*p - *q).length());
-                                    }
-                                }
-                                previous = Some(now);
-                            }
-                        }
+                if a.name == "test_walk" || a.name == "test_run" {
+                    let pelvis = bone(sk, "pelvis");
+                    let idle_y = at(&rig, anim(&set, "test_idle"), &[pelvis], 0.0)[0].y;
+                    for i in 0..=a.length * SUB {
+                        let y = at(&rig, a, &[pelvis], f64::from(i) / f64::from(SUB))[0].y;
+                        assert!(
+                            (y - idle_y).abs() <= 0.03001,
+                            "{} pelvis drop {}",
+                            a.name,
+                            y - idle_y
+                        );
                     }
                 }
             }
-            println!("{height}/{extent}: largest crossfade joint step {largest:.5} m");
-            assert!(largest <= 0.18, "crossfade continuity: {largest}");
+            // All ordered clip pairs, 8 source and target phases, advancing
+            // both clips through 8- and 12-tick linear crossfades. Bound measures
+            // every composed joint, including the first and final fade steps.
+            let mut largest: f64 = 0.0;
+            let mut failures = Vec::new();
+            for from in &set.anims {
+                if feet {
+                    continue;
+                }
+                for to in &set.anims {
+                    let mut clip_step: f64 = 0.0;
+                    for clip in [from, to] {
+                        for i in 0..clip.length * SUB {
+                            let t = f64::from(i) / f64::from(SUB);
+                            for (p, q) in
+                                at(&rig, clip, &all, t)
+                                    .iter()
+                                    .zip(at(&rig, clip, &all, t + 1.0))
+                            {
+                                clip_step = clip_step.max((*p - q).length());
+                            }
+                        }
+                    }
+                    for fade in [8, 12] {
+                        let mut pair_largest: f64 = 0.0;
+                        let mut worst_pose = String::new();
+                        for fp in 0..8 {
+                            for tp in 0..8 {
+                                let mut previous: Option<Vec<DVec3>> = None;
+                                for t in 0..=fade {
+                                    let a = sample_clip(
+                                        &rig,
+                                        from,
+                                        f64::from(fp * from.length) / 8.0 + f64::from(t),
+                                    )
+                                    .expect("source");
+                                    let b = sample_clip(
+                                        &rig,
+                                        to,
+                                        f64::from(tp * to.length) / 8.0 + f64::from(t),
+                                    )
+                                    .expect("target");
+                                    let pose = oxel_anim::crossfade(
+                                        &a,
+                                        &b,
+                                        f64::from(t) / f64::from(fade),
+                                    )
+                                    .expect("fade");
+                                    let now: Vec<_> = compose(&rig, &pose)
+                                        .expect("compose")
+                                        .iter()
+                                        .map(|m| m.w_axis.truncate())
+                                        .collect();
+                                    if let Some(prev) = previous {
+                                        for (joint, (p, q)) in now.iter().zip(&prev).enumerate() {
+                                            let step = (*p - *q).length();
+                                            if step > pair_largest {
+                                                pair_largest = step;
+                                                worst_pose = format!(
+                                                    "{} phases {fp}/{tp} fade tick {t}: {q:?} -> {p:?}",
+                                                    sk.bones[joint].name
+                                                );
+                                            }
+                                        }
+                                    }
+                                    previous = Some(now);
+                                }
+                            }
+                        }
+                        println!(
+                            "{} -> {} fade {fade}: step {pair_largest:.5}, clip {clip_step:.5}",
+                            from.name, to.name
+                        );
+                        if pair_largest > 1.5 * clip_step {
+                            failures.push(format!("{} -> {} fade {fade}: {pair_largest} > 1.5 * {clip_step}; {worst_pose}",from.name,to.name));
+                        }
+                        largest = largest.max(pair_largest);
+                    }
+                }
+            }
+            if !feet {
+                println!("{height}/{extent}: largest crossfade joint step {largest:.5} m");
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
             let lunge = anim(&set, "test_lunge");
             let start = at(&rig, lunge, &all, 0.0);
             let end = at(&rig, lunge, &all, f64::from(lunge.length));

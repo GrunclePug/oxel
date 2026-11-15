@@ -4,7 +4,7 @@ title: Let walkers jump and climb small ledges
 milestone: M4
 lane: bodies
 status: todo
-depends_on: [WP-0057]
+depends_on: [WP-0105]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-physics/**, crates/oxel-core/src/anim_state.rs, crates/oxel-core/src/input.rs, crates/oxel-core/src/snapshot.rs, crates/oxel-core/tests/**, crates/oxel-anim/**, crates/oxel-render/src/**, crates/oxel-tool/src/**, crates/oxel-app/src/**, games/demo/**, SPEC.md, README.md, docs/**]
