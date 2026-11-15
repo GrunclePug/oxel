@@ -77,6 +77,28 @@ fn walk_shots_match_goldens() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[test]
+#[ignore = "representation-screen captures; writes target/terrain-attribute-shots"]
+fn attribute_screen_shots() {
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/terrain-attribute-shots");
+    std::fs::create_dir_all(&out).expect("capture directory");
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let assets = oxel_demo::assets::asset_set();
+    let spots = Spots::find(island());
+    for shot in walk::shots(&spots)
+        .into_iter()
+        .filter(|s| matches!(s.name, "scree" | "ridge"))
+    {
+        let mut r = renderer(&gpu, HEADLESS_VIEW, false);
+        let snap = walk::snapshot(&assets, island(), &shot);
+        r.render(&gpu, &snap, &snap, 1.0);
+        r.capture(&gpu)
+            .expect("capture")
+            .write_png(&out.join(format!("{}.png", shot.name)))
+            .expect("write capture");
+    }
+}
+
 /// Exact streamed bodies with the gameplay palette, separate from the
 /// unchanged sampled-terrain fixtures.
 #[test]

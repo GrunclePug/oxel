@@ -28,6 +28,9 @@ use bytemuck::{Pod, Zeroable};
 use oxel_asset::MaterialId;
 use oxel_core::glam::{DVec3, Mat4, Vec4};
 
+#[cfg(test)]
+mod attribute_probe;
+
 use crate::sun::{Basis, Cascade};
 
 /// Terrain materials, in weight order.

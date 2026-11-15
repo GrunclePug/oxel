@@ -53,6 +53,11 @@ records per-shot and per-frame pass timings, the paired SSAO knockout and
 a rejected fixed-index SSAO candidate. Loaded software timings remain
 inconclusive; no performance optimization is retained.
 
+The [constant-cost attribute screens](terrain-attributes.md) record WP-0091's
+rejected dense bake, analytical-grid hybrids and triangle-payload limitation.
+No replacement attribute renderer is retained; its loaded timings establish
+no shared-budget headroom for the street coverage work.
+
 ## Use
 
 ```rust
