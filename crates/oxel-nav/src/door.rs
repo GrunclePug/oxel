@@ -92,6 +92,162 @@ mod tests {
     const INSIDE: DVec3 = DVec3::new(10.0, 0.0, 10.0);
 
     #[test]
+    fn interrupted_door_sequences() {
+        use oxel_asset::AnimId;
+        use oxel_core::{Activity, AnimState, Clip, EntityKey, Npc, Rng, Schedule, Slot, Tick};
+        use oxel_physics::{Capsule, Physics, Walker};
+        for fallback in [crate::npc::Fallback::Wait, crate::npc::Fallback::TurnBack] {
+            // Close before entry, close in the doorway, hold opening, hold closing.
+            for scenario in 0..5 {
+                let (geometry, mut door) = yard(true);
+                let mut nav = mesh(&geometry);
+                let link = nav.add_link(OffMeshLink::through_door(&door, 5));
+                let key = EntityKey(77);
+                let capsule = Capsule {
+                    radius: 0.3,
+                    height: 1.8,
+                };
+                let mut physics = Physics::new();
+                physics.add_box(
+                    DVec3::new(10.0, -0.1, 10.0),
+                    oxel_core::glam::DQuat::IDENTITY,
+                    DVec3::new(10.0, 0.1, 10.0),
+                );
+                let mut npc = Npc::default();
+                npc.door_keys.insert(key);
+                npc.close_doors = true;
+                let mut walker = Walker::new(capsule, OUTSIDE, 0.0, 0.0, 100.0);
+                let mut anim = AnimState::new(Clip::new(AnimId(0), Tick(0)));
+                let mut rng = Rng::new(17);
+                let schedule = Schedule {
+                    slots: vec![Slot {
+                        hour: 0.0,
+                        activity: Activity::TravelTo(INSIDE),
+                    }],
+                };
+                let tuning = crate::npc::Tuning {
+                    face_player: false,
+                    fallback,
+                    wait_ticks: 180,
+                    ..Default::default()
+                };
+                let mut interrupted = scenario >= 2;
+                let mut closing_timed_out = false;
+                for tick in 0..1800 {
+                    if scenario == 4 && tick == 2 {
+                        let progress = npc.door_progress.as_mut().expect("door discovered");
+                        progress.approach = DVec3::new(10.0, 0.0, 22.0);
+                        npc.path.clear();
+                    }
+                    if !interrupted
+                        && npc.door_progress.as_ref().is_some_and(|p| p.crossing)
+                        && (scenario == 0 || (walker.body.feet.z - 14.0).abs() < 0.15)
+                    {
+                        door.toggle();
+                        interrupted = true;
+                    }
+                    nav.sync_door(link, &door);
+                    physics.set_door(key, &door);
+                    let blockers = if scenario == 3 && walker.body.feet.z < 12.5 {
+                        vec![crate::npc::Blocker {
+                            feet: DVec3::new(10.5, 0.0, 13.5),
+                            capsule,
+                        }]
+                    } else {
+                        vec![]
+                    };
+                    let context = crate::npc::Context {
+                        tick: Tick(tick),
+                        hour: 12.0,
+                        player: DVec3::splat(100.0),
+                        blockers: &blockers,
+                        doors: &[door],
+                    };
+                    let keyed = [crate::npc::KeyedDoor { key, link, door }];
+                    let saved = ron::to_string(&(npc.clone(), walker, anim, rng.clone())).unwrap();
+                    let closing_wait = scenario == 3
+                        && npc.door_progress.as_ref().is_some_and(|p| p.crossing)
+                        && npc.blocked_ticks.saturating_add(1) >= tuning.wait_ticks;
+                    let (mut n, mut w, mut a, mut r): (Npc, Walker, AnimState, Rng) =
+                        ron::from_str(&saved).unwrap();
+                    let expected = crate::npc::step_with_doors(
+                        &mut n,
+                        &mut w,
+                        &mut a,
+                        &schedule,
+                        &mut r,
+                        &mut physics,
+                        &nav,
+                        &context,
+                        &tuning,
+                        &keyed,
+                        |_| Some(INSIDE),
+                        |_| AnimId(0),
+                    );
+                    let actual = crate::npc::step_with_doors(
+                        &mut npc,
+                        &mut walker,
+                        &mut anim,
+                        &schedule,
+                        &mut rng,
+                        &mut physics,
+                        &nav,
+                        &context,
+                        &tuning,
+                        &keyed,
+                        |_| Some(INSIDE),
+                        |_| AnimId(0),
+                    );
+                    assert_eq!(
+                        ron::to_string(&(&npc, walker, anim, &rng, actual)).unwrap(),
+                        ron::to_string(&(&n, w, a, &r, expected)).unwrap()
+                    );
+                    if scenario == 4 && tick == 2 {
+                        assert!(npc.door_progress.as_ref().unwrap().approach.z < 20.0);
+                    }
+                    if actual.1.is_some() {
+                        door.toggle();
+                    }
+                    if closing_wait && npc.door_progress.is_none() {
+                        assert_eq!(door.state, DoorState::Open);
+                        assert!(actual.1.is_none());
+                        closing_timed_out = true;
+                    }
+                    if scenario == 2 {
+                        assert!((walker.body.feet - door.hinge.pos).length() >= 1.78);
+                    }
+                    let mut characters = vec![(capsule, walker.body.feet)];
+                    if scenario == 2 {
+                        characters.push((capsule, DVec3::new(10.5, 0.0, 13.5)));
+                    }
+                    characters.extend(blockers.iter().map(|b| (b.capsule, b.feet)));
+                    physics.step_door(key, &mut door, &characters);
+                }
+                assert!(interrupted, "scenario {scenario}");
+                if scenario == 3 {
+                    assert!(closing_timed_out, "close-behind timeout, {fallback:?}");
+                    assert_eq!(door.state, DoorState::Open);
+                }
+                if scenario == 2 {
+                    if fallback == crate::npc::Fallback::Wait {
+                        assert!(npc.blocked_ticks >= tuning.wait_ticks);
+                        assert!(npc.door_progress.is_some());
+                    } else {
+                        assert_eq!(npc.destination, Some(npc.wander_origin));
+                    }
+                } else {
+                    assert!(
+                        (walker.body.feet - INSIDE).length() < 0.2,
+                        "scenario {scenario}, {fallback:?}: {:?}",
+                        walker.body.feet
+                    );
+                    assert!(npc.door_progress.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn resident_opens_crosses_and_closes_with_saved_progress() {
         resident_door_case(true, false, OUTSIDE, INSIDE, 90.0);
         resident_door_case(false, false, OUTSIDE, INSIDE, 90.0);
