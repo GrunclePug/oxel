@@ -134,7 +134,7 @@ impl ResourceNode {
             .iter()
             .try_fold(0_u32, |sum, y| sum.checked_add(y.weight))
             .filter(|t| *t > 0)
-            .ok_or(ItemError::InvalidRecipe)?;
+            .ok_or(ItemError::InvalidGather)?;
         let mut choice = mix(self.seed ^ mix(self.counter)) % u64::from(total);
         let entry = self
             .kind
@@ -148,9 +148,9 @@ impl ResourceNode {
                     false
                 }
             })
-            .ok_or(ItemError::InvalidRecipe)?;
+            .ok_or(ItemError::InvalidGather)?;
         if entry.min == 0 || entry.max < entry.min || self.remaining == 0 {
-            return Err(ItemError::InvalidRecipe);
+            return Err(ItemError::InvalidGather);
         }
         let count = entry.min
             + u32::try_from(
@@ -158,7 +158,7 @@ impl ResourceNode {
                     % (u64::from(entry.max) - u64::from(entry.min) + 1),
             )
             .expect("count range fits u32");
-        let id = item(&entry.item).ok_or(ItemError::InvalidRecipe)?;
+        let id = item(&entry.item).ok_or(ItemError::InvalidGather)?;
         let left = log.pick_up(table, who, inventory, Stack::new(id, count))?;
         self.remaining -= 1;
         self.counter = self.counter.wrapping_add(1);

@@ -57,3 +57,6 @@ cargo test -p oxel-demo --no-default-features --test gather -- --nocapture
 ```
 
 Committed exact dumps at three operations are checked again in a fresh process.
+`make golden` refreshes these pins through `OXEL_BLESS`. Asset diagnostics use
+paths relative to the asset root. Invalid runtime yield tuning or an unresolved
+yield item reports `ItemError::InvalidGather`.
