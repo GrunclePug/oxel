@@ -423,6 +423,7 @@ pub fn snapshot(assets: &AssetSet, world: &World, shot: &Shot) -> Snapshot {
                 flags: InstanceFlags::CASTS_SHADOW,
                 fade: 0,
                 skinned: Some(Skinned {
+                    ground: None,
                     body: body::WOMAN,
                     anim: AnimState::new(Clip::new(anim::IDLE, Tick(0))),
                     garments: None,

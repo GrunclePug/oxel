@@ -758,6 +758,7 @@ impl BodyFrame {
         Subject {
             model: ModelId(0),
             skinned: Some(Skinned {
+                ground: None,
                 body,
                 anim: AnimState::new(Clip::new(anim, Tick(0))),
                 garments: None,

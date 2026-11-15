@@ -315,6 +315,7 @@ pub fn extract(sim: &Sim, out: &mut Snapshot) {
             flags: oxel_core::InstanceFlags::CASTS_SHADOW,
             fade: 0,
             skinned: Some(oxel_core::Skinned {
+                ground: None,
                 body: crate::assets::body::WOMAN,
                 anim: r.anim,
                 garments: None,

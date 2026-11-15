@@ -271,3 +271,352 @@ crack checks and strict cached-cascade tests pass. Foliage receives all
 four cascades. A separate work package will bring the island tour itself
 to 40 ms. Terrain's existing ridge shimmer miss remains unresolved; see
 [stability](stability.md).
+
+## Grounded character simulation (WP-0057)
+
+### Conventional grounding (round 10, active path)
+
+The approved fallback replaced runtime planning with per-foot probes,
+renderer-side two-bone IK and fixed eight-tick transitions. Every walker
+uses this path. The planner figures below are retained as historical
+diagnostics; its work budget and detail policy are not active.
+
+Serial release measurements on the unchanged workloads:
+
+| Workload | Earlier planner p95 (ms) | Conventional p95 (ms) | p99 (ms) | Maximum (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Player alone, 240-tick 20 degree stress path | 1.071582 | 0.008917 | 0.011783 | 0.095150 |
+| Full 1200-tick island, player plus four walkers | 1.625591 | 0.591493 | 0.732711 | 7.304513 |
+| Two walkers cancelling together, all 660 cases | not previously measured | 0.034286 | 0.039074 | 0.065955 |
+
+The worst individual cancellation case has p95 0.045997 ms. All three
+2.0 ms p95 assertions pass; the island retains five sloped walkers and
+the complete streaming/water script. The planner work peak is inapplicable:
+there is no runtime solver or projection. Original contact, absolute-motion
+and save/load checks pass separately at all sizes. An additional preflight during the later capture build
+measured load 29.67 on 32 logical CPUs and 99.9 percent activity;
+this is recorded as busy, without a quiet-machine claim. Timing was serial,
+with no concurrent correctness tests or builds during its tick samples.
+
+Commands: `make -C games/demo grounding-single-budget`,
+`grounding-island-budget` and `grounding-cancellation-budget`. The
+supplementary four-walker guard keeps its fresh quiet preflight. Logs are
+under `.orchestration/tasks/r10-final`. Later tables describe earlier
+planner implementations and are not current engine costs.
+
+
+The final runtime passes both required release p95 guards. The single-walker
+test retains its original 240-tick 20-degree path, standing start, crossfades,
+pause/restart and full-planner accuracy assertions. The island test runs the
+complete 1,200-tick streamed-world script with the player and four additional
+walkers, including snapshot extraction. All five exercise slope correction.
+Measurements ran serially, without concurrent builds or accuracy tests.
+
+| Workload | Mean ms | p50 ms | p95 ms | p99 ms | Maximum ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Single stress walker, restored predecessor | 6.272845 | 3.240997 | 19.812943 | 20.794936 | 21.618918 |
+| Single stress walker, final planner | 0.236008 | 0.192836 | 0.754623 | 1.439084 | 5.675692 |
+| Original one-character island `--profile` | 18.182 | 17.909 | 26.458 | 34.354 | 197.662 |
+| Final one-character island `--profile` | 0.387 | 0.294 | 0.912 | 1.172 | 6.900 |
+| Five-character island, initial N=4 integration | 1.913639 | 1.901353 | 2.820649 | 3.187296 | 10.478990 |
+| Five-character island, final N=1 policy | 1.010002 | 0.983979 | 1.568891 | 1.804167 | 7.696871 |
+| Four stress walkers, final budgeted policy | 0.475708 | 0.444094 | 1.645927 | 1.943502 | 2.096813 |
+
+The planner now keeps motion balls in its convex subproblem, detects
+infeasible linearizations with a separating dual certificate, and retains
+causal forecast preparation. Requested movement is recorded by both the
+walker and the swimmer's walking branch. Forecast and current-prefix
+feasibility are reported separately. The complete diagnosis, slow tick
+numbers, rejected prototypes and reproducible CPU capture are in
+[grounding-solver](grounding-solver.md).
+
+The policy always gives the player priority. Its defaults allow one additional
+nearest walker within 24 m, with 2 m range hysteresis, eight-tick rank dwell,
+32-tick correction transitions and 128 deterministic work units per tick.
+Other walkers receive cheap ground probes plus a bounded transition filter.
+The five-character island run spends 854 ticks with every selected walker
+fully planned; all five characters receive slope correction. Selection uses
+simulation positions and a simulation-owned focus, never renderer visibility.
+Policy, scheduling, contact history, transitions and prepared controls persist
+through saves. Timing never decides simulation work.
+
+A serial twelve-point policy calibration used the same complete island
+workload. Table entries are p95 milliseconds:
+
+| Additional planned walkers | Budget 64 | Budget 128 | Budget 256 |
+| --- | ---: | ---: | ---: |
+| 0 | 1.008254 | 1.001392 | 0.992945 |
+| 1 | 1.405529 | 1.406140 | 1.391653 |
+| 2 | 1.862175 | 1.875111 | 1.859661 |
+| 4 | 2.699706 | 2.861393 | 2.879287 |
+
+One additional planned walker leaves useful headroom below 2 ms; games can
+raise the count. The original unbudgeted four-full-planner diagnostic remains
+available and still misses its 2 ms assertion (2.569411 ms p95). It deliberately
+bypasses selection and budgeting; it is not the complete island guard.
+
+The budgeted four-walker target is supplementary evidence. Before measuring,
+it samples `/proc/stat` for one second and reads the one-minute load average.
+It enforces 2 ms p95 only with at most 25% CPU activity and load at most one
+quarter of the logical CPU count. Otherwise it prints the load, CPU activity
+and measured timings and skips the assertion. The single-walker and complete
+island acceptance guards retain their assertions and should run serially on
+a quiet machine.
+
+The R3-F1 turn-transition recheck on 2026-11-14 measured the following serial
+release runs. The four-walker preflight reported load 82.32 on 32 logical
+CPUs and 84.8% CPU activity, so this was a busy-machine observation:
+
+| Workload | Mean (ms) | p95 (ms) | Result |
+| --- | ---: | ---: | --- |
+| One walker, unchanged stress path | 0.356336 | 1.071582 | Pass |
+| Four walkers, budgeted policy | 0.609765 | 2.001426 | Evidence; assertion skipped by busy preflight |
+| Complete island, player plus four walkers | 1.433028 | 2.376638 | Timing assertion failed |
+
+The full-island guard retains its 2 ms assertion. This failed busy run is not
+a quiet-machine criterion-7 measurement. Exact output and command exit codes
+are in `.orchestration/tasks/turnslope-r3/`.
+
+After the uninterrupted workspace tests completed, a fresh sample reported
+load 11.54 on 32 CPUs and 38.9% activity, still above the supplementary
+guard's strict quiet thresholds. The same full-island guard then passed:
+mean 1.024627 ms, p50 0.992137, p95 1.625591, p99 1.897458 and maximum
+7.646009. All selected walkers were fully planned for 854 ticks and all five
+walkers exercised slopes. This rerun is recorded separately in
+`island-retiming.log`; the earlier busy failure is retained.
+
+```sh
+make -C games/demo grounding-single-budget
+make -C games/demo grounding-budget
+make -C games/demo grounding-island-budget
+make -C games/demo grounding-solver-diagnosis
+```
+
+The raw full-planner diagnostic is `grounding-full-budget`; the calibration
+is the ignored `island_grounding_policy_grid` test. Evidence is retained under
+`.orchestration/tasks/round7/grounding-final-causal-gates.log` and
+`grounding-island-policy-grid.log`. Original and restart accuracy maxima are
+0.026219 m sole error, 0.028960 m correction motion and 0.116235 m absolute
+motion. LOD switches retain the same 3/3/15 cm limits at every body size.
+The actual swim script's maximum correction is 0.025987748 m; grounding
+becomes neutral for 269 swimming ticks.
+
+Final retiming followed the complete 635-pass workspace run and used the
+same final runtime source. The four-walker evidence measures mean
+0.051351 ms, p95 0.061447 ms, p99 0.069482 ms and maximum 0.170864 ms.
+Its fresh preflight measured load 42.70 on 32 CPUs and 66.8 percent CPU
+activity, so its supplementary assertion was skipped as specified. The
+three acceptance assertions above are unconditional and all passed under
+the observed load. Each final preflight and timing log is retained under
+`r10-final`; no quiet-machine result is claimed.
+
+### Earlier measurements and rejected designs
+
+The following records describe earlier candidates, before the final solver
+and policy above. Their failures are retained as evidence.
+
+The owner's first gate for the 2026-11-14 continuation measures one walker
+alone on the four-walker stress trajectory, before introducing grounding
+level of detail. `make -C games/demo grounding-single-budget` runs the same
+240 ticks, 20 degree collider, animation crossfades, walk start, pause and
+restart as the four-walker guard, with a single walker at its original
+position. It times movement and grounding together using the profiler's
+millisecond mean/percentile convention. Rendering, pose sampling and
+snapshot extraction are excluded, so this is a lower bound on a complete
+simulation tick.
+
+| Single walker, stress path | Mean | p50 | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before further planner changes | 5.819025 | 2.848832 | 17.654845 | 18.788014 | 20.726960 |
+| Final restored-source check | 6.272845 | 3.240997 | 19.812943 | 20.794936 | 21.618918 |
+
+The release test fails its unchanged 2.0 ms p95 budget (Cargo exit 101;
+Make exit 2). The island profile below does not cover this harder path.
+The planner itself must become cheaper before proceeding to the owner's
+level-of-detail step; reducing the number of planned walkers cannot make
+this one-walker result meet the budget. These are unadjusted local timings;
+no additional build or measurement ran concurrently in this session.
+
+One structural alternative replaces repeated minimum-norm QP subproblems
+with direct nonlinear inequality projections over the complete forecast,
+alternating forward and backward sweeps. The original and pause/restart
+slope tests retain every assertion and all three body sizes. A single sweep
+grid gives:
+
+| Projection sweeps | Single-walker mean | p95 | Original slope | Pause/restart |
+| ---: | ---: | ---: | --- | --- |
+| 64 | 1.755785 | 3.235304 | fails: 3.1320 cm sole error | fails: 3.1977 cm correction |
+| 256 | 6.180164 | 12.025312 | fails: 3.8086 cm correction | fails: 3.8405 cm correction |
+| 1,024 | 13.813597 | 29.832699 | passes all sizes | passes all sizes |
+
+These candidates were rejected and the original source restored. At 1,024
+sweeps the worst combined sole, correction and absolute-motion results are
+0.027083 / 0.028650 / 0.113577 m, but timing still fails. The 64-sweep
+restart failure is the small body's `ball_r` at tick 171; the 256-sweep
+restart failure is the tall body's `ball_r` at tick 220. Raw evidence and
+the restoring experiment script use the `.orchestration/tasks/grounding-projection-`
+prefix. None of these results changes an acceptance bound or an image.
+
+Saving and shifting the feasible projection trajectory, while retaining full
+feasibility checks and the original solver as fallback, also fails: mean
+1.898983 ms, p50 0.128804, p95 16.769820, p99 32.715608 and maximum
+35.690560. The tall body reaches 0.031232 m correction in the original
+script at tick 181 (`calf_r`), and 0.031230 m at restart tick 223.
+The experimental cache, save fields and solver are discarded; the complete
+measurement is in `.orchestration/tasks/grounding-projection-cache.log`.
+
+Relaxing only the original nonlinear solver's stopping residual also fails
+the first gate. The 80-step outer limit and 256-sweep inner solve are
+unchanged; this tests numerical precision rather than an iteration cap.
+
+| Stopping residual | Single-walker mean | p95 | Original slope | Pause/restart |
+| ---: | ---: | ---: | --- | --- |
+| `1e-6` | 6.729543 | 20.870116 | passes all sizes | passes all sizes |
+| `1e-4` | 4.073873 | 13.709637 | passes all sizes | passes all sizes |
+| `1e-3` | 3.860451 | 12.970055 | passes all sizes | passes all sizes |
+| `1e-2` | 2.647719 | 9.444440 | fails: 3.5859 cm sole error | fails: 3.5859 cm sole error |
+
+Even a centimetre of residual does not meet the timing gate and breaks
+accuracy. All four variants were discarded and the original `1e-7`
+termination restored. Logs are `.orchestration/tasks/grounding-residual-*.log`.
+
+Reducing the inner QP work while retaining all 80 outer iterations gives a
+separate result from the earlier outer-iteration grid:
+
+| Inner QP sweeps | Single-walker mean | p95 | Original slope | Pause/restart |
+| ---: | ---: | ---: | --- | --- |
+| 8 | 0.661033 | 2.375976 | fails: 3.6450 cm sole error | fails: 3.6451 cm sole error |
+| 32 | 1.587452 | 5.205742 | fails: 3.5880 cm correction | fails: 3.1832 cm correction |
+| 128 | 4.493411 | 14.211370 | passes all sizes | passes all sizes |
+
+All three are rejected. The 32-sweep original-script failure is the tall
+body at tick 177 (`ball_l`); the restart failure is the normal body at tick
+171 (`ball_l`). The original 256-sweep limit is restored. Logs are
+`.orchestration/tasks/grounding-inner-*.log`.
+
+A saved, shifted forecast with the original full 80-iteration/256-sweep
+solver and a tighter 24 mm response guard passes both all-size accuracy
+scripts, but costs mean 2.708988 ms, p50 0.203887, p95 22.691671, p99
+41.651406 and maximum 42.697951. Its worst sole, correction and absolute
+motion are 0.027163 / 0.027610 / 0.111918 m. This is separate from the
+earlier 2/4/8-iteration warm grid: no solver work cap was reduced. The
+candidate is rejected and restored; its raw log is
+`.orchestration/tasks/grounding-complete-warm.log`.
+
+An independent controller check reproduces the existing forecast-model
+finding on this slope too: repeating the last observed movement through
+the controller drifts 0.046900639 m over 16 ticks, while repeating the
+requested movement matches the actual next positions within 1 nanometre.
+The controller resolves collisions a second time when it receives observed
+movement. Raw evidence is `grounding-intent-model.log` under
+`.orchestration/tasks/`.
+
+Using requested movement and per-tick controller forecasts with the full
+saved solver passes both all-size accuracy scripts: worst sole 0.027162 m,
+correction 0.027593 m and absolute motion 0.112527 m. Timing remains over
+budget: mean 1.564594 ms, p50 0.166505, p95 12.770388, p99 21.994440 and
+maximum 22.041650. This candidate is also rejected and restored; its log is
+`.orchestration/tasks/grounding-intent-warm.log`.
+
+Keeping the saved guess through clip changes, with the same requested
+movement, full solve and 24 mm guard, also passes both all-size scripts but
+fails timing: mean 1.832097 ms, p50 0.192956, p95 11.287946, p99 28.642418
+and maximum 37.528259. Worst sole/correction/absolute motion are
+0.027082 / 0.028573 / 0.107477 m. Its log is
+`.orchestration/tasks/grounding-continuous-warm.log`. It is discarded too.
+
+No candidate above meets the single-walker gate, so no solver, cache,
+forecast, save-state or image change from these experiments is retained.
+Grounding level of detail remains pending under the owner's first-gate
+instruction. These failed searches establish a remaining implementation
+cost; they do not establish infeasibility or a necessary SPEC change.
+
+The final restored-source run reports two passed accuracy tests and one
+failed timing test, exit 101, in 19.70 s. Both original and pause/restart
+scripts retain every bound at 1.4, 1.8 and 2.1 m; combined sole, correction
+and absolute maxima are 0.027096 / 0.028323 / 0.113658 m. A byte comparison
+confirms that runtime source matches the pre-experiment source. Formatting,
+scoped grounding Clippy and diff whitespace checks pass. No new full
+workspace, rendering or WPO verification pass is claimed. Final log:
+`.orchestration/tasks/grounding-round6-restored.log`.
+
+The first slope planner passed its pose checks but exceeded the simulation
+budget. On 2026-11-13 the review measured island ticks at 16.279 ms mean,
+22.591 ms p95 and 185.620 ms maximum. Repeating the untouched release build
+on this machine gave 18.182 / 26.458 / 197.662 ms. The review also measured
+the pre-grounding base at 0.072 / 0.122 / 5.899 ms. These are complete
+simulation ticks, including snapshot extraction, over the same 1,200-tick
+island script; they exclude rendering. The GPU was the RTX 4080.
+
+The retained planner differentiates baked leg geometry analytically, caches
+the constant geometry per forecast, and uses sparse dual coordinate updates
+for its constrained step. Two signed inequalities express each absolute
+bound, preserving its feasible set at a zero-width swing bound. The old
+dense solver remains only as an independent unit-test reference.
+Contact geometry and support retain all 17 samples of the 16-tick horizon;
+four capsule queries supply interpolated forecast origins. The forecast
+repeats observed travel and known clip clocks without reading future input.
+The renderer still receives only the original 128-byte current ground shape;
+forecast working arrays remain transient.
+
+The final release island measurement, using `make -C games/demo
+grounding-profile` on the same script and machine:
+
+| Island simulation tick | Mean | p50 | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Before this optimization | 18.182 | 17.909 | 26.458 | 34.354 | 197.662 |
+| Retained optimization | 0.533 | 0.451 | 1.123 | 1.882 | 12.651 |
+
+The final island p95 is within the 2 ms budget. These are unadjusted
+measurements on a shared machine, not a CI timing gate. The four-walker
+stress case below remains over budget, so this is partial progress on R2-F1.
+
+```sh
+make -C games/demo grounding-profile
+make -C games/demo grounding-budget
+```
+
+The manual `four_walkers_grounding_cost` test measures movement and grounding
+for four independent walkers on the actual 20 degree slope, including idle,
+walk start, pause and restart. It deliberately excludes CPU pose sampling
+and rendering. Its 2 ms p95 assertion is ignored in normal test runs because
+wall-clock timing requires a quiet development machine. Before bounding
+solver work, it failed at 19.684 ms mean and 60.317 ms p95, even though the
+optimized single-island run was already within budget. The original contact
+and motion tests remain separate assertions, with unchanged bounds and rigs.
+
+Rejected optimization variants:
+
+* Capping a cold solve at 2/4/8/16 outer iterations fails the original slope
+  assertions. At 16, tall-body correction reaches 0.037450 m; four-walker
+  p95 is still 17.032 ms. The coupled solve retains its original limit.
+* A saved, shifted forecast warm start improves typical cost, but none of a
+  12-point grid (2/4/8 outer steps, 0.9/1.0 seed decay and 24/26 mm internal
+  motion limits) passes both accuracy and the four-walker timing guard.
+  With eight steps, no decay and 26 mm, tall restart correction is
+  0.030979 m and four-walker p95 is 3.687 ms. The cache and its save fields
+  were removed, retaining the existing save and snapshot schema.
+* Repairing a newly introduced terminal forecast sample does not solve that
+  conflict. A separate current-tick projection cannot recover missed swing
+  preparation either: it reaches 0.112809 m correction when a swing weight
+  becomes zero. Both changes were discarded. No acceptance assertion or
+  image reference changed during these experiments.
+* An active-set QP, interior targets for linearized motion inequalities,
+  full-step backtracking, and a conservative signed angular model preserve
+  slope accuracy but do not resolve the stress cost. The latter three give
+  four-walker p95 49.908 / 42.713 / 51.438 ms. They were discarded under
+  the work package execution rule against repeating unproductive experiments.
+
+On the final retained solver, the unchanged original and pause/restart
+slope tests pass all three sizes. Their worst sole error is 0.027096 m,
+absolute motion 0.113658 m/tick and correction motion 0.028323 m/tick.
+The four-walker timing guard still fails: mean 21.432 ms, p50 11.135 ms,
+p95 64.747 ms and maximum 72.278 ms. R2-F1 remains open; the cost of several
+characters has not been solved. No impossibility or necessary spec change is
+claimed from these rejected searches.
+
+The experiment logs are under `.orchestration/tasks/grounding-iteration-*.log`,
+`grounding-warm-*.log`, `grounding-perf-terminal.log` and
+`grounding-perf-current.log`. Final evidence is
+`grounding-perf-final-profile.log`, `grounding-perf-restored.log` and
+`grounding-perf-final-checks.log` in the same directory.
