@@ -67,3 +67,52 @@ Section 10: quadruped preview close-ups frame the composed rest-space `head`
 bone with a 0.32 m radius. Humanoid preview framing is unchanged. Creature
 bodies and clips must be excluded from humanoid sole-track baking; this
 checkout does not yet contain that bake in `games/demo/build.rs`.
+
+## Generated clips
+
+`make anims` writes the demo wolf clips at 1.0 m/s walk and 2.5 m/s run,
+alongside the unchanged human clips. `oxel anims` dispatches on the body's rig;
+quadrupeds require two finite, rising speeds and use body-prefixed filenames.
+The walk is a four-beat lateral sequence (hind left, front left, hind right,
+front right). The run is a diagonal trot, chosen for symmetric support without
+needing a gallop's spinal flexion. Both solve each leg from its own rest pivots,
+keep the foot level and lift it on the swing. Speeds outside leg reach fail.
+Idle breathes through the chest, counteracting the shoulder displacement to
+hold the feet still, with small head and tail movement.
+
+The non-looping 48-tick lunge springs forward visually and returns to rest.
+Its RON header contains `strike_tick: 18`, also available as the public
+`oxel_tool::anims::CREATURE_STRIKE_TICK` constant. The animation format has no
+event field; gameplay must explicitly use this timing convention. No simulation
+movement is derived from the rendered root displacement.
+
+`make creature-strips` renders the four frame strips on lavapipe:
+[idle](creature-idle.png), [walk](creature-walk.png),
+[run](creature-run.png), [lunge](creature-lunge.png).
+All four strips were inspected: idle keeps its stance, the walk alternates
+the four legs, the trot pairs diagonals, and the lunge lifts and advances the
+body with a lowered head and opening jaw before settling back to its first
+pose at tick 48. Front and side views keep the body in frame.
+
+The gait test samples each toe eight times per tick at shoulder-height / total
+body-length pairs 0.6 / 0.8 m, the demo 0.745 / 2.034 m, and 1.0 / 2.5 m.
+Interior stance excludes one tick at each transition, remains within 1 mm of
+ground, and covers at least 25% of the cycle. Measured shares are 60.7–60.9%
+for walk, 38.3% for trot and 100% for idle. Worst velocity errors were
+0.0434 m/s walking and 0.1978 m/s trotting (4.34% and 7.91%, below 15%).
+All ordered clip pairs are crossfaded over 12 ticks at eight phases of each
+clip, with both clocks advancing. The largest composed-joint step was 0.11942 m
+against the 0.18 m bound. Cycle endpoint keys match exactly; the lunge returns
+to the skeleton rest pose and has a forward head displacement at strike.
+
+Human animation SHA-256 baselines, recorded before changing the generator:
+
+```text
+idle   81647bc1dc751fa65a82d3e35d4a8d65f86eb6db92f6251261f59a581e7f1ad5
+walk   ad9e61a13902b2c012d5b9ded8a3fd32c94cecc5b95564ae3e390950b1444b56
+run    fff425cad9b5e7d59b122af7942bcb25c53c68fc92226ac0e45731b66fe01098
+sprint 14258f08914041c86dcaee9ce1ebb51da1b117e8295b12999cc81b31f164c108
+```
+
+The command tests regenerate both bodies twice and compare their bytes to the
+committed clips. Human files retain these baseline hashes.
