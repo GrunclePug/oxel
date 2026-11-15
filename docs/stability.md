@@ -6,8 +6,9 @@ These are the results of milestone M1 step 4, the stability prototype that SPEC 
 
 The original combined valley/ridge turns now measure 0.927% / 0.148% and
 0.899% / 0.183% crawl/shimmer, with zero between-anchor crawl. Both meet
-the outdoor 1.6% / 0.25% targets. The independent standing-height street
-still misses its targets. See [terrain](terrain.md#terrain-attachment-correction)
+the outdoor 1.6% / 0.25% targets. The standing-height street turn is held
+to its own SPEC 8.6 exception guard (at most 3.49% / 1.342%, measured
+3.172% / 1.220%; [street turn](street-turn.md)). See [terrain](terrain.md#terrain-attachment-correction)
 for the before/after table, exact near-band guards, inspected shots and
 the quiet performance confirmation: RTX passes (+0.04 / +0.03 / +0.05 ms);
 lavapipe failed (+1.13 / +1.14 / +0.48 ms) and received a delta-limit
@@ -436,7 +437,8 @@ bounds and requires zero crawl between re-anchors.
 
 The older ridge measurement of 1.507% / 0.933% is historical and did not
 reproduce on the unchanged pre-correction renderer (0.900% / 0.183%).
-The standing-height street remains an independent report for WP-0089.
+The standing-height street is guarded separately under SPEC 8.6's street
+exception; see [street turn](street-turn.md).
 
 ## Water (WP-0042)
 
