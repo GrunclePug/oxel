@@ -77,13 +77,15 @@ fn bayer(cell: vec2<i32>) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    if in.layer != NO_TEXTURE {
+    // Most static casters are opaque: no alpha lookup or texel-space mask.
+    // Keep the texture-aware path for cutout/dither and instance fades.
+    if in.layer != NO_TEXTURE && ((in.surface & (SURFACE_CUTOUT | SURFACE_DITHER)) != 0u || in.fade > 0u) {
         // Full-detail texels: the faces see casters at every distance.
         let cell = floor(in.uv);
         let threshold = bayer(vec2<i32>(cell));
-        let texel = textureSampleLevel(textures, point_repeat, (cell + 0.5) / LAYER_SIZE, in.layer, 0.0);
-        if (in.surface & SURFACE_CUTOUT) != 0u && texel.a < 0.5 {
-            discard;
+        if (in.surface & SURFACE_CUTOUT) != 0u {
+            let texel = textureSampleLevel(textures, point_repeat, (cell + 0.5) / LAYER_SIZE, in.layer, 0.0);
+            if texel.a < 0.5 { discard; }
         }
         if (in.surface & SURFACE_DITHER) != 0u
             && threshold >= f32((in.surface >> DITHER_SHIFT) & 15u) / 16.0 {

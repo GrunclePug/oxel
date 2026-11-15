@@ -1,0 +1,9 @@
+// Rough field stone for boulders: the slate's scans (SOURCES.txt), displaced
+// up to 10 cm so a boulder's outline follows its stones.
+Material(
+    base: "stone.base.png",
+    surface: "stone.surface.png",
+    height: "stone.height.png",
+    depth: 0.04,
+    displace: 2.5,
+)

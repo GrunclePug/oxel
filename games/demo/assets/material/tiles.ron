@@ -4,4 +4,7 @@ Material(
     surface: "floor.surface.png",
     height: "floor.height.png",
     depth: 0.03,
+    // Floors stay flat (parallax only): displacing a whole floor costs
+    // triangles in every shadow view and shows nothing a wall doesn't.
+    displace: 0.0,
 )

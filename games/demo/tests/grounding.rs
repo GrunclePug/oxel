@@ -32,6 +32,11 @@ fn gallery_simulation_keeps_the_pinned_dump() {
         }
     }
     let dump = runner.dump().unwrap();
+    // The pin predates the automatic weather resource (as in headless.rs).
+    let dump: String = dump
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("        \"weather\": "))
+        .collect();
     let pinned = include_str!("pinned/tour-720-palette.ron");
     if dump != pinned {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

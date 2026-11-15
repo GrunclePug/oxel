@@ -478,6 +478,7 @@ fn times(
 ) -> anyhow::Result<String> {
     let mut all = Vec::new();
     let mut parts = [Vec::new(), Vec::new(), Vec::new()];
+    let (mut triangles, mut shadow) = (0, 0);
     for (_, eye, target) in VIEWS {
         let camera = look_at(
             origin + DVec3::from_array(eye),
@@ -487,7 +488,9 @@ fn times(
         config.shading.parallax = parallax;
         let mut renderer = Renderer::new(gpu, config, assets)?;
         let snap = at(base, scene, hour, camera);
-        renderer.render(gpu, &snap, &snap, 1.0);
+        // The first frame draws every shadow, cached or not.
+        let first = renderer.render(gpu, &snap, &snap, 1.0);
+        shadow = shadow.max(first.shadow_triangles);
         for i in 1..=30 {
             let snap = if moving {
                 at(base, scene, hour + f64::from(i) / 30.0, camera)
@@ -495,6 +498,8 @@ fn times(
                 snap.clone()
             };
             let info = renderer.render(gpu, &snap, &snap, 1.0);
+            triangles = triangles.max(info.triangles);
+            shadow = shadow.max(info.shadow_triangles);
             if moving && info.cascade_redraws != 4 {
                 anyhow::bail!("{} cascades redrawn, not 4", info.cascade_redraws);
             }
@@ -515,7 +520,8 @@ fn times(
         v[v.len() / 2]
     };
     Ok(format!(
-        "median {:.2} ms (shadows {:.2}, world {:.2}, composite {:.2}), worst {:.2} ms",
+        "median {:.2} ms (shadows {:.2}, world {:.2}, composite {:.2}), worst {:.2} ms; \
+         at most {triangles} triangles drawn, {shadow} in shadows",
         median(&mut all),
         median(&mut parts[0]),
         median(&mut parts[1]),

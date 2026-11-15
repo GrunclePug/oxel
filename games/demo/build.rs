@@ -1,7 +1,20 @@
 //! Validates the assets and generates their typed IDs (SPEC 5.6).
 
+include!("src/item_names.rs");
+
 fn main() {
-    if let Err(e) = oxel_asset::build::compile("assets") {
+    for path in ["data/melee.ron", "data/archer.ron"] {
+        println!("cargo::rerun-if-changed={path}");
+        let result = std::fs::read_to_string(path)
+            .map_err(|e| format!("{path}: {e}"))
+            .and_then(|text| oxel_core::hostile::Kind::parse(path, &text));
+        if let Err(e) = result {
+            println!("cargo::error={e}");
+        }
+    }
+    println!("cargo::rerun-if-changed=src/item_names.rs");
+    let items: Vec<&str> = ITEM_NAMES.iter().map(|(name, _)| *name).collect();
+    if let Err(e) = oxel_asset::build::compile_with_items("assets", &items) {
         // Cargo fails the build and shows each line as an error.
         for line in e.lines() {
             println!("cargo::error={line}");
@@ -52,6 +65,16 @@ fn sole_tracks() -> Result<(), Box<dyn std::error::Error>> {
     }
     output.push_str("]);\npub static SOLES: &[oxel_core::anim_state::SoleTrack] = &[\n");
     for anim in &set.anims {
+        // SOLES is indexed by animation ID; clips on other rigs (the
+        // creatures) get an empty track, which grounding treats as unbaked.
+        if anim.skeleton != body.skeleton {
+            writeln!(
+                output,
+                "oxel_core::anim_state::SoleTrack {{ motion: None, looped: {}, rest_height: [0.0; 2], frames: &[], legs: &[] }},",
+                anim.looped
+            )?;
+            continue;
+        }
         writeln!(
             output,
             "oxel_core::anim_state::SoleTrack {{ motion: Some(&MOTION), looped: {}, rest_height: {:?}, frames: &[",

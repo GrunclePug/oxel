@@ -271,9 +271,71 @@ The `wall` and `wide` views are also in `docs/look/` (`parallax-wall.png`, `para
 
 The tour's goldens (`games/demo/tests/golden/tour-*.png`) and the material and model previews in `crates/oxel-tool/tests/golden/` were re-rendered with parallax on. The WP-0021 versions are in git history. Pixel stability is in `docs/stability.md` ("Parallax occlusion"), and cost in `docs/performance.md`.
 
+## Displaced geometry (WP-0024)
+
+Faces whose material has a height map and nonzero `displace` are subdivided at build time and sunk inward by the map (SPEC 9.5). Longest-edge bisection targets 0.2 m edges, lengthened when needed to fit 4,000 displaced triangles per model; distant levels reduce detail and amplitude, then keep the base shape. Parallax (WP-0023) remains at full material depth.
+
+`oxel look --displaced` builds the chamber twice, flat and displaced, with a stone pillar and the demo's boulder added and the doorway's wooden posts removed so its stone jambs show. Each sheet is flat on the left and displaced on the right:
+
+```
+target/release/oxel look --displaced --times --sheets docs/look --out target/look-displaced
+```
+
+![Wall corner before and after displacement](look/displaced-corner.png)
+
+**corner**, grazing along the pillar to its far corner. Walls retain slate `displace: 0.4` for SPEC 8.6 stability; parallax supplies their depth at 384x216. The owner accepted this wall result under AC2 on 2026-11-11. The lintel contact stays closed.
+
+![Doorway opening before and after displacement](look/displaced-doorway.png)
+
+**doorway**, the left stone jamb against the corridor. Its geometric change remains subtle; the wall result is accepted under the owner's AC2 ruling. No extra near-field silhouette cut is used.
+
+![Floor line before and after displacement](look/displaced-floor.png)
+
+**floor**, grazing along the wall's foot. This comparison chamber deliberately rebuilds the floor from its height map with 3 cm displacement, bypassing the demo tiles' `displace: 0`. Demo floors keep their base geometry and use parallax for relief. The wall's foot is pinned at the contact plane, so no gap opens underneath. The same pinning closes inside corners and a lintel against the wall beside it.
+
+![Boulder before and after displacement](look/displaced-boulder.png)
+
+**boulder**, the demo's boulder close up. Flat, it is 42 facets with straight edges; displaced, its outline is uneven and its faces carry hollows. Its separate `rock` material uses `displace: 2.5`; sinking also makes it smaller. This is the clearest change of the four.
+
+Scene brushes retain their model and colliders. Up to 32 bounded spatial ranges cull their shadow submissions per face and cascade; every range uses the light-selected LOD. Counts and timings are in `docs/performance.md`.
+
+Known limits: parallax retains full material depth on displaced faces. The owner accepted the existing wall appearance under AC2: slate stays at 0.4, walls get their depth from parallax, and the boulder demonstrates material-shaped outlines. Oak and tiles use parallax alone. Physics retains the base shapes and state dumps remain unchanged.
+
 ## Determinism
 
 `make look` renders every view twice, in separate processes, and compares the PNGs byte for byte.
 They matched. `crates/oxel-render/tests/look.rs` also checks that two renderers give identical
 images. It checks that the look has far more colours than the retro path, and that fog, SSAO, light
 size and the tone map each change the image.
+
+## Foliage follow-up evidence (WP-0062)
+
+The near view at the shipped 4 leaf / 8 bark texels per metre is saved in
+[`foliage-density-before.png`](../games/demo/tests/evidence/foliage-density-before.png).
+The same camera at 16 texels per metre for both materials is saved in
+[`foliage-density-16.png`](../games/demo/tests/evidence/foliage-density-16.png).
+The denser trial reduces the conspicuous quarter-metre leaf blocks and gives
+the foreground more detail. It also makes the repeated 8x8 cutout pattern
+busier: at 16 texels per metre it repeats every half metre, and in motion
+that pattern shimmers. Decision (2026-11-13): the shipped 4 leaf / 8 bark
+densities are kept. On a quiet machine the 16 trial failed the forest
+rotation report (combined shimmer 0.336% against SPEC 8.6's 0.25%, and the
+medium turn at 40.07 ms against 40 ms), while the shipped densities passed
+(0.216%, 39.92 ms); see [stability](stability.md) and
+[performance](performance.md). Raising leaf density needs a larger leaf
+texture with less regular cutouts, not a denser tiling of this one. The
+impostor texture remains at 4 texels per metre, preserving its baked silhouette.
+
+To reproduce the trial, run these commands from the repository root, restoring
+the shipped recipe output afterwards:
+
+```sh
+python games/demo/tools/foliage.py --density 16
+make -C games/demo foliage-density-shot
+make -C games/demo foliage
+```
+
+The impostor golden now uses a single full-size tree on flat ground at 220 m,
+with no nearer stand or ridge to hide it. Adjacent impostor views dither over
+11.25 degrees around their former instant-swap boundaries. Turning the camera
+in place changes neither the selected views nor their coverage.

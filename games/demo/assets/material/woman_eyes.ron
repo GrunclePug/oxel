@@ -1,4 +1,4 @@
-// The woman's eyes: MakeHuman's brown eyes (CC0, body/SOURCES.txt).
+// The woman's eyes: MakeHuman's brown eyes (CC0, body/SOURCES-woman.txt).
 // Exported by bodies/woman.py (make bodies).
 Material(
     base: "woman_eyes.base.png",

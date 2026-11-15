@@ -70,6 +70,11 @@ pub struct Material {
     /// (with `height` only; above 0, at most 0.1).
     #[serde(default, deserialize_with = "some_f32")]
     pub depth: Option<f32>,
+    /// How many times `depth` displaced geometry sinks by (SPEC 9.5), with
+    /// `height` only: 0 turns displacement off, default 1; `depth` times
+    /// this is at most 0.1. Parallax keeps `depth` itself.
+    #[serde(default, deserialize_with = "some_f32")]
+    pub displace: Option<f32>,
     /// Perceptual roughness, 0 to 1 (texture and colour only; default 0.6).
     #[serde(default, deserialize_with = "some_f32")]
     pub roughness: Option<f32>,
@@ -206,6 +211,9 @@ pub struct Track {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Body {
+    /// Validation profile; omitted for existing humanoid bodies.
+    #[serde(default)]
+    pub rig: RigKind,
     /// The glTF binary's file name, in the same directory.
     pub mesh: String,
     /// glTF material name -> game material name. A body triangle's glTF
@@ -221,6 +229,16 @@ pub struct Body {
     /// Levels of detail below full, largest `below_px` first.
     #[serde(default)]
     pub lod: Vec<BodyLod>,
+}
+
+/// Stable skeleton and dimension profile of a skinned body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum RigKind {
+    /// MPFB game-engine skeleton and standing human height.
+    #[default]
+    Humanoid,
+    /// Generated four-legged skeleton, measured at its front shoulders.
+    Quadruped,
 }
 
 /// A body's level of detail, used when it's smaller on screen than `below_px`.

@@ -47,6 +47,10 @@ impl Bake {
             .anims
             .iter()
             .map(|clip| {
+                // Clips on other rigs (the creatures) have no leg shapes.
+                if clip.skeleton != sequence.rig.skeleton() {
+                    return Vec::new();
+                }
                 (0..=clip.length)
                     .map(|tick| {
                         let pose =

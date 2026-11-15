@@ -254,6 +254,7 @@ fn snapshot(camera: CameraState, body: ModelId, floor: ModelId) -> Snapshot {
                 start: 10.0,
                 end: 40.0,
             }),
+            weather: Default::default(),
             sky: None,
         },
         ..Default::default()

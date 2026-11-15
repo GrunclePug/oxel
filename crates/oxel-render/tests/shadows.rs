@@ -42,6 +42,61 @@ fn brightness(p: [u8; 4]) -> u32 {
 }
 
 #[test]
+fn opaque_alpha_and_cutout_coverage_match_and_fades_redraw() {
+    let gpu = lavapipe();
+    let surface = oxel_asset::Surface::textured(0, 16.0);
+    let meshes = vec![
+        MeshData::cuboid_surfaced([0.4; 3], surface.clone()),
+        MeshData::cuboid_surfaced([6.0, 6.0, 0.1], surface),
+    ];
+    let snapshot = Snapshot {
+        camera: look(DVec3::new(1.4, 0.3, 0.6), DVec3::new(0.0, 0.0, 2.95)),
+        instances: vec![place(1, 0, DVec3::Z), place(2, 1, DVec3::Z * 3.0)],
+        lights: vec![PointLight {
+            key: EntityKey(9),
+            pos: DVec3::ZERO,
+            color: [1.5; 3],
+            radius: 12.0,
+            shadows: true,
+        }],
+        ..Default::default()
+    };
+    let mut expected = None;
+    for cutout in [false, true] {
+        let mut input = meshes.clone();
+        if cutout {
+            for v in input.iter_mut().flat_map(|m| &mut m.vertices) {
+                v.flags |= oxel_asset::mesh::FLAG_CUTOUT;
+            }
+        }
+        let texture = oxel_asset::TextureData {
+            width: 8,
+            height: 8,
+            pixels: vec![[255; 4]; 64],
+        };
+        let assets = AssetSet::from_meshes(input, vec![texture]);
+        let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).expect("renderer");
+        for fade in [0, 4, 0] {
+            let mut frame = snapshot.clone();
+            frame.instances[0].fade = fade;
+            let info = renderer.render(&gpu, &frame, &frame, 1.0);
+            assert!(
+                info.shadow_faces > 0,
+                "fade changes invalidate cached shadows"
+            );
+            if fade == 0 {
+                let image = renderer.capture_canvas(&gpu).expect("capture");
+                if let Some(ref want) = expected {
+                    assert_eq!(&image, want);
+                } else {
+                    expected = Some(image);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn shadows_fall_behind_casters_on_every_axis() {
     let gpu = lavapipe();
     let axes = [
@@ -177,7 +232,9 @@ fn a_lone_floor_has_no_self_shadow_even_under_a_low_light() {
 #[test]
 fn static_scenes_keep_their_shadows_between_ticks() {
     let gpu = lavapipe();
-    let (assets, snapshot) = floor_scene(1.0, true);
+    let (assets, mut snapshot) = floor_scene(1.0, true);
+    // Both radii cover every floor range; membership stays unchanged.
+    snapshot.lights[0].radius = 20.0;
     let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).expect("renderer");
     renderer.render(&gpu, &snapshot, &snapshot, 1.0);
     // Interpolating between identical snapshots changes nothing.
@@ -201,11 +258,60 @@ fn static_scenes_keep_their_shadows_between_ticks() {
             assert_eq!(info.shadow_redraws, 0, "jitter step {i}");
         }
     }
-    // A flickering radius doesn't redraw shadows either.
-    jitter.lights[0].radius = 5.5;
+    // A flickering radius with the same retained ranges stays cached.
+    jitter.lights[0].radius = 20.5;
     assert_eq!(
         renderer.render(&gpu, &jitter, &jitter, 1.0).shadow_redraws,
         0
+    );
+}
+
+#[test]
+fn expanded_radius_redraws_retained_ranges_like_a_fresh_renderer() {
+    let gpu = lavapipe();
+    // One caster has two blocks on +Z. The far block enters the reach
+    // after expansion and casts a visible shadow on a separate wall.
+    let mut mesh = MeshData::cuboid([0.5; 3], [1.0; 3]);
+    for v in &mut mesh.vertices {
+        v.pos[2] += 2.0;
+    }
+    let mut far = MeshData::cuboid([1.5, 1.5, 0.2], [1.0; 3]);
+    for v in &mut far.vertices {
+        v.pos[0] += 2.0;
+        v.pos[2] += 8.0;
+    }
+    let offset = u32::try_from(mesh.vertices.len()).unwrap();
+    mesh.indices.extend(far.indices.iter().map(|i| i + offset));
+    mesh.vertices.extend(far.vertices);
+    let assets = AssetSet::from_meshes(
+        vec![mesh, MeshData::cuboid([8.0, 8.0, 0.2], [1.0; 3])],
+        vec![],
+    );
+    let mut wall = place(2, 1, DVec3::Z * 10.0);
+    wall.flags = InstanceFlags::STATIC;
+    let mut frame = Snapshot {
+        camera: look(DVec3::new(4.0, 1.0, 5.0), DVec3::Z * 10.0),
+        instances: vec![place(1, 0, DVec3::ZERO), wall],
+        lights: vec![PointLight {
+            key: EntityKey(9),
+            pos: DVec3::ZERO,
+            color: [2.0; 3],
+            radius: 4.0,
+            shadows: true,
+        }],
+        ..Default::default()
+    };
+    let mut cached = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
+    cached.render(&gpu, &frame, &frame, 1.0);
+    assert_eq!(cached.render(&gpu, &frame, &frame, 1.0).shadow_faces, 0);
+    frame.lights[0].radius = 12.0;
+    assert!(cached.render(&gpu, &frame, &frame, 1.0).shadow_faces > 0);
+    let image = cached.capture_canvas(&gpu).unwrap();
+    let mut fresh = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
+    fresh.render(&gpu, &frame, &frame, 1.0);
+    assert!(
+        image == fresh.capture_canvas(&gpu).unwrap(),
+        "expanded shadow must match a fresh map"
     );
 }
 

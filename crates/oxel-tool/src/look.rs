@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use clap::Args;
-use oxel_asset::mesh::{FLAG_EMISSIVE, FLAG_PBR};
+use oxel_asset::mesh::{Displacement, FLAG_EMISSIVE, FLAG_PBR};
+use oxel_asset::model::{LodMesh, PlacedBox, boxes_mesh};
 use oxel_asset::{
     AnimId, AssetSet, BodyId, MATERIAL_DENSITY, MATERIAL_SIZE, MaterialMaps, MeshData, ModelId,
     Surface,
@@ -79,6 +80,11 @@ pub struct LookArgs {
     /// times both ways.
     #[arg(long)]
     pub parallax: bool,
+    /// Render before and after views of displaced geometry (a wall corner,
+    /// a doorway, the floor line, and a boulder) showing the stone outline,
+    /// and, with `--sheets`, contact sheets there.
+    #[arg(long)]
+    pub displaced: bool,
 }
 
 /// Arguments of `oxel look-maps`.
@@ -234,19 +240,67 @@ const FAR: [f32; 3] = [0.25, 0.32, 0.5];
 ///
 /// Returns asset and map loading errors.
 pub fn chamber(set: Set, demo: &Path, materials: &Path) -> anyhow::Result<(AssetSet, Snapshot)> {
-    let names = [
-        "anim/idle.ron",
-        "model/lantern.ron",
-        "material/brass.ron",
-        "material/glow.ron",
-    ];
-    let (mut sources, binaries) =
+    chamber_with(set, demo, materials, None)
+}
+
+// Material IDs follow sorted material names, independently of shared map layers.
+fn material_displacement(
+    sources: &[(&str, &str)],
+    assets: &AssetSet,
+    name: &str,
+) -> Option<Option<std::sync::Arc<Displacement>>> {
+    let mut names: Vec<_> = sources
+        .iter()
+        .filter_map(|(path, _)| path.strip_prefix("material/")?.strip_suffix(".ron"))
+        .collect();
+    names.sort_unstable();
+    names
+        .iter()
+        .position(|n| *n == name)
+        .and_then(|i| assets.materials.get(i))
+        .map(|m| m.surface.displacement.clone())
+}
+
+/// The chamber, or with `displaced` the displaced sheets' chamber: a stone
+/// pillar and the demo's boulder are added, and the boxes are built as model
+/// boxes are, displaced by the stone and floor height maps when `displaced`
+/// is `Some(true)`. With `Some(false)` the same chamber stays flat.
+fn chamber_with(
+    set: Set,
+    demo: &Path,
+    materials: &Path,
+    displaced: Option<bool>,
+) -> anyhow::Result<(AssetSet, Snapshot)> {
+    let mut names = vec!["anim/idle.ron", "model/lantern.ron"];
+    if displaced.is_some() {
+        names.extend([
+            "model/boulder.ron",
+            "material/rock.ron",
+            "material/slate.ron",
+        ]);
+    }
+    names.extend(["material/brass.ron", "material/glow.ron"]);
+    let (mut sources, mut binaries) =
         oxel_asset::build::read_body(demo, "woman").map_err(anyhow::Error::msg)?;
     for n in names {
         let path = demo.join(n);
         let text =
             std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-        sources.push((n.to_string(), text));
+        // Named to sort after the lantern, which keeps its model id.
+        let name = if n == "model/boulder.ron" {
+            "model/z_boulder.ron"
+        } else {
+            n
+        };
+        sources.push((name.to_string(), text));
+    }
+    if displaced.is_some() {
+        for kind in ["base", "surface", "height"] {
+            let file = format!("material/stone.{kind}.png");
+            let path = demo.join(&file);
+            let bytes = std::fs::read(&path).with_context(|| format!("read {}", path.display()))?;
+            binaries.push((file, bytes));
+        }
     }
     let text: Vec<(&str, &str)> = sources
         .iter()
@@ -265,10 +319,28 @@ pub fn chamber(set: Set, demo: &Path, materials: &Path) -> anyhow::Result<(Asset
         Set::Procedural => load_maps(&materials.join("procedural"))?,
         Set::Demo => demo_maps(demo)?,
     });
-
+    // Stone and floor (map sets 0 and 1) carry their height maps; the stone
+    // is displaced as the demo's slate material says (its `displace`).
+    let slate = material_displacement(&text, &assets, "slate");
+    let heights: Vec<_> = (0..2)
+        .map(|m| match displaced {
+            Some(true) if m == 0 && slate.is_some() => slate.clone().flatten(),
+            // Comparison chamber exception: show floor geometry at full map
+            // depth even though demo tiles disable geometric displacement.
+            Some(true) => assets
+                .maps
+                .get(usize::try_from(first_layer + m).expect("u32 fits"))
+                .and_then(Displacement::from_maps),
+            _ => None,
+        })
+        .collect();
     let surface = |m: u32| -> Surface {
         Surface {
             flags: FLAG_PBR,
+            displacement: heights
+                .get(usize::try_from(m).expect("u32 fits"))
+                .cloned()
+                .flatten(),
             ..Surface::textured(first_layer + m, MATERIAL_DENSITY)
         }
     };
@@ -281,10 +353,32 @@ pub fn chamber(set: Set, demo: &Path, materials: &Path) -> anyhow::Result<(Asset
     let mut meshes: Vec<MeshData> = Vec::new();
     let mut instances = Vec::new();
     let first_model = assets.models.len();
-    let mut add = |size: [f32; 3], s: Surface, pos: [f64; 3], yaw_deg: f64, shadow: bool| {
+    // In the displaced sheets' chamber the stone and floor boxes are built
+    // together as one model's boxes are, so their seams meet and one budget
+    // holds for them all.
+    let mut merged: Vec<PlacedBox> = Vec::new();
+    let stony =
+        |s: &Surface| s.flags == FLAG_PBR && (first_layer..first_layer + 2).contains(&s.layer);
+    let mut add = |size: [f32; 3], s: &Surface, pos: [f64; 3], yaw_deg: f64, shadow: bool| {
+        if displaced.is_some() && shadow && stony(s) {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "chamber positions are a few metres"
+            )]
+            let at = pos.map(|p| p as f32);
+            #[expect(clippy::cast_possible_truncation, reason = "a yaw in degrees")]
+            let yaw = yaw_deg as f32;
+            merged.push(PlacedBox {
+                size,
+                surface: s.clone(),
+                pos: at,
+                yaw,
+            });
+            return;
+        }
         let model =
             ModelId(u32::try_from(first_model + meshes.len()).expect("few meshes in the chamber"));
-        meshes.push(MeshData::cuboid_surfaced(size, s));
+        meshes.push(MeshData::cuboid_surfaced(size, s.clone()));
         let key = EntityKey(u64::try_from(instances.len()).expect("few") + 1);
         let mut flags = InstanceFlags::STATIC;
         if shadow {
@@ -302,60 +396,108 @@ pub fn chamber(set: Set, demo: &Path, materials: &Path) -> anyhow::Result<(Asset
         });
     };
     // The chamber: 8 m by 8 m inside, 3.5 m high, x -4..4, z -6..2.
-    add([8.8, 0.2, 8.8], floor, [0.0, -0.1, -2.0], 0.0, true);
-    add([8.8, 0.3, 8.8], stone, [0.0, 3.65, -2.0], 0.0, true);
-    add([0.4, 3.5, 8.8], stone, [-4.2, 1.75, -2.0], 0.0, true);
-    add([0.4, 3.5, 8.8], stone, [4.2, 1.75, -2.0], 0.0, true);
-    add([8.8, 3.5, 0.4], stone, [0.0, 1.75, 2.2], 0.0, true);
+    add([8.8, 0.2, 8.8], &floor, [0.0, -0.1, -2.0], 0.0, true);
+    add([8.8, 0.3, 8.8], &stone, [0.0, 3.65, -2.0], 0.0, true);
+    add([0.4, 3.5, 8.8], &stone, [-4.2, 1.75, -2.0], 0.0, true);
+    add([0.4, 3.5, 8.8], &stone, [4.2, 1.75, -2.0], 0.0, true);
+    add([8.8, 3.5, 0.4], &stone, [0.0, 1.75, 2.2], 0.0, true);
     // The back wall, with a doorway 1.4 m wide and 2.4 m high at x -0.2..1.2.
-    add([4.2, 3.5, 0.4], stone, [-2.3, 1.75, -6.2], 0.0, true);
-    add([3.2, 3.5, 0.4], stone, [2.8, 1.75, -6.2], 0.0, true);
-    add([1.4, 1.1, 0.4], stone, [0.5, 2.95, -6.2], 0.0, true);
-    // A wooden lintel and posts in the doorway.
-    add([1.6, 0.2, 0.46], wood, [0.5, 2.4, -6.2], 0.0, true);
-    add([0.12, 2.4, 0.46], wood, [-0.14, 1.2, -6.2], 0.0, true);
-    add([0.12, 2.4, 0.46], wood, [1.14, 1.2, -6.2], 0.0, true);
+    add([4.2, 3.5, 0.4], &stone, [-2.3, 1.75, -6.2], 0.0, true);
+    add([3.2, 3.5, 0.4], &stone, [2.8, 1.75, -6.2], 0.0, true);
+    add([1.4, 1.1, 0.4], &stone, [0.5, 2.95, -6.2], 0.0, true);
+    // A wooden lintel and posts in the doorway; the displaced sheets show the
+    // bare stone jambs instead.
+    if displaced.is_none() {
+        add([1.6, 0.2, 0.46], &wood, [0.5, 2.4, -6.2], 0.0, true);
+        add([0.12, 2.4, 0.46], &wood, [-0.14, 1.2, -6.2], 0.0, true);
+        add([0.12, 2.4, 0.46], &wood, [1.14, 1.2, -6.2], 0.0, true);
+    }
     // The dark space beyond: a corridor 2.2 m wide, 9 m long.
-    add([2.6, 0.2, 9.0], floor, [0.5, -0.1, -10.9], 0.0, true);
-    add([2.6, 0.3, 9.0], stone, [0.5, 2.75, -10.9], 0.0, true);
-    add([0.2, 2.6, 9.0], stone, [-0.7, 1.3, -10.9], 0.0, true);
-    add([0.2, 2.6, 9.0], stone, [1.7, 1.3, -10.9], 0.0, true);
-    add([2.6, 2.6, 0.2], stone, [0.5, 1.3, -15.5], 0.0, true);
+    add([2.6, 0.2, 9.0], &floor, [0.5, -0.1, -10.9], 0.0, true);
+    add([2.6, 0.3, 9.0], &stone, [0.5, 2.75, -10.9], 0.0, true);
+    add([0.2, 2.6, 9.0], &stone, [-0.7, 1.3, -10.9], 0.0, true);
+    add([0.2, 2.6, 9.0], &stone, [1.7, 1.3, -10.9], 0.0, true);
+    add([2.6, 2.6, 0.2], &stone, [0.5, 1.3, -15.5], 0.0, true);
     // Ceiling beams.
     for z in [-0.5, -3.5] {
-        add([8.0, 0.32, 0.3], wood, [0.0, 3.34, z], 0.0, true);
+        add([8.0, 0.32, 0.3], &wood, [0.0, 3.34, z], 0.0, true);
     }
     // A door in the right wall, banded with iron.
-    add([0.1, 2.2, 1.2], wood, [3.96, 1.1, -2.0], 0.0, true);
+    add([0.1, 2.2, 1.2], &wood, [3.96, 1.1, -2.0], 0.0, true);
     for y in [0.45, 1.75] {
-        add([0.03, 0.08, 1.0], metal, [3.9, y, -2.0], 0.0, true);
+        add([0.03, 0.08, 1.0], &metal, [3.9, y, -2.0], 0.0, true);
     }
-    add([0.06, 0.06, 0.06], metal, [3.88, 1.1, -1.55], 0.0, false);
+    add([0.06, 0.06, 0.06], &metal, [3.88, 1.1, -1.55], 0.0, false);
     // The wall torch on the left wall: an iron bracket, a wooden haft, a flame.
-    add([0.3, 0.06, 0.06], metal, [-3.86, 1.95, -3.0], 0.0, true);
-    add([0.04, 0.3, 0.04], metal, [-3.86, 2.08, -3.0], 0.0, true);
-    add([0.06, 0.42, 0.06], wood, [-3.72, 2.12, -3.0], 0.0, false);
-    add([0.1, 0.16, 0.1], flame, [-3.72, 2.42, -3.0], 0.0, false);
+    add([0.3, 0.06, 0.06], &metal, [-3.86, 1.95, -3.0], 0.0, true);
+    add([0.04, 0.3, 0.04], &metal, [-3.86, 2.08, -3.0], 0.0, true);
+    add([0.06, 0.42, 0.06], &wood, [-3.72, 2.12, -3.0], 0.0, false);
+    add([0.1, 0.16, 0.1], &flame, [-3.72, 2.42, -3.0], 0.0, false);
     // An iron grate in the floor.
-    add([1.1, 0.04, 0.08], metal, [1.8, 0.02, -3.0], 0.0, true);
-    add([1.1, 0.04, 0.08], metal, [1.8, 0.02, -4.0], 0.0, true);
+    add([1.1, 0.04, 0.08], &metal, [1.8, 0.02, -3.0], 0.0, true);
+    add([1.1, 0.04, 0.08], &metal, [1.8, 0.02, -4.0], 0.0, true);
     for i in 0..6 {
         let x = 1.3 + 0.2 * f64::from(i);
-        add([0.05, 0.05, 1.0], metal, [x, 0.025, -3.5], 0.0, true);
+        add([0.05, 0.05, 1.0], &metal, [x, 0.025, -3.5], 0.0, true);
     }
     // A chest with iron bands, and a stool.
-    add([1.0, 0.6, 0.6], wood, [-2.6, 0.3, 0.6], 15.0, true);
+    add([1.0, 0.6, 0.6], &wood, [-2.6, 0.3, 0.6], 15.0, true);
     for dx in [-0.3, 0.3] {
         let off = DQuat::from_rotation_y(15f64.to_radians()) * DVec3::new(dx, 0.0, 0.0);
         add(
             [0.06, 0.62, 0.62],
-            metal,
+            &metal,
             [-2.6 + off.x, 0.3, 0.6 + off.z],
             15.0,
             true,
         );
     }
-    add([0.5, 0.45, 0.5], wood, [2.4, 0.225, 0.4], -20.0, true);
+    add([0.5, 0.45, 0.5], &wood, [2.4, 0.225, 0.4], -20.0, true);
+    if displaced.is_some() {
+        // A free-standing stone pillar, and the demo's boulder.
+        add([0.6, 3.5, 0.6], &stone, [-1.8, 1.75, -2.1], 0.0, true);
+        let model =
+            ModelId(u32::try_from(first_model + meshes.len()).expect("few meshes in the chamber"));
+        meshes.push(boxes_mesh(&merged, 1.0).context("build the chamber's stone boxes")?);
+        let key = EntityKey(u64::try_from(instances.len()).expect("few") + 1);
+        instances.push(Instance {
+            key,
+            model,
+            pos: DVec3::ZERO,
+            rot: DQuat::IDENTITY,
+            scale: 1.0,
+            flags: InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW,
+            fade: 0,
+            skinned: None,
+        });
+        let pos = assets
+            .models
+            .iter()
+            .position(|m| m.name == "z_boulder")
+            .context("the boulder is built")?;
+        if displaced == Some(false) {
+            // Its coarsest level is the rock without displacement.
+            let model = &mut assets.models[pos];
+            let base = model.lods.pop().context("the boulder has levels")?;
+            model.lods = vec![LodMesh {
+                below_px: f32::INFINITY,
+                ..base
+            }];
+        }
+        {
+            let key = EntityKey(u64::try_from(instances.len()).expect("few") + 1);
+            instances.push(Instance {
+                key,
+                model: ModelId(u32::try_from(pos).expect("boulder id fits")),
+                pos: DVec3::new(1.8, 0.0, -1.8),
+                rot: DQuat::IDENTITY,
+                scale: 1.0,
+                flags: InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW,
+                fade: 0,
+                skinned: None,
+            });
+        }
+    }
 
     let extra = AssetSet::from_meshes(meshes, Vec::new());
     assets.models.extend(extra.models);
@@ -387,6 +529,7 @@ pub fn chamber(set: Set, demo: &Path, materials: &Path) -> anyhow::Result<(Asset
                 start: 4.0,
                 end: 16.0,
             }),
+            weather: Default::default(),
             sky: None,
         },
         ..Default::default()
@@ -488,6 +631,9 @@ pub fn config(profile: bool) -> RenderConfig {
 ///
 /// Returns GPU, asset and I/O errors.
 pub fn run(args: &LookArgs) -> anyhow::Result<()> {
+    if args.displaced {
+        return run_displaced(args);
+    }
     if args.parallax {
         return run_parallax(args);
     }
@@ -743,14 +889,21 @@ fn demo_maps(demo: &Path) -> anyhow::Result<Vec<MaterialMaps>> {
         .map(|(n, b)| (n.as_str(), b.as_slice()))
         .collect();
     let set = AssetSet::build_with(&text, &bins).context("build the demo's materials")?;
+    // Each material's own layer, not a map set's name: materials with
+    // byte-identical maps share one set, named after the first of them.
+    // Materials are ordered by name.
+    let mut names: Vec<&str> = MATERIALS.iter().map(|(material, _)| *material).collect();
+    names.sort_unstable();
     MATERIALS
         .iter()
         .map(|(material, _)| {
-            set.maps
+            names
                 .iter()
-                .find(|m| m.name.trim_start_matches("material/") == *material)
+                .position(|n| n == material)
+                .and_then(|i| set.materials.get(i))
+                .and_then(|m| set.maps.get(usize::try_from(m.surface.layer).ok()?))
                 .cloned()
-                .with_context(|| format!("no map set {material}"))
+                .with_context(|| format!("no map set for material {material}"))
         })
         .collect()
 }
@@ -808,14 +961,18 @@ fn times(
 ) -> anyhow::Result<String> {
     let mut all = Vec::new();
     let mut parts = [Vec::new(), Vec::new(), Vec::new()];
+    let (mut triangles, mut shadow) = (0, 0);
     for view in views {
         let mut config = config(true);
         config.shading = shading;
         let mut renderer = Renderer::new(gpu, config, assets)?;
         let snap = place(base, view.camera, view.who);
-        renderer.render(gpu, &snap, &snap, 1.0);
+        // The first frame draws every shadow; later ones reuse them.
+        let first = renderer.render(gpu, &snap, &snap, 1.0);
+        shadow = shadow.max(first.shadow_triangles);
         for _ in 0..30 {
             let info = renderer.render(gpu, &snap, &snap, 1.0);
+            triangles = triangles.max(info.triangles);
             // Waits for the frame, so the timer's queries resolve.
             renderer.capture(gpu)?;
             let Some(t) = info.gpu else {
@@ -833,7 +990,8 @@ fn times(
         v[v.len() / 2]
     };
     Ok(format!(
-        "median {:.2} ms (shadows {:.2}, world {:.2}, composite {:.2}), worst {:.2} ms",
+        "median {:.2} ms (shadows {:.2}, world {:.2}, composite {:.2}), worst {:.2} ms; \
+         at most {triangles} triangles drawn, {shadow} in shadows",
         median(&mut all),
         median(&mut parts[0]),
         median(&mut parts[1]),
@@ -1174,4 +1332,181 @@ pub(crate) fn downsample(
         }
     }
     Ok(out)
+}
+
+/// The displaced sheets' views: a stone wall corner, a stone doorway,
+/// grazing the floor meeting the wall, and a boulder close up.
+fn displaced_views() -> Vec<View> {
+    vec![
+        View {
+            name: "corner",
+            camera: look_at(DVec3::new(-1.42, 1.5, -1.0), DVec3::new(-1.5, 1.2, -2.4)),
+            who: SHE,
+        },
+        View {
+            name: "doorway",
+            camera: look_at(DVec3::new(0.3, 1.5, -5.2), DVec3::new(-0.2, 1.3, -6.3)),
+            who: SHE,
+        },
+        View {
+            name: "floor",
+            camera: look_at(DVec3::new(-3.0, 0.6, -2.0), DVec3::new(-4.0, 0.05, -4.5)),
+            who: SHE,
+        },
+        View {
+            name: "boulder",
+            camera: look_at(DVec3::new(1.8, 0.7, -1.0), DVec3::new(1.8, 0.35, -1.8)),
+            who: SHE,
+        },
+    ]
+}
+
+/// Runs `oxel look --displaced`: renders before (undisplaced) and after
+/// (displaced) views of a wall corner, a doorway, the floor line, and a boulder,
+/// writes comparison sheets to --out (and --sheets when given) and reports triangle counts
+/// and GPU frame times.
+pub fn run_displaced(args: &LookArgs) -> anyhow::Result<()> {
+    let gpu = Gpu::new(&args.adapter).context("open the GPU")?;
+    let adapter = gpu.adapter.get_info().name;
+    std::fs::create_dir_all(&args.out)?;
+    let flat = chamber_with(Set::Demo, &args.demo, &args.materials, Some(false))?;
+    let displaced = chamber_with(Set::Demo, &args.demo, &args.materials, Some(true))?;
+    let views = displaced_views();
+    let mut report = format!("# oxel look --displaced on {adapter}, {WIDTH}x{HEIGHT}\n");
+    for view in &views {
+        let mut shots = Vec::new();
+        for (assets, base) in [&flat, &displaced] {
+            let mut renderer = Renderer::new(&gpu, config(false), assets)?;
+            let snap = place(base, view.camera, view.who);
+            renderer.render(&gpu, &snap, &snap, 1.0);
+            shots.push(renderer.capture(&gpu)?);
+        }
+        let name = format!("displaced-{}.png", view.name);
+        let sheet = row(&[shots[0].upscale(2), shots[1].upscale(2)]);
+        sheet.write_png(&args.out.join(&name))?;
+        if let Some(dir) = &args.sheets {
+            sheet.write_png(&dir.join(&name))?;
+        }
+        let changed = shots[0]
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(shots[1].rgba.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        writeln!(
+            report,
+            "view {}: {changed} of {} pixels differ",
+            view.name,
+            WIDTH * HEIGHT
+        )?;
+    }
+    // Triangles per level of the boulder, the chamber in view at full
+    // detail, and the demo gallery's brushes.
+    let levels = |m: &oxel_asset::ModelAsset| -> String {
+        m.lods
+            .iter()
+            .map(|l| {
+                let tris = l.mesh.as_ref().map_or(0, |mesh| mesh.indices.len() / 3);
+                format!("{tris} below {} px", l.below_px)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    writeln!(report, "\n# Triangles, flat then displaced")?;
+    for (name, (assets, base)) in [("flat", &flat), ("displaced", &displaced)] {
+        let boulder = assets
+            .models
+            .iter()
+            .find(|m| m.name == "z_boulder")
+            .context("the boulder is built")?;
+        let total: usize = base
+            .instances
+            .iter()
+            .filter_map(|i| assets.models.get(usize::try_from(i.model.0).ok()?))
+            .filter_map(|m| m.lods[0].mesh.as_ref())
+            .map(|mesh| mesh.indices.len() / 3)
+            .sum();
+        writeln!(
+            report,
+            "{name}: boulder {}; chamber at full detail {total}",
+            levels(boulder)
+        )?;
+    }
+    let (texts, bins) = oxel_asset::build::read_assets(&args.demo).map_err(anyhow::Error::msg)?;
+    let text: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let bins: Vec<(&str, &[u8])> = bins
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let demo = AssetSet::build_with(&text, &bins).context("build the demo")?;
+    // Every demo model whose levels differ, including authored flat LODs.
+    let tris = |l: &oxel_asset::LodMesh| l.mesh.as_ref().map_or(0, |mesh| mesh.indices.len());
+    for m in demo
+        .models
+        .iter()
+        .filter(|m| m.lods.first().map(tris) != m.lods.last().map(tris))
+    {
+        writeln!(report, "{}: {}", m.name, levels(m))?;
+    }
+    if args.times {
+        for (name, (assets, base)) in [("flat", &flat), ("displaced", &displaced)] {
+            let ms = times(&gpu, assets, base, &views, Shading::default())?;
+            writeln!(report, "\n# GPU time on {adapter}, {name}: {ms}")?;
+        }
+    }
+    std::fs::write(args.out.join("report.txt"), &report)?;
+    print!("{report}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_slate_maps_keep_authored_displacement() {
+        let sources = [
+            (
+                "material/slate.ron",
+                include_str!("../../../games/demo/assets/material/slate.ron"),
+            ),
+            (
+                "material/rock.ron",
+                include_str!("../../../games/demo/assets/material/rock.ron"),
+            ),
+        ];
+        let binaries: &[(&str, &[u8])] = &[
+            (
+                "material/stone.base.png",
+                include_bytes!("../../../games/demo/assets/material/stone.base.png"),
+            ),
+            (
+                "material/stone.surface.png",
+                include_bytes!("../../../games/demo/assets/material/stone.surface.png"),
+            ),
+            (
+                "material/stone.height.png",
+                include_bytes!("../../../games/demo/assets/material/stone.height.png"),
+            ),
+        ];
+        let assets = AssetSet::build_with(&sources, binaries).expect("demo materials validate");
+        assert_eq!(assets.maps.len(), 1);
+        let slate = material_displacement(&sources, &assets, "slate")
+            .flatten()
+            .expect("slate has displacement");
+        assert!((slate.depth - 0.016).abs() < 0.000001);
+    }
+
+    #[test]
+    fn demo_maps_follow_each_material_to_its_set() {
+        let demo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+        let maps = demo_maps(&demo).expect("the demo's map sets");
+        let names: Vec<&str> = maps.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["slate", "tiles", "oak", "iron"]);
+    }
 }

@@ -186,6 +186,10 @@ struct GpuComp {
     pole: [f32; 4],
     // rgb: the air's extinction per metre.
     extinction: [f32; 4],
+    // xyz: rain, snow, ash; w: fixed-tick time in seconds.
+    weather: [f32; 4],
+    wind: [f32; 4],
+    water: crate::water::WaterFrame,
     lights: [GpuFogLight; MAX_LIGHTS],
 }
 
@@ -212,6 +216,9 @@ pub(crate) struct LookPath {
 
 /// The canvas views the composite reads.
 pub(crate) struct CompositeInputs<'a> {
+    pub(crate) water: crate::water::WaterFrame,
+    pub(crate) underwater: f32,
+    pub(crate) water_time: f32,
     pub(crate) lit: &'a wgpu::TextureView,
     pub(crate) dist: &'a wgpu::TextureView,
     pub(crate) mask: &'a wgpu::TextureView,
@@ -230,7 +237,9 @@ impl LookPath {
         materials: &[MaterialMaps],
     ) -> Result<Self, RenderError> {
         let device = &gpu.device;
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC;
         let ambient = canvas_target(device, "canvas indirect", canvas, AMBIENT_FORMAT, usage);
         let normal = canvas_target(device, "canvas normal", canvas, NORMAL_FORMAT, usage);
         let (base, surface, height, depths) = upload_materials(gpu, materials)?;
@@ -318,7 +327,10 @@ impl LookPath {
         env: &oxel_core::Environment,
         sky: Option<&SkyLight>,
     ) {
-        let shade = GpuShade::new(&self.look, env.ambient, sky);
+        let mut shade = GpuShade::new(&self.look, env.ambient, sky);
+        let outdoors = env.sky.map_or(0.0, |s| s.daylight);
+        shade.sky[3] = env.weather.rain as f32 * outdoors;
+        shade.ground[3] = env.weather.snow as f32 * outdoors;
         gpu.queue
             .write_buffer(&self.shade, 0, bytemuck::bytes_of(&shade));
     }
@@ -380,18 +392,22 @@ impl LookPath {
             extinction = light.extinction.extend(0.0).to_array();
             exposure = light.exposure;
         }
+        extinction[3] = inputs.water_time;
         let drawn = fog_density(look, env.fog);
         let fog = look.fog.filter(|_| drawn.is_some());
         let (fog_color, density) = drawn.unwrap_or(([0.0; 3], 0.0));
         let start = env.fog.map_or(0.0, |f| f.start.max(0.0));
         // Fog heights relative to the eye, in f64 first, so a far realm
         // position doesn't lose them.
-        let base = fog.map_or(0.0, |f| (f.base - proj.eye.y) as f32);
+        let outdoors = env.sky.map_or(0.0, |s| s.daylight);
+        let base = fog.map_or(0.0, |f| (f.base - proj.eye.y) as f32)
+            + (env.weather.fog_density as f32 - 1.0) * 0.15 * outdoors;
         let mut gpu_lights = [GpuFogLight::zeroed(); MAX_LIGHTS];
         for (slot, l) in gpu_lights.iter_mut().zip(lights) {
             *slot = *l;
         }
         let uniform = GpuComp {
+            water: inputs.water,
             anchor: DMat4::from_quat(proj.anchor).as_mat4().to_cols_array_2d(),
             // Canvas origins and the focal length are a few thousand pixels at most.
             proj: [
@@ -413,10 +429,15 @@ impl LookPath {
             fog2: [
                 fog.map_or(0.0, |f| f.falloff),
                 base,
-                fog.map_or(0.0, |f| f.scatter),
+                fog.map_or(0.0, |f| f.scatter) * (1.0 + env.weather.rain as f32 * outdoors),
                 look.ssao,
             ],
-            fog3: [start, 0.0, 0.0, 0.0],
+            fog3: [
+                start,
+                inputs.underwater,
+                proj.eye.x.rem_euclid(32.0) as f32,
+                proj.eye.z.rem_euclid(32.0) as f32,
+            ],
             counts: [
                 u32::try_from(lights.len().min(MAX_LIGHTS)).expect("at most 8"),
                 u32::from(fog.is_some()),
@@ -430,6 +451,13 @@ impl LookPath {
             moon_color,
             pole,
             extinction,
+            weather: [
+                env.weather.rain as f32 * env.sky.map_or(0.0, |s| s.daylight),
+                env.weather.snow as f32 * env.sky.map_or(0.0, |s| s.daylight),
+                env.weather.ash as f32 * env.sky.map_or(0.0, |s| s.daylight),
+                inputs.water_time,
+            ],
+            wind: env.weather.wind.as_vec3().extend(0.0).to_array(),
             lights: gpu_lights,
         };
         gpu.queue
@@ -563,6 +591,12 @@ fn upload_array(
         .expect("an uncompressed colour format has a texel size");
     let layers = u32::try_from(levels.len())
         .map_err(|_| RenderError::Format("too many materials".into()))?;
+    if layers > gpu.device.limits().max_texture_array_layers {
+        return Err(RenderError::Format(format!(
+            "{layers} material map sets exceed device array layer limit {}",
+            gpu.device.limits().max_texture_array_layers
+        )));
+    }
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {

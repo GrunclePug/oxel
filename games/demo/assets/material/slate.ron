@@ -1,7 +1,10 @@
-// Dressed stone blocks: the walls, columns and boulders (scanned, SOURCES.txt).
+// Dressed stone blocks: walls and columns (scanned, SOURCES.txt).
 Material(
     base: "stone.base.png",
     surface: "stone.surface.png",
     height: "stone.height.png",
     depth: 0.04,
+    // Geometry sinks up to 1.6 cm to retain the indoor shimmer target.
+    // Parallax keeps its 4 cm depth.
+    displace: 0.4,
 )

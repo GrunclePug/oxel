@@ -38,6 +38,79 @@ fn shot(dir: &Path, t: u64) -> PathBuf {
     dir.join(format!("shot-{t:06}.png"))
 }
 
+#[test]
+fn hostile_encounter_goldens_fresh_processes_and_save() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    for out in [a.path(), b.path()] {
+        headless(
+            &[
+                "--shots",
+                "20,200,300,400,600",
+                "--dumps",
+                "100,180,400,600,1100",
+            ],
+            &script("hostiles"),
+            out,
+        );
+    }
+    for tick in [100, 180, 400, 600, 1100] {
+        let path = format!("state-{tick:06}.ron");
+        assert_eq!(
+            std::fs::read(a.path().join(&path)).unwrap(),
+            std::fs::read(b.path().join(&path)).unwrap()
+        );
+    }
+    for tick in [20, 200, 300, 400, 600] {
+        let image = Image::read_png(&shot(a.path(), tick)).unwrap();
+        check_golden(
+            &manifest().join(format!("tests/golden/hostiles-{tick:03}.png")),
+            &image,
+            Tolerance::default(),
+        )
+        .unwrap();
+    }
+    // Tick 290 saves during the player's active swing, before it hits the melee fighter.
+    let failures = loads_against_straight("hostiles", "on", &[100, 290]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A wall impact remains as a model instance; a dummy takes 25 health.
+/// Flight and stuck saves resume through both shots to the same dumps.
+#[test]
+fn ranged_shots_match_goldens_and_load() {
+    let out = tempfile::tempdir().unwrap();
+    headless(
+        &["--shots", "63,90,162,180", "--dumps", "90,180"],
+        &script("ranged"),
+        out.path(),
+    );
+    let wall = std::fs::read_to_string(out.path().join("state-000090.ron")).unwrap();
+    let end = std::fs::read_to_string(out.path().join("state-000180.ron")).unwrap();
+    assert!(wall.contains("Stuck"), "{wall}");
+    assert!(end.contains("current: 75"), "{end}");
+    for t in [63, 90, 162, 180] {
+        let image = Image::read_png(&shot(out.path(), t)).unwrap();
+        // The wall arrow is seen end-on. Allow channel rounding, but no
+        // differing pixels: the whole-frame allowance can hide its disappearance.
+        let tolerance = if t == 90 {
+            Tolerance {
+                channel: 8,
+                max_fraction: 0.0,
+            }
+        } else {
+            Tolerance::default()
+        };
+        check_golden(
+            &manifest().join(format!("tests/golden/ranged-{t:03}.png")),
+            &image,
+            tolerance,
+        )
+        .unwrap();
+    }
+    assert!(loads_against_straight("ranged", "on", &[63, 90, 162]).is_empty());
+}
+
 /// Through the doorway onto the dais, then third person: the woman standing
 /// (359), running past a lamp (400), standing through a camera swing (539),
 /// walking (580, 600), fading into a sprint (604) and sprinting (640); back to
@@ -61,8 +134,14 @@ fn tour_matches_goldens() {
     // based one, and never re-blessed: rendering must not feed back.
     let pinned = manifest().join(format!("tests/pinned/tour-{TICKS}-palette.ron"));
     let pinned = std::fs::read_to_string(&pinned).expect("pinned dump");
+    // The historical renderer predates the automatic weather resource. Keep
+    // every historical value pinned; the current golden below pins weather too.
+    let legacy_dump: String = dump_a
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("        \"weather\": "))
+        .collect();
     assert!(
-        dump_a == pinned,
+        legacy_dump == pinned,
         "the dump differs from the one the palette renderer made"
     );
     for t in shots {
@@ -244,7 +323,7 @@ fn village_door_and_interior_match_goldens_and_load() {
         .chain(crossing.clone())
         .map(|t| t.to_string())
         .collect();
-    let args = ["--shots", &list.join(","), "--dumps", "200,480"];
+    let args = ["--shots", &list.join(","), "--dumps", "129,200,480"];
     let a = tempfile::tempdir().expect("tempdir");
     let b = tempfile::tempdir().expect("tempdir");
     headless(&args, &script("village"), a.path());
@@ -252,13 +331,18 @@ fn village_door_and_interior_match_goldens_and_load() {
     let dump = |dir: &Path, t: u64| {
         std::fs::read_to_string(dir.join(format!("state-{t:06}.ron"))).expect("dump")
     };
-    for t in [200, 480] {
+    for t in [129, 200, 480] {
         assert_eq!(
             dump(a.path(), t),
             dump(b.path(), t),
             "tick {t}: two processes disagree"
         );
     }
+    let closed = dump(a.path(), 129);
+    assert!(
+        closed.contains("\"Indoors\": (interior: None, weight: 0.0)"),
+        "{closed}"
+    );
     let inside = dump(a.path(), 200);
     assert!(
         inside.contains("\"Door\": (hinge:") && inside.contains("state: Open"),

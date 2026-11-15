@@ -18,6 +18,7 @@ pub mod sun;
 pub mod terrain;
 mod timer;
 pub mod ui;
+mod water;
 
 use std::path::Path;
 

@@ -170,6 +170,7 @@ pub struct Island {
     environment: Environment,
     /// The water of the chunks around her.
     water: Water,
+    water_scene: Arc<oxel_core::water::WaterScene>,
     /// Whether her feet were in water after the last tick.
     wet: bool,
     /// Metres walked on the ground since the last footstep.
@@ -306,7 +307,11 @@ impl Island {
                 )
             })
         }))?;
-        self.water = water(chunks, &coords);
+        let resident = water(chunks, &coords);
+        if resident != self.water {
+            self.water = resident;
+            self.water_scene = Arc::new(water_scene(self.water.clone()));
+        }
         Ok(())
     }
 
@@ -317,6 +322,7 @@ impl Island {
         Environment {
             ambient: meadow.ambient,
             fog: None,
+            weather: Default::default(),
             sky: meadow.sky.as_ref().map(|s| Sky::at(hour, s)),
         }
     }
@@ -505,6 +511,7 @@ impl Game for Island {
             },
             environment: Self::environment(hour),
             water: Water::new(),
+            water_scene: Arc::default(),
             wet: false,
             stride: 0.0,
             sounds: Vec::new(),
@@ -543,7 +550,21 @@ impl Game for Island {
         Ok(())
     }
 
+    fn weather_climate(&self, _: &Sim) -> oxel_core::weather::WeatherClimate {
+        use oxel_terrain::Biome;
+        let biome = self
+            .world
+            .cell_at(self.camera.pos.x, self.camera.pos.z)
+            .map(|i| self.world.biome[i]);
+        oxel_core::weather::WeatherClimate {
+            cold: matches!(biome, Some(Biome::Snow | Biome::Alpine)),
+            humid: matches!(biome, Some(Biome::Forest | Biome::Wetland)),
+            volcanic: matches!(biome, Some(Biome::Volcanic)),
+        }
+    }
+
     fn extract(&self, sim: &Sim, out: &mut Snapshot) {
+        out.water = Some(self.water_scene.clone());
         let mut query = sim.world.query::<(&EntityKey, &Islander)>();
         for (&key, her) in query.iter() {
             let walker = &her.swimmer.walker;
@@ -593,6 +614,28 @@ impl Game for Island {
         out.resource("water_bodies", &self.water.bodies.len())?;
         out.component::<Islander>(sim, "Islander")
     }
+}
+
+/// The island water palette, shared by gameplay and the offscreen fixtures.
+pub fn water_scene(water: Water) -> oxel_core::water::WaterScene {
+    let looks = water
+        .bodies
+        .iter()
+        .map(|body| match body {
+            oxel_core::water::WaterBody::Pool(_) => oxel_core::water::WaterLook {
+                scatter: [0.012, 0.032, 0.028],
+                absorption: [0.38, 0.14, 0.10],
+                ..Default::default()
+            },
+            oxel_core::water::WaterBody::River(_) => oxel_core::water::WaterLook {
+                scatter: [0.055, 0.027, 0.009],
+                absorption: [0.16, 0.30, 0.55],
+                foam_strength: 0.65,
+                ..Default::default()
+            },
+        })
+        .collect();
+    oxel_core::water::WaterScene { water, looks }
 }
 
 #[cfg(test)]

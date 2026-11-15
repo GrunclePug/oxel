@@ -1,6 +1,5 @@
 //! Column streaming and surface-dithered foliage LOD, independent of view rotation.
 
-use crate::TerrainField;
 use oxel_asset::ModelId;
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{EntityKey, Instance, InstanceFlags};
@@ -33,6 +32,23 @@ pub(crate) const INCOMING: u32 = 1 << 30;
 pub(crate) const VISUAL: u32 = 1 << 29;
 /// Fixed foliage proxies can be instanced together in a sun cascade.
 pub(crate) const SHADOW: u32 = 1 << 28;
+// Match angular_coverage in world.wgsl. Angular coverage is independent of
+// distance coverage, so the mid mesh can fade into two adjacent views.
+const ANGULAR: u32 = 1 << 27;
+const ANGULAR_INCOMING: u32 = 1 << 26;
+const ANGULAR_SHIFT: u32 = 21;
+
+fn views(angle: f64) -> (usize, usize, u8) {
+    let sector = angle / std::f64::consts::FRAC_PI_4;
+    let lower = sector.floor() as i32;
+    let a = usize::try_from(lower.rem_euclid(8)).expect("eight views");
+    // An 11.25 degree band centred on the old instant-swap boundary.
+    (
+        a,
+        (a + 1) % 8,
+        transition(sector - sector.floor(), 0.375, 0.25),
+    )
+}
 
 fn transition(distance: f64, start: f64, width: f64) -> u8 {
     (((distance - start) / width).clamp(0.0, 1.0) * 16.0).round() as u8
@@ -41,31 +57,28 @@ fn transition(distance: f64, start: f64, width: f64) -> u8 {
 /// Resident columns, evicted on movement; turning never changes residency.
 #[derive(Default)]
 pub(crate) struct Cache {
-    columns: BTreeMap<(i32, i32), Vec<Plant>>,
+    pub(crate) columns: BTreeMap<(i32, i32), Vec<Plant>>,
 }
 
 impl Cache {
-    pub fn append(
-        &mut self,
-        field: &dyn TerrainField,
-        eye: DVec3,
-        clip: oxel_core::glam::Mat4,
-        out: &mut Vec<Instance>,
-    ) {
-        let planes = crate::terrain::frustum_planes(clip);
+    pub fn wanted(&mut self, eye: DVec3) -> std::collections::BTreeSet<(i32, i32)> {
         let cx = (eye.x / 64.0).floor() as i32;
         let cz = (eye.z / 64.0).floor() as i32;
         // Seven columns either side cover the 384 m visibility and caster margin.
         self.columns.retain(|&(x, z), _| {
             (i64::from(x) - i64::from(cx)).abs() <= 7 && (i64::from(z) - i64::from(cz)).abs() <= 7
         });
+        let mut wanted = std::collections::BTreeSet::new();
         for z in cz.saturating_sub(7)..=cz.saturating_add(7) {
             for x in cx.saturating_sub(7)..=cx.saturating_add(7) {
-                self.columns
-                    .entry((x, z))
-                    .or_insert_with(|| field.foliage(x, z));
+                wanted.insert((x, z));
             }
         }
+        wanted
+    }
+
+    pub fn append(&self, eye: DVec3, clip: oxel_core::glam::Mat4, out: &mut Vec<Instance>) {
+        let planes = crate::terrain::frustum_planes(clip);
         for p in self.columns.values().flatten() {
             let distance = (p.pos - eye).length();
             if distance > p.range + 64.0 {
@@ -105,8 +118,8 @@ impl Cache {
                 (p.near, p.mid, transition(distance, 56.0, 24.0))
             } else {
                 let angle = oxel_core::libm::atan2(eye.x - p.pos.x, eye.z - p.pos.z);
-                let view = ((angle - p.yaw) / std::f64::consts::FRAC_PI_4).round() as i32;
-                let view = usize::try_from(view.rem_euclid(8)).expect("eight views");
+                let (a, b, t) = views(angle - p.yaw);
+                let view = if t == 16 { b } else { a };
                 (p.mid, p.impostors[view], transition(distance, 144.0, 48.0))
             };
             let far_fade = transition(distance, p.range * 0.85, p.range * 0.15);
@@ -140,7 +153,32 @@ impl Cache {
                     incoming.flags.0 &= !INCOMING;
                     incoming.fade = incoming.fade.max(far_fade);
                 }
-                out.push(incoming);
+                if distance >= 80.0 && p.impostors.iter().any(|m| *m != p.impostors[0]) {
+                    let angle = oxel_core::libm::atan2(eye.x - p.pos.x, eye.z - p.pos.z);
+                    let (a, b, weight) = views(angle - p.yaw);
+                    for (view, upper) in [(a, false), (b, true)] {
+                        if (!upper && weight == 16) || (upper && weight == 0) {
+                            continue;
+                        }
+                        let mut part = incoming;
+                        part.model = p.impostors[view];
+                        part.rot = DQuat::from_rotation_y(
+                            p.yaw + view as f64 * std::f64::consts::FRAC_PI_4,
+                        );
+                        if upper {
+                            part.key.0 ^= 1 << 60;
+                        }
+                        if weight > 0 && weight < 16 {
+                            part.flags.0 |= ANGULAR | (u32::from(weight) << ANGULAR_SHIFT);
+                            if upper {
+                                part.flags.0 |= ANGULAR_INCOMING;
+                            }
+                        }
+                        out.push(part);
+                    }
+                } else {
+                    out.push(incoming);
+                }
             }
         }
     }
@@ -149,6 +187,7 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TerrainField;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Field(AtomicUsize);
@@ -192,7 +231,13 @@ mod tests {
                 1.0, 1.0, 0.01,
             );
             let mut out = Vec::new();
-            cache.append(&field, eye, clip, &mut out);
+            for key in cache.wanted(eye) {
+                cache
+                    .columns
+                    .entry(key)
+                    .or_insert_with(|| field.foliage(key.0, key.1));
+            }
+            cache.append(eye, clip, &mut out);
             let shadow = out
                 .iter()
                 .find(|p| p.flags.contains(InstanceFlags::SHADOW_ONLY))
@@ -218,16 +263,12 @@ mod tests {
             );
             assert_eq!(cache.columns.len(), 225);
             let calls = field.0.load(Ordering::Relaxed);
-            cache.append(&field, eye, clip, &mut Vec::new());
+            cache.append(eye, clip, &mut Vec::new());
             assert_eq!(field.0.load(Ordering::Relaxed), calls);
         }
-        cache.append(
-            &field,
-            DVec3::splat(10000.0),
-            Mat4::IDENTITY,
-            &mut Vec::new(),
-        );
-        assert_eq!(cache.columns.len(), 225);
+        cache.wanted(DVec3::splat(10000.0));
+        cache.append(DVec3::splat(10000.0), Mat4::IDENTITY, &mut Vec::new());
+        assert!(cache.columns.len() <= 225);
         assert!(!cache.columns.contains_key(&(0, 0)));
     }
     #[test]
@@ -236,6 +277,18 @@ mod tests {
         assert_eq!(transition(81.0, 56.0, 24.0), 16);
         for t in 0..=16 {
             assert_eq!(transition(56.0 + f64::from(t) * 1.5, 56.0, 24.0), t);
+        }
+    }
+
+    #[test]
+    fn adjacent_views_blend_at_the_old_sector_swap_including_wraparound() {
+        for sector in -8..8 {
+            let boundary = (f64::from(sector) + 0.5) * std::f64::consts::FRAC_PI_4;
+            let (a, b, t) = views(boundary);
+            assert_eq!(b, (a + 1) % 8);
+            assert_eq!(t, 8);
+            assert_eq!(views(boundary - 0.001), (a, b, 8));
+            assert_eq!(views(boundary + 0.001), (a, b, 8));
         }
     }
 }

@@ -7,7 +7,7 @@ use glam::{DMat4, DQuat, DVec3, EulerRot, Vec2, Vec3};
 use gltf::buffer::Source;
 use gltf::mesh::{Mode, Semantic};
 
-use crate::format::{Body, Bone, Skeleton, Transform};
+use crate::format::{Body, Bone, RigKind, Skeleton, Transform};
 use crate::{MaterialId, SkeletonId};
 
 /// Detail levels a body has, full detail first.
@@ -30,6 +30,12 @@ pub const WEIGHT_TOLERANCE: f32 = 1e-3;
 /// A built skinned body.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BodyData {
+    /// Skeleton validation profile.
+    pub rig: RigKind,
+    /// Front shoulder height above the feet for quadrupeds, in metres.
+    pub shoulder_height: Option<f32>,
+    /// Mesh extent along the forward axis for quadrupeds, in metres.
+    pub body_length: Option<f32>,
     /// The file's name; its skeleton has the same name.
     pub name: String,
     /// The rig, registered as `skeleton/<name>`.
@@ -390,7 +396,7 @@ pub(crate) fn load(
         problems.push((mesh_at, 0, format!("mesh file {file:?} doesn't exist")));
         return Err(problems);
     };
-    let read = match read(bytes) {
+    let read = match read_kind(bytes, body.rig) {
         Ok(read) => read,
         Err(messages) => {
             for m in messages {
@@ -436,6 +442,9 @@ pub(crate) fn load(
         return Err(problems);
     }
     let mut data = BodyData {
+        rig: body.rig,
+        shoulder_height: read.shoulder_height,
+        body_length: read.body_length,
         name: name.to_string(),
         skeleton: SkeletonId(0),
         levels: Vec::new(),
@@ -690,6 +699,8 @@ fn check_lods(body: &Body, problems: &mut Vec<Problem>) -> Vec<BodyLodData> {
 
 /// What a valid glTF body holds.
 struct Read {
+    shoulder_height: Option<f32>,
+    body_length: Option<f32>,
     skeleton: Skeleton,
     inverse_bind: Vec<[[f32; 4]; 4]>,
     /// Each part's meshes, full detail first: the body, then the rest by name.
@@ -737,7 +748,7 @@ fn part_level(name: &str) -> Option<(&str, usize)> {
 }
 
 /// Parses and checks the glTF binary, returning every problem found.
-fn read(bytes: &[u8]) -> Result<Read, Vec<String>> {
+fn read_kind(bytes: &[u8], kind: RigKind) -> Result<Read, Vec<String>> {
     if !bytes.starts_with(b"glTF") {
         return Err(vec!["isn't a glTF binary (.glb)".into()]);
     }
@@ -835,7 +846,11 @@ fn read(bytes: &[u8]) -> Result<Read, Vec<String>> {
             .map(|m| m.primitives.iter().map(|p| p.triangles.len()).sum())
             .collect();
         if part == BODY_PART {
-            for (k, (&have, &want)) in tris.iter().zip(&TRIANGLES).enumerate() {
+            let budget = match kind {
+                RigKind::Humanoid => TRIANGLES,
+                RigKind::Quadruped => [6_000, 3_000, 1_500],
+            };
+            for (k, (&have, &want)) in tris.iter().zip(&budget).enumerate() {
                 let slack = (want as f64 * TRIANGLE_TOLERANCE) as usize;
                 if have.abs_diff(want) > slack {
                     problems.push(format!(
@@ -867,14 +882,22 @@ fn read(bytes: &[u8]) -> Result<Read, Vec<String>> {
         (lo.min(y), hi.max(y))
     });
     let height = hi - lo;
-    if !(HEIGHT_RANGE.0..=HEIGHT_RANGE.1).contains(&height) {
+    if kind == RigKind::Humanoid && !(HEIGHT_RANGE.0..=HEIGHT_RANGE.1).contains(&height) {
         return Err(vec![format!(
             "the body is {height:.3} m tall; a body is {} to {} m",
             HEIGHT_RANGE.0, HEIGHT_RANGE.1
         )]);
     }
     rig_fits(&skeleton, &full.positions)?;
+    let (shoulder_height, body_length) = if kind == RigKind::Quadruped {
+        let (shoulder, length) = quadruped(&skeleton, &full.positions)?;
+        (Some(shoulder), Some(length))
+    } else {
+        (None, None)
+    };
     Ok(Read {
+        shoulder_height,
+        body_length,
         skeleton,
         inverse_bind,
         parts,
@@ -920,6 +943,110 @@ fn rig_fits(skeleton: &Skeleton, positions: &[[f32; 3]]) -> Result<(), Vec<Strin
             "bone {name:?} rests at ({:.3}, {:.3}, {:.3}), {:.3} m outside the mesh's box ({:.3}, {:.3}, {:.3}) to ({:.3}, {:.3}, {:.3}) grown by {RIG_MARGIN} m; fit the rig to this body",
             p.x, p.y, p.z, out, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z
         )]),
+    }
+}
+
+/// Checks the quadruped contract in body space (+Y up, -Z forward).
+fn quadruped(skeleton: &Skeleton, positions: &[[f32; 3]]) -> Result<(f32, f32), Vec<String>> {
+    let mut required = vec![
+        ("pelvis".to_string(), None),
+        ("spine_01".to_string(), Some("pelvis".to_string())),
+        ("spine_02".to_string(), Some("spine_01".to_string())),
+        ("spine_03".to_string(), Some("spine_02".to_string())),
+        ("neck".to_string(), Some("spine_03".to_string())),
+        ("head".to_string(), Some("neck".to_string())),
+        ("jaw".to_string(), Some("head".to_string())),
+        ("tail_01".to_string(), Some("pelvis".to_string())),
+        ("tail_02".to_string(), Some("tail_01".to_string())),
+        ("tail_03".to_string(), Some("tail_02".to_string())),
+    ];
+    for leg in ["fl", "fr", "hl", "hr"] {
+        let mut parent = if leg.starts_with('f') {
+            "spine_03"
+        } else {
+            "pelvis"
+        }
+        .to_string();
+        for part in ["upperleg", "lowerleg", "foot", "toe"] {
+            let name = format!("{part}_{leg}");
+            required.push((name.clone(), Some(parent)));
+            parent = name;
+        }
+    }
+    let mut errors = Vec::new();
+    for (name, parent) in required {
+        match skeleton.bones.iter().find(|b| b.name == name) {
+            None => errors.push(format!("quadruped is missing bone {name:?}")),
+            Some(b) if b.parent != parent => errors.push(format!(
+                "quadruped bone {name:?} must have parent {parent:?}, has {:?}",
+                b.parent
+            )),
+            _ => {}
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let mut world: BTreeMap<&str, DMat4> = BTreeMap::new();
+    for b in &skeleton.bones {
+        let local = DMat4::from_scale_rotation_translation(
+            DVec3::from_array(b.at.scale.map(f64::from)),
+            b.at.rotation(),
+            b.at.position(),
+        );
+        let parent = b
+            .parent
+            .as_deref()
+            .and_then(|p| world.get(p))
+            .copied()
+            .unwrap_or(DMat4::IDENTITY);
+        world.insert(&b.name, parent * local);
+    }
+    let point = |name: &str| world[name].w_axis.truncate();
+    let feet = ["foot_fl", "foot_fr", "foot_hl", "foot_hr"].map(|n| point(n).y);
+    let floor = feet.into_iter().fold(f64::INFINITY, f64::min);
+    let shoulder = point("upperleg_fl").y.max(point("upperleg_fr").y) - floor;
+    if !(0.6..=1.0).contains(&shoulder) {
+        errors.push(format!(
+            "quadruped shoulder height is {shoulder:.3} m; must be 0.6 to 1 m"
+        ));
+    }
+    let (lo, hi) = positions
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), p| {
+            (lo.min(p[2]), hi.max(p[2]))
+        });
+    let length = hi - lo;
+    if !(0.8..=2.5).contains(&length) {
+        errors.push(format!(
+            "quadruped body length is {length:.3} m; must be 0.8 to 2.5 m"
+        ));
+    }
+    for leg in ["fl", "fr", "hl", "hr"] {
+        let upper = point(&format!("upperleg_{leg}"));
+        let foot = point(&format!("foot_{leg}"));
+        let toe = point(&format!("toe_{leg}"));
+        let left = leg.ends_with('l');
+        let wrong_side = ["upperleg", "lowerleg", "foot", "toe"].iter().any(|part| {
+            let x = point(&format!("{part}_{leg}")).x;
+            if left { x >= 0.0 } else { x <= 0.0 }
+        });
+        if upper.y <= foot.y || toe.z >= foot.z || wrong_side {
+            errors.push(format!(
+                "quadruped leg {leg} must have +Y up, -Z toes, -X left and +X right (strict sides)"
+            ));
+        }
+    }
+    if point("head").z >= point("neck").z
+        || point("spine_03").z >= point("pelvis").z
+        || point("tail_03").z <= point("pelvis").z
+    {
+        errors.push("quadruped must face -Z with its tail behind the pelvis".into());
+    }
+    if errors.is_empty() {
+        Ok((shoulder as f32, length))
+    } else {
+        Err(errors)
     }
 }
 
@@ -1261,6 +1388,162 @@ pub(crate) mod tests {
     use glam::{DQuat, DVec3};
 
     use super::*;
+
+    #[test]
+    fn quadruped_rejects_bad_hierarchy_size_and_axes() {
+        let read = read_kind(
+            include_bytes!("../../../games/demo/assets/body/yard_wolf.glb"),
+            RigKind::Quadruped,
+        )
+        .unwrap();
+        let positions = &read.parts[0].1[0].positions;
+        for (name, parent) in [
+            ("head", Some("pelvis")),
+            ("upperleg_fl", Some("pelvis")),
+            ("pelvis", Some("head")),
+        ] {
+            let mut skeleton = read.skeleton.clone();
+            skeleton
+                .bones
+                .iter_mut()
+                .find(|b| b.name == name)
+                .unwrap()
+                .parent = parent.map(str::to_string);
+            let err = quadruped(&skeleton, positions).unwrap_err().join("\n");
+            assert!(err.contains(name) && err.contains("parent"), "{err}");
+        }
+        let mut missing = read.skeleton.clone();
+        missing.bones.retain(|b| b.name != "jaw");
+        assert!(quadruped(&missing, positions).unwrap_err()[0].contains("missing bone \"jaw\""));
+        for scale in [0.5, 1.5] {
+            let mut skeleton = read.skeleton.clone();
+            for bone in &mut skeleton.bones {
+                bone.at.pos = bone.at.pos.map(|v| v * scale);
+            }
+            assert!(
+                quadruped(&skeleton, positions)
+                    .unwrap_err()
+                    .iter()
+                    .any(|e| e.contains("shoulder height"))
+            );
+        }
+        let long: Vec<_> = positions.iter().map(|p| [p[0], p[1], p[2] * 2.0]).collect();
+        assert!(
+            quadruped(&read.skeleton, &long)
+                .unwrap_err()
+                .iter()
+                .any(|e| e.contains("body length"))
+        );
+        let mut backwards = read.skeleton.clone();
+        for bone in &mut backwards.bones {
+            bone.at.rot = [0.0; 3];
+            bone.at.pos[2] = -bone.at.pos[2];
+        }
+        assert!(quadruped(&backwards, positions).is_err());
+    }
+
+    #[test]
+    fn quadruped_rejects_centreline_and_wrong_side_joints() {
+        let read = read_kind(
+            include_bytes!("../../../games/demo/assets/body/yard_wolf.glb"),
+            RigKind::Quadruped,
+        )
+        .unwrap();
+        let positions = &read.parts[0].1[0].positions;
+        let mut rest = Vec::new();
+        for bone in &read.skeleton.bones {
+            let local = DMat4::from_scale_rotation_translation(
+                DVec3::from_array(bone.at.scale.map(f64::from)),
+                bone.at.rotation(),
+                bone.at.position(),
+            );
+            let parent = bone
+                .parent
+                .as_ref()
+                .map(|name| {
+                    let index = read
+                        .skeleton
+                        .bones
+                        .iter()
+                        .position(|b| &b.name == name)
+                        .unwrap();
+                    rest[index]
+                })
+                .unwrap_or(DMat4::IDENTITY);
+            rest.push(parent * local);
+        }
+        for leg in ["fl", "fr", "hl", "hr"] {
+            for part in ["upperleg", "lowerleg", "foot", "toe"] {
+                let name = format!("{part}_{leg}");
+                let index = read
+                    .skeleton
+                    .bones
+                    .iter()
+                    .position(|b| b.name == name)
+                    .unwrap();
+                for target in [0.0, if leg.ends_with('l') { 0.1 } else { -0.1 }] {
+                    let mut skeleton = read.skeleton.clone();
+                    // Express this fixture with translation-only bones so X = 0
+                    // is exact, without roundoff from inverse rest rotations.
+                    let points: Vec<_> =
+                        rest.iter().map(|m| m.w_axis.truncate().as_vec3()).collect();
+                    for (i, bone) in skeleton.bones.iter_mut().enumerate() {
+                        let parent = bone
+                            .parent
+                            .as_ref()
+                            .map(|name| {
+                                let j = read
+                                    .skeleton
+                                    .bones
+                                    .iter()
+                                    .position(|b| &b.name == name)
+                                    .unwrap();
+                                points[j]
+                            })
+                            .unwrap_or(glam::Vec3::ZERO);
+                        bone.at.pos = (points[i] - parent).to_array();
+                        bone.at.rot = [0.0; 3];
+                        bone.at.scale = [1.0; 3];
+                    }
+                    let parent = skeleton.bones[index].parent.as_ref().unwrap();
+                    let parent_index = skeleton
+                        .bones
+                        .iter()
+                        .position(|b| &b.name == parent)
+                        .unwrap();
+                    skeleton.bones[index].at.pos[0] = target - points[parent_index].x;
+                    let errors = quadruped(&skeleton, positions).expect_err(&name);
+                    assert!(
+                        errors.iter().any(|e| e.contains(&format!("leg {leg}"))),
+                        "{name}: {errors:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quadruped_budget_errors_name_the_asset() {
+        let spec = Spec {
+            triangles: vec![6000, 3000, 500],
+            ..Spec::default()
+        };
+        let mut text = sources(&[]);
+        text.retain(|(p, _)| *p != "body/w.ron");
+        text.push((
+            "body/w.ron",
+            "Body(rig: Quadruped, mesh: \"w.glb\", materials: {\"skin\": \"skin\"})",
+        ));
+        let bytes = glb(&spec);
+        let err = crate::AssetSet::build_with(&text, &[("body/w.glb", &bytes)])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            err.contains("body/w.ron") && err.contains("about 1500"),
+            "{err}"
+        );
+    }
     use crate::AssetSet;
     use crate::library::validate_with;
 

@@ -171,6 +171,9 @@ pub struct SaveFile {
     pub tick: Tick,
     /// The root random stream.
     pub rng: Rng,
+    /// Complete weather process. Older saves initialize its independent stream.
+    #[serde(default)]
+    pub weather: Option<crate::weather::WeatherState>,
     /// The key the next spawn gets.
     pub next_key: u64,
     /// The chunks the next tick needs, loaded again from their source.
@@ -485,6 +488,7 @@ pub fn write(
         version: kind.version,
         tick: sim.tick,
         rng: sim.rng.clone(),
+        weather: Some(sim.weather.clone()),
         next_key: sim.key_counter(),
         chunks: chunks.to_vec(),
         groups,
@@ -582,6 +586,9 @@ pub struct Restored {
 /// don't fit.
 pub fn restore(file: SaveFile, registry: &Registry) -> Result<Restored, SaveError> {
     let mut sim = Sim::restored(file.tick, file.rng, file.next_key);
+    if let Some(weather) = file.weather {
+        sim.weather = weather;
+    }
     for group in &file.groups {
         let entries = group
             .components
