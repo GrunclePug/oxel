@@ -1670,7 +1670,14 @@ impl Renderer {
                             PoseCache { band, ..c }
                         }
                         _ => {
-                            let joints = match pose(body, &self.anims, &skinned.anim, tick, hold) {
+                            let joints = match pose(
+                                body,
+                                &self.anims,
+                                &skinned.anim,
+                                tick,
+                                hold,
+                                skinned.ground.as_ref(),
+                            ) {
                                 Ok(j) => j,
                                 Err(e) => {
                                     log::warn!("instance {:?}: {e}", inst.key);
@@ -1946,7 +1953,14 @@ impl Renderer {
                     continue;
                 };
                 let hold = Hold::of(inst.flags);
-                let joints = match pose(body, &self.anims, &skinned.anim, frame.sample_tick, hold) {
+                let joints = match pose(
+                    body,
+                    &self.anims,
+                    &skinned.anim,
+                    frame.sample_tick,
+                    hold,
+                    None,
+                ) {
                     Ok(j) => j,
                     Err(e) => {
                         log::warn!("viewmodel {:?}: {e}", inst.key);
@@ -2836,8 +2850,10 @@ fn pose(
     state: &AnimState,
     tick: f64,
     hold: Hold,
+    ground: Option<&oxel_core::anim_state::GroundPose>,
 ) -> Result<Vec<Joint>, AnimError> {
     let mut local = oxel_anim::sample_state(&body.rig, anims, state, tick)?;
+    oxel_anim::apply_ground(&body.rig, &mut local, ground)?;
     let table: &[(usize, BonePose)] = match hold {
         Hold::None => &[],
         Hold::Arm => &body.hold,
@@ -2905,7 +2921,7 @@ impl HeldPoser {
             .iter()
             .position(|b| b == bone)
             .ok_or_else(|| RenderError::Format(format!("the body has no bone {bone:?}")))?;
-        let joints = pose(body, &self.anims, state, tick, Hold::of(flags))
+        let joints = pose(body, &self.anims, state, tick, Hold::of(flags), None)
             .map_err(|e| RenderError::Format(e.to_string()))?;
         let (joint, bind) = joints
             .get(i)

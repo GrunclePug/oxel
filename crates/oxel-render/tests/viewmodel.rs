@@ -155,6 +155,7 @@ fn scene(tick: u64, cam: CameraState, anim: AnimId, wall: f64, carried: bool) ->
                 flags: InstanceFlags::ARMS | InstanceFlags::HOLD | InstanceFlags::STEADY,
                 fade: 0,
                 skinned: Some(Skinned {
+                    ground: None,
                     body: WOMAN,
                     anim: AnimState::new(Clip::new(anim, Tick(0))),
                     garments: None,

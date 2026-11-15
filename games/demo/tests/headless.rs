@@ -93,6 +93,30 @@ fn tour_matches_goldens() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+#[test]
+fn grounding_turns_repeat_in_fresh_processes() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let ticks = [75, 105, 195, 225, 285];
+    let list = "75,105,195,225,285";
+    let args = ["--shots", list, "--dumps", list];
+    headless(&args, &script("turning"), a.path());
+    headless(&args, &script("turning"), b.path());
+    for tick in ticks {
+        let dump = format!("state-{tick:06}.ron");
+        assert_eq!(
+            std::fs::read(a.path().join(&dump)).unwrap(),
+            std::fs::read(b.path().join(&dump)).unwrap(),
+            "turn dump {tick}"
+        );
+        assert_eq!(
+            std::fs::read(shot(a.path(), tick)).unwrap(),
+            std::fs::read(shot(b.path(), tick)).unwrap(),
+            "turn image {tick}"
+        );
+    }
+}
+
 /// How many ticks after a load every frame is compared.
 const AFTER_LOAD: u64 = 60;
 

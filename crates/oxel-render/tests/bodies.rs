@@ -94,6 +94,7 @@ fn woman(pos: DVec3, anim: AnimState, flags: InstanceFlags) -> Instance {
         flags,
         fade: 0,
         skinned: Some(Skinned {
+            ground: None,
             body: WOMAN,
             anim,
             garments: None,

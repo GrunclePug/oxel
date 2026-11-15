@@ -272,6 +272,7 @@ mod tests {
         use oxel_core::{AnimState, Clip, Skinned};
         let skinned = |key, x, flags, anim| Instance {
             skinned: Some(Skinned {
+                ground: None,
                 body: BodyId(0),
                 anim: AnimState::new(Clip::new(AnimId(anim), Tick(0))),
                 garments: None,

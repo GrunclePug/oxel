@@ -30,7 +30,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Text assets**: palettes, textures, materials, models, scenes, skeletons and animations are RON files, checked when the game builds.
 * **Modular buildings**: text kits and blueprints snap model pieces to a 2 m or 4 m grid, validate sockets and door clearances at build time, and share placement across drawing, collision and navigation; two sample halls stand east of the village cottage, with room-owned openings that blend indoor lighting at the entry and stair exit, and stairs to outdoor decks.
 * **Skinned bodies**: a body file names a committed glTF with three detail levels skinned to one rig, exported by a script from MakeHuman's CC0 assets: textured skin, eyes, brows, cutout hair and garments grouped into outfits; the build checks it and registers its rig as a skeleton.
-* **Animated characters**: keyframe clips on a body's rig, sampled and skinned on the GPU; the demo's player is a woman who idles, walks, runs and sprints with her gait, crossfading between clips.
+* **Animated characters**: keyframe clips on a body's rig, sampled and skinned on the GPU; the demo's player is a woman who idles, walks, runs and sprints with her gait, crossfades between clips, plants her feet on slopes and steps round when turning in place.
 * **Viewmodel and carried light**: in first person the player's own arms hold a lantern, drawn over the world with their own field of view; its light, placed by the simulation, lights and shadows the world.
 * **Navigation meshes**: tiled navmeshes built per chunk from level geometry, with deterministic paths through doorways and up stairs, raycasts, off-mesh links and seeded wander points.
 * **Measurement**: headless runs report pixel crawl between frames and per-stage CPU and GPU timings against the frame budget.
@@ -251,6 +251,13 @@ make golden-ci RUN=<id>   # take the goldens a failed CI run rendered
 make crawl    # pixel-crawl report for all camera paths, in target/crawl
 make crawl-tour   # pixel crawl along the demo's tour, anchored and naive
 make profile  # stage timings along the demo's tour, in target/profile
+make -C games/demo grounding-profile   # island simulation timings, in target/grounding-profile
+make -C games/demo grounding-single-budget   # one walker on the slope stress path (quiet machine)
+make -C games/demo grounding-budget   # four walkers; timing assertion requires a quiet preflight
+make -C games/demo grounding-island-budget   # complete island simulation with the player and four walkers
+make -C games/demo grounding-cancellation-budget   # simultaneous slope-turn recovery for two walkers
+make -C games/demo grounding-playback   # native playback in target/grounding-playback/index.html (Python 3)
+make -C games/demo grounding-solver-diagnosis   # deferred planner reference: CPU timing and captures
 make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
 make terrain-walk   # terrain walk shots, rotation crawl and frame times, in target/terrain-walk
 make -C games/demo foliage-report   # forest rotation stability and frame budget, in target/foliage

@@ -43,6 +43,7 @@ fn create_test_sim() -> Sim {
     let walker = Walker::new(BODY, FEET, 0.0, 0.0, 85.0);
     sim.spawn((
         Player {
+            ground: None,
             walker,
             eye: FEET + DVec3::new(0.0, 1.6, 0.0),
             anim: oxel_core::AnimState::new(oxel_core::Clip::new(gait_anim(walker.gait), Tick(0))),

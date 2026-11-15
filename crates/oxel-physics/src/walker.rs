@@ -1,11 +1,15 @@
 //! A walking player (SPEC 5.13): movement relative to the camera, the body's
 //! heading in each mode, and the camera rig placed against the physics world.
 
-use glam::DVec3;
+use oxel_core::glam::{self, DVec3};
 use oxel_core::{CameraMode, CameraState, PlayerRig, TICK_DT, libm, turn_toward};
 use serde::{Deserialize, Serialize};
 
 use crate::{Capsule, Character, Physics};
+
+// Composed crossfades differ from interpolated reach markers by up to 6.4 mm.
+// Keep a centimetre of compression instead of balancing at full extension.
+const REACH_RESERVE: f64 = 0.01;
 
 /// One tick of walking input, as a game reads it from its actions.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -84,9 +88,39 @@ impl Default for Gaits {
     }
 }
 
-/// A capsule character, the camera rig that holds its look, its heading and its gait.
+/// An in-place stepping turn, split into pairs of at most 90 degrees.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TurnState {
+    /// Heading at the start of the step pair.
+    pub from: f64,
+    /// Signed turn angle, at most a quarter turn.
+    pub angle: f64,
+    /// Gameplay heading requested by the game, independent of camera orbit.
+    pub target: f64,
+    /// Elapsed ticks of a 60-tick step pair.
+    pub tick: u32,
+    /// Initial left and right marker positions, captured at first probe.
+    pub soles: Option<[[f64; 3]; 2]>,
+    /// Sole clearance above support when starting from planned terrain contacts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<[f64; 2]>,
+}
+
+/// A capsule character, camera rig, heading and gait.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Walker {
+    /// Fixed eight-tick transition, saved for identical continuation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_transition: Option<oxel_core::anim_state::GroundingTransition>,
+    /// Previous support mode: inactive, ordinary, or procedural turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_mode: Option<u8>,
+    /// Previous clip while terrain correction is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_clip: Option<oxel_asset::AnimId>,
+    /// Authored markers corresponding to the last published contacts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_authored: Option<[[f64; 3]; 2]>,
     /// The body.
     pub body: Character,
     /// The camera rig; its yaw and pitch are the look.
@@ -103,15 +137,559 @@ pub struct Walker {
     pub sprint_hold: Option<u32>,
     /// Stamina ran out and hasn't yet regained [`Gaits::restart`].
     pub exhausted: bool,
+    /// An idle turn, absent from unchanged saves and dumps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turning: Option<TurnState>,
+    /// Legacy planner history; conventional probes clear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_plan: Option<oxel_core::anim_state::GroundPlanHistory>,
+    /// Legacy planner-detail transition; conventional probes clear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground_lod: Option<oxel_core::anim_state::GroundingLod>,
 }
 
 impl Walker {
+    /// Requests a stepping turn to a gameplay heading in radians.
+    /// Camera look alone never requests a turn. Movement, lost support or
+    /// first-person mode cancels the request on the next step.
+    pub fn request_turn(&mut self, target: f64) {
+        if !target.is_finite() {
+            return;
+        }
+        if let Some(turn) = &mut self.turning {
+            turn.target = target;
+            return;
+        }
+        let delta = libm::atan2(
+            libm::sin(target - self.facing),
+            libm::cos(target - self.facing),
+        );
+        if delta.abs() >= std::f64::consts::FRAC_PI_4 {
+            self.turning = Some(TurnState {
+                from: self.facing,
+                angle: delta.clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
+                target,
+                tick: 0,
+                soles: None,
+                clearance: None,
+            });
+        }
+    }
+    /// Probes foot support using baked clip geometry and eases pelvis lowering.
+    /// Gait and support-mode changes blend over eight ticks; procedural turns
+    /// retain planted world-space targets. Missing tracks return no correction.
+    /// Store and pass back the result, including across saves, to preserve history.
+    pub fn probe_animation_ground(
+        &mut self,
+        physics: &mut Physics,
+        previous: Option<oxel_core::anim_state::GroundPose>,
+        tracks: &[oxel_core::anim_state::SoleTrack],
+        state: &oxel_core::AnimState,
+        tick: oxel_core::Tick,
+        scale: f64,
+    ) -> Option<oxel_core::anim_state::GroundPose> {
+        self.probe_animation_ground_lod(
+            physics,
+            previous,
+            tracks,
+            oxel_core::anim_state::GroundingRequest {
+                state: *state,
+                tick,
+                scale,
+                planned: true,
+                active: true,
+                work_limit: u32::MAX,
+            },
+        )
+        .pose
+    }
+
+    /// Probes support beneath each foot using baked marker geometry.
+    /// Pose evaluation and two-bone IK remain in the renderer.
+    pub fn probe_animation_ground_lod(
+        &mut self,
+        physics: &mut Physics,
+        previous: Option<oxel_core::anim_state::GroundPose>,
+        tracks: &[oxel_core::anim_state::SoleTrack],
+        request: oxel_core::anim_state::GroundingRequest,
+    ) -> oxel_core::anim_state::GroundingResult {
+        use oxel_core::anim_state::{
+            GroundingResult, GroundingTransition, sample_reach, sample_soles,
+        };
+        let empty = GroundingResult {
+            pose: None,
+            work: 0,
+            feasible: false,
+            forecast_feasible: false,
+        };
+        let Some((soles, weights)) = sample_soles(tracks, &request.state, request.tick) else {
+            self.clear_grounding();
+            return empty;
+        };
+        let Some(legs) = sample_reach(tracks, &request.state, request.tick) else {
+            self.clear_grounding();
+            return empty;
+        };
+        if !request.scale.is_finite()
+            || request.scale <= 0.0
+            || !self.facing.is_finite()
+            || !self.body.feet.is_finite()
+            || soles.iter().any(|s| !s.is_finite())
+            || weights.iter().any(|weight| !weight.is_finite())
+            || legs.iter().any(|leg| {
+                !leg.length.is_finite()
+                    || !leg.upper.is_finite()
+                    || !leg.flex.is_finite()
+                    || leg
+                        .hip
+                        .iter()
+                        .chain(&leg.ankle)
+                        .chain(&leg.sole)
+                        .any(|v| !v.is_finite())
+                    || leg.length <= 0.0
+                    || leg.upper <= 0.0
+                    || leg.upper >= leg.length
+            })
+        {
+            self.clear_grounding();
+            return empty;
+        }
+        self.ground_plan = None;
+        self.ground_lod = None;
+        let mode = if !request.active {
+            0
+        } else if self.turning.is_some() {
+            2
+        } else {
+            1
+        };
+        // Linear marker interpolation underestimates exact crossfade reach by
+        // up to 2.66 cm in the cancellation recordings. Prepare compression
+        // across the known fade clock; this needs no pose or future input.
+        let fade = if request.state.previous.is_some() && request.state.fade > 0 {
+            (f64::from(
+                u32::try_from(request.tick.0.saturating_sub(request.state.fade_start.0))
+                    .unwrap_or(u32::MAX),
+            ) / f64::from(request.state.fade))
+            .min(1.0)
+        } else {
+            1.0
+        };
+        // Prepare that clearance during the turn too, so an early walking
+        // cancellation does not introduce it on the first crossfade tick.
+        let turn_preparation = if mode == 2 {
+            if self.ground_mode != Some(2) {
+                1
+            } else {
+                self.ground_transition
+                    .map_or(8, |t| t.elapsed.saturating_add(1).min(8))
+            }
+        } else {
+            0
+        };
+        let reserve = REACH_RESERVE
+            + 0.03 * libm::sin(std::f64::consts::PI * fade).max(f64::from(turn_preparation) / 8.0);
+        let mut candidate = if request.active {
+            self.probe_ground(physics, previous, soles, weights, request.scale, Some(legs))
+        } else {
+            None
+        };
+        if let Some(pose) = &mut candidate {
+            pose.lowering = pose
+                .lowering
+                .max(
+                    oxel_core::anim_state::GroundPose::required_blended_reach(&pose.feet, legs)
+                        + reserve,
+                )
+                .min(oxel_core::anim_state::GroundPose::MAX_LOWERING);
+        }
+        if previous.is_none() && candidate.is_none() {
+            self.clear_grounding();
+            return empty;
+        }
+        if self.ground_mode != Some(mode) || self.ground_clip != Some(request.state.current.anim) {
+            self.ground_transition = Some(GroundingTransition {
+                from: previous,
+                authored: self.ground_authored.unwrap_or(soles.map(|s| s.to_array())),
+                elapsed: 0,
+            });
+            self.ground_mode = Some(mode);
+            self.ground_clip = Some(request.state.current.anim);
+        }
+        let mut pose = candidate;
+        if let Some(mut transition) = self.ground_transition {
+            transition.elapsed = transition.elapsed.saturating_add(1).min(8);
+            let weight = f64::from(transition.elapsed) / 8.0;
+            let rotation = glam::DQuat::from_rotation_y(self.facing);
+            let neutral = oxel_core::anim_state::GroundPose {
+                shape: None,
+                flat_ticks: 0,
+                origin: self.body.feet.to_array(),
+                facing: self.facing,
+                elevation: self.body.feet.y,
+                lowering: 0.0,
+                feet: std::array::from_fn(|i| oxel_core::anim_state::FootContact {
+                    yaw: 0.0,
+                    authored_height: soles[i].y,
+                    height_offset: 0.0,
+                    sole: soles[i].to_array(),
+                    normal: DVec3::Y.to_array(),
+                    weight: weights[i],
+                }),
+            };
+            let from = transition.from.unwrap_or(neutral);
+            let mut to = candidate.unwrap_or(neutral);
+            for (i, foot) in to.feet.iter_mut().enumerate() {
+                let correction = glam::DQuat::from_rotation_y(from.facing)
+                    * (DVec3::from_array(from.feet[i].sole)
+                        - DVec3::from_array(transition.authored[i]))
+                    * request.scale;
+                let world = self.body.feet + rotation * soles[i] * request.scale + correction;
+                let local = rotation.inverse() * (world - self.body.feet) / request.scale;
+                let final_at = local.lerp(DVec3::from_array(foot.sole), weight);
+                foot.sole[0] = final_at.x;
+                foot.sole[2] = final_at.z;
+                let old_normal = rotation.inverse()
+                    * glam::DQuat::from_rotation_y(from.facing)
+                    * DVec3::from_array(from.feet[i].normal);
+                foot.normal = old_normal
+                    .lerp(DVec3::from_array(foot.normal), weight)
+                    .normalize_or_zero()
+                    .to_array();
+                let old_yaw = from.feet[i].yaw + from.facing - self.facing;
+                foot.yaw = old_yaw + (foot.yaw - old_yaw) * weight;
+                if request.active {
+                    let at =
+                        self.body.feet + rotation * DVec3::from_array(foot.sole) * request.scale;
+                    if let Some(hit) =
+                        physics.ray_cast(at + DVec3::Y, -DVec3::Y, 2.0, crate::HitFilter::WORLD)
+                    {
+                        foot.sole[1] =
+                            (hit.point.y - self.body.feet.y) / request.scale + soles[i].y;
+                        foot.height_offset = foot.sole[1] - soles[i].y;
+                    }
+                } else {
+                    foot.sole[1] = soles[i].y + (local.y - soles[i].y) * (1.0 - weight);
+                    foot.height_offset = foot.sole[1] - soles[i].y;
+                    foot.weight = from.feet[i].weight * (1.0 - weight);
+                }
+            }
+            if request.active {
+                let desired = oxel_core::anim_state::GroundPose::required_lowering(
+                    to.feet.map(|f| f.height_offset),
+                )
+                .max(
+                    oxel_core::anim_state::GroundPose::required_blended_reach(&to.feet, legs)
+                        + reserve,
+                );
+                let old = previous.map_or(0.0, |p| {
+                    p.lowering + (self.body.feet.y - p.elevation) / request.scale
+                });
+                let reach =
+                    oxel_core::anim_state::GroundPose::required_blended_reach(&to.feet, legs)
+                        + reserve;
+                to.lowering = (old + (desired - old).clamp(-0.015, 0.015))
+                    .max(reach)
+                    .clamp(0.0, oxel_core::anim_state::GroundPose::MAX_LOWERING);
+            } else {
+                to.lowering = from.lowering * (1.0 - weight);
+            }
+            pose = if mode == 0 && transition.elapsed == 8 {
+                None
+            } else {
+                Some(to)
+            };
+            self.ground_transition = (transition.elapsed < 8).then_some(transition);
+        }
+        self.ground_authored = Some(soles.map(|s| s.to_array()));
+        if pose.is_none() {
+            self.clear_grounding();
+        }
+        GroundingResult {
+            pose,
+            feasible: pose.is_some(),
+            ..empty
+        }
+    }
+
+    /// Clears contact preparation when the body is not drawn, such as first
+    /// person. Visible mode changes use the inactive request to fade instead.
+    pub fn clear_grounding(&mut self) {
+        self.ground_plan = None;
+        self.ground_lod = None;
+        self.ground_transition = None;
+        self.ground_mode = None;
+        self.ground_clip = None;
+        self.ground_authored = None;
+    }
+
+    /// Records requested movement for the deferred planner's saved history.
+    /// Conventional grounding does not consume this history.
+    pub fn record_grounding_movement(&mut self, movement: DVec3) {
+        if let Some(plan) = &mut self.ground_plan {
+            if movement.is_finite() {
+                plan.movement = movement.with_y(0.0).to_array();
+            } else {
+                self.clear_grounding();
+            }
+        }
+    }
+
+    /// Probes under left and right authored sole positions and eases terrain
+    /// correction deterministically. `soles` are in body metres, `weights`
+    /// are stance weights (zero in swing), and `scale` is instance scale.
+    /// Call once per simulation tick after movement. The caller stores the
+    /// returned record in its state and copies it into `Skinned.ground`.
+    /// Flat contacts return `None` once the correction has eased out.
+    /// Missing support fades that foot out rather than stretching its leg.
+    /// `reach` supplies baked leg geometry for eased pelvis reach correction.
+    /// For terrain animation, use [`Self::probe_animation_ground`] so the
+    /// saved eight-tick transitions can bridge contact and mode changes.
+    pub fn probe_ground(
+        &mut self,
+        physics: &mut Physics,
+        previous: Option<oxel_core::anim_state::GroundPose>,
+        soles: [DVec3; 2],
+        weights: [f64; 2],
+        scale: f64,
+        reach: Option<[oxel_core::anim_state::LegReach; 2]>,
+    ) -> Option<oxel_core::anim_state::GroundPose> {
+        use oxel_core::anim_state::{FootContact, GroundPose};
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
+        let rotation = glam::DQuat::from_rotation_y(self.facing);
+        // Preserve the controller's existing skin clearance. Only differences
+        // from the support beneath the body require terrain correction.
+        let reference = physics
+            .ray_cast(
+                self.body.feet + DVec3::Y * (0.5 * scale),
+                -DVec3::Y,
+                scale,
+                crate::HitFilter::WORLD,
+            )
+            .filter(|hit| hit.normal.y > 0.99999)
+            .map(|hit| ((hit.point.y - self.body.feet.y) / scale).clamp(-0.025 / scale, 0.0))
+            .unwrap_or(0.0);
+        let authored = soles;
+        let mut soles = soles;
+        let mut yaws = [0.0; 2];
+        if let Some(turn) = &mut self.turning {
+            if turn.soles.is_none()
+                && let Some(previous) =
+                    previous.filter(|p| p.feet.iter().any(|f| f.normal[1] < 0.99999))
+            {
+                let from = glam::DQuat::from_rotation_y(turn.from);
+                let points = previous.feet.map(|f| {
+                    DVec3::from_array(previous.origin)
+                        + glam::DQuat::from_rotation_y(previous.facing)
+                            * DVec3::from_array(f.sole)
+                            * scale
+                });
+                let clearance = points.map(|point| {
+                    physics
+                        .ray_cast(
+                            point + DVec3::Y * scale,
+                            -DVec3::Y,
+                            2.0 * scale,
+                            crate::HitFilter::WORLD,
+                        )
+                        .map(|hit| (point.y - hit.point.y) / scale)
+                });
+                if let [Some(left), Some(right)] = clearance {
+                    turn.soles = Some(
+                        points.map(|p| (from.inverse() * (p - self.body.feet) / scale).to_array()),
+                    );
+                    turn.clearance = Some([left, right]);
+                }
+            }
+            let initial = *turn.soles.get_or_insert(soles.map(|s| s.to_array()));
+            for i in 0..2 {
+                let first = if turn.angle > 0.0 { 0 } else { 1 };
+                let start = if i == first { 0.0 } else { 0.5 };
+                let phase = ((f64::from(turn.tick) / 60.0 - start) * 2.0).clamp(0.0, 1.0);
+                let smooth = phase * phase * (3.0 - 2.0 * phase);
+                yaws[i] = turn.from + turn.angle * smooth - self.facing;
+                let from = glam::DQuat::from_rotation_y(turn.from) * DVec3::from_array(initial[i]);
+                let to = glam::DQuat::from_rotation_y(turn.from + turn.angle)
+                    * DVec3::from_array(initial[i]);
+                let lift = 0.08 * libm::sin(std::f64::consts::PI * phase);
+                let lift = if turn.clearance.is_some() {
+                    lift.min(0.01 / scale)
+                } else {
+                    lift
+                };
+                soles[i] = rotation.inverse() * (from.lerp(to, smooth) + DVec3::Y * lift);
+                if let Some(clearance) = turn.clearance {
+                    soles[i].y = authored[i].y + lift;
+                    let _ = clearance;
+                }
+            }
+        }
+        let mut feet = [FootContact {
+            yaw: 0.0,
+            authored_height: 0.0,
+            height_offset: 0.0,
+            sole: [0.0; 3],
+            normal: [0.0, 1.0, 0.0],
+            weight: 0.0,
+        }; 2];
+        let mut heights = [0.0; 2];
+        let mut changed = false;
+        for i in 0..2 {
+            let old = previous.map(|p| p.feet[i]);
+            // Keep stance support on a tread until swing releases it. Slopes
+            // have continuous support, so the authored horizontal arc suffices.
+            if self.turning.is_none()
+                && let Some(previous) = previous
+                && previous.feet[i].normal[1] > 0.99999
+            {
+                let anchor = DVec3::from_array(previous.origin)
+                    + glam::DQuat::from_rotation_y(previous.facing)
+                        * DVec3::from_array(previous.feet[i].sole)
+                        * scale;
+                let anchor = rotation.inverse() * (anchor - self.body.feet) / scale;
+                let delta = (soles[i] - anchor).with_y(0.0);
+                let flat_release =
+                    (f64::from(previous.flat_ticks.saturating_sub(8)) / 8.0).min(1.0);
+                let release = 1.0 - weights[i] * (1.0 - flat_release);
+                soles[i] = (anchor + delta * release).with_y(soles[i].y);
+            }
+            let point = self.body.feet + rotation * (soles[i] * scale);
+            let hit = physics.ray_cast(
+                point + DVec3::Y * (0.5 * scale),
+                -DVec3::Y,
+                scale,
+                crate::HitFilter::WORLD,
+            );
+            let supported = self.body.grounded && hit.is_some();
+            let (target, normal) = match hit {
+                Some(hit) => {
+                    let mut target = rotation.inverse() * (hit.point - self.body.feet) / scale;
+                    target.y += soles[i].y - reference;
+                    (target, rotation.inverse() * hit.normal)
+                }
+                None => (soles[i], DVec3::Y),
+            };
+            heights[i] = target.y - soles[i].y;
+            changed |= heights[i].abs() > 0.001 || (normal - DVec3::Y).length() > 0.001;
+            // Bound world-space terrain correction changes to 4 cm/tick.
+            // Horizontal positions preserve stance anchors on stair treads.
+            let old_offset = old.map(|p| p.height_offset).unwrap_or(0.0)
+                + previous
+                    .map(|p| (p.elevation - self.body.feet.y) / scale)
+                    .unwrap_or(0.0);
+            let height_offset = old_offset + (heights[i] - old_offset).clamp(-0.04, 0.04);
+            let y = soles[i].y + height_offset;
+            let old_normal = old
+                .map(|p| {
+                    let normal = DVec3::from_array(p.normal);
+                    if self.turning.is_some_and(|t| t.clearance.is_some()) {
+                        rotation.inverse()
+                            * glam::DQuat::from_rotation_y(
+                                previous.map_or(self.facing, |p| p.facing),
+                            )
+                            * normal
+                    } else {
+                        normal
+                    }
+                })
+                .unwrap_or(DVec3::Y);
+            let normal = old_normal.lerp(normal, 0.25).normalize_or_zero();
+            let desired = if supported && self.turning.is_some() {
+                1.0
+            } else if supported {
+                // Full contact at the planted phase; swing still releases
+                // continuously as the authored sole lifts away from support.
+                (weights[i] / 0.7).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let old_weight = old.map(|p| p.weight).unwrap_or(0.0);
+            let weight = if supported {
+                desired
+            } else {
+                old_weight + (desired - old_weight).clamp(-0.25, 0.25)
+            };
+            feet[i] = FootContact {
+                yaw: if self.turning.is_some() {
+                    yaws[i]
+                } else {
+                    old.map_or(0.0, |p| p.yaw) * 0.75
+                },
+                authored_height: authored[i].y,
+                height_offset,
+                sole: [target.x, y, target.z],
+                normal: normal.to_array(),
+                weight,
+            };
+        }
+        let flat_ticks = if changed || self.turning.is_some() {
+            0
+        } else {
+            previous.map_or(0, |p| p.flat_ticks).saturating_add(1)
+        };
+        let correcting = changed
+            || feet
+                .iter()
+                .zip(authored)
+                .any(|(f, s)| (DVec3::from_array(f.sole) - s).with_y(0.0).length() > 0.001);
+        let desired = if self.body.grounded && correcting {
+            GroundPose::required_lowering(heights).max(
+                reach
+                    .map(|legs| GroundPose::required_blended_reach(&feet, legs) + REACH_RESERVE)
+                    .unwrap_or(0.0),
+            )
+        } else {
+            0.0
+        };
+        let old = previous
+            .map(|p| p.lowering + (self.body.feet.y - p.elevation) / scale)
+            .unwrap_or(0.0);
+        // Ease upward, but never let smoothing make a planted leg unreachable.
+        // The foot targets already follow the fixed transition blend.
+        let minimum = if self.body.grounded && correcting {
+            reach.map_or(0.0, |legs| {
+                GroundPose::required_blended_reach(&feet, legs) + REACH_RESERVE
+            })
+        } else {
+            0.0
+        };
+        let lowering = (old + (desired - old).clamp(-0.015, 0.015))
+            .max(minimum)
+            .clamp(0.0, GroundPose::MAX_LOWERING);
+        let settled = lowering.abs() < 0.001
+            && feet.iter().zip(authored).all(|(f, s)| {
+                (f.sole[1] - s.y).abs() < 0.001
+                    && ((DVec3::from_array(f.sole) - s).with_y(0.0).length() * f.weight) < 0.001
+                    && (DVec3::from_array(f.normal) - DVec3::Y).length() < 0.001
+                    && f.yaw.abs() < 0.001
+            });
+        if !changed && settled && self.turning.is_none() {
+            None
+        } else {
+            Some(GroundPose {
+                shape: None,
+                flat_ticks,
+                origin: self.body.feet.to_array(),
+                facing: self.facing,
+                elevation: self.body.feet.y,
+                feet,
+                lowering,
+            })
+        }
+    }
+
     /// A walker standing at `feet`, looking along `yaw` and `pitch` (radians),
     /// with `stamina` to start.
     pub fn new(capsule: Capsule, feet: DVec3, yaw: f64, pitch: f64, stamina: f64) -> Self {
         let mut rig = PlayerRig::default();
         rig.look(yaw, pitch);
         Self {
+            ground_transition: None,
+            ground_mode: None,
+            ground_clip: None,
+            ground_authored: None,
             body: Character::new(capsule, feet),
             rig,
             facing: yaw,
@@ -120,6 +698,9 @@ impl Walker {
             sprint_on: false,
             sprint_hold: None,
             exhausted: false,
+            turning: None,
+            ground_plan: None,
+            ground_lod: None,
         }
     }
 
@@ -190,8 +771,9 @@ impl Walker {
     ) -> CameraState {
         let wish = self.turn_look(stride);
         let speed = self.pace(stride, wish != DVec3::ZERO, gaits);
-        self.body
-            .step(physics, wish.normalize_or_zero() * speed * TICK_DT);
+        let movement = wish.normalize_or_zero() * speed * TICK_DT;
+        self.record_grounding_movement(movement);
+        self.body.step(physics, movement);
         self.finish(physics, wish, turn)
     }
 
@@ -223,6 +805,34 @@ impl Walker {
     /// Turns the body for the walk direction `wish` and updates the camera rig.
     pub(crate) fn finish(&mut self, physics: &mut Physics, wish: DVec3, turn: f64) -> CameraState {
         let yaw = self.rig.yaw();
+        if self.rig.mode() == CameraMode::ThirdPerson && wish == DVec3::ZERO && self.body.grounded {
+            if let Some(completed) = self.turning.filter(|t| t.tick >= 60) {
+                self.turning = None;
+                let delta = libm::atan2(
+                    libm::sin(completed.target - self.facing),
+                    libm::cos(completed.target - self.facing),
+                );
+                if delta.abs() > 1e-10 {
+                    self.turning = Some(TurnState {
+                        from: self.facing,
+                        angle: delta
+                            .clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
+                        target: completed.target,
+                        tick: 0,
+                        soles: None,
+                        clearance: None,
+                    });
+                } else {
+                    self.facing = completed.target;
+                }
+            }
+            if let Some(step) = &mut self.turning {
+                step.tick += 1;
+                self.facing = step.from + step.angle * f64::from(step.tick) / 60.0;
+            }
+        } else {
+            self.turning = None;
+        }
         self.facing = match self.rig.mode() {
             CameraMode::FirstPerson => yaw,
             CameraMode::ThirdPerson if wish != DVec3::ZERO => {
@@ -243,6 +853,247 @@ mod tests {
     use oxel_core::camera::BLEND_TICKS;
 
     use super::*;
+
+    #[test]
+    fn ground_probes_flat_slope_and_missing_support() {
+        let mut physics = floor();
+        let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
+        walker.body.grounded = true;
+        let soles = [DVec3::new(-0.12, 0.0, 0.0), DVec3::new(0.12, 0.0, 0.0)];
+        assert_eq!(
+            walker.probe_ground(&mut physics, None, soles, [1.0; 2], 1.0, None),
+            None
+        );
+        let mut slope = Physics::new();
+        slope.add_box(
+            DVec3::new(0.0, -0.1, 0.0),
+            glam::DQuat::from_rotation_z(20f64.to_radians()),
+            DVec3::new(2.0, 0.1, 2.0),
+        );
+        let mut ground = None;
+        for _ in 0..30 {
+            let old = ground;
+            ground = walker.probe_ground(&mut slope, old, soles, [1.0; 2], 1.0, None);
+            if let (Some(old), Some(new)) = (old, ground) {
+                assert!((new.lowering - old.lowering).abs() <= 0.015 + 1e-12);
+                for (a, b) in old.feet.into_iter().zip(new.feet) {
+                    assert!((a.sole[1] - b.sole[1]).abs() <= 0.04 + 1e-12);
+                }
+            }
+        }
+        let contact = ground.unwrap();
+        let tangent = libm::tan(20f64.to_radians());
+        let intercept = 0.1 / libm::cos(20f64.to_radians()) - 0.1;
+        for (foot, sole) in contact.feet.into_iter().zip(soles) {
+            assert!((foot.sole[1] - (sole.x * tangent + intercept)).abs() < 1e-8);
+            assert_eq!(foot.weight, 1.0);
+        }
+        walker.body.grounded = false;
+        for _ in 0..4 {
+            ground = walker.probe_ground(&mut slope, ground, soles, [1.0; 2], 1.0, None);
+        }
+        assert!(ground.unwrap().feet.iter().all(|f| f.weight == 0.0));
+    }
+
+    #[test]
+    fn controller_clearance_variation_on_flat_ground_needs_no_pose() {
+        for scale in [1.4 / 1.8, 1.0, 2.1 / 1.8] {
+            for clearance in [0.02, 0.023, 0.025] {
+                let mut physics = floor();
+                let mut walker = Walker::new(BODY, DVec3::Y * clearance, 0.0, 0.0, 100.0);
+                walker.body.grounded = true;
+                let soles = [DVec3::new(-0.12, 0.0, 0.0), DVec3::new(0.12, 0.0, 0.0)];
+                assert_eq!(
+                    walker.probe_ground(&mut physics, None, soles, [1.0; 2], scale, None),
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn vertical_capsule_motion_does_not_drag_the_ground_target() {
+        let mut physics = floor();
+        let mut walker = Walker::new(BODY, DVec3::Y * 0.1, 0.0, 0.0, 100.0);
+        walker.body.grounded = true;
+        let soles = [DVec3::new(-0.12, 0.0, 0.0), DVec3::new(0.12, 0.0, 0.0)];
+        let mut ground = None;
+        for _ in 0..20 {
+            ground = walker.probe_ground(&mut physics, ground, soles, [1.0; 2], 1.0, None);
+        }
+        let before = ground.unwrap();
+        walker.body.feet.y += 0.03;
+        let after = walker
+            .probe_ground(&mut physics, ground, soles, [1.0; 2], 1.0, None)
+            .unwrap();
+        for i in 0..2 {
+            let old_world = before.elevation + before.feet[i].sole[1];
+            let new_world = after.elevation + after.feet[i].sole[1];
+            assert!((new_world - old_world).abs() < 1e-10);
+        }
+        let pelvis_motion =
+            (after.elevation - after.lowering) - (before.elevation - before.lowering);
+        assert!(pelvis_motion.abs() <= 0.015 + 1e-10);
+        for (lowering, rise, want) in [
+            (
+                oxel_core::anim_state::GroundPose::MAX_LOWERING,
+                0.03,
+                oxel_core::anim_state::GroundPose::MAX_LOWERING,
+            ),
+            (0.0, -0.03, 0.0),
+        ] {
+            let previous = oxel_core::anim_state::GroundPose { lowering, ..before };
+            walker.body.feet.y = before.elevation + rise;
+            let ground = walker
+                .probe_ground(&mut physics, Some(previous), soles, [1.0; 2], 1.0, None)
+                .unwrap();
+            assert_eq!(
+                ground.lowering, want,
+                "world-height easing exceeded the pose limit"
+            );
+        }
+    }
+
+    #[test]
+    fn camera_orbit_never_requests_a_gameplay_turn() {
+        let mut physics = floor();
+        let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
+        walker.step(
+            &mut physics,
+            &Stride {
+                toggle: true,
+                ..Stride::default()
+            },
+            &Gaits::default(),
+            0.1,
+        );
+        for _ in 0..30 {
+            walker.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
+        }
+        for _ in 0..300 {
+            walker.step(
+                &mut physics,
+                &Stride {
+                    look: [0.02, 0.0],
+                    ..Stride::default()
+                },
+                &Gaits::default(),
+                0.1,
+            );
+            assert!(walker.turning.is_none());
+            assert_eq!(walker.facing, 0.0);
+        }
+        walker.request_turn(std::f64::consts::PI);
+        for _ in 0..125 {
+            walker.step(
+                &mut physics,
+                &Stride {
+                    look: [-0.03, 0.0],
+                    ..Stride::default()
+                },
+                &Gaits::default(),
+                0.1,
+            );
+        }
+        assert!((walker.facing - std::f64::consts::PI).abs() < 1e-10);
+    }
+
+    #[test]
+    fn turn_chains_finish_small_remainders_and_queue_new_headings() {
+        for degrees in [-170.0_f64, -130.0, -120.0, 120.0, 130.0, 170.0] {
+            let mut physics = floor();
+            let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
+            walker.step(
+                &mut physics,
+                &Stride {
+                    toggle: true,
+                    ..Default::default()
+                },
+                &Gaits::default(),
+                0.1,
+            );
+            for _ in 0..30 {
+                walker.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
+            }
+            let target = degrees.to_radians();
+            walker.request_turn(target);
+            for _ in 0..125 {
+                walker.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
+            }
+            assert!(
+                (walker.facing - target).abs() < 1e-10,
+                "remainder {degrees}"
+            );
+            assert!(walker.turning.is_none());
+            walker.request_turn(target + std::f64::consts::FRAC_PI_2);
+            for tick in 0..185 {
+                if tick == 15 {
+                    walker.request_turn(target - 0.2);
+                }
+                walker.step(
+                    &mut physics,
+                    &Stride {
+                        look: [0.03, 0.0],
+                        ..Default::default()
+                    },
+                    &Gaits::default(),
+                    0.1,
+                );
+            }
+            assert!(
+                (walker.facing - (target - 0.2)).abs() < 1e-10,
+                "queued {degrees}"
+            );
+            assert!(walker.turning.is_none());
+        }
+    }
+
+    #[test]
+    fn quarter_turn_keeps_the_planted_targets_fixed() {
+        let mut physics = floor();
+        let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
+        walker.step(
+            &mut physics,
+            &Stride {
+                toggle: true,
+                ..Stride::default()
+            },
+            &Gaits::default(),
+            0.1,
+        );
+        walker.request_turn(std::f64::consts::FRAC_PI_2);
+        walker.step(
+            &mut physics,
+            &Stride {
+                ..Stride::default()
+            },
+            &Gaits::default(),
+            0.1,
+        );
+        assert!(walker.turning.is_some());
+        let soles = [DVec3::new(-0.12, 0.0, -0.08), DVec3::new(0.12, 0.0, -0.08)];
+        let mut ground = None;
+        let mut previous: Option<[DVec3; 2]> = None;
+        let mut slide: f64 = 0.0;
+        for tick in 1..=60 {
+            ground = walker.probe_ground(&mut physics, ground, soles, [1.0; 2], 1.0, None);
+            let contact = ground.unwrap();
+            let rotation = glam::DQuat::from_rotation_y(walker.facing);
+            let world = contact
+                .feet
+                .map(|f| walker.body.feet + rotation * DVec3::from_array(f.sole));
+            if let Some(previous) = previous {
+                let planted = if tick <= 30 { 1 } else { 0 };
+                slide += (world[planted] - previous[planted]).with_y(0.0).length();
+            }
+            previous = Some(world);
+            if tick < 60 {
+                walker.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
+            }
+        }
+        assert!(slide < 0.05, "planted targets slid {slide} m");
+        assert!((walker.facing - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+    }
 
     fn floor() -> Physics {
         let mut p = Physics::new();

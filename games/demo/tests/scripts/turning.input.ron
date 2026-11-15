@@ -1,0 +1,10 @@
+// Third-person stepping turns: a quarter turn, then a half turn.
+InputScript(
+    seed: 0,
+    ticks: 300,
+    segments: [
+        (from: 1, to: 1, press: [Camera]),
+        (from: 60, to: 60, look: (-785, 0), press: [Turn]),
+        (from: 180, to: 180, look: (1571, 0), press: [Turn]),
+    ],
+)

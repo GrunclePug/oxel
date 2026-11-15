@@ -146,6 +146,23 @@ fn a_replay_session_reaches_the_headless_dump() {
     }
     assert_eq!(session.ticks(), TICKS);
     let got = session.runner().dump().expect("dump");
+    // Pin movement and every pre-existing field independently of new contacts.
+    for player in session
+        .runner()
+        .sim
+        .world
+        .query::<&mut oxel_demo::island::Islander>()
+        .iter()
+    {
+        player.ground = None;
+        player.swimmer.walker.clear_grounding();
+    }
+    let legacy = session.runner().dump().expect("legacy dump");
+    assert_eq!(
+        legacy,
+        include_str!("pinned/island-1200-before-grounding.ron"),
+        "grounding changed existing island simulation state"
+    );
     let want = std::fs::read_to_string(golden_dump()).expect("golden dump; run `make golden`");
     assert!(got == want, "the replay differs from the headless run");
 }
