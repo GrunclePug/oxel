@@ -271,12 +271,10 @@ mod tests {
         use oxel_asset::{AnimId, BodyId};
         use oxel_core::{AnimState, Clip, Skinned};
         let skinned = |key, x, flags, anim| Instance {
-            skinned: Some(Skinned {
-                ground: None,
-                body: BodyId(0),
-                anim: AnimState::new(Clip::new(AnimId(anim), Tick(0))),
-                garments: None,
-            }),
+            skinned: Some(Skinned::new(
+                BodyId(0),
+                AnimState::new(Clip::new(AnimId(anim), Tick(0))),
+            )),
             ..inst(key, x, flags)
         };
         let none = InstanceFlags::default();

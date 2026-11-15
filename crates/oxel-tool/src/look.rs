@@ -541,12 +541,10 @@ fn chamber_with(
 pub fn place(base: &Snapshot, camera: CameraState, who: Who) -> Snapshot {
     let mut snap = base.clone();
     snap.camera = camera;
-    let skinned = Some(Skinned {
-        ground: None,
-        body: WOMAN,
-        anim: AnimState::new(Clip::new(IDLE, Tick(0))),
-        garments: None,
-    });
+    let skinned = Some(Skinned::new(
+        WOMAN,
+        AnimState::new(Clip::new(IDLE, Tick(0))),
+    ));
     let lamp = Instance {
         key: LAMP,
         model: LANTERN,

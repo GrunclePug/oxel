@@ -314,12 +314,7 @@ pub fn extract(sim: &Sim, out: &mut Snapshot) {
             scale: 1.0,
             flags: oxel_core::InstanceFlags::CASTS_SHADOW,
             fade: 0,
-            skinned: Some(oxel_core::Skinned {
-                ground: None,
-                body: crate::assets::body::WOMAN,
-                anim: r.anim,
-                garments: None,
-            }),
+            skinned: Some(oxel_core::Skinned::new(crate::assets::body::WOMAN, r.anim)),
         });
     }
 }
