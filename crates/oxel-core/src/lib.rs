@@ -14,6 +14,7 @@ pub mod crafting;
 pub mod dialogue;
 pub mod door;
 pub mod dump;
+pub mod fishing;
 pub mod flicker;
 pub mod game;
 pub mod gather;

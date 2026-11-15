@@ -461,6 +461,8 @@ impl Default for Environment {
 /// Everything the renderer needs for one tick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    /// Active fishing lines, in stable character order.
+    pub bobbers: Vec<crate::fishing::Bobber>,
     /// Exact resident water, shared until it changes. `None` uses the
     /// renderer terrain fallback; `Some` with no bodies explicitly clears it.
     pub water: Option<std::sync::Arc<crate::water::WaterScene>>,
@@ -490,6 +492,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// Empties the snapshot for reuse, keeping its allocations.
     pub fn clear(&mut self) {
+        self.bobbers.clear();
         self.water = None;
         self.tick = Tick(0);
         self.camera = CameraState::default();

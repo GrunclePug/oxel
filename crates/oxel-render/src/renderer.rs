@@ -655,6 +655,7 @@ pub struct Renderer {
     vertex_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
     models: Vec<GpuModel>,
+    bobber_model: usize,
     skin_pipeline: wgpu::RenderPipeline,
     skin_layout: wgpu::BindGroupLayout,
     skin_group: wgpu::BindGroup,
@@ -1257,6 +1258,7 @@ impl Renderer {
             vertex_buf,
             index_buf,
             models: gpu_models,
+            bobber_model: assets.models.len(),
             skin_pipeline,
             skin_layout,
             skin_group,
@@ -1487,6 +1489,7 @@ impl Renderer {
         self.snapshot_water = curr.water.clone();
         let start = now();
         let mut frame = Frame::interpolate(prev, curr, alpha);
+        crate::bobber::append(&curr.bobbers, self.bobber_model, &mut frame.instances);
         self.dress_bodies(gpu, &frame);
         let interpolated = now();
         let screen = (self.config.width, self.config.height);
@@ -3784,7 +3787,8 @@ fn pack(assets: &AssetSet) -> Result<Packed, RenderError> {
         indices.extend_from_slice(&ordered);
         Ok::<_, RenderError>(gpu)
     };
-    for model in &assets.models {
+    let bobbers = crate::bobber::assets();
+    for model in assets.models.iter().chain(&bobbers.models) {
         let mut lods = Vec::new();
         for lod in &model.lods {
             let mesh = match &lod.mesh {

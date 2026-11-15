@@ -492,6 +492,35 @@ These are building blocks for fighting. Every game uses them the same way: sword
 * **Breath** drains a second per second while the eyes are under water and refills at `refill` per second out of it, up to `Swims::breath` (30 s). With none left under water, `drown_damage` (10) is owed every `drown_every` ticks (60); `Swimmer::drown(key, damages)` pushes it into `Damages` (5.16) with no source, before `Damages::apply`. The game registers `Swimmer` as a component, so the mode, breath and drowning appear in its dumps (5.11). Every number is a field of `Swims`, the game's tuning, with these defaults.
 * **Rendering (M3).** Games send resident bodies through `Snapshot::water` (5.7); both runners consume it through the shared renderer entry point on every frame, in play, replay and headless, including the first frame after a load. `Renderer::set_water` also accepts these bodies for exact pool triangles and sloped river ribbons; river speed advects visual normals. Camera submersion queries the same water surface as swimming. `WaterScene::looks` assigns optical properties by body index without changing simulation bodies: linear RGB scattering colour, absorption per metre by channel, foam contact depth and foam strength. Missing entries use the original constants: scattering [0.004, 0.018, 0.028], absorption [0.48, 0.095, 0.045], foam depth 0.3 m and strength 0.8. Games own all other palettes. Depth transmission, foam, caustics and underwater atmosphere are described in 7.11 and `docs/look/water.md`; none affects simulation.
 
+#### Fishing
+
+`oxel_core::fishing::FishingLine` is a saved component with casting, waiting,
+bite, reeling and done phases. Games supply a seed, a stable `BodyId`, a runtime
+`CatchTable` of item IDs and weights, and `Timing`: cast range, allowed movement,
+casting and reeling durations, inclusive minimum/maximum bite wait and window
+length, all in fixed ticks. Construction validates finite distances, positive
+durations, ordered waits, known items and a nonzero nonoverflowing weight total.
+`Water::cast_surface` probes downward from an above-target point, selecting the
+highest surface at or below it, then the first body on ties. Games map its
+resident index to stable identity; identities must persist across residency changes.
+Range uses the distance from the character to the landing surface.
+
+The cast-local RNG forks from the supplied seed by stable body identity. Landing
+occurs after the casting duration; the bite tick adds a seeded inclusive wait.
+Each `tick` advances once before applying reaction input. The window is
+`[bite_tick, bite_tick + window)`. Early or late input loses the catch; input
+inside selects a weighted item and starts the fixed reeling duration. Moving
+farther than the allowed distance from the start, or cancellation in any active
+phase, ends without delivery. Reeling delivers one item through `ItemLog::pick_up`
+once and returns any remainder for the game to retain or drop, including a full
+inventory. Failed delivery leaves the line, inventory and events unchanged.
+
+The component retains tuning, table, RNG, selected catch and elapsed timing;
+`fishing::register` and `fishing::dump` support exact continuation in every phase.
+Games extract active `Bobber` values into `Snapshot::bobbers`; the renderer draws
+an opaque red bobber (yellow during a bite) and a straight line through the world
+pass. The isolated demo sea-jetty script and golden exercise this boundary.
+
 ### 5.18 Items, inventories and equipment (`oxel-core`; milestone M4)
 
 The engine provides containers and rules; each game defines its own items, and the engine never names one. Containers live in `oxel_core::items` and crafting in `oxel_core::crafting`, in ordered `Vec`s and `BTreeMap`s. Inventory transactions are pure functions of the state and their inputs, return an `ItemError` on failure, and change nothing when they fail. Timed crafting also retains progress and pending refunds as described below.
