@@ -31,6 +31,23 @@ fn fixture() -> (ResourceNode, oxel_core::EntityKey, ItemTable<()>) {
 }
 
 #[test]
+fn unresolved_yield_reports_gathering_error() {
+    let (mut node, who, table) = fixture();
+    let mut inv = Inventory::<()>::unbounded(None);
+    let mut log = ItemLog::default();
+    assert!(node.start(who, DVec3::ZERO, 0.0));
+    for _ in 0..2 {
+        node.tick(who, DVec3::ZERO, &mut inv, &table, &mut log, |_| None)
+            .unwrap();
+    }
+    let error = node
+        .tick(who, DVec3::ZERO, &mut inv, &table, &mut log, |_| None)
+        .unwrap_err();
+    assert_eq!(error, oxel_core::ItemError::InvalidGather);
+    assert_eq!(error.to_string(), "invalid gathering yield");
+}
+
+#[test]
 fn duration_seed_save_depletion_and_streaming() {
     let (mut node, who, table) = fixture();
     let mut inv = Inventory::<()>::unbounded(None);

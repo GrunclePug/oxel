@@ -100,6 +100,7 @@ pub fn load(root: &Path, items: &[&str]) -> Result<Vec<(String, Kind)>, String> 
     let mut out = Vec::new();
     let mut errors = Vec::new();
     for path in paths {
+        let diagnostic = path.strip_prefix(root).unwrap_or(&path);
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         if name.starts_with('.') || !path.extension().is_some_and(|e| e == "ron") {
             continue;
@@ -113,12 +114,12 @@ pub fn load(root: &Path, items: &[&str]) -> Result<Vec<(String, Kind)>, String> 
             {
                 return Err(format!(
                     "{}:1:1: /name: expected lowercase identifier",
-                    path.display()
+                    diagnostic.display()
                 ));
             }
-            let text =
-                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            parse(&path.display().to_string(), &text, items)
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("{}: {e}", diagnostic.display()))?;
+            parse(&diagnostic.display().to_string(), &text, items)
         })();
         match result {
             Ok(kind) => out.push((name.into_owned(), kind)),

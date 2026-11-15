@@ -64,7 +64,7 @@ pub fn run(script: &str) -> anyhow::Result<Vec<String>> {
         let key = NodeKey {
             kind: oxel_asset::gather::KindId(u32::try_from(i)?),
             x: 256,
-            z: i64::try_from(i)?,
+            z: 0,
         };
         keys.push(key);
         state.store.load(

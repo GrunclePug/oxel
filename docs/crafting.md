@@ -50,6 +50,7 @@ The demo's isolated hearth scenario is `games/demo/data/craft-script.ron`.
 Its `Craft` command dispatches zero-duration recipes immediately and waits through
 `Crafting::start` and the required ticks for timed recipes. A failed waited attempt
 restores the original pack; `Start` exposes progress and refunds for explicit control.
+`Craft` during active `Start` work rejects the script with its one-based step number.
 It uses the existing demo items, a one-slot pack, and three independently
 authored recipes. Its regression test checks missing inputs, insufficient space,
 blocked timed completion, refunds, halfway progress and exact committed dumps
@@ -62,3 +63,4 @@ cargo test -p oxel-demo --no-default-features --test crafting -- --nocapture
 The printed final dump has two tokens, idle crafting, an empty error list and one
 completed boots-to-token event. This scenario has no renderer or window and adds
 no state to the existing gallery or village runs.
+`make golden` refreshes the committed crafting dumps through `OXEL_BLESS`.

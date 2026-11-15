@@ -44,6 +44,43 @@ fn stable_dry_slope_limited_and_unique_across_boundaries() {
     }
     let keys: Vec<_> = expected.iter().flatten().map(|p| p.key).collect();
     assert!(!keys.is_empty());
+    // A dry chunk has candidates with nonvertical normals. A threshold of one
+    // must reject those same candidates rather than silently accepting them.
+    let dry = scatter(&world, 0, 0, &rules);
+    assert!(!dry.is_empty());
+    assert!(
+        dry.iter()
+            .any(|n| world.patch(n.pos.x, n.pos.z, 1.0, 2).normals[0][1] < 1.0)
+    );
+    let steep = scatter(
+        &world,
+        0,
+        0,
+        &[Rule {
+            kind: KindId(7),
+            density: rules[0].density.clone(),
+            min_up: 1.0,
+        }],
+    );
+    assert!(steep.len() < dry.len());
+    // This corner is sea; full ocean density ensures water is the only filter.
+    assert_eq!(
+        world.patch(-2016.0, -2016.0, 1.0, 2).water[0],
+        WaterKind::Sea
+    );
+    assert!(
+        scatter(
+            &world,
+            -32,
+            -32,
+            &[Rule {
+                kind: KindId(7),
+                density: vec![(Biome::Ocean, 1.0)],
+                min_up: 0.0,
+            }]
+        )
+        .is_empty()
+    );
     assert_eq!(
         keys.len(),
         keys.iter().collect::<std::collections::BTreeSet<_>>().len()

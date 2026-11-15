@@ -37,7 +37,7 @@ pub fn run(script: &str) -> anyhow::Result<Vec<String>> {
     let mut progress = Crafting::<u32>::default();
     let mut log = CraftLog::default();
     let mut dumps = Vec::new();
-    for step in steps {
+    for (index, step) in steps.into_iter().enumerate() {
         log.clear();
         let mut errors = Vec::new();
         let item = |name: &str| {
@@ -68,6 +68,11 @@ pub fn run(script: &str) -> anyhow::Result<Vec<String>> {
                 }),
             Step::Remove(name, count) => inv.remove(item(&name)?, count).map(|_| ()),
             Step::Craft(name) => {
+                anyhow::ensure!(
+                    !matches!(progress, Crafting::Working { .. }),
+                    "step {}: Craft cannot run while Start crafting is active",
+                    index + 1
+                );
                 let recipe = recipe(&name)?;
                 if recipe.duration == 0 {
                     log.craft(key, &mut inv, &outfit::ITEMS, &recipe, Some("hearth"))

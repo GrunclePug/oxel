@@ -91,7 +91,7 @@ pub fn load(
         return Ok(Vec::new());
     }
     let mut paths = std::fs::read_dir(&dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .map_err(|e| format!("recipe: {e}"))?
         .map(|e| e.map(|e| e.path()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
@@ -104,8 +104,9 @@ pub fn load(
                 .is_some_and(|n| n.to_string_lossy().starts_with('.'))
         })
         .map(|path| {
-            let text =
-                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let diagnostic = path.strip_prefix(root).unwrap_or(&path);
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("{}: {e}", diagnostic.display()))?;
             let name = path
                 .file_stem()
                 .and_then(|n| n.to_str())
@@ -119,10 +120,10 @@ pub fn load(
             {
                 return Err(format!(
                     "{}:1:1: /name: expected lowercase identifier",
-                    path.display()
+                    diagnostic.display()
                 ));
             }
-            let recipe = parse(&path.display().to_string(), &text, items, stations)?;
+            let recipe = parse(&diagnostic.display().to_string(), &text, items, stations)?;
             Ok((name, recipe))
         })
         .collect();

@@ -111,6 +111,9 @@ pub enum ItemError {
     /// A recipe is empty, repeats inputs, or produces exactly its inputs.
     #[error("invalid crafting recipe")]
     InvalidRecipe,
+    /// Resource yield tuning or its resolved item is invalid.
+    #[error("invalid gathering yield")]
+    InvalidGather,
 }
 
 /// The game's item definitions, keyed by ID.
