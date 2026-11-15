@@ -1,10 +1,25 @@
 include config.mk
 
-.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour terrain-walk profile flight look look-maps look-bake terrain-maps terrain-materials proto-body bodies preview fmt fmt-check lint ci clean install uninstall
+.PHONY: all sweep anims build run test golden golden-ci crawl crawl-tour terrain-walk profile flight look look-maps look-bake terrain-maps terrain-materials proto-body bodies bodies-test preview fmt fmt-check lint ci clean install uninstall
 
 all: build
 
 .PHONY: terrain-street
+
+.PHONY: creatures
+creatures:
+	@for script in games/*/creatures/*.py; do \
+		game=$${script%/creatures/*}; name=$$(basename "$$script" .py); \
+		blender -b --python-exit-code 1 --python "$$script" -- "$$game/assets/body/$$name.glb" || exit $$?; \
+	done
+
+.PHONY: creatures-golden
+creatures-golden: sweep
+	OXEL_BLESS=1 $(CARGO) test -p oxel-render --test bodies creature_at_rest
+
+.PHONY: creatures-test
+creatures-test:
+	python3 tools/creatures/test_generate.py
 
 # cargo never deletes a stale build: each version bump, dependency update or feature mix leaves a
 # whole copy behind. Over TARGET_MAX GiB, drop the workspace's own builds (dependencies stay
@@ -59,7 +74,7 @@ terrain-timing: sweep
 terrain-attribution: sweep
 	$(CARGO) test --release --locked -p oxel-demo --test terrain timing_attribution -- --ignored --nocapture --test-threads 1
 
-# Original standing-height, 120-frame Haven turn; WP-0089 report only.
+# Original standing-height, 120-frame Haven turn; a report for the street stability follow-up, not a gate.
 terrain-street: sweep
 	$(CARGO) test --release -p oxel-demo --test terrain street_full_probe -- --ignored --nocapture
 
@@ -114,6 +129,17 @@ proto-body: sweep
 # speeds (oxel_physics::Gaits); then cargo test -p oxel-demo --test anims.
 anims: sweep
 	$(CARGO) run --release -p oxel-tool -- anims --assets games/demo/assets body/woman --speeds 1.6,3.5,6.0 --out games/demo/assets/anim
+	$(CARGO) run --release -p oxel-tool -- anims --assets games/demo/assets body/yard_wolf --speeds 1.0,2.5 --out games/demo/assets/anim
+
+.PHONY: creature-strips
+creature-strips: sweep
+	@for clip in idle walk run lunge; do \
+		$(CARGO) run --release -p oxel-tool -- preview --assets games/demo/assets anim/yard_wolf_$$clip --out docs/creature-$$clip.png || exit $$?; \
+	done
+
+# Tests that two bodies dressed into one directory keep separate source records (Blender).
+bodies-test:
+	blender -b --python-exit-code 1 --python tools/bodies/test_sources.py
 
 # Skinned bodies (SPEC 9.6): run every games/*/bodies/<name>.py with Blender + MPFB2, writing
 # games/*/assets/body/<name>.glb, dressed from MakeHuman's CC0 system assets, which

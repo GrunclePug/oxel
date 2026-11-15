@@ -33,7 +33,7 @@ mod query;
 mod tile;
 
 pub use door::DOOR_LINK_REACH;
-pub use geom::{Geometry, TileInput};
+pub use geom::{Geometry, PreparedGeometry, TileInput};
 pub use mesh::{NavMesh, OffMeshLink, PolyRef};
 pub use query::{Corridor, Filter, Path, RayHit, Waypoint, WaypointKind};
 pub use tile::{Edge, Poly, PolyDetail, Side, Tile};
@@ -262,23 +262,44 @@ impl Config {
 /// [`NavError::Config`] for a bad config, [`NavError::TooDetailed`] if the
 /// tile needs more regions or vertices than it can index.
 pub fn build_tile(input: &TileInput, cfg: &Config) -> Result<Tile, NavError> {
+    #[cfg(test)]
+    let mut timer = profile::Timer::new();
     cfg.validate()?;
     let mut hf = heightfield::Heightfield::new(cfg);
+    #[cfg(test)]
+    timer.mark("tile initialization and rasterize overhead");
     hf.rasterize(input, cfg);
+    #[cfg(test)]
+    let mut timer = profile::Timer::new();
     hf.filter(cfg);
+    #[cfg(test)]
+    timer.mark("filter");
     let mut chf = compact::Compact::build(&hf, cfg);
     chf.erode(cfg.radius_cells());
     chf.build_regions(cfg.min_region_cells)
         .map_err(|m| NavError::TooDetailed(input.coord, m))?;
+    #[cfg(test)]
+    timer.mark("compact erosion regions");
     let contours = contour::build(&chf, cfg);
     let pm = polymesh::build(&contours, cfg.tile_cells())
         .map_err(|m| NavError::TooDetailed(input.coord, m))?;
     let detail = detail::build(&pm, &chf, cfg);
-    Ok(tile::Tile::assemble(input.coord, cfg, &pm, detail))
+    #[cfg(test)]
+    timer.mark("contours polygons detail");
+    let tile = tile::Tile::assemble(input.coord, cfg, &pm, detail);
+    #[cfg(test)]
+    timer.mark("tile assembly");
+    drop(chf);
+    drop(hf);
+    #[cfg(test)]
+    timer.mark("tile scratch destruction");
+    Ok(tile)
 }
 
 #[cfg(test)]
 mod evidence;
+#[cfg(test)]
+mod profile;
 #[cfg(test)]
 mod testlevel;
 #[cfg(test)]

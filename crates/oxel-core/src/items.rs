@@ -102,6 +102,18 @@ pub enum ItemError {
     /// The items don't all fit in the inventory (slots or weight).
     #[error("no room")]
     NoRoom,
+    /// The recipe requires a different station.
+    #[error("wrong crafting station")]
+    WrongStation,
+    /// Crafting is already active or has a pending refund.
+    #[error("crafting is busy")]
+    CraftBusy,
+    /// A recipe is empty, repeats inputs, or produces exactly its inputs.
+    #[error("invalid crafting recipe")]
+    InvalidRecipe,
+    /// Resource yield tuning or its resolved item is invalid.
+    #[error("invalid gathering yield")]
+    InvalidGather,
 }
 
 /// The game's item definitions, keyed by ID.

@@ -31,7 +31,8 @@ pub const MAX_DEPTH: f32 = 0.1;
 /// One material's maps, rows top to bottom, `size * size` texels each.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterialMaps {
-    /// Name, for errors.
+    /// First material using this shared layer, for errors. This is not a
+    /// material-name lookup key; other materials may share the same maps.
     pub name: String,
     /// Edge length: a power of two from 1 to [`MATERIAL_SIZE`].
     pub size: u32,

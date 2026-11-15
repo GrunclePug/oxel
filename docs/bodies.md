@@ -1,6 +1,6 @@
 # Dressed bodies
 
-The demo's woman (`games/demo/assets/body/woman.ron`) is a MakeHuman body in MPFB2's game-engine rig, with textured skin, eyes, brows, lashes, hair and an outfit. Every part comes from MakeHuman's CC0 system assets pack; `games/demo/assets/body/SOURCES.txt` lists each file used with its URL, licence and SHA-256, and the SHA-256 of every output. The format is SPEC 9.6; the shading is SPEC 7.6.
+The demo's woman (`games/demo/assets/body/woman.ron`) is a MakeHuman body in MPFB2's game-engine rig, with textured skin, eyes, brows, lashes, hair and an outfit. Every part comes from MakeHuman's CC0 system assets pack; `games/demo/assets/body/SOURCES-woman.txt` lists each file used with its URL, licence and SHA-256, and the SHA-256 of every output. The format is SPEC 9.6; the shading is SPEC 7.6.
 
 ## Making it
 
@@ -10,11 +10,13 @@ make bodies
 
 runs `tools/bodies/fetch_makehuman.py` (downloads the pack into `target/`, checks its pinned SHA-256) and then `games/demo/bodies/woman.py` in Blender with MPFB2. The script builds the body from its slider values, fits each proxy (`.mhclo`) to it, gives every part the body's weights, decimates each part to three levels, tags the body faces in each garment's delete group `skin~<garments>`, packs each part's maps into a map set (`material/woman_<part>.{base,surface}.png`) and exports `body/woman.glb`.
 
-The export is reproducible: two runs of `make bodies` on 2026-11-10 wrote byte-identical `woman.glb` and map PNGs (every output SHA-256 in `SOURCES.txt` unchanged, glb `372973e7...`). The rig is unchanged from the undressed body (53 joints, every rest transform equal).
+The export is reproducible: two runs of `make bodies` on 2026-11-10 wrote byte-identical `woman.glb` and map PNGs (every output SHA-256 in `SOURCES-woman.txt` unchanged, glb `372973e7...`). The rig is unchanged from the undressed body (53 joints, every rest transform equal).
 
 ## Dressing a game's body
 
 The export is a library, `tools/bodies/dress.py`; a game's `bodies/<name>.py` only describes its body and imports it. The description is a `dress.Body`: `name` (the outputs are `body/<name>.glb` and `material/<name>_<part>.{base,surface}.png`), MakeHuman macro sliders (`macros`, default `dress.DEFAULT_MACROS`, the female end), `height` in metres, the skin's `.mhmat` and its `Maps`, the `parts` (`Part(name, kind, mhclo, maps, mhmat=None, cap=None, garment=False)`, paths inside MakeHuman's system assets), the levels (`body_levels`, `part_levels`) and `hooks`: `{part: hook(ctx, part)}` for game-specific mesh edits, run on the fitted meshes before the skin is tagged (`ctx.body`, `ctx.objs[part]`, `ctx.delete[part]` the body's delete group, `ctx.zmin`/`ctx.zmax` the body's height range). `Maps(size, roughness, alpha="ao"|"cutout", relief=0.0)` sets a map set; `relief` derives normals from the albedo where the source has none. Outfits are not the script's business: they live in the body's RON. The demo's `games/demo/bodies/woman.py` is a full example, with its `leggings_only` hook.
+
+Each export writes `assets/body/SOURCES-<name>.txt`, using `Body.name` even if an explicit `out` path has a different stem. Several bodies can share the directory without overwriting each other's source records.
 
 The script finds oxel through `$OXEL` (the oxel checkout). The library reads the system assets from `$OXEL/target/makehuman-src`. A game in its own repository, beside `../oxel`:
 

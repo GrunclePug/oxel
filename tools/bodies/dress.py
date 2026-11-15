@@ -10,7 +10,7 @@
 #   - decimates every part to its three levels, named `<part>.lodK`;
 #   - packs each part's maps into a map set,
 #     `assets/material/<name>_<part>.{base,surface}.png`;
-#   - exports `assets/body/<name>.glb` and writes `assets/body/SOURCES.txt`
+#   - exports `assets/body/<name>.glb` and writes `assets/body/SOURCES-<name>.txt`
 #     with every input's URL, licence and SHA-256 and every output's SHA-256.
 #
 # The MakeHuman system assets are read from `target/makehuman-src` in the
@@ -105,7 +105,7 @@ class Body:
     body_levels: list = field(default_factory=lambda: [12000, 6000, 3000])
     part_levels: list = field(default_factory=lambda: [1.0, 0.5, 0.25])
     hooks: dict = field(default_factory=dict)
-    # Who SOURCES.txt says the files are for, for example "the demo's woman".
+    # Who SOURCES-<name>.txt says the files are for, for example "the demo's woman".
     who: str | None = None
 
 
@@ -309,7 +309,8 @@ def write_maps(sources, out_dir, prefix, key, maps, textures):
 def export(desc, out=None):
     """Builds, dresses and exports `desc` (a Body) to `out` (default: the
     path after `--` on the command line), with its map sets in the
-    `material` directory beside the .glb's and SOURCES.txt beside it."""
+    `material` directory beside the .glb's and SOURCES-<name>.txt beside it.
+    `desc.name` names the source record even when `out` has a different stem."""
     out = os.path.abspath(out) if out else output_path()
     body_dir = os.path.dirname(out)
     material_dir = os.path.join(os.path.dirname(body_dir), "material")
@@ -549,7 +550,7 @@ def export(desc, out=None):
     for p in parts:
         outputs += write_maps(sources, material_dir, desc.name, p["name"], p["part"].maps, p["textures"])
 
-    with open(os.path.join(body_dir, "SOURCES.txt"), "w", encoding="utf-8") as f:
+    with open(os.path.join(body_dir, f"SOURCES-{desc.name}.txt"), "w", encoding="utf-8") as f:
         f.write(
             f"# Third-party files {desc.who or desc.name} is made from (bodies/{desc.name}.py,\n"
             "# make bodies): MakeHuman's system assets, fetched by\n"

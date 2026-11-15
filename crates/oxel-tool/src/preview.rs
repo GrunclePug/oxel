@@ -757,11 +757,7 @@ impl BodyFrame {
     fn subject(&self, body: BodyId, anim: AnimId) -> Subject {
         Subject {
             model: ModelId(0),
-            skinned: Some(Skinned {
-                body,
-                anim: AnimState::new(Clip::new(anim, Tick(0))),
-                garments: None,
-            }),
+            skinned: Some(Skinned::new(body, AnimState::new(Clip::new(anim, Tick(0))))),
             rot: self.rot,
             scale: 1.0,
             target: self.target,
@@ -857,11 +853,39 @@ fn body_sheet(
     // Face close-ups in the row's last columns: front, three-quarter and
     // side, framing a sphere of FACE_RADIUS about the face's centre,
     // FACE_DROP below the top of the head.
+    let face_target = if body.rig == oxel_asset::format::RigKind::Quadruped {
+        let skeleton = &set.skeletons[usize::try_from(body.skeleton.0)?];
+        let mut world = Vec::new();
+        let mut head = None;
+        for bone in &skeleton.bones {
+            let local = oxel_core::glam::DMat4::from_scale_rotation_translation(
+                DVec3::from_array(bone.rest.scale.map(f64::from)),
+                bone.rest.rotation(),
+                bone.rest.position(),
+            );
+            let parent = bone
+                .parent
+                .map_or(oxel_core::glam::DMat4::IDENTITY, |i| world[i]);
+            let transform = parent * local;
+            world.push(transform);
+            if bone.name == "head" {
+                head = Some(frame.rot * transform.w_axis.truncate());
+            }
+        }
+        head.context("quadruped has a head bone")?
+    } else {
+        DVec3::new(frame.target.x, frame.top - FACE_DROP, frame.target.z)
+    };
     let face = Subject {
-        target: DVec3::new(frame.target.x, frame.top - FACE_DROP, frame.target.z),
+        target: face_target,
         ..frame.subject(full_copy, p.anim)
     };
-    let face_fit = FACE_RADIUS / libm::sin(VFOV_DEG.to_radians() / 2.0) * 1.1;
+    let face_radius = if body.rig == oxel_asset::format::RigKind::Quadruped {
+        0.32
+    } else {
+        FACE_RADIUS
+    };
+    let face_fit = face_radius / libm::sin(VFOV_DEG.to_radians() / 2.0) * 1.1;
     for (col, yaw) in (cols - 3..cols).zip([0.0, 45.0, 90.0]) {
         let x = col * (tile + GAP);
         let label = format!("FACE {yaw:.0}");

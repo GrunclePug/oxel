@@ -7,7 +7,7 @@ against the SHA-256 pinned below, and unpacks it into
 target/makehuman-src/ (never into Blender's own config). The body scripts
 (games/*/bodies/*.py, `make bodies`) load the .mhclo and .mhmat files from
 there directly, and record each file they use, with its licence and
-SHA-256, in SOURCES.txt beside the exported .glb.
+SHA-256, in SOURCES-<name>.txt beside the exported .glb.
 
 MakeHuman publishes this pack under CC0 1.0
 (https://static.makehumancommunity.org/assets/assetpacks.html); every asset

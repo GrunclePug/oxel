@@ -15,9 +15,6 @@ pub(crate) struct Span {
     pub smax: u16,
     /// Area of the span's top surface; 0 when not walkable.
     pub area: u8,
-    /// A downward-facing surface reaches the span's top: the space above
-    /// is the inside of a closed solid, up to the next span.
-    pub solid_above: bool,
 }
 
 /// Columns of spans covering the tile plus its border.
@@ -31,6 +28,7 @@ pub(crate) struct Heightfield {
     border: i32,
     cell: f64,
     pub columns: Vec<Vec<Span>>,
+    crossings: Vec<(usize, f32, i32)>,
 }
 
 impl Heightfield {
@@ -50,39 +48,92 @@ impl Heightfield {
             cell: cfg.cell(),
             ch: cfg.cell_height,
             columns: vec![Vec::new(); (w * w) as usize],
+            crossings: Vec::new(),
         }
     }
 
     /// Rasterizes every input triangle; steep or [`crate::Area::NONE`]
     /// triangles become solid, unwalkable spans.
     pub fn rasterize(&mut self, input: &TileInput, cfg: &Config) {
+        #[cfg(test)]
+        let mut timer = crate::profile::Timer::new();
         let walkable_y = oxel_core::libm::cosf(cfg.max_slope_deg.to_radians());
         let climb = cfg.climb_cells();
         let mut bufs = Buffers::default();
+        let recovered;
+        let closed = if input.closed.len() == input.tris.len() {
+            &input.closed
+        } else {
+            recovered = crate::geom::closed_faces(
+                &input.verts.iter().map(|v| v.as_dvec3()).collect::<Vec<_>>(),
+                &input.tris,
+            );
+            &recovered
+        };
         for (t, area) in &input.tris {
             let v = t.map(|i| input.verts[i as usize]);
             let n = (v[1] - v[0]).cross(v[2] - v[0]);
             let len = n.length();
             let walk = len > 0.0 && n.y / len > walkable_y;
-            let down = len > 0.0 && n.y / len < -1e-3;
-            self.rasterize_tri(v, if walk { area.0 } else { 0 }, down, climb, &mut bufs);
+            self.rasterize_tri(v, if walk { area.0 } else { 0 }, climb, &mut bufs);
         }
+        // Crossings can only affect gaps between the completed surface spans.
+        #[cfg(test)]
+        timer.mark("surface rasterization");
+        for (i, (t, _)) in input.tris.iter().enumerate() {
+            if closed[i] {
+                self.cross_triangle(t.map(|i| input.verts[i as usize]));
+            }
+        }
+        #[cfg(test)]
+        timer.mark("crossing generation");
         self.fill_solids();
+        #[cfg(test)]
+        timer.mark("crossing fill");
     }
 
-    /// Joins each span whose top holds a downward-facing surface (the
-    /// underside of a box, a lintel, a ceiling slab) with the span above,
-    /// so the inside of closed geometry is solid rather than a hollow
-    /// room the character could stand in.
+    /// Fill gaps with positive winding depth. Crossings are sampled once at
+    /// the column centre, independently of conservative surface voxelization.
+    /// This keeps overlapping shells solid even when their faces share a voxel.
     fn fill_solids(&mut self) {
-        for col in &mut self.columns {
+        if self.crossings.is_empty() {
+            return;
+        }
+        // Column IDs are dense. Bucket them in linear time before sorting
+        // only the crossings sharing a column by height and winding.
+        let mut ends = vec![0; self.columns.len()];
+        for &(column, _, _) in &self.crossings {
+            ends[column] += 1;
+        }
+        let mut total = 0;
+        for end in &mut ends {
+            total += *end;
+            *end = total;
+        }
+        let mut ordered = vec![(0, 0.0, 0); self.crossings.len()];
+        for &crossing in &self.crossings {
+            ends[crossing.0] -= 1;
+            ordered[ends[crossing.0]] = crossing;
+        }
+        self.crossings = ordered;
+        for crossings in self.crossings.chunk_by_mut(|a, b| a.0 == b.0) {
+            crossings.sort_unstable_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)));
+        }
+        for crossings in self.crossings.chunk_by(|a, b| a.0 == b.0) {
+            let col = &mut self.columns[crossings[0].0];
             let mut k = 0;
+            let mut cursor = 0;
+            let mut depth = 0;
             while k + 1 < col.len() {
-                if col[k].solid_above {
+                let y = f32::from(col[k].smax) * self.ch;
+                while cursor < crossings.len() && crossings[cursor].1 <= y {
+                    depth = (depth + crossings[cursor].2).max(0);
+                    cursor += 1;
+                }
+                if depth > 0 {
                     let next = col.remove(k + 1);
                     col[k].smax = next.smax;
                     col[k].area = next.area;
-                    col[k].solid_above = next.solid_above;
                 } else {
                     k += 1;
                 }
@@ -90,7 +141,93 @@ impl Heightfield {
         }
     }
 
-    fn rasterize_tri(&mut self, v: [Vec3; 3], area: u8, down: bool, climb: i32, b: &mut Buffers) {
+    // Sample boundaries before height clipping; a deep slab still has its entry.
+    fn cross_triangle(&mut self, v: [Vec3; 3]) {
+        let normal = (v[1] - v[0]).cross(v[2] - v[0]);
+        if normal.y.abs() <= 1e-6 {
+            return;
+        }
+        let mut tri = v;
+        if normal.y > 0.0 {
+            tri.swap(1, 2);
+        }
+        let edges = [0, 1, 2].map(|j| {
+            let a = tri[j];
+            let c = tri[(j + 1) % 3];
+            let dx = c.x - a.x;
+            let dz = c.z - a.z;
+            let forward = a.x.total_cmp(&c.x).then(a.z.total_cmp(&c.z)).is_lt();
+            let (lo, hi) = if forward { (a, c) } else { (c, a) };
+            (lo, hi - lo, forward, dz > 0.0 || (dz == 0.0 && dx < 0.0))
+        });
+        let lo = v[0].min(v[1]).min(v[2]);
+        let hi = v[0].max(v[1]).max(v[2]);
+        // Pad the estimated range by one cell to cover f32 edge rounding.
+        // The original centre bounds checks below remain authoritative.
+        let range = |lo: f32, hi: f32, size: i32| {
+            let first = ((f64::from(lo) / self.cell).floor() + f64::from(self.border) - 1.0)
+                .clamp(0.0, f64::from(size - 1)) as i32;
+            let last = ((f64::from(hi) / self.cell).floor() + f64::from(self.border) + 1.0)
+                .clamp(0.0, f64::from(size - 1)) as i32;
+            first..=last
+        };
+        let xs = range(lo.x, hi.x, self.width);
+        let zs = range(lo.z, hi.z, self.depth);
+        for z in zs {
+            let pz = (self.edge(z) + self.edge(z + 1)) * 0.5;
+            if pz < lo.z || pz > hi.z {
+                continue;
+            }
+            for x in xs.clone() {
+                if self.columns[(x + z * self.width) as usize].len() < 2 {
+                    continue;
+                }
+                let px = (self.edge(x) + self.edge(x + 1)) * 0.5;
+                if px < lo.x || px > hi.x {
+                    continue;
+                }
+                // Half-open projected edges assign a shared triangle edge to
+                // exactly one face, rather than counting a quad diagonal twice.
+                let mut inside = true;
+                for &(lo, delta, forward, inclusive) in &edges {
+                    let canonical = delta.x * (pz - lo.z) - delta.z * (px - lo.x);
+                    let edge = if forward { canonical } else { -canonical };
+                    if edge < 0.0 || (edge == 0.0 && !inclusive) {
+                        inside = false;
+                        break;
+                    }
+                }
+                if inside {
+                    let y = v[0].y
+                        - (normal.x * (px - v[0].x) + normal.z * (pz - v[0].z)) / normal.y
+                        - self.bmin.y;
+                    let col = &self.columns[(x + z * self.width) as usize];
+                    // The winding cursor never reads above the last gap's
+                    // lower surface. Such crossings cannot affect any fill.
+                    if y > f32::from(col[col.len() - 2].smax) * self.ch {
+                        continue;
+                    }
+                    self.crossings.push((
+                        (x + z * self.width) as usize,
+                        y,
+                        if normal.y < 0.0 { 1 } else { -1 },
+                    ));
+                }
+            }
+        }
+    }
+
+    fn rasterize_tri(&mut self, v: [Vec3; 3], area: u8, climb: i32, b: &mut Buffers) {
+        self.rasterize_tri_impl::<true>(v, area, climb, b);
+    }
+
+    fn rasterize_tri_impl<const FLAT: bool>(
+        &mut self,
+        v: [Vec3; 3],
+        area: u8,
+        climb: i32,
+        b: &mut Buffers,
+    ) {
         let (bmin, bmax) = (self.bmin, self.bmax);
         let tmin = v[0].min(v[1]).min(v[2]);
         let tmax = v[0].max(v[1]).max(v[2]);
@@ -106,6 +243,19 @@ impl Heightfield {
         let ics = 1.0 / self.cs;
         let ich = 1.0 / self.ch;
         let by = bmax.y - bmin.y;
+        let flat = FLAT && v[0].y == v[1].y && v[0].y == v[2].y;
+        let flat_span = if flat {
+            let y = v[0].y - bmin.y;
+            let smin = ((y.max(0.0) * ich).floor() as i32).clamp(0, MAX_SPAN);
+            let smax = ((y.min(by) * ich).ceil() as i32).clamp(smin + 1, MAX_SPAN);
+            Some(Span {
+                smin: smin as u16,
+                smax: smax as u16,
+                area,
+            })
+        } else {
+            None
+        };
         let (w, h) = (self.width, self.depth);
         // One row early: the estimate may round up, and the extra row is empty.
         let z0 = (((tmin.z - bmin.z) * ics).floor() as i32 - 1).clamp(-1, h - 1);
@@ -113,7 +263,7 @@ impl Heightfield {
         b.rest.clear();
         b.rest.extend_from_slice(&v);
         for z in z0..=z1 {
-            divide_poly(&b.rest, &mut b.row, &mut b.tmp, self.edge(z + 1), 2);
+            divide_poly::<2>(&b.rest, &mut b.row, &mut b.tmp, self.edge(z + 1));
             std::mem::swap(&mut b.rest, &mut b.tmp);
             if b.row.len() < 3 || z < 0 {
                 continue;
@@ -134,16 +284,33 @@ impl Heightfield {
             b.rowrest.clear();
             b.rowrest.extend_from_slice(&b.row);
             for x in x0..=x1 {
-                divide_poly(&b.rowrest, &mut b.cell, &mut b.tmp, self.edge(x + 1), 0);
+                // A convex row intersects every column strictly between its
+                // x extrema. On a horizontal face clipping cannot change y.
+                // Keep boundary cells on the general conservative path.
+                if let Some(span) = flat_span
+                    && x >= 0
+                    && self.edge(z) > tmin.z
+                    && self.edge(z + 1) < tmax.z
+                    && self.edge(x) > minx
+                    && self.edge(x + 1) < maxx
+                {
+                    self.add_span(x, z, span, climb);
+                    continue;
+                }
+                divide_poly::<0>(&b.rowrest, &mut b.cell, &mut b.tmp, self.edge(x + 1));
                 std::mem::swap(&mut b.rowrest, &mut b.tmp);
                 if b.cell.len() < 3 || x < 0 {
                     continue;
                 }
-                let mut smin = b.cell[0].y;
+                let mut smin = v[0].y;
                 let mut smax = smin;
-                for p in &b.cell {
-                    smin = smin.min(p.y);
-                    smax = smax.max(p.y);
+                if !flat {
+                    smin = b.cell[0].y;
+                    smax = smin;
+                    for p in &b.cell {
+                        smin = smin.min(p.y);
+                        smax = smax.max(p.y);
+                    }
                 }
                 smin -= bmin.y;
                 smax -= bmin.y;
@@ -158,7 +325,6 @@ impl Heightfield {
                     smin: ismin as u16,
                     smax: ismax as u16,
                     area,
-                    solid_above: down,
                 };
                 self.add_span(x, z, s, climb);
             }
@@ -182,13 +348,6 @@ impl Heightfield {
                 i += 1;
                 continue;
             }
-            // The flag belongs to whichever part reaches the top; on a tie
-            // either one sets it, so the result doesn't depend on order.
-            s.solid_above = match s.smax.cmp(&cur.smax) {
-                std::cmp::Ordering::Greater => s.solid_above,
-                std::cmp::Ordering::Less => cur.solid_above,
-                std::cmp::Ordering::Equal => s.solid_above || cur.solid_above,
-            };
             s.smin = s.smin.min(cur.smin);
             s.smax = s.smax.max(cur.smax);
             if (i32::from(s.smax) - i32::from(cur.smax)).abs() <= merge {
@@ -290,7 +449,13 @@ struct Buffers {
 
 /// Splits convex polygon `inp` at `axis = x`: `out1` gets the part below,
 /// `out2` the part above.
-fn divide_poly(inp: &[Vec3], out1: &mut Vec<Vec3>, out2: &mut Vec<Vec3>, x: f32, axis: usize) {
+#[inline(always)]
+fn divide_poly<const AXIS: usize>(
+    inp: &[Vec3],
+    out1: &mut Vec<Vec3>,
+    out2: &mut Vec<Vec3>,
+    x: f32,
+) {
     out1.clear();
     out2.clear();
     let n = inp.len();
@@ -299,8 +464,8 @@ fn divide_poly(inp: &[Vec3], out1: &mut Vec<Vec3>, out2: &mut Vec<Vec3>, x: f32,
     }
     let mut j = n - 1;
     for i in 0..n {
-        let da = x - inp[j][axis];
-        let db = x - inp[i][axis];
+        let da = x - inp[j][AXIS];
+        let db = x - inp[i][AXIS];
         if (da >= 0.0) != (db >= 0.0) {
             let s = da / (da - db);
             let p = inp[j] + (inp[i] - inp[j]) * s;
@@ -320,5 +485,177 @@ fn divide_poly(inp: &[Vec3], out1: &mut Vec<Vec3>, out2: &mut Vec<Vec3>, x: f32,
             out2.push(inp[i]);
         }
         j = i;
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::{Geometry, TileCoord, testlevel};
+    use oxel_core::glam::DVec3;
+
+    #[test]
+    fn horizontal_interior_matches_polygon_clipping() {
+        let cfg = Config::default();
+        for y in [-256.0, -0.13, 0.0, 0.15, 1.0, 256.0] {
+            for offset in [-3.0, -0.01, 0.0, 0.1, 63.9] {
+                let mut fast = Heightfield::new(&cfg);
+                let mut reference = Heightfield::new(&cfg);
+                for points in [
+                    [(0.0, 0.0), (64.0, 64.0), (64.0, 0.0)],
+                    [(0.0, 0.0), (0.001, 64.0), (0.002, 0.0)],
+                    [(0.0, 0.0), (13.123, 45.678), (63.99, 0.01)],
+                    [(2.0, 2.0), (3.0, 3.0), (4.0, 4.0)],
+                ] {
+                    let v = points.map(|(x, z)| Vec3::new(x + offset, y, z + offset));
+                    fast.rasterize_tri_impl::<true>(
+                        v,
+                        1,
+                        cfg.climb_cells(),
+                        &mut Buffers::default(),
+                    );
+                    reference.rasterize_tri_impl::<false>(
+                        v,
+                        1,
+                        cfg.climb_cells(),
+                        &mut Buffers::default(),
+                    );
+                }
+                let spans = |hf: &Heightfield| {
+                    hf.columns
+                        .iter()
+                        .map(|c| {
+                            c.iter()
+                                .map(|s| (s.smin, s.smax, s.area))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(spans(&fast), spans(&reference), "y={y} offset={offset}");
+            }
+        }
+    }
+
+    #[test]
+    fn shallow_crossings_use_normal_sign() {
+        for reverse in [false, true] {
+            let mut hf = Heightfield::new(&Config::default());
+            // Keep the queried gap above this deliberately very tall face.
+            hf.ch = 10000.0;
+            let mut v = [
+                Vec3::ZERO,
+                Vec3::new(0.0, 4000.0, 4.0),
+                Vec3::new(4.0, 4000.0, 0.0),
+            ];
+            if reverse {
+                v.swap(1, 2);
+            }
+            for col in &mut hf.columns {
+                col.extend([
+                    Span {
+                        smin: 0,
+                        smax: 1,
+                        area: 0,
+                    },
+                    Span {
+                        smin: 3,
+                        smax: 4,
+                        area: 0,
+                    },
+                ]);
+            }
+            hf.cross_triangle(v);
+            let normal = (v[1] - v[0]).cross(v[2] - v[0]);
+            assert!(!hf.crossings.is_empty());
+            for crossing in &hf.crossings {
+                assert_eq!(crossing.2, if normal.y < 0.0 { 1 } else { -1 });
+            }
+        }
+    }
+
+    pub(crate) fn roofs(extra: bool) -> Geometry {
+        let mut g = Geometry::new();
+        testlevel::add_box(
+            &mut g,
+            DVec3::new(2.0, 0.01, 2.0),
+            DVec3::new(22.0, 0.03, 22.0),
+        );
+        for slope in [-0.4, 0.4].into_iter().chain(extra.then_some(0.0)) {
+            let start = g.verts.len();
+            testlevel::add_box(
+                &mut g,
+                DVec3::new(2.0, 8.0, 2.0),
+                DVec3::new(22.0, 8.4, 22.0),
+            );
+            for v in &mut g.verts[start..] {
+                v.y += slope * (v.x - 12.0);
+            }
+        }
+        g
+    }
+
+    #[test]
+    fn overlapping_sloped_roofs_keep_thin_floor_walkable() {
+        let cfg = Config::default();
+        for extra in [false, true] {
+            let g = roofs(extra);
+            let mut hf = Heightfield::new(&cfg);
+            hf.rasterize(&g.tile_input(TileCoord::new(0, 0), &cfg), &cfg);
+            hf.filter(&cfg);
+            for z in 30..90 {
+                for x in 50..70 {
+                    let i = (x + hf.border + (z + hf.border) * hf.width) as usize;
+                    assert!(
+                        hf.columns[i]
+                            .iter()
+                            .any(|s| s.area != 0
+                                && (hf.bmin.y + f32::from(s.smax) * hf.ch).abs() < 0.2),
+                        "floor missing at {x},{z}, extra={extra}: {:?}",
+                        hf.columns[i]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn roof_overlap_quantization_and_input_order() {
+        let cfg = Config::default();
+        for thickness in [0.02, 0.1, 0.4, 1.0] {
+            for height in [0.0, 0.03, 0.08] {
+                for order in 0..3 {
+                    let mut g = roofs(true);
+                    // The first box is the floor (twelve triangles).
+                    for v in &mut g.verts[..36] {
+                        v.y = if v.y < 0.03 {
+                            height - thickness
+                        } else {
+                            height
+                        };
+                    }
+                    if order == 1 {
+                        g.tris.reverse();
+                    }
+                    if order == 2 {
+                        g.tris.rotate_left(17);
+                    }
+                    let mut hf = Heightfield::new(&cfg);
+                    hf.rasterize(&g.tile_input(TileCoord::new(0, 0), &cfg), &cfg);
+                    hf.filter(&cfg);
+                    let x = 60 + hf.border;
+                    let z = 60 + hf.border;
+                    let col = &hf.columns[(x + z * hf.width) as usize];
+                    let walk = col.iter().any(|s| {
+                        s.area != 0
+                            && (f64::from(hf.bmin.y + f32::from(s.smax) * hf.ch) - height).abs()
+                                < 0.2
+                    });
+                    assert!(
+                        walk,
+                        "thickness={thickness} height={height} order={order}: {col:?}"
+                    );
+                }
+            }
+        }
     }
 }

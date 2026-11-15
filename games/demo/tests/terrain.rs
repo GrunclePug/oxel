@@ -389,8 +389,9 @@ fn walk_report() {
             .write_png(&out.join(format!("{}.png", shot.name)))
             .expect("write");
     }
-    // Valley/ridge are WP-0071 acceptance paths. The unchanged street
-    // fixture is reported here and independently by terrain-street for WP-0089.
+    // Valley/ridge are the acceptance paths. The unchanged street fixture is
+    // reported here and independently by terrain-street for the street
+    // stability follow-up.
     let street = island()
         .sites
         .iter()

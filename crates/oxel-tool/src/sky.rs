@@ -163,11 +163,10 @@ pub fn yard(demo: &Path, scene: &str) -> anyhow::Result<(AssetSet, Snapshot, Sce
         scale: 1.0,
         flags: InstanceFlags::CASTS_SHADOW,
         fade: 0,
-        skinned: Some(Skinned {
-            body: BodyId(body),
-            anim: AnimState::new(Clip::new(AnimId(idle), Tick(0))),
-            garments: None,
-        }),
+        skinned: Some(Skinned::new(
+            BodyId(body),
+            AnimState::new(Clip::new(AnimId(idle), Tick(0))),
+        )),
     });
     let lights = (0u64..)
         .zip(&data.lights)

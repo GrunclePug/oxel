@@ -1,0 +1,13 @@
+[
+    Add("token", 3),
+    Craft("staff_token"), // missing input
+    Craft("token_boots"), // outputs do not fit after removing two of three tokens
+    Start("token_boots"),
+    Tick(4), // completion is blocked; exact inputs remain pending
+    Refund,
+    Remove("token", 1),
+    Start("token_boots"),
+    Tick(2),
+    Tick(2), // completes at the hearth
+    Craft("boots_token"),
+]

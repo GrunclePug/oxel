@@ -1,4 +1,4 @@
-// The woman's boots: MakeHuman's shoes03 (CC0, body/SOURCES.txt). Exported
+// The woman's boots: MakeHuman's shoes03 (CC0, body/SOURCES-woman.txt). Exported
 // by bodies/woman.py (make bodies).
 Material(
     base: "woman_boots.base.png",

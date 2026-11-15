@@ -20,7 +20,7 @@ enum Command {
     Crawl(crawl_cmd::CrawlArgs),
     /// Render an asset to a PNG contact sheet.
     Preview(preview::PreviewArgs),
-    /// Write a skinned body's idle, walk, run and sprint cycles.
+    /// Write humanoid gait cycles or quadruped idle, walk, run and lunge clips.
     Anims(anims::AnimsArgs),
     /// Compare two images with the golden-test tolerance.
     Diff(diff::DiffArgs),

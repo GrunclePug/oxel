@@ -35,7 +35,7 @@ const LIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DIST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const NEAR: f64 = 0.05;
+pub(crate) const NEAR: f64 = 0.05;
 /// The viewmodel's near plane: a held lamp and the hands come close to the eye.
 const VIEWMODEL_NEAR: f64 = 0.02;
 /// The viewmodel's default vertical field of view, in degrees.
@@ -655,6 +655,7 @@ pub struct Renderer {
     vertex_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
     models: Vec<GpuModel>,
+    bobber_model: usize,
     skin_pipeline: wgpu::RenderPipeline,
     skin_layout: wgpu::BindGroupLayout,
     skin_group: wgpu::BindGroup,
@@ -1257,6 +1258,7 @@ impl Renderer {
             vertex_buf,
             index_buf,
             models: gpu_models,
+            bobber_model: assets.models.len(),
             skin_pipeline,
             skin_layout,
             skin_group,
@@ -1487,6 +1489,15 @@ impl Renderer {
         self.snapshot_water = curr.water.clone();
         let start = now();
         let mut frame = Frame::interpolate(prev, curr, alpha);
+        crate::bobber::append(
+            &prev.bobbers,
+            &curr.bobbers,
+            alpha,
+            frame.camera,
+            self.config.height,
+            self.bobber_model,
+            &mut frame.instances,
+        );
         self.dress_bodies(gpu, &frame);
         let interpolated = now();
         let screen = (self.config.width, self.config.height);
@@ -1555,8 +1566,8 @@ impl Renderer {
                 shadow_slot = index as f32;
                 let mut sig = Signature::default();
                 sig.add(light.key.0);
-                // Not the radius: stored distances don't depend on it, and a
-                // flickering radius mustn't redraw shadows every tick.
+                // Stored distances don't depend on radius. Radius changes
+                // redraw faces only when their retained caster ranges change.
                 for c in pos.to_array() {
                     sig.add(c.to_bits());
                 }
@@ -1802,7 +1813,14 @@ impl Renderer {
                             PoseCache { band, ..c }
                         }
                         _ => {
-                            let joints = match pose(body, &self.anims, &skinned.anim, tick, hold) {
+                            let joints = match pose(
+                                body,
+                                &self.anims,
+                                &skinned.anim,
+                                tick,
+                                hold,
+                                skinned.ground.as_ref(),
+                            ) {
                                 Ok(j) => j,
                                 Err(e) => {
                                     log::warn!("instance {:?}: {e}", inst.key);
@@ -2069,7 +2087,14 @@ impl Renderer {
                     continue;
                 };
                 let hold = Hold::of(inst.flags);
-                let joints = match pose(body, &self.anims, &skinned.anim, frame.sample_tick, hold) {
+                let joints = match pose(
+                    body,
+                    &self.anims,
+                    &skinned.anim,
+                    frame.sample_tick,
+                    hold,
+                    None,
+                ) {
                     Ok(j) => j,
                     Err(e) => {
                         log::warn!("viewmodel {:?}: {e}", inst.key);
@@ -3087,8 +3112,10 @@ fn pose(
     state: &AnimState,
     tick: f64,
     hold: Hold,
+    ground: Option<&oxel_core::anim_state::GroundPose>,
 ) -> Result<Vec<Joint>, AnimError> {
     let mut local = oxel_anim::sample_state(&body.rig, anims, state, tick)?;
+    oxel_anim::apply_ground(&body.rig, &mut local, ground)?;
     let table: &[(usize, BonePose)] = match hold {
         Hold::None => &[],
         Hold::Arm => &body.hold,
@@ -3156,7 +3183,7 @@ impl HeldPoser {
             .iter()
             .position(|b| b == bone)
             .ok_or_else(|| RenderError::Format(format!("the body has no bone {bone:?}")))?;
-        let joints = pose(body, &self.anims, state, tick, Hold::of(flags))
+        let joints = pose(body, &self.anims, state, tick, Hold::of(flags), None)
             .map_err(|e| RenderError::Format(e.to_string()))?;
         let (joint, bind) = joints
             .get(i)
@@ -3768,7 +3795,8 @@ fn pack(assets: &AssetSet) -> Result<Packed, RenderError> {
         indices.extend_from_slice(&ordered);
         Ok::<_, RenderError>(gpu)
     };
-    for model in &assets.models {
+    let bobbers = crate::bobber::assets();
+    for model in assets.models.iter().chain(&bobbers.models) {
         let mut lods = Vec::new();
         for lod in &model.lods {
             let mesh = match &lod.mesh {

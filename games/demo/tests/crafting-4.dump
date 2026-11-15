@@ -1,0 +1,16 @@
+Dump(
+    tick: 8,
+    seed: 100,
+    rng: (seed: 100, stream: 0, state: 15588460102401338562, inc: 1),
+    resources: {
+        "crafting": (events: []),
+        "station": "hearth",
+        "errors": ["no room"],
+    },
+    entities: [
+        (key: 1, components: {
+            "Inventory": (slots: [Some((item: (5), count: 1, data: None))], fixed: true, max_weight: None),
+            "Crafting": Refund([(item: (5), count: 2, data: None)]),
+        }),
+    ],
+)

@@ -259,7 +259,16 @@ pub fn step(
         let destination = schedule
             .at(hour)
             .and_then(|slot| target(sim, &schedule.slots[slot].activity));
-        if oxel_nav::npc::step(
+        let keyed: Vec<_> = self::doors(sim)
+            .into_iter()
+            .enumerate()
+            .map(|(link, (key, door))| oxel_nav::npc::KeyedDoor { key, link, door })
+            .collect();
+        let doors: Vec<_> = keyed.iter().map(|d| d.door).collect();
+        for d in &keyed {
+            nav.sync_door(d.link, &d.door);
+        }
+        let (footstep, action) = oxel_nav::npc::step_with_doors(
             &mut npc,
             &mut resident.walker,
             &mut resident.anim,
@@ -275,9 +284,15 @@ pub fn step(
                 doors: &doors,
             },
             &oxel_nav::npc::Tuning::default(),
+            &keyed,
             |_| destination,
             crate::gait_anim,
-        ) {
+        );
+        if let Some(key) = action {
+            let entity = sim.entity(key).expect("door snapshot names a live door");
+            sim.world.get::<&mut oxel_core::Door>(entity)?.toggle();
+        }
+        if footstep {
             sounds.push(SoundEvent::at(
                 crate::sound::STEP,
                 resident.walker.body.feet,
@@ -299,11 +314,7 @@ pub fn extract(sim: &Sim, out: &mut Snapshot) {
             scale: 1.0,
             flags: oxel_core::InstanceFlags::CASTS_SHADOW,
             fade: 0,
-            skinned: Some(oxel_core::Skinned {
-                body: crate::assets::body::WOMAN,
-                anim: r.anim,
-                garments: None,
-            }),
+            skinned: Some(oxel_core::Skinned::new(crate::assets::body::WOMAN, r.anim)),
         });
     }
 }
@@ -313,6 +324,96 @@ mod tests {
     use super::*;
     use oxel_core::{Action, InputFrame, NpcState, SimRunner, Tick};
     use oxel_nav::Filter;
+
+    #[test]
+    fn permitted_cottage_resident_opens_enters_closes_and_replays() {
+        let mut r = village();
+        let door_key = doors(&r.sim)[0].0;
+        let key = r
+            .sim
+            .keys()
+            .find(|k| {
+                r.sim
+                    .entity(*k)
+                    .is_some_and(|e| r.sim.world.satisfies::<&Npc>(e))
+            })
+            .unwrap();
+        let e = r.sim.entity(key).unwrap();
+        let routine: Schedule = ron::from_str(include_str!("../data/npc-door.ron")).unwrap();
+        r.sim.world.insert_one(e, routine).unwrap();
+        r.sim.world.get::<&mut Resident>(e).unwrap().walker =
+            Walker::new(crate::BODY, DVec3::new(2078.0, 0.0, 30.0), 0.0, 0.0, 100.0);
+        let mut npc = Npc::default();
+        npc.door_keys.insert(door_key);
+        npc.close_doors = true;
+        *r.sim.world.get::<&mut Npc>(e).unwrap() = npc;
+        let mut loaded = None;
+        let mut phases = [false; 3];
+        for _ in 0..900 {
+            r.step(&InputFrame::default()).unwrap();
+            if let Some(other) = &mut loaded {
+                let other: &mut SimRunner<crate::Demo> = other;
+                other.step(&InputFrame::default()).unwrap();
+                assert_eq!(r.dump().unwrap(), other.dump().unwrap());
+            }
+            let state = r.sim.world.get::<&Npc>(e).unwrap().clone();
+            let door = doors(&r.sim)[0].1;
+            let phase = if door.state == oxel_core::DoorState::Closing {
+                Some(2)
+            } else if door.state == oxel_core::DoorState::Opening {
+                Some(1)
+            } else if state
+                .door_progress
+                .as_ref()
+                .is_some_and(|p| !p.crossing && !p.opened)
+            {
+                Some(0)
+            } else {
+                None
+            };
+            if let Some(i) = phase
+                && !phases[i]
+            {
+                if i == 1 {
+                    let feet = r.sim.world.get::<&Resident>(e).unwrap().walker.body.feet;
+                    assert_eq!(
+                        feet.to_array(),
+                        [2077.999999999999, 0.0036999999500134384, 27.973333333317505]
+                    );
+                    #[cfg(feature = "client")]
+                    {
+                        use oxel_render::{
+                            AdapterChoice, Gpu, RenderConfig, Renderer, Tolerance, check_golden,
+                        };
+                        let mut snapshot = r.curr().clone();
+                        snapshot.viewmodel.clear();
+                        snapshot.camera = crate::walk::look_at(
+                            DVec3::new(2083.0, 3.5, 32.0),
+                            DVec3::new(2078.0, 1.0, 26.0),
+                        );
+                        let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+                        let mut renderer =
+                            Renderer::new(&gpu, RenderConfig::default(), &crate::ASSETS).unwrap();
+                        renderer.render(&gpu, &snapshot, &snapshot, 1.0);
+                        let image = renderer.capture(&gpu).unwrap();
+                        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("tests/golden/npc-door.png");
+                        check_golden(&golden, &image, Tolerance::default()).unwrap();
+                    }
+                }
+                phases[i] = true;
+                loaded = Some(SimRunner::<crate::Demo>::load(&r.save().unwrap()).unwrap());
+                assert_eq!(r.dump().unwrap(), loaded.as_ref().unwrap().dump().unwrap());
+            }
+        }
+        assert_eq!(phases, [true; 3]);
+        assert_eq!(doors(&r.sim)[0].1.state, oxel_core::DoorState::Closed);
+        let feet = r.sim.world.get::<&Resident>(e).unwrap().walker.body.feet;
+        assert!(
+            feet.distance(DVec3::new(2078.0, 0.05, 22.0)) < 0.2,
+            "{feet:?}"
+        );
+    }
     fn village() -> SimRunner<crate::Demo> {
         let mut r = SimRunner::<crate::Demo>::new(17).expect("demo");
         let visit = 1 << crate::Act::Visit.index();

@@ -1,0 +1,16 @@
+Dump(
+    tick: 12,
+    seed: 100,
+    rng: (seed: 100, stream: 0, state: 15588460102401338562, inc: 1),
+    resources: {
+        "crafting": (events: [(crafter: (1), recipe: (2), outputs: [((3), 1)])]),
+        "station": "hearth",
+        "errors": [],
+    },
+    entities: [
+        (key: 1, components: {
+            "Inventory": (slots: [Some((item: (3), count: 1, data: None))], fixed: true, max_weight: None),
+            "Crafting": Idle,
+        }),
+    ],
+)
