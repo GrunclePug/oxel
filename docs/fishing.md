@@ -41,4 +41,9 @@ The second command checks the script dump and software-rendered bobber golden
 at `games/demo/tests/golden/fishing-bobber.png`.
 The demo SaveLoad command uses the engine save writer and restorer, and dump
 headers carry the scenario tick. A 25-frame turn with the line out measured
-0.4617% crawl and 0.0841% shimmer on lavapipe (SPEC 8.6 limits: 1.6% and 0.16%).
+0.4641% crawl and 0.0858% shimmer on lavapipe; its projected line region
+(endpoint bounds plus four pixels) measured 0.6376% and 0.0931%, respectively
+(SPEC 8.6 limits: 1.6% and 0.16%). Isolated first- and third-person goldens
+measure line width independently of the background and check continuity.
+Each segment is sized from its own camera depth. A new cast at its origin
+resets interpolation, including cancellation and recasting in the same tick.

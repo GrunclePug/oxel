@@ -28,7 +28,9 @@ pub(crate) fn append(
 ) {
     for current in bobbers {
         let mut b = *current;
-        if let Some(old) = previous.iter().find(|old| old.who == b.who) {
+        if let Some(old) = previous.iter().find(|old| old.who == b.who)
+            && !(b.phase == Phase::Casting && b.pos == b.from)
+        {
             let t = alpha.clamp(0.0, 1.0);
             b.from = old.from.lerp(b.from, t);
             b.pos = old.pos.lerp(b.pos, t);
@@ -61,19 +63,32 @@ pub(crate) fn append(
         let length = delta.length();
         if length > 0.0 {
             // Overlapping pixel-sized cubes keep the entire segment covered.
-            let pixel = (2.0
-                * oxel_core::libm::tan(camera.vfov * 0.5)
-                * camera.pos.distance(b.from).max(camera.pos.distance(centre))
-                / f64::from(height))
-            .max(0.001);
-            let count = (length / (pixel * 0.5)).ceil().clamp(1.0, 16384.0) as u32;
-            for i in 0..=count {
+            let forward = camera.rotation() * -DVec3::Z;
+            let pixel_at = |pos: DVec3| {
+                (2.0 * oxel_core::libm::tan(camera.vfov * 0.5)
+                    * (pos - camera.pos).dot(forward).max(0.01)
+                    / f64::from(height))
+                .max(0.00001)
+            };
+            let mut distance = 0.0;
+            loop {
+                let pos = b.from.lerp(centre, distance / length);
+                let pixel = pixel_at(pos);
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "camera-relative pixel scale is bounded by visible scene depth"
+                )]
+                let scale = pixel as f32;
                 instances.push(instance(
                     2,
-                    b.from.lerp(centre, f64::from(i) / f64::from(count)),
+                    pos,
                     DQuat::from_rotation_arc(DVec3::Y, delta / length),
-                    pixel as f32,
+                    scale,
                 ));
+                if distance == length {
+                    break;
+                }
+                distance = (distance + pixel * 0.5).min(length);
             }
         }
     }
@@ -103,5 +118,31 @@ mod tests {
         instances.clear();
         append(&[old], &[], 0.5, camera, 216, 0, &mut instances);
         assert!(instances.is_empty());
+    }
+
+    #[test]
+    fn new_cast_does_not_blend_with_cancelled_cast() {
+        let old = Bobber {
+            who: oxel_core::EntityKey(1),
+            from: DVec3::ZERO,
+            pos: -DVec3::Z * 5.0,
+            phase: Phase::Waiting,
+        };
+        let new = Bobber {
+            pos: old.from,
+            phase: Phase::Casting,
+            ..old
+        };
+        let mut instances = vec![];
+        append(
+            &[old],
+            &[new],
+            0.5,
+            oxel_core::CameraState::default(),
+            216,
+            0,
+            &mut instances,
+        );
+        assert_eq!(instances[0].pos, new.pos + DVec3::Y * 0.07);
     }
 }

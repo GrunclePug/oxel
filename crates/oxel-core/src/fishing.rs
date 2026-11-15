@@ -127,17 +127,7 @@ impl FishingLine {
         table: CatchTable,
         seed: u64,
     ) -> Option<Self> {
-        if !origin.is_finite()
-            || !timing.range.is_finite()
-            || timing.range <= 0.0
-            || !timing.movement.is_finite()
-            || timing.movement < 0.0
-            || timing.casting == 0
-            || timing.bite_min == 0
-            || timing.bite_max < timing.bite_min
-            || timing.window == 0
-            || timing.reeling == 0
-        {
+        if !origin.is_finite() || timing.validate().is_err() {
             return None;
         }
         let (index, landing) = water.cast_surface(above)?;
@@ -183,11 +173,16 @@ impl FishingLine {
         let pos = match self.phase {
             Phase::Casting => self.origin.lerp(
                 self.landing,
-                self.elapsed as f64 / f64::from(self.timing.casting),
+                f64::from(
+                    u32::try_from(self.elapsed).expect("casting elapsed fits its u32 duration"),
+                ) / f64::from(self.timing.casting),
             ),
             Phase::Reeling => self.landing.lerp(
                 self.origin,
-                1.0 - (self.reel_end - self.elapsed) as f64 / f64::from(self.timing.reeling),
+                1.0 - f64::from(
+                    u32::try_from(self.reel_end - self.elapsed)
+                        .expect("remaining reeling fits its u32 duration"),
+                ) / f64::from(self.timing.reeling),
             ),
             _ => self.landing,
         };
