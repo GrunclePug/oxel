@@ -118,7 +118,9 @@ per texel, without needing a normal/weight error or GPU timing trial.
 | Haven street | 27145 | 2–9 (0.03125–4 m) | 0.076389313 | 0.013713837 | 1009 / 27145 (3.7171%) |
 
 All three have zero excluded patch/quadrant crossings. The sample excludes
-side-dominant projections, skirts, water and non-terrain occluders; it is a
+side-dominant projections, skirts, water and non-terrain occluders, and
+skips (does not clip) triangles within 0.05 m in front of the camera, so the
+finest-level texels right at the feet are not sampled; it is a
 geometry accuracy screen, not a replacement for the full crawl/shimmer
 metric. CPU f64 rasterization and interpolation do not reproduce GPU
 subpixel coverage or f32 rounding exactly. Errors of 0.076–0.965 m are
@@ -179,7 +181,7 @@ timing gain; no broader impossibility or performance claim follows.
 Final validation: `make test` passed all workspace targets and documentation
 tests; the strengthened same-facing side fixture passed a subsequent
 targeted check. `make build CARGO_BUILD_JOBS=8` passed with the restored
-production renderer. WPO's lint/format/ownership verification passed;
+production renderer. `make lint` and the format check passed;
 the initial profiling-clock lint was corrected with an explicit profiling
 exception. No changed goldens or simulation dumps remain.
 

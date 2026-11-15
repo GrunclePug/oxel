@@ -244,7 +244,6 @@ The first structural compile failed for a missing `sea_level` method;
 fixed, then the bake fixture, illustrative arithmetic and construction
 screen passed twice. Round 2 real-island accuracy screen passed (1 test);
 the final street sample uses its actual -10..37.6 degree turn range.
-The initial compile lacked the required sea_level method; added it.
 Round-2 verification first rejected std hypot/log2; switched to libm,
 then lint/format/scoped Clippy passed. The final gate is repeated below
 after the shorter street range correction. Existing full workspace tests,
