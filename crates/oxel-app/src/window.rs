@@ -766,6 +766,10 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
                             event.state == ElementState::Pressed,
                             event.repeat,
                             is_synthetic,
+                            self.boot.session().is_some_and(|session| {
+                                let runner = session.runner();
+                                runner.game.wants_escape(&runner.sim)
+                            }),
                         )
                     }
                 }

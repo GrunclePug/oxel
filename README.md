@@ -89,7 +89,7 @@ oxel-demo play --record session.input.ron
 | `F5` | Quick-save to `$XDG_DATA_HOME/oxel-demo/saves/quicksave.ron` |
 | `F9` | Quick-load that save into the running game |
 | `F6` | Open or close the save menu: load, delete or save (autosaves every 5 minutes of play) |
-| `Escape` | Release the pointer; press again to quit |
+| `Escape` | Close dialogue; otherwise release the pointer, then press again to quit |
 | Click | Capture the pointer again |
 
 Watch the recording, or replay it headless to the same state:
@@ -278,7 +278,7 @@ cargo test --release -p oxel-nav -- --ignored --nocapture evidence
 
 ## Quests and dialogue
 
-`J` opens the sample guide conversation; pressing it again selects the third available response (Leave at the greeting), closing it without starting the quest. `K` accepts a welcome token, which goes into her pack and completes the sample quest; `L` refuses it and fails the quest. Dialogue and journal text appear at the bottom of the screen. RON assets live in `games/demo/assets/quest` and `dialogue`, with NPC keys declared in `story-catalog.ron`; the story's item names come from the demo's item table (`games/demo/src/item_names.rs`), so naming an item the table lacks fails the build, and so does an unreachable node or a cycle without an exit, at that node's line and column. A given item waits in the quest manager until the pack has room. Story state, including the current dialogue node, is saved and dumped after the first conversation. Recorded inputs use `Talk`, `ChooseFirst` and `ChooseSecond`.
+`J` opens the sample guide conversation; pressing it again selects the third available response (Leave at the greeting), closing it without starting the quest. `K` accepts a welcome token, which goes into her pack and completes the sample quest; `L` refuses it and fails the quest. Dialogue and journal text appear at the bottom of the screen. RON assets live in `games/demo/assets/quest` and `dialogue`, with NPC keys declared in `story-catalog.ron`; the story's item names come from the demo's item table (`games/demo/src/item_names.rs`), so naming an item the table lacks fails the build, and so does an unreachable node or a cycle without an exit, at that node's line and column. A given item waits in the quest manager until the pack has room. Story state, including the current dialogue node, is saved and dumped after the first conversation. Escape closes the conversation without selecting a response. Recorded inputs use `Talk`, `ChooseFirst`, `ChooseSecond` and `CloseDialogue`.
 
 ## Development
 

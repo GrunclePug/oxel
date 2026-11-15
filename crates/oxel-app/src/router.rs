@@ -41,6 +41,7 @@ pub(crate) struct Router {
     grabbed: bool,
     wanted: bool,
     ui_focused: bool,
+    escape_down: bool,
 }
 
 impl Router {
@@ -51,6 +52,7 @@ impl Router {
             grabbed: false,
             wanted: live,
             ui_focused: false,
+            escape_down: false,
         }
     }
 
@@ -93,6 +95,9 @@ impl Router {
     /// Reports whether a grab or release left the pointer captured.
     pub(crate) fn grabbed(&mut self, on: bool) {
         self.grabbed = on;
+        if !on {
+            self.escape_down = false;
+        }
     }
 
     /// A key event. `synthetic` presses are the ones X11 invents for keys
@@ -103,6 +108,7 @@ impl Router {
         down: bool,
         repeat: bool,
         synthetic: bool,
+        wants_escape: bool,
     ) -> Route {
         if repeat {
             return Route::Ignore;
@@ -114,6 +120,14 @@ impl Router {
             return Route::Ui(UiEvent::Key(code, down));
         }
         if code == RELEASE_KEY {
+            if !down && self.escape_down {
+                self.escape_down = false;
+                return Route::Game(Input::Key(code), false);
+            }
+            if down && !synthetic && self.grabbed && (wants_escape || self.escape_down) {
+                self.escape_down = true;
+                return Route::Game(Input::Key(code), true);
+            }
             if !down || synthetic {
                 return Route::Ignore;
             }
@@ -178,22 +192,52 @@ mod tests {
     }
 
     #[test]
+    fn claimed_escape_keeps_pointer_and_releases_after_claim_clears() {
+        let mut r = Router::new(true);
+        r.grabbed(true);
+        assert_eq!(r.key(RELEASE_KEY, true, true, false, true), Route::Ignore);
+        assert_eq!(r.key(RELEASE_KEY, true, false, true, true), Route::Ignore);
+        assert_eq!(
+            r.key(RELEASE_KEY, true, false, false, true),
+            Route::Game(Input::Key(RELEASE_KEY), true)
+        );
+        assert!(r.is_grabbed());
+        assert_eq!(
+            r.key(RELEASE_KEY, false, false, false, false),
+            Route::Game(Input::Key(RELEASE_KEY), false)
+        );
+        let route = r.set_ui_focus(true);
+        apply(&mut r, route);
+        assert_eq!(
+            r.key(RELEASE_KEY, true, false, false, true),
+            Route::Ui(UiEvent::Key(RELEASE_KEY, true))
+        );
+        let route = r.set_ui_focus(false);
+        apply(&mut r, route);
+        assert!(r.is_grabbed());
+        assert_eq!(
+            r.key(RELEASE_KEY, true, false, false, false),
+            Route::Release
+        );
+    }
+
+    #[test]
     fn escape_releases_then_quits_and_a_click_recaptures() {
         let mut r = Router::new(true);
         apply(&mut r, Route::Grab);
         assert_eq!(
-            r.key(W, true, false, false),
+            r.key(W, true, false, false, false),
             Route::Game(Input::Key(W), true)
         );
-        let route = r.key(RELEASE_KEY, true, false, false);
+        let route = r.key(RELEASE_KEY, true, false, false, false);
         assert_eq!(apply(&mut r, route), Route::Release);
         assert_eq!(
-            r.key(W, true, false, false),
+            r.key(W, true, false, false, false),
             Route::Ignore,
             "no presses while released"
         );
         assert_eq!(
-            r.key(W, false, false, false),
+            r.key(W, false, false, false, false),
             Route::Game(Input::Key(W), false)
         );
         let click = r.button(MouseButton::Left, true);
@@ -202,9 +246,9 @@ mod tests {
             r.button(MouseButton::Left, false),
             Route::Game(Input::Mouse(MouseButton::Left), false)
         );
-        let route = r.key(RELEASE_KEY, true, false, false);
+        let route = r.key(RELEASE_KEY, true, false, false, false);
         assert_eq!(apply(&mut r, route), Route::Release);
-        assert_eq!(r.key(RELEASE_KEY, true, false, false), Route::Quit);
+        assert_eq!(r.key(RELEASE_KEY, true, false, false, false), Route::Quit);
     }
 
     #[test]
@@ -222,7 +266,7 @@ mod tests {
 
         // Inputs are routed to UI, not to Game
         assert_eq!(
-            r.key(W, true, false, false),
+            r.key(W, true, false, false, false),
             Route::Ui(UiEvent::Key(W, true))
         );
         assert_eq!(
@@ -232,7 +276,7 @@ mod tests {
 
         // Escape when UI is focused goes to UI
         assert_eq!(
-            r.key(RELEASE_KEY, true, false, false),
+            r.key(RELEASE_KEY, true, false, false, false),
             Route::Ui(UiEvent::Key(RELEASE_KEY, true))
         );
 
@@ -244,7 +288,7 @@ mod tests {
 
         // Game input resumes
         assert_eq!(
-            r.key(W, true, false, false),
+            r.key(W, true, false, false, false),
             Route::Game(Input::Key(W), true)
         );
     }
@@ -254,16 +298,19 @@ mod tests {
         let mut r = Router::new(true);
         r.grabbed(false); // The grab at start-up failed.
         assert!(r.wants_grab() && !r.is_grabbed());
-        assert_eq!(r.key(W, true, false, false), Route::Ignore);
+        assert_eq!(r.key(W, true, false, false, false), Route::Ignore);
         assert_eq!(r.focus(true), Route::Grab);
         r.grabbed(true);
         assert_eq!(r.focus(true), Route::Ignore);
         // Escape before any grab worked releases the wish; the next one quits.
         let mut r = Router::new(true);
-        assert_eq!(r.key(RELEASE_KEY, true, false, false), Route::Release);
+        assert_eq!(
+            r.key(RELEASE_KEY, true, false, false, false),
+            Route::Release
+        );
         assert!(!r.wants_grab());
         assert_eq!(r.focus(true), Route::Ignore);
-        assert_eq!(r.key(RELEASE_KEY, true, false, false), Route::Quit);
+        assert_eq!(r.key(RELEASE_KEY, true, false, false, false), Route::Quit);
     }
 
     #[test]
@@ -279,11 +326,11 @@ mod tests {
     fn repeats_and_synthetic_presses_are_dropped() {
         let mut r = Router::new(true);
         apply(&mut r, Route::Grab);
-        assert_eq!(r.key(W, true, true, false), Route::Ignore);
-        assert_eq!(r.key(W, true, false, true), Route::Ignore);
-        assert_eq!(r.key(RELEASE_KEY, true, false, true), Route::Ignore);
+        assert_eq!(r.key(W, true, true, false, false), Route::Ignore);
+        assert_eq!(r.key(W, true, false, true, false), Route::Ignore);
+        assert_eq!(r.key(RELEASE_KEY, true, false, true, false), Route::Ignore);
         assert_eq!(
-            r.key(W, false, false, true),
+            r.key(W, false, false, true, false),
             Route::Game(Input::Key(W), false)
         );
     }
@@ -294,6 +341,6 @@ mod tests {
         assert!(!r.wants_grab());
         assert_eq!(r.button(MouseButton::Left, true), Route::Ignore);
         assert_eq!(r.focus(true), Route::Ignore);
-        assert_eq!(r.key(RELEASE_KEY, true, false, false), Route::Quit);
+        assert_eq!(r.key(RELEASE_KEY, true, false, false, false), Route::Quit);
     }
 }
