@@ -1,17 +1,5 @@
 //! Bounded representation screens; not frame-time acceptance tests.
 
-#![warn(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss
-)]
-#![expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    reason = "Diagnostic coordinates are bounded by the 4096-wide field and generated island; floating point records intentionally match GPU precision."
-)]
-
 use super::*;
 use std::hint::black_box;
 use std::time::Instant;
