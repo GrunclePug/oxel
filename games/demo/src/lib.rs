@@ -348,7 +348,7 @@ impl Action for Act {
             Act::Visit => 15,
             Act::Bow => 16,
             Act::Hostiles => 20,
-            Act::Turn => 21,
+            Act::Turn => 22,
         }
     }
 }
