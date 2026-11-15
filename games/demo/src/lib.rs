@@ -9,6 +9,11 @@ pub mod assets {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 }
 
+/// Build-time foot marker tables used by the simulation, indexed by animation ID.
+pub mod sole_markers {
+    include!(concat!(env!("OUT_DIR"), "/soles.rs"));
+}
+
 pub mod carry;
 pub mod crafting;
 #[cfg(feature = "client")]
@@ -294,6 +299,8 @@ pub enum Act {
     Bow,
     /// Spawn the opt-in village combat encounter.
     Hostiles,
+    /// Request an idle stepping turn toward the current look (script action).
+    Turn,
 }
 
 impl Action for Act {
@@ -320,6 +327,7 @@ impl Action for Act {
         Act::Visit,
         Act::Bow,
         Act::Hostiles,
+        Act::Turn,
     ];
 
     fn index(self) -> u32 {
@@ -346,6 +354,7 @@ impl Action for Act {
             Act::Visit => 15,
             Act::Bow => 16,
             Act::Hostiles => 20,
+            Act::Turn => 22,
         }
     }
 }
@@ -456,6 +465,9 @@ pub struct Player {
     pub eye: DVec3,
     /// The clip the body plays for the walker's gait, fading from the last one.
     pub anim: AnimState,
+    /// Optional eased ground contacts, omitted from unchanged flat runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<oxel_core::anim_state::GroundPose>,
 }
 
 /// The lantern the player carries in her right hand: a warm light that
@@ -527,6 +539,8 @@ struct DemoSave {
     /// The village's clock, once it has been visited.
     #[serde(default)]
     village_clock: Option<npc::VillageClock>,
+    #[serde(default)]
+    grounding: oxel_core::anim_state::GroundingPolicy,
 }
 
 const KIND: SaveKind = SaveKind {
@@ -567,6 +581,7 @@ pub struct Demo {
     indoors: Indoors,
     /// The scale on the lamps' light where the camera is (Indoors::light).
     light_scale: f32,
+    grounding: oxel_core::anim_state::GroundingPolicy,
 }
 
 impl Demo {
@@ -852,6 +867,7 @@ impl Game for Demo {
         let feet = origin + scene.spawn.position();
         let walker = Walker::new(BODY, feet, yaw, pitch, Gaits::default().stamina);
         let (_, player) = sim.spawn((Player {
+            ground: None,
             walker,
             eye: feet,
             anim: AnimState::new(Clip::new(gait_anim(walker.gait), sim.tick)),
@@ -877,6 +893,7 @@ impl Game for Demo {
             village: None,
             indoors: Indoors::default(),
             light_scale: 1.0,
+            grounding: Default::default(),
         };
         // Settle the player and place the camera before the first snapshot.
         demo.step_player(sim, &InputFrame::default())?;
@@ -897,6 +914,7 @@ impl Game for Demo {
                 outfit: self.outfit.clone(),
                 village: self.village,
                 village_clock: self.village_clock,
+                grounding: self.grounding.clone(),
             },
         )
     }
@@ -966,6 +984,7 @@ impl Game for Demo {
             village: save.village,
             indoors: Indoors::default(),
             light_scale: 1.0,
+            grounding: save.grounding,
         };
         if let Some(player) = demo.player(sim) {
             demo.indoors = Indoors::at(sim, player.walker.body.feet);
@@ -1133,6 +1152,7 @@ impl Game for Demo {
             let held = flags | InstanceFlags::HOLD.0 | steady;
             let facing = DQuat::from_rotation_y(walker.facing);
             let skinned = Some(Skinned {
+                ground: player.ground,
                 body: assets::body::WOMAN,
                 anim: player.anim,
                 garments: Some(self.outfit.garments()),
@@ -1390,6 +1410,11 @@ impl Demo {
             sprint_held: input.held(Act::Sprint),
             walk_held: input.held(Act::Walk),
         };
+        if input.pressed(Act::Turn) {
+            player
+                .walker
+                .request_turn(player.walker.rig.yaw() + stride.look[0]);
+        }
         self.camera = player.walker.step(
             &mut self.physics,
             &stride,
@@ -1403,6 +1428,31 @@ impl Demo {
             let start = Tick(sim.tick.0 + 1);
             player.anim.play(Clip::new(anim, start), ANIM_FADE);
         }
+        if player.walker.rig.mode() == oxel_core::CameraMode::ThirdPerson {
+            self.grounding.begin_tick(
+                self.player,
+                player.walker.body.feet,
+                &[(self.player, player.walker.body.feet)],
+            );
+            let result = player.walker.probe_animation_ground_lod(
+                &mut self.physics,
+                player.ground,
+                crate::sole_markers::SOLES,
+                oxel_core::anim_state::GroundingRequest {
+                    state: player.anim,
+                    tick: Tick(sim.tick.0 + 1),
+                    scale: 1.0,
+                    planned: true,
+                    active: true,
+                    work_limit: self.grounding.remaining,
+                },
+            );
+            player.ground = result.pose;
+            self.grounding.charge(result.work);
+        } else {
+            player.ground = None;
+            player.walker.clear_grounding();
+        }
         *sim.world
             .get::<&mut Player>(entity)
             .context("the player has no Player component")? = player;
@@ -1413,12 +1463,14 @@ impl Demo {
         let walker = &player.walker;
         let pos = match walker.rig.body_view(walker.body.feet) {
             BodyView::ShadowOnly => self.carry.first_person(&self.camera),
-            BodyView::Drawn { .. } => self.carry.third_person(
-                walker.body.feet,
-                walker.facing,
-                &player.anim,
-                Tick(sim.tick.0 + 1),
-            ),
+            BodyView::Drawn { .. } => {
+                self.carry.third_person(
+                    walker.body.feet,
+                    walker.facing,
+                    &player.anim,
+                    Tick(sim.tick.0 + 1),
+                ) - DVec3::Y * player.ground.map_or(0.0, |ground| ground.lowering)
+            }
         };
         let lantern = sim.entity(self.lantern).context("the lantern is gone")?;
         sim.world

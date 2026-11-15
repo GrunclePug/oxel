@@ -542,6 +542,7 @@ pub fn place(base: &Snapshot, camera: CameraState, who: Who) -> Snapshot {
     let mut snap = base.clone();
     snap.camera = camera;
     let skinned = Some(Skinned {
+        ground: None,
         body: WOMAN,
         anim: AnimState::new(Clip::new(IDLE, Tick(0))),
         garments: None,

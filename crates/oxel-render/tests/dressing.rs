@@ -81,6 +81,7 @@ fn woman(garments: Option<Garments>) -> Instance {
         flags: InstanceFlags::CASTS_SHADOW,
         fade: 0,
         skinned: Some(Skinned {
+            ground: None,
             body: WOMAN,
             anim: AnimState::new(Clip::new(REST_ID, Tick(0))),
             garments,

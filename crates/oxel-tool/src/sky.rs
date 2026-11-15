@@ -164,6 +164,7 @@ pub fn yard(demo: &Path, scene: &str) -> anyhow::Result<(AssetSet, Snapshot, Sce
         flags: InstanceFlags::CASTS_SHADOW,
         fade: 0,
         skinned: Some(Skinned {
+            ground: None,
             body: BodyId(body),
             anim: AnimState::new(Clip::new(AnimId(idle), Tick(0))),
             garments: None,

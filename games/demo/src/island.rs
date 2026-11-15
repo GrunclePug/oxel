@@ -155,6 +155,9 @@ pub struct Islander {
     pub swimmer: Swimmer,
     /// The clip her body plays for her gait, fading from the last one.
     pub anim: AnimState,
+    /// Optional eased foot contacts, omitted on flat terrain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground: Option<oxel_core::anim_state::GroundPose>,
 }
 
 /// The island game.
@@ -174,9 +177,85 @@ pub struct Island {
     stride: f64,
     /// The sounds the last tick started, for its snapshot.
     sounds: Vec<SoundEvent>,
+    grounding: oxel_core::anim_state::GroundingPolicy,
 }
 
 impl Island {
+    /// Adds a scripted walker for slope demonstrations and simulation profiling.
+    /// It walks forward with a standing start, pause and restart.
+    pub fn add_walker(&mut self, sim: &mut Sim, feet: DVec3, yaw: f64) -> EntityKey {
+        let walker = oxel_physics::Walker::new(BODY, feet, yaw, 0.0, Gaits::default().stamina);
+        sim.spawn((Islander {
+            swimmer: Swimmer::new(walker, &Swims::default()),
+            anim: AnimState::new(Clip::new(assets::anim::IDLE, sim.tick)),
+            ground: None,
+        },))
+            .1
+    }
+
+    /// Grounding selection and deterministic work budget used by the island.
+    pub fn grounding_policy(&mut self) -> &mut oxel_core::anim_state::GroundingPolicy {
+        &mut self.grounding
+    }
+
+    fn step_walkers(&mut self, sim: &mut Sim) -> anyhow::Result<()> {
+        let order = self.grounding.order();
+        let mut walkers: Vec<_> = sim
+            .world
+            .query::<(&EntityKey, &Islander)>()
+            .iter()
+            .filter(|(key, _)| **key != self.player)
+            .map(|(key, her)| (*key, *her))
+            .collect();
+        walkers.sort_by_key(|(key, _)| {
+            (
+                order.iter().position(|k| k == key).unwrap_or(usize::MAX),
+                *key,
+            )
+        });
+        for (key, mut her) in walkers {
+            let walking = sim.tick.0 >= 60 && !(120..150).contains(&sim.tick.0);
+            her.swimmer.walker.step(
+                &mut self.physics,
+                &Stride {
+                    forward: walking,
+                    walk_held: true,
+                    ..Stride::default()
+                },
+                &Gaits::default(),
+                TURN_SPEED * TICK_DT,
+            );
+            let anim = if walking {
+                assets::anim::WALK
+            } else {
+                assets::anim::IDLE
+            };
+            if her.anim.current.anim != anim {
+                her.anim
+                    .play(Clip::new(anim, Tick(sim.tick.0 + 1)), ANIM_FADE);
+            }
+            let result = her.swimmer.walker.probe_animation_ground_lod(
+                &mut self.physics,
+                her.ground,
+                crate::sole_markers::SOLES,
+                oxel_core::anim_state::GroundingRequest {
+                    state: her.anim,
+                    tick: Tick(sim.tick.0 + 1),
+                    scale: 1.0,
+                    planned: self.grounding.planned(key),
+                    active: true,
+                    work_limit: self.grounding.remaining,
+                },
+            );
+            her.ground = result.pose;
+            self.grounding.charge(result.work);
+            let entity = sim.entity(key).context("a scripted walker is gone")?;
+            *sim.world
+                .get::<&mut Islander>(entity)
+                .context("a scripted walker has no body")? = her;
+        }
+        Ok(())
+    }
     /// The world she walks on: the same `Arc` as [`world`].
     pub fn world(&self) -> &Arc<World> {
         &self.world
@@ -274,18 +353,92 @@ impl Island {
             descend: false,
             dive: false,
         };
+        let mode_before = her.swimmer.mode;
+        let gaits = Gaits::default();
+        let swims = Swims::default();
         self.camera = her.swimmer.step(
             &mut self.physics,
             &self.water,
             &stroke,
-            &Gaits::default(),
-            &Swims::default(),
+            &gaits,
+            &swims,
             TURN_SPEED * TICK_DT,
         );
+        if matches!(mode_before, WaterMode::Walking | WaterMode::Wading) {
+            let yaw = her.swimmer.walker.rig.yaw();
+            let forward = DVec3::new(-libm::sin(yaw), 0.0, -libm::cos(yaw));
+            let right = DVec3::new(libm::cos(yaw), 0.0, -libm::sin(yaw));
+            let mut wish = DVec3::ZERO;
+            for (held, dir) in [
+                (stroke.stride.forward, forward),
+                (stroke.stride.back, -forward),
+                (stroke.stride.right, right),
+                (stroke.stride.left, -right),
+            ] {
+                if held {
+                    wish += dir;
+                }
+            }
+            let speed = match her.swimmer.walker.gait {
+                oxel_physics::Gait::Idle => 0.0,
+                oxel_physics::Gait::Walk => gaits.walk,
+                oxel_physics::Gait::Run => gaits.run,
+                oxel_physics::Gait::Sprint => gaits.sprint,
+            };
+            let scale = if mode_before == WaterMode::Wading {
+                swims.wade_scale
+            } else {
+                1.0
+            };
+            her.swimmer
+                .walker
+                .record_grounding_movement(wish.normalize_or_zero() * speed * TICK_DT * scale);
+        }
         let anim = gait_anim(her.swimmer.walker.gait);
         if anim != her.anim.current.anim {
             her.anim
                 .play(Clip::new(anim, Tick(sim.tick.0 + 1)), ANIM_FADE);
+        }
+        if her.swimmer.walker.rig.mode() == oxel_core::CameraMode::ThirdPerson {
+            let mut candidates: Vec<_> = sim
+                .world
+                .query::<(&EntityKey, &Islander)>()
+                .iter()
+                .map(|(key, her)| (*key, her.swimmer.walker.body.feet))
+                .collect();
+            for (key, pos) in &mut candidates {
+                if *key == self.player {
+                    *pos = her.swimmer.walker.body.feet;
+                }
+            }
+            self.grounding
+                .begin_tick(self.player, her.swimmer.walker.body.feet, &candidates);
+            let result = her.swimmer.walker.probe_animation_ground_lod(
+                &mut self.physics,
+                her.ground,
+                crate::sole_markers::SOLES,
+                oxel_core::anim_state::GroundingRequest {
+                    state: her.anim,
+                    tick: Tick(sim.tick.0 + 1),
+                    scale: 1.0,
+                    planned: true,
+                    active: matches!(her.swimmer.mode, WaterMode::Walking | WaterMode::Wading),
+                    work_limit: self.grounding.remaining,
+                },
+            );
+            her.ground = result.pose;
+            self.grounding.charge(result.work);
+        } else {
+            her.ground = None;
+            her.swimmer.walker.clear_grounding();
+            let candidates: Vec<_> = sim
+                .world
+                .query::<(&EntityKey, &Islander)>()
+                .iter()
+                .map(|(key, her)| (*key, her.swimmer.walker.body.feet))
+                .collect();
+            self.grounding
+                .begin_tick(self.player, her.swimmer.walker.body.feet, &candidates);
         }
         *sim.world
             .get::<&mut Islander>(entity)
@@ -341,6 +494,7 @@ impl Game for Island {
         let (feet, yaw) = start(&world);
         let walker = oxel_physics::Walker::new(BODY, feet, yaw, 0.0, Gaits::default().stamina);
         let (_, player) = sim.spawn((Islander {
+            ground: None,
             swimmer: Swimmer::new(walker, &Swims::default()),
             anim: AnimState::new(Clip::new(gait_anim(walker.gait), sim.tick)),
         },));
@@ -361,6 +515,7 @@ impl Game for Island {
             wet: false,
             stride: 0.0,
             sounds: Vec::new(),
+            grounding: Default::default(),
         };
         island.follow(chunks, feet)?;
         // Settle her and place the camera before the first snapshot.
@@ -390,6 +545,7 @@ impl Game for Island {
         let feet = self.feet(sim)?;
         self.follow(chunks, feet)?;
         self.step_player(sim, input)?;
+        self.step_walkers(sim)?;
         self.physics.step();
         Ok(())
     }
@@ -412,12 +568,16 @@ impl Game for Island {
         let mut query = sim.world.query::<(&EntityKey, &Islander)>();
         for (&key, her) in query.iter() {
             let walker = &her.swimmer.walker;
-            let (flags, fade) = match walker.rig.body_view(walker.body.feet) {
-                BodyView::ShadowOnly => (
-                    InstanceFlags::SHADOW_ONLY.0 | InstanceFlags::CASTS_SHADOW.0,
-                    0,
-                ),
-                BodyView::Drawn { fade } => (InstanceFlags::CASTS_SHADOW.0, fade),
+            let (flags, fade) = if key != self.player {
+                (InstanceFlags::CASTS_SHADOW.0, 0)
+            } else {
+                match walker.rig.body_view(walker.body.feet) {
+                    BodyView::ShadowOnly => (
+                        InstanceFlags::SHADOW_ONLY.0 | InstanceFlags::CASTS_SHADOW.0,
+                        0,
+                    ),
+                    BodyView::Drawn { fade } => (InstanceFlags::CASTS_SHADOW.0, fade),
+                }
             };
             out.instances.push(Instance {
                 key,
@@ -429,6 +589,7 @@ impl Game for Island {
                 flags: InstanceFlags(flags),
                 fade,
                 skinned: Some(Skinned {
+                    ground: her.ground,
                     body: assets::body::WOMAN,
                     anim: her.anim,
                     garments: Some(outfit::Outfit::default().garments()),

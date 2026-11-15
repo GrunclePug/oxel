@@ -93,6 +93,8 @@ pub struct Skinned {
     /// The garments it wears (SPEC 5.18), or `None` for the outfit its body
     /// file names.
     pub garments: Option<Garments>,
+    /// Optional terrain correction, computed and eased in the simulation.
+    pub ground: Option<crate::anim_state::GroundPose>,
 }
 
 /// A set of a body's garments (SPEC 5.15, 9.6): bit `g` stands for garment

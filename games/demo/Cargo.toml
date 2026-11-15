@@ -31,8 +31,9 @@ oxel-terrain = { path = "../../crates/oxel-terrain" }
 serde.workspace = true
 
 [build-dependencies]
-oxel-asset.workspace = true
 oxel-core.workspace = true
+oxel-asset.workspace = true
+oxel-anim.workspace = true
 
 [dev-dependencies]
 oxel-anim.workspace = true
