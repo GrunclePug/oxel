@@ -677,3 +677,78 @@ fn evidence() {
     }
     img.save("terrain.png");
 }
+
+// WP-0084 reference is compiled only with this test module.
+#[path = "heightfield_reference.rs"]
+mod rasterizer_reference;
+
+#[test]
+#[ignore = "full WP-0084 rasterizer comparison; run in release"]
+fn rasterizer_matches_wp0084_every_tile() {
+    let cfg = Config::default();
+    for (name, g) in [
+        ("town", town(5, 3)),
+        ("soup66", soup(66)),
+        ("soup128", soup(128)),
+        ("soup256", soup(256)),
+    ] {
+        let prepared = g.prepare();
+        for coord in g.tiles(&cfg) {
+            let input = prepared.tile_input(coord, &cfg);
+            let mut current = crate::heightfield::Heightfield::new(&cfg);
+            let mut reference = rasterizer_reference::Heightfield::new(&cfg);
+            current.rasterize(&input, &cfg);
+            reference.rasterize(&input, &cfg);
+            assert_eq!(current.columns.len(), reference.columns.len());
+            for (column, (a, b)) in current.columns.iter().zip(&reference.columns).enumerate() {
+                let a: Vec<_> = a.iter().map(|s| (s.smin, s.smax, s.area)).collect();
+                let b: Vec<_> = b.iter().map(|s| (s.smin, s.smax, s.area)).collect();
+                assert_eq!(a, b, "{name} {coord:?} column {column}");
+            }
+        }
+    }
+}
+
+const SCALING_SIDES: [u32; 3] = [66, 128, 256];
+
+#[test]
+fn scaling_padded_tile_input_is_identical() {
+    let cfg = Config::default();
+    let coord = TileCoord::new(0, 0);
+    let expected = soup(SCALING_SIDES[0]).prepare().tile_input(coord, &cfg);
+    assert!(!expected.tris.is_empty());
+    for side in SCALING_SIDES {
+        assert_eq!(
+            expected,
+            soup(side).prepare().tile_input(coord, &cfg),
+            "side {side}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "same-run release terrain scaling measurements"]
+fn scaling_timings() {
+    let cfg = Config::default();
+    let coord = TileCoord::new(0, 0);
+    println!(
+        "load before: {}",
+        std::fs::read_to_string("/proc/loadavg").expect("Linux load average")
+    );
+    for side in SCALING_SIDES {
+        let g = soup(side);
+        let (_, cold, prepared) = time(3, || g.prepare());
+        let (_, selection, _) = time(31, || prepared.tile_input(coord, &cfg));
+        let (minimum, bake, _) = time(31, || {
+            build_tile(&prepared.tile_input(coord, &cfg), &cfg).expect("soup builds")
+        });
+        println!(
+            "side {side}, {} triangles: preparation {cold:?}, selection {selection:?}, bake median {bake:?}, min {minimum:?}",
+            g.tris.len()
+        );
+    }
+    println!(
+        "load after: {}",
+        std::fs::read_to_string("/proc/loadavg").expect("Linux load average")
+    );
+}
