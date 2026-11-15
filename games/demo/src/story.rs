@@ -97,6 +97,10 @@ pub fn tick(
     let story = crate::assets::story();
     let state = &mut *state;
     let was_open = state.dialogue.current(story).is_some();
+    if input.pressed(crate::Act::CloseDialogue) {
+        state.dialogue = DialogueRunner::default();
+        return Ok(());
+    }
     if input.pressed(crate::Act::Talk) && !was_open {
         state
             .dialogue

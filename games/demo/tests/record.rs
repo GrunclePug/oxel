@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use oxel_app::{Input, KeyCode, MouseButton, Session};
-use oxel_core::{InputScript, Rng};
+use oxel_core::{Game, InputScript, Rng};
 use oxel_demo::client::BINDINGS;
 use oxel_demo::{Act, Demo};
 
@@ -29,6 +29,20 @@ const INPUTS: [Input; 8] = [
 /// recording and the final dump.
 fn play(seed: u64) -> (InputScript<Act>, String) {
     let mut session = Session::<Demo>::live(SEED, BINDINGS, Some(TICKS)).expect("start");
+    // Open and close a game screen through physical bindings before other input.
+    assert!(!session.runner().game.wants_escape(&session.runner().sim));
+    session.input(Input::Key(KeyCode::KeyJ), true);
+    session
+        .advance(Duration::from_millis(17))
+        .expect("open dialogue");
+    session.input(Input::Key(KeyCode::KeyJ), false);
+    assert!(session.runner().game.wants_escape(&session.runner().sim));
+    session.input(Input::Key(KeyCode::Escape), true);
+    session
+        .advance(Duration::from_millis(17))
+        .expect("close dialogue");
+    assert!(!session.runner().game.wants_escape(&session.runner().sim));
+    session.input(Input::Key(KeyCode::Escape), false);
     let mut rng = Rng::new(seed);
     let mut down = [false; INPUTS.len()];
     while !session.finished() {
@@ -67,6 +81,12 @@ fn play(seed: u64) -> (InputScript<Act>, String) {
 fn a_recorded_session_replays_headless_to_the_same_dump() {
     let (recording, dump) = play(21);
     assert_eq!((recording.ticks, recording.seed), (TICKS, SEED));
+    assert!(
+        recording
+            .segments
+            .iter()
+            .any(|s| s.hold.contains(&Act::CloseDialogue))
+    );
     let toggles = recording
         .segments
         .iter()

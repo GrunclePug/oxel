@@ -21,7 +21,7 @@ pub mod village;
 #[cfg(feature = "client")]
 pub mod walk;
 
-/// The client's key bindings and look. The runner keeps Escape for releasing the pointer.
+/// The client's key bindings and look. Escape closes dialogue before releasing the pointer.
 #[cfg(feature = "client")]
 pub mod client {
     use oxel_app::oxel_audio::{AudioError, SoundBank, Synth};
@@ -64,6 +64,7 @@ pub mod client {
         (Input::Key(KeyCode::KeyJ), Act::Talk),
         (Input::Key(KeyCode::KeyK), Act::ChooseFirst),
         (Input::Key(KeyCode::KeyL), Act::ChooseSecond),
+        (Input::Key(KeyCode::Escape), Act::CloseDialogue),
     ];
 
     /// The gallery's look: its lamps are given in the scene at a sixth of
@@ -254,6 +255,8 @@ pub enum Act {
     ChooseFirst,
     /// Select the second available dialogue response.
     ChooseSecond,
+    /// Close the current conversation without selecting a response.
+    CloseDialogue,
     /// Walk forward.
     Forward,
     /// Walk backward.
@@ -297,6 +300,7 @@ impl Action for Act {
         Act::Talk,
         Act::ChooseFirst,
         Act::ChooseSecond,
+        Act::CloseDialogue,
         Act::Forward,
         Act::Back,
         Act::Left,
@@ -322,6 +326,7 @@ impl Action for Act {
             Act::Talk => 17,
             Act::ChooseFirst => 18,
             Act::ChooseSecond => 19,
+            Act::CloseDialogue => 21,
             Act::Forward => 0,
             Act::Back => 1,
             Act::Left => 2,
@@ -801,6 +806,12 @@ fn populate(sim: &mut Sim, physics: &mut Physics, scene: &SceneData) -> anyhow::
 }
 
 impl Game for Demo {
+    fn wants_escape(&self, sim: &Sim) -> bool {
+        sim.entity(self.player)
+            .and_then(|entity| sim.world.get::<&story::State>(entity).ok())
+            .is_some_and(|state| state.dialogue.current(assets::story()).is_some())
+    }
+
     type Action = Act;
     type Chunk = Option<SceneData>;
 
