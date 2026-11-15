@@ -768,10 +768,17 @@ pub fn creature_cycles(
         let mut tracks = Tracks::new();
         for tick in 0..=ticks {
             let p = f64::from(tick % ticks) / f64::from(ticks);
-            // A small 20-tick head/tail swish can blend at unrelated phases.
+            // A small 45-tick head/tail sway accompanies resting breathing.
             // The independent chest breath retains its 180-tick period.
             let wave =
-                libm::sin(2.0 * std::f64::consts::PI * p * if clip == "idle" { 9.0 } else { 1.0 });
+                libm::sin(2.0 * std::f64::consts::PI * p * if clip == "idle" { 4.0 } else { 1.0 });
+            // Reduce the excursion near the turning points without increasing
+            // the derivative above the plain sine: atan(k*x)/k has slope <= 1.
+            let wave = if clip == "idle" {
+                libm::atan(1.5 * wave) / 1.5
+            } else {
+                wave
+            };
             let spring = if clip == "lunge" {
                 let t = f64::from(tick);
                 let envelope = if tick <= CREATURE_STRIKE_TICK {
@@ -1203,6 +1210,55 @@ mod tests {
                 creature_cycles("test", &sk, &[1.0, 2.5]).expect("repeat")
             );
             let set = creature_set(&sk, &files);
+            // Pin the resting period independently of the crossfade bound:
+            // the old 20-tick swish must fail even when its fades pass.
+            let idle = anim(&set, "test_idle");
+            for bone in ["head", "tail_01", "tail_02", "tail_03"] {
+                let index = set.skeletons[0]
+                    .bones
+                    .iter()
+                    .position(|b| b.name == bone)
+                    .expect("bone");
+                let keys = &idle
+                    .tracks
+                    .iter()
+                    .find(|track| track.bone == index)
+                    .expect("sway track")
+                    .rot;
+                // Recorded HEAD 20-tick swish peaks: head 0.46 degrees/tick,
+                // tail_03 1.55. Also cap speed at the plain 45-tick sine
+                // derivative, so easing cannot inflate the fade reference.
+                let amplitude = match bone {
+                    "head" => 1.5,
+                    "tail_01" => 3.0,
+                    "tail_02" => 4.0,
+                    _ => 5.0,
+                };
+                let peak = keys
+                    .windows(2)
+                    .map(|k| f64::from((k[1].value[0] - k[0].value[0]).abs()))
+                    .fold(0.0_f64, f64::max);
+                assert!(
+                    peak <= amplitude * std::f64::consts::TAU / 45.0 + 0.01,
+                    "plain sine speed cap: {bone}: {peak}"
+                );
+                let old_peak = match bone {
+                    "head" => 0.46,
+                    "tail_01" => 0.93,
+                    "tail_02" => 1.24,
+                    _ => 1.55,
+                };
+                assert!(peak < old_peak, "slower than recorded 20-tick swish");
+                for tick in 0..135 {
+                    assert_eq!(
+                        keys[tick].value,
+                        keys[tick + 45].value,
+                        "45 tick {bone} sway"
+                    );
+                }
+                assert!(keys[11].value[0] > 0.8, "visible resting sway");
+                assert!(keys[34].value[0] < -0.8, "full resting cycle");
+            }
             let sk = &set.skeletons[0];
             let rig = Rig::new(SkeletonId(0), sk);
             let all: Vec<_> = (0..rig.len()).collect();

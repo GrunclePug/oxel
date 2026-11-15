@@ -80,8 +80,10 @@ centering toe travel below the hip and articulating the paw for reach. The
 pelvis stays 3 cm below idle; smaller bodies also pitch the chest slightly
 through the existing spine joint. No bones are stretched. Speeds outside leg reach fail.
 Idle breathes through the chest, counteracting the shoulder displacement to
-hold the feet still. Its 180-tick breath accompanies a small 20-tick head and
-tail swish, allowing smooth fades between unrelated idle phases.
+hold the feet still. Its 180-tick breath accompanies a small 45-tick head and
+tail sway. The sway uses atan(1.5 sin(phase))/1.5, reducing its excursion near
+the turning points while capping its derivative at the plain sine speed.
+Head excursion is about 0.98 degrees, with tail excursions 1.97–3.28 degrees.
 
 The non-looping 48-tick lunge springs forward visually and returns to rest.
 Its RON header contains `strike_tick: 18`, also available as the public
@@ -131,6 +133,24 @@ single-tick composed-joint step of its two clips, measured at eight starting
 samples per tick. Both 8- and 12-tick fades include their first and final steps.
 Largest fade steps across all pairs are 0.11779 / 0.11668 / 0.12052 m for
 smallest / demo / largest. Every pair passes its own bound.
+
+Known tight points retained from WP-0098: the smallest walk contact error is
+0.1456 m/s against 0.15 m/s (0.0044 m/s spare); the largest rig run-to-run
+fade ratio is 1.493 against 1.5 (0.007 spare); the smallest trot hind-leg
+reach margin is 1.657 mm. Idle-only changes leave these margins unchanged.
+
+WP-0103: a plain 45-tick sine failed the smallest idle-to-idle 8-tick fade
+at 2.852 mm against a 2.163 mm bound (reference step 1.442 mm).
+The reduced-excursion easing passes all 16 ordered pairs at both fade lengths
+and all three sizes. Smallest idle-to-idle steps are 1.81 / 1.41 mm for
+8 / 12 ticks, against the same 2.16 mm bound and 1.44 mm reference step.
+The rejected normalized easing had increased the reference to 3.42 mm;
+this revision preserves the plain sine reference instead. The analytic
+speed cap is the plain 45-tick sine derivative; tests allow 0.01 degrees
+for serialized angle rounding. Recorded old 20-tick peak steps were
+0.46 / 0.93 / 1.24 / 1.55 degrees for head and the three tail bones;
+tests independently require every new peak to stay below these values.
+No crossfade phase is excluded, and neither fade clocks nor bounds changed.
 
 Before the correction, the independent smallest idle-to-idle 8-tick fade
 measured 0.00258942 m against its 0.00055611 m bound. The original contact
