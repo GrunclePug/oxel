@@ -500,6 +500,39 @@ The engine provides containers and rules; each game defines its own items, and t
 * **Crafting.** `oxel_asset::craft` recipes live under `assets/recipe`, with ordered named input and output quantities, an optional game-defined station kind and a duration in ticks (zero for instant). `build::compile_with_recipes` validates against game item and station catalogs and generates typed recipe IDs in file-name order. Unknown names, zero counts, duplicate inputs, empty quantity lists and equal input/output totals are errors with file, line, column and field. Games resolve names through their own item table into `oxel_core::crafting::Recipe`; recipes and balance stay in the game. `craft` stages the complete transaction, counting capacity after inputs are removed, and commits only when all outputs fit. Station, missing input, slot or weight failures leave the inventory unchanged. `CraftLog` records only committed output transactions.
 * **Timed crafting.** `Crafting<D>` holds a recipe snapshot, elapsed ticks and exact removed input stacks, preserving per-stack data. Station permission is checked at start. Completion that no longer fits commits no output and switches to a pending refund, as does cancellation. An explicit `refund` returns as much as fits and retains every leftover until the game retries; work cannot start while a refund remains. `crafting::register::<D>` registers progress for saves; `CraftLog::dump::<D>` writes progress components and the ordered `crafting` event resource. The game saves the log as a resource when needed and clears it each tick.
 
+#### Resource gathering
+
+Resource kinds in `assets/gather` define weighted item/count alternatives, interaction
+range, tick duration, charges and respawn hours. Build validation resolves item names,
+rejects empty yields, zero or overflowing weights, invalid count ranges and non-finite
+or non-positive tuning, and emits typed IDs in filename order. Hidden files are
+ignored; invalid files report source locations together. Recipe and gather accessors
+are generated only when their asset directories exist.
+
+`oxel_core::gather::ResourceNode` saves its stable kind/cell key, position, tuning,
+seed, lifetime harvest counter, remaining charges, depletion hour, observed clock
+high-water mark and active harvester with elapsed ticks. Start requires range and
+an available charge. Each tick checks range; moving away or cancellation yields
+nothing. Completion selects one weighted entry and inclusive count from the node
+seed and harvest counter, without global RNG. It delivers through `ItemLog::pick_up`,
+consumes one charge and returns any remainder for the game to retain or drop,
+including when nothing fits. Failed delivery changes no inventory, node or events.
+
+The game supplies cumulative hours, never solar hours modulo 24. Backward jumps
+cannot lower a node's observed time or undo regrowth. Charges regrow at depletion
+time plus respawn hours; the lifetime counter remains. Games retain a saved
+`NodeStore` keyed by stable identity across chunk unloads and catch up regrowth
+on reload. Components and the ordered store support exact saves and dumps.
+
+`oxel_terrain::scatter` samples simulation-owned terrain for per-kind biome
+probabilities, avoiding water and slopes below the game's minimum upward normal.
+Its 8 m cells belong to half-open 64 m chunks by floor division, including negative
+coordinates; jitter stays within each cell. Kind and global cell coordinates form
+the stable key, and the world seed plus key fixes placement and harvest seed.
+Output is ordered by kind, z, x, independent of chunk load order and renderer foliage.
+The isolated demo script exercises two kinds near the village, depletion, a
+mid-harvest load and regrowth after advancing its cumulative game clock.
+
 ### 5.19 Terrain (`oxel-terrain`; milestone M3)
 
 * **Generation:** a recipe (RON) and its seed make a `World`: a global height grid with drainage, lakes, rivers, sea, climate and biomes, bit-identical across runs, machines and thread counts, cached on disk by recipe (`docs/terrain.md`). `World::chunk(cx, cz)` samples one 64 m chunk column: 65 x 65 heights, normals, surface masks, road masks and water, edges included.

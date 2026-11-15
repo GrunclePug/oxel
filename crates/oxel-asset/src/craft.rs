@@ -96,13 +96,16 @@ pub fn load(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     paths.sort();
-    paths
+    let results: Vec<_> = paths
         .into_iter()
         .filter(|p| p.extension().is_some_and(|e| e == "ron"))
+        .filter(|p| {
+            !p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+        })
         .map(|path| {
             let text =
                 std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let recipe = parse(&path.display().to_string(), &text, items, stations)?;
             let name = path
                 .file_stem()
                 .and_then(|n| n.to_str())
@@ -119,13 +122,22 @@ pub fn load(
                     path.display()
                 ));
             }
+            let recipe = parse(&path.display().to_string(), &text, items, stations)?;
             Ok((name, recipe))
         })
-        .collect()
+        .collect();
+    let errors: Vec<_> = results
+        .iter()
+        .filter_map(|r| r.as_ref().err().cloned())
+        .collect();
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    Ok(results.into_iter().filter_map(Result::ok).collect())
 }
 
 // Structural source paths are kept out of the serialized recipe.
-fn locations(text: &str) -> BTreeMap<String, usize> {
+pub(crate) fn locations(text: &str) -> BTreeMap<String, usize> {
     let mut tokens = Vec::new();
     let mut i = 0;
     let bytes = text.as_bytes();

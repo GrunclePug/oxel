@@ -24,6 +24,7 @@ mod noise;
 mod par;
 pub mod recipe;
 pub mod road;
+pub mod scatter;
 pub mod settlement;
 mod shape;
 pub mod stream;

@@ -18,6 +18,7 @@ pub mod carry;
 pub mod crafting;
 #[cfg(feature = "client")]
 mod foliage;
+pub mod gather;
 mod hostiles;
 pub mod island;
 pub mod npc;

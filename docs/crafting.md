@@ -47,9 +47,13 @@ resource. Save `CraftLog` through `GameState` if events must also survive a load
 clear it at the start of each tick, like `ItemLog`.
 
 The demo's isolated hearth scenario is `games/demo/data/craft-script.ron`.
+Its `Craft` command dispatches zero-duration recipes immediately and waits through
+`Crafting::start` and the required ticks for timed recipes. A failed waited attempt
+restores the original pack; `Start` exposes progress and refunds for explicit control.
 It uses the existing demo items, a one-slot pack, and three independently
 authored recipes. Its regression test checks missing inputs, insufficient space,
-blocked timed completion, refunds, halfway progress and completed output pins:
+blocked timed completion, refunds, halfway progress and exact committed dumps
+(checked again in a fresh process):
 
 ```
 cargo test -p oxel-demo --no-default-features --test crafting -- --nocapture

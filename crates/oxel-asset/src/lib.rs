@@ -13,6 +13,7 @@ pub mod building;
 pub mod craft;
 pub mod font;
 pub mod format;
+pub mod gather;
 pub mod library;
 pub mod mesh;
 pub mod model;

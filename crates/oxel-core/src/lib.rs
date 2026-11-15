@@ -16,6 +16,7 @@ pub mod door;
 pub mod dump;
 pub mod flicker;
 pub mod game;
+pub mod gather;
 pub mod hostile;
 pub mod input;
 pub mod interior;

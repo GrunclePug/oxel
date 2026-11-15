@@ -12,7 +12,7 @@ pub enum Step {
     Add(String, u32),
     /// Take an item out of the pack.
     Remove(String, u32),
-    /// Attempt a whole transaction by recipe name.
+    /// Attempt a recipe, waiting its fixed ticks when timed.
     Craft(String),
     /// Start timed work at the hearth.
     Start(String),
@@ -67,13 +67,32 @@ pub fn run(script: &str) -> anyhow::Result<Vec<String>> {
                     }
                 }),
             Step::Remove(name, count) => inv.remove(item(&name)?, count).map(|_| ()),
-            Step::Craft(name) => log.craft(
-                key,
-                &mut inv,
-                &outfit::ITEMS,
-                &recipe(&name)?,
-                Some("hearth"),
-            ),
+            Step::Craft(name) => {
+                let recipe = recipe(&name)?;
+                if recipe.duration == 0 {
+                    log.craft(key, &mut inv, &outfit::ITEMS, &recipe, Some("hearth"))
+                } else {
+                    // This script command waits for work. Stage the pack so failed
+                    // work restores the exact original slots, as an instant attempt did.
+                    let mut staged = inv.clone();
+                    let mut work = Crafting::default();
+                    let mut result =
+                        work.start(&mut staged, &outfit::ITEMS, &recipe, Some("hearth"));
+                    if result.is_ok() {
+                        for _ in 0..recipe.duration {
+                            sim.tick.0 += 1;
+                            result = work.tick(key, &mut staged, &outfit::ITEMS, &mut log);
+                            if result.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    if result.is_ok() {
+                        inv = staged;
+                    }
+                    result
+                }
+            }
             Step::Start(name) => {
                 progress.start(&mut inv, &outfit::ITEMS, &recipe(&name)?, Some("hearth"))
             }
