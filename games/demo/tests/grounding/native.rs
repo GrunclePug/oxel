@@ -69,12 +69,7 @@ pub(super) fn capture(
             scale: scale as f32,
             flags: InstanceFlags::CASTS_SHADOW,
             fade: 0,
-            skinned: Some(Skinned {
-                body: assets::body::WOMAN,
-                anim: state,
-                garments: None,
-                ground,
-            }),
+            skinned: Some(Skinned::new(assets::body::WOMAN, state).with_ground(ground)),
         });
         renderer.render(&gpu, &snapshot, &snapshot, 1.0);
         renderer
