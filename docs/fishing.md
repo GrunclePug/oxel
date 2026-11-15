@@ -45,5 +45,12 @@ headers carry the scenario tick. A 25-frame turn with the line out measured
 (endpoint bounds plus four pixels) measured 0.6376% and 0.0931%, respectively
 (SPEC 8.6 limits: 1.6% and 0.16%). Isolated first- and third-person goldens
 measure line width independently of the background and check continuity.
-Each segment is sized from its own camera depth. A new cast at its origin
-resets interpolation, including cancellation and recasting in the same tick.
+Each segment is sized from its own camera depth. Lines are clipped at the
+world near plane (0.05 m), with at most 16,384 cubes plus one bobber per line.
+Half-pixel spacing normally overlaps; a minimum step spanning the entire clipped
+line within the cap prevents offscreen portions from consuming unbounded work.
+`Bobber::cast_serial` uses the saved cast seed: games must supply a distinct seed
+for successive casts by the same character. Interpolation requires both character
+and cast identity to match, including cancellation, recasting and ticking before
+the next snapshot. The width test uses the demo player camera and its camera
+toggle, observing the same world-space line in both modes.

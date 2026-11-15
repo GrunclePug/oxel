@@ -17,20 +17,62 @@ fn fishing_script_pins() {
 }
 
 #[test]
+fn recast_after_tick_uses_only_new_geometry() {
+    let mut state = State::default();
+    state.apply(Step::Cast).unwrap();
+    state.apply(Step::Tick(3)).unwrap();
+    let mut old = Snapshot::default();
+    state.extract(&mut old);
+    state.apply(Step::Cancel).unwrap();
+    state.apply(Step::Cast).unwrap();
+    state.apply(Step::Tick(1)).unwrap();
+    let mut new = Snapshot::default();
+    state.extract(&mut new);
+    assert_ne!(old.bobbers[0].cast_serial, new.bobbers[0].cast_serial);
+    new.camera.pos = DVec3::new(2.0, 2.3, 5.0);
+    old.camera = new.camera;
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = AssetSet::from_meshes(vec![], vec![]);
+    let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
+    renderer.render(&gpu, &old, &new, 0.0);
+    let actual = renderer.capture_canvas(&gpu).unwrap();
+    old.bobbers = new.bobbers.clone();
+    let mut reference = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
+    reference.render(&gpu, &old, &new, 0.0);
+    assert!(actual == reference.capture_canvas(&gpu).unwrap());
+}
+
+#[test]
 fn fishing_line_width_in_both_views() {
     let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
     let assets = AssetSet::from_meshes(vec![], vec![]);
-    for (name, eye) in [("first", DVec3::ZERO), ("third", DVec3::new(0.0, 1.0, 3.0))] {
+    let mut runner = oxel_core::SimRunner::<oxel_demo::Demo>::new(0).unwrap();
+    let eye = runner.curr().camera;
+    let from = eye.pos + eye.rotation() * DVec3::new(-0.25, -0.15, -0.6);
+    let end = eye.pos + eye.rotation() * DVec3::new(1.0, 0.5, -8.0);
+    for name in ["first", "third"] {
+        if name == "third" {
+            use oxel_core::Action;
+            let toggle = 1 << oxel_demo::Act::Camera.index();
+            runner
+                .step(&oxel_core::InputFrame::new(toggle, toggle, [0, 0]))
+                .unwrap();
+            for _ in 0..60 {
+                runner.step(&oxel_core::InputFrame::default()).unwrap();
+            }
+        }
+        let camera = runner.curr().camera;
         let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
-        let mut shot = Snapshot::default();
-        shot.camera.pos = eye;
+        let mut shot = Snapshot {
+            camera,
+            ..Default::default()
+        };
         shot.environment.ambient = [0.7; 3];
         renderer.render(&gpu, &shot, &shot, 1.0);
         let background = renderer.capture_canvas(&gpu).unwrap();
-        let from = DVec3::new(-0.25, -0.15, -0.6);
-        let end = DVec3::new(1.0, 0.5, -8.0);
         shot.bobbers.push(oxel_core::fishing::Bobber {
             who: EntityKey(1),
+            cast_serial: 1,
             from,
             pos: end - DVec3::Y * 0.07,
             phase: oxel_core::fishing::Phase::Waiting,
@@ -43,6 +85,7 @@ fn fishing_line_width_in_both_views() {
         let direction = b - a;
         let mut pixels = 0;
         let mut max_width = 0.0_f64;
+        let mut samples = vec![];
         for y in 0..image.height {
             for x in 0..image.width {
                 if image.get(x, y) == background.get(x, y) {
@@ -51,17 +94,27 @@ fn fishing_line_width_in_both_views() {
                 let p = oxel_core::glam::DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
                 let t = (p - a).dot(direction) / direction.length_squared();
                 // Exclude the bobber and endpoint caps; check the whole intervening line.
-                if !(0.02..0.9).contains(&t) {
+                if !(0.0..0.95).contains(&t) {
                     continue;
                 }
                 let width = (p - (a + direction * t)).length() * 2.0;
                 max_width = max_width.max(width);
+                samples.push(t);
                 pixels += 1;
             }
         }
         eprintln!("{name}: {pixels} line pixels, maximum width {max_width:.3}");
         assert!(pixels > 20);
         assert!(max_width <= 2.5, "{name}: width {max_width}");
+        for i in 0..95 {
+            let t = (f64::from(i) + 0.5) / 100.0;
+            assert!(
+                samples
+                    .iter()
+                    .any(|s| (s - t).abs() * direction.length() <= 1.5),
+                "{name}: gap at {t}"
+            );
+        }
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(format!("tests/golden/fishing-line-{name}.png"));
         check_golden(&path, &image, Tolerance::default()).unwrap();
@@ -194,81 +247,4 @@ fn fishing_bobber_on_sea_golden() {
         renderer.capture_canvas(&gpu).unwrap(),
         "bobber and line affect visible pixels"
     );
-}
-
-#[test]
-fn fishing_line_width_in_first_and_third_person() {
-    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
-    for (name, pos, pitch) in [
-        ("first", DVec3::new(0.0, 1.6, 3.5), -0.2),
-        ("third", DVec3::new(0.0, 2.3, 6.0), -0.3),
-    ] {
-        let mut shot = Snapshot {
-            camera: CameraState {
-                pos,
-                pitch,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        shot.environment.ambient = [0.7; 3];
-        let mut renderer = Renderer::new(
-            &gpu,
-            RenderConfig::default(),
-            &AssetSet::from_meshes(vec![], vec![]),
-        )
-        .unwrap();
-        renderer.render(&gpu, &shot, &shot, 1.0);
-        let background = renderer.capture_canvas(&gpu).unwrap();
-        shot.bobbers.push(oxel_core::fishing::Bobber {
-            who: EntityKey(1),
-            from: DVec3::new(0.3, 0.6, 2.5),
-            pos: DVec3::new(0.0, 0.0, -3.0),
-            phase: oxel_core::fishing::Phase::Waiting,
-        });
-        renderer.render(&gpu, &shot, &shot, 1.0);
-        let image = renderer.capture_canvas(&gpu).unwrap();
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("tests/golden/fishing-{name}.png"));
-        check_golden(&path, &image, Tolerance::default()).unwrap();
-        let projection = renderer.last_projection().unwrap();
-        let a = projection.world_to_canvas(shot.bobbers[0].from).unwrap();
-        let b = projection
-            .world_to_canvas(shot.bobbers[0].pos + DVec3::Y * 0.07)
-            .unwrap();
-        let direction = (b - a).normalize();
-        let normal = oxel_core::glam::DVec2::new(-direction.y, direction.x);
-        let length = a.distance(b);
-        let mut offsets = Vec::new();
-        for y in 0..image.height {
-            for x in 0..image.width {
-                if image.get(x, y) == background.get(x, y) {
-                    continue;
-                }
-                let delta = oxel_core::glam::DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5) - a;
-                let along = delta.dot(direction) / length;
-                if (0.1..0.8).contains(&along) {
-                    offsets.push((along, delta.dot(normal)));
-                }
-            }
-        }
-        assert!(!offsets.is_empty());
-        let min = offsets.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-        let max = offsets
-            .iter()
-            .map(|p| p.1)
-            .fold(f64::NEG_INFINITY, f64::max);
-        eprintln!("{name} line pixel-centre span: {}", max - min);
-        assert!(
-            max - min <= 2.0,
-            "{name}: width exceeds two pixels: {min}..{max}"
-        );
-        for i in 1..8 {
-            let along = f64::from(i) / 10.0;
-            assert!(
-                offsets.iter().any(|p| (p.0 - along).abs() * length <= 1.5),
-                "{name}: gap at {along}"
-            );
-        }
-    }
 }

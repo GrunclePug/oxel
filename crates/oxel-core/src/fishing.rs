@@ -82,6 +82,8 @@ pub enum Phase {
 /// Snapshot-only line geometry; no rendering state returns to simulation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bobber {
+    /// Cast seed, which must differ for successive casts by this character.
+    pub cast_serial: u64,
     /// Character's stable identity.
     pub who: EntityKey,
     /// Line attachment in world coordinates.
@@ -113,6 +115,7 @@ impl FishingLine {
     /// Probe below an above-target point and start a cast. `identify` maps the
     /// resident body index to a stable game identity. Tuning may vary per body.
     /// Invalid tuning, dry targets, missing identities and range failures return None.
+    /// Supply a distinct seed for successive casts to reset render interpolation.
     #[expect(
         clippy::too_many_arguments,
         reason = "cast has explicit game-owned inputs"
@@ -187,6 +190,7 @@ impl FishingLine {
             _ => self.landing,
         };
         Some(Bobber {
+            cast_serial: self.rng.seed(),
             who: self.who,
             from: self.origin,
             pos,
