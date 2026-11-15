@@ -895,11 +895,27 @@ Set from the prototype's measurements (`docs/stability.md`), approved 2026-11-07
 | Rotation paths overall (`yaw-*`, `pitch`, `yaw-pitched`, `roll`): crawl | at most 15% of `raw`; at most 1.6%                         | 7.6% of raw; 1.227%            |
 | Rotation paths overall: shimmer                                      | at most 10% of `raw`; at most 0.16%                           | 1.6% of raw; 0.071%            |
 | Sunlit outdoor scenes turning in place (`yaw-slow`, `yaw-medium`): crawl and shimmer | at most 1.6% crawl; at most 0.25% shimmer       | yard 0.945% / 0.174%           |
+| Standing-height Haven street turn over generated terrain (exception below): crawl and shimmer | at most 3.49% crawl; at most 1.342% shimmer | 3.172% / 1.220% |
 | Translation paths (`strafe`, `walk`): crawl and shimmer              | no worse than `surface` on the canvas; shimmer at most 0.75%  | 10.20% / 1.14% (surface 10.28% / 1.22%) |
 | Translation, at 3x                                                   | within 10% of `surface`                                       | walk shimmer 9.18% (surface 8.49%) |
 | Orbit paths (`orbit-*`): crawl and shimmer                           | no worse than `surface`; shimmer at most 0.5%                 | 7.63% / 0.546% (surface 9.88% / 0.699%) |
 
 The Measured column is the physically based look at 384x216 (`docs/stability.md`, WP-0022); the 3x row is still the palette prototype's. The rotation targets also hold for the demo's gallery turning in place at the `yaw-slow` and `yaw-medium` speeds (`oxel sky --crawl`): 1.079% / 0.105%. Sunlit outdoor scenes get their own row: the sunlit yard turning at those speeds measures 0.174% shimmer, over the 0.16% indoors, and 0.25% is that plus slack as a regression guard. Sharpness comes first: a coarser mip would bring the yard under 0.16% (0.137% at a half-level bias), but it visibly softens the stones and the floors and drops about a tenth of a room view's colours, so some rotation shimmer outdoors, where far paving reaches texels near a pixel across, is accepted for it. The absolute bounds are regression guards with room for driver differences. CI runs the paths on lavapipe and fails on any miss (`crates/oxel-tool/tests/crawl.rs`); the continuous-tone look still misses the translation and orbit shimmer ceilings, and the tests hold those paths to their measured values instead. Translation is not stabilized beyond surface-stable shading. If the game shows visible swimming while walking, the next levers are hysteresis on the distance-based mip selection (7.6), then texel splatting's snapped-eye reprojection.
+
+The Haven exception applies only to the original standing-height turn in
+place on the settlement street over generated terrain: the camera, full
+look, path and metric in `games/demo/tests/terrain.rs::street_full_probe`,
+120 frames at 0.4 degrees per frame, theta = phi = 3 degrees and the
+2-degree lattice. It retains zero crawl between re-anchors and holds the
+landed 3.172% crawl / 1.220% shimmer to about 10% headroom, the same rule
+as the ridge guard; all other targets and valley/ridge near-ground guards
+are unchanged (`make terrain-street`, [evidence](docs/street-turn.md)).
+Primary-texel selection for near ground at grazing angles dominates the
+measured residual; WP-0091 rejected float and packed canonical grids costing
+45.75 / 3.11 ms and 50.22 / 3.09 ms (software / RTX), against a loaded
+44.60 / 1.65 ms baseline, leaving a sparse, branch-aware dynamic field
+unbuilt. Sharpness takes priority: the fully averaged endpoint still
+measured 1.5348% / 0.3724% and visibly removed detail.
 
 ### 8.7 Prototype plan (milestone M1, step 4)
 

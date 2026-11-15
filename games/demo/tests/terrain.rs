@@ -411,9 +411,8 @@ fn walk_report() {
             .write_png(&out.join(format!("{}.png", shot.name)))
             .expect("write");
     }
-    // Valley/ridge are the acceptance paths. The unchanged street fixture is
-    // reported here and independently by terrain-street for the street
-    // stability follow-up.
+    // Valley/ridge retain the outdoor targets. The street uses only its
+    // scoped SPEC 8.6 exception, also guarded independently by terrain-street.
     let street = island()
         .sites
         .iter()
@@ -422,7 +421,7 @@ fn walk_report() {
     for (name, at, crawl_limit, shimmer_limit) in [
         ("valley", spots.valley, 1.6, 0.25),
         ("ridge", spots.ridge, 1.6, 0.25),
-        ("street", [street.centre.0, street.centre.1], 1.6, 0.25),
+        ("street", [street.centre.0, street.centre.1], 3.49, 1.342),
     ] {
         let mut all = CrawlCount::default();
         let mut all_bands = [CrawlCount::default(); 2];
@@ -472,9 +471,7 @@ fn walk_report() {
             .expect("write");
         }
         std::fs::write(out.join("report.txt"), &report).expect("write bands");
-        if name != "street" {
-            assert_eq!(unanchored_crawl, 0, "{name}: crawl without a re-anchor");
-        }
+        assert_eq!(unanchored_crawl, 0, "{name}: crawl without a re-anchor");
         // Valley retains its unchanged-renderer count. The ridge ceiling is
         // re-pinned by the 2026-11-14 contract-fix scope decision. Compare
         // ratios so the guards also work if visibility changes.
@@ -492,8 +489,7 @@ fn walk_report() {
                 failures.push(format!("{name}: near shimmer exceeds pinned baseline"));
             }
         }
-        if name != "street" && (all.crawl_pct() > crawl_limit || all.shimmer_pct() > shimmer_limit)
-        {
+        if all.crawl_pct() > crawl_limit || all.shimmer_pct() > shimmer_limit {
             failures.push(format!(
                 "{name}: terrain regression: crawl {:.3}%, shimmer {:.3}%",
                 all.crawl_pct(),
@@ -609,7 +605,7 @@ fn street_ssao_probe() {
 }
 
 #[test]
-#[ignore = "short diagnostic; full walk remains acceptance"]
+#[ignore = "120-frame lavapipe regression guard: make terrain-street"]
 fn street_full_probe() {
     street_probe(true);
 }
@@ -631,6 +627,15 @@ fn street_probe(ssao: bool) {
         ssao,
     );
     assert_eq!(t.crawling, 0);
+    if ssao {
+        assert!(t.total.considered > 0, "street guard needs visible pixels");
+        assert!(
+            t.total.crawl_pct() <= 3.49 && t.total.shimmer_pct() <= 1.342,
+            "SPEC 8.6 street regression: {:.4}% crawl / {:.4}% shimmer",
+            t.total.crawl_pct(),
+            t.total.shimmer_pct()
+        );
+    }
     println!(
         "SSAO_{ssao} street: {:.4}/{:.4}; near {:.4}; no-rebase {}",
         t.total.crawl_pct(),

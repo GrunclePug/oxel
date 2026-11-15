@@ -303,7 +303,7 @@ make look     # the look prototype's chamber: views, crawl and frame times (docs
 make terrain-walk   # terrain walk shots, rotation crawl and frame times, in target/terrain-walk
 make terrain-timing # the same frame timings alone; requires a quiet host
 make terrain-attribution # per-shot/frame/pass diagnostics, full look then SSAO off; no acceptance result
-make terrain-street # independent standing-height Haven street report (the street stability follow-up)
+make terrain-street # SPEC 8.6 standing-height Haven street regression guard
 make -C games/demo ranged-goldens   # rebless the four ranged goldens
 make -C games/demo foliage-report   # forest rotation stability and frame budget, in target/foliage
 make -C games/demo foliage-report-full   # full 600/300-frame forest acceptance paths

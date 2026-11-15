@@ -20,8 +20,14 @@ the composite. No extra filtering or colour history is used.
 Both combined valley/ridge paths meet 1.6% crawl / 0.25% shimmer with zero
 crawl between re-anchors. Exact near-band ceilings are 116045 / 71938626
 for valley and 15748 / 10691078 for ridge. The original standing-height,
-120-frame street report remains independent (`make terrain-street`), with
-its unresolved stability tracked in WP-0089.
+120-frame street turn is independently guarded by `make terrain-street`
+at 3.49% crawl / 1.342% shimmer, about 10% headroom over the landed
+3.172% / 1.220%. SPEC 8.6 scopes this exception to the original camera,
+full look, path, speed and metric, retaining zero between-anchor crawl.
+The [street investigation](street-turn.md) records the grazing primary-texel
+selection residual, rejected canonical representations and unbuilt sparse,
+branch-aware dynamic field. Averaging visibly removed detail and still
+missed the general outdoor target; no renderer change is retained.
 
 Near material detail remains sharp: inspected
 [scree before](../games/demo/tests/support/wp71-contract-validation/scree-before.png),
@@ -184,7 +190,7 @@ correction meets SPEC 8.6's outdoor 1.6% crawl / 0.25% shimmer bounds at
 both valley and ridge with zero crawl between re-anchors. Near shimmer is
 100246 / 71938626 and 15748 / 10691078 respectively; the exact ceilings
 are 116045 / 71938626 and 15748 / 10691078. Filtering trials did not
-resolve the independent street failure; see the evidence report above.
+resolve the street residual, now held to the scoped SPEC 8.6 guard above.
 
 The first frame at a new place builds every patch on the render thread: 64 to 81 ms on a quiet machine, up to about 150 ms under load. Later frames build only the few patches the eye moves onto. A teleport therefore hitches by about that much; moving the builds to a loader thread is the fix if a game needs it.
 

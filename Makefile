@@ -74,7 +74,7 @@ terrain-timing: sweep
 terrain-attribution: sweep
 	$(CARGO) test --release --locked -p oxel-demo --test terrain timing_attribution -- --ignored --nocapture --test-threads 1
 
-# Original standing-height, 120-frame Haven turn; a report for the street stability follow-up, not a gate.
+# SPEC 8.6 regression guard: original standing-height, 120-frame Haven turn.
 terrain-street: sweep
 	$(CARGO) test --release -p oxel-demo --test terrain street_full_probe -- --ignored --nocapture
 
