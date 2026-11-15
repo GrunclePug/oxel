@@ -423,7 +423,7 @@ fn stage_profile() {
         let stages = crate::profile::report();
         println!("town total {total:?}, stage sum {stages:?}");
     }
-    for side in [64, 128, 256] {
+    for side in SCALING_SIDES {
         let g = soup(side);
         let coord = TileCoord::new(0, 0);
         let (_, preparation, prepared) = time(1, || g.prepare());
@@ -691,8 +691,12 @@ fn rasterizer_matches_wp0084_every_tile() {
         ("soup66", soup(66)),
         ("soup128", soup(128)),
         ("soup256", soup(256)),
+        ("tilted66", tilted(soup(66))),
+        ("roofs", crate::heightfield::tests::roofs(false)),
+        ("roofs_extra", crate::heightfield::tests::roofs(true)),
     ] {
         let prepared = g.prepare();
+        let mut filled = 0;
         for coord in g.tiles(&cfg) {
             let input = prepared.tile_input(coord, &cfg);
             let mut current = crate::heightfield::Heightfield::new(&cfg);
@@ -700,13 +704,23 @@ fn rasterizer_matches_wp0084_every_tile() {
             current.rasterize(&input, &cfg);
             reference.rasterize(&input, &cfg);
             assert_eq!(current.columns.len(), reference.columns.len());
+            filled += current.columns.iter().filter(|c| !c.is_empty()).count();
             for (column, (a, b)) in current.columns.iter().zip(&reference.columns).enumerate() {
                 let a: Vec<_> = a.iter().map(|s| (s.smin, s.smax, s.area)).collect();
                 let b: Vec<_> = b.iter().map(|s| (s.smin, s.smax, s.area)).collect();
                 assert_eq!(a, b, "{name} {coord:?} column {column}");
             }
         }
+        assert!(filled > 0, "{name} rasterized no spans");
     }
+}
+
+/// `g` tilted on both horizontal axes, so spans fall across many cell heights.
+fn tilted(mut g: Geometry) -> Geometry {
+    for v in &mut g.verts {
+        v.y += 0.3 * v.x + 0.1 * v.z;
+    }
+    g
 }
 
 const SCALING_SIDES: [u32; 3] = [66, 128, 256];

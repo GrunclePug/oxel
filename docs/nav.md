@@ -284,8 +284,8 @@ world. Warm selection visits overlapping tree nodes and remaps local vertices;
 it performs no full-source validation or culling scan. Values are medians of
 3 preparations and 31 selections/bakes per row. Bake minima were 17.662 / 16.956 /
 17.234 ms; the medians show no rise with distant geometry beyond measurement
-noise. Linux load averages (1/5/15 minutes) were 19.70 / 8.85 / 4.06 both
-before and after this run. Cold preparation is paid once.
+noise. Linux load averages (1/5/15 minutes) were 19.70 / 8.85 / 4.06 at the
+time of the run. Cold preparation is paid once.
 Use `Geometry::prepare` for repeated large-world baking;
 the convenience `Geometry::tile_input` still compares the complete source exactly
 and scans it, so its warm cost grows with world size.
