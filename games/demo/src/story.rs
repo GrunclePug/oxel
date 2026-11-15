@@ -97,6 +97,11 @@ pub fn tick(
     let story = crate::assets::story();
     let state = &mut *state;
     let was_open = state.dialogue.current(story).is_some();
+    // Escape closes an open conversation; the quests still sync below.
+    let closing = was_open && input.pressed(crate::Act::CloseDialogue);
+    if closing {
+        state.dialogue = DialogueRunner::default();
+    }
     if input.pressed(crate::Act::Talk) && !was_open {
         state
             .dialogue
@@ -108,7 +113,7 @@ pub fn tick(
         (crate::Act::ChooseSecond, 1),
         (crate::Act::Talk, 2),
     ] {
-        if !input.pressed(action) || (action == crate::Act::Talk && !was_open) {
+        if closing || !input.pressed(action) || (action == crate::Act::Talk && !was_open) {
             continue;
         }
         let index = state
@@ -177,6 +182,27 @@ mod tests {
         let state = query.iter().next().unwrap();
         assert!(state.dialogue.current(crate::assets::story()).is_none());
         assert_eq!(state.quests.quests["welcome"].status, Status::Completed);
+    }
+
+    /// Escape (`CloseDialogue`) closes an open conversation, and the run replays.
+    #[test]
+    fn close_dialogue_closes_and_replays() {
+        use oxel_core::{Action, SimRunner};
+        let mut a = SimRunner::<crate::Demo>::new(17).unwrap();
+        let mut b = SimRunner::<crate::Demo>::new(17).unwrap();
+        for action in [
+            Some(crate::Act::Talk),
+            None,
+            Some(crate::Act::CloseDialogue),
+        ] {
+            let frame = InputFrame::new(0, action.map_or(0, |a| 1 << a.index()), [0, 0]);
+            a.step(&frame).unwrap();
+            b.step(&frame).unwrap();
+            assert_eq!(a.dump().unwrap(), b.dump().unwrap());
+        }
+        let mut query = a.sim.world.query::<&State>();
+        let state = query.iter().next().unwrap();
+        assert!(state.dialogue.current(crate::assets::story()).is_none());
     }
 
     fn accept(pack: &mut Inventory<()>) -> State {
