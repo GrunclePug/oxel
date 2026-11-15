@@ -4,6 +4,21 @@ include config.mk
 
 all: build
 
+.PHONY: creatures
+creatures:
+	@for script in games/*/creatures/*.py; do \
+		game=$${script%/creatures/*}; name=$$(basename "$$script" .py); \
+		blender -b --python-exit-code 1 --python "$$script" -- "$$game/assets/body/$$name.glb" || exit $$?; \
+	done
+
+.PHONY: creatures-golden
+creatures-golden: sweep
+	OXEL_BLESS=1 $(CARGO) test -p oxel-render --test bodies creature_at_rest
+
+.PHONY: creatures-test
+creatures-test:
+	python3 tools/creatures/test_generate.py
+
 # cargo never deletes a stale build: each version bump, dependency update or feature mix leaves a
 # whole copy behind. Over TARGET_MAX GiB, drop the workspace's own builds (dependencies stay
 # built); if that is not enough, everything.

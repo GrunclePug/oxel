@@ -211,6 +211,9 @@ pub struct Track {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Body {
+    /// Validation profile; omitted for existing humanoid bodies.
+    #[serde(default)]
+    pub rig: RigKind,
     /// The glTF binary's file name, in the same directory.
     pub mesh: String,
     /// glTF material name -> game material name. A body triangle's glTF
@@ -226,6 +229,16 @@ pub struct Body {
     /// Levels of detail below full, largest `below_px` first.
     #[serde(default)]
     pub lod: Vec<BodyLod>,
+}
+
+/// Stable skeleton and dimension profile of a skinned body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+pub enum RigKind {
+    /// MPFB game-engine skeleton and standing human height.
+    #[default]
+    Humanoid,
+    /// Generated four-legged skeleton, measured at its front shoulders.
+    Quadruped,
 }
 
 /// A body's level of detail, used when it's smaller on screen than `below_px`.
