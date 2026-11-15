@@ -30,6 +30,7 @@ Decide, with measurements, whether the exact contact planner WP-0057 developed c
 - [ ] Go: integrate per walker with selection, saves and tests. No-go: record why and close.
 
 ## Acceptance criteria
+0. A sweep of release frames and release lengths at each body height (stairs and slopes) measures the grounding bounds themselves, not only test exit status, for both the planner and conventional grounding (WP-0082 review 2: a fixed-timing test only bounds the timings it was written for).
 1. The Handoff gives the planner's accuracy and tick cost against conventional grounding on the same fixtures, with a go/no-go.
 2. If go: planned walkers meet WP-0057's original bounds within the tick budget, others unchanged, saves continue exactly; `make lint` and `make test` pass.
 
