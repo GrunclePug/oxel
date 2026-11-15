@@ -10,6 +10,7 @@ pub mod assets {
 }
 
 pub mod carry;
+pub mod crafting;
 #[cfg(feature = "client")]
 mod foliage;
 mod hostiles;

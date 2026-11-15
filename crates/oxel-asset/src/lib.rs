@@ -10,6 +10,7 @@ pub mod anim;
 pub mod body;
 pub mod build;
 pub mod building;
+pub mod craft;
 pub mod font;
 pub mod format;
 pub mod library;

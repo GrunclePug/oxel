@@ -10,6 +10,7 @@ pub mod audio;
 pub mod camera;
 pub mod chunk;
 pub mod combat;
+pub mod crafting;
 pub mod dialogue;
 pub mod door;
 pub mod dump;

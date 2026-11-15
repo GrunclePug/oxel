@@ -1,0 +1,5 @@
+(
+    inputs: [(item: "boots", count: 1)],
+    outputs: [(item: "token", count: 2)],
+    duration: 0,
+)
