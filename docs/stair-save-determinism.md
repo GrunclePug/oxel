@@ -41,4 +41,21 @@ the old engine.
 
 The pinned pre-retirement stair continuation test passes unchanged; no reference
 dumps or golden images were regenerated. The additional query tree costs memory
-and a rebuild after collision changes; unchanged geometry reuses the tree.
+and query maintenance after collision changes; unchanged geometry reuses the tree.
+
+WP-0116 caches the static insertion prefix before the lowest-slot door or hit
+capsule, then clones that tree and inserts the remaining colliders in the same
+slot order. Static colliders interleaved with movable colliders stay in the
+suffix: splitting them out would change contact tie ordering. Every sync compares
+the prefix handles and conservative bounds, so terrain replacement, slot reuse,
+static insertion and origin shifts invalidate it without a second dirty flag.
+Rapier's `set_aabb` immediately propagates bounds; the query tree no longer calls
+`update`, which refits change flags and generates unused collision pairs after
+fresh insertion. Its optimizer has no debt after fresh insertions. The physics
+pipeline and its separate broad phase still step normally.
+
+The retained reference-order test compares character movement and sphere casts
+against the WP-0115 full rebuild with its `update`, through door motion and
+removal, static insertion after movable geometry and origin recentering. Existing
+save-continuation fixtures and pins remain the acceptance checks. Performance
+measurements and the measured workload envelope are in `performance.md`.

@@ -620,3 +620,93 @@ The experiment logs are under `.orchestration/tasks/grounding-iteration-*.log`,
 `grounding-perf-current.log`. Final evidence is
 `grounding-perf-final-profile.log`, `grounding-perf-restored.log` and
 `grounding-perf-final-checks.log` in the same directory.
+
+## Moving collision query maintenance (WP-0116)
+
+Measured 2026-11-16 on the development Ryzen 9 5950X, release builds, RTX 4080
+with driver 620.70.06. Runs were serial. `make profile` covers the gallery;
+the other runs used `target/release/oxel-demo headless --profile --script`
+with `games/demo/tests/scripts/{village,hostiles,island}.input.ron`, adding
+`--island` for the last. The island has no hostile encounter: the hostile
+script visits the village and spawns two fighters. No demo behaviour was changed.
+
+The full tick stage includes snapshot extraction. All times below are ms.
+The initial village load and island terrain generation account for large tick
+maxima; these are not query rebuild times.
+
+| Script | Ticks | Tick mean before / after | Tick p95 before / after | Tick max before / after |
+|---|---:|---:|---:|---:|
+| Gallery (`make profile`) | 720 | 0.027 / 0.025 | 0.051 / 0.049 | 0.094 / 0.080 |
+| Village door | 480 | 0.113 / 0.090 | 0.138 / 0.085 | 21.668 / 18.660 |
+| Village hostiles | 1100 | 0.407 / 0.208 | 0.548 / 0.301 | 24.300 / 18.635 |
+| Island tour | 1200 | 0.131 / 0.121 | 0.212 / 0.188 | 6.879 / 5.955 |
+
+Temporary timing around `rebuild_queries` (removed from production code) isolated
+query work. The timer ended before printing. Counts include initial construction
+and travel; per-tick means divide the total rebuild time by script ticks.
+Per-call maxima are not per-tick bounds when several bodies move.
+
+| Script | Rebuilds | Collider range | Query ms/tick before / after | Per-call max before / after |
+|---|---:|---:|---:|---:|
+| Gallery | 1 | 68 | 0.000036 / 0.000032 | 0.026249 / 0.022744 |
+| Door | 32 | 68–156 | 0.004600 / 0.001215 | 0.104929 / 0.048161 |
+| Hostiles | 3313 | 68–159 | 0.206232 / 0.057269 | 0.388308 / 0.077848 |
+| Island | 3 | 9 | 0.000016 / 0.000015 | 0.008777 / 0.007474 |
+
+A second changed-code capture delimited ticks at the game's explicit
+`Physics::step`, excluding calls made internally by query sync (identical
+stepping work). Summing all rebuilds between those markers gives a door maximum
+of **0.071596 ms/tick**, p95 0.024036, and a hostile maximum of **0.170705
+ms/tick**, p95 0.112835. The latter includes up to four rebuilds per tick.
+Both captures include one initial-construction bucket as well as all script
+ticks. Raw traces are `target/wp116-{door,hostiles}-ticks.log`. All temporary
+instrumentation was removed before verification.
+
+The focused, retained measurement runs 120 warm-up ticks followed by 1,200
+measured ticks at 64, 256 and 1,024 touching static boxes. It compares a stationary
+world, a door changing pose each tick, and a door plus seven moving hit capsules.
+Each moving collider forces its own sync, conservatively modelling interleaved
+movement and queries. The timer sums every rebuild in that tick; a separate tick
+timer also includes collider updates and Rapier steps (without controller or
+grounding work). The independent WP-0115 full rebuild is retained in test code,
+so the before path remains reproducible. The first measurement was recorded
+before changing the production rebuild: at 256 boxes/eight movers it averaged
+0.493084 ms, p95 0.515119, max 0.719326.
+
+| 256 static boxes | Query mean before / after | Query p95 before / after | Query max before / after | Tick mean before / after |
+|---|---:|---:|---:|---:|
+| Stationary | 0 / 0 | 0 / 0 | 0 / 0 | 0.000230 / 0.000235 |
+| Moving door | 0.061390 / 0.007934 | 0.066246 / 0.007996 | 0.094269 / 0.022483 | 0.062495 / 0.009027 |
+| Door and seven capsules | 0.511138 / 0.074717 | 0.546147 / 0.088028 | 0.953103 / 0.159794 | 0.517107 / 0.080260 |
+
+The measured bound is 0.25 ms for up to 256 static boxes with eight sequential
+moving-collider syncs, above the demo's 159 colliders and two hostiles. The manual
+test asserts the maximum for that envelope; timing is not gated in normal CI.
+This is not a bound for arbitrary world sizes or insertion histories: at 1,024
+boxes/eight movers the exploratory run still costs 0.255207 ms mean, 0.460536 max
+(before: 2.486150 mean, 3.383260 max). Cache validation and cloning remain linear
+in the static prefix; static colliders inserted after the first moving slot
+remain in the rebuilt suffix to preserve exact contact order.
+
+The implementation caches that static insertion prefix, then clones it and
+inserts the suffix in the original collider slot order. It also omits unused
+broad-phase pair generation. This preserves the existing query traversal rather
+than introducing a different contact merge order. See `stair-save-determinism.md`
+for cache invalidation and continuation checks. No dump or golden was changed.
+
+Reproduce the release measurement and ordering regression:
+
+```sh
+cargo test --release -p oxel-physics moving_query_tree_cost --lib -- --ignored --nocapture
+cargo test -p oxel-physics cached_prefix_preserves_fresh_query_order --lib
+```
+
+Raw local evidence: `target/wp116-{profile,door,hostiles,island}{,-after}.log`,
+`target/wp116-query-cost.log`, `target/wp116-query-cost-final.log`, and the
+corresponding headless output directories. These are generated artifacts.
+
+Validation: workspace lint and full `make test` (all targets and doctests) pass,
+as does `make build`. Existing exact moving-door forecasts, complete demo stair
+saves, pre-retirement continuation pins and goldens pass without fixture changes.
+The final manual budget-guard run measured a 0.091824 ms maximum for the
+256-box/eight-mover workload. Timing variation does not affect simulation work.

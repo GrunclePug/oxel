@@ -9,6 +9,8 @@ mod door;
 mod hit;
 mod melee;
 mod projectile;
+#[cfg(test)]
+mod query_cost;
 mod swim;
 mod terrain;
 mod walker;
@@ -142,6 +144,10 @@ pub struct Physics {
     /// Scene queries must depend on current geometry, never the broad phase's
     /// history of leaf movement and incremental optimization.
     query_tree: BroadPhaseBvh,
+    /// Cached insertion prefix before the first movable collider. Cloning it
+    /// preserves the exact tree topology of a fresh, ordered insertion.
+    query_static: BroadPhaseBvh,
+    query_static_bounds: Vec<(ColliderHandle, Aabb)>,
     controller: KinematicCharacterController,
     /// The walking controller without the snap to the ground, for bodies
     /// that float.
@@ -203,6 +209,8 @@ impl Physics {
         Self {
             world,
             query_tree: BroadPhaseBvh::new(),
+            query_static: BroadPhaseBvh::new(),
+            query_static_bounds: Vec::new(),
             controller,
             swim_controller,
             synced: false,
@@ -441,23 +449,47 @@ impl Physics {
         // spatial bulk build also removes history, but changes contact tie
         // ordering in existing character paths. Never refit this tree across
         // geometry changes: rebuild it from the same exact inputs as a load.
-        self.query_tree = BroadPhaseBvh::new();
         let params = &self.world.integration_parameters;
+        let first_moving = self
+            .hit_capsules
+            .values()
+            .chain(self.doors.values())
+            .map(|handle| handle.into_raw_parts().0)
+            .min()
+            .unwrap_or(u32::MAX);
+        let mut prefix = Vec::new();
         for (handle, collider) in self.world.colliders.iter().filter(|(_, c)| c.is_enabled()) {
+            if handle.into_raw_parts().0 >= first_moving {
+                break;
+            }
+            prefix.push((
+                handle,
+                collider.compute_broad_phase_aabb(params, &self.world.bodies),
+            ));
+        }
+        if prefix != self.query_static_bounds {
+            self.query_static = BroadPhaseBvh::new();
+            for &(handle, bounds) in &prefix {
+                self.query_static.set_aabb(params, handle, bounds);
+            }
+            self.query_static_bounds = prefix;
+        }
+        self.query_tree = self.query_static.clone();
+        for (handle, collider) in self
+            .world
+            .colliders
+            .iter()
+            .filter(|(h, c)| c.is_enabled() && h.into_raw_parts().0 >= first_moving)
+        {
             self.query_tree.set_aabb(
                 params,
                 handle,
                 collider.compute_broad_phase_aabb(params, &self.world.bodies),
             );
         }
-        self.query_tree.update(
-            params,
-            &self.world.colliders,
-            &self.world.bodies,
-            &[],
-            &[],
-            &mut Vec::new(),
-        );
+        // set_aabb immediately propagates bounds through the tree (Rapier
+        // 0.36). update only refits change flags and generates collision pairs
+        // here: queries need neither, and no optimizer debt follows insertion.
     }
 
     fn queries<'a>(&'a self, filter: QueryFilter<'a>) -> QueryPipeline<'a> {
