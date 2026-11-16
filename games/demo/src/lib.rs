@@ -565,8 +565,6 @@ struct DemoSave {
     /// The village's clock, once it has been visited.
     #[serde(default)]
     village_clock: Option<npc::VillageClock>,
-    #[serde(default)]
-    grounding: oxel_core::anim_state::GroundingPolicy,
 }
 
 const KIND: SaveKind = SaveKind {
@@ -607,7 +605,6 @@ pub struct Demo {
     indoors: Indoors,
     /// The scale on the lamps' light where the camera is (Indoors::light).
     light_scale: f32,
-    grounding: oxel_core::anim_state::GroundingPolicy,
 }
 
 impl Demo {
@@ -919,7 +916,6 @@ impl Game for Demo {
             village: None,
             indoors: Indoors::default(),
             light_scale: 1.0,
-            grounding: Default::default(),
         };
         // Settle the player and place the camera before the first snapshot.
         demo.step_player(sim, &InputFrame::default())?;
@@ -940,7 +936,6 @@ impl Game for Demo {
                 outfit: self.outfit.clone(),
                 village: self.village,
                 village_clock: self.village_clock,
-                grounding: self.grounding.clone(),
             },
         )
     }
@@ -1010,7 +1005,6 @@ impl Game for Demo {
             village: save.village,
             indoors: Indoors::default(),
             light_scale: 1.0,
-            grounding: save.grounding,
         };
         if let Some(player) = demo.player(sim) {
             demo.indoors = Indoors::at(sim, player.walker.body.feet);
@@ -1456,11 +1450,6 @@ impl Demo {
             player.anim.play(Clip::new(anim, start), ANIM_FADE);
         }
         if player.walker.rig.mode() == oxel_core::CameraMode::ThirdPerson {
-            self.grounding.begin_tick(
-                self.player,
-                player.walker.body.feet,
-                &[(self.player, player.walker.body.feet)],
-            );
             let result = player.walker.probe_animation_ground_lod(
                 &mut self.physics,
                 player.ground,
@@ -1471,11 +1460,10 @@ impl Demo {
                     scale: 1.0,
                     planned: true,
                     active: true,
-                    work_limit: self.grounding.remaining,
+                    work_limit: 0,
                 },
             );
             player.ground = result.pose;
-            self.grounding.charge(result.work);
         } else {
             player.ground = None;
             player.walker.clear_grounding();

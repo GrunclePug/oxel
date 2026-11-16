@@ -1,4 +1,6 @@
 //! Manual release timing of the complete streamed island simulation.
+#[path = "../../../crates/oxel-physics/tests/support/legacy_policy.rs"]
+mod legacy_policy;
 use oxel_core::glam::DVec3;
 use oxel_core::{InputFrame, InputScript, SimRunner};
 use oxel_demo::{
@@ -13,7 +15,8 @@ use oxel_demo::{
     reason = "test timing never controls simulation"
 )]
 fn simultaneous_cancellation_recovery_cost() {
-    use oxel_core::anim_state::{GroundingPolicy, GroundingRequest};
+    use legacy_policy::GroundingPolicy;
+    use oxel_core::anim_state::GroundingRequest;
     use oxel_core::glam::DQuat;
     use oxel_core::{AnimState, Clip, EntityKey, Tick};
     use oxel_demo::{assets, sole_markers};
@@ -132,34 +135,23 @@ fn simultaneous_cancellation_recovery_cost() {
 #[test]
 #[ignore = "serial release profiling on a quiet machine; full island and four additional walkers"]
 fn island_with_four_grounded_walkers_cost() {
-    let defaults = oxel_core::anim_state::GroundingPolicy::default();
-    let (p95, full_ticks, max_sloped) = measure(defaults.nearest, defaults.work_budget);
+    let (p95, full_ticks, max_sloped) = measure();
     assert_eq!(
         max_sloped, 5,
         "the workload must exercise five slope corrections"
     );
     assert!(
         full_ticks > 100,
-        "the workload must include sustained full planning of the selected walkers"
+        "the workload must include sustained terrain correction"
     );
     assert!(p95 < 2.0, "full island exceeds 2 ms tick budget: {p95}");
-}
-
-#[test]
-#[ignore = "serial release calibration of nearest-count and deterministic budget defaults"]
-fn island_grounding_policy_grid() {
-    for nearest in [0, 1, 2, 4] {
-        for budget in [64, 128, 256] {
-            measure(nearest, budget);
-        }
-    }
 }
 
 #[expect(
     clippy::disallowed_methods,
     reason = "profiling only; elapsed time never changes simulation state"
 )]
-fn measure(nearest: usize, budget: u32) -> (f64, usize, usize) {
+fn measure() -> (f64, usize, usize) {
     let script = InputScript::<Act>::parse(include_str!("scripts/island.input.ron")).unwrap();
     let frames = script.compile().unwrap();
     let mut runner = SimRunner::<Island>::new(script.seed).unwrap();
@@ -175,9 +167,6 @@ fn measure(nearest: usize, budget: u32) -> (f64, usize, usize) {
             .game
             .add_walker(&mut runner.sim, pos, yaw + std::f64::consts::FRAC_PI_2);
     }
-    runner.game.grounding_policy().range = 256.0;
-    runner.game.grounding_policy().nearest = nearest;
-    runner.game.grounding_policy().work_budget = budget;
     let mut times = Vec::new();
     let mut full_ticks = 0;
     let mut max_sloped = 0;
@@ -191,8 +180,6 @@ fn measure(nearest: usize, budget: u32) -> (f64, usize, usize) {
             )
             .unwrap();
         times.push(start.elapsed().as_secs_f64() * 1000.0);
-        let policy = runner.game.grounding_policy();
-        assert!(policy.remaining <= policy.work_budget);
         let mut planned = 0;
         let mut sloped = 0;
         for her in runner.sim.world.query::<&Islander>().iter() {
@@ -216,7 +203,7 @@ fn measure(nearest: usize, budget: u32) -> (f64, usize, usize) {
     let mean = times.iter().sum::<f64>() / f64::from(u32::try_from(times.len()).unwrap());
     let p95 = times[times.len() * 95 / 100];
     println!(
-        "full island, player + 4 walkers, N {nearest}, budget {budget}, {} ticks: mean {mean:.6} ms, p50 {:.6}, p95 {p95:.6}, p99 {:.6}, max {:.6}; grounded {full_ticks} ticks, max sloped {max_sloped}",
+        "full island, player + 4 walkers, {} ticks: mean {mean:.6} ms, p50 {:.6}, p95 {p95:.6}, p99 {:.6}, max {:.6}; grounded {full_ticks} ticks, max sloped {max_sloped}",
         times.len(),
         times[times.len() / 2],
         times[times.len() * 99 / 100],

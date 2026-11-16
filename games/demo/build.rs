@@ -26,7 +26,6 @@ fn main() {
 }
 
 fn sole_tracks() -> Result<(), Box<dyn std::error::Error>> {
-    use std::fmt::Write;
     use std::path::Path;
     let (sources, binaries) = oxel_asset::build::read_assets(Path::new("assets"))?;
     let text: Vec<_> = sources
@@ -38,16 +37,38 @@ fn sole_tracks() -> Result<(), Box<dyn std::error::Error>> {
         .map(|(p, b)| (p.as_str(), b.as_slice()))
         .collect();
     let set = oxel_asset::AssetSet::build_with(&text, &bins)?;
+    let output = generate_tracks(&set, &["woman"])?;
+    std::fs::write(
+        Path::new(&std::env::var("OUT_DIR")?).join("soles.rs"),
+        output,
+    )?;
+    Ok(())
+}
+
+/// Generates tables indexed by the requested body order. A single body keeps
+/// the original declarations; multiple bodies live in `body_N` modules.
+pub fn generate_tracks(
+    set: &oxel_asset::AssetSet,
+    names: &[&str],
+) -> Result<String, Box<dyn std::error::Error>> {
+    use std::fmt::Write;
     // The stair table's frames print as `LegReach` values.
     let mut output = String::from("use oxel_core::anim_state::LegReach;\n");
-    const WALKING_BODIES: &[&str] = &["woman"];
-    for &name in WALKING_BODIES {
+    for (index, &name) in names.iter().enumerate() {
+        if names.len() > 1 {
+            writeln!(output, "pub mod body_{index} {{ use super::LegReach;")?;
+        }
         let body = set
             .bodies
             .iter()
             .find(|body| body.name == name)
             .ok_or_else(|| format!("{name} body missing"))?;
-        output.push_str(&oxel_anim::bake_sole_tracks(&set, body)?);
+        output.push_str(&oxel_anim::bake_sole_tracks(set, body)?);
+        output.push_str("pub static STAIR_MOTION: oxel_core::anim_state::StairMotionMetric = oxel_core::anim_state::StairMotionMetric::new(&[\n");
+        for basis in oxel_anim::bake_stair_motion() {
+            writeln!(output, "{basis:?},")?;
+        }
+        output.push_str("]);\n");
         let skeleton = set
             .skeletons
             .get(usize::try_from(body.skeleton.0)?)
@@ -56,23 +77,22 @@ fn sole_tracks() -> Result<(), Box<dyn std::error::Error>> {
         let idle = set
             .anims
             .iter()
-            .position(|a| a.name == "idle")
+            .position(|a| a.name == "idle" && a.skeleton == body.skeleton)
             .ok_or("idle missing")?;
         let walk = set
             .anims
             .iter()
-            .position(|a| a.name == "walk")
+            .position(|a| a.name == "walk" && a.skeleton == body.skeleton)
             .ok_or("walk missing")?;
         let stairs = oxel_anim::bake_stair_geometry(&rig, &set.anims[idle], &set.anims[walk], 8)?;
         writeln!(
             output,
-            "pub static STAIRS: oxel_core::anim_state::StairTracks = oxel_core::anim_state::StairTracks {{ idle: oxel_asset::AnimId({idle}), walk: oxel_asset::AnimId({walk}), fade: 8, soles: SOLES, motion: &MOTION, rest: {:?}, frames: &{:?}, start: &{:?}, stop: &{:?} }};",
+            "pub static STAIRS: oxel_core::anim_state::StairTracks = oxel_core::anim_state::StairTracks {{ idle: oxel_asset::AnimId({idle}), walk: oxel_asset::AnimId({walk}), fade: 8, soles: SOLES, motion: &STAIR_MOTION, rest: {:?}, frames: &{:?}, start: &{:?}, stop: &{:?} }};",
             stairs.rest, stairs.frames, stairs.start, stairs.stop
         )?;
+        if names.len() > 1 {
+            output.push_str("}\n");
+        }
     }
-    std::fs::write(
-        Path::new(&std::env::var("OUT_DIR")?).join("soles.rs"),
-        output,
-    )?;
-    Ok(())
+    Ok(output)
 }

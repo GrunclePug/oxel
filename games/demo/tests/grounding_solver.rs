@@ -6,6 +6,10 @@ use oxel_demo::{assets, sole_markers};
 use oxel_physics::{Capsule, Character, HitFilter, Physics};
 
 #[path = "../../../crates/oxel-physics/tests/support/grounding_planner_reference.rs"]
+#[expect(
+    dead_code,
+    reason = "this reference harness does not use the metric factor API"
+)]
 mod instrumented;
 
 #[test]

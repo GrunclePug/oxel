@@ -19,7 +19,7 @@ use oxel_core::{AnimState, Clip};
 mod grounding;
 mod sole;
 mod stairs;
-pub use grounding::{apply_ground, bake_ground_motion, signed_leg_flex, solve_two_bone};
+pub use grounding::{apply_ground, bake_stair_motion, signed_leg_flex, solve_two_bone};
 pub use sole::bake_sole_tracks;
 pub use stairs::{StairGeometry, bake_stair_geometry};
 

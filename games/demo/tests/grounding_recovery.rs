@@ -1,6 +1,9 @@
 //! Real-rig regression and CPU-only diagnosis for interrupted slope turns.
+#[path = "../../../crates/oxel-physics/tests/support/legacy_policy.rs"]
+mod legacy_policy;
+use legacy_policy::GroundingPolicy;
 use oxel_anim::{Rig, apply_ground, compose, sample_state};
-use oxel_core::anim_state::{GroundPose, GroundingPolicy, GroundingRequest, sample_soles};
+use oxel_core::anim_state::{GroundPose, GroundingRequest, sample_soles};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{AnimState, Clip, Tick, save::GameState};
 use oxel_demo::{assets, sole_markers};
@@ -148,12 +151,9 @@ fn measure(height: f64, degrees: f64, offset: u32, trace: bool, capture: bool) -
         }
         if trace && (240..=285).contains(&tick) {
             println!(
-                "trace {tick}: same {} lod {:?} plan {:?} contacts {ground:?}",
+                "trace {tick}: same {} transition {:?} contacts {ground:?}",
                 old == ground,
-                walker.ground_transition.map(|l| l.elapsed),
-                walker
-                    .ground_plan
-                    .map(|p| (p.current_feasible, p.current_residual))
+                walker.ground_transition.map(|l| l.elapsed)
             );
         }
         for (resumed, contact) in &mut restored {

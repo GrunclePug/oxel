@@ -1,4 +1,6 @@
 //! Measures the posed MPFB feet against actual physics surfaces.
+#[path = "../../../crates/oxel-physics/tests/support/legacy_policy.rs"]
+mod legacy_policy;
 use oxel_anim::{Rig, apply_ground, compose, sample_state};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::{AnimState, Clip, Tick, libm};
@@ -300,7 +302,7 @@ fn slope_grounding_cost(count: u32, budgeted: bool) {
     let mut contacts = vec![None; usize::try_from(count).unwrap()];
     let mut state = AnimState::new(Clip::new(assets::anim::IDLE, Tick(0)));
     let mut times = Vec::new();
-    let mut policy = oxel_core::anim_state::GroundingPolicy::default();
+    let mut policy = legacy_policy::GroundingPolicy::default();
     for tick in 0..240 {
         let walking = tick >= 60 && !(120..150).contains(&tick);
         let animation = if walking {

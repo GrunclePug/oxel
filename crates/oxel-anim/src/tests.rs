@@ -585,28 +585,8 @@ fn demo_set() -> AssetSet {
     AssetSet::build_with(&text, &bins).expect("the demo body builds")
 }
 
-#[test]
-fn sole_bake_preserves_demo_output() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
-    let (sources, binaries) = oxel_asset::build::read_assets(&root).unwrap();
-    let text: Vec<_> = sources
-        .iter()
-        .map(|(n, s)| (n.as_str(), s.as_str()))
-        .collect();
-    let bins: Vec<_> = binaries
-        .iter()
-        .map(|(n, b)| (n.as_str(), b.as_slice()))
-        .collect();
-    let set = AssetSet::build_with(&text, &bins).unwrap();
-    let (_, body) = woman(&set);
-    let output = bake_sole_tracks(&set, body).unwrap();
-    // Recorded from the original demo build script before extraction (WP-0088).
-    assert_eq!(output.len(), 2_631_231);
-    let hash = output.bytes().fold(14_695_981_039_346_656_037u64, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(1_099_511_628_211)
-    });
-    assert_eq!(hash, 7_379_498_428_610_215_856);
-}
+// The original emitter fingerprint and complete retained payload comparison
+// live in the demo legacy_motion integration test with the preserved emitter.
 
 #[test]
 fn sole_bake_fits_each_skeleton() {

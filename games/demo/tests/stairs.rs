@@ -13,6 +13,95 @@ fn script(height: u32) -> InputScript<Act> {
     InputScript::parse(&text).unwrap()
 }
 
+#[test]
+fn pre_retirement_saves_continue_against_958b76c() {
+    let frames = script(18).compile().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-grounding");
+    for mode in 0..3 {
+        let saved = std::fs::read_to_string(root.join(format!("mode-{mode}.ron"))).unwrap();
+        let compact: String = saved.chars().filter(|c| !c.is_whitespace()).collect();
+        for field in [
+            "ground_plan:Some(",
+            "ground_lod:Some(",
+            "motion:Some(",
+            "elapsed:4",
+            &format!("ground_mode:Some({mode})"),
+        ] {
+            assert!(compact.contains(field), "fixture missing {field}");
+        }
+        let mut runner = SimRunner::<Stairs<18>>::load(&saved).unwrap();
+        let mut reloaded = SimRunner::<Stairs<18>>::load(&runner.save().unwrap()).unwrap();
+        for (index, frame) in frames.iter().enumerate().take(250).skip(239) {
+            runner.step(frame).unwrap();
+            reloaded.step(frame).unwrap();
+            assert_eq!(runner.curr(), reloaded.curr());
+            assert_eq!(runner.save().unwrap(), reloaded.save().unwrap());
+            let mut expected =
+                std::fs::read_to_string(root.join(format!("mode-{mode}-{}.dump", index + 1)))
+                    .unwrap();
+            // The baseline dump includes the two deliberately retired fields.
+            // Remove only those balanced RON values; all live state stays exact.
+            for field in [", ground_plan: Some(", ", ground_lod: Some("] {
+                while let Some(start) = expected.find(field) {
+                    let mut depth = 1;
+                    let value = start + field.len();
+                    let end = expected[value..]
+                        .char_indices()
+                        .find_map(|(offset, c)| {
+                            if c == '(' {
+                                depth += 1;
+                            }
+                            if c == ')' {
+                                depth -= 1;
+                            }
+                            (depth == 0).then_some(value + offset + 1)
+                        })
+                        .unwrap();
+                    expected.replace_range(start..end, "");
+                }
+            }
+            assert_eq!(runner.dump().unwrap(), expected);
+            assert_eq!(
+                format!("{:?}\n", runner.curr()),
+                std::fs::read_to_string(root.join(format!("mode-{mode}-{}.snapshot", index + 1)))
+                    .unwrap()
+            );
+            if index == 243 {
+                reloaded = SimRunner::load(&reloaded.save().unwrap()).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn active_stair_certificate_continues_through_repeated_reload() {
+    let input = script(18);
+    let frames = input.compile().unwrap();
+    let mut baseline = SimRunner::<Stairs<18>>::new(input.seed).unwrap();
+    let mut resumed = SimRunner::<Stairs<18>>::new(input.seed).unwrap();
+    let mut certified_reloads = 0;
+    for (index, frame) in frames.iter().take(330).enumerate() {
+        baseline.step(frame).unwrap();
+        resumed.step(frame).unwrap();
+        assert_eq!(baseline.curr(), resumed.curr(), "contacts at {index}");
+        assert_eq!(baseline.dump().unwrap(), resumed.dump().unwrap());
+        let saved = baseline.save().unwrap();
+        assert_eq!(saved, resumed.save().unwrap(), "history at {index}");
+        if [238, 246, 298, 304].contains(&index) {
+            // Raw game-state RON is embedded directly in the save file.
+            let compact: String = saved.chars().filter(|c| !c.is_whitespace()).collect();
+            assert!(
+                compact.contains("motion:Some("),
+                "missing certificate at {index}"
+            );
+            resumed = SimRunner::load(&saved).unwrap();
+            assert_eq!(saved, resumed.save().unwrap());
+            certified_reloads += 1;
+        }
+    }
+    assert_eq!(certified_reloads, 4);
+}
+
 fn short_release_script(height: u32, release: u64, restart: u64) -> InputScript<Act> {
     let mut input = InputScript::parse(include_str!("scripts/stairs-18-tap.input.ron")).unwrap();
     input.scene = Some(format!("stairs-{height}"));

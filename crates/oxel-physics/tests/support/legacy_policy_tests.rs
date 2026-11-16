@@ -1,4 +1,4 @@
-use oxel_core::anim_state::GroundingPolicy;
+use super::GroundingPolicy;
 use oxel_core::glam::DVec3;
 use oxel_core::{EntityKey, save::GameState};
 

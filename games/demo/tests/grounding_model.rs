@@ -7,6 +7,14 @@ use oxel_demo::{assets, sole_markers};
 use oxel_physics::{HitFilter, Physics};
 use serde::{Deserialize, Serialize};
 
+#[path = "../../../crates/oxel-physics/tests/support/legacy_motion.rs"]
+#[expect(
+    dead_code,
+    reason = "this harness uses a subset of the preserved certificate API"
+)]
+mod legacy_motion;
+#[path = "../../../crates/oxel-physics/tests/support/legacy_motion_bake.rs"]
+mod legacy_motion_bake;
 #[path = "grounding/reach_blend.rs"]
 mod reach_blend;
 #[path = "grounding/recovery_qp.rs"]
@@ -120,11 +128,7 @@ fn predicted(legs: [LegReach; 2], ground: Option<GroundPose>) -> [[DVec3; 4]; 2]
     })
 }
 
-fn knee_motion(
-    leg: LegReach,
-    ground: Option<GroundPose>,
-    i: usize,
-) -> oxel_core::anim_state::GroundMotion {
+fn knee_motion(leg: LegReach, ground: Option<GroundPose>, i: usize) -> legacy_motion::GroundMotion {
     let root = ground.map_or(0.0, |g| g.lowering);
     let angles = ground
         .and_then(|g| g.shape)
@@ -138,7 +142,7 @@ fn knee_motion(
         g.feet[i].weight == 0.0
             || (angles.iter().all(|a| a.abs() < 1e-14) && tilt == DQuat::IDENTITY)
     });
-    oxel_core::anim_state::GroundMotion {
+    legacy_motion::GroundMotion {
         root: [0.0, -root, 0.0],
         angles: [
             libm::atan2(base.z, -base.y) + angles[0],
@@ -187,7 +191,7 @@ fn audit_response_precision(offset: u32, height: f64, stride: u32) -> Precision 
     let mut exact_max = [0.0_f64; 4];
     let mut support_max = 0.0_f64;
     let mut previous: Option<[[DVec3; 4]; 2]> = None;
-    let mut previous_metric: Option<([oxel_core::anim_state::GroundMotion; 2], [DVec3; 2])> = None;
+    let mut previous_metric: Option<([legacy_motion::GroundMotion; 2], [DVec3; 2])> = None;
     let mut metric_error = 0.0_f64;
     for frame in frames.iter().filter(|f| f.tick >= 199 && f.tick <= 245) {
         let mut pose = sample_state(&rig, &set.anims, &frame.state, f64::from(frame.tick)).unwrap();
@@ -234,9 +238,10 @@ fn audit_response_precision(offset: u32, height: f64, stride: u32) -> Precision 
             let support_error = rotation * errors[i][3] + authored_error.with_y(0.0);
             support_max = support_max.max(support_error.dot(n).abs());
         }
-        let metric = sole_markers::SOLES[usize::try_from(frame.state.current.anim.0).unwrap()]
-            .motion
-            .unwrap();
+        let metric = legacy_motion::track_metric(
+            &sole_markers::SOLES[usize::try_from(frame.state.current.anim.0).unwrap()],
+        )
+        .unwrap();
         let current_metric =
             std::array::from_fn::<_, 2, _>(|i| knee_motion(exact_leg[i], frame.ground, i));
         if let Some((old_metric, old_points)) = previous_metric {

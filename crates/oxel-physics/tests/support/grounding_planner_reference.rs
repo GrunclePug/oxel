@@ -7,6 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Capsule, Character, Physics};
 
+#[path = "legacy_history.rs"]
+mod legacy_history;
+#[path = "legacy_motion.rs"]
+pub mod legacy_motion;
+#[path = "legacy_motion_bake.rs"]
+mod legacy_motion_bake;
+
 /// One tick of walking input, as a game reads it from its actions.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stride {
@@ -126,10 +133,10 @@ pub struct Walker {
     pub turning: Option<TurnState>,
     /// Saved contact preparation, absent when no terrain planner is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ground_plan: Option<oxel_core::anim_state::GroundPlanHistory>,
+    pub ground_plan: Option<legacy_history::GroundPlanHistory>,
     /// Saved progress and cheap contacts while changing grounding detail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ground_lod: Option<oxel_core::anim_state::GroundingLod>,
+    pub ground_lod: Option<legacy_history::GroundingLod>,
 }
 
 impl Walker {
@@ -200,7 +207,8 @@ impl Walker {
         tracks: &[oxel_core::anim_state::SoleTrack],
         request: oxel_core::anim_state::GroundingRequest,
     ) -> oxel_core::anim_state::GroundingResult {
-        use oxel_core::anim_state::{GroundingLod, GroundingResult, sample_reach, sample_soles};
+        use self::legacy_history::GroundingLod;
+        use oxel_core::anim_state::{GroundingResult, sample_reach, sample_soles};
         let empty = GroundingResult {
             pose: None,
             work: 0,
@@ -330,7 +338,7 @@ impl Walker {
         let metric = usize::try_from(request.state.current.anim.0)
             .ok()
             .and_then(|i| tracks.get(i))
-            .and_then(|t| t.motion);
+            .and_then(legacy_motion::track_metric);
         let pose = contact_planner::blend_fallback(
             self,
             previous,
@@ -1618,12 +1626,12 @@ mod tests {
 pub(crate) use contact_planner::diagnostics;
 
 mod contact_planner {
+    use super::legacy_motion::{GroundMotion, GroundMotionMetric};
     use super::*;
     use glam::DQuat;
     use oxel_core::Tick;
     use oxel_core::anim_state::{
-        FootContact, GroundMotion, GroundMotionMetric, GroundPose, GroundShape, LegReach,
-        SoleTrack, sample_reach, sample_soles,
+        FootContact, GroundPose, GroundShape, LegReach, SoleTrack, sample_reach, sample_soles,
     };
     const DOF: usize = 8;
     const HORIZON: u32 = 16;
@@ -1734,7 +1742,7 @@ mod contact_planner {
         planned: Option<GroundPose>,
         legs: [LegReach; 2],
         request: &oxel_core::anim_state::GroundingRequest,
-        lod: &mut oxel_core::anim_state::GroundingLod,
+        lod: &mut super::legacy_history::GroundingLod,
         metric: Option<&'static GroundMotionMetric>,
     ) -> Option<GroundPose> {
         let fallback = lod.fallback;
@@ -2337,7 +2345,7 @@ mod contact_planner {
         diagnostics::prefix(&p[..1], &inputs[..1], old);
         if conic_weight().is_some() {
             walker.ground_plan = p.as_slice().try_into().ok().map(|controls| {
-                oxel_core::anim_state::GroundPlanHistory {
+                super::legacy_history::GroundPlanHistory {
                     tick,
                     controls,
                     movement: travel.to_array(),

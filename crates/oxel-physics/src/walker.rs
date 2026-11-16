@@ -7,6 +7,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Capsule, Character, Physics};
 
+#[cfg(test)]
+#[path = "../tests/support/legacy_history.rs"]
+mod legacy_history;
+#[cfg(test)]
+#[expect(
+    dead_code,
+    reason = "compatibility tests use only serialized differential state"
+)]
+#[path = "../tests/support/legacy_motion.rs"]
+mod legacy_motion;
+#[cfg(test)]
+#[path = "../tests/support/legacy_motion_bake.rs"]
+mod legacy_motion_bake;
+#[cfg(test)]
+#[path = "../tests/support/legacy_walker_save.rs"]
+mod legacy_walker_save;
+
 // Composed crossfades differ from interpolated reach markers by up to 6.4 mm.
 // Keep a centimetre of compression instead of balancing at full extension.
 const REACH_RESERVE: f64 = 0.01;
@@ -127,7 +144,7 @@ pub struct Walker {
     pub ground_transition: Option<oxel_core::anim_state::GroundingTransition>,
     /// Previous support mode: inactive, ordinary, or procedural turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ground_mode: Option<u8>,
+    pub ground_mode: Option<oxel_core::anim_state::GroundSupportMode>,
     /// Previous clip while terrain correction is active.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground_clip: Option<oxel_asset::AnimId>,
@@ -153,12 +170,6 @@ pub struct Walker {
     /// An idle turn, absent from unchanged saves and dumps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turning: Option<TurnState>,
-    /// Legacy planner history; conventional probes clear it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ground_plan: Option<oxel_core::anim_state::GroundPlanHistory>,
-    /// Legacy planner-detail transition; conventional probes clear it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ground_lod: Option<oxel_core::anim_state::GroundingLod>,
 }
 
 impl Walker {
@@ -303,14 +314,13 @@ impl Walker {
             self.clear_grounding();
             return empty;
         }
-        self.ground_plan = None;
-        self.ground_lod = None;
+        use oxel_core::anim_state::GroundSupportMode;
         let mode = if !request.active {
-            0
+            GroundSupportMode::Inactive
         } else if self.turning.is_some() {
-            2
+            GroundSupportMode::ProceduralTurn
         } else {
-            1
+            GroundSupportMode::Ordinary
         };
         // Linear marker interpolation underestimates exact crossfade reach by
         // up to 2.66 cm in the cancellation recordings. Prepare compression
@@ -326,8 +336,8 @@ impl Walker {
         };
         // Prepare that clearance during the turn too, so an early walking
         // cancellation does not introduce it on the first crossfade tick.
-        let turn_preparation = if mode == 2 {
-            if self.ground_mode != Some(2) {
+        let turn_preparation = if mode == GroundSupportMode::ProceduralTurn {
+            if self.ground_mode != Some(GroundSupportMode::ProceduralTurn) {
                 1
             } else {
                 self.ground_transition
@@ -459,7 +469,7 @@ impl Walker {
             } else {
                 to.lowering = from.lowering * (1.0 - weight);
             }
-            pose = if mode == 0 && transition.elapsed == 8 {
+            pose = if mode == GroundSupportMode::Inactive && transition.elapsed == 8 {
                 None
             } else {
                 Some(to)
@@ -496,24 +506,10 @@ impl Walker {
     /// Clears contact preparation when the body is not drawn, such as first
     /// person. Visible mode changes use the inactive request to fade instead.
     pub fn clear_grounding(&mut self) {
-        self.ground_plan = None;
-        self.ground_lod = None;
         self.ground_transition = None;
         self.ground_mode = None;
         self.ground_clip = None;
         self.ground_authored = None;
-    }
-
-    /// Records requested movement for the deferred planner's saved history.
-    /// Conventional grounding does not consume this history.
-    pub fn record_grounding_movement(&mut self, movement: DVec3) {
-        if let Some(plan) = &mut self.ground_plan {
-            if movement.is_finite() {
-                plan.movement = movement.with_y(0.0).to_array();
-            } else {
-                self.clear_grounding();
-            }
-        }
     }
 
     /// Probes under left and right authored sole positions and eases terrain
@@ -772,8 +768,6 @@ impl Walker {
             sprint_hold: None,
             exhausted: false,
             turning: None,
-            ground_plan: None,
-            ground_lod: None,
         }
     }
 
@@ -849,7 +843,6 @@ impl Walker {
         let wish = self.turn_look(stride);
         let speed = self.pace(stride, wish != DVec3::ZERO, gaits);
         let movement = wish.normalize_or_zero() * speed * TICK_DT;
-        self.record_grounding_movement(movement);
         self.move_walker(physics, stride, movement);
         self.finish(physics, wish, turn)
     }
@@ -930,8 +923,8 @@ mod stairs {
     use crate::HitFilter;
     use oxel_core::Tick;
     use oxel_core::anim_state::{
-        FootContact, GroundMotion, GroundMotionMetric, GroundPose, GroundShape, GroundingRequest,
-        GroundingResult, LegReach, StairBody, StairHistory, StairSupport, StairTracks,
+        FootContact, GroundPose, GroundShape, GroundingRequest, GroundingResult, LegReach,
+        StairBody, StairHistory, StairMotion, StairMotionMetric, StairSupport, StairTracks,
         sample_soles,
     };
     use oxel_core::glam::DQuat;
@@ -994,7 +987,7 @@ mod stairs {
         recovery: [bool; 2],
         stop: [Vec<FutureLimit>; 2],
         landing: [Option<LandingGuard>; 2],
-        atlas: &'a GroundMotionMetric,
+        atlas: &'a StairMotionMetric,
     }
 
     #[derive(Clone, Copy)]
@@ -1003,7 +996,7 @@ mod stairs {
         endpoints: [DVec3; 2],
         pitch: [f64; 2],
         lateral: [f64; 2],
-        motion: [GroundMotion; 2],
+        motion: [StairMotion; 2],
     }
 
     fn response(mut p: [f64; DOF], f: &Input) -> Response {
@@ -1052,7 +1045,7 @@ mod stairs {
                 let (theta, phi) =
                     angles(DVec3::from_array(leg.ankle) - DVec3::from_array(leg.hip));
                 let inactive = f.weights[i] == 0.0;
-                GroundMotion {
+                StairMotion {
                     root: root.to_array(),
                     angles: [
                         theta + p[2 + 3 * i],
@@ -1621,19 +1614,19 @@ mod stairs {
         #[cfg(test)]
         mod tests {
             use super::*;
-            fn atlas() -> GroundMotionMetric {
+            fn atlas() -> StairMotionMetric {
                 // Synthetic differential field, sufficient for the straight-leg
                 // affine fixtures; production accuracy is checked on the sampled rig.
                 let row = [
                     0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0,
                     0.0, 0.0, 0.0,
                 ];
-                GroundMotionMetric::new(Box::leak(
-                    vec![row; GroundMotionMetric::PITCH_COUNT * GroundMotionMetric::LATERAL_COUNT]
+                StairMotionMetric::new(Box::leak(
+                    vec![row; StairMotionMetric::PITCH_COUNT * StairMotionMetric::LATERAL_COUNT]
                         .into_boxed_slice(),
                 ))
             }
-            fn input(atlas: &GroundMotionMetric, origin: f64) -> Input<'_> {
+            fn input(atlas: &StairMotionMetric, origin: f64) -> Input<'_> {
                 let leg = LegReach {
                     hip: [0.1, 0.8, 0.0],
                     ankle: [0.1, 0.0, 0.0],
@@ -2852,6 +2845,65 @@ mod tests {
         radius: 0.3,
         height: 1.8,
     };
+
+    #[test]
+    fn retired_walker_fields_are_ignored_without_resetting_transition() {
+        use oxel_core::anim_state::{GroundSupportMode, GroundingTransition};
+        for (numeric, mode) in [
+            (0, GroundSupportMode::Inactive),
+            (1, GroundSupportMode::Ordinary),
+            (2, GroundSupportMode::ProceduralTurn),
+        ] {
+            let mut baseline = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
+            baseline.ground_mode = Some(mode);
+            baseline.ground_transition = Some(GroundingTransition {
+                from: None,
+                authored: [[0.1, 0.2, 0.3]; 2],
+                elapsed: 4,
+            });
+            let saved = ron::to_string(&baseline).unwrap();
+            assert!(saved.contains(&format!("ground_mode:Some({numeric})")));
+            // Serialize with the preserved original declaration: unlike a
+            // synthetic unknown-field payload, this is valid old-schema RON.
+            let mut original: super::legacy_walker_save::Walker = ron::from_str(&saved).unwrap();
+            let motion = [super::legacy_motion::GroundMotion::default(); 2];
+            original.ground_lod = Some(super::legacy_history::GroundingLod {
+                progress: 16,
+                fallback: None,
+                motion: Some(motion),
+            });
+            original.ground_plan = Some(super::legacy_history::GroundPlanHistory {
+                tick: oxel_core::Tick(12),
+                controls: [[0.125; 8]; 17],
+                movement: [0.01, 0.0, -0.02],
+                residual: 0.001,
+                current_residual: 0.001,
+                current_feasible: true,
+                work: 17,
+                motion,
+            });
+            let old = ron::to_string(&original).unwrap();
+            let decoded: super::legacy_walker_save::Walker = ron::from_str(&old).unwrap();
+            assert_eq!(original, decoded);
+            let mut loaded: Walker = ron::from_str(&old).unwrap();
+            assert_eq!(ron::to_string(&loaded).unwrap(), saved);
+            let mut first = floor();
+            let mut second = floor();
+            for _ in 0..16 {
+                baseline.step(&mut first, &Stride::default(), &RUN3, 0.1);
+                loaded.step(&mut second, &Stride::default(), &RUN3, 0.1);
+                assert_eq!(
+                    ron::to_string(&loaded).unwrap(),
+                    ron::to_string(&baseline).unwrap()
+                );
+            }
+            let again: Walker = ron::from_str(&ron::to_string(&loaded).unwrap()).unwrap();
+            assert_eq!(
+                ron::to_string(&again).unwrap(),
+                ron::to_string(&baseline).unwrap()
+            );
+        }
+    }
 
     /// Runs at 3 m/s, which the movement tests measure against.
     const RUN3: Gaits = Gaits {

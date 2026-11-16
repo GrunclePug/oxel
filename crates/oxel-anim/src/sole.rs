@@ -28,27 +28,21 @@ pub fn bake_sole_tracks(
         .ok_or("ball_r missing")?;
     let rest = crate::compose(&rig, &rig.rest())?;
     let heights = [rest[left].w_axis.y, rest[right].w_axis.y];
-    let mut output = String::from(
-        "pub static MOTION: oxel_core::anim_state::GroundMotionMetric = oxel_core::anim_state::GroundMotionMetric::new(&[\n",
-    );
-    for basis in crate::bake_ground_motion() {
-        writeln!(output, "{basis:?},")?;
-    }
-    output.push_str("]);\npub static SOLES: &[oxel_core::anim_state::SoleTrack] = &[\n");
+    let mut output = String::from("pub static SOLES: &[oxel_core::anim_state::SoleTrack] = &[\n");
     for anim in &set.anims {
         // SOLES is indexed by animation ID; clips on other rigs (the
         // creatures) get an empty track, which grounding treats as unbaked.
         if anim.skeleton != body.skeleton {
             writeln!(
                 output,
-                "oxel_core::anim_state::SoleTrack {{ motion: None, looped: {}, rest_height: [0.0; 2], frames: &[], legs: &[] }},",
+                "oxel_core::anim_state::SoleTrack {{ looped: {}, rest_height: [0.0; 2], frames: &[], legs: &[] }},",
                 anim.looped
             )?;
             continue;
         }
         writeln!(
             output,
-            "oxel_core::anim_state::SoleTrack {{ motion: Some(&MOTION), looped: {}, rest_height: {:?}, frames: &[",
+            "oxel_core::anim_state::SoleTrack {{ looped: {}, rest_height: {:?}, frames: &[",
             anim.looped, heights
         )?;
         for tick in 0..=anim.length {

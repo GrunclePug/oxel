@@ -281,7 +281,7 @@ fn slope_turns_start_and_finish_without_correction_pops() {
                 assert_eq!(turn_ticks, if degrees.abs() > 90.0 { 120 } else { 60 });
                 assert!((walker.facing - degrees.to_radians()).abs() < 1e-8);
                 assert!(
-                    walker.ground_lod.is_none(),
+                    walker.ground_mode == Some(oxel_core::anim_state::GroundSupportMode::Ordinary),
                     "turn never returned to planned grounding"
                 );
                 assert!(
@@ -346,7 +346,6 @@ fn invalid_geometry_and_zero_budget_fall_back_without_panics() {
             sole: [0.0, 0.0, 0.0],
         };
         let tracks = [SoleTrack {
-            motion: None,
             legs: Box::leak(Box::new([[leg; 2]; 2])),
             frames: &[[[0.0; 3]; 2]; 2],
             looped: true,

@@ -6,10 +6,10 @@ use oxel_core::anim_state::GroundPose;
 use crate::{AnimError, BonePose, Rig, compose};
 
 /// Bakes the universal reach-surface differential field for
-/// [`oxel_core::anim_state::GroundMotionMetric`]. Call from a game's build
+/// [`oxel_core::anim_state::StairMotionMetric`]. Call from a game's build
 /// script; runtime only interpolates this field and evaluates a scalar metric.
-pub fn bake_ground_motion() -> Vec<[f64; 18]> {
-    use oxel_core::anim_state::GroundMotionMetric as Metric;
+pub fn bake_stair_motion() -> Vec<[f64; 18]> {
+    use oxel_core::anim_state::StairMotionMetric as Metric;
     let axes = |pitch: f64, lateral: f64| {
         let d = DVec3::new(
             oxel_core::libm::sin(lateral),
@@ -259,36 +259,6 @@ fn rotate_bone(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn baked_metric_measures_bending_and_inactive_plane_bias() {
-        use oxel_core::anim_state::{GroundMotion, GroundMotionMetric};
-        let basis = Box::leak(bake_ground_motion().into_boxed_slice());
-        let metric = GroundMotionMetric::new(basis);
-        let old = GroundMotion {
-            upper: 1.0,
-            authored_axis: [0.0, -1.0, 0.0],
-            ..Default::default()
-        };
-        let mut new = old;
-        new.angles[2] = 0.05;
-        let expected = 2.0 * oxel_core::libm::sin(0.025);
-        assert!((metric.distance(old, new).unwrap() - expected).abs() < 1e-8);
-        let biased = GroundMotion {
-            authored_axis: [0.01, -1.0, 0.0],
-            inactive_bias: [0.01, 0.0, 0.0],
-            ..old
-        };
-        let active = GroundMotion {
-            inactive_bias: [0.0; 3],
-            ..biased
-        };
-        assert!((metric.distance(biased, active).unwrap() - 0.01).abs() < 1e-10);
-        new.angles[0] = 2.0;
-        assert!(metric.distance(old, new).is_none());
-        new.angles[0] = f64::NAN;
-        assert!(metric.distance(old, new).is_none());
-    }
 
     #[test]
     fn reaches_targets_in_forward_plane_for_body_sizes() {

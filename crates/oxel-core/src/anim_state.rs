@@ -9,6 +9,41 @@ use serde::{Deserialize, Serialize};
 
 use crate::sim::Tick;
 
+/// Conventional contact support mode, retaining the original save encoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub enum GroundSupportMode {
+    /// Terrain correction is fading to neutral.
+    Inactive,
+    /// Ordinary authored gait contacts.
+    Ordinary,
+    /// Procedural turning contacts.
+    ProceduralTurn,
+}
+
+impl TryFrom<u8> for GroundSupportMode {
+    type Error = &'static str;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Inactive),
+            1 => Ok(Self::Ordinary),
+            2 => Ok(Self::ProceduralTurn),
+            _ => Err("invalid ground support mode; expected 0, 1 or 2"),
+        }
+    }
+}
+
+impl From<GroundSupportMode> for u8 {
+    fn from(value: GroundSupportMode) -> Self {
+        match value {
+            GroundSupportMode::Inactive => 0,
+            GroundSupportMode::Ordinary => 1,
+            GroundSupportMode::ProceduralTurn => 2,
+        }
+    }
+}
+
 /// A foot contact in body axes, in metres before instance scaling.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FootContact {
@@ -65,30 +100,6 @@ pub struct GroundShape {
     pub response: [[f64; 5]; 2],
 }
 
-/// Simulation-only preparation for the next contact solve. Save this with the
-/// walker; snapshots carry only [`GroundPose`], never the forecast.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GroundPlanHistory {
-    /// Tick at which the forecast was prepared.
-    pub tick: Tick,
-    /// Pelvis and leg controls for the current tick and sixteen forecast ticks.
-    pub controls: [[f64; 8]; 17],
-    /// Current requested horizontal travel in world metres per tick.
-    pub movement: [f64; 3],
-    /// Maximum nonlinear forecast constraint violation after the solve.
-    pub residual: f64,
-    /// Current-tick prefix violation. A failed speculative suffix is retained
-    /// only as a seed; only an independently admissible prefix may be applied.
-    pub current_residual: f64,
-    /// Whether the current prefix has legal controls and meets 28 mm support
-    /// and response guards, retaining 2 mm for baked-geometry uncertainty.
-    pub current_feasible: bool,
-    /// Deterministic work: forecast, factorization, splitting sweeps and trials.
-    pub work: u32,
-    /// Baked differential-metric state of the applied correction.
-    pub motion: [GroundMotion; 2],
-}
-
 /// Support-probe inputs for one character and animation tick.
 #[derive(Clone, Copy, Debug)]
 pub struct GroundingRequest {
@@ -140,7 +151,7 @@ pub struct StairTracks {
     /// Existing sole-weight tracks, indexed by animation ID.
     pub soles: &'static [SoleTrack],
     /// Correction differential field baked alongside these tracks.
-    pub motion: &'static GroundMotionMetric,
+    pub motion: &'static StairMotionMetric,
 }
 
 impl StairTracks {
@@ -234,7 +245,7 @@ pub struct StairHistory {
     /// Previously applied root and sole displacements in body axes.
     pub response: Option<[[f64; 3]; 3]>,
     /// Previously applied differential states, including neutral-plane bias.
-    pub motion: Option<[GroundMotion; 2]>,
+    pub motion: Option<[StairMotion; 2]>,
     /// Tick of the cached controller suffix.
     pub tick: Option<Tick>,
     /// Collision-geometry revision of the cached suffix.
@@ -268,22 +279,10 @@ pub struct GroundingTransition {
     pub elapsed: u8,
 }
 
-/// Saved planner/fallback transition. Both modes use authored-relative
-/// controls, so switches can be bounded in the same response space.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GroundingLod {
-    /// Full-planner weight, in thirty-two equal tick steps.
-    pub progress: u8,
-    /// Independent history for the cheap terrain probes.
-    pub fallback: Option<GroundPose>,
-    /// Previous applied differential state, including neutral IK bias.
-    pub motion: Option<[GroundMotion; 2]>,
-}
-
 /// Scalar state used to measure correction motion with a baked differential
 /// field. It contains no evaluated bone transforms or posed joint positions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct GroundMotion {
+pub struct StairMotion {
     /// Pelvis translation in body metres.
     pub root: [f64; 3],
     /// Absolute reach pitch, lateral direction and thigh bend angle.
@@ -297,13 +296,13 @@ pub struct GroundMotion {
 }
 
 /// Build-time differential field for correction-motion validation. Games
-/// obtain its basis with `oxel_anim::bake_ground_motion` alongside sole tracks.
+/// obtain its basis with `oxel_anim::bake_stair_motion` alongside sole tracks.
 #[derive(Clone, Copy, Debug)]
-pub struct GroundMotionMetric {
+pub struct StairMotionMetric {
     basis: &'static [[f64; 18]],
 }
 
-impl GroundMotionMetric {
+impl StairMotionMetric {
     /// Pitch samples across the reachable humanoid-leg domain.
     pub const PITCH_COUNT: usize = 125;
     /// Lateral samples across the reachable humanoid-leg domain.
@@ -363,7 +362,7 @@ impl GroundMotionMetric {
 
     /// Integrates a scalar motion metric with two Gauss points. Returns no
     /// estimate outside the baked domain or for non-finite data.
-    pub fn distance(&self, old: GroundMotion, new: GroundMotion) -> Option<f64> {
+    pub fn distance(&self, old: StairMotion, new: StairMotion) -> Option<f64> {
         use crate::glam::DVec3;
         if self.basis.len() != Self::PITCH_COUNT * Self::LATERAL_COUNT {
             return None;
@@ -393,7 +392,7 @@ impl GroundMotionMetric {
     /// Vector factor of the differential metric, preserving its norm ball
     /// when linearizing contact constraints. This is not a posed joint.
     /// Returns `None` outside the baked domain or for non-finite data.
-    pub fn factor(&self, old: GroundMotion, new: GroundMotion) -> Option<crate::glam::DVec3> {
+    pub fn factor(&self, old: StairMotion, new: StairMotion) -> Option<crate::glam::DVec3> {
         use crate::glam::DVec3;
         if self.basis.len() != Self::PITCH_COUNT * Self::LATERAL_COUNT {
             return None;
@@ -413,173 +412,6 @@ impl GroundMotionMetric {
             value += new.upper * (first[i] + second[i]) * 0.5 * delta[i];
         }
         value.is_finite().then_some(value)
-    }
-}
-
-/// Deterministic grounding selection and work scheduling, owned by simulation.
-/// Save it with the game, including its focus and rank hysteresis.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GroundingPolicy {
-    /// Number of additional nearby walkers eligible for full planning.
-    pub nearest: usize,
-    /// Promotion range in world metres.
-    pub range: f64,
-    /// Extra range retained by an incumbent before demotion.
-    pub range_hysteresis: f64,
-    /// Consecutive rank changes required before promotion or demotion.
-    pub dwell_ticks: u8,
-    /// Total splitting work available per simulation tick.
-    pub work_budget: u32,
-    /// Simulation-owned focus position; never a rendered camera.
-    pub focus: [f64; 3],
-    /// Player, which is always ranked first.
-    pub player: crate::EntityKey,
-    /// Stable key-ordered hysteresis records.
-    pub ranks: Vec<GroundingRank>,
-    /// Unspent work in the current tick.
-    pub remaining: u32,
-    /// Round-robin offset among selected non-player walkers.
-    pub cursor: usize,
-}
-
-/// One walker's persisted grounding rank hysteresis.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GroundingRank {
-    /// Stable simulation identity, also used to break equal-distance ties.
-    pub key: crate::EntityKey,
-    /// Current full-planner selection.
-    pub selected: bool,
-    /// Consecutive ticks challenging the current selection.
-    pub dwell: u8,
-}
-
-impl Default for GroundingPolicy {
-    fn default() -> Self {
-        Self {
-            nearest: 1,
-            range: 24.0,
-            range_hysteresis: 2.0,
-            dwell_ticks: 8,
-            work_budget: 128,
-            focus: [0.0; 3],
-            player: crate::EntityKey(0),
-            ranks: Vec::new(),
-            remaining: 128,
-            cursor: 0,
-        }
-    }
-}
-
-impl GroundingPolicy {
-    /// Ranks finite simulation positions, applies range/rank hysteresis, and
-    /// starts a fresh deterministic work budget. Candidate order is irrelevant.
-    pub fn begin_tick(
-        &mut self,
-        player: crate::EntityKey,
-        focus: crate::glam::DVec3,
-        candidates: &[(crate::EntityKey, crate::glam::DVec3)],
-    ) {
-        self.player = player;
-        self.focus = focus.to_array();
-        self.remaining = self.work_budget;
-        let mut ranked: Vec<_> = candidates
-            .iter()
-            .filter_map(|&(key, pos)| {
-                let distance = pos.distance_squared(focus);
-                let incumbent = self.ranks.iter().any(|r| r.key == key && r.selected);
-                let range = self.range
-                    + if incumbent {
-                        self.range_hysteresis
-                    } else {
-                        0.0
-                    };
-                (key != player
-                    && distance.is_finite()
-                    && range.is_finite()
-                    && range >= 0.0
-                    && distance <= range * range)
-                    .then_some((key, distance))
-            })
-            .collect();
-        ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        ranked.dedup_by_key(|r| r.0);
-        ranked.truncate(self.nearest);
-        self.ranks
-            .retain(|r| r.key != player && candidates.iter().any(|c| c.0 == r.key));
-        for &(key, _) in candidates {
-            if key == player || self.ranks.iter().any(|r| r.key == key) {
-                continue;
-            }
-            self.ranks.push(GroundingRank {
-                key,
-                selected: false,
-                dwell: 0,
-            });
-        }
-        self.ranks.sort_by_key(|r| r.key);
-        for rank in &mut self.ranks {
-            let desired = ranked.iter().any(|r| r.0 == rank.key);
-            if desired == rank.selected {
-                rank.dwell = 0;
-            } else {
-                rank.dwell = rank.dwell.saturating_add(1);
-                if rank.dwell >= self.dwell_ticks.max(1) {
-                    rank.selected = desired;
-                    rank.dwell = 0;
-                }
-            }
-        }
-        let mut selected: Vec<_> = self
-            .ranks
-            .iter()
-            .filter(|r| r.selected)
-            .map(|r| r.key)
-            .collect();
-        selected.sort_by_key(|key| {
-            (
-                ranked
-                    .iter()
-                    .position(|r| r.0 == *key)
-                    .unwrap_or(usize::MAX),
-                *key,
-            )
-        });
-        selected.truncate(self.nearest);
-        for rank in &mut self.ranks {
-            if rank.selected && !selected.contains(&rank.key) {
-                rank.selected = false;
-                rank.dwell = 0;
-            }
-        }
-        self.cursor = self.cursor.wrapping_add(1);
-    }
-
-    /// Whether this walker should use the planner; the player is unconditional.
-    pub fn planned(&self, key: crate::EntityKey) -> bool {
-        key == self.player || self.ranks.iter().any(|r| r.key == key && r.selected)
-    }
-
-    /// Player first, then selected walkers in a persistent fair rotation.
-    /// Call the cheap path for any candidate absent from this order.
-    pub fn order(&self) -> Vec<crate::EntityKey> {
-        let mut others: Vec<_> = self
-            .ranks
-            .iter()
-            .filter(|r| r.selected)
-            .map(|r| r.key)
-            .collect();
-        if !others.is_empty() {
-            let offset = self.cursor % others.len();
-            others.rotate_left(offset);
-        }
-        let mut out = vec![self.player];
-        out.extend(others);
-        out
-    }
-
-    /// Charges measured deterministic work, including failed preparations.
-    pub fn charge(&mut self, work: u32) {
-        self.remaining = self.remaining.saturating_sub(work);
     }
 }
 
@@ -692,8 +524,6 @@ impl LegReach {
 /// interpolates these small position tables without evaluating any bones.
 #[derive(Clone, Copy, Debug)]
 pub struct SoleTrack {
-    /// Optional baked correction-motion field for detail transitions.
-    pub motion: Option<&'static GroundMotionMetric>,
     /// Reach geometry at the same ticks as the sole markers.
     pub legs: &'static [[LegReach; 2]],
     /// One pair of left/right sole markers per authored tick, including end.
@@ -888,6 +718,25 @@ impl AnimState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn support_modes_preserve_numeric_save_representation() {
+        for (number, mode) in [
+            (0u8, GroundSupportMode::Inactive),
+            (1, GroundSupportMode::Ordinary),
+            (2, GroundSupportMode::ProceduralTurn),
+        ] {
+            let old = ron::to_string(&Some(number)).unwrap();
+            let restored: Option<GroundSupportMode> = ron::from_str(&old).unwrap();
+            assert_eq!(restored, Some(mode));
+            assert_eq!(ron::to_string(&restored).unwrap(), old);
+        }
+        assert_eq!(
+            ron::from_str::<Option<GroundSupportMode>>("None").unwrap(),
+            None
+        );
+        assert!(ron::from_str::<GroundSupportMode>("3").is_err());
+    }
 
     #[test]
     fn play_moves_current_to_previous() {
