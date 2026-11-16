@@ -22,6 +22,11 @@ Decide, with measurements, whether the exact contact planner WP-0057 developed c
 - **Rejected stair solves (WP-0082 review 1):** the demo's stair mode treats a rejected solve from `probe_stair_ground` as a hard gameplay precondition and aborts. State, and implement in the engine's API, what a game does instead: fall back to conventional grounding for that walker (or hold the last good contacts) and keep walking, never abort; update the demo so games don't copy the abort.
 - Keep conventional grounding as the default; the planner, if it lands, is selected per walker (player and nearest N), deterministic and save-safe.
 
+**Notes from WP-0082 and WP-0105 reviews (2026-11-15).**
+- **Execution budget:** it must cover the worst single-tick searches, not just the p95 cost. WP-0082 measured `Walker::prepare_stair_ground` phase trials plus the recovery re-plan in `probe` taking 20–38 s in a single tick.
+- **Smoothness:** the flat-ground gate in `walker.rs` (around the turn reserve) multiplies the smoothly ramped reserve by a step function of terrain. A turn on flat ground that is cancelled into walking onto uneven support can raise lowering by up to 3 cm × scale in one tick, because the reserve reaches lowering through `.max(required + reserve)` and the transition `.max(reach)`, not the ±1.5 cm easing clamp. It's unreproduced; no recording covers it. Ease the reserve change, or latch `terrain` for the transition.
+- **Cost:** residents and hostiles call `probe_animation_ground` with `work_limit: u32::MAX` every tick, at any distance, outside the player's grounding budget. Grounding cost grows with headcount; a distance-based detail policy is open (SPEC defers it).
+
 ## Deliverables
 - A measured go/no-go, and the planner behind the grounding interface if it's a go.
 
