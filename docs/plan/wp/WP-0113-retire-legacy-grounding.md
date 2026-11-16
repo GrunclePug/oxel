@@ -32,7 +32,7 @@ The planner-era grounding types, policy and metric bake leave the runtime, the d
 
   The obsolete `MOTION` declaration may disappear here. Don't replace WP-0088's original output fingerprint to hide changed geometry.
 - **SPEC wording (WP-0088 review note):** SPEC 5.15 (around line 460) could name `oxel_anim::bake_sole_tracks` as the engine entry point for the sole and leg-reach bake. Add it while touching SPEC here.
-- **Second walking body (WP-0088 review R1-F1, open):** `games/demo/build.rs` writes one `SOLES`, `MOTION` and `STAIRS` table per name in `WALKING_BODIES`, so adding a second walking body would emit colliding items. Since this WP retires `MOTION`, key the remaining tables by body, for example one module or one map entry per body, and add a two-body build test.
+- **Second walking body (WP-0088 review R1-F1, open):** `games/demo/build.rs` writes one `SOLES`, `MOTION` and `STAIRS` table per name in `WALKING_BODIES`, so adding a second walking body would emit colliding items. Since this WP retires `MOTION`, key the remaining tables by body, for example one module or one map entry per body, and add a build test with many bodies. A game using the engine (2026-11-16) has seven walking humanoid bodies (a player, five residents and an enemy) and will adopt `bake_sole_tracks` once this lands. Test with seven bodies of different sizes, check each table belongs to its own body, and keep the demo's single-body output byte-identical.
 - **Saves:** older saves, including numeric ground modes and the retired fields, must still load, with retired fields ignored or defaulted.
 
 ## Deliverables
@@ -48,7 +48,8 @@ The planner-era grounding types, policy and metric bake leave the runtime, the d
 1. No legacy grounding type, policy or metric bake remains in the runtime crates, the demo's library or its saves. The reference copies and their tests live under `crates/oxel-physics/tests/support/`.
 2. `ground_mode` is an enum. Saves written before this WP, with numeric ground modes and the retired fields, load, and save-then-reload continues exactly.
 3. The baked sole and leg-reach data are byte-identical, and planner algorithms and bounds are unchanged.
-4. `make lint` and `make test` pass.
+4. The generated sole, reach and stair tables are keyed per body. A build test with seven walking bodies of different sizes produces each body's own tables without collisions, and the demo's single-body output stays byte-identical.
+5. `make lint` and `make test` pass.
 
 ## Verify
 ```
