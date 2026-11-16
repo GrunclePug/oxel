@@ -125,7 +125,8 @@ proto-body: sweep
 	blender -b --python-exit-code 1 --python prototypes/makehuman/make_body.py -- target/prototypes/makehuman
 	$(CARGO) run --release -p oxel-tool --example body_proto -- target/prototypes/makehuman docs/prototypes/makehuman
 
-# The demo player's idle, walk, run and sprint cycles from oxel anims, at the demo's gait
+# The demo player's idle, walk, run and sprint cycles plus its jump and ledge-climb clips
+# from oxel anims, at the demo's gait
 # speeds (oxel_physics::Gaits); then cargo test -p oxel-demo --test anims.
 anims: sweep
 	$(CARGO) run --release -p oxel-tool -- anims --assets games/demo/assets body/woman --speeds 1.6,3.5,6.0 --out games/demo/assets/anim

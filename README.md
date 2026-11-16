@@ -13,7 +13,6 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 ## Features
 
 * **Walker traversal**: configurable jumps carry momentum, buffer presses before landing and allow a short coyote window; holding jump against a clear low ledge climbs it, with saved movement and animation state.
-
 * **Dynamic weather**: seeded rain, snow, fog and volcanic ash change light, air and surfaces, with wind-driven precipitation and exact save continuation.
 * **Windowed play**: a window with a locked pointer, keyboard and mouse bindings, and frames interpolated between 60 Hz ticks.
 * **Recording and replay**: a play session records its input to a text script that replays it exactly, in a window or headless.
