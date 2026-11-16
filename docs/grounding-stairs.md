@@ -173,7 +173,7 @@ Saved transitions compare complete serialized state on restoration and after
 every tick through a full fade. Original-script and pinned-prefix tests also
 retain their full saved continuations. No hard execution budget is claimed.
 
-The final standard `make test` completed with exit 0 in 10876.90 seconds,
+Before the scheduling split, standard `make test` completed with exit 0 in 10876.90 seconds,
 including all workspace targets and doc tests. Its stair target passed
 11 tests with one diagnostic ignored in 9175.93 seconds. Five CLI timings
 at each height run twice, comparing every requested dump exactly: both review
@@ -183,6 +183,62 @@ compares two independent processes. Logs and exact completion status are
 The approved WP-0082-A1 development profile optimizes `oxel-physics` at level 2
 while retaining debug assertions and overflow checks. These long runs remain
 evidence of substantial uncapped search cost; execution budgets are WP-0106.
+
+### Test scheduling
+
+`make test` keeps the one-frame interruption at 161 at every height, plus
+the three-frame release at 149 at 1.4 and 1.8 m. They use
+the complete runtime recording and the same posed-bone, publication and saved
+transition assertions as the full matrix. Original-script goldens and saved
+preparations, the exact crossfade audit, clock and height rejection tests
+remain active. A short 1.4 m interruption is replayed by two independent test
+processes and by two headless CLI processes, comparing dumps through re-entry
+and the final tick.
+The original golden/save checks are separate tests per height, so the test
+harness can schedule them within its configured thread cap.
+
+`make -C games/demo stairs-full` runs the ignored release matrices, the full
+original-script fresh-process replay and all 30 headless CLI runs in the
+release profile. The full checks preserve every original case, assertion,
+bound and fixture. Subprocess workers are ignored by ordinary test discovery
+and selected explicitly by their parent replay tests. The separate ignored
+continued-stop audit remains an optional diagnostic.
+
+The initial split, with both timings at all heights and the existing demo
+development profile, passed 10 tests in 608.72 seconds (622.13 seconds
+including compilation), under `CARGO_BUILD_JOBS=8`, `RUST_TEST_THREADS=4` and
+`LP_NUM_THREADS=2`. Its output and exact exit status are in
+`.orchestration/tasks/wp0082-scheduling-stairs.{log,json}`. The final selection
+keeps the additional tall control in the full sweep. The demo development
+profile now also uses optimization level 2, with debug assertions and overflow
+checks explicitly enabled; release settings are unchanged.
+The revised selection and optimized demo passed all 10 tests in 517.96 seconds
+(541.26 seconds including compilation), under the same caps. That run still
+had sequential golden/save heights; the final source schedules those heights
+as separate tests. Evidence is
+`.orchestration/tasks/wp0082-scheduling-stairs-optimized.{log,json}`.
+
+With the final height scheduling, the default stair binary passes 12 tests
+with 8 intended ignores in 421.83 seconds (7 minutes 1.83 seconds), under
+those same gate caps. This includes every original golden and saved
+preparation, five representative physical cases, short subprocess and CLI
+replay, and the geometry/clock/height checks. The full cases and assertions
+remain in the separate complete-sweep target.
+
+The new `stairs-full` target passes all five complete-sweep tests: 51 physical
+cases, the original-script fresh-process replay, and all 30 headless CLI runs
+with identical paired dumps. The test binary takes 5859.74 seconds; the exact
+make result is exit 0 in 5911.24 seconds including compilation, under the same
+caps. Every physical maximum, tick and bone exactly matches the existing
+matrix report. Logs, status and the comparison summary are
+`.orchestration/tasks/wp0082-scheduling-full.{log,json}` and
+`.orchestration/tasks/wp0082-scheduling-full-summary.json`. No fixture, image
+or physical bound changed for this scheduling split.
+
+Final standard `make test` passes all workspace targets and doc tests with
+exit 0 in 2570.60 seconds under the gate caps. Its default stair binary is
+the 421.83-second result above. The output and exact status are
+`.orchestration/tasks/wp0082-scheduling-test.{log,json}`.
 
 ## Short releases and the deck edge (review R1-F1)
 

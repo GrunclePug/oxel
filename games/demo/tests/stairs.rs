@@ -83,24 +83,56 @@ fn playback<const H: u32>(render: bool, out: Option<&Path>) {
 }
 
 #[test]
-fn stair_script_goldens_and_saved_preparations() {
+fn stair_script_goldens_and_saved_preparations_small() {
     playback::<14>(true, None);
+}
+
+#[test]
+fn stair_script_goldens_and_saved_preparations_normal() {
     playback::<18>(true, None);
+}
+
+#[test]
+fn stair_script_goldens_and_saved_preparations_tall() {
     playback::<21>(true, None);
 }
 
 #[test]
-fn short_stair_releases_small() {
+fn stair_release_restart_small() {
+    assert!(measure_release_cases::<14>(&[
+        (149, 152, None),
+        (161, 162, None),
+    ]));
+}
+
+#[test]
+fn stair_release_restart_normal() {
+    assert!(measure_release_cases::<18>(&[
+        (149, 152, None),
+        (161, 162, None),
+    ]));
+}
+
+#[test]
+fn stair_release_restart_tall() {
+    assert!(measure_release_cases::<21>(&[(161, 162, None)]));
+}
+
+#[test]
+#[ignore = "complete timing matrix; run make -C games/demo stairs-full"]
+fn full_short_stair_releases_small() {
     assert!(short_releases::<14>());
 }
 
 #[test]
-fn short_stair_releases_normal() {
+#[ignore = "complete timing matrix; run make -C games/demo stairs-full"]
+fn full_short_stair_releases_normal() {
     assert!(short_releases::<18>());
 }
 
 #[test]
-fn short_stair_releases_tall() {
+#[ignore = "complete timing matrix; run make -C games/demo stairs-full"]
+fn full_short_stair_releases_tall() {
     assert!(short_releases::<21>());
 }
 
@@ -453,22 +485,35 @@ fn measure_release_cases<const H: u32>(cases: &[(u64, u64, Option<u64>)]) -> boo
 #[test]
 fn short_release_headless_dumps_are_deterministic() {
     let scripts = tempfile::tempdir().unwrap();
+    replay_short_releases(14, scripts.path(), &[(161, 162, None)]);
+}
+
+#[test]
+#[ignore = "complete CLI dump sweep; run make -C games/demo stairs-full"]
+fn full_short_release_headless_dumps_are_deterministic() {
+    let scripts = tempfile::tempdir().unwrap();
     let scripts = scripts.path();
     std::thread::scope(|scope| {
         for height in [14, 18, 21] {
-            scope.spawn(move || replay_short_releases(height, scripts));
+            scope.spawn(move || {
+                replay_short_releases(
+                    height,
+                    scripts,
+                    &[
+                        (149, 152, None),
+                        (199, 204, None),
+                        (161, 162, None),
+                        (211, 220, None),
+                        (211, 220, Some(215)),
+                    ],
+                );
+            });
         }
     });
 }
 
-fn replay_short_releases(height: u32, scripts: &Path) {
-    for (release, restart, pulse) in [
-        (149, 152, None),
-        (199, 204, None),
-        (161, 162, None),
-        (211, 220, None),
-        (211, 220, Some(215)),
-    ] {
+fn replay_short_releases(height: u32, scripts: &Path, cases: &[(u64, u64, Option<u64>)]) {
+    for &(release, restart, pulse) in cases {
         let mut script = short_release_script(height, release, restart);
         if let Some(pulse) = pulse {
             let mut segment = script.segments[0].clone();
@@ -528,11 +573,21 @@ fn replay_short_releases(height: u32, scripts: &Path) {
 
 #[test]
 fn stair_replay_in_a_fresh_process() {
+    compare_fresh_process_dumps("fresh_process_short_stair_worker", 5);
+}
+
+#[test]
+#[ignore = "complete original-script replay; run make -C games/demo stairs-full"]
+fn full_stair_replay_in_a_fresh_process() {
+    compare_fresh_process_dumps("fresh_process_stair_worker", 15);
+}
+
+fn compare_fresh_process_dumps(worker: &str, count: usize) {
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
     for out in [a.path(), b.path()] {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "fresh_process_stair_worker", "--nocapture"])
+            .args(["--exact", worker, "--ignored", "--nocapture"])
             .env("OXEL_STAIR_DUMPS", out)
             .status()
             .unwrap();
@@ -540,8 +595,8 @@ fn stair_replay_in_a_fresh_process() {
     }
     assert_eq!(
         std::fs::read_dir(a.path()).unwrap().count(),
-        15,
-        "fresh worker must write five dumps per height"
+        count,
+        "fresh worker must write every requested dump"
     );
     for entry in std::fs::read_dir(a.path()).unwrap() {
         let name = entry.unwrap().file_name();
@@ -554,6 +609,7 @@ fn stair_replay_in_a_fresh_process() {
 }
 
 #[test]
+#[ignore = "subprocess worker for the complete original-script replay"]
 fn fresh_process_stair_worker() {
     let Some(out) = std::env::var_os("OXEL_STAIR_DUMPS") else {
         return;
@@ -562,6 +618,27 @@ fn fresh_process_stair_worker() {
     playback::<14>(false, Some(out));
     playback::<18>(false, Some(out));
     playback::<21>(false, Some(out));
+}
+
+#[test]
+#[ignore = "subprocess worker for the short-script replay"]
+fn fresh_process_short_stair_worker() {
+    let Some(out) = std::env::var_os("OXEL_STAIR_DUMPS") else {
+        return;
+    };
+    let script = short_release_script(14, 161, 162);
+    let mut runner = SimRunner::<Stairs<14>>::new(script.seed).unwrap();
+    for (frame, input) in script.compile().unwrap().iter().enumerate() {
+        runner.step(input).unwrap();
+        let tick = u64::try_from(frame).unwrap() + 1;
+        if [161, 162, 163, 170, script.ticks].contains(&tick) {
+            std::fs::write(
+                Path::new(&out).join(format!("stairs-14-{tick}.ron")),
+                runner.dump().unwrap(),
+            )
+            .unwrap();
+        }
+    }
 }
 
 #[test]

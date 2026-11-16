@@ -61,3 +61,9 @@ opt-level = 2
 opt-level = 2
 debug-assertions = true
 overflow-checks = true
+
+# Stair playback and saved-state comparisons also run in the ordinary test suite.
+[profile.dev.package.oxel-demo]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

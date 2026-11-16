@@ -28,6 +28,18 @@ A character standing on, walking up and pausing on stairs within the controller'
 - **Diagnose before another fallback patch.** Start with a CPU/runtime feasibility and model audit of the first failing transition. h21 already has 82.5 mm sole error at tick 162 with a newly published pose, before the long hold, so removing the hold alone is insufficient. Compare exact baked geometry, planted predicates, chosen tread interiors and nonlinear residuals with `sample_state` + `apply_ground` and real hall probes, including both directions of an interrupted fade. `AnimState::play` reverses an in-progress fade while preserving the returning clip's phase; the current geometry audit exercises fresh fades only. Verify that contract across all walk phases and reversal offsets before changing the planner. Trace which committed support or previous-response constraint makes the current prefix infeasible. Establish a causal recovery trajectory from that published state, without future input or simulation bone evaluation. If the bounds conflict, report the specific state and conflicting constraints with measurements as already required above.
 - **Regression contract.** Preserve the original scripts and both round-2 timings. Add h21 (Forward held on zero-based input frames 59..160 and 162..598) and j21 (59..210 and 220..598), and their corresponding timings at all three heights, extending runs through the supported deck. Exercise a deterministic matrix of release starts `{149, 161, 199, 211}` and release lengths `{1, 3, 5, 9}` at every height, plus a one-tick walk pulse during a pause to exercise reversal in the other direction. Use the real runtime and posed-bone measurements for every case, reporting maxima and the first failing tick/bone; successful exit and solver flags alone are insufficient. This matrix is minimum regression coverage, not permission to specialize behavior to a recording. Check saved continuation during interruption, rejection/recovery and re-entry, and fresh-process replay. Do not regenerate images until the physical gate passes. General execution budgets remain WP-0106; these contact-correctness failures belong here.
 
+**Merge gate exceeded its time limit (2026-11-16 03:20, coordinator).** After merging master (`ddc6d04`), the gate's `make test` was killed by WPO's 120-minute verification limit. The `stairs` test binary alone took 5085 s in an earlier gate (debug build). The release `short_stair_releases` filter takes about 47 minutes per body size. Every later WP whose gate covers the whole workspace would pay the same cost, so the fix belongs here, not in a higher limit.
+- **Time budget:** `make test` must stay practical. The `stairs` test binary should finish in about 10 minutes or less on this machine, under the gate's caps (`CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=4 LP_NUM_THREADS=2`).
+- **What stays in `make test`:** keep a representative, fast subset with the same assertions:
+  - one or two release/restart cases per body size;
+  - the fresh-process replay of one short script;
+  - the headless dump determinism check on one case;
+  - goldens and saved preparations;
+  - the crossfade geometry, clock and height-rejection tests.
+- **The full matrices:** the complete release matrices, the full fresh-process replay and the full headless determinism sweep become `#[ignore]` tests with a reason, run by a new `make -C games/demo stairs-full` target. Run that target once here and record its result in the Handoff, together with the evidence already gathered.
+- **Debug speed:** if the demo's stair simulation is simply slow in debug, a `[profile.dev.package.oxel-demo]` opt-level (as for oxel-render and oxel-physics) is acceptable instead of, or as well as, the split. Measure and say which you chose.
+- **Unchanged:** no assertion, bound, tolerance or fixture changes; only scheduling. The merge with master is already done; don't redo it.
+
 ## Deliverables
 - The causal stair planner and its contact data; the hall stairs walk with a pause and restart as a demo script with goldens; SPEC 5.15 if the contact data changes.
 
@@ -202,6 +214,31 @@ make test
 - 2026-11-15 19:43 [runner] reviewer session ran on claude-opus-high after fallbacks (agy-opus-5.5-high: session_error (Antigravity provider session (claude-opus-5-5, thinking_level high) could not read the WPO prompt file: its pre-tool hook denies paths outside the session's allowed workspaces (the worktree, T3 attachments, provider tmp). No review was performed.))
 - 2026-11-15 19:43 [runner] verified and review passed; done
 
+- 2026-11-16 03:20 [orchestrator] merge gate killed at WPO's 120 min limit; make the stairs suite fit make test (Context); status changes_requested
+- 2026-11-16 03:20 [runner] round 3 started for builder frontier
+- 2026-11-16 03:20 [runner] recovery report: the runner stopped while it was writing; 34 files written, 0 deleted since 03:21; 0 of 3 Verify commands fail
+- 2026-11-16 03:22 [builder gpt-sol-xhigh] Read the full recovery request and scheduling directive. The current checkout has the completed reviewed runtime; only the WP is dirty. Full sweeps still run by default. Splitting scheduling only, retaining all physical assertions, original goldens, saved preparations and fixtures; next measure the fast stairs target under gate caps.
+- 2026-11-16 03:34 [builder gpt-sol-xhigh] Initial scheduling split passes: 10 tests, 0 failed, 8 ignored, stairs binary 608.72 s under CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=4 LP_NUM_THREADS=2; wall including compilation 622.129 s. The stop attempt found no live driver because the run had already completed, so nothing was terminated. Keeping one h timing at tall height and two cases at smaller heights; measuring the permitted demo opt-level 2 with assertions and overflow checks preserved before the complete release target.
+- 2026-11-16 03:43 [builder gpt-sol-xhigh] Revised default selection and demo opt-level 2 pass: 10 tests, 0 failed, 8 ignored; stairs binary 517.96 s under gate caps, 541.265 s including compilation. Physical maxima match the baseline. This measured binary still had sequential golden/save heights; final source splits them into three harness-scheduled tests without changing playback assertions. Starting make -C games/demo stairs-full once on final scheduling source; next full workspace test, build and Verify.
+- 2026-11-16 03:48 [builder gpt-sol-xhigh] The new stairs-full target passes all 17 small-body physical cases. Tall h21, j21 and the previously infeasible 199..200 transition also pass with first invalid None. Complete normal/tall cohorts, original fresh-process replay and the 30-run CLI sweep remain active. Source and physical assertions remain unchanged.
+- 2026-11-16 03:55 [builder gpt-sol-xhigh] Full original-script fresh-process replay passes: independent workers 271.87 s and 259.70 s, all 15 paired dumps identical. Full small cohort is complete; tall h/j and walking pulse pass unchanged posed-bone bounds. Remaining normal/tall timing cases and headless CLI sweep continue on frozen source; no complete stairs-full pass claimed yet.
+- 2026-11-16 04:10 [builder gpt-sol-xhigh] stairs-full now passes complete small and tall physical cohorts: 34 cases, first invalid None throughout, all original 30/150/30 mm bounds retained. Full original fresh-process replay also passes. Remaining normal timing cases and full CLI dump comparisons continue; no source change, fixture regeneration or full target pass is claimed.
+- 2026-11-16 04:31 [builder gpt-sol-xhigh] The new stairs-full target passes every physical matrix case: 51 at all three heights, all cohort tests ok, first invalid None throughout. Full original-script fresh-process replay passes too. Only full headless CLI dump comparisons remain in this target; final exact matrix/report comparison and workspace validation follow target completion.
+- 2026-11-16 04:44 [builder gpt-sol-xhigh] Full CLI sweep continues after the physical gate. Owned-process audit shows tall progression from 199/5 control to 211/9 and normal 211/9 now has completed 221/228 re-entry dumps; normal CPU consumption increased from 89.95 to 495.92 s. This is measured ongoing replay work, not a complete sweep pass. Source remains frozen and no physical limits changed.
+- 2026-11-16 05:18 [builder gpt-sol-xhigh] Final diff audit confirms six focused files only: Cargo profile, stair test scheduling/Makefile, README and grounding/WP docs. No runtime, assets, goldens, saved fixtures, lockfile or version changed; git diff --check passes. Raw full-target log has no panic, FAILED marker or demo error. Full CLI replay remains active; workspace test/build/Verify still follow it serially.
+- 2026-11-16 05:22 [builder gpt-sol-xhigh] make -C games/demo stairs-full passes once on final source: 5 tests, 0 failed, 15 filtered; binary 5859.74 s, exact make exit 0 and wall 5911.237893 s including compilation under gate caps. All 51 cases exactly match every recorded maximum/tick/bone; full original fresh replay and all 30 paired CLI runs pass. Evidence is wp0082-scheduling-full.log/.json and full-summary.json. Starting standard make test serially to measure the final default stairs binary and validate every workspace/doc target.
+- 2026-11-16 05:34 [builder gpt-sol-xhigh] Standard capped make test passes the grounding suite: 17 passed, 0 failed, 22 ignored in 372.29 s, including original stairs, slope/turn goldens and existing pinned regression checks. Demo library passes 48 tests with 4 ignored in 95.80 s. Headless/rendering suites and the final default stairs binary remain ahead; no whole-workspace pass claimed yet.
+- 2026-11-16 05:41 [builder gpt-sol-xhigh] Standard make test passes all 11 headless tests in 441.26 s with 0 failed, including unchanged goldens, fresh-process replay and save/load. Grounding already passed 17 tests in 372.29 s. Remaining demo/render/tool targets, final default stairs timing and doc tests continue; exact make completion is still pending.
+- 2026-11-16 05:54 [builder gpt-sol-xhigh] Final default stairs binary meets the gate budget: 12 passed, 0 failed, 8 intended ignores in 421.83 s (7 min 1.83 s) under CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=4 LP_NUM_THREADS=2. All original goldens and full saved preparations, 5 representative physical cases, short subprocess/CLI replay, geometry, clock and height checks pass. Complete full sweeps already passed separately. Remaining workspace/render/tool/doc targets still run; build and Verify follow serially.
+- 2026-11-16 06:05 [builder gpt-sol-xhigh] Standard make test passes completely with exact exit 0: all workspace/all-targets and doc tests, default stairs 12 passed/8 ignored in 421.83 s, grounding 17 passed, headless 11 passed, unchanged goldens/pins and pixel-stability crawls. Complete full sweeps already passed separately. Exact status and raw output are in wp0082-scheduling-test.json/.log. Starting make build serially; then finish Handoff and WPO Verify.
+- 2026-11-16 06:06 [builder gpt-sol-xhigh] All required scheduling evidence is complete: default stairs 12 passed in 421.83 s, full target 5 passed/all 51 exact physical rows plus complete replays, standard make test exit 0 in 2570.599798 s and locked make build exit 0 in 41.057683 s. Try it, README and Handoff document the target and exact logs. No physical bound, fixture, image, runtime code, lockfile or version changed; no commit or reviewer started. Running final WPO Verify now.
+- 2026-11-16 06:07 [builder gpt-sol-xhigh] Final WPO Verify passes, exit 0 in 20.422296 s, and automatically sets status to review. It reports whole-workspace make lint, format check and Clippy passing; separate standard make test and locked make build already pass. Final default stairs meets budget at 421.83 s; full target passed once with all 51 physical rows exact and complete replays. Handoff contains exact evidence and the benign already-completed stop attempt. No source changed after validation; no version bump or commit made.
+- 2026-11-16 06:08 [runner] builder session ran on gpt-sol-xhigh
+- 2026-11-16 06:08 [runner] verification skipped: the builder's wpo verify passed on this tree (only the WP file changed since)
+- 2026-11-16 06:08 [runner] independent review: routes of gpt models are left out (the builder's)
+- 2026-11-16 06:11 [runner] reviewer session ran on claude-opus-high after fallbacks (agy-opus-5.5-high: session_error (Antigravity provider session (claude-opus-5-5, thinking_level high) could not read the WPO prompt file: its pre-tool hook denies paths outside the session's allowed workspaces (the worktree, T3 attachments, provider dirs). No review was performed.))
+- 2026-11-16 06:11 [runner] verified and review passed; done
+
 ## Re-evaluation
 ### After round 2 (gpt-sol-xhigh, 2026-11-15 03:21)
 Revised [WP-0082](/home/grunclepug/code/.worktrees/oxel/t3-b65fd118-e029f37d008b2ea6/docs/plan/wp/WP-0082-grounded-feet-on-stairs.md:25) with an explicit contact-recovery contract, an interrupted-fade audit, and a timing regression matrix.
@@ -349,6 +386,43 @@ ORCHESTRATOR: WP-0106's execution budget should cover the 20–38 s single-tick 
 - **Not re-run:** `make lint`, `make test` and `make build` (the runner's Verify and the Handoff's logs cover them).
 
 VERDICT: PASS
+### Review 4, round 3 (claude-opus-high for review, 2026-11-16 06:11)
+RULING: the ledger has no open findings.
+
+No new BLOCKING or NON-BLOCKING findings.
+
+ORCHESTRATOR: `make test` now covers the 51-case matrix, the original-script fresh-process replay and the 30-run CLI sweep only through `make -C games/demo stairs-full`, and nothing runs that target automatically. Consider running it in CI or at milestone end, so a regression outside the five default timings can't go unnoticed until the next stair WP.
+
+**Scope.** Review 3 passed the runtime planner. This round changes only test scheduling, in six uncommitted files: `Cargo.toml`, `README.md`, `docs/grounding-stairs.md`, the WP file, `games/demo/Makefile` and `games/demo/tests/stairs.rs`. I checked each one against the Context section "Merge gate exceeded its time limit".
+
+**Checks I ran**
+- **Default subset.** The Context asks to keep one or two release/restart cases per body size. `make test` keeps (149..152, 161..162) at 1.4 m and 1.8 m and (161..162) at 2.1 m (`games/demo/tests/stairs.rs:101-119`), all through the unchanged `measure_release_cases`. It also keeps:
+  - one short-script fresh-process replay: `fresh_process_short_stair_worker`, 5 dumps at 161/162/163/170/final, none of them colliding with the 599-tick end;
+  - one headless CLI dump comparison: 1.4 m, 161..162;
+  - the goldens and saved preparations, now one test per height;
+  - the crossfade, clock and height-rejection tests.
+  
+  These five cases match the docs' "five representative physical cases".
+- **Full target.** I ran `cargo test --locked -p oxel-demo --test stairs full_ -- --ignored --list`. It lists exactly the five intended tests: three matrix cohorts, `full_short_release_headless_dumps_are_deterministic` and `full_stair_replay_in_a_fresh_process`. The workers don't match `full_`, and their parents select them with `--exact <worker> --ignored`. Each new `#[ignore]` gives a reason. Before the split, `release_cases()` and the CLI case list held the same cases.
+- **Assertions, fixtures and bounds.** None changed. `measure_release_cases`, `release_cases`, `playback` and the fixtures are untouched; `replay_short_releases` only takes its case list as a parameter now. `stairs-goldens` still matches all three height tests through its substring filter. `Cargo.lock` is unchanged since base.
+- **Evidence logs**, all written after the last source edits (`stairs.rs` 03:39, `Cargo.toml` 03:33, `Makefile` 03:23):
+  - `wp0082-scheduling-test.log`: the stairs binary reports "12 passed; 0 failed; 8 ignored … finished in 421.83s", inside the 10-minute budget.
+  - `wp0082-scheduling-test.json`: exit 0 in 2570.60 s with the caps the Context names.
+  - `wp0082-scheduling-full.log`: "5 passed; 0 failed; … finished in 5859.74s".
+  - `wp0082-scheduling-full.json`: exit 0. Its summary records 51 cases with `exact_reference_match: true`.
+  
+  These match the Handoff and `docs/grounding-stairs.md` exactly.
+- **Debug profile.** `[profile.dev.package.oxel-demo]` with opt-level 2 keeps debug assertions and overflow checks. The Context explicitly allows it, and the Handoff says which option was chosen and gives its measurements.
+- **README.** The only change is the new `stairs-full` make target line, which this WP adds. That is allowed.
+- **Try it.** `stairs-full` exists with the documented filter. The other commands were confirmed in review 3 and haven't changed.
+
+**Where I found nothing**
+- **Determinism:** the only scheduling changes are thread scope and argument passing, and no case order or input is affected.
+- **Stale references:** the old test names appear only in historical Handoff or round-2 text.
+
+**Not re-run:** `make test`, `make lint`, `make build` and `stairs-full`. The runner's Verify and the logs above cover them, and nothing in them looked wrong.
+
+VERDICT: PASS
 
 ## Try it
 
@@ -360,6 +434,7 @@ target/release/oxel-demo replay --stairs 18 games/demo/tests/scripts/stairs-18.i
 target/release/oxel-demo headless --stairs 18 --adapter software --script games/demo/tests/scripts/stairs-18.input.ron --shots 215,285,328 --dumps 305,539 --out target/stairs-18
 target/release/oxel-demo headless --stairs 18 --adapter software --script games/demo/tests/scripts/stairs-18-tap.input.ron --shots 515,516,539 --dumps 515,516,539,599 --out target/stairs-18-tap
 make -C games/demo stairs-captures
+make -C games/demo stairs-full
 ```
 
 Watch the feet while walking, standing during the pause, and restarting. The
@@ -372,8 +447,79 @@ the 515/516 captures around the previously fatal forecast rejection.
 The tall interruption captures are in `target/stairs-21-blip` and
 `target/stairs-21-restart`; inspect the feet at 162/180 and 227/245 as well
 as the resumed strides at 215/240 and 266.
+The full stair target runs the complete physical timing matrix and replay
+sweeps; ordinary `make test` keeps representative timings and the original
+golden/save tests.
 
 ## Handoff
+
+### Merge-gate scheduling, 2026-11-16
+
+The scheduling split keeps h 161..162 at every height and 149..152 at 1.4 and
+1.8 m in `make test`, one short-script fresh test-process
+replay, one headless CLI dump comparison, all original stair goldens and
+saved preparations, and the geometry, clock and height-rejection checks.
+Every measured physical case uses the unchanged runtime, posed-bone and saved
+transition assertions. The complete release matrices, original-script fresh
+replay and headless dump sweep are ignored with explicit reasons and run by
+`make -C games/demo stairs-full` in release mode. Its `full_` filter selects
+exactly the five complete-sweep tests; replay parents select their ignored
+subprocess workers explicitly. No runtime, fixture, golden, bound, tolerance
+or version changed in this scheduling round. The earlier round evidence
+remains recorded below.
+
+The first split, with two physical cases at every height and the existing
+demo development profile, passed: 10 tests, 0 failed, 8 ignored, 608.72 s in
+the stair binary and 622.13 s including compilation. It used gate caps
+`CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=4 LP_NUM_THREADS=2`; exact evidence is
+`.orchestration/tasks/wp0082-scheduling-stairs.{log,json}`. An attempted stop
+found no live runner because the command had already finished; its assertion
+failed harmlessly and nothing was terminated. The final selection moves the
+extra tall control to the full sweep, and applies the explicitly permitted
+`oxel-demo` development optimization level 2 with debug assertions and overflow
+checks enabled. Release compilation settings remain unchanged.
+The final scheduling also makes each height of the original golden/save
+check a separate test, retaining all assertions and letting the harness
+schedule the heights within `RUST_TEST_THREADS`.
+Before that final height split, the revised selection and optimized demo
+passed 10 tests, 0 failed, 8 ignored, in 517.96 s (541.26 s including
+compilation) under the same gate caps. Exact evidence is
+`.orchestration/tasks/wp0082-scheduling-stairs-optimized.{log,json}`.
+
+`make -C games/demo stairs-full` passes once on the final scheduling source:
+5 tests, 0 failed, 0 ignored, 15 filtered, test binary 5859.74 s. Exact make
+exit is 0 in 5911.237893 s including compilation under the same gate caps.
+Every maximum, tick and bone in all 51 physical cases exactly matches the
+existing matrix report, with first invalid `None` throughout. Full
+original-script replay also passes: independent workers finish in 271.87 s
+and 259.70 s and all 15 paired dumps match. All 30 CLI runs pass their paired
+dump comparisons for controls, h/j and pulse at every height. Exact evidence
+is `.orchestration/tasks/wp0082-scheduling-full.{log,json}` and
+`wp0082-scheduling-full-summary.json`. No fixture, bound or image changed.
+The final standard `make test` passes all workspace targets and doc tests
+with exact exit 0 in 2570.599798 s (42 min 50.60 s), under the same gate caps.
+This includes 17 grounding tests in 372.29 s, 11 headless tests in 441.26 s,
+island, rendering, tool and pixel-stability regressions, unchanged reference
+images/pins and all doc tests. Exact evidence is
+`.orchestration/tasks/wp0082-scheduling-test.{log,json}`. The locked release
+`make build` also passes, exit 0 in 41.057683 s (Cargo compilation 40.26 s),
+after its normal 6 GiB workspace sweep. Build evidence is
+`.orchestration/tasks/wp0082-scheduling-build.{log,json}`. Final WPO Verify
+passes, exit 0 in 20.422296 s, and automatically sets status to `review`.
+It reports whole-workspace `make lint`, `cargo fmt --all --check` and
+`cargo clippy --workspace --all-targets --locked -- -D warnings` passing;
+the separate full `make test` supplies workspace/doc-test evidence.
+Verification evidence is `.orchestration/tasks/wp0082-scheduling-verify.{log,json}`.
+No source changed during the final full sweeps, workspace test, build or
+verification; no version bump, commit or reviewer was started here.
+
+The final default stair binary passes within the requested budget:
+12 passed, 0 failed, 8 intended ignores, 421.83 s (7 min 1.83 s), under
+`CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=4 LP_NUM_THREADS=2`. It retains all
+original goldens and full saved preparations, five physical cases, short
+subprocess/CLI replay, and all geometry/clock/height checks. Full sweeps,
+subprocess-only workers and the existing diagnostic account for the ignores.
+The exact output is in `.orchestration/tasks/wp0082-scheduling-test.log`.
 
 ### Round 3 resumed, 2026-11-15
 

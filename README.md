@@ -327,6 +327,7 @@ make -C games/demo grounding-playback   # native playback in target/grounding-pl
 make -C games/demo grounding-solver-diagnosis   # deferred planner reference: CPU timing and captures
 make -C games/demo stairs-goldens   # update the nine hall stair goldens on lavapipe
 make -C games/demo stairs-captures   # capture the interrupted tall stair walks in target/stairs-21-*
+make -C games/demo stairs-full   # full stair timing matrix and fresh-process determinism sweeps
 make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
 make terrain-walk   # terrain walk shots, rotation crawl and frame times, in target/terrain-walk
 make terrain-timing # the same frame timings alone; requires a quiet host

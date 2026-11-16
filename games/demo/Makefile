@@ -42,6 +42,10 @@ foliage:
 stairs-goldens:
 	OXEL_BLESS=1 cargo test --release -p oxel-demo --test stairs stair_script_goldens_and_saved_preparations -- --nocapture
 
+.PHONY: stairs-full
+stairs-full:
+	cargo test --release --locked -p oxel-demo --test stairs full_ -- --ignored --nocapture
+
 .PHONY: stairs-captures
 stairs-captures:
 	cargo build --release -p oxel-demo --locked
