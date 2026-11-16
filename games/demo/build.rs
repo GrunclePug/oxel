@@ -58,7 +58,7 @@ fn sole_tracks() -> Result<(), Box<dyn std::error::Error>> {
     let rest = oxel_anim::compose(&rig, &rig.rest())?;
     let heights = [rest[left].w_axis.y, rest[right].w_axis.y];
     let mut output = String::from(
-        "pub static MOTION: oxel_core::anim_state::GroundMotionMetric = oxel_core::anim_state::GroundMotionMetric::new(&[\n",
+        "use oxel_core::anim_state::LegReach;\npub static MOTION: oxel_core::anim_state::GroundMotionMetric = oxel_core::anim_state::GroundMotionMetric::new(&[\n",
     );
     for basis in oxel_anim::bake_ground_motion() {
         writeln!(output, "{basis:?},")?;
@@ -131,6 +131,22 @@ fn sole_tracks() -> Result<(), Box<dyn std::error::Error>> {
         output.push_str("] },\n");
     }
     output.push_str("];\n");
+    let idle = set
+        .anims
+        .iter()
+        .position(|a| a.name == "idle")
+        .ok_or("idle missing")?;
+    let walk = set
+        .anims
+        .iter()
+        .position(|a| a.name == "walk")
+        .ok_or("walk missing")?;
+    let stairs = oxel_anim::bake_stair_geometry(&rig, &set.anims[idle], &set.anims[walk], 8)?;
+    writeln!(
+        output,
+        "pub static STAIRS: oxel_core::anim_state::StairTracks = oxel_core::anim_state::StairTracks {{ idle: oxel_asset::AnimId({idle}), walk: oxel_asset::AnimId({walk}), fade: 8, soles: SOLES, motion: &MOTION, rest: {:?}, frames: &{:?}, start: &{:?}, stop: &{:?} }};",
+        stairs.rest, stairs.frames, stairs.start, stairs.stop
+    )?;
     std::fs::write(
         Path::new(&std::env::var("OUT_DIR")?).join("soles.rs"),
         output,

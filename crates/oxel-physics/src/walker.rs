@@ -149,6 +149,41 @@ pub struct Walker {
 }
 
 impl Walker {
+    /// Plans stair contacts from the current input and exact baked gait clocks.
+    /// Save `history` with the walker. Increment `epoch` on collision changes.
+    /// `movement` is the requested horizontal travel in world metres per tick,
+    /// before collision response. Only idle/walk clocks represented by `tracks`
+    /// are supported. An infeasible current prefix returns no pose and does not
+    /// replace the previously applied correction history.
+    pub fn probe_stair_ground(
+        &self,
+        physics: &mut Physics,
+        history: &mut oxel_core::anim_state::StairHistory,
+        tracks: &oxel_core::anim_state::StairTracks,
+        request: oxel_core::anim_state::GroundingRequest,
+        movement: DVec3,
+        epoch: u64,
+    ) -> oxel_core::anim_state::GroundingResult {
+        stairs::probe(physics, *self, history, tracks, request, movement, epoch)
+    }
+
+    /// Prepares stair contacts and a viable starting phase for a fresh walk.
+    /// The returned animation state must accompany the returned contacts in
+    /// the snapshot. Phase trials precede any fade weight and all use the same
+    /// last applied history. Reversed fades keep their returning clip phase.
+    /// Other clocks use [`Self::probe_stair_ground`] without phase selection.
+    pub fn prepare_stair_ground(
+        &self,
+        physics: &mut Physics,
+        history: &mut oxel_core::anim_state::StairHistory,
+        tracks: &oxel_core::anim_state::StairTracks,
+        request: oxel_core::anim_state::GroundingRequest,
+        movement: DVec3,
+        epoch: u64,
+    ) -> (oxel_core::AnimState, oxel_core::anim_state::GroundingResult) {
+        stairs::prepare(physics, *self, history, tracks, request, movement, epoch)
+    }
+
     /// Requests a stepping turn to a gameplay heading in radians.
     /// Camera look alone never requests a turn. Movement, lost support or
     /// first-person mode cancels the request on the next step.
@@ -843,6 +878,1672 @@ impl Walker {
         self.rig.update(self.body.feet, |from, to, r| {
             physics.sphere_cast(from, to, r)
         })
+    }
+}
+
+// Causal stair contacts: exact baked gait clocks, fixed stance supports and
+// norm-preserving constrained correction. No pose evaluation occurs here.
+mod stairs {
+    use super::*;
+    use crate::HitFilter;
+    use oxel_core::Tick;
+    use oxel_core::anim_state::{
+        FootContact, GroundMotion, GroundMotionMetric, GroundPose, GroundShape, GroundingRequest,
+        GroundingResult, LegReach, StairBody, StairHistory, StairSupport, StairTracks,
+        sample_soles,
+    };
+    use oxel_core::glam::DQuat;
+    const DOF: usize = 8;
+    type SupportCell = StairSupport;
+    #[derive(Clone, Copy)]
+    struct Shape {
+        upper: f64,
+        lower: f64,
+        flex: f64,
+        axis: DVec3,
+        inactive_bias: DVec3,
+    }
+
+    fn beta(s: Shape, angle: f64) -> f64 {
+        libm::atan2(
+            s.lower * libm::sin(angle),
+            s.upper + s.lower * libm::cos(angle),
+        )
+    }
+
+    fn angles(v: DVec3) -> (f64, f64) {
+        (
+            libm::atan2(v.z, -v.y),
+            libm::asin((v.x / v.length().max(1e-12)).clamp(-1.0, 1.0)),
+        )
+    }
+
+    fn direction(pitch: f64, lateral: f64) -> DVec3 {
+        DVec3::new(
+            libm::sin(lateral),
+            -libm::cos(lateral) * libm::cos(pitch),
+            libm::cos(lateral) * libm::sin(pitch),
+        )
+    }
+
+    #[derive(Clone, Copy)]
+    struct FutureLimit {
+        authored: DVec3,
+        radius: f64,
+    }
+
+    #[derive(Clone)]
+    struct LandingGuard {
+        // A free foot may choose any of the probed treads at its next landing.
+        choices: Vec<SupportCell>,
+        samples: Vec<FutureLimit>,
+    }
+
+    #[derive(Clone)]
+    struct Input<'a> {
+        origin: DVec3,
+        rotation: DQuat,
+        scale: f64,
+        legs: [LegReach; 2],
+        shape: [Shape; 2],
+        weights: [f64; 2],
+        planted: [bool; 2],
+        cells: [SupportCell; 2],
+        recovery: [bool; 2],
+        stop: [Vec<FutureLimit>; 2],
+        landing: [Option<LandingGuard>; 2],
+        atlas: &'a GroundMotionMetric,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Response {
+        root: DVec3,
+        endpoints: [DVec3; 2],
+        pitch: [f64; 2],
+        lateral: [f64; 2],
+        motion: [GroundMotion; 2],
+    }
+
+    fn response(mut p: [f64; DOF], f: &Input) -> Response {
+        // The renderer ignores controls on an inactive leg. Model that operation
+        // for intermediate iterates too; the legal-control box still forces the
+        // published angles to zero.
+        for i in 0..2 {
+            if f.weights[i] == 0.0 {
+                p[2 + 3 * i..5 + 3 * i].fill(0.0);
+            }
+        }
+        let root = DVec3::new(0.0, -p[0], p[1]);
+        let endpoints = std::array::from_fn(|i| {
+            let leg = f.legs[i];
+            let s = f.shape[i];
+            let base = DVec3::from_array(leg.ankle) - DVec3::from_array(leg.hip);
+            let (theta, phi) = angles(base);
+            let alpha = (s.flex + p[4 + 3 * i]).clamp(-std::f64::consts::PI, std::f64::consts::PI);
+            let r = (s.upper * s.upper
+                + s.lower * s.lower
+                + 2.0 * s.upper * s.lower * libm::cos(alpha))
+            .max(0.0)
+            .sqrt();
+            // Apply a radius *difference*, preserving the neutral interpolated
+            // marker even when a crossfade is not a rigid endpoint interpolation.
+            let original_radius = (s.upper * s.upper
+                + s.lower * s.lower
+                + 2.0 * s.upper * s.lower * libm::cos(s.flex))
+            .max(0.0)
+            .sqrt();
+            root + direction(theta + p[2 + 3 * i], phi + p[3 + 3 * i])
+                * (base.length() + r - original_radius)
+                - base
+        });
+        Response {
+            root,
+            endpoints,
+            pitch: std::array::from_fn(|i| {
+                p[2 + 3 * i] - beta(f.shape[i], f.shape[i].flex + p[4 + 3 * i])
+                    + beta(f.shape[i], f.shape[i].flex)
+            }),
+            lateral: std::array::from_fn(|i| p[3 + 3 * i]),
+            motion: std::array::from_fn(|i| {
+                let leg = f.legs[i];
+                let shape = f.shape[i];
+                let (theta, phi) =
+                    angles(DVec3::from_array(leg.ankle) - DVec3::from_array(leg.hip));
+                let inactive = f.weights[i] == 0.0;
+                GroundMotion {
+                    root: root.to_array(),
+                    angles: [
+                        theta + p[2 + 3 * i],
+                        phi + p[3 + 3 * i],
+                        beta(shape, shape.flex + p[4 + 3 * i]),
+                    ],
+                    authored_axis: shape.axis.to_array(),
+                    inactive_bias: if inactive {
+                        shape.inactive_bias.to_array()
+                    } else {
+                        [0.0; 3]
+                    },
+                    upper: shape.upper,
+                }
+            }),
+        }
+    }
+
+    fn local(p: [f64; DOF], f: &Input) -> Vec<f64> {
+        let g = response(p, f);
+        let shift = if f.cells.iter().any(|c| c.gradient != [0.0; 2]) {
+            0.0
+        } else {
+            f.legs[0].length.min(f.legs[1].length) * 0.25
+        };
+        let mut out = vec![-p[0], p[0] - 0.6, p[1] - shift, -p[1] - shift];
+        for i in 0..2 {
+            let activation = f.weights[i];
+            let alpha = f.shape[i].flex + p[4 + 3 * i];
+            out.extend([-alpha - std::f64::consts::PI, alpha - std::f64::consts::PI]);
+            if f.planted[i] {
+                out.push(-alpha);
+            }
+            for value in &p[2 + 3 * i..5 + 3 * i] {
+                let limit = if activation == 0.0 {
+                    0.0
+                } else {
+                    2.0 * std::f64::consts::PI
+                };
+                out.push(value.abs() - limit);
+            }
+            {
+                let leg = f.legs[i];
+                let toe = DVec3::from_array(leg.sole) - DVec3::from_array(leg.ankle);
+                out.push(
+                    (g.endpoints[i] - g.root).length()
+                        - 2.0 * (leg.length + toe.length()) * activation,
+                );
+            }
+            if f.planted[i] {
+                let sole = DVec3::from_array(f.legs[i].sole);
+                let at = f.origin + f.rotation * (sole + g.endpoints[i]) * f.scale;
+                let c = f.cells[i];
+                let surface = c.height + c.gradient[0] * at.x + c.gradient[1] * at.z;
+                // Leave half a millimetre for reconstruction error.
+                let bound = 0.0295;
+                out.push((at.y - sole.y * f.scale - surface).abs() - bound);
+                // The patch bounds are already conservative. Recovery may use
+                // that measured interior, retaining a micrometre for the exact
+                // bake's reconstruction error, without changing physical bounds.
+                let inset = if f.recovery[i] { 1e-6 } else { 0.002 };
+                for (a, component) in [0, 2].into_iter().enumerate() {
+                    out.extend([
+                        c.axes[a][0] + inset - at[component],
+                        at[component] - c.axes[a][1] + inset,
+                    ]);
+                }
+            }
+        }
+        out.extend(stop_constraints(g, f));
+        out
+    }
+
+    fn stop_constraints(g: Response, f: &Input) -> Vec<f64> {
+        let mut out = Vec::new();
+        for i in 0..2 {
+            let response = f.rotation * g.endpoints[i] * f.scale;
+            if let Some(landing) = &f.landing[i] {
+                let residual = landing
+                    .choices
+                    .iter()
+                    .map(|cell| {
+                        landing
+                            .samples
+                            .iter()
+                            .map(|sample| future_distance(response, *cell, 1e-6, *sample))
+                            .fold(f64::NEG_INFINITY, f64::max)
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                out.push(residual);
+            }
+            if !f.planted[i] || f.cells[i].gradient != [0.0; 2] {
+                continue;
+            }
+            let inset = if f.recovery[i] { 1e-6 } else { 0.002 };
+            for sample in &f.stop[i] {
+                out.push(future_distance(response, f.cells[i], inset, *sample));
+            }
+        }
+        out
+    }
+
+    fn future_vector(
+        response: DVec3,
+        cell: SupportCell,
+        inset: f64,
+        sample: FutureLimit,
+    ) -> Option<DVec3> {
+        let lo = DVec3::new(
+            cell.axes[0][0] + inset,
+            cell.height - 0.0295,
+            cell.axes[1][0] + inset,
+        ) - sample.authored;
+        let hi = DVec3::new(
+            cell.axes[0][1] - inset,
+            cell.height + 0.0295,
+            cell.axes[1][1] - inset,
+        ) - sample.authored;
+        lo.cmple(hi)
+            .all()
+            .then(|| response - response.clamp(lo, hi))
+    }
+
+    fn future_distance(response: DVec3, cell: SupportCell, inset: f64, sample: FutureLimit) -> f64 {
+        future_vector(response, cell, inset, sample)
+            .map_or(1.0, |delta| delta.length() - sample.radius)
+    }
+
+    fn edge(p: [f64; DOF], f: &Input, old: Response) -> Vec<f64> {
+        let g = response(p, f);
+        let bound = 0.0295;
+        let mut out = vec![g.root.distance(old.root) * f.scale - bound];
+        for i in 0..2 {
+            out.push(g.endpoints[i].distance(old.endpoints[i]) * f.scale - bound);
+            out.push(
+                f.atlas
+                    .distance(old.motion[i], g.motion[i])
+                    .unwrap_or(1000.0)
+                    * f.scale
+                    - bound,
+            );
+        }
+        out
+    }
+
+    fn residual_sequence(p: &[[f64; DOF]], inputs: &[Input], old: Response) -> f64 {
+        p.iter()
+            .enumerate()
+            .flat_map(|(t, &at)| {
+                let before = if t == 0 {
+                    old
+                } else {
+                    response(p[t - 1], &inputs[t - 1])
+                };
+                local(at, &inputs[t])
+                    .into_iter()
+                    .chain(edge(at, &inputs[t], before))
+            })
+            .fold(0.0, |worst, value| {
+                if value.is_finite() {
+                    worst.max(value)
+                } else {
+                    f64::INFINITY
+                }
+            })
+    }
+
+    mod conic {
+        use super::*;
+
+        const ACTIVE: usize = 8;
+        const BAND: usize = 2 * ACTIVE;
+        const DIFFERENCE: f64 = 1e-6;
+
+        struct Row {
+            terms: Vec<(usize, f64)>,
+            offset: f64,
+        }
+
+        struct Group {
+            start: usize,
+            dimensions: usize,
+            bound: f64,
+        }
+
+        fn planted(f: &Input, i: usize) -> bool {
+            f.planted[i]
+        }
+
+        fn signed_local(p: [f64; DOF], f: &Input) -> Vec<f64> {
+            let g = response(p, f);
+            let shift = if f.cells.iter().any(|c| c.gradient != [0.0; 2]) {
+                0.0
+            } else {
+                f.legs[0].length.min(f.legs[1].length) * 0.25
+            };
+            let mut out = vec![-p[0], p[0] - 0.6, p[1] - shift, -p[1] - shift];
+            for i in 0..2 {
+                let alpha = f.shape[i].flex + p[4 + 3 * i];
+                out.extend([-alpha - std::f64::consts::PI, alpha - std::f64::consts::PI]);
+                if planted(f, i) {
+                    out.push(-alpha);
+                }
+                let limit = if f.weights[i] == 0.0 {
+                    0.0
+                } else {
+                    2.0 * std::f64::consts::PI
+                };
+                for value in &p[2 + 3 * i..5 + 3 * i] {
+                    out.extend([value - limit, -value - limit]);
+                }
+                if planted(f, i) {
+                    let sole = DVec3::from_array(f.legs[i].sole);
+                    let at = f.origin + f.rotation * (sole + g.endpoints[i]) * f.scale;
+                    let cell = f.cells[i];
+                    let error = at.y
+                        - sole.y * f.scale
+                        - cell.height
+                        - cell.gradient[0] * at.x
+                        - cell.gradient[1] * at.z;
+                    let bound = 0.0295;
+                    out.extend([error - bound, -error - bound]);
+                    let inset = if f.recovery[i] { 1e-6 } else { 0.002 };
+                    for (axis, component) in [0, 2].into_iter().enumerate() {
+                        out.extend([
+                            cell.axes[axis][0] + inset - at[component],
+                            at[component] - cell.axes[axis][1] + inset,
+                        ]);
+                    }
+                }
+            }
+            out.extend(stop_constraints(g, f));
+            out
+        }
+
+        fn motion(group: usize, current: Response, previous: Response, f: &Input) -> DVec3 {
+            (match group {
+                0 => current.root - previous.root,
+                1 | 3 => current.endpoints[(group - 1) / 2] - previous.endpoints[(group - 1) / 2],
+                _ => {
+                    let i = (group - 2) / 2;
+                    f.atlas
+                        .factor(previous.motion[i], current.motion[i])
+                        .unwrap_or(DVec3::splat(1000.0))
+                }
+            }) * f.scale
+        }
+
+        fn step(p: &[[f64; DOF]], inputs: &[Input], old: Response) -> (Vec<[f64; DOF]>, f64) {
+            let responses: Vec<_> = p.iter().zip(inputs).map(|(&p, f)| response(p, f)).collect();
+            let shifted: Vec<[[Response; 2]; ACTIVE]> = p
+                .iter()
+                .zip(inputs)
+                .map(|(&p, f)| {
+                    std::array::from_fn(|axis| {
+                        let mut plus = p;
+                        plus[axis] += DIFFERENCE;
+                        let mut minus = p;
+                        minus[axis] -= DIFFERENCE;
+                        [response(plus, f), response(minus, f)]
+                    })
+                })
+                .collect();
+            let mut rows = Vec::new();
+            let mut groups = Vec::new();
+            for t in 0..p.len() {
+                let mut input = inputs[t].clone();
+                for foot in 0..2 {
+                    let endpoint = input.rotation * responses[t].endpoints[foot] * input.scale;
+                    let Some(landing) = &mut input.landing[foot] else {
+                        continue;
+                    };
+                    let mut selected: Option<(SupportCell, f64)> = None;
+                    for &cell in &landing.choices {
+                        let score = landing
+                            .samples
+                            .iter()
+                            .map(|sample| future_distance(endpoint, cell, 1e-6, *sample))
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        if selected.is_none_or(|(before, residual)| {
+                            score < residual - 1e-7
+                                || ((score - residual).abs() <= 1e-7 && cell.height < before.height)
+                        }) {
+                            selected = Some((cell, score));
+                        }
+                    }
+                    // Hold this branch while differentiating the subproblem:
+                    // a scalar minimum can cancel opposite tread derivatives.
+                    // The original nonlinear union validates every trial.
+                    if let Some((cell, _)) = selected {
+                        landing.choices.clear();
+                        landing.choices.push(cell);
+                    }
+                }
+                let f = &input;
+                let local = signed_local(p[t], f);
+                let derivatives: [Vec<f64>; ACTIVE] = std::array::from_fn(|axis| {
+                    let mut plus = p[t];
+                    plus[axis] += DIFFERENCE;
+                    let mut minus = p[t];
+                    minus[axis] -= DIFFERENCE;
+                    signed_local(plus, f)
+                        .into_iter()
+                        .zip(signed_local(minus, f))
+                        .map(|(a, b)| (a - b) / (2.0 * DIFFERENCE))
+                        .collect()
+                });
+                for (index, offset) in local.into_iter().enumerate().filter(|(_, r)| *r > -0.1) {
+                    groups.push(Group {
+                        start: rows.len(),
+                        dimensions: 1,
+                        bound: 0.0,
+                    });
+                    let terms = (0..ACTIVE)
+                        .filter_map(|axis| {
+                            let value = derivatives[axis][index];
+                            (value != 0.0).then_some((t * ACTIVE + axis, value))
+                        })
+                        .collect();
+                    rows.push(Row { terms, offset });
+                }
+                let mut vector = |value: DVec3,
+                                  current: [DVec3; ACTIVE],
+                                  previous: Option<[DVec3; ACTIVE]>,
+                                  bound: f64| {
+                    groups.push(Group {
+                        start: rows.len(),
+                        dimensions: 3,
+                        bound,
+                    });
+                    for component in 0..3 {
+                        let mut terms = Vec::new();
+                        for axis in 0..ACTIVE {
+                            if current[axis][component] != 0.0 {
+                                terms.push((t * ACTIVE + axis, current[axis][component]));
+                            }
+                            if let Some(previous) = previous
+                                && previous[axis][component] != 0.0
+                            {
+                                terms.push(((t - 1) * ACTIVE + axis, previous[axis][component]));
+                            }
+                        }
+                        rows.push(Row {
+                            terms,
+                            offset: value[component],
+                        });
+                    }
+                };
+                let g = responses[t];
+                for foot in 0..2 {
+                    // The zero-angle box already describes an inactive leg exactly.
+                    // A redundant nonlinear zero-radius equality has an inconsistent
+                    // affine approximation at a nonzero warm start.
+                    if f.weights[foot] == 0.0 {
+                        continue;
+                    }
+                    let value = (g.endpoints[foot] - g.root) * f.scale;
+                    let derivative = std::array::from_fn(|axis| {
+                        let [a, b] = shifted[t][axis];
+                        ((a.endpoints[foot] - a.root) - (b.endpoints[foot] - b.root)) * f.scale
+                            / (2.0 * DIFFERENCE)
+                    });
+                    let leg = f.legs[foot];
+                    let toe = DVec3::from_array(leg.sole) - DVec3::from_array(leg.ankle);
+                    vector(
+                        value,
+                        derivative,
+                        None,
+                        2.0 * (leg.length + toe.length()) * f.weights[foot] * f.scale,
+                    );
+                }
+                let prior = if t == 0 { old } else { responses[t - 1] };
+                for group in 0..5 {
+                    let value = motion(group, g, prior, f);
+                    let derivative = std::array::from_fn(|axis| {
+                        let [a, b] = shifted[t][axis];
+                        (motion(group, a, prior, f) - motion(group, b, prior, f))
+                            / (2.0 * DIFFERENCE)
+                    });
+                    let previous = (t > 0).then(|| {
+                        std::array::from_fn(|axis| {
+                            let [a, b] = shifted[t - 1][axis];
+                            (motion(group, g, a, f) - motion(group, g, b, f)) / (2.0 * DIFFERENCE)
+                        })
+                    });
+                    let mut bound = 0.0295;
+                    if group == 2 || group == 4 {
+                        let i = (group - 2) / 2;
+                        bound -= (g.motion[i].upper - prior.motion[i].upper).abs() * f.scale;
+                    }
+                    vector(value, derivative, previous, bound);
+                }
+            }
+            if groups.iter().any(|g| g.bound < 0.0) {
+                return (vec![[0.0; DOF]; p.len()], f64::INFINITY);
+            }
+            let n = p.len() * ACTIVE;
+            let mut factor = vec![[0.0; BAND]; n];
+            for row in &mut factor {
+                row[0] = 1e-6;
+            }
+            for row in &rows {
+                for &(a, av) in &row.terms {
+                    for &(b, bv) in &row.terms {
+                        if a >= b {
+                            factor[a][a - b] += av * bv;
+                        }
+                    }
+                }
+            }
+            for i in 0..n {
+                for j in i.saturating_sub(BAND - 1)..=i {
+                    let mut value = factor[i][i - j];
+                    for k in i.saturating_sub(BAND - 1)..j {
+                        value -= factor[i][i - k] * factor[j][j - k];
+                    }
+                    if i == j && (!value.is_finite() || value <= 0.0) {
+                        return (vec![[0.0; DOF]; p.len()], f64::INFINITY);
+                    }
+                    factor[i][i - j] = if i == j {
+                        libm::sqrt(value)
+                    } else {
+                        value / factor[j][0]
+                    };
+                }
+            }
+            let project = |values: &mut [f64]| {
+                for group in &groups {
+                    let start = group.start;
+                    if group.dimensions == 1 {
+                        values[start] = values[start].min(0.0);
+                    } else {
+                        let length = DVec3::from_slice(&values[start..start + 3]).length();
+                        let scale = (group.bound / length.max(1e-24)).min(1.0);
+                        for value in &mut values[start..start + 3] {
+                            *value *= scale;
+                        }
+                    }
+                }
+            };
+            let mut z: Vec<_> = rows.iter().map(|r| r.offset).collect();
+            project(&mut z);
+            let mut dual = vec![0.0; rows.len()];
+            let mut x = vec![0.0; n];
+            let mut values = vec![0.0; rows.len()];
+            let mut stationarity = vec![0.0; n];
+            let mut residual = f64::INFINITY;
+            for iteration in 0..2048 {
+                x.fill(0.0);
+                for (j, row) in rows.iter().enumerate() {
+                    let rhs = z[j] - row.offset - dual[j];
+                    for &(axis, value) in &row.terms {
+                        x[axis] += value * rhs;
+                    }
+                }
+                for i in 0..n {
+                    for j in i.saturating_sub(BAND - 1)..i {
+                        x[i] -= factor[i][i - j] * x[j];
+                    }
+                    x[i] /= factor[i][0];
+                }
+                for i in (0..n).rev() {
+                    for j in i + 1..(i + BAND).min(n) {
+                        x[i] -= factor[j][j - i] * x[j];
+                    }
+                    x[i] /= factor[i][0];
+                }
+                for (j, row) in rows.iter().enumerate() {
+                    values[j] = row.offset
+                        + row
+                            .terms
+                            .iter()
+                            .map(|&(axis, value)| value * x[axis])
+                            .sum::<f64>();
+                    z[j] = values[j] + dual[j];
+                }
+                project(&mut z);
+                residual = 0.0_f64;
+                for j in 0..z.len() {
+                    dual[j] += values[j] - z[j];
+                    residual = residual.max((values[j] - z[j]).abs());
+                }
+                if residual < 1e-8 {
+                    break;
+                }
+                if iteration % 8 == 7 {
+                    stationarity.fill(0.0);
+                    let mut gap = 0.0;
+                    for (row, &dual) in rows.iter().zip(&dual) {
+                        gap += row.offset * dual;
+                        for &(axis, value) in &row.terms {
+                            stationarity[axis] += value * dual;
+                        }
+                    }
+                    for group in &groups {
+                        if group.dimensions == 3 {
+                            gap -= group.bound
+                                * DVec3::from_slice(&dual[group.start..group.start + 3]).length();
+                        }
+                    }
+                    let error = stationarity
+                        .iter()
+                        .enumerate()
+                        .map(|(axis, value)| {
+                            let frame = axis / ACTIVE;
+                            let coordinate = axis % ACTIVE;
+                            let q = p[frame][coordinate];
+                            let bound = match coordinate {
+                                0 => q.abs().max((0.6 - q).abs()),
+                                1 => {
+                                    q.abs()
+                                        + inputs[frame].legs[0]
+                                            .length
+                                            .min(inputs[frame].legs[1].length)
+                                            * 0.25
+                                }
+                                _ => q.abs() + 2.0 * std::f64::consts::PI,
+                            };
+                            value.abs() * bound
+                        })
+                        .sum::<f64>();
+                    if gap > error + 1e-10 * dual.iter().map(|v| v.abs()).sum::<f64>().max(1.0) {
+                        break;
+                    }
+                }
+            }
+            let delta = x.as_chunks::<ACTIVE>().0.to_vec();
+            (delta, residual)
+        }
+
+        pub(super) fn plan(
+            mut p: Vec<[f64; DOF]>,
+            inputs: &[Input],
+            old: Response,
+        ) -> (Vec<[f64; DOF]>, f64) {
+            for _ in 0..80 {
+                let before = residual_sequence(&p, inputs, old);
+                if before < 1e-7 {
+                    return (p, before);
+                }
+                let (delta, _) = step(&p, inputs, old);
+                let largest = delta.iter().flatten().fold(0.0_f64, |a, b| a.max(b.abs()));
+                let mut rate = (0.1 / largest.max(0.1)).min(1.0);
+                let mut accepted = false;
+                for _ in 0..16 {
+                    let trial: Vec<_> = p
+                        .iter()
+                        .zip(&delta)
+                        .map(|(p, d)| std::array::from_fn(|axis| p[axis] + rate * d[axis]))
+                        .collect();
+                    if residual_sequence(&trial, inputs, old) < before {
+                        p = trial;
+                        accepted = true;
+                        break;
+                    }
+                    rate *= 0.5;
+                }
+                if !accepted {
+                    break;
+                }
+            }
+            let residual = residual_sequence(&p, inputs, old);
+            (p, residual)
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            fn atlas() -> GroundMotionMetric {
+                // Synthetic differential field, sufficient for the straight-leg
+                // affine fixtures; production accuracy is checked on the sampled rig.
+                let row = [
+                    0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0,
+                ];
+                GroundMotionMetric::new(Box::leak(
+                    vec![row; GroundMotionMetric::PITCH_COUNT * GroundMotionMetric::LATERAL_COUNT]
+                        .into_boxed_slice(),
+                ))
+            }
+            fn input(atlas: &GroundMotionMetric, origin: f64) -> Input<'_> {
+                let leg = LegReach {
+                    hip: [0.1, 0.8, 0.0],
+                    ankle: [0.1, 0.0, 0.0],
+                    sole: [0.1, 0.0, 0.1],
+                    axis: [0.0, -1.0, 0.0],
+                    inactive_bias: [0.0; 3],
+                    upper: 0.4,
+                    length: 0.8,
+                    flex: 0.0,
+                };
+                Input {
+                    origin: DVec3::Y * origin,
+                    rotation: DQuat::IDENTITY,
+                    scale: 1.0,
+                    legs: [leg; 2],
+                    shape: [Shape {
+                        upper: 0.4,
+                        lower: 0.4,
+                        flex: 0.0,
+                        axis: -DVec3::Y,
+                        inactive_bias: DVec3::ZERO,
+                    }; 2],
+                    weights: [1.0; 2],
+                    planted: [true; 2],
+                    cells: [SupportCell {
+                        height: 0.0,
+                        gradient: [0.0; 2],
+                        axes: [[-100.0, 100.0]; 2],
+                    }; 2],
+                    recovery: [false; 2],
+                    stop: [Vec::new(), Vec::new()],
+                    landing: [None, None],
+                    atlas,
+                }
+            }
+            #[test]
+            fn zero_motion_ball_is_preserved() {
+                let atlas = atlas();
+                let f = input(&atlas, 0.05);
+                let old = response([0.0; DOF], &f);
+                let (delta, residual) = step(&[[0.0; DOF]], std::slice::from_ref(&f), old);
+                assert!(residual < 1e-7, "feasible affine step rejected: {residual}");
+                assert!((0.0204..=0.0296).contains(&delta[0][0]));
+                assert!(response(delta[0], &f).root.length() <= 0.0295001);
+            }
+            #[test]
+            fn inconsistent_support_and_motion_is_rejected() {
+                let atlas = atlas();
+                let f = input(&atlas, 0.13);
+                let old = response([0.0; DOF], &f);
+                let (_, residual) = step(&[[0.0; DOF]], &[f], old);
+                // Required 100.5 mm lowering and allowed 29.5 mm motion conflict.
+                assert!(
+                    residual >= 0.035,
+                    "motion ball was linearized away: {residual}"
+                );
+            }
+            #[test]
+            fn inactive_controls_do_not_create_a_false_constraint() {
+                let atlas = atlas();
+                let mut f = input(&atlas, 0.025);
+                f.weights = [0.0; 2];
+                f.planted = [false; 2];
+                let old = response([0.0; DOF], &f);
+                let warm = [0.0, 0.0, 0.2, 0.1, 0.3, -0.2, -0.1, 0.3];
+                assert_eq!(response(warm, &f).endpoints, old.endpoints);
+                let (delta, residual) = step(&[warm], &[f], old);
+                assert!(
+                    residual < 1e-7,
+                    "inactive warm controls made the affine solve infeasible: {residual}"
+                );
+                for axis in 2..8 {
+                    assert!((warm[axis] + delta[0][axis]).abs() < 1e-7);
+                }
+            }
+
+            #[test]
+            fn diagonal_future_travel_uses_the_full_norm() {
+                let cell = SupportCell {
+                    height: 0.0515,
+                    gradient: [0.0; 2],
+                    axes: [[0.022, 1.0], [-1.0, 1.0]],
+                };
+                let sample = FutureLimit {
+                    authored: DVec3::ZERO,
+                    radius: 0.0295,
+                };
+                // Each 22 mm component fits separately, but their vector does not.
+                assert!(future_distance(DVec3::ZERO, cell, 0.0, sample) > 0.0);
+                assert!(future_distance(DVec3::new(0.005, 0.005, 0.0), cell, 0.0, sample) < 0.0);
+            }
+
+            #[test]
+            fn landing_between_neighbouring_treads_has_a_feasible_direction() {
+                let atlas = atlas();
+                let mut f = input(&atlas, 0.5);
+                f.origin.z = 0.9 - 1.6 / 60.0;
+                for cell in &mut f.cells {
+                    cell.height = 0.5;
+                    cell.axes = [[-1.0, 1.0], [0.75, 1.0]];
+                }
+                f.landing[0] = Some(LandingGuard {
+                    choices: vec![
+                        SupportCell {
+                            height: 0.5,
+                            gradient: [0.0; 2],
+                            axes: [[-1.0, 1.0], [0.75, 1.0]],
+                        },
+                        SupportCell {
+                            height: 0.625,
+                            gradient: [0.0; 2],
+                            axes: [[-1.0, 1.0], [1.0, 1.25]],
+                        },
+                    ],
+                    samples: vec![FutureLimit {
+                        authored: DVec3::new(0.1, 0.5625, 1.0),
+                        radius: 0.0295,
+                    }],
+                });
+                let old = response([0.0; DOF], &f);
+                let mut witness = [0.0; DOF];
+                witness[0] = 0.004;
+                assert!(residual_sequence(&[witness], std::slice::from_ref(&f), old) <= 1e-7);
+                let (p, residual) = plan(vec![[0.0; DOF]], std::slice::from_ref(&f), old);
+                assert!(
+                    residual <= 1e-7,
+                    "known feasible landing rejected: {residual}, {p:?}"
+                );
+            }
+
+            #[test]
+            fn rejected_hypothesis_does_not_reject_the_physical_prefix() {
+                let atlas = atlas();
+                let mut f = input(&atlas, 0.025);
+                let old = response([0.0; DOF], &f);
+                let mut cell = f.cells[0];
+                cell.height = 1.0;
+                f.landing[0] = Some(LandingGuard {
+                    choices: vec![cell],
+                    samples: vec![FutureLimit {
+                        authored: DVec3::ZERO,
+                        radius: 0.0295,
+                    }],
+                });
+                assert!(residual_sequence(&[[0.0; DOF]], std::slice::from_ref(&f), old) > 0.5);
+                f.landing = [None, None];
+                assert_eq!(residual_sequence(&[[0.0; DOF]], &[f], old), 0.0);
+            }
+        }
+    }
+    fn cached_region(
+        physics: &mut Physics,
+        at: DVec3,
+        cache: &mut Vec<SupportCell>,
+    ) -> Option<SupportCell> {
+        let hit = physics.ray_cast(at + DVec3::Y, -DVec3::Y, 2.0, HitFilter::WORLD)?;
+        let gradient = [-hit.normal.x / hit.normal.y, -hit.normal.z / hit.normal.y];
+        let height = hit.point.y - gradient[0] * hit.point.x - gradient[1] * hit.point.z;
+        if let Some(cell) = cache.iter().find(|c| {
+            c.gradient == gradient
+                && (c.height - height).abs() < 1e-10
+                && [0, 2].into_iter().enumerate().all(|(axis, component)| {
+                    at[component] > c.axes[axis][0] + 0.002
+                        && at[component] < c.axes[axis][1] - 0.002
+                })
+        }) {
+            return Some(*cell);
+        }
+        let mut axes = [[at.x - 1.2, at.x + 1.2], [at.z - 1.2, at.z + 1.2]];
+        if gradient == [0.0; 2] {
+            for (axis, component) in [0, 2].into_iter().enumerate() {
+                for (end, sign) in [(0, -1.0), (1, 1.0)] {
+                    for j in 1..=60 {
+                        let mut probe = at;
+                        probe[component] += sign * f64::from(j) * 0.02;
+                        if physics
+                            .ray_cast(probe + DVec3::Y, -DVec3::Y, 2.0, HitFilter::WORLD)
+                            .is_none_or(|h| (h.point.y - height).abs() > 0.001)
+                        {
+                            axes[axis][end] = probe[component] - sign * 0.02;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let cell = SupportCell {
+            height,
+            gradient,
+            axes,
+        };
+        cache.push(cell);
+        Some(cell)
+    }
+    #[derive(Clone)]
+    struct Contact {
+        foot: usize,
+        start: usize,
+        end: usize,
+        key: (usize, u64),
+        choices: Vec<SupportCell>,
+    }
+
+    fn solve_contacts(
+        seed: Vec<[f64; DOF]>,
+        inputs: &mut Vec<Input<'_>>,
+        contacts: &[Contact],
+        old: Response,
+    ) -> (Vec<[f64; DOF]>, f64) {
+        let (mut p, mut residual) = conic::plan(seed, inputs, old);
+        'alternatives: for contact in contacts {
+            for choice in contact.choices.iter().skip(1) {
+                if residual <= 1e-7 {
+                    break 'alternatives;
+                }
+                let mut alternative = inputs.clone();
+                for f in alternative.iter_mut().take(contact.end).skip(contact.start) {
+                    f.cells[contact.foot] = *choice;
+                }
+                let (candidate, score) = conic::plan(p.clone(), &alternative, old);
+                if score < residual {
+                    *inputs = alternative;
+                    p = candidate;
+                    residual = score;
+                }
+            }
+        }
+        if residual > 1e-7 {
+            // Enumerate combinations lazily: no exponential branch allocation.
+            let mut branch = vec![0; contacts.len()];
+            loop {
+                let mut alternative = inputs.clone();
+                for (contact, &choice) in contacts.iter().zip(&branch) {
+                    for f in alternative.iter_mut().take(contact.end).skip(contact.start) {
+                        f.cells[contact.foot] = contact.choices[choice];
+                    }
+                }
+                let (candidate, score) = conic::plan(p.clone(), &alternative, old);
+                if score < residual {
+                    *inputs = alternative;
+                    p = candidate;
+                    residual = score;
+                }
+                if residual <= 1e-7 {
+                    break;
+                }
+                let mut index = branch.len();
+                while index > 0 {
+                    index -= 1;
+                    branch[index] += 1;
+                    if branch[index] < contacts[index].choices.len() {
+                        break;
+                    }
+                    branch[index] = 0;
+                }
+                if branch.iter().all(|&choice| choice == 0) {
+                    break;
+                }
+            }
+        }
+        (p, residual)
+    }
+
+    fn snapshot(body: Character) -> StairBody {
+        StairBody {
+            feet: body.feet.to_array(),
+            fall: body.fall,
+            grounded: body.grounded,
+        }
+    }
+
+    fn forecast(
+        history: &mut StairHistory,
+        physics: &mut Physics,
+        current: Character,
+        movement: DVec3,
+        tick: Tick,
+        epoch: u64,
+        length: usize,
+    ) -> Vec<Character> {
+        let capsule = [current.capsule.radius, current.capsule.height];
+        let reusable = history
+            .tick
+            .is_some_and(|old| old.0.checked_add(1) == Some(tick.0))
+            && history.epoch == epoch
+            && history.movement == movement.to_array()
+            && history.capsule == capsule
+            && history.bodies.get(1) == Some(&snapshot(current));
+        if reusable {
+            history.bodies.remove(0);
+        } else {
+            history.bodies.clear();
+            history.bodies.push(snapshot(current));
+        }
+        let mut bodies: Vec<_> = history
+            .bodies
+            .iter()
+            .map(|s| Character {
+                capsule: current.capsule,
+                feet: DVec3::from_array(s.feet),
+                fall: s.fall,
+                grounded: s.grounded,
+            })
+            .collect();
+        bodies.truncate(length + 1);
+        while bodies.len() <= length {
+            let mut body = bodies.last().copied().unwrap_or(current);
+            body.step(physics, movement);
+            bodies.push(body);
+        }
+        history.bodies = bodies.iter().copied().map(snapshot).collect();
+        history.tick = Some(tick);
+        history.epoch = epoch;
+        history.movement = movement.to_array();
+        history.capsule = capsule;
+        bodies
+    }
+
+    pub(super) fn prepare(
+        physics: &mut Physics,
+        walker: Walker,
+        history: &mut StairHistory,
+        tracks: &StairTracks,
+        request: GroundingRequest,
+        movement: DVec3,
+        epoch: u64,
+    ) -> (oxel_core::AnimState, GroundingResult) {
+        let state = request.state;
+        let fresh = state.current.anim == tracks.walk
+            && state.current.start == request.tick
+            && state.fade_start == request.tick
+            && state.fade == tracks.fade
+            && state.previous.is_some_and(|p| p.anim == tracks.idle);
+        let previous = fresh.then(|| history.clone());
+        let result = probe(physics, walker, history, tracks, request, movement, epoch);
+        if (!result.forecast_feasible || history.viability_residual > 1e-7)
+            && let Some(previous) = previous
+        {
+            for phase in 1..tracks.frames.len() {
+                let Ok(phase) = u64::try_from(phase) else {
+                    continue;
+                };
+                let Some(start) = request.tick.0.checked_sub(phase) else {
+                    continue;
+                };
+                let mut candidate_state = state;
+                candidate_state.current.start = Tick(start);
+                let mut candidate = previous.clone();
+                let trial = probe(
+                    physics,
+                    walker,
+                    &mut candidate,
+                    tracks,
+                    GroundingRequest {
+                        state: candidate_state,
+                        ..request
+                    },
+                    movement,
+                    epoch,
+                );
+                if trial.feasible && trial.forecast_feasible && candidate.viability_residual <= 1e-7
+                {
+                    *history = candidate;
+                    return (candidate_state, trial);
+                }
+            }
+        }
+        (state, result)
+    }
+
+    pub(super) fn probe(
+        physics: &mut Physics,
+        walker: Walker,
+        history: &mut StairHistory,
+        tracks: &StairTracks,
+        request: GroundingRequest,
+        movement: DVec3,
+        epoch: u64,
+    ) -> GroundingResult {
+        let failed = GroundingResult {
+            pose: None,
+            work: 0,
+            feasible: false,
+            forecast_feasible: false,
+        };
+        if !request.scale.is_finite()
+            || request.scale <= 0.0
+            || !movement.is_finite()
+            || walker.turning.is_some()
+            || !request.active
+        {
+            return failed;
+        }
+        let previous = history.clone();
+        let Some(mut candidate) =
+            plan_contacts(physics, walker, history, tracks, request, movement, epoch)
+        else {
+            return failed;
+        };
+        if (candidate.2 > 1e-7 || history.viability_residual > 1e-7)
+            && history.recovery != [true; 2]
+        {
+            // A rejected forecast can invalidate the preparation before its
+            // current prefix fails. Retry from the last published response,
+            // using the same occupied treads and their conservative interiors.
+            let mut recovery = previous;
+            recovery.recovery = [true; 2];
+            if let Some(repaired) = plan_contacts(
+                physics,
+                walker,
+                &mut recovery,
+                tracks,
+                request,
+                movement,
+                epoch,
+            ) {
+                let better = if repaired.3 <= 1e-7 && candidate.3 > 1e-7 {
+                    true
+                } else if repaired.3 <= 1e-7 && candidate.3 <= 1e-7 {
+                    if repaired.2 <= 1e-7 && candidate.2 <= 1e-7 {
+                        recovery.viability_residual < history.viability_residual
+                    } else {
+                        repaired.2 < candidate.2
+                    }
+                } else {
+                    false
+                };
+                if better {
+                    *history = recovery;
+                    candidate = repaired;
+                }
+            }
+        }
+        let (p, input, residual, current_residual) = candidate;
+        if current_residual > 1e-7 || !p.iter().all(|v| v.is_finite()) {
+            return GroundingResult {
+                forecast_feasible: residual <= 1e-7,
+                ..failed
+            };
+        }
+        let applied = response(p, &input);
+        history.response = Some([
+            applied.root.to_array(),
+            applied.endpoints[0].to_array(),
+            applied.endpoints[1].to_array(),
+        ]);
+        history.motion = Some(applied.motion);
+        history.applied_tick = Some(request.tick);
+        let feet = std::array::from_fn(|i| {
+            let authored = DVec3::from_array(input.legs[i].sole);
+            FootContact {
+                yaw: 0.0,
+                authored_height: authored.y,
+                height_offset: applied.endpoints[i].y,
+                sole: (authored + applied.endpoints[i]).to_array(),
+                normal: [0.0, 1.0, 0.0],
+                weight: input.weights[i],
+            }
+        });
+        GroundingResult {
+            pose: Some(GroundPose {
+                shape: Some(GroundShape {
+                    pelvis_z: Some(p[1]),
+                    canonical: true,
+                    angles: std::array::from_fn(|i| [p[2 + 3 * i], p[3 + 3 * i], p[4 + 3 * i]]),
+                    response: std::array::from_fn(|i| {
+                        [
+                            applied.endpoints[i].x,
+                            applied.endpoints[i].y,
+                            applied.endpoints[i].z,
+                            applied.pitch[i],
+                            applied.lateral[i],
+                        ]
+                    }),
+                }),
+                flat_ticks: 0,
+                origin: walker.body.feet.to_array(),
+                facing: walker.facing,
+                elevation: walker.body.feet.y,
+                feet,
+                lowering: p[0],
+            }),
+            work: 0,
+            feasible: true,
+            forecast_feasible: residual <= 1e-7,
+        }
+    }
+
+    fn plan_contacts<'a>(
+        physics: &mut Physics,
+        walker: Walker,
+        history: &mut StairHistory,
+        tracks: &'a StairTracks,
+        request: GroundingRequest,
+        travel: DVec3,
+        epoch: u64,
+    ) -> Option<([f64; DOF], Input<'a>, f64, f64)> {
+        let GroundingRequest {
+            state, tick, scale, ..
+        } = request;
+        if history.clip != Some(state.current) {
+            history.supports.clear();
+            history.clip = Some(state.current);
+        }
+        if travel != DVec3::ZERO {
+            history.walk_movement = travel.to_array();
+        } else if history.walk_movement == [0.0; 3] && history.movement != [0.0; 3] {
+            history.walk_movement = history.movement;
+        }
+        let rotation = DQuat::from_rotation_y(walker.facing);
+        let length = if walker.gait == Gait::Idle {
+            8
+        } else {
+            3 * tracks.frames.len()
+        };
+        let rollout = forecast(history, physics, walker.body, travel, tick, epoch, length);
+        let mut inputs = Vec::new();
+        let mut regions = Vec::new();
+        let rest = tracks
+            .soles
+            .get(usize::try_from(tracks.walk.0).ok()?)?
+            .rest_height;
+        let mut occupied = history.occupied;
+        for (dt, body) in rollout.into_iter().enumerate() {
+            // A future fall ends supported preparation. Always construct the
+            // current sample: a predicted fall cannot exempt its contacts.
+            if dt > 0
+                && physics
+                    .ray_cast(body.feet + DVec3::Y, -DVec3::Y, 2.0, HitFilter::WORLD)
+                    .is_none()
+            {
+                break;
+            }
+            let at = Tick(tick.0.checked_add(u64::try_from(dt).ok()?)?);
+            let legs = tracks.sample(&state, at)?;
+            let (_, mut weights) = sample_soles(tracks.soles, &state, at)?;
+            for i in 0..2 {
+                if legs[i].sole[1] > rest[i] + 0.005 {
+                    occupied[i] = None;
+                }
+            }
+            let mut supported = [true; 2];
+            let cells = std::array::from_fn(|i| {
+                let point = body.feet + rotation * DVec3::from_array(legs[i].sole) * scale;
+                if let Some(hit) =
+                    physics.ray_cast(point + DVec3::Y, -DVec3::Y, 2.0, HitFilter::WORLD)
+                {
+                    let gradient = [-hit.normal.x / hit.normal.y, -hit.normal.z / hit.normal.y];
+                    SupportCell {
+                        height: hit.point.y - gradient[0] * hit.point.x - gradient[1] * hit.point.z,
+                        gradient,
+                        axes: [[-1000.0, 1000.0]; 2],
+                    }
+                } else if let Some(cell) = occupied[i].or_else(|| {
+                    body.grounded
+                        .then(|| cached_region(physics, body.feet, &mut regions))
+                        .flatten()
+                }) {
+                    // An authored marker can cross the deck edge while the
+                    // corrected planted sole still occupies the deck. Keep
+                    // occupied support until actual lift, and let a new foot
+                    // prepare against the measured patch under the body.
+                    cell
+                } else {
+                    supported[i] = false;
+                    weights[i] = 0.0;
+                    SupportCell {
+                        height: 0.0,
+                        gradient: [0.0; 2],
+                        axes: [[-1000.0, 1000.0]; 2],
+                    }
+                }
+            });
+            let planted =
+                std::array::from_fn(|i| supported[i] && legs[i].sole[1] <= rest[i] + 0.005);
+            let mut stop = [Vec::new(), Vec::new()];
+            let mut landing = [None, None];
+            let alternate = if state.current.anim == tracks.walk {
+                Some((tracks.idle, DVec3::ZERO, tracks.fade))
+            } else if state.previous.is_some_and(|p| p.anim == tracks.walk)
+                && at.0.saturating_sub(state.fade_start.0).saturating_add(1) < u64::from(state.fade)
+                && history.walk_movement != [0.0; 3]
+            {
+                Some((
+                    tracks.walk,
+                    DVec3::from_array(history.walk_movement),
+                    u32::try_from(tracks.frames.len())
+                        .ok()?
+                        .checked_add(tracks.fade)?,
+                ))
+            } else {
+                None
+            };
+            if let Some((clip, alternative_travel, horizon)) = alternate {
+                let mut stopped = state;
+                stopped.play(
+                    oxel_core::Clip::new(clip, Tick(at.0.checked_add(1)?)),
+                    tracks.fade,
+                );
+                let mut stopped_body = body;
+                let mut occupied = planted;
+                let mut future_samples = Vec::new();
+                for elapsed in 1..=horizon {
+                    stopped_body.step(physics, alternative_travel);
+                    if physics
+                        .ray_cast(
+                            stopped_body.feet + DVec3::Y,
+                            -DVec3::Y,
+                            2.0,
+                            HitFilter::WORLD,
+                        )
+                        .is_none()
+                    {
+                        break;
+                    }
+                    let future =
+                        tracks.sample(&stopped, Tick(at.0.checked_add(u64::from(elapsed))?))?;
+                    future_samples.push((elapsed, stopped_body.feet, future));
+                    for foot in 0..2 {
+                        occupied[foot] &= future[foot].sole[1] <= rest[foot] + 0.005;
+                        if !occupied[foot] {
+                            continue;
+                        }
+                        let mut authored = stopped_body.feet
+                            + rotation * DVec3::from_array(future[foot].sole) * scale;
+                        // The planted-sole error subtracts authored height.
+                        authored.y = stopped_body.feet.y;
+                        stop[foot].push(FutureLimit {
+                            authored,
+                            radius: f64::from(elapsed) * 0.0295,
+                        });
+                    }
+                }
+                for foot in 0..2 {
+                    // The first interval after actual lift is a new landing.
+                    // It has no occupied support to keep fixed yet.
+                    let mut released = !planted[foot];
+                    let mut start = None;
+                    let mut end = future_samples.len();
+                    for (index, (_, _, legs)) in future_samples.iter().enumerate() {
+                        let planted = legs[foot].sole[1] <= rest[foot] + 0.005;
+                        if !planted {
+                            released = true;
+                            if start.is_some() {
+                                end = index;
+                                break;
+                            }
+                        } else if released && start.is_none() {
+                            start = Some(index);
+                        }
+                    }
+                    let Some(start) = start else {
+                        continue;
+                    };
+                    let samples = &future_samples[start..end];
+                    let centroid = samples
+                        .iter()
+                        .map(|(_, origin, legs)| {
+                            *origin + rotation * DVec3::from_array(legs[foot].sole) * scale
+                        })
+                        .sum::<DVec3>()
+                        / f64::from(u32::try_from(samples.len()).ok()?);
+                    let mut choices = Vec::new();
+                    for distance in [0.0, -0.2, -0.1, 0.1, 0.2] {
+                        if let Some(cell) = cached_region(
+                            physics,
+                            centroid + rotation * DVec3::Z * distance * scale,
+                            &mut regions,
+                        ) && cell.gradient == [0.0; 2]
+                            && !choices
+                                .iter()
+                                .any(|c: &SupportCell| (c.height - cell.height).abs() < 0.001)
+                        {
+                            choices.push(cell);
+                        }
+                    }
+                    if choices.is_empty() {
+                        continue;
+                    }
+                    let samples = samples
+                        .iter()
+                        .map(|(elapsed, origin, legs)| {
+                            let mut authored =
+                                *origin + rotation * DVec3::from_array(legs[foot].sole) * scale;
+                            authored.y = origin.y;
+                            FutureLimit {
+                                authored,
+                                radius: f64::from(*elapsed) * 0.0295,
+                            }
+                        })
+                        .collect();
+                    landing[foot] = Some(LandingGuard { choices, samples });
+                }
+            }
+            inputs.push(Input {
+                origin: body.feet,
+                rotation,
+                scale,
+                legs,
+                weights,
+                planted,
+                cells,
+                recovery: [false; 2],
+                stop,
+                landing,
+                shape: legs.map(|leg| Shape {
+                    upper: leg.upper,
+                    lower: leg.length - leg.upper,
+                    flex: leg.flex,
+                    axis: DVec3::from_array(leg.axis),
+                    inactive_bias: DVec3::from_array(leg.inactive_bias),
+                }),
+                atlas: tracks.motion,
+            });
+        }
+        let mut contacts = Vec::new();
+        let mut complete = 0;
+        let planted = |f: &Input, i| f.planted[i];
+        for foot in 0..2 {
+            if !planted(&inputs[0], foot) {
+                history.occupied[foot] = None;
+                history.recovery[foot] = false;
+            }
+            let mut start = 0;
+            let mut next_complete = false;
+            while start < inputs.len() {
+                if !planted(&inputs[start], foot) {
+                    start += 1;
+                    continue;
+                }
+                let end = (start + 1..inputs.len())
+                    .find(|&k| !planted(&inputs[k], foot))
+                    .unwrap_or(inputs.len());
+                let key = (foot, tick.0 + u64::try_from(start).ok()?);
+                let saved = if start == 0 {
+                    history.occupied[foot].or_else(|| history.supports.get(&key).copied())
+                } else {
+                    history.supports.get(&key).copied()
+                };
+                let centroid = inputs[start..end]
+                    .iter()
+                    .map(|f| f.origin + rotation * DVec3::from_array(f.legs[foot].sole) * scale)
+                    .sum::<DVec3>()
+                    / f64::from(u32::try_from(end - start).ok()?);
+                let mut probe =
+                    |physics: &mut Physics, point| cached_region(physics, point, &mut regions);
+                let initial = saved
+                    .or_else(|| probe(physics, centroid))
+                    .or_else(|| {
+                        let f = &inputs[start];
+                        probe(
+                            physics,
+                            f.origin + rotation * DVec3::from_array(f.legs[foot].sole) * scale,
+                        )
+                    })
+                    .or_else(|| {
+                        let cell = inputs[start].cells[foot];
+                        (cell.axes != [[-1000.0, 1000.0]; 2]).then_some(cell)
+                    })?;
+                let mut choices = vec![initial];
+                if saved.is_none() || start > 0 {
+                    // Enumerate supported treads over the complete stance,
+                    // including one neighbour in each travel direction.
+                    for distance in [-0.2, -0.1, 0.1, 0.2] {
+                        let Some(cell) =
+                            probe(physics, centroid + rotation * DVec3::Z * distance * scale)
+                        else {
+                            continue;
+                        };
+                        if !choices
+                            .iter()
+                            .any(|c| (c.height - cell.height).abs() < 0.001)
+                        {
+                            choices.push(cell);
+                        }
+                    }
+                }
+                // A higher reachable tread leaves a climbing foot ready
+                // for forward movement after an unknown pause. Occupied
+                // treads have one choice and cannot change mid-stance.
+                if saved.is_some() {
+                    choices[1..].sort_by(|a, b| b.height.total_cmp(&a.height));
+                } else {
+                    choices.sort_by(|a, b| b.height.total_cmp(&a.height));
+                }
+                contacts.push(Contact {
+                    foot,
+                    start,
+                    end,
+                    key,
+                    choices,
+                });
+                if start > 0 && end < inputs.len() && !next_complete {
+                    complete = complete.max(end);
+                    next_complete = true;
+                }
+                start = end;
+            }
+        }
+        // The horizon includes the entire next planted interval for both
+        // feet. Its endpoint is a known lift deadline, not a fixed tick grid.
+        if complete > 0 {
+            inputs.truncate(complete + 1);
+        }
+        contacts.retain(|contact| contact.start < inputs.len());
+        for contact in &contacts {
+            for f in inputs.iter_mut().take(contact.end).skip(contact.start) {
+                f.cells[contact.foot] = contact.choices[0];
+                f.recovery[contact.foot] = contact.start == 0 && history.recovery[contact.foot];
+            }
+        }
+
+        let mut old = response([0.0; DOF], &inputs[0]);
+        if let (Some(previous), Some(motion)) = (history.response, history.motion) {
+            old.root = DVec3::from_array(previous[0]);
+            old.endpoints = [
+                DVec3::from_array(previous[1]),
+                DVec3::from_array(previous[2]),
+            ];
+            old.motion = motion;
+        }
+        history.controls.resize(
+            inputs.len(),
+            history.controls.last().copied().unwrap_or([0.0; DOF]),
+        );
+        let (mut p, preparation_residual) =
+            solve_contacts(history.controls.clone(), &mut inputs, &contacts, old);
+        let mut physical_inputs = inputs.clone();
+        for input in &mut physical_inputs {
+            input.stop = [Vec::new(), Vec::new()];
+            input.landing = [None, None];
+        }
+        let mut residual = residual_sequence(&p, &physical_inputs, old);
+        if preparation_residual > 1e-7 && residual > 1e-7 {
+            // A hypothetical input must not displace an admissible complete
+            // preparation for the input actually being applied.
+            let mut nominal_inputs = physical_inputs.clone();
+            let (nominal, score) = solve_contacts(
+                history.controls.clone(),
+                &mut nominal_inputs,
+                &contacts,
+                old,
+            );
+            if score < residual {
+                p = nominal;
+                residual = score;
+                physical_inputs = nominal_inputs;
+                for (input, physical) in inputs.iter_mut().zip(&physical_inputs) {
+                    input.cells = physical.cells;
+                }
+            }
+        }
+        if residual > 1e-7 {
+            // Stop viability is speculative. It must never turn a valid
+            // physical current prefix into a rejected publication.
+            let mut current_input = inputs[0].clone();
+            current_input.stop = [Vec::new(), Vec::new()];
+            current_input.landing = [None, None];
+            let (current, _) = conic::plan(vec![p[0]], std::slice::from_ref(&current_input), old);
+            p[0] = current[0];
+            residual = residual_sequence(&p, &physical_inputs, old);
+        }
+        let mut current_input = inputs[0].clone();
+        current_input.stop = [Vec::new(), Vec::new()];
+        current_input.landing = [None, None];
+        let current_residual =
+            residual_sequence(&p[..1], std::slice::from_ref(&current_input), old);
+        if current_residual <= 1e-7 {
+            for contact in contacts {
+                let cell = inputs[contact.start].cells[contact.foot];
+                if contact.start == 0 {
+                    history.occupied[contact.foot] = Some(cell);
+                } else if residual <= 1e-7 {
+                    history.supports.insert(contact.key, cell);
+                }
+            }
+            history.controls = p[1..].to_vec();
+        }
+        history
+            .supports
+            .retain(|(_, deadline), _| *deadline > tick.0);
+        history.residual = residual;
+        history.viability_residual = residual_sequence(&p, &inputs, old);
+        Some((p[0], current_input, residual, current_residual))
+    }
+
+    #[cfg(test)]
+    mod forecast_tests {
+        use super::*;
+
+        #[test]
+        fn cached_suffix_matches_fresh_controller_after_changes() {
+            let mut physics = Physics::new();
+            physics.add_box(
+                DVec3::new(0.0, -0.1, 0.0),
+                DQuat::IDENTITY,
+                DVec3::new(20.0, 0.1, 20.0),
+            );
+            let mut current = Character::new(
+                Capsule {
+                    radius: 0.2,
+                    height: 1.8,
+                },
+                DVec3::new(0.0, 0.02, 0.0),
+            );
+            current.grounded = true;
+            let mut history = StairHistory::default();
+            for tick in 0..10 {
+                let movement = if tick == 5 {
+                    DVec3::ZERO
+                } else {
+                    DVec3::Z * 0.02
+                };
+                let epoch = u64::from(tick >= 3);
+                if tick == 3 {
+                    physics.add_box(
+                        DVec3::new(0.0, 1.0, 0.8),
+                        DQuat::IDENTITY,
+                        DVec3::new(2.0, 1.0, 0.025),
+                    );
+                }
+                if tick == 7 {
+                    current.capsule.radius = 0.25;
+                }
+                if tick == 8 {
+                    current.feet.z -= 0.1;
+                }
+                let cached = forecast(
+                    &mut history,
+                    &mut physics,
+                    current,
+                    movement,
+                    Tick(tick),
+                    epoch,
+                    48,
+                );
+                let mut expected = vec![current];
+                for _ in 0..48 {
+                    let mut body = *expected.last().unwrap();
+                    body.step(&mut physics, movement);
+                    expected.push(body);
+                }
+                assert_eq!(cached, expected, "cached controller at tick {tick}");
+                if tick == 3 {
+                    assert!(
+                        cached.last().unwrap().feet.z < 0.6,
+                        "changed collision geometry was ignored"
+                    );
+                }
+                current.step(&mut physics, movement);
+            }
+        }
     }
 }
 

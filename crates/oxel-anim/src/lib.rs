@@ -18,6 +18,8 @@ use oxel_core::{AnimState, Clip};
 
 mod grounding;
 pub use grounding::{apply_ground, bake_ground_motion, signed_leg_flex, solve_two_bone};
+mod stairs;
+pub use stairs::{StairGeometry, bake_stair_geometry};
 
 /// One joint palette entry: a column-major matrix ready for upload.
 pub type Joint = [[f32; 4]; 4];
@@ -25,6 +27,9 @@ pub type Joint = [[f32; 4]; 4];
 /// Something an animation can't be sampled or applied with.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum AnimError {
+    /// Clips cannot be represented by the exact idle/walk stair table.
+    #[error("invalid stair geometry: {0}")]
+    StairGeometry(String),
     /// Terrain correction requires an MPFB game-engine bone.
     #[error("ground correction requires bone {0}")]
     MissingBone(String),

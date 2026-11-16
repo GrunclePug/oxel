@@ -730,6 +730,8 @@ fn relative_leg_flex_preserves_neutral_pose_and_carried_hand_for_body_sizes() {
             };
             let ground = GroundPose {
                 shape: Some(GroundShape {
+                    pelvis_z: None,
+                    canonical: false,
                     angles: [[0.0, 0.0, flex]; 2],
                     response: [[0.0; 5]; 2],
                 }),

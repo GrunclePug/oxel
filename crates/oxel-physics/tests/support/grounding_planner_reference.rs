@@ -1870,6 +1870,8 @@ mod contact_planner {
         let g = response(p, &f);
         Some(GroundPose {
             shape: Some(GroundShape {
+                pelvis_z: None,
+                canonical: false,
                 angles: std::array::from_fn(|i| [p[2 + 3 * i], p[3 + 3 * i], p[4 + 3 * i]]),
                 response: std::array::from_fn(|i| {
                     let e = g.endpoints[i];
@@ -2359,6 +2361,8 @@ mod contact_planner {
         let g = response(p, f);
         Some(GroundPose {
             shape: Some(GroundShape {
+                pelvis_z: None,
+                canonical: false,
                 angles: std::array::from_fn(|i| [p[2 + 3 * i], p[3 + 3 * i], p[4 + 3 * i]]),
                 response: std::array::from_fn(|i| {
                     let e = g.endpoints[i];

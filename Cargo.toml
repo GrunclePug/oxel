@@ -55,3 +55,9 @@ debug = false
 # Per-pixel CPU work (crawl metric, image compare) runs in tests; keep it fast there too.
 [profile.dev.package.oxel-render]
 opt-level = 2
+
+# The complete-stance contact solver also runs in tests and debug play.
+[profile.dev.package.oxel-physics]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

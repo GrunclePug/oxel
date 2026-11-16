@@ -1,0 +1,5 @@
+// Snapshot tick 60 starts walking; pause at 240 and restart at 300.
+InputScript(scene: Some("stairs-14"), seed: 0, ticks: 659, segments: [
+    (from: 59, to: 238, hold: [Forward]),
+    (from: 299, to: 658, hold: [Forward]),
+])
