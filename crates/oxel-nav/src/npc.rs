@@ -676,7 +676,7 @@ pub fn step(
         oxel_physics::Gait::Run => tuning.run_contact,
         _ => 0,
     };
-    if walker.body.grounded
+    walker.body.grounded
         && moved.length_squared() > 1e-8
         && half_cycle > 0
         && shown.0 > anim_state.current.start.0
@@ -684,11 +684,6 @@ pub fn step(
             .0
             .saturating_sub(anim_state.current.start.0)
             .is_multiple_of(half_cycle)
-    {
-        return true;
-    }
-
-    false
 }
 
 /// Least progress per tick toward a detour point, in metres, that counts as moving.
