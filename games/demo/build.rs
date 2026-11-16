@@ -54,9 +54,17 @@ pub fn generate_tracks(
     use std::fmt::Write;
     // The stair table's frames print as `LegReach` values.
     let mut output = String::from("use oxel_core::anim_state::LegReach;\n");
+    output.push_str("pub static STAIR_MOTION: oxel_core::anim_state::StairMotionMetric = oxel_core::anim_state::StairMotionMetric::new(&[\n");
+    for basis in oxel_anim::bake_stair_motion() {
+        writeln!(output, "{basis:?},")?;
+    }
+    output.push_str("]);\n");
     for (index, &name) in names.iter().enumerate() {
         if names.len() > 1 {
-            writeln!(output, "pub mod body_{index} {{ use super::LegReach;")?;
+            writeln!(
+                output,
+                "pub mod body_{index} {{ use super::{{LegReach, STAIR_MOTION}};"
+            )?;
         }
         let body = set
             .bodies
@@ -64,11 +72,6 @@ pub fn generate_tracks(
             .find(|body| body.name == name)
             .ok_or_else(|| format!("{name} body missing"))?;
         output.push_str(&oxel_anim::bake_sole_tracks(set, body)?);
-        output.push_str("pub static STAIR_MOTION: oxel_core::anim_state::StairMotionMetric = oxel_core::anim_state::StairMotionMetric::new(&[\n");
-        for basis in oxel_anim::bake_stair_motion() {
-            writeln!(output, "{basis:?},")?;
-        }
-        output.push_str("]);\n");
         let skeleton = set
             .skeletons
             .get(usize::try_from(body.skeleton.0)?)

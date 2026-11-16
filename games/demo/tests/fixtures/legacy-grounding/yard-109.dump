@@ -1,0 +1,134 @@
+Dump(
+    tick: 109,
+    seed: 0,
+    rng: (seed: 0, stream: 0, state: 6364136223846793006, inc: 1),
+    resources: {
+        "weather": (conditions: (kind: Clear, rain: 0.0, snow: 0.0, ash: 0.0, cloud: 0.1, fog_density: 1.0, wind: (-0.39178881306120067, 0.0, -0.1790193298357919)), from: (kind: Clear, rain: 0.0, snow: 0.0, ash: 0.0, cloud: 0.1, fog_density: 1.0, wind: (0.0, 0.0, 0.0)), target: (kind: Clear, rain: 0.0, snow: 0.0, ash: 0.0, cloud: 0.1, fog_density: 1.0, wind: (-1.0783178341133963, 0.0, -0.49271375184162913)), rng: (seed: 0, stream: 6158251800055377831, state: 11906196516060903080, inc: 12316503600110755663), remaining: 5951, blend_tick: 109),
+        "Clock": (hour: 9.527499999999916, outside: true),
+    },
+    entities: [
+        (key: 1, components: {
+            "Prop": (name: "scene/gallery", pos: (0.0, 0.0, 0.0), rot: (0.0, 0.0, 0.0, 1.0), scale: 1.0),
+        }),
+        (key: 2, components: {
+            "Prop": (name: "column", pos: (6.5, 0.0, 8.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 3, components: {
+            "Prop": (name: "column", pos: (13.5, 0.0, 8.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 4, components: {
+            "Prop": (name: "column", pos: (6.5, 0.0, 16.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 5, components: {
+            "Prop": (name: "column", pos: (13.5, 0.0, 16.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 6, components: {
+            "Prop": (name: "crate", pos: (5.0, 0.0, 19.200000762939453), rot: (0.0, 0.13052619222005157, -0.0, 0.9914448613738104), scale: 1.0),
+        }),
+        (key: 7, components: {
+            "Prop": (name: "crate", pos: (5.099999904632568, 0.0, 18.100000381469727), rot: (0.0, -0.0697564737441253, 0.0, 0.9975640502598242), scale: 1.0),
+        }),
+        (key: 8, components: {
+            "Prop": (name: "crate", pos: (15.0, 0.0, 13.199999809265137), rot: (0.0, 0.25881904510252074, -0.0, 0.9659258262890683), scale: 1.0),
+        }),
+        (key: 9, components: {
+            "Prop": (name: "barrel", pos: (14.899999618530273, 0.0, 19.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 10, components: {
+            "Prop": (name: "barrel", pos: (14.199999809265137, 0.0, 19.299999237060547), rot: (0.0, 0.3420201433256687, -0.0, 0.9396926207859084), scale: 1.0),
+        }),
+        (key: 11, components: {
+            "Prop": (name: "barrel", pos: (5.0, 0.0, 10.899999618530273), rot: (0.0, 0.0, -0.0, 1.0), scale: 0.9),
+        }),
+        (key: 12, components: {
+            "Prop": (name: "lamp_post", pos: (8.0, 0.20000000298023224, 5.5), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 13, components: {
+            "Prop": (name: "lamp_post", pos: (12.0, 0.20000000298023224, 5.5), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 14, components: {
+            "Prop": (name: "boulder#5", pos: (4.900000095367432, 0.0, 4.900000095367432), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.3),
+        }),
+        (key: 15, components: {
+            "Prop": (name: "boulder#6", pos: (15.100000381469727, 0.0, 4.800000190734863), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 16, components: {
+            "Prop": (name: "boulder#7", pos: (14.600000381469727, 0.0, 9.600000381469727), rot: (0.0, 0.0, -0.0, 1.0), scale: 0.8),
+        }),
+        (key: 17, components: {
+            "Lamp": (pos: (8.0, 2.299999952316284, 5.5), color: (1.6, 0.8631672, 0.31138855), radius: 11.0, shadows: true, flicker: None),
+        }),
+        (key: 18, components: {
+            "Lamp": (pos: (12.0, 2.299999952316284, 5.5), color: (1.6, 0.8631672, 0.31138855), radius: 11.0, shadows: true, flicker: Some((hz: 6.0, depth: 0.12, seed: 3))),
+        }),
+        (key: 19, components: {
+            "Lamp": (pos: (10.0, 2.5999999046325684, 16.5), color: (0.4853857, 0.63897544, 0.96135944), radius: 10.0, shadows: false, flicker: None),
+        }),
+        (key: 20, components: {
+            "Lamp": (pos: (10.0, 2.200000047683716, 12.899999618530273), color: (1.3, 0.81114846, 0.39648348), radius: 9.0, shadows: true, flicker: None),
+        }),
+        (key: 21, components: {
+            "Player": (walker: (ground_mode: Some(1), ground_clip: Some((0)), ground_authored: Some(((-0.18293784152863174, 0.01169762475483329, -0.03993487867902354), (0.18293811064584148, 0.01169780814121895, -0.03993489611590249))), body: (capsule: (radius: 0.3, height: 1.8), feet: (1061.6000376013674, 0.7501143552082092, 26.600006881232186), fall: 0.0, grounded: true), rig: (first: (eye_height: 1.6, yaw: -0.17453292519943295, pitch: 0.0), third: (pivot: (0.35, 1.6, 0.0), yaw: -0.17453292519943295, pitch: 0.0, boom: 3.0, radius: 0.2, recover: 0.1, current: 3.0), mode: ThirdPerson, toggled: false, blend: 10), facing: -0.17453292519943295, gait: Idle, stamina: 100.0, sprint_on: false, sprint_hold: None, exhausted: false), eye: (1061.4237757819208, 2.350114355208209, 29.615207002452234), anim: (current: (anim: (0), start: (0), speed: 1.0), previous: None, fade: 0, fade_start: (0)), ground: Some((flat_ticks: 0, origin: (1061.6000376013674, 0.7501143552082092, 26.600006881232186), facing: -0.17453292519943295, elevation: 0.7501143552082092, feet: ((yaw: 0.0, authored_height: 0.01169762475483329, height_offset: -0.003018335187724208, sole: (-0.1829378415286698, 0.008679289567109082, -0.03993487867901854), normal: (-0.16636559858905997, 0.9659258582842373, -0.19826679980259826), weight: 1.0), (yaw: 0.0, authored_height: 0.01169780814121895, height_offset: -0.1938499386699598, sole: (0.18293811064579416, -0.18215213052874085, -0.03993489611589362), normal: (0.44474763047368987, 0.7070494585629102, 0.5498005168549168), weight: 1.0)), lowering: 0.26336464234543233))),
+        }),
+        (key: 22, components: {
+            "Lamp": (pos: (1061.802135694568, 1.785049712862777, 26.206522941630293), color: (1.5, 0.85, 0.4), radius: 5.0, shadows: true, flicker: None),
+        }),
+        (key: 23, components: {
+            "Prop": (name: "scene/meadow", pos: (1024.0, 0.0, 0.0), rot: (0.0, 0.0, 0.0, 1.0), scale: 1.0),
+        }),
+        (key: 24, components: {
+            "Prop": (name: "column", pos: (1052.0, 0.0, 34.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 25, components: {
+            "Prop": (name: "column", pos: (1052.0, 0.0, 30.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 26, components: {
+            "Prop": (name: "column", pos: (1052.0, 0.0, 26.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 27, components: {
+            "Prop": (name: "column", pos: (1052.0, 0.0, 22.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 28, components: {
+            "Prop": (name: "column", pos: (1060.0, 0.0, 34.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 29, components: {
+            "Prop": (name: "column", pos: (1060.0, 0.0, 30.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 30, components: {
+            "Prop": (name: "column", pos: (1060.0, 0.0, 22.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 31, components: {
+            "Prop": (name: "column", pos: (1061.400001525879, 0.4000000059604645, 26.600000381469727), rot: (-0.1830127018922193, 0.18301270189221933, -0.6830127018922193, 0.6830127018922194), scale: 1.0),
+        }),
+        (key: 32, components: {
+            "Prop": (name: "crate", pos: (1057.5, 0.0, 38.5), rot: (0.0, 0.17364817766693033, -0.0, 0.984807753012208), scale: 1.0),
+        }),
+        (key: 33, components: {
+            "Prop": (name: "crate", pos: (1058.400001525879, 0.0, 39.400001525878906), rot: (0.0, -0.10452846326765347, 0.0, 0.9945218953682733), scale: 1.0),
+        }),
+        (key: 34, components: {
+            "Prop": (name: "barrel", pos: (1054.3999996185303, 0.0, 39.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 35, components: {
+            "Prop": (name: "boulder#11", pos: (1048.0, 0.0, 38.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 2.2),
+        }),
+        (key: 36, components: {
+            "Prop": (name: "boulder#12", pos: (1065.0, 0.0, 33.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.6),
+        }),
+        (key: 37, components: {
+            "Prop": (name: "boulder#13", pos: (1063.5, 0.0, 41.5), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 38, components: {
+            "Prop": (name: "boulder#14", pos: (1042.0, 0.0, 26.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 3.0),
+        }),
+        (key: 39, components: {
+            "Prop": (name: "boulder#15", pos: (1072.0, 0.0, 20.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 4.0),
+        }),
+        (key: 40, components: {
+            "Prop": (name: "lamp_post", pos: (1055.0, 0.0, 41.0), rot: (0.0, 0.0, -0.0, 1.0), scale: 1.0),
+        }),
+        (key: 41, components: {
+            "Lamp": (pos: (1055.0, 2.0999999046325684, 41.0), color: (0.4, 0.2157918, 0.07784714), radius: 9.0, shadows: true, flicker: None),
+        }),
+    ],
+)

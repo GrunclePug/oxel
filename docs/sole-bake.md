@@ -10,12 +10,13 @@ value independently of the new
 implementation. It includes empty tracks for clips on other skeletons.
 These figures cover only `bake_sole_tracks`' output. Since stair grounding
 (WP-0082), the demo's `soles.rs` also carries a `STAIRS` table and the whole
-file is 3,483,895 bytes.
+file is 3,483,642 bytes.
 
 `oxel_anim::bake_sole_tracks(&set, body)` generates the same Rust declarations
 for a selected body. Games select their own walking bodies. When generating
-several tables, put each returned source in its own module to scope `SOLES`,
-`STAIR_MOTION` and `STAIRS`. Clips are matched by skeleton ID, never by body
+several tables, put each returned source in its own module to scope `SOLES`
+and `STAIRS`; generate the body-independent `STAIR_MOTION` once at the root
+and import it into each module. Clips are matched by skeleton ID, never by body
 name.
 
 The second regression test fits the same humanoid skeleton to 1.4 m and

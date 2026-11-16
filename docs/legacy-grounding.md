@@ -1,107 +1,54 @@
 # Legacy grounding retirement
 
-The active stair certificate now has stair-owned `StairMotion`,
-`StairMotionMetric` and `bake_stair_motion` entry points. The stair solver and
-saved `StairHistory.motion` use those types. Their fields and serialization
-remain identical to the pre-change differential state.
+Conventional grounding uses support probes without planner history or detail
+scheduling. Retired planners, policy and motion adapters remain in physics test
+support. Stairs retain their independent certificate and saved history. Numeric
+support modes 0, 1 and 2 still deserialize into the current support modes.
 
-The original metric and bake are preserved in physics test support.
-`games/demo/tests/legacy_motion.rs` compares all 110,250 baked coefficients
-bit for bit and compares distance, factor and serialized state at 6,125 domain
-positions, including boundary cases whose proposed step leaves the domain.
-The original sole emitter is also preserved there, with its original
-2,631,231-byte and FNV-1a `7379498428610215856` pins. Sole and reach comparisons
-remove only the original metric declaration and sole metric associations.
+`games/demo/tests/legacy_motion.rs` compares all 110,250 motion coefficients
+bit for bit and evaluates 6,125 domain positions, including boundary cases.
+The preserved original sole emitter retains its 2,631,231-byte length and
+FNV-1a fingerprint `7379498428610215856`. These pins cover the original emitter.
 
-Validation so far: `cargo test -p oxel-demo --test legacy_motion` passed both
-tests. The attempt with `--no-default-features` failed because the existing
-`games/demo/src/stairs.rs` references the client-gated `walk` module.
+`games/demo/tests/body_tables.rs` compares the complete baseline STAIRS
+declaration, normalizing only the motion static name. Seven scaled skeletons
+and their authored translations are checked against the preserved sole emitter
+and stair baker, including clip indices, rest, frames and crossfades. Every pair of
+scaled bodies must have different sole samples and reach geometry. The combined
+source is compiled as Rust metadata.
 
-The real demo build generator now supports several bodies using `body_N`
-modules in request order. Clip lookup matches both name and skeleton; one
-body retains the original unscoped declarations. The seven-body regression
-scales rest positions and authored translation keys on seven distinct
-skeletons, compares complete sole output against the preserved emitter for
-each body (including foreign-skeleton empty entries), checks all stair rest,
-frame and fade payloads against its own rig, and compiles the combined source.
-The first run exposed an incompatible choice of cached dependency rlibs in
-the compilation harness; the harness now searches compatible pairs. The
-seven-body compilation and the two certificate/emitter tests passed.
+The shared stair motion table is emitted once at the generated root. Measured
+source sizes in bytes for the demo asset set are:
 
-The demo library no longer stores or saves its unused grounding policy.
-Its ordinary grounding request uses zero planner work, which the conventional
-probe already ignores. The demo save/load round-trip test passed.
+| Bodies | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| One | 3,483,642 | 3,483,642 | 0 |
+| Seven | 24,418,815 | 11,230,345 | 13,188,470 |
 
-The island also no longer carries a grounding policy or schedules planner work.
-Scripted walkers run in stable entity-key order, and conventional requests have
-zero planner work. The scheduling policy and both original policy tests now
-live in physics test support. Those tests passed (2 passed, 0 failed), including
-save/reload during rank hysteresis. Reference profiling tests use the preserved
-policy directly; the island profiling workload measures conventional grounding.
+The shared declaration occupies 2,198,097 bytes; each module import grows by
+16 bytes. Only declaration placement changes. Original per-table fingerprints
+and the complete stair payload remain pinned.
 
-The production walker no longer stores `ground_plan` or `ground_lod`, clears
-them during probes, or records movement into planner history. A synthetic
-compatibility regression checks that structured nonempty unknown retired
-fields are ignored for numeric modes 0, 1 and 2, preserving the conventional
-transition at elapsed tick 4. Sixteen movement steps compare the complete
-serialized walker with an uninterrupted baseline, followed by another reload.
-That targeted physics test passed (1 passed, 0 failed). This does not replace
-the required actual pre-change save fixtures or stair-contact continuation.
+Save fixtures in `games/demo/tests/fixtures/legacy-grounding` come from the
+pre-retirement runtime at `958b76c`. Its serializer writes the old schema;
+uninterrupted continuation supplies reference snapshots and world dumps.
+`stairs.rs` loads three numeric modes at tick 239 with nonempty retired
+histories, transition elapsed 4 and active stair certificates, comparing ticks
+240–250. Only retired planner/detail values are removed from reference dumps.
+Current-format stair coverage reloads at ticks 239, 247, 299 and 305 and compares
+contacts, dumps and complete saves through tick 330.
 
-The planner history types `GroundPlanHistory` and `GroundingLod` now live only
-in physics test support. Both archived planners use these preserved definitions;
-their demo integration targets compile. The remaining island call to the old
-movement recorder and its otherwise unused calculations have been removed.
-The legacy bake and its original bending/bias regression also live in test
-support. The sole emitter now omits retired metric metadata. Comparisons strip
-only the original MOTION declaration and sole metric associations, comparing
-all remaining sole and reach source bytes against the archived emitter.
-The certificate/emitter target now passes 3 tests, including that regression.
+`legacy_conventional.rs` loads an old yard save at tick 100 with numeric mode 1
+and transition elapsed 4, and an old gallery save at tick 20. Each compares ten
+subsequent snapshots and dumps with baseline outputs, and complete current saves
+with repeated reloads. The yard capture places the body at the edge of the
+fallen column before walking; the old typed walker sets the transition and mode
+before serialization. Provenance is recorded beside the fixtures. These runs
+exercise the conventional probe path absent from stairs. The first yard tick
+retains mode 1, the authored markers and the transition clock advancing to 5.
 
-Runtime metric types and sole metric links are now removed. Archived planners
-use a test-only adapter supplying the preserved metric for baked tracks.
-Actual old-save fixtures and live
-continuation comparisons remain to be implemented. No claim
-of complete save compatibility or complete table-payload comparison is made
-by these certificate tests.
-
-The active stair continuation regression now steps the normal-height script
-through tick 330 and reloads at ticks 239, 247, 299 and 305. Each reload
-requires a nonempty saved motion certificate. It compares snapshots (including
-contacts), dumps and complete serialized state against an uninterrupted run,
-and subsequently reloads again. It passed (1 passed, 0 failed, 57.35 s).
-The initial assertion failed because it expected compact rather than formatted
-RON; the assertion now ignores whitespace. Targeted Clippy for the stairs and
-body-table harnesses passed with warnings denied. These current-format stair
-saves do not replace actual pre-change save fixtures.
-
-The walker compatibility test now uses the original pre-retirement `Walker`
-Serde declaration preserved in physics test support. It serializes and decodes
-valid nonempty `GroundPlanHistory` (all 17 control rows) and `GroundingLod`
-with motion states, then loads that old-schema text into the current walker.
-This replaces the earlier synthetic unknown fields. It covers numeric modes
-0, 1 and 2 at transition tick 4. Full saves captured from an executing old
-runtime remain outstanding; an old-schema serializer is not that evidence.
-The original-schema walker regression passed (1 passed, 0 failed). Physics
-library/tests Clippy passed with warnings denied after removing an unused
-test import caught by the first run. The seven-body rerun was terminated
-with exit 143 before completion; it supplies no new pass result.
-
-
-Final baseline evidence: fixtures under
-`games/demo/tests/fixtures/legacy-grounding` were produced by compiling the
-unchanged `958b76c` sources in an ignored capture directory. Its typed public
-walker fields set each numeric mode, a transition at elapsed tick 4, and nonempty
-retired planner/detail history; the active stair certificate comes from normal
-playback through tick 239. The baseline serializer wrote the saves. Uninterrupted
-baseline continuation recorded live snapshots and dumps for ticks 240–250.
-The new old-save test passed for all three modes, comparing those exact outputs
-and current full saves across another reload. Dump normalization removes only
-the retired ground_plan and ground_lod values; active history is compared.
-
-The complete STAIRS declaration from that baseline build is committed as a
-reference, comparing every payload byte and clip/fade index after renaming only
-the motion static. The seven-body test additionally uses the preserved original
-stair baker instead of the production baker for expected geometry. Its private
-rig bone-name lookup is adapted to read the identical skeleton supplied to Rig.
-The original sole emitter and its original fingerprint are retained unchanged.
+Focused verification: body tables passed 2 tests; legacy motion passed 3 tests.
+Workspace `make lint` and explicit `make test` passed on the final WP-0114 tree
+with Rust/Cargo 1.100. The test run includes all workspace targets and doc tests;
+goldens and legacy continuation checks passed. WPO verification also passed
+format checking and scoped Clippy with warnings denied.
