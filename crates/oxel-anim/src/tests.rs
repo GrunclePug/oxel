@@ -585,6 +585,67 @@ fn demo_set() -> AssetSet {
     AssetSet::build_with(&text, &bins).expect("the demo body builds")
 }
 
+#[test]
+fn sole_bake_preserves_demo_output() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+    let (sources, binaries) = oxel_asset::build::read_assets(&root).unwrap();
+    let text: Vec<_> = sources
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let bins: Vec<_> = binaries
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let set = AssetSet::build_with(&text, &bins).unwrap();
+    let (_, body) = woman(&set);
+    let output = bake_sole_tracks(&set, body).unwrap();
+    // Recorded from the original demo build script before extraction (WP-0088).
+    assert_eq!(output.len(), 2_631_231);
+    let hash = output.bytes().fold(14_695_981_039_346_656_037u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(1_099_511_628_211)
+    });
+    assert_eq!(hash, 7_379_498_428_610_215_856);
+}
+
+#[test]
+fn sole_bake_fits_each_skeleton() {
+    let mut set = demo_set();
+    let (_, body) = woman(&set);
+    let mut small = body.clone();
+    let mut tall = body.clone();
+    let original = set.skeletons[usize::try_from(body.skeleton.0).unwrap()].clone();
+    set.anims.clear();
+    for (body, height) in [(&mut small, 1.4f32), (&mut tall, 2.1f32)] {
+        let mut skeleton = original.clone();
+        let scale = height / body.height;
+        for bone in &mut skeleton.bones {
+            bone.rest.pos = bone.rest.pos.map(|v| v * scale);
+        }
+        body.skeleton = SkeletonId(u32::try_from(set.skeletons.len()).unwrap());
+        set.skeletons.push(skeleton);
+        set.anims.push(AnimData {
+            skeleton: body.skeleton,
+            ..anim(1, true, Interp::Linear, vec![])
+        });
+    }
+    let short = bake_sole_tracks(&set, &small).unwrap();
+    let long = bake_sole_tracks(&set, &tall).unwrap();
+    let lengths = |text: &str| -> Vec<f64> {
+        text.split("length: ")
+            .skip(1)
+            .map(|s| s.split(',').next().unwrap().parse().unwrap())
+            .collect()
+    };
+    let short = lengths(&short);
+    let long = lengths(&long);
+    assert_eq!(short.len(), 4);
+    assert_eq!(long.len(), 4);
+    for (a, b) in short.into_iter().zip(long) {
+        assert!((b / a - 1.5).abs() < 1e-6);
+    }
+}
+
 fn woman(set: &AssetSet) -> (Rig, &oxel_asset::BodyData) {
     let body = set
         .bodies

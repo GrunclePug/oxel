@@ -17,7 +17,9 @@ use oxel_asset::{AnimData, AnimId, Key, SkeletonData, SkeletonId};
 use oxel_core::{AnimState, Clip};
 
 mod grounding;
+mod sole;
 pub use grounding::{apply_ground, bake_ground_motion, signed_leg_flex, solve_two_bone};
+pub use sole::bake_sole_tracks;
 
 /// One joint palette entry: a column-major matrix ready for upload.
 pub type Joint = [[f32; 4]; 4];
