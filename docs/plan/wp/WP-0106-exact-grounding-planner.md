@@ -19,6 +19,7 @@ Decide, with measurements, whether the exact contact planner WP-0057 developed c
 ## Context
 - WP-0057 developed an exact causal contact planner whose accuracy holds at every body size (an exact-rig reference passes every bound over the full recording, and all 660 cancellation cases pass with unrestricted work, peaking at 372 work units), but it couldn't meet its budgets in bounded rounds, so WP-0057 landed conventional grounding instead (decided with Sol, 2026-11-14). Read WP-0057's Handoff, rejected-design evidence and preserved tests (`crates/oxel-physics/tests/support/`) first.
 - This WP is deliberately off the game's critical path (after jumping and stairs). Bounded: at most two rounds; if the planner can't meet the tick budget and every accuracy bound by then, record the measurements and close it.
+- **Rejected stair solves (WP-0082 review 1):** the demo's stair mode treats a rejected solve from `probe_stair_ground` as a hard gameplay precondition and aborts. State, and implement in the engine's API, what a game does instead: fall back to conventional grounding for that walker (or hold the last good contacts) and keep walking, never abort; update the demo so games don't copy the abort.
 - Keep conventional grounding as the default; the planner, if it lands, is selected per walker (player and nearest N), deterministic and save-safe.
 
 ## Deliverables
@@ -29,6 +30,7 @@ Decide, with measurements, whether the exact contact planner WP-0057 developed c
 - [ ] Go: integrate per walker with selection, saves and tests. No-go: record why and close.
 
 ## Acceptance criteria
+0. A sweep of release frames and release lengths at each body height (stairs and slopes) measures the grounding bounds themselves, not only test exit status, for both the planner and conventional grounding (WP-0082 review 2: a fixed-timing test only bounds the timings it was written for).
 1. The Handoff gives the planner's accuracy and tick cost against conventional grounding on the same fixtures, with a go/no-go.
 2. If go: planned walkers meet WP-0057's original bounds within the tick budget, others unchanged, saves continue exactly; `make lint` and `make test` pass.
 

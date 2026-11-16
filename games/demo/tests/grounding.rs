@@ -592,12 +592,7 @@ fn turning_frames_match_goldens() {
                     scale: 1.0,
                     flags: InstanceFlags::CASTS_SHADOW,
                     fade: 0,
-                    skinned: Some(Skinned {
-                        body: assets::body::WOMAN,
-                        anim: state,
-                        garments: None,
-                        ground,
-                    }),
+                    skinned: Some(Skinned::new(assets::body::WOMAN, state).with_ground(ground)),
                 },
             ],
             ..Default::default()
@@ -678,12 +673,7 @@ fn terrain_frames_match_goldens() {
             scale: 1.0,
             flags: InstanceFlags::CASTS_SHADOW,
             fade: 0,
-            skinned: Some(Skinned {
-                body: assets::body::WOMAN,
-                anim: state,
-                garments: None,
-                ground,
-            }),
+            skinned: Some(Skinned::new(assets::body::WOMAN, state).with_ground(ground)),
         });
         renderer.render(&gpu, &snapshot, &snapshot, 1.0);
         let image = renderer.capture(&gpu).unwrap();

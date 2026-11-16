@@ -757,12 +757,7 @@ impl BodyFrame {
     fn subject(&self, body: BodyId, anim: AnimId) -> Subject {
         Subject {
             model: ModelId(0),
-            skinned: Some(Skinned {
-                ground: None,
-                body,
-                anim: AnimState::new(Clip::new(anim, Tick(0))),
-                garments: None,
-            }),
+            skinned: Some(Skinned::new(body, AnimState::new(Clip::new(anim, Tick(0))))),
             rot: self.rot,
             scale: 1.0,
             target: self.target,

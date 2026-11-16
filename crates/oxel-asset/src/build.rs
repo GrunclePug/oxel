@@ -28,7 +28,7 @@ use crate::library::{KINDS, validate_with};
 /// Returns every asset problem, one per line as `dir/file:line:column: message`,
 /// or a problem reading the directory.
 pub fn compile(dir: &str) -> Result<(), String> {
-    compile_story(dir, None)
+    compile_story(dir, None, &[])
 }
 
 /// Like [`compile`], but the story's item names come from the game's item
@@ -40,10 +40,18 @@ pub fn compile(dir: &str) -> Result<(), String> {
 ///
 /// As [`compile`].
 pub fn compile_with_items(dir: &str, items: &[&str]) -> Result<(), String> {
-    compile_story(dir, Some(items))
+    compile_story(dir, Some(items), &[])
 }
 
-fn compile_story(dir: &str, items: Option<&[&str]>) -> Result<(), String> {
+/// Like [`compile_with_items`], also validating recipes against the station catalog.
+///
+/// # Errors
+/// As [`compile`], including recipe item and station reference errors.
+pub fn compile_with_recipes(dir: &str, items: &[&str], stations: &[&str]) -> Result<(), String> {
+    compile_story(dir, Some(items), stations)
+}
+
+fn compile_story(dir: &str, items: Option<&[&str]>, stations: &[&str]) -> Result<(), String> {
     let manifest =
         std::env::var("CARGO_MANIFEST_DIR").map_err(|e| format!("CARGO_MANIFEST_DIR: {e}"))?;
     let out = std::env::var("OUT_DIR").map_err(|e| format!("OUT_DIR: {e}"))?;
@@ -63,6 +71,28 @@ fn compile_story(dir: &str, items: Option<&[&str]>) -> Result<(), String> {
         println!("cargo::rerun-if-changed={}", path.display());
     }
     let mut code = generate(&files).map_err(prefix)?;
+    println!("cargo::rerun-if-changed={}", root.join("recipe").display());
+    if root.join("recipe").exists() {
+        let recipes = crate::craft::load(&root, items.unwrap_or(&[]), stations).map_err(prefix)?;
+        code.push_str("pub mod recipe {\n");
+        for (index, (name, _)) in recipes.iter().enumerate() {
+            writeln!(code, "/// Validated recipe.\npub const {}: oxel_asset::craft::RecipeId = oxel_asset::craft::RecipeId({index});", name.to_uppercase()).expect("write to string");
+        }
+        code.push_str("}\n");
+        let text = ron::to_string(&recipes).map_err(|e| e.to_string())?;
+        writeln!(code, "/// Recipes in typed ID order, parsed once.\npub fn recipes() -> &'static [(String, oxel_asset::craft::Recipe)] {{ static RECIPES: std::sync::LazyLock<Vec<(String, oxel_asset::craft::Recipe)>> = std::sync::LazyLock::new(|| ron::from_str({text:?}).expect(\"recipes validated at build time\")); &RECIPES }}").expect("write to string");
+    }
+    println!("cargo::rerun-if-changed={}", root.join("gather").display());
+    if root.join("gather").exists() {
+        let kinds = crate::gather::load(&root, items.unwrap_or(&[])).map_err(prefix)?;
+        code.push_str("pub mod gather {\n");
+        for (index, (name, _)) in kinds.iter().enumerate() {
+            writeln!(code, "/// Validated resource kind.\npub const {}: oxel_asset::gather::KindId = oxel_asset::gather::KindId({index});", name.to_uppercase()).expect("write to string");
+        }
+        code.push_str("}\n");
+        let text = ron::to_string(&kinds).map_err(|e| e.to_string())?;
+        writeln!(code, "/// Resource kinds in ID order.\npub fn gather_kinds() -> &'static [(String, oxel_asset::gather::Kind)] {{ static KINDS: std::sync::LazyLock<Vec<(String, oxel_asset::gather::Kind)>> = std::sync::LazyLock::new(|| ron::from_str({text:?}).expect(\"kinds validated at build time\")); &KINDS }}").expect("write to string");
+    }
     if root.join("quest").exists() || root.join("dialogue").exists() {
         let catalog_path = root.join("story-catalog.ron");
         let text = std::fs::read_to_string(&catalog_path).map_err(|e| e.to_string())?;
@@ -207,7 +237,12 @@ fn collect(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
         if ignored(&name) {
             continue;
         }
-        if name == "quest" || name == "dialogue" || name == "story-catalog.ron" {
+        if name == "quest"
+            || name == "dialogue"
+            || name == "recipe"
+            || name == "gather"
+            || name == "story-catalog.ron"
+        {
             continue;
         }
         if is_dir && !KINDS.contains(&name.as_str()) {

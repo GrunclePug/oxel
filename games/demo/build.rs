@@ -14,7 +14,7 @@ fn main() {
     }
     println!("cargo::rerun-if-changed=src/item_names.rs");
     let items: Vec<&str> = ITEM_NAMES.iter().map(|(name, _)| *name).collect();
-    if let Err(e) = oxel_asset::build::compile_with_items("assets", &items) {
+    if let Err(e) = oxel_asset::build::compile_with_recipes("assets", &items, &["hearth"]) {
         // Cargo fails the build and shows each line as an error.
         for line in e.lines() {
             println!("cargo::error={line}");

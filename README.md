@@ -28,6 +28,9 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Collision**: a capsule character walks over the level's colliders, sliding along walls and climbing steps, through rapier physics.
 * **Swimming and diving**: lakes, seas and flowing river segments that a character wades through, swims across at the surface and dives under, with buoyancy, drag, currents and a breath meter that drowns.
 * **Items and inventories**: game-defined item tables, inventories with stacks, slot and weight limits, and equipment slots that swap atomically, all in the state dump.
+* **Crafting**: validated text recipes, atomic inventory transactions and saved timed work with lossless pending refunds. See [crafting](docs/crafting.md).
+* **Gathering**: seeded resource yields, saved harvest progress, game-clock regrowth and stable terrain placement. See [gathering](docs/gathering.md).
+* **Fishing**: saved casts, seeded bites, timed catch windows and weighted game-owned catches, with snapshot bobbers and lines. See [fishing](docs/fishing.md).
 * **Text assets**: palettes, textures, materials, models, scenes, skeletons and animations are RON files, checked when the game builds.
 * **Modular buildings**: text kits and blueprints snap model pieces to a 2 m or 4 m grid, validate sockets and door clearances at build time, and share placement across drawing, collision and navigation; two sample halls stand east of the village cottage, with room-owned openings that blend indoor lighting at the entry and stair exit, and stairs to outdoor decks.
 * **Scheduled residents**: two village residents follow daily RON routines, walk navmesh routes to hall activity anchors, run when late, wait for closed doors, step around character capsules and optionally face a nearby player; saves retain their paths, avoidance, gait and animation phase. Games reuse `oxel_nav::npc::step` with their own movement and reaction tuning, or `step_with_doors` with saved door permissions and optional closing behind.
@@ -322,6 +325,9 @@ make -C games/demo stairs-goldens   # update the nine hall stair goldens on lava
 make -C games/demo stairs-captures   # capture the interrupted tall stair walks in target/stairs-21-*
 make look     # the look prototype's chamber: views, crawl and frame times (docs/look.md)
 make terrain-walk   # terrain walk shots, rotation crawl and frame times, in target/terrain-walk
+make terrain-timing # the same frame timings alone; requires a quiet host
+make terrain-attribution # per-shot/frame/pass diagnostics, full look then SSAO off; no acceptance result
+make terrain-street # SPEC 8.6 standing-height Haven street regression guard
 make -C games/demo ranged-goldens   # rebless the four ranged goldens
 make -C games/demo foliage-report   # forest rotation stability and frame budget, in target/foliage
 make -C games/demo foliage-report-full   # full 600/300-frame forest acceptance paths

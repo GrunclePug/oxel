@@ -422,12 +422,10 @@ pub fn snapshot(assets: &AssetSet, world: &World, shot: &Shot) -> Snapshot {
                 scale: 1.0,
                 flags: InstanceFlags::CASTS_SHADOW,
                 fade: 0,
-                skinned: Some(Skinned {
-                    ground: None,
-                    body: body::WOMAN,
-                    anim: AnimState::new(Clip::new(anim::IDLE, Tick(0))),
-                    garments: None,
-                }),
+                skinned: Some(Skinned::new(
+                    body::WOMAN,
+                    AnimState::new(Clip::new(anim::IDLE, Tick(0))),
+                )),
             });
             let behind = feet - d * 4.0;
             let eye = DVec3::new(

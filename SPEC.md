@@ -248,6 +248,7 @@ pub struct Snapshot {
     pub water: Option<Arc<WaterScene>>, // exact resident bodies and per-body looks
     pub camera: CameraState,          // pos: DVec3, yaw/pitch/roll: f64, vfov: f64
     pub instances: Vec<Instance>,     // sorted by key
+    pub bobbers: Vec<Bobber>,         // keyed line attachment and bobber positions
     pub lights: Vec<PointLight>,
     pub viewmodel: Vec<Instance>,     // camera-attached parts
     pub environment: Environment,     // ambient, fog, sky
@@ -286,15 +287,21 @@ pub struct Instance {
     pub skinned: Option<Skinned>,     // a skinned body and its AnimState: clips, start ticks, speeds, crossfade (5.15)
 }
 
-pub struct Skinned { pub body: BodyId, pub anim: AnimState, pub garments: Option<Garments> } // None: the body's own outfit
+#[non_exhaustive] // built with Skinned::new and with_ methods
+pub struct Skinned {
+    pub body: BodyId,
+    pub anim: AnimState,
+    pub garments: Option<Garments>,  // None: the body's own outfit
+    pub ground: Option<GroundPose>,  // None: no terrain correction (5.15)
+}
 ```
 
 * The runner keeps the previous and current snapshots. The renderer interpolates matching keys: positions linearly in f64, rotations with slerp, the camera per angle. `TELEPORTED` disables interpolation for that tick.
 * Snapshots are plain data, so a future server sends them, or deltas of them, over the network without touching the renderer.
-* A skinned instance (`skinned`) carries its body and animation state, never its pose: the renderer samples its bones (5.15). Dumps record the state, so animation is deterministic and replayable without the simulation computing bones.
+* A skinned instance (`skinned`) carries its body and animation state, never its pose: the renderer samples its bones (5.15). Games construct it with `Skinned::new(body, anim)`, which defaults optional fields to `None`, and set them with `with_garments` and `with_ground`; the struct is non-exhaustive. Dumps record the state, so animation is deterministic and replayable without the simulation computing bones.
 * The simulation owns the time of day. `Sky::at(hour, &SkyData)` places the sun from the scene's latitude, declination and north (9.7): the hour rounded to the nearest game minute (kept as `Sky.hour`), hour angle `(hour - 12) * 15` degrees, the moon opposite. So the sky steps once a game minute and is a function of the snapshot alone. A game keeps its clock as a resource, so the hour is in the dump and replays exactly, and puts the sky in the environment each tick; the renderer only reads it. The demo's yard (`scene/meadow`) runs a day in the scene's `day_minutes` of real time, and Hasten (H) runs it at half a game hour per second; its `Clock` resource appears in dumps and saves from the first visit (Travel, T).
 
-Snapshots optionally carry `water: Option<Arc<WaterScene>>`: the exact resident simulation `Water` and a per-body `WaterLook` table in body order. Missing table entries use the default look. Games reuse the same shared value until residency or looks change. `None` keeps the terrain-sampled fallback (and direct renderer registration); `Some` with no bodies explicitly removes all water, including sampled water, the apron and sampled submersion. Non-empty bodies replace sampled water in their bounds rounded out to 64 m columns: replacement respects each patch's drawn quadrants and keeps a coarse quadrant extending outside those columns. Other sampled water and the distant sea apron remain. For non-empty sets, sampled submersion remains a fallback wherever the eye is in no exact body, including inside a body's replaced columns. Underwater absorption and scattering come from the body containing the eye (highest surface, first body on a tie), with the original underwater appearance for default looks and sampled sea. Water is discrete tick state, never interpolated. Games reconstruct it during load from their restored simulation and resident chunks.
+Snapshots optionally carry `water: Option<Arc<WaterScene>>`: the exact resident simulation `Water` and a per-body `WaterLook` table in body order. Missing table entries use the default look. Games reuse the same shared value until residency or looks change. `None` keeps the terrain-sampled fallback (and direct renderer registration); `Some` with no bodies explicitly removes all water, including sampled water, the apron and sampled submersion. Non-empty bodies replace sampled water in their bounds rounded out to 64 m columns: replacement respects each patch's drawn quadrants and keeps a coarse quadrant extending outside those columns. Other sampled water and the distant sea apron remain. For non-empty sets, sampled submersion remains a fallback wherever the eye is in no exact body, including inside a body's replaced columns. Underwater absorption and scattering come from the body containing the eye (highest surface, first body on a tie), with the original underwater appearance for default looks and sampled sea. Bobbers match by character key and interpolate both endpoints linearly in f64; new keys use current geometry and removed keys disappear. Their phase comes from the current snapshot. Water is discrete tick state, never interpolated. Games reconstruct it during load from their restored simulation and resident chunks.
 
 ### 5.8 Renderer (`oxel-render`)
 
@@ -488,9 +495,38 @@ These are building blocks for fighting. Every game uses them the same way: sword
 * **Breath** drains a second per second while the eyes are under water and refills at `refill` per second out of it, up to `Swims::breath` (30 s). With none left under water, `drown_damage` (10) is owed every `drown_every` ticks (60); `Swimmer::drown(key, damages)` pushes it into `Damages` (5.16) with no source, before `Damages::apply`. The game registers `Swimmer` as a component, so the mode, breath and drowning appear in its dumps (5.11). Every number is a field of `Swims`, the game's tuning, with these defaults.
 * **Rendering (M3).** Games send resident bodies through `Snapshot::water` (5.7); both runners consume it through the shared renderer entry point on every frame, in play, replay and headless, including the first frame after a load. `Renderer::set_water` also accepts these bodies for exact pool triangles and sloped river ribbons; river speed advects visual normals. Camera submersion queries the same water surface as swimming. `WaterScene::looks` assigns optical properties by body index without changing simulation bodies: linear RGB scattering colour, absorption per metre by channel, foam contact depth and foam strength. Missing entries use the original constants: scattering [0.004, 0.018, 0.028], absorption [0.48, 0.095, 0.045], foam depth 0.3 m and strength 0.8. Games own all other palettes. Depth transmission, foam, caustics and underwater atmosphere are described in 7.11 and `docs/look/water.md`; none affects simulation.
 
+#### Fishing
+
+`oxel_core::fishing::FishingLine` is a saved component with casting, waiting,
+bite, reeling and done phases. Games supply a seed, a stable `WaterBodyId`, a runtime
+`CatchTable` of item IDs and weights, and `Timing`: cast range, allowed movement,
+casting and reeling durations, inclusive minimum/maximum bite wait and window
+length, all in fixed ticks. Construction validates finite distances, positive
+durations, ordered waits, known items and a nonzero nonoverflowing weight total.
+`Water::cast_surface` probes downward from an above-target point, selecting the
+highest surface at or below it, then the first body on ties. Games map its
+resident index to stable identity; identities must persist across residency changes.
+Range uses the distance from the character to the landing surface.
+
+The cast-local RNG forks from the supplied seed by stable body identity. Landing
+occurs after the casting duration; the bite tick adds a seeded inclusive wait.
+Each `tick` advances once before applying reaction input. The window is
+`[bite_tick, bite_tick + window)`. Early or late input loses the catch; input
+inside selects a weighted item and starts the fixed reeling duration. Moving
+farther than the allowed distance from the start, or cancellation in any active
+phase, ends without delivery. Reeling delivers one item through `ItemLog::pick_up`
+once and returns any remainder for the game to retain or drop, including a full
+inventory. Failed delivery leaves the line, inventory and events unchanged.
+
+The component retains tuning, table, RNG, selected catch and elapsed timing;
+`fishing::register` and `fishing::dump` support exact continuation in every phase.
+Games extract active `Bobber` values into `Snapshot::bobbers`; the renderer draws
+an opaque red bobber (yellow during a bite) and a straight line through the world
+pass. The isolated demo sea-jetty script and golden exercise this boundary.
+
 ### 5.18 Items, inventories and equipment (`oxel-core`; milestone M4)
 
-The engine provides containers and rules; each game defines its own items, and the engine never names one. Everything lives in `oxel_core::items`, in ordered `Vec`s and `BTreeMap`s. Every operation is a pure function of the state and its inputs, returns an `ItemError` on failure, and changes nothing when it fails.
+The engine provides containers and rules; each game defines its own items, and the engine never names one. Containers live in `oxel_core::items` and crafting in `oxel_core::crafting`, in ordered `Vec`s and `BTreeMap`s. Inventory transactions are pure functions of the state and their inputs, return an `ItemError` on failure, and change nothing when they fail. Timed crafting also retains progress and pending refunds as described below.
 
 * **Item table.** `ItemTable<K>` maps an `ItemId(u32)` to an `ItemDef<K>`: `max_stack` (at least 1), `weight` per item (a whole number in the game's unit; 0 is weightless), `slots` (the names of the equipment slots that accept it) and a game-defined `kind: K`, plus optional looks: `garments` (garment names it puts on the body when equipped) and `held` (a `Held`: model, bone and the pose in that bone's frame). `Equipment::garments(table, body_garments)` gives the worn `Garments` and `Equipment::held(table)` the held models, in slot order, for the game's snapshot (5.15). It is a plain serde struct the game builds from its own data (a later asset format can fill it); `ItemTable::new` rejects duplicate IDs and a `max_stack` of 0.
 * **Stacks.** A `Stack<D>` is an item, a count and optional per-stack data `D` the game defines (durability, a unique ID), serde-able for saves. Stacks merge only when item and data are equal.
@@ -498,6 +534,42 @@ The engine provides containers and rules; each game defines its own items, and t
 * **Equipment.** `Equipment<D>` is named slots in the order the game declares them (head, body, main hand), one item each. `equip(table, slot, inventory, from)` checks the item's definition lists the slot (else `NotAccepted`) and moves one item into it. An item already there swaps back into the inventory: into the slot the new one left when that emptied, otherwise added as usual; if it doesn't fit (slots or weight) the call fails with `NoRoom`. `unequip` moves it back the same way. Equipped items don't count toward the inventory's weight.
 * **Events.** `ItemLog::pick_up` adds a stack to an entity's inventory and records a `PickedUp` event with what went in; `drop_from` takes from a slot, records `Dropped`, and hands the stack back for the game to place in the world. The game clears the log once a tick.
 * **Dump.** The game registers `Inventory<D>` and `Equipment<D>` as components; `log.dump::<D>(sim, out)` adds them as `"Inventory"` and `"Equipment"` for every entity, in key order, and the log as the resource `"items"` (5.11).
+
+* **Crafting.** `oxel_asset::craft` recipes live under `assets/recipe`, with ordered named input and output quantities, an optional game-defined station kind and a duration in ticks (zero for instant). `build::compile_with_recipes` validates against game item and station catalogs and generates typed recipe IDs in file-name order. Unknown names, zero counts, duplicate inputs, empty quantity lists and equal input/output totals are errors with file, line, column and field. Games resolve names through their own item table into `oxel_core::crafting::Recipe`; recipes and balance stay in the game. `craft` stages the complete transaction, counting capacity after inputs are removed, and commits only when all outputs fit. Station, missing input, slot or weight failures leave the inventory unchanged. `CraftLog` records only committed output transactions.
+* **Timed crafting.** `Crafting<D>` holds a recipe snapshot, elapsed ticks and exact removed input stacks, preserving per-stack data. Station permission is checked at start. Completion that no longer fits commits no output and switches to a pending refund, as does cancellation. An explicit `refund` returns as much as fits and retains every leftover until the game retries; work cannot start while a refund remains. `crafting::register::<D>` registers progress for saves; `CraftLog::dump::<D>` writes progress components and the ordered `crafting` event resource. The game saves the log as a resource when needed and clears it each tick.
+
+#### Resource gathering
+
+Resource kinds in `assets/gather` define weighted item/count alternatives, interaction
+range, tick duration, charges and respawn hours. Build validation resolves item names,
+rejects empty yields, zero or overflowing weights, invalid count ranges and non-finite
+or non-positive tuning, and emits typed IDs in filename order. Hidden files are
+ignored; invalid files report source locations together. Recipe and gather accessors
+are generated only when their asset directories exist.
+
+`oxel_core::gather::ResourceNode` saves its stable kind/cell key, position, tuning,
+seed, lifetime harvest counter, remaining charges, depletion hour, observed clock
+high-water mark and active harvester with elapsed ticks. Start requires range and
+an available charge. Each tick checks range; moving away or cancellation yields
+nothing. Completion selects one weighted entry and inclusive count from the node
+seed and harvest counter, without global RNG. It delivers through `ItemLog::pick_up`,
+consumes one charge and returns any remainder for the game to retain or drop,
+including when nothing fits. Failed delivery changes no inventory, node or events.
+
+The game supplies cumulative hours, never solar hours modulo 24. Backward jumps
+cannot lower a node's observed time or undo regrowth. Charges regrow at depletion
+time plus respawn hours; the lifetime counter remains. Games retain a saved
+`NodeStore` keyed by stable identity across chunk unloads and catch up regrowth
+on reload. Components and the ordered store support exact saves and dumps.
+
+`oxel_terrain::scatter` samples simulation-owned terrain for per-kind biome
+probabilities, avoiding water and slopes below the game's minimum upward normal.
+Its 8 m cells belong to half-open 64 m chunks by floor division, including negative
+coordinates; jitter stays within each cell. Kind and global cell coordinates form
+the stable key, and the world seed plus key fixes placement and harvest seed.
+Output is ordered by kind, z, x, independent of chunk load order and renderer foliage.
+The isolated demo script exercises two kinds near the village, depletion, a
+mid-harvest load and regrowth after advancing its cumulative game clock.
 
 ### 5.19 Terrain (`oxel-terrain`; milestone M3)
 
@@ -825,11 +897,27 @@ Set from the prototype's measurements (`docs/stability.md`), approved 2026-11-07
 | Rotation paths overall (`yaw-*`, `pitch`, `yaw-pitched`, `roll`): crawl | at most 15% of `raw`; at most 1.6%                         | 7.6% of raw; 1.227%            |
 | Rotation paths overall: shimmer                                      | at most 10% of `raw`; at most 0.16%                           | 1.6% of raw; 0.071%            |
 | Sunlit outdoor scenes turning in place (`yaw-slow`, `yaw-medium`): crawl and shimmer | at most 1.6% crawl; at most 0.25% shimmer       | yard 0.945% / 0.174%           |
+| Standing-height Haven street turn over generated terrain (exception below): crawl and shimmer | at most 3.49% crawl; at most 1.342% shimmer | 3.172% / 1.220% |
 | Translation paths (`strafe`, `walk`): crawl and shimmer              | no worse than `surface` on the canvas; shimmer at most 0.75%  | 10.20% / 1.14% (surface 10.28% / 1.22%) |
 | Translation, at 3x                                                   | within 10% of `surface`                                       | walk shimmer 9.18% (surface 8.49%) |
 | Orbit paths (`orbit-*`): crawl and shimmer                           | no worse than `surface`; shimmer at most 0.5%                 | 7.63% / 0.546% (surface 9.88% / 0.699%) |
 
 The Measured column is the physically based look at 384x216 (`docs/stability.md`, WP-0022); the 3x row is still the palette prototype's. The rotation targets also hold for the demo's gallery turning in place at the `yaw-slow` and `yaw-medium` speeds (`oxel sky --crawl`): 1.079% / 0.105%. Sunlit outdoor scenes get their own row: the sunlit yard turning at those speeds measures 0.174% shimmer, over the 0.16% indoors, and 0.25% is that plus slack as a regression guard. Sharpness comes first: a coarser mip would bring the yard under 0.16% (0.137% at a half-level bias), but it visibly softens the stones and the floors and drops about a tenth of a room view's colours, so some rotation shimmer outdoors, where far paving reaches texels near a pixel across, is accepted for it. The absolute bounds are regression guards with room for driver differences. CI runs the paths on lavapipe and fails on any miss (`crates/oxel-tool/tests/crawl.rs`); the continuous-tone look still misses the translation and orbit shimmer ceilings, and the tests hold those paths to their measured values instead. Translation is not stabilized beyond surface-stable shading. If the game shows visible swimming while walking, the next levers are hysteresis on the distance-based mip selection (7.6), then texel splatting's snapped-eye reprojection.
+
+The Haven exception applies only to the original standing-height turn in
+place on the settlement street over generated terrain: the camera, full
+look, path and metric in `games/demo/tests/terrain.rs::street_full_probe`,
+120 frames at 0.4 degrees per frame, theta = phi = 3 degrees and the
+2-degree lattice. It retains zero crawl between re-anchors and holds the
+landed 3.172% crawl / 1.220% shimmer to about 10% headroom, the same rule
+as the ridge guard; all other targets and valley/ridge near-ground guards
+are unchanged (`make terrain-street`, [evidence](docs/street-turn.md)).
+Primary-texel selection for near ground at grazing angles dominates the
+measured residual; WP-0091 rejected float and packed canonical grids costing
+45.75 / 3.11 ms and 50.22 / 3.09 ms (software / RTX), against a loaded
+44.60 / 1.65 ms baseline, leaving a sparse, branch-aware dynamic field
+unbuilt. Sharpness takes priority: the fully averaged endpoint still
+measured 1.5348% / 0.3724% and visibly removed detail.
 
 ### 8.7 Prototype plan (milestone M1, step 4)
 

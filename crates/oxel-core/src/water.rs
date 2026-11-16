@@ -179,6 +179,24 @@ pub struct Water {
 }
 
 impl Water {
+    /// Probe vertically downward from `above`. Returns the body index and
+    /// highest surface at or below it; ties select the first body.
+    /// Games map the index to their own stable identity, independent of residency.
+    pub fn cast_surface(&self, above: DVec3) -> Option<(usize, DVec3)> {
+        if !above.is_finite() {
+            return None;
+        }
+        let mut best: Option<(usize, DVec3)> = None;
+        for (i, body) in self.bodies.iter().enumerate() {
+            let Some((y, _)) = body.over(DVec2::new(above.x, above.z)) else {
+                continue;
+            };
+            if y <= above.y && best.is_none_or(|(_, p)| y > p.y) {
+                best = Some((i, DVec3::new(above.x, y, above.z)));
+            }
+        }
+        best
+    }
     /// No water anywhere.
     pub fn new() -> Self {
         Self::default()

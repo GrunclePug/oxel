@@ -1,0 +1,7 @@
+[
+    Start(0), Tick(3), Start(0), Tick(3),
+    Start(0), // depleted
+    Start(1), Tick(1), SaveLoad, Tick(1),
+    Advance(7200), // 2 game hours with a 24 minute day
+    Start(0), Tick(3),
+]

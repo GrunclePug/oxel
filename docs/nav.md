@@ -267,20 +267,25 @@ queried gap are omitted, and horizontal triangle interiors bypass polygon
 clipping. Boundary cells retain conservative clipping; a reference test compares
 all spans against the full clipping path.
 
-For a fixed terrain tile with identical local triangles, growing only distant
-geometry gives the following complete prepared-path measurements:
+For a fixed terrain tile (0, 0), soups of side 66, 128 and 256 m already
+cover its positive padded extent through 65.2 m. Growing them adds only distant
+geometry. `scaling_padded_tile_input_is_identical` asserts exact equality of the
+selected input, including vertices, triangles and closed-face flags. One release
+run of `evidence::scaling_timings` measured:
 
 | World triangles | Cold preparation (ms) | Warm selection (ms) | Complete warm bake (ms) |
 |----------------:|----------------------:|--------------------:|------------------------:|
-| 8192 | 6.424 | 1.073 | 29.764 |
-| 32768 | 29.931 | 0.962 | 34.146 |
-| 131072 | 211.957 | 1.415 | 38.085 |
+| 8712 | 6.046 | 0.809 | 18.992 |
+| 32768 | 21.287 | 0.774 | 18.025 |
+| 131072 | 108.224 | 0.777 | 18.040 |
 
 Preparation includes classification and the spatial index and grows with the
 world. Warm selection visits overlapping tree nodes and remaps local vertices;
-it performs no full-source validation or culling scan. Shared load varies during
-the run: a preceding run measured warm selection 0.784 / 0.864 / 0.851 ms and
-complete bakes 19.264 / 19.938 / 19.211 ms on the same three fixtures. Cold
-preparation is paid once. Use `Geometry::prepare` for repeated large-world baking;
+it performs no full-source validation or culling scan. Values are medians of
+3 preparations and 31 selections/bakes per row. Bake minima were 17.662 / 16.956 /
+17.234 ms; the medians show no rise with distant geometry beyond measurement
+noise. Linux load averages (1/5/15 minutes) were 19.70 / 8.85 / 4.06 at the
+time of the run. Cold preparation is paid once.
+Use `Geometry::prepare` for repeated large-world baking;
 the convenience `Geometry::tile_input` still compares the complete source exactly
 and scans it, so its warm cost grows with world size.

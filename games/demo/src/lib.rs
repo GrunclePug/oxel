@@ -15,8 +15,11 @@ pub mod sole_markers {
 }
 
 pub mod carry;
+pub mod crafting;
+pub mod fishing;
 #[cfg(feature = "client")]
 mod foliage;
+pub mod gather;
 mod hostiles;
 pub mod island;
 pub mod npc;
@@ -1156,12 +1159,11 @@ impl Game for Demo {
             };
             let held = flags | InstanceFlags::HOLD.0 | steady;
             let facing = DQuat::from_rotation_y(walker.facing);
-            let skinned = Some(Skinned {
-                ground: player.ground,
-                body: assets::body::WOMAN,
-                anim: player.anim,
-                garments: Some(self.outfit.garments()),
-            });
+            let skinned = Some(
+                Skinned::new(assets::body::WOMAN, player.anim)
+                    .with_garments(Some(self.outfit.garments()))
+                    .with_ground(player.ground),
+            );
             out.instances.push(Instance {
                 key,
                 // Unused: the body is drawn skinned.

@@ -588,12 +588,11 @@ impl Game for Island {
                 scale: 1.0,
                 flags: InstanceFlags(flags),
                 fade,
-                skinned: Some(Skinned {
-                    ground: her.ground,
-                    body: assets::body::WOMAN,
-                    anim: her.anim,
-                    garments: Some(outfit::Outfit::default().garments()),
-                }),
+                skinned: Some(
+                    Skinned::new(assets::body::WOMAN, her.anim)
+                        .with_garments(Some(outfit::Outfit::default().garments()))
+                        .with_ground(her.ground),
+                ),
             });
         }
         out.instances.sort_by_key(|i| i.key);

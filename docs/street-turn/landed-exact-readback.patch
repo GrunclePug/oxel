@@ -1,0 +1,347 @@
+diff --git a/crates/oxel-render/src/renderer.rs b/crates/oxel-render/src/renderer.rs
+index d91826c..2e8f716 100644
+--- a/crates/oxel-render/src/renderer.rs
++++ b/crates/oxel-render/src/renderer.rs
+@@ -707,6 +707,8 @@ pub struct Renderer {
+     ui_font: FontData,
+     /// Terrain and water (SPEC 5.19), drawn in the world pass.
+     terrain_pipeline: wgpu::RenderPipeline,
++    terrain_probe_mode: u32,
++    terrain_probe_pipelines: std::collections::BTreeMap<u32, wgpu::RenderPipeline>,
+     water_pipeline: wgpu::RenderPipeline,
+     water: crate::water::WaterPass,
+     water_bodies: oxel_core::water::Water,
+@@ -1294,6 +1296,8 @@ impl Renderer {
+             ui_list: None,
+             ui_font,
+             terrain_pipeline,
++            terrain_probe_mode: 0,
++            terrain_probe_pipelines: std::collections::BTreeMap::new(),
+             water_pipeline,
+             water,
+             water_bodies: Default::default(),
+@@ -2826,6 +2830,95 @@ impl Renderer {
+         })
+     }
+
++    /// Selects a terrain diagnostic field (0 restores normal rendering).
++    ///
++    /// Diagnostic fields preserve each f32 bit through four byte-valued half
++    /// channels, rather than using the half precision attachment as a key.
++    /// This is intended for offline stability investigation only.
++    ///
++    /// # Panics
++    /// Panics if `mode` is greater than 17.
++    #[doc(hidden)]
++    pub fn set_terrain_probe(&mut self, gpu: &Gpu, mode: u32, eye: DVec3) {
++        assert!(mode <= 17);
++        if mode == self.terrain_probe_mode {
++            return;
++        }
++        let pipeline = self.terrain_probe_pipelines.remove(&mode).unwrap_or_else(|| {
++            let field = match mode {
++                1 => "vec3<f32>(floor(uv / f32(1u << lod)) + tri_uv(vec3<f32>(in.probe_origin.x, 0.0, in.probe_origin.y), axis, sign0) * (TERRAIN_RHO / f32(1u << lod)), f32(lod * 8u + axis * 2u + select(0u, 1u, sign0 > 0.0)))",
++                2 => "p",
++                3 => "geo_n",
++                4 => "w0.xyz",
++                5 => "vec3<f32>(w0.w, w1.xy)",
++                6 => "vec3<f32>(w1.zw, w2.x)",
++                7 => "vec3<f32>(w2.yz, far)",
++                8 => "albedo",
++                9 => "n",
++                10 => "light.direct",
++                11 => "light.indirect",
++                12 => "vec3<f32>(length(off - axes[0] * unpack2x16float(pack2x16float(vec2<f32>(dot(off, axes[0]), dot(off, axes[1])))).x - axes[1] * unpack2x16float(pack2x16float(vec2<f32>(dot(off, axes[0]), dot(off, axes[1])))).y), length(off), abs(dot(off, oct_decode(oct))))",
++                13 => "vec3<f32>(length(in.rel_pos), f32(1u << lod) / TERRAIN_RHO, abs(dot(n0, normalize(-in.rel_pos))))",
++                14 => "vec3<f32>(uv / f32(1u << lod), 0.0)",
++                15 => "vec3<f32>(0.0)",
++                16 => "vec3<f32>(sun_shadow(p, geo_n), 0.0, 0.0)",
++                17 => "axes[0] * unpack2x16float(pack2x16float(vec2<f32>(dot(off, axes[0]), dot(off, axes[1])))).x + axes[1] * unpack2x16float(pack2x16float(vec2<f32>(dot(off, axes[0]), dot(off, axes[1])))).y",
++                _ => unreachable!("normal pipeline is cached before enabling diagnostics"),
++            };
++            let helper = "\nfn probe_bytes(v: f32) -> vec4<f32> { let b = bitcast<u32>(v); return vec4<f32>(f32(b & 255u), f32((b >> 8u) & 255u), f32((b >> 16u) & 255u), f32(b >> 24u)); }\n";
++            let terrain = include_str!("shaders/terrain.wgsl").replace(
++                "out.normal = vec4<f32>(oct, dot(off, axes[0]), dot(off, axes[1]));",
++                &format!("let probe = {field}; out.lit = probe_bytes(probe.x); out.ambient = probe_bytes(probe.y); out.normal = probe_bytes(probe.z); out.mask = FLAG_STATIC | 128u;"),
++            );
++            let terrain = terrain.replace("    @location(6) @interpolate(flat) consts: u32,", "    @location(6) @interpolate(flat) consts: u32,\n    @location(7) @interpolate(flat) probe_origin: vec2<f32>,")
++                .replace("    out.consts = inst.params.w;", &format!("    out.consts = inst.params.w; out.probe_origin = round((t.xz + vec2<f32>({:?}, {:?})) / 32.0) * 32.0;", eye.x as f32, eye.z as f32));
++            let source = [include_str!("shaders/world.wgsl"), include_str!("shaders/pom.wgsl"), &terrain, helper].concat();
++            world_pipeline(&gpu.device, &self.world_layout, source.into(), ("vs_terrain", "fs_terrain"), MeshFormat {
++                stride: size_of::<crate::terrain::TerrainVertex>() as u64,
++                attributes: &crate::terrain::TERRAIN_ATTRIBUTES,
++            })
++        });
++        let previous = std::mem::replace(&mut self.terrain_pipeline, pipeline);
++        self.terrain_probe_pipelines
++            .insert(self.terrain_probe_mode, previous);
++        self.terrain_probe_mode = mode;
++    }
++
++    /// Reads exact diagnostic f32 triples written by [`Self::set_terrain_probe`].
++    /// Only pixels with mask bit 7 set contain terrain diagnostic data.
++    ///
++    /// # Errors
++    /// Returns [`RenderError::Map`] if a readback fails.
++    #[doc(hidden)]
++    pub fn capture_terrain_probe(&self, gpu: &Gpu) -> Result<Vec<[f32; 3]>, RenderError> {
++        let mut out =
++            vec![[0.0; 3]; usize::try_from(self.canvas.0 * self.canvas.1).expect("canvas fits")];
++        for (channel, texture) in [
++            &self.lit.texture,
++            self.look.ambient.texture(),
++            self.look.normal.texture(),
++        ]
++        .into_iter()
++        .enumerate()
++        {
++            let bytes = read_texture(gpu, texture, 8)?;
++            for (p, half) in out.iter_mut().zip(bytes.as_chunks::<8>().0) {
++                let mut word = [0u8; 4];
++                for (b, h) in word.iter_mut().zip(half.as_chunks::<2>().0) {
++                    let bits = u16::from_le_bytes(*h);
++                    let value = if bits == 0 {
++                        0.0
++                    } else {
++                        f32::from_bits((u32::from(bits & 0x7fff) + 0x1c000) << 13)
++                    };
++                    *b = value as u8;
++                }
++                p[channel] = f32::from_le_bytes(word);
++            }
++        }
++        Ok(out)
++    }
++
+     /// Reads back the canvas's view distances (metres) and static mask.
+     ///
+     /// # Errors
+diff --git a/games/demo/tests/terrain.rs b/games/demo/tests/terrain.rs
+index 6af3df2..668850e 100644
+--- a/games/demo/tests/terrain.rs
++++ b/games/demo/tests/terrain.rs
+@@ -15,6 +15,9 @@ use oxel_render::{
+ };
+ use oxel_terrain::World;
+
++#[path = "support/street_exact.rs"]
++mod street_exact;
++
+ /// Headless view distance: the whole island (4 km across) from anywhere on
+ /// it; the sea apron reaches beyond.
+ const HEADLESS_VIEW: f64 = 6000.0;
+diff --git a/games/demo/tests/support/street_exact.rs b/games/demo/tests/support/street_exact.rs
+new file mode 100644
+--- /dev/null
++++ b/games/demo/tests/support/street_exact.rs
+@@ -0,0 +1,210 @@
++//! Offline exact-key attribution on the landed triangle-plane renderer.
++use super::*;
++use oxel_core::glam::DVec2;
++use oxel_render::crawl_map;
++use std::collections::BTreeMap;
++
++#[test]
++#[ignore = "offline exact-key attribution; not street acceptance"]
++fn street_exact_keys() {
++    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
++    let assets = oxel_demo::assets::asset_set();
++    let mut r = renderer(&gpu, HEADLESS_VIEW, false);
++    let mut cfg = config(false);
++    cfg.look.ssao = 0.0;
++    let mut no_ao = Renderer::new(&gpu, cfg, &assets).unwrap();
++    no_ao
++        .set_terrain(&gpu, Some(walk::terrain(island(), HEADLESS_VIEW)))
++        .unwrap();
++    let site = island().sites.iter().find(|s| s.name == "Haven").unwrap();
++    let at = [site.centre.0, site.centre.1];
++    let base = walk::snapshot(
++        &assets,
++        island(),
++        &Shot {
++            name: "turn",
++            hour: walk::MORNING,
++            view: View::First { at, toward: at },
++        },
++    );
++    type Fields = Vec<Vec<[f32; 3]>>;
++    let mut prev: Option<(CrawlFrame, CrawlFrame, Fields, Vec<u8>)> = None;
++    let mut total = CrawlCount::default();
++    let mut off = CrawlCount::default();
++    // disjoint: exact four, same projection+mip, same projection, other projection
++    let mut classes = [0u64; 4];
++    let mut missing = [0u64; 4];
++    let mut distance = [[0u64; 4]; 5];
++    let mut attr = [0u64; 6];
++    let mut matched = 0u64;
++    let mut mip_classes = [[0u64; 4]; 10];
++    let mut projection_classes = [[0u64; 4]; 6];
++    let mut matching_changes = [[0u64; 6]; 4];
++    let mut residual = [0u64; 3];
++    let mut anchors = 0;
++    let mut footprint_range = [f32::INFINITY, 0.0f32];
++    let mut slant_range = [f32::INFINITY, 0.0f32];
++    for tick in 0..120 {
++        let mut snap = base.clone();
++        snap.camera.yaw = (-10.0 + 0.4 * f64::from(tick)).to_radians();
++        snap.camera.pitch = -4f64.to_radians();
++        r.set_terrain_probe(&gpu, 0, snap.camera.pos);
++        let info = r.render(&gpu, &snap, &snap, 1.0);
++        let (dist, mask) = r.capture_debug(&gpu).unwrap();
++        let f = CrawlFrame {
++            projection: info.projection,
++            color: r.capture_prefog(&gpu).unwrap(),
++            dist,
++            mask,
++            display: None,
++        };
++        no_ao.render(&gpu, &snap, &snap, 1.0);
++        let mut a = f.clone();
++        a.color = no_ao.capture_prefog(&gpu).unwrap();
++        let mut fields = Vec::new();
++        let mut terrain = Vec::new();
++        for mode in [1, 2, 3, 8, 9, 10, 11, 13, 17] {
++            r.set_terrain_probe(&gpu, mode, snap.camera.pos);
++            r.render(&gpu, &snap, &snap, 1.0);
++            fields.push(r.capture_terrain_probe(&gpu).unwrap());
++            let (d, m) = r.capture_debug(&gpu).unwrap();
++            assert_eq!(d, f.dist, "probe {mode} preserves geometry");
++            if mode == 1 {
++                terrain = m;
++                for (k, m) in fields[0].iter().zip(&terrain) {
++                    if m & 128 != 0 {
++                        assert!(k.iter().all(|v| v.is_finite() && v.fract() == 0.0));
++                    }
++                }
++            }
++        }
++        r.set_terrain_probe(&gpu, 0, snap.camera.pos);
++        r.render(&gpu, &snap, &snap, 1.0);
++        assert_eq!(
++            r.capture_prefog(&gpu).unwrap().rgba,
++            f.color.rgba,
++            "restored full look"
++        );
++        if let Some((p, pa, pf, pt)) = &prev {
++            let (count, map) = crawl_map(p, &f);
++            total.add(count);
++            off.add(crawl(pa, &a));
++            if !info.rebased {
++                assert_eq!(count.crawl, 0);
++            } else {
++                anchors += 1;
++            }
++            let (_, ao_map) = crawl_map(pa, &a);
++            let mut ids: BTreeMap<[u32; 3], Vec<usize>> = BTreeMap::new();
++            for (j, k) in pf[0].iter().enumerate() {
++                if pt[j] & 128 != 0 {
++                    ids.entry(k.map(f32::to_bits)).or_default().push(j);
++                }
++            }
++            for (i, rgba) in map.rgba.as_chunks::<4>().0.iter().enumerate() {
++                if *rgba != [255, 0, 255, 255] {
++                    continue;
++                }
++                assert!(info.rebased && terrain[i] & 128 != 0 && f.dist[i] < 1000.0);
++                let key = fields[0][i].map(f32::to_bits);
++                let point = f.projection.eye
++                    + f.projection.canvas_dir(DVec2::new(
++                        (i % f.color.width as usize) as f64 + 0.5,
++                        (i / f.color.width as usize) as f64 + 0.5,
++                    )) * f64::from(f.dist[i]);
++                let q = p.projection.world_to_canvas(point).unwrap();
++                let bx = (q.x - 0.5).floor() as usize;
++                let by = (q.y - 0.5).floor() as usize;
++                let four = [
++                    by * p.color.width as usize + bx,
++                    by * p.color.width as usize + bx + 1,
++                    (by + 1) * p.color.width as usize + bx,
++                    (by + 1) * p.color.width as usize + bx + 1,
++                ];
++                let code = fields[0][i][2] as u32;
++                let class = if four
++                    .iter()
++                    .any(|&j| pt[j] & 128 != 0 && pf[0][j].map(f32::to_bits) == key)
++                {
++                    0
++                } else if four
++                    .iter()
++                    .any(|&j| pt[j] & 128 != 0 && pf[0][j][2] as u32 == code)
++                {
++                    1
++                } else if four
++                    .iter()
++                    .any(|&j| pt[j] & 128 != 0 && pf[0][j][2] as u32 % 8 == code % 8)
++                {
++                    2
++                } else {
++                    3
++                };
++                classes[class] += 1;
++                mip_classes[(code / 8) as usize][class] += 1;
++                projection_classes[(code % 8) as usize][class] += 1;
++                let bin = [5.0, 10.0, 30.0, 100.0]
++                    .iter()
++                    .take_while(|&&d| f.dist[i] >= d)
++                    .count();
++                distance[bin][class] += 1;
++                footprint_range[0] = footprint_range[0].min(fields[7][i][1]);
++                footprint_range[1] = footprint_range[1].max(fields[7][i][1]);
++                slant_range[0] = slant_range[0].min(fields[7][i][2]);
++                slant_range[1] = slant_range[1].max(fields[7][i][2]);
++                residual[0] += u64::from(ao_map.rgba[i * 4..i * 4 + 4] == [255, 0, 255, 255]);
++                let composite =
++                    point - f.projection.eye + DVec3::from_array(fields[8][i].map(f64::from));
++                residual[1] += u64::from(
++                    (composite - DVec3::from_array(fields[1][i].map(f64::from))).length() > 0.001,
++                );
++                let Some(js) = ids.get(&key) else {
++                    missing[class] += 1;
++                    continue;
++                };
++                matched += 1;
++                let j = *js
++                    .iter()
++                    .min_by(|&&j, &&k| {
++                        let d = |j: usize| {
++                            (0..3)
++                                .map(|v| (pf[1][j][v] - fields[1][i][v]).abs())
++                                .sum::<f32>()
++                        };
++                        d(j).total_cmp(&d(k))
++                    })
++                    .unwrap();
++                for (v, changed) in attr.iter_mut().enumerate() {
++                    let field = v + 1;
++                    let eps = if field == 1 { 0.0001 } else { 0.00001 };
++                    *changed += u64::from(
++                        (0..3).any(|k| (pf[field][j][k] - fields[field][i][k]).abs() > eps),
++                    );
++                    matching_changes[class][v] += u64::from(
++                        (0..3).any(|k| (pf[field][j][k] - fields[field][i][k]).abs() > eps),
++                    );
++                }
++            }
++        }
++        prev = Some((f, a, fields, terrain));
++        if tick % 20 == 0 {
++            eprintln!("exact keys {tick}/120");
++        }
++    }
++    let report = format!(
++        "full {total:?}\nSSAO-off {off:?}\nanchors {anchors}\nclasses exact-four/same-projection-mip/different-mip/different-projection {classes:?}\nmissing-anywhere by class {missing:?}\ndistance <5/<10/<30/<100/rest {distance:?}\nmatched {matched}; changed position/geo-normal/albedo/mapped-normal/direct/indirect {attr:?}\nresidual also-shimmer-SSAO-off/composite-error>1mm/unused {residual:?}\ntexel-width-m {footprint_range:?}; slant {slant_range:?}\n"
++    );
++    let report = format!("{report}mip classes {mip_classes:?}\nprojection/sign classes {projection_classes:?}\nmatching changes by class {matching_changes:?}\n");
++    println!("{report}");
++    std::fs::write(
++        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/street-exact.txt"),
++        report,
++    )
++    .unwrap();
++    assert_eq!(
++        (total.considered, total.crawl, total.shimmer),
++        (9_472_812, 300_471, 115_544)
++    );
++    assert_eq!((off.crawl, off.shimmer), (275_660, 84_368));
++    assert_eq!(classes.iter().sum::<u64>(), total.shimmer);
++}
