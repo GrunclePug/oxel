@@ -50,3 +50,11 @@ make test
 ## Out of scope
 - New traversal moves, or changes to jump tuning.
 - The climb pose looking close to floating, which is a matter of look.
+
+## Progress log
+
+## Review
+
+## Try it
+
+## Handoff

@@ -56,3 +56,11 @@ make test
 
 ## Out of scope
 - Any change to the grounding planner, its bounds or the exact planner (WP-0106).
+
+## Progress log
+
+## Review
+
+## Try it
+
+## Handoff
