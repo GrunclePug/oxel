@@ -139,6 +139,9 @@ impl Character {
 /// The physics world.
 pub struct Physics {
     world: PhysicsWorld,
+    /// Scene queries must depend on current geometry, never the broad phase's
+    /// history of leaf movement and incremental optimization.
+    query_tree: BroadPhaseBvh,
     controller: KinematicCharacterController,
     /// The walking controller without the snap to the ground, for bodies
     /// that float.
@@ -199,6 +202,7 @@ impl Physics {
         };
         Self {
             world,
+            query_tree: BroadPhaseBvh::new(),
             controller,
             swim_controller,
             synced: false,
@@ -426,14 +430,49 @@ impl Physics {
     /// static colliders and the kinematic character, nothing moves on its own.
     pub fn step(&mut self) {
         self.world.step();
+        if !self.synced {
+            self.rebuild_queries();
+        }
         self.synced = true;
+    }
+
+    fn rebuild_queries(&mut self) {
+        // Match a fresh world's insertion order and conservative bounds. A
+        // spatial bulk build also removes history, but changes contact tie
+        // ordering in existing character paths. Never refit this tree across
+        // geometry changes: rebuild it from the same exact inputs as a load.
+        self.query_tree = BroadPhaseBvh::new();
+        let params = &self.world.integration_parameters;
+        for (handle, collider) in self.world.colliders.iter().filter(|(_, c)| c.is_enabled()) {
+            self.query_tree.set_aabb(
+                params,
+                handle,
+                collider.compute_broad_phase_aabb(params, &self.world.bodies),
+            );
+        }
+        self.query_tree.update(
+            params,
+            &self.world.colliders,
+            &self.world.bodies,
+            &[],
+            &[],
+            &mut Vec::new(),
+        );
+    }
+
+    fn queries<'a>(&'a self, filter: QueryFilter<'a>) -> QueryPipeline<'a> {
+        self.query_tree.as_query_pipeline(
+            self.world.narrow_phase.query_dispatcher(),
+            &self.world.bodies,
+            &self.world.colliders,
+            filter,
+        )
     }
 
     /// Brings rapier's query structures up to date after colliders were added.
     fn sync(&mut self) {
         if !self.synced {
-            self.world.step();
-            self.synced = true;
+            self.step();
         }
     }
 
@@ -458,7 +497,7 @@ impl Physics {
         let feet = self.local(self.feet_on_grid(feet));
         let pos = Pose::from_translation(capsule.center(feet));
         let dt = self.world.integration_parameters.dt;
-        let query = self.world.query_pipeline_with_filter(world_only());
+        let query = self.queries(world_only());
         let controller = if swim {
             &self.swim_controller
         } else {
@@ -483,8 +522,8 @@ impl Physics {
             stop_at_penetration: false,
             ..ShapeCastOptions::with_max_time_of_impact(1.0)
         };
-        self.world
-            .cast_shape(&pos, to - from, &shape, options, world_only())
+        self.queries(world_only())
+            .cast_shape(&pos, to - from, &shape, options)
             .map(|(_, hit)| hit.time_of_impact)
     }
 }
@@ -549,7 +588,7 @@ impl Physics {
 
     fn overlaps(&mut self, pos: Pose, shape: &dyn Shape) -> bool {
         self.sync();
-        let query = self.world.query_pipeline_with_filter(world_only());
+        let query = self.queries(world_only());
         query.intersect_shape(pos, shape).next().is_some()
     }
 }

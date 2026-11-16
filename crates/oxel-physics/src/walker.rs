@@ -2517,6 +2517,105 @@ mod stairs {
     mod forecast_tests {
         use super::*;
 
+        fn moving_world(door: &oxel_core::Door) -> Physics {
+            let mut physics = Physics::new();
+            for x in -3..=3 {
+                for z in -3..=3 {
+                    physics.add_box(
+                        DVec3::new(f64::from(x), -0.1, f64::from(z)),
+                        DQuat::IDENTITY,
+                        DVec3::new(0.5, 0.1, 0.5),
+                    );
+                }
+            }
+            for i in 0..4 {
+                physics.add_box(
+                    DVec3::new(0.0, f64::from(i) * 0.15, -1.0 - f64::from(i) * 0.4),
+                    DQuat::IDENTITY,
+                    DVec3::new(0.8, 0.075, 0.2),
+                );
+            }
+            physics.set_door(oxel_core::EntityKey(7), door);
+            physics
+        }
+
+        #[test]
+        fn moving_collision_save_keeps_exact_stair_forecasts() {
+            use oxel_core::{Door, Hinge};
+            // A broad sweep originally isolated this geometry (case 75): on
+            // the old query tree save 5 first diverged at tick 21, with the
+            // actual character still identical and only the suffix differing.
+            for save_tick in [5, 17, 31] {
+                let mut door = Door::new(
+                    Hinge {
+                        pos: DVec3::new(0.0, 0.0, -1.0 + 7.0 * 0.1),
+                        yaw: 75.0 * 7.3,
+                        swing: 90.0,
+                    },
+                    DVec3::new(1.0, 2.1, 0.06),
+                );
+                door.toggle();
+                let mut physics = moving_world(&door);
+                let mut body = Character::new(
+                    Capsule {
+                        radius: 0.2,
+                        height: 1.8,
+                    },
+                    DVec3::new(0.1, 0.02, 1.0),
+                );
+                body.grounded = true;
+                let mut history = StairHistory::default();
+                let mut resumed: Option<(Physics, Door, Character, StairHistory)> = None;
+                for tick in 0..90 {
+                    let movement = DVec3::new(0.001, 0.0, -0.02);
+                    physics.step_door(oxel_core::EntityKey(7), &mut door, &[]);
+                    physics.step();
+                    body.step(&mut physics, movement);
+                    forecast(
+                        &mut history,
+                        &mut physics,
+                        body,
+                        movement,
+                        Tick(tick),
+                        tick.min(30),
+                        48,
+                    );
+                    let dump = ron::to_string(&(door, body, &history)).unwrap();
+                    if let Some((p, d, b, h)) = &mut resumed {
+                        p.step_door(oxel_core::EntityKey(7), d, &[]);
+                        p.step();
+                        // The old failure was query ordering, not pose drift.
+                        assert_eq!(
+                            physics
+                                .world
+                                .colliders
+                                .iter()
+                                .map(|(_, c)| *c.position())
+                                .collect::<Vec<_>>(),
+                            p.world
+                                .colliders
+                                .iter()
+                                .map(|(_, c)| *c.position())
+                                .collect::<Vec<_>>()
+                        );
+                        b.step(p, movement);
+                        forecast(h, p, *b, movement, Tick(tick), tick.min(30), 48);
+                        assert!(
+                            dump == ron::to_string(&(*d, *b, &*h)).unwrap(),
+                            "save {save_tick}, tick {tick}; body equal {}, forecast equal {}",
+                            body == *b,
+                            history.bodies == h.bodies
+                        );
+                    }
+                    if tick == save_tick {
+                        let (d, b, h): (Door, Character, StairHistory) =
+                            ron::from_str(&dump).unwrap();
+                        resumed = Some((moving_world(&d), d, b, h));
+                    }
+                }
+            }
+        }
+
         #[test]
         fn cached_suffix_matches_fresh_controller_after_changes() {
             let mut physics = Physics::new();

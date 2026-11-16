@@ -48,6 +48,15 @@ impl<const HEIGHT: u32> Stairs<HEIGHT> {
     }
 
     fn step(&mut self, tick: Tick, input: &InputFrame<Act>) -> anyhow::Result<()> {
+        self.step_with_epoch(tick, input, 0)
+    }
+
+    fn step_with_epoch(
+        &mut self,
+        tick: Tick,
+        input: &InputFrame<Act>,
+        epoch: u64,
+    ) -> anyhow::Result<()> {
         let scale = Self::scale();
         let walking = input.held(Act::Forward);
         let gaits = Gaits {
@@ -95,7 +104,7 @@ impl<const HEIGHT: u32> Stairs<HEIGHT> {
             &sole_markers::STAIRS,
             request,
             movement,
-            0,
+            epoch,
         );
         self.state.anim = state;
         // Forecast failure alone never stops playback. Current rejection has
@@ -241,6 +250,118 @@ impl<const HEIGHT: u32> Game for Stairs<HEIGHT> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A saved swinging door beside the independently authored stair demo.
+    struct SwingingStairs {
+        stairs: Stairs<18>,
+        door: oxel_core::Door,
+    }
+
+    impl Game for SwingingStairs {
+        type Action = Act;
+        type Chunk = ();
+        fn chunk_source() -> Box<dyn ChunkSource<()>> {
+            Box::new(NoChunks)
+        }
+        fn start_chunks() -> Vec<ChunkCoord> {
+            Vec::new()
+        }
+        fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
+        fn new(sim: &mut Sim, chunks: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
+            let mut door = oxel_core::Door::new(
+                oxel_core::Hinge {
+                    pos: DVec3::new(4.0, 0.0, -1.0),
+                    yaw: 13.0,
+                    swing: 90.0,
+                },
+                DVec3::new(1.0, 2.1, 0.06),
+            );
+            // Begin swinging when the walker already has stair preparation.
+            door.swing_speed = 180.0;
+            Ok(Self {
+                stairs: Stairs::new(sim, chunks)?,
+                door,
+            })
+        }
+        fn tick(
+            &mut self,
+            sim: &mut Sim,
+            _: &ChunkView<'_, ()>,
+            input: &InputFrame<Act>,
+        ) -> anyhow::Result<()> {
+            if sim.tick == Tick(210) {
+                self.door.toggle();
+            }
+            self.stairs
+                .physics
+                .step_door(EntityKey(700), &mut self.door, &[]);
+            let tick = Tick(sim.tick.0 + 1);
+            let epoch = tick.0.saturating_sub(210).min(30);
+            self.stairs.step_with_epoch(tick, input, epoch)
+        }
+        fn extract(&self, sim: &Sim, out: &mut Snapshot) {
+            self.stairs.extract(sim, out);
+        }
+        fn dump(&self, sim: &Sim, out: &mut Dump) -> Result<(), DumpError> {
+            self.stairs.dump(sim, out)?;
+            out.resource("door", &self.door)
+        }
+        const SAVES: Option<SaveKind> = Some(SaveKind {
+            game: "swinging-stairs",
+            version: 1,
+        });
+        fn save(&self, sim: &Sim, out: &mut GameState) -> Result<(), SaveError> {
+            self.stairs.save(sim, out)?;
+            out.put("door", &self.door)
+        }
+        fn load(
+            sim: &mut Sim,
+            chunks: &ChunkView<'_, ()>,
+            state: &GameState,
+        ) -> anyhow::Result<Self> {
+            let mut stairs = Stairs::load(sim, chunks, state)?;
+            let door = state.get("door")?;
+            stairs.physics.set_door(EntityKey(700), &door);
+            Ok(Self { stairs, door })
+        }
+    }
+
+    #[test]
+    fn swinging_door_full_stair_saves_continue_exactly() {
+        use oxel_core::SimRunner;
+        let script = oxel_core::InputScript::<Act>::parse(include_str!(
+            "../tests/scripts/stairs-18.input.ron"
+        ))
+        .unwrap();
+        let mut runner = SimRunner::<SwingingStairs>::new(script.seed).unwrap();
+        let mut loaded: Vec<SimRunner<SwingingStairs>> = Vec::new();
+        for input in script.compile().unwrap().iter().take(270) {
+            runner.step(input).unwrap();
+            for resumed in &mut loaded {
+                resumed.step(input).unwrap();
+                assert_eq!(runner.dump().unwrap(), resumed.dump().unwrap());
+                assert_eq!(runner.save().unwrap(), resumed.save().unwrap());
+                assert_eq!(runner.curr(), resumed.curr());
+            }
+            if [215, 227, 241].contains(&runner.sim.tick.0) {
+                assert_eq!(
+                    runner.game.door.state,
+                    if runner.sim.tick.0 < 240 {
+                        oxel_core::DoorState::Opening
+                    } else {
+                        oxel_core::DoorState::Open
+                    }
+                );
+                assert!(!runner.game.stairs.state.history.bodies.is_empty());
+                assert!(runner.game.stairs.state.history.motion.is_some());
+                let saved = runner.save().unwrap();
+                let restored = SimRunner::load(&saved).unwrap();
+                assert_eq!(runner.dump().unwrap(), restored.dump().unwrap());
+                loaded.push(restored);
+            }
+        }
+        assert_eq!(loaded.len(), 3);
+    }
 
     #[test]
     fn interrupted_stair_prefix_audit() {

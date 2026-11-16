@@ -227,8 +227,8 @@ impl Physics {
         }
         let ray = Ray::new(self.local(from), dir);
         let mut hits: Vec<Hit> = self
-            .world
-            .intersect_ray(ray, max, true, query)
+            .queries(query)
+            .intersect_ray(ray, max, true)
             .map(|(_, collider, hit)| Hit {
                 target: target_of(collider),
                 point: from + dir * hit.time_of_impact,
@@ -298,7 +298,9 @@ impl Physics {
         loop {
             let keep = |h: ColliderHandle, _: &Collider| Some(h) != skip && !found.contains(&h);
             let query = QueryFilter::default().groups(groups).predicate(&keep);
-            let Some((handle, hit)) = self.world.cast_shape(&pos, travel, &*shape, options, query)
+            let Some((handle, hit)) = self
+                .queries(query)
+                .cast_shape(&pos, travel, &*shape, options)
             else {
                 break;
             };

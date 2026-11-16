@@ -229,8 +229,8 @@ fn sweep_piece(
         .groups(sees(CHARACTERS))
         .predicate(&keep);
     let mut touched: Vec<MeleeHit> = physics
-        .world
-        .intersect_shape(pose, &*slice, filter)
+        .queries(filter)
+        .intersect_shape(pose, &*slice)
         .filter_map(|(_, co)| {
             let key = EntityKey(u64::try_from(co.user_data).ok()?);
             let center = physics.realm(co.position().translation);
