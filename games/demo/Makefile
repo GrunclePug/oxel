@@ -28,7 +28,7 @@ grounding-cancellation-budget:
 grounding-playback:
 	cargo test --release -p oxel-demo --test grounding native_slope_playback -- --ignored --nocapture
 	cargo test --release -p oxel-demo --test grounding_recovery native_cancellation_playback -- --ignored --nocapture
-	python tools/grounding_playback.py
+	python tests/grounding/playback.py
 
 grounding-solver-diagnosis:
 	cargo test --release -p oxel-demo --test grounding_solver stress_solver_diagnosis -- --ignored --nocapture --test-threads=1

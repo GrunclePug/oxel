@@ -287,13 +287,27 @@ impl Walker {
         } else {
             0
         };
-        let reserve = REACH_RESERVE
-            + 0.03 * libm::sin(std::f64::consts::PI * fade).max(f64::from(turn_preparation) / 8.0);
         let mut candidate = if request.active {
             self.probe_ground(physics, previous, soles, weights, request.scale, Some(legs))
         } else {
             None
         };
+        // The crossfade and turn allowance only matter where terrain
+        // correction is active; flat support pays the base reserve alone.
+        let uneven = |pose: &Option<oxel_core::anim_state::GroundPose>| {
+            pose.is_some_and(|p| {
+                p.feet
+                    .iter()
+                    .any(|f| f.normal[1] < 0.99999 || f.height_offset.abs() > 0.001)
+            })
+        };
+        let terrain = uneven(&candidate) || uneven(&previous);
+        let reserve = REACH_RESERVE
+            + if terrain {
+                0.03 * libm::sin(std::f64::consts::PI * fade).max(f64::from(turn_preparation) / 8.0)
+            } else {
+                0.0
+            };
         if let Some(pose) = &mut candidate {
             pose.lowering = pose
                 .lowering
@@ -318,6 +332,7 @@ impl Walker {
         }
         let mut pose = candidate;
         if let Some(mut transition) = self.ground_transition {
+            let reference = self.support_reference(physics, request.scale);
             transition.elapsed = transition.elapsed.saturating_add(1).min(8);
             let weight = f64::from(transition.elapsed) / 8.0;
             let rotation = glam::DQuat::from_rotation_y(self.facing);
@@ -364,8 +379,9 @@ impl Walker {
                     if let Some(hit) =
                         physics.ray_cast(at + DVec3::Y, -DVec3::Y, 2.0, crate::HitFilter::WORLD)
                     {
-                        foot.sole[1] =
-                            (hit.point.y - self.body.feet.y) / request.scale + soles[i].y;
+                        foot.sole[1] = (hit.point.y - self.body.feet.y) / request.scale
+                            + soles[i].y
+                            - reference;
                         foot.height_offset = foot.sole[1] - soles[i].y;
                     }
                 } else {
@@ -410,6 +426,22 @@ impl Walker {
             feasible: pose.is_some(),
             ..empty
         }
+    }
+
+    /// The controller's skin clearance above flat support beneath the body,
+    /// in body metres (zero or negative, at most 2.5 cm). Every support probe
+    /// subtracts it, so only differences from that support become correction.
+    fn support_reference(&self, physics: &mut Physics, scale: f64) -> f64 {
+        physics
+            .ray_cast(
+                self.body.feet + DVec3::Y * (0.5 * scale),
+                -DVec3::Y,
+                scale,
+                crate::HitFilter::WORLD,
+            )
+            .filter(|hit| hit.normal.y > 0.99999)
+            .map(|hit| ((hit.point.y - self.body.feet.y) / scale).clamp(-0.025 / scale, 0.0))
+            .unwrap_or(0.0)
     }
 
     /// Clears contact preparation when the body is not drawn, such as first
@@ -459,18 +491,7 @@ impl Walker {
             return None;
         }
         let rotation = glam::DQuat::from_rotation_y(self.facing);
-        // Preserve the controller's existing skin clearance. Only differences
-        // from the support beneath the body require terrain correction.
-        let reference = physics
-            .ray_cast(
-                self.body.feet + DVec3::Y * (0.5 * scale),
-                -DVec3::Y,
-                scale,
-                crate::HitFilter::WORLD,
-            )
-            .filter(|hit| hit.normal.y > 0.99999)
-            .map(|hit| ((hit.point.y - self.body.feet.y) / scale).clamp(-0.025 / scale, 0.0))
-            .unwrap_or(0.0);
+        let reference = self.support_reference(physics, scale);
         let authored = soles;
         let mut soles = soles;
         let mut yaws = [0.0; 2];

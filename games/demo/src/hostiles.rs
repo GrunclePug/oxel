@@ -20,6 +20,9 @@ struct Fighter {
     swing: Option<Swing>,
     attack_target: Option<EntityKey>,
     noises: Vec<Noise>,
+    /// Published foot contacts, passed back each tick (SPEC 5.15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ground: Option<oxel_core::anim_state::GroundPose>,
 }
 pub(crate) fn register(r: &mut Registry) {
     oxel_core::hostile::register(r);
@@ -75,6 +78,7 @@ pub(crate) fn step(
                     swing: None,
                     attack_target: None,
                     noises: Vec::new(),
+                    ground: None,
                 },
             ));
         }
@@ -230,6 +234,7 @@ pub(crate) fn step(
                 f.attack_target = None;
             }
         }
+        f.ground = crate::npc::ground(&mut f.walker, physics, f.ground, &f.anim, sim.tick);
         f.walker.body.place_hit_capsule(physics, key);
         *sim.world.get::<&mut Hostile>(e)? = h;
         *sim.world.get::<&mut Fighter>(e)? = f;
@@ -252,7 +257,9 @@ pub(crate) fn extract(sim: &Sim, out: &mut Snapshot) {
             scale: 1.0,
             flags: oxel_core::InstanceFlags::CASTS_SHADOW,
             fade: 0,
-            skinned: Some(oxel_core::Skinned::new(crate::assets::body::WOMAN, f.anim)),
+            skinned: Some(
+                oxel_core::Skinned::new(crate::assets::body::WOMAN, f.anim).with_ground(f.ground),
+            ),
         });
     }
 }
@@ -532,5 +539,112 @@ mod tests {
         let e = r.sim.entity(r.game.player).unwrap();
         assert!(r.sim.world.get::<&Health>(e).unwrap().current < 100);
         assert!(player.walker.body.feet.z > 70.0);
+    }
+}
+
+#[cfg(test)]
+mod slope_tests {
+    use super::*;
+    use crate::npc::slope;
+    use oxel_core::{Action, Tick};
+
+    type Frame = (Walker, Option<oxel_core::anim_state::GroundPose>, f64);
+
+    /// Spawns the encounter on the incline and lets it close in on a still
+    /// player, optionally saving and restoring every fighter at `save`.
+    fn encounter(save: Option<u64>) -> Vec<Vec<Frame>> {
+        let (mut physics, nav) = slope::world();
+        let mut sim = Sim::new(17);
+        let (_, player) = sim.spawn((Health::new(100),));
+        let feet = DVec3::new(16.0, slope::height(22.0), 22.0);
+        let hostiles = 1 << crate::Act::Hostiles.index();
+        let mut out = Vec::new();
+        for tick in 0..360 {
+            if save == Some(tick) {
+                let keys: Vec<_> = sim
+                    .world
+                    .query::<(&EntityKey, &Fighter)>()
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .collect();
+                for key in keys {
+                    let e = sim.entity(key).expect("live fighter");
+                    let mut state = oxel_core::save::GameState::default();
+                    state
+                        .put("fighter", &*sim.world.get::<&Fighter>(e).unwrap())
+                        .unwrap();
+                    state
+                        .put("hostile", &*sim.world.get::<&Hostile>(e).unwrap())
+                        .unwrap();
+                    *sim.world.get::<&mut Fighter>(e).unwrap() = state.get("fighter").unwrap();
+                    *sim.world.get::<&mut Hostile>(e).unwrap() = state.get("hostile").unwrap();
+                }
+            }
+            let input = if tick == 0 {
+                InputFrame::new(hostiles, hostiles, [0, 0])
+            } else {
+                InputFrame::default()
+            };
+            step(&mut sim, &mut physics, &nav, &input, player, feet).unwrap();
+            sim.tick = Tick(sim.tick.0 + 1);
+            let mut fighters: Vec<_> = sim
+                .world
+                .query::<(&EntityKey, &Fighter)>()
+                .iter()
+                .map(|(k, f)| (*k, f.clone()))
+                .collect();
+            fighters.sort_by_key(|(k, _)| *k);
+            out.push(
+                fighters
+                    .into_iter()
+                    .map(|(_, f)| {
+                        let error = slope::planted_error(
+                            &mut physics,
+                            &f.walker,
+                            &f.anim,
+                            f.ground.as_ref(),
+                            tick + 1,
+                        );
+                        (f.walker, f.ground, error)
+                    })
+                    .collect(),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn hostiles_on_a_slope_keep_planted_soles_and_save_mid_walk() {
+        let run = encounter(None);
+        let first = &run[1];
+        let last = run.last().unwrap();
+        assert_eq!(first.len(), 2, "both hostiles spawn on the incline");
+        let walked = first
+            .iter()
+            .zip(last)
+            .map(|(a, b)| a.0.body.feet.distance(b.0.body.feet))
+            .fold(0.0, f64::max);
+        assert!(
+            walked > 4.0,
+            "a hostile walked across the incline: {walked}"
+        );
+        assert!(
+            run.iter().flatten().filter(|f| f.1.is_some()).count() > 300,
+            "hostiles publish ground contacts on the incline"
+        );
+        let worst = run
+            .iter()
+            .skip(30)
+            .flatten()
+            .map(|f| f.2)
+            .fold(0.0, f64::max);
+        println!("hostile slope planted sole error maximum {worst:.6} m");
+        assert!(worst <= 0.03, "planted sole error {worst}");
+        let resumed = encounter(Some(120));
+        for (tick, (a, b)) in run.iter().zip(&resumed).enumerate() {
+            let a: Vec<_> = a.iter().map(|f| (f.0, f.1)).collect();
+            let b: Vec<_> = b.iter().map(|f| (f.0, f.1)).collect();
+            assert_eq!(a, b, "saved hostile continuation at {tick}");
+        }
     }
 }
