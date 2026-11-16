@@ -44,6 +44,28 @@ pub struct Anchor(pub DVec3);
 pub struct Resident {
     pub walker: Walker,
     pub anim: AnimState,
+    /// Published foot contacts, passed back each tick (SPEC 5.15).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<oxel_core::anim_state::GroundPose>,
+}
+
+/// Probes a scheduled character's foot support after its movement and
+/// animation update, for the clip tick its snapshot shows.
+pub(crate) fn ground(
+    walker: &mut Walker,
+    physics: &mut Physics,
+    previous: Option<oxel_core::anim_state::GroundPose>,
+    anim: &AnimState,
+    tick: oxel_core::Tick,
+) -> Option<oxel_core::anim_state::GroundPose> {
+    walker.probe_animation_ground(
+        physics,
+        previous,
+        crate::sole_markers::SOLES,
+        anim,
+        oxel_core::Tick(tick.0 + 1),
+        1.0,
+    )
 }
 
 pub fn register(r: &mut oxel_core::Registry) {
@@ -100,6 +122,7 @@ pub fn spawn(sim: &mut Sim) -> anyhow::Result<()> {
                     crate::gait_anim(oxel_physics::Gait::Idle),
                     sim.tick,
                 )),
+                ground: None,
             },
         ));
     }
@@ -288,6 +311,13 @@ pub fn step(
             |_| destination,
             crate::gait_anim,
         );
+        resident.ground = ground(
+            &mut resident.walker,
+            physics,
+            resident.ground,
+            &resident.anim,
+            sim.tick,
+        );
         if let Some(key) = action {
             let entity = sim.entity(key).expect("door snapshot names a live door");
             sim.world.get::<&mut oxel_core::Door>(entity)?.toggle();
@@ -314,7 +344,9 @@ pub fn extract(sim: &Sim, out: &mut Snapshot) {
             scale: 1.0,
             flags: oxel_core::InstanceFlags::CASTS_SHADOW,
             fade: 0,
-            skinned: Some(oxel_core::Skinned::new(crate::assets::body::WOMAN, r.anim)),
+            skinned: Some(
+                oxel_core::Skinned::new(crate::assets::body::WOMAN, r.anim).with_ground(r.ground),
+            ),
         });
     }
 }
@@ -884,5 +916,191 @@ mod tests {
                 < 0.25
         );
         assert!(!sounds.is_empty());
+    }
+}
+
+/// A walkable incline and the posed-sole measurement shared by the
+/// resident and hostile grounding tests.
+#[cfg(test)]
+pub(crate) mod slope {
+    use oxel_anim::{Rig, apply_ground, compose, sample_state};
+    use oxel_core::AnimState;
+    use oxel_core::anim_state::GroundPose;
+    use oxel_core::glam::{DQuat, DVec3};
+    use oxel_nav::{Area, Config, Geometry, NavMesh, TileCoord, build_tile};
+    use oxel_physics::{HitFilter, Physics, Walker};
+
+    /// The incline's angle: it rises toward -Z.
+    const DEGREES: f64 = 12.0;
+
+    /// Height of the incline's surface at `z`.
+    pub(crate) fn height(z: f64) -> f64 {
+        let angle = DEGREES.to_radians();
+        -0.1 + 0.1 / oxel_core::libm::cos(angle) - oxel_core::libm::tan(angle) * (z - 21.0)
+    }
+
+    /// The incline's physics and navmesh, over x 2..30 and z 2..40.
+    pub(crate) fn world() -> (Physics, NavMesh) {
+        let mut physics = Physics::new();
+        physics.add_box(
+            DVec3::new(16.0, -0.1, 21.0),
+            DQuat::from_rotation_x(DEGREES.to_radians()),
+            DVec3::new(14.0, 0.1, 19.0 / oxel_core::libm::cos(DEGREES.to_radians())),
+        );
+        let cfg = Config {
+            radius: 0.3,
+            cell_size: 0.1,
+            cell_height: 0.025,
+            min_height: -6.0,
+            max_height: 8.0,
+            ..Config::default()
+        };
+        let mut geometry = Geometry::new();
+        let p = |x: f64, z: f64| DVec3::new(x, height(z), z);
+        let v = [p(2.0, 2.0), p(2.0, 40.0), p(30.0, 40.0), p(30.0, 2.0)];
+        geometry.add_triangle(v[0], v[1], v[2], Area::WALK);
+        geometry.add_triangle(v[0], v[2], v[3], Area::WALK);
+        let mut nav = NavMesh::new(&cfg);
+        nav.add_tile(
+            build_tile(&geometry.tile_input(TileCoord::new(0, 0), &cfg), &cfg)
+                .expect("the incline builds a tile"),
+        );
+        (physics, nav)
+    }
+
+    /// The largest distance between a planted posed sole and the physics
+    /// support beneath it, for the clip tick the snapshot shows.
+    pub(crate) fn planted_error(
+        physics: &mut Physics,
+        walker: &Walker,
+        anim: &AnimState,
+        ground: Option<&GroundPose>,
+        shown: u64,
+    ) -> f64 {
+        static ASSETS: std::sync::LazyLock<oxel_asset::AssetSet> =
+            std::sync::LazyLock::new(crate::assets::asset_set);
+        let set = &*ASSETS;
+        let skeleton = &set.skeletons[crate::assets::skeleton::WOMAN.0 as usize];
+        let rig = Rig::new(crate::assets::skeleton::WOMAN, skeleton);
+        let balls = ["ball_l", "ball_r"].map(|name| {
+            skeleton
+                .bones
+                .iter()
+                .position(|b| b.name == name)
+                .expect("the body has balls")
+        });
+        #[expect(clippy::cast_precision_loss, reason = "test ticks stay far below 2^52")]
+        let mut pose = sample_state(&rig, &set.anims, anim, shown as f64).expect("sampled");
+        let original = compose(&rig, &pose).expect("composed");
+        let rest = compose(&rig, &rig.rest()).expect("rest");
+        apply_ground(&rig, &mut pose, ground).expect("grounded");
+        let posed = compose(&rig, &pose).expect("posed");
+        let rotation = DQuat::from_rotation_y(walker.facing);
+        let mut worst: f64 = 0.0;
+        for ball in balls {
+            let sole = original[ball].w_axis.truncate();
+            if sole.y > rest[ball].w_axis.y + 0.005 {
+                continue;
+            }
+            let at = walker.body.feet + rotation * posed[ball].w_axis.truncate();
+            let hit = physics
+                .ray_cast(at + DVec3::Y, -DVec3::Y, 2.0, HitFilter::WORLD)
+                .expect("the incline supports every planted foot");
+            worst = worst.max((at.y - sole.y - hit.point.y).abs());
+        }
+        worst
+    }
+}
+
+#[cfg(test)]
+mod slope_tests {
+    use super::*;
+    use oxel_core::{Slot, Tick};
+
+    /// Steps one resident walking up the incline, optionally saving and
+    /// restoring her at `save`, and returns her state after every tick.
+    fn walk(save: Option<u64>) -> Vec<(Walker, Option<oxel_core::anim_state::GroundPose>, f64)> {
+        let (mut physics, mut nav) = slope::world();
+        let mut sim = Sim::new(17);
+        let start = DVec3::new(16.0, slope::height(36.0) + 0.05, 36.0);
+        let schedule = Schedule {
+            slots: vec![Slot {
+                hour: 0.0,
+                activity: Activity::TravelTo(DVec3::new(16.0, slope::height(8.0), 8.0)),
+            }],
+        };
+        let (entity, _) = sim.spawn((
+            schedule,
+            Npc::default(),
+            Resident {
+                walker: Walker::new(crate::BODY, start, 0.0, 0.0, 100.0),
+                anim: AnimState::new(Clip::new(
+                    crate::gait_anim(oxel_physics::Gait::Idle),
+                    Tick(0),
+                )),
+                ground: None,
+            },
+        ));
+        let mut out = Vec::new();
+        let mut sounds = Vec::new();
+        for tick in 0..420 {
+            if save == Some(tick) {
+                let mut state = oxel_core::save::GameState::default();
+                state
+                    .put("resident", &*sim.world.get::<&Resident>(entity).unwrap())
+                    .unwrap();
+                state
+                    .put("npc", &*sim.world.get::<&Npc>(entity).unwrap())
+                    .unwrap();
+                *sim.world.get::<&mut Resident>(entity).unwrap() = state.get("resident").unwrap();
+                *sim.world.get::<&mut Npc>(entity).unwrap() = state.get("npc").unwrap();
+            }
+            step(
+                &mut sim,
+                &mut physics,
+                &mut nav,
+                1.0,
+                DVec3::new(-100.0, 0.0, -100.0),
+                &mut sounds,
+            )
+            .unwrap();
+            sim.tick = Tick(sim.tick.0 + 1);
+            let r = (*sim.world.get::<&Resident>(entity).unwrap()).clone();
+            let error = slope::planted_error(
+                &mut physics,
+                &r.walker,
+                &r.anim,
+                r.ground.as_ref(),
+                tick + 1,
+            );
+            out.push((r.walker, r.ground, error));
+        }
+        out
+    }
+
+    #[test]
+    fn a_resident_on_a_slope_keeps_planted_soles_and_saves_mid_walk() {
+        let run = walk(None);
+        let first = run.first().unwrap().0.body.feet;
+        let last = run.last().unwrap().0.body.feet;
+        assert!(
+            first.z - last.z > 4.0,
+            "the resident walked uphill: {first} -> {last}"
+        );
+        assert!(
+            run.iter().filter(|(_, g, _)| g.is_some()).count() > 300,
+            "the resident publishes ground contacts on the incline"
+        );
+        let worst = run.iter().skip(30).map(|r| r.2).fold(0.0, f64::max);
+        println!("resident slope planted sole error maximum {worst:.6} m");
+        assert!(worst <= 0.03, "planted sole error {worst}");
+        let resumed = walk(Some(200));
+        for (tick, (a, b)) in run.iter().zip(&resumed).enumerate() {
+            assert_eq!(
+                (a.0, a.1),
+                (b.0, b.1),
+                "saved resident continuation at {tick}"
+            );
+        }
     }
 }

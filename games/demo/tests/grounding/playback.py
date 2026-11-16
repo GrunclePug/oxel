@@ -5,8 +5,13 @@ from pathlib import Path
 
 
 def main():
-    directory = Path(__file__).resolve().parents[3] / "target/grounding-playback"
-    windows = [("Walk start", "slope", 56, 76), ("Foot lift", "slope", 124, 136)]
+    directory = Path(__file__).resolve().parents[4] / "target/grounding-playback"
+    windows = [
+        ("Walk start", "slope", 56, 76),
+        ("Foot lift", "slope", 124, 136),
+        ("Walk start: 2.1 m", "slope-2.1", 56, 76),
+        ("Pause and restart: 2.1 m", "slope-2.1", 146, 166),
+    ]
     for height, offset in [("1.8", 51), ("2.1", 34), ("2.1", 45)]:
         prefix = f"cancel-{height}-{offset}"
         for label, start, end in [

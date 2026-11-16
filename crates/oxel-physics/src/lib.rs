@@ -22,6 +22,7 @@ pub use projectile::{
 pub use swim::{Stroke, Swimmer, Swims, WaterMode};
 pub use terrain::{Heightfield, TerrainSync};
 pub use walker::{Gait, Gaits, Stride, Walker};
+pub mod jump;
 
 use std::collections::BTreeMap;
 

@@ -3,7 +3,7 @@ id: WP-0058
 title: Let walkers jump and climb small ledges
 milestone: M4
 lane: bodies
-status: todo
+status: done
 depends_on: [WP-0105]
 builder: code-hard
 reviewer: review
@@ -30,11 +30,11 @@ A walker can jump: a held or tapped jump input lifts it on a predictable arc, it
 - Unit tests, a demo script and goldens, SPEC 5.9/5.13/5.15 and README updates.
 
 ## Steps
-- [ ] Jump: input, arc, coyote and buffer, landing fall distance; saves and dumps.
-- [ ] Ledge climb: detection, fit check, scripted move.
-- [ ] Clips and selection; WP-0057's foot planting blends out in the air.
-- [ ] Demo script and goldens; look at every shot.
-- [ ] SPEC and README.
+- [x] Jump: input, arc, coyote and buffer, landing fall distance; saves and dumps.
+- [x] Ledge climb: detection, fit check, scripted move.
+- [x] Clips and selection; WP-0057's foot planting blends out in the air.
+- [x] Demo script and goldens; look at every shot.
+- [x] SPEC and README.
 
 ## Acceptance criteria
 1. Unit tests: a jump from flat ground reaches the stated apex height within 1 cm and lands after the stated time within one tick; jump input while airborne does nothing except inside the coyote window; a buffered press just before landing jumps on landing.
@@ -53,9 +53,81 @@ make test
 - Climbing walls or ladders, mantling over high walls, vaulting, falling damage numbers (the game's), any game's content.
 
 ## Progress log
+- 2026-11-15 21:44 [runner] round 1 started for builder code-hard
+- 2026-11-15 21:50 [builder gpt-sol-high] Implemented fixed-tick jump arc, buffer, coyote, fall report, capsule-checked 36-tick climb and exact save continuation; four focused tests pass; animation and traversal evidence next
+- 2026-11-15 21:50 [builder gpt-sol-high] Ledge casts and clearance path accept 0.7 m and refuse tall or roofed ledges; save continuation passes
+- 2026-11-15 21:57 [builder gpt-sol-high] Generated five movement clips with typed phase selection and eight-tick ground-contact fades; corrected takeoff phase length and rig bending axes after the motion check caught a pop; release build passes
+- 2026-11-15 21:57 [builder gpt-sol-high] Documented jump parameters, landing distance precision, conservative capsule climb rules, animation phases and Space binding in SPEC and README
+- 2026-11-15 21:57 [builder gpt-sol-high] Final recorded gap-and-ledge traversal passes at 0.133439 m maximum bone motion per tick; generated and personally inspected all six goldens at ticks 16,30,50,65,80,100; no old golden was rewritten; Try it and Handoff filled
+- 2026-11-15 21:58 [builder gpt-sol-high] WPO verify passed lint, format, Clippy and scope checks and set review; make test was absent from its reported commands, so running the full workspace test target explicitly before handoff. Fixed impact consumption preserving a buffered takeoff and added its regression assertion
+- 2026-11-15 22:21 [builder gpt-sol-high] Full make test completed successfully including all workspace targets, existing goldens and pinned dumps, crawl and preview checks, and doctests. Final water-entry coyote-window reset is being checked with the physics package, then rebuilding release binaries and rerunning the WPO gate
+- 2026-11-15 22:22 [builder gpt-sol-high] Final cargo test -p oxel-physics passed: 79 unit tests, 11 integration tests, one ignored measurement, doctests. Final make build passed. Full workspace test and six inspected traversal goldens recorded above; ready for the final gate
+- 2026-11-15 22:23 [runner] builder session ran on gpt-sol-high
+- 2026-11-15 22:23 [runner] verification skipped: the builder's wpo verify passed on this tree (only the WP file changed since)
+- 2026-11-15 22:23 [runner] independent review: routes of gpt models are left out (the builder's)
+- 2026-11-15 22:31 [runner] reviewer session ran on claude-opus-high after fallbacks (agy-opus-5.5-high: session_error ())
+- 2026-11-15 22:31 [runner] verified and review passed; done
 
 ## Review
+### Review 1, round 1 (claude-opus-high for review, 2026-11-15 22:31)
+RULING: no open findings in the ledger, so there is nothing to rule on.
+
+What I ran: `cargo test -p oxel-physics --lib jump` and `--lib swim` (6/6 and 12/12 pass). `cargo test -p oxel-demo --test jump -- --nocapture` passed, with "maximum bone movement 0.133439 m/tick", matching the Handoff. `target/release/oxel anims --assets games/demo/assets body/woman --speeds 1.6,3.5,6.0` into a scratch directory gave clips byte-identical to all nine committed files (the four gait clips and the five new `z_*` clips).
+
+I looked at goldens 030, 065, 080 and 100. They show the walker past the gap, rising at the lip, moving over the top, then standing on it. In the climb frames the figure rises upright with arms forward, close to floating, but that's a look judgement, not a defect.
+
+The changes to Cargo.lock (only `ron`, from the new dev-dependency) and README.md (only the feature, key binding and new target) stay within the WP. Both Try it commands exist: `make -C games/demo jump` runs the cargo command I ran, and `make run ARGS=play` is the existing run target.
+
+Checked with nothing found: AC1 apex and timing (the flight should land at tick 44 and the test accepts 43 to 45); the four-tick coyote window and five-tick buffer as SPEC states them, traced through `move_walker`; ledge thresholds against the 0.02 m controller offset (the top height is measured consistently); `Act::Jump` index 23 is unique and below 64; swimming and diving ignore jump; no HashMap, unwrap or `as` cast outside tests; the SPEC 5.9, 5.13 and 5.15 text matches the code.
+
+FINDING R1-F1 NON-BLOCKING crates/oxel-physics/src/jump.rs:1023
+  Basis: Ordinary falls behave differently depending on whether the walker has ever touched jump. The game sees different animation and fall reports for the same fall.
+  Problem: `airborne` is created by the first jump press, or by holding jump while moving on the ground. It is never cleared, except on water entry. After that, every ordinary step-off or brief loss of ground support plays the 8-tick `Landing` clip (`landing = 8`). It also stores a `fall_distance` that waits until something takes it. A walker that has never pressed jump keeps its gait clip instead. Its fall estimate is only readable on the landing tick, because `Character::step` zeroes `fall` on the next tick. SPEC 5.13 calls that estimate "quantized to one tick" either way.
+  Fix: Handle landings from ordinary falls the same way whatever the history: either only set `landing` and `fall_distance` when `flying`, or always track them. Return `airborne` to `None` once it is idle and empty.
+
+FINDING R1-F2 NON-BLOCKING crates/oxel-physics/src/jump.rs:137
+  Basis: SPEC 5.9 says floating-origin worlds keep character feet on the 2^-36 m grid so that "its motion relative to the origin is bit for bit the same anywhere in the realm".
+  Problem: The climb writes `self.body.feet` directly from a lerp computed in realm coordinates. The end point `to` (from `high = from + ahead + ...`) is also computed in realm coordinates. Neither goes through `feet_on_grid`, so for 36 ticks, and at the end point, a climb far from the origin rounds differently from the same climb near it. Determinism is not affected; translation invariance is.
+  Fix: Compute the path as an offset from `from` and round each tick's feet and `to` with the physics world's grid. That means exposing `feet_on_grid` as `pub(crate)`.
+
+FINDING R1-F3 NON-BLOCKING crates/oxel-tool/src/anims.rs:196
+  Basis: Rust guidelines: "`///` on every public item of a library, saying what it does".
+  Problem: The doc on `cycles` still says it returns "the four cycles ... for idle, walk, run and sprint", but it now also returns the five jump and climb clips. The comment above the root Makefile's `anims` target and the module `//!` also still list only the gait cycles.
+  Fix: Update the three comments to list the jump and ledge-climb clips.
+
+FINDING R1-F4 NON-BLOCKING crates/oxel-physics/src/jump.rs:396
+  Basis: Test gaps on behaviour the WP Context names.
+  Problem:
+  - No test shows a jump working while wading. The Context says "Jumping in water does nothing unless the swimmer is wading".
+  - The coyote test probes ticks 2 and 8 rather than the 4/5 boundary, and the buffer test doesn't probe the 5/6 boundary.
+  - `games/demo/tests/jump.rs:1787` measures bone motion without rotating bones by `walker.facing`, unlike WP-0057's check (`grounding.rs:567`). The result is equivalent only because this course never turns.
+  Fix: Add a wading-jump case and exact boundary cases, and rotate the bones by facing in the motion check.
+
+FINDING R1-F5 NON-BLOCKING games/demo/Makefile:7
+  Basis: `jump:` is now the first rule in `games/demo/Makefile`, so a bare `make -C games/demo` runs the jump test instead of `grounding-profile`.
+  Problem: The default target changed as a side effect. I found nothing that invokes the file without a target.
+  Fix: Move the new targets below the existing ones, or set `.DEFAULT_GOAL`.
+
+FINDING R1-F6 NON-BLOCKING README.md:16
+  Basis: Formatting consistency in the Features list.
+  Problem: A blank line separates the new "Walker traversal" bullet from the next one, which splits the list into a loose list.
+  Fix: Remove the blank line.
+
+VERDICT: PASS
 
 ## Try it
 
+```sh
+make -C games/demo jump
+make run ARGS=play
+```
+
+The first command replays `games/demo/tests/scripts/jump-climb.input.ron` on a small test course, crosses a one-metre gap, climbs a 0.7 m ledge, checks the 15 cm per-tick bone movement limit and compares six lavapipe frames with `games/demo/tests/golden/jump-climb-*.png`. In the interactive demo, Space jumps; hold Space while walking into a ledge to climb. V shows the body in third person.
+
 ## Handoff
+
+Implemented jump settings (0.65 m, 9.81 m/s², 3 m/s² air acceleration), four-tick coyote history, five-tick press buffer, no held auto-bounce, landing distance, 36-tick capsule-checked up-and-over climbs and saved continuation. Wading supports jumping; swimming/diving ignore it. New movement phases map to generated non-looping clips and eight-tick AnimState fades. Ground contacts blend out while airborne and back on landing. Defaults are omitted from saves and new clip names sort after existing IDs.
+
+Evidence: `make test` passed all workspace targets and doctests, including existing goldens, pinned dumps, crawl stability and preview checks. Four jump tests cover apex within 1 cm, flight 44 ticks within one tick, buffer, real edge coyote, clear/tall/roofed ledges and exact RON replay mid-jump and mid-climb. After that full run, cleared stale coyote time on water entry and reran the physics package: all 79 unit tests passed, including that regression. Consuming a buffered landing report also preserves its new take-off velocity. The animation sweep measured 30/45/60/90/120 degree reaches at 0.133439/0.133439/0.137334/0.190356/0.242959 m/tick; selected 60 degrees, then corrected the arm direction toward the ledge. Build and final gate results follow in the progress log.
+
+Final traversal maximum bone motion: 0.133439 m/tick, below the existing 0.15 m bound. Looked at each of the six final traversal captures (ticks 16, 30, 50, 65, 80, 100): launch and flight over the gap, landing on the far side, ascent at the lip, movement onto the ledge and standing on top. The course is a demo integration fixture using the same input actions and walker animation selection; the gallery and island bind Space without adding new geometry to existing scenes. Ordinary fall distance is an impact-speed estimate quantized to one tick; jump distance uses the saved apex. No version bump or commit in this builder session.

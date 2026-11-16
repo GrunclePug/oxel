@@ -28,7 +28,7 @@ grounding-cancellation-budget:
 grounding-playback:
 	cargo test --release -p oxel-demo --test grounding native_slope_playback -- --ignored --nocapture
 	cargo test --release -p oxel-demo --test grounding_recovery native_cancellation_playback -- --ignored --nocapture
-	python tools/grounding_playback.py
+	python tests/grounding/playback.py
 
 grounding-solver-diagnosis:
 	cargo test --release -p oxel-demo --test grounding_solver stress_solver_diagnosis -- --ignored --nocapture --test-threads=1
@@ -91,3 +91,10 @@ foliage-band:
 .PHONY: foliage-density-shot
 foliage-density-shot:
 	cargo test -p oxel-demo --test foliage foliage_density_shot -- --ignored --nocapture
+
+.PHONY: jump jump-goldens
+jump:
+	cargo test -p oxel-demo --test jump -- --nocapture
+
+jump-goldens:
+	OXEL_BLESS=1 cargo test -p oxel-demo --test jump -- --nocapture

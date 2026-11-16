@@ -59,9 +59,187 @@ fn walking_on_a_twenty_degree_slope() {
 #[test]
 fn slope_pause_restart_and_saved_contacts_do_not_pop() {
     for height in [1.4, 1.8, 2.1] {
-        let (_, correction) = measure_script(false, height / 1.8, true);
+        let (_, correction, _) = measure_script(false, height / 1.8, true);
         println!("conventional restart correction maximum {correction} m/tick");
     }
+}
+
+/// Walk-start and restart correction-change maxima recorded before WP-0105
+/// at 1.4, 1.8 and 2.1 m (ticks 60-75 and 150-165 of the pause script).
+const START_PEAKS: [(f64, [f64; 2]); 3] = [
+    (1.4, [0.048161, 0.048161]),
+    (1.8, [0.061922, 0.061922]),
+    (2.1, [0.072242, 0.072242]),
+];
+/// Margin above the recorded walk-start and restart peaks.
+const START_MARGIN: f64 = 0.002;
+
+#[test]
+fn walk_start_and_restart_correction_stays_at_its_recorded_peak() {
+    for (height, peaks) in START_PEAKS {
+        let (_, _, windows) = measure_script(false, height / 1.8, true);
+        for (name, got, peak) in [
+            ("walk start", windows[0], peaks[0]),
+            ("restart", windows[1], peaks[1]),
+        ] {
+            println!("{height} m {name} correction maximum {got:.6} m/tick (recorded {peak:.6})");
+            assert!(
+                got <= peak + START_MARGIN,
+                "{height} m {name} correction {got} exceeds {peak} + {START_MARGIN}"
+            );
+        }
+    }
+}
+
+/// A walker standing at the controller's 2 cm skin clearance on a flat floor.
+fn flat_standing() -> (Physics, Walker) {
+    let mut physics = Physics::new();
+    physics.add_box(
+        DVec3::new(0.0, -0.1, 0.0),
+        DQuat::IDENTITY,
+        DVec3::new(20.0, 0.1, 20.0),
+    );
+    let mut walker = Walker::new(oxel_demo::BODY, DVec3::Y * 0.02, 0.0, 0.0, 100.0);
+    walker.body.grounded = true;
+    (physics, walker)
+}
+
+// Retained horizontal correction on flat support exercises the transition
+// even though ordinary settled flat contacts are omitted entirely.
+fn retained_flat_contact() -> oxel_core::anim_state::GroundPose {
+    let (mut physics, mut walker) = flat_standing();
+    walker.body.feet.y = 0.06;
+    let state = AnimState::new(Clip::new(assets::anim::IDLE, Tick(0)));
+    let (soles, weights) =
+        oxel_core::anim_state::sample_soles(oxel_demo::sole_markers::SOLES, &state, Tick(0))
+            .unwrap();
+    let mut pose = walker
+        .probe_ground(&mut physics, None, soles, weights, 1.0, None)
+        .unwrap();
+    pose.origin[1] = 0.02;
+    pose.elevation = 0.02;
+    pose.lowering = 0.0;
+    for (foot, sole) in pose.feet.iter_mut().zip(soles) {
+        foot.height_offset = 0.0;
+        foot.sole = (sole + DVec3::X * 0.02).to_array();
+    }
+    pose
+}
+
+#[test]
+fn transition_re_probe_and_probe_ground_share_the_support_reference() {
+    let (mut physics, mut walker) = flat_standing();
+    let mut state = AnimState::new(Clip::new(assets::anim::IDLE, Tick(0)));
+    state.play(Clip::new(assets::anim::WALK, Tick(1)), 8);
+    let mut ground = Some(retained_flat_contact());
+    let mut transition_ticks = 0;
+    for tick in 1..=12 {
+        let (soles, weights) =
+            oxel_core::anim_state::sample_soles(oxel_demo::sole_markers::SOLES, &state, Tick(tick))
+                .unwrap();
+        let legs =
+            oxel_core::anim_state::sample_reach(oxel_demo::sole_markers::SOLES, &state, Tick(tick))
+                .unwrap();
+        // The ordinary probe, with the same input, measures no correction.
+        let mut direct = walker;
+        let probed = direct.probe_ground(&mut physics, ground, soles, weights, 1.0, Some(legs));
+        let expected = probed.map_or(soles.map(|s| s.y), |p| p.feet.map(|f| f.sole[1]));
+        let in_transition = walker.ground_transition.is_some() || tick == 1;
+        ground = walker.probe_animation_ground(
+            &mut physics,
+            ground,
+            oxel_demo::sole_markers::SOLES,
+            &state,
+            Tick(tick),
+            1.0,
+        );
+        if let Some(pose) = ground {
+            transition_ticks += usize::from(in_transition);
+            for (i, foot) in pose.feet.iter().enumerate() {
+                assert!(
+                    (foot.sole[1] - expected[i]).abs() < 1e-9,
+                    "tick {tick} foot {i}: re-probed sole {} against probed {}",
+                    foot.sole[1],
+                    expected[i]
+                );
+            }
+        }
+    }
+    assert!(transition_ticks >= 7, "the gait transition was re-probed");
+}
+
+#[test]
+fn flat_support_pays_no_crossfade_or_turn_reserve() {
+    use oxel_core::anim_state::GroundPose;
+    // A crossfade from idle to walk in place.
+    let (mut physics, mut walker) = flat_standing();
+    let mut state = AnimState::new(Clip::new(assets::anim::IDLE, Tick(0)));
+    state.play(Clip::new(assets::anim::WALK, Tick(1)), 8);
+    let mut ground = Some(retained_flat_contact());
+    let mut checked = 0;
+    for tick in 1..=12 {
+        ground = walker.probe_animation_ground(
+            &mut physics,
+            ground,
+            oxel_demo::sole_markers::SOLES,
+            &state,
+            Tick(tick),
+            1.0,
+        );
+        let legs =
+            oxel_core::anim_state::sample_reach(oxel_demo::sole_markers::SOLES, &state, Tick(tick))
+                .unwrap();
+        if let Some(pose) = ground {
+            let floor = GroundPose::required_blended_reach(&pose.feet, legs) + 0.01;
+            assert!(
+                pose.lowering <= floor.max(0.0) + 1e-9,
+                "crossfade tick {tick}: lowering {} above the 1 cm reserve floor {floor}",
+                pose.lowering
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "the crossfade published contacts");
+    // A quarter turn in place.
+    let (mut physics, mut walker) = flat_standing();
+    let still = Stride::default();
+    walker.step(
+        &mut physics,
+        &Stride {
+            toggle: true,
+            ..Stride::default()
+        },
+        &Gaits::default(),
+        0.1,
+    );
+    walker.request_turn(std::f64::consts::FRAC_PI_2);
+    let state = AnimState::new(Clip::new(assets::anim::IDLE, Tick(0)));
+    let mut ground = None;
+    let mut turned = 0;
+    for tick in 1..=70 {
+        walker.step(&mut physics, &still, &Gaits::default(), 0.1);
+        turned += usize::from(walker.turning.is_some());
+        ground = walker.probe_animation_ground(
+            &mut physics,
+            ground,
+            oxel_demo::sole_markers::SOLES,
+            &state,
+            Tick(tick),
+            1.0,
+        );
+        let legs =
+            oxel_core::anim_state::sample_reach(oxel_demo::sole_markers::SOLES, &state, Tick(tick))
+                .unwrap();
+        if let Some(pose) = ground {
+            let floor = GroundPose::required_blended_reach(&pose.feet, legs) + 0.01;
+            assert!(
+                pose.lowering <= floor.max(0.0) + 1e-9,
+                "turn tick {tick}: lowering {} above the 1 cm reserve floor {floor}",
+                pose.lowering
+            );
+        }
+    }
+    assert!(turned > 30, "the walker turned in place");
 }
 
 #[test]
@@ -688,14 +866,17 @@ fn terrain_frames_match_goldens() {
 }
 
 fn measure(stairs: bool, scale: f64) -> (Vec<GroundFrame>, f64) {
-    measure_script(stairs, scale, false)
+    let (captures, worst, _) = measure_script(stairs, scale, false);
+    (captures, worst)
 }
 
-fn measure_script(stairs: bool, scale: f64, pause: bool) -> (Vec<GroundFrame>, f64) {
+/// Captures, the overall correction maximum, and the maxima within the
+/// walk-start (ticks 60-75) and restart (ticks 150-165) windows.
+fn measure_script(stairs: bool, scale: f64, pause: bool) -> (Vec<GroundFrame>, f64, [f64; 2]) {
     let report = measure_report(stairs, scale, pause);
     assert!(report.error <= 0.03, "sole error {}", report.error);
     assert!(report.motion <= 0.15, "bone displacement {}", report.motion);
-    (report.captures, report.correction)
+    (report.captures, report.correction, report.windows)
 }
 
 struct GroundReport {
@@ -703,6 +884,8 @@ struct GroundReport {
     error: f64,
     motion: f64,
     correction: f64,
+    /// Correction maxima within the walk-start and restart windows.
+    windows: [f64; 2],
 }
 
 fn measure_report(stairs: bool, scale: f64, pause: bool) -> GroundReport {
@@ -751,6 +934,7 @@ fn measure_report(stairs: bool, scale: f64, pause: bool) -> GroundReport {
     let mut worst_correction: f64 = 0.0;
     let mut worst_correction_at = (0, 0);
     let mut worst_correction_detail = None;
+    let mut windows = [0.0f64; 2];
     let mut state = AnimState::new(Clip::new(assets::anim::IDLE, Tick(0)));
     // Scaling an instance scales its authored stride in world metres too.
     let mut gaits = Gaits::default();
@@ -897,6 +1081,12 @@ fn measure_report(stairs: bool, scale: f64, pause: bool) -> GroundReport {
                             Some((posed_delta, clip_delta, old_ground, ground));
                     }
                     worst_correction = worst_correction.max(a.distance(*b));
+                    if (60..76).contains(&tick) {
+                        windows[0] = windows[0].max(a.distance(*b));
+                    }
+                    if (150..166).contains(&tick) {
+                        windows[1] = windows[1].max(a.distance(*b));
+                    }
                 }
             }
         }
@@ -904,6 +1094,7 @@ fn measure_report(stairs: bool, scale: f64, pause: bool) -> GroundReport {
         previous = Some(positions);
         if [45, 100, 215, 285, 328].contains(&tick)
             || (!stairs && ((56..=76).contains(&tick) || (124..=136).contains(&tick)))
+            || (pause && (146..=166).contains(&tick))
         {
             captures.push((tick, walker, ground, state));
         }
@@ -924,11 +1115,16 @@ fn measure_report(stairs: bool, scale: f64, pause: bool) -> GroundReport {
             walker.body.feet
         );
     }
+    println!(
+        "scale {scale:.6}: walk-start correction maximum {:.6} m/tick; restart {:.6} m/tick",
+        windows[0], windows[1]
+    );
     GroundReport {
         captures,
         error: worst_error,
         motion: worst_motion,
         correction: worst_correction,
+        windows,
     }
 }
 
@@ -952,4 +1148,18 @@ fn native_slope_playback() {
         "every native playback frame must be captured"
     );
     native::capture(frames, 1.0, "slope");
+    // The tallest body's walk start and its pause and restart, where the
+    // recorded walk-start and restart correction maxima occur.
+    let scale = 2.1 / 1.8;
+    let frames: Vec<_> = measure_script(false, scale, true)
+        .0
+        .into_iter()
+        .filter(|(tick, ..)| (56..=76).contains(tick) || (146..=166).contains(tick))
+        .collect();
+    assert_eq!(
+        frames.len(),
+        42,
+        "every 2.1 m playback frame must be captured"
+    );
+    native::capture(frames, scale, "slope-2.1");
 }

@@ -14,6 +14,10 @@ const REACH_RESERVE: f64 = 0.01;
 /// One tick of walking input, as a game reads it from its actions.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stride {
+    /// Jump went down this tick (tap or hold).
+    pub jump_pressed: bool,
+    /// Jump is held; also requests a ledge climb while moving into it.
+    pub jump_held: bool,
     /// Look change in radians: (yaw, pitch); positive yaw turns left, positive pitch looks up.
     pub look: [f64; 2],
     /// Switch between first and third person.
@@ -109,6 +113,15 @@ pub struct TurnState {
 /// A capsule character, camera rig, heading and gait.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Walker {
+    /// Remaining coyote ticks after losing support; zero while grounded.
+    #[serde(default, skip_serializing_if = "crate::jump::zero")]
+    pub coyote: u32,
+    /// Jump tuning; default settings are omitted from existing saves.
+    #[serde(default, skip_serializing_if = "crate::jump::Jump::is_default")]
+    pub jump: crate::jump::Jump,
+    /// Active jump, buffered input or scripted climb, including replay history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub airborne: Option<crate::jump::Airborne>,
     /// Fixed eight-tick transition, saved for identical continuation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground_transition: Option<oxel_core::anim_state::GroundingTransition>,
@@ -246,8 +259,9 @@ impl Walker {
         physics: &mut Physics,
         previous: Option<oxel_core::anim_state::GroundPose>,
         tracks: &[oxel_core::anim_state::SoleTrack],
-        request: oxel_core::anim_state::GroundingRequest,
+        mut request: oxel_core::anim_state::GroundingRequest,
     ) -> oxel_core::anim_state::GroundingResult {
+        request.active &= self.body.grounded && !self.is_climbing();
         use oxel_core::anim_state::{
             GroundingResult, GroundingTransition, sample_reach, sample_soles,
         };
@@ -322,13 +336,27 @@ impl Walker {
         } else {
             0
         };
-        let reserve = REACH_RESERVE
-            + 0.03 * libm::sin(std::f64::consts::PI * fade).max(f64::from(turn_preparation) / 8.0);
         let mut candidate = if request.active {
             self.probe_ground(physics, previous, soles, weights, request.scale, Some(legs))
         } else {
             None
         };
+        // The crossfade and turn allowance only matter where terrain
+        // correction is active; flat support pays the base reserve alone.
+        let uneven = |pose: &Option<oxel_core::anim_state::GroundPose>| {
+            pose.is_some_and(|p| {
+                p.feet
+                    .iter()
+                    .any(|f| f.normal[1] < 0.99999 || f.height_offset.abs() > 0.001)
+            })
+        };
+        let terrain = uneven(&candidate) || uneven(&previous);
+        let reserve = REACH_RESERVE
+            + if terrain {
+                0.03 * libm::sin(std::f64::consts::PI * fade).max(f64::from(turn_preparation) / 8.0)
+            } else {
+                0.0
+            };
         if let Some(pose) = &mut candidate {
             pose.lowering = pose
                 .lowering
@@ -353,6 +381,7 @@ impl Walker {
         }
         let mut pose = candidate;
         if let Some(mut transition) = self.ground_transition {
+            let reference = self.support_reference(physics, request.scale);
             transition.elapsed = transition.elapsed.saturating_add(1).min(8);
             let weight = f64::from(transition.elapsed) / 8.0;
             let rotation = glam::DQuat::from_rotation_y(self.facing);
@@ -399,8 +428,9 @@ impl Walker {
                     if let Some(hit) =
                         physics.ray_cast(at + DVec3::Y, -DVec3::Y, 2.0, crate::HitFilter::WORLD)
                     {
-                        foot.sole[1] =
-                            (hit.point.y - self.body.feet.y) / request.scale + soles[i].y;
+                        foot.sole[1] = (hit.point.y - self.body.feet.y) / request.scale
+                            + soles[i].y
+                            - reference;
                         foot.height_offset = foot.sole[1] - soles[i].y;
                     }
                 } else {
@@ -445,6 +475,22 @@ impl Walker {
             feasible: pose.is_some(),
             ..empty
         }
+    }
+
+    /// The controller's skin clearance above flat support beneath the body,
+    /// in body metres (zero or negative, at most 2.5 cm). Every support probe
+    /// subtracts it, so only differences from that support become correction.
+    fn support_reference(&self, physics: &mut Physics, scale: f64) -> f64 {
+        physics
+            .ray_cast(
+                self.body.feet + DVec3::Y * (0.5 * scale),
+                -DVec3::Y,
+                scale,
+                crate::HitFilter::WORLD,
+            )
+            .filter(|hit| hit.normal.y > 0.99999)
+            .map(|hit| ((hit.point.y - self.body.feet.y) / scale).clamp(-0.025 / scale, 0.0))
+            .unwrap_or(0.0)
     }
 
     /// Clears contact preparation when the body is not drawn, such as first
@@ -494,18 +540,7 @@ impl Walker {
             return None;
         }
         let rotation = glam::DQuat::from_rotation_y(self.facing);
-        // Preserve the controller's existing skin clearance. Only differences
-        // from the support beneath the body require terrain correction.
-        let reference = physics
-            .ray_cast(
-                self.body.feet + DVec3::Y * (0.5 * scale),
-                -DVec3::Y,
-                scale,
-                crate::HitFilter::WORLD,
-            )
-            .filter(|hit| hit.normal.y > 0.99999)
-            .map(|hit| ((hit.point.y - self.body.feet.y) / scale).clamp(-0.025 / scale, 0.0))
-            .unwrap_or(0.0);
+        let reference = self.support_reference(physics, scale);
         let authored = soles;
         let mut soles = soles;
         let mut yaws = [0.0; 2];
@@ -721,6 +756,9 @@ impl Walker {
         let mut rig = PlayerRig::default();
         rig.look(yaw, pitch);
         Self {
+            jump: crate::jump::Jump::default(),
+            coyote: 0,
+            airborne: None,
             ground_transition: None,
             ground_mode: None,
             ground_clip: None,
@@ -804,11 +842,15 @@ impl Walker {
         gaits: &Gaits,
         turn: f64,
     ) -> CameraState {
+        if self.is_climbing() {
+            self.move_walker(physics, stride, DVec3::ZERO);
+            return self.finish(physics, DVec3::ZERO, 0.0);
+        }
         let wish = self.turn_look(stride);
         let speed = self.pace(stride, wish != DVec3::ZERO, gaits);
         let movement = wish.normalize_or_zero() * speed * TICK_DT;
         self.record_grounding_movement(movement);
-        self.body.step(physics, movement);
+        self.move_walker(physics, stride, movement);
         self.finish(physics, wish, turn)
     }
 
@@ -3104,6 +3146,7 @@ mod tests {
                 sprint_pressed: n == 30 || n == 200,
                 sprint_held: (200..260).contains(&n),
                 walk_held: (330..360).contains(&n),
+                ..Stride::default()
             };
             w.step(&mut p, &stride, &Gaits::default(), 0.1);
             if n % 50 == 49 {
