@@ -4,7 +4,7 @@ title: Let a creature walk, turn and navigate with a shape that fits a long body
 milestone: M4
 lane: creatures
 status: todo
-depends_on: [WP-0092, WP-0093, WP-0058, WP-0082, WP-0090]
+depends_on: [WP-0092, WP-0093, WP-0058, WP-0082, WP-0090, WP-0113]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-physics/src/walker.rs, crates/oxel-physics/src/lib.rs, crates/oxel-physics/tests/**, crates/oxel-core/src/npc.rs, crates/oxel-core/src/anim_state.rs, crates/oxel-core/tests/**, crates/oxel-nav/src/npc.rs, crates/oxel-nav/src/tile.rs, crates/oxel-nav/src/lib.rs, crates/oxel-nav/tests/**, games/demo/src/**, games/demo/tests/**, games/demo/data/**, SPEC.md, docs/**]
