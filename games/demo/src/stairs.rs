@@ -200,12 +200,9 @@ impl<const HEIGHT: u32> Game for Stairs<HEIGHT> {
                 / 1.8,
             flags: InstanceFlags::CASTS_SHADOW,
             fade: 0,
-            skinned: Some(Skinned {
-                body: assets::body::WOMAN,
-                anim: self.state.anim,
-                ground: self.state.ground,
-                garments: None,
-            }),
+            skinned: Some(
+                Skinned::new(assets::body::WOMAN, self.state.anim).with_ground(self.state.ground),
+            ),
         });
         out.camera = crate::walk::look_at(
             walker.body.feet + DVec3::new(3.0, 1.6, -2.0),
