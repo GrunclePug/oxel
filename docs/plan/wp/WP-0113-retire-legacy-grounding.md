@@ -32,6 +32,7 @@ The planner-era grounding types, policy and metric bake leave the runtime, the d
 
   The obsolete `MOTION` declaration may disappear here. Don't replace WP-0088's original output fingerprint to hide changed geometry.
 - **SPEC wording (WP-0088 review note):** SPEC 5.15 (around line 460) could name `oxel_anim::bake_sole_tracks` as the engine entry point for the sole and leg-reach bake. Add it while touching SPEC here.
+- **Second walking body (WP-0088 review R1-F1, open):** `games/demo/build.rs` writes one `SOLES`, `MOTION` and `STAIRS` table per name in `WALKING_BODIES`, so adding a second walking body would emit colliding items. Since this WP retires `MOTION`, key the remaining tables by body, for example one module or one map entry per body, and add a two-body build test.
 - **Saves:** older saves, including numeric ground modes and the retired fields, must still load, with retired fields ignored or defaulted.
 
 ## Deliverables
