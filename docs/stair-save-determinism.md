@@ -22,6 +22,10 @@ after geometry changes, then is shared by controller, overlap, camera and hit
 queries. Rapier retains its incremental broad phase for its physics pipeline.
 Games still restore colliders in stable order and invalidate stair preparation
 with the collision epoch when geometry changes. No cache or save contract changes.
+The query tree depends on collider insertion and removal order as well as on
+current bounds, so a loaded world must add its colliders in the same order as
+the live one; a world that adds the same colliders in a different order can
+still diverge.
 
 The retained physics test continues
 90 ticks at three save points, including after the swing ends. A second fixture
@@ -29,6 +33,11 @@ wraps the independent demo stairs in a game with a saved swinging door, incremen
 the collision epoch during motion, and compares full dumps, saves and snapshots
 through tick 270 after saves at 215, 227 and 241. Each save has active stair
 preparation; two are mid-swing and the third is immediately after it ends.
+
+The demo fixture (`swinging_door_full_stair_saves_continue_exactly`) also
+passes on the engine before this fix, so it guards the game-level save path
+rather than the cause; the physics fixture is the regression test that fails on
+the old engine.
 
 The pinned pre-retirement stair continuation test passes unchanged; no reference
 dumps or golden images were regenerated. The additional query tree costs memory
