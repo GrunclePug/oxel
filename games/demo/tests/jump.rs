@@ -130,7 +130,7 @@ fn course(reach: Option<f32>, render: bool) -> f64 {
         let bones: Vec<_> = compose(&rig, &pose)
             .unwrap()
             .iter()
-            .map(|m| m.w_axis.truncate() + walker.body.feet)
+            .map(|m| DQuat::from_rotation_y(walker.facing) * m.w_axis.truncate() + walker.body.feet)
             .collect();
         if let Some(old) = previous {
             for (i, (a, b)) in old.iter().zip(&bones).enumerate() {

@@ -58,7 +58,7 @@ pub struct Climb {
     /// Completed ticks.
     pub tick: u32,
 }
-/// Optional jump history; absent until the first press, preserving old dumps.
+/// Optional movement history, created by a jump press or a fall over 15 cm.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Airborne {
     /// Elapsed flight ticks, keeping take-off at least one complete crossfade.
@@ -85,6 +85,9 @@ impl Walker {
     }
 
     /// Chooses the movement clip, leaving gait selection to the caller.
+    /// Jump landings and ordinary falls with an impact-speed distance above
+    /// 0.15 m play eight ticks of `Landing`, regardless of jump history.
+    /// Smaller ordinary contacts leave gait selection to the caller.
     pub fn movement_clip(&self) -> Option<MovementClip> {
         let a = self.airborne?;
         if a.climb.is_some() {
@@ -104,7 +107,11 @@ impl Walker {
         }
     }
 
-    /// Takes the most recent landing distance once, in metres from the apex.
+    /// Takes the most recent landing distance once, in metres.
+    /// Jumps measure from the saved apex; ordinary falls use impact speed,
+    /// quantized to one tick. Ordinary falls above 0.15 m store the distance
+    /// and play eight landing ticks regardless of jump history. Smaller contacts
+    /// expose their impact-speed estimate only until the next movement tick.
     pub fn take_fall_distance(&mut self) -> Option<f64> {
         if let Some(distance) = self.airborne.as_mut().and_then(|a| a.fall_distance.take()) {
             if self.body.grounded {
@@ -132,9 +139,9 @@ impl Walker {
                 x * x * (3.0 - 2.0 * x)
             };
             let high = climb.from.with_y(climb.to.y);
-            let next =
-                climb.from.lerp(high, ease(t * 2.0)) + (climb.to - high) * ease(t * 2.0 - 1.0);
-            self.body.feet = next;
+            let displacement =
+                (high - climb.from) * ease(t * 2.0) + (climb.to - high) * ease(t * 2.0 - 1.0);
+            self.body.feet = climb.from + physics.feet_on_grid(displacement);
             self.body.fall = 0.0;
             self.body.grounded = climb.tick == CLIMB_TICKS;
             if let Some(a) = &mut self.airborne {
@@ -170,7 +177,7 @@ impl Walker {
                 if let Some(a) = &mut self.airborne {
                     a.climb = Some(Climb {
                         from: before,
-                        to,
+                        to: before + physics.feet_on_grid(to - before),
                         tick: 0,
                     });
                     a.buffer = 0;
@@ -217,8 +224,22 @@ impl Walker {
         } else {
             self.body.step(physics, movement);
         }
+        let impact = self.body.fall * self.body.fall / (2.0 * crate::GRAVITY);
+        let landed = !grounded && self.body.grounded;
+        if landed && impact > 0.15 && a.is_none() {
+            a = Some(Airborne {
+                flight_ticks: 0,
+                buffer: 0,
+                velocity: DVec3::ZERO,
+                peak: before.y,
+                flying: false,
+                landing: 0,
+                fall_distance: None,
+                climb: None,
+            });
+        }
         if let Some(state) = &mut a {
-            if !grounded && self.body.grounded {
+            if landed && (state.flying || impact > 0.15) {
                 state.fall_distance = Some(if state.flying {
                     (state.peak - self.body.feet.y).max(0.0)
                 } else {
@@ -256,29 +277,31 @@ impl Walker {
         let wall = physics.shape_cast(
             probe(capsule),
             from,
-            from + direction * 0.3,
+            from + physics.feet_on_grid(direction * 0.3),
             HitFilter::WORLD,
         )?;
         if wall.normal.y.abs() > 0.2 {
             return None;
         }
-        let high = from + ahead + DVec3::Y * (max + 0.04);
+        let high_offset = ahead + DVec3::Y * (max + 0.04);
+        let high = from + physics.feet_on_grid(high_offset);
         let hit = physics.shape_cast(
             probe(capsule),
             high,
-            high - DVec3::Y * max,
+            from + physics.feet_on_grid(high_offset - DVec3::Y * max),
             HitFilter::WORLD,
         )?;
-        let to = high - DVec3::Y * hit.distance + DVec3::Y * 0.02;
+        let to_offset = high_offset - DVec3::Y * hit.distance + DVec3::Y * 0.02;
+        let to = from + physics.feet_on_grid(to_offset);
         if hit.normal.y < 0.7 || to.y - from.y <= 0.15 || to.y - from.y > max + 0.001 {
             return None;
         }
-        let corner = from.with_y(to.y);
+        let corner = from + physics.feet_on_grid(DVec3::Y * to_offset.y);
         if physics.overlaps_capsule(capsule, to)
             || physics
                 .shape_cast(
                     probe(capsule),
-                    from + DVec3::Y * 0.03,
+                    from + physics.feet_on_grid(DVec3::Y * 0.03),
                     corner,
                     HitFilter::WORLD,
                 )
@@ -394,7 +417,7 @@ mod tests {
     }
     #[test]
     fn coyote_expires() {
-        for ticks in [2, 8] {
+        for ticks in [COYOTE_TICKS, COYOTE_TICKS + 1] {
             let (mut p, mut w) = setup(None);
             p.add_box(
                 DVec3::new(0.0, 2.5, 0.0),
@@ -430,7 +453,7 @@ mod tests {
                 );
             }
             step(&mut w, &mut p, true);
-            assert_eq!(w.body.fall > 0.0, ticks == 2);
+            assert_eq!(w.body.fall > 0.0, ticks == COYOTE_TICKS);
         }
     }
     #[test]
@@ -500,5 +523,198 @@ mod tests {
                 ron::to_string(&loaded).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn buffer_boundary() {
+        // The default jump lands on tick 43: a press counts its own tick.
+        for (press, bounces) in [(39, true), (38, false)] {
+            let (mut p, mut w) = setup(None);
+            step(&mut w, &mut p, true);
+            for tick in 2..=44 {
+                step(&mut w, &mut p, tick == press);
+            }
+            assert_eq!(w.body.fall > 0.0, bounces, "press tick {press}");
+            assert_eq!(w.body.grounded, !bounces);
+        }
+    }
+
+    #[test]
+    fn ordinary_landing_ignores_jump_history() {
+        let (mut p, mut veteran) = setup(None);
+        step(&mut veteran, &mut p, true);
+        for _ in 0..60 {
+            step(&mut veteran, &mut p, false);
+        }
+        veteran.take_fall_distance();
+        let (_, mut novice) = setup(None);
+        assert!(novice.airborne.is_none());
+        for w in [&mut novice, &mut veteran] {
+            w.body.feet.y = 2.0;
+            w.body.grounded = false;
+            w.body.fall = 0.0;
+        }
+        for _ in 0..120 {
+            step(&mut novice, &mut p, false);
+            step(&mut veteran, &mut p, false);
+            if novice.body.grounded {
+                assert_eq!(novice.movement_clip(), Some(MovementClip::Landing));
+                assert_eq!(novice.movement_clip(), veteran.movement_clip());
+                let distance = novice.take_fall_distance().unwrap();
+                assert!(distance > 1.8 && distance < 2.1);
+                assert_eq!(Some(distance), veteran.take_fall_distance());
+                for _ in 0..8 {
+                    assert_eq!(novice.movement_clip(), veteran.movement_clip());
+                    step(&mut novice, &mut p, false);
+                    step(&mut veteran, &mut p, false);
+                }
+                assert_eq!(novice.movement_clip(), None);
+                return;
+            }
+        }
+        panic!("fall never landed");
+    }
+
+    #[test]
+    fn climb_grid_is_translation_invariant() {
+        for endpoint in [
+            DVec3::new(0.0, 0.72, -0.9),
+            DVec3::new(0.0, 0.72, -0.95),
+            DVec3::new(0.25, 0.72, -0.9),
+        ] {
+            // Exact grid endpoints isolate the scripted movement from ledge queries.
+            let mut paths = Vec::new();
+            for offset in [DVec3::ZERO, DVec3::new(12032.0, 0.0, -12032.0)] {
+                let mut p = Physics::with_floating_origin();
+                p.follow(offset);
+                let (_, mut w) = setup(None);
+                step(&mut w, &mut p, true);
+                w.airborne.as_mut().unwrap().climb = Some(Climb {
+                    from: offset
+                        + DVec3::new(0.0, 0.02, 0.0)
+                            .map(|v| (v * crate::FEET_GRID).round() / crate::FEET_GRID),
+                    to: offset
+                        + endpoint.map(|v| (v * crate::FEET_GRID).round() / crate::FEET_GRID),
+                    tick: 0,
+                });
+                let mut path = Vec::new();
+                for _ in 0..CLIMB_TICKS {
+                    step(&mut w, &mut p, false);
+                    assert_eq!(w.body.feet, crate::on_grid(w.body.feet));
+                    path.push(w.body.feet - offset);
+                }
+                paths.push(path);
+            }
+            assert_eq!(paths[0], paths[1]);
+        }
+    }
+
+    #[test]
+    fn real_ledge_grid_is_translation_invariant() {
+        // The two review diagnostics run first, followed by the full 200-case sweep.
+        let cases =
+            [(-0.40, 0.0), (-0.30, 0.0)]
+                .into_iter()
+                .chain((0..40).flat_map(|i| {
+                    [-0.5, -0.25, 0.0, 0.25, 0.5].map(|x| (-0.40 + f64::from(i) * 0.02, x))
+                }));
+        for (yaw, start_x) in cases {
+            let mut paths = Vec::new();
+            let mut endpoints = Vec::new();
+            for offset in [DVec3::ZERO, DVec3::new(12032.0, 0.0, -12032.0)] {
+                let mut p = Physics::with_floating_origin();
+                p.follow(offset);
+                for (center, half) in [
+                    (DVec3::new(0.0, -0.1, 0.0), DVec3::new(20.0, 0.1, 20.0)),
+                    (DVec3::new(0.0, 0.35, -1.0), DVec3::new(2.0, 0.35, 0.5)),
+                ] {
+                    p.add_box(offset + center, DQuat::IDENTITY, half);
+                }
+                let mut w = Walker::new(
+                    BODY,
+                    offset + DVec3::new(start_x, 0.0, 0.0),
+                    yaw,
+                    0.0,
+                    100.0,
+                );
+                for _ in 0..5 {
+                    step(&mut w, &mut p, false);
+                }
+                w.step(
+                    &mut p,
+                    &Stride {
+                        forward: true,
+                        jump_pressed: true,
+                        jump_held: true,
+                        ..Stride::default()
+                    },
+                    &Gaits::default(),
+                    0.1,
+                );
+                assert!(w.is_climbing(), "yaw {yaw}, start x {start_x}");
+                endpoints.push(w.airborne.as_ref().unwrap().climb.as_ref().unwrap().to - offset);
+                let mut path = Vec::new();
+                for tick in 0..60 {
+                    step(&mut w, &mut p, false);
+                    assert_eq!(
+                        w.body.feet,
+                        crate::on_grid(w.body.feet),
+                        "yaw {yaw}, start x {start_x}, tick {tick}"
+                    );
+                    path.push(w.body.feet - offset);
+                }
+                paths.push(path);
+            }
+            for (tick, (near, far)) in paths[0].iter().zip(&paths[1]).enumerate() {
+                assert_eq!(near, far, "yaw {yaw}, start x {start_x}, tick {tick}");
+            }
+            assert_eq!(endpoints[0], endpoints[1], "yaw {yaw}, start x {start_x}");
+        }
+    }
+
+    #[test]
+    fn wading_allows_jump() {
+        use crate::{Stroke, Swimmer, Swims, WaterMode};
+        use oxel_core::{Area, Pool, Water, WaterBody, glam::DVec2};
+        let (mut p, w) = setup(None);
+        let water = Water {
+            bodies: vec![WaterBody::Pool(Pool {
+                surface: 0.8,
+                area: Area::Rect {
+                    min: DVec2::splat(-20.0),
+                    max: DVec2::splat(20.0),
+                },
+            })],
+        };
+        let swims = Swims::default();
+        let mut swimmer = Swimmer::new(w, &swims);
+        swimmer.step(
+            &mut p,
+            &water,
+            &Stroke::default(),
+            &Gaits::default(),
+            &swims,
+            0.1,
+        );
+        assert_eq!(swimmer.mode, WaterMode::Wading);
+        let base = swimmer.walker.body.feet.y;
+        swimmer.step(
+            &mut p,
+            &water,
+            &Stroke {
+                stride: Stride {
+                    jump_pressed: true,
+                    jump_held: true,
+                    ..Stride::default()
+                },
+                ..Stroke::default()
+            },
+            &Gaits::default(),
+            &swims,
+            0.1,
+        );
+        assert!(swimmer.walker.body.feet.y > base);
+        assert!(swimmer.walker.body.fall > 3.0);
+        assert_eq!(swimmer.walker.movement_clip(), Some(MovementClip::Takeoff));
     }
 }
