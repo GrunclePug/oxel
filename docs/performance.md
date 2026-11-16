@@ -393,7 +393,7 @@ make -C games/demo grounding-solver-diagnosis
 ```
 
 The raw full-planner diagnostic is `grounding-full-budget`; the calibration
-is the ignored `island_grounding_policy_grid` test. Evidence is retained under
+grid was retired with the legacy grounding policy (WP-0113). Evidence is retained under
 `.orchestration/tasks/round7/grounding-final-causal-gates.log` and
 `grounding-island-policy-grid.log`. Original and restart accuracy maxima are
 0.026219 m sole error, 0.028960 m correction motion and 0.116235 m absolute
