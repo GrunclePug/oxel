@@ -17,6 +17,7 @@ serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+ron.workspace = true
 anyhow.workspace = true
 oxel-terrain = { path = "../oxel-terrain" }
 

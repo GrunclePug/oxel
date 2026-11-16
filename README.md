@@ -12,6 +12,8 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 
 ## Features
 
+* **Walker traversal**: configurable jumps carry momentum, buffer presses before landing and allow a short coyote window; holding jump against a clear low ledge climbs it, with saved movement and animation state.
+
 * **Dynamic weather**: seeded rain, snow, fog and volcanic ash change light, air and surfaces, with wind-driven precipitation and exact save continuation.
 * **Windowed play**: a window with a locked pointer, keyboard and mouse bindings, and frames interpolated between 60 Hz ticks.
 * **Recording and replay**: a play session records its input to a text script that replays it exactly, in a window or headless.
@@ -74,6 +76,7 @@ oxel-demo play --record session.input.ron
 |-----|--------|
 | `W` `A` `S` `D` or arrow keys | Run |
 | `Ctrl` (held) | Walk |
+| `Space` | Jump; hold while walking into a low ledge to climb it |
 | `Shift` | Sprint while held; a tap keeps sprinting until you stop or run out of stamina |
 | Mouse | Look |
 | `V` | Switch between first and third person |
@@ -284,6 +287,8 @@ cargo test --release -p oxel-nav -- --ignored --nocapture evidence
 
 ## Development
 
+`make -C games/demo jump` plays a fixed traversal over a one-metre gap and onto a 0.7 m ledge, checks bone motion and compares six software-rendered frames with the committed goldens in `games/demo/tests/golden/jump-climb-*.png`.
+
 ```sh
 make run      # run the demo in a debug build (pass arguments with ARGS="...")
 make test     # unit, determinism and golden-image tests (needs lavapipe)
@@ -318,7 +323,7 @@ make bodies-test # check separate source records for two bodies (needs fetched a
 make creatures # regenerate quadruped bodies from game recipes (Blender, no downloaded sources)
 make creatures-test # compare two Blender exports with the committed creature and check pinned human hashes
 make creatures-golden # update only the standing creature render golden on lavapipe
-make anims    # regenerate the demo player and creature animations with oxel anims
+make anims    # regenerate gait, jump, ledge climb and creature animations with oxel anims
 make creature-strips # render all creature animation frame strips on lavapipe
 make lint     # clippy, warnings as errors
 make fmt      # format the code

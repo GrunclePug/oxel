@@ -1,0 +1,5 @@
+InputScript(seed: 58, ticks: 110, segments: [
+    (from: 0, to: 44, hold: [Forward]),
+    (from: 8, to: 8, hold: [Jump]),
+    (from: 55, to: 90, hold: [Forward, Jump]),
+])

@@ -14,6 +14,10 @@ const REACH_RESERVE: f64 = 0.01;
 /// One tick of walking input, as a game reads it from its actions.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stride {
+    /// Jump went down this tick (tap or hold).
+    pub jump_pressed: bool,
+    /// Jump is held; also requests a ledge climb while moving into it.
+    pub jump_held: bool,
     /// Look change in radians: (yaw, pitch); positive yaw turns left, positive pitch looks up.
     pub look: [f64; 2],
     /// Switch between first and third person.
@@ -109,6 +113,15 @@ pub struct TurnState {
 /// A capsule character, camera rig, heading and gait.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Walker {
+    /// Remaining coyote ticks after losing support; zero while grounded.
+    #[serde(default, skip_serializing_if = "crate::jump::zero")]
+    pub coyote: u32,
+    /// Jump tuning; default settings are omitted from existing saves.
+    #[serde(default, skip_serializing_if = "crate::jump::Jump::is_default")]
+    pub jump: crate::jump::Jump,
+    /// Active jump, buffered input or scripted climb, including replay history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub airborne: Option<crate::jump::Airborne>,
     /// Fixed eight-tick transition, saved for identical continuation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ground_transition: Option<oxel_core::anim_state::GroundingTransition>,
@@ -211,8 +224,9 @@ impl Walker {
         physics: &mut Physics,
         previous: Option<oxel_core::anim_state::GroundPose>,
         tracks: &[oxel_core::anim_state::SoleTrack],
-        request: oxel_core::anim_state::GroundingRequest,
+        mut request: oxel_core::anim_state::GroundingRequest,
     ) -> oxel_core::anim_state::GroundingResult {
+        request.active &= self.body.grounded && !self.is_climbing();
         use oxel_core::anim_state::{
             GroundingResult, GroundingTransition, sample_reach, sample_soles,
         };
@@ -707,6 +721,9 @@ impl Walker {
         let mut rig = PlayerRig::default();
         rig.look(yaw, pitch);
         Self {
+            jump: crate::jump::Jump::default(),
+            coyote: 0,
+            airborne: None,
             ground_transition: None,
             ground_mode: None,
             ground_clip: None,
@@ -790,11 +807,15 @@ impl Walker {
         gaits: &Gaits,
         turn: f64,
     ) -> CameraState {
+        if self.is_climbing() {
+            self.move_walker(physics, stride, DVec3::ZERO);
+            return self.finish(physics, DVec3::ZERO, 0.0);
+        }
         let wish = self.turn_look(stride);
         let speed = self.pace(stride, wish != DVec3::ZERO, gaits);
         let movement = wish.normalize_or_zero() * speed * TICK_DT;
         self.record_grounding_movement(movement);
-        self.body.step(physics, movement);
+        self.move_walker(physics, stride, movement);
         self.finish(physics, wish, turn)
     }
 
@@ -1424,6 +1445,7 @@ mod tests {
                 sprint_pressed: n == 30 || n == 200,
                 sprint_held: (200..260).contains(&n),
                 walk_held: (330..360).contains(&n),
+                ..Stride::default()
             };
             w.step(&mut p, &stride, &Gaits::default(), 0.1);
             if n % 50 == 49 {

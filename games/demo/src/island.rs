@@ -348,6 +348,8 @@ impl Island {
                 sprint_pressed: input.pressed(Act::Sprint),
                 sprint_held: input.held(Act::Sprint),
                 walk_held: input.held(Act::Walk),
+                jump_pressed: input.pressed(Act::Jump),
+                jump_held: input.held(Act::Jump),
             },
             ascend: false,
             descend: false,
@@ -394,7 +396,7 @@ impl Island {
                 .walker
                 .record_grounding_movement(wish.normalize_or_zero() * speed * TICK_DT * scale);
         }
-        let anim = gait_anim(her.swimmer.walker.gait);
+        let anim = crate::walker_anim(&her.swimmer.walker);
         if anim != her.anim.current.anim {
             her.anim
                 .play(Clip::new(anim, Tick(sim.tick.0 + 1)), ANIM_FADE);

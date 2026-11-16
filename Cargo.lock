@@ -1674,6 +1674,7 @@ dependencies = [
  "oxel-core",
  "oxel-terrain",
  "rapier3d-f64",
+ "ron",
  "serde",
  "thiserror 2.0.21",
 ]

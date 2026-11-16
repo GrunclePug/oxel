@@ -186,6 +186,11 @@ impl Swimmer {
         swims: &Swims,
         turn: f64,
     ) -> CameraState {
+        if self.walker.is_climbing() {
+            self.walker
+                .move_walker(physics, &stroke.stride, DVec3::ZERO);
+            return self.walker.finish(physics, DVec3::ZERO, 0.0);
+        }
         let stride = &stroke.stride;
         let wish = self.walker.turn_look(stride);
         // Ascend and descend move only a diver: at the surface ascend does
@@ -206,12 +211,12 @@ impl Swimmer {
         let walk = wish.normalize_or_zero() * pace * TICK_DT;
         let blocked = match self.mode {
             WaterMode::Walking => {
-                self.walker.body.step(physics, walk);
+                self.walker.move_walker(physics, stride, walk);
                 false
             }
             WaterMode::Wading => {
                 let walk = walk * swims.wade_scale;
-                self.walker.body.step(physics, walk);
+                self.walker.move_walker(physics, stride, walk);
                 stalled(walk, self.walker.body.feet - before)
             }
             WaterMode::Swimming | WaterMode::Diving => self.swim(physics, water, stroke, swims),
@@ -352,6 +357,8 @@ impl Swimmer {
         let was_floating = matches!(self.mode, WaterMode::Swimming | WaterMode::Diving);
         let floating = matches!(next, WaterMode::Swimming | WaterMode::Diving);
         if floating && !was_floating {
+            self.walker.airborne = None;
+            self.walker.coyote = 0;
             let went = (body.feet - before) / TICK_DT;
             self.velocity = DVec3::new(went.x, body.fall, went.z);
         } else if was_floating && !floating {
@@ -442,6 +449,69 @@ mod tests {
                 },
             })],
         }
+    }
+
+    #[test]
+    fn jumping_is_ignored_while_swimming_and_diving() {
+        let water = lake(5.0, -20.0, 20.0);
+        for mode in [WaterMode::Swimming, WaterMode::Diving] {
+            let mut a = Swimmer::new(
+                Walker::new(BODY, DVec3::Y * 2.0, 0.0, 0.0, 100.0),
+                &Swims::default(),
+            );
+            a.mode = mode;
+            let mut b = a;
+            let mut p = Physics::new();
+            for _ in 0..20 {
+                a.step(
+                    &mut p,
+                    &water,
+                    &Stroke {
+                        stride: Stride {
+                            jump_pressed: true,
+                            jump_held: true,
+                            ..Stride::default()
+                        },
+                        ..Stroke::default()
+                    },
+                    &Gaits::default(),
+                    &Swims::default(),
+                    0.1,
+                );
+                b.step(
+                    &mut p,
+                    &water,
+                    &Stroke::default(),
+                    &Gaits::default(),
+                    &Swims::default(),
+                    0.1,
+                );
+                assert_eq!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn entering_water_clears_the_edge_jump_window() {
+        let water = lake(5.0, -20.0, 20.0);
+        let mut swimmer = Swimmer::new(
+            Walker::new(BODY, DVec3::Y * 2.0, 0.0, 0.0, 100.0),
+            &Swims::default(),
+        );
+        swimmer.walker.coyote = crate::jump::COYOTE_TICKS;
+        swimmer.step(
+            &mut Physics::new(),
+            &water,
+            &Stroke::default(),
+            &Gaits::default(),
+            &Swims::default(),
+            0.1,
+        );
+        assert!(matches!(
+            swimmer.mode,
+            WaterMode::Swimming | WaterMode::Diving
+        ));
+        assert_eq!(swimmer.walker.coyote, 0);
     }
 
     /// Land at y = 0 for z in 0..10, a beach sloping down to y = -3 at

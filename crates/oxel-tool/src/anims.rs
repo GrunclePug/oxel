@@ -275,6 +275,64 @@ pub fn cycles(
             .with_context(|| format!("{file} at {} m/s", ms(v)))?;
         out.push((file.to_string(), text));
     }
+    for (file, length, bend, reach) in [
+        ("z_jump_takeoff", 8, -12.0, 12.0),
+        ("z_jump_rising", 12, -24.0, 20.0),
+        ("z_jump_falling", 12, -10.0, 30.0),
+        ("z_jump_landing", 8, -18.0, 10.0),
+        ("z_ledge_climb", 36, -45.0, 60.0),
+    ] {
+        let mut tracks = Tracks::new();
+        for t in 0..=length {
+            let phase = f64::from(t) / f64::from(length);
+            let weight = if file == "z_ledge_climb" || file == "z_jump_landing" {
+                libm::sin(std::f64::consts::PI * phase)
+            } else {
+                1.0
+            };
+            for side in ["l", "r"] {
+                put(
+                    &mut tracks,
+                    &format!("thigh_{side}"),
+                    false,
+                    t,
+                    [0.0, bend * weight, 0.0],
+                );
+                put(
+                    &mut tracks,
+                    &format!("calf_{side}"),
+                    false,
+                    t,
+                    [0.0, -bend * weight, 0.0],
+                );
+                let sign = if side == "r" { 1.0 } else { -1.0 };
+                put(
+                    &mut tracks,
+                    &format!("upperarm_{side}"),
+                    false,
+                    t,
+                    [0.0, reach * weight, sign * 25.0],
+                );
+                put(
+                    &mut tracks,
+                    &format!("lowerarm_{side}"),
+                    false,
+                    t,
+                    elbow(&rest, side == "r", -25.0 * weight),
+                );
+            }
+        }
+        out.push((
+            file.to_string(),
+            write(
+                name,
+                &["Jump and ledge movement, written by oxel anims.".to_string()],
+                length,
+                &tracks,
+            )
+            .replacen("looped: true", "looped: false", 1),
+        ));
+    }
     Ok(out)
 }
 

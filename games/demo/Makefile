@@ -3,6 +3,13 @@
 # (for example a CPU cap on parallel checks) would halve the measured frame rate.
 TIMED = env -u LP_NUM_THREADS
 
+.PHONY: jump jump-goldens
+jump:
+	cargo test -p oxel-demo --test jump -- --nocapture
+
+jump-goldens:
+	OXEL_BLESS=1 cargo test -p oxel-demo --test jump -- --nocapture
+
 .PHONY: foliage foliage-goldens foliage-report foliage-report-full foliage-tour foliage-baseline foliage-gallery foliage-budget-test grounding-profile grounding-single-budget grounding-budget grounding-full-budget grounding-island-budget grounding-cancellation-budget grounding-playback grounding-solver-diagnosis
 
 grounding-profile:

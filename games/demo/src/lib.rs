@@ -65,6 +65,7 @@ pub mod client {
         (Input::Key(KeyCode::KeyD), Act::Right),
         (Input::Key(KeyCode::ArrowRight), Act::Right),
         (Input::Key(KeyCode::KeyV), Act::Camera),
+        (Input::Key(KeyCode::Space), Act::Jump),
         (Input::Key(KeyCode::KeyT), Act::Travel),
         (Input::Key(KeyCode::KeyH), Act::Hasten),
         (Input::Key(KeyCode::KeyE), Act::Use),
@@ -253,9 +254,24 @@ pub fn gait_anim(gait: Gait) -> AnimId {
     }
 }
 
+/// The movement clip, or the current gait when grounded.
+pub fn walker_anim(walker: &Walker) -> AnimId {
+    use oxel_physics::jump::MovementClip;
+    match walker.movement_clip() {
+        Some(MovementClip::Takeoff) => assets::anim::Z_JUMP_TAKEOFF,
+        Some(MovementClip::Rising) => assets::anim::Z_JUMP_RISING,
+        Some(MovementClip::Falling) => assets::anim::Z_JUMP_FALLING,
+        Some(MovementClip::Landing) => assets::anim::Z_JUMP_LANDING,
+        Some(MovementClip::Climb) => assets::anim::Z_LEDGE_CLIMB,
+        None => gait_anim(walker.gait),
+    }
+}
+
 /// Player input actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Act {
+    /// Jump, or hold while moving into a low ledge to climb it.
+    Jump,
     /// Open the sample dialogue; while it is open, pick the third available
     /// response, or close it when there is none.
     Talk,
@@ -330,10 +346,12 @@ impl Action for Act {
         Act::Bow,
         Act::Hostiles,
         Act::Turn,
+        Act::Jump,
     ];
 
     fn index(self) -> u32 {
         match self {
+            Act::Jump => 23,
             Act::Talk => 17,
             Act::ChooseFirst => 18,
             Act::ChooseSecond => 19,
@@ -1410,6 +1428,8 @@ impl Demo {
             sprint_pressed: input.pressed(Act::Sprint),
             sprint_held: input.held(Act::Sprint),
             walk_held: input.held(Act::Walk),
+            jump_pressed: input.pressed(Act::Jump),
+            jump_held: input.held(Act::Jump),
         };
         if input.pressed(Act::Turn) {
             player
@@ -1423,7 +1443,7 @@ impl Demo {
             TURN_SPEED * TICK_DT,
         );
         player.eye = self.camera.pos;
-        let anim = gait_anim(player.walker.gait);
+        let anim = walker_anim(&player.walker);
         if anim != player.anim.current.anim {
             // The new clip starts with the snapshot this tick produces.
             let start = Tick(sim.tick.0 + 1);
