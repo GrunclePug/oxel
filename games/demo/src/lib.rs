@@ -25,6 +25,7 @@ pub mod island;
 pub mod npc;
 pub mod outfit;
 mod ranged;
+pub mod stairs;
 pub mod village;
 #[cfg(feature = "client")]
 pub mod walk;
@@ -115,6 +116,11 @@ pub mod client {
             .terrain(island_terrain)
             // The island doesn't save its game state, so nothing autosaves.
             .autosave_minutes(0)
+    }
+
+    /// Cutaway hall walk with fixed stair contacts and a following camera.
+    pub fn stairs() -> Client<Act> {
+        base().autosave_minutes(0)
     }
 
     /// The island's terrain hook: the world the simulation streams from,

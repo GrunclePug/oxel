@@ -1,7 +1,7 @@
 //! Measures the posed MPFB feet against actual physics surfaces.
 use oxel_anim::{Rig, apply_ground, compose, sample_state};
 use oxel_core::glam::{DQuat, DVec3};
-use oxel_core::{AnimState, Clip, Tick};
+use oxel_core::{AnimState, Clip, Tick, libm};
 use oxel_demo::assets;
 use oxel_physics::{Gaits, HitFilter, Physics, Stride, Walker};
 
@@ -61,14 +61,6 @@ fn slope_pause_restart_and_saved_contacts_do_not_pop() {
     for height in [1.4, 1.8, 2.1] {
         let (_, correction, _) = measure_script(false, height / 1.8, true);
         println!("conventional restart correction maximum {correction} m/tick");
-    }
-}
-
-#[test]
-#[ignore = "WP-0082: stair grounding is outside the slope and turning acceptance"]
-fn walking_up_the_hall_stairs() {
-    for height in [1.8, 2.1, 1.4] {
-        let _ = measure(true, height / 1.8);
     }
 }
 
@@ -460,14 +452,16 @@ fn quiet_grounding_preflight() -> bool {
 }
 
 #[test]
-#[ignore = "WP-0082: retain the original stair correction-motion regression"]
 fn stair_correction_does_not_pop() {
+    let mut passed = true;
     for height in [1.4, 1.8, 2.1] {
-        let worst = measure(true, height / 1.8).1;
-        println!(
-            "conventional slope correction maximum {worst} m/tick; transitions blend over eight ticks"
-        );
+        let report = measure_report(true, height / 1.8, false);
+        passed &= report.error <= 0.03 && report.motion <= 0.15 && report.correction <= 0.03;
     }
+    assert!(
+        passed,
+        "stairs must meet 30 mm contact/correction and 150 mm absolute motion at every size"
+    );
 }
 
 #[test]
@@ -879,6 +873,22 @@ fn measure(stairs: bool, scale: f64) -> (Vec<GroundFrame>, f64) {
 /// Captures, the overall correction maximum, and the maxima within the
 /// walk-start (ticks 60-75) and restart (ticks 150-165) windows.
 fn measure_script(stairs: bool, scale: f64, pause: bool) -> (Vec<GroundFrame>, f64, [f64; 2]) {
+    let report = measure_report(stairs, scale, pause);
+    assert!(report.error <= 0.03, "sole error {}", report.error);
+    assert!(report.motion <= 0.15, "bone displacement {}", report.motion);
+    (report.captures, report.correction, report.windows)
+}
+
+struct GroundReport {
+    captures: Vec<GroundFrame>,
+    error: f64,
+    motion: f64,
+    correction: f64,
+    /// Correction maxima within the walk-start and restart windows.
+    windows: [f64; 2],
+}
+
+fn measure_report(stairs: bool, scale: f64, pause: bool) -> GroundReport {
     let set = assets::asset_set();
     let skeleton = &set.skeletons[assets::skeleton::WOMAN.0 as usize];
     let rig = Rig::new(assets::skeleton::WOMAN, skeleton);
@@ -916,6 +926,7 @@ fn measure_script(stairs: bool, scale: f64, pause: bool) -> (Vec<GroundFrame>, f
         );
     }
     let mut ground = None;
+    let mut stair_history = oxel_core::anim_state::StairHistory::default();
     let mut previous: Option<Vec<DVec3>> = None;
     let mut worst_error: f64 = 0.0;
     let mut worst_motion: f64 = 0.0;
@@ -974,14 +985,47 @@ fn measure_script(stairs: bool, scale: f64, pause: bool) -> (Vec<GroundFrame>, f
         }
         let old_ground = ground;
         let old_walker = walker;
-        ground = walker.probe_animation_ground(
-            &mut physics,
-            ground,
-            oxel_demo::sole_markers::SOLES,
-            &state,
-            Tick(u64::from(tick)),
-            scale,
-        );
+        ground = if stairs {
+            let yaw = walker.rig.yaw();
+            let movement = if walking {
+                DVec3::new(-libm::sin(yaw), 0.0, -libm::cos(yaw)).normalize_or_zero()
+                    * gaits.walk
+                    * oxel_core::TICK_DT
+            } else {
+                DVec3::ZERO
+            };
+            let (prepared, result) = walker.prepare_stair_ground(
+                &mut physics,
+                &mut stair_history,
+                &oxel_demo::sole_markers::STAIRS,
+                oxel_core::anim_state::GroundingRequest {
+                    state,
+                    tick: Tick(u64::from(tick)),
+                    scale,
+                    planned: true,
+                    active: true,
+                    work_limit: u32::MAX,
+                },
+                movement,
+                0,
+            );
+            state = prepared;
+            assert!(
+                result.feasible,
+                "runtime stair current solve failed at {tick}, forecast {}: {}",
+                result.forecast_feasible, stair_history.residual
+            );
+            result.pose
+        } else {
+            walker.probe_animation_ground(
+                &mut physics,
+                ground,
+                oxel_demo::sole_markers::SOLES,
+                &state,
+                Tick(u64::from(tick)),
+                scale,
+            )
+        };
         if pause && [80, 125, 155, 180].contains(&tick) {
             let mut save = oxel_core::save::GameState::default();
             save.put("contacts", &old_ground).unwrap();
@@ -1071,13 +1115,17 @@ fn measure_script(stairs: bool, scale: f64, pause: bool) -> (Vec<GroundFrame>, f
             walker.body.feet
         );
     }
-    assert!(worst_error <= 0.03, "sole error {worst_error}");
-    assert!(worst_motion <= 0.15, "bone displacement {worst_motion}");
     println!(
         "scale {scale:.6}: walk-start correction maximum {:.6} m/tick; restart {:.6} m/tick",
         windows[0], windows[1]
     );
-    (captures, worst_correction, windows)
+    GroundReport {
+        captures,
+        error: worst_error,
+        motion: worst_motion,
+        correction: worst_correction,
+        windows,
+    }
 }
 
 #[cfg(feature = "client")]

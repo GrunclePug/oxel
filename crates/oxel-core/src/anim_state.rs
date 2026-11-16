@@ -51,6 +51,13 @@ pub struct GroundPose {
 /// These contain no sampled pose or bone transforms.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GroundShape {
+    /// Fore/aft pelvis displacement in body metres for stair contacts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pelvis_z: Option<f64>,
+    /// Use the baked forward leg plane even for zero angular correction.
+    /// Stair motion certificates include this plane's neutral residual.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub canonical: bool,
     /// Per-leg changes to reach pitch, lateral angle and signed flex, in radians.
     pub angles: [[f64; 3]; 2],
     /// Per-leg sole displacement (xyz), thigh pitch change and lateral change.
@@ -110,6 +117,144 @@ pub struct GroundingResult {
     pub feasible: bool,
     /// Deferred planner forecast status; false for conventional probes.
     pub forecast_feasible: bool,
+}
+
+/// Exact integer-tick geometry for one idle/walk stair gait and its fades.
+/// Build this with `oxel_anim::bake_stair_geometry`; playback only indexes it.
+#[derive(Clone, Copy, Debug)]
+pub struct StairTracks {
+    /// Stationary clip, whose leg geometry must be constant.
+    pub idle: AnimId,
+    /// Looping walking clip with unit playback speed.
+    pub walk: AnimId,
+    /// Fixed transition duration in ticks.
+    pub fade: u32,
+    /// Unchanging idle reach geometry.
+    pub rest: [LegReach; 2],
+    /// Walking geometry, excluding the repeated endpoint.
+    pub frames: &'static [[LegReach; 2]],
+    /// Idle-to-walk geometry indexed by walk phase, then fade elapsed.
+    pub start: &'static [[LegReach; 2]],
+    /// Walk-to-idle geometry indexed by walk phase, then fade elapsed.
+    pub stop: &'static [[LegReach; 2]],
+    /// Existing sole-weight tracks, indexed by animation ID.
+    pub soles: &'static [SoleTrack],
+    /// Correction differential field baked alongside these tracks.
+    pub motion: &'static GroundMotionMetric,
+}
+
+impl StairTracks {
+    /// Looks up exact composed geometry. Unsupported clocks return `None`.
+    pub fn sample(&self, state: &AnimState, tick: Tick) -> Option<[LegReach; 2]> {
+        let phase = |clip: Clip| {
+            (clip.speed == 1.0 && !self.frames.is_empty())
+                .then(|| usize::try_from(tick.0.saturating_sub(clip.start.0)).ok())
+                .flatten()
+                .map(|n| n % self.frames.len())
+        };
+        if state.current.anim != self.idle && state.current.anim != self.walk {
+            return None;
+        }
+        if let Some(previous) = state.previous
+            && tick.0.saturating_sub(state.fade_start.0) < u64::from(state.fade)
+        {
+            if state.fade != self.fade || previous.speed != 1.0 || state.current.speed != 1.0 {
+                return None;
+            }
+            let elapsed = usize::try_from(tick.0.saturating_sub(state.fade_start.0)).ok()?;
+            let width = usize::try_from(self.fade).ok()?.checked_add(1)?;
+            if state.current.anim == self.walk && previous.anim == self.idle {
+                self.start
+                    .get(
+                        phase(state.current)?
+                            .checked_mul(width)?
+                            .checked_add(elapsed)?,
+                    )
+                    .copied()
+            } else if state.current.anim == self.idle && previous.anim == self.walk {
+                self.stop
+                    .get(phase(previous)?.checked_mul(width)?.checked_add(elapsed)?)
+                    .copied()
+            } else {
+                None
+            }
+        } else if state.current.anim == self.walk {
+            self.frames.get(phase(state.current)?).copied()
+        } else if state.current.speed == 1.0 {
+            Some(self.rest)
+        } else {
+            None
+        }
+    }
+}
+
+/// A probed support patch in world coordinates, retained for one stance.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StairSupport {
+    /// Height at the world origin.
+    pub height: f64,
+    /// Plane derivatives along world X and Z.
+    pub gradient: [f64; 2],
+    /// Conservative world X/Z bounds of the probed patch.
+    pub axes: [[f64; 2]; 2],
+}
+
+/// Capsule forecast state; contains no animation pose or bone data.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StairBody {
+    /// Feet position in world metres.
+    pub feet: [f64; 3],
+    /// Vertical velocity in metres per second.
+    pub fall: f64,
+    /// Whether the controller has support.
+    pub grounded: bool,
+}
+
+/// Saved causal stair preparation. Snapshots carry only the current contacts.
+/// A game saves this alongside its walker and increments its collision epoch
+/// whenever geometry changes, invalidating the speculative controller suffix.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StairHistory {
+    /// Unoccupied support choices keyed by foot and absolute landing tick.
+    pub supports: std::collections::BTreeMap<(usize, u64), StairSupport>,
+    /// Fixed support of each currently planted foot.
+    pub occupied: [Option<StairSupport>; 2],
+    /// Occupied stances using the measured interior instead of an extra inset
+    /// after an interrupted input invalidated their preparation. Cleared at lift.
+    #[serde(default)]
+    pub recovery: [bool; 2],
+    /// Tick of the last correction actually returned as feasible. Speculative
+    /// controls and rejected candidates never advance this publication clock.
+    #[serde(default)]
+    pub applied_tick: Option<Tick>,
+    /// Clip identity and clock of the previous preparation.
+    pub clip: Option<Clip>,
+    /// Warm controls: lowering, pelvis Z, and three angles per leg.
+    pub controls: Vec<[f64; 8]>,
+    /// Previously applied root and sole displacements in body axes.
+    pub response: Option<[[f64; 3]; 3]>,
+    /// Previously applied differential states, including neutral-plane bias.
+    pub motion: Option<[GroundMotion; 2]>,
+    /// Tick of the cached controller suffix.
+    pub tick: Option<Tick>,
+    /// Collision-geometry revision of the cached suffix.
+    pub epoch: u64,
+    /// Requested travel used by the cached suffix.
+    pub movement: [f64; 3],
+    /// Capsule radius and height used by the cached suffix.
+    pub capsule: [f64; 2],
+    /// Exact continued-current-input controller states.
+    pub bodies: Vec<StairBody>,
+    /// Last requested walking travel, used to prepare a possible return during
+    /// an interrupted idle fade without reading later input.
+    #[serde(default)]
+    pub walk_movement: [f64; 3],
+    /// Last complete-forecast violation in world metres.
+    pub residual: f64,
+    /// Combined alternate-input preparation violation, kept separate from the
+    /// physical forecast under the current input.
+    #[serde(default)]
+    pub viability_residual: f64,
 }
 
 /// Saved start and elapsed ticks of a conventional grounding transition.
@@ -243,6 +388,31 @@ impl GroundMotionMetric {
         }
         let distance = crate::libm::sqrt(squared.max(0.0)) + (new.upper - old.upper).abs();
         (squared.is_finite() && distance.is_finite()).then_some(distance)
+    }
+
+    /// Vector factor of the differential metric, preserving its norm ball
+    /// when linearizing contact constraints. This is not a posed joint.
+    /// Returns `None` outside the baked domain or for non-finite data.
+    pub fn factor(&self, old: GroundMotion, new: GroundMotion) -> Option<crate::glam::DVec3> {
+        use crate::glam::DVec3;
+        if self.basis.len() != Self::PITCH_COUNT * Self::LATERAL_COUNT {
+            return None;
+        }
+        let delta: [f64; 3] = std::array::from_fn(|i| new.angles[i] - old.angles[i]);
+        let middle: [f64; 3] = std::array::from_fn(|i| (new.angles[i] + old.angles[i]) * 0.5);
+        let offset = 0.5 / crate::libm::sqrt(3.0);
+        let first = self.jacobian(std::array::from_fn(|i| middle[i] - delta[i] * offset))?;
+        let second = self.jacobian(std::array::from_fn(|i| middle[i] + delta[i] * offset))?;
+        let mut value = DVec3::from_array(new.root)
+            - DVec3::from_array(old.root)
+            - new.upper
+                * (DVec3::from_array(new.authored_axis) - DVec3::from_array(old.authored_axis))
+            + new.upper
+                * (DVec3::from_array(new.inactive_bias) - DVec3::from_array(old.inactive_bias));
+        for i in 0..3 {
+            value += new.upper * (first[i] + second[i]) * 0.5 * delta[i];
+        }
+        value.is_finite().then_some(value)
     }
 }
 

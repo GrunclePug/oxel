@@ -38,6 +38,20 @@ foliage:
 
 .PHONY: ranged-goldens
 .PHONY: water-goldens
+.PHONY: stairs-goldens
+stairs-goldens:
+	OXEL_BLESS=1 cargo test --release -p oxel-demo --test stairs stair_script_goldens_and_saved_preparations -- --nocapture
+
+.PHONY: stairs-full
+stairs-full:
+	cargo test --release --locked -p oxel-demo --test stairs full_ -- --ignored --nocapture
+
+.PHONY: stairs-captures
+stairs-captures:
+	cargo build --release -p oxel-demo --locked
+	../../target/release/oxel-demo headless --stairs 21 --adapter software --script tests/scripts/stairs-21-blip.input.ron --shots 162,180,215,240 --dumps 162,180,215,240,599 --out ../../target/stairs-21-blip
+	../../target/release/oxel-demo headless --stairs 21 --adapter software --script tests/scripts/stairs-21-restart.input.ron --shots 227,245,266 --dumps 227,245,266,599 --out ../../target/stairs-21-restart
+
 water-goldens:
 	OXEL_BLESS=1 cargo test -p oxel-demo --test terrain exact_water_shots_match_goldens -- --nocapture
 	OXEL_BLESS=1 cargo test -p oxel-demo --test island -- --nocapture
