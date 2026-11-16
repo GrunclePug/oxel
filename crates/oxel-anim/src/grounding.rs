@@ -130,7 +130,11 @@ pub fn apply_ground(
     let pelvis = index("pelvis")?;
     let original = compose(rig, pose)?;
     let lowering = ground.lowering;
-    let displacement = -DVec3::Y * lowering.clamp(0.0, GroundPose::MAX_LOWERING);
+    let displacement = DVec3::new(
+        0.0,
+        -lowering.clamp(0.0, GroundPose::MAX_LOWERING),
+        ground.shape.and_then(|s| s.pelvis_z).unwrap_or(0.0),
+    );
     // Imported root transforms can include scale as well as rotation.
     let displacement = rig.bones[pelvis]
         .parent
@@ -165,7 +169,9 @@ pub fn apply_ground(
             tilt
         };
         let adjustment = ground.shape.map(|shape| shape.angles[i]);
-        if adjustment.is_some_and(|a| a.iter().all(|v| v.abs() < 1e-14)) && tilt == DQuat::IDENTITY
+        if !ground.shape.is_some_and(|s| s.canonical)
+            && adjustment.is_some_and(|a| a.iter().all(|v| v.abs() < 1e-14))
+            && tilt == DQuat::IDENTITY
         {
             continue;
         }

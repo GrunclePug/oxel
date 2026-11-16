@@ -192,8 +192,9 @@ pub fn rest(skeleton: &SkeletonData) -> anyhow::Result<Rest> {
     })
 }
 
-/// The four cycles on `skeleton` (named `name`) at the walk, run and sprint
-/// `speeds` (m/s): (file name, RON text) for idle, walk, run and sprint.
+/// The clips on `skeleton` (named `name`) at the walk, run and sprint
+/// `speeds` (m/s): (file name, RON text) for idle, walk, run and sprint, then
+/// the jump takeoff, rising, falling and landing clips and the ledge climb.
 ///
 /// # Errors
 ///

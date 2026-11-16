@@ -1,0 +1,1132 @@
+{
+  "command": "cargo test --release -p oxel-demo --test stairs short_stair_releases -- --nocapture",
+  "bounds_metres": {
+    "sole": 0.03,
+    "absolute": 0.15,
+    "correction": 0.03
+  },
+  "results": [
+    {
+      "height_dm": 14,
+      "release_frame": 149,
+      "restart_frame": 150,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029486401882279134,
+        "tick": 514,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.09455344111779049,
+        "tick": 483,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029493872871703727,
+        "tick": 367,
+        "bone": "neck_01"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 149,
+      "restart_frame": 152,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029495049004120144,
+        "tick": 515,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.09453601705976215,
+        "tick": 267,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.02947539008406858,
+        "tick": 242,
+        "bone": "ball_r"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 149,
+      "restart_frame": 154,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02947992770896568,
+        "tick": 337,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.09513782959414889,
+        "tick": 435,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029491780244779848,
+        "tick": 521,
+        "bone": "ball_l"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 149,
+      "restart_frame": 158,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029484795781809403,
+        "tick": 645,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.09577773882654622,
+        "tick": 342,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029484715092611632,
+        "tick": 470,
+        "bone": "ball_l"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 161,
+      "restart_frame": 162,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949438074968591,
+        "tick": 362,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.09350654046686568,
+        "tick": 366,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029450294258954558,
+        "tick": 269,
+        "bone": "neck_01"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 161,
+      "restart_frame": 164,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949940663677575,
+        "tick": 381,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.09456293971789759,
+        "tick": 267,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029477665735443227,
+        "tick": 341,
+        "bone": "thumb_01_r"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 161,
+      "restart_frame": 166,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029496097177106773,
+        "tick": 433,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.09642971255979645,
+        "tick": 435,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029470505944915428,
+        "tick": 681,
+        "bone": "foot_r"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 161,
+      "restart_frame": 170,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029499337198010123,
+        "tick": 269,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.09510440515932467,
+        "tick": 306,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.02949880010289962,
+        "tick": 534,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 199,
+      "restart_frame": 200,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029483958910718977,
+        "tick": 452,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.0938629022871298,
+        "tick": 483,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029501413234260507,
+        "tick": 674,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 199,
+      "restart_frame": 202,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029497809100951455,
+        "tick": 543,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.09403692857796064,
+        "tick": 315,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029493751539178832,
+        "tick": 576,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 199,
+      "restart_frame": 204,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949793470451678,
+        "tick": 383,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.09785654985115726,
+        "tick": 435,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029497346588844533,
+        "tick": 293,
+        "bone": "head"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 199,
+      "restart_frame": 208,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029492355884924493,
+        "tick": 668,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.09398519130801472,
+        "tick": 320,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029462510021617264,
+        "tick": 394,
+        "bone": "index_02_r"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 211,
+      "restart_frame": 212,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029455066619419545,
+        "tick": 455,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.09710046282244841,
+        "tick": 213,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.0294982997898812,
+        "tick": 253,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 211,
+      "restart_frame": 214,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949608246766866,
+        "tick": 543,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.09287736847508846,
+        "tick": 315,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029494436701999315,
+        "tick": 576,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 211,
+      "restart_frame": 216,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.0294987046875983,
+        "tick": 433,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.09718901297764557,
+        "tick": 435,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029460267328707226,
+        "tick": 681,
+        "bone": "foot_r"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 211,
+      "restart_frame": 220,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949867737063272,
+        "tick": 656,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.08996632695327547,
+        "tick": 380,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029502654718521426,
+        "tick": 371,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 14,
+      "release_frame": 211,
+      "restart_frame": 220,
+      "walk_pulse_frame": 215,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02948425165013524,
+        "tick": 568,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.08947175930100466,
+        "tick": 315,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029503902176206992,
+        "tick": 306,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 149,
+      "restart_frame": 150,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029499221038803536,
+        "tick": 244,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.11217836197292455,
+        "tick": 219,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029495262896396823,
+        "tick": 354,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 149,
+      "restart_frame": 152,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949980828237453,
+        "tick": 360,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.11580942951467349,
+        "tick": 291,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029499890655024043,
+        "tick": 364,
+        "bone": "foot_l"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 149,
+      "restart_frame": 154,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.0294794935053051,
+        "tick": 328,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.11261275516174094,
+        "tick": 243,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.02948508955699348,
+        "tick": 375,
+        "bone": "calf_l"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 149,
+      "restart_frame": 158,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949647293129609,
+        "tick": 499,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.11294865982407393,
+        "tick": 390,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029499514528229888,
+        "tick": 355,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 161,
+      "restart_frame": 162,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029499995288107872,
+        "tick": 220,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.1096233021985716,
+        "tick": 387,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029496734473437473,
+        "tick": 207,
+        "bone": "ball_l"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 161,
+      "restart_frame": 164,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949883715779822,
+        "tick": 370,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.11348015551421668,
+        "tick": 387,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029499531416761093,
+        "tick": 362,
+        "bone": "head"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 161,
+      "restart_frame": 166,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949690502180835,
+        "tick": 240,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.11322072593114937,
+        "tick": 243,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.0294983417198667,
+        "tick": 354,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 161,
+      "restart_frame": 170,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029497897477431367,
+        "tick": 487,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.11235778156576443,
+        "tick": 258,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029499883019331,
+        "tick": 320,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 199,
+      "restart_frame": 200,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029499200813597103,
+        "tick": 196,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.11130115505458708,
+        "tick": 387,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.02949740801216544,
+        "tick": 228,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 199,
+      "restart_frame": 202,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949997521933234,
+        "tick": 360,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.11296008609312189,
+        "tick": 387,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029499456574615224,
+        "tick": 364,
+        "bone": "foot_l"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 199,
+      "restart_frame": 204,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029499200813597103,
+        "tick": 196,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.11340224583736308,
+        "tick": 315,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029483763497133223,
+        "tick": 206,
+        "bone": "ball_l"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 199,
+      "restart_frame": 208,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029499200813597103,
+        "tick": 196,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.11687988085458922,
+        "tick": 344,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029498831403301194,
+        "tick": 359,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 211,
+      "restart_frame": 212,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029499200813597103,
+        "tick": 196,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.11485002764578436,
+        "tick": 213,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.02948576032459498,
+        "tick": 407,
+        "bone": "calf_l"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 211,
+      "restart_frame": 214,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949995562036145,
+        "tick": 359,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.11306059073455951,
+        "tick": 387,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029499224612995086,
+        "tick": 372,
+        "bone": "calf_l"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 211,
+      "restart_frame": 216,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029499200813597103,
+        "tick": 196,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.11221137744320558,
+        "tick": 315,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.02948864650282515,
+        "tick": 354,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 211,
+      "restart_frame": 220,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029499792740706132,
+        "tick": 365,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.11285994434692602,
+        "tick": 353,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.02950214863455917,
+        "tick": 355,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 18,
+      "release_frame": 211,
+      "restart_frame": 220,
+      "walk_pulse_frame": 215,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029499200813597103,
+        "tick": 196,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.11273136991941637,
+        "tick": 339,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029494934159785942,
+        "tick": 227,
+        "bone": "ball_l"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 149,
+      "restart_frame": 150,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029494420934883938,
+        "tick": 165,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.13484437137479593,
+        "tick": 152,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.02949419497493857,
+        "tick": 301,
+        "bone": "calf_l"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 149,
+      "restart_frame": 152,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02947442886682028,
+        "tick": 426,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.12629494718353101,
+        "tick": 411,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029500609785465516,
+        "tick": 299,
+        "bone": "calf_l"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 149,
+      "restart_frame": 154,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029494670763650886,
+        "tick": 172,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.12702649076726483,
+        "tick": 267,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029499336272782912,
+        "tick": 207,
+        "bone": "ball_l"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 149,
+      "restart_frame": 158,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029482377450000152,
+        "tick": 263,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.12766670747560677,
+        "tick": 193,
+        "bone": "calf_r"
+      },
+      "correction": {
+        "metres": 0.02948623172928089,
+        "tick": 245,
+        "bone": "ball_r"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 161,
+      "restart_frame": 162,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029478052737481386,
+        "tick": 419,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.1297554092620708,
+        "tick": 315,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029493089761728188,
+        "tick": 340,
+        "bone": "ball_r"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 161,
+      "restart_frame": 164,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029458401049863636,
+        "tick": 244,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.12674010381268327,
+        "tick": 165,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029481026325740407,
+        "tick": 358,
+        "bone": "calf_l"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 161,
+      "restart_frame": 166,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029364180963173947,
+        "tick": 319,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.12747048942378894,
+        "tick": 267,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029482117558286315,
+        "tick": 200,
+        "bone": "spine_02"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 161,
+      "restart_frame": 170,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949946387055033,
+        "tick": 176,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.12647199949925125,
+        "tick": 280,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029507732550942984,
+        "tick": 247,
+        "bone": "calf_l"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 199,
+      "restart_frame": 200,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949837812015499,
+        "tick": 450,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.12487590048551023,
+        "tick": 291,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.0295056308517288,
+        "tick": 245,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 199,
+      "restart_frame": 202,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029489052133935045,
+        "tick": 249,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.1274323212508548,
+        "tick": 339,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029495216619059184,
+        "tick": 199,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 199,
+      "restart_frame": 204,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029474522113487667,
+        "tick": 209,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.1248992748506137,
+        "tick": 387,
+        "bone": "ball_r"
+      },
+      "correction": {
+        "metres": 0.029506501599785642,
+        "tick": 221,
+        "bone": "calf_l"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 199,
+      "restart_frame": 208,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029490133658112594,
+        "tick": 431,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.1261927350787521,
+        "tick": 464,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029499253560786157,
+        "tick": 299,
+        "bone": "middle_01_l"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 211,
+      "restart_frame": 212,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949879229329655,
+        "tick": 256,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.13499298273510266,
+        "tick": 213,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029495216619059184,
+        "tick": 199,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 211,
+      "restart_frame": 214,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029471977624829226,
+        "tick": 196,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.1278125047099098,
+        "tick": 267,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.02949992679782052,
+        "tick": 216,
+        "bone": "pelvis"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 211,
+      "restart_frame": 216,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02949077533826605,
+        "tick": 306,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.12437926874891325,
+        "tick": 222,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029498733871314534,
+        "tick": 242,
+        "bone": "ball_r"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 211,
+      "restart_frame": 220,
+      "walk_pulse_frame": null,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.029489209270798566,
+        "tick": 260,
+        "bone": "ball_l"
+      },
+      "absolute": {
+        "metres": 0.12780571698158638,
+        "tick": 283,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.02950738516029276,
+        "tick": 259,
+        "bone": "calf_r"
+      }
+    },
+    {
+      "height_dm": 21,
+      "release_frame": 211,
+      "restart_frame": 220,
+      "walk_pulse_frame": 215,
+      "first_invalid": null,
+      "sole": {
+        "metres": 0.02947587179830835,
+        "tick": 280,
+        "bone": "ball_r"
+      },
+      "absolute": {
+        "metres": 0.12730510504639977,
+        "tick": 411,
+        "bone": "ball_l"
+      },
+      "correction": {
+        "metres": 0.029499987855703066,
+        "tick": 340,
+        "bone": "foot_r"
+      }
+    }
+  ]
+}

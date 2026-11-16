@@ -26,6 +26,7 @@ fn main() {
 }
 
 fn sole_tracks() -> Result<(), Box<dyn std::error::Error>> {
+    use std::fmt::Write;
     use std::path::Path;
     let (sources, binaries) = oxel_asset::build::read_assets(Path::new("assets"))?;
     let text: Vec<_> = sources
@@ -37,7 +38,8 @@ fn sole_tracks() -> Result<(), Box<dyn std::error::Error>> {
         .map(|(p, b)| (p.as_str(), b.as_slice()))
         .collect();
     let set = oxel_asset::AssetSet::build_with(&text, &bins)?;
-    let mut output = String::new();
+    // The stair table's frames print as `LegReach` values.
+    let mut output = String::from("use oxel_core::anim_state::LegReach;\n");
     const WALKING_BODIES: &[&str] = &["woman"];
     for &name in WALKING_BODIES {
         let body = set
@@ -46,6 +48,27 @@ fn sole_tracks() -> Result<(), Box<dyn std::error::Error>> {
             .find(|body| body.name == name)
             .ok_or_else(|| format!("{name} body missing"))?;
         output.push_str(&oxel_anim::bake_sole_tracks(&set, body)?);
+        let skeleton = set
+            .skeletons
+            .get(usize::try_from(body.skeleton.0)?)
+            .ok_or("body skeleton missing")?;
+        let rig = oxel_anim::Rig::new(body.skeleton, skeleton);
+        let idle = set
+            .anims
+            .iter()
+            .position(|a| a.name == "idle")
+            .ok_or("idle missing")?;
+        let walk = set
+            .anims
+            .iter()
+            .position(|a| a.name == "walk")
+            .ok_or("walk missing")?;
+        let stairs = oxel_anim::bake_stair_geometry(&rig, &set.anims[idle], &set.anims[walk], 8)?;
+        writeln!(
+            output,
+            "pub static STAIRS: oxel_core::anim_state::StairTracks = oxel_core::anim_state::StairTracks {{ idle: oxel_asset::AnimId({idle}), walk: oxel_asset::AnimId({walk}), fade: 8, soles: SOLES, motion: &MOTION, rest: {:?}, frames: &{:?}, start: &{:?}, stop: &{:?} }};",
+            stairs.rest, stairs.frames, stairs.start, stairs.stop
+        )?;
     }
     std::fs::write(
         Path::new(&std::env::var("OUT_DIR")?).join("soles.rs"),

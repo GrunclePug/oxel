@@ -5,6 +5,10 @@ investigation of WP-0057 R1-F1. Its recorded poses and access to later ticks
 are test facilities. The runtime integration below uses baked geometry and
 current state only. Stair findings remain evidence for WP-0082.
 
+WP-0082's new merged-runtime baseline and complete-stance experiments are
+recorded in [grounding-stairs.md](grounding-stairs.md). The historical planner
+measurements below describe earlier source trees.
+
 ## Conventional grounding (round 10, active implementation)
 
 The approved option-C fallback is active. The final option-A integration
@@ -379,10 +383,12 @@ headless tests pass (205.50 s), and both island tests pass (615.52 s), including
 fresh-process images/dumps, replay and the unchanged simulation-state pin.
 The full log is `.orchestration/tasks/grounding-slope-make-test.log`.
 
-`walking_up_the_hall_stairs` and `stair_correction_does_not_pop` retain their
-original stair fixture and bounds as ignored WP-0082 tests. Stair goldens are
-removed from this change. The earlier stair searches and measured failures
-below remain historical evidence, not a claim of runtime stair support.
+At the end of WP-0057, `walking_up_the_hall_stairs` and
+`stair_correction_does_not_pop` retained their original stair fixture and
+bounds as ignored WP-0082 tests, with stair goldens removed. WP-0082 replaces
+the first with runtime playback tests and activates the correction regression
+with all three original bounds asserted; see `grounding-stairs.md`. The earlier
+stair searches and measured failures below remain historical evidence.
 
 ```sh
 cargo test -p oxel-demo --test grounding -- --nocapture

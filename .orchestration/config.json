@@ -169,7 +169,6 @@
   },
   "routing": {
     "families": [
-      "agy",
       "claude",
       "gpt"
     ]
