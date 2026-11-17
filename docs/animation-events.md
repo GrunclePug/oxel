@@ -31,9 +31,11 @@ no event constants. The demo lunge has exactly one `strike` at tick 18 (60 Hz).
 
 Before implementation, 205 committed animation clips, dumps and golden files
 were recorded by byte length and FNV-1a 64-bit fingerprint in
-[animation-events-baseline.txt](animation-events-baseline.txt). The regression
-test checks those fixed values, removing only the lunge's one new event line.
-Generator tests also compare regenerated clips to the committed outputs and
+[animation-events-baseline.txt](animation-events-baseline.txt). After the
+change every one matched except the lunge, which gained only its event line.
+That file is a dated record of this check, not a running test, so later golden
+and dump refreshes (`make golden`, `make golden-ci`) don't have to edit it.
+Generator tests compare regenerated clips to the committed outputs and
 check the lunge's single event. Existing renderer and simulation tests continue
 to check their golden images and dumps. No new images are needed because
 events do not affect rendering or simulation behavior.

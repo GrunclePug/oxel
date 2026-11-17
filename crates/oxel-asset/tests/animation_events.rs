@@ -75,30 +75,6 @@ fn endpoints_and_loop_wraps_have_exact_occurrences() {
 }
 
 #[test]
-fn pre_event_clip_dump_and_golden_bytes_stay_fixed() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for line in include_str!("../../../docs/animation-events-baseline.txt").lines() {
-        let mut cells = line.splitn(3, ' ');
-        let hash = u64::from_str_radix(cells.next().unwrap(), 16).unwrap();
-        let len: usize = cells.next().unwrap().parse().unwrap();
-        let name = cells.next().unwrap();
-        let mut bytes = std::fs::read(root.join(name)).unwrap();
-        if name == "games/demo/assets/anim/yard_wolf_lunge.ron" {
-            let text = String::from_utf8(bytes).unwrap();
-            assert_eq!(text.matches("    events: [(18, \"strike\")],\n").count(), 1);
-            bytes = text
-                .replace("    events: [(18, \"strike\")],\n", "")
-                .into_bytes();
-        }
-        assert_eq!(bytes.len(), len, "{name}");
-        let actual = bytes.iter().fold(14695981039346656037u64, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(1099511628211)
-        });
-        assert_eq!(actual, hash, "{name}");
-    }
-}
-
-#[test]
 fn absent_events_default_to_empty() {
     let set = AssetSet::build(&[
         ("skeleton/test.ron", "Skeleton(bones: [(name: \"root\")])"),
