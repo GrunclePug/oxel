@@ -1,4 +1,4 @@
-"""The timing guard must reject overhead and gallery regressions independently."""
+"""The timing guard must reject island, overhead and gallery regressions."""
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,10 +8,20 @@ from check_foliage_budget import check, mean_frame
 
 class BudgetTests(unittest.TestCase):
     def test_limits(self):
-        check(65, 50, 40)
-        for values in [(65.001, 50, 30), (60, 50, 40.001)]:
-            with self.subTest(values=values), self.assertRaises(ValueError):
+        check(40, 25, 40)
+        for values, message in [
+            ((40.001, 30, 30), "island exceeds"),
+            ((39, 23.999, 30), "foliage exceeds"),
+            ((39, 30, 40.001), "gallery exceeds"),
+        ]:
+            with self.subTest(values=values), self.assertRaisesRegex(ValueError, message):
                 check(*values)
+
+    def test_recorded_pre_optimization_island_fails(self):
+        # WP-0062 quiet measurements pinned in docs/performance.md. The old
+        # guard accepted these despite the island missing its frame budget.
+        with self.assertRaisesRegex(ValueError, "island exceeds"):
+            check(53.385, 49.162, 34.476)
 
     def test_report_validation(self):
         with tempfile.TemporaryDirectory() as directory:

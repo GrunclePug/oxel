@@ -106,6 +106,19 @@ pub struct DisplayConfig {
     pub sharp: bool,
 }
 
+/// A diagnostic omission for matched profiling runs. Never used unless profiling.
+/// Omitted geometry can expose other surfaces; differences are marginal costs,
+/// not additive pass timings. Shadow casters remain present for terrain levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileOmit {
+    /// Skip visual terrain patches at these inclusive levels (water stays).
+    TerrainLevels(u8, u8),
+    /// Skip these models, including their shadow casters.
+    Models(&'static [oxel_asset::ModelId]),
+    /// Skip water draws; retain scene copies and CPU water preparation.
+    Water,
+}
+
 /// Renderer settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderConfig {
@@ -125,6 +138,8 @@ pub struct RenderConfig {
     pub display: Option<DisplayConfig>,
     /// Time GPU passes with timestamp queries. Each frame then waits for the GPU.
     pub profile: bool,
+    /// Optional component omission for diagnostic profiling only.
+    pub profile_omit: Option<ProfileOmit>,
     /// Light, tone map, ambient occlusion and fog settings (docs/look.md).
     pub look: Look,
     /// Whether terrain patches and foliage columns are built synchronously,
@@ -148,8 +163,19 @@ impl Default for RenderConfig {
             shading: Shading::default(),
             display: None,
             profile: false,
+            profile_omit: None,
             look: Look::default(),
             terrain_sync: None,
+        }
+    }
+}
+
+impl RenderConfig {
+    fn diagnostic_omission(&self) -> Option<ProfileOmit> {
+        if self.profile {
+            self.profile_omit
+        } else {
+            None
         }
     }
 }
@@ -183,6 +209,10 @@ pub struct FrameInfo {
     /// Terrain patches selected about the eye (before frustum culling), and
     /// those drawn.
     pub terrain_patches: (u32, u32),
+    /// Visible terrain patch counts by LOD, for route profiling.
+    pub terrain_levels: Vec<(u8, usize)>,
+    /// Selected terrain casters per sun cascade, before cache reuse.
+    pub terrain_casters: Vec<usize>,
     /// The light holding each shadow slot, `None` where a slot is free.
     pub shadow_slots: [Option<EntityKey>; MAX_SHADOWS],
     /// The lights drawn this frame, in ascending key order (SPEC 7.5).
@@ -203,6 +233,12 @@ pub struct FrameInfo {
 /// CPU time per stage of [`Renderer::render`] (SPEC 2).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CpuTimes {
+    /// Foliage streaming and visible-instance assembly (part of preparation).
+    pub foliage: Duration,
+    /// Terrain selection, streaming and cascade signatures (part of preparation).
+    pub terrain: Duration,
+    /// Instance culling, posing, batching and shadow meshes (part of preparation).
+    pub instances: Duration,
     /// Interpolating the snapshots.
     pub interpolate: Duration,
     /// Stabilizing the camera, placing lights, culling and choosing LODs.
@@ -1495,6 +1531,7 @@ impl Renderer {
                 .update(&self.config.stabilizer, &frame.camera, screen, self.canvas);
         let proj = stab.projection;
         let eye = frame.camera.pos;
+        let omit = self.config.diagnostic_omission();
         if let Some(t) = &mut self.terrain {
             t.update_foliage(eye);
             t.foliage.append(
@@ -1504,6 +1541,11 @@ impl Renderer {
             );
         }
 
+        if let Some(ProfileOmit::Models(models)) = omit {
+            frame.instances.retain(|i| !models.contains(&i.model));
+        }
+
+        let foliage_prepared = now();
         // Lights sit on a 1/16 m grid, so one that moves slightly (a carried
         // torch bobbing) doesn't make its lighting and shadows creep (SPEC 7.5).
         // A light keeps its grid point until it's most of a cell away, so
@@ -1649,6 +1691,7 @@ impl Renderer {
             sun_axes = crate::sun::basis_f32(&basis).map(|v| v.extend(0.0).to_array());
         }
         // Terrain (SPEC 5.19): the view's patches and each cascade's casters.
+        let terrain_start = now();
         let terrain_frame = self.terrain.as_mut().map(|t| {
             let cascades: Vec<(Basis, Cascade)> =
                 sun_casts.iter().map(|c| (c.basis, c.cascade)).collect();
@@ -1672,6 +1715,7 @@ impl Renderer {
             }
             tf
         });
+        let terrain_prepared = now();
         let sun_tan = libm::tanf(self.look.look.sun_size.to_radians());
         let gpu_frame = GpuFrame {
             clip_from_rel: proj.clip_from_relative(NEAR).as_mat4().to_cols_array_2d(),
@@ -2305,6 +2349,10 @@ impl Renderer {
                 pass.set_pipeline(&self.terrain_pipeline);
                 pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
                 for (key, mask) in &tf.view {
+                    if matches!(omit, Some(ProfileOmit::TerrainLevels(lo, hi)) if (lo..=hi).contains(&key.level))
+                    {
+                        continue;
+                    }
                     let n = terrain_instances[key];
                     pass.set_vertex_buffer(0, t.patches[key].vertices.slice(..));
                     for range in crate::terrain::quadrant_ranges(*mask) {
@@ -2418,7 +2466,9 @@ impl Renderer {
                 pass.set_pipeline(&self.water_pipeline);
                 let columns = crate::water::column_rects(bodies);
                 for (key, mask) in &tf.view {
-                    if exact.is_some_and(|s| s.water.bodies.is_empty()) {
+                    if omit == Some(ProfileOmit::Water)
+                        || exact.is_some_and(|s| s.water.bodies.is_empty())
+                    {
                         continue;
                     }
                     let Some((vertices, indices, quadrants)) = &t.patches[key].water else {
@@ -2447,14 +2497,17 @@ impl Renderer {
                 if let (Some((vertices, indices, count)), Some(n), false) = (
                     &t.apron,
                     apron_instance,
-                    exact.is_some_and(|s| s.water.bodies.is_empty()),
+                    omit == Some(ProfileOmit::Water)
+                        || exact.is_some_and(|s| s.water.bodies.is_empty()),
                 ) {
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..*count, 0, n..n + 1);
                 }
             }
-            if let Some(buffer) = &body_buffer {
+            if let Some(buffer) = &body_buffer
+                && omit != Some(ProfileOmit::Water)
+            {
                 pass.set_pipeline(&self.water_pipeline);
                 pass.set_bind_group(0, &self.world_group, &[]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
@@ -2614,11 +2667,31 @@ impl Renderer {
                     u32::try_from(tf.view.len()).expect("patch count fits in u32"),
                 )
             }),
+            terrain_levels: terrain_frame.as_ref().map_or_else(Vec::new, |tf| {
+                if !self.config.profile {
+                    return Vec::new();
+                }
+                let mut counts = BTreeMap::new();
+                for (key, _) in &tf.view {
+                    *counts.entry(key.level).or_insert(0) += 1;
+                }
+                counts.into_iter().collect()
+            }),
+            terrain_casters: terrain_frame.as_ref().map_or_else(Vec::new, |tf| {
+                if self.config.profile {
+                    tf.casts.iter().map(Vec::len).collect()
+                } else {
+                    Vec::new()
+                }
+            }),
             shadow_slots: slots,
             lit,
             posed,
             palettes_reused: reused,
             cpu: CpuTimes {
+                foliage: foliage_prepared - interpolated,
+                terrain: terrain_prepared - terrain_start,
+                instances: prepared - terrain_prepared,
                 interpolate: interpolated - start,
                 prepare: prepared - interpolated,
                 encode: encoded - prepared,
@@ -4111,6 +4184,29 @@ fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, bpp: u32) -> Result<Vec<u8>,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diagnostic_omissions_require_profiling() {
+        use super::*;
+        assert_eq!(RenderConfig::default().diagnostic_omission(), None);
+        for omit in [
+            ProfileOmit::Water,
+            ProfileOmit::Models(&[]),
+            ProfileOmit::TerrainLevels(0, 2),
+        ] {
+            for profile in [false, true] {
+                let config = RenderConfig {
+                    profile,
+                    profile_omit: Some(omit),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    config.diagnostic_omission(),
+                    if profile { Some(omit) } else { None }
+                );
+            }
+        }
+    }
+
     #[test]
     fn foliage_shadow_batches_keep_visible_members_and_invalidate_on_changes() {
         use super::*;

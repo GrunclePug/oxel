@@ -1,4 +1,4 @@
-"""Check matched island overhead and the SPEC 2 gallery frame budget."""
+"""Check island and gallery frame budgets and matched foliage overhead."""
 import math
 import re
 import sys
@@ -17,8 +17,10 @@ def mean_frame(path, frames):
 
 def check(forest, bare, gallery):
     overhead = forest - bare
-    print(f"island: {forest:.3f} ms; bare: {bare:.3f} ms; foliage: {overhead:.3f} ms (limit 15 ms)")
+    print(f"island: {forest:.3f} ms (limit 40 ms); bare: {bare:.3f} ms; foliage: {overhead:.3f} ms (limit 15 ms)")
     print(f"gallery: {gallery:.3f} ms (limit 40 ms)")
+    if forest > 40:
+        raise ValueError("island exceeds the 40 ms frame budget")
     if overhead > 15:
         raise ValueError("foliage exceeds the 15 ms island overhead budget")
     if gallery > 40:

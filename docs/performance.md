@@ -197,8 +197,8 @@ sets `LP_NUM_THREADS=2`.
 
 `make -C games/demo foliage-tour` profiles the same 1,200-tick island
 replay with and without foliage, serially on lavapipe at 384x216. Its guard
-allows 15 ms added mean CPU frame time and holds the 720-tick gallery to
-40 ms. `make -C games/demo foliage-report-full` measures GPU cost for
+allows 15 ms added mean CPU frame time and holds both the island and the
+720-tick gallery to 40 ms. `make -C games/demo foliage-report-full` measures GPU cost for
 600 slow-turn and 300 medium-turn frames, including the first frame;
 each turn must average at most 40 ms. Measurements require a quiet machine
 and are unadjusted. Profiles are written under `target/foliage-tour/`,
@@ -271,3 +271,88 @@ crack checks and strict cached-cascade tests pass. Foliage receives all
 four cascades. A separate work package will bring the island tour itself
 to 40 ms. Terrain's existing ridge shimmer miss remains unresolved; see
 [stability](stability.md).
+
+### Island frame-budget guard (WP-0061, in progress)
+
+The guard now independently rejects island means over 40 ms, foliage
+overhead over 15 ms and gallery means over 40 ms. Its unit tests pin the
+WP-0062 measurements above (53.385 / 49.162 / 34.476 ms): the old guard
+accepted them, while the extended guard rejects the island overrun.
+`make -C games/demo foliage-budget-test` passes all three tests.
+
+Baseline profiling on 2026-11-13 was deferred because the machine was
+busy: load averages were 26.62 / 16.88 / 17.50 initially and
+37.32 / 19.70 / 18.41 after a fresh one-second `vmstat` sample showed
+86% user, 13% system and 1% idle CPU. Round 2, before rebuilding,
+remained loaded: 69.01 / 42.65 / 27.73, with a fresh one-second sample
+of 87% user, 9% system and 4% idle CPU. After the release rebuild finished,
+load was 81.63 / 53.24 / 32.91, with 71% user, 5% system and 24% idle
+in a fresh sample. No render timing was collected.
+A coordinator-reserved quiet window is required for the per-pass and
+route baseline before renderer optimization, and for the final matched
+tour and stability measurements. The 40 ms island criterion remains unmet.
+
+### Island route profiling preparation (WP-0061 round 3)
+
+No new timing evidence is claimed here. Before reserving a quiet window,
+`make -C games/demo island-profile-build` builds the diagnostic test executable
+without running it. Once the coordinator has reserved that window, run:
+
+```
+make -C games/demo island-profile QUIET_WINDOW=reserved
+make -C games/demo island-profile-components QUIET_WINDOW=reserved
+```
+
+The first target serially replays the full island, bare island (water retained)
+and gallery. The second serially omits fine terrain (levels 0–2), far terrain
+(3 and above), foliage meshes, tree impostors, then water draws. Both targets
+clear `LP_NUM_THREADS`. Each replay samples CPU activity for one second after
+initialization and records load averages before rendering. The preflight
+rejects more than 5% busy CPU or one-minute load above one quarter of the CPU
+count. These conservative scheduling checks do not replace the coordinator's
+reservation. No diagnostic render should run alongside any other render job.
+
+Each `target/island-profile/<variant>/` contains `preflight.txt`, `run.txt`,
+`frames.csv`, `summary.csv` and `state.ron`; island variants also capture ticks
+0, 240, 420, 540, 780 and 1200. Every island variant checks the final dump
+against the committed island dump. The CSV records every tick (including the
+cold frame), camera position/yaw, frame and simulation-tick time, CPU stages,
+GPU shadows/world/composite, selected/visible patch counts by level, terrain
+caster counts per cascade, total submitted triangle counts, cascade redraw
+count and anchor changes. Counts describe the original selected workload even
+when a diagnostic omits drawing part of it. Cascade terrain levels remain
+0/1/2/3 as SPEC 7.11 requires.
+
+The route report separates tick 0, idle 1–9, outbound sprint 10–479,
+outbound walk 480–509, turn 510–569 and return 570–1200, with mean, nearest-rank
+p95 and maximum per stage, as well as the full replay mean. The gallery has
+its own cold/moving groups. Raw per-frame positions allow further attribution
+within these input sections. CPU foliage includes stabilization and visible
+instance assembly; terrain includes selection/streaming/cascade signatures;
+instances includes culling, posing, batching and shadow mesh preparation.
+These are nested portions of CPU preparation, not additional frame costs;
+light placement between foliage and terrain remains in the parent prepare
+stage. GPU shadow cost is measured directly, with caster counts and redraws
+identifying route-dependent workload.
+
+Component differences are diagnostic marginal costs, not additive timings:
+removing an occluder exposes more surfaces. Model omissions also remove their
+casters; terrain omissions retain shadow casters and water; water omissions
+retain scene copies, CPU mesh construction and underwater optical state.
+The full baseline omits nothing. Normal rendering defaults are unchanged and
+omissions are ignored when profiling is disabled. The diagnostic CSV frame
+time measures rendering and timestamp wait, while `tick_ms` is separate;
+the existing `foliage-tour` runner remains the acceptance measurement.
+
+`make -C games/demo island-profile-test` checks route boundaries, missing-frame
+rejection and summaries with pinned synthetic values. The renderer has a unit
+test for ignoring omissions outside profiling. Diagnostic render outputs and
+pixel equivalence remain to be checked during the reserved quiet window;
+no golden images were regenerated or changed during preparation.
+
+Preparation validation passed: six Python tests, the renderer's profiling-only
+omission unit test, diagnostic compile check, scoped renderer/demo Clippy,
+and the release harness build (29.26 seconds). The post-build non-rendering
+host preflight rejected the window: load 18.56 / 29.93 / 29.63, fresh CPU
+45.36% busy on 32 CPUs. The coordinator must reserve a quiet window before
+the first diagnostic replay. No new baseline or optimized timing is available.

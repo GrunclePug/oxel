@@ -28,8 +28,8 @@ pub use gpu::{AdapterChoice, Gpu};
 pub use image::{Comparison, Image, Tolerance, check_golden, compare};
 pub use look::{Look, LookFog, Tonemap};
 pub use renderer::{
-    CANVAS_FORMAT, CpuTimes, DisplayConfig, FrameInfo, GpuTimes, HeldPoser, RenderConfig, Renderer,
-    Shading, held_offsets,
+    CANVAS_FORMAT, CpuTimes, DisplayConfig, FrameInfo, GpuTimes, HeldPoser, ProfileOmit,
+    RenderConfig, Renderer, Shading, held_offsets,
 };
 pub use stabilize::{
     Projection, Stabilized, Stabilizer, StabilizerConfig, canvas_size, focal_length,

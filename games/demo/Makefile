@@ -45,6 +45,27 @@ foliage-gallery:
 foliage-budget-test:
 	python -m unittest discover -s tools -p test_foliage_budget.py
 
+.PHONY: island-profile-build island-profile island-profile-components island-profile-test
+# Build separately before reserving the measurement window.
+island-profile-build:
+	$(MAKE) -C ../.. sweep
+	cargo test --release -p oxel-demo --test island_profile --no-run --locked
+
+island-profile:
+	@test "$(QUIET_WINDOW)" = reserved || { echo 'Coordinator must reserve a quiet window; pass QUIET_WINDOW=reserved'; exit 1; }
+	$(TIMED) cargo test --release -p oxel-demo --test island_profile -- --ignored --exact island_profile --nocapture
+	$(TIMED) cargo test --release -p oxel-demo --test island_profile -- --ignored --exact island_profile_bare --nocapture
+	$(TIMED) cargo test --release -p oxel-demo --test island_profile -- --ignored --exact island_profile_gallery --nocapture
+	python tools/summarize_island_profile.py ../../target/island-profile/full/frames.csv ../../target/island-profile/bare/frames.csv ../../target/island-profile/gallery/frames.csv
+
+island-profile-components:
+	@test "$(QUIET_WINDOW)" = reserved || { echo 'Coordinator must reserve a quiet window; pass QUIET_WINDOW=reserved'; exit 1; }
+	$(TIMED) cargo test --release -p oxel-demo --test island_profile -- --ignored --exact island_profile_components --nocapture
+	python tools/summarize_island_profile.py ../../target/island-profile/no-*/frames.csv
+
+island-profile-test:
+	python -m unittest discover -s tools -p test_island_profile.py
+
 .PHONY: foliage-band
 foliage-band:
 	cargo test -p oxel-demo --test foliage impostor_band_and_sector -- --ignored --nocapture
