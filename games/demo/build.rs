@@ -3,7 +3,7 @@
 include!("src/item_names.rs");
 
 fn main() {
-    for path in ["data/melee.ron", "data/archer.ron"] {
+    for path in ["data/melee.ron", "data/archer.ron", "data/creature.ron"] {
         println!("cargo::rerun-if-changed={path}");
         let result = std::fs::read_to_string(path)
             .map_err(|e| format!("{path}: {e}"))
@@ -37,6 +37,19 @@ fn sole_tracks() -> Result<(), Box<dyn std::error::Error>> {
         .map(|(p, b)| (p.as_str(), b.as_slice()))
         .collect();
     let set = oxel_asset::AssetSet::build_with(&text, &bins)?;
+    let lunge = set
+        .anims
+        .iter()
+        .find(|clip| clip.name == "yard_wolf_lunge")
+        .ok_or("missing combat lunge yard_wolf_lunge")?;
+    let strikes: Vec<_> = lunge
+        .events
+        .iter()
+        .filter(|(_, name)| name == "strike")
+        .collect();
+    if lunge.looped || strikes.len() != 1 || strikes[0].0.saturating_add(3) > lunge.length {
+        return Err("combat lunge must be non-looping with exactly one strike and room for its three-tick damage window".into());
+    }
     let output = generate_tracks(&set, &["woman"])?;
     std::fs::write(
         Path::new(&std::env::var("OUT_DIR")?).join("soles.rs"),

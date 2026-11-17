@@ -24,6 +24,26 @@ struct Fighter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ground: Option<oxel_core::anim_state::GroundPose>,
 }
+fn place_hit(f: &Fighter, physics: &mut Physics, key: EntityKey) {
+    if f.walker.creature.is_some() {
+        crate::creatures::place_hits(&f.walker, physics, key);
+    } else {
+        f.walker.body.place_hit_capsule(physics, key);
+    }
+}
+pub(crate) fn has_creature(sim: &Sim) -> bool {
+    sim.world
+        .query::<&Fighter>()
+        .iter()
+        .any(|f| f.walker.creature.is_some())
+}
+pub(crate) fn envelopes(sim: &Sim) -> Vec<(oxel_physics::Envelope, DVec3)> {
+    sim.world
+        .query::<&Fighter>()
+        .iter()
+        .map(|f| f.walker.envelope())
+        .collect()
+}
 pub(crate) fn register(r: &mut Registry) {
     oxel_core::hostile::register(r);
     r.component::<Fighter>("Fighter");
@@ -32,18 +52,43 @@ pub(crate) fn register(r: &mut Registry) {
 /// Rebuild derived hit geometry before any combat queries, including after a load.
 pub(crate) fn place_capsules(sim: &Sim, physics: &mut Physics) {
     for (key, f) in sim.world.query::<(&EntityKey, &Fighter)>().iter() {
-        f.walker.body.place_hit_capsule(physics, *key);
+        place_hit(f, physics, *key);
     }
 }
 
-pub(crate) fn step(
+pub(crate) fn spawn(
     sim: &mut Sim,
-    physics: &mut Physics,
     nav: &NavMesh,
     input: &InputFrame<crate::Act>,
     player: EntityKey,
     feet: DVec3,
 ) -> anyhow::Result<()> {
+    if input.pressed(crate::Act::Creature) && sim.world.query::<&Hostile>().iter().next().is_none()
+    {
+        let home = feet + DVec3::new(0.0, 0.0, -4.0);
+        sim.spawn((
+            Hostile::new(home),
+            Kind::parse("creature", include_str!("../data/creature.ron"))
+                .map_err(anyhow::Error::msg)?,
+            Health::new(100),
+            Fighter {
+                walker: crate::creatures::yard_wolf(home, std::f64::consts::PI)
+                    .expect("validated creature bounds"),
+                anim: AnimState::new(Clip::new(
+                    crate::creatures::clips(oxel_physics::Gait::Idle),
+                    sim.tick,
+                )),
+                route: Npc::default(),
+                swing: None,
+                attack_target: None,
+                noises: Vec::new(),
+                ground: None,
+            },
+        ));
+        if let Some(e) = sim.entity(player) {
+            sim.world.insert_one(e, Health::new(100))?;
+        }
+    }
     if input.pressed(crate::Act::Hostiles) && sim.world.query::<&Hostile>().iter().next().is_none()
     {
         for (offset, text) in [
@@ -86,6 +131,17 @@ pub(crate) fn step(
             sim.world.insert_one(e, Health::new(100))?;
         }
     }
+    Ok(())
+}
+
+pub(crate) fn step(
+    sim: &mut Sim,
+    physics: &mut Physics,
+    meshes: (&NavMesh, Option<&NavMesh>),
+    input: &InputFrame<crate::Act>,
+    player: EntityKey,
+    feet: DVec3,
+) -> anyhow::Result<()> {
     let keys: Vec<_> = sim
         .keys()
         .filter(|k| {
@@ -99,7 +155,7 @@ pub(crate) fn step(
     physics.set_hit_capsule(player, crate::BODY, feet);
     let mut slots = MeleeSlots::default();
     for (key, f) in sim.world.query::<(&EntityKey, &Fighter)>().iter() {
-        f.walker.body.place_hit_capsule(physics, *key);
+        place_hit(f, physics, *key);
         if f.swing.is_some()
             && let Some(target) = f.attack_target
         {
@@ -166,7 +222,7 @@ pub(crate) fn step(
                 .filter(|(k, _)| **k != key)
                 .map(|(_, f)| Blocker {
                     feet: f.walker.body.feet,
-                    capsule: crate::BODY,
+                    capsule: f.walker.body.capsule,
                 }),
         )
         .collect();
@@ -177,6 +233,16 @@ pub(crate) fn step(
             blockers: &blockers,
             doors: &[],
         };
+        let creature = f.walker.creature.is_some();
+        let nav = if creature {
+            meshes
+                .1
+                .expect("creature navigation is built after spawning")
+        } else {
+            meshes.0
+        };
+        let attack_anim = f.swing.as_ref().map(|_| f.anim);
+        let attack_facing = f.walker.facing;
         move_to(
             if f.swing.is_some() || h.state == State::Dead {
                 None
@@ -190,9 +256,28 @@ pub(crate) fn step(
             physics,
             nav,
             &context,
-            &Tuning::default(),
-            crate::gait_anim,
+            &if creature {
+                Tuning {
+                    gaits: oxel_physics::Gaits {
+                        walk: 1.0,
+                        run: 2.5,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            } else {
+                Tuning::default()
+            },
+            if creature {
+                crate::creatures::clips
+            } else {
+                crate::gait_anim
+            },
         );
+        if creature && let Some(anim) = attack_anim {
+            f.anim = anim;
+            f.walker.facing = attack_facing;
+        }
         if let Some(attack) = intent.attack
             && f.swing.is_none()
         {
@@ -200,7 +285,15 @@ pub(crate) fn step(
             f.walker.facing = oxel_core::libm::atan2(-aim.x, -aim.z);
             match attack {
                 Attack::Melee(target) => {
-                    f.swing = Some(Swing::new(crate::SWING_TIMING, crate::SWING_ARC));
+                    f.swing = Some(if creature {
+                        crate::creatures::lunge()
+                    } else {
+                        Swing::new(crate::SWING_TIMING, crate::SWING_ARC)
+                    });
+                    if creature {
+                        f.anim
+                            .play(Clip::new(crate::assets::anim::YARD_WOLF_LUNGE, sim.tick), 0);
+                    }
                     f.attack_target = Some(target);
                 }
                 Attack::Ranged(_) => {
@@ -234,8 +327,10 @@ pub(crate) fn step(
                 f.attack_target = None;
             }
         }
-        f.ground = crate::npc::ground(&mut f.walker, physics, f.ground, &f.anim, sim.tick);
-        f.walker.body.place_hit_capsule(physics, key);
+        if !creature {
+            f.ground = crate::npc::ground(&mut f.walker, physics, f.ground, &f.anim, sim.tick);
+        }
+        place_hit(&f, physics, key);
         *sim.world.get::<&mut Hostile>(e)? = h;
         *sim.world.get::<&mut Fighter>(e)? = f;
     }
@@ -252,13 +347,24 @@ pub(crate) fn extract(sim: &Sim, out: &mut Snapshot) {
         out.instances.push(oxel_core::Instance {
             key: *key,
             model: oxel_asset::ModelId(0),
-            pos: f.walker.body.feet,
+            pos: f
+                .walker
+                .creature
+                .map_or(f.walker.body.feet, |c| c.model_origin(f.walker.body.feet)),
             rot: DQuat::from_rotation_y(f.walker.facing),
             scale: 1.0,
             flags: oxel_core::InstanceFlags::CASTS_SHADOW,
             fade: 0,
             skinned: Some(
-                oxel_core::Skinned::new(crate::assets::body::WOMAN, f.anim).with_ground(f.ground),
+                oxel_core::Skinned::new(
+                    if f.walker.creature.is_some() {
+                        crate::assets::body::YARD_WOLF
+                    } else {
+                        crate::assets::body::WOMAN
+                    },
+                    f.anim,
+                )
+                .with_ground(f.ground),
             ),
         });
     }
@@ -268,6 +374,83 @@ pub(crate) fn extract(sim: &Sim, out: &mut Snapshot) {
 mod tests {
     use super::*;
     use oxel_core::{Action, SimRunner};
+    #[test]
+    fn creature_encounter_continues_and_pins() {
+        let script: oxel_core::InputScript<crate::Act> =
+            ron::from_str(include_str!("../tests/scripts/creature.input.ron")).unwrap();
+        let frames = script.compile().unwrap();
+        let mut r = SimRunner::<crate::Demo>::new(script.seed).unwrap();
+        let mut saved_chase = false;
+        let mut saved_lunge = false;
+        let mut saved_flee = false;
+        for (tick, input) in frames.iter().enumerate() {
+            r.step(input).unwrap();
+            let mut checkpoint = false;
+            for (h, f, health) in r.sim.world.query::<(&Hostile, &Fighter, &Health)>().iter() {
+                let pin = match tick {
+                    100 => Some(DVec3::new(
+                        2078.0002092663926,
+                        0.02009999973817357,
+                        37.19132951525647,
+                    )),
+                    200 => Some(DVec3::new(
+                        2076.4564684160755,
+                        0.01999988551654116,
+                        39.99842535177014,
+                    )),
+                    350 => Some(DVec3::new(
+                        2075.700815741906,
+                        0.019999999706572128,
+                        39.55727454307238,
+                    )),
+                    499 => Some(DVec3::new(
+                        2070.3392801013692,
+                        0.019999999621210122,
+                        36.42720451944622,
+                    )),
+                    _ => None,
+                };
+                if let Some(pin) = pin {
+                    assert!(f.walker.body.feet.distance(pin) < 1e-9, "tick {tick}");
+                }
+                if tick == 350 {
+                    assert_eq!(health.current, 50);
+                }
+                if h.state == State::Chase && !saved_chase {
+                    saved_chase = true;
+                    checkpoint = true;
+                }
+                if f.swing.as_ref().is_some_and(|s| s.elapsed == 20) && !saved_lunge {
+                    saved_lunge = true;
+                    checkpoint = true;
+                }
+                if h.state == State::Flee && !saved_flee {
+                    saved_flee = true;
+                    checkpoint = true;
+                }
+            }
+            if checkpoint {
+                let save = r.save().unwrap();
+                let mut a = SimRunner::<crate::Demo>::load(&save).unwrap();
+                let mut b = SimRunner::<crate::Demo>::new(script.seed).unwrap();
+                for prior in frames.iter().take(tick + 1) {
+                    b.step(prior).unwrap();
+                }
+                assert_eq!(r.dump().unwrap(), a.dump().unwrap());
+                for next in frames.iter().skip(tick + 1).take(30) {
+                    a.step(next).unwrap();
+                    b.step(next).unwrap();
+                    assert_eq!(a.dump().unwrap(), b.dump().unwrap());
+                }
+            }
+        }
+        assert!(
+            saved_chase && saved_lunge && saved_flee,
+            "chase {saved_chase}, lunge {saved_lunge}, flee {saved_flee}"
+        );
+        let player = r.sim.entity(r.game.player).unwrap();
+        assert_eq!(r.sim.world.get::<&Health>(player).unwrap().current, 80);
+    }
     fn frame(press: &[crate::Act]) -> InputFrame<crate::Act> {
         InputFrame::new(
             0,
@@ -320,7 +503,7 @@ mod tests {
             step(
                 &mut r.sim,
                 &mut r.game.physics,
-                r.game.navigation.as_ref().unwrap(),
+                (r.game.navigation.as_ref().unwrap(), None),
                 &frame(&[]),
                 r.game.player,
                 origin + DVec3::new(0.0, 0.0, -4.0),
@@ -339,6 +522,31 @@ mod tests {
         }
         assert!(reached);
         assert_eq!(r.sim.world.get::<&Health>(ally).unwrap().current, 100);
+    }
+
+    #[test]
+    fn creature_press_after_human_hostiles_preserves_navigation_and_save() {
+        let mut straight = SimRunner::<crate::Demo>::new(17).unwrap();
+        straight.step(&frame(&[crate::Act::Visit])).unwrap();
+        straight.step(&frame(&[crate::Act::Hostiles])).unwrap();
+        straight.step(&frame(&[crate::Act::Creature])).unwrap();
+        assert!(!has_creature(&straight.sim));
+        assert!(straight.game.creature_navigation.is_none());
+        assert_eq!(straight.sim.world.query::<&Hostile>().iter().count(), 2);
+        for _ in 3..50 {
+            straight.step(&frame(&[])).unwrap();
+        }
+        let mut loaded = SimRunner::<crate::Demo>::load(&straight.save().unwrap()).unwrap();
+        assert_eq!(straight.dump().unwrap(), loaded.dump().unwrap());
+        for tick in 50..150 {
+            straight.step(&frame(&[])).unwrap();
+            loaded.step(&frame(&[])).unwrap();
+            assert_eq!(
+                straight.dump().unwrap(),
+                loaded.dump().unwrap(),
+                "tick {tick}"
+            );
+        }
     }
 
     #[test]
@@ -442,7 +650,7 @@ mod tests {
             step(
                 &mut r.sim,
                 &mut r.game.physics,
-                r.game.navigation.as_ref().unwrap(),
+                (r.game.navigation.as_ref().unwrap(), None),
                 &frame(&[]),
                 r.game.player,
                 feet,
@@ -585,7 +793,8 @@ mod slope_tests {
             } else {
                 InputFrame::default()
             };
-            step(&mut sim, &mut physics, &nav, &input, player, feet).unwrap();
+            spawn(&mut sim, &nav, &input, player, feet).unwrap();
+            step(&mut sim, &mut physics, (&nav, None), &input, player, feet).unwrap();
             sim.tick = Tick(sim.tick.0 + 1);
             let mut fighters: Vec<_> = sim
                 .world

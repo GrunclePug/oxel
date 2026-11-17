@@ -66,11 +66,38 @@ pub enum PhysicsError {
 
 /// An upright capsule: the character's shape.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "CapsuleFields")]
 pub struct Capsule {
     /// Radius in metres.
     pub radius: f64,
-    /// Total height in metres, at least twice the radius.
+    /// Total height in metres; human capsules need at least twice the radius.
+    /// Creature clearance may be wider, representing a cylinder instead.
     pub height: f64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename = "Capsule")]
+struct CapsuleFields {
+    radius: f64,
+    height: f64,
+}
+
+impl TryFrom<CapsuleFields> for Capsule {
+    type Error = &'static str;
+
+    fn try_from(value: CapsuleFields) -> Result<Self, Self::Error> {
+        if !value.radius.is_finite()
+            || value.radius <= 0.0
+            || !value.height.is_finite()
+            || value.height <= 0.0
+        {
+            return Err("capsule radius and height must be positive and finite");
+        }
+        Ok(Self {
+            radius: value.radius,
+            height: value.height,
+        })
+    }
 }
 
 impl Capsule {
@@ -87,10 +114,41 @@ impl Capsule {
 /// A rotation-invariant creature envelope, derived from complete authored bounds.
 /// Feet denote the bottom of the bounds; subtract `bottom` for the model origin.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "CreatureEnvelopeFields")]
 pub struct CreatureEnvelope {
     radius: f64,
     height: f64,
     bottom: f64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename = "CreatureEnvelope")]
+struct CreatureEnvelopeFields {
+    radius: f64,
+    height: f64,
+    bottom: f64,
+}
+
+impl TryFrom<CreatureEnvelopeFields> for CreatureEnvelope {
+    type Error = &'static str;
+
+    fn try_from(value: CreatureEnvelopeFields) -> Result<Self, Self::Error> {
+        if !value.radius.is_finite()
+            || value.radius <= 0.0
+            || !value.height.is_finite()
+            || value.height <= 0.0
+            || !value.bottom.is_finite()
+        {
+            return Err(
+                "creature radius and height must be positive and finite; bottom must be finite",
+            );
+        }
+        Ok(Self {
+            radius: value.radius,
+            height: value.height,
+            bottom: value.bottom,
+        })
+    }
 }
 
 impl CreatureEnvelope {
@@ -257,7 +315,7 @@ pub struct Physics {
     /// that float.
     swim_controller: KinematicCharacterController,
     synced: bool,
-    hit_capsules: BTreeMap<EntityKey, ColliderHandle>,
+    hit_capsules: BTreeMap<EntityKey, Vec<ColliderHandle>>,
     /// Door leaves by their door's key (door.rs).
     doors: BTreeMap<EntityKey, ColliderHandle>,
     terrain: BTreeMap<ChunkCoord, ColliderHandle>,
@@ -557,6 +615,7 @@ impl Physics {
         let first_moving = self
             .hit_capsules
             .values()
+            .flatten()
             .chain(self.doors.values())
             .map(|handle| handle.into_raw_parts().0)
             .min()
@@ -683,6 +742,21 @@ impl Physics {
             .cast_shape(&pos, to - from, &shape, options)
             .map(|(_, hit)| hit.time_of_impact)
     }
+
+    /// Sweeps a character's complete collision envelope against world geometry.
+    /// Returns the fraction of travel at the first blocking contact.
+    pub fn envelope_cast(&mut self, envelope: Envelope, from: DVec3, to: DVec3) -> Option<f64> {
+        self.sync();
+        let shape = envelope.shape(0.0);
+        let pos = Pose::from_translation(self.local(envelope.clearance().center(from)));
+        let options = ShapeCastOptions {
+            stop_at_penetration: false,
+            ..ShapeCastOptions::with_max_time_of_impact(1.0)
+        };
+        self.queries(world_only())
+            .cast_shape(&pos, to - from, &*shape, options)
+            .map(|(_, hit)| hit.time_of_impact)
+    }
 }
 
 /// World geometry's collision groups: in the world group, seen by every query.
@@ -734,8 +808,16 @@ impl Physics {
         )
     }
 
-    /// Whether a capsule standing at `feet` overlaps any collider.
+    /// Whether upright clearance at `feet` overlaps world geometry.
+    /// Clearance wider than its height uses a cylinder, preserving the feet plane.
     pub fn overlaps_capsule(&mut self, capsule: Capsule, feet: DVec3) -> bool {
+        if capsule.height < 2.0 * capsule.radius {
+            let shape = SharedShape::cylinder(capsule.height / 2.0, capsule.radius);
+            return self.overlaps(
+                Pose::from_translation(self.local(capsule.center(feet))),
+                &*shape,
+            );
+        }
         let shape = rapier3d_f64::geometry::Capsule::new_y(capsule.half_height(), capsule.radius);
         self.overlaps(
             Pose::from_translation(self.local(capsule.center(feet))),
@@ -753,6 +835,56 @@ impl Physics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_dimensions_reject_invalid_values() {
+        for value in ["-1.0", "0.0", "NaN", "inf"] {
+            for field in ["radius", "height"] {
+                let (radius, height) = if field == "radius" {
+                    (value, "0.8")
+                } else {
+                    ("0.3", value)
+                };
+                let text = format!("(radius:{radius},height:{height})");
+                let err = ron::from_str::<Capsule>(&text).unwrap_err().to_string();
+                assert!(err.contains("positive and finite"), "{err}");
+                let text = format!("(radius:{radius},height:{height},bottom:0.0)");
+                let err = ron::from_str::<CreatureEnvelope>(&text)
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("positive and finite"), "{err}");
+            }
+        }
+        let err = ron::from_str::<CreatureEnvelope>("(radius:1.0,height:0.8,bottom:NaN)")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("bottom must be finite"), "{err}");
+        let creature =
+            CreatureEnvelope::from_bounds(DVec3::new(-0.3, 0.0, -1.0), DVec3::new(0.3, 0.8, 1.0))
+                .unwrap();
+        let walker = Walker::new_creature(creature, DVec3::ZERO, 0.0, 100.0);
+        let text = ron::to_string(&walker).unwrap();
+        assert_eq!(ron::from_str::<Walker>(&text).unwrap(), walker);
+        let invalid = text.replace("height:0.8", "height:-0.8");
+        assert_ne!(invalid, text);
+        assert!(
+            ron::from_str::<Walker>(&invalid)
+                .unwrap_err()
+                .to_string()
+                .contains("positive and finite")
+        );
+    }
+
+    #[test]
+    fn wide_clearance_does_not_overlap_below_its_feet() {
+        let mut p = room();
+        let clearance = Capsule {
+            radius: 1.0,
+            height: 0.6,
+        };
+        assert!(!p.overlaps_capsule(clearance, DVec3::Y * 0.02));
+        assert!(p.overlaps_capsule(clearance, DVec3::Y * -0.02));
+    }
 
     /// A 10 m floor with a wall at x = 2.
     fn room() -> Physics {

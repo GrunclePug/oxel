@@ -1,0 +1,12 @@
+InputScript(
+    seed: 17,
+    ticks: 500,
+    segments: [
+        (from: 1, to: 1, press: [Visit]),
+        (from: 2, to: 90, hold: [Back, Sprint]),
+        (from: 91, to: 91, press: [Creature]),
+        (from: 170, to: 170, look: (-450, 250)),
+        (from: 250, to: 270, hold: [Bow]),
+        (from: 300, to: 320, hold: [Bow]),
+    ],
+)

@@ -139,6 +139,22 @@ pub fn navigation(sim: &Sim) -> anyhow::Result<NavMesh> {
 /// displacement, as its colliders are, so a material's look never moves a
 /// route.
 fn navigation_from(sim: &Sim, assets: &oxel_asset::AssetSet) -> anyhow::Result<NavMesh> {
+    navigation_with_envelope(sim, assets, None)
+}
+
+pub(crate) fn creature_navigation(sim: &Sim) -> anyhow::Result<NavMesh> {
+    navigation_with_envelope(
+        sim,
+        &crate::ASSETS,
+        crate::creatures::yard_wolf(DVec3::ZERO, 0.0).and_then(|w| w.creature),
+    )
+}
+
+fn navigation_with_envelope(
+    sim: &Sim,
+    assets: &oxel_asset::AssetSet,
+    envelope: Option<oxel_physics::CreatureEnvelope>,
+) -> anyhow::Result<NavMesh> {
     // Resolve the cottage's 5 cm floor separately from its underside.
     let cfg = Config {
         cell_height: 0.025,
@@ -148,6 +164,7 @@ fn navigation_from(sim: &Sim, assets: &oxel_asset::AssetSet) -> anyhow::Result<N
         max_height: 12.0,
         ..Config::default()
     };
+    let cfg = envelope.map_or_else(|| cfg.clone(), |e| cfg.for_creature(e));
     let mut geom = Geometry::new();
     let mut q = sim.world.query::<(&EntityKey, &crate::Prop)>();
     let mut props: Vec<_> = q.iter().collect();

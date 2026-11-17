@@ -326,6 +326,8 @@ pub enum Act {
     Hostiles,
     /// Request an idle stepping turn toward the current look (script action).
     Turn,
+    /// Spawn the separate creature encounter in the village (script action).
+    Creature,
 }
 
 impl Action for Act {
@@ -354,11 +356,13 @@ impl Action for Act {
         Act::Hostiles,
         Act::Turn,
         Act::Jump,
+        Act::Creature,
     ];
 
     fn index(self) -> u32 {
         match self {
             Act::Jump => 23,
+            Act::Creature => 24,
             Act::Talk => 17,
             Act::ChooseFirst => 18,
             Act::ChooseSecond => 19,
@@ -576,6 +580,7 @@ const KIND: SaveKind = SaveKind {
 /// The demo game.
 pub struct Demo {
     navigation: Option<oxel_nav::NavMesh>,
+    creature_navigation: Option<oxel_nav::NavMesh>,
     /// The village's clock, from the first visit on (it is built then).
     village_clock: Option<npc::VillageClock>,
     physics: Physics,
@@ -900,6 +905,7 @@ impl Game for Demo {
         let (_, lantern) = sim.spawn((LANTERN,));
         let mut demo = Self {
             navigation: None,
+            creature_navigation: None,
             village_clock: None,
             physics,
             player,
@@ -982,6 +988,11 @@ impl Game for Demo {
         let mut demo = Self {
             navigation: if save.village.is_some() {
                 Some(npc::navigation(sim)?)
+            } else {
+                None
+            },
+            creature_navigation: if hostiles::has_creature(sim) {
+                Some(npc::creature_navigation(sim)?)
             } else {
                 None
             },
@@ -1099,12 +1110,16 @@ impl Game for Demo {
         hostiles::place_capsules(sim, &mut self.physics);
         self.step_swing(sim, input, &after);
         if self.at_village()
-            && let Some(nav) = &self.navigation
+            && let Some(nav) = self.navigation.as_ref()
         {
+            hostiles::spawn(sim, nav, input, self.player, after.walker.body.feet)?;
+            if hostiles::has_creature(sim) && self.creature_navigation.is_none() {
+                self.creature_navigation = Some(npc::creature_navigation(sim)?);
+            }
             hostiles::step(
                 sim,
                 &mut self.physics,
-                nav,
+                (nav, self.creature_navigation.as_ref()),
                 input,
                 self.player,
                 after.walker.body.feet,
@@ -1329,15 +1344,16 @@ impl Demo {
                 .context("the door has no Door component")?
                 .toggle();
         }
-        let mut characters = vec![(BODY, feet)];
+        let mut characters = vec![player.walker.envelope()];
+        characters.extend(hostiles::envelopes(sim));
         for r in sim.world.query::<&npc::Resident>().iter() {
-            characters.push((BODY, r.walker.body.feet));
+            characters.push(r.walker.envelope());
         }
         let mut query = sim.world.query::<(&EntityKey, &mut Door)>();
         let mut doors: Vec<(EntityKey, &mut Door)> = query.iter().map(|(k, d)| (*k, d)).collect();
         doors.sort_by_key(|(k, _)| *k);
         for (key, door) in doors {
-            self.physics.step_door(key, door, &characters);
+            self.physics.step_door_envelopes(key, door, &characters);
         }
         Ok(())
     }

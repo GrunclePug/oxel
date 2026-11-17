@@ -265,7 +265,7 @@ pub fn step_with_doors(
                             && local_clear_from(
                                 nav,
                                 physics,
-                                walker.body.capsule,
+                                walker.envelope().0,
                                 feet,
                                 *to,
                                 context.doors,
@@ -829,7 +829,7 @@ fn steer(
                 }
                 let mut from = feet;
                 let valid = route.iter().all(|to| {
-                    let ok = local_clear(nav, physics, capsule, from, *to, doors)
+                    let ok = local_clear(nav, physics, walker.envelope().0, from, *to, doors)
                         && clear_capsules(from, *to, capsule, blockers, tuning.clearance);
                     from = *to;
                     ok
@@ -853,7 +853,7 @@ fn steer(
         }
     }
     if let Some(&next) = npc.avoidance.first() {
-        if !local_clear(nav, physics, capsule, feet, next, doors)
+        if !local_clear(nav, physics, walker.envelope().0, feet, next, doors)
             || !clear_capsules(feet, next, capsule, blockers, tuning.clearance)
         {
             npc.avoidance.clear();
@@ -888,23 +888,27 @@ fn waiting(npc: &mut Npc, tuning: &Tuning) -> Option<DVec3> {
 fn local_clear(
     nav: &NavMesh,
     physics: &mut Physics,
-    capsule: Capsule,
+    envelope: oxel_physics::Envelope,
     a: DVec3,
     b: DVec3,
     doors: &[Door],
 ) -> bool {
-    local_clear_from(nav, physics, capsule, a, b, doors, 0.05)
+    local_clear_from(nav, physics, envelope, a, b, doors, 0.05)
 }
 
 fn local_clear_from(
     nav: &NavMesh,
     physics: &mut Physics,
-    capsule: Capsule,
+    envelope: oxel_physics::Envelope,
     a: DVec3,
     b: DVec3,
     doors: &[Door],
     projection_tolerance: f64,
 ) -> bool {
+    let capsule = match envelope {
+        oxel_physics::Envelope::Human(c) => c,
+        oxel_physics::Envelope::Creature(c) => c.clearance(),
+    };
     let filter = Filter::walking();
     let extent = projection_tolerance.max(0.1);
     let Some((poly, projected)) = nav.nearest(a, DVec3::new(extent, 0.5, extent), &filter) else {
@@ -915,6 +919,9 @@ fn local_clear_from(
         || blocked_door(doors, capsule, a, b)
     {
         return false;
+    }
+    if matches!(envelope, oxel_physics::Envelope::Creature(_)) {
+        return physics.envelope_cast(envelope, a, b).is_none();
     }
     // Sweep the vertical capsule as overlapping spheres. The actual Walker
     // still performs the authoritative collision step, including slopes.
@@ -1183,6 +1190,41 @@ mod tests {
     }
 
     #[test]
+    fn creature_local_clear_sweeps_the_full_envelope() {
+        let envelope = oxel_physics::CreatureEnvelope::from_bounds(
+            DVec3::new(-0.5, 0.0, -1.0),
+            DVec3::new(0.5, 0.8, 1.0),
+        )
+        .unwrap();
+        let (nav, mut physics) = creature_mesh(envelope, false);
+        let from = DVec3::new(10.0, 0.02, 20.0);
+        let to = DVec3::new(10.0, 0.02, 16.0);
+        assert!(local_clear(
+            &nav,
+            &mut physics,
+            envelope.into(),
+            from,
+            to,
+            &[]
+        ));
+        // This unbaked obstacle touches the outer upper rim, where an
+        // inscribed sphere would miss. Navigation alone cannot reject it.
+        physics.add_box(
+            DVec3::new(11.05, 0.75, 18.0),
+            DQuat::IDENTITY,
+            DVec3::splat(0.05),
+        );
+        assert!(!local_clear(
+            &nav,
+            &mut physics,
+            envelope.into(),
+            from,
+            to,
+            &[]
+        ));
+    }
+
+    #[test]
     fn creature_move_to_uses_kind_clearance_along_actual_obstacle_route() {
         for length in [0.8, 1.6, 2.5] {
             for height in [0.6, 1.0] {
@@ -1191,7 +1233,15 @@ mod tests {
                     DVec3::new(0.3, height + 0.3, length * 0.4),
                 )
                 .unwrap();
-                let (nav, mut physics) = creature_mesh(envelope, true);
+                let (nav, _) = creature_mesh(envelope, true);
+                // Only navigation knows the obstacle: body collision cannot
+                // conceal an incorrectly baked agent radius.
+                let mut physics = Physics::new();
+                physics.add_box(
+                    DVec3::new(10.0, -0.1, 12.5),
+                    DQuat::IDENTITY,
+                    DVec3::new(9.0, 0.1, 11.5),
+                );
                 let (mut npc, _, mut anim, mut rng) = resident(20.0);
                 let mut walker =
                     Walker::new_creature(envelope, DVec3::new(10.0, 0.02, 20.0), 0.0, 100.0);

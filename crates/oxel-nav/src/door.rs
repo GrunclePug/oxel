@@ -263,14 +263,14 @@ mod tests {
                         if scenario == 2 {
                             assert!((walker.body.feet - door.hinge.pos).length() >= 1.78);
                         }
-                        let mut characters = vec![(capsule, walker.body.feet)];
+                        let mut characters = vec![walker.envelope()];
                         if scenario == 2 {
-                            characters.push((capsule, DVec3::new(10.5, 0.0, 13.5)));
+                            characters.push((capsule.into(), DVec3::new(10.5, 0.0, 13.5)));
                         }
-                        characters.extend(blockers.iter().map(|b| (b.capsule, b.feet)));
+                        characters.extend(blockers.iter().map(|b| (b.capsule.into(), b.feet)));
                         // Exclude the resident's close-behind toggle above.
                         let state_before_step = door.state;
-                        physics.step_door(key, &mut door, &characters);
+                        physics.step_door_envelopes(key, &mut door, &characters);
                         if scenario == 5
                             && state_before_step == DoorState::Open
                             && door.state == DoorState::Closing
@@ -788,11 +788,11 @@ mod tests {
                 npc = loaded;
             }
             saw_close |= door.state == DoorState::Closing;
-            let mut characters = vec![(capsule, walker.body.feet)];
+            let mut characters = vec![walker.envelope()];
             if held {
-                characters.push((capsule, DVec3::new(10.5, 0.0, 13.5)));
+                characters.push((capsule.into(), DVec3::new(10.5, 0.0, 13.5)));
             }
-            physics.step_door(key, &mut door, &characters);
+            physics.step_door_envelopes(key, &mut door, &characters);
         }
         if let Some(fallback) = blocked {
             assert_eq!(door.state, DoorState::Closed);

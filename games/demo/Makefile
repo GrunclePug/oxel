@@ -37,6 +37,10 @@ foliage:
 	python tools/foliage.py
 
 .PHONY: ranged-goldens
+.PHONY: creature-goldens
+creature-goldens:
+	OXEL_BLESS=1 cargo test -p oxel-demo --test headless creature_encounter_golden_fresh_processes_and_save -- --nocapture
+
 .PHONY: water-goldens
 .PHONY: stairs-goldens
 stairs-goldens:
