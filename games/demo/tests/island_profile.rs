@@ -24,6 +24,80 @@ const IMPOSTORS: &[oxel_asset::ModelId] = &[
     model::FOLIAGE_TREE_VIEW7,
 ];
 
+#[test]
+fn cached_sun_overlays_match_fresh_frames_after_body_and_static_changes() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = InputScript::<Act>::parse(
+        &std::fs::read_to_string(manifest.join("tests/scripts/island.input.ron")).unwrap(),
+    )
+    .unwrap();
+    let frames = script.compile().unwrap();
+    let mut runner = SimRunner::<Island>::new(script.seed).unwrap();
+    let mut initial = runner.curr().clone();
+    assert!(initial.instances.iter().any(|i| i.skinned.is_some()));
+    let static_caster = oxel_core::Instance {
+        key: oxel_core::EntityKey(u64::MAX),
+        model: model::FOLIAGE_TREE_NEAR,
+        pos: initial
+            .instances
+            .iter()
+            .find(|i| i.skinned.is_some())
+            .unwrap()
+            .pos
+            + oxel_core::glam::DVec3::new(-3.0, 0.0, -4.0),
+        rot: oxel_core::glam::DQuat::IDENTITY,
+        scale: 1.0,
+        flags: oxel_core::InstanceFlags::STATIC | oxel_core::InstanceFlags::CASTS_SHADOW,
+        fade: 0,
+        skinned: None,
+    };
+    initial.instances.push(static_caster);
+    for frame in &frames[..60] {
+        runner.step(frame).unwrap();
+    }
+    let mut posed = runner.curr().clone();
+    posed.instances.push(static_caster);
+    let mut shifted = posed.clone();
+    for instance in &mut shifted.instances {
+        if instance.skinned.is_some() {
+            instance.pos.x += 2.0;
+        }
+    }
+    let mut removed = shifted.clone();
+    removed.instances.retain(|i| i.skinned.is_none());
+    let mut moved_static = removed.clone();
+    let instance = moved_static
+        .instances
+        .iter_mut()
+        .find(|i| i.flags.contains(oxel_core::InstanceFlags::STATIC))
+        .expect("island static caster");
+    instance.pos.x += 3.0;
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    let mut config = RenderConfig {
+        width: 96,
+        height: 54,
+        look: oxel_demo::client::island().look,
+        ..Default::default()
+    };
+    config.stabilizer.enabled = false;
+    let mut cached = Renderer::new(&gpu, config, &assets).unwrap();
+    for snapshot in [
+        &initial,
+        &posed,
+        &shifted,
+        &removed,
+        &moved_static,
+        &initial,
+    ] {
+        cached.render(&gpu, snapshot, snapshot, 1.0);
+        let actual = cached.capture(&gpu).unwrap();
+        let mut fresh = Renderer::new(&gpu, config, &assets).unwrap();
+        fresh.render(&gpu, snapshot, snapshot, 1.0);
+        assert_eq!(actual, fresh.capture(&gpu).unwrap());
+    }
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "diagnostic wall time never enters simulation"
@@ -33,6 +107,13 @@ fn now() -> Instant {
 }
 
 fn run<G: Game<Action = Act>>(name: &str, island: bool, bare: bool, omit: Option<ProfileOmit>) {
+    let out = std::path::PathBuf::from(
+        std::env::var_os("OXEL_PROFILE_OUT").expect("use the guarded paired driver"),
+    );
+    assert!(
+        out.join("preflight.txt").is_file(),
+        "driver preflight required"
+    );
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script_name = if island { "island" } else { "tour" };
     let text =
@@ -46,10 +127,12 @@ fn run<G: Game<Action = Act>>(name: &str, island: bool, bare: bool, omit: Option
         oxel_demo::client::gallery()
     };
     let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let profile_world = std::env::var_os("OXEL_PROFILE_WORLD").is_some();
     let mut renderer = Renderer::new(
         &gpu,
         RenderConfig {
             profile: true,
+            profile_world,
             profile_omit: omit,
             look: client.look,
             ..Default::default()
@@ -67,26 +150,19 @@ fn run<G: Game<Action = Act>>(name: &str, island: bool, bare: bool, omit: Option
         };
         renderer.set_terrain(&gpu, Some(terrain)).unwrap();
     }
-    let out = manifest.join(format!("../../target/island-profile/{name}"));
     std::fs::create_dir_all(&out).unwrap();
     let mut runner = SimRunner::<G>::new(script.seed).unwrap();
-    assert!(
-        std::process::Command::new("python")
-            .arg(manifest.join("tools/quiet_profile.py"))
-            .arg(out.join("preflight.txt"))
-            .status()
-            .unwrap()
-            .success(),
-        "quiet-window dependency: no diagnostic render started"
-    );
     let load = std::fs::read_to_string("/proc/loadavg").unwrap();
     std::fs::write(
         out.join("run.txt"),
-        format!("adapter: {}\nload: {load}omit: {omit:?}\n", gpu.describe()),
+        format!(
+            "variant: {name}\nadapter: {}\nload: {load}omit: {omit:?}\n",
+            gpu.describe()
+        ),
     )
     .unwrap();
     let mut csv = String::from(
-        "tick,x,y,z,yaw,frame_ms,tick_ms,interpolate_ms,prepare_ms,encode_ms,foliage_ms,terrain_ms,instances_ms,shadows_ms,world_ms,composite_ms,patches_selected,patches_drawn,levels,triangles,shadow_triangles,cascades,rebased,terrain_casters\n",
+        "tick,x,y,z,yaw,frame_ms,tick_ms,interpolate_ms,prepare_ms,encode_ms,foliage_ms,terrain_ms,instances_ms,shadows_ms,world_ms,composite_ms,patches_selected,patches_drawn,levels,triangles,shadow_triangles,cascades,rebased,terrain_casters,coverage_ms,ground_ms,models_ms,bodies_ms,water_ms\n",
     );
     for tick in 0..=script.ticks {
         let start = now();
@@ -102,6 +178,13 @@ fn run<G: Game<Action = Act>>(name: &str, island: bool, bare: bool, omit: Option
         let g = info.gpu.expect("diagnostic requires GPU timestamps");
         let c = info.cpu;
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        let parts = if profile_world {
+            info.world_gpu
+                .expect("world breakdown requires inside-pass timestamps")
+                .map(ms)
+        } else {
+            [0.0; 5]
+        };
         let levels = info
             .terrain_levels
             .iter()
@@ -114,11 +197,12 @@ fn run<G: Game<Action = Act>>(name: &str, island: bool, bare: bool, omit: Option
             .map(usize::to_string)
             .collect::<Vec<_>>()
             .join(";");
-        writeln!(csv, "{tick},{},{},{},{},{frame_ms},{tick_ms},{},{},{},{},{},{},{},{},{},{},{},{levels},{},{},{},{},{casters}",
+        writeln!(csv, "{tick},{},{},{},{},{frame_ms},{tick_ms},{},{},{},{},{},{},{},{},{},{},{},{levels},{},{},{},{},{casters},{},{},{},{},{}",
             info.camera.pos.x, info.camera.pos.y, info.camera.pos.z, info.camera.yaw,
             ms(c.interpolate), ms(c.prepare), ms(c.encode), ms(c.foliage), ms(c.terrain), ms(c.instances),
             ms(g.shadows), ms(g.world), ms(g.composite), info.terrain_patches.0, info.terrain_patches.1,
-            info.triangles, info.shadow_triangles, info.cascade_redraws, info.rebased).unwrap();
+            info.triangles, info.shadow_triangles, info.cascade_redraws, info.rebased,
+            parts[0], parts[1], parts[2], parts[3], parts[4]).unwrap();
         if island && [0, 240, 420, 540, 780, 1200].contains(&tick) {
             renderer
                 .capture(&gpu)
@@ -130,12 +214,11 @@ fn run<G: Game<Action = Act>>(name: &str, island: bool, bare: bool, omit: Option
     std::fs::write(out.join("frames.csv"), csv).unwrap();
     let dump = runner.dump().unwrap();
     std::fs::write(out.join("state.ron"), &dump).unwrap();
-    if island {
-        assert_eq!(
-            dump,
-            std::fs::read_to_string(manifest.join("tests/golden/island-1200.ron")).unwrap()
-        );
-    }
+    let golden = if island { "island-1200" } else { "tour-720" };
+    assert_eq!(
+        dump,
+        std::fs::read_to_string(manifest.join(format!("tests/golden/{golden}.ron"))).unwrap()
+    );
 }
 
 #[test]
@@ -159,13 +242,20 @@ fn island_profile_gallery() {
 #[test]
 #[ignore = "quiet window: make -C games/demo island-profile-components"]
 fn island_profile_components() {
+    let selected =
+        std::env::var("OXEL_PROFILE_COMPONENT").expect("driver selects one component per replay");
     for (name, omit) in [
         ("no-fine-terrain", ProfileOmit::TerrainLevels(0, 2)),
         ("no-far-terrain", ProfileOmit::TerrainLevels(3, u8::MAX)),
         ("no-foliage-meshes", ProfileOmit::Models(MESHES)),
         ("no-impostors", ProfileOmit::Models(IMPOSTORS)),
         ("no-water", ProfileOmit::Water),
+        ("no-bodies", ProfileOmit::SkinnedBodies),
     ] {
-        run::<Island>(name, true, false, Some(omit));
+        if selected == name {
+            run::<Island>(name, true, false, Some(omit));
+            return;
+        }
     }
+    panic!("unknown component {selected}");
 }

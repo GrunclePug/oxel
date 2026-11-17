@@ -394,7 +394,10 @@ fn lod_borders_have_no_cracks_from_above() {
 #[test]
 #[ignore = "minutes on lavapipe: run by make terrain-walk"]
 fn walk_report() {
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/terrain-walk");
+    let out = std::env::var_os("OXEL_ROTATION_OUT").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/terrain-walk"),
+        std::path::PathBuf::from,
+    );
     std::fs::create_dir_all(&out).expect("out dir");
     let assets = oxel_demo::assets::asset_set();
     let spots = Spots::find(island());

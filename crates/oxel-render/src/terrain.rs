@@ -839,8 +839,8 @@ impl Drop for TerrainWorkers {
 pub(crate) struct TerrainState {
     pub shadow_vertices: wgpu::Buffer,
     pub shadow_indices: wgpu::Buffer,
-    shadow_node_capacity: usize,
     shadow_positions: Vec<[f32; 3]>,
+    shadow_index_staging: Vec<u32>,
     pub foliage: crate::foliage::Cache,
     pub terrain: Terrain,
     /// Each material's map set layer, as floats for the shader.
@@ -848,6 +848,7 @@ pub(crate) struct TerrainState {
     roots: Vec<NodeKey>,
     pub patches: BTreeMap<NodeKey, GpuPatch>,
     pub indices: wgpu::Buffer,
+    patch_indices: Vec<u32>,
     /// The sea apron's vertices, indices and index count.
     pub apron: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     frame: u64,
@@ -932,58 +933,61 @@ impl TerrainState {
 
     /// Packs the same patch triangles relative to each cascade centre. The
     /// f32 addition matches the former vertex shader, preserving positions.
-    /// Indices are a reusable prefix; each cascade supplies its base vertex.
+    /// Quadrants wholly outside the cascade are omitted, retaining the
+    /// original triangles and ordering for every surviving quadrant.
     pub fn shadow_mesh(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         casts: &[Vec<NodeKey>],
         origins: &[Vec<[f32; 3]>],
-    ) -> Vec<(u32, i32)> {
-        let nodes = casts.iter().map(Vec::len).max().unwrap_or(0);
-        if nodes > self.shadow_node_capacity {
-            let capacity = nodes.next_power_of_two();
-            let patch = patch_indices();
-            let mut indices = Vec::with_capacity(capacity * patch.len());
-            for node in 0..capacity {
-                let offset = u32::try_from(node * PATCH_VERTICES).expect("shadow vertices fit u32");
-                indices.extend(
-                    patch
-                        .iter()
-                        .map(|&i| i.checked_add(offset).expect("shadow indices fit u32")),
-                );
-            }
-            self.shadow_indices = crate::renderer::buffer_init(
-                device,
-                "terrain shadow indices",
-                bytemuck::cast_slice(&indices),
-                wgpu::BufferUsages::INDEX,
-            );
-            self.shadow_node_capacity = capacity;
-        }
+        cascades: &[crate::shadow::SunCascade],
+    ) -> Vec<(u32, u32, i32)> {
         self.shadow_positions.clear();
+        self.shadow_index_staging.clear();
         let mut draws = Vec::with_capacity(casts.len());
-        for (keys, origins) in casts.iter().zip(origins) {
+        for ((keys, origins), cascade) in casts.iter().zip(origins).zip(cascades) {
             assert_eq!(
                 keys.len(),
                 origins.len(),
                 "every shadow patch has an origin"
             );
             let base = i32::try_from(self.shadow_positions.len()).expect("shadow vertices fit i32");
-            for (key, o) in keys.iter().zip(origins) {
+            let first =
+                u32::try_from(self.shadow_index_staging.len()).expect("shadow indices fit u32");
+            for (node, (key, o)) in keys.iter().zip(origins).enumerate() {
                 self.shadow_positions.extend(
                     self.patches[key]
                         .shadow_positions
                         .iter()
                         .map(|p| [p[0] + o[0], p[1] + o[1], p[2] + o[2]]),
                 );
+                let mask =
+                    shadow_quadrants(*key, &self.patches[key], &cascade.basis, &cascade.cascade);
+                let offset = u32::try_from(node * PATCH_VERTICES).expect("shadow vertices fit u32");
+                for range in quadrant_ranges(mask) {
+                    self.shadow_index_staging.extend(
+                        self.patch_indices[range.start as usize..range.end as usize]
+                            .iter()
+                            .map(|&index| {
+                                offset.checked_add(index).expect("shadow indices fit u32")
+                            }),
+                    );
+                }
             }
             draws.push((
-                u32::try_from(keys.len() * 4 * QUADRANT_INDICES as usize)
-                    .expect("shadow indices fit u32"),
+                first,
+                u32::try_from(self.shadow_index_staging.len()).expect("shadow indices fit u32")
+                    - first,
                 base,
             ));
         }
+        write_batch_buffer(
+            device,
+            queue,
+            &mut self.shadow_indices,
+            bytemuck::cast_slice(&self.shadow_index_staging),
+        );
         let bytes = bytemuck::cast_slice(&self.shadow_positions);
         if !bytes.is_empty() {
             if u64::try_from(bytes.len()).expect("buffer size fits u64")
@@ -1057,16 +1061,17 @@ impl TerrainState {
                 device,
                 "terrain shadow indices",
                 bytemuck::cast_slice(&[0u32]),
-                wgpu::BufferUsages::INDEX,
+                wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             ),
-            shadow_node_capacity: 0,
             shadow_positions: Vec::new(),
+            shadow_index_staging: Vec::new(),
             foliage: crate::foliage::Cache::default(),
             terrain,
             layers,
             roots: roots.clone(),
             patches: BTreeMap::new(),
             indices,
+            patch_indices: patch_indices(),
             apron,
             frame: 0,
             workers,
@@ -1096,6 +1101,7 @@ impl TerrainState {
             bytemuck::cast_slice(&mesh.vertices),
             wgpu::BufferUsages::VERTEX,
         );
+        let shadow_positions = mesh.vertices.iter().map(|v| v.pos).collect();
         let water = (!mesh.water.is_empty()).then(|| {
             (
                 crate::renderer::buffer_init(
@@ -1117,7 +1123,7 @@ impl TerrainState {
             key,
             GpuPatch {
                 vertices,
-                shadow_positions: mesh.vertices.iter().map(|v| v.pos).collect(),
+                shadow_positions,
                 water,
                 center: DVec3::new(x0 + half, mid, z0 + half),
                 radius: (2.0 * half * half + dy * dy).sqrt(),
@@ -1478,6 +1484,58 @@ fn visible_quadrants(planes: &[Vec4; 4], patch: &GpuPatch, key: NodeKey, eye: DV
         }
     }
     mask
+}
+
+fn shadow_quadrants(key: NodeKey, patch: &GpuPatch, basis: &Basis, cascade: &Cascade) -> u8 {
+    let quarter = key.size() / 4.0;
+    let half = DVec3::new(quarter, patch.half_height, quarter);
+    // The box encloses fine/target heights, skirts and water. Two centimetres
+    // of additional slack covers f32 vertex addition and projection rounding.
+    let support = DVec3::new(
+        basis.right.abs().dot(half),
+        basis.up.abs().dot(half),
+        basis.dir.abs().dot(half),
+    ) + DVec3::splat(0.02);
+    let [x0, z0] = key.origin();
+    let mut mask = 0;
+    for q in 0..4u8 {
+        let center = DVec3::new(
+            x0 + f64::from(1 + 2 * (q & 1)) * quarter,
+            patch.center.y,
+            z0 + f64::from(1 + 2 * (q >> 1)) * quarter,
+        );
+        let p = basis.to_light(center - cascade.center);
+        if p.x.abs() <= cascade.radius + support.x
+            && p.y.abs() <= cascade.radius + support.y
+            && p.z >= -crate::sun::REACH - support.z
+            && p.z <= cascade.radius + support.z
+        {
+            mask |= 1 << q;
+        }
+    }
+    mask
+}
+
+/// Grow a retained batch buffer when needed, then upload its used prefix.
+pub(crate) fn write_batch_buffer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffer: &mut wgpu::Buffer,
+    bytes: &[u8],
+) {
+    if bytes.is_empty() {
+        return;
+    }
+    let size = u64::try_from(bytes.len()).expect("batch buffer size fits u64");
+    if size > buffer.size() {
+        *buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain batch"),
+            size: size.next_power_of_two(),
+            usage: buffer.usage(),
+            mapped_at_creation: false,
+        });
+    }
+    queue.write_buffer(buffer, 0, bytes);
 }
 
 /// Whether a sphere (xyz centre, w radius) can be inside the frustum.
@@ -2083,6 +2141,66 @@ mod tests {
         };
         let state = TerrainState::new(&gpu.device, terrain, [0.0; TERRAIN_MATERIALS], sync);
         (gpu, state)
+    }
+
+    #[test]
+    fn culled_shadow_quadrants_have_every_vertex_outside_one_clip_plane() {
+        let (gpu, mut state) = terrain_state(Arc::new(Hills), true);
+        let keys: Vec<_> = (0..4)
+            .flat_map(|level| {
+                (-2..2).flat_map(move |ix| (-2..2).map(move |iz| NodeKey { level, ix, iz }))
+            })
+            .collect();
+        state.sync_keys(&gpu.device, &keys);
+        let indices = patch_indices();
+        let (mut culled, mut retained) = (0, 0);
+        for direction in [DVec3::Y, DVec3::new(0.3, 1.0, -0.4).normalize()] {
+            let basis = Basis::toward(direction);
+            for eye in [DVec3::ZERO, DVec3::new(47.0, 9.0, -19.0)] {
+                for &key in &keys {
+                    let cascade =
+                        crate::sun::cascade(&basis, eye, crate::sun::RADII[usize::from(key.level)]);
+                    let patch = &state.patches[&key];
+                    let mask = shadow_quadrants(key, patch, &basis, &cascade);
+                    let (transform, _) = TerrainState::instance(key, cascade.center, 0);
+                    let origin = transform[3];
+                    let clip = cascade.clip_from_light(&basis);
+                    for q in 0..4usize {
+                        if mask & (1 << q) != 0 {
+                            retained += 1;
+                            continue;
+                        }
+                        culled += 1;
+                        let mut outside = [true; 6];
+                        let first = q * QUADRANT_INDICES as usize;
+                        for &index in &indices[first..first + QUADRANT_INDICES as usize] {
+                            let p = patch.shadow_positions[index as usize];
+                            // Match the original f32 packed vertex addition and projection.
+                            let p = clip
+                                * Vec4::new(
+                                    p[0] + origin[0],
+                                    p[1] + origin[1],
+                                    p[2] + origin[2],
+                                    1.0,
+                                );
+                            let planes =
+                                [p.w + p.x, p.w - p.x, p.w + p.y, p.w - p.y, p.z, p.w - p.z];
+                            for (all_outside, distance) in outside.iter_mut().zip(planes) {
+                                *all_outside &= distance < 0.0;
+                            }
+                        }
+                        assert!(
+                            outside.into_iter().any(|p| p),
+                            "culled visible quadrant {key:?}/{q}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            culled > 8 && retained > 4,
+            "exercise both culling and retention"
+        );
     }
 
     #[test]

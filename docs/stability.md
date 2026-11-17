@@ -464,3 +464,38 @@ avoid undersampling distant patterns. The opaque bottom is reconstructed
 as a plane from its preserved normal and distance, then intersected with
 the snapped surface texel ray, keeping optical depth and caustics fixed
 over a water texel.
+
+## Island frame-budget work (WP-0061)
+
+The retained instance-culling and sun-cache changes passed the full terrain
+and forest rotation reports on 2026-11-17, using the original paths, look,
+SSAO, view distances and SPEC 8.6 thresholds. No golden was changed.
+Forest, valley and beach-sea captures were inspected. The terrain runs use
+600 slow plus 300 medium frames per valley/ridge location; the street uses
+its original 120-frame medium-turn exception. The forest uses 600/300 frames.
+
+| Scene, combined paths | Crawl | Shimmer | Crawl between re-anchors | Limit, crawl / shimmer |
+|---|---:|---:|---:|---:|
+| Valley | 0.927% | 0.148% | 0 | 1.6% / 0.25% |
+| Ridge | 0.899% | 0.183% | 0 | 1.6% / 0.25% |
+| Standing-height street | 3.172% | 1.220% | 0 | 3.49% / 1.342% |
+| Forest | 0.492% | 0.247% | 0 | 1.6% / 0.25% |
+
+The near-band shimmer pins also pass: valley is 100246/71938626, below
+116045/71938626, and ridge is unchanged at 15748/10691078. As in the
+original reports, outdoor bounds apply to the combined slow/medium counts;
+the medium paths alone exceed the combined shimmer limit.
+
+Fresh preflights passed at load 6.389 / 6.751 / 6.878 and 1.00% busy for
+terrain, then 1.742 / 4.549 / 6.011 and 3.87% busy for forest. The owner's
+background processes were present. Exact executable/input snapshots,
+complete reports, captures and all host samples are under
+`target/island-profile/round7-retained-final-rotation/`. These fixture
+reports do not establish the island tour's mean. The saved complete-tour
+means of 48.623/49.033 ms individually pass SPEC 2's narrow 50.0 ms
+moving-island lavapipe exception, with owner background activity present
+on the recorded 32-CPU host and no deduction. Gallery stays below 40 ms,
+paired foliage overhead below 15 ms, and all exact dumps match. No result
+is claimed for the four-vCPU CI runner. The 40 ms island goal remains;
+WP-0118 owns foliage fusion, closing that gap and removing the exception.
+See `performance.md` for the complete-tour evidence and non-rendering guard.

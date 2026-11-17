@@ -127,6 +127,7 @@ impl Gpu {
             required_features: adapter.features()
                 & (wgpu::Features::TIMESTAMP_QUERY
                     | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
                     | wgpu::Features::SHADER_EARLY_DEPTH_TEST),
             required_limits: wgpu::Limits::default(),
             ..Default::default()

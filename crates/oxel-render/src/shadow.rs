@@ -402,6 +402,21 @@ pub struct ShadowGroups {
     pub skinned: wgpu::BindGroup,
 }
 
+fn cascade_signatures(cascade: &SunCascade) -> (u64, u64) {
+    let mut signature = Signature::default();
+    signature.add(cascade.signature);
+    for caster in &cascade.casters {
+        signature.add(caster.signature);
+    }
+    let static_signature = signature.value();
+    // Preserve the original full-cascade signature protocol.
+    signature.add(u64::MAX);
+    for caster in &cascade.skinned {
+        signature.add(caster.signature);
+    }
+    (static_signature, signature.value())
+}
+
 /// The shadow map textures and the pass that fills them.
 pub struct ShadowMaps {
     view: wgpu::TextureView,
@@ -410,6 +425,10 @@ pub struct ShadowMaps {
     sun_depth: wgpu::TextureView,
     /// Each cascade's signature when it was last drawn.
     sun_signatures: [Option<u64>; CASCADES],
+    /// Static casters and terrain, independent of an animated body's pose.
+    static_sun_layers: Vec<wgpu::TextureView>,
+    static_sun_depths: Vec<wgpu::TextureView>,
+    static_sun_signatures: [Option<u64>; CASCADES],
     face_views: Vec<wgpu::TextureView>,
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
@@ -475,12 +494,31 @@ impl ShadowMaps {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let (sun_view, sun_layers, sun_depth) = layers_and_depth(
+        let (sun_view, sun_layers, sun_depth_texture) = layers_and_depth(
             device,
             "sun cascades",
             SUN_SIZE,
             u32::try_from(CASCADES).expect("4 cascades"),
+            1,
         );
+        let sun_depth = sun_depth_texture.create_view(&Default::default());
+        let (_, static_sun_layers, static_depth) = layers_and_depth(
+            device,
+            "static sun cascades",
+            SUN_SIZE,
+            u32::try_from(CASCADES).expect("4 cascades"),
+            u32::try_from(CASCADES).expect("4 cascades"),
+        );
+        let static_sun_depths = (0..CASCADES)
+            .map(|i| {
+                static_depth.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: u32::try_from(i).expect("4 cascades"),
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
         let entries = [
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -610,6 +648,9 @@ impl ShadowMaps {
             sun_layers,
             sun_depth,
             sun_signatures: [None; CASCADES],
+            static_sun_layers,
+            static_sun_depths,
+            static_sun_signatures: [None; CASCADES],
             face_views,
             depth,
             pipeline,
@@ -653,19 +694,11 @@ impl ShadowMaps {
     ) -> (usize, u64) {
         let (mut redrawn, mut triangles) = (0, 0);
         for (i, c) in cascades.iter().enumerate().take(CASCADES) {
-            let mut sig = Signature::default();
-            sig.add(c.signature);
-            for k in &c.casters {
-                sig.add(k.signature);
-            }
-            sig.add(u64::MAX);
-            for k in &c.skinned {
-                sig.add(k.signature);
-            }
-            if self.sun_signatures[i] == Some(sig.value()) {
+            let (static_sig, full_sig) = cascade_signatures(c);
+            if self.sun_signatures[i] == Some(full_sig) {
                 continue;
             }
-            self.sun_signatures[i] = Some(sig.value());
+            self.sun_signatures[i] = Some(full_sig);
             redrawn += 1;
             let face = GpuFace {
                 clip_from_light: c.clip_from_light.to_cols_array_2d(),
@@ -685,22 +718,72 @@ impl ShadowMaps {
                     .collect()
             };
             let patches = terrain.and_then(|(vertices, indices, draws)| {
-                let &(count, base) = draws.get(i)?;
-                (count > 0).then_some((vertices, indices, count, base))
+                let &(first, count, base) = draws.get(i)?;
+                (count > 0).then_some((vertices, indices, first, count, base))
             });
-            triangles += self.draw_layer(
-                encoder,
-                (&self.sun_layers[i], &self.sun_depth),
-                u32::try_from(offset).expect("offsets are small"),
-                groups,
-                (
-                    mesh,
-                    &draws(&c.casters, Some(true)),
-                    &draws(&c.casters, Some(false)),
+            if self.static_sun_signatures[i] != Some(static_sig) {
+                triangles += self.draw_layer(
+                    encoder,
+                    (&self.static_sun_layers[i], &self.static_sun_depths[i]),
+                    u32::try_from(offset).expect("offsets are small"),
+                    groups,
+                    (
+                        mesh,
+                        &draws(&c.casters, Some(true)),
+                        &draws(&c.casters, Some(false)),
+                    ),
+                    (skin_mesh, &[]),
+                    patches,
+                    false,
+                );
+                self.static_sun_signatures[i] = Some(static_sig);
+            }
+            let layer = u32::try_from(i).expect("4 cascades");
+            let copy = |texture, z, aspect| wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: 0, y: 0, z },
+                aspect,
+            };
+            let size = wgpu::Extent3d {
+                width: SUN_SIZE,
+                height: SUN_SIZE,
+                depth_or_array_layers: 1,
+            };
+            encoder.copy_texture_to_texture(
+                copy(
+                    self.static_sun_layers[i].texture(),
+                    layer,
+                    wgpu::TextureAspect::All,
                 ),
-                (skin_mesh, &draws(&c.skinned, None)),
-                patches,
+                copy(
+                    self.sun_layers[i].texture(),
+                    layer,
+                    wgpu::TextureAspect::All,
+                ),
+                size,
             );
+            encoder.copy_texture_to_texture(
+                copy(
+                    self.static_sun_depths[i].texture(),
+                    layer,
+                    wgpu::TextureAspect::DepthOnly,
+                ),
+                copy(self.sun_depth.texture(), 0, wgpu::TextureAspect::DepthOnly),
+                size,
+            );
+            if !c.skinned.is_empty() {
+                triangles += self.draw_layer(
+                    encoder,
+                    (&self.sun_layers[i], &self.sun_depth),
+                    u32::try_from(offset).expect("offsets are small"),
+                    groups,
+                    (mesh, &[], &[]),
+                    (skin_mesh, &draws(&c.skinned, None)),
+                    None,
+                    true,
+                );
+            }
         }
         (redrawn, triangles)
     }
@@ -719,7 +802,8 @@ impl ShadowMaps {
         groups: &ShadowGroups,
         plain: (MeshBuffers<'_>, &[LayerDraw], &[LayerDraw]),
         skinned: (MeshBuffers<'_>, &[LayerDraw]),
-        terrain: Option<(&wgpu::Buffer, &wgpu::Buffer, u32, i32)>,
+        terrain: Option<(&wgpu::Buffer, &wgpu::Buffer, u32, u32, i32)>,
+        load: bool,
     ) -> u64 {
         let mut triangles = 0;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -729,19 +813,27 @@ impl ShadowMaps {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: FAR,
-                        g: 0.0,
-                        b: 0.0,
-                        a: 0.0,
-                    }),
+                    load: if load {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(wgpu::Color {
+                            r: FAR,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        })
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0.0),
+                    load: if load {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(0.0)
+                    },
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
@@ -771,13 +863,13 @@ impl ShadowMaps {
                 }
             }
         }
-        if let Some((vertices, indices, count, base)) = terrain {
+        if let Some((vertices, indices, first, count, base)) = terrain {
             pass.set_pipeline(&self.terrain_pipeline);
             pass.set_bind_group(0, &groups.plain, &[dynamic]);
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             triangles += u64::from(count) / 3;
             pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.draw_indexed(0..count, base, 0..1);
+            pass.draw_indexed(first..first + count, base, 0..1);
         }
         triangles
     }
@@ -969,8 +1061,8 @@ impl ShadowMaps {
 pub type MeshBuffers<'a> = (&'a wgpu::Buffer, &'a wgpu::Buffer);
 
 /// Terrain casting into the cascades: packed Float32x3 positions, shared
-/// prefix indices, and each cascade's (index count, base vertex).
-pub type TerrainCasts<'a> = (&'a wgpu::Buffer, &'a wgpu::Buffer, &'a [(u32, i32)]);
+/// packed indices, and each cascade's (first index, index count, base vertex).
+pub type TerrainCasts<'a> = (&'a wgpu::Buffer, &'a wgpu::Buffer, &'a [(u32, u32, i32)]);
 
 /// One caster's draws: (first instance, instance count, base vertex, ranges).
 type LayerDraw = (u32, u32, i32, Vec<std::ops::Range<u32>>);
@@ -982,7 +1074,8 @@ fn layers_and_depth(
     label: &str,
     size: u32,
     layers: u32,
-) -> (wgpu::TextureView, Vec<wgpu::TextureView>, wgpu::TextureView) {
+    depth_layers: u32,
+) -> (wgpu::TextureView, Vec<wgpu::TextureView>, wgpu::Texture) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -994,7 +1087,10 @@ fn layers_and_depth(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor {
@@ -1012,22 +1108,22 @@ fn layers_and_depth(
             })
         })
         .collect();
-    let depth = device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: size,
-                height: size,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        })
-        .create_view(&Default::default());
+    let depth = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: depth_layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
     (view, layer_views, depth)
 }
 
@@ -1128,6 +1224,35 @@ impl Signature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_cascade_cache_tracks_geometry_and_full_cache_tracks_body_poses() {
+        let basis = crate::sun::Basis::toward(oxel_core::glam::DVec3::Y);
+        let cascade = crate::sun::cascade(&basis, oxel_core::glam::DVec3::ZERO, 8.0);
+        let mut scene = SunCascade {
+            clip_from_light: cascade.clip_from_light(&basis),
+            dir: basis.dir.as_vec3(),
+            basis,
+            cascade,
+            signature: 7,
+            casters: vec![Caster::whole(0, (0, 3, 0), Vec3::ZERO, 1.0, 11)],
+            skinned: vec![Caster::whole(1, (3, 3, 0), Vec3::ZERO, 1.0, 17)],
+        };
+        // Pin the original FNV word stream, including its static/body separator.
+        let original = cascade_signatures(&scene);
+        assert_eq!(original, (8359049933940793993, 3471284728900005936));
+        scene.skinned[0].signature = 18;
+        assert_eq!(cascade_signatures(&scene).0, original.0);
+        assert_ne!(cascade_signatures(&scene).1, original.1);
+        scene.skinned.clear();
+        assert_eq!(cascade_signatures(&scene).0, original.0);
+        assert_ne!(cascade_signatures(&scene).1, original.1);
+        scene.casters[0].signature = 12;
+        assert_ne!(cascade_signatures(&scene).0, original.0);
+        scene.casters[0].signature = 11;
+        scene.signature = 8; // Light direction, snapped cell or terrain generation/keys.
+        assert_ne!(cascade_signatures(&scene).0, original.0);
+    }
 
     #[test]
     fn radius_expansion_changes_retained_face_signature() {

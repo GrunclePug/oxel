@@ -197,12 +197,16 @@ sets `LP_NUM_THREADS=2`.
 
 `make -C games/demo foliage-tour` profiles the same 1,200-tick island
 replay with and without foliage, serially on lavapipe at 384x216. Its guard
-allows 15 ms added mean CPU frame time and holds both the island and the
-720-tick gallery to 40 ms. `make -C games/demo foliage-report-full` measures GPU cost for
+allows 15 ms added mean CPU frame time, holds each complete island replay
+to 50.0 ms under the SPEC 2 exception (40 ms remains the goal), and holds the
+720-tick gallery to 40 ms. It requires a coordinator-reserved window:
+`make -C games/demo foliage-tour QUIET_WINDOW=reserved PROFILE_POLICY=quiet PROFILE_RUN=<unique>`.
+`make -C games/demo foliage-report-full` measures GPU cost for
 600 slow-turn and 300 medium-turn frames, including the first frame;
 each turn must average at most 40 ms. Measurements require a quiet machine
-and are unadjusted. Profiles are written under `target/foliage-tour/`,
-`target/foliage-bare-tour/`, `target/foliage-gallery/` and `target/foliage-full/`.
+and are unadjusted. Paired tour profiles are written under
+`target/island-profile/<run>-acceptance/`; full rotation profiles use
+`target/foliage-full/`.
 
 Quiet measurements after WP-0062 (2026-11-13: worker-built columns,
 angular impostor blending, shipped 4 / 8 texel densities, and the water and
@@ -272,13 +276,18 @@ four cascades. A separate work package will bring the island tour itself
 to 40 ms. Terrain's existing ridge shimmer miss remains unresolved; see
 [stability](stability.md).
 
-### Island frame-budget guard (WP-0061, in progress)
+### Island frame-budget guard (WP-0061)
 
-The guard now independently rejects island means over 40 ms, foliage
+The guard independently rejects each complete moving-island lavapipe replay
+mean over 50.0 ms under the narrow SPEC 2 exception, foliage
 overhead over 15 ms and gallery means over 40 ms. Its unit tests pin the
 WP-0062 measurements above (53.385 / 49.162 / 34.476 ms): the old guard
 accepted them, while the extended guard rejects the island overrun.
-`make -C games/demo foliage-budget-test` passes all three tests.
+The 40 ms island goal remains. WP-0118 owns foliage fusion and closing
+that gap, after which the exception is removed. Boundary tests cover
+50.0 ms passing, above 50.0 failing in either pair position despite a
+passing pooled mean, and the independent 15 ms overhead and 40 ms gallery
+limits. Both saved round-7 pairs pass individually.
 
 Baseline profiling on 2026-11-13 was deferred because the machine was
 busy: load averages were 26.62 / 16.88 / 17.50 initially and
@@ -290,7 +299,8 @@ load was 81.63 / 53.24 / 32.91, with 71% user, 5% system and 24% idle
 in a fresh sample. No render timing was collected.
 A coordinator-reserved quiet window is required for the per-pass and
 route baseline before renderer optimization, and for the final matched
-tour and stability measurements. The 40 ms island criterion remains unmet.
+tour and stability measurements. The 40 ms island goal remains unmet;
+the accepted round-7 evidence under the exception is recorded below.
 
 ### Island route profiling preparation (WP-0061 round 3)
 
@@ -299,20 +309,39 @@ No new timing evidence is claimed here. Before reserving a quiet window,
 without running it. Once the coordinator has reserved that window, run:
 
 ```
-make -C games/demo island-profile QUIET_WINDOW=reserved
-make -C games/demo island-profile-components QUIET_WINDOW=reserved
+make -C games/demo island-profile QUIET_WINDOW=reserved PROFILE_POLICY=reserved-2026-11-17 PROFILE_RUN=baseline
+make -C games/demo island-profile-components QUIET_WINDOW=reserved PROFILE_POLICY=reserved-2026-11-17 PROFILE_RUN=baseline
 ```
 
-The first target serially replays the full island, bare island (water retained)
-and gallery. The second serially omits fine terrain (levels 0–2), far terrain
-(3 and above), foliage meshes, tree impostors, then water draws. Both targets
-clear `LP_NUM_THREADS`. Each replay samples CPU activity for one second after
-initialization and records load averages before rendering. The preflight
-rejects more than 5% busy CPU or one-minute load above one quarter of the CPU
-count. These conservative scheduling checks do not replace the coordinator's
-reservation. No diagnostic render should run alongside any other render job.
+The first target declares bare/full/bare/full (water retained), then four
+gallery replays. The second declares full/omitted/full/omitted for each of
+fine terrain (levels 0–2), far terrain (3 and above), foliage meshes, tree
+impostors and water draws: 8 and 20 serial replays respectively. Both clear
+`LP_NUM_THREADS` and invoke already-built executables without Cargo. Before
+every replay a fresh one-second CPU sample, all three load averages and the
+top 15 processes by lifetime CPU percentage are recorded. The default policy
+rejects more than 5% busy CPU or one-minute load above one quarter of CPUs.
+The explicit `reserved-2026-11-17` policy permits at most 10% busy and load 8
+only between 01:28 and 08:00 on that date (UTC−07), as authorized for the
+owner's steady background processes. It rejects expired reservations. Neither
+policy creates a reservation. No render should run alongside another render.
+The original 03:30 expiry was extended to about 05:30, 07:30 and then 08:00 by the
+coordinator while barrow remained idle; load, CPU, cooldown and paired-run rules remain
+unchanged. Earlier runs retain the original policy snapshot in their hashes.
 
-Each `target/island-profile/<variant>/` contains `preflight.txt`, `run.txt`,
+Under coordinator ruling 2, the dated policy waits for post-build load to
+decay: polls sleep 30 seconds apart for up to five minutes, retaining every
+load, fresh CPU sample and process report in `preflight.txt`. A replay starts
+only at load at most 8 and fresh CPU activity at most 10%. Persistent busy
+CPU rejects the run; lagging load with quiet CPU defers it without claiming
+contention. Expiry stops the cooldown. The default quiet policy remains
+unchanged. Mocked tests cover decay, exact limits, persistent busy and quiet
+samples, and expiry during the wait.
+
+Each `target/island-profile/<run>-routes/` or `<run>-components/` preserves
+executable copies and SHA-256 identities, script hashes, source revision and
+diff, and the declared order. Existing output roots are rejected. Each
+`pair-<pair>-<ordinal>-<variant>/` contains `preflight.txt`, `run.txt`,
 `frames.csv`, `summary.csv` and `state.ron`; island variants also capture ticks
 0, 240, 420, 540, 780 and 1200. Every island variant checks the final dump
 against the committed island dump. The CSV records every tick (including the
@@ -322,6 +351,565 @@ caster counts per cascade, total submitted triangle counts, cascade redraw
 count and anchor changes. Counts describe the original selected workload even
 when a diagnostic omits drawing part of it. Cascade terrain levels remain
 0/1/2/3 as SPEC 7.11 requires.
+
+`foliage-tour` uses the same driver and fresh preflight for every acceptance
+replay, including bare and gallery; `foliage-baseline` and `foliage-gallery`
+invoke that complete paired guard. Build the CLI with `make build` and test
+executables with `island-profile-build` before reserving the window. Pass the
+same policy and a unique `PROFILE_RUN`; outputs use `<run>-acceptance`.
+Each unadjusted island mean must pass 50.0 ms under SPEC 2's narrow
+moving-island lavapipe exception, every gallery mean 40 ms and each paired
+foliage overhead must pass 15 ms. Retain misses; no background subtraction
+is permitted. Diagnostic CSV means do not establish acceptance compliance.
+
+For a production candidate, rebuild the diagnostic executable first, then
+use the preserved unoptimized executable in serial island and gallery ABAB
+pairs (eight replays total):
+
+```
+make -C games/demo island-profile-compare QUIET_WINDOW=reserved PROFILE_POLICY=reserved-2026-11-17 PROFILE_RUN=candidate PROFILE_BASELINE=../../target/island-profile/round7-baseline-routes/diagnostic.bin
+```
+
+The comparison records both executable hashes and copies in
+`<run>-comparison/`. Within each four-run route, ordinals 1 and 3 use the
+preserved baseline, and 2 and 4 use the current candidate. The same preflight,
+exact dump checks, route length and immutable output rules apply.
+
+Round 6 (2026-11-17 01:40): the updated driver declared eight baseline
+replays, but its first preflight rejected load 18.374 / 9.674 / 4.686 on
+32 CPUs despite fresh CPU activity of 4.48%. The selected dated policy
+requires one-minute load at most 8. No render started and no timing result
+was collected. The owner's background processes were present: the saved
+top-process report includes Steam's web helper, T3, Syncthing, river and the
+browser. `target/island-profile/round6-baseline-routes/identity.json` records
+the executable SHA-256, input hashes and planned order;
+`pair-1-1-bare/preflight.txt` records all host evidence. Measurement stopped
+without retrying. All eleven Python route, policy/driver and budget tests
+pass, and both test executable builds pass; runtime validation and measured
+before/after attribution remain outstanding. No renderer optimization or
+absolute budget claim is based on this rejected preflight.
+
+Round 7 (2026-11-17): workspace lint, all workspace tests and doc tests,
+release CLI and both diagnostic test builds passed before sampling. The
+cooldown retained three initial polls: loads 14.638 / 8.664 / 7.609,
+8.938 / 7.851 / 7.371, then 5.649 / 7.148 / 7.151; the final sample was
+0.53% busy and passed. See the retained `preflight.txt` for exact poll values.
+No replay ran on a rejected sample. The unchanged integrated full-look
+renderer retains SSAO and corrected attachments. Declared order was
+bare/full/bare/full followed by four gallery runs, all serial. Every final
+dump matched the committed dump exactly. Bare tick 420 and full tick 240
+captures were inspected. These are diagnostic timings, not acceptance means.
+The owner's background processes were present throughout: Steam web helper,
+browser, river, T3, Syncthing and Discord appear in the retained process
+reports (some polls also record idle task clients). No background deduction
+is applied.
+
+| Run in declared order | Load 1 / 5 / 15 | Fresh busy % | Frame ms | Shadows ms | World ms | Composite ms | CPU instances ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| bare 1 | 5.649 / 7.148 / 7.151 | 0.53 | 48.697 | 10.269 | 34.575 | 2.347 | 0.440 |
+| full 1 | 3.536 / 6.313 / 6.866 | 1.25 | 57.130 | 11.101 | 36.939 | 2.364 | 5.197 |
+| bare 2 | 3.303 / 5.588 / 6.564 | 0.56 | 49.021 | 10.346 | 34.783 | 2.368 | 0.447 |
+| full 2 | 4.395 / 5.421 / 6.440 | 0.53 | 57.278 | 11.150 | 37.039 | 2.379 | 5.189 |
+| gallery 1 | 5.389 / 5.298 / 6.307 | 0.53 | 37.503 | 17.769 | 15.762 | 2.714 | 0.591 |
+| gallery 2 | 3.783 / 4.917 / 6.147 | 0.59 | 37.497 | 17.779 | 15.755 | 2.718 | 0.588 |
+| gallery 3 | 4.380 / 4.917 / 6.099 | 0.47 | 37.701 | 17.962 | 15.760 | 2.734 | 0.587 |
+| gallery 4 | 3.945 / 4.764 / 6.009 | 0.50 | 37.460 | 17.732 | 15.748 | 2.727 | 0.586 |
+
+Immutable executable/input identities, raw per-frame CSVs, route summaries,
+captures and host evidence are under
+`target/island-profile/round7-baseline-routes/`. World rendering dominates
+the island at about 37 ms, followed by 11 ms of shadows; instance preparation
+costs 5.2 ms with foliage versus 0.44 ms bare. Terrain selection/build CPU
+averages 0.168 ms and foliage selection CPU 0.376 ms for the first full run.
+The paired full-minus-bare diagnostic differences are 8.433 and 8.257 ms.
+The first full replay's route breakdown is below; its host evidence is the
+full-1 row above. The raw CSV retains each frame, camera position, workload
+counts and cascade redraws. The cold frame remains included in the overall
+mean. Total frame time is measured directly rather than estimated by adding
+the partial CPU and GPU stage measurements.
+
+| Section (ticks) | Frames | Frame mean ms | Frame p95 ms | Shadows ms | World ms | Composite ms | CPU prepare ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Cold (0) | 1 | 275.875 | 275.875 | 20.269 | 76.564 | 5.091 | 89.047 |
+| Idle (1–9) | 9 | 66.700 | 68.909 | 11.756 | 44.980 | 2.330 | 6.780 |
+| Outbound sprint (10–479) | 470 | 63.675 | 67.526 | 11.266 | 43.338 | 2.309 | 5.930 |
+| Outbound walk (480–509) | 30 | 58.929 | 61.252 | 10.893 | 39.936 | 2.043 | 5.263 |
+| Turn (510–569) | 60 | 57.584 | 61.234 | 10.596 | 38.943 | 1.942 | 5.300 |
+| Return (570–1200) | 631 | 51.643 | 55.009 | 11.012 | 31.662 | 2.457 | 5.688 |
+
+All five unchanged component ABAB series completed with exact final dumps.
+The two full-minus-omitted frame reductions (ms) were: fine terrain
+8.288 / 8.417; far terrain 4.059 / 4.366; foliage meshes 7.903 / 7.653;
+impostors 0.533 / 0.874; water 9.602 / 9.899. Component measurements retain
+the original selection workload; omitted terrain does not remove its shadow
+casters. Foliage mesh omission reduced CPU instance preparation from about
+5.2 to 0.46 ms, GPU world from about 37.2 to 35.1 ms, and shadows from
+11.1 to 10.3 ms. Water omission reduced GPU world to about 27.5 ms while
+shadows stayed about 11.2 ms. Fine and far terrain omissions reduced GPU
+world to about 28.8 and 32.8 ms respectively. These differences are not
+additive because omissions can change coverage and work behind surfaces.
+The largest measured GPU costs are terrain shading and water; the largest
+measured CPU cost is foliage mesh instance preparation. No production
+optimization preceded this baseline. Complete per-run loads and stage data
+remain in `target/island-profile/round7-baseline-components/` alongside the
+preserved executable, identities, captures, route summaries and raw CSVs.
+Each row below is in declared ABAB order. Loads are 1/5/15 minute averages;
+every run used the same original full-look executable and input identity.
+The owner's background processes remained present; all individual process
+lists are retained in each run's `preflight.txt`.
+
+| Component series / run | Load 1 / 5 / 15 | Busy % | Frame ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|
+| fine / full A1 | 2.034 / 4.131 / 5.728 | 1.22 | 57.298 | 11.123 | 37.084 | 2.374 |
+| fine / omit B1 | 3.936 / 4.254 / 5.645 | 1.62 | 49.011 | 11.297 | 28.899 | 2.087 |
+| fine / full A2 | 4.876 / 4.395 / 5.601 | 0.47 | 57.277 | 11.114 | 37.084 | 2.379 |
+| fine / omit B2 | 7.604 / 5.301 / 5.819 | 0.56 | 48.860 | 11.405 | 28.738 | 2.086 |
+| far / full A1 | 3.598 / 4.576 / 5.531 | 0.53 | 57.293 | 11.148 | 37.055 | 2.381 |
+| far / omit B1 | 4.024 / 4.502 / 5.434 | 0.62 | 53.235 | 11.182 | 32.943 | 2.368 |
+| far / full A2 | 4.845 / 4.793 / 5.475 | 0.62 | 57.286 | 11.121 | 37.078 | 2.372 |
+| far / omit B2 | 5.888 / 5.111 / 5.530 | 0.44 | 52.919 | 11.172 | 32.756 | 2.364 |
+| meshes / full A1 | 7.573 / 5.609 / 5.664 | 0.53 | 57.403 | 11.122 | 37.208 | 2.378 |
+| meshes / omit B1 | 5.338 / 5.159 / 5.490 | 0.47 | 49.500 | 10.301 | 34.941 | 2.372 |
+| meshes / full A2 | 3.231 / 4.605 / 5.277 | 0.53 | 57.407 | 11.127 | 37.123 | 2.394 |
+| meshes / omit B2 | 4.882 / 4.643 / 5.226 | 1.59 | 49.754 | 10.315 | 35.187 | 2.369 |
+| impostors / full A1 | 2.942 / 4.157 / 5.020 | 0.47 | 57.398 | 11.117 | 37.172 | 2.382 |
+| impostors / omit B1 | 4.069 / 4.225 / 4.980 | 0.47 | 56.866 | 11.137 | 36.670 | 2.377 |
+| impostors / full A2 | 4.602 / 4.323 / 4.951 | 0.59 | 57.462 | 11.183 | 37.096 | 2.393 |
+| impostors / omit B2 | 4.204 / 4.245 / 4.871 | 1.00 | 56.588 | 11.090 | 36.479 | 2.381 |
+| water / full A1 | 4.054 / 4.217 / 4.815 | 0.53 | 57.268 | 11.133 | 37.041 | 2.384 |
+| water / omit B1 | 5.472 / 4.600 / 4.897 | 0.50 | 47.666 | 11.174 | 27.481 | 2.450 |
+| water / full A2 | 2.978 / 4.059 / 4.693 | 0.50 | 57.796 | 11.267 | 37.298 | 2.406 |
+| water / omit B2 | 3.329 / 3.964 / 4.610 | 0.44 | 47.897 | 11.236 | 27.579 | 2.450 |
+
+Acceptance remains outstanding.
+
+The first candidate skipped near terrain maps once the far fade reached one,
+and water procedural evaluations with zero weights. It was removed: the
+island paired differences were +0.028 ms and −0.016 ms, showing no useful
+gain. All six captures in its first island pair were byte-identical and all
+eight final dumps matched. Its evidence remains in
+`target/island-profile/round7-zero-weight-comparison/`; no result was dropped.
+Background processes were present under the same reserved policy.
+
+| Route / executable order | Load 1 / 5 / 15 | Busy % | Frame ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|
+| island / baseline A1 | 6.140 / 7.695 / 6.080 | 0.56 | 56.951 | 11.065 | 36.788 | 2.372 |
+| island / candidate B1 | 4.706 / 7.053 / 5.988 | 0.47 | 56.923 | 11.108 | 36.760 | 2.372 |
+| island / baseline A2 | 4.551 / 6.556 / 5.893 | 0.56 | 57.160 | 11.091 | 36.964 | 2.374 |
+| island / candidate B2 | 4.814 / 6.078 / 5.769 | 0.47 | 57.176 | 11.087 | 36.983 | 2.369 |
+| gallery / baseline A1 | 3.907 / 5.504 / 5.588 | 0.41 | 38.194 | 18.025 | 16.069 | 2.793 |
+| gallery / candidate B1 | 5.350 / 5.982 / 5.769 | 0.47 | 37.369 | 17.705 | 15.697 | 2.722 |
+| gallery / baseline A2 | 6.833 / 6.260 / 5.866 | 2.40 | 37.357 | 17.697 | 15.700 | 2.718 |
+| gallery / candidate B2 | 4.884 / 6.084 / 5.849 | 0.50 | 37.232 | 17.585 | 15.665 | 2.725 |
+
+The second candidate evaluated the same 16 Vogel shadow offsets as shader
+constants instead of per-fragment trigonometry. It regressed both island
+pairs and was removed too, including its temporary shader-source hash pin.
+All eight dumps matched; the first pair's six island captures were again
+byte-identical and tick 240 was inspected. Water goldens passed. The initial
+library check reported 100 passes and one source-hash failure for the
+intentional shader edit; updating that temporary pin gave 101 passes with
+2 ignored. No golden image was changed. Full evidence is retained in
+`target/island-profile/round7-shadow-disk-comparison/`. All valid timings,
+including the first candidate cold frame at 696.532 ms, remain included.
+The owner's background processes remained present under the reserved policy.
+
+| Route / executable order | Load 1 / 5 / 15 | Busy % | Frame ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|
+| island / baseline A1 | 5.573 / 7.806 / 6.689 | 0.47 | 56.788 | 11.037 | 36.715 | 2.359 |
+| island / candidate B1 | 3.236 / 6.540 / 6.329 | 0.37 | 58.890 | 11.217 | 38.563 | 2.384 |
+| island / baseline A2 | 3.267 / 5.704 / 6.045 | 0.50 | 57.330 | 11.110 | 37.044 | 2.392 |
+| island / candidate B2 | 4.831 / 5.717 / 6.024 | 0.44 | 57.962 | 11.143 | 37.716 | 2.380 |
+| gallery / baseline A1 | 6.308 / 5.957 / 6.080 | 1.43 | 37.431 | 17.750 | 15.717 | 2.722 |
+| gallery / candidate B1 | 6.588 / 6.095 / 6.124 | 1.09 | 38.175 | 17.678 | 16.536 | 2.715 |
+| gallery / baseline A2 | 7.614 / 6.390 / 6.221 | 0.53 | 37.453 | 17.736 | 15.746 | 2.724 |
+| gallery / candidate B2 | 5.305 / 6.189 / 6.177 | 2.56 | 38.415 | 17.900 | 16.575 | 2.707 |
+
+After these two attempts, production rendering was restored to the original
+integrated renderer for the initial absolute guard. Neither attempt
+establishes 40 ms island compliance.
+
+The initial absolute guard completed all eight declared runs, with exact
+dumps, and failed the island criterion: full means 57.179 and 57.178 ms,
+bare means 48.946 and 49.005 ms, foliage overhead 8.233 and 8.173 ms.
+All four gallery means passed 40 ms. These are unadjusted complete-tour
+means with the owner's background processes present. No allowance or
+background subtraction was applied. The command failed with
+`island exceeds the 40 ms frame budget` for both island pairs. Evidence is
+retained in `target/island-profile/round7-acceptance-acceptance/`.
+
+| Acceptance run | Load 1 / 5 / 15 | Busy % | Frame ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|
+| bare A1 | 4.662 / 7.800 / 6.991 | 0.78 | 48.946 | 10.242 | 34.729 | 2.352 |
+| full B1 | 3.403 / 6.899 / 6.734 | 0.56 | 57.179 | 11.115 | 36.896 | 2.379 |
+| bare A2 | 6.924 / 7.179 / 6.841 | 0.62 | 49.005 | 10.312 | 34.700 | 2.365 |
+| full B2 | 5.258 / 6.736 / 6.723 | 0.84 | 57.178 | 11.055 | 36.864 | 2.371 |
+| gallery 1 | 4.255 / 6.237 / 6.556 | 1.25 | 37.371 | 17.647 | 15.740 | 2.698 |
+| gallery 2 | 4.419 / 6.027 / 6.472 | 0.47 | 37.413 | 17.651 | 15.739 | 2.725 |
+| gallery 3 | 3.703 / 5.717 / 6.354 | 0.59 | 37.520 | 17.740 | 15.768 | 2.717 |
+| gallery 4 | 3.406 / 5.442 / 6.242 | 0.53 | 37.609 | 17.789 | 15.779 | 2.727 |
+
+The retained CPU optimization rejects foliage proxies from sun cascades 2
+and 3 before constructing their matrices and transformed part bounds; the
+existing batcher already discarded those proxies from those cascades. It
+also builds eye-relative matrices only for visible model instances, after
+shadow-only and projected-size rejections. Ordinary snapshot casters still
+use all four cascades, and point-light behavior is unchanged. A boundary
+test pins that distinction. Both paired island runs reduced instance CPU
+preparation from about 5.2 to 0.66 ms. All eight dumps matched and all six
+first-pair island captures were byte-identical. Source and executable
+identities are in `target/island-profile/round7-foliage-cpu-comparison/`.
+These remain diagnostic means, above the 40 ms island criterion. The same
+background processes were present, with no adjustment to the numbers.
+
+| Route / executable order | Load 1 / 5 / 15 | Busy % | Frame ms | CPU instances ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| island / baseline A1 | 5.863 / 8.064 / 7.266 | 0.66 | 56.886 | 5.161 | 11.050 | 36.796 | 2.358 |
+| island / candidate B1 | 4.526 / 7.152 / 7.007 | 0.53 | 52.696 | 0.655 | 11.085 | 37.155 | 2.375 |
+| island / baseline A2 | 3.065 / 6.213 / 6.692 | 0.50 | 57.330 | 5.240 | 11.110 | 37.063 | 2.384 |
+| island / candidate B2 | 3.581 / 5.720 / 6.485 | 0.62 | 52.706 | 0.659 | 11.107 | 37.136 | 2.375 |
+| gallery / baseline A1 | 2.953 / 5.077 / 6.204 | 2.21 | 37.374 | 0.583 | 17.712 | 15.716 | 2.707 |
+| gallery / candidate B1 | 3.719 / 5.028 / 6.149 | 0.62 | 37.455 | 0.590 | 17.727 | 15.756 | 2.723 |
+| gallery / baseline A2 | 3.882 / 4.917 / 6.069 | 0.69 | 37.410 | 0.591 | 17.697 | 15.738 | 2.725 |
+| gallery / candidate B2 | 6.886 / 5.890 / 6.348 | 0.47 | 37.226 | 0.587 | 17.617 | 15.664 | 2.708 |
+
+Terrain world batching was rejected. It preserved original vertex bytes,
+indices, triangle order and the first pair's six PNGs, but packing/uploading
+the frame's mesh raised preparation to about 2.47 ms without lowering GPU
+world time. Both island means regressed relative to the CPU-only candidate.
+All eight dumps matched. The batch and its temporary equivalence test were
+removed; the retained evidence is in
+`target/island-profile/round7-terrain-batch-comparison/`. Background processes
+were present, as for every series in this reservation.
+
+| Route / executable order | Load 1 / 5 / 15 | Busy % | Frame ms | CPU prepare ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| island / baseline A1 | 7.326 / 8.768 / 7.510 | 1.09 | 57.107 | 5.761 | 11.128 | 36.970 | 2.357 |
+| island / candidate B1 | 3.957 / 7.500 / 7.163 | 0.59 | 54.618 | 2.475 | 11.082 | 37.241 | 2.389 |
+| island / baseline A2 | 5.204 / 7.215 / 7.095 | 1.53 | 57.202 | 5.765 | 11.115 | 37.062 | 2.371 |
+| island / candidate B2 | 4.538 / 6.565 / 6.874 | 1.03 | 54.350 | 2.471 | 11.048 | 37.050 | 2.371 |
+| gallery / baseline A1 | 3.923 / 6.039 / 6.672 | 0.59 | 37.366 | 0.595 | 17.702 | 15.693 | 2.730 |
+| gallery / candidate B1 | 2.771 / 5.556 / 6.490 | 0.53 | 37.484 | 0.608 | 17.716 | 15.780 | 2.732 |
+| gallery / baseline A2 | 5.455 / 5.779 / 6.521 | 0.78 | 37.578 | 0.597 | 17.820 | 15.779 | 2.732 |
+| gallery / candidate B2 | 5.009 / 5.640 / 6.451 | 1.12 | 37.447 | 0.601 | 17.736 | 15.740 | 2.726 |
+
+Conservative shadow-quadrant culling retains the 0/1/2/3 caster levels,
+400 m reach and original triangles, skipping only quadrants whose complete
+height/target/skirt bounds lie outside a cascade. A 2 cm rounding margin is
+included. A regression checks every rejected vertex against the original
+f32 clip planes. The first frame submitted 99,913 shadow triangles instead
+of 167,497, and mean GPU shadows fell to about 10.45 ms; the index packing
+adds about 0.15 ms of CPU preparation. All dumps and first-pair PNGs matched.
+The evidence is under `target/island-profile/round7-shadow-cull-comparison/`.
+All reported preflights passed the selected limits, including the 7.81%
+busy first candidate sample; no valid result was dropped.
+
+| Route / executable order | Load 1 / 5 / 15 | Busy % | Frame ms | CPU prepare ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| island / baseline A1 | 5.795 / 8.001 / 7.327 | 0.50 | 57.112 | 5.817 | 11.117 | 36.915 | 2.367 |
+| island / candidate B1 | 3.429 / 6.805 / 6.961 | 7.81 | 52.665 | 1.457 | 10.466 | 37.474 | 2.395 |
+| island / baseline A2 | 4.831 / 6.581 / 6.873 | 0.50 | 57.275 | 5.831 | 11.121 | 37.049 | 2.378 |
+| island / candidate B2 | 5.372 / 6.156 / 6.689 | 0.94 | 52.224 | 1.441 | 10.444 | 37.108 | 2.374 |
+| gallery / baseline A1 | 3.050 / 5.287 / 6.349 | 0.66 | 37.272 | 0.599 | 17.625 | 15.698 | 2.710 |
+| gallery / candidate B1 | 4.111 / 5.340 / 6.329 | 0.47 | 37.532 | 0.600 | 17.715 | 15.805 | 2.759 |
+| gallery / baseline A2 | 6.800 / 5.765 / 6.433 | 0.75 | 37.416 | 0.599 | 17.691 | 15.766 | 2.716 |
+| gallery / candidate B2 | 4.973 / 5.562 / 6.328 | 4.11 | 37.710 | 0.608 | 17.864 | 15.821 | 2.740 |
+
+Static cascade layers are now cached separately from skinned body overlays.
+Their key retains the existing light direction, snapped grid, terrain
+generation/keys and static caster signatures; the full key still includes
+body pose signatures. On a body-only change, cached R32 distances and depth
+are copied before rendering its current overlay. This uses another 8 MiB
+for four static color/depth layers and changes no simulation or shadow
+filter settings. The invalidation regression pins the original full-key
+protocol and checks body movement/removal versus static/light/grid changes.
+All eight dumps and the first pair's six island PNGs matched exactly;
+terrain and foliage goldens passed. Evidence is retained under
+`target/island-profile/round7-static-shadows-comparison/`.
+The original background processes remained present, with no timing deduction.
+
+| Route / executable order | Load 1 / 5 / 15 | Busy % | Frame ms | CPU prepare ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| island / baseline A1 | 6.115 / 8.446 / 7.482 | 1.00 | 57.012 | 5.816 | 11.083 | 36.864 | 2.362 |
+| island / candidate B1 | 5.054 / 7.521 / 7.228 | 0.56 | 48.854 | 1.425 | 7.155 | 37.021 | 2.367 |
+| island / baseline A2 | 2.809 / 6.411 / 6.861 | 0.66 | 57.264 | 5.856 | 11.111 | 37.034 | 2.372 |
+| island / candidate B2 | 2.751 / 5.628 / 6.554 | 2.40 | 49.032 | 1.431 | 7.191 | 37.126 | 2.393 |
+| gallery / baseline A1 | 3.254 / 5.290 / 6.377 | 1.12 | 37.554 | 0.597 | 17.786 | 15.795 | 2.724 |
+| gallery / candidate B1 | 3.041 / 5.039 / 6.258 | 0.59 | 37.454 | 0.590 | 17.778 | 15.726 | 2.723 |
+| gallery / baseline A2 | 6.759 / 5.623 / 6.407 | 0.84 | 37.573 | 0.595 | 17.785 | 15.836 | 2.712 |
+| gallery / candidate B2 | 6.046 / 5.633 / 6.384 | 0.47 | 37.476 | 0.594 | 17.828 | 15.698 | 2.715 |
+
+The whole-mip texel-load and skinned coverage-prepass experiment regressed the retained static-cache renderer to 53.491/53.893 ms. Both changes were removed, including the temporary sampler equivalence probe and source pin. All eight exact dumps passed; the first island pair had byte-identical captures.
+
+Immutable evidence: `target/island-profile/round7-world-pass-comparison/`. The original owner background remained present in every run; no timing deduction was applied. All three loads and fresh busy percentages follow, with complete process lists and cooldown polls retained in each preflight.
+
+| Replay in declared order | Load 1 / 5 / 15 | Busy % | Frame ms | CPU prepare ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| pair-1-1-full | 1.465 / 10.025 / 11.204 | 0.59 | 56.808 | 5.783 | 11.085 | 36.696 | 2.355 |
+| pair-1-2-full | 4.298 / 8.923 / 10.718 | 0.47 | 53.491 | 1.419 | 7.176 | 41.591 | 2.414 |
+| pair-1-3-full | 4.955 / 8.002 / 10.257 | 0.56 | 57.275 | 5.823 | 11.105 | 37.085 | 2.374 |
+| pair-1-4-full | 5.475 / 7.388 / 9.859 | 1.03 | 53.893 | 1.441 | 7.265 | 41.870 | 2.422 |
+| pair-2-1-gallery | 6.647 / 7.372 / 9.688 | 0.62 | 37.391 | 0.599 | 17.699 | 15.717 | 2.729 |
+| pair-2-2-gallery | 6.634 / 7.371 / 9.606 | 0.66 | 38.906 | 0.609 | 17.746 | 17.146 | 2.745 |
+| pair-2-3-gallery | 6.082 / 7.305 / 9.456 | 0.44 | 37.339 | 0.594 | 17.706 | 15.681 | 2.712 |
+| pair-2-4-gallery | 5.126 / 6.950 / 9.257 | 0.81 | 38.768 | 0.604 | 17.750 | 17.028 | 2.727 |
+
+Precomposing instance transforms into the uploaded skin palettes gave no material improvement over the retained cache renderer (48.649/49.075 ms). It also changed the tick-1200 capture through floating-point operation order. Both original and candidate tick-1200 images were inspected; the small body-shading difference was rejected. The implementation and its temporary matrix-product test were removed. All exact dumps passed; no committed golden changed.
+
+Immutable evidence: `target/island-profile/round7-world-palette-comparison/`. The original owner background remained present in every run; no timing deduction was applied. All three loads and fresh busy percentages follow, with complete process lists and cooldown polls retained in each preflight.
+
+| Replay in declared order | Load 1 / 5 / 15 | Busy % | Frame ms | CPU prepare ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| pair-1-1-full | 5.752 / 7.698 / 7.676 | 0.50 | 57.195 | 5.864 | 11.072 | 36.995 | 2.369 |
+| pair-1-2-full | 4.150 / 6.773 / 7.352 | 1.09 | 48.649 | 1.443 | 7.162 | 36.797 | 2.367 |
+| pair-1-3-full | 7.534 / 7.145 / 7.436 | 0.37 | 57.173 | 5.810 | 11.127 | 36.971 | 2.374 |
+| pair-1-4-full | 5.952 / 6.869 / 7.324 | 4.48 | 49.075 | 1.444 | 7.268 | 37.081 | 2.390 |
+| pair-2-1-gallery | 6.185 / 6.677 / 7.220 | 0.53 | 37.466 | 0.595 | 17.769 | 15.740 | 2.717 |
+| pair-2-2-gallery | 6.444 / 6.880 / 7.267 | 1.18 | 37.153 | 0.602 | 17.741 | 15.424 | 2.733 |
+| pair-2-3-gallery | 5.583 / 6.635 / 7.173 | 0.53 | 37.980 | 0.614 | 17.972 | 15.945 | 2.756 |
+| pair-2-4-gallery | 6.121 / 6.709 / 7.180 | 0.59 | 37.055 | 0.595 | 17.693 | 15.415 | 2.706 |
+
+The retained renderer was then measured full/no-bodies/full/no-bodies. Removing skinned bodies reduced the frame mean by 6.698/6.618 ms, split between shadow overlays and world rendering. The omitted-body tick-240 capture was inspected and every final dump matched. This omission remains diagnostic only and does not establish acceptance compliance.
+
+Immutable evidence: `target/island-profile/round7-residual-bodies/`. The original owner background remained present in every run; no timing deduction was applied. All three loads and fresh busy percentages follow, with complete process lists and cooldown polls retained in each preflight.
+
+| Replay in declared order | Load 1 / 5 / 15 | Busy % | Frame ms | CPU prepare ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| pair-1-1-full | 4.880 / 7.117 / 6.914 | 0.47 | 48.691 | 1.449 | 7.140 | 36.860 | 2.357 |
+| pair-1-2-no-bodies | 6.963 / 7.320 / 6.996 | 0.56 | 41.993 | 1.228 | 3.356 | 34.261 | 2.353 |
+| pair-1-3-full | 4.908 / 6.838 / 6.859 | 4.23 | 48.790 | 1.443 | 7.167 | 36.924 | 2.372 |
+| pair-1-4-no-bodies | 3.883 / 6.208 / 6.641 | 0.90 | 42.172 | 1.234 | 3.355 | 34.430 | 2.360 |
+
+Explicit terrain material registers plus bounded static-shadow color restoration produced 48.755/48.963 ms, no useful improvement over the retained renderer. Both were removed. Depth restoration remained full-sized because wgpu prohibits partial depth texture copies. Every final dump matched. These four declared runs used the full 1201-frame island route; no gallery or absolute compliance claim follows from them.
+
+Immutable evidence: `target/island-profile/round7-material-registers-comparison/`. The original owner background remained present in every run; no timing deduction was applied. All three loads and fresh busy percentages follow, with complete process lists and cooldown polls retained in each preflight.
+
+| Replay in declared order | Load 1 / 5 / 15 | Busy % | Frame ms | CPU prepare ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| pair-1-1-full | 1.724 / 6.428 / 6.653 | 1.99 | 57.143 | 5.907 | 11.081 | 36.866 | 2.381 |
+| pair-1-2-full | 4.296 / 6.151 / 6.533 | 0.78 | 48.755 | 1.423 | 6.992 | 37.095 | 2.366 |
+| pair-1-3-full | 3.905 / 5.646 / 6.330 | 0.59 | 57.141 | 5.855 | 11.118 | 36.885 | 2.380 |
+| pair-1-4-full | 3.599 / 5.174 / 6.111 | 0.69 | 48.963 | 1.426 | 7.014 | 37.265 | 2.376 |
+
+The optional inside-pass timer then measured the retained renderer in four
+full/no-bodies/full/no-bodies replays. It is enabled only by
+`island-profile-bodies PROFILE_PARTS_ARGS=--world-parts`; normal diagnostic
+comparisons and every acceptance run leave it disabled. The extra queries
+introduce barriers and raise these frame means, so they are attribution
+evidence rather than acceptance or a performance comparison with earlier
+runs. Coverage includes the world-pass clears; water includes opaque scene
+copies. The model column contains static models and lit foliage cards.
+All final dumps matched exactly. Immutable identities, captures, CSVs,
+route summaries and all preflight polls are in
+`target/island-profile/round7-world-parts-bodies/`. The owner's background
+processes were present in every run and no deduction was applied.
+
+| Replay | Load 1 / 5 / 15 | Busy % | Frame ms | Shadows ms | Coverage ms | Terrain ms | Models ms | Bodies ms | Copies/water ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| full A1 | 7.792 / 6.122 / 5.519 | 0.47 | 51.736 | 7.211 | 12.437 | 11.299 | 1.789 | 1.924 | 12.318 |
+| no bodies B1 | 5.991 / 5.809 / 5.443 | 0.37 | 43.779 | 3.301 | 12.497 | 11.206 | 1.214 | 0.060 | 11.080 |
+| full A2 | 4.425 / 5.438 / 5.341 | 4.27 | 51.861 | 7.266 | 12.383 | 11.426 | 1.755 | 1.925 | 12.329 |
+| no bodies B2 | 3.713 / 5.153 / 5.255 | 1.50 | 44.161 | 3.308 | 12.647 | 11.221 | 1.201 | 0.058 | 11.315 |
+
+The first full run's outbound sprint spends 10.875/16.590/0.474/2.145/20.325
+ms in coverage/terrain/models/bodies/copies-water, versus
+14.274/6.247/2.956/1.709/6.475 ms on return. This separates expensive
+coverage and water work from body shading and motivates testing a dedicated
+depth-only foliage coverage pass. No budget claim follows from substage sums.
+
+The depth-only foliage coverage experiment was removed after eight ABAB
+runs. It moved coverage to a separate pass without color attachments, but
+raised the retained renderer's world cost to about 38.10 ms and island
+frame mean to 50.005/49.969 ms. All exact dumps and all six first-pair
+captures matched byte-for-byte; no golden changed. Evidence is in
+`target/island-profile/round7-depth-only-comparison/`. The owner's background
+processes were present throughout, with all process lists and cooldown
+polls preserved. The optional substage timer was disabled for these runs.
+
+| Replay | Load 1 / 5 / 15 | Busy % | Frame ms | CPU prepare ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| island baseline A1 | 5.422 / 9.723 / 7.744 | 0.50 | 56.947 | 5.793 | 11.044 | 36.848 | 2.366 |
+| island candidate B1 | 4.475 / 8.517 / 7.467 | 0.47 | 50.005 | 1.435 | 7.178 | 38.098 | 2.394 |
+| island baseline A2 | 4.008 / 7.578 / 7.210 | 0.50 | 57.148 | 5.823 | 11.118 | 36.938 | 2.375 |
+| island candidate B2 | 4.433 / 7.094 / 7.079 | 0.47 | 49.969 | 1.437 | 7.155 | 38.099 | 2.382 |
+| gallery baseline A1 | 3.743 / 6.406 / 6.842 | 0.50 | 38.267 | 0.613 | 18.105 | 16.048 | 2.819 |
+| gallery candidate B1 | 3.857 / 6.189 / 6.756 | 5.68 | 37.759 | 0.608 | 17.799 | 15.932 | 2.749 |
+| gallery baseline A2 | 5.233 / 6.350 / 6.793 | 0.53 | 37.652 | 0.609 | 17.788 | 15.847 | 2.748 |
+| gallery candidate B2 | 5.306 / 6.296 / 6.750 | 0.50 | 38.148 | 0.619 | 18.003 | 16.071 | 2.756 |
+
+The conservative PCSS minimum hierarchy was also removed. It computed a
+padded minimum relative to a horizontal receiver plane, compensating other
+slopes, lookup quantization and float rounding, and returned early only when
+the original blocker search was provably empty. The GPU oracle and existing
+goldens passed, and the first pair's six captures were byte-identical. But
+world time remained about 37 ms while building the bounds raised shadows
+to about 8 ms. Island means were 49.857/49.716 ms, slower than the retained
+cache renderer. All eight exact dumps passed. The extra texture, compute
+passes, bindings, shader edit, source pin and temporary oracle were removed.
+The experiment's exact source is preserved under its `inputs/` directory.
+
+Evidence: `target/island-profile/round7-pcss-bounds-comparison/`. Every
+preflight passed after any recorded cooldown, with the owner's background
+processes present; no deduction was applied. The original shaders are now
+restored. The three latest optimization attempts (material registers and
+bounded copies, depth-only coverage, PCSS minima) failed to advance the
+retained result. Further optimization needs finer shader/CPU sampling
+attribution rather than another algebraic rewrite. The perf executable is
+absent from PATH, but gprofng is installed. No system packages were changed.
+An optimization-only `--cpu-samples` wrapper is prepared to use its
+10 ms process-local clock samples in full-route ABAB runs. The driver
+records sampler identity and preserves each experiment as `cpu.er`;
+sampling overhead prevents these frame means from establishing acceptance.
+Pass `PROFILE_COMPARE_ARGS="--island-only --cpu-samples"` to
+`island-profile-compare` for four complete sampled island replays with the
+preserved baseline alternating against the current candidate. Analyze the
+experiments only after all replays finish, so report generation does not
+compete with a render.
+All three diagnostic flags (`--cpu-samples`, `--world-parts`, `--island-only`)
+are rejected for acceptance before output creation or process launch.
+
+| Replay | Load 1 / 5 / 15 | Busy % | Frame ms | CPU prepare ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| island baseline A1 | 4.946 / 9.282 / 8.361 | 0.50 | 57.100 | 5.815 | 11.071 | 36.970 | 2.357 |
+| island candidate B1 | 3.625 / 8.029 / 7.994 | 0.75 | 49.857 | 1.432 | 8.015 | 37.086 | 2.385 |
+| island baseline A2 | 3.932 / 7.246 / 7.723 | 4.14 | 57.306 | 5.877 | 11.131 | 37.015 | 2.383 |
+| island candidate B2 | 3.748 / 6.403 / 7.386 | 1.12 | 49.716 | 1.428 | 7.994 | 36.981 | 2.377 |
+| gallery baseline A1 | 6.935 / 6.640 / 7.390 | 0.47 | 37.602 | 0.603 | 17.795 | 15.804 | 2.747 |
+| gallery candidate B1 | 5.445 / 6.320 / 7.260 | 0.53 | 37.367 | 0.598 | 17.710 | 15.679 | 2.740 |
+| gallery baseline A2 | 5.140 / 6.149 / 7.172 | 0.53 | 37.539 | 0.599 | 17.730 | 15.838 | 2.723 |
+| gallery candidate B2 | 5.468 / 6.167 / 7.143 | 0.56 | 37.460 | 0.598 | 17.728 | 15.752 | 2.738 |
+
+Full terrain and forest rotations then passed on the final retained code.
+Terrain combined crawl/shimmer was valley 0.927%/0.148%, ridge
+0.899%/0.183%, and street 3.172%/1.220%; forest was 0.492%/0.247%.
+Every turn had zero crawl between re-anchors; near-band pins passed.
+No golden changed. Forest, valley and beach-sea captures were inspected.
+The original combined-path method and street exception are unchanged.
+Evidence, including exact executable/source/input snapshots, is under
+`target/island-profile/round7-retained-final-rotation/`. The owner's
+background processes were present in both preflights. These are fixture
+GPU measurements and stability checks, not full-tour budget compliance.
+
+| Fixture report | Load 1 / 5 / 15 | Busy % | GPU measurement ms |
+|---|---|---:|---|
+| Terrain, lavapipe, original 6000 m view | 6.389 / 6.751 / 6.878 | 1.00 | median 32.13, worst 56.09 |
+| Terrain, RTX 4080, original 12000 m view | 6.389 / 6.751 / 6.878 | 1.00 | median 1.39, worst 2.10 |
+| Forest slow, 600 frames | 1.742 / 4.549 / 6.011 | 3.87 | mean 35.58; shadow/world/composite 0.085/32.829/2.663 |
+| Forest medium, 300 frames | 1.742 / 4.549 / 6.011 | 3.87 | mean 39.37; shadow/world/composite 0.094/36.359/2.913 |
+
+The original round-7 WPO acceptance guard completed all eight replays on the retained
+renderer. The owner's background processes were present, all fresh
+preflights passed, all complete final dumps matched exactly, and the
+executable/source/input snapshots match their recorded hashes. The island
+still fails 40 ms: 48.623/49.033 ms, or 8.623/9.033 ms over budget.
+Foliage overhead passes at 3.431/3.370 ms; every gallery mean passes 40 ms.
+No background deduction or WP-0071 allowance was applied. Evidence is in
+`target/island-profile/verify-acceptance/`. WPO verification exits 1 because
+this guard exits 2; workspace lint, all-target tests, doc tests, formatting
+and dependent-package Clippy checks pass. A focused release rerun of the
+cache-history regression also passes after correcting its explicit tree
+fixture to carry `CASTS_SHADOW`. All 20 Python tests passed with the 08:00 policy.
+
+The subsequent coordinator decision accepts each full mean under the fixed
+50.0 ms moving-island lavapipe exception in SPEC 2. The 40 ms goal remains
+unmet; WP-0118 owns the foliage-fusion experiment, closing that gap and
+removing the exception. This applies only to the moving-island replay,
+not other workloads or SPEC 2's four-vCPU CI runner. The recorded host has
+32 CPUs and owner background activity was present, with no deduction.
+Gallery remains at most 40 ms and paired foliage overhead at most 15 ms.
+Look, SSAO, corrected attachments, resolution, distance, stability, goldens
+and exact dumps are unchanged.
+
+`make -C games/demo foliage-budget-evidence` applies the updated guard to
+both original bare/full pairs and all four gallery replays independently.
+It validates the durable dated record below: 1,201/721 frame counts,
+per-pass means, original passing preflights and process lists, archived
+executable/input SHA-256 identities and matching final/golden dump hashes.
+The record was extracted only after validating the original binaries,
+input snapshots and exact dumps. Checking it needs neither `target/` nor
+the current renderer sources, so clean, sweep and later renderer work do
+not invalidate this historical result. It does not certify later code:
+WP-0118 and subsequent renderer work must remeasure in their own reserved
+windows. No build, render, current host sampling or evidence rewrite occurs.
+The new WPO verification log records the passing guard
+separately; the original failed 40 ms log and all original reports remain
+intact. The expired reservation is not renewed by checking saved evidence.
+
+| Acceptance replay | Load 1 / 5 / 15 | Busy % | Frame ms | CPU prepare ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| bare A1 | 1.788 / 2.562 / 2.881 | 2.74 | 45.192 | 0.892 | 6.598 | 34.378 | 2.340 |
+| full B1 | 3.831 / 2.865 / 2.958 | 0.53 | 48.623 | 1.413 | 7.106 | 36.727 | 2.371 |
+| bare A2 | 3.809 / 2.970 / 2.982 | 0.50 | 45.663 | 0.898 | 6.650 | 34.749 | 2.370 |
+| full B2 | 3.662 / 3.153 / 3.049 | 1.00 | 49.033 | 1.442 | 7.168 | 37.018 | 2.397 |
+| gallery A1 | 3.489 / 3.187 / 3.065 | 0.59 | 37.493 | 0.611 | 17.689 | 15.757 | 2.735 |
+| gallery B1 | 5.772 / 3.735 / 3.250 | 0.62 | 37.601 | 0.605 | 17.746 | 15.834 | 2.725 |
+| gallery A2 | 5.518 / 3.871 / 3.311 | 0.47 | 37.622 | 0.609 | 17.755 | 15.835 | 2.731 |
+| gallery B2 | 4.691 / 3.846 / 3.322 | 0.47 | 37.744 | 0.607 | 17.830 | 15.872 | 2.734 |
+
+Only the total headless frame has a 40 ms allocation; individual headless
+passes have no separate approved limits. Holding other work fixed, the
+world pass must fall from 36.727/37.018 to at most 28.104/27.985 ms to close
+the measured gap. Shadows, composite or CPU preparation alone cannot save
+8.623–9.033 ms even if eliminated. Frame-minus-GPU-stage residuals are
+2.419/2.450 ms; these include CPU/profiler/other overhead and are not an
+independently measured CPU stage. The bare island also misses 40 ms, so
+removing foliage alone cannot meet the criterion.
+
+After verification finished, the authorized four complete CPU-sampled
+island replays ran original/retained/original/retained, without overlap.
+GNU gprofng 2.47 collected 10 ms process-local clock samples, with sampler
+SHA-256 and version in `identity.json`. All four preflights and exact dumps
+passed; both pairs' six captures were byte-identical. Executable and input
+snapshot hashes were audited successfully. The original owner background
+remained present, with no timing deduction. Sampling overhead means these
+frame values are diagnostic; the normal acceptance values above decide
+the budget result. No further production optimization was made.
+
+Evidence: `target/island-profile/round7-cpu-samples-comparison/`, with
+`cpu.er` in each replay, plus `cpu-functions.txt` and `cpu-calltree.txt`
+generated after all renders finished. The sampler was found locally;
+no package installation or system configuration change was needed.
+
+| Sampled replay | Load 1 / 5 / 15 | Busy % | Frame ms | CPU prepare ms | Shadows ms | World ms | Composite ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| original A1 | 7.751 / 4.198 / 3.467 | 0.53 | 57.590 | 5.768 | 11.208 | 37.306 | 2.415 |
+| retained B1 | 5.039 / 4.093 / 3.484 | 0.53 | 49.136 | 1.439 | 7.267 | 37.116 | 2.423 |
+| original A2 | 2.718 / 3.603 / 3.354 | 1.28 | 57.825 | 5.876 | 11.236 | 37.391 | 2.418 |
+| retained B2 | 2.476 / 3.392 / 3.303 | 0.62 | 49.290 | 1.444 | 7.245 | 37.303 | 2.413 |
+
+| Replay | Aggregate sampled CPU seconds | Unresolved exclusive CPU % | Main executable exclusive CPU % |
+|---|---:|---:|---:|
+| original A1 | 281.810 | 67.04 | 3.14 |
+| retained B1 | 252.820 | 72.02 | 2.10 |
+| original A2 | 283.390 | 66.81 | 3.09 |
+| retained B2 | 253.050 | 72.61 | 2.06 |
+
+CPU seconds aggregate multiple threads and include initialization/captures;
+they cannot be substituted for GPU-pass wall milliseconds. Most retained
+samples are `<Unknown>`, with call paths through unsymbolized lavapipe
+groups. JIT shader work is a plausible interpretation, not a resolved shader
+attribution. The installed stripped driver and executable do not identify
+the individual hot shader from these reports. The samples therefore do
+not establish a source-level change guaranteed to save 9.033 ms.
+
+**WP-0118 follow-up.** No tested, permitted change has closed the 40 ms gap.
+The smallest concrete next candidate is to fuse foliage coverage and lit
+drawing into one draw per batch before terrain, retaining cutout, dither,
+fade, surface locking and discard-aware depth writes. This targets repeated
+rasterization/alpha work in the approximately 12.4 ms instrumented coverage
+stage. It must save at least 9.033 ms net in normal profiling (world at most
+27.985 ms with other work fixed); merely shifting work to terrain or lit
+overdraw does not close the gap. Extra timestamp barriers inflate the
+substage numbers, so that gross cost is not a promised saving. Draw ordering
+and coplanar ties also need image/rotation validation. This candidate is
+unimplemented and unmeasured; claiming it would certainly meet 40 ms would
+be unsupported. The coordinator assigned that experiment and the 40 ms
+goal to WP-0118, while accepting WP-0061 under the narrow 50.0 ms SPEC 2
+exception above. No further optimization belongs to this completion.
+
+A standalone plot of the final acceptance pass breakdown and required
+world-pass reduction is `target/island-profile/round7-pass-gap.png` (also
+SVG). It uses the normal guard data, not the sampled frame means.
 
 The route report separates tick 0, idle 1–9, outbound sprint 10–479,
 outbound walk 480–509, turn 510–569 and return 570–1200, with mean, nearest-rank
@@ -347,7 +935,7 @@ the existing `foliage-tour` runner remains the acceptance measurement.
 `make -C games/demo island-profile-test` checks route boundaries, missing-frame
 rejection and summaries with pinned synthetic values. The renderer has a unit
 test for ignoring omissions outside profiling. Diagnostic render outputs and
-pixel equivalence remain to be checked during the reserved quiet window;
+pixel equivalence were checked in the retained runs above;
 no golden images were regenerated or changed during preparation.
 
 Preparation validation passed: six Python tests, the renderer's profiling-only
@@ -356,6 +944,540 @@ and the release harness build (29.26 seconds). The post-build non-rendering
 host preflight rejected the window: load 18.56 / 29.93 / 29.63, fresh CPU
 45.36% busy on 32 CPUs. The coordinator must reserve a quiet window before
 the first diagnostic replay. No new baseline or optimized timing is available.
+
+### Dated WP-0061 acceptance record (2026-11-17)
+
+This compact record preserves the original round-7 acceptance series on
+the 32-CPU host with owner background present. Each stage is
+`[sample count, mean milliseconds]`. Preflights include the original UTC
+timestamps, all load averages, fresh CPU activity and background processes
+(their CPU percentages are lifetime averages). SHA-256 identities describe
+the measured executables and input snapshots, without comparing them to
+future source trees. Dump hashes were checked against the exact original
+goldens during extraction. The original failed 40 ms verification log and
+raw local evidence remain unchanged; this record survives build cleanup.
+
+<!-- WP-0061 acceptance record -->
+```json
+{
+  "date": "2026-11-17",
+  "owner_background_present": true,
+  "identity": {
+    "mode": "acceptance",
+    "world_parts": false,
+    "policy": "reserved-2026-11-17",
+    "order": [
+      [
+        "bare",
+        "full",
+        "bare",
+        "full"
+      ],
+      [
+        "gallery",
+        "gallery",
+        "gallery",
+        "gallery"
+      ]
+    ],
+    "run_count": 8,
+    "executables": {
+      "diagnostic": {
+        "source": "target/release/build/oxel-demo/df74ee2e6915a929/out/island_profile-df74ee2e6915a929",
+        "sha256": "733df33e7e34d3c9fc7c5338370feeba49b4532ec6e3614944044d6003211f35"
+      },
+      "cli": {
+        "source": "target/release/oxel-demo",
+        "sha256": "6b74ab6f1ee20feb3313b9e726e3ad2c73bddea90ea8fb68a31861cabaa3647e"
+      },
+      "bare": {
+        "source": "target/release/build/oxel-demo/c077e74502e21e01/out/foliage-c077e74502e21e01",
+        "sha256": "39ffbce88037b8018d20fbc2cc3874a34ae5fce9404dd62420c2fa3aa6aed382"
+      }
+    },
+    "inputs": {
+      "crates/oxel-render/src/bobber.rs": "db695d32e289e2d0ddab1d7115b224baabe0905034b1265afe3b718e27b29968",
+      "crates/oxel-render/src/crawl.rs": "a4ea773f7182ddb80bc758f319c3e614ed620e3302583389aecbe44ac0398ad4",
+      "crates/oxel-render/src/foliage.rs": "e697a98485ace92dca3e9b48b544753d1d50b031c632a332f24d46bd21d38f87",
+      "crates/oxel-render/src/frame.rs": "9a0db5355f40559562dd3f0f5ffa906d4f41eeee219765637703a5e63f9b08ca",
+      "crates/oxel-render/src/gpu.rs": "949bfb84fb42a5ac4d06f4416742c7e10d8d79e333f193c67ff4a1f5e58a3872",
+      "crates/oxel-render/src/image.rs": "5c3747adb43e66da177a5a2c98cfa8737c511623e45a35e7b424d78c3019c361",
+      "crates/oxel-render/src/lib.rs": "226a75746ec1dcda6e56e32cbdd439c1dd56c2c5d000822494310770da431d75",
+      "crates/oxel-render/src/look.rs": "87afbe66685987f7af53e7a2675a884a3f1526b765bf1060f89bf0d96c2c3c6c",
+      "crates/oxel-render/src/renderer.rs": "3c6cd6aaae0bc20a1046bf0de7fd77c357a3e5ce733bea9ef8869fa3c9f3ebab",
+      "crates/oxel-render/src/shaders/composite.wgsl": "808934d5ef2552910e61e726ca4c3a941bdbee74da54e063745f164b35577b50",
+      "crates/oxel-render/src/shaders/pom.wgsl": "98ccf07c554174f76902669a2b9a56452144d6d08dd69af41c8a4285e8da4cc1",
+      "crates/oxel-render/src/shaders/present.wgsl": "9e29e655caaa13284ea15e38c9e6d96fc1fbff4f78cabe8054e1a862f0364701",
+      "crates/oxel-render/src/shaders/shadow.wgsl": "fd4a11355e1e65936e9a35fafe4680a8e871a261b2d212304d32eb28a62dab13",
+      "crates/oxel-render/src/shaders/shadow_skin.wgsl": "83c8d5e3049fdcfd409b4bbdda3c9a9ac7115757c9dcc2ee0705766cf3e4e9e4",
+      "crates/oxel-render/src/shaders/shadow_terrain.wgsl": "d7999c78669358b4c8bd3068308f579cc732aa7854b5f2e6095f65a5be41ea1c",
+      "crates/oxel-render/src/shaders/skin.wgsl": "d32148c590a2ea267b9537e50ec7b1ffaae3ef21fa4a357a9b530d1435a65558",
+      "crates/oxel-render/src/shaders/terrain.wgsl": "f97d24a852a00f59be472f4d6c23fe8b5d35cdba7be1c396fd1c20448a61919b",
+      "crates/oxel-render/src/shaders/ui.wgsl": "36d6b95a477b506f916f87c3ac124997fee9c77792dd8dd6a5735e7c989f2006",
+      "crates/oxel-render/src/shaders/world.wgsl": "49ba0dd458f975cd29b23becc00f4ede2316151f02b248ee04e83be37e6d99e3",
+      "crates/oxel-render/src/shaders/world_skin.wgsl": "eaaf333a46506f429db8d8a23289281593fba53fdaa5b477c407fce3cdf5d4a2",
+      "crates/oxel-render/src/shadow.rs": "591531562ff3a9c6343171822b8b4639d79900b7372020d29503891fbaefd182",
+      "crates/oxel-render/src/sky.rs": "dfd4a1428e5429afe8ace3be335d4b6b5dc3e0c97ed6566eff916e318d034eaa",
+      "crates/oxel-render/src/stabilize.rs": "4aeb6e4d79464edd950443017380a7d8280201077937571adac59bb6978b608d",
+      "crates/oxel-render/src/state.rs": "5f5c2493efc222a5d65d041036ed04f7422042662fc1068e2332934ec44ad8bc",
+      "crates/oxel-render/src/sun.rs": "2aaae4ec7ecb750aab5d4c924778da044206850a71e16d48bc43b7c40c2eef32",
+      "crates/oxel-render/src/terrain/attribute_probe.rs": "d27927e1772fb6b0abce68e9f4676718038343277d4c41046533c0fd3aab0074",
+      "crates/oxel-render/src/terrain.rs": "0ada1ea0028a45e4abcb19bdada71d0a86073249a77031a7990b570f07e5c118",
+      "crates/oxel-render/src/timer.rs": "18f7a6d3fd073d849ab95acab88adbc2ad87084c7bb45e432859d1fb4e89d439",
+      "crates/oxel-render/src/ui.rs": "99a8fd31b12b6afba8abf778c1f76413d84c983a2c01dfe1d70e4296fc691a15",
+      "crates/oxel-render/src/water.rs": "a78c34341c716528ebc673113aaab980e5ea1be2e5e561c16e6937d6bdbcc3f2",
+      "games/demo/tests/anims.rs": "98f9d767b8182f382a65f997a64803ff1393cf984eabd9d9c6bd02b56e2c60b3",
+      "games/demo/tests/body_tables.rs": "6d2919478125ca6b4cc7579c85beb2b9bd86e3208dcd01a548702234976fb756",
+      "games/demo/tests/building.rs": "6371294997751f56b8b5f33f26649e609f4320fe1e3b30fb5883610aad1d23a9",
+      "games/demo/tests/carry.rs": "f413a4325340bdd25c88e8795523fbd4c96573dcbc9102d11ac513da326b7ffd",
+      "games/demo/tests/crafting.rs": "1a110e2e327ea0e114d42a30b10b34356127cce1aeddd57e8dbb9fe62a2a32b4",
+      "games/demo/tests/displacement.rs": "7c67c62da1e91646985dd34c47b21dc0e9ae1fb304bcff13fdd5dec5a1aa4ce5",
+      "games/demo/tests/fishing.rs": "3eca5ac21f757754dc16ef2f3f403df900cb730185014da32ef97d513c227291",
+      "games/demo/tests/foliage.rs": "9fb6ac8bb00af2a581220a57c1856d63b89d89d7a499ccb8ae7a3fcf33e4cdbe",
+      "games/demo/tests/gather.rs": "f71dfc3bd59de436b953993550a6c385626b5bd6f4b2953327a371e73da7bd08",
+      "games/demo/tests/grounding.rs": "98d40a8b26a503d99a1340cc842245844ea4a59b828f1e042761f863c39c2f60",
+      "games/demo/tests/grounding_comparison.rs": "29007984ce6f785e8ab02bb3a35c5749be5b1d80a48a8260257a75f419c08a0a",
+      "games/demo/tests/grounding_cost.rs": "34a52e308a4783db52eeab46e478d1d8d47a4ad21cc5df83a09d714bea88b48f",
+      "games/demo/tests/grounding_lod.rs": "9c102024248558827a044dee80cb851aa7325cb353fd367238ebd96e20541fcf",
+      "games/demo/tests/grounding_model.rs": "25d43178a5da203cc61e8353c5deb0ab79420b4d52b9f4f5608251cc67ba79c5",
+      "games/demo/tests/grounding_recovery.rs": "6c42ff3f5440e38a6e844931349ecde2f3e116b7ac7aff107c1905e0178cd65d",
+      "games/demo/tests/grounding_solver.rs": "02ce6618ba9ef8bdc0224527639779d65a0029fa7f023d61303561250e318352",
+      "games/demo/tests/headless.rs": "5a61376ad27a7c1a8b331bdd8368970ac269b719e34aad9436eab45e44738e12",
+      "games/demo/tests/hostile_positions.rs": "74a06d5e0fe598e7232996b853120e7876d41a60941deac3325506c64501e1f7",
+      "games/demo/tests/island.rs": "fefd62f6c88f61621346c98a55b170d8ef0779b81c7db1d7f9a2e60743c715eb",
+      "games/demo/tests/island_profile.rs": "209d6fa3f146a3172fd0d1fdf9fe278802f0dec66ad86be6474435bbe96f4090",
+      "games/demo/tests/island_world.rs": "f706f247b4c922efb3500d8867502f9c300261ee061cd000bc8bc17679a0efdb",
+      "games/demo/tests/jump.rs": "a488170489c1abf1199f9956db086577280f1e891a701454491c373598cecdb4",
+      "games/demo/tests/legacy_conventional.rs": "040d787bf5c3fa6155e4a6fa9d60dc1e05f735885fa1b08b719badfdb67b18a8",
+      "games/demo/tests/legacy_motion.rs": "37ad201fc4ececd30b78de8cd4c9e6d5fd6be9bf8277b1b680dc86e195ac8368",
+      "games/demo/tests/outfit.rs": "03359b9b49150a2b8ebf9c3816c6496c19a89e4dee1b4f9b68ec7c7ff5c378e7",
+      "games/demo/tests/record.rs": "ff110fab21a92e59d9001930ab24d1e223e6c56ca82afbf6a574edd6f144cae2",
+      "games/demo/tests/save_session.rs": "3dcb47eed4a03cf05c9c3a35ac741f29aa3cd14cd7d683b662f79c8b5bfbf229",
+      "games/demo/tests/scenes.rs": "08749251cd499a0ebbb07372168e938e6ce705157bba25123b7ef12aa166a249",
+      "games/demo/tests/scripts/creature.input.ron": "e461bfbe9a66d235a30629af550f0ca3ae65aa60132bceb7d0192724369d80a6",
+      "games/demo/tests/scripts/dress.input.ron": "fa32fbc9e3e3da221701c405f9b8bbfc2b9641540a8d098ddffeb3c73cfcdff2",
+      "games/demo/tests/scripts/hall.input.ron": "1bdb8b1bf59748b167089ca8676a4a537d2ec5e7aea636813eb3a210a2de2e90",
+      "games/demo/tests/scripts/hostiles.input.ron": "87039bbce9fc05df4c524ed93a94d966218f528d34b82f4362a6be234243e493",
+      "games/demo/tests/scripts/island.input.ron": "a295e31eebbb31ae02a3a9da9e698ee54313d33175273f6b9df29a9a4bfca6e4",
+      "games/demo/tests/scripts/jump-climb.input.ron": "9886658ec3f8eb50be00b88951e43b844c6186cd9e0f2a1eb6395c5da621b8cf",
+      "games/demo/tests/scripts/ranged.input.ron": "cbf6c49e8a4898cecf84b2560c256d83d1206d28cb0ecbe8c1a9a0dbd6a7e27f",
+      "games/demo/tests/scripts/sounds.input.ron": "79546aac64e18c1962aa782593e7d61ef126c9719c31329aeb3f64bc0e54a255",
+      "games/demo/tests/scripts/stairs-14.input.ron": "f878e89c61ff348ebcc771c3989fb75fe85ddfd00ede736d993724f7871868d6",
+      "games/demo/tests/scripts/stairs-18-tap.input.ron": "39e337adfd77bc8974cfd01615f07f39b615c32eddd7a58ccaca1f2d9e6950e6",
+      "games/demo/tests/scripts/stairs-18.input.ron": "16bdb6844cf6fddc27e85223d95df31426fc32b1bb255da25b4b4e06259dbbfc",
+      "games/demo/tests/scripts/stairs-21-blip.input.ron": "6b9331be7f3aef007bdb1c2b0a6f38fee4876564f8b331a1dc385be71e124de8",
+      "games/demo/tests/scripts/stairs-21-restart.input.ron": "ea3f861e7ad333594db7c988882372b85d553060f69d3c9d2e0361051f7f0991",
+      "games/demo/tests/scripts/stairs-21.input.ron": "2dc281694c73aec0f64f04c517a88e102d5a359f6bd6dc7abe0981019e6fc2d5",
+      "games/demo/tests/scripts/story.input.ron": "6f5c5e017c423912d7e07819a3277f37683ce00a55cdb27b92d7f2eca245e302",
+      "games/demo/tests/scripts/tour.input.ron": "4dade2718a0f9ba3b85f6578e9187531c4b57ba6e8275058b05c228f8ffe3a5b",
+      "games/demo/tests/scripts/turning.input.ron": "181dd557f1c393d9cdac800c33ae3b80cb509d99d552a59fd05f4571600694c6",
+      "games/demo/tests/scripts/village.input.ron": "9a6ab8166edd339a21b731d8ad542f64574dbc2d01750a80f0efd0b13db75640",
+      "games/demo/tests/scripts/yard.input.ron": "50d08b75b1ddf38ad2150bbfbed89522fec075b380555db9c5c21e70d46a8ac9",
+      "games/demo/tests/sounds.rs": "ffee794696a24464e4396d49e8eac056bdecf03f9bf9118bb06a47787db85222",
+      "games/demo/tests/stairs.rs": "0e6b8ce02e79b2f08e2a0b3d26a339ef9cf1ab8e00b790fd6ab2f39f7cfd44ea",
+      "games/demo/tests/terrain.rs": "6514832dda28fe7af2c950d7b8a08c4cfa919cae2a253af554ee5c4a5b15225b",
+      "games/demo/tests/test_hook.rs": "651c777d859dfe56067fda7c5552294054369ab291805a78435a4b65b397b39c",
+      "games/demo/tests/ui.rs": "852147ebb384b019dc413325817e5219732350052e1618eb3379d205ccff3c7f",
+      "games/demo/tools/check_foliage_budget.py": "74e5ead7421592111fbe5fd185a5e47962fcee1524c8dad1edaf7907be985e2a",
+      "games/demo/tools/foliage.py": "db2b7b45e8736411cc22a9063e68b8a797c26df04f19d30cc57cd8126aa2569e",
+      "games/demo/tools/guarded_rotation.py": "d925ce1ad82254fa256dde9ae4429197eff3caa24140bfc0231faa282d6a1ca1",
+      "games/demo/tools/paired_island_profile.py": "c06e532f477efa378b356381ea2f97462ac544f3f06d14ec7f4c8a213992446d",
+      "games/demo/tools/quiet_profile.py": "5c3ea8899fdfa96cc4b1a5a334870d05e0aeb93bff97512977632322c99fa8ff",
+      "games/demo/tools/summarize_island_profile.py": "a1775cfee22ba2484ebbdc7f2967444b2e805ba5f67706f7837ba03474c0d73b",
+      "games/demo/tools/test_foliage_budget.py": "74a704130077ef47eec5a456ad9736f28bfbd3385a7240bd6089860aadbe2c15",
+      "games/demo/tools/test_island_profile.py": "4d035a323787b53a682dc6ed61d55720c3e47d6a3fa3a71cc83f98723d4502ba",
+      "games/demo/tools/test_quiet_profile.py": "0f43e417c8b03509db63ae1d04d2f284ff40573b0a6174a7753228920ac30b86"
+    },
+    "head": "d6b4cc527846d7b8136ccf032fdfb6c7a6ec3dc1"
+  },
+  "runs": [
+    {
+      "name": "pair-1-1-bare",
+      "stages": {
+        "tick": [
+          1200,
+          0.127
+        ],
+        "interpolate": [
+          1201,
+          0.001
+        ],
+        "prepare": [
+          1201,
+          0.892
+        ],
+        "encode": [
+          1201,
+          0.404
+        ],
+        "gpu shadows": [
+          1201,
+          6.598
+        ],
+        "gpu world": [
+          1201,
+          34.378
+        ],
+        "gpu composite": [
+          1201,
+          2.34
+        ],
+        "cpu frame": [
+          1201,
+          45.192
+        ]
+      },
+      "settings": {
+        "ticks": 1200,
+        "resolution": "384x216",
+        "adapter": "llvmpipe",
+        "stabilize": "on",
+        "seed": 0,
+        "subframes": 1
+      },
+      "preflight": "poll: 1; time: 2026-11-17T14:11:30.036299+00:00; policy: reserved-2026-11-17; passed: True\nload (1/5/15): (1.7880859375, 2.56201171875, 2.880859375); fresh CPU busy: 2.74%; CPUs: 32\nBackground processes (ps lifetime CPU percentage):\n    PID COMMAND         %CPU\n1771196 ps               100\n1771149 python          11.2\n 338533 steamwebhelper   7.5\n1770212 claude           7.3\n1770398 claude           6.3\n1770465 claude           4.9\n 336734 Isolated Web Co  4.8\n2929120 t3code           4.7\n   1134 river            4.6\n   1087 syncthing        3.0\n 356019 Isolated Web Co  2.9\n 336082 zen-bin          2.7\n 344263 Discord          2.0\n2929083 t3code           1.8\n    792 openrgb          1.6\n",
+      "dump_sha256": "c722f8c5492dbe0a839b8d35b8cc002309a08cdf1f825127dd3fed8d127620ea",
+      "golden_sha256": "c722f8c5492dbe0a839b8d35b8cc002309a08cdf1f825127dd3fed8d127620ea"
+    },
+    {
+      "name": "pair-1-2-full",
+      "stages": {
+        "tick": [
+          1200,
+          0.13
+        ],
+        "interpolate": [
+          1201,
+          0.002
+        ],
+        "prepare": [
+          1201,
+          1.413
+        ],
+        "encode": [
+          1201,
+          0.406
+        ],
+        "gpu shadows": [
+          1201,
+          7.106
+        ],
+        "gpu world": [
+          1201,
+          36.727
+        ],
+        "gpu composite": [
+          1201,
+          2.371
+        ],
+        "cpu frame": [
+          1201,
+          48.623
+        ]
+      },
+      "settings": {
+        "ticks": 1200,
+        "resolution": "384x216",
+        "adapter": "llvmpipe",
+        "stabilize": "on",
+        "seed": 0,
+        "subframes": 1
+      },
+      "preflight": "poll: 1; time: 2026-11-17T14:12:28.741053+00:00; policy: reserved-2026-11-17; passed: True\nload (1/5/15): (3.8310546875, 2.865234375, 2.9580078125); fresh CPU busy: 0.53%; CPUs: 32\nBackground processes (ps lifetime CPU percentage):\n    PID COMMAND         %CPU\n 338533 steamwebhelper   7.5\n 336734 Isolated Web Co  4.8\n2929120 t3code           4.7\n   1134 river            4.6\n   1087 syncthing        3.0\n1770212 claude           2.9\n 356019 Isolated Web Co  2.9\n 336082 zen-bin          2.7\n1770398 claude           2.6\n1770465 claude           2.2\n 344263 Discord          2.0\n2929083 t3code           1.8\n    792 openrgb          1.6\n3191836 Isolated Web Co  1.4\n 338150 steam            1.2\n",
+      "dump_sha256": "c722f8c5492dbe0a839b8d35b8cc002309a08cdf1f825127dd3fed8d127620ea",
+      "golden_sha256": "c722f8c5492dbe0a839b8d35b8cc002309a08cdf1f825127dd3fed8d127620ea"
+    },
+    {
+      "name": "pair-1-3-bare",
+      "stages": {
+        "tick": [
+          1200,
+          0.128
+        ],
+        "interpolate": [
+          1201,
+          0.002
+        ],
+        "prepare": [
+          1201,
+          0.898
+        ],
+        "encode": [
+          1201,
+          0.408
+        ],
+        "gpu shadows": [
+          1201,
+          6.65
+        ],
+        "gpu world": [
+          1201,
+          34.749
+        ],
+        "gpu composite": [
+          1201,
+          2.37
+        ],
+        "cpu frame": [
+          1201,
+          45.663
+        ]
+      },
+      "settings": {
+        "ticks": 1200,
+        "resolution": "384x216",
+        "adapter": "llvmpipe",
+        "stabilize": "on",
+        "seed": 0,
+        "subframes": 1
+      },
+      "preflight": "poll: 1; time: 2026-11-17T14:13:31.551311+00:00; policy: reserved-2026-11-17; passed: True\nload (1/5/15): (3.80859375, 2.9697265625, 2.982421875); fresh CPU busy: 0.50%; CPUs: 32\nBackground processes (ps lifetime CPU percentage):\n    PID COMMAND         %CPU\n 338533 steamwebhelper   7.5\n 336734 Isolated Web Co  4.8\n2929120 t3code           4.7\n   1134 river            4.6\n   1087 syncthing        3.0\n 356019 Isolated Web Co  2.9\n 336082 zen-bin          2.7\n 344263 Discord          2.0\n1770212 claude           1.9\n2929083 t3code           1.8\n1770398 claude           1.8\n    792 openrgb          1.6\n3191836 Isolated Web Co  1.4\n1770465 claude           1.4\n 338150 steam            1.2\n",
+      "dump_sha256": "c722f8c5492dbe0a839b8d35b8cc002309a08cdf1f825127dd3fed8d127620ea",
+      "golden_sha256": "c722f8c5492dbe0a839b8d35b8cc002309a08cdf1f825127dd3fed8d127620ea"
+    },
+    {
+      "name": "pair-1-4-full",
+      "stages": {
+        "tick": [
+          1200,
+          0.129
+        ],
+        "interpolate": [
+          1201,
+          0.001
+        ],
+        "prepare": [
+          1201,
+          1.442
+        ],
+        "encode": [
+          1201,
+          0.411
+        ],
+        "gpu shadows": [
+          1201,
+          7.168
+        ],
+        "gpu world": [
+          1201,
+          37.018
+        ],
+        "gpu composite": [
+          1201,
+          2.397
+        ],
+        "cpu frame": [
+          1201,
+          49.033
+        ]
+      },
+      "settings": {
+        "ticks": 1200,
+        "resolution": "384x216",
+        "adapter": "llvmpipe",
+        "stabilize": "on",
+        "seed": 0,
+        "subframes": 1
+      },
+      "preflight": "poll: 1; time: 2026-11-17T14:14:30.832727+00:00; policy: reserved-2026-11-17; passed: True\nload (1/5/15): (3.66162109375, 3.1533203125, 3.04931640625); fresh CPU busy: 1.00%; CPUs: 32\nBackground processes (ps lifetime CPU percentage):\n    PID COMMAND         %CPU\n 338533 steamwebhelper   7.5\n 336734 Isolated Web Co  4.8\n2929120 t3code           4.7\n   1134 river            4.6\n   1087 syncthing        3.0\n 356019 Isolated Web Co  2.9\n 336082 zen-bin          2.7\n 344263 Discord          2.0\n2929083 t3code           1.8\n    792 openrgb          1.6\n3191836 Isolated Web Co  1.4\n1770212 claude           1.4\n1770398 claude           1.3\n 338150 steam            1.2\n 344121 Discord          1.1\n",
+      "dump_sha256": "c722f8c5492dbe0a839b8d35b8cc002309a08cdf1f825127dd3fed8d127620ea",
+      "golden_sha256": "c722f8c5492dbe0a839b8d35b8cc002309a08cdf1f825127dd3fed8d127620ea"
+    },
+    {
+      "name": "pair-2-1-gallery",
+      "stages": {
+        "tick": [
+          720,
+          0.051
+        ],
+        "interpolate": [
+          721,
+          0.004
+        ],
+        "prepare": [
+          721,
+          0.611
+        ],
+        "encode": [
+          721,
+          0.358
+        ],
+        "gpu shadows": [
+          721,
+          17.689
+        ],
+        "gpu world": [
+          721,
+          15.757
+        ],
+        "gpu composite": [
+          721,
+          2.735
+        ],
+        "cpu frame": [
+          721,
+          37.493
+        ]
+      },
+      "settings": {
+        "ticks": 720,
+        "resolution": "384x216",
+        "adapter": "llvmpipe",
+        "stabilize": "on",
+        "seed": 0,
+        "subframes": 1
+      },
+      "preflight": "poll: 1; time: 2026-11-17T14:15:34.160225+00:00; policy: reserved-2026-11-17; passed: True\nload (1/5/15): (3.48876953125, 3.18701171875, 3.0654296875); fresh CPU busy: 0.59%; CPUs: 32\nBackground processes (ps lifetime CPU percentage):\n    PID COMMAND         %CPU\n 338533 steamwebhelper   7.5\n 336734 Isolated Web Co  4.8\n2929120 t3code           4.7\n   1134 river            4.6\n   1087 syncthing        3.0\n 356019 Isolated Web Co  2.9\n 336082 zen-bin          2.7\n 344263 Discord          2.0\n2929083 t3code           1.8\n    792 openrgb          1.6\n3191836 Isolated Web Co  1.4\n 338150 steam            1.2\n1770212 claude           1.1\n 344121 Discord          1.1\n1770398 claude           1.1\n",
+      "dump_sha256": "efb47ccd7be3f6d6fc6010492419558ff0d89e4a9ee67513c1ae750c54a20373",
+      "golden_sha256": "efb47ccd7be3f6d6fc6010492419558ff0d89e4a9ee67513c1ae750c54a20373"
+    },
+    {
+      "name": "pair-2-2-gallery",
+      "stages": {
+        "tick": [
+          720,
+          0.049
+        ],
+        "interpolate": [
+          721,
+          0.003
+        ],
+        "prepare": [
+          721,
+          0.605
+        ],
+        "encode": [
+          721,
+          0.355
+        ],
+        "gpu shadows": [
+          721,
+          17.746
+        ],
+        "gpu world": [
+          721,
+          15.834
+        ],
+        "gpu composite": [
+          721,
+          2.725
+        ],
+        "cpu frame": [
+          721,
+          37.601
+        ]
+      },
+      "settings": {
+        "ticks": 720,
+        "resolution": "384x216",
+        "adapter": "llvmpipe",
+        "stabilize": "on",
+        "seed": 0,
+        "subframes": 1
+      },
+      "preflight": "poll: 1; time: 2026-11-17T14:16:05.587107+00:00; policy: reserved-2026-11-17; passed: True\nload (1/5/15): (5.77197265625, 3.7353515625, 3.25048828125); fresh CPU busy: 0.62%; CPUs: 32\nBackground processes (ps lifetime CPU percentage):\n    PID COMMAND         %CPU\n 338533 steamwebhelper   7.5\n 336734 Isolated Web Co  4.8\n2929120 t3code           4.7\n   1134 river            4.6\n   1087 syncthing        3.0\n 356019 Isolated Web Co  2.9\n 336082 zen-bin          2.7\n 344263 Discord          2.0\n2929083 t3code           1.8\n    792 openrgb          1.6\n3191836 Isolated Web Co  1.4\n1770212 claude           1.2\n 338150 steam            1.2\n 344121 Discord          1.1\n1770398 claude           1.0\n",
+      "dump_sha256": "efb47ccd7be3f6d6fc6010492419558ff0d89e4a9ee67513c1ae750c54a20373",
+      "golden_sha256": "efb47ccd7be3f6d6fc6010492419558ff0d89e4a9ee67513c1ae750c54a20373"
+    },
+    {
+      "name": "pair-2-3-gallery",
+      "stages": {
+        "tick": [
+          720,
+          0.051
+        ],
+        "interpolate": [
+          721,
+          0.004
+        ],
+        "prepare": [
+          721,
+          0.609
+        ],
+        "encode": [
+          721,
+          0.351
+        ],
+        "gpu shadows": [
+          721,
+          17.755
+        ],
+        "gpu world": [
+          721,
+          15.835
+        ],
+        "gpu composite": [
+          721,
+          2.731
+        ],
+        "cpu frame": [
+          721,
+          37.622
+        ]
+      },
+      "settings": {
+        "ticks": 720,
+        "resolution": "384x216",
+        "adapter": "llvmpipe",
+        "stabilize": "on",
+        "seed": 0,
+        "subframes": 1
+      },
+      "preflight": "poll: 1; time: 2026-11-17T14:16:37.077622+00:00; policy: reserved-2026-11-17; passed: True\nload (1/5/15): (5.51806640625, 3.87060546875, 3.31103515625); fresh CPU busy: 0.47%; CPUs: 32\nBackground processes (ps lifetime CPU percentage):\n    PID COMMAND         %CPU\n 338533 steamwebhelper   7.5\n 336734 Isolated Web Co  4.8\n2929120 t3code           4.7\n   1134 river            4.6\n   1087 syncthing        3.0\n 356019 Isolated Web Co  2.9\n 336082 zen-bin          2.7\n 344263 Discord          2.0\n2929083 t3code           1.8\n    792 openrgb          1.6\n3191836 Isolated Web Co  1.4\n 338150 steam            1.2\n1770212 claude           1.1\n 344121 Discord          1.1\n1770398 claude           0.9\n",
+      "dump_sha256": "efb47ccd7be3f6d6fc6010492419558ff0d89e4a9ee67513c1ae750c54a20373",
+      "golden_sha256": "efb47ccd7be3f6d6fc6010492419558ff0d89e4a9ee67513c1ae750c54a20373"
+    },
+    {
+      "name": "pair-2-4-gallery",
+      "stages": {
+        "tick": [
+          720,
+          0.052
+        ],
+        "interpolate": [
+          721,
+          0.004
+        ],
+        "prepare": [
+          721,
+          0.607
+        ],
+        "encode": [
+          721,
+          0.359
+        ],
+        "gpu shadows": [
+          721,
+          17.83
+        ],
+        "gpu world": [
+          721,
+          15.872
+        ],
+        "gpu composite": [
+          721,
+          2.734
+        ],
+        "cpu frame": [
+          721,
+          37.744
+        ]
+      },
+      "settings": {
+        "ticks": 720,
+        "resolution": "384x216",
+        "adapter": "llvmpipe",
+        "stabilize": "on",
+        "seed": 0,
+        "subframes": 1
+      },
+      "preflight": "poll: 1; time: 2026-11-17T14:17:08.591535+00:00; policy: reserved-2026-11-17; passed: True\nload (1/5/15): (4.69091796875, 3.84619140625, 3.32177734375); fresh CPU busy: 0.47%; CPUs: 32\nBackground processes (ps lifetime CPU percentage):\n    PID COMMAND         %CPU\n 338533 steamwebhelper   7.5\n 336734 Isolated Web Co  4.8\n2929120 t3code           4.7\n   1134 river            4.6\n   1087 syncthing        3.0\n 356019 Isolated Web Co  2.9\n 336082 zen-bin          2.7\n1775119 Web Content      2.2\n 344263 Discord          2.0\n2929083 t3code           1.8\n    792 openrgb          1.6\n3191836 Isolated Web Co  1.4\n 338150 steam            1.2\n 344121 Discord          1.1\n1770212 claude           1.1\n",
+      "dump_sha256": "efb47ccd7be3f6d6fc6010492419558ff0d89e4a9ee67513c1ae750c54a20373",
+      "golden_sha256": "efb47ccd7be3f6d6fc6010492419558ff0d89e4a9ee67513c1ae750c54a20373"
+    }
+  ]
+}
+```
 
 ## Grounded character simulation (WP-0057)
 

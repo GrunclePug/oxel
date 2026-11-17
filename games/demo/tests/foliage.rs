@@ -309,7 +309,10 @@ fn forest_full_rotation_and_budget() {
 
 fn rotation_report(slow_frames: u32, medium_frames: u32, folder: &str) {
     let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/{folder}"));
+    let out = std::env::var_os("OXEL_ROTATION_OUT").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/{folder}")),
+        PathBuf::from,
+    );
     std::fs::create_dir_all(&out).unwrap();
     let mut report = String::new();
     let mut failures = Vec::new();
@@ -389,8 +392,15 @@ fn rotation_report(slow_frames: u32, medium_frames: u32, folder: &str) {
 }
 
 #[test]
-#[ignore = "diagnostic terrain/body cost without foliage: make -C games/demo foliage-baseline"]
+#[ignore = "paired tour guard: make -C games/demo foliage-tour QUIET_WINDOW=reserved PROFILE_POLICY=quiet PROFILE_RUN=<unique>"]
 fn island_without_foliage_profile() {
+    let out = std::path::PathBuf::from(
+        std::env::var_os("OXEL_PROFILE_OUT").expect("use the guarded paired driver"),
+    );
+    assert!(
+        out.join("preflight.txt").is_file(),
+        "driver preflight required"
+    );
     fn bare(env: &oxel_app::TerrainEnv) -> anyhow::Result<oxel_app::Terrain> {
         let world = oxel_demo::island::prepare(env.cache.as_deref(), env.threads)?;
         Ok(walk::terrain(world, oxel_demo::client::ISLAND_VIEW))
@@ -402,6 +412,8 @@ fn island_without_foliage_profile() {
         "--adapter",
         "software",
         "--profile",
+        "--dumps",
+        "1200",
         "--script",
     ]
     .into_iter()
@@ -413,11 +425,7 @@ fn island_without_foliage_profile() {
             .into_os_string(),
     );
     args.push("--out".into());
-    args.push(
-        manifest
-            .join("../../target/foliage-bare-tour")
-            .into_os_string(),
-    );
+    args.push(out.into_os_string());
     let client = oxel_demo::client::island().terrain(bare);
     assert_eq!(
         oxel_app::run_with::<oxel_demo::island::Island>(&client, args),

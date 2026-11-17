@@ -25,8 +25,10 @@ def summarize(rows):
         name = section(int(row["tick"])) if len(rows) == 1201 else ("cold" if row["tick"] == "0" else "gallery")
         groups.setdefault(name, []).append(row)
     lines = ["section,frames,stage,mean_ms,p95_ms,max_ms"]
+    parts = ("coverage_ms", "ground_ms", "models_ms", "bodies_ms", "water_ms")
+    stages = STAGES + (parts if any(float(r.get("ground_ms", 0)) > 0 for r in rows) else ())
     for name, group in groups.items():
-        for stage in STAGES:
+        for stage in stages:
             values = sorted(float(r[stage]) for r in group)
             lines.append(f"{name},{len(group)},{stage},{statistics.mean(values):.6f},"
                          f"{values[(95 * len(values) - 1) // 100]:.6f},{values[-1]:.6f}")

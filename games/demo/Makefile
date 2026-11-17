@@ -2,6 +2,10 @@
 # the budgets in docs/performance.md were set at; a caller's LP_NUM_THREADS cap
 # (for example a CPU cap on parallel checks) would halve the measured frame rate.
 TIMED = env -u LP_NUM_THREADS
+PROFILE_POLICY ?= quiet
+PROFILE_RUN ?= run
+PAIR_DRIVER = python tools/paired_island_profile.py
+PAIR_ARGS = --reservation "$(QUIET_WINDOW)" --policy "$(PROFILE_POLICY)"
 
 .PHONY: foliage foliage-goldens foliage-report foliage-report-full foliage-tour foliage-baseline foliage-gallery foliage-budget-test grounding-profile grounding-single-budget grounding-budget grounding-full-budget grounding-island-budget grounding-cancellation-budget grounding-playback grounding-solver-diagnosis
 
@@ -75,43 +79,50 @@ foliage-report-full:
 	$(TIMED) cargo test --release -p oxel-demo --test foliage forest_full_rotation_and_budget -- --ignored --nocapture
 
 foliage-tour:
-	cat /proc/loadavg
-	$(TIMED) ../../target/release/oxel-demo headless --island --adapter software --script tests/scripts/island.input.ron --profile --out ../../target/foliage-tour
-	$(MAKE) foliage-baseline
-	$(MAKE) foliage-gallery
-	python tools/check_foliage_budget.py ../../target/foliage-tour/profile.txt ../../target/foliage-bare-tour/profile.txt ../../target/foliage-gallery/profile.txt
+	$(PAIR_DRIVER) acceptance $(PAIR_ARGS) --out ../../target/island-profile/$(PROFILE_RUN)-acceptance
 
 foliage-baseline:
-	cat /proc/loadavg
-	$(TIMED) cargo test --release -p oxel-demo --test foliage island_without_foliage_profile -- --ignored --nocapture
+	$(MAKE) foliage-tour
 
 foliage-gallery:
-	cat /proc/loadavg
-	$(TIMED) ../../target/release/oxel-demo headless --adapter software --script tests/scripts/tour.input.ron --profile --out ../../target/foliage-gallery
+	$(MAKE) foliage-tour
 
 foliage-budget-test:
 	python -m unittest discover -s tools -p test_foliage_budget.py
 
-.PHONY: island-profile-build island-profile island-profile-components island-profile-test
+.PHONY: foliage-budget-evidence
+# Check the durable dated record; never build or render here.
+foliage-budget-evidence:
+	python tools/check_foliage_evidence.py ../../docs/performance.md
+
+.PHONY: island-profile-build island-profile island-profile-components island-profile-compare island-profile-test
 # Build separately before reserving the measurement window.
 island-profile-build:
 	$(MAKE) -C ../.. sweep
-	cargo test --release -p oxel-demo --test island_profile --no-run --locked
+	cargo test --release -p oxel-demo --test island_profile --no-run --locked --message-format=json > ../../target/island-profile-build.json
+	cargo test --release -p oxel-demo --test foliage --no-run --locked --message-format=json > ../../target/foliage-profile-build.json
+	cargo test --release -p oxel-demo --test terrain --no-run --locked --message-format=json > ../../target/terrain-profile-build.json
 
 island-profile:
-	@test "$(QUIET_WINDOW)" = reserved || { echo 'Coordinator must reserve a quiet window; pass QUIET_WINDOW=reserved'; exit 1; }
-	$(TIMED) cargo test --release -p oxel-demo --test island_profile -- --ignored --exact island_profile --nocapture
-	$(TIMED) cargo test --release -p oxel-demo --test island_profile -- --ignored --exact island_profile_bare --nocapture
-	$(TIMED) cargo test --release -p oxel-demo --test island_profile -- --ignored --exact island_profile_gallery --nocapture
-	python tools/summarize_island_profile.py ../../target/island-profile/full/frames.csv ../../target/island-profile/bare/frames.csv ../../target/island-profile/gallery/frames.csv
+	$(PAIR_DRIVER) routes $(PAIR_ARGS) --out ../../target/island-profile/$(PROFILE_RUN)-routes
 
 island-profile-components:
-	@test "$(QUIET_WINDOW)" = reserved || { echo 'Coordinator must reserve a quiet window; pass QUIET_WINDOW=reserved'; exit 1; }
-	$(TIMED) cargo test --release -p oxel-demo --test island_profile -- --ignored --exact island_profile_components --nocapture
-	python tools/summarize_island_profile.py ../../target/island-profile/no-*/frames.csv
+	$(PAIR_DRIVER) components $(PAIR_ARGS) --out ../../target/island-profile/$(PROFILE_RUN)-components
+
+.PHONY: island-profile-bodies
+island-profile-bodies:
+	$(PAIR_DRIVER) bodies $(PAIR_ARGS) $(PROFILE_PARTS_ARGS) --out ../../target/island-profile/$(PROFILE_RUN)-bodies
+
+island-profile-compare:
+	$(PAIR_DRIVER) optimization $(PAIR_ARGS) $(PROFILE_COMPARE_ARGS) --baseline "$(PROFILE_BASELINE)" --out ../../target/island-profile/$(PROFILE_RUN)-comparison
+
+.PHONY: island-rotation-checks
+island-rotation-checks:
+	python tools/guarded_rotation.py $(PAIR_ARGS) --out ../../target/island-profile/$(PROFILE_RUN)-rotation
 
 island-profile-test:
 	python -m unittest discover -s tools -p test_island_profile.py
+	python -m unittest discover -s tools -p test_quiet_profile.py
 
 .PHONY: foliage-band
 foliage-band:

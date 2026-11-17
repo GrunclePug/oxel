@@ -57,6 +57,11 @@ impl GpuTimer {
         encoder.write_timestamp(&self.set, slot);
     }
 
+    /// Writes within a pass; the caller enables TIMESTAMP_QUERY_INSIDE_PASSES.
+    pub(crate) fn mark_pass(&self, pass: &mut wgpu::RenderPass<'_>, slot: u32) {
+        pass.write_timestamp(&self.set, slot);
+    }
+
     /// Copies the timestamps out; call after the last mark, before submitting.
     pub(crate) fn finish(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.resolve_query_set(&self.set, 0..self.slots, &self.resolve, 0);

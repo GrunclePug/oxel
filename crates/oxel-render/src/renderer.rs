@@ -117,6 +117,8 @@ pub enum ProfileOmit {
     Models(&'static [oxel_asset::ModelId]),
     /// Skip water draws; retain scene copies and CPU water preparation.
     Water,
+    /// Skip skinned world bodies and viewmodels, including their shadow casters.
+    SkinnedBodies,
 }
 
 /// Renderer settings.
@@ -138,6 +140,9 @@ pub struct RenderConfig {
     pub display: Option<DisplayConfig>,
     /// Time GPU passes with timestamp queries. Each frame then waits for the GPU.
     pub profile: bool,
+    /// Diagnostic world-stage timestamps, requiring profiling and adapter support.
+    /// Disabled for normal profiling and all acceptance tour runs.
+    pub profile_world: bool,
     /// Optional component omission for diagnostic profiling only.
     pub profile_omit: Option<ProfileOmit>,
     /// Light, tone map, ambient occlusion and fog settings (docs/look.md).
@@ -163,6 +168,7 @@ impl Default for RenderConfig {
             shading: Shading::default(),
             display: None,
             profile: false,
+            profile_world: false,
             profile_omit: None,
             look: Look::default(),
             terrain_sync: None,
@@ -228,6 +234,9 @@ pub struct FrameInfo {
     /// GPU time of each pass, with [`RenderConfig::profile`] on an adapter that
     /// has timestamp queries.
     pub gpu: Option<GpuTimes>,
+    /// Optional GPU coverage, terrain, models, bodies, and opaque-copy/water times.
+    /// Present only with diagnostic world timing and inside-pass timestamp support.
+    pub world_gpu: Option<[Duration; 5]>,
 }
 
 /// CPU time per stage of [`Renderer::render`] (SPEC 2).
@@ -726,6 +735,7 @@ pub struct Renderer {
     last: Option<Projection>,
     staging: Vec<GpuInstance>,
     frame_timer: Option<GpuTimer>,
+    world_timer: Option<GpuTimer>,
     present_timer: Option<GpuTimer>,
     /// The material maps, extra canvas targets and composite pass.
     look: LookPath,
@@ -787,6 +797,12 @@ fn static_signature(inst: &oxel_core::Instance, model: u64, mesh: GpuMesh) -> u6
     sig.add(u64::from(inst.scale.to_bits()));
     sig.add(u64::from(inst.fade));
     sig.value()
+}
+
+// Foliage proxies have always been removed from far cascades by the batcher.
+// Reject them before building their matrices and part bounds as well.
+fn sun_caster_enabled(flags: InstanceFlags, cascade: usize) -> bool {
+    flags.0 & crate::foliage::SHADOW == 0 || cascade < 2
 }
 
 /// Pack each foliage mesh into one instanced draw. Shadow indices already
@@ -1321,6 +1337,14 @@ impl Renderer {
             last: None,
             staging: Vec::new(),
             frame_timer: config.profile.then(|| GpuTimer::new(gpu, 4)).flatten(),
+            world_timer: (config.profile
+                && config.profile_world
+                && gpu
+                    .device
+                    .features()
+                    .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES))
+            .then(|| GpuTimer::new(gpu, 6))
+            .flatten(),
             present_timer: config.profile.then(|| GpuTimer::new(gpu, 2)).flatten(),
             look,
             atmosphere: None,
@@ -1554,6 +1578,10 @@ impl Renderer {
 
         if let Some(ProfileOmit::Models(models)) = omit {
             frame.instances.retain(|i| !models.contains(&i.model));
+        }
+        if omit == Some(ProfileOmit::SkinnedBodies) {
+            frame.instances.retain(|i| i.skinned.is_none());
+            frame.viewmodel.retain(|i| i.skinned.is_none());
         }
 
         let foliage_prepared = now();
@@ -2011,12 +2039,7 @@ impl Renderer {
                 let center =
                     inst.pos + inst.rot * (model.center.as_dvec3() * f64::from(inst.scale));
                 let radius = f64::from(model.radius * inst.scale);
-                let (offset, rot) = relative(inst, eye);
-                let m = Mat4::from_scale_rotation_translation(Vec3::splat(inst.scale), rot, offset);
-                let gpu_instance = GpuInstance {
-                    rel_from_model: m.to_cols_array_2d(),
-                    params: [inst.flags.0, u32::from(inst.fade), 0, 0],
-                };
+                let params = [inst.flags.0, u32::from(inst.fade), 0, 0];
                 // Shadow casters pick their detail by their size in the light's
                 // faces, never the camera's, so cached shadows don't depend on it.
                 if inst.flags.contains(InstanceFlags::CASTS_SHADOW) && inst.fade < 16 {
@@ -2030,10 +2053,8 @@ impl Renderer {
                         else {
                             continue;
                         };
-                        let i = push_instance(
-                            &mut self.staging,
-                            shadow_instance(inst, *pos, gpu_instance.params),
-                        );
+                        let i =
+                            push_instance(&mut self.staging, shadow_instance(inst, *pos, params));
                         let mut sig = Signature::default();
                         sig.add(inst.key.0);
                         sig.add(u64::from(inst.model.0));
@@ -2048,7 +2069,10 @@ impl Renderer {
                         light.casters.push(caster);
                     }
                     // The sun's cascades: detail by its size in their texels.
-                    for c in &mut sun_casts {
+                    for (cascade, c) in sun_casts.iter_mut().enumerate() {
+                        if !sun_caster_enabled(inst.flags, cascade) {
+                            continue;
+                        }
                         if !c.cascade.reaches(&c.basis, center, radius) {
                             continue;
                         }
@@ -2058,7 +2082,7 @@ impl Renderer {
                         };
                         let i = push_instance(
                             &mut self.staging,
-                            shadow_instance(inst, c.cascade.center, gpu_instance.params),
+                            shadow_instance(inst, c.cascade.center, params),
                         );
                         c.casters.push(shadow_mesh.caster(
                             i,
@@ -2088,7 +2112,12 @@ impl Renderer {
                 let Some(mesh) = model.lods[level].1 else {
                     continue;
                 };
-                self.staging.push(gpu_instance);
+                let (offset, rot) = relative(inst, eye);
+                let m = Mat4::from_scale_rotation_translation(Vec3::splat(inst.scale), rot, offset);
+                self.staging.push(GpuInstance {
+                    rel_from_model: m.to_cols_array_2d(),
+                    params,
+                });
                 let n = u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
                 draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
             }
@@ -2257,7 +2286,13 @@ impl Renderer {
         }
         let world_draws = foliage_batches(&draws, &mut self.staging);
         let terrain_shadow_draws = match (&mut self.terrain, &terrain_frame) {
-            (Some(t), Some(tf)) => t.shadow_mesh(&gpu.device, &gpu.queue, &tf.casts, &cast_origins),
+            (Some(t), Some(tf)) => t.shadow_mesh(
+                &gpu.device,
+                &gpu.queue,
+                &tf.casts,
+                &cast_origins,
+                &sun_casts,
+            ),
             _ => Vec::new(),
         };
         let prepared = now();
@@ -2324,6 +2359,9 @@ impl Renderer {
         if let Some(t) = &self.frame_timer {
             t.mark(&mut encoder, 1);
         }
+        if let Some(t) = &self.world_timer {
+            t.mark(&mut encoder, 0);
+        }
         {
             let clear = |view, color| {
                 Some(wgpu::RenderPassColorAttachment {
@@ -2370,6 +2408,9 @@ impl Renderer {
                     pass.draw_indexed(first..first + count, base, n..n + instances);
                 }
             }
+            if let Some(t) = &self.world_timer {
+                t.mark_pass(&mut pass, 1);
+            }
             if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
                 pass.set_pipeline(&self.terrain_pipeline);
                 pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -2387,6 +2428,9 @@ impl Renderer {
             }
             // Fill ground depth before leaf cards. Front-to-back models then
             // reject hidden fragments before their lighting and shadow work.
+            if let Some(t) = &self.world_timer {
+                t.mark_pass(&mut pass, 2);
+            }
             pass.set_pipeline(&self.world_pipeline);
             pass.set_bind_group(0, &self.world_group, &[]);
             pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
@@ -2401,6 +2445,9 @@ impl Renderer {
                 );
                 pass.draw_indexed(first..first + count, base, n..n + instances);
             }
+            if let Some(t) = &self.world_timer {
+                t.mark_pass(&mut pass, 3);
+            }
             if !skin_draws.is_empty() {
                 pass.set_pipeline(&self.skin_pipeline);
                 pass.set_bind_group(0, &self.skin_group, &[]);
@@ -2409,6 +2456,9 @@ impl Renderer {
                 for &(n, first, count, base) in &skin_draws {
                     pass.draw_indexed(first..first + count, base, n..n + 1);
                 }
+            }
+            if let Some(t) = &self.world_timer {
+                t.mark_pass(&mut pass, 4);
             }
         }
         // Preserve the opaque scene before any water writes to the canvas.
@@ -2542,6 +2592,9 @@ impl Renderer {
                 );
             }
         }
+        if let Some(t) = &self.world_timer {
+            t.mark(&mut encoder, 5);
+        }
         if has_viewmodel {
             // Over the world, with depth cleared, so walls never clip it.
             let load = |view| {
@@ -2644,6 +2697,9 @@ impl Renderer {
             t.mark(&mut encoder, 3);
             t.finish(&mut encoder);
         }
+        if let Some(t) = &self.world_timer {
+            t.finish(&mut encoder);
+        }
         gpu.queue.submit([encoder.finish()]);
         let encoded = now();
         self.last = Some(proj);
@@ -2656,6 +2712,11 @@ impl Renderer {
                 world: d[1],
                 composite: d[2],
             });
+        let world_gpu = self
+            .world_timer
+            .as_ref()
+            .and_then(|t| t.read(gpu))
+            .and_then(|values| values.try_into().ok());
 
         let mut triangles: u64 = [&draws, &skin_draws, &vm_draws, &vm_skin_draws]
             .iter()
@@ -2722,6 +2783,7 @@ impl Renderer {
                 encode: encoded - prepared,
             },
             gpu: gpu_times,
+            world_gpu,
         }
     }
 
@@ -4214,11 +4276,54 @@ fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, bpp: u32) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     #[test]
+    fn world_timestamps_are_optional_and_preserve_pixels() {
+        use super::*;
+        let gpu = Gpu::new(&crate::AdapterChoice::Software).unwrap();
+        let assets = AssetSet::from_meshes(
+            vec![oxel_asset::MeshData::cuboid([1.0; 3], [0.5; 3])],
+            Vec::new(),
+        );
+        let snapshot = Snapshot::default();
+        let mut reference = None;
+        for (profile, profile_world) in [(false, true), (true, false), (true, true)] {
+            let mut renderer = Renderer::new(
+                &gpu,
+                RenderConfig {
+                    profile,
+                    profile_world,
+                    ..Default::default()
+                },
+                &assets,
+            )
+            .unwrap();
+            let info = renderer.render(&gpu, &snapshot, &snapshot, 1.0);
+            let supported = gpu
+                .device
+                .features()
+                .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
+            assert_eq!(
+                info.world_gpu.is_some(),
+                profile && profile_world && supported
+            );
+            if let Some(parts) = info.world_gpu {
+                assert!(parts.iter().sum::<Duration>() > Duration::ZERO);
+            }
+            let pixels = renderer.capture(&gpu).unwrap().rgba;
+            if let Some(expected) = &reference {
+                assert_eq!(&pixels, expected);
+            } else {
+                reference = Some(pixels);
+            }
+        }
+    }
+
+    #[test]
     fn diagnostic_omissions_require_profiling() {
         use super::*;
         assert_eq!(RenderConfig::default().diagnostic_omission(), None);
         for omit in [
             ProfileOmit::Water,
+            ProfileOmit::SkinnedBodies,
             ProfileOmit::Models(&[]),
             ProfileOmit::TerrainLevels(0, 2),
         ] {
@@ -4345,6 +4450,22 @@ mod tests {
                 if snap {
                     assert!(shifted > 1000, "fixture exercises texel offsets");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn only_foliage_proxies_skip_far_sun_cascades() {
+        use super::*;
+        let proxy = InstanceFlags(InstanceFlags::SHADOW_ONLY.0 | crate::foliage::SHADOW);
+        for (flags, expected) in [
+            (proxy, [true, true, false, false]),
+            (InstanceFlags::CASTS_SHADOW, [true; 4]),
+            (InstanceFlags::SHADOW_ONLY, [true; 4]),
+            (InstanceFlags(crate::foliage::VISUAL), [true; 4]),
+        ] {
+            for (cascade, expected) in expected.into_iter().enumerate() {
+                assert_eq!(sun_caster_enabled(flags, cascade), expected);
             }
         }
     }
