@@ -7,7 +7,7 @@ status: todo
 depends_on: [WP-0094]
 builder: code-hard
 reviewer: review
-owns: [crates/oxel-asset/src/anim.rs, crates/oxel-asset/src/build.rs, crates/oxel-asset/tests/**, crates/oxel-tool/src/anims.rs, crates/oxel-physics/src/hit.rs, crates/oxel-physics/src/melee.rs, crates/oxel-physics/src/lib.rs, crates/oxel-physics/tests/**, crates/oxel-core/src/hostile.rs, crates/oxel-core/src/combat.rs, crates/oxel-core/src/save.rs, crates/oxel-core/src/dump.rs, crates/oxel-core/tests/**, crates/oxel-nav/src/npc.rs, games/demo/**, SPEC.md, README.md, docs/**]
+owns: [crates/oxel-asset/src/anim.rs, crates/oxel-asset/src/build.rs, crates/oxel-asset/tests/**, crates/oxel-tool/src/anims.rs, crates/oxel-physics/src/hit.rs, crates/oxel-physics/src/melee.rs, crates/oxel-physics/src/lib.rs, crates/oxel-physics/tests/**, crates/oxel-core/src/hostile.rs, crates/oxel-core/src/combat.rs, crates/oxel-core/src/save.rs, crates/oxel-core/src/dump.rs, crates/oxel-core/tests/**, crates/oxel-nav/src/npc.rs, crates/oxel-nav/src/door.rs, games/demo/**, SPEC.md, README.md, docs/**]
 delegate: none
 mode: single
 skills: []
@@ -25,6 +25,17 @@ A creature is hit across its whole long body, attacks with its lunge through the
 - **Saves and dumps:** walker, animation, behaviour, hit and attack state save and continue exactly, including mid-lunge.
 - **Demo:** a separate scenario (its own script, pins and goldens) where a creature notices the player, chases, lunges and hurts her, and flees when hurt. Existing scenarios stay unchanged.
 - SPEC wording: decide with Sol at the time, under the owner's standing instruction.
+
+**From WP-0094's review (2026-11-16, coordinator).** WP-0094 gave creatures `Walker::envelope` shapes. Its reviewer left these for this WP, which is the first to drive creatures through those paths. Fix each one here and test it:
+- **Doors on envelopes:** `oxel-nav`'s resident door stepping (`crates/oxel-nav/src/door.rs` around 273 and 795, `npc::step_with_doors`) still passes capsules to `step_door`, although SPEC says mixed `Walker::envelope` snapshots feed `step_door_envelopes`. Move it to envelopes.
+- **R1-F1, capsule assumptions:**
+  - `local_clear_from` (`crates/oxel-nav/src/npc.rs` around 921) skips the physics sweep entirely for wide creatures.
+  - `overlaps_capsule` builds a sphere that reaches below the feet.
+
+  Make both correct for creature envelopes before creatures use them in combat or door stepping.
+- **R1-F2:** the agent-radius test (`npc.rs` around 1186) can't fail on the agent radius it's named for, because body collision already keeps it clear. Make it able to fail.
+- **R1-F3:** `yard_wolf()` (`games/demo/src/creatures.rs` around 11) rebuilds the whole asset set on every spawn. Build it once.
+- **R1-F4:** a save can carry a negative or NaN creature size past validation, which could panic later, and `Capsule` (`crates/oxel-physics/src/lib.rs` around 69) has the same gap. Reject such values when loading, with a clear error, and test it.
 
 ## Deliverables
 - Multiple hit shapes per entity, the creature lunge attack, hostile behaviour for creatures, saves and dumps, the demo scenario, SPEC text.
