@@ -85,6 +85,7 @@ impl std::ops::BitOr for InstanceFlags {
 /// A skinned body to draw and how it moves (SPEC 5.15): the renderer samples
 /// `anim` into a pose, so the simulation never computes bones.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Skinned {
     /// The body.
     pub body: BodyId,
@@ -93,6 +94,61 @@ pub struct Skinned {
     /// The garments it wears (SPEC 5.18), or `None` for the outfit its body
     /// file names.
     pub garments: Option<Garments>,
+    /// Optional terrain correction, computed and eased in the simulation.
+    pub ground: Option<crate::anim_state::GroundPose>,
+}
+
+impl Skinned {
+    /// Draw a body with its animation state, its own outfit and no terrain correction.
+    ///
+    /// ```
+    /// use oxel_asset::{AnimId, BodyId};
+    /// use oxel_core::anim_state::{FootContact, GroundPose};
+    /// use oxel_core::{AnimState, Clip, Skinned, Tick};
+    /// let anim = AnimState::new(Clip::new(AnimId(0), Tick(0)));
+    /// let foot = FootContact {
+    ///     yaw: 0.0,
+    ///     authored_height: 0.0,
+    ///     height_offset: 0.02,
+    ///     sole: [0.0, 0.02, 0.0],
+    ///     normal: [0.0, 1.0, 0.0],
+    ///     weight: 1.0,
+    /// };
+    /// let ground = GroundPose {
+    ///     shape: None,
+    ///     flat_ticks: 0,
+    ///     origin: [0.0; 3],
+    ///     facing: 0.0,
+    ///     elevation: 0.0,
+    ///     feet: [foot; 2],
+    ///     lowering: 0.02,
+    /// };
+    /// let skinned = Skinned::new(BodyId(0), anim).with_ground(Some(ground));
+    /// assert_eq!(skinned.ground, Some(ground));
+    /// assert_eq!(Skinned::new(BodyId(0), anim).ground, None);
+    /// ```
+    pub fn new(body: BodyId, anim: AnimState) -> Self {
+        Self {
+            body,
+            anim,
+            garments: None,
+            ground: None,
+        }
+    }
+
+    /// Set the garments, or use the body's own outfit with `None`.
+    #[must_use]
+    pub fn with_garments(mut self, garments: Option<Garments>) -> Self {
+        self.garments = garments;
+        self
+    }
+
+    /// Set terrain correction, or leave the authored pose unchanged with `None`.
+    #[must_use]
+    pub fn with_ground(mut self, ground: Option<crate::anim_state::GroundPose>) -> Self {
+        self.ground = ground;
+        self
+    }
 }
 
 /// A set of a body's garments (SPEC 5.15, 9.6): bit `g` stands for garment
@@ -405,6 +461,8 @@ impl Default for Environment {
 /// Everything the renderer needs for one tick.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
+    /// Active fishing lines, in stable character order.
+    pub bobbers: Vec<crate::fishing::Bobber>,
     /// Exact resident water, shared until it changes. `None` uses the
     /// renderer terrain fallback; `Some` with no bodies explicitly clears it.
     pub water: Option<std::sync::Arc<crate::water::WaterScene>>,
@@ -434,6 +492,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// Empties the snapshot for reuse, keeping its allocations.
     pub fn clear(&mut self) {
+        self.bobbers.clear();
         self.water = None;
         self.tick = Tick(0);
         self.camera = CameraState::default();
@@ -451,6 +510,60 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skinned_builders_preserve_literal_values() {
+        use crate::anim_state::{FootContact, GroundPose};
+        use crate::{Clip, Tick};
+        use oxel_asset::AnimId;
+
+        let body = BodyId(7);
+        let anim = AnimState::new(Clip::new(AnimId(3), Tick(42)));
+        let foot = FootContact {
+            yaw: 0.2,
+            authored_height: 0.1,
+            height_offset: 0.03,
+            sole: [0.1, 0.2, 0.3],
+            normal: [0.0, 1.0, 0.0],
+            weight: 0.75,
+        };
+        let ground = GroundPose {
+            shape: None,
+            flat_ticks: 2,
+            origin: [1.0, 2.0, 3.0],
+            facing: 0.5,
+            elevation: 2.0,
+            feet: [foot; 2],
+            lowering: 0.1,
+        };
+        // Keep the pre-constructor literal as the independent snapshot reference.
+        for garments in [None, Some(Garments::NONE), Some(Garments(5))] {
+            for ground in [None, Some(ground)] {
+                let before = Skinned {
+                    body,
+                    anim,
+                    garments,
+                    ground,
+                };
+                let after = Skinned::new(body, anim)
+                    .with_garments(garments)
+                    .with_ground(ground);
+                assert_eq!(after, before);
+                assert_eq!(format!("{after:?}"), format!("{before:?}"));
+                let reset = after.with_garments(None).with_ground(None);
+                assert_eq!(
+                    reset,
+                    Skinned {
+                        body,
+                        anim,
+                        garments: None,
+                        ground: None
+                    }
+                );
+                assert_eq!(Skinned::new(body, anim), reset);
+            }
+        }
+    }
 
     fn data(latitude: f64, declination: f64, north: f64) -> SkyData {
         SkyData {

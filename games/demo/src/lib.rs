@@ -9,19 +9,29 @@ pub mod assets {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 }
 
+/// Build-time foot marker tables used by the simulation, indexed by animation ID.
+pub mod sole_markers {
+    include!(concat!(env!("OUT_DIR"), "/soles.rs"));
+}
+
 pub mod carry;
+pub mod crafting;
+pub mod creatures;
+pub mod fishing;
 #[cfg(feature = "client")]
 mod foliage;
+pub mod gather;
 mod hostiles;
 pub mod island;
 pub mod npc;
 pub mod outfit;
 mod ranged;
+pub mod stairs;
 pub mod village;
 #[cfg(feature = "client")]
 pub mod walk;
 
-/// The client's key bindings and look. The runner keeps Escape for releasing the pointer.
+/// The client's key bindings and look. Escape closes dialogue before releasing the pointer.
 #[cfg(feature = "client")]
 pub mod client {
     use oxel_app::oxel_audio::{AudioError, SoundBank, Synth};
@@ -57,6 +67,7 @@ pub mod client {
         (Input::Key(KeyCode::KeyD), Act::Right),
         (Input::Key(KeyCode::ArrowRight), Act::Right),
         (Input::Key(KeyCode::KeyV), Act::Camera),
+        (Input::Key(KeyCode::Space), Act::Jump),
         (Input::Key(KeyCode::KeyT), Act::Travel),
         (Input::Key(KeyCode::KeyH), Act::Hasten),
         (Input::Key(KeyCode::KeyE), Act::Use),
@@ -64,6 +75,7 @@ pub mod client {
         (Input::Key(KeyCode::KeyJ), Act::Talk),
         (Input::Key(KeyCode::KeyK), Act::ChooseFirst),
         (Input::Key(KeyCode::KeyL), Act::ChooseSecond),
+        (Input::Key(KeyCode::Escape), Act::CloseDialogue),
     ];
 
     /// The gallery's look: its lamps are given in the scene at a sixth of
@@ -105,6 +117,11 @@ pub mod client {
             .terrain(island_terrain)
             // The island doesn't save its game state, so nothing autosaves.
             .autosave_minutes(0)
+    }
+
+    /// Cutaway hall walk with fixed stair contacts and a following camera.
+    pub fn stairs() -> Client<Act> {
+        base().autosave_minutes(0)
     }
 
     /// The island's terrain hook: the world the simulation streams from,
@@ -244,9 +261,24 @@ pub fn gait_anim(gait: Gait) -> AnimId {
     }
 }
 
+/// The movement clip, or the current gait when grounded.
+pub fn walker_anim(walker: &Walker) -> AnimId {
+    use oxel_physics::jump::MovementClip;
+    match walker.movement_clip() {
+        Some(MovementClip::Takeoff) => assets::anim::Z_JUMP_TAKEOFF,
+        Some(MovementClip::Rising) => assets::anim::Z_JUMP_RISING,
+        Some(MovementClip::Falling) => assets::anim::Z_JUMP_FALLING,
+        Some(MovementClip::Landing) => assets::anim::Z_JUMP_LANDING,
+        Some(MovementClip::Climb) => assets::anim::Z_LEDGE_CLIMB,
+        None => gait_anim(walker.gait),
+    }
+}
+
 /// Player input actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Act {
+    /// Jump, or hold while moving into a low ledge to climb it.
+    Jump,
     /// Open the sample dialogue; while it is open, pick the third available
     /// response, or close it when there is none.
     Talk,
@@ -254,6 +286,8 @@ pub enum Act {
     ChooseFirst,
     /// Select the second available dialogue response.
     ChooseSecond,
+    /// Close the current conversation without selecting a response.
+    CloseDialogue,
     /// Walk forward.
     Forward,
     /// Walk backward.
@@ -290,6 +324,10 @@ pub enum Act {
     Bow,
     /// Spawn the opt-in village combat encounter.
     Hostiles,
+    /// Request an idle stepping turn toward the current look (script action).
+    Turn,
+    /// Spawn the separate creature encounter in the village (script action).
+    Creature,
 }
 
 impl Action for Act {
@@ -297,6 +335,7 @@ impl Action for Act {
         Act::Talk,
         Act::ChooseFirst,
         Act::ChooseSecond,
+        Act::CloseDialogue,
         Act::Forward,
         Act::Back,
         Act::Left,
@@ -315,13 +354,19 @@ impl Action for Act {
         Act::Visit,
         Act::Bow,
         Act::Hostiles,
+        Act::Turn,
+        Act::Jump,
+        Act::Creature,
     ];
 
     fn index(self) -> u32 {
         match self {
+            Act::Jump => 23,
+            Act::Creature => 24,
             Act::Talk => 17,
             Act::ChooseFirst => 18,
             Act::ChooseSecond => 19,
+            Act::CloseDialogue => 21,
             Act::Forward => 0,
             Act::Back => 1,
             Act::Left => 2,
@@ -340,6 +385,7 @@ impl Action for Act {
             Act::Visit => 15,
             Act::Bow => 16,
             Act::Hostiles => 20,
+            Act::Turn => 22,
         }
     }
 }
@@ -450,6 +496,9 @@ pub struct Player {
     pub eye: DVec3,
     /// The clip the body plays for the walker's gait, fading from the last one.
     pub anim: AnimState,
+    /// Optional eased ground contacts, omitted from unchanged flat runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<oxel_core::anim_state::GroundPose>,
 }
 
 /// The lantern the player carries in her right hand: a warm light that
@@ -531,6 +580,7 @@ const KIND: SaveKind = SaveKind {
 /// The demo game.
 pub struct Demo {
     navigation: Option<oxel_nav::NavMesh>,
+    creature_navigation: Option<oxel_nav::NavMesh>,
     /// The village's clock, from the first visit on (it is built then).
     village_clock: Option<npc::VillageClock>,
     physics: Physics,
@@ -801,6 +851,12 @@ fn populate(sim: &mut Sim, physics: &mut Physics, scene: &SceneData) -> anyhow::
 }
 
 impl Game for Demo {
+    fn wants_escape(&self, sim: &Sim) -> bool {
+        sim.entity(self.player)
+            .and_then(|entity| sim.world.get::<&story::State>(entity).ok())
+            .is_some_and(|state| state.dialogue.current(assets::story()).is_some())
+    }
+
     type Action = Act;
     type Chunk = Option<SceneData>;
 
@@ -840,6 +896,7 @@ impl Game for Demo {
         let feet = origin + scene.spawn.position();
         let walker = Walker::new(BODY, feet, yaw, pitch, Gaits::default().stamina);
         let (_, player) = sim.spawn((Player {
+            ground: None,
             walker,
             eye: feet,
             anim: AnimState::new(Clip::new(gait_anim(walker.gait), sim.tick)),
@@ -848,6 +905,7 @@ impl Game for Demo {
         let (_, lantern) = sim.spawn((LANTERN,));
         let mut demo = Self {
             navigation: None,
+            creature_navigation: None,
             village_clock: None,
             physics,
             player,
@@ -930,6 +988,11 @@ impl Game for Demo {
         let mut demo = Self {
             navigation: if save.village.is_some() {
                 Some(npc::navigation(sim)?)
+            } else {
+                None
+            },
+            creature_navigation: if hostiles::has_creature(sim) {
+                Some(npc::creature_navigation(sim)?)
             } else {
                 None
             },
@@ -1047,12 +1110,16 @@ impl Game for Demo {
         hostiles::place_capsules(sim, &mut self.physics);
         self.step_swing(sim, input, &after);
         if self.at_village()
-            && let Some(nav) = &self.navigation
+            && let Some(nav) = self.navigation.as_ref()
         {
+            hostiles::spawn(sim, nav, input, self.player, after.walker.body.feet)?;
+            if hostiles::has_creature(sim) && self.creature_navigation.is_none() {
+                self.creature_navigation = Some(npc::creature_navigation(sim)?);
+            }
             hostiles::step(
                 sim,
                 &mut self.physics,
-                nav,
+                (nav, self.creature_navigation.as_ref()),
                 input,
                 self.player,
                 after.walker.body.feet,
@@ -1120,11 +1187,11 @@ impl Game for Demo {
             };
             let held = flags | InstanceFlags::HOLD.0 | steady;
             let facing = DQuat::from_rotation_y(walker.facing);
-            let skinned = Some(Skinned {
-                body: assets::body::WOMAN,
-                anim: player.anim,
-                garments: Some(self.outfit.garments()),
-            });
+            let skinned = Some(
+                Skinned::new(assets::body::WOMAN, player.anim)
+                    .with_garments(Some(self.outfit.garments()))
+                    .with_ground(player.ground),
+            );
             out.instances.push(Instance {
                 key,
                 // Unused: the body is drawn skinned.
@@ -1277,15 +1344,16 @@ impl Demo {
                 .context("the door has no Door component")?
                 .toggle();
         }
-        let mut characters = vec![(BODY, feet)];
+        let mut characters = vec![player.walker.envelope()];
+        characters.extend(hostiles::envelopes(sim));
         for r in sim.world.query::<&npc::Resident>().iter() {
-            characters.push((BODY, r.walker.body.feet));
+            characters.push(r.walker.envelope());
         }
         let mut query = sim.world.query::<(&EntityKey, &mut Door)>();
         let mut doors: Vec<(EntityKey, &mut Door)> = query.iter().map(|(k, d)| (*k, d)).collect();
         doors.sort_by_key(|(k, _)| *k);
         for (key, door) in doors {
-            self.physics.step_door(key, door, &characters);
+            self.physics.step_door_envelopes(key, door, &characters);
         }
         Ok(())
     }
@@ -1377,7 +1445,14 @@ impl Demo {
             sprint_pressed: input.pressed(Act::Sprint),
             sprint_held: input.held(Act::Sprint),
             walk_held: input.held(Act::Walk),
+            jump_pressed: input.pressed(Act::Jump),
+            jump_held: input.held(Act::Jump),
         };
+        if input.pressed(Act::Turn) {
+            player
+                .walker
+                .request_turn(player.walker.rig.yaw() + stride.look[0]);
+        }
         self.camera = player.walker.step(
             &mut self.physics,
             &stride,
@@ -1385,11 +1460,30 @@ impl Demo {
             TURN_SPEED * TICK_DT,
         );
         player.eye = self.camera.pos;
-        let anim = gait_anim(player.walker.gait);
+        let anim = walker_anim(&player.walker);
         if anim != player.anim.current.anim {
             // The new clip starts with the snapshot this tick produces.
             let start = Tick(sim.tick.0 + 1);
             player.anim.play(Clip::new(anim, start), ANIM_FADE);
+        }
+        if player.walker.rig.mode() == oxel_core::CameraMode::ThirdPerson {
+            let result = player.walker.probe_animation_ground_lod(
+                &mut self.physics,
+                player.ground,
+                crate::sole_markers::SOLES,
+                oxel_core::anim_state::GroundingRequest {
+                    state: player.anim,
+                    tick: Tick(sim.tick.0 + 1),
+                    scale: 1.0,
+                    planned: true,
+                    active: true,
+                    work_limit: 0,
+                },
+            );
+            player.ground = result.pose;
+        } else {
+            player.ground = None;
+            player.walker.clear_grounding();
         }
         *sim.world
             .get::<&mut Player>(entity)
@@ -1401,12 +1495,14 @@ impl Demo {
         let walker = &player.walker;
         let pos = match walker.rig.body_view(walker.body.feet) {
             BodyView::ShadowOnly => self.carry.first_person(&self.camera),
-            BodyView::Drawn { .. } => self.carry.third_person(
-                walker.body.feet,
-                walker.facing,
-                &player.anim,
-                Tick(sim.tick.0 + 1),
-            ),
+            BodyView::Drawn { .. } => {
+                self.carry.third_person(
+                    walker.body.feet,
+                    walker.facing,
+                    &player.anim,
+                    Tick(sim.tick.0 + 1),
+                ) - DVec3::Y * player.ground.map_or(0.0, |ground| ground.lowering)
+            }
         };
         let lantern = sim.entity(self.lantern).context("the lantern is gone")?;
         sim.world

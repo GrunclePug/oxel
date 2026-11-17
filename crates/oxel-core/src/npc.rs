@@ -3,6 +3,25 @@
 use crate::{EntityKey, Registry, Tick};
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// Persistent progress through a permitted doorway.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DoorProgress {
+    /// Door being approached or crossed.
+    pub key: EntityKey,
+    /// Validated stand-off on the route entry side (retreat target during recovery).
+    pub approach: DVec3,
+    /// Route entry side of the doorway plane, either -1 or 1.
+    pub side: f64,
+    /// This resident requested opening and owns optional closing.
+    pub opened: bool,
+    /// Arrived at the stand-off with an Open enabled link; moving to far-side clearance.
+    pub crossing: bool,
+    /// Retreating outward to swing clearance plus a route planning margin.
+    #[serde(default)]
+    pub recovering: bool,
+}
 
 /// An activity selected by a daily routine.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -95,6 +114,15 @@ pub enum NpcState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "SavedNpc")]
 pub struct Npc {
+    /// Game-supplied permission, in stable key order.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub door_keys: BTreeSet<EntityKey>,
+    /// Close doors opened by this resident after crossing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub close_doors: bool,
+    /// Saved doorway sequence, independent of navigation mesh indices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub door_progress: Option<DoorProgress>,
     /// Local detour waypoints, retained across saves.
     #[serde(default)]
     pub avoidance: Vec<DVec3>,
@@ -122,6 +150,12 @@ pub struct Npc {
 
 #[derive(Deserialize)]
 struct SavedNpc {
+    #[serde(default)]
+    door_keys: BTreeSet<EntityKey>,
+    #[serde(default)]
+    close_doors: bool,
+    #[serde(default)]
+    door_progress: Option<DoorProgress>,
     /// Local detour waypoints, retained across saves.
     #[serde(default)]
     pub avoidance: Vec<DVec3>,
@@ -152,6 +186,9 @@ impl From<SavedNpc> for Npc {
         // Saves predating the separate retry field used bit 62 as its base.
         let legacy = saved.blocked_ticks >= (1_u64 << 62);
         Self {
+            door_keys: saved.door_keys,
+            close_doors: saved.close_doors,
+            door_progress: saved.door_progress,
             avoidance: saved.avoidance,
             blocked_ticks: saved.blocked_ticks - if legacy { 1_u64 << 62 } else { 0 },
             retrying: saved.retrying || legacy,
@@ -169,6 +206,9 @@ impl From<SavedNpc> for Npc {
 impl Default for Npc {
     fn default() -> Self {
         Self {
+            door_keys: BTreeSet::new(),
+            close_doors: false,
+            door_progress: None,
             avoidance: Vec::new(),
             blocked_ticks: 0,
             retrying: false,
@@ -202,6 +242,9 @@ mod tests {
             let npc: Npc = ron::from_str(&text).expect("legacy NPC");
             assert_eq!(npc.blocked_ticks, elapsed);
             assert_eq!(npc.retrying, retrying);
+            assert!(npc.door_keys.is_empty());
+            assert!(!npc.close_doors);
+            assert!(npc.door_progress.is_none());
             let saved = ron::to_string(&npc).expect("save");
             assert_eq!(ron::from_str::<Npc>(&saved).expect("reload"), npc);
         }

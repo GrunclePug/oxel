@@ -1,4 +1,4 @@
-//! Hit queries (SPEC 5.16): a capsule on each character, and ray and shape
+//! Hit queries (SPEC 5.16): capsules on each character, and ray and shape
 //! casts that report which entity they hit.
 //!
 //! Hit capsules are a collision group of their own. The character controller,
@@ -144,40 +144,57 @@ impl Physics {
     /// Games call this each tick after moving the character, so queries see
     /// where it is now.
     pub fn set_hit_capsule(&mut self, key: EntityKey, capsule: Capsule, feet: DVec3) {
-        let shape = SharedShape::capsule_y(capsule.half_height(), capsule.radius);
-        let pos = Pose::from_translation(self.local(capsule.center(feet)));
-        let existing = self
-            .hit_capsules
-            .get(&key)
-            .and_then(|&h| self.world.colliders.get_mut(h));
-        match existing {
-            Some(collider) => {
-                collider.set_shape(shape);
-                collider.set_position(pos);
+        self.set_hit_capsules(key, &[(capsule, feet)]);
+    }
+
+    /// Places all of an entity's upright hit shapes in the supplied stable order.
+    /// Empty input removes the entity. Every query excludes all shapes when
+    /// excluding its key; melee still reports the target only once per swing.
+    pub fn set_hit_capsules(&mut self, key: EntityKey, shapes: &[(Capsule, DVec3)]) {
+        let mut handles = self.hit_capsules.remove(&key).unwrap_or_default();
+        for handle in handles.drain(shapes.len().min(handles.len())..) {
+            self.world.remove_collider(handle);
+        }
+        for (index, &(capsule, feet)) in shapes.iter().enumerate() {
+            let shape = SharedShape::capsule_y(capsule.half_height(), capsule.radius);
+            let pos = Pose::from_translation(self.local(capsule.center(feet)));
+            let existing = handles
+                .get(index)
+                .and_then(|&h| self.world.colliders.get_mut(h));
+            match existing {
+                Some(collider) => {
+                    collider.set_shape(shape);
+                    collider.set_position(pos);
+                }
+                None => {
+                    let collider = ColliderBuilder::new(shape)
+                        .position(pos)
+                        .collision_groups(InteractionGroups::new(
+                            CHARACTERS,
+                            Group::ALL,
+                            InteractionTestMode::And,
+                        ))
+                        .user_data(u128::from(key.0))
+                        .build();
+                    let handle = self.world.insert_collider(collider, None);
+                    handles.push(handle);
+                }
             }
-            None => {
-                let collider = ColliderBuilder::new(shape)
-                    .position(pos)
-                    .collision_groups(InteractionGroups::new(
-                        CHARACTERS,
-                        Group::ALL,
-                        InteractionTestMode::And,
-                    ))
-                    .user_data(u128::from(key.0))
-                    .build();
-                let handle = self.world.insert_collider(collider, None);
-                self.hit_capsules.insert(key, handle);
-            }
+        }
+        if !handles.is_empty() {
+            self.hit_capsules.insert(key, handles);
         }
         self.synced = false;
     }
 
-    /// Removes `key`'s hit capsule. Returns false if it had none.
+    /// Removes every hit capsule belonging to `key`. Returns false if it had none.
     pub fn remove_hit_capsule(&mut self, key: EntityKey) -> bool {
-        let Some(handle) = self.hit_capsules.remove(&key) else {
+        let Some(handles) = self.hit_capsules.remove(&key) else {
             return false;
         };
-        self.world.remove_collider(handle);
+        for handle in handles {
+            self.world.remove_collider(handle);
+        }
         self.synced = false;
         true
     }
@@ -185,12 +202,6 @@ impl Physics {
     /// The keys with a hit capsule, in ascending order.
     pub fn hit_capsules(&self) -> impl Iterator<Item = EntityKey> + '_ {
         self.hit_capsules.keys().copied()
-    }
-
-    fn excluded(&self, filter: HitFilter) -> Option<ColliderHandle> {
-        filter
-            .exclude
-            .and_then(|key| self.hit_capsules.get(&key).copied())
     }
 
     /// Casts a ray from `from` along `dir` for up to `max` metres and returns
@@ -221,14 +232,14 @@ impl Physics {
         if dir == DVec3::ZERO || max.is_nan() || max < 0.0 {
             return Vec::new();
         }
-        let mut query = QueryFilter::default().groups(sees(filter.mask()));
-        if let Some(handle) = self.excluded(filter) {
-            query = query.exclude_collider(handle);
-        }
+        let keep = |_: ColliderHandle, collider: &Collider| !matches!(target_of(collider), Target::Character(key) if Some(key) == filter.exclude);
+        let query = QueryFilter::default()
+            .groups(sees(filter.mask()))
+            .predicate(&keep);
         let ray = Ray::new(self.local(from), dir);
         let mut hits: Vec<Hit> = self
-            .world
-            .intersect_ray(ray, max, true, query)
+            .queries(query)
+            .intersect_ray(ray, max, true)
             .map(|(_, collider, hit)| Hit {
                 target: target_of(collider),
                 point: from + dir * hit.time_of_impact,
@@ -290,15 +301,19 @@ impl Physics {
             ..ShapeCastOptions::with_max_time_of_impact(1.0)
         };
         let groups = sees(filter.mask());
-        let skip = self.excluded(filter);
         // Each round casts again without the colliders already found, so the
         // nearest hit of each comes out in turn.
         let mut found: Vec<ColliderHandle> = Vec::new();
         let mut hits = Vec::new();
         loop {
-            let keep = |h: ColliderHandle, _: &Collider| Some(h) != skip && !found.contains(&h);
+            let keep = |h: ColliderHandle, collider: &Collider| {
+                !matches!(target_of(collider), Target::Character(key) if Some(key) == filter.exclude)
+                    && !found.contains(&h)
+            };
             let query = QueryFilter::default().groups(groups).predicate(&keep);
-            let Some((handle, hit)) = self.world.cast_shape(&pos, travel, &*shape, options, query)
+            let Some((handle, hit)) = self
+                .queries(query)
+                .cast_shape(&pos, travel, &*shape, options)
             else {
                 break;
             };
@@ -333,6 +348,82 @@ mod tests {
     use glam::DQuat;
 
     use super::*;
+
+    #[test]
+    fn multi_shape_queries_projectiles_exclusion_and_removal() {
+        let key = EntityKey(42);
+        let sphere = Capsule {
+            radius: 0.25,
+            height: 0.5,
+        };
+        let shapes = [
+            (sphere, DVec3::new(0.0, 0.5, -1.0)),
+            (sphere, DVec3::new(0.0, 0.5, 1.0)),
+        ];
+        let mut p = Physics::new();
+        p.set_hit_capsules(key, &shapes);
+        for z in [-1.0, 1.0] {
+            let from = DVec3::new(-2.0, 0.75, z);
+            let to = DVec3::new(2.0, 0.75, z);
+            assert_eq!(
+                p.ray_cast(from, DVec3::X, 4.0, HitFilter::CHARACTERS)
+                    .unwrap()
+                    .target,
+                Target::Character(key)
+            );
+            assert!(
+                p.ray_cast(from, DVec3::X, 4.0, HitFilter::CHARACTERS.excluding(key))
+                    .is_none()
+            );
+            assert!(
+                p.shape_cast(
+                    Probe::Sphere(0.1),
+                    from,
+                    to,
+                    HitFilter::CHARACTERS.excluding(key)
+                )
+                .is_none()
+            );
+            let mut arrow = crate::Projectile::new(
+                from,
+                DVec3::X * 240.0,
+                1,
+                crate::Payload { amount: 10, tag: 0 },
+            );
+            arrow.gravity_scale = 0.0;
+            assert_eq!(
+                arrow.step(&mut p, EntityKey(99)).unwrap().hit.target,
+                Target::Character(key)
+            );
+        }
+        assert_eq!(p.hit_capsules().collect::<Vec<_>>(), [key]);
+        assert!(p.remove_hit_capsule(key));
+        for (_, feet) in shapes {
+            assert!(
+                p.ray_cast(
+                    feet + DVec3::Y * 0.25 - DVec3::X * 2.0,
+                    DVec3::X,
+                    4.0,
+                    HitFilter::CHARACTERS
+                )
+                .is_none()
+            );
+        }
+        assert!(!p.remove_hit_capsule(key));
+        p.set_hit_capsules(key, &shapes);
+        p.set_hit_capsule(key, sphere, shapes[0].1);
+        assert!(
+            p.ray_cast(
+                DVec3::new(-2.0, 0.75, 1.0),
+                DVec3::X,
+                4.0,
+                HitFilter::CHARACTERS
+            )
+            .is_none()
+        );
+        p.set_hit_capsules(key, &[]);
+        assert_eq!(p.hit_capsules().count(), 0);
+    }
 
     const BODY: Capsule = Capsule {
         radius: 0.3,

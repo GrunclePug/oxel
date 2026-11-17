@@ -3,12 +3,59 @@
 # (for example a CPU cap on parallel checks) would halve the measured frame rate.
 TIMED = env -u LP_NUM_THREADS
 
-.PHONY: foliage foliage-goldens foliage-report foliage-report-full foliage-tour foliage-baseline foliage-gallery foliage-budget-test
+.PHONY: foliage foliage-goldens foliage-report foliage-report-full foliage-tour foliage-baseline foliage-gallery foliage-budget-test grounding-profile grounding-single-budget grounding-budget grounding-full-budget grounding-island-budget grounding-cancellation-budget grounding-playback grounding-solver-diagnosis
+
+grounding-profile:
+	$(MAKE) -C ../.. build
+	../../target/release/oxel-demo headless --island --script tests/scripts/island.input.ron --profile --out ../../target/grounding-profile
+	cat ../../target/grounding-profile/profile.txt
+
+grounding-single-budget:
+	cargo test --release -p oxel-demo --test grounding single_walker_grounding_cost -- --ignored --nocapture
+
+grounding-budget:
+	cargo test --release -p oxel-demo --test grounding four_walkers_budgeted_grounding_cost -- --ignored --nocapture --test-threads=1
+
+grounding-full-budget:
+	cargo test --release -p oxel-demo --test grounding four_walkers_grounding_cost -- --ignored --nocapture --test-threads=1
+
+grounding-island-budget:
+	cargo test --release -p oxel-demo --test grounding_cost island_with_four_grounded_walkers_cost -- --ignored --nocapture --test-threads=1
+
+grounding-cancellation-budget:
+	cargo test --release -p oxel-demo --test grounding_cost simultaneous_cancellation_recovery_cost -- --ignored --nocapture --test-threads=1
+
+grounding-playback:
+	cargo test --release -p oxel-demo --test grounding native_slope_playback -- --ignored --nocapture
+	cargo test --release -p oxel-demo --test grounding_recovery native_cancellation_playback -- --ignored --nocapture
+	python tests/grounding/playback.py
+
+grounding-solver-diagnosis:
+	cargo test --release -p oxel-demo --test grounding_solver stress_solver_diagnosis -- --ignored --nocapture --test-threads=1
+
 foliage:
 	python tools/foliage.py
 
 .PHONY: ranged-goldens
+.PHONY: creature-goldens
+creature-goldens:
+	OXEL_BLESS=1 cargo test -p oxel-demo --test headless creature_encounter_golden_fresh_processes_and_save -- --nocapture
+
 .PHONY: water-goldens
+.PHONY: stairs-goldens
+stairs-goldens:
+	OXEL_BLESS=1 cargo test --release -p oxel-demo --test stairs stair_script_goldens_and_saved_preparations -- --nocapture
+
+.PHONY: stairs-full
+stairs-full:
+	cargo test --release --locked -p oxel-demo --test stairs full_ -- --ignored --nocapture
+
+.PHONY: stairs-captures
+stairs-captures:
+	cargo build --release -p oxel-demo --locked
+	../../target/release/oxel-demo headless --stairs 21 --adapter software --script tests/scripts/stairs-21-blip.input.ron --shots 162,180,215,240 --dumps 162,180,215,240,599 --out ../../target/stairs-21-blip
+	../../target/release/oxel-demo headless --stairs 21 --adapter software --script tests/scripts/stairs-21-restart.input.ron --shots 227,245,266 --dumps 227,245,266,599 --out ../../target/stairs-21-restart
+
 water-goldens:
 	OXEL_BLESS=1 cargo test -p oxel-demo --test terrain exact_water_shots_match_goldens -- --nocapture
 	OXEL_BLESS=1 cargo test -p oxel-demo --test island -- --nocapture
@@ -73,3 +120,10 @@ foliage-band:
 .PHONY: foliage-density-shot
 foliage-density-shot:
 	cargo test -p oxel-demo --test foliage foliage_density_shot -- --ignored --nocapture
+
+.PHONY: jump jump-goldens
+jump:
+	cargo test -p oxel-demo --test jump -- --nocapture
+
+jump-goldens:
+	OXEL_BLESS=1 cargo test -p oxel-demo --test jump -- --nocapture

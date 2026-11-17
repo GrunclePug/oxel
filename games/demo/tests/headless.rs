@@ -39,6 +39,34 @@ fn shot(dir: &Path, t: u64) -> PathBuf {
 }
 
 #[test]
+fn creature_encounter_golden_fresh_processes_and_save() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    for out in [a.path(), b.path()] {
+        headless(
+            &["--shots", "200", "--dumps", "100,200,350,500"],
+            &script("creature"),
+            out,
+        );
+    }
+    for tick in [100, 200, 350, 500] {
+        let path = format!("state-{tick:06}.ron");
+        assert_eq!(
+            std::fs::read(a.path().join(&path)).unwrap(),
+            std::fs::read(b.path().join(&path)).unwrap()
+        );
+    }
+    check_golden(
+        &manifest().join("tests/golden/creature-200.png"),
+        &Image::read_png(&shot(a.path(), 200)).unwrap(),
+        Tolerance::default(),
+    )
+    .unwrap();
+    let failures = loads_against_straight("creature", "on", &[100, 200, 350]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn hostile_encounter_goldens_fresh_processes_and_save() {
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
@@ -170,6 +198,30 @@ fn tour_matches_goldens() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn grounding_turns_repeat_in_fresh_processes() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let ticks = [75, 105, 195, 225, 285];
+    let list = "75,105,195,225,285";
+    let args = ["--shots", list, "--dumps", list];
+    headless(&args, &script("turning"), a.path());
+    headless(&args, &script("turning"), b.path());
+    for tick in ticks {
+        let dump = format!("state-{tick:06}.ron");
+        assert_eq!(
+            std::fs::read(a.path().join(&dump)).unwrap(),
+            std::fs::read(b.path().join(&dump)).unwrap(),
+            "turn dump {tick}"
+        );
+        assert_eq!(
+            std::fs::read(shot(a.path(), tick)).unwrap(),
+            std::fs::read(shot(b.path(), tick)).unwrap(),
+            "turn image {tick}"
+        );
+    }
 }
 
 /// How many ticks after a load every frame is compared.

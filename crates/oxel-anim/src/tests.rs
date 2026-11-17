@@ -51,6 +51,7 @@ fn anim(length: u32, looped: bool, interp: Interp, tracks: Vec<TrackData>) -> An
         length,
         looped,
         interp,
+        events: Vec::new(),
         tracks,
     }
 }
@@ -585,6 +586,47 @@ fn demo_set() -> AssetSet {
     AssetSet::build_with(&text, &bins).expect("the demo body builds")
 }
 
+// The original emitter fingerprint and complete retained payload comparison
+// live in the demo legacy_motion integration test with the preserved emitter.
+
+#[test]
+fn sole_bake_fits_each_skeleton() {
+    let mut set = demo_set();
+    let (_, body) = woman(&set);
+    let mut small = body.clone();
+    let mut tall = body.clone();
+    let original = set.skeletons[usize::try_from(body.skeleton.0).unwrap()].clone();
+    set.anims.clear();
+    for (body, height) in [(&mut small, 1.4f32), (&mut tall, 2.1f32)] {
+        let mut skeleton = original.clone();
+        let scale = height / body.height;
+        for bone in &mut skeleton.bones {
+            bone.rest.pos = bone.rest.pos.map(|v| v * scale);
+        }
+        body.skeleton = SkeletonId(u32::try_from(set.skeletons.len()).unwrap());
+        set.skeletons.push(skeleton);
+        set.anims.push(AnimData {
+            skeleton: body.skeleton,
+            ..anim(1, true, Interp::Linear, vec![])
+        });
+    }
+    let short = bake_sole_tracks(&set, &small).unwrap();
+    let long = bake_sole_tracks(&set, &tall).unwrap();
+    let lengths = |text: &str| -> Vec<f64> {
+        text.split("length: ")
+            .skip(1)
+            .map(|s| s.split(',').next().unwrap().parse().unwrap())
+            .collect()
+    };
+    let short = lengths(&short);
+    let long = lengths(&long);
+    assert_eq!(short.len(), 4);
+    assert_eq!(long.len(), 4);
+    for (a, b) in short.into_iter().zip(long) {
+        assert!((b / a - 1.5).abs() < 1e-6);
+    }
+}
+
 fn woman(set: &AssetSet) -> (Rig, &oxel_asset::BodyData) {
     let body = set
         .bodies
@@ -593,6 +635,184 @@ fn woman(set: &AssetSet) -> (Rig, &oxel_asset::BodyData) {
         .expect("the demo has a woman body");
     let skeleton = &set.skeletons[usize::try_from(body.skeleton.0).expect("small id")];
     (Rig::new(body.skeleton, skeleton), body)
+}
+
+#[test]
+fn grounded_woman_reaches_contacts_and_none_keeps_bits() {
+    use oxel_core::anim_state::{FootContact, GroundPose};
+    let set = demo_set();
+    let (rig, _) = woman(&set);
+    let rest = rig.rest();
+    let matrices = compose(&rig, &rest).unwrap();
+    let index = |name: &str| rig.bones.iter().position(|b| b.name == name).unwrap();
+    let balls = [index("ball_l"), index("ball_r")];
+    let soles = balls.map(|b| matrices[b].transform_point3(DVec3::ZERO));
+    for heights in [[-0.1, 0.05], [0.08, -0.15], [0.0, 0.15]] {
+        let mut pose = rest.clone();
+        let contacts = std::array::from_fn(|i| FootContact {
+            yaw: 0.0,
+            authored_height: soles[i].y,
+            height_offset: heights[i],
+            sole: (soles[i] + DVec3::Y * heights[i]).to_array(),
+            normal: DVec3::Y.to_array(),
+            weight: 1.0,
+        });
+        apply_ground(
+            &rig,
+            &mut pose,
+            Some(&GroundPose {
+                shape: None,
+                flat_ticks: 0,
+                origin: [0.0; 3],
+                facing: 0.0,
+                elevation: 0.0,
+                feet: contacts,
+                lowering: GroundPose::required_lowering(heights),
+            }),
+        )
+        .unwrap();
+        let posed = compose(&rig, &pose).unwrap();
+        let hand = index("hand_r");
+        let hand_shift = matrices[hand].w_axis.truncate() - posed[hand].w_axis.truncate();
+        assert!(
+            (hand_shift - DVec3::Y * GroundPose::required_lowering(heights)).length() < 1e-12,
+            "hand shift {hand_shift:?} for {heights:?}"
+        );
+        for i in 0..2 {
+            let actual = posed[balls[i]].transform_point3(DVec3::ZERO);
+            let target = DVec3::from_array(contacts[i].sole);
+            assert!(
+                actual.distance(target) < 0.001,
+                "heights {heights:?}, foot {i}: {actual:?} vs {target:?}"
+            );
+        }
+    }
+    let mut pose = rest.clone();
+    apply_ground(&rig, &mut pose, None).unwrap();
+    assert_eq!(pose, rest);
+    assert_eq!(compose(&rig, &pose).unwrap(), matrices);
+}
+
+#[test]
+fn ground_offsets_survive_marker_crossfade_error_for_body_sizes() {
+    use oxel_core::anim_state::{FootContact, GroundPose};
+    let set = demo_set();
+    let (base, _) = woman(&set);
+    for height in [1.4, 1.8, 2.1] {
+        let mut rig = base.clone();
+        for bone in &mut rig.bones {
+            bone.rest.pos *= height / 1.8;
+        }
+        let mut pose = rig.rest();
+        let before = compose(&rig, &pose).unwrap();
+        let balls =
+            ["ball_l", "ball_r"].map(|name| rig.bones.iter().position(|b| b.name == name).unwrap());
+        let targets = balls.map(|i| before[i].w_axis.truncate());
+        // Marker interpolation can be above the actual ball during a clip
+        // crossfade. Only the terrain offset should affect the posed height.
+        let feet = std::array::from_fn(|i| FootContact {
+            yaw: 0.0,
+            authored_height: targets[i].y + 0.025,
+            height_offset: -0.08,
+            sole: (targets[i] + DVec3::Y * (0.025 - 0.08)).to_array(),
+            normal: DVec3::Y.to_array(),
+            weight: 1.0,
+        });
+        apply_ground(
+            &rig,
+            &mut pose,
+            Some(&GroundPose {
+                shape: None,
+                flat_ticks: 0,
+                origin: [0.0; 3],
+                facing: 0.0,
+                elevation: 0.0,
+                feet,
+                lowering: 0.08,
+            }),
+        )
+        .unwrap();
+        let after = compose(&rig, &pose).unwrap();
+        for i in 0..2 {
+            let want = targets[i] - DVec3::Y * 0.08;
+            assert!(
+                after[balls[i]].w_axis.truncate().distance(want) < 0.001,
+                "body height {height}"
+            );
+        }
+    }
+}
+
+#[test]
+fn relative_leg_flex_preserves_neutral_pose_and_carried_hand_for_body_sizes() {
+    use oxel_core::anim_state::{FootContact, GroundPose, GroundShape};
+    let set = demo_set();
+    let (base, _) = woman(&set);
+    for height in [1.4, 1.8, 2.1] {
+        let mut rig = base.clone();
+        for bone in &mut rig.bones {
+            bone.rest.pos *= height / 1.8;
+        }
+        let original = rig.rest();
+        let before = compose(&rig, &original).unwrap();
+        let index = |name: &str| rig.bones.iter().position(|b| b.name == name).unwrap();
+        let feet = [FootContact {
+            yaw: 0.0,
+            authored_height: 0.0,
+            height_offset: 0.0,
+            sole: [0.0; 3],
+            normal: [0.0, 1.0, 0.0],
+            weight: 1.0,
+        }; 2];
+        for flex in [0.0, 0.2] {
+            let lowering = if flex == 0.0 {
+                0.0
+            } else {
+                0.07 * height / 1.8
+            };
+            let ground = GroundPose {
+                shape: Some(GroundShape {
+                    pelvis_z: None,
+                    canonical: false,
+                    angles: [[0.0, 0.0, flex]; 2],
+                    response: [[0.0; 5]; 2],
+                }),
+                flat_ticks: 0,
+                origin: [0.0; 3],
+                facing: 0.0,
+                elevation: 0.0,
+                feet,
+                lowering,
+            };
+            let mut pose = original.clone();
+            apply_ground(&rig, &mut pose, Some(&ground)).unwrap();
+            let after = compose(&rig, &pose).unwrap();
+            if flex == 0.0 {
+                assert_eq!(pose, original);
+                assert_eq!(after, before);
+            } else {
+                let hand = index("hand_r");
+                assert!(
+                    (before[hand].w_axis.truncate()
+                        - after[hand].w_axis.truncate()
+                        - DVec3::Y * lowering)
+                        .length()
+                        < 1e-12
+                );
+                for side in ["l", "r"] {
+                    let joints = [
+                        index(&format!("thigh_{side}")),
+                        index(&format!("calf_{side}")),
+                        index(&format!("foot_{side}")),
+                    ];
+                    let [a, b, c] = joints.map(|j| before[j].w_axis.truncate());
+                    let [d, e, f] = joints.map(|j| after[j].w_axis.truncate());
+                    let expected = signed_leg_flex(a, b, c) + flex;
+                    assert!((signed_leg_flex(d, e, f) - expected).abs() < 1e-7);
+                }
+            }
+        }
+    }
 }
 
 /// Criterion 3: the woman's rest pose and inverse binds agree.
@@ -624,6 +844,7 @@ fn woman_at_rest_gives_identity_palette() {
         length: 1,
         looped: true,
         interp: Interp::Linear,
+        events: Vec::new(),
         tracks: Vec::new(),
     };
     let state = AnimState::new(Clip::new(AnimId(0), Tick(0)));
@@ -665,6 +886,7 @@ fn woman_palette_bits() -> Vec<u32> {
             length: 31,
             looped: true,
             interp: Interp::Linear,
+            events: Vec::new(),
             tracks,
         }
     };

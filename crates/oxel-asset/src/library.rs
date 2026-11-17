@@ -21,7 +21,8 @@ use crate::mesh::{
     NO_TEXTURE, Surface, surface_bits,
 };
 use crate::model::{
-    Collider, LodMesh, ModelError, bounding_sphere, build_base, build_model, colliders, signed_area,
+    Collider, LodMesh, ModelError, bounding_sphere, build_base, build_model_with_displacement,
+    colliders, signed_area,
 };
 use crate::pbr::{MATERIAL_DENSITY, MAX_DEPTH, MaterialMaps};
 use crate::rng::Rng;
@@ -77,7 +78,7 @@ impl fmt::Display for AssetErrors {
 /// The most textures a game may have: the texture array's layer limit.
 pub const MAX_TEXTURES: usize = 256;
 /// The most map sets a game may have: the material arrays' layer limit.
-pub const MAX_MAP_SETS: usize = 64;
+pub const MAX_MAP_SETS: usize = 256;
 
 /// A built material: how its faces are surfaced, and the one colour skinned
 /// bodies (which have no texture coordinates) show it as.
@@ -219,7 +220,8 @@ pub struct AssetSet {
     pub models: Vec<ModelAsset>,
     /// Textures.
     pub textures: Vec<TextureData>,
-    /// Map sets, in material name order: the material arrays' layers.
+    /// Map sets in first-use order; shared layers carry the first material's
+    /// name and cannot be looked up by material name.
     pub maps: Vec<MaterialMaps>,
     /// Materials, in name order.
     pub materials: Vec<MaterialData>,
@@ -1042,7 +1044,9 @@ impl Library {
     }
 
     /// Builds every material: its surface by name, its data in name order,
-    /// and the map sets (material array layers) in name order.
+    /// and unique map sets (material array layers) in first-occurrence order.
+    /// Shared sets carry the first material's name; resolve maps by layer,
+    /// not by material name.
     fn check_materials(
         &self,
         r: &mut Report<'_>,
@@ -1066,6 +1070,7 @@ impl Library {
         let mut out = BTreeMap::new();
         let mut data = Vec::new();
         let mut maps: Vec<MaterialMaps> = Vec::new();
+        let mut map_layers = BTreeMap::new();
         for (name, (file, mat)) in &self.materials {
             let kinds = [
                 mat.texture.is_some(),
@@ -1157,7 +1162,17 @@ impl Library {
                 let Some(m) = self.load_maps(r, file, name, mat) else {
                     continue;
                 };
-                if maps.len() == MAX_MAP_SETS {
+                // Compare source bytes, independent of file names. Depth belongs
+                // to the GPU layer too; displacement scale belongs to the face.
+                let bytes = |path: &str| self.binaries[&format!("material/{path}")].as_slice();
+                let key = (
+                    bytes(mat.base.as_deref().expect("validated base")),
+                    bytes(mat.surface.as_deref().expect("validated surface")),
+                    mat.height.as_deref().map(bytes),
+                    m.depth.to_bits(),
+                );
+                let existing = map_layers.get(&key).copied();
+                if existing.is_none() && maps.len() == MAX_MAP_SETS {
                     r.exact(
                         file,
                         1,
@@ -1166,7 +1181,8 @@ impl Library {
                     );
                     continue;
                 }
-                let layer = u32::try_from(maps.len()).expect("at most MAX_MAP_SETS");
+                let layer = existing
+                    .unwrap_or_else(|| u32::try_from(maps.len()).expect("at most MAX_MAP_SETS"));
                 let color = m.mean_linear();
                 let mut s = Surface::textured(layer, density);
                 s.flags |= FLAG_PBR;
@@ -1181,7 +1197,10 @@ impl Library {
                             ..(*d).clone()
                         })
                     });
-                maps.push(m);
+                if existing.is_none() {
+                    map_layers.insert(key, layer);
+                    maps.push(m);
+                }
                 (s, color)
             };
             surface.flags |= surface_bits(mat.roughness, mat.metallic);
@@ -1696,8 +1715,14 @@ fn build_one(
     model: &Model,
     surfaces: &BTreeMap<String, Surface>,
 ) -> Option<ModelAsset> {
-    let built = build_model(model, surfaces)
-        .and_then(|lods| Ok((lods, colliders(model)?, build_base(model, surfaces)?)));
+    let built = build_model_with_displacement(model, surfaces).and_then(|(lods, displaced)| {
+        let base = if displaced {
+            build_base(model, surfaces)?
+        } else {
+            None
+        };
+        Ok((lods, colliders(model)?, base))
+    });
     match built {
         Ok((lods, colliders, base)) => {
             let (center, radius) = lods[0]
@@ -2269,6 +2294,86 @@ mod tests {
     const MAPS: &str = r#"Material(base: "rock.base.png", surface: "rock.surface.png")"#;
 
     #[test]
+    fn identical_map_files_share_layers_and_distinct_sets_reach_limit() {
+        let surface = png_of(1, 1, &[128, 128, 77, 0]);
+        let bases: Vec<_> = (0..=MAX_MAP_SETS)
+            .map(|i| {
+                png_of(
+                    1,
+                    1,
+                    &[
+                        u8::try_from(i % 256).unwrap(),
+                        u8::try_from(i / 256).unwrap(),
+                        0,
+                        255,
+                    ],
+                )
+            })
+            .collect();
+        let files: Vec<_> = (0..=MAX_MAP_SETS)
+            .map(|i| {
+                (
+                    format!("material/m{i:03}.ron"),
+                    format!("Material(base: \"m{i:03}.png\", surface: \"s.png\")"),
+                )
+            })
+            .collect();
+        let names: Vec<_> = (0..=MAX_MAP_SETS)
+            .map(|i| format!("material/m{i:03}.png"))
+            .collect();
+        for count in [200, MAX_MAP_SETS, MAX_MAP_SETS + 1] {
+            let src: Vec<_> = files[..count]
+                .iter()
+                .map(|(n, s)| (n.as_str(), s.as_str()))
+                .collect();
+            let mut bins: Vec<_> = names[..count]
+                .iter()
+                .zip(&bases)
+                .map(|(n, b)| (n.as_str(), b.as_slice()))
+                .collect();
+            bins.push(("material/s.png", &surface));
+            let result = AssetSet::build_with(&src, &bins);
+            if count <= MAX_MAP_SETS {
+                assert_eq!(result.unwrap().maps.len(), count);
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "material/m256.ron:1:1: a game may have at most 256 map sets"
+                );
+            }
+        }
+        let src = [
+            (
+                "material/a.ron",
+                "Material(base: \"a.png\", surface: \"s.png\")",
+            ),
+            (
+                "material/b.ron",
+                "Material(base: \"b.png\", surface: \"s.png\")",
+            ),
+            (
+                "material/c.ron",
+                "Material(base: \"c.png\", surface: \"s.png\")",
+            ),
+        ];
+        let bins = [
+            ("material/a.png", bases[0].as_slice()),
+            ("material/b.png", bases[0].as_slice()),
+            ("material/c.png", bases[1].as_slice()),
+            ("material/s.png", surface.as_slice()),
+        ];
+        let set = AssetSet::build_with(&src, &bins).unwrap();
+        assert_eq!(set.maps.len(), 2);
+        assert_eq!(
+            set.materials
+                .iter()
+                .map(|m| m.surface.layer)
+                .collect::<Vec<_>>(),
+            [0, 0, 1]
+        );
+    }
+
+    #[test]
     fn map_sets_and_flat_colours_build() {
         let base = png_of(16, 16, &[255, 255, 255, 200]);
         let surface = png_of(16, 16, &[128, 128, 77, 0]);
@@ -2485,6 +2590,10 @@ mod tests {
             let built = AssetSet::build_with(&src, &bins).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(built.maps[0].depth, 0.03);
             assert_eq!(depth(&built).map(|d| (d * 1e4).round() / 1e4), want, "{k}");
+            let model: Model = ron::from_str(r#"(parts: [(name: "wall", shape: Box(size: (1.0, 1.0, 1.0)), material: {"*": "rock"})])"#).expect("model");
+            let surfaces = BTreeMap::from([("rock".into(), built.materials[0].surface.clone())]);
+            let (_, displaced) = build_model_with_displacement(&model, &surfaces).expect("builds");
+            assert_eq!(displaced, want.is_some(), "displace {k}");
         }
         // Binary files live only beside bodies and materials.
         let bins: [(&str, &[u8]); 1] = [("texture/rock.png", &good)];

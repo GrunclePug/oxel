@@ -1,0 +1,448 @@
+diff --git a/crates/oxel-render/src/renderer.rs b/crates/oxel-render/src/renderer.rs
+index d91826c..fed02be 100644
+--- a/crates/oxel-render/src/renderer.rs
++++ b/crates/oxel-render/src/renderer.rs
+@@ -1134,11 +1134,13 @@ impl Renderer {
+             },
+         );
+         let terrain_source = [world_source.as_str(), include_str!("shaders/terrain.wgsl")].concat();
+-        let terrain_pipeline = self::world_pipeline(
++        let terrain_layout = crate::terrain::shading_layout(device);
++        let terrain_pipeline = water_world_pipeline(
+             device,
+             &world_layout,
+             terrain_source.as_str().into(),
+             ("vs_terrain", "fs_terrain"),
++            Some(&terrain_layout),
+             MeshFormat {
+                 stride: size_of::<crate::terrain::TerrainVertex>() as u64,
+                 attributes: &crate::terrain::TERRAIN_ATTRIBUTES,
+@@ -2173,7 +2175,8 @@ impl Renderer {
+                     continue;
+                 }
+                 terrain_instances.insert(*key, next(&self.staging));
+-                let (rel_from_model, params) = TerrainState::instance(*key, eye, consts);
++                let (rel_from_model, mut params) = TerrainState::instance(*key, eye, consts);
++                params[0] = tf.lookup_indices[key];
+                 self.staging.push(GpuInstance {
+                     rel_from_model,
+                     params,
+@@ -2328,6 +2331,11 @@ impl Renderer {
+             }
+             if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
+                 pass.set_pipeline(&self.terrain_pipeline);
++                pass.set_bind_group(
++                    1,
++                    tf.shading.as_ref().expect("prepared terrain has a lookup"),
++                    &[],
++                );
+                 pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                 for (key, mask) in &tf.view {
+                     let n = terrain_instances[key];
+diff --git a/crates/oxel-render/src/shaders/composite.wgsl b/crates/oxel-render/src/shaders/composite.wgsl
+index 5f39838..d5abf7e 100644
+--- a/crates/oxel-render/src/shaders/composite.wgsl
++++ b/crates/oxel-render/src/shaders/composite.wgsl
+@@ -11,6 +11,7 @@ const SSAO_SCALE: f32 = 0.6;
+ const SKY_DISTANCE: f32 = 200.0;
+ // The viewmodel's debug_mask bit (SPEC 7.1): drawn with its own projection.
+ const MASK_VIEWMODEL: u32 = 2u;
++const MASK_TERRAIN: u32 = 4u;
+
+ // Matches `GpuFogLight` in look.rs.
+ struct Light {
+@@ -417,7 +418,9 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
+     // at arm's length (they take no SSAO).
+     let n = oct_decode(nd.xy);
+     let axes = surface_axes(n);
+-    let center = dir * dist + axes[0] * nd.z + axes[1] * nd.w;
++    let terrain = (textureLoad(mask_tex, pix, 0).r & MASK_TERRAIN) != 0u;
++    let normal_offset = select(0.0, textureLoad(lit_tex, pix, 0).a, terrain);
++    let center = dir * dist + axes[0] * nd.z + axes[1] * nd.w + n * normal_offset;
+     let center_dist = length(center);
+     var ao = 1.0;
+     if dist > 0.0 && comp.fog2.w > 0.0 && !viewmodel {
+diff --git a/crates/oxel-render/src/shaders/terrain.wgsl b/crates/oxel-render/src/shaders/terrain.wgsl
+index 6e3b8d5..295f3b6 100644
+--- a/crates/oxel-render/src/shaders/terrain.wgsl
++++ b/crates/oxel-render/src/shaders/terrain.wgsl
+@@ -8,12 +8,14 @@
+ // axis the surface faces most (triplanar), so cliffs don't stretch. Like the
+ // world pass, everything is evaluated at the centre of the texel a pixel
+ // shows (the dominant projection's texel, at a whole mip level): position,
+-// normal, weights and macro variation are carried there along the
+-// triangle's plane by the screen derivatives, so each texel is one colour.
++// normal, weights and macro variation are resolved on its containing
++// triangle on the eye-morphed surface, including neighbouring patches.
+
+ // Texels per metre of terrain maps: a 512-texel map spans 4 m, which divides
+ // every patch's 32 m origin, so maps continue across patches.
+ const TERRAIN_RHO: f32 = 128.0;
++// Terrain adds a signed normal displacement in lit alpha (SPEC 7.6).
++const MASK_TERRAIN: u32 = 4u;
+ // How far below the highest blended height a surface still shows.
+ const HEIGHT_DEPTH: f32 = 0.2;
+ // How much of the second projection is needed before it is sampled.
+@@ -56,6 +58,7 @@ struct TerrainOut {
+     // xy: weights 8 and 9; z: macro variation.
+     @location(5) w2: vec4<f32>,
+     @location(6) @interpolate(flat) consts: u32,
++    @location(7) @interpolate(flat) instance: u32,
+ }
+
+ // How far a vertex at `rel_xz` (from the eye) has morphed: params y and z
+@@ -82,6 +85,7 @@ fn vs_terrain(v: TerrainVertexIn, @builtin(instance_index) index: u32) -> Terrai
+     out.w1 = mix(v.w1, v.t1, k);
+     out.w2 = vec4<f32>(mix(v.w2.xy, v.t2.xy, k), mix(v.normal.w, v.normal_target.w, k), 0.0);
+     out.consts = inst.params.w;
++    out.instance = index;
+     return out;
+ }
+
+@@ -241,6 +245,125 @@ fn terrain_light(p: vec3<f32>, n: vec3<f32>, geo_n: vec3<f32>, albedo: vec3<f32>
+     return out;
+ }
+
++// Packed copies of the selected patches' TerrainVertex words. Resolve
++// on the same eye-morphed mesh rather than extrapolating carried attributes.
++@group(1) @binding(5) var<storage, read> terrain_words: array<u32>;
++
++struct TerrainPoint {
++    local: vec3<f32>,
++    normal: vec3<f32>,
++    w0: vec4<f32>,
++    w1: vec4<f32>,
++    w2: vec4<f32>,
++}
++
++fn terrain_vertex(i: u32, instance: u32) -> TerrainPoint {
++    let h = 1u + instance * 8u;
++    let o = terrain_words[h] + i * 8u;
++    var p: TerrainPoint;
++    p.local = vec3<f32>(bitcast<f32>(terrain_words[o]), bitcast<f32>(terrain_words[o+1u]), bitcast<f32>(terrain_words[o+2u]));
++    let n = vec4<f32>(unpack2x16snorm(terrain_words[o+3u]), unpack2x16snorm(terrain_words[o+4u]));
++    p.normal = n.xyz;
++    p.w0 = unpack4x8unorm(terrain_words[o+5u]);
++    p.w1 = unpack4x8unorm(terrain_words[o+6u]);
++    p.w2 = unpack4x8unorm(terrain_words[o+7u]);
++    p.w2.z = n.w;
++    return p;
++}
++
++// A failed lookup returns the raster point explicitly; never shade an
++// unchecked extrapolation. Walking is bounded even for folded side projections.
++struct TerrainHit {
++    point: TerrainPoint,
++    found: bool,
++}
++fn patch_origin(i: u32) -> vec3<f32> {
++    let h = 1u + i * 8u;
++    return vec3<f32>(bitcast<f32>(terrain_words[h+1u]), bitcast<f32>(terrain_words[h+2u]), bitcast<f32>(terrain_words[h+3u]));
++}
++fn patch_cell(i: u32, rel: vec3<f32>) -> vec2<f32> {
++    return (rel - patch_origin(i)).xz / bitcast<f32>(terrain_words[1u + i*8u + 4u]);
++}
++fn patch_contains(i: u32, rel: vec3<f32>) -> bool {
++    let cell = patch_cell(i, rel);
++    if any(cell < vec2<f32>(0.0)) || any(cell >= vec2<f32>(32.0)) { return false; }
++    let q = u32(cell.x >= 16.0) + 2u * u32(cell.y >= 16.0);
++    return (terrain_words[1u + i*8u + 7u] & (1u << q)) != 0u;
++}
++fn terrain_centre(guess: vec3<f32>, centre: vec2<f32>, axis: u32, sign0: f32, instance: u32) -> TerrainHit {
++    let source_origin = instances[instance].rel_from_model[3].xyz;
++    var rel = guess + source_origin;
++    // The heightfield's top projection fixes XZ before addressing its grid.
++    // Side projections still need contained intersections on folded slopes.
++    if axis == 1u { rel = vec3<f32>(centre.x + source_origin.x, rel.y, centre.y + source_origin.z); }
++    var node = instances[instance].params.x;
++    var hit: TerrainHit;
++    hit.found = false;
++    if axis == 1u && patch_contains(node, rel) {
++        let cell = patch_cell(node, rel);
++        let grid = floor(cell);
++        let f = cell - grid;
++        let a = u32(grid.y) * 33u + u32(grid.x);
++        var b = a + 34u;
++        var c = a + 1u;
++        var weights = vec3<f32>(1.0 - f.x, f.y, f.x - f.y);
++        if f.y > f.x {
++            b = a + 33u; c = a + 34u;
++            weights = vec3<f32>(1.0 - f.y, f.y - f.x, f.x);
++        }
++        let va = terrain_vertex(a, node);
++        let vb = terrain_vertex(b, node);
++        let vc = terrain_vertex(c, node);
++        hit.point.local = va.local * weights.x + vb.local * weights.y + vc.local * weights.z;
++        hit.point.normal = va.normal * weights.x + vb.normal * weights.y + vc.normal * weights.z;
++        hit.point.w0 = va.w0 * weights.x + vb.w0 * weights.y + vc.w0 * weights.z;
++        hit.point.w1 = va.w1 * weights.x + vb.w1 * weights.y + vc.w1 * weights.z;
++        hit.point.w2 = va.w2 * weights.x + vb.w2 * weights.y + vc.w2 * weights.z;
++        hit.found = true;
++        return hit;
++    }
++    for (var step = 0u; step < 16u; step++) {
++        if !patch_contains(node, rel) {
++            var found = false;
++            for (var i = 0u; i < terrain_words[0]; i++) {
++                if patch_contains(i, rel) { node = i; found = true; break; }
++            }
++            if !found { return hit; }
++        }
++        let grid = floor(patch_cell(node, rel));
++        let f = patch_cell(node, rel) - grid;
++        let a = u32(grid.y) * 33u + u32(grid.x);
++        var b = a + 34u;
++        var c = a + 1u;
++        if f.y > f.x { b = a + 33u; c = a + 34u; }
++        var va = terrain_vertex(a, node);
++        var vb = terrain_vertex(b, node);
++        var vc = terrain_vertex(c, node);
++        let shift = patch_origin(node) - source_origin;
++        va.local += shift; vb.local += shift; vc.local += shift;
++        let ua = tri_uv(va.local, axis, sign0);
++        let ub = tri_uv(vb.local, axis, sign0) - ua;
++        let uc = tri_uv(vc.local, axis, sign0) - ua;
++        let d = centre - ua;
++        let det = ub.x * uc.y - ub.y * uc.x;
++        if abs(det) < 1e-12 { return hit; }
++        let v = (d.x * uc.y - d.y * uc.x) / det;
++        let w = (ub.x * d.y - ub.y * d.x) / det;
++        let u = 1.0 - v - w;
++        hit.point.local = va.local * u + vb.local * v + vc.local * w;
++        hit.point.normal = va.normal * u + vb.normal * v + vc.normal * w;
++        hit.point.w0 = va.w0 * u + vb.w0 * v + vc.w0 * w;
++        hit.point.w1 = va.w1 * u + vb.w1 * v + vc.w1 * w;
++        hit.point.w2 = va.w2 * u + vb.w2 * v + vc.w2 * w;
++        if min(u, min(v, w)) >= -0.00001 {
++            hit.found = true;
++            return hit;
++        }
++        rel = hit.point.local + source_origin;
++    }
++    return hit;
++}
++
+ @fragment
+ @early_depth_test(force)
+ fn fs_terrain(in: TerrainOut) -> FragmentOut {
+@@ -281,12 +404,31 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
+             s = vec2<f32>(d.x * duv_dy.y - duv_dy.x * d.y, duv_dx.x * d.y - d.x * duv_dx.y) / det;
+         }
+     }
+-    let local = in.local + dp_dx * s.x + dp_dy * s.y;
+-    let p = in.rel_pos + dp_dx * s.x + dp_dy * s.y;
+-    let geo_n = normalize(in.normal + dn_dx * s.x + dn_dy * s.y);
+-    let w0 = max(in.w0 + dw0_dx * s.x + dw0_dy * s.y, vec4<f32>(0.0));
+-    let w1 = max(in.w1 + dw1_dx * s.x + dw1_dy * s.y, vec4<f32>(0.0));
+-    let w2 = in.w2 + dw2_dx * s.x + dw2_dy * s.y;
++    var local = in.local + dp_dx * s.x + dp_dy * s.y;
++    var geo_n = normalize(in.normal + dn_dx * s.x + dn_dy * s.y);
++    var w0 = max(in.w0 + dw0_dx * s.x + dw0_dy * s.y, vec4<f32>(0.0));
++    var w1 = max(in.w1 + dw1_dx * s.x + dw1_dy * s.y, vec4<f32>(0.0));
++    var w2 = in.w2 + dw2_dx * s.x + dw2_dy * s.y;
++    var p = in.rel_pos;
++    if frame.settings.x != 0u {
++        let cell = f32(1u << lod);
++        let centre = (floor(uv / cell) + 0.5) * cell / TERRAIN_RHO;
++        let resolved = terrain_centre(local, centre, axis, sign0, in.instance);
++        if resolved.found {
++            local = resolved.point.local;
++            geo_n = normalize(resolved.point.normal);
++            w0 = max(resolved.point.w0, vec4<f32>(0.0));
++            w1 = max(resolved.point.w1, vec4<f32>(0.0));
++            w2 = resolved.point.w2;
++            p = local + instances[in.instance].rel_from_model[3].xyz;
++        } else {
++            local = in.local;
++            geo_n = n0;
++            w0 = in.w0;
++            w1 = in.w1;
++            w2 = in.w2;
++        }
++    }
+
+     // The three heaviest materials.
+     var w = array<f32, 10>(w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w, max(w2.x, 0.0), max(w2.y, 0.0));
+@@ -412,13 +554,14 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
+     var out: FragmentOut;
+     out.lit = vec4<f32>(light.direct, 1.0);
+     out.dist = length(in.rel_pos);
+-    out.mask = FLAG_STATIC;
++    out.mask = FLAG_STATIC | MASK_TERRAIN;
+     out.ambient = vec4<f32>(light.indirect, 1.0);
+     // Match the world/composite attachment contract, including the half
+     // precision normal used by the consumer to choose the surface axes.
+     let oct = unpack2x16float(pack2x16float(oct_encode(geo_n)));
+     let axes = surface_axes(oct_decode(oct));
+     let off = p - in.rel_pos;
++    out.lit.a = dot(off, oct_decode(oct));
+     out.normal = vec4<f32>(oct, dot(off, axes[0]), dot(off, axes[1]));
+     return out;
+ }
+diff --git a/crates/oxel-render/src/terrain.rs b/crates/oxel-render/src/terrain.rs
+index 3b175e9..884508a 100644
+--- a/crates/oxel-render/src/terrain.rs
++++ b/crates/oxel-render/src/terrain.rs
+@@ -659,9 +660,27 @@ fn apron(inner: ([f64; 2], [f64; 2]), level: f64) -> (Vec<WaterVertex>, Vec<u32>
+     (vertices, indices)
+ }
+
++/// Layout for the packed selected-surface lookup.
++pub(crate) fn shading_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
++    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
++        label: Some("terrain centre lookup"),
++        entries: &[wgpu::BindGroupLayoutEntry {
++            binding: 5,
++            visibility: wgpu::ShaderStages::FRAGMENT,
++            ty: wgpu::BindingType::Buffer {
++                ty: wgpu::BufferBindingType::Storage { read_only: true },
++                has_dynamic_offset: false,
++                min_binding_size: None,
++            },
++            count: None,
++        }],
++    })
++}
++
+ /// A patch on the GPU.
+ pub(crate) struct GpuPatch {
+     pub vertices: wgpu::Buffer,
++    samples: Vec<TerrainVertex>,
+     /// Unmorphed positions retained for compact sun-caster batches.
+     shadow_positions: Vec<[f32; 3]>,
+     /// Water vertices, indices and each quadrant's first index (the last
+@@ -833,7 +852,15 @@ impl Drop for TerrainWorkers {
+ }
+
+ /// What the renderer keeps for terrain.
++struct SurfaceLookup {
++    eye: DVec3,
++    selected: Vec<(NodeKey, u8)>,
++    group: wgpu::BindGroup,
++    indices: BTreeMap<NodeKey, u32>,
++}
++
+ pub(crate) struct TerrainState {
++    surface_lookup: Option<SurfaceLookup>,
+     pub shadow_vertices: wgpu::Buffer,
+     pub shadow_indices: wgpu::Buffer,
+     shadow_node_capacity: usize,
+@@ -863,6 +890,8 @@ pub(crate) struct TerrainFrame {
+     pub casts: Vec<Vec<NodeKey>>,
+     /// Nodes selected before culling, for the stats.
+     pub selected: usize,
++    pub shading: Option<wgpu::BindGroup>,
++    pub lookup_indices: BTreeMap<NodeKey, u32>,
+ }
+
+ /// The patch level each cascade's terrain casters are drawn at, by
+@@ -1044,6 +1073,7 @@ impl TerrainState {
+         });
+         let workers = TerrainWorkers::new(Arc::clone(&terrain.field));
+         let mut state = Self {
++            surface_lookup: None,
+             shadow_vertices: device.create_buffer(&wgpu::BufferDescriptor {
+                 label: Some("terrain shadow positions"),
+                 size: 12,
+@@ -1113,6 +1143,7 @@ impl TerrainState {
+         self.patches.insert(
+             key,
+             GpuPatch {
++                samples: mesh.vertices.clone(),
+                 vertices,
+                 shadow_positions: mesh.vertices.iter().map(|v| v.pos).collect(),
+                 water,
+@@ -1402,7 +1433,93 @@ impl TerrainState {
+         self.patches
+             .retain(|k, p| k.level == TOP_LEVEL || p.last_used + 3600 >= frame);
+
++        // Pure rotation reuses immutable geometry and eye-only morph data.
++        // This cache contains no colour or re-anchor history.
++        if !self
++            .surface_lookup
++            .as_ref()
++            .is_some_and(|cached| cached.eye == eye && cached.selected == selected)
++        {
++            // Header: count, then eight words per selected patch. Vertices follow
++            // in their original packed format. Include unculled neighbours so a
++            // texel crossing the canvas or patch edge sees the same surface.
++            let mut words = vec![0u32; 1 + selected.len() * 8];
++            words[0] = u32::try_from(selected.len()).expect("selected patches fit u32");
++            let mut lookup_indices = BTreeMap::new();
++            for (i, (key, mask)) in selected.iter().enumerate() {
++                lookup_indices.insert(*key, u32::try_from(i).expect("patch index fits u32"));
++                let (matrix, params) = Self::instance(*key, eye, 0);
++                let origin = matrix[3];
++                let base = 1 + i * 8;
++                let offset = u32::try_from(words.len()).expect("terrain words fit u32");
++                words[base..base + 8].copy_from_slice(&[
++                    offset,
++                    origin[0].to_bits(),
++                    origin[1].to_bits(),
++                    origin[2].to_bits(),
++                    (key.size() as f32 / 32.0).to_bits(),
++                    params[1],
++                    params[2],
++                    u32::from(*mask),
++                ]);
++                for v in &self.patches[key].samples[..SIDE * SIDE] {
++                    let rel = Vec4::new(v.pos[0] + origin[0], 0.0, v.pos[2] + origin[2], 0.0);
++                    let start = f32::from_bits(params[1]);
++                    let end = f32::from_bits(params[2]);
++                    let k = ((rel.length() - start) / (end - start)).clamp(0.0, 1.0);
++                    let mix = |a: f32, b: f32| a * (1.0 - k) + b * k;
++                    let mut point = [0.0f32; 20];
++                    point[..3].copy_from_slice(&[v.pos[0], mix(v.pos[1], v.target), v.pos[2]]);
++                    for j in 0..4 {
++                        let decode = |n: i16| (f32::from(n) / 32767.0).max(-1.0);
++                        point[4 + j] = mix(decode(v.normal[j]), decode(v.normal_target[j]));
++                    }
++                    for j in 0..12 {
++                        point[8 + j] = mix(f32::from(v.weights[j]) / 255.0, f32::from(v.weights_target[j]) / 255.0);
++                    }
++                    let normal = [point[4], point[5], point[6]];
++                    let packed = pack_normal(normal, point[7]);
++                    let weights: [u8; 12] = std::array::from_fn(|j| (point[8 + j] * 255.0).round() as u8);
++                    let v = TerrainVertex {
++                        pos: [point[0], point[1], point[2]], target: 0.0,
++                        normal: packed, normal_target: [0; 4],
++                        weights, weights_target: [0; 12],
++                    };
++                    words.extend_from_slice(bytemuck::cast_slice(&v.pos));
++                    words.extend_from_slice(bytemuck::cast_slice(&v.normal));
++                    words.extend_from_slice(bytemuck::cast_slice(&v.weights));
++                }
++            }
++            let buffer = crate::renderer::buffer_init(
++                device,
++                "selected terrain surface",
++                bytemuck::cast_slice(&words),
++                wgpu::BufferUsages::STORAGE,
++            );
++            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
++                label: Some("selected terrain surface"),
++                layout: &shading_layout(device),
++                entries: &[wgpu::BindGroupEntry {
++                    binding: 5,
++                    resource: buffer.as_entire_binding(),
++                }],
++            });
++            self.surface_lookup = Some(SurfaceLookup {
++                eye,
++                selected: selected.clone(),
++                group,
++                indices: lookup_indices,
++            });
++        }
++        let lookup = self
++            .surface_lookup
++            .as_ref()
++            .expect("selected surface lookup was built");
++        let shading = Some(lookup.group.clone());
++        let lookup_indices = lookup.indices.clone();
+         TerrainFrame {
++            shading,
++            lookup_indices,
+             view,
+             casts,
+             selected: selected.len(),

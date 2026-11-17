@@ -28,7 +28,7 @@ use crate::library::{KINDS, validate_with};
 /// Returns every asset problem, one per line as `dir/file:line:column: message`,
 /// or a problem reading the directory.
 pub fn compile(dir: &str) -> Result<(), String> {
-    compile_story(dir, None)
+    compile_story(dir, None, &[])
 }
 
 /// Like [`compile`], but the story's item names come from the game's item
@@ -40,10 +40,18 @@ pub fn compile(dir: &str) -> Result<(), String> {
 ///
 /// As [`compile`].
 pub fn compile_with_items(dir: &str, items: &[&str]) -> Result<(), String> {
-    compile_story(dir, Some(items))
+    compile_story(dir, Some(items), &[])
 }
 
-fn compile_story(dir: &str, items: Option<&[&str]>) -> Result<(), String> {
+/// Like [`compile_with_items`], also validating recipes against the station catalog.
+///
+/// # Errors
+/// As [`compile`], including recipe item and station reference errors.
+pub fn compile_with_recipes(dir: &str, items: &[&str], stations: &[&str]) -> Result<(), String> {
+    compile_story(dir, Some(items), stations)
+}
+
+fn compile_story(dir: &str, items: Option<&[&str]>, stations: &[&str]) -> Result<(), String> {
     let manifest =
         std::env::var("CARGO_MANIFEST_DIR").map_err(|e| format!("CARGO_MANIFEST_DIR: {e}"))?;
     let out = std::env::var("OUT_DIR").map_err(|e| format!("OUT_DIR: {e}"))?;
@@ -63,6 +71,28 @@ fn compile_story(dir: &str, items: Option<&[&str]>) -> Result<(), String> {
         println!("cargo::rerun-if-changed={}", path.display());
     }
     let mut code = generate(&files).map_err(prefix)?;
+    println!("cargo::rerun-if-changed={}", root.join("recipe").display());
+    if root.join("recipe").exists() {
+        let recipes = crate::craft::load(&root, items.unwrap_or(&[]), stations).map_err(prefix)?;
+        code.push_str("pub mod recipe {\n");
+        for (index, (name, _)) in recipes.iter().enumerate() {
+            writeln!(code, "/// Validated recipe.\npub const {}: oxel_asset::craft::RecipeId = oxel_asset::craft::RecipeId({index});", name.to_uppercase()).expect("write to string");
+        }
+        code.push_str("}\n");
+        let text = ron::to_string(&recipes).map_err(|e| e.to_string())?;
+        writeln!(code, "/// Recipes in typed ID order, parsed once.\npub fn recipes() -> &'static [(String, oxel_asset::craft::Recipe)] {{ static RECIPES: std::sync::LazyLock<Vec<(String, oxel_asset::craft::Recipe)>> = std::sync::LazyLock::new(|| ron::from_str({text:?}).expect(\"recipes validated at build time\")); &RECIPES }}").expect("write to string");
+    }
+    println!("cargo::rerun-if-changed={}", root.join("gather").display());
+    if root.join("gather").exists() {
+        let kinds = crate::gather::load(&root, items.unwrap_or(&[])).map_err(prefix)?;
+        code.push_str("pub mod gather {\n");
+        for (index, (name, _)) in kinds.iter().enumerate() {
+            writeln!(code, "/// Validated resource kind.\npub const {}: oxel_asset::gather::KindId = oxel_asset::gather::KindId({index});", name.to_uppercase()).expect("write to string");
+        }
+        code.push_str("}\n");
+        let text = ron::to_string(&kinds).map_err(|e| e.to_string())?;
+        writeln!(code, "/// Resource kinds in ID order.\npub fn gather_kinds() -> &'static [(String, oxel_asset::gather::Kind)] {{ static KINDS: std::sync::LazyLock<Vec<(String, oxel_asset::gather::Kind)>> = std::sync::LazyLock::new(|| ron::from_str({text:?}).expect(\"kinds validated at build time\")); &KINDS }}").expect("write to string");
+    }
     if root.join("quest").exists() || root.join("dialogue").exists() {
         let catalog_path = root.join("story-catalog.ron");
         let text = std::fs::read_to_string(&catalog_path).map_err(|e| e.to_string())?;
@@ -207,7 +237,12 @@ fn collect(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
         if ignored(&name) {
             continue;
         }
-        if name == "quest" || name == "dialogue" || name == "story-catalog.ron" {
+        if name == "quest"
+            || name == "dialogue"
+            || name == "recipe"
+            || name == "gather"
+            || name == "story-catalog.ron"
+        {
             continue;
         }
         if is_dir && !KINDS.contains(&name.as_str()) {
@@ -301,6 +336,7 @@ fn generate(files: &[(String, PathBuf)]) -> Result<String, String> {
             code,
             "/// {kind} IDs.\n#[allow(dead_code)]\npub mod {kind} {{"
         );
+        let mut event_code = String::new();
         for (i, name) in list.iter().enumerate() {
             let doc = if *kind == "skeleton" && body_names.contains(&name) {
                 format!("The rig of `body/{name}.ron`")
@@ -311,6 +347,35 @@ fn generate(files: &[(String, PathBuf)]) -> Result<String, String> {
                 code,
                 "    /// {doc}\n    pub const {}: oxel_asset::{ty} = oxel_asset::{ty}({i});",
                 name.to_uppercase()
+            );
+            if *kind == "anim" {
+                let rel = format!("anim/{name}.ron");
+                let text = sources
+                    .iter()
+                    .find(|(path, _)| *path == rel)
+                    .expect("validated animation has a source")
+                    .1;
+                let anim: crate::format::Anim =
+                    ron::from_str(text).map_err(|e| format!("{rel}: {e}"))?;
+                if !anim.events.is_empty() {
+                    let events: Vec<_> = anim
+                        .events
+                        .iter()
+                        .map(|(tick, name)| format!("({tick}, {name:?})"))
+                        .collect();
+                    let _ = writeln!(
+                        event_code,
+                        "        /// Named events for [`super::{0}`], in file order.\n        pub const {0}: &[(u32, &str)] = &[{1}];",
+                        name.to_uppercase(),
+                        events.join(", ")
+                    );
+                }
+            }
+        }
+        if !event_code.is_empty() {
+            let _ = writeln!(
+                code,
+                "    /// Named animation events by typed clip name.\n    pub mod events {{\n{event_code}    }}"
             );
         }
         let quoted: Vec<String> = list.iter().map(|n| format!("{n:?}")).collect();
@@ -409,6 +474,20 @@ mod tests {
         assert!(
             code.contains("pub const BOB: oxel_asset::AnimId = oxel_asset::AnimId(0);"),
             "{code}"
+        );
+        assert!(
+            !code.contains("pub mod events"),
+            "empty events add no generated bytes"
+        );
+        write(
+            "anim/bob.ron",
+            r#"Anim(skeleton: "body", length: 4, looped: true, interp: Step, tracks: [], events: [(2, "strike")])"#,
+        );
+        let with_events = generate(&collect(dir.path()).expect("collect")).expect("valid events");
+        assert!(with_events.contains("pub mod events"));
+        assert!(
+            with_events.contains("pub const BOB: &[(u32, &str)] = &[(2, \"strike\")];"),
+            "{with_events}"
         );
         std::fs::remove_dir_all(dir.path().join("anim")).expect("rm anim");
         std::fs::remove_dir_all(dir.path().join("skeleton")).expect("rm skeleton");

@@ -55,7 +55,8 @@ pub struct Client<A: Action + 'static> {
     pub assets: fn() -> AssetSet,
     /// How the renderer draws the game: exposure, tone map, shadows, fog.
     pub look: Look,
-    /// Which inputs hold which actions in `play`. [`RELEASE_KEY`] is the runner's own.
+    /// Which inputs hold which actions in `play`. The runner keeps [`RELEASE_KEY`] for
+    /// itself unless `Game::wants_escape` claims it for one of the game's screens.
     pub bindings: &'static [(Input, A)],
     /// Optional immediate-mode UI rendering callback.
     pub ui: Option<UiFn>,

@@ -80,11 +80,10 @@ fn woman(garments: Option<Garments>) -> Instance {
         scale: 1.0,
         flags: InstanceFlags::CASTS_SHADOW,
         fade: 0,
-        skinned: Some(Skinned {
-            body: WOMAN,
-            anim: AnimState::new(Clip::new(REST_ID, Tick(0))),
-            garments,
-        }),
+        skinned: Some(
+            Skinned::new(WOMAN, AnimState::new(Clip::new(REST_ID, Tick(0))))
+                .with_garments(garments),
+        ),
     }
 }
 

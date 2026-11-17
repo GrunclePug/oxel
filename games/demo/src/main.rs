@@ -11,6 +11,9 @@ struct Options {
     /// Explore the generated island instead of the gallery.
     #[arg(long, global = true)]
     island: bool,
+    /// Walk the hall stairs in cutaway at this height in decimetres.
+    #[arg(long, global = true, value_parser = ["14", "18", "21"], conflicts_with = "island")]
+    stairs: Option<String>,
     #[command(flatten)]
     engine: oxel_app::Cli,
 }
@@ -30,7 +33,14 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(e) => e.exit(),
     };
-    if options.island {
+    if let Some(height) = options.stairs {
+        let client = client::stairs().scene(format!("stairs-{height}"));
+        match height.as_str() {
+            "14" => oxel_app::run_cli::<oxel_demo::stairs::Stairs<14>>(options.engine, &client),
+            "21" => oxel_app::run_cli::<oxel_demo::stairs::Stairs<21>>(options.engine, &client),
+            _ => oxel_app::run_cli::<oxel_demo::stairs::Stairs<18>>(options.engine, &client),
+        }
+    } else if options.island {
         oxel_app::run_cli::<oxel_demo::island::Island>(
             options.engine,
             &client::island().scene("island"),

@@ -591,6 +591,12 @@ fn upload_array(
         .expect("an uncompressed colour format has a texel size");
     let layers = u32::try_from(levels.len())
         .map_err(|_| RenderError::Format("too many materials".into()))?;
+    if layers > gpu.device.limits().max_texture_array_layers {
+        return Err(RenderError::Format(format!(
+            "{layers} material map sets exceed device array layer limit {}",
+            gpu.device.limits().max_texture_array_layers
+        )));
+    }
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {

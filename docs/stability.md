@@ -2,6 +2,19 @@
 
 These are the results of milestone M1 step 4, the stability prototype that SPEC section 8 plans. All numbers come from lavapipe (Mesa 26.2.6, LLVM 23.1.4) at 320x180, a 60 degree vertical field of view and 60 frames per second. Every run is reproducible with `oxel crawl`. CSV files of the runs are byte-identical between repeated runs.
 
+## Terrain attachment correction
+
+The original combined valley/ridge turns now measure 0.927% / 0.148% and
+0.899% / 0.183% crawl/shimmer, with zero between-anchor crawl. Both meet
+the outdoor 1.6% / 0.25% targets. The standing-height street turn is held
+to its own SPEC 8.6 exception guard (at most 3.49% / 1.342%, measured
+3.172% / 1.220%; [street turn](street-turn.md)). See [terrain](terrain.md#terrain-attachment-correction)
+for the before/after table, exact near-band guards, inspected shots and
+the quiet performance confirmation: RTX passes (+0.04 / +0.03 / +0.05 ms);
+lavapipe failed (+1.13 / +1.14 / +0.48 ms) and received a delta-limit
+exception for this correctness fix on 2026-11-15. Its full-look cost
+attribution remains unresolved; SPEC 2's software budget stays unchanged.
+
 ## What was built
 
 * **The anchored canvas** (SPEC 8.3, `crates/oxel-render/src/stabilize.rs`): an image plane fixed to an anchor orientation snapped to a 2 degree lattice. It re-anchors when the view swings more than theta from the anchor, or twists more than phi about it.
@@ -414,19 +427,18 @@ A trial at 16 texels per metre for leaves and bark failed this report:
 combined crawl 0.685% and shimmer 0.336% (over 0.25%), medium-turn
 crawl 1.777% and shimmer 0.888%, so the shipped 4 / 8 densities stay.
 
-`make terrain-walk` checks the valley against SPEC's outdoor bounds and
-the ridge against regression bounds with about 10% headroom for driver
-differences. Both paths require zero crawl between re-anchors.
+`make terrain-walk` checks both combined paths against SPEC's outdoor
+bounds and requires zero crawl between re-anchors.
 
-| Terrain path | Pinned crawl / shimmer | Crawl / shimmer guard |
-|--------------|------------------------|-----------------------|
-| Valley | 0.949% / 0.170% | 1.6% / 0.25% |
-| Ridge | 1.507% / 0.933% | 1.66% / 1.03% |
+| Terrain path | Corrected crawl / shimmer | Crawl / shimmer guard | Near shimmer ceiling |
+|---|---|---|---|
+| Valley | 0.927% / 0.148% | 1.6% / 0.25% | 116045 / 71938626 |
+| Ridge | 0.899% / 0.183% | 1.6% / 0.25% | 15748 / 10691078 |
 
-The ridge baseline in [terrain](terrain.md) was reproduced with the
-original (0, 0, 1, 2) terrain casters and remains unchanged with the
-approved (0, 1, 2, 3) casters. Its shimmer still misses SPEC 8.6. Passing
-the regression guard does not certify that the ridge meets that target.
+The older ridge measurement of 1.507% / 0.933% is historical and did not
+reproduce on the unchanged pre-correction renderer (0.900% / 0.183%).
+The standing-height street is guarded separately under SPEC 8.6's street
+exception; see [street turn](street-turn.md).
 
 ## Water (WP-0042)
 

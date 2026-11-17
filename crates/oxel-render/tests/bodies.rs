@@ -93,11 +93,7 @@ fn woman(pos: DVec3, anim: AnimState, flags: InstanceFlags) -> Instance {
         scale: 1.0,
         flags,
         fade: 0,
-        skinned: Some(Skinned {
-            body: WOMAN,
-            anim,
-            garments: None,
-        }),
+        skinned: Some(Skinned::new(WOMAN, anim)),
     }
 }
 
@@ -173,6 +169,42 @@ fn woman_at_rest() {
         NEAR,
     );
     golden(&gpu, &set, "body-rest", &s);
+}
+
+#[test]
+fn creature_at_rest() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+    let (sources, binaries) = oxel_asset::build::read_body(&root, "yard_wolf").unwrap();
+    let mut text: Vec<_> = sources
+        .iter()
+        .map(|(p, s)| (p.as_str(), s.as_str()))
+        .collect();
+    text.push((
+        "anim/rest.ron",
+        "Anim(skeleton: \"yard_wolf\", length: 1, looped: true, interp: Linear, tracks: [])",
+    ));
+    let bins: Vec<_> = binaries
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    let mut set = AssetSet::build_with(&text, &bins).unwrap();
+    set.models = AssetSet::from_meshes(
+        vec![MeshData::cuboid([8.0, 0.2, 8.0], [0.30, 0.28, 0.25])],
+        Vec::new(),
+    )
+    .models;
+    let gpu = lavapipe();
+    let mut s = scene(
+        0,
+        woman(DVec3::ZERO, playing(AnimId(0)), InstanceFlags::CASTS_SHADOW),
+        3.2,
+    );
+    s.camera.pos.y = 0.85;
+    let image = golden(&gpu, &set, "creature-rest", &s);
+    s.instances.remove(0);
+    let floor = render(&gpu, &set, &s, &s, 1.0);
+    let (dark, light) = darker_lighter(&image, &floor);
+    assert!(dark + light > 1000, "the creature must occupy the image");
 }
 
 #[test]

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "games/*"]
 
 [workspace.package]
-version = "0.86.0"
+version = "0.126.0"
 edition = "2024"
 rust-version = "1.99"
 license-file = "LICENSE"
@@ -55,3 +55,15 @@ debug = false
 # Per-pixel CPU work (crawl metric, image compare) runs in tests; keep it fast there too.
 [profile.dev.package.oxel-render]
 opt-level = 2
+
+# The complete-stance contact solver also runs in tests and debug play.
+[profile.dev.package.oxel-physics]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true
+
+# Stair playback and saved-state comparisons also run in the ordinary test suite.
+[profile.dev.package.oxel-demo]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

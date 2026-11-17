@@ -16,12 +16,25 @@ use oxel_asset::format::{Interp, Transform};
 use oxel_asset::{AnimData, AnimId, Key, SkeletonData, SkeletonId};
 use oxel_core::{AnimState, Clip};
 
+mod grounding;
+mod sole;
+mod stairs;
+pub use grounding::{apply_ground, bake_stair_motion, signed_leg_flex, solve_two_bone};
+pub use sole::bake_sole_tracks;
+pub use stairs::{StairGeometry, bake_stair_geometry};
+
 /// One joint palette entry: a column-major matrix ready for upload.
 pub type Joint = [[f32; 4]; 4];
 
 /// Something an animation can't be sampled or applied with.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum AnimError {
+    /// Clips cannot be represented by the exact idle/walk stair table.
+    #[error("invalid stair geometry: {0}")]
+    StairGeometry(String),
+    /// Terrain correction requires an MPFB game-engine bone.
+    #[error("ground correction requires bone {0}")]
+    MissingBone(String),
     /// An [`AnimState`] names an animation the set doesn't have.
     #[error("animation {0:?} doesn't exist")]
     UnknownAnim(AnimId),
@@ -87,6 +100,7 @@ pub struct Rig {
 
 #[derive(Clone, Debug, PartialEq)]
 struct RigBone {
+    name: String,
     parent: Option<usize>,
     rest: BonePose,
     /// `W`: the bone's rest rotation in body space.
@@ -108,6 +122,7 @@ impl Rig {
                 None => (DQuat::IDENTITY, DMat4::IDENTITY),
             };
             bones.push(RigBone {
+                name: bone.name.clone(),
                 parent: bone.parent,
                 rest,
                 body_rot: (parent_rot * rest.rot).normalize(),

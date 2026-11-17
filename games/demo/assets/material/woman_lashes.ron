@@ -1,4 +1,4 @@
-// The woman's eyelashes: MakeHuman's eyelashes01 (CC0, body/SOURCES.txt),
+// The woman's eyelashes: MakeHuman's eyelashes01 (CC0, body/SOURCES-woman.txt),
 // cut out by coverage and seen from both sides. Exported by bodies/woman.py.
 Material(
     base: "woman_lashes.base.png",

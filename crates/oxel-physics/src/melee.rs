@@ -223,14 +223,14 @@ fn sweep_piece(
             border_radius: radius,
         })
     };
-    let skip = physics.hit_capsules.get(&attacker).copied();
-    let keep = |h: ColliderHandle, _: &Collider| Some(h) != skip;
+    let keep =
+        |_: ColliderHandle, collider: &Collider| collider.user_data != u128::from(attacker.0);
     let filter = QueryFilter::default()
         .groups(sees(CHARACTERS))
         .predicate(&keep);
     let mut touched: Vec<MeleeHit> = physics
-        .world
-        .intersect_shape(pose, &*slice, filter)
+        .queries(filter)
+        .intersect_shape(pose, &*slice)
         .filter_map(|(_, co)| {
             let key = EntityKey(u64::try_from(co.user_data).ok()?);
             let center = physics.realm(co.position().translation);
@@ -270,6 +270,24 @@ mod tests {
         height: 1.8,
     };
     const ME: EntityKey = EntityKey(1);
+
+    #[test]
+    fn multiple_shapes_are_excluded_and_damage_only_once() {
+        let mut p = arena(&[]);
+        let shapes = [
+            (BODY, DVec3::new(0.0, 0.0, -1.0)),
+            (BODY, DVec3::new(0.0, 0.0, -1.2)),
+        ];
+        p.set_hit_capsules(ME, &shapes);
+        p.set_hit_capsules(EntityKey(2), &shapes);
+        let mut swing = slash(TIMING);
+        let hits = run(&mut swing, &mut p, 0.0);
+        assert_eq!(
+            hits.iter().map(|(_, key)| *key).collect::<Vec<_>>(),
+            [EntityKey(2)]
+        );
+        assert_eq!(swing.hit, [EntityKey(2)]);
+    }
 
     /// A floor, the attacker (key 1) at the origin facing -Z, and characters
     /// at the given (key, x, z).

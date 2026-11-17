@@ -154,11 +154,10 @@ fn scene(tick: u64, cam: CameraState, anim: AnimId, wall: f64, carried: bool) ->
                 scale: 1.0,
                 flags: InstanceFlags::ARMS | InstanceFlags::HOLD | InstanceFlags::STEADY,
                 fade: 0,
-                skinned: Some(Skinned {
-                    body: WOMAN,
-                    anim: AnimState::new(Clip::new(anim, Tick(0))),
-                    garments: None,
-                }),
+                skinned: Some(Skinned::new(
+                    WOMAN,
+                    AnimState::new(Clip::new(anim, Tick(0))),
+                )),
             },
             prop(LAMP.0, LANTERN, carry.eye, InstanceFlags::default()),
         ],

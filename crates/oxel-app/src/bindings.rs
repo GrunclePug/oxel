@@ -13,7 +13,7 @@ pub enum Input {
     Mouse(MouseButton),
 }
 
-/// The key the runner keeps for itself: it releases the pointer, and a second press quits.
+/// Releases the pointer, then quits, unless a game screen claims it or the UI is open.
 pub const RELEASE_KEY: KeyCode = KeyCode::Escape;
 
 /// The most motion carried between ticks, in counts: far beyond any real mouse,

@@ -155,6 +155,9 @@ pub struct Islander {
     pub swimmer: Swimmer,
     /// The clip her body plays for her gait, fading from the last one.
     pub anim: AnimState,
+    /// Optional eased foot contacts, omitted on flat terrain.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground: Option<oxel_core::anim_state::GroundPose>,
 }
 
 /// The island game.
@@ -177,6 +180,69 @@ pub struct Island {
 }
 
 impl Island {
+    /// Adds a scripted walker for slope demonstrations and simulation profiling.
+    /// It walks forward with a standing start, pause and restart.
+    pub fn add_walker(&mut self, sim: &mut Sim, feet: DVec3, yaw: f64) -> EntityKey {
+        let walker = oxel_physics::Walker::new(BODY, feet, yaw, 0.0, Gaits::default().stamina);
+        sim.spawn((Islander {
+            swimmer: Swimmer::new(walker, &Swims::default()),
+            anim: AnimState::new(Clip::new(assets::anim::IDLE, sim.tick)),
+            ground: None,
+        },))
+            .1
+    }
+
+    fn step_walkers(&mut self, sim: &mut Sim) -> anyhow::Result<()> {
+        let mut walkers: Vec<_> = sim
+            .world
+            .query::<(&EntityKey, &Islander)>()
+            .iter()
+            .filter(|(key, _)| **key != self.player)
+            .map(|(key, her)| (*key, *her))
+            .collect();
+        walkers.sort_by_key(|(key, _)| *key);
+        for (key, mut her) in walkers {
+            let walking = sim.tick.0 >= 60 && !(120..150).contains(&sim.tick.0);
+            her.swimmer.walker.step(
+                &mut self.physics,
+                &Stride {
+                    forward: walking,
+                    walk_held: true,
+                    ..Stride::default()
+                },
+                &Gaits::default(),
+                TURN_SPEED * TICK_DT,
+            );
+            let anim = if walking {
+                assets::anim::WALK
+            } else {
+                assets::anim::IDLE
+            };
+            if her.anim.current.anim != anim {
+                her.anim
+                    .play(Clip::new(anim, Tick(sim.tick.0 + 1)), ANIM_FADE);
+            }
+            let result = her.swimmer.walker.probe_animation_ground_lod(
+                &mut self.physics,
+                her.ground,
+                crate::sole_markers::SOLES,
+                oxel_core::anim_state::GroundingRequest {
+                    state: her.anim,
+                    tick: Tick(sim.tick.0 + 1),
+                    scale: 1.0,
+                    planned: false,
+                    active: true,
+                    work_limit: 0,
+                },
+            );
+            her.ground = result.pose;
+            let entity = sim.entity(key).context("a scripted walker is gone")?;
+            *sim.world
+                .get::<&mut Islander>(entity)
+                .context("a scripted walker has no body")? = her;
+        }
+        Ok(())
+    }
     /// The world she walks on: the same `Arc` as [`world`].
     pub fn world(&self) -> &Arc<World> {
         &self.world
@@ -269,23 +335,46 @@ impl Island {
                 sprint_pressed: input.pressed(Act::Sprint),
                 sprint_held: input.held(Act::Sprint),
                 walk_held: input.held(Act::Walk),
+                jump_pressed: input.pressed(Act::Jump),
+                jump_held: input.held(Act::Jump),
             },
             ascend: false,
             descend: false,
             dive: false,
         };
+        let gaits = Gaits::default();
+        let swims = Swims::default();
         self.camera = her.swimmer.step(
             &mut self.physics,
             &self.water,
             &stroke,
-            &Gaits::default(),
-            &Swims::default(),
+            &gaits,
+            &swims,
             TURN_SPEED * TICK_DT,
         );
-        let anim = gait_anim(her.swimmer.walker.gait);
+        let anim = crate::walker_anim(&her.swimmer.walker);
         if anim != her.anim.current.anim {
             her.anim
                 .play(Clip::new(anim, Tick(sim.tick.0 + 1)), ANIM_FADE);
+        }
+        if her.swimmer.walker.rig.mode() == oxel_core::CameraMode::ThirdPerson {
+            let result = her.swimmer.walker.probe_animation_ground_lod(
+                &mut self.physics,
+                her.ground,
+                crate::sole_markers::SOLES,
+                oxel_core::anim_state::GroundingRequest {
+                    state: her.anim,
+                    tick: Tick(sim.tick.0 + 1),
+                    scale: 1.0,
+                    planned: true,
+                    active: matches!(her.swimmer.mode, WaterMode::Walking | WaterMode::Wading),
+                    work_limit: 0,
+                },
+            );
+            her.ground = result.pose;
+        } else {
+            her.ground = None;
+            her.swimmer.walker.clear_grounding();
         }
         *sim.world
             .get::<&mut Islander>(entity)
@@ -341,6 +430,7 @@ impl Game for Island {
         let (feet, yaw) = start(&world);
         let walker = oxel_physics::Walker::new(BODY, feet, yaw, 0.0, Gaits::default().stamina);
         let (_, player) = sim.spawn((Islander {
+            ground: None,
             swimmer: Swimmer::new(walker, &Swims::default()),
             anim: AnimState::new(Clip::new(gait_anim(walker.gait), sim.tick)),
         },));
@@ -390,6 +480,7 @@ impl Game for Island {
         let feet = self.feet(sim)?;
         self.follow(chunks, feet)?;
         self.step_player(sim, input)?;
+        self.step_walkers(sim)?;
         self.physics.step();
         Ok(())
     }
@@ -412,12 +503,16 @@ impl Game for Island {
         let mut query = sim.world.query::<(&EntityKey, &Islander)>();
         for (&key, her) in query.iter() {
             let walker = &her.swimmer.walker;
-            let (flags, fade) = match walker.rig.body_view(walker.body.feet) {
-                BodyView::ShadowOnly => (
-                    InstanceFlags::SHADOW_ONLY.0 | InstanceFlags::CASTS_SHADOW.0,
-                    0,
-                ),
-                BodyView::Drawn { fade } => (InstanceFlags::CASTS_SHADOW.0, fade),
+            let (flags, fade) = if key != self.player {
+                (InstanceFlags::CASTS_SHADOW.0, 0)
+            } else {
+                match walker.rig.body_view(walker.body.feet) {
+                    BodyView::ShadowOnly => (
+                        InstanceFlags::SHADOW_ONLY.0 | InstanceFlags::CASTS_SHADOW.0,
+                        0,
+                    ),
+                    BodyView::Drawn { fade } => (InstanceFlags::CASTS_SHADOW.0, fade),
+                }
             };
             out.instances.push(Instance {
                 key,
@@ -428,11 +523,11 @@ impl Game for Island {
                 scale: 1.0,
                 flags: InstanceFlags(flags),
                 fade,
-                skinned: Some(Skinned {
-                    body: assets::body::WOMAN,
-                    anim: her.anim,
-                    garments: Some(outfit::Outfit::default().garments()),
-                }),
+                skinned: Some(
+                    Skinned::new(assets::body::WOMAN, her.anim)
+                        .with_garments(Some(outfit::Outfit::default().garments()))
+                        .with_ground(her.ground),
+                ),
             });
         }
         out.instances.sort_by_key(|i| i.key);

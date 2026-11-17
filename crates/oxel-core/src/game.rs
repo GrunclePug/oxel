@@ -53,6 +53,13 @@ pub trait Game: Sized {
     /// Fills `out` (already cleared) with what the renderer needs. Instances must be sorted by key.
     fn extract(&self, sim: &Sim, out: &mut Snapshot);
 
+    /// Whether a game screen wants Escape delivered through its action bindings.
+    /// The window runner queries simulation state; the engine menu keeps priority.
+    fn wants_escape(&self, sim: &Sim) -> bool {
+        let _ = sim;
+        false
+    }
+
     /// Weather control; by default runs the seeded process with the local climate.
     fn weather_mode(&self, sim: &Sim) -> crate::weather::WeatherMode {
         crate::weather::WeatherMode::Dynamic(self.weather_climate(sim))
