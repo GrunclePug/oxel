@@ -650,7 +650,7 @@ Per-call maxima are not per-tick bounds when several bodies move.
 |---|---:|---:|---:|---:|
 | Gallery | 1 | 68 | 0.000036 / 0.000032 | 0.026249 / 0.022744 |
 | Door | 32 | 68–156 | 0.004600 / 0.001215 | 0.104929 / 0.048161 |
-| Hostiles | 3313 | 68–159 | 0.206232 / 0.057269 | 0.388308 / 0.077848 |
+| Hostiles | 3313 | 68–159 | 0.206051 / 0.057269 | 0.388308 / 0.077848 |
 | Island | 3 | 9 | 0.000016 / 0.000015 | 0.008777 / 0.007474 |
 
 A second changed-code capture delimited ticks at the game's explicit
