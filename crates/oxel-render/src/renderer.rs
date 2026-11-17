@@ -3049,6 +3049,7 @@ fn hold_pose(
         length: 1,
         looped: false,
         interp: oxel_asset::format::Interp::Step,
+        events: Vec::new(),
         tracks,
     };
     let pose = match oxel_anim::sample_clip(rig, &anim, 0.0) {

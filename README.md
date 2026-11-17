@@ -140,8 +140,10 @@ oxel anims --assets games/demo/assets body/woman --speeds 1.6,3.5,6.0 --out game
 ```
 
 Quadrupeds take walk and run speeds and write body-prefixed idle, walk, trot
-(`run`) and non-looping lunge clips. The lunge header records strike tick 18
-at 60 Hz. See [creature clips](docs/creatures.md) for bounds and frame strips.
+(`run`) and non-looping lunge clips. The lunge carries `events: [(18, "strike")]` at 60 Hz. Optional named
+animation events are checked at build time and exposed through `AnimData.events`,
+`events_at(elapsed)` and generated `anim::events::<NAME>` constants. See
+[animation events](docs/animation-events.md) for endpoints and loops. See [creature clips](docs/creatures.md) for bounds and frame strips.
 
 ```sh
 oxel anims --assets games/demo/assets body/yard_wolf --speeds 1.0,2.5 --out games/demo/assets/anim

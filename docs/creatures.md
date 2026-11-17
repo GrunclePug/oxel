@@ -86,9 +86,11 @@ the turning points while capping its derivative at the plain sine speed.
 Head excursion is about 0.98 degrees, with tail excursions 1.97–3.28 degrees.
 
 The non-looping 48-tick lunge springs forward visually and returns to rest.
-Its RON header contains `strike_tick: 18`, also available as the public
-`oxel_tool::anims::CREATURE_STRIKE_TICK` constant. The animation format has no
-event field; gameplay must explicitly use this timing convention. No simulation
+Its RON contains exactly one `strike` event at tick 18, validated at build
+time and exposed through `AnimData.events` and the generated
+`anim::events::YARD_WOLF_LUNGE` constant. The header and public generator constant
+`oxel_tool::anims::CREATURE_STRIKE_TICK` retain the same timing. See
+[animation events](animation-events.md) for queries, endpoints and loops. No simulation
 movement is derived from the rendered root displacement.
 
 `make creature-strips` renders the four frame strips on lavapipe:

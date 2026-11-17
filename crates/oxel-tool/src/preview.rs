@@ -665,6 +665,7 @@ fn add_body_helpers(
                 length: 1,
                 looped: false,
                 interp: Interp::Step,
+                events: Vec::new(),
                 // Bones without a track stay at rest.
                 tracks: Vec::new(),
             });

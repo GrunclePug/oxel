@@ -51,6 +51,7 @@ fn anim(length: u32, looped: bool, interp: Interp, tracks: Vec<TrackData>) -> An
         length,
         looped,
         interp,
+        events: Vec::new(),
         tracks,
     }
 }
@@ -843,6 +844,7 @@ fn woman_at_rest_gives_identity_palette() {
         length: 1,
         looped: true,
         interp: Interp::Linear,
+        events: Vec::new(),
         tracks: Vec::new(),
     };
     let state = AnimState::new(Clip::new(AnimId(0), Tick(0)));
@@ -884,6 +886,7 @@ fn woman_palette_bits() -> Vec<u32> {
             length: 31,
             looped: true,
             interp: Interp::Linear,
+            events: Vec::new(),
             tracks,
         }
     };

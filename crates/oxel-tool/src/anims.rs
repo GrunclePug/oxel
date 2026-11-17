@@ -745,7 +745,7 @@ fn idle(skeleton: &str, rest: &Rest) -> String {
 }
 
 /// Strike tick in the generated non-looping creature lunge (60 Hz).
-/// Also recorded as `strike_tick: 18` in the clip header for consumers.
+/// Written as the `strike` asset event; consumers read the built clip events.
 pub const CREATURE_STRIKE_TICK: u32 = 18;
 
 const FEET: [&str; 4] = ["fl", "fr", "hl", "hr"];
@@ -1036,6 +1036,11 @@ pub fn creature_cycles(
         }
         if clip == "lunge" {
             text = text.replacen("looped: true", "looped: false", 1);
+            text = text.replacen(
+                "    tracks: [",
+                &format!("    events: [({CREATURE_STRIKE_TICK}, \"strike\")],\n    tracks: ["),
+                1,
+            );
         }
         files.push((format!("{name}_{clip}"), text));
     }
@@ -1582,6 +1587,13 @@ mod tests {
             )[0];
             assert!(strike.z < start[bone(sk, "head")].z - 0.1);
             assert!(files[3].1.contains("strike_tick: 18"));
+            assert_eq!(lunge.events, [(CREATURE_STRIKE_TICK, "strike".into())]);
+            assert!(
+                set.anims
+                    .iter()
+                    .filter(|a| a.name != "test_lunge")
+                    .all(|a| a.events.is_empty())
+            );
             assert!(
                 creature_cycles("test", sk, &[10.0, 20.0])
                     .expect_err("unreachable")

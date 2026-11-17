@@ -19,8 +19,28 @@ pub struct AnimData {
     pub looped: bool,
     /// Interpolation between keys.
     pub interp: Interp,
+    /// Named events in file order. Non-looping ticks lie in `0..=length`;
+    /// looping ticks lie in `0..length`, so the seam has one occurrence.
+    pub events: Vec<(u32, String)>,
     /// The tracks, in file order.
     pub tracks: Vec<TrackData>,
+}
+
+impl AnimData {
+    /// Names occurring at an elapsed integer tick since playback began, in file order.
+    /// Tick zero occurs on start and at each loop wrap. A non-looping clip's
+    /// endpoint occurs once at `length`; holding its final pose emits nothing.
+    /// This query stores no playback state; consumers query each tick once.
+    pub fn events_at(&self, elapsed: u64) -> impl Iterator<Item = &str> {
+        let tick = if self.looped {
+            elapsed.checked_rem(u64::from(self.length))
+        } else {
+            Some(elapsed)
+        };
+        self.events
+            .iter()
+            .filter_map(move |(at, name)| (Some(u64::from(*at)) == tick).then_some(name.as_str()))
+    }
 }
 
 /// One bone's keys, each list strictly increasing in tick.
@@ -55,6 +75,29 @@ pub(crate) fn check(
     skeletons: &BTreeMap<&str, (SkeletonId, Option<&SkeletonData>)>,
 ) -> Result<AnimData, Vec<Problem>> {
     let mut problems = Vec::new();
+    let mut event_names = BTreeMap::new();
+    for (tick, event) in &anim.events {
+        let message = if *tick > anim.length || (anim.looped && *tick == anim.length) {
+            Some(format!(
+                "event {event:?} at tick {tick} is outside {} (length {})",
+                if anim.looped {
+                    "0..length"
+                } else {
+                    "0..=length"
+                },
+                anim.length
+            ))
+        } else if event.trim().is_empty() {
+            Some(format!("event at tick {tick} needs a non-empty name"))
+        } else if event_names.insert((*tick, event.as_str()), ()).is_some() {
+            Some(format!("duplicate event {event:?} at tick {tick}"))
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            problems.push(("events:".into(), 0, message));
+        }
+    }
     if anim.length == 0 {
         problems.push(("length".into(), 0, "length must be at least 1 tick".into()));
     }
@@ -140,6 +183,7 @@ pub(crate) fn check(
             length: anim.length,
             looped: anim.looped,
             interp: anim.interp,
+            events: anim.events.clone(),
             tracks,
         })
     } else {

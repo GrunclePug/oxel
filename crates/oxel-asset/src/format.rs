@@ -189,6 +189,9 @@ pub struct Anim {
     pub looped: bool,
     /// Interpolation between keys.
     pub interp: Interp,
+    /// Named events at integer ticks; absent means no events.
+    #[serde(default)]
+    pub events: Vec<(u32, String)>,
     /// One track per animated bone.
     pub tracks: Vec<Track>,
 }
