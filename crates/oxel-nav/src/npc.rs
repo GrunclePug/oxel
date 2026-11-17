@@ -663,7 +663,7 @@ pub fn step(
             0
         };
     }
-    let anim = clips(walker.gait);
+    let anim = clips(walker.animation_gait());
     let shown = Tick(tick.0 + 1);
     if anim_state.current.anim != anim {
         anim_state.play(Clip::new(anim, shown), tuning.crossfade);
@@ -1138,6 +1138,154 @@ mod tests {
         Tuning {
             face_player: false,
             ..Tuning::default()
+        }
+    }
+
+    fn creature_mesh(
+        envelope: oxel_physics::CreatureEnvelope,
+        obstacle: bool,
+    ) -> (NavMesh, Physics) {
+        let cfg = Config {
+            cell_size: 0.1,
+            cell_height: 0.025,
+            min_height: -1.0,
+            max_height: 4.0,
+            ..Config::default()
+        }
+        .for_creature(envelope);
+        let mut geometry = Geometry::new();
+        crate::testlevel::add_box(
+            &mut geometry,
+            DVec3::new(1.0, -0.2, 1.0),
+            DVec3::new(19.0, 0.0, 24.0),
+        );
+        let mut physics = Physics::new();
+        physics.add_box(
+            DVec3::new(10.0, -0.1, 12.5),
+            DQuat::IDENTITY,
+            DVec3::new(9.0, 0.1, 11.5),
+        );
+        if obstacle {
+            crate::testlevel::add_box(
+                &mut geometry,
+                DVec3::new(8.0, 0.0, 10.0),
+                DVec3::new(12.0, 2.0, 14.0),
+            );
+            physics.add_box(
+                DVec3::new(10.0, 1.0, 12.0),
+                DQuat::IDENTITY,
+                DVec3::new(2.0, 1.0, 2.0),
+            );
+        }
+        let mut nav = NavMesh::new(&cfg);
+        nav.add_tile(build_tile(&geometry.tile_input(TileCoord::new(0, 0), &cfg), &cfg).unwrap());
+        (nav, physics)
+    }
+
+    #[test]
+    fn creature_move_to_uses_kind_clearance_along_actual_obstacle_route() {
+        for length in [0.8, 1.6, 2.5] {
+            for height in [0.6, 1.0] {
+                let envelope = oxel_physics::CreatureEnvelope::from_bounds(
+                    DVec3::new(-0.2, 0.1, -length * 0.6),
+                    DVec3::new(0.3, height + 0.3, length * 0.4),
+                )
+                .unwrap();
+                let (nav, mut physics) = creature_mesh(envelope, true);
+                let (mut npc, _, mut anim, mut rng) = resident(20.0);
+                let mut walker =
+                    Walker::new_creature(envelope, DVec3::new(10.0, 0.02, 20.0), 0.0, 100.0);
+                let goal = DVec3::new(10.0, 0.02, 4.0);
+                let mut detoured = false;
+                for tick in 0..1000 {
+                    move_to(
+                        Some(goal),
+                        &mut npc,
+                        &mut walker,
+                        &mut anim,
+                        &mut rng,
+                        &mut physics,
+                        &nav,
+                        &Context {
+                            tick: Tick(tick),
+                            hour: 12.0,
+                            player: DVec3::ZERO,
+                            blockers: &[],
+                            doors: &[],
+                        },
+                        &tuning(),
+                        clips,
+                    );
+                    let p = walker.body.feet;
+                    let closest = DVec3::new(p.x.clamp(8.0, 12.0), p.y, p.z.clamp(10.0, 14.0));
+                    assert!(
+                        flat(p - closest).length() >= envelope.clearance().radius,
+                        "{length}/{height} tick {tick}: {p}"
+                    );
+                    detoured |= (p.x - 10.0).abs() > 2.0;
+                }
+                assert!(detoured);
+                assert!(
+                    flat(walker.body.feet - goal).length() < 0.15,
+                    "{length}/{height}: {:?}",
+                    walker.body
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn two_creatures_and_a_person_avoid_each_other_and_arrive() {
+        let envelope = oxel_physics::CreatureEnvelope::from_bounds(
+            DVec3::new(-0.2, 0.0, -0.8),
+            DVec3::new(0.3, 0.9, 0.5),
+        )
+        .unwrap();
+        let (nav, mut physics) = creature_mesh(envelope, false);
+        let mut actors = [resident(20.0), resident(4.0), resident(12.0)];
+        actors[0].1 = Walker::new_creature(envelope, DVec3::new(9.0, 0.02, 20.0), 0.0, 100.0);
+        actors[1].1 = Walker::new_creature(envelope, DVec3::new(9.0, 0.02, 4.0), 0.0, 100.0);
+        actors[2].1.body.feet = DVec3::new(4.0, 0.02, 12.0);
+        let goals = [
+            DVec3::new(9.0, 0.02, 4.0),
+            DVec3::new(9.0, 0.02, 20.0),
+            DVec3::new(16.0, 0.02, 12.0),
+        ];
+        for tick in 0..1500 {
+            for i in 0..3 {
+                let blockers: Vec<_> = actors
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i)
+                    .map(|(_, a)| Blocker {
+                        feet: a.1.body.feet,
+                        capsule: a.1.body.capsule,
+                    })
+                    .collect();
+                advance(
+                    &mut actors[i],
+                    tick,
+                    goals[i],
+                    &nav,
+                    &mut physics,
+                    &blockers,
+                    &[],
+                    &tuning(),
+                );
+                for other in &blockers {
+                    assert!(
+                        flat(actors[i].1.body.feet - other.feet).length()
+                            >= actors[i].1.body.capsule.radius + other.capsule.radius + 0.049
+                    );
+                }
+            }
+        }
+        for (actor, goal) in actors.iter().zip(goals) {
+            assert!(
+                flat(actor.1.body.feet - goal).length() < 0.15,
+                "{:?} -> {goal}",
+                actor.1.body.feet
+            );
         }
     }
     fn trace() -> String {

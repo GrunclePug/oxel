@@ -39,6 +39,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Animated characters**: keyframe clips on a body's rig, sampled and skinned on the GPU; the demo's player is a woman who idles, walks, runs and sprints with her gait, crossfades between clips, plants her feet on slopes and stairs and steps round when turning in place.
 * **Viewmodel and carried light**: in first person the player's own arms hold a lantern, drawn over the world with their own field of view; its light, placed by the simulation, lights and shadows the world.
 * **Navigation meshes**: tiled navmeshes built per chunk from level geometry, with deterministic paths through doorways and up stairs, raycasts, off-mesh links and seeded wander points.
+* **Creature movement**: full rest-bound cylinders protect long bodies while walking, running and turning, with per-kind navigation clearance, mixed character avoidance and door swing checks; see [controller measurements](docs/creature-controller-options.md).
 * **Measurement**: headless runs report pixel crawl between frames and per-stage CPU and GPU timings against the frame budget.
 * **Asset previews**: any asset renders to a PNG contact sheet through the real renderer.
 * **Small game entry point**: a game's `main` builds its client with `Client::new(name, version, assets)` and sets only the options it uses; every option has a default.

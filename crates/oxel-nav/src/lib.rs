@@ -182,6 +182,17 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Per-kind creature bake settings, including controller skin and full rest height.
+    /// Bake and retain a separate mesh for each kind; human meshes remain unchanged.
+    pub fn for_creature(&self, envelope: oxel_physics::CreatureEnvelope) -> Self {
+        let clearance = envelope.clearance();
+        Self {
+            radius: (clearance.radius + 0.02) as f32,
+            height: (clearance.height + 0.04) as f32,
+            climb: 0.15,
+            ..self.clone()
+        }
+    }
     /// Checks every value is in range.
     ///
     /// # Errors

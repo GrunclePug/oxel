@@ -5,6 +5,9 @@
 //! Built on rapier3d-f64 with `enhanced-determinism`, so the same calls give
 //! the same results on every machine. Positions are realm coordinates in f64.
 
+#[cfg(test)]
+#[path = "../tests/support/creature_shapes.rs"]
+mod creature_shapes;
 mod door;
 mod hit;
 mod melee;
@@ -15,7 +18,7 @@ mod swim;
 mod terrain;
 mod walker;
 
-pub use door::{DOOR_CLEARANCE, leaf_touches};
+pub use door::{DOOR_CLEARANCE, leaf_touches, leaf_touches_envelopes};
 pub use hit::{Hit, HitFilter, Probe, Target};
 pub use melee::{MAX_PIECE_DEGREES, MeleeHit, Swing, SwingArc, SwingPhase, SwingTiming};
 pub use projectile::{
@@ -78,6 +81,107 @@ impl Capsule {
     /// The capsule's centre for feet at `feet`.
     pub fn center(self, feet: DVec3) -> DVec3 {
         feet + DVec3::Y * (self.height / 2.0)
+    }
+}
+
+/// A rotation-invariant creature envelope, derived from complete authored bounds.
+/// Feet denote the bottom of the bounds; subtract `bottom` for the model origin.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CreatureEnvelope {
+    radius: f64,
+    height: f64,
+    bottom: f64,
+}
+
+impl CreatureEnvelope {
+    /// Derives clearance from all full-detail rest vertices, including head and tail.
+    /// Returns `None` for an empty body or invalid bounds.
+    pub fn from_body(body: &oxel_asset::body::BodyData) -> Option<Self> {
+        let positions = &body.levels.first()?.positions;
+        let mut min = DVec3::splat(f64::INFINITY);
+        let mut max = DVec3::splat(f64::NEG_INFINITY);
+        for &position in positions {
+            let p = glam::Vec3::from_array(position).as_dvec3();
+            if !p.is_finite() {
+                return None;
+            }
+            min = min.min(p);
+            max = max.max(p);
+        }
+        Self::from_bounds(min, max)
+    }
+    /// Encloses all rest-bound corners and their complete yaw sweep about the origin.
+    /// Returns `None` for non-finite or empty bounds.
+    pub fn from_bounds(min: DVec3, max: DVec3) -> Option<Self> {
+        if !min.is_finite() || !max.is_finite() || !min.cmplt(max).all() {
+            return None;
+        }
+        let x = min.x.abs().max(max.x.abs());
+        let z = min.z.abs().max(max.z.abs());
+        let radius = oxel_core::libm::hypot(x, z);
+        let height = max.y - min.y;
+        if !radius.is_finite() || !height.is_finite() {
+            return None;
+        }
+        Some(Self {
+            radius,
+            height,
+            bottom: min.y,
+        })
+    }
+
+    /// Circular horizontal clearance and full vertical clearance, also used by navigation.
+    pub fn clearance(self) -> Capsule {
+        Capsule {
+            radius: self.radius,
+            height: self.height,
+        }
+    }
+
+    /// Model origin corresponding to collision feet at `feet`.
+    pub fn model_origin(self, feet: DVec3) -> DVec3 {
+        feet - DVec3::Y * self.bottom
+    }
+
+    fn shape(self, margin: f64) -> SharedShape {
+        SharedShape::cylinder(self.height / 2.0 + margin, self.radius + margin)
+    }
+}
+
+/// World collision envelope supplied to door swing checks.
+#[derive(Clone, Copy, Debug)]
+pub enum Envelope {
+    /// Existing human capsule.
+    Human(Capsule),
+    /// Creature turning envelope.
+    Creature(CreatureEnvelope),
+}
+
+impl From<Capsule> for Envelope {
+    fn from(value: Capsule) -> Self {
+        Self::Human(value)
+    }
+}
+
+impl From<CreatureEnvelope> for Envelope {
+    fn from(value: CreatureEnvelope) -> Self {
+        Self::Creature(value)
+    }
+}
+
+impl Envelope {
+    fn clearance(self) -> Capsule {
+        match self {
+            Self::Human(c) => c,
+            Self::Creature(c) => c.clearance(),
+        }
+    }
+
+    fn shape(self, margin: f64) -> SharedShape {
+        match self {
+            Self::Human(c) => SharedShape::capsule_y(c.half_height(), c.radius + margin),
+            Self::Creature(c) => c.shape(margin),
+        }
     }
 }
 
@@ -521,8 +625,29 @@ impl Physics {
     }
 
     fn move_with(&mut self, swim: bool, capsule: Capsule, feet: DVec3, desired: DVec3) -> Moved {
+        self.move_envelope(swim, Envelope::Human(capsule), feet, desired)
+    }
+
+    /// Moves a creature cylinder with the same slope, snap and 15 cm autostep policy.
+    pub fn move_creature(
+        &mut self,
+        envelope: CreatureEnvelope,
+        feet: DVec3,
+        desired: DVec3,
+    ) -> Moved {
+        self.move_envelope(false, Envelope::Creature(envelope), feet, desired)
+    }
+
+    fn move_envelope(
+        &mut self,
+        swim: bool,
+        envelope: Envelope,
+        feet: DVec3,
+        desired: DVec3,
+    ) -> Moved {
         self.sync();
-        let shape = SharedShape::capsule_y(capsule.half_height(), capsule.radius);
+        let shape = envelope.shape(0.0);
+        let capsule = envelope.clearance();
         // Relative to the origin and (in a floating-origin world) on the feet
         // grid, both exact, so the controller sees the same numbers wherever
         // in the realm this is.

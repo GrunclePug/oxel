@@ -16,6 +16,7 @@ pub mod sole_markers {
 
 pub mod carry;
 pub mod crafting;
+pub mod creatures;
 pub mod fishing;
 #[cfg(feature = "client")]
 mod foliage;

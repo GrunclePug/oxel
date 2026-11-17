@@ -130,6 +130,9 @@ pub struct TurnState {
 /// A capsule character, camera rig, heading and gait.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Walker {
+    /// Creature clearance; absent for existing human saves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creature: Option<crate::CreatureEnvelope>,
     /// Remaining coyote ticks after losing support; zero while grounded.
     #[serde(default, skip_serializing_if = "crate::jump::zero")]
     pub coyote: u32,
@@ -173,6 +176,38 @@ pub struct Walker {
 }
 
 impl Walker {
+    /// Creates a creature walker. `feet` is the lowest authored rest-bound height.
+    pub fn new_creature(
+        envelope: crate::CreatureEnvelope,
+        feet: DVec3,
+        yaw: f64,
+        stamina: f64,
+    ) -> Self {
+        Self {
+            creature: Some(envelope),
+            ..Self::new(envelope.clearance(), feet, yaw, 0.0, stamina)
+        }
+    }
+
+    /// Shape and feet for the existing door-swing policy.
+    pub fn envelope(&self) -> (crate::Envelope, DVec3) {
+        (
+            self.creature.map_or(
+                crate::Envelope::Human(self.body.capsule),
+                crate::Envelope::Creature,
+            ),
+            self.body.feet,
+        )
+    }
+
+    /// Presentation gait: creatures walk while turning in place.
+    pub fn animation_gait(&self) -> Gait {
+        if self.creature.is_some() && self.turning.is_some() {
+            Gait::Walk
+        } else {
+            self.gait
+        }
+    }
     /// Plans stair contacts from the current input and exact baked gait clocks.
     /// Save `history` with the walker. Increment `epoch` on collision changes.
     /// `movement` is the requested horizontal travel in world metres per tick,
@@ -752,6 +787,7 @@ impl Walker {
         let mut rig = PlayerRig::default();
         rig.look(yaw, pitch);
         Self {
+            creature: None,
             jump: crate::jump::Jump::default(),
             coyote: 0,
             airborne: None,
@@ -843,7 +879,22 @@ impl Walker {
         let wish = self.turn_look(stride);
         let speed = self.pace(stride, wish != DVec3::ZERO, gaits);
         let movement = wish.normalize_or_zero() * speed * TICK_DT;
-        self.move_walker(physics, stride, movement);
+        if let Some(envelope) = self.creature {
+            self.body.fall = if self.body.grounded {
+                0.0
+            } else {
+                self.body.fall - crate::GRAVITY * TICK_DT
+            };
+            let moved = physics.move_creature(
+                envelope,
+                self.body.feet,
+                movement + DVec3::Y * self.body.fall * TICK_DT,
+            );
+            self.body.feet = moved.feet;
+            self.body.grounded = moved.grounded;
+        } else {
+            self.move_walker(physics, stride, movement);
+        }
         self.finish(physics, wish, turn)
     }
 
