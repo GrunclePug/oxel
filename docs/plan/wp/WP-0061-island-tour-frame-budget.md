@@ -4,7 +4,7 @@ title: Bring the moving island tour within the 40 ms frame budget
 milestone: M3
 lane: world
 status: todo
-depends_on: [WP-0041, WP-0042, WP-0062]
+depends_on: [WP-0041, WP-0042, WP-0062, WP-0071, WP-0095]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-render/**, crates/oxel-terrain/**, games/demo/Makefile, games/demo/tools/**, games/demo/tests/**, SPEC.md, docs/performance.md, docs/stability.md]
