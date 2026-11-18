@@ -137,6 +137,7 @@ pub struct TurnState {
     swing_right_first: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     anchors: Option<[TurnFoot; 2]>,
+    // Captured rate when the pair has its own timing or retargeted contacts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quarter_turn_ticks: Option<NonZeroU32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,7 +165,7 @@ fn is_default_turn_ticks(ticks: &NonZeroU32) -> bool {
 
 const TURN_HEADING_EPSILON: f64 = 1e-10;
 const TURN_AIM_DEADBAND: f64 = 0.1_f64.to_radians();
-const MIN_RETARGET_TICKS: u32 = 4;
+const MIN_TURN_PAIR_TICKS: u32 = 4;
 
 fn turn_delta(from: f64, target: f64) -> f64 {
     let delta = target - from;
@@ -176,10 +177,21 @@ fn smoothstep(t: f64) -> f64 {
 }
 
 impl TurnState {
-    fn new(from: f64, delta: f64, target: f64, duration: NonZeroU32) -> Self {
+    fn new(from: f64, delta: f64, target: f64, quarter_ticks: NonZeroU32) -> Self {
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let angle = delta.clamp(-quarter, quarter);
+        let fraction = angle.abs() / quarter;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the rounded count is between zero and the captured u32 quarter-turn ticks"
+        )]
+        let ticks = (f64::from(quarter_ticks.get()) * fraction).round() as u32;
+        let floor = MIN_TURN_PAIR_TICKS.min(quarter_ticks.get());
+        let duration = NonZeroU32::new(ticks.max(floor)).expect("the duration floor is positive");
         Self {
             from,
-            angle: delta.clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
+            angle,
             target,
             tick: 0,
             duration,
@@ -187,7 +199,7 @@ impl TurnState {
             clearance: None,
             swing_right_first: None,
             anchors: None,
-            quarter_turn_ticks: None,
+            quarter_turn_ticks: (duration != quarter_ticks).then_some(quarter_ticks),
             heading_tangent: None,
             pending_aim: None,
         }
@@ -195,18 +207,13 @@ impl TurnState {
 
     fn retarget(self, facing: f64, delta: f64, target: f64) -> Self {
         let quarter_ticks = self.quarter_turn_ticks.unwrap_or(self.duration);
-        let fraction = (delta.abs() / std::f64::consts::FRAC_PI_2).min(1.0);
-        // The fraction is at most 1, so the rounded count fits in u32.
-        let ticks = (f64::from(quarter_ticks.get()) * fraction).round() as u32;
-        let duration =
-            NonZeroU32::new(ticks.max(MIN_RETARGET_TICKS)).expect("the duration floor is positive");
-        let mut next = Self::new(facing, delta, target, duration);
+        let mut next = Self::new(facing, delta, target, quarter_ticks);
         next.quarter_turn_ticks = Some(quarter_ticks);
         next.swing_right_first = Some(self.right_first() == (self.progress() < 0.5));
         if self.tick > 0 && delta * self.angle > 0.0 {
             // Carry speed in the same direction, capped to keep a short arc monotone.
             let speed = facing - self.heading_at(self.tick - 1);
-            let tangent = (speed * f64::from(duration.get()) / next.angle).clamp(0.0, 3.0);
+            let tangent = (speed * f64::from(next.duration.get()) / next.angle).clamp(0.0, 3.0);
             next.heading_tangent = Some(next.angle * tangent);
         }
         next
@@ -226,7 +233,9 @@ impl TurnState {
     }
 
     fn anchored(&self) -> bool {
-        self.duration != default_turn_ticks() || self.swing_right_first.is_some()
+        self.duration != default_turn_ticks()
+            || self.quarter_turn_ticks.is_some()
+            || self.swing_right_first.is_some()
     }
 
     fn right_first(&self) -> bool {
@@ -302,8 +311,9 @@ pub struct Walker {
     pub sprint_hold: Option<u32>,
     /// Stamina ran out and hasn't yet regained [`Gaits::restart`].
     pub exhausted: bool,
-    /// Ticks per stepping turn pair, up to a quarter turn. Changes apply to
-    /// the next turn. The default of 60 ticks is omitted from saves and dumps.
+    /// Ticks for a quarter-turn step pair. Shorter pairs scale by their arc.
+    /// Changes apply to the next turn. The default of 60 ticks is omitted
+    /// from saves and dumps.
     #[serde(
         default = "default_turn_ticks",
         skip_serializing_if = "is_default_turn_ticks"
@@ -389,8 +399,8 @@ impl Walker {
     /// Starting from rest requires at least 45 degrees. During a turn, only
     /// the latest request before the next step applies. Aims less than 0.1
     /// degrees from the current heading clear the turn. Between chained pairs,
-    /// an aim outside that deadband continues the chain. Reversals retarget
-    /// with an arc-scaled duration during or between chained pairs.
+    /// an aim outside that deadband continues the chain. Pair durations scale
+    /// with their arcs, including remainders and retargets.
     pub fn request_turn(&mut self, target: f64) {
         if !target.is_finite() {
             return;
@@ -1165,8 +1175,9 @@ impl Walker {
                 self.turning = None;
                 let delta = turn_delta(self.facing, completed.target);
                 if delta.abs() > TURN_HEADING_EPSILON {
-                    let duration = completed.quarter_turn_ticks.unwrap_or(completed.duration);
-                    let mut next = TurnState::new(self.facing, delta, completed.target, duration);
+                    let quarter_ticks = completed.quarter_turn_ticks.unwrap_or(completed.duration);
+                    let mut next =
+                        TurnState::new(self.facing, delta, completed.target, quarter_ticks);
                     if completed.swing_right_first.is_some() {
                         next.swing_right_first = Some(delta < 0.0);
                     }
@@ -3121,7 +3132,14 @@ mod tests {
 
     #[test]
     fn turn_chains_finish_small_remainders_and_queue_new_headings() {
-        for degrees in [-170.0_f64, -130.0, -120.0, 120.0, 130.0, 170.0] {
+        for (degrees, remainder_ticks) in [
+            (-170.0_f64, 53),
+            (-130.0, 27),
+            (-120.0, 20),
+            (120.0, 20),
+            (130.0, 27),
+            (170.0, 53),
+        ] {
             let mut physics = floor();
             let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
             walker.step(
@@ -3138,13 +3156,21 @@ mod tests {
             }
             let target = degrees.to_radians();
             walker.request_turn(target);
-            for _ in 0..125 {
+            for _ in 0..60 {
                 walker.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
             }
-            assert!(
-                (walker.facing - target).abs() < 1e-10,
-                "remainder {degrees}"
-            );
+            let quarter = degrees.signum() * std::f64::consts::FRAC_PI_2;
+            assert!((walker.facing - quarter).abs() < TURN_HEADING_EPSILON);
+            let first = walker.turning.unwrap();
+            assert_eq!(first.tick, 60);
+            assert_eq!(first.duration.get(), 60);
+            for _ in 0..remainder_ticks {
+                assert!(walker.is_turning());
+                walker.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
+            }
+            assert!(!walker.is_turning());
+            assert_eq!(walker.facing, target, "remainder {degrees}");
+            walker.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
             assert!(walker.turning.is_none());
             walker.request_turn(target + std::f64::consts::FRAC_PI_2);
             for tick in 0..185 {
@@ -3172,10 +3198,10 @@ mod tests {
     #[test]
     fn turn_retargets_follow_the_short_arc_from_the_current_heading() {
         for (duration, retarget_at, degrees, finish) in [
-            (60, 45, -150.0_f64, 180),
+            (60, 45, -150.0_f64, 140),
             (60, 45, -180.0, 120),
             (60, 45, 180.0, 120),
-            (15, 11, -143.0, 45),
+            (15, 11, -143.0, 36),
             (60, 45, 10.0, 83),
             (60, 45, 30.0, 70),
         ] {
@@ -3227,8 +3253,37 @@ mod tests {
 
     #[test]
     fn turn_reaims_continue_on_either_side_of_a_pair_boundary() {
-        for (duration, reversal_ticks) in [(10, [4, 4, 5]), (15, [6, 7, 7]), (60, [26, 27, 27])] {
-            for (reaim_at, expected_reversal) in (duration - 1..=duration + 1).zip(reversal_ticks) {
+        // Remaining ticks for each aim, one row per boundary offset. The
+        // last row's reversal to zero needs a quarter turn and a four-tick
+        // remainder. At the boundary the reversal needs just the quarter turn.
+        let aims = [0.0_f64, 50.0, 60.0, 89.0, 91.0, 131.0];
+        for (duration, remaining_ticks) in [
+            (
+                10,
+                [
+                    [10, 4, 4, 4, 5, 6],
+                    [10, 4, 4, 4, 4, 5],
+                    [14, 5, 4, 4, 4, 7],
+                ],
+            ),
+            (
+                15,
+                [
+                    [15, 6, 5, 4, 5, 8],
+                    [15, 7, 5, 4, 4, 7],
+                    [19, 7, 5, 4, 4, 10],
+                ],
+            ),
+            (
+                60,
+                [
+                    [59, 26, 19, 4, 5, 28],
+                    [60, 27, 20, 4, 4, 27],
+                    [64, 27, 20, 4, 4, 30],
+                ],
+            ),
+        ] {
+            for (reaim_at, ticks) in (duration - 1..=duration + 1).zip(remaining_ticks) {
                 for direction in [-1.0_f64, 1.0] {
                     let mut physics = floor();
                     let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
@@ -3248,13 +3303,7 @@ mod tests {
                     for _ in 0..reaim_at {
                         walker.step(&mut physics, &idle, &gaits, 0.1);
                     }
-                    for (degrees, expected_ticks) in [
-                        (131.0_f64, None),
-                        (0.0, None),
-                        (60.0, None),
-                        (50.0, Some(expected_reversal)),
-                        (89.0, Some(4)),
-                    ] {
+                    for (degrees, expected) in aims.into_iter().zip(ticks) {
                         let target = direction * degrees.to_radians();
                         let mut reaimed = walker;
                         reaimed.request_turn(target);
@@ -3270,14 +3319,12 @@ mod tests {
                         }
                         assert!(!reaimed.is_turning());
                         assert_eq!(reaimed.facing, target);
-                        if let Some(expected) = expected_ticks {
-                            assert_eq!(
-                                elapsed,
-                                expected,
-                                "{duration} ticks per quarter, re-aim to {} degrees at tick {reaim_at}",
-                                direction * degrees
-                            );
-                        }
+                        assert_eq!(
+                            elapsed,
+                            expected,
+                            "{duration} ticks per quarter, re-aim to {} degrees at tick {reaim_at}",
+                            direction * degrees
+                        );
                     }
                     let start = walker.facing;
                     walker.request_turn(start + direction * 0.01_f64.to_radians());
@@ -3292,8 +3339,8 @@ mod tests {
 
     #[test]
     fn turn_reaims_scale_the_arc_and_carry_forward_heading_speed() {
-        for (duration, retarget_ticks, speed_jump_limit) in
-            [(10, 4, 5.4), (15, 4, 2.0), (60, 10, 0.2)]
+        for (duration, retarget_ticks, remainder_ticks, speed_jump_limit) in
+            [(10, 4, 4, 5.4), (15, 4, 4, 2.0), (60, 10, 13, 0.2)]
         {
             let mut physics = floor();
             let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
@@ -3344,7 +3391,7 @@ mod tests {
                 chained.step(&mut physics, &idle, &gaits, 0.1);
             }
             assert!((chained.facing - target).abs() < 1e-10);
-            for _ in 0..duration {
+            for _ in 0..remainder_ticks {
                 assert!(chained.is_turning());
                 chained.step(&mut physics, &idle, &gaits, 0.1);
             }
@@ -3414,10 +3461,10 @@ mod tests {
 
     #[test]
     fn turn_reaims_ahead_stop_at_the_target_without_overshoot() {
-        for (duration, short_ticks) in [(10, 4), (15, 4), (60, 10)] {
+        for (duration, short_ticks, remainder_ticks) in [(10, 4, 4), (15, 4, 4), (60, 10, 13)] {
             for (degrees, finish) in [
                 (60.0_f64, duration / 2 + short_ticks),
-                (110.0, 2 * duration),
+                (110.0, duration + remainder_ticks),
             ] {
                 let mut physics = floor();
                 let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
@@ -3455,7 +3502,9 @@ mod tests {
                         change > 0.0,
                         "{duration} ticks, {degrees} degrees: moved back"
                     );
-                    assert!(change <= 1.5 * std::f64::consts::FRAC_PI_2 / f64::from(duration));
+                    // Rounding 20 degrees to 13 ticks at the default rate
+                    // raises the eased peak slightly above 1.5 times the rate.
+                    assert!(change <= 1.55 * std::f64::consts::FRAC_PI_2 / f64::from(duration));
                     assert!(
                         walker.facing <= target,
                         "{duration} ticks, {degrees} degrees: overshot"
