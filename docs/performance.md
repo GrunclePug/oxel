@@ -911,6 +911,77 @@ A standalone plot of the final acceptance pass breakdown and required
 world-pass reduction is `target/island-profile/round7-pass-gap.png` (also
 SVG). It uses the normal guard data, not the sampled frame means.
 
+**WP-0118 preparation (2026-11-17).** The disabled
+`RenderConfig::experimental_foliage_fusion` switch draws visual foliage with
+the existing world shader before terrain and skips its subsequent lit draw.
+It uses the ordinary discard-aware depth state, without forced early tests;
+cutout, mip selection, surface locking, angular coverage and distance fade
+still use the unchanged shader. Normal rendering retains the two draws.
+
+Before editing production rendering, an untimed lavapipe run captured island
+ticks 0, 240, 420, 540, 780 and 1200, stepping every simulation tick but
+rendering only those six views. The candidate matched all six RGBA images
+exactly; both final dumps matched the committed island-1200 golden. All six
+views were inspected. Evidence is `target/wp118-parity/{baseline,candidate}/`.
+These sparse checks do not establish full-replay or rotation parity and
+provide no performance measurement. The recorded baseline PNG SHA-256 values,
+in tick order, are:
+
+```text
+0     04e043f9cf76bd92af1a103f938bb76c5c6b3641a03345b20191dc2b9a2c1761
+240   bd29a8d12d9d9f65fe37921c6a85366064ee72e5f1881d193aaf2bc3fd671d99
+420   35844169bde2e5da26439e0bbbfd6dab5f06e74d874ceb7fb1249b28916ff31f
+540   2bbf311d340f583f57afad11937c3ffe048da6e478b827c5a07d46a997647aa7
+780   53baef4364b9c8874c14ef34384630c67be4ae69694ef1bd766fb2d7e89d1816
+1200  54267c76558a53a27bcc78243b915f0d59ddb832108b84fa315fbfcf601d4c55
+dump  c722f8c5492dbe0a839b8d35b8cc002309a08cdf1f825127dd3fed8d127620ea
+```
+
+**WP-0118 measurement (2026-11-18, reserved window 01:23–05:30 UTC−07).**
+The coordinator reserved the window (preflight `quiet`, 01:22 UTC−07). After
+the release build, the 1-minute load fell from 20.7 to 6.8 before timing
+began at 01:27. The declared order was eight replays: four complete island
+replays and then four gallery replays, alternating A (the same diagnostic
+executable with fusion off, preserved as
+`target/wp118-baseline/island_profile-fusion-off.bin`, SHA-256 `bf79c8b5…`,
+HEAD `f466a48`) and B (fusion on). Every replay rendered every tick under
+normal profiling. Every per-replay preflight passed the `quiet` policy, with
+1-minute load 4.4–7.3 and fresh CPU busy 0.78–2.40%. The owner's desktop
+(river, browser, Discord, t3code) ran as recorded background. No result was
+dropped or adjusted. Evidence: `target/island-profile/wp118-r3-comparison/`.
+
+```text
+replay             fusion  frame   shadows  world   composite  prepare  (ms, mean)
+island A1          off     49.96   7.49     37.50   2.60       1.47
+island B1          on      48.72   7.49     36.28   2.59       1.47
+island A2          off     50.14   7.51     37.65   2.60       1.47
+island B2          on      48.68   7.49     36.22   2.60       1.47
+gallery A1         off     38.82   18.43    16.11   2.97       0.63
+gallery B1         on      38.79   18.39    16.11   2.99       0.62
+gallery A2         off     38.91   18.51    16.11   2.98       0.63
+gallery B2         on      38.93   18.47    16.14   2.99       0.62
+```
+
+Fusion saved 1.22 and 1.43 ms of island world time in the two pairs. Both
+candidate island replays (48.72 and 48.68 ms) missed 40 ms. Gallery means
+ranged from 38.79 to 38.93 ms. All four island replays wrote byte-identical
+captures at ticks 0, 240, 420, 540, 780 and 1200. Every replay matched its
+committed final dump. Both configurations produced the same differences
+from the sparse-render captures at ticks 780 and 1200. Those views depend on
+render history (every tick rendered here, six in the parity run). The full
+revert made candidate rotation validation inapplicable.
+
+The second baseline replay's 50.14 ms mean exceeded the 50.0 ms cap. The
+cause remains unresolved. The provisional 52.0 ms guard and confirmation on
+master in a quiet window are tracked in
+[WP-0119](plan/wp/WP-0119-island-guard-and-profiling.md).
+
+**Outcome.** WP-0118 reverted the switch, driver flag, parity test and its
+make target, and test-only hooks. Shading foliage once before
+terrain removes the second foliage pass's vertex and coverage work. The
+lit fragment work stays, and so does terrain's own fill under the canopy.
+The remaining gap of about 8.7 ms needs a different approach.
+
 The route report separates tick 0, idle 1–9, outbound sprint 10–479,
 outbound walk 480–509, turn 510–569 and return 570–1200, with mean, nearest-rank
 p95 and maximum per stage, as well as the full replay mean. The gallery has
