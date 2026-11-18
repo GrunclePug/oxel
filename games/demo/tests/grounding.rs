@@ -509,27 +509,30 @@ fn posed_turns_keep_planted_feet_in_place() {
     let rig = Rig::new(assets::skeleton::WOMAN, skeleton);
     let feet = ["ball_l", "foot_l", "ball_r", "foot_r"]
         .map(|name| skeleton.bones.iter().position(|b| b.name == name).unwrap());
-    for (duration, angle, reaim) in [
-        (10, 90.0_f64, None),
-        (15, -180.0, None),
-        (30, 180.0, None),
-        (60, 90.0, None),
-        (60, -90.0, None),
-        (60, 180.0, None),
-        (60, -180.0, None),
-        (10, 90.0, Some((3, Heading(-10.0)))),
-        (15, 90.0, Some((10, Heading(-10.0)))),
-        (60, 90.0, Some((15, Heading(-10.0)))),
-        (60, 90.0, Some((45, Heading(-10.0)))),
-        (10, 90.0, Some((5, Heading(60.0)))),
-        (15, 90.0, Some((7, Heading(60.0)))),
-        (60, 90.0, Some((30, Heading(60.0)))),
-        (10, 90.0, Some((5, Heading(110.0)))),
-        (15, 90.0, Some((7, Heading(110.0)))),
-        (60, 90.0, Some((30, Heading(110.0)))),
-        (10, 90.0, Some((3, CancelReversal))),
-        (15, 90.0, Some((4, CancelReversal))),
-        (60, 90.0, Some((15, CancelReversal))),
+    for (duration, angle, reaim, finish) in [
+        (10, 90.0_f64, None, 10),
+        (15, -180.0, None, 30),
+        (30, 180.0, None, 60),
+        (60, 90.0, None, 60),
+        (60, -90.0, None, 60),
+        (60, 180.0, None, 120),
+        (60, -180.0, None, 120),
+        (10, 90.0, Some((3, Heading(-10.0))), 7),
+        (15, 90.0, Some((10, Heading(-10.0))), 23),
+        (60, 90.0, Some((15, Heading(-10.0))), 37),
+        (60, 90.0, Some((45, Heading(-10.0))), 97),
+        (10, 130.0, Some((10, Heading(50.0))), 14),
+        (15, 130.0, Some((15, Heading(50.0))), 22),
+        (60, 130.0, Some((60, Heading(89.0))), 64),
+        (10, 90.0, Some((5, Heading(60.0))), 9),
+        (15, 90.0, Some((7, Heading(60.0))), 11),
+        (60, 90.0, Some((30, Heading(60.0))), 40),
+        (10, 90.0, Some((5, Heading(110.0))), 20),
+        (15, 90.0, Some((7, Heading(110.0))), 30),
+        (60, 90.0, Some((30, Heading(110.0))), 120),
+        (10, 90.0, Some((3, CancelReversal)), 4),
+        (15, 90.0, Some((4, CancelReversal)), 5),
+        (60, 90.0, Some((15, CancelReversal)), 16),
     ] {
         for slope in [0.0_f64, 20.0] {
             let mut physics = Physics::new();
@@ -558,7 +561,6 @@ fn posed_turns_keep_planted_feet_in_place() {
             let mut old_points: Option<Vec<DVec3>> = None;
             let mut old_facing = walker.facing;
             let mut final_heading = angle.to_radians();
-            let mut finish = u64::from(duration) * if angle.abs() > 90.0 { 2 } else { 1 };
             let start = 30;
             let mut resumed: Option<(Walker, Option<_>)> = None;
             for tick in 1..=start + 2 * u64::from(duration) + 60 {
@@ -570,13 +572,10 @@ fn posed_turns_keep_planted_feet_in_place() {
                 if tick == start + 1 {
                     walker.request_turn(angle.to_radians());
                 }
-                if let Some((at, aim)) = request {
-                    (final_heading, finish) = match aim {
-                        Heading(degrees) if restarted.is_some() => {
-                            (degrees.to_radians(), at + u64::from(duration))
-                        }
-                        Heading(degrees) => (degrees.to_radians(), 2 * u64::from(duration)),
-                        CancelReversal => (old_facing, at + 1),
+                if let Some((_, aim)) = request {
+                    final_heading = match aim {
+                        Heading(degrees) => degrees.to_radians(),
+                        CancelReversal => old_facing,
                     };
                     for walker in std::iter::once(&mut walker)
                         .chain(resumed.as_mut().map(|(restored, _)| restored))
@@ -626,7 +625,7 @@ fn posed_turns_keep_planted_feet_in_place() {
                 }
                 if elapsed == 1 || request.is_some() {
                     let first_step = match restarted {
-                        Some(_) => 0.5,
+                        Some(_) => 1.5,
                         None if elapsed == 1 && duration != 60 => 0.5,
                         None if elapsed == 1 => 1.01,
                         None => 1.5,
@@ -663,7 +662,7 @@ fn posed_turns_keep_planted_feet_in_place() {
                     } else {
                         usize::from(turn.angle < 0.0)
                     };
-                    let planted = if turn.tick <= duration / 2 {
+                    let planted = if turn.tick <= turn.duration.get() / 2 {
                         1 - first
                     } else {
                         first
