@@ -511,6 +511,10 @@ fn posed_turns_keep_planted_feet_in_place() {
         .map(|name| skeleton.bones.iter().position(|b| b.name == name).unwrap());
     for (duration, angle, reaim, finish) in [
         (10, 90.0_f64, None, 10),
+        (10, 130.0, None, 14),
+        (10, 170.0, None, 19),
+        (15, 130.0, None, 22),
+        (15, 170.0, None, 28),
         (15, -180.0, None, 30),
         (30, 180.0, None, 60),
         (60, 90.0, None, 60),
@@ -614,7 +618,18 @@ fn posed_turns_keep_planted_feet_in_place() {
                     assert_eq!(*restored, walker);
                     assert_eq!(*restored_ground, ground);
                 }
-                if elapsed == reaim.map_or(0, |(at, _)| at) + 2 {
+                if elapsed
+                    == reaim.map_or_else(
+                        || {
+                            if angle.abs() > 90.0 {
+                                u64::from(duration)
+                            } else {
+                                0
+                            }
+                        },
+                        |(at, _)| at,
+                    ) + 2
+                {
                     let mut save = oxel_core::save::GameState::default();
                     save.put("walker", &walker).unwrap();
                     save.put("ground", &ground).unwrap();

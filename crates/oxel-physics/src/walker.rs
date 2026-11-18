@@ -145,7 +145,68 @@ pub struct TurnState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     heading_tail_blend: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    heading_ramp: Option<TurnHeadingRamp>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    queued_reaim: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_aim: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct TurnHeadingRamp {
+    first: f64,
+    peak: f64,
+    speed_change: f64,
+    rising_ticks: u32,
+    falling_ticks: u32,
+}
+
+impl TurnHeadingRamp {
+    fn new(first: f64, duration: u32, peak: f64) -> Self {
+        // A short arc may need a higher peak even at constant speed after
+        // the first sample. Keep its duration and exact endpoint.
+        let peak = peak.max((1.0 - first) / f64::from(duration - 1));
+        let mut ramp = Self {
+            first,
+            peak,
+            speed_change: 0.0,
+            rising_ticks: 0,
+            falling_ticks: 0,
+        };
+        // Each tick is limited by the rise from the first sample and the
+        // fall to zero on the following idle tick. A peak below the unit
+        // arc can also limit speeds between the rise and fall. Solve for
+        // the speed change required by each split. The largest requirement
+        // determines where the limits cross.
+        for rising_ticks in 0..=duration {
+            let rise = f64::from(rising_ticks);
+            let remaining = duration - rising_ticks;
+            let minimum_fall = if peak < 1.0 { 0 } else { remaining };
+            for falling_ticks in minimum_fall..=remaining {
+                let hold = f64::from(remaining - falling_ticks);
+                let arc = 1.0 - rise * first - hold * peak;
+                let fall = f64::from(falling_ticks);
+                let weight = (rise * (rise - 1.0) + fall * (fall + 1.0)) * 0.5;
+                if weight > 0.0 && arc > ramp.speed_change * weight {
+                    ramp.speed_change = arc / weight;
+                    ramp.rising_ticks = rising_ticks;
+                    ramp.falling_ticks = falling_ticks;
+                }
+            }
+        }
+        ramp
+    }
+
+    fn progress(self, tick: u32, duration: u32) -> f64 {
+        let rising_ticks = tick.min(self.rising_ticks);
+        let rise = f64::from(rising_ticks);
+        let falling_ticks = tick.saturating_sub(duration - self.falling_ticks);
+        let hold = f64::from(tick - rising_ticks - falling_ticks);
+        let fall = f64::from(falling_ticks);
+        let weight =
+            rise * (rise - 1.0) * 0.5 + fall * (f64::from(self.falling_ticks) - (fall - 1.0) * 0.5);
+        rise * self.first + hold * self.peak + weight * self.speed_change
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -204,6 +265,8 @@ impl TurnState {
             quarter_turn_ticks: (duration != quarter_ticks).then_some(quarter_ticks),
             heading_tangent: None,
             heading_tail_blend: None,
+            heading_ramp: None,
+            queued_reaim: false,
             pending_aim: None,
         }
     }
@@ -228,10 +291,27 @@ impl TurnState {
             let t = 1.0 / f64::from(self.duration.get());
             let first = (speed / self.angle).max(0.0);
             let eased = smoothstep(t);
+            let quarter_ticks = self.quarter_turn_ticks.unwrap_or(self.duration);
+            let fast = quarter_ticks < default_turn_ticks();
+            // Equal quarters already match by symmetry, up to rounding.
+            if fast && (first - eased).abs() <= eased * 1e-9 {
+                return;
+            }
             if first < eased {
-                // A linear tail starts after the first sample and spreads the
-                // deferred motion over the remaining ticks.
-                self.heading_tail_blend = Some(1.0 - first / eased);
+                if fast {
+                    // After a retarget, keep the peak of the nominal eased
+                    // quarter turn where the remaining arc permits it.
+                    let peak = if completed.queued_reaim || completed.swing_right_first.is_some() {
+                        1.5 * std::f64::consts::FRAC_PI_2
+                            / (f64::from(quarter_ticks.get()) * self.angle.abs())
+                    } else {
+                        1.0
+                    };
+                    self.heading_ramp =
+                        Some(TurnHeadingRamp::new(first, self.duration.get(), peak));
+                } else {
+                    self.heading_tail_blend = Some(1.0 - first / eased);
+                }
             } else {
                 let weight = t * (1.0 - t) * (1.0 - t);
                 let tangent = ((first - eased) / weight).min(3.0);
@@ -245,6 +325,10 @@ impl TurnState {
         if !self.anchored() {
             // Keep the original heading samples at the default timing.
             return self.from + self.angle * f64::from(tick) / duration;
+        }
+        if let Some(ramp) = self.heading_ramp {
+            let progress = ramp.progress(tick, self.duration.get());
+            return self.from + self.angle * progress;
         }
         let progress = f64::from(tick) / duration;
         let eased = smoothstep(progress);
@@ -477,6 +561,8 @@ impl Walker {
             *turn = turn.retarget(self.facing, delta, target);
         } else {
             turn.target = target;
+            turn.queued_reaim =
+                turn.quarter_turn_ticks.unwrap_or(turn.duration) < default_turn_ticks();
         }
     }
     /// Probes foot support using baked clip geometry and eases pelvis lowering.
@@ -1207,6 +1293,7 @@ impl Walker {
                     if completed.swing_right_first.is_some() {
                         next.swing_right_first = Some(delta < 0.0);
                     }
+                    next.queued_reaim = completed.queued_reaim;
                     next.carry_chain_speed(completed);
                     self.turning = Some(next);
                 } else {
@@ -3225,13 +3312,23 @@ mod tests {
     #[test]
     fn turn_chain_carries_heading_speed_across_the_pair_boundary() {
         let mut failures = Vec::new();
-        for (duration, degrees, remainder_ticks) in [
-            (10, 130.0_f64, 4),
-            (10, 170.0, 9),
-            (15, 130.0, 7),
-            (15, 170.0, 13),
-            (60, 130.0, 27),
-            (60, 170.0, 53),
+        // The short 40-degree remainder needs a higher bound at both fast
+        // rates. With a fixed first sample and a stop after the last, each
+        // speed is bounded by the rise from the first and the fall to zero.
+        // The least bounds that cover 40 degrees are 8.74 and 2.95 deg/tick.
+        // The uncapped default bounds are the WP-0124 results rounded up.
+        // The cap permits 1.15625 deg from an incoming 1.5 deg/tick at 92°.
+        for (duration, degrees, remainder_ticks, boundary_limit, allowed_jump) in [
+            (10, 130.0_f64, 4, 0.01, Some(8.741)),
+            (10, 170.0, 9, 0.01, None),
+            (10, 180.0, 10, 0.01, None),
+            (15, 130.0, 7, 0.01, Some(2.952)),
+            (15, 170.0, 13, 0.01, None),
+            (15, 180.0, 15, 0.01, None),
+            (30, 180.0, 30, 0.01, None),
+            (60, 130.0, 27, 0.01, Some(0.209722325)),
+            (60, 170.0, 53, 0.01, Some(0.112077674)),
+            (60, 92.0, 4, 0.35, Some(0.57)),
         ] {
             for direction in [-1.0, 1.0] {
                 let mut physics = floor();
@@ -3250,39 +3347,66 @@ mod tests {
                 );
                 let target = direction * degrees.to_radians();
                 walker.request_turn(target);
-                let mut previous = walker.facing;
+                let mut previous_speed: Option<f64> = None;
+                let mut first_pair_jump = 0.0_f64;
+                let mut first_pair_speeds = Vec::new();
                 for _ in 0..duration {
-                    previous = walker.facing;
+                    let previous = walker.facing;
                     walker.step(&mut physics, &idle, &gaits, 0.1);
+                    let speed = direction * turn_delta(previous, walker.facing).to_degrees();
+                    if let Some(old) = previous_speed {
+                        first_pair_jump = first_pair_jump.max((speed - old).abs());
+                    }
+                    previous_speed = Some(speed);
+                    first_pair_speeds.push(speed);
                 }
                 let boundary = walker.facing;
                 let quarter = direction * std::f64::consts::FRAC_PI_2;
                 assert!((boundary - quarter).abs() < TURN_HEADING_EPSILON);
-                assert!(walker.is_turning());
-                walker.step(&mut physics, &idle, &gaits, 0.1);
-                let before = direction * turn_delta(previous, boundary).to_degrees();
-                let after = direction * turn_delta(boundary, walker.facing).to_degrees();
-                assert!(after > 0.0);
-                let limit = 0.01; // Degrees per tick.
-                let case = format!(
-                    "{duration} ticks, {target:.6} rad: {before:.6} -> {after:.6} deg/tick (limit {limit:.6})"
-                );
-                println!("{case}");
-                if (after - before).abs() > limit {
-                    failures.push(case);
-                }
-                let restored: Walker = ron::from_str(&ron::to_string(&walker).unwrap()).unwrap();
-                assert_eq!(walker.turning, restored.turning);
-                assert_eq!(walker.facing, restored.facing);
-                walker = restored;
-                for _ in 1..remainder_ticks {
+                let mut previous_speed = previous_speed.unwrap();
+                let mut boundary_jump = 0.0;
+                let mut chained_jump = 0.0_f64;
+                let mut full_quarter_difference = 0.0_f64;
+                for (tick, first_speed) in first_pair_speeds[..remainder_ticks].iter().enumerate() {
                     assert!(walker.is_turning());
                     let previous = walker.facing;
                     walker.step(&mut physics, &idle, &gaits, 0.1);
-                    assert!(direction * turn_delta(previous, walker.facing) > 0.0);
+                    let speed = direction * turn_delta(previous, walker.facing).to_degrees();
+                    assert!(speed > 0.0);
+                    if degrees == 180.0 {
+                        full_quarter_difference =
+                            full_quarter_difference.max((speed - first_speed).abs());
+                    }
+                    let jump = (speed - previous_speed).abs();
+                    chained_jump = chained_jump.max(jump);
+                    previous_speed = speed;
+                    if tick == 0 {
+                        boundary_jump = jump;
+                        let restored: Walker =
+                            ron::from_str(&ron::to_string(&walker).unwrap()).unwrap();
+                        assert_eq!(walker.turning, restored.turning);
+                        assert_eq!(walker.facing, restored.facing);
+                        walker = restored;
+                    }
                 }
                 assert!(!walker.is_turning());
                 assert_eq!(walker.facing, target);
+                let stop_jump = previous_speed;
+                walker.step(&mut physics, &idle, &gaits, 0.1);
+                assert_eq!(walker.facing, target);
+                chained_jump = chained_jump.max(stop_jump);
+                let limit = allowed_jump.unwrap_or(first_pair_jump);
+                let case = format!(
+                    "{duration} ticks, {:+} degrees: boundary {boundary_jump:.9}, first pair {first_pair_jump:.9}, chained pair {chained_jump:.9}, stop {stop_jump:.9} deg/tick (limit {limit:.9}), full-quarter difference {full_quarter_difference:.9}",
+                    direction * degrees
+                );
+                println!("{case}");
+                if boundary_jump > boundary_limit
+                    || chained_jump > limit + 1e-9
+                    || full_quarter_difference > 1e-9
+                {
+                    failures.push(case);
+                }
             }
         }
         assert!(
