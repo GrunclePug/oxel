@@ -497,12 +497,19 @@ fn saved_turn_contacts_resume_exactly() {
 
 #[test]
 fn posed_turns_keep_planted_feet_in_place() {
+    #[derive(Clone, Copy, Debug)]
+    enum Reaim {
+        Heading(f64),
+        CancelReversal,
+    }
+    use Reaim::{CancelReversal, Heading};
+
     let set = assets::asset_set();
     let skeleton = &set.skeletons[assets::skeleton::WOMAN.0 as usize];
     let rig = Rig::new(assets::skeleton::WOMAN, skeleton);
     let feet = ["ball_l", "foot_l", "ball_r", "foot_r"]
         .map(|name| skeleton.bones.iter().position(|b| b.name == name).unwrap());
-    for (duration, angle, reverse_at) in [
+    for (duration, angle, reaim) in [
         (10, 90.0_f64, None),
         (15, -180.0, None),
         (30, 180.0, None),
@@ -510,10 +517,19 @@ fn posed_turns_keep_planted_feet_in_place() {
         (60, -90.0, None),
         (60, 180.0, None),
         (60, -180.0, None),
-        (10, 90.0, Some(3)),
-        (15, 90.0, Some(10)),
-        (60, 90.0, Some(15)),
-        (60, 90.0, Some(45)),
+        (10, 90.0, Some((3, Heading(-10.0)))),
+        (15, 90.0, Some((10, Heading(-10.0)))),
+        (60, 90.0, Some((15, Heading(-10.0)))),
+        (60, 90.0, Some((45, Heading(-10.0)))),
+        (10, 90.0, Some((5, Heading(60.0)))),
+        (15, 90.0, Some((7, Heading(60.0)))),
+        (60, 90.0, Some((30, Heading(60.0)))),
+        (10, 90.0, Some((5, Heading(110.0)))),
+        (15, 90.0, Some((7, Heading(110.0)))),
+        (60, 90.0, Some((30, Heading(110.0)))),
+        (10, 90.0, Some((3, CancelReversal))),
+        (15, 90.0, Some((4, CancelReversal))),
+        (60, 90.0, Some((15, CancelReversal))),
     ] {
         for slope in [0.0_f64, 20.0] {
             let mut physics = Physics::new();
@@ -547,14 +563,29 @@ fn posed_turns_keep_planted_feet_in_place() {
             let mut resumed: Option<(Walker, Option<_>)> = None;
             for tick in 1..=start + 2 * u64::from(duration) + 60 {
                 let elapsed = tick.saturating_sub(start);
+                let request = reaim.filter(|&(at, _)| elapsed == at + 1);
+                let restarted = reaim.filter(|&(at, aim)| {
+                    elapsed > at && matches!(aim, Heading(degrees) if degrees < angle)
+                });
                 if tick == start + 1 {
                     walker.request_turn(angle.to_radians());
                 }
-                if reverse_at.is_some_and(|at| elapsed == at + 1) {
-                    // Small enough that the reversed pair, starting here, can reach it.
-                    final_heading = -10.0_f64.to_radians();
-                    finish = elapsed - 1 + u64::from(duration);
-                    walker.request_turn(final_heading);
+                if let Some((at, aim)) = request {
+                    (final_heading, finish) = match aim {
+                        Heading(degrees) if restarted.is_some() => {
+                            (degrees.to_radians(), at + u64::from(duration))
+                        }
+                        Heading(degrees) => (degrees.to_radians(), 2 * u64::from(duration)),
+                        CancelReversal => (old_facing, at + 1),
+                    };
+                    for walker in std::iter::once(&mut walker)
+                        .chain(resumed.as_mut().map(|(restored, _)| restored))
+                    {
+                        if matches!(aim, CancelReversal) {
+                            walker.request_turn(-10.0_f64.to_radians());
+                        }
+                        walker.request_turn(final_heading);
+                    }
                     assert_eq!(walker.facing, old_facing, "request teleported the heading");
                 }
                 walker.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
@@ -567,9 +598,6 @@ fn posed_turns_keep_planted_feet_in_place() {
                     1.0,
                 );
                 if let Some((restored, restored_ground)) = &mut resumed {
-                    if reverse_at.is_some_and(|at| elapsed == at + 1) {
-                        restored.request_turn(final_heading);
-                    }
                     restored.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
                     *restored_ground = restored.probe_animation_ground(
                         &mut physics,
@@ -582,24 +610,26 @@ fn posed_turns_keep_planted_feet_in_place() {
                     assert_eq!(*restored, walker);
                     assert_eq!(*restored_ground, ground);
                 }
-                if elapsed == reverse_at.unwrap_or(0) + 2 {
+                if elapsed == reaim.map_or(0, |(at, _)| at) + 2 {
                     let mut save = oxel_core::save::GameState::default();
                     save.put("walker", &walker).unwrap();
                     save.put("ground", &ground).unwrap();
                     resumed = Some((save.get("walker").unwrap(), save.get("ground").unwrap()));
                 }
-                let reversing = reverse_at.is_some_and(|at| elapsed > at);
-                if reversing {
+                if restarted
+                    .is_some_and(|(_, aim)| matches!(aim, Heading(degrees) if degrees < 0.0))
+                {
                     assert!(
                         walker.facing <= old_facing,
                         "the turn kept moving the old way"
                     );
                 }
-                if elapsed == 1 || reverse_at.is_some_and(|at| elapsed == at + 1) {
-                    let first_step = if duration == 60 && !reversing {
-                        1.01
-                    } else {
-                        0.5
+                if elapsed == 1 || request.is_some() {
+                    let first_step = match restarted {
+                        Some(_) => 0.5,
+                        None if elapsed == 1 && duration != 60 => 0.5,
+                        None if elapsed == 1 => 1.01,
+                        None => 1.5,
                     };
                     let limit = first_step * std::f64::consts::FRAC_PI_2 / f64::from(duration);
                     assert!((walker.facing - old_facing).abs() < limit, "heading popped");
@@ -628,7 +658,7 @@ fn posed_turns_keep_planted_feet_in_place() {
                     }
                 }
                 if let Some(turn) = walker.turning {
-                    let first = if let Some(at) = reverse_at.filter(|_| reversing) {
+                    let first = if let Some((at, _)) = restarted {
                         usize::from(at * 2 >= u64::from(duration))
                     } else {
                         usize::from(turn.angle < 0.0)
@@ -664,7 +694,7 @@ fn posed_turns_keep_planted_feet_in_place() {
                 old_points = Some(points);
             }
             println!(
-                "{duration} ticks, {angle} degrees, reversal at {reverse_at:?}, slope {slope}: planted drift {slide:.6} m, sole error {sole_error:.6} m, motion {motion:.6} m/tick"
+                "{duration} ticks, {angle} degrees, re-aim {reaim:?}, slope {slope}: planted drift {slide:.6} m, sole error {sole_error:.6} m, motion {motion:.6} m/tick"
             );
             assert!(slide <= 0.05, "posed foot slid {slide} m");
             assert!(sole_error <= 0.03, "posed sole error {sole_error} m");
