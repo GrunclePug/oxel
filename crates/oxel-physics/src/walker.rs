@@ -1,6 +1,8 @@
 //! A walking player (SPEC 5.13): movement relative to the camera, the body's
 //! heading in each mode, and the camera rig placed against the physics world.
 
+use std::num::NonZeroU32;
+
 use oxel_core::glam::{self, DVec3};
 use oxel_core::{CameraMode, CameraState, PlayerRig, TICK_DT, libm, turn_toward};
 use serde::{Deserialize, Serialize};
@@ -118,13 +120,90 @@ pub struct TurnState {
     pub angle: f64,
     /// Gameplay heading requested by the game, independent of camera orbit.
     pub target: f64,
-    /// Elapsed ticks of a 60-tick step pair.
+    /// Elapsed ticks of the current step pair.
     pub tick: u32,
+    /// Duration of each pair in this turn, captured when the turn is requested.
+    #[serde(
+        default = "default_turn_ticks",
+        skip_serializing_if = "is_default_turn_ticks"
+    )]
+    pub duration: NonZeroU32,
     /// Initial left and right marker positions, captured at first probe.
     pub soles: Option<[[f64; 3]; 2]>,
     /// Sole clearance above support when starting from planned terrain contacts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clearance: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    swing_right_first: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchors: Option<[TurnFoot; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct TurnFoot {
+    // World positions captured together at the beginning of the pair.
+    start: [f64; 3],
+    end: [f64; 3],
+    yaw: f64,
+    lift: f64,
+}
+
+const fn default_turn_ticks() -> NonZeroU32 {
+    NonZeroU32::new(60).expect("the default turn duration is positive")
+}
+
+fn is_default_turn_ticks(ticks: &NonZeroU32) -> bool {
+    *ticks == default_turn_ticks()
+}
+
+fn turn_delta(from: f64, target: f64) -> f64 {
+    let delta = target - from;
+    libm::atan2(libm::sin(delta), libm::cos(delta))
+}
+
+fn smoothstep(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl TurnState {
+    fn new(from: f64, delta: f64, target: f64, duration: NonZeroU32) -> Self {
+        Self {
+            from,
+            angle: delta.clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
+            target,
+            tick: 0,
+            duration,
+            soles: None,
+            clearance: None,
+            swing_right_first: None,
+            anchors: None,
+        }
+    }
+
+    fn anchored(&self) -> bool {
+        self.duration != default_turn_ticks() || self.swing_right_first.is_some()
+    }
+
+    fn right_first(&self) -> bool {
+        self.swing_right_first.unwrap_or(self.angle < 0.0)
+    }
+
+    fn progress(&self) -> f64 {
+        f64::from(self.tick) / f64::from(self.duration.get())
+    }
+
+    fn foot_phase(&self, foot: usize) -> f64 {
+        let start = if foot == usize::from(self.right_first()) {
+            0.0
+        } else {
+            0.5
+        };
+        ((self.progress() - start) * 2.0).clamp(0.0, 1.0)
+    }
+
+    fn reaches_target(&self, facing: f64) -> bool {
+        turn_delta(facing, self.target).abs() <= 1e-10
+    }
 }
 
 /// A capsule character, camera rig, heading and gait.
@@ -170,7 +249,15 @@ pub struct Walker {
     pub sprint_hold: Option<u32>,
     /// Stamina ran out and hasn't yet regained [`Gaits::restart`].
     pub exhausted: bool,
-    /// An idle turn, absent from unchanged saves and dumps.
+    /// Ticks per stepping turn pair, up to a quarter turn. Changes apply to
+    /// the next turn. The default of 60 ticks is omitted from saves and dumps.
+    #[serde(
+        default = "default_turn_ticks",
+        skip_serializing_if = "is_default_turn_ticks"
+    )]
+    pub turn_ticks: NonZeroU32,
+    /// Procedural contact state, including the final sample. Use
+    /// [`Self::is_turning`] to check gameplay completion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turning: Option<TurnState>,
 }
@@ -246,28 +333,46 @@ impl Walker {
     /// Requests a stepping turn to a gameplay heading in radians.
     /// Camera look alone never requests a turn. Movement, lost support or
     /// first-person mode cancels the request on the next step.
+    /// Before the first step of a new turn, the latest request replaces the pending one.
+    /// During a pair, a shortest arc against its direction starts a new pair
+    /// at the current heading and keeps the swing foot. Other aims queue.
     pub fn request_turn(&mut self, target: f64) {
         if !target.is_finite() {
             return;
         }
+        let delta = turn_delta(self.facing, target);
         if let Some(turn) = &mut self.turning {
-            turn.target = target;
-            return;
+            if turn.tick == 0 && turn.swing_right_first.is_none() {
+                self.turning = None;
+            } else if turn.tick < turn.duration.get() {
+                if turn.target == target {
+                    return;
+                }
+                // A reversal requested earlier this tick has not swung yet.
+                if turn.tick == 0 || delta * turn.angle < 0.0 {
+                    let right_swinging = turn.right_first() == (turn.progress() < 0.5);
+                    *turn = TurnState::new(self.facing, delta, target, turn.duration);
+                    turn.swing_right_first = Some(right_swinging);
+                } else {
+                    turn.target = target;
+                }
+                return;
+            } else if !turn.reaches_target(self.facing) {
+                turn.target = target;
+                return;
+            }
         }
-        let delta = libm::atan2(
-            libm::sin(target - self.facing),
-            libm::cos(target - self.facing),
-        );
         if delta.abs() >= std::f64::consts::FRAC_PI_4 {
-            self.turning = Some(TurnState {
-                from: self.facing,
-                angle: delta.clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
-                target,
-                tick: 0,
-                soles: None,
-                clearance: None,
-            });
+            self.turning = Some(TurnState::new(self.facing, delta, target, self.turn_ticks));
         }
+    }
+
+    /// Whether a stepping turn is requested or still in progress. Clears on
+    /// the tick that reaches the requested heading or cancels the turn.
+    pub fn is_turning(&self) -> bool {
+        self.turning.is_some_and(|turn| {
+            turn.tick < turn.duration.get() || !turn.reaches_target(self.facing)
+        })
     }
     /// Probes foot support using baked clip geometry and eases pelvis lowering.
     /// Gait and support-mode changes blend over eight ticks; procedural turns
@@ -448,7 +553,14 @@ impl Walker {
             };
             let from = transition.from.unwrap_or(neutral);
             let mut to = candidate.unwrap_or(neutral);
+            let anchored = mode == GroundSupportMode::ProceduralTurn
+                && self.turning.as_ref().is_some_and(TurnState::anchored);
             for (i, foot) in to.feet.iter_mut().enumerate() {
+                // Anchored turns already start from the published world contacts.
+                // Blending horizontal correction again would drag the planted foot.
+                if anchored {
+                    continue;
+                }
                 let correction = glam::DQuat::from_rotation_y(from.facing)
                     * (DVec3::from_array(from.feet[i].sole)
                         - DVec3::from_array(transition.authored[i]))
@@ -575,7 +687,55 @@ impl Walker {
         let authored = soles;
         let mut soles = soles;
         let mut yaws = [0.0; 2];
-        if let Some(turn) = &mut self.turning {
+        let anchored = self.turning.as_ref().is_some_and(TurnState::anchored);
+        if let Some(turn) = &mut self.turning
+            && anchored
+        {
+            let from = glam::DQuat::from_rotation_y(turn.from);
+            let end_yaw = turn.from + turn.angle;
+            let to = glam::DQuat::from_rotation_y(end_yaw);
+            let origin = self.body.feet;
+            let anchors = *turn.anchors.get_or_insert_with(|| {
+                std::array::from_fn(|i| {
+                    let (start, yaw, lift) = previous.map_or_else(
+                        || (origin + from * authored[i] * scale, turn.from, 0.0),
+                        |p| {
+                            let foot = p.feet[i];
+                            let start = DVec3::from_array(p.origin)
+                                + glam::DQuat::from_rotation_y(p.facing)
+                                    * DVec3::from_array(foot.sole)
+                                    * scale;
+                            let yaw = end_yaw + turn_delta(end_yaw, p.facing + foot.yaw);
+                            let lift = foot.sole[1] - foot.height_offset - foot.authored_height;
+                            (start, yaw, lift)
+                        },
+                    );
+                    TurnFoot {
+                        start: start.to_array(),
+                        end: (origin + to * authored[i] * scale).to_array(),
+                        yaw,
+                        lift,
+                    }
+                })
+            });
+            let uneven = previous.is_some_and(|p| p.feet.iter().any(|f| f.normal[1] < 0.99999));
+            for (i, anchor) in anchors.into_iter().enumerate() {
+                let phase = turn.foot_phase(i);
+                let smooth = smoothstep(phase);
+                let swing = libm::sin(std::f64::consts::PI * phase);
+                let lift = (0.08 - anchor.lift).max(0.0) * swing;
+                let lift = if uneven {
+                    lift.min((0.01 / scale - anchor.lift).max(0.0))
+                } else {
+                    lift
+                };
+                let point =
+                    DVec3::from_array(anchor.start).lerp(DVec3::from_array(anchor.end), smooth);
+                soles[i] = (rotation.inverse() * (point - origin) / scale)
+                    .with_y(authored[i].y + anchor.lift * (1.0 - smooth) + lift);
+                yaws[i] = anchor.yaw + (end_yaw - anchor.yaw) * smooth - self.facing;
+            }
+        } else if let Some(turn) = &mut self.turning {
             if turn.soles.is_none()
                 && let Some(previous) =
                     previous.filter(|p| p.feet.iter().any(|f| f.normal[1] < 0.99999))
@@ -606,10 +766,8 @@ impl Walker {
             }
             let initial = *turn.soles.get_or_insert(soles.map(|s| s.to_array()));
             for i in 0..2 {
-                let first = if turn.angle > 0.0 { 0 } else { 1 };
-                let start = if i == first { 0.0 } else { 0.5 };
-                let phase = ((f64::from(turn.tick) / 60.0 - start) * 2.0).clamp(0.0, 1.0);
-                let smooth = phase * phase * (3.0 - 2.0 * phase);
+                let phase = turn.foot_phase(i);
+                let smooth = smoothstep(phase);
                 yaws[i] = turn.from + turn.angle * smooth - self.facing;
                 let from = glam::DQuat::from_rotation_y(turn.from) * DVec3::from_array(initial[i]);
                 let to = glam::DQuat::from_rotation_y(turn.from + turn.angle)
@@ -685,7 +843,7 @@ impl Walker {
             let old_normal = old
                 .map(|p| {
                     let normal = DVec3::from_array(p.normal);
-                    if self.turning.is_some_and(|t| t.clearance.is_some()) {
+                    if anchored || self.turning.is_some_and(|t| t.clearance.is_some()) {
                         rotation.inverse()
                             * glam::DQuat::from_rotation_y(
                                 previous.map_or(self.facing, |p| p.facing),
@@ -803,6 +961,7 @@ impl Walker {
             sprint_on: false,
             sprint_hold: None,
             exhausted: false,
+            turn_ticks: default_turn_ticks(),
             turning: None,
         }
     }
@@ -927,29 +1086,31 @@ impl Walker {
     pub(crate) fn finish(&mut self, physics: &mut Physics, wish: DVec3, turn: f64) -> CameraState {
         let yaw = self.rig.yaw();
         if self.rig.mode() == CameraMode::ThirdPerson && wish == DVec3::ZERO && self.body.grounded {
-            if let Some(completed) = self.turning.filter(|t| t.tick >= 60) {
+            if let Some(completed) = self.turning.filter(|t| t.tick >= t.duration.get()) {
                 self.turning = None;
-                let delta = libm::atan2(
-                    libm::sin(completed.target - self.facing),
-                    libm::cos(completed.target - self.facing),
-                );
+                let delta = turn_delta(self.facing, completed.target);
                 if delta.abs() > 1e-10 {
-                    self.turning = Some(TurnState {
-                        from: self.facing,
-                        angle: delta
-                            .clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
-                        target: completed.target,
-                        tick: 0,
-                        soles: None,
-                        clearance: None,
-                    });
+                    let mut next =
+                        TurnState::new(self.facing, delta, completed.target, completed.duration);
+                    if completed.swing_right_first.is_some() {
+                        next.swing_right_first = Some(delta < 0.0);
+                    }
+                    self.turning = Some(next);
                 } else {
                     self.facing = completed.target;
                 }
             }
             if let Some(step) = &mut self.turning {
                 step.tick += 1;
-                self.facing = step.from + step.angle * f64::from(step.tick) / 60.0;
+                self.facing = if step.anchored() {
+                    step.from + step.angle * smoothstep(step.progress())
+                } else {
+                    // Keep the original heading samples at the default timing.
+                    step.from + step.angle * f64::from(step.tick) / f64::from(step.duration.get())
+                };
+                if step.tick == step.duration.get() && step.reaches_target(self.facing) {
+                    self.facing = step.target;
+                }
             }
         } else {
             self.turning = None;
@@ -961,9 +1122,13 @@ impl Walker {
             }
             CameraMode::ThirdPerson => self.facing,
         };
-        self.rig.update(self.body.feet, |from, to, r| {
+        let camera = self.rig.update(self.body.feet, |from, to, r| {
             physics.sphere_cast(from, to, r)
-        })
+        });
+        if self.rig.mode() == CameraMode::FirstPerson {
+            self.turning = None;
+        }
+        camera
     }
 }
 
@@ -2931,6 +3096,119 @@ mod tests {
                 "queued {degrees}"
             );
             assert!(walker.turning.is_none());
+        }
+    }
+
+    #[test]
+    fn turn_retargets_follow_the_short_arc_from_the_current_heading() {
+        for (duration, retarget_at, degrees, finish) in [
+            (60, 45, -150.0_f64, 180),
+            (60, 45, -180.0, 120),
+            (60, 45, 180.0, 120),
+            (15, 11, -143.0, 45),
+            (60, 45, 10.0, 105),
+            (60, 45, 30.0, 105),
+        ] {
+            let mut physics = floor();
+            let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
+            let gaits = Gaits::default();
+            let idle = Stride::default();
+            walker.turn_ticks = NonZeroU32::new(duration).unwrap();
+            walker.step(
+                &mut physics,
+                &Stride {
+                    toggle: true,
+                    ..idle
+                },
+                &gaits,
+                0.1,
+            );
+            for _ in 0..30 {
+                walker.step(&mut physics, &idle, &gaits, 0.1);
+            }
+            walker.request_turn(std::f64::consts::FRAC_PI_2);
+            for _ in 0..retarget_at {
+                walker.step(&mut physics, &idle, &gaits, 0.1);
+                assert!(walker.is_turning());
+            }
+            let target = degrees.to_radians();
+            let start = walker.facing;
+            let short_arc = turn_delta(start, target);
+            let mut travelled = 0.0;
+            walker.request_turn(target);
+            walker.request_turn(target);
+            assert_eq!(walker.facing, start);
+            for tick in retarget_at + 1..=finish {
+                let previous = walker.facing;
+                walker.step(&mut physics, &idle, &gaits, 0.1);
+                let change = turn_delta(previous, walker.facing);
+                assert!(
+                    change * short_arc > 0.0,
+                    "turn to {degrees} degrees moved away from the target at tick {tick}"
+                );
+                assert!(change.abs() < 1.5 * std::f64::consts::FRAC_PI_2 / f64::from(duration));
+                travelled += change;
+                assert_eq!(walker.is_turning(), tick < finish, "target {degrees}");
+            }
+            assert_eq!(walker.facing, target);
+            assert!((travelled - short_arc).abs() < 1e-10, "target {degrees}");
+        }
+    }
+
+    #[test]
+    fn turn_requests_before_the_first_step_use_only_the_latest_heading() {
+        for degrees in [-10.0_f64, -90.0] {
+            let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
+            let mut expected = walker;
+            walker.request_turn(std::f64::consts::FRAC_PI_2);
+            assert!(walker.is_turning());
+            walker.request_turn(degrees.to_radians());
+            expected.request_turn(degrees.to_radians());
+            assert_eq!(walker.turning, expected.turning);
+            assert_eq!(walker.is_turning(), degrees == -90.0);
+        }
+    }
+
+    #[test]
+    fn old_turn_state_loads_at_default_duration() {
+        let saved = "(from:0.0,angle:1.57,target:1.57,tick:15,soles:None)";
+        let turn: TurnState = ron::from_str(saved).unwrap();
+        assert_eq!(turn.duration.get(), 60);
+        assert_eq!(ron::to_string(&turn).unwrap(), saved);
+
+        let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
+        walker.turning = Some(turn);
+        let saved = ron::to_string(&walker).unwrap();
+        assert!(!saved.contains("turn_ticks"));
+        let restored: Walker = ron::from_str(&saved).unwrap();
+        assert_eq!(restored.turn_ticks.get(), 60);
+        assert_eq!(restored, walker);
+    }
+
+    #[test]
+    fn turn_signal_clears_on_mode_or_support_change() {
+        for lose_support in [false, true] {
+            let mut physics = floor();
+            let mut walker = Walker::new(BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
+            let toggle = Stride {
+                toggle: true,
+                ..Default::default()
+            };
+            walker.step(&mut physics, &toggle, &Gaits::default(), 0.1);
+            walker.request_turn(std::f64::consts::FRAC_PI_2);
+            walker.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
+            assert!(walker.is_turning());
+            if lose_support {
+                walker.body.grounded = false;
+                walker.finish(&mut physics, DVec3::ZERO, 0.1);
+            } else {
+                walker.step(&mut physics, &toggle, &Gaits::default(), 0.1);
+                assert_eq!(walker.rig.mode(), CameraMode::ThirdPerson);
+                assert!(walker.is_turning());
+                walker.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
+                assert_eq!(walker.rig.mode(), CameraMode::FirstPerson);
+            }
+            assert!(!walker.is_turning());
         }
     }
 

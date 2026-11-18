@@ -206,7 +206,12 @@ fn grounding_turns_repeat_in_fresh_processes() {
     let b = tempfile::tempdir().unwrap();
     let ticks = [75, 105, 195, 225, 285];
     let list = "75,105,195,225,285";
-    let args = ["--shots", list, "--dumps", list];
+    let args = [
+        "--shots",
+        list,
+        "--dumps",
+        "60,75,105,119,120,195,225,239,240,285,299",
+    ];
     headless(&args, &script("turning"), a.path());
     headless(&args, &script("turning"), b.path());
     for tick in ticks {
@@ -221,6 +226,26 @@ fn grounding_turns_repeat_in_fresh_processes() {
             std::fs::read(shot(b.path(), tick)).unwrap(),
             "turn image {tick}"
         );
+    }
+    // FNV-1a of the exact dumps captured before turn timing was configurable.
+    for (tick, expected) in [
+        (60, 0x6b5375b651f1cc95),
+        (75, 0x1570f17416f303e9),
+        (105, 0xc3b908acc46bf35f),
+        (119, 0x60f03c8668fc9001),
+        (120, 0x8a7aac5dfb2e9713),
+        (195, 0x7e2d09972ca243b6),
+        (225, 0x4e0b45db66f794ec),
+        (239, 0x3bd1498206ac258b),
+        (240, 0x40a6ab635ec9381d),
+        (285, 0x45c5616e0c7d9f74),
+        (299, 0x92ce6b6700aba474),
+    ] {
+        let bytes = std::fs::read(a.path().join(format!("state-{tick:06}.ron"))).unwrap();
+        let hash = bytes.iter().fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+        assert_eq!(hash, expected, "pre-duration turn dump at tick {tick}");
     }
 }
 
