@@ -947,7 +947,8 @@ executable with fusion off, preserved as
 HEAD `f466a48`) and B (fusion on). Every replay rendered every tick under
 normal profiling. Every per-replay preflight passed the `quiet` policy, with
 1-minute load 4.4–7.3 and fresh CPU busy 0.78–2.40%. The owner's desktop
-(river, browser, Discord, t3code) ran as recorded background. No result was
+(river, browser, Discord, t3code and `ahwoo_client`, the largest at 9.2%
+CPU) ran as recorded background. No result was
 dropped or adjusted. Evidence: `target/island-profile/wp118-r3-comparison/`.
 
 ```text

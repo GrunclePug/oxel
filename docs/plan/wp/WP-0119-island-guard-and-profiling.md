@@ -28,6 +28,9 @@ The moving island's lavapipe guard is stable against normal run-to-run variance 
   - 40 ms stays SPEC 2's goal.
 - **Confirmation:** confirm master with the normal acceptance sequence in a fresh coordinator-reserved quiet window, using the same preflight and paired alternating-run rules as WP-0061 and WP-0118.
 - **Profiling first:** start by isolating water shading and scene-copy costs on the outbound sprint. Advance an optimization candidate only when measurements show a credible path to recovering about 10 ms. Don't repeat the foliage-fusion experiment.
+- **From WP-0118's review (2026-11-18):**
+  - SPEC 2 (around line 46) still says WP-0118 owns the foliage-fusion experiment and closing the 40 ms gap. Update that wording to name this WP when raising the guard.
+  - Any comparison driver here should record, per replay, which variant ran (for example the switch state) in that replay's saved files.
 - **Removing the exception:** do so only when every valid complete acceptance replay meets 40.0 ms, with the existing visual, stability and exact-dump checks passing.
 
 ## Deliverables
