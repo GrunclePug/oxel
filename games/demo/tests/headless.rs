@@ -227,7 +227,9 @@ fn grounding_turns_repeat_in_fresh_processes() {
             "turn image {tick}"
         );
     }
-    // FNV-1a of the exact dumps captured before turn timing was configurable.
+    // FNV-1a of the exact dumps captured before turn timing was configurable:
+    // the default 60-tick turn must not drift. A change that alters these dumps on
+    // purpose updates the hashes here and says why in its change.
     for (tick, expected) in [
         (60, 0x6b5375b651f1cc95),
         (75, 0x1570f17416f303e9),
@@ -245,7 +247,10 @@ fn grounding_turns_repeat_in_fresh_processes() {
         let hash = bytes.iter().fold(0xcbf29ce484222325_u64, |hash, byte| {
             (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
         });
-        assert_eq!(hash, expected, "pre-duration turn dump at tick {tick}");
+        assert_eq!(
+            hash, expected,
+            "pre-duration turn dump at tick {tick}: if this change to the default turn is intended, update the pinned hash"
+        );
     }
 }
 
