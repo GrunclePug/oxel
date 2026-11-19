@@ -229,6 +229,9 @@ fn is_default_turn_ticks(ticks: &NonZeroU32) -> bool {
 const TURN_HEADING_EPSILON: f64 = 1e-10;
 const TURN_AIM_DEADBAND: f64 = 0.1_f64.to_radians();
 const MIN_TURN_PAIR_TICKS: u32 = 4;
+// Body metres. At unit scale this allows over twice the default sprint travel
+// per tick and room for support correction.
+const MAX_TURN_ORIGIN_DRIFT: f64 = 0.25;
 
 fn turn_delta(from: f64, target: f64) -> f64 {
     let delta = target - from;
@@ -645,6 +648,11 @@ impl Walker {
             self.clear_grounding();
             return empty;
         }
+        let previous = if request.active {
+            self.anchored_turn_history(previous, request.scale)
+        } else {
+            previous
+        };
         use oxel_core::anim_state::GroundSupportMode;
         let mode = if !request.active {
             GroundSupportMode::Inactive
@@ -678,7 +686,14 @@ impl Walker {
             0
         };
         let mut candidate = if request.active {
-            self.probe_ground(physics, previous, soles, weights, request.scale, Some(legs))
+            self.probe_ground_with_history(
+                physics,
+                previous,
+                soles,
+                weights,
+                request.scale,
+                Some(legs),
+            )
         } else {
             None
         };
@@ -850,6 +865,31 @@ impl Walker {
         self.ground_authored = None;
     }
 
+    fn anchored_turn_history(
+        &mut self,
+        previous: Option<oxel_core::anim_state::GroundPose>,
+        scale: f64,
+    ) -> Option<oxel_core::anim_state::GroundPose> {
+        if !self
+            .turning
+            .is_some_and(|turn| turn.anchored() && turn.anchors.is_none())
+        {
+            return previous;
+        }
+        // A fresh gait pose may have a wide stride at the same body origin.
+        let limit = MAX_TURN_ORIGIN_DRIFT * scale;
+        let fresh = previous.filter(|pose| {
+            self.body
+                .feet
+                .distance_squared(DVec3::from_array(pose.origin))
+                <= limit * limit
+        });
+        if previous.is_some() && fresh.is_none() {
+            self.clear_grounding();
+        }
+        fresh
+    }
+
     /// Probes under left and right authored sole positions and eases terrain
     /// correction deterministically. `soles` are in body metres, `weights`
     /// are stance weights (zero in swing), and `scale` is instance scale.
@@ -869,10 +909,23 @@ impl Walker {
         scale: f64,
         reach: Option<[oxel_core::anim_state::LegReach; 2]>,
     ) -> Option<oxel_core::anim_state::GroundPose> {
-        use oxel_core::anim_state::{FootContact, GroundPose};
         if !scale.is_finite() || scale <= 0.0 {
             return None;
         }
+        let previous = self.anchored_turn_history(previous, scale);
+        self.probe_ground_with_history(physics, previous, soles, weights, scale, reach)
+    }
+
+    fn probe_ground_with_history(
+        &mut self,
+        physics: &mut Physics,
+        previous: Option<oxel_core::anim_state::GroundPose>,
+        soles: [DVec3; 2],
+        weights: [f64; 2],
+        scale: f64,
+        reach: Option<[oxel_core::anim_state::LegReach; 2]>,
+    ) -> Option<oxel_core::anim_state::GroundPose> {
+        use oxel_core::anim_state::{FootContact, GroundPose};
         let rotation = glam::DQuat::from_rotation_y(self.facing);
         let reference = self.support_reference(physics, scale);
         let authored = soles;
