@@ -1078,8 +1078,11 @@ omission removes visible water from the shoreline.
 Even eliminating the full outbound water-draw cost would recover only
 7.8 ms averaged over the route. Recovering about 10 ms from the water
 draws alone would require removing roughly 83% of their full-route cost
-while preserving their visible output. The measurements show where water
-time goes but identify no image-preserving change of that scale. No
+while preserving their visible output. These measurements locate the cost in the water
+draws but not what inside the water pass consumes it (vertex against fragment
+work, drawn patch, quadrant and apron counts, overdraw), so whether an
+image-preserving change of that scale exists is unmeasured, not ruled out.
+WP-0127 profiles inside the water pass. No
 optimization candidate advanced. The provisional 52.0 ms guard stays in
 force and 40 ms remains the goal.
 
