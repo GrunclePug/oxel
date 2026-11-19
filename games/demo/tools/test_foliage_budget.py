@@ -33,18 +33,18 @@ class EvidenceTests(unittest.TestCase):
                 validate_record(record)
 
     def test_durable_pooled_mean_cannot_hide_failed_replay(self):
-        for values in ((49, 50.001), (50.001, 49)):
+        for values in ((49, 52.001), (52.001, 49)):
             record = load_record(ROOT / "docs/performance.md")
             for index, mean in zip((1, 3), values):
                 record["runs"][index]["stages"]["cpu frame"][1] = mean
-            self.assertLess(sum(values) / 2, 50)
+            self.assertLess(sum(values) / 2, 52)
             with self.assertRaisesRegex(ValueError, "island exceeds"):
                 validate_record(record)
 
     def test_durable_island_boundary(self):
         record = load_record(ROOT / "docs/performance.md")
         for index in (1, 3):
-            record["runs"][index]["stages"]["cpu frame"][1] = 50.0
+            record["runs"][index]["stages"]["cpu frame"][1] = 52.0
         validate_record(record)
 
     def fixture(self, root):
@@ -69,7 +69,7 @@ class EvidenceTests(unittest.TestCase):
                 run = out / f"pair-{pair}-{index}-{variant}"
                 run.mkdir()
                 ticks = 720 if variant == "gallery" else 1200
-                mean = {"bare": 40, "full": 50, "gallery": 40}[variant]
+                mean = {"bare": 40, "full": 52, "gallery": 40}[variant]
                 (run / "profile.txt").write_text(f"cpu frame {ticks + 1} {mean}\n")
                 (run / f"state-{ticks:06}.ron").write_text("exact dump")
                 (run / "run.txt").write_text(f"ticks: {ticks}\nresolution: 384x216\nadapter: llvmpipe\nstabilize: on\n")
@@ -81,9 +81,9 @@ class EvidenceTests(unittest.TestCase):
 
     def test_complete_evidence_and_rejections(self):
         mutations = [
-            ("pair-1-2-full/profile.txt", "cpu frame 1200 50\n"),
-            ("pair-1-2-full/profile.txt", "cpu frame 1201 50.001\n"),
-            ("pair-1-4-full/profile.txt", "cpu frame 1201 50.001\n"),
+            ("pair-1-2-full/profile.txt", "cpu frame 1200 52\n"),
+            ("pair-1-2-full/profile.txt", "cpu frame 1201 52.001\n"),
+            ("pair-1-4-full/profile.txt", "cpu frame 1201 52.001\n"),
             ("pair-1-1-bare/profile.txt", "cpu frame 1201 34.999\n"),
             ("pair-1-2-full/state-001200.ron", "changed dump"),
             ("cli.bin", "changed binary"),
@@ -102,16 +102,16 @@ class EvidenceTests(unittest.TestCase):
                 path.write_bytes(original)
 
             (out / "pair-1-2-full/profile.txt").write_text("cpu frame 1201 49\n")
-            (out / "pair-1-4-full/profile.txt").write_text("cpu frame 1201 50.001\n")
+            (out / "pair-1-4-full/profile.txt").write_text("cpu frame 1201 52.001\n")
             with self.assertRaisesRegex(ValueError, "island exceeds"):
                 validate(out, root)
 
 
 class BudgetTests(unittest.TestCase):
     def test_limits(self):
-        check(50.0, 35, 40)
+        check(52.0, 37, 40)
         for values, message in [
-            ((50.001, 40, 30), "island exceeds"),
+            ((52.001, 40, 30), "island exceeds"),
             ((39, 23.999, 30), "foliage exceeds"),
             ((39, 30, 40.001), "gallery exceeds"),
         ]:
@@ -127,10 +127,10 @@ class BudgetTests(unittest.TestCase):
                 check(forest, bare, gallery)
 
     def test_passing_pooled_mean_cannot_hide_failed_replay(self):
-        self.assertLess((49 + 50.001) / 2, 50)
-        for means in [(49, 50.001), (50.001, 49)]:
+        self.assertLess((49 + 52.001) / 2, 52)
+        for means in [(49, 52.001), (52.001, 49)]:
             for mean in means:
-                if mean > 50:
+                if mean > 52:
                     with self.assertRaisesRegex(ValueError, "island exceeds"):
                         check(mean, 40, 38)
                 else:

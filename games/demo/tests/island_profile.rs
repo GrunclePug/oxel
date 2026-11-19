@@ -156,13 +156,13 @@ fn run<G: Game<Action = Act>>(name: &str, island: bool, bare: bool, omit: Option
     std::fs::write(
         out.join("run.txt"),
         format!(
-            "variant: {name}\nadapter: {}\nload: {load}omit: {omit:?}\n",
+            "variant: {name}\nworld_parts: {profile_world}\nadapter: {}\nload: {load}omit: {omit:?}\n",
             gpu.describe()
         ),
     )
     .unwrap();
     let mut csv = String::from(
-        "tick,x,y,z,yaw,frame_ms,tick_ms,interpolate_ms,prepare_ms,encode_ms,foliage_ms,terrain_ms,instances_ms,shadows_ms,world_ms,composite_ms,patches_selected,patches_drawn,levels,triangles,shadow_triangles,cascades,rebased,terrain_casters,coverage_ms,ground_ms,models_ms,bodies_ms,water_ms\n",
+        "tick,x,y,z,yaw,frame_ms,tick_ms,interpolate_ms,prepare_ms,encode_ms,foliage_ms,terrain_ms,instances_ms,shadows_ms,world_ms,composite_ms,patches_selected,patches_drawn,levels,triangles,shadow_triangles,cascades,rebased,terrain_casters,coverage_ms,ground_ms,models_ms,bodies_ms,water_ms,scene_copy_ms,water_pass_ms\n",
     );
     for tick in 0..=script.ticks {
         let start = now();
@@ -185,6 +185,13 @@ fn run<G: Game<Action = Act>>(name: &str, island: bool, bare: bool, omit: Option
         } else {
             [0.0; 5]
         };
+        let [scene_copy, water_pass] = if profile_world {
+            info.water_gpu
+                .expect("water breakdown requires world timestamps")
+                .map(ms)
+        } else {
+            [0.0; 2]
+        };
         let levels = info
             .terrain_levels
             .iter()
@@ -197,7 +204,7 @@ fn run<G: Game<Action = Act>>(name: &str, island: bool, bare: bool, omit: Option
             .map(usize::to_string)
             .collect::<Vec<_>>()
             .join(";");
-        writeln!(csv, "{tick},{},{},{},{},{frame_ms},{tick_ms},{},{},{},{},{},{},{},{},{},{},{},{levels},{},{},{},{},{casters},{},{},{},{},{}",
+        writeln!(csv, "{tick},{},{},{},{},{frame_ms},{tick_ms},{},{},{},{},{},{},{},{},{},{},{},{levels},{},{},{},{},{casters},{},{},{},{},{},{scene_copy},{water_pass}",
             info.camera.pos.x, info.camera.pos.y, info.camera.pos.z, info.camera.yaw,
             ms(c.interpolate), ms(c.prepare), ms(c.encode), ms(c.foliage), ms(c.terrain), ms(c.instances),
             ms(g.shadows), ms(g.world), ms(g.composite), info.terrain_patches.0, info.terrain_patches.1,

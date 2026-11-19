@@ -95,7 +95,7 @@ foliage-budget-test:
 foliage-budget-evidence:
 	python tools/check_foliage_evidence.py ../../docs/performance.md
 
-.PHONY: island-profile-build island-profile island-profile-components island-profile-compare island-profile-test
+.PHONY: island-profile-build island-profile island-profile-components island-profile-water island-profile-compare island-profile-test
 # Build separately before reserving the measurement window.
 island-profile-build:
 	$(MAKE) -C ../.. sweep
@@ -108,6 +108,9 @@ island-profile:
 
 island-profile-components:
 	$(PAIR_DRIVER) components $(PAIR_ARGS) --out ../../target/island-profile/$(PROFILE_RUN)-components
+
+island-profile-water:
+	$(PAIR_DRIVER) water $(PAIR_ARGS) --out ../../target/island-profile/$(PROFILE_RUN)-water
 
 .PHONY: island-profile-bodies
 island-profile-bodies:

@@ -9,11 +9,21 @@ import subprocess
 WINDOW_START = datetime.datetime.fromisoformat("2026-11-17T01:28:00-07:00")
 # Coordinator extended the same exclusive reservation while barrow stayed idle.
 WINDOW_END = datetime.datetime.fromisoformat("2026-11-17T08:00:00-07:00")
+WP119_POLICY = "reserved-2026-11-19"
+RESERVATIONS = {
+    "reserved-2026-11-17": (WINDOW_START, WINDOW_END),
+    WP119_POLICY: (
+        datetime.datetime.fromisoformat("2026-11-19T03:45:00-07:00"),
+        datetime.datetime.fromisoformat("2026-11-19T07:30:00-07:00"),
+    ),
+}
+POLICIES = ("quiet", *RESERVATIONS)
 
 
 def permitted(policy, load, busy, cpus, now):
-    if policy == "reserved-2026-11-17":
-        return WINDOW_START <= now < WINDOW_END and load[0] <= 8 and busy <= 10
+    if policy in RESERVATIONS:
+        start, end = RESERVATIONS[policy]
+        return start <= now < end and load[0] <= 8 and busy <= 10
     return load[0] <= cpus / 4 and busy <= 5
 
 
@@ -45,9 +55,10 @@ def preflight(out, policy):
         out.write_text("\n".join(reports))
         if passed:
             return
-        if policy != "reserved-2026-11-17":
+        if policy not in RESERVATIONS:
             raise SystemExit("host policy rejected; no render started")
-        if not WINDOW_START <= now < WINDOW_END:
+        start, end = RESERVATIONS[policy]
+        if not start <= now < end:
             raise SystemExit("reservation expired or not started; no render started")
         elapsed = time.monotonic() - started
         if load[0] <= 8 or elapsed >= 300:
@@ -56,7 +67,7 @@ def preflight(out, policy):
             raise SystemExit("load cooldown elapsed with quiet CPU; replay deferred, no contention claim")
         # Every poll, including failed ones, stays in preflight.txt. Stop at
         # expiry even when the last host sample was quiet with lagging load.
-        time.sleep(min(30, 300 - elapsed, (WINDOW_END - now).total_seconds()))
+        time.sleep(min(30, 300 - elapsed, (end - now).total_seconds()))
 
 
 def cpu():
@@ -67,7 +78,7 @@ def cpu():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
-    parser.add_argument("--policy", choices=["quiet", "reserved-2026-11-17"], default="quiet")
+    parser.add_argument("--policy", choices=POLICIES, default="quiet")
     args = parser.parse_args()
     preflight(args.out, args.policy)
 

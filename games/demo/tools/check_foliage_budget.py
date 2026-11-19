@@ -4,6 +4,8 @@ import re
 import sys
 from pathlib import Path
 
+ISLAND_LIMIT_MS = 52.0
+
 def mean_frame(path, frames):
     report = Path(path).read_text(encoding="utf-8")
     match = re.search(r"^cpu frame\s+(\d+)\s+(\S+)", report, re.MULTILINE)
@@ -17,10 +19,10 @@ def mean_frame(path, frames):
 
 def check(forest, bare, gallery):
     overhead = forest - bare
-    print(f"island: {forest:.3f} ms (limit 50.0 ms, SPEC 2 moving-island exception); bare: {bare:.3f} ms; foliage: {overhead:.3f} ms (limit 15 ms)")
+    print(f"island: {forest:.3f} ms (limit {ISLAND_LIMIT_MS:.1f} ms, SPEC 2 moving-island exception); bare: {bare:.3f} ms; foliage: {overhead:.3f} ms (limit 15 ms)")
     print(f"gallery: {gallery:.3f} ms (limit 40 ms)")
-    if forest > 50.0:
-        raise ValueError("island exceeds the 50.0 ms frame budget")
+    if forest > ISLAND_LIMIT_MS:
+        raise ValueError(f"island exceeds the {ISLAND_LIMIT_MS:.1f} ms frame budget")
     if overhead > 15:
         raise ValueError("foliage exceeds the 15 ms island overhead budget")
     if gallery > 40:

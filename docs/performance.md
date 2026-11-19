@@ -198,7 +198,7 @@ sets `LP_NUM_THREADS=2`.
 `make -C games/demo foliage-tour` profiles the same 1,200-tick island
 replay with and without foliage, serially on lavapipe at 384x216. Its guard
 allows 15 ms added mean CPU frame time, holds each complete island replay
-to 50.0 ms under the SPEC 2 exception (40 ms remains the goal), and holds the
+to 52.0 ms under the SPEC 2 exception (40 ms remains the goal), and holds the
 720-tick gallery to 40 ms. It requires a coordinator-reserved window:
 `make -C games/demo foliage-tour QUIET_WINDOW=reserved PROFILE_POLICY=quiet PROFILE_RUN=<unique>`.
 `make -C games/demo foliage-report-full` measures GPU cost for
@@ -278,14 +278,13 @@ to 40 ms. Terrain's existing ridge shimmer miss remains unresolved; see
 
 ### Island frame-budget guard (WP-0061)
 
-The guard independently rejects each complete moving-island lavapipe replay
+WP-0061 introduced a guard that independently rejected each complete moving-island lavapipe replay
 mean over 50.0 ms under the narrow SPEC 2 exception, foliage
 overhead over 15 ms and gallery means over 40 ms. Its unit tests pin the
 WP-0062 measurements above (53.385 / 49.162 / 34.476 ms): the old guard
 accepted them, while the extended guard rejects the island overrun.
-The 40 ms island goal remains. WP-0118 owns foliage fusion and closing
-that gap, after which the exception is removed. Boundary tests cover
-50.0 ms passing, above 50.0 failing in either pair position despite a
+The 40 ms island goal remains. The original boundary tests covered
+50.0 ms passing, above 50.0 ms failing in either pair position despite a
 passing pooled mean, and the independent 15 ms overhead and 40 ms gallery
 limits. Both saved round-7 pairs pass individually.
 
@@ -357,7 +356,7 @@ replay, including bare and gallery; `foliage-baseline` and `foliage-gallery`
 invoke that complete paired guard. Build the CLI with `make build` and test
 executables with `island-profile-build` before reserving the window. Pass the
 same policy and a unique `PROFILE_RUN`; outputs use `<run>-acceptance`.
-Each unadjusted island mean must pass 50.0 ms under SPEC 2's narrow
+Each unadjusted island mean must pass 52.0 ms under SPEC 2's narrow
 moving-island lavapipe exception, every gallery mean 40 ms and each paired
 foliage overhead must pass 15 ms. Retain misses; no background subtraction
 is permitted. Diagnostic CSV means do not establish acceptance compliance.
@@ -972,16 +971,117 @@ from the sparse-render captures at ticks 780 and 1200. Those views depend on
 render history (every tick rendered here, six in the parity run). The full
 revert made candidate rotation validation inapplicable.
 
-The second baseline replay's 50.14 ms mean exceeded the 50.0 ms cap. The
-cause remains unresolved. The provisional 52.0 ms guard and confirmation on
-master in a quiet window are tracked in
-[WP-0119](plan/wp/WP-0119-island-guard-and-profiling.md).
+The second baseline replay failed the 50.0 ms guard in effect at the time
+with a mean of 50.14 ms. The cause remains unresolved.
 
 **Outcome.** WP-0118 reverted the switch, driver flag, parity test and its
 make target, and test-only hooks. Shading foliage once before
 terrain removes the second foliage pass's vertex and coverage work. The
 lit fragment work stays, and so does terrain's own fill under the canopy.
 The remaining gap of about 8.7 ms needs a different approach.
+
+### Provisional moving-island guard (WP-0119)
+
+SPEC 2 sets a provisional 52.0 ms cap on each complete 1,201-frame moving
+island replay on lavapipe. The four observed baseline means (48.62, 49.03,
+49.96 and 50.14 ms) span 1.52 ms, and the new cap leaves 1.86 ms above the
+slowest observation. Every replay includes the cold frame and is judged
+on its own unadjusted mean. Gallery and paired foliage overhead limits
+remain 40 ms and 15 ms. Boundary tests accept 52.0 ms and reject 52.001 ms
+in either position, including a pair whose pooled mean would pass.
+The 40 ms island goal still applies. Remove the exception only when every
+valid complete acceptance replay meets 40.0 ms with the existing visual,
+stability, golden and exact-dump checks passing.
+
+**Acceptance (2026-11-19, reserved window 03:45–07:30 UTC−07).**
+The coordinator authorized the prepared `0.128.0` checkout (`c1966248`) as
+representative of master (`36c69304`) for this tour. The intervening changes
+affect stepping turns, which neither replay script requests. The 32-CPU
+host ran bare/full/bare/full followed by four 721-frame gallery replays,
+with diagnostic world timestamps off throughout. Each mean includes the
+cold frame and uses the measured time without adjustment. The owner’s
+background processes, including river, the browser, Discord, Steam and
+Syncthing, appear in the saved preflights.
+
+| Replay | Preflight (UTC−07) | Load 1 / 5 / 15 | Fresh busy % | Frames | Mean frame ms |
+|---|---|---|---:|---:|---:|
+| Bare 1 | 03:45:32 | 0.583 / 1.694 / 2.457 | 0.41 | 1,201 | 46.512 |
+| Full 1 | 03:46:32 | 6.110 / 2.994 / 2.851 | 0.31 | 1,201 | 49.986 |
+| Bare 2 | 03:47:37 | 5.346 / 3.502 / 3.043 | 0.47 | 1,201 | 46.709 |
+| Full 2 | 03:48:37 | 3.166 / 3.270 / 2.995 | 0.28 | 1,201 | 50.073 |
+| Gallery 1 | 03:49:42 | 3.275 / 3.313 / 3.029 | 0.31 | 721 | 38.271 |
+| Gallery 2 | 03:57:12 | 0.042 / 1.258 / 2.260 | 0.31 | 721 | 38.055 |
+| Gallery 3 | 03:57:44 | 1.376 / 1.483 / 2.304 | 0.62 | 721 | 38.229 |
+| Gallery 4 | 03:58:16 | 1.128 / 1.412 / 2.248 | 0.28 | 721 | 38.259 |
+
+Both full island means pass 52.0 ms. Paired foliage overhead was 3.474
+and 3.364 ms against the 15 ms limit. All four gallery replays passed
+40 ms, and all eight final dumps matched their committed goldens byte for
+byte. Across the two full island replays, world time was 37.467 / 37.575 ms,
+shadows 7.486 / 7.447 ms and composite 2.574 / 2.568 ms. The first five
+replays used `quiet`. At 03:50:14, `quiet` rejected
+gallery 2 before rendering at load 8.500 / 4.499 / 3.428 and 0.44% fresh
+CPU busy. The coordinator attributed the one-minute load to the preceding
+replays and authorized the five-minute cooldown before each timing command
+and replay. The remaining galleries used `reserved-2026-11-19`, with a
+one-minute load limit of 8 and a fresh CPU limit of 10%. Each passed the
+first poll and used the same preserved release executable and replay inputs.
+
+The original five replays and rejected preflight are in
+`target/island-profile/wp119-confirmation-acceptance/`. Galleries 2–4 are
+in `target/island-profile/wp119-confirmation-resumed/`. The resumed
+`identity.json` records the original manifest and updated preflight hashes.
+Both directories retain profiles, final dumps, preflights, and variants.
+
+The water diagnostic uses the same preflight and serial replay driver.
+Build with `make -C games/demo island-profile-build` before the
+coordinator-reserved window, then run:
+
+```
+make -C games/demo island-profile-water QUIET_WINDOW=reserved PROFILE_POLICY=quiet PROFILE_RUN=water-your-unique-run
+```
+
+It runs full / water draws omitted / full / water draws omitted. Both
+variants time the four opaque scene copies and the water GPU pass separately
+and retain the water pass's attachment loads and stores. The difference
+between paired water-pass times estimates the cost of drawing water,
+including vertex and fragment work. Each replay writes its settings to
+`variant.json` and `run.txt`, requires an exact final dump, and retains the
+complete frame CSV and route summary under
+`target/island-profile/<run>-water/`. The `outbound-sprint` rows report
+`scene_copy_ms` and `water_pass_ms` across ticks 10–479. Extra timestamps
+can affect execution time, so these runs provide attribution only.
+
+**Water attribution (2026-11-19, same reservation).** All four 1,201-frame
+replays passed the first preflight poll and matched the exact island dump.
+The outbound means cover 470 frames. The complete-replay means include the
+cold frame. The complete frame CSVs, route summaries, process lists and
+variant, executable and preflight-tool identities are in
+`target/island-profile/wp119-attribution-water/`.
+
+| Replay | Preflight (UTC−07) | Load 1 / 5 / 15 | Fresh busy % | Sprint copies ms | Sprint water pass ms | Full-route water pass ms | Full-route frame ms |
+|---|---|---|---:|---:|---:|---:|---:|
+| Full 1 | 03:58:56 | 2.363 / 1.800 / 2.349 | 0.28 | 0.377 | 20.119 | 12.201 | 53.065 |
+| No water draws 1 | 04:00:05 | 2.469 / 2.004 / 2.385 | 0.34 | 0.372 | 0.119 | 0.117 | 41.332 |
+| Full 2 | 04:00:59 | 4.854 / 2.618 / 2.564 | 0.44 | 0.380 | 19.979 | 12.150 | 53.109 |
+| No water draws 2 | 04:02:07 | 5.215 / 3.027 / 2.701 | 0.22 | 0.373 | 0.116 | 0.116 | 41.452 |
+
+Subtracting the omitted-draw pass within each pair gives 20.000 and
+19.863 ms for the outbound water draws, and 12.084 and 12.034 ms over
+the complete replays. The four scene copies cost 0.372–0.380 ms on the
+sprint and 0.374–0.381 ms over the full route. The six full-render captures
+were byte-identical across repeats. Five match the committed PNGs byte for
+byte. At tick 1200, 22 of 82,944 pixels exceed the eight-level channel
+tolerance (0.027%, within the 0.1% golden threshold). The inspected tick-240
+omission removes visible water from the shoreline.
+
+Even eliminating the full outbound water-draw cost would recover only
+7.8 ms averaged over the route. Recovering about 10 ms from the water
+draws alone would require removing roughly 83% of their full-route cost
+while preserving their visible output. The measurements show where water
+time goes but identify no image-preserving change of that scale. No
+optimization candidate advanced. The provisional 52.0 ms guard stays in
+force and 40 ms remains the goal.
 
 The route report separates tick 0, idle 1–9, outbound sprint 10–479,
 outbound walk 480–509, turn 510–569 and return 570–1200, with mean, nearest-rank

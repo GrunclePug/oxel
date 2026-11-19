@@ -26,6 +26,8 @@ def summarize(rows):
         groups.setdefault(name, []).append(row)
     lines = ["section,frames,stage,mean_ms,p95_ms,max_ms"]
     parts = ("coverage_ms", "ground_ms", "models_ms", "bodies_ms", "water_ms")
+    if "scene_copy_ms" in rows[0]:
+        parts += ("scene_copy_ms", "water_pass_ms")
     stages = STAGES + (parts if any(float(r.get("ground_ms", 0)) > 0 for r in rows) else ())
     for name, group in groups.items():
         for stage in stages:

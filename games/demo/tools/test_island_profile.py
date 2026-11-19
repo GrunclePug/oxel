@@ -29,6 +29,14 @@ class RouteReport(unittest.TestCase):
         for stage in parts:
             self.assertIn(f"all,1201,{stage},1.000000,1.000000,1.000000", result)
 
+    def test_outbound_sprint_reports_scene_copies_and_water_pass_independently(self):
+        parts = ("coverage_ms", "ground_ms", "models_ms", "bodies_ms", "water_ms")
+        rows = [dict(tick=str(t), scene_copy_ms="0.5", water_pass_ms=str(t),
+                     **{s: "1" for s in STAGES + parts}) for t in range(1201)]
+        result = summarize(rows)
+        self.assertIn("outbound-sprint,470,scene_copy_ms,0.500000,0.500000,0.500000", result)
+        self.assertIn("outbound-sprint,470,water_pass_ms,244.500000,456.000000,479.000000", result)
+
 
 if __name__ == "__main__":
     unittest.main()

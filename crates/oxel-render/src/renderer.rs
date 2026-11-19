@@ -237,6 +237,9 @@ pub struct FrameInfo {
     /// Optional GPU coverage, terrain, models, bodies, and opaque-copy/water times.
     /// Present only with diagnostic world timing and inside-pass timestamp support.
     pub world_gpu: Option<[Duration; 5]>,
+    /// GPU times of opaque scene copies and the water render pass, in that order.
+    /// Present under the same conditions as [`Self::world_gpu`].
+    pub water_gpu: Option<[Duration; 2]>,
 }
 
 /// CPU time per stage of [`Renderer::render`] (SPEC 2).
@@ -1343,7 +1346,7 @@ impl Renderer {
                     .device
                     .features()
                     .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES))
-            .then(|| GpuTimer::new(gpu, 6))
+            .then(|| GpuTimer::new(gpu, 8))
             .flatten(),
             present_timer: config.profile.then(|| GpuTimer::new(gpu, 2)).flatten(),
             look,
@@ -2462,6 +2465,9 @@ impl Renderer {
             }
         }
         // Preserve the opaque scene before any water writes to the canvas.
+        if let Some(t) = &self.world_timer {
+            t.mark(&mut encoder, 5);
+        }
         self.water.copy(
             &mut encoder,
             &self.lit.texture,
@@ -2469,6 +2475,9 @@ impl Renderer {
             &self.dist.texture,
             self.look.normal.texture(),
         );
+        if let Some(t) = &self.world_timer {
+            t.mark(&mut encoder, 6);
+        }
         let exact = self.snapshot_water.as_ref();
         let bodies = exact.map_or(&self.water_bodies, |s| &s.water);
         let underwater = bodies.depth_at(eye) as f32;
@@ -2593,7 +2602,7 @@ impl Renderer {
             }
         }
         if let Some(t) = &self.world_timer {
-            t.mark(&mut encoder, 5);
+            t.mark(&mut encoder, 7);
         }
         if has_viewmodel {
             // Over the world, with depth cleared, so walls never clip it.
@@ -2712,11 +2721,31 @@ impl Renderer {
                 world: d[1],
                 composite: d[2],
             });
-        let world_gpu = self
+        let world_parts = self
             .world_timer
             .as_ref()
             .and_then(|t| t.read(gpu))
-            .and_then(|values| values.try_into().ok());
+            .and_then(|values| <[Duration; 7]>::try_from(values).ok());
+        let world_gpu = world_parts.map(
+            |[
+                coverage,
+                terrain,
+                models,
+                bodies,
+                opaque_tail,
+                copies,
+                water,
+            ]| {
+                [
+                    coverage,
+                    terrain,
+                    models,
+                    bodies,
+                    opaque_tail + copies + water,
+                ]
+            },
+        );
+        let water_gpu = world_parts.map(|parts| [parts[5], parts[6]]);
 
         let mut triangles: u64 = [&draws, &skin_draws, &vm_draws, &vm_skin_draws]
             .iter()
@@ -2784,6 +2813,7 @@ impl Renderer {
             },
             gpu: gpu_times,
             world_gpu,
+            water_gpu,
         }
     }
 
@@ -4305,8 +4335,13 @@ mod tests {
                 info.world_gpu.is_some(),
                 profile && profile_world && supported
             );
+            assert_eq!(info.water_gpu.is_some(), info.world_gpu.is_some());
             if let Some(parts) = info.world_gpu {
                 assert!(parts.iter().sum::<Duration>() > Duration::ZERO);
+                let [copies, water] = info.water_gpu.unwrap();
+                assert!(copies > Duration::ZERO);
+                assert!(water > Duration::ZERO);
+                assert!(parts[4] >= copies + water);
             }
             let pixels = renderer.capture(&gpu).unwrap().rgba;
             if let Some(expected) = &reference {

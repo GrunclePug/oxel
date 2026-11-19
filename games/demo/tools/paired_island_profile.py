@@ -12,7 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from quiet_profile import preflight, WINDOW_END
+from quiet_profile import POLICIES, RESERVATIONS, WP119_POLICY, preflight
 from summarize_island_profile import summarize
 from check_foliage_budget import check, mean_frame
 
@@ -23,6 +23,8 @@ COMPONENTS = ["no-fine-terrain", "no-far-terrain", "no-foliage-meshes",
 
 
 def plan(mode, island_only=False):
+    if mode == "water":
+        return [("full", "no-water")]
     if mode == "bodies":
         return [("full", "no-bodies")]
     if mode == "components":
@@ -66,18 +68,36 @@ def snapshot_inputs(out):
     return inputs
 
 
+def run_timed_replay(run, policy, command, env):
+    preflight(run / "preflight.txt", policy)
+    reservation = RESERVATIONS.get(policy)
+    timeout = None
+    if policy == WP119_POLICY:
+        timeout = (reservation[1] - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        if timeout <= 0:
+            raise SystemExit("reservation ended before replay launch")
+    with (run / "stdout.txt").open("w") as log:
+        try:
+            subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
+                           check=True, timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            raise SystemExit("reservation ended; incomplete replay retained; timing stopped") from error
+    if reservation and datetime.datetime.now(datetime.timezone.utc) >= reservation[1]:
+        raise SystemExit("reservation ended; replay retained but invalid; timing stopped")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["routes", "components", "bodies", "acceptance", "optimization"])
+    parser.add_argument("mode", choices=["routes", "components", "bodies", "water", "acceptance", "optimization"])
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--island-only", action="store_true")
     parser.add_argument("--world-parts", action="store_true")
     parser.add_argument("--cpu-samples", action="store_true")
-    parser.add_argument("--policy", required=True, choices=["quiet", "reserved-2026-11-17"])
+    parser.add_argument("--policy", required=True, choices=POLICIES)
     parser.add_argument("--reservation", required=True, choices=["reserved"])
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
-    if args.world_parts and args.mode not in ("bodies", "components", "routes"):
+    if args.world_parts and args.mode not in ("bodies", "components", "routes", "water"):
         parser.error("--world-parts is diagnostic only")
     if args.cpu_samples and args.mode != "optimization":
         parser.error("--cpu-samples is diagnostic optimization attribution only")
@@ -85,6 +105,7 @@ def main():
         parser.error("--island-only applies only to optimization, never acceptance")
     if args.mode == "optimization" and args.baseline is None:
         parser.error("optimization requires --baseline with a preserved diagnostic executable")
+    world_parts = args.world_parts or args.mode == "water"
     sampler = shutil.which("gprofng") if args.cpu_samples else None
     if args.cpu_samples and sampler is None:
         parser.error("--cpu-samples requires gprofng on PATH")
@@ -105,7 +126,7 @@ def main():
         identities[name] = {"source": str(source.relative_to(ROOT)), "sha256": digest(dest)}
     inputs = snapshot_inputs(out)
     order = [(a, b, a, b) for a, b in plan(args.mode, args.island_only)]
-    metadata = {"mode": args.mode, "world_parts": args.world_parts, "policy": args.policy, "order": order,
+    metadata = {"mode": args.mode, "world_parts": world_parts, "policy": args.policy, "order": order,
                 "run_count": 4 * len(order), "executables": identities, "inputs": inputs,
                 "head": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()}
     if sampler:
@@ -118,7 +139,7 @@ def main():
     env = os.environ.copy()
     env.pop("LP_NUM_THREADS", None)
     env.pop("OXEL_PROFILE_WORLD", None)
-    if args.world_parts:
+    if world_parts:
         env["OXEL_PROFILE_WORLD"] = "1"
     failures = []
     for pair_index, variants in enumerate(order):
@@ -149,11 +170,10 @@ def main():
                     command = [sampler, "collect", "app", "-p", "10", "-F", "off",
                                "-a", "usedldobjects", "-o", str(run / "cpu.er"), *command]
             (run / "command.json").write_text(json.dumps(command) + "\n")
-            preflight(run / "preflight.txt", args.policy)
-            with (run / "stdout.txt").open("w") as log:
-                subprocess.run(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, check=True)
-            if args.policy == "reserved-2026-11-17" and datetime.datetime.now(datetime.timezone.utc) >= WINDOW_END:
-                raise SystemExit("reservation ended; replay retained but invalid; timing stopped")
+            (run / "variant.json").write_text(json.dumps({
+                "variant": variant, "world_parts": world_parts,
+            }) + "\n")
+            run_timed_replay(run, args.policy, command, env)
             if args.mode != "acceptance":
                 with (run / "frames.csv").open() as source:
                     report = summarize(list(csv.DictReader(source)))

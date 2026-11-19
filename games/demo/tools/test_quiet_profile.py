@@ -1,11 +1,13 @@
 import datetime
+import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from quiet_profile import permitted, preflight, WINDOW_START, WINDOW_END
-from paired_island_profile import diagnostic_binary, plan, main
+from quiet_profile import RESERVATIONS, WP119_POLICY, permitted, preflight, WINDOW_START
+from paired_island_profile import diagnostic_binary, plan, main, run_timed_replay
 from guarded_rotation import main as rotation_main
 
 
@@ -22,7 +24,9 @@ class WindowPolicy(unittest.TestCase):
                     replay.assert_not_called()
                     self.assertFalse(out.exists())
 
-    def cooldown(self, samples, start=WINDOW_START):
+    def cooldown(self, policy, samples, start=None):
+        if start is None:
+            start = RESERVATIONS[policy][0]
         elapsed = [0]
         def sleep(seconds):
             elapsed[0] += seconds
@@ -37,53 +41,91 @@ class WindowPolicy(unittest.TestCase):
             out = Path(folder) / "preflight.txt"
             error = None
             try:
-                preflight(out, "reserved-2026-11-17")
+                preflight(out, policy)
             except SystemExit as result:
                 error = str(result)
             return elapsed[0], out.read_text(), error
 
     def test_load_decays_and_retains_every_poll(self):
-        elapsed, report, error = self.cooldown([(18, 4), (12, 4), (8, 10)])
-        self.assertIsNone(error)
-        self.assertEqual(elapsed, 60)
-        self.assertEqual(report.count("Background processes"), 3)
-        self.assertIn("(18, 20, 30)", report)
-        self.assertIn("(12, 20, 30)", report)
-        self.assertIn("passed: True", report)
+        for policy in RESERVATIONS:
+            with self.subTest(policy=policy):
+                elapsed, report, error = self.cooldown(policy, [(18, 4), (12, 4), (8, 10)])
+                self.assertIsNone(error)
+                self.assertEqual(elapsed, 60)
+                self.assertEqual(report.count("1 background 2"), 3)
+                self.assertIn("(18, 20, 30)", report)
+                self.assertIn("(12, 20, 30)", report)
+                self.assertIn("passed: True", report)
 
     def test_persistent_busy_load_waits_five_minutes(self):
-        elapsed, report, error = self.cooldown([(18, 30)])
-        self.assertEqual(elapsed, 300)
-        self.assertEqual(report.count("Background processes"), 11)
-        self.assertIn("CPU contention", error)
+        for policy in RESERVATIONS:
+            with self.subTest(policy=policy):
+                elapsed, report, error = self.cooldown(policy, [(18, 30)])
+                self.assertEqual(elapsed, 300)
+                self.assertEqual(report.count("Background processes"), 11)
+                self.assertIn("CPU contention", error)
 
     def test_quiet_load_lag_is_not_contention(self):
-        elapsed, report, error = self.cooldown([(18, 4)])
-        self.assertEqual(elapsed, 300)
-        self.assertEqual(report.count("passed: False"), 11)
-        self.assertIn("no contention claim", error)
+        for policy in RESERVATIONS:
+            with self.subTest(policy=policy):
+                elapsed, report, error = self.cooldown(policy, [(18, 4)])
+                self.assertEqual(elapsed, 300)
+                self.assertEqual(report.count("passed: False"), 11)
+                self.assertIn("no contention claim", error)
 
     def test_window_expires_during_cooldown(self):
-        elapsed, report, error = self.cooldown(
-            [(18, 4)], WINDOW_END - datetime.timedelta(seconds=45))
-        self.assertEqual(elapsed, 45)
-        self.assertEqual(report.count("Background processes"), 3)
-        self.assertIn("reservation expired", error)
+        for policy, (_, end) in RESERVATIONS.items():
+            with self.subTest(policy=policy):
+                elapsed, report, error = self.cooldown(
+                    policy, [(18, 4)], end - datetime.timedelta(seconds=45))
+                self.assertEqual(elapsed, 45)
+                self.assertEqual(report.count("Background processes"), 3)
+                self.assertIn("reservation expired", error)
 
     def test_busy_cpu_blocks_even_after_load_decays(self):
-        elapsed, report, error = self.cooldown([(18, 4), (8, 10.001)])
-        self.assertEqual(elapsed, 30)
-        self.assertIn("CPU contention", error)
-        self.assertNotIn("passed: True", report)
+        for policy in RESERVATIONS:
+            with self.subTest(policy=policy):
+                elapsed, report, error = self.cooldown(policy, [(18, 4), (8, 10.001)])
+                self.assertEqual(elapsed, 30)
+                self.assertIn("CPU contention", error)
+                self.assertNotIn("passed: True", report)
+
+    def test_replay_cannot_start_at_expiry(self):
+        end = RESERVATIONS[WP119_POLICY][1]
+        with tempfile.TemporaryDirectory() as folder, \
+             patch("paired_island_profile.preflight") as preflight_mock, \
+             patch("paired_island_profile.datetime.datetime") as clock, \
+             patch("paired_island_profile.subprocess.run") as replay:
+            clock.now.return_value = end
+            run = Path(folder)
+            with self.assertRaisesRegex(SystemExit, "before replay launch"):
+                run_timed_replay(run, WP119_POLICY, ["replay"], {})
+            preflight_mock.assert_called_once_with(run / "preflight.txt", WP119_POLICY)
+            replay.assert_not_called()
+
+    def test_in_progress_replay_uses_remaining_reservation_as_timeout(self):
+        end = RESERVATIONS[WP119_POLICY][1]
+        with tempfile.TemporaryDirectory() as folder, \
+             patch("paired_island_profile.preflight"), \
+             patch("paired_island_profile.datetime.datetime") as clock, \
+             patch("paired_island_profile.subprocess.run",
+                   side_effect=subprocess.TimeoutExpired(["replay"], 15)) as replay:
+            clock.now.return_value = end - datetime.timedelta(seconds=15)
+            with self.assertRaisesRegex(SystemExit, "incomplete replay retained"):
+                run_timed_replay(Path(folder), WP119_POLICY, ["replay"], {})
+            self.assertEqual(replay.call_args.kwargs["timeout"], 15)
 
     def test_reserved_boundaries(self):
-        for load, busy, expected in [(8, 10, True), (8.001, 10, False),
-                                     (8, 10.001, False)]:
-            self.assertEqual(permitted("reserved-2026-11-17", (load, 99, 99), busy,
-                                       32, WINDOW_START), expected)
-        self.assertFalse(permitted("reserved-2026-11-17", (0, 0, 0), 0, 32, WINDOW_END))
-        self.assertFalse(permitted("reserved-2026-11-17", (0, 0, 0), 0, 32,
-                                   WINDOW_START - datetime.timedelta(seconds=1)))
+        self.assertEqual(tuple(bound.isoformat() for bound in RESERVATIONS[WP119_POLICY]),
+                         ("2026-11-19T03:45:00-07:00", "2026-11-19T07:30:00-07:00"))
+        for policy, (start, end) in RESERVATIONS.items():
+            with self.subTest(policy=policy):
+                for load, busy, expected in [(8, 10, True), (8.001, 10, False),
+                                             (8, 10.001, False)]:
+                    self.assertEqual(permitted(policy, (load, 99, 99), busy, 32, start), expected)
+                self.assertFalse(permitted(policy, (0, 0, 0), 0, 32, end))
+                self.assertFalse(permitted(policy, (0, 0, 0), 0, 32,
+                                           start - datetime.timedelta(seconds=1)))
 
     def test_default_not_relaxed(self):
         self.assertTrue(permitted("quiet", (8, 9, 9), 5, 32, WINDOW_START))
@@ -117,6 +159,36 @@ class WindowPolicy(unittest.TestCase):
         self.assertEqual([diagnostic_binary(binaries, "optimization", i) for i in range(4)],
                          ["preserved-A", "candidate-B", "preserved-A", "candidate-B"])
         self.assertEqual(diagnostic_binary(binaries, "routes", 0), "candidate-B")
+
+    def test_water_pairs_record_the_variant_and_enable_world_timestamps(self):
+        def replay(command, *, env, **kwargs):
+            run = Path(env["OXEL_PROFILE_OUT"])
+            variant = env["OXEL_PROFILE_COMPONENT"]
+            self.assertEqual(env["OXEL_PROFILE_WORLD"], "1")
+            self.assertEqual(command[3], ("island_profile" if variant == "full"
+                                          else "island_profile_components"))
+            self.assertEqual(json.loads((run / "variant.json").read_text()),
+                             {"variant": variant, "world_parts": True})
+            (run / "frames.csv").write_text("tick\n0\n")
+            variants.append(variant)
+
+        variants = []
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            binary = root / "test-bin"
+            binary.write_bytes(b"preserved executable")
+            with patch("sys.argv", ["driver", "water", "--policy", "quiet",
+                                    "--reservation", "reserved", "--out", str(root / "runs")]), \
+                 patch("paired_island_profile.executable", return_value=binary), \
+                 patch("paired_island_profile.ROOT", root), \
+                 patch("paired_island_profile.snapshot_inputs", return_value={}), \
+                 patch("paired_island_profile.subprocess.check_output", side_effect=["head\n", b"diff"]), \
+                 patch("paired_island_profile.preflight") as preflight, \
+                 patch("paired_island_profile.summarize", return_value="header\nsummary\n"), \
+                 patch("paired_island_profile.subprocess.run", side_effect=replay):
+                main()
+                self.assertEqual(preflight.call_count, 4)
+        self.assertEqual(variants, ["full", "no-water", "full", "no-water"])
 
     def test_rejected_preflight_never_launches_replay(self):
         with tempfile.TemporaryDirectory() as folder:

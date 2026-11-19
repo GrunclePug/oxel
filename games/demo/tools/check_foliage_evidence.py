@@ -38,6 +38,19 @@ def validate_preflight_text(report, policy):
         raise ValueError("invalid saved host policy sample")
 
 
+def validate_replay(run, policy, variant, root):
+    validate_preflight(run / "preflight.txt", policy)
+    ticks = 720 if variant == "gallery" else 1200
+    golden = "tour" if variant == "gallery" else "island"
+    if (run / f"state-{ticks:06}.ron").read_bytes() != (root / f"games/demo/tests/golden/{golden}-{ticks}.ron").read_bytes():
+        raise ValueError(f"{run}: exact final dump mismatch")
+    metadata = (run / "run.txt").read_text()
+    if (f"ticks: {ticks}\n" not in metadata or "resolution: 384x216\n" not in metadata
+            or "adapter: llvmpipe" not in metadata or "stabilize: on\n" not in metadata):
+        raise ValueError(f"{run}: incorrect replay settings")
+    return mean_frame(run / "profile.txt", ticks + 1)
+
+
 def validate(out, root=ROOT):
     identity = json.loads((out / "identity.json").read_text())
     if (identity["mode"] != "acceptance" or identity["order"] != ORDER
@@ -57,16 +70,7 @@ def validate(out, root=ROOT):
         means = []
         for index, variant in enumerate(variants, 1):
             run = out / f"pair-{pair}-{index}-{variant}"
-            validate_preflight(run / "preflight.txt", identity["policy"])
-            ticks = 720 if variant == "gallery" else 1200
-            golden = "tour" if variant == "gallery" else "island"
-            if (run / f"state-{ticks:06}.ron").read_bytes() != (root / f"games/demo/tests/golden/{golden}-{ticks}.ron").read_bytes():
-                raise ValueError(f"{run}: exact final dump mismatch")
-            metadata = (run / "run.txt").read_text()
-            if (f"ticks: {ticks}\n" not in metadata or "resolution: 384x216\n" not in metadata
-                    or "adapter: llvmpipe" not in metadata or "stabilize: on\n" not in metadata):
-                raise ValueError(f"{run}: incorrect replay settings")
-            means.append(mean_frame(run / "profile.txt", ticks + 1))
+            means.append(validate_replay(run, identity["policy"], variant, root))
         reports.append(means)
     # Check each full replay separately, both matched overheads, and all four galleries.
     for index in (0, 2):
@@ -74,7 +78,7 @@ def validate(out, root=ROOT):
             check(reports[0][index + 1], reports[0][index], gallery)
     print("PASS: eight complete replays; saved preflights, identities and exact dumps verified.")
     print("Recorded 32-CPU host with owner background present; unadjusted means, no pooling or deductions.")
-    print("40 ms remains the island goal; WP-0118 removes the narrow SPEC 2 exception.")
+    print("40 ms remains the island goal; WP-0119 profiles the remaining gap.")
 
 
 def load_record(path):
