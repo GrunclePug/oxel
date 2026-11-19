@@ -289,6 +289,47 @@ The first command currently fails. The second passes its historical pins:
 tick, including the frozen contacts. No image, timing, full-workspace or WPO
 verification pass is claimed for this continuation.
 
+## Fast chained turns (2026-11-18)
+
+A fast continuation can enter its second pair more slowly than the eased
+curve would start. Its speed rises from the incoming sample and falls
+toward zero on the first idle tick. The ramp uses the smallest speed
+change per tick that covers the arc in the available time. After a
+re-aim, it can level off at the nominal eased quarter turn's peak speed
+where the arc fits within that limit. Equal-length eased quarters retain
+their matching speed curves. Pair durations and foot targets follow their
+existing schedules. Saves record the ramp, and pairs already in progress
+in older saves keep their curve.
+
+The physics test measures the largest change between successive heading
+speeds from the boundary through the first idle tick, in degrees per tick.
+Both turn directions gave the same results.
+
+| Ticks per quarter | Aim | First pair | WP-0124 chained pair | Initial ramp through stop | Final ramp through stop |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 130° | 4.320000 | 10.981333 | 14.488000 | 8.740000 |
+| 10 | 170° | 4.320000 | 5.048200 | 10.426207 | 3.370000 |
+| 15 | 130° | 2.080000 | 5.027135 | 6.789020 | 2.951111 |
+| 15 | 170° | 2.080000 | 3.038138 | 6.571111 | 1.713651 |
+| 60 | 130° | 0.000000 | 0.209722 | 0.209722 | 0.209722 |
+| 60 | 170° | 0.000000 | 0.112078 | 0.112078 | 0.112078 |
+
+The 40° remainder needs a looser bound at both fast rates. Given a maximum
+speed change, each sample is bounded by how fast it can rise from the
+incoming speed and still fall to zero in time. The sum of those bounds can
+cover 40° only at 8.74° per tick of change for four samples and about
+2.951111° per tick for seven. The test allows 8.741 and 2.952 respectively.
+At 10 ticks per quarter, the four speeds are 2.52, 11.26, 17.48 and 8.74°
+per tick. The 80° remainders at both rates have enough ticks to stay
+within the first pair's bound.
+
+A short remainder can also require a lower first sample. At the default
+rate a 92° turn leaves just 2° over four ticks. The tangent cap of three
+times the average speed limits the first sample to 1.15625° per tick,
+down from 1.5° per tick at the end of the first pair. The test allows
+0.35° per tick of change at this boundary and 0.57° per tick across the
+whole remainder. All tested turns reach the exact requested heading.
+
 ## Slope turn transitions (2026-11-14)
 
 R3-F1 reproduced when a procedural turn discarded planner history and

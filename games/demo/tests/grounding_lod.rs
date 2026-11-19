@@ -138,7 +138,14 @@ fn slope_turns_start_and_finish_without_correction_pops() {
         .map(|name| skeleton.bones.iter().position(|b| b.name == name).unwrap());
     for height in [1.4, 1.8, 2.1] {
         for walked in [false, true] {
-            for degrees in [-180.0_f64, -130.0, -90.0, 90.0, 130.0, 180.0] {
+            for (degrees, expected_ticks) in [
+                (-180.0_f64, 120),
+                (-130.0, 87),
+                (-90.0, 60),
+                (90.0, 60),
+                (130.0, 87),
+                (180.0, 120),
+            ] {
                 let scale = height / 1.8;
                 let mut physics = Physics::new();
                 physics.add_box(
@@ -239,7 +246,11 @@ fn slope_turns_start_and_finish_without_correction_pops() {
                         .collect();
                     if let Some(turn) = walker.turning {
                         let first = usize::from(turn.angle < 0.0);
-                        let planted = if turn.tick <= 30 { 1 - first } else { first };
+                        let planted = if turn.tick <= turn.duration.get() / 2 {
+                            1 - first
+                        } else {
+                            first
+                        };
                         anchors[1 - planted] = None;
                         let at = [
                             positions[feet[2 * planted]],
@@ -278,7 +289,7 @@ fn slope_turns_start_and_finish_without_correction_pops() {
                     }
                     previous = Some((positions, correction));
                 }
-                assert_eq!(turn_ticks, if degrees.abs() > 90.0 { 120 } else { 60 });
+                assert_eq!(turn_ticks, expected_ticks);
                 assert!((walker.facing - degrees.to_radians()).abs() < 1e-8);
                 assert!(
                     walker.ground_mode == Some(oxel_core::anim_state::GroundSupportMode::Ordinary),

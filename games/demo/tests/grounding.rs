@@ -497,83 +497,425 @@ fn saved_turn_contacts_resume_exactly() {
 
 #[test]
 fn posed_turns_keep_planted_feet_in_place() {
+    #[derive(Clone, Copy, Debug)]
+    enum Reaim {
+        Heading(f64),
+        CancelReversal,
+    }
+    use Reaim::{CancelReversal, Heading};
+
     let set = assets::asset_set();
     let skeleton = &set.skeletons[assets::skeleton::WOMAN.0 as usize];
     let rig = Rig::new(assets::skeleton::WOMAN, skeleton);
-    let balls = ["ball_l", "ball_r"]
+    let feet = ["ball_l", "foot_l", "ball_r", "foot_r"]
         .map(|name| skeleton.bones.iter().position(|b| b.name == name).unwrap());
-    for angle in [90f64, -90.0, 180.0, -180.0] {
-        let mut physics = Physics::new();
-        physics.add_box(
-            DVec3::new(0.0, -0.1, 0.0),
-            DQuat::IDENTITY,
-            DVec3::new(10.0, 0.1, 10.0),
-        );
-        let mut walker = Walker::new(oxel_demo::BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
-        walker.step(
-            &mut physics,
-            &Stride {
-                toggle: true,
-                ..Stride::default()
-            },
-            &Gaits::default(),
-            0.1,
-        );
-        let state = AnimState::new(Clip::new(assets::anim::IDLE, Tick(0)));
-        let mut ground = None;
-        let mut anchors = [None; 2];
-        let mut slide: f64 = 0.0;
-        let mut steps = 0;
-        for tick in 0..125 {
-            if tick == 0 {
-                walker.request_turn(angle.to_radians());
-            }
+    let mut turn_hash = 0xcbf29ce484222325_u64;
+    for (duration, angle, reaim, finish) in [
+        (10, 90.0_f64, None, 10),
+        (10, 130.0, None, 14),
+        (10, 170.0, None, 19),
+        (15, 130.0, None, 22),
+        (15, 170.0, None, 28),
+        (15, -180.0, None, 30),
+        (30, 180.0, None, 60),
+        (60, 90.0, None, 60),
+        (60, -90.0, None, 60),
+        (60, 180.0, None, 120),
+        (60, -180.0, None, 120),
+        (60, 60.0, None, 40),
+        (60, 130.0, None, 87),
+        (60, 130.0, Some((59, Heading(131.0))), 87),
+        (60, 130.0, Some((60, Heading(131.0))), 87),
+        (60, 130.0, Some((61, Heading(131.0))), 91),
+        (10, 90.0, Some((3, Heading(-10.0))), 7),
+        (15, 90.0, Some((10, Heading(-10.0))), 23),
+        (60, 90.0, Some((15, Heading(-10.0))), 37),
+        (60, 90.0, Some((45, Heading(-10.0))), 97),
+        (10, 130.0, Some((10, Heading(50.0))), 14),
+        (15, 130.0, Some((15, Heading(50.0))), 22),
+        (60, 130.0, Some((60, Heading(89.0))), 64),
+        (10, 90.0, Some((5, Heading(60.0))), 9),
+        (15, 90.0, Some((7, Heading(60.0))), 11),
+        (60, 90.0, Some((30, Heading(60.0))), 40),
+        (10, 90.0, Some((5, Heading(110.0))), 14),
+        (15, 90.0, Some((7, Heading(110.0))), 19),
+        (60, 90.0, Some((30, Heading(110.0))), 73),
+        (10, 90.0, Some((3, CancelReversal)), 4),
+        (15, 90.0, Some((4, CancelReversal)), 5),
+        (60, 90.0, Some((15, CancelReversal)), 16),
+    ] {
+        for slope in [0.0_f64, 20.0] {
+            let mut physics = Physics::new();
+            physics.add_box(
+                DVec3::new(0.0, -0.1, 0.0),
+                DQuat::from_rotation_x(slope.to_radians()),
+                DVec3::new(10.0, 0.1, 10.0),
+            );
+            let mut walker = Walker::new(oxel_demo::BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
+            walker.turn_ticks = duration.try_into().unwrap();
             walker.step(
                 &mut physics,
                 &Stride {
-                    look: [if tick == 0 { angle.to_radians() } else { 0.0 }, 0.0],
+                    toggle: true,
                     ..Stride::default()
                 },
                 &Gaits::default(),
                 0.1,
             );
-            ground = walker.probe_animation_ground(
-                &mut physics,
-                ground,
-                oxel_demo::sole_markers::SOLES,
-                &state,
-                Tick(tick),
-                1.0,
-            );
-            let mut pose = sample_state(&rig, &set.anims, &state, tick as f64).unwrap();
-            apply_ground(&rig, &mut pose, ground.as_ref()).unwrap();
-            let bones = compose(&rig, &pose).unwrap();
-            if let Some(turn) = walker.turning {
-                steps += 1;
-                let first = if turn.angle > 0.0 { 0 } else { 1 };
-                let planted = if turn.tick <= 30 { 1 - first } else { first };
-                anchors[1 - planted] = None;
-                let foot = skeleton
-                    .bones
-                    .iter()
-                    .position(|b| b.name == if planted == 0 { "foot_l" } else { "foot_r" })
-                    .unwrap();
-                let position = [balls[planted], foot].map(|bone| {
-                    walker.body.feet
-                        + DQuat::from_rotation_y(walker.facing) * bones[bone].w_axis.truncate()
+            let state = AnimState::new(Clip::new(assets::anim::IDLE, Tick(0)));
+            let mut ground = None;
+            let mut anchors = [None; 2];
+            let mut slide: f64 = 0.0;
+            let mut sole_error = 0.0_f64;
+            let mut motion = 0.0_f64;
+            let mut old_points: Option<Vec<DVec3>> = None;
+            let mut old_facing = walker.facing;
+            let mut final_heading = angle.to_radians();
+            let start = 30;
+            let mut resumed: Option<(Walker, Option<_>)> = None;
+            for tick in 1..=start + 2 * u64::from(duration) + 60 {
+                let elapsed = tick.saturating_sub(start);
+                let request = reaim.filter(|&(at, _)| elapsed == at + 1);
+                let restarted = reaim.filter(|&(at, aim)| {
+                    elapsed > at && matches!(aim, Heading(degrees) if degrees < angle)
                 });
-                let anchor = *anchors[planted].get_or_insert(position);
-                for (point, anchor) in position.into_iter().zip(anchor) {
-                    slide = slide.max(point.distance(anchor));
+                if tick == start + 1 {
+                    walker.request_turn(angle.to_radians());
                 }
-            } else {
-                anchors = [None; 2];
+                if let Some((_, aim)) = request {
+                    final_heading = match aim {
+                        Heading(degrees) => degrees.to_radians(),
+                        CancelReversal => old_facing,
+                    };
+                    for walker in std::iter::once(&mut walker)
+                        .chain(resumed.as_mut().map(|(restored, _)| restored))
+                    {
+                        if matches!(aim, CancelReversal) {
+                            walker.request_turn(-10.0_f64.to_radians());
+                        }
+                        walker.request_turn(final_heading);
+                    }
+                    assert_eq!(walker.facing, old_facing, "request teleported the heading");
+                }
+                walker.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
+                ground = walker.probe_animation_ground(
+                    &mut physics,
+                    ground,
+                    oxel_demo::sole_markers::SOLES,
+                    &state,
+                    Tick(tick),
+                    1.0,
+                );
+                if let Some(turn) = walker.turning {
+                    let sample = ron::to_string(&(walker.facing, turn, ground)).unwrap();
+                    for byte in sample.bytes() {
+                        turn_hash = (turn_hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                    }
+                }
+                if let Some((restored, restored_ground)) = &mut resumed {
+                    restored.step(&mut physics, &Stride::default(), &Gaits::default(), 0.1);
+                    *restored_ground = restored.probe_animation_ground(
+                        &mut physics,
+                        *restored_ground,
+                        oxel_demo::sole_markers::SOLES,
+                        &state,
+                        Tick(tick),
+                        1.0,
+                    );
+                    assert_eq!(*restored, walker);
+                    assert_eq!(*restored_ground, ground);
+                }
+                if elapsed
+                    == reaim.map_or_else(
+                        || {
+                            if angle.abs() > 90.0 {
+                                u64::from(duration)
+                            } else {
+                                0
+                            }
+                        },
+                        |(at, _)| at,
+                    ) + 2
+                {
+                    let mut save = oxel_core::save::GameState::default();
+                    save.put("walker", &walker).unwrap();
+                    save.put("ground", &ground).unwrap();
+                    resumed = Some((save.get("walker").unwrap(), save.get("ground").unwrap()));
+                }
+                if restarted
+                    .is_some_and(|(_, aim)| matches!(aim, Heading(degrees) if degrees < 0.0))
+                {
+                    assert!(
+                        walker.facing <= old_facing,
+                        "the turn kept moving the old way"
+                    );
+                }
+                if elapsed == 1 || request.is_some() {
+                    let first_step = match restarted {
+                        Some(_) => 1.5,
+                        None if elapsed == 1 && duration != 60 => 0.5,
+                        None if elapsed == 1 => 1.01,
+                        None => 1.5,
+                    };
+                    let limit = first_step * std::f64::consts::FRAC_PI_2 / f64::from(duration);
+                    assert!((walker.facing - old_facing).abs() < limit, "heading popped");
+                }
+                old_facing = walker.facing;
+                assert_eq!(walker.is_turning(), elapsed != 0 && elapsed < finish);
+                if elapsed >= finish {
+                    assert_eq!(walker.facing, final_heading);
+                }
+                let mut pose = sample_state(&rig, &set.anims, &state, tick as f64).unwrap();
+                let original = compose(&rig, &pose).unwrap();
+                apply_ground(&rig, &mut pose, ground.as_ref()).unwrap();
+                let bones = compose(&rig, &pose).unwrap();
+                let points: Vec<_> = bones
+                    .iter()
+                    .map(|bone| {
+                        walker.body.feet
+                            + DQuat::from_rotation_y(walker.facing) * bone.w_axis.truncate()
+                    })
+                    .collect();
+                if tick > start
+                    && let Some(previous) = old_points.as_ref()
+                {
+                    for (point, old) in points.iter().zip(previous) {
+                        motion = motion.max(point.distance(*old));
+                    }
+                }
+                if let Some(turn) = walker.turning {
+                    let first = if let Some((at, _)) = restarted {
+                        usize::from(at * 2 >= u64::from(duration))
+                    } else {
+                        usize::from(turn.angle < 0.0)
+                    };
+                    let planted = if turn.tick <= turn.duration.get() / 2 {
+                        1 - first
+                    } else {
+                        first
+                    };
+                    anchors[1 - planted] = None;
+                    let ball = feet[2 * planted];
+                    let position = [ball, feet[2 * planted + 1]].map(|bone| points[bone]);
+                    let anchor = *anchors[planted].get_or_insert(position);
+                    for (point, anchor) in position.into_iter().zip(anchor) {
+                        slide = slide.max(point.distance(anchor));
+                    }
+                    if slope != 0.0 {
+                        let at = points[ball];
+                        let support = physics
+                            .ray_cast(
+                                at + DVec3::Y,
+                                -DVec3::Y,
+                                2.0,
+                                oxel_physics::HitFilter::WORLD,
+                            )
+                            .unwrap();
+                        sole_error = sole_error
+                            .max((at.y - original[ball].w_axis.y - support.point.y).abs());
+                    }
+                } else {
+                    anchors = [None; 2];
+                }
+                old_points = Some(points);
+            }
+            println!(
+                "{duration} ticks, {angle} degrees, re-aim {reaim:?}, slope {slope}: planted drift {slide:.6} m, sole error {sole_error:.6} m, motion {motion:.6} m/tick"
+            );
+            assert!(slide <= 0.05, "posed foot slid {slide} m");
+            assert!(sole_error <= 0.03, "posed sole error {sole_error} m");
+            assert!(motion <= 0.15, "posed bone moved {motion} m in one tick");
+        }
+    }
+    // Recorded before the stale-pose guard. Include every turn sample, from
+    // ordinary starts through reversals and chained pairs on both surfaces.
+    assert_eq!(turn_hash, 0xf764d3a4745b8675, "turn trajectory changed");
+}
+
+#[test]
+fn anchored_turns_keep_fresh_gait_contacts() {
+    use oxel_physics::Gait;
+
+    let tracks = oxel_demo::sole_markers::SOLES;
+    let gaits = Gaits::default();
+    // First-turn samples from before the stale-pose guard.
+    for (gait, expected) in [
+        (Gait::Walk, 0xec62d10e73511e7b),
+        (Gait::Run, 0xbbe4dfc6b5e78383),
+        (Gait::Sprint, 0xb00276d922a6b605),
+    ] {
+        let mut hash = 0xcbf29ce484222325_u64;
+        let mut max_sole_jump = 0.0_f64;
+        for (duration, angle, stop) in [
+            (10, 60.0_f64, 116),
+            (10, -60.0, 116),
+            (10, 60.0, 133),
+            (10, -60.0, 133),
+            (60, 60.0, 116),
+            (60, -60.0, 133),
+        ] {
+            let mut physics = Physics::new();
+            physics.add_box(
+                DVec3::new(0.0, -0.1, 0.0),
+                DQuat::from_rotation_x(20.0_f64.to_radians()),
+                DVec3::new(20.0, 0.1, 20.0),
+            );
+            let mut walker = Walker::new(oxel_demo::BODY, DVec3::ZERO, 0.0, 0.0, 100.0);
+            walker.turn_ticks = duration.try_into().unwrap();
+            let mut state = AnimState::new(Clip::new(assets::anim::IDLE, Tick(0)));
+            let mut ground = None;
+            for tick in 1..=stop {
+                if tick == stop {
+                    assert_eq!(walker.gait, gait);
+                    walker.request_turn(walker.facing + angle.to_radians());
+                }
+                walker.step(
+                    &mut physics,
+                    &Stride {
+                        toggle: tick == 1,
+                        forward: (40..stop).contains(&tick),
+                        walk_held: gait == Gait::Walk,
+                        sprint_held: gait == Gait::Sprint,
+                        ..Stride::default()
+                    },
+                    &gaits,
+                    0.1,
+                );
+                let anim = oxel_demo::walker_anim(&walker);
+                if state.current.anim != anim {
+                    state.play(Clip::new(anim, Tick(tick)), oxel_demo::ANIM_FADE);
+                }
+                let previous = ground;
+                ground = walker.probe_animation_ground(
+                    &mut physics,
+                    previous,
+                    tracks,
+                    &state,
+                    Tick(tick),
+                    1.0,
+                );
+                if tick == stop {
+                    assert_eq!(walker.gait, Gait::Idle);
+                    let turn = walker.turning.unwrap();
+                    assert_eq!(turn.tick, 1);
+                    let previous = previous.expect("the previous gait tick published contacts");
+                    let current = ground.expect("the first turn tick published contacts");
+                    let world_soles = |pose: oxel_core::anim_state::GroundPose| {
+                        pose.feet.map(|foot| {
+                            DVec3::from_array(pose.origin)
+                                + DQuat::from_rotation_y(pose.facing) * DVec3::from_array(foot.sole)
+                        })
+                    };
+                    for (before, after) in
+                        world_soles(previous).into_iter().zip(world_soles(current))
+                    {
+                        max_sole_jump = max_sole_jump.max(before.distance(after));
+                    }
+                    for byte in ron::to_string(&(turn, current)).unwrap().bytes() {
+                        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                    }
+                }
             }
         }
-        println!("turn {angle}: {steps} stepping ticks, maximum planted drift {slide:.6} m");
-        assert!(steps >= 60);
-        assert!(slide < 0.05, "posed foot slid {slide} m");
-        assert!((walker.facing.abs() - angle.to_radians().abs()).abs() < 1e-8);
+        println!(
+            "{gait:?}: first-tick contact hash {hash:#018x}, max movement {max_sole_jump:.6} m"
+        );
+        assert_eq!(hash, expected, "first-tick contacts changed after {gait:?}");
+    }
+}
+
+#[test]
+fn anchored_turns_discard_stale_ground_poses() {
+    use oxel_core::anim_state::{sample_reach, sample_soles};
+    use oxel_core::save::GameState;
+
+    let state = AnimState::new(Clip::new(assets::anim::IDLE, Tick(0)));
+    let tracks = oxel_demo::sole_markers::SOLES;
+    for (case, scale) in [("teleport", 1.0), ("load", 0.65), ("airborne gap", 1.0)] {
+        let (mut physics, mut walker) = flat_standing();
+        let mut previous = retained_flat_contact();
+        walker.turn_ticks = 10.try_into().unwrap();
+        let gaits = Gaits::default();
+        let idle = Stride::default();
+        walker.step(
+            &mut physics,
+            &Stride {
+                toggle: true,
+                ..idle
+            },
+            &gaits,
+            0.1,
+        );
+        let mut tick = Tick(2);
+        match case {
+            "teleport" => walker.body.feet.x += 4.0,
+            "load" => {
+                // The saved body is already on the new floor. The old soles
+                // are just 20 cm higher, beyond the limit for a smaller body.
+                physics = Physics::new();
+                physics.add_box(
+                    DVec3::new(0.0, -0.30, 0.0),
+                    DQuat::IDENTITY,
+                    DVec3::new(20.0, 0.1, 20.0),
+                );
+                walker.body.feet.y -= 0.20;
+                let mut save = GameState::default();
+                save.put("walker", &walker).unwrap();
+                save.put("ground", &previous).unwrap();
+                walker = save.get("walker").unwrap();
+                previous = save.get("ground").unwrap();
+            }
+            "airborne gap" => {
+                // Support disappears and the caller skips grounding probes
+                // until the walker lands on the floor below.
+                physics = Physics::new();
+                physics.add_box(
+                    DVec3::new(0.0, -20.1, 0.0),
+                    DQuat::IDENTITY,
+                    DVec3::new(20.0, 0.1, 20.0),
+                );
+                walker.step(&mut physics, &idle, &gaits, 0.1);
+                assert!(!walker.body.grounded);
+                while !walker.body.grounded && tick.0 < 240 {
+                    walker.step(&mut physics, &idle, &gaits, 0.1);
+                    tick.0 += 1;
+                }
+                assert!(walker.body.grounded && tick.0 >= 120);
+            }
+            _ => unreachable!("unknown test case"),
+        }
+
+        walker.request_turn(std::f64::consts::FRAC_PI_2);
+        walker.step(&mut physics, &idle, &gaits, 0.1);
+        let turn = walker.turning.unwrap();
+        assert_eq!(turn.tick, 1, "{case}");
+
+        let mut direct = walker;
+        let (soles, weights) = sample_soles(tracks, &state, tick).unwrap();
+        let reach = sample_reach(tracks, &state, tick);
+        let contact = direct
+            .probe_ground(&mut physics, Some(previous), soles, weights, scale, reach)
+            .unwrap();
+        let mut neutral = walker;
+        let pose = walker
+            .probe_animation_ground(&mut physics, Some(previous), tracks, &state, tick, scale)
+            .unwrap();
+        let mut max_distance = 0.0_f64;
+        for output in [contact, pose] {
+            for (foot, sole) in output.feet.into_iter().zip(soles) {
+                let actual = DQuat::from_rotation_y(output.facing) * DVec3::from_array(foot.sole);
+                let authored = DQuat::from_rotation_y(turn.from) * sole;
+                let distance = (actual - authored).length() * scale;
+                assert!(distance <= 0.25 * scale, "{case}: sole moved {distance} m");
+                max_distance = max_distance.max(distance);
+            }
+        }
+        assert_eq!(
+            Some(pose),
+            neutral.probe_animation_ground(&mut physics, None, tracks, &state, tick, scale),
+            "{case}: stale history changed the first turn sample"
+        );
+        println!("{case}: maximum first-tick sole distance {max_distance:.6} m");
     }
 }
 
@@ -659,7 +1001,7 @@ fn walking_interrupts_a_turn_without_a_pose_jump() {
             }
             previous = Some(points);
             if walking {
-                assert!(walker.turning.is_none());
+                assert!(!walker.is_turning());
             }
         }
         println!("turn interrupted at {interrupt}: motion {motion:.6} m/tick");
