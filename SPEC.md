@@ -33,7 +33,7 @@ The target is a steady 60 fps (16.7 ms) on the development machine's RTX 4080, p
 | CPU per frame: input, ticks, extract, prepare, encode and submit | 4.0 ms | At most 4 catch-up ticks per frame, then the clock is clamped. Excludes the profiler's own wait for timestamps. |
 | GPU per frame: every pass, from shadow maps to present | 8.0 ms | At 2x canvas. No single frame after the first second over 16.7 ms. |
 
-Each visual feature records its own GPU cost at 1x and 2x in `docs/performance.md`, so the remaining headroom stays visible. These budgets are provisional until confirmed by the owner (2026-11-20).
+Each visual feature records its own GPU cost at 1x and 2x in `docs/performance.md`, so the remaining headroom stays visible. These budgets were approved as provisional by the owner on 2026-11-20 and are confirmed by measurement once the RTX 4080 is available again.
 
 Measurement target: release builds, `headless --adapter auto --profile --display 2560x1440`, at `--res 384x216` and `--res 768x432`, on the demo's moving island tour (`island.input.ron`) and on the fixed test scene of each feature being judged (for water, the river bend, lake shore, ocean horizon and underwater frames). Budgets are checked at the end of each visual work package and each milestone, and recorded with the date, driver and run in `docs/performance.md`.
 
