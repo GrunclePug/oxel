@@ -343,7 +343,7 @@ make -C games/demo ranged-goldens   # rebless the four ranged goldens
 make -C games/demo foliage-report   # forest rotation stability and frame budget, in target/foliage
 make -C games/demo foliage-report-full   # full 600/300-frame forest acceptance paths
 make -C games/demo water-goldens # regenerate the island water and fixed 1x and 2x fixtures
-make -C games/demo water-captures # capture the river, shore, horizon and underwater frames on an RTX 4080
+make -C games/demo water-captures # capture water motion and underwater views on an RTX 4080 at 1x and 2x
 make -C games/demo foliage-tour QUIET_WINDOW=reserved PROFILE_POLICY=quiet PROFILE_RUN=your-unique-run # reserved window; use an unused run name; island <=52 ms, overhead <=15 ms, gallery <=40 ms
 make -C games/demo foliage-budget-evidence  # check saved round-7 acceptance evidence without rendering (Python 3)
 make flight   # terrain flight benchmark, both patch-building modes, GPU and lavapipe (docs/performance.md)

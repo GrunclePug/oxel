@@ -74,9 +74,11 @@ water-captures water-profile:
 	$(MAKE) -C ../.. build
 	@set -e; for res in $(WATER_RES); do \
 		for frame in $(WATER_FRAMES); do \
+			shots=0; \
+			case "$$frame" in bend-bank|lake-shore|ocean-horizon) shots=0,30,60;; esac; \
 			XDG_CACHE_HOME="$(abspath $(WATER_OUT)/cache)" $(WATER_RUNNER) ../../target/release/oxel-demo headless --water-frame "$$frame" --adapter auto --res "$$res" \
-				--display 2560x1440 --script tests/scripts/water-frames.input.ron --shots 0 \
-				$(if $(filter water-profile,$@),--profile --ticks 180) --out "$(WATER_OUT)/$@/$$res/$$frame"; \
+				--display 2560x1440 --script tests/scripts/water-frames.input.ron --shots "$$shots" \
+				$(if $(filter water-profile,$@),--profile --ticks 180,--ticks 61 --dumps "$$shots") --out "$(WATER_OUT)/$@/$$res/$$frame"; \
 			grep -q 'RTX 4080' "$(WATER_OUT)/$@/$$res/$$frame/run.txt" || \
 				{ cat "$(WATER_OUT)/$@/$$res/$$frame/run.txt"; echo "RTX 4080 was not selected"; exit 1; }; \
 		done; \

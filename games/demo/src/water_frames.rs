@@ -21,6 +21,9 @@ pub const FRAMES: [&str; 6] = [
     "lake-bed",
 ];
 
+/// Ticks sampled for the three above-water motion sequences.
+pub const WAVE_TICKS: [u64; 3] = [0, 30, 60];
+
 fn world() -> &'static Arc<World> {
     static WORLD: OnceLock<Arc<World>> = OnceLock::new();
     WORLD.get_or_init(|| {
@@ -148,8 +151,10 @@ pub fn snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         let (eye, target) = cameras[lake_shot];
         frame.camera = walk::look_at(eye, target);
     } else {
-        frame.camera.pos.y += 45.0;
-        frame.camera.pitch = -3.0_f64.to_radians();
+        let ahead = frame.camera.rotation() * DVec3::NEG_Z;
+        frame.camera.pos += DVec3::new(ahead.x, 0.0, ahead.z).normalize() * 70.0;
+        frame.camera.pos.y = world.recipe.sea_level_m + 3.8;
+        frame.camera.pitch = -6.0_f64.to_radians();
     }
     Ok(frame)
 }

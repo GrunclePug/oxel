@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use oxel_core::glam::DVec2;
-use oxel_core::water::{Water, WaterBody, WaterLook, WaterScene};
+use oxel_core::water::{Water, WaterBody, WaterLook, WaterScene, WaterWaves};
 use oxel_render::{TERRAIN_MATERIALS, Terrain, TerrainField, TerrainSamples};
 use oxel_terrain::{SURFACES, Surface, WaterKind, World};
 
@@ -73,18 +73,36 @@ impl WorldField {
     pub fn new(world: Arc<World>) -> Self {
         Self {
             world,
-            sea_look: WaterLook::default(),
-            lake_look: WaterLook::default(),
-            river_look: WaterLook::default(),
+            sea_look: WaterLook {
+                waves: Some(WaterWaves::OCEAN),
+                ..WaterLook::default()
+            },
+            lake_look: WaterLook {
+                waves: Some(WaterWaves::LAKE),
+                ..WaterLook::default()
+            },
+            river_look: WaterLook {
+                waves: Some(WaterWaves::RIVER),
+                ..WaterLook::default()
+            },
         }
     }
 
-    /// Sets the generated water palette. The same looks apply at every
-    /// distance, including outside simulation residency.
+    /// Sets the generated water looks, including outside simulation residency.
+    /// An absent wave profile inherits the current profile for that kind.
     pub fn with_water_looks(mut self, sea: WaterLook, lake: WaterLook, river: WaterLook) -> Self {
-        self.sea_look = sea;
-        self.lake_look = lake;
-        self.river_look = river;
+        self.sea_look = WaterLook {
+            waves: sea.waves.or(self.sea_look.waves),
+            ..sea
+        };
+        self.lake_look = WaterLook {
+            waves: lake.waves.or(self.lake_look.waves),
+            ..lake
+        };
+        self.river_look = WaterLook {
+            waves: river.waves.or(self.river_look.waves),
+            ..river
+        };
         self
     }
 

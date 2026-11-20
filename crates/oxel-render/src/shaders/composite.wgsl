@@ -25,6 +25,10 @@ struct WaterFrame {
     depth_foam_origin: vec4<f32>,
     absorption: vec4<f32>,
     scatter: vec4<f32>,
+    wave_origin: vec2<f32>,
+    wave_tick: u32,
+    wave_subtick: f32,
+    ocean_offset: vec4<f32>,
 }
 
 // Matches `GpuComp` in look.rs.

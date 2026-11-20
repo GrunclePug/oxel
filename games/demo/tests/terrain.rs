@@ -216,7 +216,8 @@ fn exact_water_shots_match_goldens() {
 
 #[test]
 fn continuous_water_frames_match_goldens() {
-    use oxel_demo::water_frames::{FRAMES, snapshot, terrain};
+    use oxel_core::Tick;
+    use oxel_demo::water_frames::{FRAMES, WAVE_TICKS, snapshot, terrain};
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let assets = oxel_demo::assets::asset_set();
     let mut failures = Vec::new();
@@ -233,8 +234,8 @@ fn continuous_water_frames_match_goldens() {
         .expect("renderer");
         r.set_terrain(&gpu, Some(terrain())).unwrap();
         for (shot, name) in FRAMES.into_iter().enumerate() {
-            let snap = snapshot(shot).unwrap();
-            let info = r.render(&gpu, &snap, &snap, 1.0);
+            let mut snap = snapshot(shot).unwrap();
+            r.render(&gpu, &snap, &snap, 1.0);
             let image = r.capture(&gpu).unwrap();
             let path = golden_dir().join(format!("water-{name}-{width}x{height}.png"));
             if let Err(e) = check_golden(&path, &image, Tolerance::default()) {
@@ -243,16 +244,43 @@ fn continuous_water_frames_match_goldens() {
             if name == "lake-under" {
                 check_lake_underside(&image);
             }
+            if matches!(name, "bend-bank" | "lake-shore" | "ocean-horizon") {
+                let (initial, mask) = r.capture_debug(&gpu).unwrap();
+                for tick in WAVE_TICKS.into_iter().skip(1) {
+                    snap.tick = Tick(tick);
+                    r.render(&gpu, &snap, &snap, 1.0);
+                    let frame = r.capture(&gpu).unwrap();
+                    let path =
+                        golden_dir().join(format!("water-{name}-{width}x{height}-{tick:06}.png"));
+                    if let Err(e) = check_golden(&path, &frame, Tolerance::default()) {
+                        failures.push(e);
+                    }
+                    let (distance, next_mask) = r.capture_debug(&gpu).unwrap();
+                    // Ignore changed colours from the pre-existing animated
+                    // micro-normal and caustic paths. The depth must move.
+                    let moved = initial
+                        .iter()
+                        .zip(distance)
+                        .zip(mask.iter().zip(next_mask))
+                        .filter(|&((&a, b), (&m, n))| m & n & 4 != 0 && (a - b).abs() > 0.003)
+                        .count();
+                    println!("{name} {width}x{height} tick {tick}: {moved} displaced water pixels");
+                    assert!(
+                        moved > (width * height / 100) as usize,
+                        "{name}: wave geometry did not move"
+                    );
+                }
+            }
             if name == "ocean-horizon" {
+                // Give sub-horizon rays enough vertical separation to resolve
+                // the flat apron at ranges beyond the terrain's view distance.
+                snap.camera.pos.y += 45.0;
+                let p = r.render(&gpu, &snap, &snap, 1.0).projection;
                 let (dist, _) = r.capture_debug(&gpu).unwrap();
-                let (left, top) = info.projection.screen_crop();
-                let stride = info.projection.canvas.0 as usize;
-                let col = (left + width / 2) as usize;
-                let center: Vec<_> = dist
-                    .chunks_exact(stride)
-                    .skip(top as usize)
-                    .take(height as usize)
-                    .map(|row| row[col])
+                let (left, top) = p.screen_crop();
+                let stride = p.canvas.0 as usize;
+                let center: Vec<_> = (top..top + height)
+                    .map(|row| dist[row as usize * stride + (left + width / 2) as usize])
                     .collect();
                 assert!(
                     center.iter().any(|&d| d > HEADLESS_VIEW as f32),
@@ -307,6 +335,206 @@ fn check_lake_underside(image: &Image) {
         min >= 8 && max - min <= 4,
         "invalid reflection sampled the opaque view"
     );
+}
+
+#[test]
+fn frozen_wave_rotation_stays_on_the_canvas() {
+    use oxel_core::Tick;
+    use oxel_demo::water_frames::{snapshot, terrain};
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let assets = oxel_demo::assets::asset_set();
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                ..config(false)
+            },
+            &assets,
+        )
+        .unwrap();
+        renderer.set_terrain(&gpu, Some(terrain())).unwrap();
+        for (shot, name) in [(0, "river"), (2, "lake"), (3, "ocean")] {
+            let mut snap = snapshot(shot).unwrap();
+            snap.tick = Tick(37);
+            let yaw = snap.camera.yaw;
+            let mut previous: Option<CrawlFrame> = None;
+            let mut total = CrawlCount::default();
+            let mut rebases = 0;
+            for step in 0..45 {
+                snap.camera.yaw = yaw + (f64::from(step) * 0.4).to_radians();
+                let current = water_crawl_frame(&gpu, &mut renderer, &snap);
+                if let Some(prev) = &previous {
+                    let count = crawl(prev, &current);
+                    if prev.projection.anchor == current.projection.anchor {
+                        assert_eq!(count.crawl, 0, "{name} {width}: crawl inside an anchor");
+                    } else {
+                        rebases += 1;
+                    }
+                    total.add(count);
+                }
+                previous = Some(current);
+            }
+            println!(
+                "{name} {width}x{height}: {:.4}% crawl, {:.4}% shimmer over {} water pixels, {rebases} re-anchors",
+                total.crawl_pct(),
+                total.shimmer_pct(),
+                total.considered
+            );
+            assert!(total.considered > u64::from(width * height / 2) && rebases > 0);
+            // This is the medium-speed path in isolation, over the water
+            // pixels only. SPEC 8.6 combines full-scene paths.
+            assert!(total.crawl_pct() <= 5.6 && total.shimmer_pct() <= 3.9);
+            if name == "ocean" {
+                snap.camera.yaw = yaw;
+                let x = snap.camera.pos.x;
+                let tile_edge = ((x / 8.0).floor() + 0.5) * 8.0;
+                let phase_edge = (x / 32.0).round() * 32.0;
+                for (label, edge) in [("mesh centre", tile_edge), ("phase wrap", phase_edge)] {
+                    snap.camera.pos.x = edge - 0.0001;
+                    let before = water_crawl_frame(&gpu, &mut renderer, &snap);
+                    snap.camera.pos.x = edge + 0.0001;
+                    let after = water_crawl_frame(&gpu, &mut renderer, &snap);
+                    let count = crawl(&before, &after);
+                    println!(
+                        "ocean {width} crossing {label}: {:.4}% crawl, {:.4}% shimmer",
+                        count.crawl_pct(),
+                        count.shimmer_pct()
+                    );
+                    assert!(count.considered > u64::from(width * height / 4));
+                    assert!(count.crawl_pct() <= 1.0 && count.shimmer_pct() <= 0.25);
+                }
+            }
+        }
+    }
+}
+
+fn water_crawl_frame(gpu: &Gpu, renderer: &mut Renderer, snap: &oxel_core::Snapshot) -> CrawlFrame {
+    let mut frame = full_crawl_frame(gpu, renderer, snap);
+    for (d, &m) in frame.dist.iter_mut().zip(&frame.mask) {
+        if m & 4 == 0 {
+            *d = 0.0;
+        }
+    }
+    frame
+}
+
+fn full_crawl_frame(gpu: &Gpu, renderer: &mut Renderer, snap: &oxel_core::Snapshot) -> CrawlFrame {
+    let info = renderer.render(gpu, snap, snap, 1.0);
+    let (dist, mask) = renderer.capture_debug(gpu).unwrap();
+    CrawlFrame {
+        projection: info.projection,
+        color: renderer.capture_prefog(gpu).unwrap(),
+        dist,
+        mask,
+        display: None,
+    }
+}
+
+#[test]
+#[ignore = "900-frame full-scene rotation measurement at each canvas scale"]
+fn full_scene_wave_rotation() {
+    full_scene_lake_rotation(true);
+}
+
+#[test]
+#[ignore = "calm control for the full-scene wave rotation measurement"]
+fn full_scene_calm_rotation() {
+    full_scene_lake_rotation(false);
+}
+
+fn full_scene_lake_rotation(waves: bool) {
+    use oxel_core::Tick;
+    use oxel_demo::water_frames::{snapshot, terrain};
+    use oxel_render::{Terrain, TerrainField, TerrainSamples};
+
+    struct Calm(Arc<dyn TerrainField>);
+    impl TerrainField for Calm {
+        fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+            self.0.bounds()
+        }
+        fn sea_level(&self) -> Option<f64> {
+            self.0.sea_level()
+        }
+        fn sea_look(&self) -> oxel_core::water::WaterLook {
+            oxel_core::water::WaterLook {
+                waves: None,
+                ..self.0.sea_look()
+            }
+        }
+        fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+            let mut scene = self.0.water_geometry()?;
+            for look in &mut scene.looks {
+                look.waves = None;
+            }
+            Some(scene)
+        }
+        fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+            self.0.sample(origin, spacing, side)
+        }
+    }
+
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let assets = oxel_demo::assets::asset_set();
+    let mut terrain = terrain();
+    if !waves {
+        terrain = Terrain {
+            field: Arc::new(Calm(terrain.field)),
+            ..terrain
+        };
+    }
+    let label = if waves { "waves" } else { "calm" };
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                ..config(false)
+            },
+            &assets,
+        )
+        .unwrap();
+        renderer.set_terrain(&gpu, Some(terrain.clone())).unwrap();
+        let mut combined = CrawlCount::default();
+        for (path, frames, speed) in [("yaw-slow", 600, 0.05), ("yaw-medium", 300, 0.4)] {
+            let mut snap = snapshot(2).unwrap();
+            snap.tick = Tick(37);
+            let yaw = snap.camera.yaw;
+            let mut previous: Option<CrawlFrame> = None;
+            let mut total = CrawlCount::default();
+            let mut water = 0;
+            for step in 0..frames {
+                snap.camera.yaw = yaw + (f64::from(step) * speed).to_radians();
+                let current = full_crawl_frame(&gpu, &mut renderer, &snap);
+                if step == 0 {
+                    water = current.mask.iter().filter(|&&m| m & 4 != 0).count();
+                    assert!(water > 0 && current.mask.iter().any(|&m| m & 5 == 1));
+                }
+                if let Some(prev) = &previous {
+                    let count = crawl(prev, &current);
+                    if prev.projection.anchor == current.projection.anchor {
+                        assert_eq!(count.crawl, 0, "{path} {width}: crawl inside an anchor");
+                    }
+                    total.add(count);
+                }
+                previous = Some(current);
+            }
+            println!(
+                "lake shore {label} {width}x{height} {path}: {:.4}% crawl, {:.4}% shimmer over {} pixels ({water} water pixels in first canvas)",
+                total.crawl_pct(),
+                total.shimmer_pct(),
+                total.considered,
+            );
+            combined.add(total);
+        }
+        println!(
+            "lake shore {label} {width}x{height} combined: {:.4}% crawl, {:.4}% shimmer (SPEC 8.6: 1.6% / 0.25%)",
+            combined.crawl_pct(),
+            combined.shimmer_pct(),
+        );
+    }
 }
 
 #[test]

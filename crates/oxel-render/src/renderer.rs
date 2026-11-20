@@ -1190,7 +1190,12 @@ impl Renderer {
                 attributes: &world_attributes,
             },
         );
-        let terrain_source = [world_source.as_str(), include_str!("shaders/terrain.wgsl")].concat();
+        let terrain_source = [
+            world_source.as_str(),
+            include_str!("shaders/waves.wgsl"),
+            include_str!("shaders/terrain.wgsl"),
+        ]
+        .concat();
         let terrain_pipeline = self::world_pipeline(
             device,
             &world_layout,
@@ -2270,7 +2275,7 @@ impl Renderer {
                 }
                 cast_origins.push(list);
             }
-            if t.apron.is_some() || t.inland_water.is_some() {
+            if t.apron.is_some() || t.water_scene.is_some() {
                 apron_instance = Some(next(&self.staging));
                 let (rel_from_model, params) = TerrainState::apron_instance(eye, consts);
                 self.staging.push(GpuInstance {
@@ -2481,6 +2486,9 @@ impl Renderer {
             t.mark(&mut encoder, 6);
         }
         let water_start = now();
+        if let Some(t) = &mut self.terrain {
+            t.prepare_inland_water(&gpu.device, eye);
+        }
         let exact = self.snapshot_water.as_ref();
         let bodies = exact.map_or(&self.water_bodies, |s| &s.water);
         let terrain_water = self.terrain.as_ref().and_then(|t| t.water_scene.as_ref());
@@ -2527,6 +2535,7 @@ impl Renderer {
             bodies,
             exact.map_or(&[], |s| &s.looks),
             eye,
+            crate::water::mesh_center(eye),
             terrain_water.map(|s| &s.water),
         );
         let body_buffer = (!body_mesh.is_empty()).then(|| {

@@ -435,6 +435,8 @@ struct WaterVertexIn {
     @location(5) absorption: vec3<f32>,
     @location(6) foam: vec2<f32>,
     @location(7) course_normal: vec3<f32>,
+    @location(8) wave_kind_flow: vec2<u32>,
+    @location(9) wave_amplitude: f32,
 }
 
 struct WaterOut {
@@ -447,6 +449,8 @@ struct WaterOut {
     @location(5) @interpolate(flat) absorption: vec3<f32>,
     @location(6) @interpolate(flat) foam: vec2<f32>,
     @location(7) course_normal: vec3<f32>,
+    @location(8) @interpolate(flat) wave_kind_flow: vec2<u32>,
+    @location(9) @interpolate(flat) wave_amplitude: f32,
 }
 
 struct WaterFrame {
@@ -454,6 +458,10 @@ struct WaterFrame {
     depth_foam_origin: vec4<f32>,
     absorption: vec4<f32>,
     scatter: vec4<f32>,
+    wave_origin: vec2<f32>,
+    wave_tick: u32,
+    wave_subtick: f32,
+    ocean_offset: vec4<f32>,
 }
 @group(1) @binding(0) var<uniform> water_frame: WaterFrame;
 @group(1) @binding(1) var opaque_lit: texture_2d<f32>;
@@ -484,19 +492,75 @@ fn foam_pattern(uv: vec2<f32>, origin: vec2<i32>) -> f32 {
     return mix(a, b, t.y);
 }
 
+fn ocean_height(amplitude: f32, uv: vec2<f32>, rel: vec2<f32>, kind: u32, spacing: f32) -> f32 {
+    return water_wave(kind, amplitude, uv, rel, water_frame.wave_tick, water_frame.wave_subtick, 0u, spacing).x;
+}
+
+fn ocean_grid_height(amplitude: f32, uv: vec2<f32>, rel: vec2<f32>, kind: u32, spacing: f32) -> f32 {
+    let cell = floor(uv / spacing) * spacing;
+    let f = (uv - cell) / spacing;
+    let a = cell - uv;
+    if all(a == vec2<f32>(0.0)) {
+        return ocean_height(amplitude, uv, rel, kind, spacing);
+    }
+    let b = a + select(vec2<f32>(0.0, spacing), vec2<f32>(spacing, 0.0), f.x >= f.y);
+    let c = a + spacing;
+    let h_a = ocean_height(amplitude, uv + a, rel + a, kind, spacing);
+    let h_b = ocean_height(amplitude, uv + b, rel + b, kind, spacing);
+    let h_c = ocean_height(amplitude, uv + c, rel + c, kind, spacing);
+    return h_a * (1.0 - max(f.x, f.y)) + h_b * abs(f.x - f.y) + h_c * min(f.x, f.y);
+}
+
+fn ocean_displacement(amplitude: f32, uv: vec2<f32>, rel: vec2<f32>, kind: u32) -> f32 {
+    let ring = max(abs(rel.x), abs(rel.y));
+    if ring >= 116.0 { return 0.0; }
+    // Each fine ring lies on its parent triangles before the earliest place
+    // a snapped tile can switch to that parent. Parent grids share the
+    // world origin so a tile change leaves the tessellated surface in place.
+    var spacing = 0.5;
+    var fade = vec2<f32>(8.0, 12.0);
+    if ring >= 12.0 {
+        spacing = 1.0;
+        fade = vec2<f32>(22.0, 28.0);
+    }
+    if ring >= 28.0 {
+        spacing = 2.0;
+        fade = vec2<f32>(48.0, 60.0);
+    }
+    if ring >= 60.0 {
+        return ocean_grid_height(amplitude, uv, rel, kind, 4.0);
+    }
+    let h = ocean_grid_height(amplitude, uv, rel, kind, spacing);
+    if ring <= fade.x { return h; }
+    let parent = ocean_grid_height(amplitude, uv, rel, kind, spacing * 2.0);
+    return mix(h, parent, smoothstep(fade.x, fade.y, ring));
+}
+
 @vertex
 fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
     let t = instances[index].rel_from_model[3].xyz;
     var out: WaterOut;
     out.rel_pos = select(v.pos + t, v.pos, v.depth == -1.0 || v.depth == -2.0);
-    out.clip = frame.clip_from_rel * vec4<f32>(out.rel_pos, 1.0);
-    out.river = u32(v.depth <= -2.0);
+    if v.depth == -4.0 {
+        out.rel_pos = v.pos + vec3<f32>(water_frame.ocean_offset.x, t.y, water_frame.ocean_offset.z);
+    }
+    out.river = u32(v.depth == -2.0 || v.depth == -3.0);
     out.uv = select(out.rel_pos.xz + water_frame.eye_time.xz, v.course_uv, out.river != 0u);
+    let uv = select(out.rel_pos.xz + water_frame.wave_origin, v.course_uv, out.river != 0u);
+    if v.depth == -4.0 {
+        out.rel_pos.y += ocean_displacement(v.wave_amplitude, uv, out.rel_pos.xz, v.wave_kind_flow.x);
+    } else {
+        out.rel_pos.y += water_wave(v.wave_kind_flow.x, v.wave_amplitude, uv, out.rel_pos.xz,
+            water_frame.wave_tick, water_frame.wave_subtick, v.wave_kind_flow.y, 0.0).x;
+    }
+    out.clip = frame.clip_from_rel * vec4<f32>(out.rel_pos, 1.0);
     out.flow = v.flow;
     out.scatter = v.scatter;
     out.absorption = v.absorption;
     out.foam = v.foam;
     out.course_normal = v.course_normal;
+    out.wave_kind_flow = v.wave_kind_flow;
+    out.wave_amplitude = v.wave_amplitude;
     return out;
 }
 
@@ -508,8 +572,9 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     var up = normalize(cross(dpdx(in.rel_pos), dpdy(in.rel_pos)));
     if up.y < 0.0 { up = -up; }
     if in.river != 0u { up = normalize(in.course_normal); }
+    if in.wave_amplitude > 0.0 && in.river == 0u { up = vec3<f32>(0.0, 1.0, 0.0); }
     let footprint = view_footprint(in.rel_pos, up, vec3<f32>(1.0,0.0,0.0), vec3<f32>(0.0,0.0,1.0), frame.sun_params.y);
-    let level = max(floor(log2(max(footprint * 16.0, 1.0)) + MIP_BIAS + 0.5), 0.0);
+    let level = clamp(floor(log2(max(footprint * 16.0, 1.0)) + MIP_BIAS + 0.5), 0.0, 9.0);
     let rho = 16.0 / exp2(level);
     let uv = (floor(in.uv * rho) + 0.5) / rho;
     let delta = uv - in.uv;
@@ -523,11 +588,33 @@ fn fs_water(in: WaterOut) -> FragmentOut {
         snap_offset = (px * (delta.x * uy.y - delta.y * uy.x) + py * (delta.y * ux.x - delta.x * ux.y)) / det;
         snap_offset *= min(1.0, 1.5 / (rho * max(length(snap_offset), 1e-5)));
     }
-    let p = in.rel_pos + snap_offset;
+    // At grazing incidence a single coarse water texel can cover a large
+    // patch of swell. Fine ripples have already faded at this footprint.
+    // Keep the broad wave and view direction continuous across those cells.
+    let detail = 1.0 - smoothstep(0.1, 0.5, footprint);
+    let snap_weight = select(1.0, detail, in.wave_kind_flow.x == 1u);
+    let p = in.rel_pos + snap_offset * snap_weight;
     let time = water_frame.eye_time.w;
     let advected = uv - in.flow * time;
-    let detail = 1.0 - smoothstep(0.1, 0.5, footprint);
     let ripple = water_pattern(advected + vec2<f32>(time * 0.03, -time * 0.02));
+    if in.wave_amplitude > 0.0 {
+        let surface_uv = select(p.xz + water_frame.wave_origin, uv, in.river != 0u);
+        let distance = length(p);
+        let slant = max(abs(dot(up, p)) / max(distance, 1e-5), 0.035);
+        let wave_footprint = max(snap_weight / rho, distance / (frame.sun_params.y * slant));
+        let wave = water_wave(in.wave_kind_flow.x, in.wave_amplitude, surface_uv, p.xz,
+            water_frame.wave_tick, water_frame.wave_subtick, in.wave_kind_flow.y, wave_footprint);
+        var slope = wave.yz;
+        if in.river != 0u {
+            let xz_det = px.x * py.z - px.z * py.x;
+            if abs(xz_det) > 1e-8 {
+                let h = vec2<f32>(dot(slope, ux), dot(slope, uy));
+                slope = vec2<f32>(py.z * h.x - px.z * h.y, px.x * h.y - py.x * h.x) / xz_det;
+            }
+        }
+        slope += wave.w * p.xz / max(length(p.xz), 0.001);
+        up = normalize(up - vec3<f32>(slope.x, 0.0, slope.y) * up.y);
+    }
     var n = normalize(up + detail * vec3<f32>(0.025 * ripple, 0.0, 0.025 * water_pattern(advected.yx)));
     let under = water_frame.depth_foam_origin.x > 0.0;
     if under { n = -n; }

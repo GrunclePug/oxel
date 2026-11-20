@@ -2158,3 +2158,36 @@ libraries from the local package cache were supplied via `WATER_RUNNER`.
 ```sh
 make -C games/demo water-profile WATER_FRAMES='lake-shore lake-under lake-bed'
 ```
+
+## Displaced water (WP-0130)
+
+Measured 2026-11-20 on the Ryzen 9 5950X and RTX 4080, with NVIDIA
+620.70.06 and 2560×1440 offscreen presentation. The fixed cameras ran
+for 180 ticks each and the island tour for 1,200. Times are in milliseconds.
+CPU frame times exclude timestamp readback. Water GPU time covers the draw
+pass after the opaque scene copies.
+
+| Camera or route | Canvas | p95 CPU frame | p95 GPU frame | p95 CPU water | p95 GPU water | Max GPU after 1 s |
+|---|---:|---:|---:|---:|---:|---:|
+| River bank | 384×216 | 0.880 | 0.237 | 0.012 | 0.043 | 0.232 |
+| Lake shore | 384×216 | 0.762 | 0.190 | 0.009 | 0.027 | 0.204 |
+| Ocean horizon | 384×216 | 0.874 | 0.200 | 0.009 | 0.030 | 0.209 |
+| Moving island | 384×216 | 3.549 | 0.254 | 0.012 | 0.025 | 0.276 |
+| River bank | 768×432 | 0.767 | 0.340 | 0.010 | 0.047 | 0.338 |
+| Lake shore | 768×432 | 0.785 | 0.447 | 0.013 | 0.038 | 0.444 |
+| Ocean horizon | 768×432 | 0.902 | 0.391 | 0.010 | 0.052 | 0.377 |
+| Moving island | 768×432 | 2.439 | 0.437 | 0.010 | 0.050 | 0.468 |
+
+All eight runs met SPEC 2's provisional 4.0 ms CPU and 8.0 ms GPU p95
+budgets and 16.7 ms GPU maximum after the first second. Including warm-up,
+the largest CPU frame was 68.183 ms at the 1x river bank. The first frame
+includes synchronous terrain preparation. The river-bank water preparation
+peaked at 4.184 ms at 1x while building the local ribbon mesh.
+
+```sh
+make -C games/demo water-profile WATER_FRAMES='bend-bank lake-shore ocean-horizon'
+```
+
+Raw reports are in `target/water/water-profile/<resolution>/<frame>/profile.txt`.
+The matching 620.70.06 userspace libraries came from the local package cache
+and were passed through `WATER_RUNNER`, as in WP-0129.

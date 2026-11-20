@@ -175,8 +175,13 @@ impl River {
 
     /// Surface height and horizontal current at an xz position in the ribbon.
     pub fn over(&self, p: DVec2) -> Option<(f64, DVec3)> {
+        self.surface_at(p)
+            .map(|(height, current, _)| (height, current))
+    }
+
+    pub(super) fn surface_at(&self, p: DVec2) -> Option<(f64, DVec3, DVec2)> {
         const EDGE: f64 = 1e-10;
-        let mut best: Option<(f64, DVec3)> = None;
+        let mut best: Option<(f64, DVec3, DVec2)> = None;
         if !self.course.min.cmple(p + EDGE).all() || !self.course.max.cmpge(p - EDGE).all() {
             return None;
         }
@@ -200,11 +205,12 @@ impl River {
                 let height = a.position.y
                     + u * (b.position.y - a.position.y)
                     + v * (c.position.y - a.position.y);
-                if best.is_none_or(|(h, _)| height > h) {
+                if best.is_none_or(|(h, _, _)| height > h) {
                     let dir =
                         (a.tangent + u * (b.tangent - a.tangent) + v * (c.tangent - a.tangent))
                             .normalize_or_zero();
-                    best = Some((height, DVec3::new(dir.x, 0.0, dir.y) * self.speed));
+                    let uv = a.uv + u * (b.uv - a.uv) + v * (c.uv - a.uv);
+                    best = Some((height, DVec3::new(dir.x, 0.0, dir.y) * self.speed, uv));
                 }
             }
         }

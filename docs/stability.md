@@ -504,3 +504,52 @@ paired foliage overhead below 15 ms, and all exact dumps match. No result
 is claimed for the four-vCPU CI runner. The 40 ms island goal remains;
 WP-0118 owns foliage fusion, closing that gap and removing the exception.
 See `performance.md` for the complete-tour evidence and non-rendering guard.
+## Displaced water (WP-0130)
+
+The lavapipe water probe freezes the wave clock at tick 37 and rotates
+each demo camera for 45 frames at 0.4 degrees per frame. It counts only
+water pixels visible in both frames. Each path crosses four anchors and
+has zero crawl between re-anchors. The per-path regression bounds are
+5.6% crawl and 3.9% shimmer, with about 12% headroom over the highest
+observations. The existing combined full-scene SPEC 8.6 probes retain
+their own limits.
+
+| Water view | 384×216 crawl / shimmer | 768×432 crawl / shimmer |
+|---|---:|---:|
+| River bank | 5.0351% / 3.4702% | 4.6955% / 2.9453% |
+| Lake shore | 3.5520% / 2.4660% | 3.6970% / 2.3577% |
+| Ocean horizon | 4.4514% / 2.8107% | 4.0024% / 2.2841% |
+
+Two 0.2 mm ocean strafes cross a snapped mesh centre and a 32 m shading
+phase wrap. The bound is 1.0% crawl / 0.25% shimmer per crossing.
+
+| Boundary | 384×216 crawl / shimmer | 768×432 crawl / shimmer |
+|---|---:|---:|
+| Mesh centre | 0.2848% / 0.2095% | 0.3743% / 0.1910% |
+| Shading phase | 0.3601% / 0.2380% | 0.4953% / 0.2221% |
+
+```sh
+cargo test -p oxel-demo --test terrain frozen_wave_rotation_stays_on_the_canvas -- --nocapture
+```
+
+The full lake-shore scene was also measured on lavapipe at tick 37
+using all static pixels, including land. It ran the 600-frame slow
+yaw at 0.05 degrees per frame and the 300-frame medium yaw at 0.4.
+The calm control uses the same scene with wave profiles disabled.
+Both variants have zero crawl within an anchor at both scales.
+
+| Canvas | Surface | Slow crawl / shimmer | Medium crawl / shimmer | Combined crawl / shimmer |
+|---|---|---:|---:|---:|
+| 384×216 | Waves | 0.3433% / 0.1448% | 2.7122% / 0.9104% | 1.1649% / 0.4103% |
+| 384×216 | Calm | 0.3103% / 0.1066% | 2.6188% / 0.8054% | 1.1109% / 0.3490% |
+| 768×432 | Waves | 0.3445% / 0.1353% | 2.6868% / 0.7742% | 1.1588% / 0.3574% |
+| 768×432 | Calm | 0.3209% / 0.1079% | 2.6165% / 0.6954% | 1.1189% / 0.3121% |
+
+The pixel-weighted combined crawl meets SPEC 8.6's outdoor 1.6% bound.
+Combined shimmer exceeds the 0.25% bound in both variants at both
+scales. Active waves add 0.0613 percentage points at 1x and 0.0453 at 2x
+over the calm control.
+
+```sh
+cargo test --release -p oxel-demo --test terrain full_scene_ -- --ignored --nocapture
+```

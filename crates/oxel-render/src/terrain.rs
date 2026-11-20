@@ -26,7 +26,7 @@ use std::thread::JoinHandle;
 
 use bytemuck::{Pod, Zeroable};
 use oxel_asset::MaterialId;
-use oxel_core::glam::{DVec3, Mat4, Vec4};
+use oxel_core::glam::{DVec2, DVec3, Mat4, Vec4};
 use oxel_core::water::{WaterLook, WaterScene};
 
 #[cfg(test)]
@@ -57,12 +57,6 @@ const MORPH_START: f64 = RANGE / 2.0 + 0.71;
 pub(crate) const PATCH_VERTICES: usize = SIDE * SIDE + 16 * (QUADS / 2 + 1);
 /// Indices per quadrant: its quads, then its skirts wound both ways.
 pub(crate) const QUADRANT_INDICES: u32 = (QUADS / 2 * QUADS / 2 * 6 + 4 * QUADS / 2 * 12) as u32;
-/// How far the sea apron reaches from the world's centre, in metres: far
-/// enough that from a high ridge its edge lies within a pixel of the
-/// horizon (900 m up, 1000 km out is 0.05 degrees below it).
-const APRON: f64 = 1_000_000.0;
-/// Depth under the apron's sea, for its colour.
-const APRON_DEPTH: f32 = 200.0;
 /// The instance flag the world pass reads as static (SPEC 7.1: bit 0).
 const FLAG_STATIC: u32 = 1;
 
@@ -366,11 +360,13 @@ pub(crate) struct WaterVertex {
     pub absorption: [f32; 3],
     pub foam: [f32; 2],
     pub course_normal: [f32; 3],
+    pub wave_kind_flow: [u32; 2],
+    pub wave_amplitude: f32,
 }
 
 /// `WaterVertex`'s attributes.
-pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2,
-        3 => Float32x2, 4 => Float32x3, 5 => Float32x3, 6 => Float32x2, 7 => Float32x3];
+pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2,
+        3 => Float32x2, 4 => Float32x3, 5 => Float32x3, 6 => Float32x2, 7 => Float32x3, 8 => Uint32x2, 9 => Float32];
 
 /// A patch's meshes, built on the CPU.
 pub(crate) struct PatchMesh {
@@ -565,6 +561,8 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
                     flow: [0.0; 2],
                     course_uv: [0.0; 2],
                     course_normal: [0.0, 1.0, 0.0],
+                    wave_kind_flow: [0; 2],
+                    wave_amplitude: 0.0,
                     scatter: oxel_core::water::WaterLook::default().scatter,
                     absorption: oxel_core::water::WaterLook::default().absorption,
                     foam: [
@@ -645,24 +643,6 @@ pub(crate) fn split_ranges(mask: u8, starts: &[u32; 5]) -> Vec<std::ops::Range<u
 
 /// A single sea surface from the coast to the horizon. The terrain depth
 /// buffer cuts the shore out of this plane even where a patch changes LOD.
-fn apron(level: f64, look: WaterLook) -> (Vec<WaterVertex>, Vec<u32>) {
-    let v = |x: f64, z: f64| WaterVertex {
-        pos: [x as f32, level as f32, z as f32],
-        depth: APRON_DEPTH,
-        flow: [0.0; 2],
-        course_uv: [0.0; 2],
-        course_normal: [0.0, 1.0, 0.0],
-        scatter: look.scatter,
-        absorption: look.absorption,
-        foam: [look.foam_depth, look.foam_strength],
-    };
-    let (a, b) = (-APRON, APRON);
-    (
-        vec![v(a, a), v(b, a), v(b, b), v(a, b)],
-        vec![0, 2, 1, 0, 3, 2],
-    )
-}
-
 /// A patch on the GPU.
 pub(crate) struct GpuPatch {
     pub vertices: wgpu::Buffer,
@@ -854,6 +834,7 @@ pub(crate) struct TerrainState {
     pub apron: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     pub water_scene: Option<WaterScene>,
     pub inland_water: Option<(wgpu::Buffer, u32)>,
+    inland_center: Option<DVec2>,
     frame: u64,
     workers: TerrainWorkers,
     in_flight: BTreeSet<NodeKey>,
@@ -1025,7 +1006,7 @@ impl TerrainState {
             wgpu::BufferUsages::INDEX,
         );
         let apron = terrain.field.sea_level().map(|level| {
-            let (v, i) = apron(level, terrain.field.sea_look());
+            let (v, i) = crate::water::ocean_grid(level, terrain.field.sea_look());
             (
                 crate::renderer::buffer_init(
                     device,
@@ -1043,25 +1024,6 @@ impl TerrainState {
             )
         });
         let water_scene = terrain.field.water_geometry();
-        let inland_water = water_scene.as_ref().and_then(|scene| {
-            let mut vertices = Vec::new();
-            crate::water::append_mesh(&mut vertices, &scene.water, &scene.looks, DVec3::ZERO, None);
-            for v in &mut vertices {
-                // World-origin positions use the shared terrain instance.
-                v.depth = if v.depth == -2.0 { -3.0 } else { 0.0 };
-            }
-            (!vertices.is_empty()).then(|| {
-                (
-                    crate::renderer::buffer_init(
-                        device,
-                        "inland water",
-                        bytemuck::cast_slice(&vertices),
-                        wgpu::BufferUsages::VERTEX,
-                    ),
-                    u32::try_from(vertices.len()).expect("terrain water fits u32"),
-                )
-            })
-        });
         let workers = TerrainWorkers::new(Arc::clone(&terrain.field));
         let mut state = Self {
             shadow_vertices: device.create_buffer(&wgpu::BufferDescriptor {
@@ -1087,7 +1049,8 @@ impl TerrainState {
             patch_indices: patch_indices(),
             apron,
             water_scene,
-            inland_water,
+            inland_water: None,
+            inland_center: None,
             frame: 0,
             workers,
             in_flight: BTreeSet::new(),
@@ -1465,6 +1428,42 @@ impl TerrainState {
             ],
             [0; 4],
         )
+    }
+
+    /// Prepare generated river and lake tessellation for the current world tile.
+    pub fn prepare_inland_water(&mut self, device: &wgpu::Device, eye: DVec3) {
+        let Some(scene) = &self.water_scene else {
+            return;
+        };
+        let center = crate::water::mesh_center(eye);
+        if self.inland_center == Some(center) {
+            return;
+        }
+        self.inland_center = Some(center);
+        let mut vertices = Vec::new();
+        crate::water::append_mesh(
+            &mut vertices,
+            &scene.water,
+            &scene.looks,
+            DVec3::ZERO,
+            center,
+            None,
+        );
+        for v in &mut vertices {
+            // World-origin positions use the shared terrain instance.
+            v.depth = if v.depth == -2.0 { -3.0 } else { 0.0 };
+        }
+        self.inland_water = (!vertices.is_empty()).then(|| {
+            (
+                crate::renderer::buffer_init(
+                    device,
+                    "inland water",
+                    bytemuck::cast_slice(&vertices),
+                    wgpu::BufferUsages::VERTEX,
+                ),
+                u32::try_from(vertices.len()).expect("terrain water fits u32"),
+            )
+        });
     }
 
     /// The apron's instance about `eye`.
@@ -1869,7 +1868,7 @@ mod tests {
                 (p(1) - p(0)).cross(p(2) - p(0)).y > 0.0
             })
         };
-        let (v, i) = apron(0.0, WaterLook::default());
+        let (v, i) = crate::water::ocean_grid(0.0, WaterLook::default());
         assert_eq!((v.len(), i.len()), (4, 6));
         assert!(up(&v, &i), "the ocean plane faces up");
         let m = build_patch(
@@ -1896,6 +1895,8 @@ mod tests {
             offset_of!(WaterVertex, absorption),
             offset_of!(WaterVertex, foam),
             offset_of!(WaterVertex, course_normal),
+            offset_of!(WaterVertex, wave_kind_flow),
+            offset_of!(WaterVertex, wave_amplitude),
         ];
         assert_eq!(
             WATER_ATTRIBUTES.map(|a| a.offset),

@@ -16,10 +16,13 @@ and any bodies registered directly with the renderer. Games rebuild the
 snapshot from their loaded simulation and resident chunks.
 
 `WaterScene` holds the simulation `Water` plus `looks`, a table indexed by
-body order. Missing entries use `WaterLook::default()`: linear scattering
+body order. Missing entries use `WaterLook::default()`, with linear scattering
 colour [0.004, 0.018, 0.028], absorption per metre [0.48, 0.095, 0.045],
 foam contact depth 0.3 m and strength 0.8. Override those fields to give
-each body its own optics. These values never affect simulation queries.
+each body its own optics. Set `WaterLook::waves` to a `WaterWaves` profile and
+amplitude in metres to enable displacement on an authored body. An explicit
+zero amplitude gives calm geometry. The optics and wave settings affect
+rendering only.
 
 Place an authored river with `River::new(points, speed)`, where the
 `RiverPoint`s give the surface elevation and half-width in downstream order.
@@ -35,18 +38,40 @@ independently of resident simulation chunks or the terrain's LOD. A lake's
 domain extends under its banks. Opaque, interpolated terrain clips the
 visible shoreline. The simulation keeps resident pool rectangles, and
 solid terrain prevents swimmers from reaching the parts under the banks.
-A single sea plane starts at the coast and extends to 1000 km. The coast
+A single sea surface starts at the coast and extends to 1000 km. The coast
 and horizon share geometry, shading and the same world-space texel lattice.
 
 Use `WorldField::with_water_looks(sea, lake, river)` to set the generated
-palette at every distance. A custom terrain wrapper should forward
+palette and profiles by kind at every distance. A supplied look with an
+absent wave profile inherits the field's profile. A custom terrain wrapper can
+set individual generated draw bodies' looks and should forward
 `TerrainField::water_geometry` and `sea_look` from the wrapped field.
 Custom fields can provide flat water through their sampled fallback.
 `Renderer::set_water` also accepts authored rivers and rectangular or
 simple concave polygon pools.
 
-Waves change normals only. Their coordinates advect by current times simulation
-seconds (`Frame::sample_tick / 60`). Foam covers contact depths
+The ocean sums three directional components, roughly 25, 15 and 10 m long,
+with crests sharper than troughs. Default amplitude scale is 0.56 m. Lakes
+use oblique 4–6 m wind chop at 0.065 m. Rivers use 3–6 m ripples at 0.085 m,
+travelling downstream at the course speed. Heights and slopes fade over
+28–112 m, 12–42 m and 14–48 m respectively, measured horizontally from the
+eye. Smaller normal ripples fade as their footprint grows. The ocean uses
+stitched, morphing grid rings with a flat horizon. Each grid filters the
+fundamental and crest harmonic separately before sampling, including the
+parent grid in a morph. Ocean shading blends out its position snap as fine
+ripples fade so broad swell stays continuous across coarse cells. The lake
+rectangles share tessellation along their borders and the river mesh
+subdivides the original ribbon triangles without moving their xz coverage.
+
+`WaterWaves::displacement` evaluates the height field in metres at a
+fractional 60 Hz tick. `WaterBody::visual_height` resolves an authored body's
+base height and course coordinates before applying the wave function.
+The lavapipe parity test allows 0.020 mm between the f64 and f32 functions.
+Rasterized heights interpolate that function over mesh triangles. On the
+ocean they also include the filter and transition to coarser samples. The wave clock
+uses wrapping per-tick phase steps and a fractional remainder.
+
+Foam covers contact depths
 below 0.3 m and is shaded as a white diffuse layer (albedo 0.75) under sky
 irradiance and the shadowed direct sun. Its texel-snapped texture stays at
 55–100% of the contact band strength at close range, with smoothly blended
@@ -57,7 +82,10 @@ into transmission rather than an additional fullscreen pass. The underwater
 composite also adds shallow caustic contrast to opaque surfaces.
 
 Camera depth comes from the shared ribbon, the authored pools, or the terrain
-water and ground surfaces. Underwater, air fog is replaced
+water and ground surfaces at their base heights. Swimmers and cameras may
+therefore be on different sides of the base and visual surfaces within a crest
+or trough. The waterline split will need the displaced wave surface.
+Underwater, air fog is replaced
 by wavelength-dependent extinction and fog starting at zero, with 95% visibility
 distance closing from 30 to 15 m. Ambient and direct light attenuate with depth.
 The surface is two-sided; below it, directions outside the 48.6 degree critical
@@ -66,10 +94,10 @@ approximation reads preserved opaque colour for reflected directions inside
 the canvas with an opaque hit. The remaining directions use body scattering.
 
 Procedural effects use world-aligned texel centres with whole distance-based
-levels and footprint filtering. The four-metre wave and caustic period divides
-terrain patch origins. The foam hash wraps every 32,768 m. Eye phase is reduced
-in f64 before conversion, preserving detail far from the origin. No temporal
-history or simulation feedback is involved.
+levels and footprint filtering. Across rivers the lattice is in the two
+course coordinates. The four-metre micro-ripple and caustic period divides
+terrain patch origins. Displacement wavelengths repeat over 128 m and the
+foam hash wraps every 32,768 m. Eye phase is reduced in f64 before conversion.
 
 The renderer test fixtures cover a lake with a shallow shelf, a sloped river,
 an ocean coast and a submerged view. Their lavapipe goldens are in
@@ -81,7 +109,8 @@ cargo test -p oxel-render --test water -- --nocapture
 
 The demo fixes six cameras at a wide bend from the bank and above, a lake
 shore, the ocean horizon, a lake surface from below and a view across the
-lakebed. The 384×216 and 768×432 lavapipe goldens are in
+lakebed. The river bank, lake shore and ocean horizon show motion at ticks
+0, 30 and 60. The 384×216 and 768×432 lavapipe goldens are in
 `games/demo/tests/golden/water-*.png`. The capture target uses the RTX 4080
 and saves both the internal canvas and the 2560×1440 display image under
 `target/water/water-captures/<resolution>/<frame>/`.

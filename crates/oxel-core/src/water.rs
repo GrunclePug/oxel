@@ -9,7 +9,10 @@
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
-/// Optical properties of one water body, in linear RGB.
+mod waves;
+pub use waves::{WaterWaveKind, WaterWaves};
+
+/// Optical and wave settings of one water body. Colours are linear RGB.
 /// These values affect rendering only.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WaterLook {
@@ -21,6 +24,10 @@ pub struct WaterLook {
     pub foam_depth: f32,
     /// Fraction of the lit foam colour mixed over the surface.
     pub foam_strength: f32,
+    /// Visual waves. A missing value uses the field default for generated
+    /// water and the original flat geometry for authored water.
+    #[serde(default)]
+    pub waves: Option<WaterWaves>,
 }
 
 impl Default for WaterLook {
@@ -30,6 +37,7 @@ impl Default for WaterLook {
             absorption: [0.48, 0.095, 0.045],
             foam_depth: 0.3,
             foam_strength: 0.8,
+            waves: None,
         }
     }
 }
@@ -41,7 +49,7 @@ impl Default for WaterLook {
 pub struct WaterScene {
     /// The same bodies used for simulation queries.
     pub water: Water,
-    /// Per-body optical properties; missing entries use the default.
+    /// Per-body rendering settings. Missing entries use the default.
     #[serde(default)]
     pub looks: Vec<WaterLook>,
 }
@@ -118,6 +126,24 @@ pub enum WaterBody {
 }
 
 impl WaterBody {
+    /// Visual surface height at `p`, in metres, at a fractional 60 Hz tick.
+    /// `eye` is the xz point used for the rendering distance fade.
+    pub fn visual_height(&self, p: DVec2, eye: DVec2, tick: f64, waves: WaterWaves) -> Option<f64> {
+        let (height, uv, flow) = match self {
+            Self::Pool(pool) => {
+                if !pool.area.contains(p) {
+                    return None;
+                }
+                (pool.surface, p, 0.0)
+            }
+            Self::River(river) => {
+                let (height, _, uv) = river.surface_at(p)?;
+                (height, uv, river.speed)
+            }
+        };
+        Some(height + waves.displacement(uv, tick, (p - eye).length(), flow))
+    }
+
     /// The surface height and current over the (x, z) point `p`, if this
     /// body covers it.
     pub fn over(&self, p: DVec2) -> Option<(f64, DVec3)> {

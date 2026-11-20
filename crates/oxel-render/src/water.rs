@@ -2,9 +2,12 @@
 
 use bytemuck::{Pod, Zeroable};
 use oxel_core::glam::{DVec2, DVec3};
-use oxel_core::water::{Area, Water, WaterBody};
+use oxel_core::water::{Area, Water, WaterBody, WaterLook, WaterWaves};
 
 use crate::{Gpu, terrain::WaterVertex};
+
+mod mesh;
+pub(crate) use mesh::{mesh_center, ocean_grid};
 
 // Matches WaterFrame in terrain.wgsl and composite.wgsl. Positions are relative to the eye;
 // the eye restores world-aligned wave coordinates, time is simulation time.
@@ -15,6 +18,10 @@ pub(crate) struct WaterFrame {
     depth_foam_origin: [f32; 4],
     absorption: [f32; 4],
     scatter: [f32; 4],
+    wave_origin: [f32; 2],
+    wave_tick: u32,
+    wave_subtick: f32,
+    ocean_offset: [f32; 4],
 }
 
 // Match Water::at: highest surface wins, and the first body wins ties.
@@ -183,6 +190,8 @@ impl WaterPass {
 }
 
 fn frame(eye: DVec3, tick: f64, depth: f32, look: oxel_core::water::WaterLook) -> WaterFrame {
+    let (whole, subtick) = WaterWaves::clock(tick);
+    let center = mesh_center(eye);
     WaterFrame {
         eye_time: [
             eye.x.rem_euclid(32.0) as f32,
@@ -211,6 +220,18 @@ fn frame(eye: DVec3, tick: f64, depth: f32, look: oxel_core::water::WaterLook) -
         } else {
             [look.scatter[0], look.scatter[1], look.scatter[2], 0.0]
         },
+        wave_origin: [
+            eye.x.rem_euclid(128.0) as f32,
+            eye.z.rem_euclid(128.0) as f32,
+        ],
+        wave_tick: whole,
+        wave_subtick: subtick as f32,
+        ocean_offset: [
+            (center.x - eye.x) as f32,
+            0.0,
+            (center.y - eye.z) as f32,
+            0.0,
+        ],
     }
 }
 
@@ -228,7 +249,7 @@ fn mesh_with_looks(
     eye: DVec3,
 ) -> Vec<WaterVertex> {
     let mut out = Vec::new();
-    append_mesh(&mut out, water, looks, eye, None);
+    append_mesh(&mut out, water, looks, eye, mesh_center(eye), None);
     out
 }
 
@@ -237,15 +258,24 @@ pub(crate) fn append_mesh(
     water: &Water,
     looks: &[oxel_core::water::WaterLook],
     eye: DVec3,
+    center: DVec2,
     terrain_water: Option<&Water>,
 ) {
+    let rect_edges = mesh::rect_edges(water, looks);
     for (index, body) in water.bodies.iter().enumerate() {
         if uses_terrain(body, terrain_water) {
             continue;
         }
         let look = looks.get(index).copied().unwrap_or_default();
+        let waves = look.waves.filter(|w| w.amplitude > 0.0);
         let corners = match body {
             WaterBody::Pool(p) => {
+                if waves.is_some()
+                    && let Area::Rect { min, max } | Area::TerrainRect { min, max } = p.area
+                {
+                    mesh::pool_grid(out, [min, max], p.surface, eye, center, look, &rect_edges);
+                    continue;
+                }
                 let corners = match &p.area {
                     Area::Rect { min, max } | Area::TerrainRect { min, max } => vec![
                         *min,
@@ -261,16 +291,14 @@ pub(crate) fn append_mesh(
                     .collect::<Vec<_>>()
             }
             WaterBody::River(r) => {
-                for v in r.triangles().flatten() {
-                    out.push(WaterVertex {
-                        pos: (v.position - eye).as_vec3().to_array(),
-                        depth: -2.0,
-                        flow: [r.speed as f32, 0.0],
-                        course_uv: v.uv.as_vec2().to_array(),
-                        course_normal: v.normal.as_vec3().to_array(),
-                        scatter: look.scatter,
-                        absorption: look.absorption,
-                        foam: [look.foam_depth, look.foam_strength],
+                for triangle in r.triangles() {
+                    let vertices = triangle.map(|v| mesh::Vertex {
+                        pos: v.position,
+                        uv: v.uv,
+                        normal: v.normal,
+                    });
+                    mesh::triangle(vertices, center, waves, &mut |v| {
+                        out.push(vertex(v, eye, -2.0, look, r.speed));
                     });
                 }
                 continue;
@@ -306,24 +334,36 @@ pub(crate) fn append_mesh(
             let Some(i) = ear else {
                 break;
             };
-            for j in [
+            let triangle = [
                 indices[(i + indices.len() - 1) % indices.len()],
                 indices[(i + 1) % indices.len()],
                 indices[i],
-            ] {
-                out.push(WaterVertex {
-                    pos: (corners[j] - eye).as_vec3().to_array(),
-                    depth: -1.0,
-                    flow: [0.0; 2],
-                    course_uv: [0.0; 2],
-                    course_normal: [0.0, 1.0, 0.0],
-                    scatter: look.scatter,
-                    absorption: look.absorption,
-                    foam: [look.foam_depth, look.foam_strength],
-                });
-            }
+            ]
+            .map(|j| mesh::Vertex::pool(corners[j]));
+            mesh::triangle(triangle, center, waves, &mut |v| {
+                out.push(vertex(v, eye, -1.0, look, 0.0));
+            });
             indices.remove(i);
         }
+    }
+}
+
+fn vertex(v: mesh::Vertex, eye: DVec3, depth: f32, look: WaterLook, speed: f64) -> WaterVertex {
+    let waves = look.waves.filter(|w| w.amplitude > 0.0);
+    WaterVertex {
+        pos: (v.pos - eye).as_vec3().to_array(),
+        depth,
+        flow: [speed as f32, 0.0],
+        course_uv: v.uv.as_vec2().to_array(),
+        course_normal: v.normal.as_vec3().to_array(),
+        scatter: look.scatter,
+        absorption: look.absorption,
+        foam: [look.foam_depth, look.foam_strength],
+        wave_kind_flow: [
+            waves.map_or(0, |w| w.kind as u32),
+            WaterWaves::flow_step(speed),
+        ],
+        wave_amplitude: waves.map_or(0.0, |w| w.amplitude),
     }
 }
 
@@ -331,6 +371,138 @@ pub(crate) fn append_mesh(
 mod tests {
     use super::*;
     use oxel_core::water::{Pool, River};
+
+    #[test]
+    fn shader_wave_heights_match_core() {
+        let gpu = Gpu::new(&crate::AdapterChoice::Software).expect("lavapipe");
+        // xz for the wave plane, integer clock bits, fractional tick, distance,
+        // profile bits, amplitude, and per-tick travel bits.
+        let mut cases = Vec::new();
+        let mut expected = Vec::new();
+        for waves in [WaterWaves::OCEAN, WaterWaves::LAKE, WaterWaves::RIVER] {
+            for tick in [0.0, 8.75, 56_800.625, 4_294_967_295.5, 4_294_967_296.125] {
+                for i in -32i32..32 {
+                    let uv = DVec2::new(f64::from(i) * 7.271, f64::from(i) * -11.984);
+                    let distance = f64::from(i.abs()) * 3.71;
+                    let speed = 2.5 + f64::from(i) * 0.17;
+                    let (whole, subtick) = WaterWaves::clock(tick);
+                    cases.push([
+                        uv.x as f32,
+                        uv.y as f32,
+                        f32::from_bits(whole),
+                        subtick as f32,
+                        distance as f32,
+                        f32::from_bits(waves.kind as u32),
+                        waves.amplitude,
+                        f32::from_bits(WaterWaves::flow_step(speed)),
+                    ]);
+                    expected.push(waves.displacement(uv, tick, distance, speed));
+                }
+            }
+        }
+        let device = &gpu.device;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("wave height parity"),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/waves.wgsl"), r#"
+                struct Case { a: vec4<f32>, b: vec4<f32> }
+                @group(0) @binding(0) var<storage, read> cases: array<Case>;
+                @group(0) @binding(1) var<storage, read_write> result: array<vec2<f32>>;
+                @compute @workgroup_size(64)
+                fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+                    let c = cases[id.x];
+                    let unfiltered = water_wave(bitcast<u32>(c.b.y), c.b.z, c.a.xy,
+                        vec2<f32>(c.b.x, 0.0), bitcast<u32>(c.a.z), c.a.w, bitcast<u32>(c.b.w), 0.0).x;
+                    let x = f32(id.x % 64u) * 2.0;
+                    let coarse_ocean = water_wave(1u, 1.0, vec2<f32>(x, 0.0),
+                        vec2<f32>(0.0), 0u, 0.0, 0u, 4.0).x;
+                    result[id.x] = vec2<f32>(unfiltered, coarse_ocean);
+                }
+            "#).into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("wave height parity"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let input = crate::renderer::buffer_init(
+            device,
+            "wave inputs",
+            bytemuck::cast_slice(&cases),
+            wgpu::BufferUsages::STORAGE,
+        );
+        let size = (cases.len() * size_of::<[f32; 2]>()) as u64;
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wave results"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("wave readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("wave height parity"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: input.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: output.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups((cases.len() / 64) as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, size);
+        gpu.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let mapped = readback.slice(..).get_mapped_range().unwrap();
+        let mut worst = 0.0f64;
+        let results = bytemuck::cast_slice::<u8, [f32; 2]>(&mapped);
+        for (&[actual, _], expected) in results.iter().zip(expected) {
+            assert!(actual.is_finite());
+            worst = worst.max((f64::from(actual) - expected).abs());
+        }
+        println!("wave height shader/core max difference {worst:.9} m");
+        assert!(worst <= 0.000020, "{worst} m");
+        // Isolate harmonics over the 128 m period before sampling the 4 m
+        // grid. Its Nyquist limit is 16 cycles per period.
+        let harmonic = |cycles: f64| {
+            let (sin, cos) = results[..64].iter().enumerate().fold(
+                (0.0, 0.0),
+                |(sin, cos), (i, &[_, height])| {
+                    let phase = std::f64::consts::TAU * cycles * i as f64 / 64.0;
+                    let direction = DVec2::from_angle(phase);
+                    (
+                        sin + f64::from(height) * direction.y,
+                        cos + f64::from(height) * direction.x,
+                    )
+                },
+            );
+            DVec2::new(sin, cos).length() / 32.0
+        };
+        assert!(harmonic(5.0) > 0.6, "the longest swell must survive");
+        assert!(harmonic(22.0) < 0.00001, "above-Nyquist crest survived");
+    }
 
     fn eye_look(
         water: &Water,
