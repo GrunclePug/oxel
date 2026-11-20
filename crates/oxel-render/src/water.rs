@@ -6,67 +6,6 @@ use oxel_core::water::{Area, Water, WaterBody};
 
 use crate::{Gpu, terrain::WaterVertex};
 
-// Exact bodies replace sampled patches in the 64 m columns they occupy.
-// Keep distant sampled water, including between disconnected resident bodies.
-// `columns` comes from `column_rects`, computed once per frame.
-pub(crate) fn replaces_patch(
-    columns: &[(DVec2, DVec2)],
-    key: crate::terrain::NodeKey,
-    quadrant: u8,
-) -> bool {
-    let [x, z] = key.origin();
-    let half = key.size() / 2.0;
-    let start = DVec2::new(
-        x + f64::from(quadrant & 1) * half,
-        z + f64::from(quadrant >> 1) * half,
-    );
-    let end = start + half;
-    // A coarse quadrant may extend beyond the resident bodies. Suppress it
-    // only if every 64 m column it draws has exact replacement geometry.
-    let mut x = (start.x / 64.0).floor() * 64.0;
-    while x < end.x {
-        let mut z = (start.y / 64.0).floor() * 64.0;
-        while z < end.y {
-            if !columns
-                .iter()
-                .any(|(min, max)| x >= min.x && x < max.x && z >= min.y && z < max.y)
-            {
-                return false;
-            }
-            z += 64.0;
-        }
-        x += 64.0;
-    }
-    true
-}
-
-// Each body's bounds rounded out to 64 m columns, in body order.
-pub(crate) fn column_rects(water: &Water) -> Vec<(DVec2, DVec2)> {
-    water
-        .bodies
-        .iter()
-        .map(|body| {
-            let (min, max) = match body {
-                WaterBody::Pool(pool) => match &pool.area {
-                    Area::Rect { min, max } => (*min, *max),
-                    Area::Polygon(points) => points.iter().fold(
-                        (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)),
-                        |(min, max), p| (min.min(*p), max.max(*p)),
-                    ),
-                },
-                WaterBody::River(river) => {
-                    let a = DVec2::new(river.from.x, river.from.z);
-                    let b = DVec2::new(river.to.x, river.to.z);
-                    (a.min(b) - river.half_width, a.max(b) + river.half_width)
-                }
-            };
-            let min = (min / 64.0).floor() * 64.0;
-            let max = (max / 64.0).ceil() * 64.0;
-            (min, max)
-        })
-        .collect()
-}
-
 // Matches WaterFrame in terrain.wgsl and composite.wgsl. Positions are relative to the eye;
 // the eye restores world-aligned wave coordinates, time is simulation time.
 #[repr(C)]
@@ -79,31 +18,21 @@ pub(crate) struct WaterFrame {
 }
 
 // Match Water::at: highest surface wins, and the first body wins ties.
-pub(crate) fn eye_look(
+pub(crate) fn eye_water(
     water: &Water,
     looks: &[oxel_core::water::WaterLook],
     eye: DVec3,
-) -> oxel_core::water::WaterLook {
+    terrain_water: Option<&Water>,
+) -> (f64, oxel_core::water::WaterLook) {
     let mut depth = 0.0;
     let mut look = Default::default();
     let p = DVec2::new(eye.x, eye.z);
     for (i, body) in water.bodies.iter().enumerate() {
-        let surface = match body {
-            WaterBody::Pool(pool) if pool.area.contains(p) => pool.surface,
-            WaterBody::River(river) => {
-                let a = DVec2::new(river.from.x, river.from.z);
-                let b = DVec2::new(river.to.x, river.to.z);
-                let ab = b - a;
-                if ab.length_squared() <= 0.0 {
-                    continue;
-                }
-                let t = (p - a).dot(ab) / ab.length_squared();
-                if !(0.0..=1.0).contains(&t) || (p - (a + ab * t)).length() > river.half_width {
-                    continue;
-                }
-                river.from.y + (river.to.y - river.from.y) * t
-            }
-            _ => continue,
+        if uses_terrain(body, terrain_water) {
+            continue;
+        }
+        let Some((surface, _)) = body.over(p) else {
+            continue;
         };
         let d = surface - eye.y;
         if d > depth {
@@ -111,7 +40,18 @@ pub(crate) fn eye_look(
             look = looks.get(i).copied().unwrap_or_default();
         }
     }
-    look
+    (depth, look)
+}
+
+fn uses_terrain(body: &WaterBody, terrain: Option<&Water>) -> bool {
+    let Some(terrain) = terrain else { return false };
+    match body {
+        WaterBody::Pool(p) => matches!(p.area, Area::TerrainRect { .. }),
+        WaterBody::River(r) => terrain
+            .bodies
+            .iter()
+            .any(|b| matches!(b, WaterBody::River(river) if r.shares_course(river) || r == river)),
+    }
 }
 
 pub(crate) struct WaterPass {
@@ -269,22 +209,38 @@ fn frame(eye: DVec3, tick: f64, depth: f32, look: oxel_core::water::WaterLook) -
 
 /// Camera-relative triangles. Negative depth marks exact body vertices in
 /// vs_water; terrain vertices retain their local instance transform.
-pub(crate) fn mesh(water: &Water, eye: DVec3) -> Vec<WaterVertex> {
+#[cfg(test)]
+fn mesh(water: &Water, eye: DVec3) -> Vec<WaterVertex> {
     mesh_with_looks(water, &[], eye)
 }
 
-pub(crate) fn mesh_with_looks(
+#[cfg(test)]
+fn mesh_with_looks(
     water: &Water,
     looks: &[oxel_core::water::WaterLook],
     eye: DVec3,
 ) -> Vec<WaterVertex> {
     let mut out = Vec::new();
+    append_mesh(&mut out, water, looks, eye, None);
+    out
+}
+
+pub(crate) fn append_mesh(
+    out: &mut Vec<WaterVertex>,
+    water: &Water,
+    looks: &[oxel_core::water::WaterLook],
+    eye: DVec3,
+    terrain_water: Option<&Water>,
+) {
     for (index, body) in water.bodies.iter().enumerate() {
+        if uses_terrain(body, terrain_water) {
+            continue;
+        }
         let look = looks.get(index).copied().unwrap_or_default();
-        let (corners, flow) = match body {
+        let corners = match body {
             WaterBody::Pool(p) => {
                 let corners = match &p.area {
-                    Area::Rect { min, max } => vec![
+                    Area::Rect { min, max } | Area::TerrainRect { min, max } => vec![
                         *min,
                         DVec2::new(max.x, min.y),
                         *max,
@@ -292,30 +248,25 @@ pub(crate) fn mesh_with_looks(
                     ],
                     Area::Polygon(v) => v.clone(),
                 };
-                (
-                    corners
-                        .into_iter()
-                        .map(|v| DVec3::new(v.x, p.surface, v.y))
-                        .collect::<Vec<_>>(),
-                    [0.0; 2],
-                )
+                corners
+                    .into_iter()
+                    .map(|v| DVec3::new(v.x, p.surface, v.y))
+                    .collect::<Vec<_>>()
             }
             WaterBody::River(r) => {
-                let d = DVec2::new(r.to.x - r.from.x, r.to.z - r.from.z);
-                if d.length_squared() == 0.0 {
-                    continue;
+                for v in r.triangles().flatten() {
+                    out.push(WaterVertex {
+                        pos: (v.position - eye).as_vec3().to_array(),
+                        depth: -2.0,
+                        flow: [r.speed as f32, 0.0],
+                        course_uv: v.uv.as_vec2().to_array(),
+                        course_normal: v.normal.as_vec3().to_array(),
+                        scatter: look.scatter,
+                        absorption: look.absorption,
+                        foam: [look.foam_depth, look.foam_strength],
+                    });
                 }
-                let d = d.normalize();
-                let across = DVec3::new(-d.y, 0.0, d.x) * r.half_width;
-                (
-                    vec![
-                        r.from - across,
-                        r.to - across,
-                        r.to + across,
-                        r.from + across,
-                    ],
-                    [(d.x * r.speed) as f32, (d.y * r.speed) as f32],
-                )
+                continue;
             }
         };
         // Ear clipping handles concave simple pool polygons in either winding.
@@ -356,7 +307,9 @@ pub(crate) fn mesh_with_looks(
                 out.push(WaterVertex {
                     pos: (corners[j] - eye).as_vec3().to_array(),
                     depth: -1.0,
-                    flow,
+                    flow: [0.0; 2],
+                    course_uv: [0.0; 2],
+                    course_normal: [0.0, 1.0, 0.0],
                     scatter: look.scatter,
                     absorption: look.absorption,
                     foam: [look.foam_depth, look.foam_strength],
@@ -365,13 +318,20 @@ pub(crate) fn mesh_with_looks(
             indices.remove(i);
         }
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use oxel_core::water::{Pool, River};
+
+    fn eye_look(
+        water: &Water,
+        looks: &[oxel_core::water::WaterLook],
+        eye: DVec3,
+    ) -> oxel_core::water::WaterLook {
+        eye_water(water, looks, eye, None).1
+    }
 
     #[test]
     fn containing_look_matches_highest_surface_and_first_tie() {
@@ -404,12 +364,12 @@ mod tests {
             eye_look(&water, &[a, b], DVec3::splat(20.0)),
             WaterLook::default()
         );
-        water.bodies = vec![WaterBody::River(River {
-            from: DVec3::new(0.0, 3.0, 0.0),
-            to: DVec3::new(0.0, 1.0, 10.0),
-            half_width: 1.0,
-            speed: 1.0,
-        })];
+        water.bodies = vec![WaterBody::River(River::straight(
+            DVec3::new(0.0, 3.0, 0.0),
+            DVec3::new(0.0, 1.0, 10.0),
+            1.0,
+            1.0,
+        ))];
         assert_eq!(eye_look(&water, &[b], DVec3::new(0.0, 1.0, 5.0)), b);
         assert_eq!(
             eye_look(&water, &[b], DVec3::new(0.0, 2.5, 5.0)),
@@ -434,52 +394,14 @@ mod tests {
     }
 
     #[test]
-    fn exact_water_only_replaces_occupied_columns() {
-        let water = Water {
-            bodies: vec![WaterBody::Pool(Pool {
-                surface: 0.0,
-                area: Area::Rect {
-                    min: DVec2::splat(-64.0),
-                    max: DVec2::ZERO,
-                },
-            })],
-        };
-        for (ix, iz, expected) in [
-            (-1, -1, true),
-            (-2, -1, true),
-            (0, 0, false),
-            (-3, -1, false),
-            (8, 8, false),
-        ] {
-            assert_eq!(
-                replaces_patch(
-                    &column_rects(&water),
-                    crate::terrain::NodeKey { level: 0, ix, iz },
-                    0
-                ),
-                expected
-            );
-        }
-        assert!(!replaces_patch(
-            &column_rects(&Water::new()),
-            crate::terrain::NodeKey {
-                level: 0,
-                ix: -1,
-                iz: -1
-            },
-            0
-        ));
-    }
-
-    #[test]
     fn river_vertices_follow_slope_and_speed() {
         let water = Water {
-            bodies: vec![WaterBody::River(River {
-                from: DVec3::new(0.0, 3.0, 0.0),
-                to: DVec3::new(6.0, 1.0, 0.0),
-                half_width: 2.0,
-                speed: 1.5,
-            })],
+            bodies: vec![WaterBody::River(River::straight(
+                DVec3::new(0.0, 3.0, 0.0),
+                DVec3::new(6.0, 1.0, 0.0),
+                2.0,
+                1.5,
+            ))],
         };
         let vertices = mesh(&water, DVec3::new(1.0, 1.0, 0.0));
         assert_eq!(vertices.len(), 6);
@@ -491,6 +413,65 @@ mod tests {
         for t in vertices.as_chunks::<3>().0 {
             let [a, b, c] = [t[0].pos, t[1].pos, t[2].pos].map(oxel_core::glam::Vec3::from_array);
             assert!((b - a).cross(c - a).y > 0.0);
+        }
+    }
+
+    #[test]
+    fn mesh_covers_the_shared_bend_at_the_same_height() {
+        use oxel_core::water::RiverPoint;
+        let base = DVec3::new(1_000_000.0, 1_000.0, -2_000_000.0);
+        let river = River::new(
+            [
+                ([-48.0, 3.0, 0.0], 7.5),
+                ([0.0, 2.0, 0.0], 8.0),
+                ([16.0, 1.0, 60.0], 10.0),
+            ]
+            .map(|(p, half_width)| RiverPoint {
+                position: base + DVec3::from_array(p),
+                half_width,
+            })
+            .into(),
+            1.25,
+        );
+        let water = Water {
+            bodies: vec![WaterBody::River(river.clone())],
+        };
+        let vertices = mesh(&water, base);
+        let triangles = vertices.as_chunks::<3>().0;
+        let xz = |v: DVec3| DVec2::new(v.x, v.z);
+        // Test beyond the camera-relative rounding at either bank, and
+        // at fractional points on each cross section, including the bend.
+        for section in river.sections() {
+            for across in [-1.0001, -0.9999, -0.6, 0.0, 0.6, 0.9999, 1.0001] {
+                // A point exactly on the end cap is only defined to within
+                // the precision of the camera-relative vertex positions.
+                if section.distance <= 0.0
+                    || section.distance >= river.sections().last().unwrap().distance
+                {
+                    continue;
+                }
+                let p = xz(section.center - base)
+                    + section.tangent.perp() * (section.half_width * across);
+                let mesh_height = triangles
+                    .iter()
+                    .filter_map(|tri| {
+                        let [a, b, c] = tri.map(|v| DVec3::from_array(v.pos.map(f64::from)));
+                        let a0 = xz(a) - p;
+                        let b0 = xz(b) - p;
+                        let c0 = xz(c) - p;
+                        let weights = DVec3::new(b0.perp_dot(c0), c0.perp_dot(a0), a0.perp_dot(b0));
+                        let sum = weights.element_sum();
+                        let w = weights / sum;
+                        (sum != 0.0 && w.min_element() >= 0.0)
+                            .then_some(w.dot(DVec3::new(a.y, b.y, c.y)))
+                    })
+                    .max_by(f64::total_cmp);
+                let at = water.at(base + DVec3::new(p.x, -1.0, p.y));
+                assert_eq!(mesh_height.is_some(), at.is_some(), "at {p}");
+                if let (Some(h), Some(at)) = (mesh_height, at) {
+                    assert!((h + base.y - at.surface).abs() < 1e-4, "height at {p}");
+                }
+            }
         }
     }
 

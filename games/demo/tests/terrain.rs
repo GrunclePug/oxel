@@ -99,8 +99,7 @@ fn attribute_screen_shots() {
     }
 }
 
-/// Exact streamed bodies with the gameplay palette, separate from the
-/// unchanged sampled-terrain fixtures.
+/// Loading simulation water must preserve the terrain's rendered surface.
 #[test]
 fn exact_water_shots_match_goldens() {
     use oxel_core::Chunks;
@@ -126,7 +125,16 @@ fn exact_water_shots_match_goldens() {
                 })
                 .expect("valley river");
             assert!(river.speed > 0.0);
-            let center = (river.from + river.to) * 0.5;
+            let center = river
+                .sections()
+                .iter()
+                .min_by(|a, b| {
+                    a.center
+                        .distance_squared(feet)
+                        .total_cmp(&b.center.distance_squared(feet))
+                })
+                .unwrap()
+                .center;
             snap.camera = walk::look_at(center + DVec3::new(3.0, 3.0, 6.0), center);
         }
         snap.instances.clear();
@@ -185,14 +193,11 @@ fn exact_water_shots_match_goldens() {
         }
         if name == "river" {
             let styled = snap.water.take().unwrap();
-            let mut default = (*styled).clone();
-            default.looks.clear();
-            snap.water = Some(Arc::new(default));
             r.render(&gpu, &snap, &snap, 1.0);
-            assert_ne!(
+            assert_eq!(
                 first,
                 r.capture(&gpu).unwrap(),
-                "the demo river palette differs from the default"
+                "the river and its palette are independent of simulation residency"
             );
             snap.water = Some(styled);
             snap.tick = oxel_core::Tick(120);
@@ -205,6 +210,161 @@ fn exact_water_shots_match_goldens() {
                 Tolerance::default(),
             )
             .unwrap();
+        }
+    }
+}
+
+#[test]
+fn continuous_water_frames_match_goldens() {
+    use oxel_demo::water_frames::{FRAMES, snapshot, terrain};
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let assets = oxel_demo::assets::asset_set();
+    let mut failures = Vec::new();
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut r = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                ..config(false)
+            },
+            &assets,
+        )
+        .expect("renderer");
+        r.set_terrain(&gpu, Some(terrain())).unwrap();
+        for (shot, name) in FRAMES.into_iter().enumerate() {
+            let snap = snapshot(shot).unwrap();
+            let info = r.render(&gpu, &snap, &snap, 1.0);
+            let image = r.capture(&gpu).unwrap();
+            let path = golden_dir().join(format!("water-{name}-{width}x{height}.png"));
+            if let Err(e) = check_golden(&path, &image, Tolerance::default()) {
+                failures.push(e);
+            }
+            if name == "ocean-horizon" {
+                let (dist, _) = r.capture_debug(&gpu).unwrap();
+                let (left, top) = info.projection.screen_crop();
+                let stride = info.projection.canvas.0 as usize;
+                let col = (left + width / 2) as usize;
+                let center: Vec<_> = dist
+                    .chunks_exact(stride)
+                    .skip(top as usize)
+                    .take(height as usize)
+                    .map(|row| row[col])
+                    .collect();
+                assert!(
+                    center.iter().any(|&d| d > HEADLESS_VIEW as f32),
+                    "sea beyond terrain"
+                );
+                let first = center.iter().position(|&d| d > 0.0).expect("sea in frame");
+                assert!(
+                    center[first..].iter().all(|&d| d > 0.0),
+                    "open gap in the ocean"
+                );
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn contact_foam_follows_the_visible_bend_and_lake_bank() {
+    use oxel_core::water::{WaterLook, WaterScene};
+    use oxel_demo::water_frames::{snapshot, terrain};
+    use oxel_render::{TerrainField, TerrainSamples};
+
+    struct BareWater(Arc<dyn TerrainField>);
+    impl TerrainField for BareWater {
+        fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+            self.0.bounds()
+        }
+        fn sea_level(&self) -> Option<f64> {
+            self.0.sea_level()
+        }
+        fn sea_look(&self) -> WaterLook {
+            WaterLook {
+                foam_strength: 0.0,
+                ..self.0.sea_look()
+            }
+        }
+        fn water_geometry(&self) -> Option<WaterScene> {
+            let mut scene = self.0.water_geometry()?;
+            for look in &mut scene.looks {
+                look.foam_strength = 0.0;
+            }
+            Some(scene)
+        }
+        fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+            self.0.sample(origin, spacing, side)
+        }
+    }
+
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    let wet_terrain = terrain();
+    let bare_terrain = oxel_render::Terrain {
+        field: Arc::new(BareWater(wet_terrain.field.clone())),
+        ..wet_terrain.clone()
+    };
+    for (width, height) in [(384, 216), (768, 432)] {
+        let cfg = RenderConfig {
+            width,
+            height,
+            ..config(false)
+        };
+        let mut wet = Renderer::new(&gpu, cfg, &assets).unwrap();
+        let mut bare = Renderer::new(&gpu, cfg, &assets).unwrap();
+        wet.set_terrain(&gpu, Some(wet_terrain.clone())).unwrap();
+        bare.set_terrain(&gpu, Some(bare_terrain.clone())).unwrap();
+        for (shot, name) in [(1, "bend"), (2, "lake")] {
+            let mut snap = snapshot(shot).unwrap();
+            let p = wet.render(&gpu, &snap, &snap, 1.0).projection;
+            let (water_d, _) = wet.capture_debug(&gpu).unwrap();
+            let foam = wet.capture_canvas(&gpu).unwrap();
+            bare.render(&gpu, &snap, &snap, 1.0);
+            let without = bare.capture_canvas(&gpu).unwrap();
+            snap.water = Some(Arc::default());
+            wet.render(&gpu, &snap, &snap, 1.0);
+            let (ground_d, _) = wet.capture_debug(&gpu).unwrap();
+            let (left, top) = p.screen_crop();
+            let index = |x: u32, y: u32| (y * p.canvas.0 + x) as usize;
+            let water_at = |x, y| {
+                let i = index(x, y);
+                water_d[i] > 0.0 && ground_d[i] > water_d[i] + 0.001
+            };
+            let mut count = 0;
+            let mut gap = 0;
+            let mut longest_gap = 0;
+            // Follow the near shoreline through the part of the canvas
+            // that has both water and land. Search 4 texels into the water
+            // for the contact colour to allow the snapped bank's edge.
+            for x in left + width / 8..left + 7 * width / 8 {
+                let Some(y) = (top + 4..top + height - 4)
+                    .rev()
+                    .find(|&y| water_at(x, y) && !water_at(x, y + 1))
+                else {
+                    gap = 0;
+                    continue;
+                };
+                count += 1;
+                let has_foam = (y - 3..=y).any(|y| {
+                    water_at(x, y)
+                        && foam.get(x, y)[..3]
+                            .iter()
+                            .zip(&without.get(x, y)[..3])
+                            .any(|(&a, &b)| a.abs_diff(b) >= 2)
+                });
+                if has_foam {
+                    gap = 0;
+                } else {
+                    gap += 1;
+                    longest_gap = longest_gap.max(gap);
+                }
+            }
+            println!(
+                "{name} {width}x{height}: {count} shoreline columns, longest foam gap {longest_gap} texels"
+            );
+            assert!(count > width / 4, "{name}: visible shoreline");
+            assert!(longest_gap <= 3, "{name}: contact foam gap {longest_gap}");
         }
     }
 }

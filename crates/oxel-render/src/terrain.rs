@@ -27,6 +27,7 @@ use std::thread::JoinHandle;
 use bytemuck::{Pod, Zeroable};
 use oxel_asset::MaterialId;
 use oxel_core::glam::{DVec3, Mat4, Vec4};
+use oxel_core::water::{WaterLook, WaterScene};
 
 #[cfg(test)]
 mod attribute_probe;
@@ -92,6 +93,15 @@ pub trait TerrainField: Send + Sync {
     fn bounds(&self) -> ([f64; 2], [f64; 2]);
     /// The sea's height, if the world has a sea: it reaches the horizon.
     fn sea_level(&self) -> Option<f64>;
+    /// Optics for the ocean, shared by the coast and the horizon.
+    fn sea_look(&self) -> WaterLook {
+        WaterLook::default()
+    }
+    /// A field-wide inland surface, when available. It owns the terrain
+    /// rivers and lakes across all terrain LODs and simulation residency.
+    fn water_geometry(&self) -> Option<WaterScene> {
+        None
+    }
     /// Samples a `side` x `side` block at `spacing` metres from `origin`
     /// (x, z). Must be a pure function of each sample's position and the
     /// spacing; positions outside the world may return anything plausible
@@ -351,14 +361,16 @@ pub(crate) struct WaterVertex {
     pub depth: f32,
     /// Horizontal current in metres per second.
     pub flow: [f32; 2],
+    pub course_uv: [f32; 2],
     pub scatter: [f32; 3],
     pub absorption: [f32; 3],
     pub foam: [f32; 2],
+    pub course_normal: [f32; 3],
 }
 
 /// `WaterVertex`'s attributes.
-pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2,
-        3 => Float32x3, 4 => Float32x3, 5 => Float32x2];
+pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2,
+        3 => Float32x2, 4 => Float32x3, 5 => Float32x3, 6 => Float32x2, 7 => Float32x3];
 
 /// A patch's meshes, built on the CPU.
 pub(crate) struct PatchMesh {
@@ -529,12 +541,16 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
     let mut water_indices = Vec::new();
     let mut water_quadrants = [0u32; 5];
     let h = QUADS / 2;
+    let sea = field.sea_level().map(|level| level as f32);
     for (q, start) in water_quadrants.iter_mut().take(4).enumerate() {
         *start = u32::try_from(water_indices.len()).expect("a patch's water fits in u32");
         let (i0, j0) = ((q & 1) * h, (q >> 1) * h);
         for (j, i) in (j0..j0 + h).flat_map(|j| (i0..i0 + h).map(move |i| (j, i))) {
             let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
-            let levels = corners.map(|(ci, cj)| fine.water[cj * SIDE + ci]);
+            let levels = corners.map(|(ci, cj)| {
+                let level = fine.water[cj * SIDE + ci];
+                if sea == Some(level) { f32::NAN } else { level }
+            });
             let wet: Vec<f32> = levels.iter().copied().filter(|l| !l.is_nan()).collect();
             if wet.is_empty() {
                 continue;
@@ -547,6 +563,8 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
                     pos: [(ci as f64 * s) as f32, level, (cj as f64 * s) as f32],
                     depth: (level - fine.heights[cj * SIDE + ci]).max(0.0),
                     flow: [0.0; 2],
+                    course_uv: [0.0; 2],
+                    course_normal: [0.0, 1.0, 0.0],
                     scatter: oxel_core::water::WaterLook::default().scatter,
                     absorption: oxel_core::water::WaterLook::default().absorption,
                     foam: [
@@ -625,41 +643,24 @@ pub(crate) fn split_ranges(mask: u8, starts: &[u32; 5]) -> Vec<std::ops::Range<u
     out
 }
 
-/// The sea apron: a ring of four quads at `level` from the square `inner`
-/// (min, max over x and z) out to [`APRON`] metres, with world origin
-/// positions.
-fn apron(inner: ([f64; 2], [f64; 2]), level: f64) -> (Vec<WaterVertex>, Vec<u32>) {
-    let (lo, hi) = inner;
+/// A single sea surface from the coast to the horizon. The terrain depth
+/// buffer cuts the shore out of this plane even where a patch changes LOD.
+fn apron(level: f64, look: WaterLook) -> (Vec<WaterVertex>, Vec<u32>) {
     let v = |x: f64, z: f64| WaterVertex {
         pos: [x as f32, level as f32, z as f32],
         depth: APRON_DEPTH,
         flow: [0.0; 2],
-        scatter: oxel_core::water::WaterLook::default().scatter,
-        absorption: oxel_core::water::WaterLook::default().absorption,
-        foam: [
-            oxel_core::water::WaterLook::default().foam_depth,
-            oxel_core::water::WaterLook::default().foam_strength,
-        ],
+        course_uv: [0.0; 2],
+        course_normal: [0.0, 1.0, 0.0],
+        scatter: look.scatter,
+        absorption: look.absorption,
+        foam: [look.foam_depth, look.foam_strength],
     };
     let (a, b) = (-APRON, APRON);
-    let vertices = vec![
-        v(lo[0], lo[1]),
-        v(hi[0], lo[1]),
-        v(hi[0], hi[1]),
-        v(lo[0], hi[1]),
-        v(a, a),
-        v(b, a),
-        v(b, b),
-        v(a, b),
-    ];
-    // Each side: inner edge (p, q), outer edge (P, Q), counter-clockwise from above.
-    let mut indices = Vec::new();
-    for s in 0..4u32 {
-        let (p, q) = (s, (s + 1) % 4);
-        let (pp, qq) = (p + 4, q + 4);
-        indices.extend([p, qq, pp, p, q, qq]);
-    }
-    (vertices, indices)
+    (
+        vec![v(a, a), v(b, a), v(b, b), v(a, b)],
+        vec![0, 2, 1, 0, 3, 2],
+    )
 }
 
 /// A patch on the GPU.
@@ -851,6 +852,8 @@ pub(crate) struct TerrainState {
     patch_indices: Vec<u32>,
     /// The sea apron's vertices, indices and index count.
     pub apron: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    pub water_scene: Option<WaterScene>,
+    pub inland_water: Option<(wgpu::Buffer, u32)>,
     frame: u64,
     workers: TerrainWorkers,
     in_flight: BTreeSet<NodeKey>,
@@ -1021,18 +1024,8 @@ impl TerrainState {
             bytemuck::cast_slice(&patch_indices()),
             wgpu::BufferUsages::INDEX,
         );
-        let s = node_size(TOP_LEVEL);
-        let covered = roots
-            .iter()
-            .fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), k| {
-                let o = k.origin();
-                (
-                    [lo[0].min(o[0]), lo[1].min(o[1])],
-                    [hi[0].max(o[0] + s), hi[1].max(o[1] + s)],
-                )
-            });
         let apron = terrain.field.sea_level().map(|level| {
-            let (v, i) = apron(covered, level);
+            let (v, i) = apron(level, terrain.field.sea_look());
             (
                 crate::renderer::buffer_init(
                     device,
@@ -1048,6 +1041,26 @@ impl TerrainState {
                 ),
                 u32::try_from(i.len()).expect("a few indices"),
             )
+        });
+        let water_scene = terrain.field.water_geometry();
+        let inland_water = water_scene.as_ref().and_then(|scene| {
+            let mut vertices = Vec::new();
+            crate::water::append_mesh(&mut vertices, &scene.water, &scene.looks, DVec3::ZERO, None);
+            for v in &mut vertices {
+                // World-origin positions use the shared terrain instance.
+                v.depth = if v.depth == -2.0 { -3.0 } else { 0.0 };
+            }
+            (!vertices.is_empty()).then(|| {
+                (
+                    crate::renderer::buffer_init(
+                        device,
+                        "inland water",
+                        bytemuck::cast_slice(&vertices),
+                        wgpu::BufferUsages::VERTEX,
+                    ),
+                    u32::try_from(vertices.len()).expect("terrain water fits u32"),
+                )
+            })
         });
         let workers = TerrainWorkers::new(Arc::clone(&terrain.field));
         let mut state = Self {
@@ -1073,6 +1086,8 @@ impl TerrainState {
             indices,
             patch_indices: patch_indices(),
             apron,
+            water_scene,
+            inland_water,
             frame: 0,
             workers,
             in_flight: BTreeSet::new(),
@@ -1563,7 +1578,7 @@ mod tests {
             ([-2048.0, -2048.0], [2048.0, 2048.0])
         }
         fn sea_level(&self) -> Option<f64> {
-            Some(3.0)
+            None
         }
         fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
             let n = side * side;
@@ -1847,16 +1862,16 @@ mod tests {
     }
 
     #[test]
-    fn water_and_apron_face_up() {
+    fn sampled_inland_water_and_the_ocean_face_up() {
         let up = |v: &[WaterVertex], i: &[u32]| {
             i.chunks(3).all(|t| {
                 let p = |k: usize| Vec3::from_array(v[t[k] as usize].pos);
                 (p(1) - p(0)).cross(p(2) - p(0)).y > 0.0
             })
         };
-        let (v, i) = apron(([-2048.0, -2048.0], [2048.0, 2048.0]), 0.0);
-        assert_eq!(i.len(), 24);
-        assert!(up(&v, &i), "the apron faces down and is culled");
+        let (v, i) = apron(0.0, WaterLook::default());
+        assert_eq!((v.len(), i.len()), (4, 6));
+        assert!(up(&v, &i), "the ocean plane faces up");
         let m = build_patch(
             &Hills,
             NodeKey {
@@ -1870,6 +1885,25 @@ mod tests {
     }
 
     #[test]
+    fn water_vertex_attributes_match_the_buffer_layout() {
+        use std::mem::offset_of;
+        let offsets = [
+            offset_of!(WaterVertex, pos),
+            offset_of!(WaterVertex, depth),
+            offset_of!(WaterVertex, flow),
+            offset_of!(WaterVertex, course_uv),
+            offset_of!(WaterVertex, scatter),
+            offset_of!(WaterVertex, absorption),
+            offset_of!(WaterVertex, foam),
+            offset_of!(WaterVertex, course_normal),
+        ];
+        assert_eq!(
+            WATER_ATTRIBUTES.map(|a| a.offset),
+            offsets.map(|o| o as u64)
+        );
+    }
+
+    #[test]
     fn water_covers_wet_quads_at_the_level() {
         let key = NodeKey {
             level: 0,
@@ -1880,13 +1914,17 @@ mod tests {
         let s = Hills.sample(key.origin(), key.spacing(), SIDE);
         let wet = s.water.iter().filter(|w| !w.is_nan()).count();
         assert!(wet > 0, "pick a wet patch for this test");
+        assert!(
+            !m.water.is_empty(),
+            "the patch draws its sampled inland water"
+        );
         assert!(m.water.iter().all(|v| v.pos[1] == 3.0 && v.depth >= 0.0));
         assert_eq!(m.water.len() % 4, 0);
         assert_eq!(m.water_indices.len(), m.water.len() / 4 * 6);
     }
 
     /// Each quadrant's water range holds only that quadrant's quads, so a
-    /// parent drawing the quadrants in its mask draws no sea under a child.
+    /// parent drawing the quadrants in its mask draws no water under a child.
     #[test]
     fn water_is_grouped_by_quadrant() {
         let m = build_patch(

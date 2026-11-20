@@ -30,12 +30,12 @@ impl ChunkSource<Water> for Source {
     fn load(&mut self, c: ChunkCoord) -> Result<Water, Box<dyn std::error::Error + Send + Sync>> {
         Ok(if c.x == 1 {
             Water {
-                bodies: vec![WaterBody::River(River {
-                    from: DVec3::new(0.0, 0.3, 15.0),
-                    to: DVec3::new(0.0, -0.3, -20.0),
-                    half_width: 2.0,
-                    speed: 1.5,
-                })],
+                bodies: vec![WaterBody::River(River::straight(
+                    DVec3::new(0.0, 0.3, 15.0),
+                    DVec3::new(0.0, -0.3, -20.0),
+                    2.0,
+                    1.5,
+                ))],
             }
         } else {
             Water::new()

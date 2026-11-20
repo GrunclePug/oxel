@@ -257,6 +257,8 @@ pub struct CpuTimes {
     pub prepare: Duration,
     /// Writing buffers, encoding the passes and submitting them.
     pub encode: Duration,
+    /// Preparing and encoding water draws (part of encoding).
+    pub water: Duration,
 }
 
 /// GPU time per pass group (SPEC 2).
@@ -2268,7 +2270,7 @@ impl Renderer {
                 }
                 cast_origins.push(list);
             }
-            if t.apron.is_some() {
+            if t.apron.is_some() || t.inland_water.is_some() {
                 apron_instance = Some(next(&self.staging));
                 let (rel_from_model, params) = TerrainState::apron_instance(eye, consts);
                 self.staging.push(GpuInstance {
@@ -2478,30 +2480,55 @@ impl Renderer {
         if let Some(t) = &self.world_timer {
             t.mark(&mut encoder, 6);
         }
+        let water_start = now();
         let exact = self.snapshot_water.as_ref();
         let bodies = exact.map_or(&self.water_bodies, |s| &s.water);
-        let underwater = bodies.depth_at(eye) as f32;
-        let underwater = if underwater > 0.0 || exact.is_some_and(|s| s.water.bodies.is_empty()) {
-            underwater
-        } else {
-            self.terrain.as_ref().map_or(0.0, |t| {
-                let s = t.terrain.field.sample([eye.x, eye.z], 1.0, 2);
-                if s.water[0].is_finite() && eye.y > f64::from(s.heights[0]) {
-                    (s.water[0] - eye.y as f32).max(0.0)
-                } else {
-                    0.0
+        let terrain_water = self.terrain.as_ref().and_then(|t| t.water_scene.as_ref());
+        let disabled = exact.is_some_and(|s| s.water.bodies.is_empty());
+        let (mut underwater, mut eye_look) = crate::water::eye_water(
+            bodies,
+            exact.map_or(&[], |s| &s.looks),
+            eye,
+            terrain_water.map(|s| &s.water),
+        );
+        if let Some(t) = &self.terrain
+            && !disabled
+        {
+            let field = &t.terrain.field;
+            let (depth, look) = terrain_water.map_or((0.0, Default::default()), |s| {
+                crate::water::eye_water(&s.water, &s.looks, eye, None)
+            });
+            let sea_depth = field.sea_level().map_or(0.0, |level| level - eye.y);
+            if terrain_water.is_none() || depth.max(sea_depth) > underwater {
+                let sample = field.sample([eye.x, eye.z], 1.0, 2);
+                if eye.y > f64::from(sample.heights[0]) {
+                    let (depth, look) = if terrain_water.is_none()
+                        && f64::from(sample.water[0]) - eye.y > depth.max(sea_depth)
+                    {
+                        (f64::from(sample.water[0]) - eye.y, Default::default())
+                    } else if sea_depth > depth {
+                        (sea_depth, field.sea_look())
+                    } else {
+                        (depth, look)
+                    };
+                    if depth > underwater {
+                        (underwater, eye_look) = (depth, look);
+                    }
                 }
-            })
-        };
-        let eye_look = crate::water::eye_look(bodies, exact.map_or(&[], |s| &s.looks), eye);
+            }
+        }
+        let underwater = underwater as f32;
         let water_frame = self
             .water
             .write(gpu, eye, frame.sample_tick, underwater, eye_look);
-        let body_mesh = if let Some(scene) = exact {
-            crate::water::mesh_with_looks(bodies, &scene.looks, eye)
-        } else {
-            crate::water::mesh(bodies, eye)
-        };
+        let mut body_mesh = Vec::new();
+        crate::water::append_mesh(
+            &mut body_mesh,
+            bodies,
+            exact.map_or(&[], |s| &s.looks),
+            eye,
+            terrain_water.map(|s| &s.water),
+        );
         let body_buffer = (!body_mesh.is_empty()).then(|| {
             buffer_init(
                 &gpu.device,
@@ -2544,63 +2571,45 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_bind_group(1, &self.water.group, &[]);
-            if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
+            if omit != Some(ProfileOmit::Water) && !disabled {
+                pass.set_bind_group(1, &self.water.group, &[]);
                 pass.set_bind_group(0, &self.world_group, &[]);
                 pass.set_pipeline(&self.water_pipeline);
-                let columns = crate::water::column_rects(bodies);
-                for (key, mask) in &tf.view {
-                    if omit == Some(ProfileOmit::Water)
-                        || exact.is_some_and(|s| s.water.bodies.is_empty())
-                    {
-                        continue;
+                if let Some(buffer) = &body_buffer {
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(
+                        0..u32::try_from(body_mesh.len()).expect("water mesh fits u32"),
+                        0..1,
+                    );
+                }
+                if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
+                    if let (Some((vertices, count)), Some(n)) = (&t.inland_water, apron_instance) {
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.draw(0..*count, n..n + 1);
                     }
-                    let Some((vertices, indices, quadrants)) = &t.patches[key].water else {
-                        continue;
-                    };
-                    // Only the quadrants no finer patch covers, as for the
-                    // ground: a parent's sea under its children is hidden.
-                    // Quadrants whose columns exact bodies replace are skipped.
-                    let mut mask = *mask;
-                    for q in 0_u8..4 {
-                        if mask & (1 << q) != 0 && crate::water::replaces_patch(&columns, *key, q) {
-                            mask &= !(1 << q);
+                    if terrain_water.is_none() {
+                        for (key, mask) in &tf.view {
+                            let Some((vertices, indices, quadrants)) = &t.patches[key].water else {
+                                continue;
+                            };
+                            let n = terrain_instances[key];
+                            pass.set_vertex_buffer(0, vertices.slice(..));
+                            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                            for range in crate::terrain::split_ranges(*mask, quadrants) {
+                                pass.draw_indexed(range, 0, n..n + 1);
+                            }
                         }
                     }
-                    let ranges = crate::terrain::split_ranges(mask, quadrants);
-                    if ranges.is_empty() {
-                        continue;
-                    }
-                    let n = terrain_instances[key];
-                    pass.set_vertex_buffer(0, vertices.slice(..));
-                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    for range in ranges {
-                        pass.draw_indexed(range, 0, n..n + 1);
+                    if let (Some((vertices, indices, count)), Some(n)) = (&t.apron, apron_instance)
+                    {
+                        pass.set_vertex_buffer(0, vertices.slice(..));
+                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..*count, 0, n..n + 1);
                     }
                 }
-                if let (Some((vertices, indices, count)), Some(n), false) = (
-                    &t.apron,
-                    apron_instance,
-                    omit == Some(ProfileOmit::Water)
-                        || exact.is_some_and(|s| s.water.bodies.is_empty()),
-                ) {
-                    pass.set_vertex_buffer(0, vertices.slice(..));
-                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..*count, 0, n..n + 1);
-                }
-            }
-            if let Some(buffer) = &body_buffer
-                && omit != Some(ProfileOmit::Water)
-            {
-                pass.set_pipeline(&self.water_pipeline);
-                pass.set_bind_group(0, &self.world_group, &[]);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(
-                    0..u32::try_from(body_mesh.len()).expect("water mesh fits u32"),
-                    0..1,
-                );
             }
         }
+        let water_end = now();
         if let Some(t) = &self.world_timer {
             t.mark(&mut encoder, 7);
         }
@@ -2810,6 +2819,7 @@ impl Renderer {
                 interpolate: interpolated - start,
                 prepare: prepared - interpolated,
                 encode: encoded - prepared,
+                water: water_end - water_start,
             },
             gpu: gpu_times,
             world_gpu,

@@ -27,7 +27,7 @@ Oxel is in early development. [SPEC.md](SPEC.md) describes the design and the mi
 * **Scanned materials**: CC0 scans fetched by a script that records each file's URL, licence and SHA-256, packed into two PNGs per material; flat colours and small text textures for simple props.
 * **First and third person**: one camera rig with a toggle; the third-person boom shortens against walls instead of passing through them.
 * **Collision**: a capsule character walks over the level's colliders, sliding along walls and climbing steps, through rapier physics.
-* **Swimming and diving**: lakes, seas and flowing river segments that a character wades through, swims across at the surface and dives under, with buoyancy, drag, currents and a breath meter that drowns.
+* **Swimming and diving**: lakes, seas and continuous rivers that a character wades through, swims across at the surface and dives under, with buoyancy, drag, currents and a breath meter that drowns.
 * **Items and inventories**: game-defined item tables, inventories with stacks, slot and weight limits, and equipment slots that swap atomically, all in the state dump.
 * **Crafting**: validated text recipes, atomic inventory transactions and saved timed work with lossless pending refunds. See [crafting](docs/crafting.md).
 * **Gathering**: seeded resource yields, saved harvest progress, game-clock regrowth and stable terrain placement. See [gathering](docs/gathering.md).
@@ -279,13 +279,13 @@ cargo run --release -p oxel-terrain --example maps
 
 Games stream it with `oxel_terrain::TerrainSource`: the 3 x 3 chunks around each character become heightfield colliders and lake, sea and river water as she moves, and physics keeps a floating origin so a walk 12 km out moves exactly like one at the centre. [docs/terrain.md](docs/terrain.md) documents the recipe format, the method and streaming.
 
-The renderer draws a world to the horizon (`Renderer::set_terrain` with `oxel_app::WorldField`): a quadtree of patches, finer near the eye and morphed by distance so levels meet without cracks or popping, ten scanned CC0 materials height-blended by the generator's masks and projected triplanar on cliffs, water with depth absorption, refraction, sky reflection, shoreline foam and caustics, and terrain shadows in the sun's cascades. Underwater, light attenuates with depth and visibility closes. `Snapshot::water` sends exact resident pools and flowing river ribbons through both runners, including replay and loaded saves. Share an `Arc<oxel_core::water::WaterScene>` until the bodies change; its `looks` table assigns scattering colour, absorption and foam by body index, with original defaults for missing entries. `Some` with no bodies clears water; `None` uses terrain sampling. The island uses grey-green pools and brown rivers. Direct rendering also accepts bodies through `Renderer::set_water` ([water rendering](docs/look/water.md)). The demo's terrain walk on a small generated island renders a beach, a river valley, a ridge, a cliff, dusk and an overview, with crawl and frame times:
+The renderer draws a world to the horizon (`Renderer::set_terrain` with `oxel_app::WorldField`): a quadtree of patches, finer near the eye and morphed by distance so levels meet without cracks or popping, ten scanned CC0 materials height-blended by the generator's masks and projected triplanar on cliffs, water with depth absorption, refraction, sky reflection, shoreline foam and caustics, and terrain shadows in the sun's cascades. Underwater, light attenuates with depth and visibility closes. Generated lakes follow the interpolated banks, river ribbons use the simulation's whole courses and the ocean reaches the horizon. Both runners consume `Snapshot::water`, including on replay and after load. Share an `Arc<oxel_core::water::WaterScene>` until the bodies change. Its `looks` table sets optics for authored bodies. `WorldField::with_water_looks` gives the generated sea, lakes and rivers their palettes at every distance. An explicitly empty snapshot clears water. Direct rendering also accepts bodies through `Renderer::set_water` ([water rendering](docs/look/water.md)). The demo's terrain walk on a small generated island renders a beach, a river valley, a ridge, a cliff, dusk and an overview, with crawl and frame times:
 
 ```sh
 make terrain-walk   # shots and report in target/terrain-walk
 ```
 
-Underwater absorption and scattering follow the body containing the camera, so a brown river keeps its colour below the surface. Outside resident body columns, sampled sea remains drawn, and wherever the camera is in no exact body (even inside those columns) the sampled underwater atmosphere still applies; an explicitly empty water set removes both.
+Underwater absorption and scattering follow the body containing the camera. Generated water and its palette extend beyond the resident simulation chunks.
 
 Play on the generated island in a window: she starts on a beach and can walk, swim and climb its slopes while the sun moves (`H` hastens the clock). Trees, shrubs and grass follow the biome and moisture masks, with cutout leaf cards, mesh detail levels and eight-view tree impostors. The first run generates the island into `~/.cache/oxel-demo/terrain`; later runs load it. A game gives the runner its world through `Client::terrain` ([docs/terrain.md](docs/terrain.md) has an example):
 
@@ -342,7 +342,8 @@ make terrain-street # SPEC 8.6 standing-height Haven street regression guard
 make -C games/demo ranged-goldens   # rebless the four ranged goldens
 make -C games/demo foliage-report   # forest rotation stability and frame budget, in target/foliage
 make -C games/demo foliage-report-full   # full 600/300-frame forest acceptance paths
-make -C games/demo water-goldens # regenerate island sea and flowing-river fixtures
+make -C games/demo water-goldens # regenerate the island water and fixed 1x and 2x fixtures
+make -C games/demo water-captures # capture the fixed frames on an RTX 4080
 make -C games/demo foliage-tour QUIET_WINDOW=reserved PROFILE_POLICY=quiet PROFILE_RUN=your-unique-run # reserved window; use an unused run name; island <=52 ms, overhead <=15 ms, gallery <=40 ms
 make -C games/demo foliage-budget-evidence  # check saved round-7 acceptance evidence without rendering (Python 3)
 make flight   # terrain flight benchmark, both patch-building modes, GPU and lavapipe (docs/performance.md)

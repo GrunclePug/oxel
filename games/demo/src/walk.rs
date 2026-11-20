@@ -66,10 +66,26 @@ pub fn world(threads: usize) -> Arc<World> {
 pub fn terrain(world: &Arc<World>, view_distance: f64) -> Terrain {
     debug_assert_eq!(TERRAIN_SURFACES.len(), MATERIALS.len());
     Terrain {
-        field: Arc::new(WorldField::new(Arc::clone(world))),
+        field: Arc::new(water_field(world)),
         materials: MATERIALS,
         view_distance,
     }
+}
+
+pub(crate) fn water_field(world: &Arc<World>) -> WorldField {
+    use oxel_core::water::WaterLook;
+    let still = WaterLook {
+        scatter: [0.012, 0.032, 0.028],
+        absorption: [0.38, 0.14, 0.10],
+        ..Default::default()
+    };
+    let river = WaterLook {
+        scatter: [0.055, 0.027, 0.009],
+        absorption: [0.16, 0.30, 0.55],
+        foam_strength: 0.65,
+        ..Default::default()
+    };
+    WorldField::new(Arc::clone(world)).with_water_looks(still, still, river)
 }
 
 /// Terrain with streamed vegetation, as used by the island client.

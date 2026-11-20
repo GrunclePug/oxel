@@ -465,6 +465,11 @@ as a plane from its preserved normal and distance, then intersected with
 the snapped surface texel ray, keeping optical depth and caustics fixed
 over a water texel.
 
+WP-0128 repeated the same 58,433,272-pixel test on 2026-11-20. Slow yaw
+measured 0.2144% crawl and 0.0364% shimmer. Medium yaw measured 1.8229%
+and 0.3005%. Combined results were 0.7407% crawl and 0.1228% shimmer,
+with zero crawl within an anchor.
+
 ## Island frame-budget work (WP-0061)
 
 The retained instance-culling and sun-cache changes passed the full terrain

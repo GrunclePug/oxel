@@ -789,12 +789,12 @@ mod tests {
     fn a_river_carries_a_swimmer_downstream_at_its_speed_less_the_stroke() {
         // Flowing along +z at 1.5 m/s; the swimmer faces upstream (-z).
         let river = Water {
-            bodies: vec![WaterBody::River(River {
-                from: DVec3::new(0.0, 0.0, -100.0),
-                to: DVec3::new(0.0, 0.0, 100.0),
-                half_width: 20.0,
-                speed: 1.5,
-            })],
+            bodies: vec![WaterBody::River(River::straight(
+                DVec3::new(0.0, 0.0, -100.0),
+                DVec3::new(0.0, 0.0, 100.0),
+                20.0,
+                1.5,
+            ))],
         };
         let sprint = Stroke {
             stride: Stride {

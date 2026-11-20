@@ -39,7 +39,7 @@ pub use settlement::Site;
 pub use stream::{COLLISION_RADIUS, TerrainChunk, TerrainSource, required_around};
 
 /// Bumped whenever generation changes, so old caches are rebuilt.
-pub const GENERATOR_VERSION: u32 = 2;
+pub const GENERATOR_VERSION: u32 = 3;
 
 /// Errors from parsing recipes and reading or writing the cache.
 #[derive(Debug, thiserror::Error)]

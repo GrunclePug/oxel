@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use oxel_app::clap::{self, CommandFactory, FromArgMatches, Parser};
 use oxel_demo::client;
+use oxel_demo::water_frames;
 
 #[derive(Parser)]
 struct Options {
@@ -14,6 +15,9 @@ struct Options {
     /// Walk the hall stairs in cutaway at this height in decimetres.
     #[arg(long, global = true, value_parser = ["14", "18", "21"], conflicts_with = "island")]
     stairs: Option<String>,
+    /// Inspect a fixed river, lake or ocean frame.
+    #[arg(long, global = true, value_parser = water_frames::FRAMES, conflicts_with_all = ["island", "stairs"])]
+    water_frame: Option<String>,
     #[command(flatten)]
     engine: oxel_app::Cli,
 }
@@ -33,7 +37,15 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(e) => e.exit(),
     };
-    if let Some(height) = options.stairs {
+    if let Some(shot) = options.water_frame {
+        let client = water_frames::client().scene(shot.clone());
+        match shot.as_str() {
+            "bend-bank" => oxel_app::run_cli::<water_frames::Fixed<0>>(options.engine, &client),
+            "bend-above" => oxel_app::run_cli::<water_frames::Fixed<1>>(options.engine, &client),
+            "lake-shore" => oxel_app::run_cli::<water_frames::Fixed<2>>(options.engine, &client),
+            _ => oxel_app::run_cli::<water_frames::Fixed<3>>(options.engine, &client),
+        }
+    } else if let Some(height) = options.stairs {
         let client = client::stairs().scene(format!("stairs-{height}"));
         match height.as_str() {
             "14" => oxel_app::run_cli::<oxel_demo::stairs::Stairs<14>>(options.engine, &client),

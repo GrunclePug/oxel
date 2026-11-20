@@ -85,10 +85,21 @@ fn the_island_walk_matches_goldens() {
         );
     }
     for t in SHOTS {
-        assert!(
-            shot(a.path(), t) == shot(b.path(), t),
-            "tick {t}: two runs differ"
-        );
+        let (generated, cached) = (shot(a.path(), t), shot(b.path(), t));
+        if generated != cached {
+            let out = manifest().join("../../target/oxel-test-out/island-cache");
+            std::fs::create_dir_all(&out).unwrap();
+            generated
+                .write_png(&out.join(format!("generated-{t}.png")))
+                .unwrap();
+            cached
+                .write_png(&out.join(format!("cached-{t}.png")))
+                .unwrap();
+            panic!(
+                "tick {t}: generated and cached world images differ, see {}",
+                out.display()
+            );
+        }
     }
     let swimming = dump(a.path(), SWIMMING);
     assert!(swimming.contains("mode: Swimming"), "{swimming}");

@@ -428,20 +428,23 @@ struct WaterVertexIn {
     @location(0) pos: vec3<f32>,
     @location(1) depth: f32,
     @location(2) flow: vec2<f32>,
-    @location(3) scatter: vec3<f32>,
-    @location(4) absorption: vec3<f32>,
-    @location(5) foam: vec2<f32>,
+    @location(3) course_uv: vec2<f32>,
+    @location(4) scatter: vec3<f32>,
+    @location(5) absorption: vec3<f32>,
+    @location(6) foam: vec2<f32>,
+    @location(7) course_normal: vec3<f32>,
 }
 
 struct WaterOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) rel_pos: vec3<f32>,
-    @location(1) depth: f32,
+    @location(1) @interpolate(flat) river: u32,
     @location(2) uv: vec2<f32>,
     @location(3) flow: vec2<f32>,
     @location(4) @interpolate(flat) scatter: vec3<f32>,
     @location(5) @interpolate(flat) absorption: vec3<f32>,
     @location(6) @interpolate(flat) foam: vec2<f32>,
+    @location(7) course_normal: vec3<f32>,
 }
 
 struct WaterFrame {
@@ -466,14 +469,15 @@ fn water_pattern(p: vec2<f32>) -> f32 {
 fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
     let t = instances[index].rel_from_model[3].xyz;
     var out: WaterOut;
-    out.rel_pos = select(v.pos + t, v.pos, v.depth < 0.0);
+    out.rel_pos = select(v.pos + t, v.pos, v.depth == -1.0 || v.depth == -2.0);
     out.clip = frame.clip_from_rel * vec4<f32>(out.rel_pos, 1.0);
-    out.depth = v.depth;
-    out.uv = select(v.pos.xz, v.pos.xz + water_frame.eye_time.xz, v.depth < 0.0);
+    out.river = u32(v.depth <= -2.0);
+    out.uv = select(out.rel_pos.xz + water_frame.eye_time.xz, v.course_uv, out.river != 0u);
     out.flow = v.flow;
     out.scatter = v.scatter;
     out.absorption = v.absorption;
     out.foam = v.foam;
+    out.course_normal = v.course_normal;
     return out;
 }
 
@@ -484,12 +488,23 @@ fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
 fn fs_water(in: WaterOut) -> FragmentOut {
     var up = normalize(cross(dpdx(in.rel_pos), dpdy(in.rel_pos)));
     if up.y < 0.0 { up = -up; }
+    if in.river != 0u { up = normalize(in.course_normal); }
     let footprint = view_footprint(in.rel_pos, up, vec3<f32>(1.0,0.0,0.0), vec3<f32>(0.0,0.0,1.0), frame.sun_params.y);
     let level = max(floor(log2(max(footprint * 16.0, 1.0)) + MIP_BIAS + 0.5), 0.0);
     let rho = 16.0 / exp2(level);
     let uv = (floor(in.uv * rho) + 0.5) / rho;
     let delta = uv - in.uv;
-    let p = in.rel_pos + vec3<f32>(delta.x, -dot(up.xz, delta) / max(up.y, 0.001), delta.y);
+    let ux = dpdx(in.uv);
+    let uy = dpdy(in.uv);
+    let px = dpdx(in.rel_pos);
+    let py = dpdy(in.rel_pos);
+    let det = ux.x * uy.y - ux.y * uy.x;
+    var snap_offset = vec3<f32>(delta.x, -dot(up.xz, delta) / max(up.y, 0.001), delta.y);
+    if in.river != 0u && abs(det) > 1e-8 {
+        snap_offset = (px * (delta.x * uy.y - delta.y * uy.x) + py * (delta.y * ux.x - delta.x * ux.y)) / det;
+        snap_offset *= min(1.0, 1.5 / (rho * max(length(snap_offset), 1e-5)));
+    }
+    let p = in.rel_pos + snap_offset;
     let time = water_frame.eye_time.w;
     let advected = uv - in.flow * time;
     let detail = 1.0 - smoothstep(0.1, 0.5, footprint);
@@ -514,7 +529,7 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     let denom = dot(bottom_normal, normalize(p));
     let bottom_distance = select(sampled_distance, dot(bottom_normal, sampled_bottom) / denom, abs(denom) > 0.001);
     let depth = select(max(bottom_distance - surface_distance, 0.0), 200.0, bottom_distance <= 0.0);
-    let vertical_depth = depth * abs(normalize(p).y);
+    let vertical_depth = select(depth * abs(normalize(p).y), 200.0, sampled_distance <= 0.0 || bottom_distance <= 0.0);
     let shifted = clamp(pix + vec2<i32>(n.xz * min(depth, 4.0) * 12.0), vec2<i32>(0), size - 1);
     // Reject an offset that would refract an object in front of the surface.
     let q = select(pix, shifted, textureLoad(opaque_dist, shifted, 0).r > surface_distance);
@@ -558,7 +573,17 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     if !under {
         direct += (transmitted * transmit + body * e_sky * (vec3<f32>(1.0) - transmit)) * (1.0 - f);
     }
-    let foam = (1.0 - smoothstep(0.03, max(in.foam.x, 0.03001), vertical_depth)) * mix(0.5, smoothstep(-0.5, 0.5, water_pattern(uv * 2.0 + time * 0.15)), detail);
+    // Measure the vertical gap to the opaque plane at the snapped surface
+    // point. The refracted ray length is sensitive to grazing incidence.
+    let contact_depth = max(dot(bottom_normal, p - sampled_bottom), 0.0) / max(abs(bottom_normal.y), 0.05);
+    let contact = select(
+        0.0,
+        1.0 - smoothstep(0.03, max(in.foam.x, 0.03001), contact_depth),
+        sampled_distance > 0.0
+    );
+    let texture = smoothstep(-0.5, 0.5, water_pattern(uv * 2.0 + time * 0.15));
+    // The snapped pattern modulates the contact band without breaking it.
+    let foam = contact * mix(0.75, mix(0.55, 1.0, texture), detail);
     let sun_up = frame.sun_dir.w > 0.0 && frame.sun_dir.y > 0.0;
     var vis = 1.0;
     if sun_up && frame.sun_color.w > 0.0 {

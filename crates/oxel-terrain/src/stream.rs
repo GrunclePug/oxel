@@ -33,8 +33,7 @@ pub struct TerrainChunk {
     /// Sea and lake water over the chunk: flat pools over rectangles of
     /// samples, clipped to the chunk, in row order.
     pub pools: Vec<Pool>,
-    /// River segments whose water reaches into the chunk, with their ids in
-    /// the world (a segment crossing several chunks appears in each).
+    /// Whole river courses touching the chunk, with stable source cell ids.
     pub rivers: Vec<(u32, River)>,
     /// Settlement sites within or touching this chunk.
     pub sites: Vec<Site>,
@@ -52,11 +51,7 @@ impl TerrainChunk {
         let (x0, z0) = chunk.origin();
         let x1 = x0 + CHUNK_SIZE;
         let z1 = z0 + CHUNK_SIZE;
-        let rivers = world
-            .river_pieces_in(x0, z0, x1, z1)
-            .into_iter()
-            .map(|(id, a, b, half)| (id, river(a, b, half)))
-            .collect();
+        let rivers = world.river_courses_in(DVec2::new(x0, z0), DVec2::new(x1, z1));
         let sites = world.sites_in(x0, z0, x1, z1);
         let roads = world.road_pieces_in(x0, z0, x1, z1);
         let bridges = world.bridges_in(x0, z0, x1, z1);
@@ -68,23 +63,6 @@ impl TerrainChunk {
             roads,
             bridges,
         }
-    }
-}
-
-/// The current of a river segment: faster where it drops more steeply,
-/// from 0.3 m/s on the flat to at most 2 m/s.
-fn river(a: [f64; 3], b: [f64; 3], half: f64) -> River {
-    let len = DVec2::new(b[0] - a[0], b[2] - a[2]).length();
-    let grade = if len > 0.0 {
-        (a[1] - b[1]).max(0.0) / len
-    } else {
-        0.0
-    };
-    River {
-        from: DVec3::from_array(a),
-        to: DVec3::from_array(b),
-        half_width: half,
-        speed: (0.3 + 30.0 * grade).min(2.0),
     }
 }
 
@@ -115,10 +93,25 @@ fn pools(c: &Chunk) -> Vec<Pool> {
         }
         out
     };
+    rectangles(c.side, runs)
+        .into_iter()
+        .map(|(r0, r1, (c0, c1, level))| Pool {
+            surface: f64::from(f32::from_bits(level)),
+            area: Area::TerrainRect {
+                min: DVec2::new(edge(c0, x0).0, edge(r0, z0).0),
+                max: DVec2::new(edge(c1, x0).1, edge(r1, z0).1),
+            },
+        })
+        .collect()
+}
+
+type Run = (usize, usize, u32);
+
+fn rectangles(side: usize, runs: impl Fn(usize) -> Vec<Run>) -> Vec<(usize, usize, Run)> {
     // Open rectangles: (first row, run); closed: (first row, last row, run).
-    let mut open: Vec<(usize, (usize, usize, u32))> = Vec::new();
-    let mut closed: Vec<(usize, usize, (usize, usize, u32))> = Vec::new();
-    for row in 0..c.side {
+    let mut open: Vec<(usize, Run)> = Vec::new();
+    let mut closed: Vec<(usize, usize, Run)> = Vec::new();
+    for row in 0..side {
         let now = runs(row);
         let mut next = Vec::with_capacity(now.len());
         for (r0, run) in open.drain(..) {
@@ -135,18 +128,51 @@ fn pools(c: &Chunk) -> Vec<Pool> {
         }
         open = next;
     }
-    closed.extend(open.into_iter().map(|(r0, run)| (r0, c.side - 1, run)));
+    closed.extend(open.into_iter().map(|(r0, run)| (r0, side - 1, run)));
     closed.sort_by_key(|&(r0, _, (c0, _, _))| (r0, c0));
     closed
-        .into_iter()
-        .map(|(r0, r1, (c0, c1, level))| Pool {
-            surface: f64::from(f32::from_bits(level)),
-            area: Area::Rect {
-                min: DVec2::new(edge(c0, x0).0, edge(r0, z0).0),
-                max: DVec2::new(edge(c1, x0).1, edge(r1, z0).1),
-            },
-        })
-        .collect()
+}
+
+impl World {
+    /// Flat draw surfaces for lakes. Each covers the whole interpolation cell
+    /// around a lake sample, including the bank where the ground hides it.
+    /// These domains are independent of terrain and simulation chunk LOD.
+    pub fn lake_surfaces(&self) -> Vec<Pool> {
+        if self.lakes.is_empty() {
+            return Vec::new();
+        }
+        let side = self.n - 1;
+        let runs = |row: usize| {
+            let mut out: Vec<Run> = Vec::new();
+            for col in 0..side {
+                let a = row * self.n + col;
+                let Some(id) = [a, a + 1, a + self.n, a + self.n + 1]
+                    .into_iter()
+                    .map(|i| self.lake[i])
+                    .filter(|&id| id != 0)
+                    .min()
+                else {
+                    continue;
+                };
+                match out.last_mut() {
+                    Some(r) if r.1 + 1 == col && r.2 == id => r.1 = col,
+                    _ => out.push((col, col, id)),
+                }
+            }
+            out
+        };
+        let pos = |n| (crate::flow::fu(n) + 0.5) * self.cell - self.half;
+        rectangles(side, runs)
+            .into_iter()
+            .map(|(r0, r1, (c0, c1, id))| Pool {
+                surface: f64::from(self.lakes[id as usize - 1].level),
+                area: Area::Rect {
+                    min: DVec2::new(pos(c0), pos(r0)),
+                    max: DVec2::new(pos(c1 + 1), pos(r1 + 1)),
+                },
+            })
+            .collect()
+    }
 }
 
 /// The chunks the simulation requires for characters at `points`: the
@@ -172,7 +198,7 @@ pub fn required_around(points: &[DVec3], radius: i32) -> Vec<ChunkCoord> {
 }
 
 /// The water over the chunks `coords` that `view` shows: every chunk's
-/// pools, chunk by chunk in ascending order, then each river segment once,
+/// pools, chunk by chunk in ascending order, then each river course once,
 /// ascending by id. The same chunks give the same `Water`, body for body,
 /// whatever order they loaded in.
 pub fn water(view: &ChunkView<'_, TerrainChunk>, coords: &[ChunkCoord]) -> Water {

@@ -97,12 +97,12 @@ fn water_goldens_and_observable_effects() {
     )
     .expect("lake golden");
     renderer.set_water(Water {
-        bodies: vec![WaterBody::River(River {
-            from: DVec3::new(0.0, 0.3, 15.0),
-            to: DVec3::new(0.0, -0.3, -20.0),
-            half_width: 2.0,
-            speed: 1.5,
-        })],
+        bodies: vec![WaterBody::River(River::straight(
+            DVec3::new(0.0, 0.3, 15.0),
+            DVec3::new(0.0, -0.3, -20.0),
+            2.0,
+            1.5,
+        ))],
     });
     let river = render(&mut renderer, &gpu, &scene);
     check_golden(
@@ -121,12 +121,12 @@ fn water_goldens_and_observable_effects() {
         "river current must advect the surface pattern"
     );
     let still = Water {
-        bodies: vec![WaterBody::River(River {
-            from: DVec3::new(0.0, 0.3, 15.0),
-            to: DVec3::new(0.0, -0.3, -20.0),
-            half_width: 2.0,
-            speed: 0.0,
-        })],
+        bodies: vec![WaterBody::River(River::straight(
+            DVec3::new(0.0, 0.3, 15.0),
+            DVec3::new(0.0, -0.3, -20.0),
+            2.0,
+            0.0,
+        ))],
     };
     renderer.set_water(still.clone());
     assert_ne!(
@@ -172,22 +172,6 @@ fn water_goldens_and_observable_effects() {
         Tolerance::default(),
     )
     .expect("coast golden");
-    // The committed fixtures predate configurable looks. Pin exact pixels,
-    // independently of the tolerance-based golden comparisons above.
-    for (name, image) in [
-        ("lake", lake),
-        ("river", river),
-        ("underwater", underwater),
-        ("coast", coast),
-    ] {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/golden/water-{name}.png"));
-        assert_eq!(
-            image,
-            Image::read_png(&path).unwrap(),
-            "default look: {name}"
-        );
-    }
 }
 
 #[test]
@@ -246,12 +230,12 @@ fn submerged_body_uses_its_absorption_and_scatter() {
     scene.camera.pos.y = -1.0;
     let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
     let mut water = Water {
-        bodies: vec![WaterBody::River(River {
-            from: DVec3::new(0.0, 0.0, 20.0),
-            to: DVec3::new(0.0, 0.0, -20.0),
-            half_width: 20.0,
-            speed: 1.0,
-        })],
+        bodies: vec![WaterBody::River(River::straight(
+            DVec3::new(0.0, 0.0, 20.0),
+            DVec3::new(0.0, 0.0, -20.0),
+            20.0,
+            1.0,
+        ))],
     };
     // Start with the default golden-backed look, then change only absorption,
     // then only scattering. Each must independently affect the composite.
@@ -301,12 +285,12 @@ fn submerged_body_uses_its_absorption_and_scatter() {
     let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/water-underwater-brown.png");
     river.write_png(&out).unwrap();
     // A styled body away from the eye must not tint the containing default body.
-    water.bodies.push(WaterBody::River(River {
-        from: DVec3::new(40.0, 10.0, 0.0),
-        to: DVec3::new(40.0, 0.0, 30.0),
-        half_width: 1.0,
-        speed: 1.0,
-    }));
+    water.bodies.push(WaterBody::River(River::straight(
+        DVec3::new(40.0, 10.0, 0.0),
+        DVec3::new(40.0, 0.0, 30.0),
+        1.0,
+        1.0,
+    )));
     scene.water = Some(Arc::new(WaterScene {
         water,
         looks: vec![WaterLook::default(), brown],

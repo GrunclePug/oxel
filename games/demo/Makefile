@@ -45,7 +45,7 @@ foliage:
 creature-goldens:
 	OXEL_BLESS=1 cargo test -p oxel-demo --test headless creature_encounter_golden_fresh_processes_and_save -- --nocapture
 
-.PHONY: water-goldens
+.PHONY: water-goldens water-captures water-profile
 .PHONY: stairs-goldens
 stairs-goldens:
 	OXEL_BLESS=1 cargo test --release -p oxel-demo --test stairs stair_script_goldens_and_saved_preparations -- --nocapture
@@ -61,8 +61,29 @@ stairs-captures:
 	../../target/release/oxel-demo headless --stairs 21 --adapter software --script tests/scripts/stairs-21-restart.input.ron --shots 227,245,266 --dumps 227,245,266,599 --out ../../target/stairs-21-restart
 
 water-goldens:
-	OXEL_BLESS=1 cargo test -p oxel-demo --test terrain exact_water_shots_match_goldens -- --nocapture
+	OXEL_BLESS=1 cargo test -p oxel-render --test water water_goldens_and_observable_effects -- --nocapture
+	OXEL_BLESS=1 cargo test -p oxel-demo --test terrain match_goldens -- --nocapture
 	OXEL_BLESS=1 cargo test -p oxel-demo --test island -- --nocapture
+
+WATER_OUT = ../../target/water
+WATER_FRAMES = bend-bank bend-above lake-shore ocean-horizon
+WATER_RES = 384x216 768x432
+WATER_RUNNER ?=
+
+water-captures water-profile:
+	$(MAKE) -C ../.. build
+	@set -e; for res in $(WATER_RES); do \
+		for frame in $(WATER_FRAMES); do \
+			XDG_CACHE_HOME="$(abspath $(WATER_OUT)/cache)" $(WATER_RUNNER) ../../target/release/oxel-demo headless --water-frame "$$frame" --adapter auto --res "$$res" \
+				--display 2560x1440 --script tests/scripts/water-frames.input.ron --shots 0 \
+				$(if $(filter water-profile,$@),--profile --ticks 180) --out "$(WATER_OUT)/$@/$$res/$$frame"; \
+			grep -q 'RTX 4080' "$(WATER_OUT)/$@/$$res/$$frame/run.txt" || \
+				{ cat "$(WATER_OUT)/$@/$$res/$$frame/run.txt"; echo "RTX 4080 was not selected"; exit 1; }; \
+		done; \
+		$(if $(filter water-profile,$@),XDG_CACHE_HOME="$(abspath $(WATER_OUT)/cache)" $(WATER_RUNNER) ../../target/release/oxel-demo headless --island --adapter auto --res "$$res" \
+			--display 2560x1440 --script tests/scripts/island.input.ron --profile --out "$(WATER_OUT)/$@/$$res/island"; \
+			grep -q 'RTX 4080' "$(WATER_OUT)/$@/$$res/island/run.txt";) \
+	done
 
 ranged-goldens:
 	OXEL_BLESS=1 cargo test -p oxel-demo --test headless ranged_shots_match_goldens_and_load -- --nocapture

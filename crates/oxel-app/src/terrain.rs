@@ -7,6 +7,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use oxel_core::glam::DVec2;
+use oxel_core::water::{Water, WaterBody, WaterLook, WaterScene};
 use oxel_render::{TERRAIN_MATERIALS, Terrain, TerrainField, TerrainSamples};
 use oxel_terrain::{SURFACES, Surface, WaterKind, World};
 
@@ -61,12 +63,29 @@ pub type TerrainFn = fn(&TerrainEnv) -> anyhow::Result<Terrain>;
 /// A generated [`World`] sampled for the renderer.
 pub struct WorldField {
     world: Arc<World>,
+    sea_look: WaterLook,
+    lake_look: WaterLook,
+    river_look: WaterLook,
 }
 
 impl WorldField {
     /// The renderer's view of `world`.
     pub fn new(world: Arc<World>) -> Self {
-        Self { world }
+        Self {
+            world,
+            sea_look: WaterLook::default(),
+            lake_look: WaterLook::default(),
+            river_look: WaterLook::default(),
+        }
+    }
+
+    /// Sets the generated water palette. The same looks apply at every
+    /// distance, including outside simulation residency.
+    pub fn with_water_looks(mut self, sea: WaterLook, lake: WaterLook, river: WaterLook) -> Self {
+        self.sea_look = sea;
+        self.lake_look = lake;
+        self.river_look = river;
+        self
     }
 
     /// The world it samples.
@@ -121,6 +140,29 @@ impl TerrainField for WorldField {
 
     fn sea_level(&self) -> Option<f64> {
         Some(self.world.recipe.sea_level_m)
+    }
+
+    fn sea_look(&self) -> WaterLook {
+        self.sea_look
+    }
+
+    fn water_geometry(&self) -> Option<WaterScene> {
+        let mut bodies: Vec<_> = self
+            .world
+            .lake_surfaces()
+            .into_iter()
+            .map(WaterBody::Pool)
+            .collect();
+        let mut looks = vec![self.lake_look; bodies.len()];
+        let half = DVec2::splat(self.world.half);
+        for (_, river) in self.world.river_courses_in(-half, half) {
+            bodies.push(WaterBody::River(river));
+            looks.push(self.river_look);
+        }
+        Some(WaterScene {
+            water: Water { bodies },
+            looks,
+        })
     }
 
     fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {

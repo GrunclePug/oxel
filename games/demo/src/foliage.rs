@@ -10,7 +10,7 @@ pub struct Field(pub WorldField);
 
 impl Field {
     pub fn new(world: &Arc<World>) -> Self {
-        Self(WorldField::new(Arc::clone(world)))
+        Self(crate::walk::water_field(world))
     }
 }
 
@@ -20,6 +20,12 @@ impl TerrainField for Field {
     }
     fn sea_level(&self) -> Option<f64> {
         self.0.sea_level()
+    }
+    fn sea_look(&self) -> oxel_core::water::WaterLook {
+        self.0.sea_look()
+    }
+    fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+        self.0.water_geometry()
     }
     fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
         self.0.sample(origin, spacing, side)

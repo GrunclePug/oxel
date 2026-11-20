@@ -30,6 +30,7 @@ pub mod stairs;
 pub mod village;
 #[cfg(feature = "client")]
 pub mod walk;
+pub mod water_frames;
 
 /// The client's key bindings and look. Escape closes dialogue before releasing the pointer.
 #[cfg(feature = "client")]

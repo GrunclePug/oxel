@@ -40,6 +40,7 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
         width: args.res.width,
         height: args.res.height,
         profile: args.profile,
+        profile_world: args.profile,
         look: client.look,
         display: args.display.map(|d| DisplayConfig {
             width: d.width,
@@ -166,6 +167,7 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
                 ui_ctx.end_frame();
                 renderer.set_ui(Some(ui_list));
             }
+            let before_render = now();
             let info = match &mut crawler {
                 Some(c) => {
                     let (prev, curr) = (c.steady(runner.prev()), c.steady(runner.curr()));
@@ -177,6 +179,9 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
                 None => renderer.render(&gpu, runner.prev(), runner.curr(), alpha),
             };
             profile.frame(&info);
+            if args.profile {
+                profile.headless_costs(&info, before_render - start + ticked);
+            }
             // The tick's time counts toward the first frame after it, as in play.
             profile.cpu_frame(now() - start + std::mem::take(&mut ticked));
         }

@@ -6,7 +6,8 @@
 //! Every sample is a pure function of its world position, so samples on a
 //! shared edge are identical in both chunks.
 
-use oxel_core::{CHUNK_SIZE, libm};
+use oxel_core::glam::{DVec2, DVec3};
+use oxel_core::{CHUNK_SIZE, River, RiverPoint, libm};
 
 use crate::flow::{Grid, fu};
 use crate::noise::{Noise, hash2, signed_unit};
@@ -143,6 +144,8 @@ struct Piece {
     depth: (f64, f64),
     /// Furthest distance at which the piece shapes the ground.
     reach: f64,
+    /// Index in the world's river courses.
+    course: usize,
     /// `[min x, min z, max x, max z]` expanded by `reach`.
     bbox: [f64; 4],
 }
@@ -160,6 +163,7 @@ pub(crate) struct Derived {
     /// Volcanic ash cover per cell, 0 to 1.
     ash: Vec<f32>,
     pieces: Vec<Piece>,
+    rivers: Vec<(u32, River)>,
     /// Piece ids per 256 m block, ascending.
     blocks: Vec<Vec<u32>>,
     blocks_side: usize,
@@ -222,91 +226,93 @@ impl World {
             CellKind::Ocean => sea,
         };
         let is_river = |i: usize| self.kind[i] == CellKind::Land && self.river_width[i] > 0.0;
-        let mut has_donor = vec![false; g.len()];
-        for (i, &r) in self.receiver.iter().enumerate() {
-            let r = r as usize;
-            if r != i && is_river(i) {
-                has_donor[r] = true;
+        let mut primary = vec![None; g.len()];
+        for (i, &receiver) in self.receiver.iter().enumerate() {
+            let r = receiver as usize;
+            if r != i
+                && is_river(i)
+                && primary[r].is_none_or(|donor| self.river_width[i] > self.river_width[donor])
+            {
+                primary[r] = Some(i);
             }
         }
-        let mid = |a: (f64, f64), b: (f64, f64)| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-        let avg = |a: (f64, f64, f64), b: (f64, f64, f64)| {
-            ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0, (a.2 + b.2) / 2.0)
+        let station = |i, fallback| {
+            let (x, z) = point(i);
+            let width = if is_river(i) {
+                self.river_width[i]
+            } else {
+                self.river_width[fallback]
+            };
+            RiverPoint {
+                position: DVec3::new(x, surface(i), z),
+                half_width: f64::from(width) / 2.0,
+            }
         };
+        let depth = |half_width| 0.3 + 2.0 * half_width * self.recipe.rivers.depth_per_width;
+        let mut rivers = Vec::new();
         let mut pieces = Vec::new();
-        let mut push = |a: (f64, f64), b: (f64, f64), sa: (f64, f64, f64), sb: (f64, f64, f64)| {
-            let w_max = sa.1.max(sb.1);
-            let reach = w_max / 2.0 + bank(w_max);
-            pieces.push(Piece {
-                a,
-                b,
-                surface: (sa.0, sb.0),
-                width: (sa.1, sb.1),
-                depth: (sa.2, sb.2),
-                reach,
-                bbox: [
-                    a.0.min(b.0) - reach,
-                    a.1.min(b.1) - reach,
-                    a.0.max(b.0) + reach,
-                    a.1.max(b.1) + reach,
-                ],
-            });
-        };
-        for (i, &donor) in has_donor.iter().enumerate() {
-            let r = self.receiver[i] as usize;
-            if !is_river(i) || r == i {
+        for (head, donor) in primary.iter().enumerate() {
+            if donor.is_some() || !is_river(head) || self.receiver[head] as usize == head {
                 continue;
             }
-            let attr = |j: usize| {
-                if is_river(j) {
-                    (
-                        surface(j),
-                        f64::from(self.river_width[j]),
-                        f64::from(self.river_depth[j]),
-                    )
-                } else {
-                    (
-                        surface(j),
-                        f64::from(self.river_width[i]),
-                        f64::from(self.river_depth[i]),
-                    )
+            let mut i = head;
+            let mut points = vec![station(i, i)];
+            loop {
+                let r = self.receiver[i] as usize;
+                if r == i {
+                    break;
                 }
-            };
-            let (pi, pr) = (point(i), point(r));
-            let (ai, ar) = (attr(i), attr(r));
-            let m1 = mid(pi, pr);
-            let a1 = avg(ai, ar);
-            if !donor {
-                push(pi, m1, ai, a1);
-            }
-            let rr = self.receiver[r] as usize;
-            if is_river(r) && rr != r {
-                // Quadratic Bezier through the corner at r, in four pieces.
-                let prr = point(rr);
-                let m2 = mid(pr, prr);
-                let a2 = avg(ar, attr(rr));
-                let at = |t: f64| {
-                    let (u0, u1, u2) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
-                    (
-                        (
-                            u0 * m1.0 + u1 * pr.0 + u2 * m2.0,
-                            u0 * m1.1 + u1 * pr.1 + u2 * m2.1,
-                        ),
-                        (
-                            a1.0 + (a2.0 - a1.0) * t,
-                            a1.1 + (a2.1 - a1.1) * t,
-                            a1.2 + (a2.2 - a1.2) * t,
-                        ),
-                    )
-                };
-                for k in 0..4 {
-                    let (p0, s0) = at(f64::from(k) / 4.0);
-                    let (p1, s1) = at(f64::from(k + 1) / 4.0);
-                    push(p0, p1, s0, s1);
+                let at = station(r, i);
+                points.push(at);
+                if !is_river(r) {
+                    break;
                 }
-            } else {
-                push(m1, pr, a1, (ar.0, ai.1, ai.2));
+                if primary[r] != Some(i) {
+                    // The tributary ends inside the trunk at its downstream
+                    // midpoint, which is shared by both courses.
+                    let next = self.receiver[r] as usize;
+                    if next != r {
+                        let to = station(next, r);
+                        points.push(RiverPoint {
+                            position: at.position.midpoint(to.position),
+                            half_width: f64::midpoint(at.half_width, to.half_width),
+                        });
+                    }
+                    break;
+                }
+                i = r;
             }
+            let length: f64 = points
+                .windows(2)
+                .map(|pair| {
+                    let delta = pair[1].position - pair[0].position;
+                    libm::hypot(delta.x, delta.z)
+                })
+                .sum();
+            let drop = points[0].position.y - points[points.len() - 1].position.y;
+            let speed = (0.3 + 30.0 * drop.max(0.0) / length).min(2.0);
+            let river = River::new(points, speed);
+            for pair in river.sections().windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                let width = (a.half_width * 2.0, b.half_width * 2.0);
+                let reach = a.half_width.max(b.half_width) + bank(width.0.max(width.1));
+                pieces.push(Piece {
+                    a: (a.center.x, a.center.z),
+                    b: (b.center.x, b.center.z),
+                    surface: (a.center.y, b.center.y),
+                    width,
+                    depth: (depth(a.half_width), depth(b.half_width)),
+                    reach,
+                    course: rivers.len(),
+                    bbox: [
+                        a.center.x.min(b.center.x) - reach,
+                        a.center.z.min(b.center.z) - reach,
+                        a.center.x.max(b.center.x) + reach,
+                        a.center.z.max(b.center.z) + reach,
+                    ],
+                });
+            }
+            rivers.push((crate::flow::u(head), river));
         }
         let blocks_side = (2.0 * self.half / BLOCK_M) as usize;
         let mut blocks = vec![Vec::new(); blocks_side * blocks_side];
@@ -335,6 +341,7 @@ impl World {
             to_lake: distance_to(CellKind::Lake),
             ash: generate::ash(&self.recipe, g, &self.kind),
             pieces,
+            rivers,
             blocks,
             blocks_side,
             road_pieces: Vec::new(),
@@ -455,32 +462,21 @@ impl World {
             .collect()
     }
 
-    /// The river pieces whose water reaches into `[x0, z0]..[x1, z1]`, as
-    /// `(piece id, from, to, half width)`, ascending by id. `from` and `to`
-    /// are `(x, surface, z)`, upstream first.
-    pub(crate) fn river_pieces_in(
-        &self,
-        x0: f64,
-        z0: f64,
-        x1: f64,
-        z1: f64,
-    ) -> Vec<(u32, [f64; 3], [f64; 3], f64)> {
+    /// Whole river courses touching the given xz rectangle, in stable id order.
+    /// A course's id is the index of its upstream grid cell.
+    pub fn river_courses_in(&self, min: DVec2, max: DVec2) -> Vec<(u32, River)> {
         let d = &self.derived;
-        self.pieces_in(x0, z0, x1, z1)
+        let mut ids: Vec<_> = self
+            .pieces_in(min.x, min.y, max.x, max.y)
             .into_iter()
+            .map(|id| d.pieces[id as usize].course)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
             .filter_map(|id| {
-                let p = &d.pieces[id as usize];
-                let half = p.width.0.max(p.width.1) / 2.0;
-                let wet = p.a.0.min(p.b.0) - half <= x1
-                    && p.a.0.max(p.b.0) + half >= x0
-                    && p.a.1.min(p.b.1) - half <= z1
-                    && p.a.1.max(p.b.1) + half >= z0;
-                (wet && half > 0.0).then_some((
-                    id,
-                    [p.a.0, p.surface.0, p.a.1],
-                    [p.b.0, p.surface.1, p.b.1],
-                    half,
-                ))
+                let (key, river) = &d.rivers[id];
+                river.touches(min, max).then(|| (*key, river.clone()))
             })
             .collect()
     }

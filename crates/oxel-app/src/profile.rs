@@ -68,6 +68,10 @@ const COMPOSITE_PRESENT_MS: f64 = 0.5;
 pub struct Profile {
     samples: [Vec<Duration>; 9],
     offscreen_display: Option<String>,
+    cpu_without_wait: Vec<Duration>,
+    total_gpu: Vec<Duration>,
+    water_cpu: Vec<Duration>,
+    water_gpu: Vec<Duration>,
 }
 
 impl Profile {
@@ -109,6 +113,20 @@ impl Profile {
     /// Adds the CPU time of a whole frame.
     pub fn cpu_frame(&mut self, d: Duration) {
         self.samples[8].push(d);
+    }
+
+    /// Records comparable headless frame and water costs without the
+    /// profiler's own wait. The GPU total includes offscreen present.
+    pub(crate) fn headless_costs(&mut self, info: &FrameInfo, input_ticks_and_ui: Duration) {
+        self.cpu_without_wait
+            .push(input_ticks_and_ui + info.cpu.interpolate + info.cpu.prepare + info.cpu.encode);
+        self.water_cpu.push(info.cpu.water);
+        if let Some(gpu) = info.gpu {
+            self.total_gpu.push(gpu.shadows + gpu.world + gpu.composite);
+        }
+        if let Some([_, water]) = info.water_gpu {
+            self.water_gpu.push(water);
+        }
     }
 
     /// The report: per stage, the sample count, mean, 50th, 95th and 99th
@@ -173,6 +191,21 @@ impl Profile {
                 );
             }
             _ => {}
+        }
+        for (name, samples) in [
+            ("CPU frame without timestamp wait", &self.cpu_without_wait),
+            ("GPU frame with offscreen present", &self.total_gpu),
+            ("CPU water draws", &self.water_cpu),
+            ("GPU water pass", &self.water_gpu),
+        ] {
+            if let Some(s) = Stats::of(samples) {
+                let _ = writeln!(out, "{name}: p95 {:.3} ms, max {:.3} ms", s.p95, s.max);
+            }
+        }
+        if let Some(after_second) = self.total_gpu.get(60..)
+            && let Some(s) = Stats::of(after_second)
+        {
+            let _ = writeln!(out, "GPU frame after first second: max {:.3} ms", s.max);
         }
         out
     }

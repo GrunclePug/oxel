@@ -59,4 +59,4 @@ pub use snapshot::{
     Attached, CameraState, Carry, Environment, Fog, Garments, HeldOffsets, Instance, InstanceFlags,
     PointLight, Skinned, Snapshot,
 };
-pub use water::{Area, Pool, River, Water, WaterAt, WaterBody};
+pub use water::{Area, Pool, River, RiverPoint, Water, WaterAt, WaterBody};

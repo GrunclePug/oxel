@@ -27,7 +27,7 @@ fn combined(w: &World, threads: usize) -> u64 {
 
 /// Pinned hash of the small world's global grid and six chunks. Changes
 /// only when generation changes on purpose (bump GENERATOR_VERSION too).
-const PINNED: u64 = 0x022e_e9fb_17d8_04ed;
+const PINNED: u64 = 0xab4a_1c42_b1d0_52b1;
 
 #[test]
 fn output_is_identical_across_runs_and_thread_counts() {
@@ -407,7 +407,7 @@ fn water_over_resident_chunks_does_not_depend_on_their_order() {
     let b = crate::stream::water(&view, &reversed);
     assert_eq!(a, b);
     assert!(!a.bodies.is_empty());
-    // Each river segment once, though several chunks list it.
+    // Each river course once, though several chunks can list it.
     let listed: usize = coords
         .iter()
         .filter_map(|&c| view.get(c))
@@ -422,6 +422,53 @@ fn water_over_resident_chunks_does_not_depend_on_their_order() {
     // A chunk not resident adds nothing.
     let far = [ChunkCoord::new(lake.0 + 9, 0, lake.1)];
     assert!(crate::stream::water(&view, &far).bodies.is_empty());
+}
+
+#[test]
+fn a_course_crossing_two_columns_keeps_its_id_and_ribbon() {
+    use oxel_core::glam::DVec2;
+    use oxel_core::{ChunkCoord, Chunks, WaterBody};
+    let w = std::sync::Arc::new(small().clone());
+    let half = DVec2::splat(w.half);
+    let (id, river, coords) = w
+        .river_courses_in(-half, half)
+        .into_iter()
+        .find_map(|(id, river)| {
+            let mut coords: Vec<_> = river
+                .sections()
+                .iter()
+                .filter_map(|s| ChunkCoord::containing(s.center))
+                .map(|c| ChunkCoord::new(c.x, 0, c.z))
+                .collect();
+            coords.sort_unstable();
+            coords.dedup();
+            (coords.len() >= 2).then_some((id, river, coords))
+        })
+        .expect("a river crossing chunk boundaries");
+    let mut chunks = Chunks::new(crate::TerrainSource::new(w)).unwrap();
+    let reverse: Vec<_> = coords.iter().rev().copied().collect();
+    chunks.require(&reverse).unwrap();
+    let view = chunks.view();
+    for coord in &coords {
+        let (_, from_chunk) = view
+            .get(*coord)
+            .unwrap()
+            .rivers
+            .iter()
+            .find(|(key, _)| *key == id)
+            .expect("course across the boundary");
+        assert!(from_chunk.shares_course(&river));
+    }
+    let water = crate::stream::water(&view, &coords);
+    assert_eq!(
+        water
+            .bodies
+            .iter()
+            .filter(|b| matches!(b, WaterBody::River(r) if r.shares_course(&river)))
+            .count(),
+        1
+    );
+    assert_eq!(water, crate::stream::water(&view, &reverse));
 }
 
 #[test]

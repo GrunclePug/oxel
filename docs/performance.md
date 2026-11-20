@@ -2096,3 +2096,40 @@ as does `make build`. Existing exact moving-door forecasts, complete demo stair
 saves, pre-retirement continuation pins and goldens pass without fixture changes.
 The final manual budget-guard run measured a 0.091824 ms maximum for the
 256-box/eight-mover workload. Timing variation does not affect simulation work.
+
+## Continuous water bodies (WP-0128)
+
+Measured 2026-11-20 on the Ryzen 9 5950X and RTX 4080 with NVIDIA
+620.70.06. The release demo used `--adapter auto --profile --display
+2560x1440`. Each fixed camera ran for 180 ticks. The moving island ran
+the 1200-tick `island.input.ron` route. All entries are in milliseconds.
+CPU frame totals exclude the timestamp readback wait and include the tick
+and headless presentation preparation. GPU totals include offscreen
+present. GPU water measures the water pass after the opaque scene copies.
+
+| Camera or route | Canvas | CPU frame p95 | GPU frame p95 | CPU water p95 | GPU water p95 | GPU frame max after 1 s |
+|---|---|---:|---:|---:|---:|---:|
+| Bend, bank | 384×216 | 1.185 | 0.187 | 0.012 | 0.014 | 0.191 |
+| Bend, above | 384×216 | 0.876 | 0.166 | 0.012 | 0.012 | 0.169 |
+| Lake shore | 384×216 | 0.898 | 0.190 | 0.011 | 0.011 | 0.207 |
+| Ocean horizon | 384×216 | 0.675 | 0.156 | 0.009 | 0.011 | 0.158 |
+| Moving island | 384×216 | 2.805 | 0.233 | 0.009 | 0.013 | 0.253 |
+| Bend, bank | 768×432 | 0.957 | 0.350 | 0.010 | 0.022 | 0.353 |
+| Bend, above | 768×432 | 0.830 | 0.333 | 0.011 | 0.018 | 0.284 |
+| Lake shore | 768×432 | 1.012 | 0.413 | 0.011 | 0.015 | 0.417 |
+| Ocean horizon | 768×432 | 0.834 | 0.346 | 0.011 | 0.023 | 0.310 |
+| Moving island | 768×432 | 2.949 | 0.439 | 0.010 | 0.027 | 0.470 |
+
+All runs meet the provisional 4.0 ms CPU and 8.0 ms GPU p95 budgets.
+The first frame includes synchronous terrain preparation in headless
+mode. The moving island's CPU maximum was 72.112 ms at 1x and 76.318 ms
+at 2x, with preparation peaking at 71.341 ms at 1x and 75.082 ms at 2x.
+The moving island's preparation p95 was 2.026 ms at 1x and 2.219 ms at
+2x, above the profiler's 0.5 ms preparation stage budget.
+
+```sh
+make -C games/demo water-profile
+```
+
+Raw reports are in `target/water/water-profile/<resolution>/<frame>/profile.txt`,
+with `island` as the frame directory for the moving route.
