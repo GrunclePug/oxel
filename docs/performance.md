@@ -2133,3 +2133,28 @@ make -C games/demo water-profile
 
 Raw reports are in `target/water/water-profile/<resolution>/<frame>/profile.txt`,
 with `island` as the frame directory for the moving route.
+
+## Lake underside and shallows (WP-0129)
+
+The release demo ran the three fixed lake views for 180 ticks and the moving
+island route for 1,200 ticks on the RTX 4080 with NVIDIA 620.70.06, presenting
+offscreen at 2560×1440. All times are p95 in milliseconds.
+
+| Camera or route | Canvas | CPU frame | GPU frame | GPU water |
+|---|---|---:|---:|---:|
+| Lake shore | 384×216 | 0.900 | 0.239 | 0.013 |
+| Lake underside | 384×216 | 0.868 | 0.141 | 0.022 |
+| Lakebed | 384×216 | 0.907 | 0.206 | 0.015 |
+| Moving island | 384×216 | 2.974 | 0.286 | 0.015 |
+| Lake shore | 768×432 | 0.932 | 0.513 | 0.018 |
+| Lake underside | 768×432 | 0.921 | 0.240 | 0.046 |
+| Lakebed | 768×432 | 1.024 | 0.432 | 0.027 |
+| Moving island | 768×432 | 3.449 | 0.564 | 0.028 |
+
+The runs meet the provisional 4.0 ms CPU and 8.0 ms GPU frame budgets. The
+first frame includes synchronous terrain preparation. Matching driver
+libraries from the local package cache were supplied via `WATER_RUNNER`.
+
+```sh
+make -C games/demo water-profile WATER_FRAMES='lake-shore lake-under lake-bed'
+```

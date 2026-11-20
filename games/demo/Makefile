@@ -66,7 +66,7 @@ water-goldens:
 	OXEL_BLESS=1 cargo test -p oxel-demo --test island -- --nocapture
 
 WATER_OUT = ../../target/water
-WATER_FRAMES = bend-bank bend-above lake-shore ocean-horizon
+WATER_FRAMES = bend-bank bend-above lake-shore ocean-horizon lake-under lake-bed
 WATER_RES = 384x216 768x432
 WATER_RUNNER ?=
 

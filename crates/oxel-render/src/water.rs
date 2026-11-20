@@ -12,7 +12,7 @@ use crate::{Gpu, terrain::WaterVertex};
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct WaterFrame {
     eye_time: [f32; 4],
-    submerged: [f32; 4],
+    depth_foam_origin: [f32; 4],
     absorption: [f32; 4],
     scatter: [f32; 4],
 }
@@ -190,7 +190,14 @@ fn frame(eye: DVec3, tick: f64, depth: f32, look: oxel_core::water::WaterLook) -
             eye.z.rem_euclid(32.0) as f32,
             (tick / 60.0) as f32,
         ],
-        submerged: [depth, 0.0, 0.0, 0.0],
+        // Whole half-metre cells omitted by the 32 m wave phase above.
+        // Keep them separate from the fractional foam coordinates on the GPU.
+        depth_foam_origin: [
+            depth,
+            ((eye.x.rem_euclid(32_768.0) - eye.x.rem_euclid(32.0)) * 2.0) as f32,
+            ((eye.z.rem_euclid(32_768.0) - eye.z.rem_euclid(32.0)) * 2.0) as f32,
+            0.0,
+        ],
         absorption: [
             look.absorption[0],
             look.absorption[1],

@@ -423,6 +423,8 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     return out;
 }
 
+const MASK_WATER_SURFACE: u32 = 4u; // Matches composite.wgsl.
+
 // Matches `WaterVertex` in terrain.rs.
 struct WaterVertexIn {
     @location(0) pos: vec3<f32>,
@@ -449,7 +451,7 @@ struct WaterOut {
 
 struct WaterFrame {
     eye_time: vec4<f32>,
-    submerged: vec4<f32>,
+    depth_foam_origin: vec4<f32>,
     absorption: vec4<f32>,
     scatter: vec4<f32>,
 }
@@ -463,6 +465,23 @@ fn water_pattern(p: vec2<f32>) -> f32 {
     // Four metre period divides every terrain patch origin, including
     // coarse patches; eye phase is reduced in f64 before GPU conversion.
     return sin(p.x * PI + sin(p.y * PI * 0.5)) * sin(p.y * PI - sin(p.x * PI * 0.5));
+}
+
+fn foam_cell(cell: vec2<i32>) -> f32 {
+    let c = vec2<u32>(cell & vec2<i32>(65535));
+    var h = c.x * 1597334677u ^ c.y * 3812015801u;
+    h = (h ^ (h >> 16u)) * 2246822519u;
+    return f32(h >> 8u) / 16777216.0;
+}
+
+fn foam_pattern(uv: vec2<f32>, origin: vec2<i32>) -> f32 {
+    // Blend the irregular half-metre cell values at the snapped water
+    // texel. The cell origin keeps the noise continuous across wave periods.
+    let cell = vec2<i32>(floor(uv)) + origin;
+    let t = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), fract(uv));
+    let a = mix(foam_cell(cell), foam_cell(cell + vec2<i32>(1, 0)), t.x);
+    let b = mix(foam_cell(cell + vec2<i32>(0, 1)), foam_cell(cell + vec2<i32>(1, 1)), t.x);
+    return mix(a, b, t.y);
 }
 
 @vertex
@@ -510,7 +529,7 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     let detail = 1.0 - smoothstep(0.1, 0.5, footprint);
     let ripple = water_pattern(advected + vec2<f32>(time * 0.03, -time * 0.02));
     var n = normalize(up + detail * vec3<f32>(0.025 * ripple, 0.0, 0.025 * water_pattern(advected.yx)));
-    let under = water_frame.submerged.x > 0.0;
+    let under = water_frame.depth_foam_origin.x > 0.0;
     if under { n = -n; }
     let v = normalize(-p);
     let nv = max(dot(n, v), 1e-3);
@@ -562,11 +581,18 @@ fn fs_water(in: WaterOut) -> FragmentOut {
         // Past the critical angle the lower scene is reflected back into
         // the water, rather than the atmosphere through Snell's window.
         let reflected = frame.clip_from_rel * vec4<f32>(reflect(-v, n), 0.0);
-        let ndc = reflected.xy / max(reflected.w, 0.001);
-        let reflected_pixel = clamp(vec2<i32>((ndc * vec2<f32>(0.5, -0.5) + 0.5) * vec2<f32>(size)), vec2<i32>(0), size - 1);
-        let lower_scene = textureLoad(opaque_lit, reflected_pixel, 0).rgb + textureLoad(opaque_ambient, reflected_pixel, 0).rgb;
-        let reflected_distance = textureLoad(opaque_dist, reflected_pixel, 0).r;
-        let reflection = mix(lower_scene, in.scatter * e_sky, 1.0 - exp(-0.1 * reflected_distance));
+        var reflection = body * e_sky;
+        // A ray outside the preserved view has no screen-space sample.
+        // Clamping it would stretch unrelated lakebed texels across the surface.
+        if reflected.w > 0.0 && all(abs(reflected.xy) < vec2<f32>(reflected.w)) {
+            let ndc = reflected.xy / reflected.w;
+            let reflected_pixel = vec2<i32>((ndc * vec2<f32>(0.5, -0.5) + 0.5) * vec2<f32>(size));
+            let reflected_distance = textureLoad(opaque_dist, reflected_pixel, 0).r;
+            if reflected_distance > 0.0 {
+                let lower_scene = textureLoad(opaque_lit, reflected_pixel, 0).rgb + textureLoad(opaque_ambient, reflected_pixel, 0).rgb;
+                reflection = mix(lower_scene, reflection, 1.0 - exp(-0.1 * reflected_distance));
+            }
+        }
         direct = reflection * f;
         if f < 1.0 { direct += sky * (1.0 - f); }
     }
@@ -581,15 +607,16 @@ fn fs_water(in: WaterOut) -> FragmentOut {
         1.0 - smoothstep(0.03, max(in.foam.x, 0.03001), contact_depth),
         sampled_distance > 0.0
     );
-    let texture = smoothstep(-0.5, 0.5, water_pattern(uv * 2.0 + time * 0.15));
-    // The snapped pattern modulates the contact band without breaking it.
-    let foam = contact * mix(0.75, mix(0.55, 1.0, texture), detail);
     let sun_up = frame.sun_dir.w > 0.0 && frame.sun_dir.y > 0.0;
     var vis = 1.0;
     if sun_up && frame.sun_color.w > 0.0 {
         vis = sun_shadow(p, n);
     }
     if !under {
+        let origin = select(vec2<i32>(water_frame.depth_foam_origin.yz), vec2<i32>(0), in.river != 0u);
+        let texture = foam_pattern(uv * 2.0 + time * 0.15, origin);
+        // Preserve the contact band and fade its modulation with footprint.
+        let foam = contact * mix(0.75, mix(0.55, 1.0, texture), detail);
         // Foam is a rough white diffuse layer: sky irradiance plus shadowed
         // direct sun on the horizontal surface, like the sand beside it.
         var foam_light = e_sky;
@@ -609,7 +636,7 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     var out: FragmentOut;
     out.lit = vec4<f32>(direct, 1.0);
     out.dist = length(in.rel_pos);
-    out.mask = FLAG_STATIC;
+    out.mask = FLAG_STATIC | MASK_WATER_SURFACE;
     out.ambient = vec4<f32>(0.0);
     let geo = select(up, -up, under);
     let axes = surface_axes(geo);

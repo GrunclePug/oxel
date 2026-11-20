@@ -12,7 +12,14 @@ use oxel_terrain::{Recipe, World};
 use crate::{Act, walk};
 
 /// Stable names in capture order.
-pub const FRAMES: [&str; 4] = ["bend-bank", "bend-above", "lake-shore", "ocean-horizon"];
+pub const FRAMES: [&str; 6] = [
+    "bend-bank",
+    "bend-above",
+    "lake-shore",
+    "ocean-horizon",
+    "lake-under",
+    "lake-bed",
+];
 
 fn world() -> &'static Arc<World> {
     static WORLD: OnceLock<Arc<World>> = OnceLock::new();
@@ -81,7 +88,7 @@ fn river_cameras(world: &World) -> Option<[(DVec3, DVec3); 2]> {
     best.map(|(_, views)| views)
 }
 
-fn lake_camera(world: &World) -> Option<(DVec3, DVec3)> {
+fn lake_cameras(world: &World) -> Option<[(DVec3, DVec3); 3]> {
     let (id, lake) = world
         .lakes
         .iter()
@@ -108,7 +115,14 @@ fn lake_camera(world: &World) -> Option<(DVec3, DVec3)> {
         let mut eye = shore + direction * 7.0;
         eye.y = world.height_at(eye.x, eye.z) + 2.4;
         if (level + 2.0..level + 9.0).contains(&eye.y) {
-            return Some((eye, shore - direction * 11.0));
+            let ground = world.height_at(x, z);
+            let under = DVec3::new(x, (level + ground) * 0.5, z);
+            let bed = DVec3::new(x, ground + (level - ground).min(2.0) * 0.4, z);
+            return Some([
+                (eye, shore - direction * 11.0),
+                (under, under + direction + DVec3::Y * 1.5),
+                (bed, bed + direction * 6.0 - DVec3::Y),
+            ]);
         }
     }
     None
@@ -128,9 +142,10 @@ pub fn snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         } else {
             walk::look_at(above, center)
         };
-    } else if shot == 2 {
-        let (eye, target) = lake_camera(world)
+    } else if let Some(lake_shot) = [2, 4, 5].into_iter().position(|index| index == shot) {
+        let cameras = lake_cameras(world)
             .ok_or_else(|| anyhow::anyhow!("no lake bank in the water fixture"))?;
+        let (eye, target) = cameras[lake_shot];
         frame.camera = walk::look_at(eye, target);
     } else {
         frame.camera.pos.y += 45.0;

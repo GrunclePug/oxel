@@ -11,6 +11,7 @@ const SSAO_SCALE: f32 = 0.6;
 const SKY_DISTANCE: f32 = 200.0;
 // The viewmodel's debug_mask bit (SPEC 7.1): drawn with its own projection.
 const MASK_VIEWMODEL: u32 = 2u;
+const MASK_WATER_SURFACE: u32 = 4u; // Matches terrain.wgsl.
 
 // Matches `GpuFogLight` in look.rs.
 struct Light {
@@ -21,7 +22,7 @@ struct Light {
 // Matches `WaterFrame` in water.rs.
 struct WaterFrame {
     eye_time: vec4<f32>,
-    submerged: vec4<f32>,
+    depth_foam_origin: vec4<f32>,
     absorption: vec4<f32>,
     scatter: vec4<f32>,
 }
@@ -410,7 +411,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     let lit = textureLoad(lit_tex, pix, 0).rgb;
     let ambient = textureLoad(ambient_tex, pix, 0).rgb;
     let nd = textureLoad(normal_tex, pix, 0);
-    let viewmodel = (textureLoad(mask_tex, pix, 0).r & MASK_VIEWMODEL) != 0u;
+    let mask = textureLoad(mask_tex, pix, 0).r;
+    let viewmodel = (mask & MASK_VIEWMODEL) != 0u;
     // The shaded texel's centre: this pixel's point moved across the surface.
     // It assumes the canvas projection; viewmodel pixels are drawn through a
     // narrower one, so theirs is off by a little, which only nudges their fog
@@ -456,7 +458,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
         let transmission = exp(-max(extinction, vec3<f32>(3.0 / visibility)) * distance);
         let water_color = comp.water.scatter.rgb * light;
         let ground_depth = depth - center.y;
-        if dist > 0.0 && ground_depth > 0.0 && ground_depth < 5.0 && comp.sun.y > 0.0 && !viewmodel {
+        // Reconstructing the surface point can put it just below the water
+        // plane by a rounding error. Only opaque surfaces receive caustics.
+        if dist > 0.0 && ground_depth > 0.0 && ground_depth < 5.0 && comp.sun.y > 0.0
+            && (mask & (MASK_VIEWMODEL | MASK_WATER_SURFACE)) == 0u {
             let projected = center.xz + comp.sun.xz * ground_depth / max(comp.sun.y, 0.05) + comp.fog3.zw;
             let uv = (floor(projected * 16.0) + 0.5) / 16.0 * 2.0 + comp.extinction.w * 0.12;
             let pattern = sin(uv.x * PI + sin(uv.y * PI * 0.5)) * sin(uv.y * PI - sin(uv.x * PI * 0.5));

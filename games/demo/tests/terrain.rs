@@ -240,6 +240,9 @@ fn continuous_water_frames_match_goldens() {
             if let Err(e) = check_golden(&path, &image, Tolerance::default()) {
                 failures.push(e);
             }
+            if name == "lake-under" {
+                check_lake_underside(&image);
+            }
             if name == "ocean-horizon" {
                 let (dist, _) = r.capture_debug(&gpu).unwrap();
                 let (left, top) = info.projection.screen_crop();
@@ -264,6 +267,46 @@ fn continuous_water_frames_match_goldens() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn check_lake_underside(image: &Image) {
+    let (w, h) = (image.width, image.height);
+    // The upper-right patch is inside Snell's window. Measure curvature
+    // along both axes so a straight boundary between texels does not count
+    // as an isolated bright or dark pixel.
+    let blue = |x, y| i32::from(image.get(x, y)[2]);
+    let mut squared = 0;
+    let mut count = 0;
+    for y in h / 20..h / 4 {
+        for x in 11 * w / 16..15 * w / 16 {
+            let twice = 2 * blue(x, y);
+            let dx = twice - blue(x - 1, y) - blue(x + 1, y);
+            let dy = twice - blue(x, y - 1) - blue(x, y + 1);
+            squared += dx.abs().min(dy.abs()).pow(2);
+            count += 1;
+        }
+    }
+    let noise = (f64::from(squared) / f64::from(count)).sqrt();
+    // The lower-right patch is past the critical angle. Its reflected rays
+    // leave the opaque view, so it should show smooth body scattering.
+    let mut min = u8::MAX;
+    let mut max = 0;
+    for y in 3 * h / 4..15 * h / 16 {
+        for x in w / 2..15 * w / 16 {
+            let green = image.get(x, y)[1];
+            min = min.min(green);
+            max = max.max(green);
+        }
+    }
+    println!(
+        "lake underside {w}x{h}: blue noise {noise:.3}, offscreen reflection green {min}..={max}"
+    );
+    let limit = if w == 384 { 0.92 } else { 0.62 };
+    assert!(noise <= limit, "speckle inside Snell's window");
+    assert!(
+        min >= 8 && max - min <= 4,
+        "invalid reflection sampled the opaque view"
+    );
 }
 
 #[test]
@@ -365,6 +408,56 @@ fn contact_foam_follows_the_visible_bend_and_lake_bank() {
             );
             assert!(count > width / 4, "{name}: visible shoreline");
             assert!(longest_gap <= 3, "{name}: contact foam gap {longest_gap}");
+            if name == "lake" {
+                use oxel_core::{glam::DVec2, libm};
+
+                // Compare local changes in the isolated foam against the old
+                // crossed sine pattern, at the snapped world texels.
+                let sample = |x, y| {
+                    if !water_at(x, y) {
+                        return None;
+                    }
+                    let delta = f64::from(foam.get(x, y)[0]) - f64::from(without.get(x, y)[0]);
+                    let ray = p.canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                    let distance = f64::from(water_d[index(x, y)]);
+                    let footprint = distance / (p.focal * ray.y.abs().max(0.1));
+                    if delta < 4.0 || footprint > 0.25 {
+                        return None;
+                    }
+                    let level = (libm::log2((footprint * 16.0).max(1.0)) + 0.75).floor();
+                    let rho = 16.0 / libm::exp2(level);
+                    let world = p.eye + ray * distance;
+                    let phase = |v: f64| std::f64::consts::TAU * ((v * rho).floor() + 0.5) / rho;
+                    let (u, v) = (phase(world.x), phase(world.z));
+                    Some((
+                        delta,
+                        libm::sin(u + libm::sin(v * 0.5)) * libm::sin(v - libm::sin(u * 0.5)),
+                    ))
+                };
+                let (mut xy, mut xx, mut yy) = (0.0, 0.0, 0.0);
+                let mut pairs = 0;
+                for y in top + height / 3..top + 4 * height / 5 {
+                    for x in left + width / 8..left + 7 * width / 8 {
+                        if let (Some((a, u)), Some((b, v))) = (sample(x, y), sample(x + 1, y)) {
+                            let delta = a - b;
+                            let checker = u - v;
+                            xy += delta * checker;
+                            xx += delta * delta;
+                            yy += checker * checker;
+                            pairs += 1;
+                        }
+                    }
+                }
+                let correlation: f64 = xy / (xx * yy).sqrt();
+                println!(
+                    "lake {width}x{height}: checker correlation {correlation:.4} over {pairs} pairs"
+                );
+                assert!(pairs > 1_000, "visible textured contact foam");
+                assert!(
+                    correlation.abs() < 0.20,
+                    "regular checker in the foam modulation"
+                );
+            }
         }
     }
 }

@@ -49,24 +49,27 @@ Waves change normals only. Their coordinates advect by current times simulation
 seconds (`Frame::sample_tick / 60`). Foam covers contact depths
 below 0.3 m and is shaded as a white diffuse layer (albedo 0.75) under sky
 irradiance and the shadowed direct sun. Its texel-snapped texture stays at
-55–100% of the contact band strength at close range. Caustics project the bottom point toward the sun, add focused
-sunlight below 5 m and respect terrain shadows in the surface pass. This
-projection is folded into transmission rather than an additional fullscreen
-pass. The underwater composite also adds shallow caustic contrast.
+55–100% of the contact band strength at close range, with smoothly blended
+irregular half-metre cells. The modulation fades as the footprint grows.
+Caustics project the bottom point toward the sun, add focused sunlight below
+5 m and respect terrain shadows in the surface pass. This projection is folded
+into transmission rather than an additional fullscreen pass. The underwater
+composite also adds shallow caustic contrast to opaque surfaces.
 
 Camera depth comes from the shared ribbon, the authored pools, or the terrain
 water and ground surfaces. Underwater, air fog is replaced
 by wavelength-dependent extinction and fog starting at zero, with 95% visibility
 distance closing from 30 to 15 m. Ambient and direct light attenuate with depth.
 The surface is two-sided; below it, directions outside the 48.6 degree critical
-angle reflect the lower scene, leaving Snell's window toward the sky. Reflection
-of the lower scene is an approximation using the preserved opaque colour; it
-does not trace offscreen geometry.
+angle reflect the lower scene, leaving Snell's window toward the sky. The
+approximation reads preserved opaque colour for reflected directions inside
+the canvas with an opaque hit. The remaining directions use body scattering.
 
 Procedural effects use world-aligned texel centres with whole distance-based
-levels and footprint filtering. Their four-metre period divides terrain patch
-origins. Eye phase is reduced in f64 before conversion, preserving detail far
-from the origin. No temporal history or simulation feedback is involved.
+levels and footprint filtering. The four-metre wave and caustic period divides
+terrain patch origins. The foam hash wraps every 32,768 m. Eye phase is reduced
+in f64 before conversion, preserving detail far from the origin. No temporal
+history or simulation feedback is involved.
 
 The renderer test fixtures cover a lake with a shallow shelf, a sloped river,
 an ocean coast and a submerged view. Their lavapipe goldens are in
@@ -76,14 +79,18 @@ an ocean coast and a submerged view. Their lavapipe goldens are in
 cargo test -p oxel-render --test water -- --nocapture
 ```
 
-The demo fixes four cameras at a wide bend from the bank and above, a lake
-shore and the ocean horizon. The 384×216 and 768×432 lavapipe goldens are in
+The demo fixes six cameras at a wide bend from the bank and above, a lake
+shore, the ocean horizon, a lake surface from below and a view across the
+lakebed. The 384×216 and 768×432 lavapipe goldens are in
 `games/demo/tests/golden/water-*.png`. The capture target uses the RTX 4080
 and saves both the internal canvas and the 2560×1440 display image under
 `target/water/water-captures/<resolution>/<frame>/`.
 At both scales, the shoreline probe compares foam-enabled and foam-disabled
 frames and allows up to three consecutive missing canvas texels. It measured
 zero over 288 columns at 1x and 576 columns at 2x on the bend and lake banks.
+The probe also compares local foam contrast with the old checker pattern.
+The underside frame bounds pixel noise inside Snell's window and checks the
+colour where reflected rays leave the canvas.
 
 ```sh
 cargo test -p oxel-demo --test terrain continuous_water_frames_match_goldens
