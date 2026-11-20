@@ -20,32 +20,30 @@ Non-goals for now: an editor, a GUI toolkit (egui or similar), scripting, hot re
 
 * Linux on Wayland or X11, rendering through Vulkan. Windows (Vulkan or DX12) comes later and is kept possible by not using Linux-only APIs outside `oxel-app`.
 * Development machine: AMD Ryzen 9 5950X (16 cores), 64 GB RAM, NVIDIA GeForce RTX 4080 (AD103) on the proprietary driver, displays at 2560x1440 and 1920x1080.
-* Reference machine for tests: lavapipe on a GitHub Actions `ubuntu-24.04` runner (4 vCPUs).
+* Reference machine for correctness tests (goldens, dumps, replays): lavapipe on a GitHub Actions `ubuntu-24.04` runner (4 vCPUs).
 
 The default internal resolution is 384x216 (games may pick another). It is an exact 5x multiple of 1920x1080; 2560x1440 letterboxes at 6x (2304x1296). Other sizes letterbox to the largest integer factor.
 
 ### Frame budget
 
-The target is a steady 60 fps (16.7 ms) on the development machine, with most of the budget left as headroom. The scene GPU work is small at 384x216; the CPU side and draw submission are what need watching.
+The target is a steady 60 fps (16.7 ms) on the development machine's RTX 4080, presenting to a 2560x1440 window, with headroom left for the game. Frame budgets are judged on that GPU, not on lavapipe. They apply at every canvas scale a game may pick, from 1x (384x216) to 2x (768x432), with the full look.
 
-| Stage                                   | Budget (dev machine) | Notes                                                        |
-|-----------------------------------------|----------------------|--------------------------------------------------------------|
-| Input sampling and one simulation tick  | 2.0 ms               | At most 4 catch-up ticks per frame, then the clock is clamped. |
-| Extract and interpolate snapshots       | 0.5 ms               |                                                              |
-| Stabilize camera, cull, select LODs     | 0.5 ms               |                                                              |
-| Encode and submit commands              | 1.0 ms               |                                                              |
-| GPU: shadow maps                        | 1.0 ms               | Cached for static lights; redrawn only when a light moves.   |
-| GPU: world and viewmodel passes         | 1.5 ms               |                                                              |
-| GPU: ambient occlusion, fog, tone map and present | 0.5 ms     | Present runs at display resolution.                          |
-| **Total budgeted**                      | **7.0 ms**           | The remaining 9.7 ms is headroom.                            |
+| Measure (development machine, presenting at 2560x1440) | Budget, p95 over the run | Notes |
+|---|---|---|
+| CPU per frame: input, ticks, extract, prepare, encode and submit | 4.0 ms | At most 4 catch-up ticks per frame, then the clock is clamped. Excludes the profiler's own wait for timestamps. |
+| GPU per frame: every pass, from shadow maps to present | 8.0 ms | At 2x canvas. No single frame after the first second over 16.7 ms. |
 
-Content budget for the first milestone: 100k visible triangles, 1 shadowed point light plus 8 unshadowed lights, 256 materials, each a map set of up to 512x512 texels or a text texture of up to 32x32.
+Each visual feature records its own GPU cost at 1x and 2x in `docs/performance.md`, so the remaining headroom stays visible. These budgets are provisional until confirmed by the owner (2026-11-20).
 
-Headless budget on lavapipe: at most 40 ms per rendered frame for the first milestone's scene on the CI runner, so a 600-tick test that renders every tick finishes within 30 seconds. The demo's 720-tick tour, with the physically based look, is held to the same budget as a mean frame time; `docs/performance.md` records the measurements. A dressed body (9.6) is held to about 21,000, 10,500 and 5,500 triangles at its three levels, all parts counted, so the tour with the demo's dressed woman stays within it (`docs/bodies.md`).
+Measurement target: release builds, `headless --adapter auto --profile --display 2560x1440`, at `--res 384x216` and `--res 768x432`, on the demo's moving island tour (`island.input.ron`) and on the fixed test scene of each feature being judged (for water, the river bend, lake shore, ocean horizon and underwater frames). Budgets are checked at the end of each visual work package and each milestone, and recorded with the date, driver and run in `docs/performance.md`.
 
-The 1,200-tick moving island tour with foliage and water keeps 40 ms as its goal at 384x216. WP-0119 sets the narrow lavapipe exception from WP-0061 at a provisional 52.0 ms for the unadjusted mean of each complete 1,201-frame replay of this tour. The gallery limit is 40 ms and foliage may add at most 15 ms over the paired bare island. Means include the cold frame and use the full look with SSAO and corrected terrain attachments. Evaluate each replay individually, without pooling, background deductions or WP-0071 allowances. Acceptance measurements use the recorded 32-CPU host with owner background activity recorded. WP-0119 profiles the remaining gap to 40 ms. Remove the exception only when every valid complete acceptance replay meets 40.0 ms and the existing visual, stability, golden and exact-dump checks pass at the specified resolution, view distance and look.
+Content budget for the first milestone: 100k visible triangles, 1 shadowed point light plus 8 unshadowed lights, 256 materials, each a map set of up to 512x512 texels or a text texture of up to 32x32. A dressed body (9.6) is held to about 21,000, 10,500 and 5,500 triangles at its three levels, all parts counted (`docs/bodies.md`).
 
-Measurement: `--profile` on the headless and windowed runners writes per-stage CPU timings and, where the adapter supports timestamp queries, GPU pass timings to `profile.txt`. Budgets are checked by hand on the development machine at the end of each milestone. CI does not gate on timings, because shared runners are noisy.
+### Lavapipe: correctness only
+
+Lavapipe (`AdapterChoice::Software`) renders goldens, exact dumps and replays: deterministic frames for correctness, never a measure of look or speed. Its frame times are not acceptance gates for visual work. The earlier 40 ms lavapipe budget and the island tour's 52 ms exception (WP-0061, WP-0119) are retired as of 2026-11-20; their records stay in `docs/performance.md`, and the quiet-window profiling tools remain as diagnostics. Test run time on lavapipe still has to stay practical: a suite that outgrows its CI or verification time limit is split or shortened, as `stairs-full` was.
+
+Measurement: `--profile` on the headless and windowed runners writes per-stage CPU timings and, where the adapter supports timestamp queries, GPU pass timings to `profile.txt`. Budgets are checked by hand on the development machine. CI does not gate on timings, because shared runners are noisy.
 
 ## 3. Architecture
 
@@ -1519,7 +1517,7 @@ Skinned, animated characters through the pixel pipeline, a carried light in firs
 | Anchored canvas misses crawl targets, or the warp and re-anchor pops look wrong              | High   | Gate in M1 step 4, measured against the naive baseline, with sweeps and visual review. Fallbacks: naive renderer plus surface-stable shading, or a texel-splatting prototype. |
 | Translation crawl remains visible (parallax has no global fix)                               | Medium | Surface-stable shading removes shimmer. Measured separately. Snapped-eye reprojection is a known follow-up.                         |
 | Lavapipe output differs between local Mesa (26.x) and CI Mesa (Ubuntu 24.04)                 | Medium | Tolerance, CI as the golden reference, `make golden-ci`. If drift is frequent, run CI in an Arch container to match local Mesa.     |
-| Lavapipe is too slow for long crawl paths on 4 vCPUs                                         | Medium | 384x216 is small, but the physically based path costs more mostly in redrawn shadow maps; per-face shadow updates with CPU-posed body slices (7.5) keep the demo's tour within budget (`docs/performance.md`). Paths render only the canvas. Budget is 40 ms per frame. Paths can be shortened. |
+| Lavapipe is too slow for long crawl paths on 4 vCPUs                                         | Medium | 384x216 is small, but the physically based path costs more mostly in redrawn shadow maps; per-face shadow updates with CPU-posed body slices (7.5) keep the demo's tour practical (`docs/performance.md`). Paths render only the canvas. Lavapipe times are not gates (section 2), but suites must fit their time limits. Paths can be shortened. |
 | Floating-point determinism across machines (libm, compiler versions, SIMD)                   | Medium | `libm` everywhere in simulation, clippy bans on std transcendentals, rapier `enhanced-determinism`, exact dump goldens checked in CI on a different machine. |
 | wgpu and winit API churn (wgpu breaks in most majors; winit 0.31 is in beta)                 | Medium | Pin exact versions in `Cargo.lock`, keep wgpu and winit usage inside `oxel-render` and `oxel-app`, upgrade deliberately one crate at a time. |
 | rapier pulls 62 crates and adds compile time; glam version coupling (rapier on 0.33)          | Low    | Physics is its own crate, compiled only by games that use it; dev profile builds dependencies at `opt-level = 2` once.             |

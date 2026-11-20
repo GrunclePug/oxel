@@ -1,5 +1,9 @@
 # Performance: against the frame budget
 
+## Policy since 2026-11-20
+
+Frame budgets are judged on the development machine's RTX 4080, presenting at 2560x1440, at 1x (384x216) and 2x (768x432) canvas: 4.0 ms CPU and 8.0 ms GPU per frame at the 95th percentile (SPEC 2, provisional until confirmed). Lavapipe is for correctness only: goldens, exact dumps and replays. The lavapipe sections below, including the 40 ms budget, the island tour's 52 ms exception and the quiet-window acceptance records (WP-0061, WP-0119), are kept as history and no longer gate any work. Each visual feature adds its RTX 4080 cost at 1x and 2x here.
+
 SPEC section 2 budgets 7.0 ms of a 16.7 ms frame on the development machine: an AMD Ryzen 9 5950X with an NVIDIA GeForce RTX 4080 on the proprietary driver (615.78.08). These numbers come from one run of `make profile`. It replays the demo's tour (720 ticks, `games/demo/tests/scripts/tour.input.ron`) headless with `--profile`, which times each CPU stage and reads GPU timestamps between passes. It also presents every frame to an offscreen 2560x1440 target (not a window). All times are in milliseconds, and repeated runs vary by a few hundredths.
 
 | Stage | Budget | Mean | p95 | Max |
