@@ -717,7 +717,7 @@ All passes render into fixed-size internal targets, except the final present.
 | `canvas_color`  | Rgba8UnormSrgb    | canvas                    | Final tone-mapped, fogged canvas                                    |
 | `debug_prefog`  | Rgba8UnormSrgb    | canvas                    | Tone-mapped colour before fog (crawl metric)                        |
 | `debug_dist`    | R32Float          | canvas                    | View distance in metres (crawl metric)                              |
-| `debug_mask`    | R8Uint            | canvas                    | Bit 0: static geometry; bit 1: viewmodel                            |
+| `debug_mask`    | R8Uint            | canvas                    | Bit 0: static geometry; bit 1: viewmodel; bit 2: water surface (keeps underwater caustics off it) |
 | `shadow_maps`   | R32Float array    | 256x256, 6 layers per light (4 lights) | Distance from each shadowed light to the nearest caster  |
 | `sun_cascades`  | R32Float array    | 512x512, 4 layers         | Depth along the sun's (or moon's) light to the nearest caster, per cascade |
 | `sky_view`      | Rgba32Float       | 64x32                     | The open sky's radiance by direction (7.8), outdoors only           |
