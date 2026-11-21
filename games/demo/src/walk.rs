@@ -73,6 +73,13 @@ pub fn terrain(world: &Arc<World>, view_distance: f64) -> Terrain {
 }
 
 pub(crate) fn water_field(world: &Arc<World>) -> WorldField {
+    water_field_with_lake_waves(world, None)
+}
+
+pub(crate) fn water_field_with_lake_waves(
+    world: &Arc<World>,
+    waves: Option<oxel_core::water::WaterWaves>,
+) -> WorldField {
     use oxel_core::water::WaterLook;
     let still = WaterLook {
         scatter: [0.012, 0.032, 0.028],
@@ -85,7 +92,7 @@ pub(crate) fn water_field(world: &Arc<World>) -> WorldField {
         foam_strength: 0.65,
         ..Default::default()
     };
-    WorldField::new(Arc::clone(world)).with_water_looks(still, still, river)
+    WorldField::new(Arc::clone(world)).with_water_looks(still, WaterLook { waves, ..still }, river)
 }
 
 /// Terrain with streamed vegetation, as used by the island client.

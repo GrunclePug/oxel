@@ -296,6 +296,7 @@ pub(crate) fn append_mesh(
                         pos: v.position,
                         uv: v.uv,
                         normal: v.normal,
+                        tangent: v.tangent,
                     });
                     mesh::triangle(vertices, center, waves, &mut |v| {
                         out.push(vertex(v, eye, -2.0, look, r.speed));
@@ -353,7 +354,7 @@ fn vertex(v: mesh::Vertex, eye: DVec3, depth: f32, look: WaterLook, speed: f64) 
     WaterVertex {
         pos: (v.pos - eye).as_vec3().to_array(),
         depth,
-        flow: [speed as f32, 0.0],
+        course_flow: [v.tangent.x as f32, v.tangent.y as f32, speed as f32],
         course_uv: v.uv.as_vec2().to_array(),
         course_normal: v.normal.as_vec3().to_array(),
         scatter: look.scatter,
@@ -585,7 +586,7 @@ mod tests {
         let vertices = mesh(&water, DVec3::new(1.0, 1.0, 0.0));
         assert_eq!(vertices.len(), 6);
         for v in &vertices {
-            assert_eq!(v.flow, [1.5, 0.0]);
+            assert_eq!(v.course_flow, [1.0, 0.0, 1.5]);
             assert_eq!(v.pos[2].abs(), 2.0);
             assert_eq!(v.pos[1], if v.pos[0] == -1.0 { 2.0 } else { 0.0 });
         }

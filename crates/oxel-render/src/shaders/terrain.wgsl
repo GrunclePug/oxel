@@ -429,7 +429,7 @@ const MASK_WATER_SURFACE: u32 = 4u; // Matches composite.wgsl.
 struct WaterVertexIn {
     @location(0) pos: vec3<f32>,
     @location(1) depth: f32,
-    @location(2) flow: vec2<f32>,
+    @location(2) course_flow: vec3<f32>,
     @location(3) course_uv: vec2<f32>,
     @location(4) scatter: vec3<f32>,
     @location(5) absorption: vec3<f32>,
@@ -444,7 +444,7 @@ struct WaterOut {
     @location(0) rel_pos: vec3<f32>,
     @location(1) @interpolate(flat) river: u32,
     @location(2) uv: vec2<f32>,
-    @location(3) flow: vec2<f32>,
+    @location(3) course_flow: vec3<f32>,
     @location(4) @interpolate(flat) scatter: vec3<f32>,
     @location(5) @interpolate(flat) absorption: vec3<f32>,
     @location(6) @interpolate(flat) foam: vec2<f32>,
@@ -554,7 +554,7 @@ fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
             water_frame.wave_tick, water_frame.wave_subtick, v.wave_kind_flow.y, 0.0).x;
     }
     out.clip = frame.clip_from_rel * vec4<f32>(out.rel_pos, 1.0);
-    out.flow = v.flow;
+    out.course_flow = v.course_flow;
     out.scatter = v.scatter;
     out.absorption = v.absorption;
     out.foam = v.foam;
@@ -562,6 +562,47 @@ fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
     out.wave_kind_flow = v.wave_kind_flow;
     out.wave_amplitude = v.wave_amplitude;
     return out;
+}
+
+fn underwater_reflection(dir: vec3<f32>, surface_distance: f32, body: vec3<f32>) -> vec3<f32> {
+    let clip = frame.clip_from_rel * vec4<f32>(dir, 0.0);
+    if clip.w <= 0.0 || dir.y >= 0.0 {
+        return body;
+    }
+    let ndc = clip.xy / clip.w;
+    let edge = 1.0 - max(abs(ndc.x), abs(ndc.y));
+    if edge <= 0.0 {
+        return body;
+    }
+    let size = vec2<i32>(textureDimensions(opaque_dist));
+    let center = (ndc * vec2<f32>(0.5, -0.5) + 0.5) * vec2<f32>(size) - 0.5;
+    let corner = vec2<i32>(floor(center));
+    let f = fract(center);
+    var delta = vec3<f32>(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let xy = vec2<i32>(i32(i & 1u), i32(i >> 1u));
+        let pixel = corner + xy;
+        if any(pixel < vec2<i32>(0)) || any(pixel >= size) {
+            continue;
+        }
+        let distance = textureLoad(opaque_dist, pixel, 0).r;
+        // Reject the foreground that the reflected ray cannot reach. Fade
+        // each tap into the same scattering colour where there is no hit.
+        if !(distance > surface_distance && distance <= 1000000.0) {
+            continue;
+        }
+        let sample = textureLoad(opaque_lit, pixel, 0).rgb + textureLoad(opaque_ambient, pixel, 0).rgb;
+        if all(sample >= vec3<f32>(0.0)) && all(sample <= vec3<f32>(131008.0)) {
+            let weight = mix(1.0 - f, f, vec2<f32>(xy));
+            let valid = smoothstep(0.0, 1.0, distance - surface_distance);
+            let extinction = max(water_frame.absorption.rgb, vec3<f32>(0.1));
+            delta += (sample - body) * exp(-extinction * distance) * (weight.x * weight.y * valid);
+        }
+    }
+    // Close to the waterline the direction-only lookup has no useful
+    // parallax for foreground objects. Soften their reflected image.
+    let coverage = mix(0.35, 1.0, smoothstep(0.08, 0.50, water_frame.depth_foam_origin.x));
+    return body + delta * coverage * smoothstep(0.0, 0.15, edge) * smoothstep(0.0, 0.10, -dir.y);
 }
 
 // Beer-Lambert transmission of the preserved opaque scene. All procedural
@@ -578,24 +619,22 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     let rho = 16.0 / exp2(level);
     let uv = (floor(in.uv * rho) + 0.5) / rho;
     let delta = uv - in.uv;
-    let ux = dpdx(in.uv);
-    let uy = dpdy(in.uv);
-    let px = dpdx(in.rel_pos);
-    let py = dpdy(in.rel_pos);
-    let det = ux.x * uy.y - ux.y * uy.x;
-    var snap_offset = vec3<f32>(delta.x, -dot(up.xz, delta) / max(up.y, 0.001), delta.y);
-    if in.river != 0u && abs(det) > 1e-8 {
-        snap_offset = (px * (delta.x * uy.y - delta.y * uy.x) + py * (delta.y * ux.x - delta.x * ux.y)) / det;
-        snap_offset *= min(1.0, 1.5 / (rho * max(length(snap_offset), 1e-5)));
-    }
+    // A tapered or folded strip has a different UV transform on each
+    // triangle. Use the shared course frame for shading across their join.
+    let tangent = in.course_flow.xy / max(length(in.course_flow.xy), 1e-5);
+    let across = vec2<f32>(-tangent.y, tangent.x);
+    let delta_xz = select(delta, tangent * delta.x + across * delta.y, in.river != 0u);
+    let snap_offset = vec3<f32>(delta_xz.x, -dot(up.xz, delta_xz) / max(up.y, 0.001), delta_xz.y);
     // At grazing incidence a single coarse water texel can cover a large
     // patch of swell. Fine ripples have already faded at this footprint.
     // Keep the broad wave and view direction continuous across those cells.
     let detail = 1.0 - smoothstep(0.1, 0.5, footprint);
-    let snap_weight = select(1.0, detail, in.wave_kind_flow.x == 1u);
+    let eye_depth = water_frame.depth_foam_origin.x;
+    let under = eye_depth > 0.0;
+    let snap_weight = select(1.0, detail, in.wave_kind_flow.x == 1u || under);
     let p = in.rel_pos + snap_offset * snap_weight;
     let time = water_frame.eye_time.w;
-    let advected = uv - in.flow * time;
+    let advected = uv - vec2<f32>(in.course_flow.z * time, 0.0);
     let ripple = water_pattern(advected + vec2<f32>(time * 0.03, -time * 0.02));
     if in.wave_amplitude > 0.0 {
         let surface_uv = select(p.xz + water_frame.wave_origin, uv, in.river != 0u);
@@ -604,25 +643,38 @@ fn fs_water(in: WaterOut) -> FragmentOut {
         let wave_footprint = max(snap_weight / rho, distance / (frame.sun_params.y * slant));
         let wave = water_wave(in.wave_kind_flow.x, in.wave_amplitude, surface_uv, p.xz,
             water_frame.wave_tick, water_frame.wave_subtick, in.wave_kind_flow.y, wave_footprint);
-        var slope = wave.yz;
-        if in.river != 0u {
-            let xz_det = px.x * py.z - px.z * py.x;
-            if abs(xz_det) > 1e-8 {
-                let h = vec2<f32>(dot(slope, ux), dot(slope, uy));
-                slope = vec2<f32>(py.z * h.x - px.z * h.y, px.x * h.y - py.x * h.x) / xz_det;
-            }
-        }
+        var slope = select(wave.yz, tangent * wave.y + across * wave.z, in.river != 0u);
         slope += wave.w * p.xz / max(length(p.xz), 0.001);
         up = normalize(up - vec3<f32>(slope.x, 0.0, slope.y) * up.y);
     }
-    var n = normalize(up + detail * vec3<f32>(0.025 * ripple, 0.0, 0.025 * water_pattern(advected.yx)));
-    let under = water_frame.depth_foam_origin.x > 0.0;
-    if under { n = -n; }
+    let n = normalize(up + detail * vec3<f32>(0.025 * ripple, 0.0, 0.025 * water_pattern(advected.yx)));
+    if under {
+        // Project the true canvas ray. Moving the ray to a nearby surface
+        // texel can send it across the horizon at shallow camera depths.
+        let ray = normalize(in.rel_pos);
+        let nv = clamp(dot(n, ray), 0.0, 1.0);
+        let reflected = reflect(ray, -n);
+        let body = water_frame.scatter.rgb * exp(-water_frame.absorption.rgb * eye_depth);
+        var light = underwater_reflection(reflected, length(in.rel_pos), body);
+        let transmission = smoothstep(0.6614, 0.72, nv) * (1.0 - WATER_F0);
+        if transmission > 0.0 {
+            var sky = shade.sky.rgb;
+            if shade.params.w > 0.0 {
+                sky = sky_radiance(refract(ray, -n, 1.333));
+            }
+            light = mix(light, sky, transmission);
+        }
+        var out: FragmentOut;
+        out.lit = vec4<f32>(light, 1.0);
+        out.dist = length(in.rel_pos);
+        out.mask = FLAG_STATIC | MASK_WATER_SURFACE;
+        out.ambient = vec4<f32>(0.0);
+        out.normal = vec4<f32>(oct_encode(-up), 0.0, 0.0);
+        return out;
+    }
     let v = normalize(-p);
-    let nv = max(dot(n, v), 1e-3);
-    var f = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - nv, 5.0);
-    // Water/air index ratio 1.333: sin(theta_c) = 1 / 1.333.
-    if under && nv < 0.6614 { f = 1.0; }
+    let nv = clamp(dot(n, v), 1e-3, 1.0);
+    let f = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - nv, 5.0);
     let size = vec2<i32>(textureDimensions(opaque_dist));
     let pix = clamp(vec2<i32>(in.clip.xy), vec2<i32>(0), size - 1);
     let surface_distance = length(p);
@@ -659,33 +711,11 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     var e_sky = mix(shade.ground.rgb, shade.sky.rgb, 0.75);
     if shade.params.w > 0.0 {
         sky = sky_radiance(reflect(-v, n));
-        if under && f < 1.0 { sky = sky_radiance(refract(-v, n, 1.333)); }
         e_sky = sky_irradiance(n) / PI;
     }
     let body = in.scatter;
     var direct = sky * f;
-    if under {
-        // Past the critical angle the lower scene is reflected back into
-        // the water, rather than the atmosphere through Snell's window.
-        let reflected = frame.clip_from_rel * vec4<f32>(reflect(-v, n), 0.0);
-        var reflection = body * e_sky;
-        // A ray outside the preserved view has no screen-space sample.
-        // Clamping it would stretch unrelated lakebed texels across the surface.
-        if reflected.w > 0.0 && all(abs(reflected.xy) < vec2<f32>(reflected.w)) {
-            let ndc = reflected.xy / reflected.w;
-            let reflected_pixel = vec2<i32>((ndc * vec2<f32>(0.5, -0.5) + 0.5) * vec2<f32>(size));
-            let reflected_distance = textureLoad(opaque_dist, reflected_pixel, 0).r;
-            if reflected_distance > 0.0 {
-                let lower_scene = textureLoad(opaque_lit, reflected_pixel, 0).rgb + textureLoad(opaque_ambient, reflected_pixel, 0).rgb;
-                reflection = mix(lower_scene, reflection, 1.0 - exp(-0.1 * reflected_distance));
-            }
-        }
-        direct = reflection * f;
-        if f < 1.0 { direct += sky * (1.0 - f); }
-    }
-    if !under {
-        direct += (transmitted * transmit + body * e_sky * (vec3<f32>(1.0) - transmit)) * (1.0 - f);
-    }
+    direct += (transmitted * transmit + body * e_sky * (vec3<f32>(1.0) - transmit)) * (1.0 - f);
     // Measure the vertical gap to the opaque plane at the snapped surface
     // point. The refracted ray length is sensitive to grazing incidence.
     let contact_depth = max(dot(bottom_normal, p - sampled_bottom), 0.0) / max(abs(bottom_normal.y), 0.05);
@@ -699,19 +729,17 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     if sun_up && frame.sun_color.w > 0.0 {
         vis = sun_shadow(p, n);
     }
-    if !under {
-        let origin = select(vec2<i32>(water_frame.depth_foam_origin.yz), vec2<i32>(0), in.river != 0u);
-        let texture = foam_pattern(uv * 2.0 + time * 0.15, origin);
-        // Preserve the contact band and fade its modulation with footprint.
-        let foam = contact * mix(0.75, mix(0.55, 1.0, texture), detail);
-        // Foam is a rough white diffuse layer: sky irradiance plus shadowed
-        // direct sun on the horizontal surface, like the sand beside it.
-        var foam_light = e_sky;
-        if sun_up {
-            foam_light += frame.sun_color.rgb * max(dot(up, frame.sun_dir.xyz), 0.0) * vis / PI;
-        }
-        direct = mix(direct, FOAM_ALBEDO * foam_light, foam * in.foam.y);
+    let origin = select(vec2<i32>(water_frame.depth_foam_origin.yz), vec2<i32>(0), in.river != 0u);
+    let texture = foam_pattern(uv * 2.0 + time * 0.15, origin);
+    // Preserve the contact band and fade its modulation with footprint.
+    let foam = contact * mix(0.75, mix(0.55, 1.0, texture), detail);
+    // Foam is a rough white diffuse layer: sky irradiance plus shadowed
+    // direct sun on the horizontal surface, like the sand beside it.
+    var foam_light = e_sky;
+    if sun_up {
+        foam_light += frame.sun_color.rgb * max(dot(up, frame.sun_dir.xyz), 0.0) * vis / PI;
     }
+    direct = mix(direct, FOAM_ALBEDO * foam_light, foam * in.foam.y);
     if sun_up {
         let ld = frame.sun_dir.xyz;
         let r = WATER_ROUGHNESS;
@@ -725,9 +753,8 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     out.dist = length(in.rel_pos);
     out.mask = FLAG_STATIC | MASK_WATER_SURFACE;
     out.ambient = vec4<f32>(0.0);
-    let geo = select(up, -up, under);
-    let axes = surface_axes(geo);
+    let axes = surface_axes(up);
     let offset = p - in.rel_pos;
-    out.normal = vec4<f32>(oct_encode(geo), dot(offset, axes[0]), dot(offset, axes[1]));
+    out.normal = vec4<f32>(oct_encode(up), dot(offset, axes[0]), dot(offset, axes[1]));
     return out;
 }

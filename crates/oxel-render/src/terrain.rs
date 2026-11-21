@@ -353,8 +353,8 @@ pub(crate) struct WaterVertex {
     pub pos: [f32; 3],
     /// Water depth over the ground there (m).
     pub depth: f32,
-    /// Horizontal current in metres per second.
-    pub flow: [f32; 2],
+    /// Horizontal course tangent (xy) and current speed in m/s (z).
+    pub course_flow: [f32; 3],
     pub course_uv: [f32; 2],
     pub scatter: [f32; 3],
     pub absorption: [f32; 3],
@@ -365,7 +365,7 @@ pub(crate) struct WaterVertex {
 }
 
 /// `WaterVertex`'s attributes.
-pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2,
+pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x3,
         3 => Float32x2, 4 => Float32x3, 5 => Float32x3, 6 => Float32x2, 7 => Float32x3, 8 => Uint32x2, 9 => Float32];
 
 /// A patch's meshes, built on the CPU.
@@ -558,7 +558,7 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
                 water.push(WaterVertex {
                     pos: [(ci as f64 * s) as f32, level, (cj as f64 * s) as f32],
                     depth: (level - fine.heights[cj * SIDE + ci]).max(0.0),
-                    flow: [0.0; 2],
+                    course_flow: [1.0, 0.0, 0.0],
                     course_uv: [0.0; 2],
                     course_normal: [0.0, 1.0, 0.0],
                     wave_kind_flow: [0; 2],
@@ -1889,7 +1889,7 @@ mod tests {
         let offsets = [
             offset_of!(WaterVertex, pos),
             offset_of!(WaterVertex, depth),
-            offset_of!(WaterVertex, flow),
+            offset_of!(WaterVertex, course_flow),
             offset_of!(WaterVertex, course_uv),
             offset_of!(WaterVertex, scatter),
             offset_of!(WaterVertex, absorption),

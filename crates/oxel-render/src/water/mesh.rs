@@ -14,6 +14,7 @@ pub(super) struct Vertex {
     pub pos: DVec3,
     pub uv: DVec2,
     pub normal: DVec3,
+    pub tangent: DVec2,
 }
 
 impl Vertex {
@@ -22,6 +23,7 @@ impl Vertex {
             pos,
             uv: DVec2::ZERO,
             normal: DVec3::Y,
+            tangent: DVec2::X,
         }
     }
 }
@@ -62,6 +64,7 @@ pub(super) fn triangle(
             pos: (a.pos + b.pos) * 0.5,
             uv: (a.uv + b.uv) * 0.5,
             normal: (a.normal + b.normal) * 0.5,
+            tangent: (a.tangent + b.tangent) * 0.5,
         };
         triangle([a, mid, c], center, waves, emit);
         triangle([mid, b, c], center, waves, emit);

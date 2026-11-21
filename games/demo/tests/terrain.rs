@@ -217,7 +217,7 @@ fn exact_water_shots_match_goldens() {
 #[test]
 fn continuous_water_frames_match_goldens() {
     use oxel_core::Tick;
-    use oxel_demo::water_frames::{FRAMES, WAVE_TICKS, snapshot, terrain};
+    use oxel_demo::water_frames::{FRAMES, WAVE_TICKS, calm_terrain, snapshot, terrain};
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let assets = oxel_demo::assets::asset_set();
     let mut failures = Vec::new();
@@ -235,7 +235,10 @@ fn continuous_water_frames_match_goldens() {
         r.set_terrain(&gpu, Some(terrain())).unwrap();
         for (shot, name) in FRAMES.into_iter().enumerate() {
             let mut snap = snapshot(shot).unwrap();
-            r.render(&gpu, &snap, &snap, 1.0);
+            if name == "lake-waterline" {
+                r.set_terrain(&gpu, Some(calm_terrain())).unwrap();
+            }
+            let projection = r.render(&gpu, &snap, &snap, 1.0).projection;
             let image = r.capture(&gpu).unwrap();
             let path = golden_dir().join(format!("water-{name}-{width}x{height}.png"));
             if let Err(e) = check_golden(&path, &image, Tolerance::default()) {
@@ -243,6 +246,20 @@ fn continuous_water_frames_match_goldens() {
             }
             if name == "lake-under" {
                 check_lake_underside(&image);
+            }
+            if name == "lake-grazing" {
+                check_grazing_speckle(&image);
+            }
+            if name == "lake-waterline" {
+                check_waterline(&image);
+                check_water_side(&gpu, &r, projection, 0.08);
+                snap.camera.pos.y += 0.13;
+                let projection = r.render(&gpu, &snap, &snap, 1.0).projection;
+                check_water_side(&gpu, &r, projection, -0.05);
+                r.set_terrain(&gpu, Some(terrain())).unwrap();
+            }
+            if name == "bend-downstream" {
+                check_bend_colour_step(&image);
             }
             if matches!(name, "bend-bank" | "lake-shore" | "ocean-horizon") {
                 let (initial, mask) = r.capture_debug(&gpu).unwrap();
@@ -295,6 +312,119 @@ fn continuous_water_frames_match_goldens() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn check_grazing_speckle(image: &Image) {
+    let (w, h) = (image.width, image.height);
+    let mut outliers = 0;
+    // Blue and black single-texel outliers in the ceiling. Exclude the
+    // swimmer and its silhouette from the reflection probe.
+    for y in w / 192..h * 35 / 100 {
+        for x in w / 12..4 * w / 5 {
+            if (42 * w / 100..=56 * w / 100).contains(&x) {
+                continue;
+            }
+            let blue = |x, y| i32::from(image.get(x, y)[2]);
+            let center = blue(x, y);
+            let differences = [
+                blue(x - 1, y),
+                blue(x + 1, y),
+                blue(x, y - 1),
+                blue(x, y + 1),
+            ]
+            .map(|neighbor| center - neighbor);
+            outliers += u32::from(
+                differences.iter().all(|&d| d >= 7) || differences.iter().all(|&d| d <= -7),
+            );
+        }
+    }
+    println!("grazing reflection {w}x{h}: {outliers} isolated blue-channel outliers");
+    assert!(
+        outliers <= if w == 384 { 1 } else { 4 },
+        "underside speckle"
+    );
+}
+
+fn check_waterline(image: &Image) {
+    let scale = image.width / 384;
+    let span = 12 * scale..72 * scale;
+    let average_step = (0..3)
+        .map(|channel| {
+            span.clone()
+                .map(|y| {
+                    let x = (140 * scale) as i32 + 4 * (y as i32 - (42 * scale) as i32) / 5;
+                    let x = u32::try_from(x).unwrap();
+                    i32::from(image.get(x + 2 * scale, y)[channel])
+                        - i32::from(image.get(x - 2 * scale, y)[channel])
+                })
+                .sum::<i32>()
+                .abs()
+        })
+        .max()
+        .unwrap_or_default() as f64
+        / f64::from(span.end - span.start);
+    println!(
+        "near waterline {}x{}: diagonal step {average_step:.2}",
+        image.width, image.height
+    );
+    assert!(average_step < 10.0, "hard edge in the reflected ceiling");
+}
+
+fn check_water_side(
+    gpu: &Gpu,
+    renderer: &Renderer,
+    projection: oxel_render::Projection,
+    height: f64,
+) {
+    use oxel_core::glam::DVec2;
+
+    let (dist, mask) = renderer.capture_debug(gpu).unwrap();
+    let (left, top) = projection.screen_crop();
+    let (w, h) = projection.screen;
+    let mut hits = 0;
+    for y in top..top + h {
+        for x in left..left + w {
+            let i = (y * projection.canvas.0 + x) as usize;
+            if mask[i] & 4 == 0 {
+                continue;
+            }
+            let dir = projection.canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+            let hit = dir.y * f64::from(dist[i]);
+            assert!(
+                dist[i] > 0.0 && (hit - height).abs() < 0.001,
+                "water hit at {hit} m, wanted {height} m"
+            );
+            hits += 1;
+        }
+    }
+    assert!(hits > w * h / 3, "too little of the surface was drawn");
+}
+
+fn check_bend_colour_step(image: &Image) {
+    let scale = (image.width / 384) as i32;
+    let mut worst: f64 = 0.0;
+    // Average the contrast across each long diagonal in the wet reach.
+    // Individual ripples and lakebed texels can have larger local contrast.
+    for slope in (25..75).step_by(5) {
+        for intercept in 91..133 {
+            for channel in 0..3 {
+                let contrast = (160 * scale..240 * scale)
+                    .map(|x| {
+                        let y = intercept * scale * 100 + slope * (x - 200 * scale);
+                        let x = x as u32;
+                        i32::from(image.get(x, (y / 100 + scale) as u32)[channel])
+                            - i32::from(image.get(x, (y / 100 - scale) as u32)[channel])
+                    })
+                    .sum::<i32>();
+                worst = worst.max(f64::from(contrast.abs()) / f64::from(80 * scale));
+            }
+        }
+    }
+    println!(
+        "river bend {}x{}: largest long colour step {worst:.2}",
+        image.width, image.height
+    );
+    assert!(worst < 15.5, "hard colour step across the bend");
 }
 
 fn check_lake_underside(image: &Image) {

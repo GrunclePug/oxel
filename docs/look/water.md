@@ -62,6 +62,10 @@ parent grid in a morph. Ocean shading blends out its position snap as fine
 ripples fade so broad swell stays continuous across coarse cells. The lake
 rectangles share tessellation along their borders and the river mesh
 subdivides the original ribbon triangles without moving their xz coverage.
+River shading uses the interpolated course tangent to rotate its snapped
+texel offsets and wave slopes into world space. Width changes and tight
+bends can shear adjacent triangles by different amounts, so using their UV
+derivatives to rotate slopes can leave straight colour steps in the water.
 
 `WaterWaves::displacement` evaluates the height field in metres at a
 fractional 60 Hz tick. `WaterBody::visual_height` resolves an authored body's
@@ -90,8 +94,12 @@ by wavelength-dependent extinction and fog starting at zero, with 95% visibility
 distance closing from 30 to 15 m. Ambient and direct light attenuate with depth.
 The surface is two-sided; below it, directions outside the 48.6 degree critical
 angle reflect the lower scene, leaving Snell's window toward the sky. The
-approximation reads preserved opaque colour for reflected directions inside
-the canvas with an opaque hit. The remaining directions use body scattering.
+approximation projects the canvas ray and filters four samples of the
+preserved opaque scene. It fades to body scattering at the canvas edge and
+near the reflected horizon. Hits visibly closer to the eye than the
+reflecting surface fall back to scattering as well. Near the waterline the
+reflection is softened to limit the appearance of nearby objects at the
+wrong distance. The transition to the sky spans a narrow range of angles.
 
 Procedural effects use world-aligned texel centres with whole distance-based
 levels and footprint filtering. Across rivers the lattice is in the two
@@ -107,9 +115,11 @@ an ocean coast and a submerged view. Their lavapipe goldens are in
 cargo test -p oxel-render --test water -- --nocapture
 ```
 
-The demo fixes six cameras at a wide bend from the bank and above, a lake
-shore, the ocean horizon, a lake surface from below and a view across the
-lakebed. The river bank, lake shore and ocean horizon show motion at ticks
+The demo fixes nine cameras at a wide bend from the bank, from above and
+looking downstream, a lake shore, the ocean horizon, a lake surface from
+below and a view across the lakebed. Two midday views frame a figure and
+shadowed lamp from under the lake, at a grazing angle and level at 8 cm
+below calm water. The river bank, lake shore and ocean horizon show motion at ticks
 0, 30 and 60. The 384×216 and 768×432 lavapipe goldens are in
 `games/demo/tests/golden/water-*.png`. The capture target uses the RTX 4080
 and saves both the internal canvas and the 2560×1440 display image under
@@ -118,8 +128,11 @@ At both scales, the shoreline probe compares foam-enabled and foam-disabled
 frames and allows up to three consecutive missing canvas texels. It measured
 zero over 288 columns at 1x and 576 columns at 2x on the bend and lake banks.
 The probe also compares local foam contrast with the old checker pattern.
-The underside frame bounds pixel noise inside Snell's window and checks the
-colour where reflected rays leave the canvas.
+The underwater frames bound pixel noise, the colour where reflected rays
+leave the canvas, and the step across the former hard edge. On the calm
+lake the depth buffer must show water overhead from 8 cm under and below
+the camera from 5 cm over. The downstream view bounds the colour step
+across the river bend.
 
 ```sh
 cargo test -p oxel-demo --test terrain continuous_water_frames_match_goldens
