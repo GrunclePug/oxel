@@ -216,10 +216,25 @@ fn exact_water_shots_match_goldens() {
 
 #[test]
 fn continuous_water_frames_match_goldens() {
+    water_frames_match_goldens(|name| {
+        !is_low_bank_fixture(name) && name != "bend-shallows-grazing"
+    });
+}
+
+#[test]
+fn river_bank_frames_match_goldens() {
+    water_frames_match_goldens(|name| is_low_bank_fixture(name) || name == "bend-shallows-grazing");
+}
+
+fn is_low_bank_fixture(name: &str) -> bool {
+    matches!(name, "bend-low-bank" | "bend-low-bank-calm")
+}
+
+fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
     use oxel_core::Tick;
     use oxel_demo::water_frames::{
-        CROSSING_TICKS, FRAMES, WAVE_TICKS, capture_sequence, crossing, frame_terrain, snapshot,
-        snapshot_at, terrain, wave_sequence,
+        CROSSING_TICKS, FRAMES, SHALLOW_TICKS, WAVE_TICKS, capture_sequence, crossing,
+        frame_terrain, snapshot, snapshot_at, terrain, wave_sequence,
     };
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let assets = oxel_demo::assets::asset_set();
@@ -237,11 +252,15 @@ fn continuous_water_frames_match_goldens() {
         .expect("renderer");
         r.set_terrain(&gpu, Some(terrain())).unwrap();
         for (shot, name) in FRAMES.into_iter().enumerate() {
+            if !include(name) {
+                continue;
+            }
             let mut snap = snapshot(shot).unwrap();
             let calm = matches!(
                 name,
                 "bend-downstream-calm"
                     | "bend-channel-calm"
+                    | "bend-low-bank-calm"
                     | "lake-waterline"
                     | "lake-grazing-calm"
                     | "lake-under-lamp"
@@ -294,6 +313,9 @@ fn continuous_water_frames_match_goldens() {
                 check_water_side(&gpu, &r, projection, -0.05);
             }
             check_river_seams(name, 0, &image);
+            if is_low_bank_fixture(name) {
+                check_low_bank_seam(&gpu, &r, projection, &image, name, 0);
+            }
             check_far_water_bands(name, 0, &image);
             if crossing(name) {
                 for tick in CROSSING_TICKS.into_iter().skip(1) {
@@ -312,9 +334,14 @@ fn continuous_water_frames_match_goldens() {
             }
             if capture_sequence(name) {
                 let (initial, mask) = r.capture_debug(&gpu).unwrap();
-                for tick in WAVE_TICKS.into_iter().skip(1) {
+                let ticks = if matches!(name, "bend-shallows" | "bend-shallows-grazing") {
+                    SHALLOW_TICKS.as_slice()
+                } else {
+                    WAVE_TICKS.as_slice()
+                };
+                for &tick in &ticks[1..] {
                     snap.tick = Tick(tick);
-                    r.render(&gpu, &snap, &snap, 1.0);
+                    let projection = r.render(&gpu, &snap, &snap, 1.0).projection;
                     let frame = r.capture(&gpu).unwrap();
                     let path =
                         golden_dir().join(format!("water-{name}-{width}x{height}-{tick:06}.png"));
@@ -322,6 +349,9 @@ fn continuous_water_frames_match_goldens() {
                         failures.push(e);
                     }
                     check_river_seams(name, tick, &frame);
+                    if is_low_bank_fixture(name) {
+                        check_low_bank_seam(&gpu, &r, projection, &frame, name, tick);
+                    }
                     check_far_water_bands(name, tick, &frame);
                     if name == "lake-chop" {
                         check_lake_chop(tick, &image, &frame);
@@ -415,6 +445,9 @@ fn lake_reflection_meets_the_submerged_bank() {
                 };
                 let longest = underside_boundary_span(&image, geometry);
                 println!("{name} {width}x{height} tick {tick}: bank seam span {longest}");
+                if name == "lake-under-lamp" {
+                    check_grazing_speckle(name, &image, |x, y| geometry(x, y).1 & 8 != 0);
+                }
                 if longest > 32 * scale {
                     failures.push(format!(
                         "{name} {width}x{height} tick {tick}: bank seam spans {longest} columns"
@@ -477,6 +510,23 @@ fn underside_boundary_span(image: &Image, geometry: impl Fn(u32, u32) -> (bool, 
 }
 
 #[test]
+fn waterline_probe_rejects_a_drifting_one_row_dip() {
+    for scale in [1, 2] {
+        let width = 384 * scale;
+        let boundary = |x: u32| 8 * scale + x / (16 * scale);
+        let geometry = |x, y| (true, if y <= boundary(x) { 4 | 8 } else { 0 });
+        let mut image = Image::new(width, 48 * scale, [28, 48, 47, 255]);
+        assert_eq!(underside_boundary_span(&image, geometry), 0);
+        for x in 0..width {
+            image.set(x, boundary(x) - 1, [28, 31, 47, 255]);
+        }
+        let span = underside_boundary_span(&image, geometry);
+        assert_eq!(span, width);
+        assert!(span > 32 * scale);
+    }
+}
+
+#[test]
 fn waves_respect_the_dry_bend_bank() {
     use oxel_core::{
         Tick,
@@ -500,12 +550,13 @@ fn waves_respect_the_dry_bend_bank() {
         )
         .unwrap();
         r.set_terrain(&gpu, Some(terrain.clone())).unwrap();
-        for (shot, name) in [
-            (9, "bend-bank-figure"),
-            (2, "lake-shore"),
-            (12, "lake-grazing-above"),
-            (18, "lake-bank-figure"),
-            (11, "ocean-beach"),
+        let area_scale = (width / 384).pow(2);
+        for (shot, name, water_min, shore_min) in [
+            (9, "bend-bank-figure", 30_000, 2_500),
+            (2, "lake-shore", 12_000, 6_000),
+            (12, "lake-grazing-above", 40_000, 9_000),
+            (18, "lake-bank-figure", 23_000, 14_000),
+            (11, "ocean-beach", 3_500, 8),
         ] {
             let mut snap = snapshot(shot).unwrap();
             snap.instances.clear();
@@ -570,7 +621,14 @@ fn waves_respect_the_dry_bend_bank() {
                 println!(
                     "{name} {width}x{height} tick {tick}: {covered} water, {occluded} behind terrain, {on_dry_ground} over dry ground, {at_shore} at shore"
                 );
-                assert!(covered > width * height / 30 && at_shore > 0);
+                assert!(
+                    covered >= water_min * area_scale,
+                    "{name}: too little water"
+                );
+                assert!(
+                    at_shore >= shore_min * area_scale,
+                    "{name}: too little shoreline"
+                );
                 assert_eq!(occluded, 0);
                 assert_eq!(
                     on_dry_ground, 0,
@@ -587,7 +645,7 @@ fn crests_in_front_of_shallows_silhouettes() {
         Tick,
         glam::{DVec2, Vec3Swizzles},
     };
-    use oxel_demo::water_frames::{WAVE_TICKS, calm_river_terrain, snapshot, terrain};
+    use oxel_demo::water_frames::{calm_river_terrain, snapshot, terrain};
 
     let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
     let assets = oxel_demo::assets::asset_set();
@@ -604,75 +662,79 @@ fn crests_in_front_of_shallows_silhouettes() {
             &assets,
         )
         .unwrap();
-        let mut snap = snapshot(15).unwrap();
-        r.set_terrain(&gpu, Some(calm_river_terrain())).unwrap();
-        let p = r.render(&gpu, &snap, &snap, 1.0).projection;
-        let (_, calm_mask) = r.capture_debug(&gpu).unwrap();
-        let mut dry = snap.clone();
-        dry.water = Some(Arc::default());
-        r.render(&gpu, &dry, &dry, 1.0);
-        let (opaque, _) = r.capture_debug(&gpu).unwrap();
-        dry.instances.clear();
-        r.render(&gpu, &dry, &dry, 1.0);
-        let (ground, _) = r.capture_debug(&gpu).unwrap();
-        r.set_terrain(&gpu, Some(field.clone())).unwrap();
-        let (left, top) = p.screen_crop();
-        let (mut leg_total, mut bank_total) = (0, 0);
-        for tick in WAVE_TICKS {
-            snap.tick = Tick(tick);
-            r.render(&gpu, &snap, &snap, 1.0);
-            let (wet, mask) = r.capture_debug(&gpu).unwrap();
-            let (mut legs, mut bank) = (0, 0);
-            for y in top..top + height {
-                for x in left..left + width {
-                    let i = (y * p.canvas.0 + x) as usize;
-                    if mask[i] & 4 == 0 || calm_mask[i] & 4 != 0 || opaque[i] <= wet[i] + 0.001 {
-                        continue;
-                    }
-                    let ray = p.canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
-                    let surface = p.eye + ray * f64::from(wet[i]);
-                    let Some(level) = scene
-                        .water
-                        .bodies
-                        .iter()
-                        .filter_map(|body| body.over(surface.xz()).map(|(y, _)| y))
-                        .max_by(f64::total_cmp)
-                    else {
-                        continue;
-                    };
-                    if surface.y <= level + 0.002 {
-                        continue;
-                    }
-                    if opaque[i] < ground[i] - 0.002 {
-                        legs += 1;
-                    } else if (p.eye + ray * f64::from(ground[i])).y > level + 0.015
-                        && wet[i] > 12.0
-                    {
-                        bank += 1;
+        for (shot, phases) in [
+            (15, &[(45, [5, 20]), (60, [10, 35])][..]),
+            (26, &[(45, [7, 24])][..]),
+        ] {
+            let mut snap = snapshot(shot).unwrap();
+            r.set_terrain(&gpu, Some(calm_river_terrain())).unwrap();
+            let p = r.render(&gpu, &snap, &snap, 1.0).projection;
+            let (_, calm_mask) = r.capture_debug(&gpu).unwrap();
+            let mut dry = snap.clone();
+            dry.water = Some(Arc::default());
+            r.render(&gpu, &dry, &dry, 1.0);
+            let (opaque, _) = r.capture_debug(&gpu).unwrap();
+            dry.instances.clear();
+            r.render(&gpu, &dry, &dry, 1.0);
+            let (ground, _) = r.capture_debug(&gpu).unwrap();
+            r.set_terrain(&gpu, Some(field.clone())).unwrap();
+            let (left, top) = p.screen_crop();
+            for &(tick, minimum) in phases {
+                snap.tick = Tick(tick);
+                r.render(&gpu, &snap, &snap, 1.0);
+                let (wet, mask) = r.capture_debug(&gpu).unwrap();
+                let (mut legs, mut bank) = (0, 0);
+                for y in top..top + height {
+                    for x in left..left + width {
+                        let i = (y * p.canvas.0 + x) as usize;
+                        if mask[i] & 4 == 0 || calm_mask[i] & 4 != 0 || opaque[i] <= wet[i] + 0.001
+                        {
+                            continue;
+                        }
+                        let ray = p.canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                        let surface = p.eye + ray * f64::from(wet[i]);
+                        let Some(level) = scene
+                            .water
+                            .bodies
+                            .iter()
+                            .filter_map(|body| body.over(surface.xz()).map(|(y, _)| y))
+                            .max_by(f64::total_cmp)
+                        else {
+                            continue;
+                        };
+                        if surface.y <= level + 0.002 {
+                            continue;
+                        }
+                        if opaque[i] < ground[i] - 0.002 {
+                            legs += 1;
+                        } else if (p.eye + ray * f64::from(ground[i])).y > level + 0.015
+                            && wet[i] > 12.0
+                        {
+                            bank += 1;
+                        }
                     }
                 }
+                println!(
+                    "bend shallows shot {shot} {width}x{height} tick {tick}: {legs} crest pixels on legs, {bank} on far bank"
+                );
+                let (count, silhouette) = if shot == 15 {
+                    (legs, "legs")
+                } else {
+                    (bank, "far bank")
+                };
+                let minimum = if width == 384 { minimum[0] } else { minimum[1] };
+                assert!(
+                    count >= minimum,
+                    "{width}x{height} tick {tick}: {count} crest pixels against {silhouette}, expected {minimum}"
+                );
             }
-            println!(
-                "bend shallows {width}x{height} tick {tick}: {legs} crest pixels on legs, {bank} on far bank"
-            );
-            leg_total += legs;
-            bank_total += bank;
         }
-        let (leg_min, bank_min) = if width == 384 { (8, 19) } else { (30, 72) };
-        assert!(
-            leg_total >= leg_min,
-            "{leg_total} crest pixels against legs"
-        );
-        assert!(
-            bank_total >= bank_min,
-            "{bank_total} crest pixels against far bank"
-        );
     }
 }
 
 #[test]
 fn radial_water_bands() {
-    use oxel_core::{Tick, glam::DVec2};
+    use oxel_core::Tick;
     use oxel_demo::water_frames::{WAVE_TICKS, frame_terrain, snapshot};
 
     let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
@@ -688,7 +750,6 @@ fn radial_water_bands() {
             &assets,
         )
         .unwrap();
-        let scale = width / 384;
         for (shot, name) in [
             (10, "bend-channel"),
             (17, "bend-channel-calm"),
@@ -702,66 +763,107 @@ fn radial_water_bands() {
                 let p = r.render(&gpu, &snap, &snap, 1.0).projection;
                 let image = r.capture(&gpu).unwrap();
                 let (distance, mask) = r.capture_debug(&gpu).unwrap();
-                let (left, top) = p.screen_crop();
-                let mut sums = [[0; 3]; 9];
-                let mut columns = [0; 9];
-                for x in width / 8..width * 7 / 8 {
-                    let index = |y| ((top + y) * p.canvas.0 + left + x) as usize;
-                    let level = |y| {
-                        let ray = p.canvas_dir(DVec2::new(
-                            f64::from(left + x) + 0.5,
-                            f64::from(top + y) + 0.5,
-                        ));
-                        let footprint =
-                            f64::from(distance[index(y)]) / (p.focal * ray.y.abs().max(0.1));
-                        oxel_core::libm::log2((footprint * 16.0).max(1.0)) + 0.25
-                    };
-                    for y in height / 3..height - 3 * scale {
-                        let rows = [y - scale, y, y + scale, y + 2 * scale];
-                        if rows.iter().any(|&y| mask[index(y)] & 4 == 0) {
-                            continue;
-                        }
-                        let a = level(y);
-                        let b = level(y + scale);
-                        let band = (a - 0.5).floor();
-                        if !(0.0..9.0).contains(&band) || b >= band + 0.5 || a - b > 0.3 {
-                            continue;
-                        }
-                        let band = band as usize;
-                        columns[band] += 1;
-                        let [a, b, c, d] = rows.map(|y| image.get(x, y));
-                        for channel in 0..3 {
-                            sums[band][channel] += 3
-                                * (i32::from(c[channel]) - i32::from(b[channel]))
-                                - (i32::from(d[channel]) - i32::from(a[channel]));
-                        }
-                    }
-                }
-                let steps = sums
-                    .iter()
-                    .zip(columns)
-                    .filter(|(_, n)| *n >= 40 * scale)
-                    .map(|(sum, n)| {
-                        f64::from(sum.iter().map(|v| v.abs()).max().unwrap()) / f64::from(2 * n)
-                    })
-                    .collect::<Vec<_>>();
-                println!(
-                    "{name} {width}x{height} tick {tick}: {steps:.2?} band steps ({columns:?} samples)"
-                );
-                assert!(steps.len() >= 3);
+                let steps = radial_band_steps(p, &image, &distance, &mask);
+                println!("{name} {width}x{height} tick {tick}: {steps:.2?} band steps");
+                assert!(steps.iter().flatten().count() >= 3);
                 let limit = match name {
-                    // The grazing lake crosses the change in transmission
-                    // from the shallow shelf to the deeper bed at 2x.
-                    "lake-grazing-calm" if scale == 2 => 3.1,
+                    "lake-grazing-calm" if width == 768 => 3.1,
                     "lake-grazing-calm" | "bend-channel-calm" => 1.9,
                     _ => 2.8,
                 };
                 assert!(
-                    steps.iter().all(|&step| step < limit),
+                    steps.iter().flatten().all(|&step| step < limit),
                     "hard brightness step across {name} at tick {tick}"
                 );
             }
         }
+    }
+}
+
+fn radial_band_steps(
+    p: oxel_render::Projection,
+    image: &Image,
+    distance: &[f32],
+    mask: &[u8],
+) -> [Option<f64>; 9] {
+    use oxel_core::glam::DVec2;
+    let (width, height) = (image.width, image.height);
+    let scale = width / 384;
+    let (left, top) = p.screen_crop();
+    let mut sums = [[0; 3]; 9];
+    let mut columns = [0; 9];
+    for x in width / 8..width * 7 / 8 {
+        let index = |y| ((top + y) * p.canvas.0 + left + x) as usize;
+        let level = |y| {
+            let ray = p.canvas_dir(DVec2::new(
+                f64::from(left + x) + 0.5,
+                f64::from(top + y) + 0.5,
+            ));
+            let footprint = f64::from(distance[index(y)]) / (p.focal * ray.y.abs().max(0.1));
+            oxel_core::libm::log2((footprint * 16.0).max(1.0)) + 0.25
+        };
+        for y in height / 3..height - 3 * scale {
+            let rows = [y - scale, y, y + scale, y + 2 * scale];
+            if rows.iter().any(|&y| mask[index(y)] & 4 == 0) {
+                continue;
+            }
+            let a = level(y);
+            let b = level(y + scale);
+            let band = (a - 0.5).floor();
+            if !(0.0..9.0).contains(&band) || b >= band + 0.5 || a - b > 0.3 {
+                continue;
+            }
+            let band = band as usize;
+            columns[band] += 1;
+            let [a, b, c, d] = rows.map(|y| image.get(x, y));
+            for channel in 0..3 {
+                sums[band][channel] += 3 * (i32::from(c[channel]) - i32::from(b[channel]))
+                    - (i32::from(d[channel]) - i32::from(a[channel]));
+            }
+        }
+    }
+    std::array::from_fn(|band| {
+        let n = columns[band];
+        (n >= 40 * scale).then(|| {
+            f64::from(sums[band].into_iter().map(i32::abs).max().unwrap()) / f64::from(2 * n)
+        })
+    })
+}
+
+#[test]
+fn calm_lake_lattice_bands_without_the_bed() {
+    use oxel_demo::water_frames::{frame_terrain, snapshot};
+    use oxel_render::ProfileOmit;
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    // The 2x band at level 2.5 remains visible with the bed removed.
+    // At 3.5 the old coarse snap and the blended shader separate.
+    for (width, height, band, limit) in [(384, 216, 2, 0.32), (768, 432, 3, 0.35)] {
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                profile_omit: Some(ProfileOmit::TerrainLevels(0, 7)),
+                ..config(true)
+            },
+            &assets,
+        )
+        .unwrap();
+        renderer
+            .set_terrain(&gpu, Some(frame_terrain("lake-grazing-calm")))
+            .unwrap();
+        let snap = snapshot(16).unwrap();
+        let p = renderer.render(&gpu, &snap, &snap, 1.0).projection;
+        let image = renderer.capture(&gpu).unwrap();
+        let (distance, mask) = renderer.capture_debug(&gpu).unwrap();
+        let steps = radial_band_steps(p, &image, &distance, &mask);
+        let step = steps[band].expect("enough water pixels across the target band");
+        println!("calm lake without terrain {width}x{height}: {steps:.3?}");
+        assert!(
+            step < limit,
+            "calm lake {width}x{height}: band {band} step {step:.3} exceeds {limit}"
+        );
     }
 }
 
@@ -882,7 +984,7 @@ fn check_underside_reflection(
         longest <= 32 * scale,
         "{name}: coherent underside stripe at tick {tick}"
     );
-    if matches!(name, "lake-grazing" | "lake-under-lamp") {
+    if name == "lake-grazing" {
         check_grazing_speckle(name, image, underside);
     }
     if name == "lake-grazing" {
@@ -905,10 +1007,16 @@ fn check_underside_reflection(
 
 fn check_grazing_speckle(name: &str, image: &Image, underside: impl Fn(u32, u32) -> bool) {
     let (w, h) = (image.width, image.height);
+    let scale = w / 384;
+    // The fixed lamp camera puts the reflected figure and its striped shirt
+    // here. Keep the rest of the ceiling, including the lamp-lit bed.
+    let bed = |x, y| {
+        underside(x, y) && (name != "lake-under-lamp" || !(166 * scale..222 * scale).contains(&x))
+    };
     let mut outliers = [0; 3];
     for y in 0..h {
         for x in 0..w {
-            if !underside(x, y) {
+            if !bed(x, y) {
                 continue;
             }
             let center = image.get(x, y);
@@ -918,7 +1026,7 @@ fn check_grazing_speckle(name: &str, image: &Image, underside: impl Fn(u32, u32)
                 (x, y.saturating_sub(1)),
                 (x, (y + 1).min(h - 1)),
             ];
-            if !neighbours.into_iter().all(|(nx, ny)| underside(nx, ny)) {
+            if !neighbours.into_iter().all(|(nx, ny)| bed(nx, ny)) {
                 continue;
             }
             for c in 0..3 {
@@ -933,8 +1041,8 @@ fn check_grazing_speckle(name: &str, image: &Image, underside: impl Fn(u32, u32)
     }
     println!("{name} {w}x{h}: isolated RGB outliers {outliers:?}");
     let limit = match (name, w) {
-        ("lake-under-lamp", 384) => 100,
-        ("lake-under-lamp", _) => 245,
+        ("lake-under-lamp", 384) => 12,
+        ("lake-under-lamp", _) => 36,
         (_, 384) => 10,
         _ => 20,
     };
@@ -1005,6 +1113,75 @@ fn check_river_seams(name: &str, tick: u64, image: &Image) {
         "bend-raised-bank" => check_bend_spokes(tick, image),
         _ => {}
     }
+}
+
+fn low_bank_seam(image: &Image, water: impl Fn(u32, u32) -> bool) -> Option<(f64, i32, i32, i32)> {
+    let scale = (image.width / 384) as i32;
+    let mut worst = None;
+    // A straight edge has a consistent sign after subtracting the
+    // broad gradient between its two flanks. Allow for the anchored crop
+    // and a modest lean away from the screen vertical.
+    for intercept in 153..232 {
+        for slope in (-20..=20).step_by(5) {
+            for start in (35..165).step_by(8) {
+                let mut sum = [0_i32; 3];
+                let mut count = 0;
+                for y in start * scale..(start + 32) * scale {
+                    let x = intercept * scale + slope * (y - 108 * scale) / 100;
+                    let cols = [x - 3 * scale, x - scale, x + scale, x + 3 * scale];
+                    if cols.iter().any(|&x| !water(x as u32, y as u32)) {
+                        continue;
+                    }
+                    count += 1;
+                    let [a, b, c, d] = cols.map(|x| image.get(x as u32, y as u32));
+                    for channel in 0..3 {
+                        sum[channel] += 3 * (i32::from(c[channel]) - i32::from(b[channel]))
+                            - (i32::from(d[channel]) - i32::from(a[channel]));
+                    }
+                }
+                if count >= 24 * scale {
+                    let step = f64::from(sum.into_iter().map(i32::abs).max().unwrap())
+                        / f64::from(2 * count);
+                    if worst.is_none_or(|(value, _, _, _)| step > value) {
+                        worst = Some((step, intercept, slope, start));
+                    }
+                }
+            }
+        }
+    }
+    worst
+}
+
+fn check_low_bank_seam(
+    gpu: &Gpu,
+    renderer: &Renderer,
+    projection: oxel_render::Projection,
+    image: &Image,
+    name: &str,
+    tick: u64,
+) {
+    let (left, top) = projection.screen_crop();
+    let (_, mask) = renderer.capture_debug(gpu).unwrap();
+    let water = |x, y| mask[((top + y) * projection.canvas.0 + left + x) as usize] & 4 != 0;
+    let (step, x, slope, row) = low_bank_seam(image, water).expect("open water at the low bank");
+    println!(
+        "{name} {}x{} tick {tick}: view-direction step {step:.2} at x {x}, slope {slope}, row {row}",
+        image.width, image.height,
+    );
+    assert!(step < 7.5, "{name}: coherent colour step at tick {tick}");
+}
+
+#[test]
+fn low_bank_probe_detects_a_straight_step() {
+    let mut image = Image::new(384, 216, [40, 40, 40, 255]);
+    let water = |_, y| (48..96).contains(&y);
+    assert_eq!(low_bank_seam(&image, water).unwrap().0, 0.0);
+    for y in 48..96 {
+        for x in 192..384 {
+            image.set(x, y, [40, 52, 40, 255]);
+        }
+    }
+    assert_eq!(low_bank_seam(&image, water).unwrap().0, 12.0);
 }
 
 fn check_bend_spokes(tick: u64, image: &Image) {

@@ -91,6 +91,15 @@ fn main() -> ExitCode {
             "ocean-crossing" => {
                 oxel_app::run_cli::<water_frames::Fixed<23>>(options.engine, &client)
             }
+            "bend-low-bank" => {
+                oxel_app::run_cli::<water_frames::Fixed<24>>(options.engine, &client)
+            }
+            "bend-low-bank-calm" => {
+                oxel_app::run_cli::<water_frames::Fixed<25>>(options.engine, &client)
+            }
+            "bend-shallows-grazing" => {
+                oxel_app::run_cli::<water_frames::Fixed<26>>(options.engine, &client)
+            }
             _ => oxel_app::run_cli::<water_frames::Fixed<3>>(options.engine, &client),
         }
     } else if let Some(height) = options.stairs {

@@ -14,7 +14,7 @@ use oxel_terrain::{Recipe, World};
 use crate::{Act, walk};
 
 /// Stable names in capture order.
-pub const FRAMES: [&str; 24] = [
+pub const FRAMES: [&str; 27] = [
     "bend-bank",
     "bend-above",
     "lake-shore",
@@ -39,10 +39,16 @@ pub const FRAMES: [&str; 24] = [
     "lake-under-lamp",
     "lake-crossing",
     "ocean-crossing",
+    "bend-low-bank",
+    "bend-low-bank-calm",
+    "bend-shallows-grazing",
 ];
 
 /// Ticks sampled in the above-water motion sequences.
 pub const WAVE_TICKS: [u64; 3] = [0, 30, 60];
+
+/// The shallows sequences also capture the crest approaching the figure.
+pub const SHALLOW_TICKS: [u64; 4] = [0, 30, 45, 60];
 
 /// Ticks bracketing both passages through the waterline.
 pub const CROSSING_TICKS: [u64; 5] = [0, 15, 30, 45, 60];
@@ -66,14 +72,20 @@ pub fn wave_sequence(shot: &str) -> bool {
             | "ocean-beach"
             | "lake-grazing-above"
             | "bend-shallows"
+            | "bend-shallows-grazing"
             | "lake-bank-figure"
             | "lake-chop"
+            | "bend-low-bank"
     )
 }
 
-/// Whether the capture samples all three ticks, including calm band controls.
+/// Whether to capture later phases as well as the opening frame.
 pub fn capture_sequence(shot: &str) -> bool {
-    wave_sequence(shot) || matches!(shot, "lake-grazing-calm" | "bend-channel-calm")
+    wave_sequence(shot)
+        || matches!(
+            shot,
+            "lake-grazing-calm" | "bend-channel-calm" | "bend-low-bank-calm"
+        )
 }
 
 fn world() -> &'static Arc<World> {
@@ -138,7 +150,7 @@ pub fn frame_terrain(shot: &str) -> Terrain {
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain()
         }
-        "bend-downstream-calm" | "bend-channel-calm" => calm_river_terrain(),
+        "bend-downstream-calm" | "bend-channel-calm" | "bend-low-bank-calm" => calm_river_terrain(),
         _ => terrain(),
     }
 }
@@ -155,7 +167,7 @@ pub fn client(shot: &str) -> Client<Act> {
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain_hook
         }
-        "bend-downstream-calm" | "bend-channel-calm" => calm_river_hook,
+        "bend-downstream-calm" | "bend-channel-calm" | "bend-low-bank-calm" => calm_river_hook,
         _ => terrain_hook,
     })
     .autosave_minutes(0)
@@ -278,16 +290,49 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
     let world = world();
     let spots = walk::Spots::find(world);
     let mut frame = walk::snapshot(&crate::assets::asset_set(), world, &walk::shots(&spots)[1]);
-    if shot < 2 || matches!(shot, 8..=10 | 13..=15 | 17) {
+    if shot < 2 || matches!(shot, 8..=10 | 13..=15 | 17 | 24..=26) {
         let Bend { cameras, river } = river_cameras(world).ok_or_else(|| {
             anyhow::anyhow!("no wide, changing 60 degree bend in the water fixture")
         })?;
         let (mut eye, mut target) = cameras[match shot {
-            0 | 9 | 14 | 15 => 0,
+            0 | 9 | 14 | 15 | 24..=26 => 0,
             1 => 1,
             _ => 2,
         }];
-        if matches!(shot, 9 | 14) {
+        if matches!(shot, 24 | 25) {
+            let out = DVec3::new(eye.x - target.x, 0.0, eye.z - target.z).normalize();
+            let across = out.cross(DVec3::Y);
+            let (bank, feet) = (0_i32..=48)
+                .flat_map(|i| [i, -i])
+                .flat_map(|i| {
+                    (1..=128).map(move |j| {
+                        target + across * (f64::from(i) * 0.5) + out * (f64::from(j) * 0.25)
+                    })
+                })
+                .find_map(|p| {
+                    let (level, _) = river.over(p.xz())?;
+                    let ground = world.height_at(p.x, p.z);
+                    let wet = p - out * 0.75;
+                    let (wet_level, _) = river.over(wet.xz())?;
+                    let bank = p + out * 2.0 - across * 0.7;
+                    let bank_ground = world.height_at(bank.x, bank.z);
+                    ((0.02..0.18).contains(&(ground - level))
+                        && (0.05..0.35).contains(&(bank_ground - level))
+                        && wet_level > world.height_at(wet.x, wet.z) + 0.04)
+                        .then_some((
+                            DVec3::new(bank.x, level + 1.0, bank.z),
+                            DVec3::new(p.x, ground, p.z),
+                        ))
+                })
+                .ok_or_else(|| anyhow::anyhow!("no gently sloping bank beside the bend"))?;
+            let mut figure_shot = walk::shots(&spots).remove(0);
+            figure_shot.hour = 12.0;
+            frame = walk::snapshot(&crate::assets::asset_set(), world, &figure_shot);
+            eye = bank;
+            target = eye - out - DVec3::Y / 3.0_f64.sqrt();
+            frame.instances[0].pos = feet;
+            frame.instances[0].rot = DQuat::from_rotation_y(walk::look_at(feet, feet - out).yaw);
+        } else if matches!(shot, 9 | 14) {
             let out = DVec3::new(eye.x - target.x, 0.0, eye.z - target.z).normalize();
             let clearance = if shot == 14 { 1.2 } else { 0.025 };
             let feet = (1..=128)
@@ -317,7 +362,7 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
             let figure = &mut frame.instances[0];
             figure.pos = feet;
             figure.rot = DQuat::from_rotation_y(walk::look_at(feet, feet - out).yaw);
-        } else if shot == 15 {
+        } else if matches!(shot, 15 | 26) {
             let out = DVec3::new(eye.x - target.x, 0.0, eye.z - target.z).normalize();
             let (feet, level) = (1..=192)
                 .rev()
@@ -335,7 +380,12 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
             frame = walk::snapshot(&crate::assets::asset_set(), world, &figure_shot);
             eye = feet + out * 5.0 - out.cross(DVec3::Y) * 1.25;
             eye.y = (world.height_at(eye.x, eye.z) + 1.15).max(level + 1.25);
-            target = eye - out * 20.0 - DVec3::Y * 1.9;
+            let drop = if shot == 26 {
+                20.0 * oxel_core::libm::tan(3.0_f64.to_radians())
+            } else {
+                1.9
+            };
+            target = eye - out * 20.0 - DVec3::Y * drop;
             frame.instances[0].pos = feet;
             frame.instances[0].rot = DQuat::from_rotation_y(walk::look_at(feet, eye).yaw);
         } else if matches!(shot, 10 | 17) {

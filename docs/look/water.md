@@ -124,7 +124,8 @@ foreground object hides the in-canvas reflection, two lateral rays fill
 available background coverage. At grazing incidence the undersurface
 filters short ripple slopes into the broad normal. Where a bank's sampling
 footprint straddles the interface, a depth plane can support the reflection
-if the ray meets its submerged portion within that footprint. At bank contact
+if the ray meets its submerged portion within that footprint. Only support
+added by that plane shifts the reflected leg's travel distance. At bank contact
 the reflected path tends to zero and the same caustics and underwater light
 extinction shade the reflected and directly seen bank. Missing transmission
 uses sky radiance in the refracted direction. Missing reflection and
@@ -149,8 +150,11 @@ cargo test -p oxel-render --test water -- --nocapture
 The demo fixes cameras at a wide river bend, a lake shore, a beach and the
 ocean horizon. A bank camera looks down 30° at a figure at the water's edge,
 while mid-channel and downstream cameras frame the bend. Calm controls
-cover both reaches and the grazing lake surface. The shallow bend looks
-across a figure's legs to the far bank. A raised-bank view looks
+cover both reaches and the grazing lake surface. The low-bank camera is
+1 m above the river beside the figure and looks 30° down, with matching
+calm and wavy views. The shallow bend looks across the figure's legs to
+the far bank. A second camera looks 3° down to isolate crests against
+the far bank. A raised-bank view looks
 across the bend from behind the figure at midday and bounds the contrast
 of spoke-like streaks. The lake has a grazing
 surface view, a view from below and a view across the lakebed. The close
@@ -161,6 +165,7 @@ below calm water. W5 adds a 30° upward view and a stronger shadowed lamp
 next to a figure at the waterline, seen from 8.5 cm below. The calm lake and
 the ocean swell paths each cross the line twice. They sample ticks 0, 15,
 30, 45 and 60. The above-water wave sequences sample ticks 0, 30 and 60.
+The two shallows views also sample tick 45 as the crest reaches the legs.
 The 384×216 and 768×432 lavapipe goldens are in
 `games/demo/tests/golden/water-*.png`. The capture target uses the RTX 4080
 and saves both the internal canvas and the 2560×1440 display image under
@@ -170,21 +175,28 @@ frames and allows up to three consecutive missing canvas texels. It measured
 zero over 288 columns at 1x and 576 columns at 2x on the bend and lake banks.
 The probe also compares local foam contrast with the old checker pattern.
 The underwater frames bound isolated RGB outliers and coherent horizontal
-stripes over the full underside mask. A separate probe follows dark RGB
-seams across rows where the underside meets the submerged bank.
+stripes over the underside mask. The lamp's speckle count excludes the
+reflected figure's striped clothing. A separate probe follows dark RGB
+seams across rows where the underside meets the submerged bank, and a
+synthetic drifting dip checks its sensitivity.
 The grazing view also measures the
 bed contrast across the swimmer's occlusion column. The steep view bounds
 the colour where reflected rays leave the canvas. A separate fixture
 checks both ray branches with an opaque marker and compares the near-plane
-split to `WaterBody::visual_height` on calm water and a wave crest. The downstream view bounds colour steps along
-diagonal and view-direction lines. The radial probe follows distance bands
-on calm and wavy river and lake surfaces. The bank probe checks the terrain
-under every sampled water pixel at all three ticks. The shallow bend probe
-counts crest pixels in front of the legs and the far bank. The open sea
+split to `WaterBody::visual_height` on calm water and a wave crest.
+The downstream and low-bank views bound coherent colour steps in the
+water. The radial probe follows distance bands on calm and wavy surfaces.
+Its calm lake control omits opaque terrain, including the material mip
+switch, to measure the water's own lattice transitions. The dry-bank probe
+requires measured water and shoreline coverage in each view and checks the
+terrain under each sampled water hit. The shallow bend probes count crest
+pixels against the legs at ticks 45 and 60 and against the far bank in the
+grazing view at tick 45. The open sea
 and lake probes bound the contrast of long glossy bands.
 
 ```sh
 cargo test -p oxel-demo --test terrain continuous_water_frames_match_goldens
+cargo test -p oxel-demo --test terrain river_bank_frames_match_goldens
 cargo test -p oxel-demo --test terrain lake_reflection_meets_the_submerged_bank -- --nocapture
 make -C games/demo water-captures
 make -C games/demo water-profile

@@ -733,8 +733,10 @@ fn trace_water_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, medium: vec3<f
                             let tap = (q.xy / max(q.w, 1e-5) * vec2<f32>(0.5, -0.5) + 0.5)
                                 * vec2<f32>(size) - 0.5 - vec2<f32>(pixel);
                             let bank = 1.0 - smoothstep(0.5, 1.0, max(abs(tap.x), abs(tap.y)));
+                            // Only the additional bank support pulls the
+                            // reflected leg toward the extrapolated plane.
+                            tap_distance = mix(hi, t_plane, max(bank - support, 0.0));
                             support = max(support, bank);
-                            tap_distance = mix(hi, t_plane, bank);
                         }
                     }
                 }
