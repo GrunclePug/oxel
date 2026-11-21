@@ -218,7 +218,8 @@ fn exact_water_shots_match_goldens() {
 fn continuous_water_frames_match_goldens() {
     use oxel_core::Tick;
     use oxel_demo::water_frames::{
-        FRAMES, WAVE_TICKS, capture_sequence, frame_terrain, snapshot, terrain, wave_sequence,
+        CROSSING_TICKS, FRAMES, WAVE_TICKS, capture_sequence, crossing, frame_terrain, snapshot,
+        snapshot_at, terrain, wave_sequence,
     };
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let assets = oxel_demo::assets::asset_set();
@@ -243,6 +244,8 @@ fn continuous_water_frames_match_goldens() {
                     | "bend-channel-calm"
                     | "lake-waterline"
                     | "lake-grazing-calm"
+                    | "lake-under-lamp"
+                    | "lake-crossing"
             );
             if calm {
                 r.set_terrain(&gpu, Some(frame_terrain(name))).unwrap();
@@ -256,8 +259,32 @@ fn continuous_water_frames_match_goldens() {
             if name == "lake-under" {
                 check_lake_underside(&image);
             }
-            if name == "lake-grazing" {
-                check_grazing_speckle(&image);
+            if name == "ocean-crossing" {
+                // The seabed ends in this gap below the reflected swell.
+                // At tick zero the empty underwater pixels used to admit
+                // sky and gain as many as 24 blue levels in this column.
+                let scale = width / 384;
+                let x = 200 * scale;
+                let water = image.get(x, 106 * scale);
+                for y in 108 * scale..114 * scale {
+                    let pixel = image.get(x, y);
+                    assert!(
+                        pixel[..3]
+                            .iter()
+                            .zip(water)
+                            .all(|(a, b)| a.abs_diff(b) <= 2),
+                        "sky leaked into the underwater horizon at {width}x{height}, row {y}"
+                    );
+                }
+            }
+            if matches!(
+                name,
+                "lake-grazing" | "lake-under-lamp" | "lake-waterline" | "lake-crossing"
+            ) {
+                check_underside_reflection(&gpu, &r, projection, &image, name, 0);
+            }
+            if name == "lake-under-lamp" {
+                check_lamp_reflection(&gpu, &mut r, projection, &snap, &image);
             }
             if name == "lake-waterline" {
                 check_waterline(&image);
@@ -268,6 +295,21 @@ fn continuous_water_frames_match_goldens() {
             }
             check_river_seams(name, 0, &image);
             check_far_water_bands(name, 0, &image);
+            if crossing(name) {
+                for tick in CROSSING_TICKS.into_iter().skip(1) {
+                    let snap = snapshot_at(shot, tick).unwrap();
+                    let projection = r.render(&gpu, &snap, &snap, 1.0).projection;
+                    let frame = r.capture(&gpu).unwrap();
+                    if name == "lake-crossing" {
+                        check_underside_reflection(&gpu, &r, projection, &frame, name, tick);
+                    }
+                    let path =
+                        golden_dir().join(format!("water-{name}-{width}x{height}-{tick:06}.png"));
+                    if let Err(e) = check_golden(&path, &frame, Tolerance::default()) {
+                        failures.push(e);
+                    }
+                }
+            }
             if capture_sequence(name) {
                 let (initial, mask) = r.capture_debug(&gpu).unwrap();
                 for tick in WAVE_TICKS.into_iter().skip(1) {
@@ -331,6 +373,107 @@ fn continuous_water_frames_match_goldens() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn lake_reflection_meets_the_submerged_bank() {
+    use oxel_demo::water_frames::{CROSSING_TICKS, FRAMES, frame_terrain, snapshot_at};
+
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let assets = oxel_demo::assets::asset_set();
+    let mut failures = Vec::new();
+    for scale in [1, 2] {
+        let (width, height) = (384 * scale, 216 * scale);
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                ..config(false)
+            },
+            &assets,
+        )
+        .unwrap();
+        renderer
+            .set_terrain(&gpu, Some(frame_terrain("lake-waterline")))
+            .unwrap();
+        for (name, ticks) in [
+            ("lake-waterline", &[0][..]),
+            ("lake-under-lamp", &[0][..]),
+            ("lake-crossing", &CROSSING_TICKS[..]),
+        ] {
+            let shot = FRAMES.iter().position(|&frame| frame == name).unwrap();
+            for &tick in ticks {
+                let snap = snapshot_at(shot, tick).unwrap();
+                let projection = renderer.render(&gpu, &snap, &snap, 1.0).projection;
+                let image = renderer.capture(&gpu).unwrap();
+                let (left, top) = projection.screen_crop();
+                let (distance, mask) = renderer.capture_debug(&gpu).unwrap();
+                let geometry = |x, y| {
+                    let index = ((top + y) * projection.canvas.0 + left + x) as usize;
+                    (distance[index] > 0.0, mask[index])
+                };
+                let longest = underside_boundary_span(&image, geometry);
+                println!("{name} {width}x{height} tick {tick}: bank seam span {longest}");
+                if longest > 32 * scale {
+                    failures.push(format!(
+                        "{name} {width}x{height} tick {tick}: bank seam spans {longest} columns"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn underside_boundary_span(image: &Image, geometry: impl Fn(u32, u32) -> (bool, u8)) -> u32 {
+    let scale = image.width / 384;
+    let radius = 3 * scale;
+    let history = (2 * scale + 2) as usize;
+    let height = image.height as usize;
+    let mut spans = vec![vec![[0_u32; 3]; height]; history];
+    let mut longest = 0;
+    for x in 0..image.width {
+        let column = x as usize % history;
+        spans[column].fill([0; 3]);
+        for y in radius..image.height - radius {
+            if geometry(x, y).1 & 8 == 0
+                || !(y + 1..=y + radius).any(|row| {
+                    let (opaque, mask) = geometry(x, row);
+                    opaque && mask & 4 == 0
+                })
+            {
+                continue;
+            }
+            let center = image.get(x, y);
+            for (channel, value) in center[..3].iter().enumerate() {
+                let dip = (1..=radius).any(|d| {
+                    let (opaque, lower_mask) = geometry(x, y + d);
+                    let above = image.get(x, y - d)[channel];
+                    let below = image.get(x, y + d)[channel];
+                    geometry(x, y - d).1 & 8 != 0
+                        && opaque
+                        && (lower_mask & 4 == 0 || lower_mask & 8 != 0)
+                        && u16::from(*value) + 6 <= u16::from(above.min(below))
+                });
+                if !dip {
+                    continue;
+                }
+                // A seam can change by one row per column. Count its actual
+                // supporting columns across gaps of up to two base pixels.
+                let mut span = 1;
+                for dx in 1..=(2 * scale + 1).min(x) {
+                    let prior = (x - dx) as usize % history;
+                    for row in y.saturating_sub(dx)..=(y + dx).min(image.height - 1) {
+                        span = span.max(1 + spans[prior][row as usize][channel]);
+                    }
+                }
+                spans[column][y as usize][channel] = span;
+                longest = longest.max(span);
+            }
+        }
+    }
+    longest
 }
 
 #[test]
@@ -648,33 +791,155 @@ fn check_lake_chop(tick: u64, first: &Image, frame: &Image) {
     }
 }
 
-fn check_grazing_speckle(image: &Image) {
-    let (w, h) = (image.width, image.height);
-    let mut outliers = 0;
-    // Blue and black single-texel outliers in the ceiling. Exclude the
-    // swimmer and its silhouette from the reflection probe.
-    for y in w / 192..h * 35 / 100 {
-        for x in w / 12..4 * w / 5 {
-            if (42 * w / 100..=56 * w / 100).contains(&x) {
-                continue;
+fn check_lamp_reflection(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    projection: oxel_render::Projection,
+    snap: &oxel_core::Snapshot,
+    image: &Image,
+) {
+    let (left, top) = projection.screen_crop();
+    let (_, mask) = renderer.capture_debug(gpu).unwrap();
+    let underside = |x, y| mask[((top + y) * projection.canvas.0 + left + x) as usize] & 8 != 0;
+    let mut unshadowed = snap.clone();
+    for light in &mut unshadowed.lights {
+        light.shadows = false;
+    }
+    renderer.render(gpu, &unshadowed, &unshadowed, 1.0);
+    let unshadowed = renderer.capture(gpu).unwrap();
+    let mut shadowed = 0;
+    for y in 0..image.height {
+        for x in 0..image.width {
+            if underside(x, y) {
+                let pixel = image.get(x, y);
+                assert_ne!(pixel[..3], [0; 3], "black hole in the ceiling");
+                assert_ne!(pixel[..3], [255; 3], "saturated ceiling texel");
+                shadowed += u32::from(pixel != unshadowed.get(x, y));
             }
-            let blue = |x, y| i32::from(image.get(x, y)[2]);
-            let center = blue(x, y);
-            let differences = [
-                blue(x - 1, y),
-                blue(x + 1, y),
-                blue(x, y - 1),
-                blue(x, y + 1),
-            ]
-            .map(|neighbor| center - neighbor);
-            outliers += u32::from(
-                differences.iter().all(|&d| d >= 7) || differences.iter().all(|&d| d <= -7),
-            );
         }
     }
-    println!("grazing reflection {w}x{h}: {outliers} isolated blue-channel outliers");
+    println!(
+        "lake-under-lamp {}x{}: {shadowed} reflected pixels affected by point shadows",
+        image.width, image.height
+    );
     assert!(
-        outliers <= if w == 384 { 1 } else { 4 },
+        shadowed > 100,
+        "the lamp must cast shadows visible in the reflection"
+    );
+}
+
+fn check_underside_reflection(
+    gpu: &Gpu,
+    renderer: &Renderer,
+    projection: oxel_render::Projection,
+    image: &Image,
+    name: &str,
+    tick: u64,
+) {
+    let (left, top) = projection.screen_crop();
+    let (_, mask) = renderer.capture_debug(gpu).unwrap();
+    let underside = |x, y| mask[((top + y) * projection.canvas.0 + left + x) as usize] & 8 != 0;
+    let scale = image.width / 384;
+    let mut longest = 0;
+    // A thin stripe differs in the same direction from both nearby rows.
+    // Restrict all three samples to the underside to exclude the waterline.
+    for d in 1..=3 * scale {
+        for y in d..image.height - d {
+            let mut run = [0_i32; 3];
+            for x in 0..image.width {
+                let wet = underside(x, y - d) && underside(x, y) && underside(x, y + d);
+                let (a, b, c) = (image.get(x, y - d), image.get(x, y), image.get(x, y + d));
+                for (channel, run) in run.iter_mut().enumerate() {
+                    let a = i32::from(a[channel]);
+                    let b = i32::from(b[channel]);
+                    let c = i32::from(c[channel]);
+                    let sign = if b <= a.min(c) - 6 {
+                        -1
+                    } else if b >= a.max(c) + 6 {
+                        1
+                    } else {
+                        0
+                    };
+                    *run = if !wet || sign == 0 {
+                        0
+                    } else if *run * sign > 0 {
+                        *run + sign
+                    } else {
+                        sign
+                    };
+                    longest = longest.max(run.unsigned_abs());
+                }
+            }
+        }
+    }
+    println!(
+        "{name} {}x{} tick {tick}: underside band span {longest}",
+        image.width, image.height
+    );
+    // Before grazing-angle filtering the lamp and waterline had runs of
+    // 46–49 texels at 1x and 88–102 at 2x.
+    assert!(
+        longest <= 32 * scale,
+        "{name}: coherent underside stripe at tick {tick}"
+    );
+    if matches!(name, "lake-grazing" | "lake-under-lamp") {
+        check_grazing_speckle(name, image, underside);
+    }
+    if name == "lake-grazing" {
+        // Compare the patch occluded by the swimmer with the bed visible on
+        // either side. The original flat column lost more than 14 green levels.
+        let mean = |a, b| {
+            let sum: u32 = (10 * scale..60 * scale)
+                .flat_map(|y| (a * scale..b * scale).map(move |x| u32::from(image.get(x, y)[1])))
+                .sum();
+            f64::from(sum) / f64::from((b - a) * 50 * scale * scale)
+        };
+        let loss = (mean(174, 182) + mean(211, 219)) / 2.0 - mean(185, 205);
+        println!(
+            "{name} {}x{}: occluded patch green loss {loss:.2}",
+            image.width, image.height
+        );
+        assert!(loss < 10.0, "flat silhouette in the reflected bed");
+    }
+}
+
+fn check_grazing_speckle(name: &str, image: &Image, underside: impl Fn(u32, u32) -> bool) {
+    let (w, h) = (image.width, image.height);
+    let mut outliers = [0; 3];
+    for y in 0..h {
+        for x in 0..w {
+            if !underside(x, y) {
+                continue;
+            }
+            let center = image.get(x, y);
+            let neighbours = [
+                (x.saturating_sub(1), y),
+                ((x + 1).min(w - 1), y),
+                (x, y.saturating_sub(1)),
+                (x, (y + 1).min(h - 1)),
+            ];
+            if !neighbours.into_iter().all(|(nx, ny)| underside(nx, ny)) {
+                continue;
+            }
+            for c in 0..3 {
+                let mut differences = neighbours
+                    .into_iter()
+                    .filter(|&(nx, ny)| (nx, ny) != (x, y))
+                    .map(|(nx, ny)| i32::from(center[c]) - i32::from(image.get(nx, ny)[c]));
+                outliers[c] +=
+                    u32::from(differences.clone().all(|d| d >= 7) || differences.all(|d| d <= -7));
+            }
+        }
+    }
+    println!("{name} {w}x{h}: isolated RGB outliers {outliers:?}");
+    let limit = match (name, w) {
+        ("lake-under-lamp", 384) => 100,
+        ("lake-under-lamp", _) => 245,
+        (_, 384) => 10,
+        _ => 20,
+    };
+    assert!(
+        outliers.into_iter().all(|count| count <= limit),
         "underside speckle"
     );
 }
@@ -883,7 +1148,7 @@ fn check_lake_underside(image: &Image) {
     let limit = if w == 384 { 0.92 } else { 0.62 };
     assert!(noise <= limit, "speckle inside Snell's window");
     assert!(
-        min >= 8 && max - min <= 4,
+        min >= 29 && max <= 31,
         "invalid reflection sampled the opaque view"
     );
 }
@@ -906,7 +1171,19 @@ fn frozen_wave_rotation_stays_on_the_canvas() {
         )
         .unwrap();
         renderer.set_terrain(&gpu, Some(terrain())).unwrap();
-        for (shot, name) in [(0, "river"), (2, "lake"), (3, "ocean")] {
+        for (shot, name) in [
+            (0, "river"),
+            (2, "lake"),
+            (3, "ocean"),
+            (4, "lake-under"),
+            (20, "lake-under-oblique"),
+            (21, "lake-under-lamp"),
+        ] {
+            if name == "lake-under-lamp" {
+                renderer
+                    .set_terrain(&gpu, Some(oxel_demo::water_frames::calm_terrain()))
+                    .unwrap();
+            }
             let mut snap = snapshot(shot).unwrap();
             snap.tick = Tick(37);
             let yaw = snap.camera.yaw;
@@ -936,7 +1213,12 @@ fn frozen_wave_rotation_stays_on_the_canvas() {
             assert!(total.considered > u64::from(width * height / 2) && rebases > 0);
             // This is the medium-speed path in isolation, over the water
             // pixels only. SPEC 8.6 combines full-scene paths.
-            assert!(total.crawl_pct() <= 5.6 && total.shimmer_pct() <= 3.9);
+            let (crawl_limit, shimmer_limit) = if name.starts_with("lake-under") {
+                (3.6, 2.6)
+            } else {
+                (5.6, 3.9)
+            };
+            assert!(total.crawl_pct() <= crawl_limit && total.shimmer_pct() <= shimmer_limit);
             if name == "ocean" {
                 snap.camera.yaw = yaw;
                 let x = snap.camera.pos.x;

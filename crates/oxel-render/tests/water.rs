@@ -74,6 +74,130 @@ fn render(renderer: &mut Renderer, gpu: &Gpu, scene: &Snapshot) -> Image {
 }
 
 #[test]
+fn underwater_rays_see_opaque_objects_in_both_media() {
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let (assets, mut scene) = fixture();
+    let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).expect("renderer");
+    renderer.set_water(pool());
+    let mut marker = scene.instances.pop().expect("the coloured box");
+    scene.camera.pos = DVec3::new(0.0, -0.6, 7.0);
+    // Place the box first where its mirror image lies outside Snell's
+    // window, then above the lake where refraction raises it into the window.
+    for (name, pitch, pos) in [
+        ("reflection", 0.25, DVec3::new(0.0, -1.5, 0.0)),
+        ("refraction", 0.83, DVec3::new(0.0, 1.0, 5.3)),
+    ] {
+        scene.camera.pitch = pitch;
+        let background = render(&mut renderer, &gpu, &scene);
+        marker.pos = pos;
+        scene.instances.push(marker);
+        let marker_image = render(&mut renderer, &gpu, &scene);
+        let (_, mask) = renderer.capture_debug(&gpu).expect("water mask");
+        scene.instances.pop();
+        let (background, _) = background.rgba.as_chunks::<4>();
+        let (marker_pixels, _) = marker_image.rgba.as_chunks::<4>();
+        let changed = background
+            .iter()
+            .zip(marker_pixels)
+            .zip(mask)
+            .filter(|&((a, b), m)| m & 8 != 0 && (0..3).any(|c| a[c].abs_diff(b[c]) >= 8))
+            .count();
+        println!("{name}: {changed} underside pixels show the box");
+        assert!(changed > 25, "{name} lost the opaque box");
+    }
+}
+
+#[test]
+fn near_plane_split_follows_visual_height() {
+    use oxel_core::glam::Vec3Swizzles;
+    use oxel_core::water::{WaterLook, WaterScene, WaterWaves};
+    use std::sync::Arc;
+
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let assets = AssetSet::from_meshes(vec![], vec![]);
+    let water = pool();
+    let eye_xz = DVec2::new(2.0, -3.0);
+    let tick = Tick(23);
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                ..Default::default()
+            },
+            &assets,
+        )
+        .expect("renderer");
+        for amplitude in [0.0, WaterWaves::OCEAN.amplitude] {
+            let waves = WaterWaves {
+                amplitude,
+                ..WaterWaves::OCEAN
+            };
+            let surface = |p| {
+                water.bodies[0]
+                    .visual_height(p, eye_xz, tick.0 as f64, waves)
+                    .expect("the camera and near plane are inside the pool")
+            };
+            let water_scene = Arc::new(WaterScene {
+                water: water.clone(),
+                looks: vec![WaterLook {
+                    scatter: [0.08, 0.18, 0.29],
+                    waves: Some(waves),
+                    ..Default::default()
+                }],
+            });
+            for offset in [-0.013, 0.013] {
+                let scene = Snapshot {
+                    tick,
+                    water: Some(water_scene.clone()),
+                    camera: CameraState {
+                        pos: DVec3::new(eye_xz.x, surface(eye_xz) + offset, eye_xz.y),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                let p = renderer.render(&gpu, &scene, &scene, 1.0).projection;
+                let image = renderer.capture_canvas(&gpu).expect("canvas");
+                let (dist, mask) = renderer.capture_debug(&gpu).expect("water mask");
+                let (left, top) = p.screen_crop();
+                let mut samples = [0, 0];
+                let forward = p.anchor * DVec3::NEG_Z;
+                for y in top..top + height {
+                    for x in left..left + width {
+                        let i = (y * p.canvas.0 + x) as usize;
+                        let ray = p.canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                        let near = p.eye + ray * (0.05 / ray.dot(forward));
+                        let wet = surface(near.xz()) - near.y;
+                        // Triangle interpolation differs from the analytic
+                        // wave between metre-spaced mesh vertices.
+                        if wet.abs() < 0.004 {
+                            continue;
+                        }
+                        let underwater = if mask[i] & 4 != 0 {
+                            let hit = p.eye + f64::from(dist[i]) * ray;
+                            if (hit - p.eye).length() > 0.40 {
+                                continue;
+                            }
+                            assert!((hit.y - surface(hit.xz())).abs() < 0.009);
+                            mask[i] & 8 != 0
+                        } else {
+                            image.get(x, y)[2] > 32
+                        };
+                        assert_eq!(underwater, wet > 0.0, "pixel ({x}, {y}), {wet} m");
+                        samples[usize::from(underwater)] += 1;
+                    }
+                }
+                println!(
+                    "{width}x{height}, amplitude {amplitude}, {offset:+} m: {samples:?} dry/wet"
+                );
+                assert!(samples.into_iter().all(|count| count > width * height / 12));
+            }
+        }
+    }
+}
+
+#[test]
 fn water_goldens_and_observable_effects() {
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let (assets, mut scene) = fixture();

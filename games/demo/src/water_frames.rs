@@ -4,17 +4,17 @@ use std::sync::{Arc, OnceLock};
 
 use oxel_app::{Client, Terrain, TerrainEnv};
 use oxel_core::glam::{DQuat, DVec2, DVec3, Vec3Swizzles};
-use oxel_core::water::River;
+use oxel_core::water::{River, WaterWaves};
 use oxel_core::{
     ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, InputFrame, NoChunks,
-    PointLight, Sim, Snapshot,
+    PointLight, Sim, Snapshot, Tick,
 };
 use oxel_terrain::{Recipe, World};
 
 use crate::{Act, walk};
 
 /// Stable names in capture order.
-pub const FRAMES: [&str; 20] = [
+pub const FRAMES: [&str; 24] = [
     "bend-bank",
     "bend-above",
     "lake-shore",
@@ -35,10 +35,22 @@ pub const FRAMES: [&str; 20] = [
     "bend-channel-calm",
     "lake-bank-figure",
     "lake-chop",
+    "lake-under-oblique",
+    "lake-under-lamp",
+    "lake-crossing",
+    "ocean-crossing",
 ];
 
 /// Ticks sampled in the above-water motion sequences.
 pub const WAVE_TICKS: [u64; 3] = [0, 30, 60];
+
+/// Ticks bracketing both passages through the waterline.
+pub const CROSSING_TICKS: [u64; 5] = [0, 15, 30, 45, 60];
+
+/// Whether the camera crosses the surface in this fixture.
+pub fn crossing(shot: &str) -> bool {
+    matches!(shot, "lake-crossing" | "ocean-crossing")
+}
 
 /// Whether to capture a sequence for a named view.
 pub fn wave_sequence(shot: &str) -> bool {
@@ -123,7 +135,9 @@ pub fn calm_river_terrain() -> Terrain {
 /// Terrain used by this fixture in the runner and the image tests.
 pub fn frame_terrain(shot: &str) -> Terrain {
     match shot {
-        "lake-waterline" | "lake-grazing-calm" => calm_terrain(),
+        "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
+            calm_terrain()
+        }
         "bend-downstream-calm" | "bend-channel-calm" => calm_river_terrain(),
         _ => terrain(),
     }
@@ -138,7 +152,9 @@ pub fn client(shot: &str) -> Client<Act> {
     )
     .look(walk::look())
     .terrain(match shot {
-        "lake-waterline" | "lake-grazing-calm" => calm_terrain_hook,
+        "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
+            calm_terrain_hook
+        }
         "bend-downstream-calm" | "bend-channel-calm" => calm_river_hook,
         _ => terrain_hook,
     })
@@ -233,8 +249,32 @@ fn lake_cameras(world: &World) -> Option<[(DVec3, DVec3); 3]> {
     None
 }
 
-/// One fixed frame, with the same camera used in the capture and profile runs.
+/// First frame, with the same camera used in the capture and profile runs.
 pub fn snapshot(shot: usize) -> anyhow::Result<Snapshot> {
+    snapshot_at(shot, 0)
+}
+
+/// One sampled tick of the fixed or moving camera paths.
+pub fn snapshot_at(shot: usize, tick: u64) -> anyhow::Result<Snapshot> {
+    let mut frame = base_snapshot(shot)?;
+    sample_camera(shot, tick, &mut frame);
+    frame.tick = Tick(tick);
+    Ok(frame)
+}
+
+fn sample_camera(shot: usize, tick: u64, frame: &mut Snapshot) {
+    let Some(name) = FRAMES.get(shot).filter(|name| crossing(name)) else {
+        return;
+    };
+    let phase = DVec2::from_angle((tick % 60) as f64 * std::f64::consts::TAU / 60.0);
+    let eye = &mut frame.camera.pos;
+    if *name == "ocean-crossing" {
+        eye.y += WaterWaves::OCEAN.displacement(eye.xz(), tick as f64, 0.0, 0.0);
+    }
+    eye.y += -0.11 * phase.x + 0.016 * phase.y;
+}
+
+fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
     let world = world();
     let spots = walk::Spots::find(world);
     let mut frame = walk::snapshot(&crate::assets::asset_set(), world, &walk::shots(&spots)[1]);
@@ -307,7 +347,7 @@ pub fn snapshot(shot: usize) -> anyhow::Result<Snapshot> {
             .ok_or_else(|| anyhow::anyhow!("no lake bank in the water fixture"))?;
         let (eye, target) = cameras[lake_shot];
         frame.camera = walk::look_at(eye, target);
-    } else if matches!(shot, 6 | 7) {
+    } else if matches!(shot, 6 | 7 | 20..=22) {
         let level = |id| f64::from(world.lakes[id as usize - 1].level);
         let (cell, &lake) = world
             .lake
@@ -337,21 +377,38 @@ pub fn snapshot(shot: usize) -> anyhow::Result<Snapshot> {
                     .map(|eye| (eye, direction))
             })
             .ok_or_else(|| anyhow::anyhow!("no submerged shelf in the water fixture"))?;
-        let near = shot == 7;
-        let eye = surface - DVec3::Y * if near { 0.08 } else { 1.5 };
-        let forward = direction + DVec3::Y * if near { 0.0 } else { 0.10 };
+        let depth = match shot {
+            7 => 0.08,
+            20 => 1.1,
+            21 => 0.085,
+            22 => 0.0,
+            _ => 1.5,
+        };
+        let rise = match shot {
+            6 => 0.10,
+            20 => 1.0 / 3.0_f64.sqrt(),
+            _ => 0.0,
+        };
+        let eye = surface - DVec3::Y * depth;
+        let forward = direction + DVec3::Y * rise;
         let mut swimmer = walk::shots(&spots).remove(0);
         swimmer.hour = 12.0;
         frame = walk::snapshot(&crate::assets::asset_set(), world, &swimmer);
         frame.camera = walk::look_at(eye, eye + forward);
         let figure = &mut frame.instances[0];
-        figure.pos = surface + direction * 3.0 - DVec3::Y * if near { 1.70 } else { 2.5 };
+        let (ahead, feet, lamp_depth, lamp_side, color) = match shot {
+            7 => (3.0, 1.70, 0.5, 1.15, [3.0, 2.4, 1.8]),
+            20 => (3.0, 1.48, 0.8, 0.9, [3.0, 2.4, 1.8]),
+            21 | 22 => (2.3, 1.48, 0.52, 0.55, [15.0, 10.0, 6.0]),
+            _ => (3.0, 2.5, 1.0, 1.15, [3.0, 2.4, 1.8]),
+        };
+        figure.pos = surface + direction * ahead - DVec3::Y * feet;
         figure.rot = DQuat::from_rotation_y(frame.camera.yaw);
         let side = direction.cross(DVec3::Y);
         frame.lights.push(PointLight {
             key: EntityKey(101),
-            pos: surface + direction * 3.2 + side * 1.15 - DVec3::Y * if near { 0.5 } else { 1.0 },
-            color: [3.0, 2.4, 1.8],
+            pos: surface + direction * (ahead + 0.2) + side * lamp_side - DVec3::Y * lamp_depth,
+            color,
             radius: 6.0,
             shadows: true,
         });
@@ -389,13 +446,18 @@ pub fn snapshot(shot: usize) -> anyhow::Result<Snapshot> {
     } else {
         let ahead = frame.camera.rotation() * DVec3::NEG_Z;
         frame.camera.pos += DVec3::new(ahead.x, 0.0, ahead.z).normalize() * 70.0;
-        frame.camera.pos.y = world.recipe.sea_level_m + 3.8;
-        frame.camera.pitch = -6.0_f64.to_radians();
+        if shot == 23 {
+            frame.camera.pos.y = world.recipe.sea_level_m;
+            frame.camera.pitch = 0.0;
+        } else {
+            frame.camera.pos.y = world.recipe.sea_level_m + 3.8;
+            frame.camera.pitch = -6.0_f64.to_radians();
+        }
     }
     Ok(frame)
 }
 
-/// A stationary camera with advancing simulation time for capture and timing.
+/// A prescribed camera with advancing simulation time for capture and timing.
 pub struct Fixed<const SHOT: usize>(Snapshot);
 
 impl<const SHOT: usize> Game for Fixed<SHOT> {
@@ -410,7 +472,7 @@ impl<const SHOT: usize> Game for Fixed<SHOT> {
     }
     fn required_chunks(&self, _: &Sim, _: &mut Vec<ChunkCoord>) {}
     fn new(_: &mut Sim, _: &ChunkView<'_, ()>) -> anyhow::Result<Self> {
-        Ok(Self(snapshot(SHOT)?))
+        Ok(Self(base_snapshot(SHOT)?))
     }
     fn tick(
         &mut self,
@@ -420,8 +482,9 @@ impl<const SHOT: usize> Game for Fixed<SHOT> {
     ) -> anyhow::Result<()> {
         Ok(())
     }
-    fn extract(&self, _: &Sim, out: &mut Snapshot) {
+    fn extract(&self, sim: &Sim, out: &mut Snapshot) {
         out.clone_from(&self.0);
+        sample_camera(SHOT, sim.tick.0, out);
     }
     fn dump(&self, _: &Sim, _: &mut Dump) -> Result<(), DumpError> {
         Ok(())

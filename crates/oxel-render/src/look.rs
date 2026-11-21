@@ -217,7 +217,8 @@ pub(crate) struct LookPath {
 /// The canvas views the composite reads.
 pub(crate) struct CompositeInputs<'a> {
     pub(crate) water: crate::water::WaterFrame,
-    pub(crate) underwater: f32,
+    pub(crate) near_water: &'a wgpu::TextureView,
+    pub(crate) opaque: &'a [wgpu::TextureView; 4],
     pub(crate) water_time: f32,
     pub(crate) lit: &'a wgpu::TextureView,
     pub(crate) dist: &'a wgpu::TextureView,
@@ -285,6 +286,11 @@ impl LookPath {
                 texture(4, float),
                 texture(5, wgpu::TextureSampleType::Uint),
                 texture(6, float),
+                texture(7, float),
+                texture(8, float),
+                texture(9, float),
+                texture(10, float),
+                texture(11, float),
             ],
         });
         let pipeline = composite_pipeline(device, &layout);
@@ -434,7 +440,7 @@ impl LookPath {
             ],
             fog3: [
                 start,
-                inputs.underwater,
+                0.0,
                 proj.eye.x.rem_euclid(32.0) as f32,
                 proj.eye.z.rem_euclid(32.0) as f32,
             ],
@@ -480,6 +486,11 @@ impl LookPath {
                 view(4, inputs.dist),
                 view(5, inputs.mask),
                 view(6, &self.sky),
+                view(7, inputs.near_water),
+                view(8, &inputs.opaque[0]),
+                view(9, &inputs.opaque[1]),
+                view(10, &inputs.opaque[2]),
+                view(11, &inputs.opaque[3]),
             ],
         });
         let target = |view| {
@@ -651,7 +662,13 @@ fn composite_pipeline(
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("look composite"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("shaders/composite.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(
+            concat!(
+                include_str!("shaders/water_optics.wgsl"),
+                include_str!("shaders/composite.wgsl")
+            )
+            .into(),
+        ),
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("look composite"),

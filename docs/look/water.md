@@ -99,21 +99,38 @@ Caustics project the bottom point toward the sun, add focused sunlight below
 into transmission rather than an additional fullscreen pass. The underwater
 composite also adds shallow caustic contrast to opaque surfaces.
 
-Camera depth comes from the shared ribbon, the authored pools, or the terrain
-water and ground surfaces at their base heights. Swimmers and cameras may
-therefore be on different sides of the base and visual surfaces within a crest
-or trough. The waterline split will need the displaced wave surface.
-Underwater, air fog is replaced
-by wavelength-dependent extinction and fog starting at zero, with 95% visibility
-distance closing from 30 to 15 m. Ambient and direct light attenuate with depth.
-The surface is two-sided; below it, directions outside the 48.6 degree critical
-angle reflect the lower scene, leaving Snell's window toward the sky. The
-approximation projects the canvas ray and filters four samples of the
-preserved opaque scene. It fades to body scattering at the canvas edge and
-near the reflected horizon. Hits visibly closer to the eye than the
-reflecting surface fall back to scattering as well. Near the waterline the
-reflection is softened to limit the appearance of nearby objects at the
-wrong distance. The transition to the sky spans a narrow range of angles.
+Swimming and breath use the base height of the pool or river. Near the drawn
+interface, a 64×64 top-down map covers the half metre around the eye. It uses
+the same displaced triangles and shoreline guard as the visible surface and
+stores each triangle's height and slope. The composite checks the ray's
+near-plane point against that height for opaque objects and sky. Visible
+water uses the facing side of its displaced triangle. This places air and
+water on the appropriate sides even when the interface crosses the near plane.
+The last 8 cm of surface shading before clipping blend into the optical
+medium on the far side, using the preserved opaque canvas.
+
+Underwater, wavelength-dependent extinction closes 95% visibility from
+30 to 15 m with depth. The water pass uses the dielectric Fresnel term
+for the water-to-air index ratio 1.333. Within Snell's window, the normal
+and the incident ray determine the refracted direction. Unresolved
+wave slopes soften the transition around the 48.6° critical angle.
+The reflected and refracted rays start at the visible surface and
+march against the opaque canvas's radial depth. Four colour taps,
+weighted by their reconstructed depth planes and which side of the
+surface they occupy, filter a hit near object edges. The hit fades out
+near the edge of the canvas or the search range. The march continues past
+foreground depth crossings that fail the plane-contact check. When a
+foreground object hides the in-canvas reflection, two lateral rays fill
+available background coverage. At grazing incidence the undersurface
+filters short ripple slopes into the broad normal. Where a bank's sampling
+footprint straddles the interface, a depth plane can support the reflection
+if the ray meets its submerged portion within that footprint. At bank contact
+the reflected path tends to zero and the same caustics and underwater light
+extinction shade the reflected and directly seen bank. Missing transmission
+uses sky radiance in the refracted direction. Missing reflection and
+underwater pixels without scene geometry use the same scattering colour.
+Absorption acts along the reflected leg in the water pass and along the eye
+leg in the composite. Fog on the underside uses the snapped texel centre.
 
 Procedural effects use world-aligned texel lattices at power-of-two
 spacings with footprint filtering. Across rivers the lattice is in the two
@@ -140,7 +157,10 @@ surface view, a view from below and a view across the lakebed. The close
 lake bank frames a figure's feet from 30° above the surface. A camera
 10 m back looks down 20° across the chop. Two midday views frame a figure and
 shadowed lamp from under the lake, at a grazing angle and level at 8 cm
-below calm water. The above-water wave sequences sample ticks 0, 30 and 60.
+below calm water. W5 adds a 30° upward view and a stronger shadowed lamp
+next to a figure at the waterline, seen from 8.5 cm below. The calm lake and
+the ocean swell paths each cross the line twice. They sample ticks 0, 15,
+30, 45 and 60. The above-water wave sequences sample ticks 0, 30 and 60.
 The 384×216 and 768×432 lavapipe goldens are in
 `games/demo/tests/golden/water-*.png`. The capture target uses the RTX 4080
 and saves both the internal canvas and the 2560×1440 display image under
@@ -149,10 +169,14 @@ At both scales, the shoreline probe compares foam-enabled and foam-disabled
 frames and allows up to three consecutive missing canvas texels. It measured
 zero over 288 columns at 1x and 576 columns at 2x on the bend and lake banks.
 The probe also compares local foam contrast with the old checker pattern.
-The underwater frames bound pixel noise, the colour where reflected rays
-leave the canvas, and the step across the former hard edge. On the calm
-lake the depth buffer must show water overhead from 8 cm under and below
-the camera from 5 cm over. The downstream view bounds colour steps along
+The underwater frames bound isolated RGB outliers and coherent horizontal
+stripes over the full underside mask. A separate probe follows dark RGB
+seams across rows where the underside meets the submerged bank.
+The grazing view also measures the
+bed contrast across the swimmer's occlusion column. The steep view bounds
+the colour where reflected rays leave the canvas. A separate fixture
+checks both ray branches with an opaque marker and compares the near-plane
+split to `WaterBody::visual_height` on calm water and a wave crest. The downstream view bounds colour steps along
 diagonal and view-direction lines. The radial probe follows distance bands
 on calm and wavy river and lake surfaces. The bank probe checks the terrain
 under every sampled water pixel at all three ticks. The shallow bend probe
@@ -161,6 +185,7 @@ and lake probes bound the contrast of long glossy bands.
 
 ```sh
 cargo test -p oxel-demo --test terrain continuous_water_frames_match_goldens
+cargo test -p oxel-demo --test terrain lake_reflection_meets_the_submerged_bank -- --nocapture
 make -C games/demo water-captures
 make -C games/demo water-profile
 ```

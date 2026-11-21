@@ -12,6 +12,7 @@ const SKY_DISTANCE: f32 = 200.0;
 // The viewmodel's debug_mask bit (SPEC 7.1): drawn with its own projection.
 const MASK_VIEWMODEL: u32 = 2u;
 const MASK_WATER_SURFACE: u32 = 4u; // Matches terrain.wgsl.
+const MASK_WATER_UNDERSIDE: u32 = 8u;
 
 // Matches `GpuFogLight` in look.rs.
 struct Light {
@@ -74,6 +75,11 @@ struct Comp {
 @group(0) @binding(4) var dist_tex: texture_2d<f32>;
 @group(0) @binding(5) var mask_tex: texture_2d<u32>;
 @group(0) @binding(6) var sky_view: texture_2d<f32>;
+@group(0) @binding(7) var near_water: texture_2d<f32>;
+@group(0) @binding(8) var opaque_lit: texture_2d<f32>;
+@group(0) @binding(9) var opaque_ambient: texture_2d<f32>;
+@group(0) @binding(10) var opaque_dist: texture_2d<f32>;
+@group(0) @binding(11) var opaque_normal: texture_2d<f32>;
 
 // Match VIEW_W and VIEW_H in sky.rs.
 const SKY_W: i32 = 64;
@@ -407,6 +413,61 @@ struct Out {
     @location(1) prefog: vec4<f32>,
 }
 
+fn near_water_depth(dir: vec3<f32>) -> f32 {
+    let depth = comp.water.depth_foam_origin.x;
+    let near = comp.water.depth_foam_origin.w;
+    if near <= 0.0 { return depth; }
+    let p = dir * (near / max(dot(dir, -comp.anchor[2].xyz), 0.001));
+    // Match vs_water_near: an xz square 0.5 m across, centred on the eye.
+    let size = vec2<f32>(textureDimensions(near_water));
+    let q = (p.xz * 2.0 + 0.5) * size;
+    let cell = floor(q);
+    if any(q < vec2<f32>(0.0)) || any(q >= size) { return depth; }
+    let surface = textureLoad(near_water, vec2<i32>(cell), 0);
+    if surface.w == 0.0 { return depth; }
+    return surface.x + dot(surface.yz, q - cell - 0.5) - p.y;
+}
+
+fn texel_center(dir: vec3<f32>, dist: f32, nd: vec4<f32>) -> vec3<f32> {
+    let axes = surface_axes(oct_decode(nd.xy));
+    return dir * dist + axes[0] * nd.z + axes[1] * nd.w;
+}
+
+fn apply_air(hdr: vec3<f32>, dir: vec3<f32>, dist: f32, center_dist: f32, viewmodel: bool) -> vec3<f32> {
+    var fogged = hdr;
+    if comp.sky.x > 0.0 && dist > 0.0 && !viewmodel {
+        // Aerial perspective fades distant objects toward the horizon.
+        let e = comp.extinction.rgb * center_dist * comp.sky.z;
+        let transmit = exp(-e);
+        let horizon = normalize(vec3<f32>(dir.x, max(dir.y, 0.02), dir.z));
+        fogged = fogged * transmit + sky_radiance(horizon) * (vec3<f32>(1.0) - transmit);
+    }
+    if comp.counts.y != 0u {
+        let t = select(SKY_DISTANCE, center_dist, dist > 0.0);
+        let transmit = exp(-optical_depth(dir, t));
+        fogged = fogged * transmit + comp.fog.rgb * (1.0 - transmit) + in_scatter(dir, t);
+    }
+    return fogged;
+}
+
+fn apply_water(incoming: vec3<f32>, dist: f32, center: vec3<f32>, mask: u32) -> vec3<f32> {
+    var hdr = incoming;
+    // Visibility closes from 30 to 15 m with depth. The underside already
+    // accounts for attenuation on the reflected leg.
+    let depth = max(comp.water.depth_foam_origin.x, 0.0);
+    let extinction = comp.water.absorption.rgb;
+    let water_color = underwater_scatter(comp.water.scatter.rgb, extinction, depth);
+    if dist <= 0.0 {
+        return water_color;
+    }
+    let light = exp(-extinction * depth);
+    let transmission = water_transmittance(extinction, depth, length(center));
+    if (mask & (MASK_VIEWMODEL | MASK_WATER_SURFACE)) == 0u {
+        hdr *= underwater_caustic(center, depth, comp.sun.xyz, comp.fog3.zw, comp.extinction.w);
+    }
+    return mix(water_color, hdr * select(light, vec3<f32>(1.0), (mask & MASK_WATER_SURFACE) != 0u), transmission);
+}
+
 @fragment
 fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     let pix = vec2<i32>(floor(frag.xy));
@@ -417,16 +478,16 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     let nd = textureLoad(normal_tex, pix, 0);
     let mask = textureLoad(mask_tex, pix, 0).r;
     let viewmodel = (mask & MASK_VIEWMODEL) != 0u;
+    let surface = (mask & MASK_WATER_SURFACE) != 0u;
+    let submerged = select(near_water_depth(dir) > 0.0, (mask & MASK_WATER_UNDERSIDE) != 0u, surface);
     // The shaded texel's centre: this pixel's point moved across the surface.
     // It assumes the canvas projection; viewmodel pixels are drawn through a
     // narrower one, so theirs is off by a little, which only nudges their fog
     // at arm's length (they take no SSAO).
     let n = oct_decode(nd.xy);
-    let axes = surface_axes(n);
-    let center = dir * dist + axes[0] * nd.z + axes[1] * nd.w;
-    let center_dist = length(center);
+    let center = texel_center(dir, dist, nd);
     var ao = 1.0;
-    if dist > 0.0 && comp.fog2.w > 0.0 && !viewmodel {
+    if dist > 0.0 && comp.fog2.w > 0.0 && !viewmodel && !surface {
         ao = ssao(center, n);
     }
     var hdr = lit + ambient * ao;
@@ -436,46 +497,35 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     }
     var out: Out;
     out.prefog = vec4<f32>(display(hdr), 1.0);
-    var fogged = hdr;
-    if open && dist > 0.0 && !viewmodel {
-        // Aerial perspective: the air between fades what's far into the
-        // sky's colour near the horizon, by its optical depth.
-        let e = comp.extinction.rgb * center_dist * comp.sky.z;
-        let transmit = exp(-e);
-        let horizon = normalize(vec3<f32>(dir.x, max(dir.y, 0.02), dir.z));
-        fogged = fogged * transmit + sky_radiance(horizon) * (vec3<f32>(1.0) - transmit);
+    var fogged: vec3<f32>;
+    if submerged {
+        fogged = apply_water(hdr, dist, center, mask);
+    } else {
+        fogged = apply_air(hdr, dir, dist, length(center), viewmodel);
     }
-    if comp.counts.y != 0u {
-        // The shaded point's own distance, constant across its texel.
-        let t = select(SKY_DISTANCE, center_dist, dist > 0.0);
-        let transmit = exp(-optical_depth(dir, t));
-        fogged = fogged * transmit + comp.fog.rgb * (1.0 - transmit) + in_scatter(dir, t);
-    }
-    if comp.fog3.y > 0.0 {
-        // Underwater replaces air fog: visibility closes from 30 to 15 m
-        // with depth; red light disappears first. No frame history.
-        let depth = comp.fog3.y;
-        let visibility = clamp(30.0 - depth, 15.0, 30.0);
-        let distance = select(visibility, center_dist, dist > 0.0);
-        let extinction = comp.water.absorption.rgb;
-        let light = exp(-extinction * depth);
-        let transmission = exp(-max(extinction, vec3<f32>(3.0 / visibility)) * distance);
-        let water_color = comp.water.scatter.rgb * light;
-        let ground_depth = depth - center.y;
-        // Reconstructing the surface point can put it just below the water
-        // plane by a rounding error. Only opaque surfaces receive caustics.
-        if dist > 0.0 && ground_depth > 0.0 && ground_depth < 5.0 && comp.sun.y > 0.0
-            && (mask & (MASK_VIEWMODEL | MASK_WATER_SURFACE)) == 0u {
-            let projected = center.xz + comp.sun.xz * ground_depth / max(comp.sun.y, 0.05) + comp.fog3.zw;
-            let uv = (floor(projected * 16.0) + 0.5) / 16.0 * 2.0 + comp.extinction.w * 0.12;
-            let pattern = sin(uv.x * PI + sin(uv.y * PI * 0.5)) * sin(uv.y * PI - sin(uv.x * PI * 0.5));
-            let caustic = pow(max(pattern, 0.0), 8.0) * (1.0 - smoothstep(0.0, 5.0, ground_depth));
-            hdr *= 1.0 + caustic * comp.sun.y * 0.35;
+    let near = comp.water.depth_foam_origin.w;
+    if surface && near > 0.0 {
+        // Fade into the medium beyond the interface as it is clipped by the
+        // near plane. At the edge of the cut, both sides use the same opaque
+        // ray and extinction instead of leaving a second surface contour.
+        let view_z = dist * dot(dir, -comp.anchor[2].xyz);
+        let weight = smoothstep(near, near + 0.08, view_z);
+        if weight < 1.0 {
+            let beyond = textureLoad(opaque_dist, pix, 0).r;
+            let nd_beyond = textureLoad(opaque_normal, pix, 0);
+            let point = texel_center(dir, beyond, nd_beyond);
+            var transmitted = textureLoad(opaque_lit, pix, 0).rgb + textureLoad(opaque_ambient, pix, 0).rgb;
+            if open && beyond <= 0.0 { transmitted = open_sky(dir); }
+            if submerged {
+                transmitted = apply_air(transmitted, dir, beyond, length(point), false);
+            } else {
+                transmitted = apply_water(transmitted, beyond, point, 0u);
+            }
+            fogged = mix(transmitted, fogged, weight);
         }
-        fogged = hdr * light * transmission + water_color * (vec3<f32>(1.0) - transmission);
     }
     var color = display(fogged);
-    if !viewmodel && comp.fog3.y <= 0.0 {
+    if !viewmodel && !submerged {
         color = precipitation(color, dir);
     }
     out.color = vec4<f32>(color, 1.0);

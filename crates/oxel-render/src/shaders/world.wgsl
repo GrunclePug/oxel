@@ -225,7 +225,7 @@ fn plane_distance(light: vec3<f32>, p: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, 
 fn soft_shadow(slot: u32, light: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> f32 {
     let d = p - light;
     let dist = length(d);
-    let dir = d / max(dist, 1e-6);
+    let dir = select(n, d / max(dist, 1e-6), dist >= 1e-6);
     let facing = max(dot(-dir, n), 0.15);
     let bias = 0.02 + dist * 3.0 / SHADOW_SIZE / facing;
     let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.y) > 0.9);
@@ -398,7 +398,8 @@ fn sky_irradiance(n: vec3<f32>) -> vec3<f32> {
 }
 
 fn ggx(nh: f32, a2: f32) -> f32 {
-    let k = nh * nh * (a2 - 1.0) + 1.0;
+    let cosine = clamp(nh, 0.0, 1.0);
+    let k = max(cosine * cosine * (a2 - 1.0) + 1.0, 1e-6);
     return a2 / (PI * k * k);
 }
 
@@ -416,10 +417,20 @@ fn fresnel(f0: vec3<f32>, vh: f32) -> vec3<f32> {
 
 // A light's falloff: inverse square, windowed to zero at `radius`.
 fn falloff(dist: f32, radius: f32) -> f32 {
-    let x = dist / radius;
+    let x = clamp(dist / max(radius, 1e-6), 0.0, 1.0);
     let w = clamp(1.0 - x * x * x * x, 0.0, 1.0);
     // Softened within about 20 cm: an emitter, not a point.
     return w * w / (dist * dist + 0.04);
+}
+
+fn point_irradiance(color: vec3<f32>, dist: f32, radius: f32) -> vec3<f32> {
+    let bounded = clamp(color, vec3<f32>(0.0), vec3<f32>(65504.0));
+    return bounded * falloff(dist, radius);
+}
+
+fn half_vector(light: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
+    let h = light + view;
+    return h / max(length(h), 1e-6);
 }
 
 // How many texels one pixel spans, at most, where the surface through `p`
@@ -668,7 +679,7 @@ fn shade_world(in: VertexOut) -> FragmentOut {
             continue;
         }
         let ld = to_light / max(dist, 1e-6);
-        let e = l.color.rgb * falloff(dist, l.pos_radius.w);
+        let e = point_irradiance(l.color.rgb, dist, l.pos_radius.w);
         // Unshadowed, wrapped light from the surroundings the light reaches.
         bounce += e * (0.5 + 0.5 * dot(geo_n, ld)) * shade.params.x;
         let nl = dot(n, ld);
@@ -688,7 +699,7 @@ fn shade_world(in: VertexOut) -> FragmentOut {
         if vis <= 0.0 {
             continue;
         }
-        let h = normalize(ld + v);
+        let h = half_vector(ld, v);
         let f = fresnel(f0, dot(v, h));
         let lit_nl = max(nl, 0.0);
         let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, lit_nl, a2) * spec_scale;
@@ -710,7 +721,7 @@ fn shade_world(in: VertexOut) -> FragmentOut {
                 }
             }
             if vis > 0.0 {
-                let h = normalize(ld + v);
+                let h = half_vector(ld, v);
                 let f = fresnel(f0, dot(v, h));
                 let lit_nl = max(nl, 0.0);
                 let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, lit_nl, a2) * spec_scale;
@@ -737,10 +748,10 @@ fn shade_world(in: VertexOut) -> FragmentOut {
     }
 
     var out: FragmentOut;
-    out.lit = vec4<f32>(direct, 1.0);
+    out.lit = vec4<f32>(clamp(direct, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
     out.dist = length(in.rel_pos);
     out.mask = (in.flags & FLAG_STATIC) | in.mask;
-    out.ambient = vec4<f32>(indirect, 1.0);
+    out.ambient = vec4<f32>(clamp(indirect, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
     // The geometric normal, octahedral and rounded to the target's halves,
     // and where the texel's centre is from this pixel's point, across that
     // normal's frame: the composite rebuilds the centre from them.

@@ -196,7 +196,7 @@ fn terrain_light(p: vec3<f32>, n: vec3<f32>, geo_n: vec3<f32>, albedo: vec3<f32>
             continue;
         }
         let ld = to_light / max(dist, 1e-6);
-        let e = l.color.rgb * falloff(dist, l.pos_radius.w);
+        let e = point_irradiance(l.color.rgb, dist, l.pos_radius.w);
         bounce += e * (0.5 + 0.5 * dot(geo_n, ld)) * shade.params.x;
         let nl = dot(n, ld);
         if nl <= 0.0 || dot(geo_n, ld) <= -0.05 {
@@ -206,7 +206,7 @@ fn terrain_light(p: vec3<f32>, n: vec3<f32>, geo_n: vec3<f32>, albedo: vec3<f32>
         if l.color.w >= 0.0 {
             vis = soft_shadow(u32(l.color.w), l.pos_radius.xyz, p, geo_n);
         }
-        let h = normalize(ld + v);
+        let h = half_vector(ld, v);
         let f = fresnel(f0, dot(v, h));
         let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, nl, a2);
         let kd = (vec3<f32>(1.0) - f) * albedo / PI;
@@ -220,7 +220,7 @@ fn terrain_light(p: vec3<f32>, n: vec3<f32>, geo_n: vec3<f32>, albedo: vec3<f32>
             if frame.sun_color.w > 0.0 {
                 vis = sun_shadow(p, geo_n);
             }
-            let h = normalize(ld + v);
+            let h = half_vector(ld, v);
             let f = fresnel(f0, dot(v, h));
             let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, nl, a2);
             let kd = (vec3<f32>(1.0) - f) * albedo / PI;
@@ -410,10 +410,10 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     roughness = mix(roughness, 0.12, shade.sky.w * 0.8);
     let light = terrain_light(p, n, geo_n, albedo, roughness, ao);
     var out: FragmentOut;
-    out.lit = vec4<f32>(light.direct, 1.0);
+    out.lit = vec4<f32>(clamp(light.direct, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
     out.dist = length(in.rel_pos);
     out.mask = FLAG_STATIC;
-    out.ambient = vec4<f32>(light.indirect, 1.0);
+    out.ambient = vec4<f32>(clamp(light.indirect, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
     // Match the world/composite attachment contract, including the half
     // precision normal used by the consumer to choose the surface axes.
     let oct = unpack2x16float(pack2x16float(oct_encode(geo_n)));
@@ -424,6 +424,7 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
 }
 
 const MASK_WATER_SURFACE: u32 = 4u; // Matches composite.wgsl.
+const MASK_WATER_UNDERSIDE: u32 = 8u;
 
 // Matches `WaterVertex` in terrain.rs.
 struct WaterVertexIn {
@@ -582,8 +583,7 @@ fn ocean_displacement(amplitude: f32, uv: vec2<f32>, rel: vec2<f32>, kind: u32) 
     return mix(h, parent, smoothstep(fade.x, fade.y, ring));
 }
 
-@vertex
-fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
+fn water_vertex(v: WaterVertexIn, index: u32) -> WaterOut {
     let t = instances[index].rel_from_model[3].xyz;
     var out: WaterOut;
     out.rel_pos = select(v.pos + t, v.pos, v.depth == -1.0 || v.depth == -2.0);
@@ -612,50 +612,198 @@ fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
     return out;
 }
 
-fn underwater_reflection(dir: vec3<f32>, surface_distance: f32, body: vec3<f32>) -> vec3<f32> {
-    let clip = frame.clip_from_rel * vec4<f32>(dir, 0.0);
-    if clip.w <= 0.0 || dir.y >= 0.0 {
-        return body;
+@vertex
+fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
+    return water_vertex(v, index);
+}
+
+// Half a metre about the eye, rasterized from above with the same
+// displaced triangles as the surface pass. Match near_water_depth.
+@vertex
+fn vs_water_near(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
+    var out = water_vertex(v, index);
+    let p = out.rel_pos;
+    out.clip = vec4<f32>(p.x * 4.0, -p.z * 4.0, 0.5 + p.y / 4.0, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_water_near(in: WaterOut) -> @location(0) vec4<f32> {
+    // Store height and its triangle derivatives per map pixel so the
+    // composite can reconstruct the plane at its near-plane ray point.
+    let height = in.rel_pos.y;
+    let slope = vec2<f32>(dpdxFine(height), dpdyFine(height));
+    if water_frame.ocean_offset.w > 0.0 && height > in.base_y && ground_above_water(in) {
+        discard;
     }
-    let ndc = clip.xy / clip.w;
+    return vec4<f32>(height, slope, 1.0);
+}
+
+struct WaterRayHit {
+    light: vec3<f32>,
+    distance: f32,
+    coverage: f32,
+    occluded: bool,
+}
+
+// Trace either branch of the interface ray against the preserved opaque
+// canvas. A positive gap puts the ray behind the visible opaque surface.
+fn water_ray_gap(clip: vec4<f32>, p: vec3<f32>, size: vec2<i32>) -> vec2<f32> {
+    let ndc = clip.xy / max(clip.w, 1e-5);
     let edge = 1.0 - max(abs(ndc.x), abs(ndc.y));
-    if edge <= 0.0 {
-        return body;
+    if edge <= 0.0 || clip.w <= 0.0 {
+        return vec2<f32>(-1.0, -1.0);
     }
+    let pixel = vec2<i32>((ndc * vec2<f32>(0.5, -0.5) + 0.5) * vec2<f32>(size));
+    let depth = textureLoad(opaque_dist, clamp(pixel, vec2<i32>(0), size - 1), 0).r;
+    return vec2<f32>(select(-1.0, length(p) - depth, depth > 0.0), edge);
+}
+
+fn trace_water_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, medium: vec3<f32>, reflected: bool) -> WaterRayHit {
     let size = vec2<i32>(textureDimensions(opaque_dist));
-    let center = (ndc * vec2<f32>(0.5, -0.5) + 0.5) * vec2<f32>(size) - 0.5;
-    let corner = vec2<i32>(floor(center));
-    let f = fract(center);
-    var delta = vec3<f32>(0.0);
-    for (var i = 0u; i < 4u; i++) {
-        let xy = vec2<i32>(i32(i & 1u), i32(i >> 1u));
-        let pixel = corner + xy;
-        if any(pixel < vec2<i32>(0)) || any(pixel >= size) {
-            continue;
+    let a = frame.clip_from_rel * vec4<f32>(origin, 1.0);
+    let b = frame.clip_from_rel * vec4<f32>(dir, 0.0);
+    var before = 0.0;
+    var t = 0.055;
+    var occluded = false;
+    for (var step = 0u; step < 17u; step++) {
+        let gap = water_ray_gap(a + b * t, origin + dir * t, size);
+        if gap.y < 0.0 {
+            occluded = false;
+            break;
         }
-        let distance = textureLoad(opaque_dist, pixel, 0).r;
-        // Reject the foreground that the reflected ray cannot reach. Fade
-        // each tap into the same scattering colour where there is no hit.
-        if !(distance > surface_distance && distance <= 1000000.0) {
-            continue;
+        if gap.x >= 0.0 {
+            var lo = before;
+            var hi = t;
+            for (var j = 0u; j < 9u; j++) {
+                let mid = (lo + hi) * 0.5;
+                if water_ray_gap(a + b * mid, origin + dir * mid, size).x >= 0.0 {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            let clip = a + b * hi;
+            let ndc = clip.xy / max(clip.w, 1e-5);
+            let edge = 1.0 - max(abs(ndc.x), abs(ndc.y));
+            let center = (ndc * vec2<f32>(0.5, -0.5) + 0.5) * vec2<f32>(size) - 0.5;
+            let corner = vec2<i32>(floor(center));
+            let f = fract(center);
+            let p = origin + dir * hi;
+            let depth = length(p);
+            let thickness = clamp(depth * 0.008, 0.035, 0.40);
+            // Offset the hit direction to each source texel's centre
+            // before reconstructing its position from radial depth.
+            let m = frame.clip_from_rel;
+            let forward = vec3<f32>(m[0].w, m[1].w, m[2].w);
+            let row_x = vec3<f32>(m[0].x, m[1].x, m[2].x);
+            let row_y = vec3<f32>(m[0].y, m[1].y, m[2].y);
+            let right = row_x - forward * dot(row_x, forward);
+            let up = row_y - forward * dot(row_y, forward);
+            let dx = right * (2.0 * clip.w / (f32(size.x) * dot(right, right)));
+            let dy = up * (-2.0 * clip.w / (f32(size.y) * dot(up, up)));
+            var light = vec3<f32>(0.0);
+            var coverage = 0.0;
+            var distance = 0.0;
+            for (var i = 0u; i < 4u; i++) {
+                let xy = vec2<i32>(i32(i & 1u), i32(i >> 1u));
+                let pixel = clamp(corner + xy, vec2<i32>(0), size - 1);
+                let opaque = textureLoad(opaque_dist, pixel, 0).r;
+                if opaque <= 0.0 { continue; }
+                let offset = vec2<f32>(pixel) - center;
+                let sample_pos = normalize(p + dx * offset.x + dy * offset.y) * opaque;
+                let nd = textureLoad(opaque_normal, pixel, 0);
+                let normal = oct_decode(nd.xy);
+                let weight = mix(1.0 - f, f, vec2<f32>(xy));
+                let plane_gap = abs(dot(sample_pos - p, normal));
+                let contact = 1.0 - smoothstep(thickness * 0.2, thickness, plane_gap);
+                let submerged = dot(sample_pos - origin, medium);
+                let valid = smoothstep(-0.04, 0.02, submerged);
+                var support = contact * valid;
+                var tap_distance = hi;
+                // At the bank a tap can straddle the interface. Its plane
+                // still supports a reflected hit if the ray meets it in
+                // the submerged part of that same source footprint.
+                if reflected && valid < 1.0 && submerged > -0.04 && dot(dir, medium) < 0.06 {
+                    let incidence = dot(dir, normal);
+                    if incidence < -0.001 {
+                        let t_plane = hi + dot(sample_pos - p, normal) / incidence;
+                        if t_plane >= 0.0 && t_plane < reach {
+                            let q = a + b * t_plane;
+                            let tap = (q.xy / max(q.w, 1e-5) * vec2<f32>(0.5, -0.5) + 0.5)
+                                * vec2<f32>(size) - 0.5 - vec2<f32>(pixel);
+                            let bank = 1.0 - smoothstep(0.5, 1.0, max(abs(tap.x), abs(tap.y)));
+                            support = max(support, bank);
+                            tap_distance = mix(hi, t_plane, bank);
+                        }
+                    }
+                }
+                let k = weight.x * weight.y * support;
+                if k <= 0.0 { continue; }
+                var radiance = textureLoad(opaque_lit, pixel, 0).rgb + textureLoad(opaque_ambient, pixel, 0).rgb;
+                // The world key light becomes the moon after sunset. The
+                // direct underwater view only projects solar caustics.
+                if reflected && frame.sun_params.z > 0.0 {
+                    let axes = surface_axes(normal);
+                    let texel = sample_pos + axes[0] * nd.z + axes[1] * nd.w;
+                    radiance *= underwater_caustic(texel, max(water_frame.depth_foam_origin.x, 0.0),
+                        frame.sun_dir.xyz, water_frame.eye_time.xz, water_frame.eye_time.w);
+                }
+                light += radiance * k;
+                coverage += k;
+                distance += tap_distance * k;
+            }
+            if coverage > 1e-5 {
+                let end_fade = 1.0 - smoothstep(reach * 0.75, reach, hi);
+                let start_fade = select(smoothstep(0.0, 0.11, hi), 1.0, reflected);
+                return WaterRayHit(light / coverage, distance / coverage,
+                    coverage * smoothstep(0.0, 0.12, edge) * start_fade * end_fade, occluded);
+            }
+            // A ray can pass behind a silhouette without touching the
+            // foreground. Keep looking for visible geometry farther along it.
+            occluded = true;
         }
-        let sample = textureLoad(opaque_lit, pixel, 0).rgb + textureLoad(opaque_ambient, pixel, 0).rgb;
-        if all(sample >= vec3<f32>(0.0)) && all(sample <= vec3<f32>(131008.0)) {
-            let weight = mix(1.0 - f, f, vec2<f32>(xy));
-            let valid = smoothstep(0.0, 1.0, distance - surface_distance);
-            let extinction = max(water_frame.absorption.rgb, vec3<f32>(0.1));
-            delta += (sample - body) * exp(-extinction * distance) * (weight.x * weight.y * valid);
-        }
+        if t >= reach { break; }
+        before = t;
+        t = min(t * 1.5 + 0.055, reach);
     }
-    // Close to the waterline the direction-only lookup has no useful
-    // parallax for foreground objects. Soften their reflected image.
-    let coverage = mix(0.35, 1.0, smoothstep(0.08, 0.50, water_frame.depth_foam_origin.x));
-    return body + delta * coverage * smoothstep(0.0, 0.15, edge) * smoothstep(0.0, 0.10, -dir.y);
+    return WaterRayHit(vec3<f32>(0.0), 0.0, 0.0, occluded);
+}
+
+fn reflected_contrast(hit: WaterRayHit, body: vec3<f32>, absorption: vec3<f32>, depth: f32) -> vec3<f32> {
+    let lit = hit.light * exp(-water_frame.absorption.rgb * depth);
+    return (lit - body) * water_transmittance(absorption, depth, hit.distance) * hit.coverage;
+}
+
+fn underwater_reflection(origin: vec3<f32>, dir: vec3<f32>, up: vec3<f32>, body: vec3<f32>,
+    absorption: vec3<f32>, depth: f32) -> vec3<f32> {
+    let reach = water_visibility(depth);
+    let hit = trace_water_ray(origin, dir, reach, -up, true);
+    var contrast = reflected_contrast(hit, body, absorption, depth);
+    // A foreground silhouette can hide the entire central ray. Fill its
+    // missing coverage with broad, lateral rays through visible background.
+    // Rays aimed outside the canvas still fade to the scattering colour.
+    if hit.occluded && hit.coverage < 1.0 {
+        let side = cross(dir, up);
+        let offset = side * 0.12;
+        let left = trace_water_ray(origin, normalize(dir - offset), reach, -up, true);
+        let right = trace_water_ray(origin, normalize(dir + offset), reach, -up, true);
+        contrast += (reflected_contrast(left, body, absorption, depth)
+            + reflected_contrast(right, body, absorption, depth)) * (0.5 * (1.0 - hit.coverage));
+    }
+    return body + contrast;
+}
+
+// cos_i and cos_t are measured from the two normals facing their media.
+fn dielectric_fresnel(cos_i: f32, cos_t: f32, eta: f32) -> f32 {
+    let s = (eta * cos_i - cos_t) / max(eta * cos_i + cos_t, 1e-5);
+    let p = (cos_i - eta * cos_t) / max(cos_i + eta * cos_t, 1e-5);
+    return 0.5 * (s * s + p * p);
 }
 
 // Beer-Lambert transmission of the preserved opaque scene.
 @fragment
-fn fs_water(in: WaterOut) -> FragmentOut {
+fn fs_water(in: WaterOut, @builtin(front_facing) front: bool) -> FragmentOut {
     let base = vec3<f32>(in.rel_pos.x, in.base_y, in.rel_pos.z);
     let base_plane = cross(dpdxFine(base), dpdyFine(base));
     var up = vec3<f32>(0.0, 1.0, 0.0);
@@ -664,8 +812,9 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     if in.sampled != 0u {
         up = normalize(base_plane) * select(-1.0, 1.0, base_plane.y > 0.0);
     }
-    let eye_depth = water_frame.depth_foam_origin.x;
-    let under = eye_depth > 0.0;
+    // The water meshes wind upward. Use the rasterizer's face sign even
+    // at the horizon where interpolated position derivatives lose precision.
+    let under = !front;
     // A crest over a dry footprint can overtake the opaque depth. Terrain
     // directly beneath the fragment defines the shoreline for every body.
     if water_frame.ocean_offset.w > 0.0 && in.rel_pos.y > in.base_y && ground_above_water(in) {
@@ -693,11 +842,16 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     // At grazing incidence a single coarse water texel can cover a large
     // patch of swell. Fine ripples have already faded at this footprint.
     // Keep the broad wave and view direction continuous across those cells.
-    let detail = 1.0 - smoothstep(0.1, 0.5, footprint);
+    // For underside rays the generic footprint's 0.1 slant floor would
+    // leave short ripples resolved well past the grazing sampling limit.
+    let slant = abs(dot(up, ray));
+    let grazing_footprint = length(in.rel_pos) / (frame.sun_params.y * max(slant, 0.035));
+    let detail = 1.0 - smoothstep(0.1, 0.5, select(footprint, max(footprint, grazing_footprint), under));
     let wave_snap_weight = select(1.0 - smoothstep(0.25, 0.8, footprint), detail, in.wave_kind_flow.x == 1u || under);
     // Calm pools retain the snapped position for stable lighting on a
     // turn. Rivers use the course-frame offsets, which fade at distance.
-    let snap_weight = select(1.0, wave_snap_weight, waves || under || in.river != 0u);
+    let near_fade = smoothstep(0.06, 0.32, length(in.rel_pos));
+    let snap_weight = select(1.0, wave_snap_weight, waves || under || in.river != 0u) * near_fade;
     let p = in.rel_pos + snap_offset * snap_weight;
     let time = water_frame.eye_time.w;
     let advected = uv - vec2<f32>(in.course_flow.z * time, 0.0);
@@ -726,28 +880,51 @@ fn fs_water(in: WaterOut) -> FragmentOut {
         variance += wave.slope_variance + capillary;
         lake_chop = 0.35 * (1.0 - smoothstep(0.65, 1.5, wave_footprint));
     }
-    let n = normalize(up + detail * vec3<f32>(0.025 * ripple, 0.0, 0.025 * water_pattern(advected.yx)));
+    // A specular ray turns by twice the micro-normal tilt. At grazing
+    // incidence use the broad normal where this unresolved lobe straddles
+    // the horizon, so one ripple tap cannot turn the reflection on and off.
+    let ripple_weight = detail * select(1.0, smoothstep(0.02, 0.09, slant), under);
+    let n = normalize(up + ripple_weight * vec3<f32>(0.025 * ripple, 0.0, 0.025 * water_pattern(advected.yx)));
     if under {
-        // Project the true canvas ray. Moving the ray to a nearby surface
-        // texel can send it across the horizon at shallow camera depths.
-        let nv = clamp(dot(n, ray), 0.0, 1.0);
+        let eye_depth = max(water_frame.depth_foam_origin.x, 0.0);
+        let body = underwater_scatter(water_frame.scatter.rgb, water_frame.absorption.rgb, eye_depth);
         let reflected = reflect(ray, -n);
-        let body = water_frame.scatter.rgb * exp(-water_frame.absorption.rgb * eye_depth);
-        var light = underwater_reflection(reflected, length(in.rel_pos), body);
-        let transmission = smoothstep(0.6614, 0.72, nv) * (1.0 - WATER_F0);
-        if transmission > 0.0 {
+        var light = body;
+        if dot(reflected, base_up) < 0.0 {
+            light = underwater_reflection(in.rel_pos, reflected, base_up, body, in.absorption, eye_depth);
+        }
+        let nv = clamp(dot(n, ray), 0.0, 1.0);
+        let eta = 1.333;
+        // Unresolved slopes soften the critical rim. Evaluate the Fresnel
+        // term at the mean incidence of the part of the lobe that transmits.
+        let spread = 0.012 + min(sqrt(variance), 0.035);
+        let critical = sqrt(1.0 - 1.0 / (eta * eta));
+        let window = smoothstep(critical - spread, critical + spread, nv);
+        if window > 0.0 {
+            let cos_i = max(nv, 0.5 * (critical + nv + spread));
+            let sin_t = eta * sqrt(max(1.0 - cos_i * cos_i, 0.0));
+            let cos_t = sqrt(max(1.0 - sin_t * sin_t, 0.0));
+            let transmission = window * (1.0 - dielectric_fresnel(cos_i, cos_t, eta));
+            let tangent_ray = ray - nv * n;
+            let refracted = tangent_ray * (sin_t / max(length(tangent_ray), 1e-5))
+                + cos_t * n;
             var sky = shade.sky.rgb;
             if shade.params.w > 0.0 {
-                sky = sky_radiance(refract(ray, -n, 1.333));
+                sky = sky_radiance(refracted);
             }
-            light = mix(light, sky, transmission);
+            let hit = trace_water_ray(in.rel_pos, refracted, 80.0, base_up, false);
+            let coverage = hit.coverage * smoothstep(0.0, 0.04, dot(refracted, base_up));
+            light = mix(light, mix(sky, hit.light, coverage), transmission);
         }
         var out: FragmentOut;
-        out.lit = vec4<f32>(light, 1.0);
+        out.lit = vec4<f32>(clamp(light, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
         out.dist = length(in.rel_pos);
-        out.mask = FLAG_STATIC | MASK_WATER_SURFACE;
+        out.mask = FLAG_STATIC | MASK_WATER_SURFACE | MASK_WATER_UNDERSIDE;
         out.ambient = vec4<f32>(0.0);
-        out.normal = vec4<f32>(oct_encode(-up), 0.0, 0.0);
+        let oct = unpack2x16float(pack2x16float(oct_encode(-base_up)));
+        let axes = surface_axes(oct_decode(oct));
+        let off = p - in.rel_pos;
+        out.normal = vec4<f32>(oct, dot(off, axes[0]), dot(off, axes[1]));
         return out;
     }
     let v = normalize(-p);
@@ -769,7 +946,8 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     // Optical depth and projected caustics then stay fixed over a texel,
     // rather than following the individual raster pixel across it.
     let denom = dot(bottom_normal, normalize(p));
-    let bottom_distance = select(sampled_distance, dot(bottom_normal, sampled_bottom) / denom, abs(denom) > 0.001);
+    let safe_denom = select(denom, 1.0, abs(denom) <= 0.001);
+    let bottom_distance = select(sampled_distance, dot(bottom_normal, sampled_bottom) / safe_denom, abs(denom) > 0.001);
     let depth = select(max(bottom_distance - surface_distance, 0.0), 200.0, bottom_distance <= 0.0);
     let vertical_depth = select(depth * abs(normalize(p).y), 200.0, sampled_distance <= 0.0 || bottom_distance <= 0.0);
     let shifted = clamp(pix + vec2<i32>(n.xz * min(depth, 4.0) * 12.0), vec2<i32>(0), size - 1);
@@ -834,7 +1012,7 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     direct = mix(direct, FOAM_ALBEDO * foam_light, foam * in.foam.y);
     if sun_up {
         let ld = frame.sun_dir.xyz;
-        let h = normalize(ld + v);
+        let h = half_vector(ld, v);
         let spec = fresnel(vec3<f32>(WATER_F0), dot(v, h)) * ggx(max(dot(n, h), 0.0), a2)
             * smith(clamp(dot(n, v), 1e-3, 1.0), max(dot(n, ld), 0.001), a2);
         direct += spec * max(dot(n, ld), 0.0) * frame.sun_color.rgb * vis;

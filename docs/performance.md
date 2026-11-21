@@ -2238,3 +2238,48 @@ The largest paired water-pass increase was 0.103 ms on the 1x bend.
 All eight final runs met the provisional frame budgets. The largest
 final GPU frame after the first second was 2.822 ms. Paired raw reports
 are under `target/wp136-matched/{before,after}/`.
+
+## Water from below (WP-0133)
+
+Release runs on 2026-11-21 used the RTX 4080 with NVIDIA 620.73.04,
+offscreen presentation at 2560×1440, and 180 ticks per water view. The
+moving island used its 1,200-tick script. Lavapipe tests overlapped these
+runs. CPU frame times exclude the timestamp wait. The water time is part
+of the world pass and includes the local waterline map and shore map when
+they are drawn. Times are in milliseconds.
+
+| View | Canvas | CPU p95 | GPU p95 | World p95 | Water p95 | Composite and present p95 | Max GPU after 1 s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Lake, steep upward | 384×216 | 0.746 | 0.506 | 0.373 | 0.216 | 0.132 | 0.511 |
+| Lake, steep upward | 768×432 | 0.666 | 0.908 | 0.717 | 0.457 | 0.191 | 0.975 |
+| Lake, 30° upward | 384×216 | 1.361 | 3.815 | 2.839 | 1.654 | 0.346 | 2.351 |
+| Lake, 30° upward | 768×432 | 1.171 | 5.758 | 4.943 | 2.971 | 0.449 | 0.702 |
+| Lakebed | 384×216 | 0.586 | 2.359 | 2.064 | 1.554 | 0.291 | 1.710 |
+| Lakebed | 768×432 | 0.595 | 3.080 | 2.672 | 1.774 | 0.408 | 3.141 |
+| Grazing lake | 384×216 | 1.671 | 3.680 | 2.995 | 1.569 | 0.356 | 2.331 |
+| Grazing lake | 768×432 | 1.244 | 5.941 | 5.211 | 2.670 | 0.479 | 0.957 |
+| Calm lake waterline | 384×216 | 1.531 | 2.699 | 2.149 | 0.983 | 0.279 | 2.421 |
+| Calm lake waterline | 768×432 | 1.265 | 5.610 | 4.788 | 1.977 | 0.535 | 0.779 |
+| Grazing lake, bright lamp | 384×216 | 1.357 | 3.045 | 2.392 | 1.099 | 0.306 | 2.985 |
+| Grazing lake, bright lamp | 768×432 | 1.284 | 6.733 | 5.700 | 2.355 | 0.623 | 0.794 |
+| Calm lake crossing | 384×216 | 1.293 | 3.800 | 2.943 | 1.339 | 0.437 | 4.735 |
+| Calm lake crossing | 768×432 | 1.310 | 5.229 | 4.412 | 1.818 | 0.570 | 5.975 |
+| Ocean crossing | 384×216 | 0.758 | 1.829 | 1.400 | 0.428 | 0.323 | 2.025 |
+| Ocean crossing | 768×432 | 0.604 | 2.794 | 2.329 | 0.673 | 0.423 | 3.512 |
+| Island tour | 384×216 | 1.825 | 0.635 | 0.499 | 0.344 | 0.087 | 0.715 |
+| Island tour | 768×432 | 2.034 | 0.836 | 0.689 | 0.457 | 0.119 | 2.182 |
+
+All runs met the provisional CPU and GPU frame budgets. The largest GPU
+frame was 9.245 ms including startup and 5.975 ms after the first
+second. The 2x bright-lamp view recorded the highest GPU frame p95 at
+6.733 ms, with a world-pass p95 of 5.700 ms including 2.355 ms in water.
+The 2x oblique view registered the highest water-pass p95, 2.971 ms.
+The water pass includes screen-space reflection and refraction, including
+lateral recovery of foreground occlusions and footprint tests at the bank.
+
+The p95 column includes the first 60 frames. When the maximum after
+that interval is below the full-run p95, the slowest samples occurred
+during that first second. These reports retain those samples in the p95
+comparison against the budget.
+
+Raw reports are in `target/water/water-profile/<resolution>/<frame>/profile.txt`.

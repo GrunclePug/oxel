@@ -28,27 +28,34 @@ pub(crate) struct WaterFrame {
     ocean_offset: [f32; 4],
 }
 
-// Match Water::at: highest surface wins, and the first body wins ties.
+// Keep the signed depth for near-plane classification on either side.
 pub(crate) fn eye_water(
     water: &Water,
     looks: &[oxel_core::water::WaterLook],
     eye: DVec3,
     terrain_water: Option<&Water>,
+    tick: f64,
 ) -> (f64, oxel_core::water::WaterLook) {
-    let mut depth = 0.0;
+    let mut depth = f64::NEG_INFINITY;
     let mut look = Default::default();
     let p = DVec2::new(eye.x, eye.z);
     for (i, body) in water.bodies.iter().enumerate() {
         if uses_terrain(body, terrain_water) {
             continue;
         }
-        let Some((surface, _)) = body.over(p) else {
+        let optics = looks.get(i).copied().unwrap_or_default();
+        let surface = if let Some(waves) = optics.waves {
+            body.visual_height(p, p, tick, waves)
+        } else {
+            body.over(p).map(|(height, _)| height)
+        };
+        let Some(surface) = surface else {
             continue;
         };
         let d = surface - eye.y;
         if d > depth {
             depth = d;
-            look = looks.get(i).copied().unwrap_or_default();
+            look = optics;
         }
     }
     (depth, look)
@@ -70,8 +77,13 @@ pub(crate) struct WaterPass {
     pub group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     copies: [wgpu::Texture; 4],
+    pub opaque_views: [wgpu::TextureView; 4],
     shore: ShoreMap,
+    pub near_height: wgpu::TextureView,
+    near_depth: wgpu::TextureView,
 }
+
+pub(crate) const NEAR_WATER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
 /// Covers the longest wave fade (112 m), its mesh triangles and the eye's
 /// offset from the ocean grid centre. Two texels per metre resolve both
@@ -131,6 +143,24 @@ impl WaterPass {
             count: None,
         };
         let shore = ShoreMap::new(device, world_layout, terrain_source, &uniform, frame_entry);
+        let near_target = |label, format, usage| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: 64,
+                        height: 64,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
         let mut entries = vec![frame_entry];
         for binding in 1..=5 {
             entries.push(wgpu::BindGroupLayoutEntry {
@@ -186,8 +216,43 @@ impl WaterPass {
             group,
             uniform,
             copies,
+            opaque_views: views,
             shore,
+            near_height: near_target(
+                "displaced water around the eye",
+                NEAR_WATER_FORMAT,
+                wgpu::TextureUsages::TEXTURE_BINDING,
+            ),
+            near_depth: near_target(
+                "local water depth",
+                crate::renderer::DEPTH_FORMAT,
+                wgpu::TextureUsages::empty(),
+            ),
         }
+    }
+
+    pub fn near_pass<'a>(&self, encoder: &'a mut wgpu::CommandEncoder) -> wgpu::RenderPass<'a> {
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("displaced water around the eye"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.near_height,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.near_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        })
     }
 
     pub fn shore_pass<'a>(
@@ -230,17 +295,11 @@ impl WaterPass {
         }
     }
 
-    pub fn write(
-        &self,
-        gpu: &Gpu,
-        eye: DVec3,
-        tick: f64,
-        depth: f32,
-        look: oxel_core::water::WaterLook,
-        shore: bool,
-    ) -> WaterFrame {
-        let mut data = frame(eye, tick, depth, look);
+    pub fn write(&self, gpu: &Gpu, mut data: WaterFrame, shore: bool, near: bool) -> WaterFrame {
         data.ocean_offset[3] = if shore { 1.0 } else { 0.0 };
+        if near {
+            data.depth_foam_origin[3] = crate::renderer::NEAR as f32;
+        }
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
         data
@@ -332,7 +391,12 @@ impl ShoreMap {
     }
 }
 
-fn frame(eye: DVec3, tick: f64, depth: f32, look: oxel_core::water::WaterLook) -> WaterFrame {
+pub(crate) fn frame(
+    eye: DVec3,
+    tick: f64,
+    depth: f32,
+    look: oxel_core::water::WaterLook,
+) -> WaterFrame {
     let (whole, subtick) = WaterWaves::clock(tick);
     let center = mesh_center(eye);
     WaterFrame {
@@ -668,7 +732,7 @@ mod tests {
         looks: &[oxel_core::water::WaterLook],
         eye: DVec3,
     ) -> oxel_core::water::WaterLook {
-        eye_water(water, looks, eye, None).1
+        eye_water(water, looks, eye, None, 0.0).1
     }
 
     #[test]
@@ -709,10 +773,7 @@ mod tests {
             1.0,
         ))];
         assert_eq!(eye_look(&water, &[b], DVec3::new(0.0, 1.0, 5.0)), b);
-        assert_eq!(
-            eye_look(&water, &[b], DVec3::new(0.0, 2.5, 5.0)),
-            WaterLook::default()
-        );
+        assert_eq!(eye_look(&water, &[b], DVec3::new(0.0, 2.5, 5.0)), b);
     }
 
     #[test]

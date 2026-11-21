@@ -568,3 +568,22 @@ specular. The results below use ticks and camera paths from WP-0130.
 
 The highest ocean strafe result is 0.4810% crawl and 0.2267% shimmer
 across the 32 m phase wrap at 768×432.
+
+## Water from below (WP-0133)
+
+The water-only rotation probe holds tick 37 while the camera yaws
+0.4° per frame for 45 frames. The three views from below stay within
+3.6% crawl and 2.6% shimmer over the whole path, with zero crawl between
+re-anchors. Each path crossed four anchors.
+
+| Water view | 384×216 crawl / shimmer | 768×432 crawl / shimmer |
+|---|---:|---:|
+| Lake, steep upward | 1.7277% / 0.7380% | 1.1198% / 0.4531% |
+| Lake, 30° upward | 2.3611% / 1.7415% | 2.0881% / 1.5222% |
+| Calm lake, grazing with shadowed lamp | 3.0643% / 2.1127% | 3.3436% / 2.3711% |
+
+A separate probe uses `visual_height` at the near-plane ray point on a
+calm pool and a swell, with the camera 13 mm to either side of the local
+surface. At both scales the drawn side and the composite fog agree
+outside a 4 mm allowance for mesh interpolation. Nearby visible water
+intersections are within 9 mm of the analytic wave height.
