@@ -52,6 +52,20 @@ fn main() -> ExitCode {
             "bend-downstream" => {
                 oxel_app::run_cli::<water_frames::Fixed<8>>(options.engine, &client)
             }
+            "bend-bank-figure" => {
+                oxel_app::run_cli::<water_frames::Fixed<9>>(options.engine, &client)
+            }
+            "bend-channel" => oxel_app::run_cli::<water_frames::Fixed<10>>(options.engine, &client),
+            "bend-raised-bank" => {
+                oxel_app::run_cli::<water_frames::Fixed<14>>(options.engine, &client)
+            }
+            "ocean-beach" => oxel_app::run_cli::<water_frames::Fixed<11>>(options.engine, &client),
+            "lake-grazing-above" => {
+                oxel_app::run_cli::<water_frames::Fixed<12>>(options.engine, &client)
+            }
+            "bend-downstream-calm" => {
+                oxel_app::run_cli::<water_frames::Fixed<13>>(options.engine, &client)
+            }
             _ => oxel_app::run_cli::<water_frames::Fixed<3>>(options.engine, &client),
         }
     } else if let Some(height) = options.stairs {

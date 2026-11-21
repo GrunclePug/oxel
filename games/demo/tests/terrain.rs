@@ -217,7 +217,9 @@ fn exact_water_shots_match_goldens() {
 #[test]
 fn continuous_water_frames_match_goldens() {
     use oxel_core::Tick;
-    use oxel_demo::water_frames::{FRAMES, WAVE_TICKS, calm_terrain, snapshot, terrain};
+    use oxel_demo::water_frames::{
+        FRAMES, WAVE_TICKS, calm_river_terrain, calm_terrain, snapshot, terrain, wave_sequence,
+    };
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let assets = oxel_demo::assets::asset_set();
     let mut failures = Vec::new();
@@ -235,6 +237,9 @@ fn continuous_water_frames_match_goldens() {
         r.set_terrain(&gpu, Some(terrain())).unwrap();
         for (shot, name) in FRAMES.into_iter().enumerate() {
             let mut snap = snapshot(shot).unwrap();
+            if name == "bend-downstream-calm" {
+                r.set_terrain(&gpu, Some(calm_river_terrain())).unwrap();
+            }
             if name == "lake-waterline" {
                 r.set_terrain(&gpu, Some(calm_terrain())).unwrap();
             }
@@ -258,10 +263,12 @@ fn continuous_water_frames_match_goldens() {
                 check_water_side(&gpu, &r, projection, -0.05);
                 r.set_terrain(&gpu, Some(terrain())).unwrap();
             }
-            if name == "bend-downstream" {
-                check_bend_colour_step(&image);
+            check_river_seams(name, 0, &image);
+            check_far_water_bands(name, 0, &image);
+            if name == "bend-downstream-calm" {
+                r.set_terrain(&gpu, Some(terrain())).unwrap();
             }
-            if matches!(name, "bend-bank" | "lake-shore" | "ocean-horizon") {
+            if wave_sequence(name) {
                 let (initial, mask) = r.capture_debug(&gpu).unwrap();
                 for tick in WAVE_TICKS.into_iter().skip(1) {
                     snap.tick = Tick(tick);
@@ -272,6 +279,8 @@ fn continuous_water_frames_match_goldens() {
                     if let Err(e) = check_golden(&path, &frame, Tolerance::default()) {
                         failures.push(e);
                     }
+                    check_river_seams(name, tick, &frame);
+                    check_far_water_bands(name, tick, &frame);
                     let (distance, next_mask) = r.capture_debug(&gpu).unwrap();
                     // Ignore changed colours from the pre-existing animated
                     // micro-normal and caustic paths. The depth must move.
@@ -312,6 +321,81 @@ fn continuous_water_frames_match_goldens() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn waves_respect_the_dry_bend_bank() {
+    use oxel_core::{Tick, glam::DVec2, water::WaterBody};
+    use oxel_demo::water_frames::{WAVE_TICKS, snapshot, terrain};
+
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    let terrain = terrain();
+    let scene = terrain.field.water_geometry().unwrap();
+    let rivers: Vec<_> = scene
+        .water
+        .bodies
+        .iter()
+        .filter_map(|body| match body {
+            WaterBody::River(river) => Some(river),
+            _ => None,
+        })
+        .collect();
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut r = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                ..config(false)
+            },
+            &assets,
+        )
+        .unwrap();
+        r.set_terrain(&gpu, Some(terrain.clone())).unwrap();
+        let mut snap = snapshot(9).unwrap();
+        snap.instances.clear();
+        snap.water = Some(Arc::default());
+        let p = r.render(&gpu, &snap, &snap, 1.0).projection;
+        let (ground, _) = r.capture_debug(&gpu).unwrap();
+        snap.water = None;
+        let (left, top) = p.screen_crop();
+        for tick in WAVE_TICKS {
+            snap.tick = Tick(tick);
+            r.render(&gpu, &snap, &snap, 1.0);
+            let (wet, mask) = r.capture_debug(&gpu).unwrap();
+            let (mut covered, mut occluded, mut on_dry_ground, mut at_shore) = (0, 0, 0, 0);
+            for y in top..top + height {
+                for x in left..left + width {
+                    let i = (y * p.canvas.0 + x) as usize;
+                    if mask[i] & 4 == 0 || ground[i] <= 0.0 {
+                        continue;
+                    }
+                    occluded += u32::from(wet[i] > ground[i] + 0.001);
+                    let ray = p.canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                    let bottom = p.eye + ray * f64::from(ground[i]);
+                    let Some(level) = rivers
+                        .iter()
+                        .filter_map(|river| {
+                            river.over(DVec2::new(bottom.x, bottom.z)).map(|(y, _)| y)
+                        })
+                        .max_by(f64::total_cmp)
+                    else {
+                        continue;
+                    };
+                    covered += 1;
+                    on_dry_ground += u32::from(bottom.y > level + 0.008);
+                    at_shore += u32::from((bottom.y - level).abs() < 0.09);
+                }
+            }
+            println!(
+                "bend bank {width}x{height} tick {tick}: {covered} water, {occluded} behind terrain, {on_dry_ground} over dry ground, {at_shore} at shore"
+            );
+            assert!(covered > width * height / 4 && at_shore > width / 8);
+            assert_eq!(occluded, 0);
+            assert_eq!(on_dry_ground, 0);
+        }
+    }
 }
 
 fn check_grazing_speckle(image: &Image) {
@@ -400,6 +484,44 @@ fn check_water_side(
     assert!(hits > w * h / 3, "too little of the surface was drawn");
 }
 
+fn check_river_seams(name: &str, tick: u64, image: &Image) {
+    match name {
+        "bend-downstream" | "bend-downstream-calm" => check_bend_colour_step(image),
+        "bend-raised-bank" => check_bend_spokes(tick, image),
+        _ => {}
+    }
+}
+
+fn check_bend_spokes(tick: u64, image: &Image) {
+    let scale = (image.width / 384) as i32;
+    let mut worst = 0.0_f64;
+    // Scan across rays fanning out from the far-bank bend. The average
+    // rewards a streak that stays bright over the reach, and subtracting
+    // both flanks rejects a broad gradient in the water colour.
+    for origin_y in 104..115 {
+        for slope in -21..23 {
+            for half_width in 1..=4 {
+                let d = half_width * scale;
+                for channel in 0..3 {
+                    let contrast = (232 * scale..365 * scale)
+                        .map(|x| {
+                            let y = (origin_y * scale * 100 + slope * (x - 204 * scale)) / 100;
+                            let sample = |y| i32::from(image.get(x as u32, y as u32)[channel]);
+                            2 * sample(y) - sample(y - d) - sample(y + d)
+                        })
+                        .sum::<i32>();
+                    worst = worst.max(f64::from(contrast.abs()) / f64::from(2 * 133 * scale));
+                }
+            }
+        }
+    }
+    println!(
+        "raised bank {}x{} tick {tick}: coherent spoke contrast {worst:.2}",
+        image.width, image.height
+    );
+    assert!(worst < 6.5, "bright spoke across the bend");
+}
+
 fn check_bend_colour_step(image: &Image) {
     let scale = (image.width / 384) as i32;
     let mut worst: f64 = 0.0;
@@ -420,11 +542,60 @@ fn check_bend_colour_step(image: &Image) {
             }
         }
     }
+    let mut vertical: f64 = 0.0;
+    for slope in (-35..=35).step_by(5) {
+        for intercept in 170..230 {
+            for channel in 0..3 {
+                let contrast = (95 * scale..145 * scale)
+                    .map(|y| {
+                        let x = (intercept * scale * 100 + slope * (y - 120 * scale)) / 100;
+                        i32::from(image.get((x + scale) as u32, y as u32)[channel])
+                            - i32::from(image.get((x - scale) as u32, y as u32)[channel])
+                    })
+                    .sum::<i32>();
+                vertical = vertical.max(f64::from(contrast.abs()) / f64::from(50 * scale));
+            }
+        }
+    }
     println!(
-        "river bend {}x{}: largest long colour step {worst:.2}",
+        "river bend {}x{}: largest long colour step {worst:.2} diagonal, {vertical:.2} vertical",
         image.width, image.height
     );
-    assert!(worst < 15.5, "hard colour step across the bend");
+    assert!(
+        worst < 10.5 && vertical < 5.5,
+        "hard colour step across the bend"
+    );
+}
+
+fn check_far_water_bands(name: &str, tick: u64, image: &Image) {
+    let (x0, x1, y0, y1) = match name {
+        "ocean-beach" => (8, 60, 108, 125),
+        "lake-grazing-above" => (96, 288, 110, 145),
+        _ => return,
+    };
+    let scale = image.width / 384;
+    let d = 2 * scale;
+    let mut worst = 0.0_f64;
+    // Average each row over open water, then subtract the local gradient.
+    // A broad lighting gradient cancels while a coherent glossy stripe
+    // contributes the same sign across a long stretch of water.
+    for y in y0 * scale + d..y1 * scale - d {
+        for channel in 0..3 {
+            let contrast: i32 = (x0 * scale..x1 * scale)
+                .map(|x| {
+                    2 * i32::from(image.get(x, y)[channel])
+                        - i32::from(image.get(x, y - d)[channel])
+                        - i32::from(image.get(x, y + d)[channel])
+                })
+                .sum();
+            worst = worst.max(f64::from(contrast.abs()) / f64::from(2 * (x1 - x0) * scale));
+        }
+    }
+    println!(
+        "{name} {}x{} tick {tick}: coherent band contrast {worst:.2}",
+        image.width, image.height
+    );
+    assert!(worst < 5.0, "long glossy band across {name}");
 }
 
 fn check_lake_underside(image: &Image) {

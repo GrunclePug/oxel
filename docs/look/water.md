@@ -6,7 +6,8 @@ their depth difference for Beer-Lambert transmission (extinction per metre:
 red 0.48, green 0.095, blue 0.045). Refraction offsets point samples by the
 procedural surface normal, rejecting samples in front of the water. Deep water
 converges on blue-green scattering. Schlick Fresnel uses F0 0.02, sky-view
-radiance and the sun glint with roughness 0.08.
+radiance and a sun glint with base roughness 0.08. Filtered wave slopes
+widen the glint and soften reflected sky radiance over the pixel footprint.
 
 Games on `oxel-app` set `Snapshot::water` to `Some(Arc<WaterScene>)`, sharing
 the same value until resident water or its looks change. Both runners draw
@@ -66,6 +67,10 @@ River shading uses the interpolated course tangent to rotate its snapped
 texel offsets and wave slopes into world space. Width changes and tight
 bends can shear adjacent triangles by different amounts, so using their UV
 derivatives to rotate slopes can leave straight colour steps in the water.
+The above-water pass blends between successive texel spacings across
+distance bands. As the footprint grows, broad slopes and view directions
+use continuous surface coordinates. The sun lobe includes the slope
+variance lost to footprint and distance filtering.
 
 `WaterWaves::displacement` evaluates the height field in metres at a
 fractional 60 Hz tick. `WaterBody::visual_height` resolves an authored body's
@@ -75,6 +80,10 @@ Rasterized heights interpolate that function over mesh triangles. On the
 ocean they also include the filter and transition to coarser samples. The wave clock
 uses wrapping per-tick phase steps and a fractional remainder.
 
+River crests can reach above the nearly level outer bank where the
+base ribbon lies below ground. The opaque hit is checked against that base
+triangle before shading such a crest so the dry bank keeps its colour and
+depth. The displaced surface still determines foam depth inside the river.
 Foam covers contact depths
 below 0.3 m and is shaded as a white diffuse layer (albedo 0.75) under sky
 irradiance and the shadowed direct sun. Its texel-snapped texture stays at
@@ -101,8 +110,8 @@ reflecting surface fall back to scattering as well. Near the waterline the
 reflection is softened to limit the appearance of nearby objects at the
 wrong distance. The transition to the sky spans a narrow range of angles.
 
-Procedural effects use world-aligned texel centres with whole distance-based
-levels and footprint filtering. Across rivers the lattice is in the two
+Procedural effects use world-aligned texel lattices at power-of-two
+spacings with footprint filtering. Across rivers the lattice is in the two
 course coordinates. The four-metre micro-ripple and caustic period divides
 terrain patch origins. Displacement wavelengths repeat over 128 m and the
 foam hash wraps every 32,768 m. Eye phase is reduced in f64 before conversion.
@@ -115,12 +124,16 @@ an ocean coast and a submerged view. Their lavapipe goldens are in
 cargo test -p oxel-render --test water -- --nocapture
 ```
 
-The demo fixes nine cameras at a wide bend from the bank, from above and
-looking downstream, a lake shore, the ocean horizon, a lake surface from
-below and a view across the lakebed. Two midday views frame a figure and
+The demo fixes cameras at a wide river bend, a lake shore, a beach and the
+ocean horizon. A bank camera looks down 30° at a figure at the water's edge,
+while mid-channel and downstream cameras frame the bend. The downstream
+view is also captured with zero wave amplitude. A raised-bank view looks
+across the bend from behind the figure at midday and bounds the contrast
+of spoke-like streaks. The lake has a grazing
+surface view, a view from below and a view across the lakebed. Two midday views frame a figure and
 shadowed lamp from under the lake, at a grazing angle and level at 8 cm
-below calm water. The river bank, lake shore and ocean horizon show motion at ticks
-0, 30 and 60. The 384×216 and 768×432 lavapipe goldens are in
+below calm water. The above-water wave sequences sample ticks 0, 30 and 60.
+The 384×216 and 768×432 lavapipe goldens are in
 `games/demo/tests/golden/water-*.png`. The capture target uses the RTX 4080
 and saves both the internal canvas and the 2560×1440 display image under
 `target/water/water-captures/<resolution>/<frame>/`.
@@ -131,8 +144,10 @@ The probe also compares local foam contrast with the old checker pattern.
 The underwater frames bound pixel noise, the colour where reflected rays
 leave the canvas, and the step across the former hard edge. On the calm
 lake the depth buffer must show water overhead from 8 cm under and below
-the camera from 5 cm over. The downstream view bounds the colour step
-across the river bend.
+the camera from 5 cm over. The downstream view bounds colour steps along
+diagonal and view-direction lines. The bank probe compares water coverage
+against terrain depth at all three ticks, and the open sea and lake probes
+bound the contrast of long glossy bands.
 
 ```sh
 cargo test -p oxel-demo --test terrain continuous_water_frames_match_goldens

@@ -4,6 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use oxel_app::{Client, Terrain, TerrainEnv};
 use oxel_core::glam::{DQuat, DVec2, DVec3};
+use oxel_core::water::River;
 use oxel_core::{
     ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, InputFrame, NoChunks,
     PointLight, Sim, Snapshot,
@@ -13,7 +14,7 @@ use oxel_terrain::{Recipe, World};
 use crate::{Act, walk};
 
 /// Stable names in capture order.
-pub const FRAMES: [&str; 9] = [
+pub const FRAMES: [&str; 15] = [
     "bend-bank",
     "bend-above",
     "lake-shore",
@@ -23,10 +24,32 @@ pub const FRAMES: [&str; 9] = [
     "lake-grazing",
     "lake-waterline",
     "bend-downstream",
+    "bend-bank-figure",
+    "bend-channel",
+    "ocean-beach",
+    "lake-grazing-above",
+    "bend-downstream-calm",
+    "bend-raised-bank",
 ];
 
-/// Ticks sampled for the three above-water motion sequences.
+/// Ticks sampled in the above-water motion sequences.
 pub const WAVE_TICKS: [u64; 3] = [0, 30, 60];
+
+/// Whether to capture a sequence for a named view.
+pub fn wave_sequence(shot: &str) -> bool {
+    matches!(
+        shot,
+        "bend-bank"
+            | "lake-shore"
+            | "ocean-horizon"
+            | "bend-downstream"
+            | "bend-bank-figure"
+            | "bend-channel"
+            | "bend-raised-bank"
+            | "ocean-beach"
+            | "lake-grazing-above"
+    )
+}
 
 fn world() -> &'static Arc<World> {
     static WORLD: OnceLock<Arc<World>> = OnceLock::new();
@@ -47,6 +70,10 @@ fn calm_terrain_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
     Ok(calm_terrain())
 }
 
+fn calm_river_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
+    Ok(calm_river_terrain())
+}
+
 /// Terrain shared by every water frame.
 pub fn terrain() -> Terrain {
     walk::terrain(world(), crate::client::ISLAND_VIEW)
@@ -60,7 +87,21 @@ pub fn calm_terrain() -> Terrain {
         ..WaterWaves::LAKE
     };
     Terrain {
-        field: Arc::new(walk::water_field_with_lake_waves(world(), Some(waves))),
+        field: Arc::new(walk::water_field_with_waves(world(), Some(waves), None)),
+        materials: walk::MATERIALS,
+        view_distance: crate::client::ISLAND_VIEW,
+    }
+}
+
+/// Terrain with the original river optics at zero wave amplitude.
+pub fn calm_river_terrain() -> Terrain {
+    use oxel_core::water::WaterWaves;
+    let waves = WaterWaves {
+        amplitude: 0.0,
+        ..WaterWaves::RIVER
+    };
+    Terrain {
+        field: Arc::new(walk::water_field_with_waves(world(), None, Some(waves))),
         materials: walk::MATERIALS,
         view_distance: crate::client::ISLAND_VIEW,
     }
@@ -74,17 +115,22 @@ pub fn client(shot: &str) -> Client<Act> {
         crate::assets::asset_set,
     )
     .look(walk::look())
-    .terrain(if shot == "lake-waterline" {
-        calm_terrain_hook
-    } else {
-        terrain_hook
+    .terrain(match shot {
+        "lake-waterline" => calm_terrain_hook,
+        "bend-downstream-calm" => calm_river_hook,
+        _ => terrain_hook,
     })
     .autosave_minutes(0)
 }
 
-fn river_cameras(world: &World) -> Option<[(DVec3, DVec3); 3]> {
+struct Bend {
+    cameras: [(DVec3, DVec3); 3],
+    river: River,
+}
+
+fn river_cameras(world: &World) -> Option<Bend> {
     let half = DVec2::splat(world.half);
-    let mut best: Option<(f64, [(DVec3, DVec3); 3])> = None;
+    let mut best = None;
     for (_, river) in world.river_courses_in(-half, half) {
         for points in river.points().windows(3) {
             let [a, b, c] = [points[0], points[1], points[2]].map(|p| p.position);
@@ -114,7 +160,10 @@ fn river_cameras(world: &World) -> Option<[(DVec3, DVec3); 3]> {
             if best.as_ref().is_none_or(|(s, _)| score > *s) {
                 best = Some((
                     score,
-                    [(bank, center), (above, center), (downstream_eye, center)],
+                    Bend {
+                        cameras: [(bank, center), (above, center), (downstream_eye, center)],
+                        river: river.clone(),
+                    },
                 ));
             }
         }
@@ -167,11 +216,48 @@ pub fn snapshot(shot: usize) -> anyhow::Result<Snapshot> {
     let world = world();
     let spots = walk::Spots::find(world);
     let mut frame = walk::snapshot(&crate::assets::asset_set(), world, &walk::shots(&spots)[1]);
-    if shot < 2 || shot == 8 {
-        let cameras = river_cameras(world).ok_or_else(|| {
+    if shot < 2 || matches!(shot, 8..=10 | 13..=14) {
+        let Bend { cameras, river } = river_cameras(world).ok_or_else(|| {
             anyhow::anyhow!("no wide, changing 60 degree bend in the water fixture")
         })?;
-        let (eye, target) = cameras[if shot == 8 { 2 } else { shot }];
+        let (mut eye, mut target) = cameras[match shot {
+            0 | 9 | 14 => 0,
+            1 => 1,
+            _ => 2,
+        }];
+        if matches!(shot, 9 | 14) {
+            let out = DVec3::new(eye.x - target.x, 0.0, eye.z - target.z).normalize();
+            let clearance = if shot == 14 { 1.2 } else { 0.025 };
+            let feet = (1..=128)
+                .map(|i| target + out * (f64::from(i) * 0.25))
+                .find(|p| {
+                    let level = river
+                        .over(DVec2::new(p.x, p.z))
+                        .map_or(target.y, |(y, _)| y);
+                    world.height_at(p.x, p.z) > level + clearance
+                })
+                .ok_or_else(|| anyhow::anyhow!("no dry bank beside the bend"))?;
+            let feet = DVec3::new(feet.x, world.height_at(feet.x, feet.z), feet.z);
+            let across = out.cross(DVec3::Y);
+            let mut figure_shot = walk::shots(&spots).remove(0);
+            figure_shot.hour = 12.0;
+            frame = walk::snapshot(&crate::assets::asset_set(), world, &figure_shot);
+            eye = feet + out * 4.0 - across * if shot == 14 { 0.9 } else { 2.0 };
+            eye.y = world.height_at(eye.x, eye.z) + 2.5;
+            target = eye
+                - out * 8.0
+                - DVec3::Y
+                    * if shot == 14 {
+                        0.8
+                    } else {
+                        8.0 / 3.0_f64.sqrt()
+                    };
+            let figure = &mut frame.instances[0];
+            figure.pos = feet;
+            figure.rot = DQuat::from_rotation_y(walk::look_at(feet, feet - out).yaw);
+        } else if shot == 10 {
+            eye.y = target.y.max(world.height_at(eye.x, eye.z)) + 7.0;
+        }
         frame.camera = walk::look_at(eye, target);
     } else if let Some(lake_shot) = [2, 4, 5].into_iter().position(|index| index == shot) {
         let cameras = lake_cameras(world)
@@ -226,6 +312,14 @@ pub fn snapshot(shot: usize) -> anyhow::Result<Snapshot> {
             radius: 6.0,
             shadows: true,
         });
+    } else if shot == 12 {
+        let [(bank, shore), ..] = lake_cameras(world)
+            .ok_or_else(|| anyhow::anyhow!("no lake bank in the water fixture"))?;
+        let ahead = DVec3::new(shore.x - bank.x, 0.0, shore.z - bank.z).normalize();
+        let eye = DVec3::new(shore.x, shore.y + 1.4, shore.z) - ahead * 5.0;
+        frame.camera = walk::look_at(eye, eye + ahead * 22.0 - DVec3::Y * 1.2);
+    } else if shot == 11 {
+        frame.camera.pitch = -6.0_f64.to_radians();
     } else {
         let ahead = frame.camera.rotation() * DVec3::NEG_Z;
         frame.camera.pos += DVec3::new(ahead.x, 0.0, ahead.z).normalize() * 70.0;

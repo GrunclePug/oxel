@@ -2191,3 +2191,26 @@ make -C games/demo water-profile WATER_FRAMES='bend-bank lake-shore ocean-horizo
 Raw reports are in `target/water/water-profile/<resolution>/<frame>/profile.txt`.
 The matching 620.70.06 userspace libraries came from the local package cache
 and were passed through `WATER_RUNNER`, as in WP-0129.
+
+## River banks and filtered water (WP-0135)
+
+Matched fixed-camera runs on the RTX 4080 with NVIDIA 620.73.04 used
+180 ticks and offscreen presentation at 2560×1440. The before and after
+reports are in `target/water-before/matched-profile/` and
+`target/water/water-profile/`. Timing is p95 in milliseconds.
+
+| View | Canvas | CPU frame before → after | GPU frame before → after | GPU water before → after |
+|---|---|---:|---:|---:|
+| River bank | 384×216 | 0.724 → 0.511 | 0.835 → 1.602 | 0.138 → 0.312 |
+| River bank | 768×432 | 0.565 → 0.556 | 2.528 → 2.096 | 0.293 → 0.292 |
+| Grazing lake | 384×216 | 0.719 → 0.563 | 0.945 → 1.265 | 0.138 → 0.213 |
+| Grazing lake | 768×432 | 0.558 → 0.602 | 2.292 → 2.181 | 0.275 → 0.293 |
+| Ocean from beach | 384×216 | 0.507 → 0.539 | 0.963 → 0.803 | 0.093 → 0.106 |
+| Ocean from beach | 768×432 | 0.790 → 0.586 | 1.755 → 2.465 | 0.097 → 0.197 |
+| Ocean horizon | 384×216 | 0.505 → 0.517 | 1.125 → 1.041 | 0.150 → 0.167 |
+| Ocean horizon | 768×432 | 0.481 → 0.508 | 2.250 → 1.908 | 0.282 → 0.281 |
+
+The largest measured water-pass increase was 0.174 ms at the 1x river
+bank. The final runs stayed within the 4.0 ms CPU and 8.0 ms GPU p95
+provisional frame budgets. The matched runs overlapped lavapipe golden
+generation.

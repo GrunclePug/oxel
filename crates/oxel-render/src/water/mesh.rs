@@ -280,6 +280,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lake_rectangles_share_vertices_under_waves() {
+        let a = DVec2::new(-8.5, -6.25);
+        let b = DVec2::new(2.25, 6.5);
+        let c = DVec2::new(2.25, -3.5);
+        let d = DVec2::new(9.0, 5.5);
+        let water = Water {
+            bodies: [[a, b], [c, d]]
+                .into_iter()
+                .map(|[min, max]| {
+                    WaterBody::Pool(oxel_core::water::Pool {
+                        area: Area::TerrainRect { min, max },
+                        surface: 2.0,
+                    })
+                })
+                .collect(),
+        };
+        let look = WaterLook {
+            waves: Some(WaterWaves::LAKE),
+            ..Default::default()
+        };
+        let edges = rect_edges(&water, &[look; 2]);
+        let seam = |bounds| {
+            let mut vertices = Vec::new();
+            pool_grid(
+                &mut vertices,
+                bounds,
+                2.0,
+                DVec3::ZERO,
+                DVec2::ZERO,
+                look,
+                &edges,
+            );
+            let mut border = vertices
+                .into_iter()
+                .filter_map(|v| {
+                    (v.pos[0] == 2.25 && (-3.5..=5.5).contains(&v.pos[2])).then_some(v.pos[2])
+                })
+                .collect::<Vec<_>>();
+            border.sort_unstable_by(f32::total_cmp);
+            border.dedup();
+            border
+        };
+        let shared = seam([a, b]);
+        assert_eq!(shared.len(), 11);
+        assert_eq!(shared, seam([c, d]));
+    }
+
+    #[test]
+    fn river_subdivision_preserves_the_shared_shading_frame() {
+        let a = Vertex::pool(DVec3::ZERO);
+        let mut b = Vertex::pool(DVec3::new(0.0, 0.25, 6.0));
+        b.uv = DVec2::new(0.4, 6.0);
+        b.normal = DVec3::new(-0.1, 1.0, 0.0).normalize();
+        b.tangent = DVec2::new(1.0, 0.25).normalize();
+        let seam = |vertices| {
+            let mut result = Vec::<Vertex>::new();
+            triangle(vertices, DVec2::ZERO, Some(WaterWaves::RIVER), &mut |v| {
+                if v.pos.x == 0.0 {
+                    result.push(v);
+                }
+            });
+            result.sort_unstable_by(|a, b| a.pos.z.total_cmp(&b.pos.z));
+            result.dedup_by(|a, b| a.pos == b.pos);
+            result
+        };
+        let left = seam([a, b, Vertex::pool(DVec3::new(-2.0, 0.0, 1.0))]);
+        let right = seam([b, a, Vertex::pool(DVec3::new(9.0, 0.0, 3.0))]);
+        assert_eq!(left.len(), 9);
+        assert_eq!(left.len(), right.len());
+        for (a, b) in left.into_iter().zip(right) {
+            assert_eq!(a.pos, b.pos);
+            assert_eq!(a.uv, b.uv);
+            assert_eq!(a.normal, b.normal);
+            assert_eq!(a.tangent, b.tangent);
+        }
+    }
+
+    #[test]
     fn all_ocean_ring_edges_are_stitched_to_the_horizon() {
         let look = WaterLook {
             waves: Some(WaterWaves::OCEAN),

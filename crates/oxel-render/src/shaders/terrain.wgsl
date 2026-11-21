@@ -451,6 +451,7 @@ struct WaterOut {
     @location(7) course_normal: vec3<f32>,
     @location(8) @interpolate(flat) wave_kind_flow: vec2<u32>,
     @location(9) @interpolate(flat) wave_amplitude: f32,
+    @location(10) base_y: f32,
 }
 
 struct WaterFrame {
@@ -493,7 +494,7 @@ fn foam_pattern(uv: vec2<f32>, origin: vec2<i32>) -> f32 {
 }
 
 fn ocean_height(amplitude: f32, uv: vec2<f32>, rel: vec2<f32>, kind: u32, spacing: f32) -> f32 {
-    return water_wave(kind, amplitude, uv, rel, water_frame.wave_tick, water_frame.wave_subtick, 0u, spacing).x;
+    return water_wave(kind, amplitude, uv, rel, water_frame.wave_tick, water_frame.wave_subtick, 0u, spacing).shape.x;
 }
 
 fn ocean_grid_height(amplitude: f32, uv: vec2<f32>, rel: vec2<f32>, kind: u32, spacing: f32) -> f32 {
@@ -545,13 +546,14 @@ fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
         out.rel_pos = v.pos + vec3<f32>(water_frame.ocean_offset.x, t.y, water_frame.ocean_offset.z);
     }
     out.river = u32(v.depth == -2.0 || v.depth == -3.0);
+    out.base_y = out.rel_pos.y;
     out.uv = select(out.rel_pos.xz + water_frame.eye_time.xz, v.course_uv, out.river != 0u);
     let uv = select(out.rel_pos.xz + water_frame.wave_origin, v.course_uv, out.river != 0u);
     if v.depth == -4.0 {
         out.rel_pos.y += ocean_displacement(v.wave_amplitude, uv, out.rel_pos.xz, v.wave_kind_flow.x);
     } else {
         out.rel_pos.y += water_wave(v.wave_kind_flow.x, v.wave_amplitude, uv, out.rel_pos.xz,
-            water_frame.wave_tick, water_frame.wave_subtick, v.wave_kind_flow.y, 0.0).x;
+            water_frame.wave_tick, water_frame.wave_subtick, v.wave_kind_flow.y, 0.0).shape.x;
     }
     out.clip = frame.clip_from_rel * vec4<f32>(out.rel_pos, 1.0);
     out.course_flow = v.course_flow;
@@ -605,19 +607,35 @@ fn underwater_reflection(dir: vec3<f32>, surface_distance: f32, body: vec3<f32>)
     return body + delta * coverage * smoothstep(0.0, 0.15, edge) * smoothstep(0.0, 0.10, -dir.y);
 }
 
-// Beer-Lambert transmission of the preserved opaque scene. All procedural
-// detail is evaluated on a fixed 16-texel/metre surface lattice.
+// Beer-Lambert transmission of the preserved opaque scene.
 @fragment
-@early_depth_test(force)
 fn fs_water(in: WaterOut) -> FragmentOut {
-    var up = normalize(cross(dpdx(in.rel_pos), dpdy(in.rel_pos)));
-    if up.y < 0.0 { up = -up; }
+    let base = vec3<f32>(in.rel_pos.x, in.base_y, in.rel_pos.z);
+    let base_plane = cross(dpdxFine(base), dpdyFine(base));
+    var up = normalize(base_plane) * select(-1.0, 1.0, base_plane.y > 0.0);
     if in.river != 0u { up = normalize(in.course_normal); }
-    if in.wave_amplitude > 0.0 && in.river == 0u { up = vec3<f32>(0.0, 1.0, 0.0); }
+    let size = vec2<i32>(textureDimensions(opaque_dist));
+    let pix = clamp(vec2<i32>(in.clip.xy), vec2<i32>(0), size - 1);
+    let sampled_distance = textureLoad(opaque_dist, pix, 0).r;
+    let ray = normalize(in.rel_pos);
+    let sampled_bottom = ray * sampled_distance;
+    let eye_depth = water_frame.depth_foam_origin.x;
+    let under = eye_depth > 0.0;
+    // A crest can overtake the depth of a shallow dry bank. Keep the dry
+    // footprint of the river where the opaque hit is above its base ribbon.
+    if !under && in.river != 0u && in.rel_pos.y > in.base_y && sampled_distance > 0.0 {
+        let above = dot(base_plane, sampled_bottom - base) * sign(base_plane.y);
+        if above >= 0.0 && dot(base_plane, ray) * sign(base_plane.y) < 0.0 {
+            discard;
+        }
+    }
     let footprint = view_footprint(in.rel_pos, up, vec3<f32>(1.0,0.0,0.0), vec3<f32>(0.0,0.0,1.0), frame.sun_params.y);
-    let level = clamp(floor(log2(max(footprint * 16.0, 1.0)) + MIP_BIAS + 0.5), 0.0, 9.0);
-    let rho = 16.0 / exp2(level);
-    let uv = (floor(in.uv * rho) + 0.5) / rho;
+    let level = clamp(log2(max(footprint * 16.0, 1.0)) + MIP_BIAS, 0.0, 9.0);
+    let waves = in.wave_amplitude > 0.0;
+    let mip = water_mip(level, under || !waves);
+    let rho = mip.x;
+    let blend = mip.y;
+    let uv = water_texel(in.uv, rho, blend);
     let delta = uv - in.uv;
     // A tapered or folded strip has a different UV transform on each
     // triangle. Use the shared course frame for shading across their join.
@@ -629,29 +647,38 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     // patch of swell. Fine ripples have already faded at this footprint.
     // Keep the broad wave and view direction continuous across those cells.
     let detail = 1.0 - smoothstep(0.1, 0.5, footprint);
-    let eye_depth = water_frame.depth_foam_origin.x;
-    let under = eye_depth > 0.0;
-    let snap_weight = select(1.0, detail, in.wave_kind_flow.x == 1u || under);
+    var snap_weight = select(1.0 - smoothstep(0.25, 0.8, footprint), detail, in.wave_kind_flow.x == 1u || under);
+    if !waves && !under { snap_weight = 1.0; }
     let p = in.rel_pos + snap_offset * snap_weight;
     let time = water_frame.eye_time.w;
     let advected = uv - vec2<f32>(in.course_flow.z * time, 0.0);
     let ripple = water_pattern(advected + vec2<f32>(time * 0.03, -time * 0.02));
-    if in.wave_amplitude > 0.0 {
-        let surface_uv = select(p.xz + water_frame.wave_origin, uv, in.river != 0u);
-        let distance = length(p);
-        let slant = max(abs(dot(up, p)) / max(distance, 1e-5), 0.035);
-        let wave_footprint = max(snap_weight / rho, distance / (frame.sun_params.y * slant));
+    let base_up = up;
+    // The high-frequency ripples still scatter light once they are too
+    // small to resolve. Their two slopes each have an amplitude of 0.025.
+    var variance = 0.0;
+    if waves {
+        variance = 0.000625 * (1.0 - detail * detail);
+        let course_uv = mix(in.uv, uv, select(snap_weight, 1.0, under));
+        let surface_uv = select(p.xz + water_frame.wave_origin, course_uv, in.river != 0u);
+        let wave_pos = select(in.rel_pos, p, under);
+        let distance = length(wave_pos);
+        let slant = max(abs(dot(up, wave_pos / max(distance, 1e-5))), 0.035);
+        let wave_footprint = max(select(footprint, snap_weight / rho, under), distance / (frame.sun_params.y * slant));
         let wave = water_wave(in.wave_kind_flow.x, in.wave_amplitude, surface_uv, p.xz,
             water_frame.wave_tick, water_frame.wave_subtick, in.wave_kind_flow.y, wave_footprint);
-        var slope = select(wave.yz, tangent * wave.y + across * wave.z, in.river != 0u);
-        slope += wave.w * p.xz / max(length(p.xz), 0.001);
+        var slope = select(wave.shape.yz, tangent * wave.shape.y + across * wave.shape.z, in.river != 0u);
+        slope += wave.shape.w * p.xz / max(length(p.xz), 0.001);
         up = normalize(up - vec3<f32>(slope.x, 0.0, slope.y) * up.y);
+        // The visible ripple pattern leaves shorter capillary waves
+        // unresolved, particularly along the grazing pixel footprint.
+        let capillary = 0.0014 * smoothstep(0.035, 0.2, wave_footprint);
+        variance += wave.slope_variance + capillary;
     }
     let n = normalize(up + detail * vec3<f32>(0.025 * ripple, 0.0, 0.025 * water_pattern(advected.yx)));
     if under {
         // Project the true canvas ray. Moving the ray to a nearby surface
         // texel can send it across the horizon at shallow camera depths.
-        let ray = normalize(in.rel_pos);
         let nv = clamp(dot(n, ray), 0.0, 1.0);
         let reflected = reflect(ray, -n);
         let body = water_frame.scatter.rgb * exp(-water_frame.absorption.rgb * eye_depth);
@@ -673,14 +700,16 @@ fn fs_water(in: WaterOut) -> FragmentOut {
         return out;
     }
     let v = normalize(-p);
-    let nv = clamp(dot(n, v), 1e-3, 1.0);
+    let r2 = WATER_ROUGHNESS * WATER_ROUGHNESS;
+    let a2 = r2 * r2 + variance;
+    // At grazing angles unresolved slopes span the sky's steep horizon
+    // gradient. Average over that angular spread around the broad normal.
+    let sky_blur = smoothstep(0.00003, 0.001, variance);
+    let reflected_normal = normalize(mix(n, base_up, sky_blur));
+    let nv = clamp(dot(reflected_normal, v), 1e-3, 1.0);
     let f = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - nv, 5.0);
-    let size = vec2<i32>(textureDimensions(opaque_dist));
-    let pix = clamp(vec2<i32>(in.clip.xy), vec2<i32>(0), size - 1);
     let surface_distance = length(p);
-    let sampled_distance = textureLoad(opaque_dist, pix, 0).r;
     let bottom_normal = oct_decode(textureLoad(opaque_normal, pix, 0).xy);
-    let sampled_bottom = normalize(in.rel_pos) * sampled_distance;
     // Intersect the snapped water texel ray with the opaque sample plane.
     // Optical depth and projected caustics then stay fixed over a texel,
     // rather than following the individual raster pixel across it.
@@ -696,7 +725,7 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     let transmit = exp(-extinction * depth);
     let bottom = normalize(in.rel_pos) * bottom_distance;
     let sun_projected = bottom.xz + frame.sun_dir.xz * max(in.rel_pos.y - bottom.y, 0.0) / max(frame.sun_dir.y, 0.05) + water_frame.eye_time.xz;
-    let bottom_uv = (floor(sun_projected * rho) + 0.5) / rho;
+    let bottom_uv = water_texel(sun_projected, rho, blend);
     let caustic_detail = 1.0 - smoothstep(0.025, 0.1, footprint);
     let caustic = caustic_detail * pow(max(water_pattern(bottom_uv * 2.0 + time * 0.12), 0.0), 8.0);
     let shallow = (1.0 - smoothstep(0.0, 5.0, vertical_depth));
@@ -710,8 +739,16 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     var sky = shade.sky.rgb;
     var e_sky = mix(shade.ground.rgb, shade.sky.rgb, 0.75);
     if shade.params.w > 0.0 {
-        sky = sky_radiance(reflect(-v, n));
         e_sky = sky_irradiance(n) / PI;
+        let reflected = reflect(-v, reflected_normal);
+        let spread = min(2.0 * sqrt(variance), 0.24);
+        let upper = vec3<f32>(reflected.x, reflected.y + spread, reflected.z);
+        let lower = vec3<f32>(reflected.x, abs(reflected.y - spread), reflected.z);
+        sky = sky_radiance(reflected);
+        if sky_blur > 0.0 {
+            let filtered = 0.5 * (sky_radiance(normalize(upper)) + sky_radiance(normalize(lower)));
+            sky = mix(sky, filtered, sky_blur);
+        }
     }
     let body = in.scatter;
     var direct = sky * f;
@@ -742,10 +779,9 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     direct = mix(direct, FOAM_ALBEDO * foam_light, foam * in.foam.y);
     if sun_up {
         let ld = frame.sun_dir.xyz;
-        let r = WATER_ROUGHNESS;
-        let a2 = r * r * r * r;
         let h = normalize(ld + v);
-        let spec = fresnel(vec3<f32>(WATER_F0), dot(v, h)) * ggx(max(dot(n, h), 0.0), a2) * smith(nv, max(dot(n, ld), 0.001), a2);
+        let spec = fresnel(vec3<f32>(WATER_F0), dot(v, h)) * ggx(max(dot(n, h), 0.0), a2)
+            * smith(clamp(dot(n, v), 1e-3, 1.0), max(dot(n, ld), 0.001), a2);
         direct += spec * max(dot(n, ld), 0.0) * frame.sun_color.rgb * vis;
     }
     var out: FragmentOut;

@@ -407,16 +407,27 @@ mod tests {
             source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shaders/waves.wgsl"), r#"
                 struct Case { a: vec4<f32>, b: vec4<f32> }
                 @group(0) @binding(0) var<storage, read> cases: array<Case>;
-                @group(0) @binding(1) var<storage, read_write> result: array<vec2<f32>>;
+                @group(0) @binding(1) var<storage, read_write> result: array<vec4<f32>>;
+                fn snapped(level: f32, uv: vec2<f32>) -> vec2<f32> {
+                    let mip = water_mip(level, false);
+                    return water_texel(uv, mip.x, mip.y);
+                }
                 @compute @workgroup_size(64)
                 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     let c = cases[id.x];
                     let unfiltered = water_wave(bitcast<u32>(c.b.y), c.b.z, c.a.xy,
-                        vec2<f32>(c.b.x, 0.0), bitcast<u32>(c.a.z), c.a.w, bitcast<u32>(c.b.w), 0.0).x;
+                        vec2<f32>(c.b.x, 0.0), bitcast<u32>(c.a.z), c.a.w, bitcast<u32>(c.b.w), 0.0).shape.x;
                     let x = f32(id.x % 64u) * 2.0;
                     let coarse_ocean = water_wave(1u, 1.0, vec2<f32>(x, 0.0),
-                        vec2<f32>(0.0), 0u, 0.0, 0u, 4.0).x;
-                    result[id.x] = vec2<f32>(unfiltered, coarse_ocean);
+                        vec2<f32>(0.0), 0u, 0.0, 0u, 4.0).shape.x;
+                    // Exercise both the former hard switch and the boundary
+                    // where the coarse lattice becomes the fine lattice.
+                    let boundary = f32(id.x % 18u + 1u) * 0.5;
+                    let a = snapped(boundary - 0.00001, c.a.xy);
+                    let b = snapped(boundary + 0.00001, c.a.xy);
+                    let slope_a = water_wave(3u, 0.085, a, vec2<f32>(20.0, 0.0), 37u, 0.0, 0u, 0.16).shape.yz;
+                    let slope_b = water_wave(3u, 0.085, b, vec2<f32>(20.0, 0.0), 37u, 0.0, 0u, 0.16).shape.yz;
+                    result[id.x] = vec4<f32>(unfiltered, coarse_ocean, distance(a, b), distance(slope_a, slope_b));
                 }
             "#).into()),
         });
@@ -434,7 +445,7 @@ mod tests {
             bytemuck::cast_slice(&cases),
             wgpu::BufferUsages::STORAGE,
         );
-        let size = (cases.len() * size_of::<[f32; 2]>()) as u64;
+        let size = (cases.len() * size_of::<[f32; 4]>()) as u64;
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("wave results"),
             size,
@@ -478,10 +489,14 @@ mod tests {
         rx.recv().unwrap().unwrap();
         let mapped = readback.slice(..).get_mapped_range().unwrap();
         let mut worst = 0.0f64;
-        let results = bytemuck::cast_slice::<u8, [f32; 2]>(&mapped);
-        for (&[actual, _], expected) in results.iter().zip(expected) {
+        let results = bytemuck::cast_slice::<u8, [f32; 4]>(&mapped);
+        for (&[actual, _, texel_jump, slope_jump], expected) in results.iter().zip(expected) {
             assert!(actual.is_finite());
             worst = worst.max((f64::from(actual) - expected).abs());
+            assert!(
+                texel_jump < 0.004 && slope_jump < 0.001,
+                "{texel_jump} m, {slope_jump} slope"
+            );
         }
         println!("wave height shader/core max difference {worst:.9} m");
         assert!(worst <= 0.000020, "{worst} m");
@@ -490,7 +505,7 @@ mod tests {
         let harmonic = |cycles: f64| {
             let (sin, cos) = results[..64].iter().enumerate().fold(
                 (0.0, 0.0),
-                |(sin, cos), (i, &[_, height])| {
+                |(sin, cos), (i, &[_, height, _, _])| {
                     let phase = std::f64::consts::TAU * cycles * i as f64 / 64.0;
                     let direction = DVec2::from_angle(phase);
                     (

@@ -553,3 +553,18 @@ over the calm control.
 ```sh
 cargo test --release -p oxel-demo --test terrain full_scene_ -- --ignored --nocapture
 ```
+
+## Water filtering (WP-0135)
+
+The frozen water-only rotations still have zero crawl inside each anchor
+and pass the existing bounds after blending the texel levels and filtering
+specular. The results below use ticks and camera paths from WP-0130.
+
+| Water view | 384×216 crawl / shimmer | 768×432 crawl / shimmer |
+|---|---:|---:|
+| River bank | 5.2246% / 3.4917% | 4.7043% / 2.8818% |
+| Lake shore | 3.8262% / 2.7628% | 3.5295% / 2.0719% |
+| Ocean horizon | 3.8276% / 2.2839% | 3.2127% / 1.4756% |
+
+The highest ocean strafe result is 0.4810% crawl and 0.2267% shimmer
+across the 32 m phase wrap at 768×432.
