@@ -4,7 +4,7 @@ title: Underwater atmosphere: depth fog, god rays, seabed caustics and drifting 
 milestone: M5
 lane: water
 status: todo
-depends_on: [WP-0133]
+depends_on: [WP-0137]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-core/**, crates/oxel-terrain/**, crates/oxel-render/**, crates/oxel-app/**, crates/oxel-tool/**, games/demo/**, SPEC.md, docs/**, README.md]
