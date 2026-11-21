@@ -29,6 +29,11 @@ The demo's outdoor water scenes (lake shore and ocean horizon) meet SPEC 8.6's r
 - **The ocean horizon is unmeasured.** The final review of WP-0130 found that its full-scene measurements cover only the lake-shore camera. The ocean horizon has only a water-only shimmer bound, about 15 times the outdoor target. Its full-scene tests are also ignored and assert nothing.
   - Measure the ocean horizon on the full scene too.
   - Make the full-scene water stability tests assert their bounds. If they stay ignored for run time, make them assert when run and add a make target.
+- **Probe gaps from WP-0137's review:**
+  - **R1-F1:** the straight-seam probe fails only above 7.5, while the scene's own steps reach 6.04, and the worst step always sits at the edge of the search range. Widen the range and set a bound with a clear margin.
+  - **R1-F2:** the 2x calm-lake band keeps a 3.1 bound with no stated reason, and measures 3.06 with the bed removed. Find what makes it, then justify the bound or tighten it.
+  - **R1-F4:** the reflection blend in `terrain.wgsl` doesn't match the proportional blend the docs describe. Make code and docs agree.
+  - **R1-F5:** the beach dry-bank check at tick 60 has 10 shoreline pixels against a minimum of 8. Reframe the shot so the minimum has margin.
 - **Small W2 follow-ups from WP-0130's review:**
   - **R2-F1:** test `WaterBody::visual_height`, which later floating objects and the waterline will rely on, against the drawn surface.
   - **R2-F3:** measure whether river or lake geometry pops when the camera crosses a mesh tile, and fix it if it does.
