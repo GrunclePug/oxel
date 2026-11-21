@@ -104,8 +104,8 @@ interface, a 64×64 top-down map covers the half metre around the eye.
 Nearby body bounds enable the map even when the eye column misses the water.
 The map stores height and slope from the displaced draw triangles and clears
 dry terrain and uncovered points. Both the surface and the composite check
-the ray's near-plane point against that map. Away from the interface the surface
-uses its triangle's facing side. This places air and water on the
+the ray's near-plane point against that map. When the eye is not near water,
+the surface uses its triangle's facing side. This places air and water on the
 appropriate sides when the interface crosses the near plane.
 The last 8 cm of surface shading before clipping blend into the optical
 medium on the far side, using the preserved opaque canvas.
