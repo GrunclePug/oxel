@@ -52,7 +52,7 @@ simple concave polygon pools.
 
 The ocean sums three directional components, roughly 25, 15 and 10 m long,
 with crests sharper than troughs. Default amplitude scale is 0.56 m. Lakes
-use oblique 4–6 m wind chop at 0.065 m. Rivers use 3–6 m ripples at 0.085 m,
+use oblique 3.5–5.5 m wind chop at 0.065 m. Rivers use 3–6 m ripples at 0.085 m,
 travelling downstream at the course speed. Heights and slopes fade over
 28–112 m, 12–42 m and 14–48 m respectively, measured horizontally from the
 eye. Smaller normal ripples fade as their footprint grows. The ocean uses
