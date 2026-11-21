@@ -1,4 +1,16 @@
 // Shared by surface rays and the underwater composite.
+fn near_water_depth(map: texture_2d<f32>, p: vec3<f32>, fallback: f32) -> f32 {
+    // Match vs_water_near: an xz square 0.5 m across, centred on the eye.
+    let size = vec2<f32>(textureDimensions(map));
+    let q = (p.xz * 2.0 + 0.5) * size;
+    if any(q < vec2<f32>(0.0)) || any(q >= size) { return fallback; }
+    let cell = floor(q);
+    let surface = textureLoad(map, vec2<i32>(cell), 0);
+    // A cleared cell is outside the drawn water footprint.
+    if surface.w == 0.0 { return -1e6; }
+    return surface.x + dot(surface.yz, q - cell - 0.5) - p.y;
+}
+
 fn water_visibility(depth: f32) -> f32 {
     return clamp(30.0 - depth, 15.0, 30.0);
 }

@@ -2546,10 +2546,37 @@ impl Renderer {
                 }
             }
         }
-        let water_depth = underwater.max(-1e6) as f32;
-        let wave_band = eye_look.waves.map_or(0.0, |waves| 2.3 * waves.amplitude);
+        let mut water_depth = underwater.max(-1e6) as f32;
         let draw_water = !disabled && omit != Some(ProfileOmit::Water);
-        let near_water = draw_water && water_depth.abs() < 0.26 + wave_band;
+        let mut near_water =
+            draw_water && underwater.abs() < crate::water::near_water_band(eye_look);
+        if draw_water && !near_water && water_depth < 0.0 {
+            let authored = crate::water::nearby_water(
+                bodies,
+                exact.map_or(&[], |s| &s.looks),
+                eye,
+                terrain_water.map(|s| &s.water),
+            );
+            let generated = terrain_water
+                .and_then(|s| crate::water::nearby_water(&s.water, &s.looks, eye, None));
+            let sea = self.terrain.as_ref().and_then(|t| {
+                t.apron.as_ref()?;
+                let field = &t.terrain.field;
+                let look = field.sea_look();
+                let depth = field.sea_level()? - eye.y;
+                (depth.abs() < crate::water::near_water_band(look)).then_some((depth, look))
+            });
+            if let Some((depth, look)) = authored
+                .into_iter()
+                .chain(generated)
+                .chain(sea)
+                .min_by(|(a, _), (b, _)| a.abs().total_cmp(&b.abs()))
+            {
+                near_water = true;
+                water_depth = depth as f32;
+                eye_look = look;
+            }
+        }
         let has_waves = |look: &oxel_core::water::WaterLook| {
             look.waves.is_some_and(|waves| waves.amplitude > 0.0)
         };
@@ -2600,8 +2627,8 @@ impl Renderer {
                 wgpu::BufferUsages::VERTEX,
             )
         });
-        let draw_surfaces = |pass: &mut wgpu::RenderPass<'_>, pipeline| {
-            pass.set_bind_group(1, &self.water.group, &[]);
+        let draw_surfaces = |pass: &mut wgpu::RenderPass<'_>, pipeline, group| {
+            pass.set_bind_group(1, group, &[]);
             pass.set_bind_group(0, &self.world_group, &[]);
             pass.set_pipeline(pipeline);
             if let Some(buffer) = &body_buffer {
@@ -2640,6 +2667,7 @@ impl Renderer {
             draw_surfaces(
                 &mut self.water.near_pass(&mut encoder),
                 &self.water_near_pipeline,
+                &self.water.near_group,
             );
         }
         if draw_water {
@@ -2676,7 +2704,7 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            draw_surfaces(&mut pass, &self.water_pipeline);
+            draw_surfaces(&mut pass, &self.water_pipeline, &self.water.group);
         }
         let water_end = now();
         if let Some(t) = &self.world_timer {

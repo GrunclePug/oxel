@@ -9,6 +9,14 @@ use crate::{
     terrain::{TERRAIN_ATTRIBUTES, TerrainVertex, WaterVertex},
 };
 
+const NEAR_RADIUS: f64 = 0.25;
+
+pub(crate) fn near_water_band(look: WaterLook) -> f64 {
+    0.26 + look
+        .waves
+        .map_or(0.0, |waves| 2.3 * f64::from(waves.amplitude))
+}
+
 mod mesh;
 pub(crate) use mesh::{mesh_center, ocean_grid};
 
@@ -72,9 +80,80 @@ fn uses_terrain(body: &WaterBody, terrain: Option<&Water>) -> bool {
     }
 }
 
+// The near plane can lie inside a drawn body even when the eye column
+// misses it. Use conservative bounds here and let the raster map decide
+// coverage. The returned look is for the closest candidate surface.
+pub(crate) fn nearby_water(
+    water: &Water,
+    looks: &[WaterLook],
+    eye: DVec3,
+    terrain_water: Option<&Water>,
+) -> Option<(f64, WaterLook)> {
+    let lo = DVec2::new(eye.x, eye.z) - NEAR_RADIUS;
+    let hi = DVec2::new(eye.x, eye.z) + NEAR_RADIUS;
+    let mut best: Option<(f64, WaterLook)> = None;
+    for (i, body) in water.bodies.iter().enumerate() {
+        if uses_terrain(body, terrain_water) {
+            continue;
+        }
+        let look = looks.get(i).copied().unwrap_or_default();
+        let band = near_water_band(look);
+        let depth = match body {
+            WaterBody::Pool(pool) => {
+                let depth = pool.surface - eye.y;
+                if depth.abs() >= band {
+                    continue;
+                }
+                let (min, max) = match &pool.area {
+                    Area::Rect { min, max } | Area::TerrainRect { min, max } => (*min, *max),
+                    Area::Polygon(corners) => corners.iter().fold(
+                        (DVec2::splat(f64::INFINITY), DVec2::splat(f64::NEG_INFINITY)),
+                        |(min, max), &p| (min.min(p), max.max(p)),
+                    ),
+                };
+                if !min.cmple(hi).all() || !max.cmpge(lo).all() {
+                    continue;
+                }
+                depth
+            }
+            WaterBody::River(river) => {
+                if !river.touches(lo, hi) {
+                    continue;
+                }
+                let Some(depth) = river
+                    .triangles()
+                    .filter_map(|triangle| {
+                        let [a, b, c] = triangle.map(|v| v.position - eye);
+                        let min = a.min(b).min(c);
+                        let max = a.max(b).max(c);
+                        if min.x > NEAR_RADIUS
+                            || max.x < -NEAR_RADIUS
+                            || min.z > NEAR_RADIUS
+                            || max.z < -NEAR_RADIUS
+                        {
+                            return None;
+                        }
+                        let depth = 0.0_f64.clamp(min.y, max.y);
+                        (depth.abs() < band).then_some(depth)
+                    })
+                    .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+                else {
+                    continue;
+                };
+                depth
+            }
+        };
+        if best.is_none_or(|(old, _)| depth.abs() < old.abs()) {
+            best = Some((depth, look));
+        }
+    }
+    best
+}
+
 pub(crate) struct WaterPass {
     pub layout: wgpu::BindGroupLayout,
     pub group: wgpu::BindGroup,
+    pub near_group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     copies: [wgpu::Texture; 4],
     pub opaque_views: [wgpu::TextureView; 4],
@@ -162,7 +241,7 @@ impl WaterPass {
                 .create_view(&Default::default())
         };
         let mut entries = vec![frame_entry];
-        for binding in 1..=5 {
+        for binding in 1..=6 {
             entries.push(wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -181,48 +260,57 @@ impl WaterPass {
         let views = copies
             .each_ref()
             .map(|t| t.create_view(&Default::default()));
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("water"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&views[0]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&views[1]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&views[2]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&views[3]),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&shore.view),
-                },
-            ],
-        });
+        let near_height = near_target(
+            "displaced water around the eye",
+            NEAR_WATER_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let group = |near| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("water"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&views[0]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&views[1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&views[2]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&views[3]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&shore.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(near),
+                    },
+                ],
+            })
+        };
         Self {
+            group: group(&near_height),
+            // The map pass writes near_height and has no use for slot 6.
+            near_group: group(&views[2]),
             layout,
-            group,
             uniform,
             copies,
             opaque_views: views,
             shore,
-            near_height: near_target(
-                "displaced water around the eye",
-                NEAR_WATER_FORMAT,
-                wgpu::TextureUsages::TEXTURE_BINDING,
-            ),
+            near_height,
             near_depth: near_target(
                 "local water depth",
                 crate::renderer::DEPTH_FORMAT,

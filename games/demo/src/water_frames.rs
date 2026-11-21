@@ -14,7 +14,7 @@ use oxel_terrain::{Recipe, World};
 use crate::{Act, walk};
 
 /// Stable names in capture order.
-pub const FRAMES: [&str; 27] = [
+pub const FRAMES: [&str; 29] = [
     "bend-bank",
     "bend-above",
     "lake-shore",
@@ -42,6 +42,8 @@ pub const FRAMES: [&str; 27] = [
     "bend-low-bank",
     "bend-low-bank-calm",
     "bend-shallows-grazing",
+    "lake-chop-waterline",
+    "lake-swimmer-head",
 ];
 
 /// Ticks sampled in the above-water motion sequences.
@@ -111,6 +113,10 @@ fn calm_river_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
     Ok(calm_river_terrain())
 }
 
+fn chop_waterline_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
+    Ok(frame_terrain("lake-chop-waterline"))
+}
+
 /// Terrain shared by every water frame.
 pub fn terrain() -> Terrain {
     walk::terrain(world(), crate::client::ISLAND_VIEW)
@@ -147,6 +153,18 @@ pub fn calm_river_terrain() -> Terrain {
 /// Terrain used by this fixture in the runner and the image tests.
 pub fn frame_terrain(shot: &str) -> Terrain {
     match shot {
+        "lake-chop-waterline" => Terrain {
+            field: Arc::new(walk::water_field_with_waves(
+                world(),
+                Some(WaterWaves {
+                    amplitude: 0.12,
+                    ..WaterWaves::LAKE
+                }),
+                None,
+            )),
+            materials: walk::MATERIALS,
+            view_distance: crate::client::ISLAND_VIEW,
+        },
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain()
         }
@@ -164,6 +182,7 @@ pub fn client(shot: &str) -> Client<Act> {
     )
     .look(walk::look())
     .terrain(match shot {
+        "lake-chop-waterline" => chop_waterline_hook,
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain_hook
         }
@@ -397,7 +416,7 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
             .ok_or_else(|| anyhow::anyhow!("no lake bank in the water fixture"))?;
         let (eye, target) = cameras[lake_shot];
         frame.camera = walk::look_at(eye, target);
-    } else if matches!(shot, 6 | 7 | 20..=22) {
+    } else if matches!(shot, 6 | 7 | 20..=22 | 27 | 28) {
         let level = |id| f64::from(world.lakes[id as usize - 1].level);
         let (cell, &lake) = world
             .lake
@@ -430,13 +449,15 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         let depth = match shot {
             7 => 0.08,
             20 => 1.1,
-            21 => 0.085,
+            21 | 27 => 0.085,
             22 => 0.0,
+            28 => 0.9,
             _ => 1.5,
         };
         let rise = match shot {
             6 => 0.10,
             20 => 1.0 / 3.0_f64.sqrt(),
+            28 => oxel_core::libm::tan(40.0_f64.to_radians()),
             _ => 0.0,
         };
         let eye = surface - DVec3::Y * depth;
@@ -449,7 +470,8 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         let (ahead, feet, lamp_depth, lamp_side, color) = match shot {
             7 => (3.0, 1.70, 0.5, 1.15, [3.0, 2.4, 1.8]),
             20 => (3.0, 1.48, 0.8, 0.9, [3.0, 2.4, 1.8]),
-            21 | 22 => (2.3, 1.48, 0.52, 0.55, [15.0, 10.0, 6.0]),
+            21 | 22 | 27 => (2.3, 1.48, 0.52, 0.55, [15.0, 10.0, 6.0]),
+            28 => (1.1, 1.65, 0.52, 0.55, [15.0, 10.0, 6.0]),
             _ => (3.0, 2.5, 1.0, 1.15, [3.0, 2.4, 1.8]),
         };
         figure.pos = surface + direction * ahead - DVec3::Y * feet;

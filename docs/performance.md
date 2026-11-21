@@ -2189,6 +2189,7 @@ make -C games/demo water-profile WATER_FRAMES='bend-bank lake-shore ocean-horizo
 ```
 
 Raw reports are in `target/water/water-profile/<resolution>/<frame>/profile.txt`.
+
 The matching 620.70.06 userspace libraries came from the local package cache
 and were passed through `WATER_RUNNER`, as in WP-0129.
 
@@ -2283,3 +2284,24 @@ during that first second. These reports retain those samples in the p95
 comparison against the budget.
 
 Raw reports are in `target/water/water-profile/<resolution>/<frame>/profile.txt`.
+
+## Chopped waterline and swimmer head (WP-0139)
+
+Release capture on 2026-11-21 used the RTX 4080 with NVIDIA 620.73.04.
+The fixed views ran for 180 ticks and the island used its 1,200-tick script.
+All views presented offscreen at 2560×1440. CPU p95 excludes the timestamp
+wait. Times are in milliseconds.
+
+| View | Canvas | CPU p95 | GPU p95 | Water p95 | Max GPU |
+|---|---|---:|---:|---:|---:|
+| Chopped waterline | 384×216 | 1.878 | 0.463 | 0.162 | 0.513 |
+| Chopped waterline | 768×432 | 1.785 | 0.809 | 0.255 | 0.852 |
+| Swimmer head | 384×216 | 1.636 | 0.344 | 0.133 | 0.369 |
+| Swimmer head | 768×432 | 1.849 | 0.549 | 0.234 | 0.588 |
+| Island tour | 384×216 | 2.518 | 0.330 | 0.111 | 1.490 |
+| Island tour | 768×432 | 3.012 | 0.547 | 0.142 | 0.721 |
+
+All six runs met the provisional p95 CPU and GPU budgets. The first
+2x island run overlapped lavapipe tests and recorded 8.198 ms CPU p95.
+The repeat is in the table. Raw reports are in
+`target/water/water-profile/<resolution>/<frame>/profile.txt`.

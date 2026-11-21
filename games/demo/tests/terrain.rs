@@ -217,8 +217,17 @@ fn exact_water_shots_match_goldens() {
 #[test]
 fn continuous_water_frames_match_goldens() {
     water_frames_match_goldens(|name| {
-        !is_low_bank_fixture(name) && name != "bend-shallows-grazing"
+        !is_low_bank_fixture(name)
+            && !matches!(
+                name,
+                "bend-shallows-grazing" | "lake-chop-waterline" | "lake-swimmer-head"
+            )
     });
+}
+
+#[test]
+fn near_surface_frames_match_goldens() {
+    water_frames_match_goldens(|name| matches!(name, "lake-chop-waterline" | "lake-swimmer-head"));
 }
 
 #[test]
@@ -256,7 +265,7 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
                 continue;
             }
             let mut snap = snapshot(shot).unwrap();
-            let calm = matches!(
+            let custom_terrain = matches!(
                 name,
                 "bend-downstream-calm"
                     | "bend-channel-calm"
@@ -265,8 +274,9 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
                     | "lake-grazing-calm"
                     | "lake-under-lamp"
                     | "lake-crossing"
+                    | "lake-chop-waterline"
             );
-            if calm {
+            if custom_terrain {
                 r.set_terrain(&gpu, Some(frame_terrain(name))).unwrap();
             }
             let projection = r.render(&gpu, &snap, &snap, 1.0).projection;
@@ -277,6 +287,9 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
             }
             if name == "lake-under" {
                 check_lake_underside(&image);
+            }
+            if name == "lake-swimmer-head" {
+                check_head_streaks(&image);
             }
             if name == "ocean-crossing" {
                 // The seabed ends in this gap below the reflected swell.
@@ -317,7 +330,7 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
                 check_low_bank_seam(&gpu, &r, projection, &image, name, 0);
             }
             check_far_water_bands(name, 0, &image);
-            if crossing(name) {
+            if crossing(name) || name == "lake-chop-waterline" {
                 for tick in CROSSING_TICKS.into_iter().skip(1) {
                     let snap = snapshot_at(shot, tick).unwrap();
                     let projection = r.render(&gpu, &snap, &snap, 1.0).projection;
@@ -376,7 +389,7 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
                     }
                 }
             }
-            if calm {
+            if custom_terrain {
                 r.set_terrain(&gpu, Some(terrain())).unwrap();
             }
             if name == "ocean-horizon" {
@@ -403,6 +416,31 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn check_head_streaks(image: &Image) {
+    let scale = image.width / 384;
+    // The head starts near row 99. The patch above it covers both the
+    // dark refracted streaks and the specular streaks from the reflection.
+    let mut streaks = 0;
+    for x in 166 * scale..225 * scale {
+        for y in 55 * scale..88 * scale {
+            let a = image.get(x - 2 * scale, y);
+            let b = image.get(x, y);
+            let c = image.get(x + 2 * scale, y);
+            if (0..3).any(|i| {
+                b[i].saturating_sub(a[i].max(c[i])) >= 4 || a[i].min(c[i]).saturating_sub(b[i]) >= 4
+            }) {
+                streaks += 1;
+            }
+        }
+    }
+    println!(
+        "{}x{}: {streaks} head streak pixels",
+        image.width, image.height
+    );
+    // Original lavapipe images registered 151 at 1x and 743 at 2x.
+    assert!(streaks <= 16 * scale * scale, "streaks above the swimmer");
 }
 
 #[test]

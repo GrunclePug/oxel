@@ -198,6 +198,132 @@ fn near_plane_split_follows_visual_height() {
 }
 
 #[test]
+fn near_plane_waterline_uses_draw_coverage() {
+    use oxel_core::glam::Vec3Swizzles;
+    use oxel_core::water::{WaterLook, WaterScene, WaterWaves};
+    use std::sync::Arc;
+
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let (assets, mut scene) = fixture();
+    scene.camera = CameraState {
+        pos: DVec3::new(0.0, -0.085, 0.0),
+        ..Default::default()
+    };
+    scene.instances.truncate(1);
+    scene.environment.sky = None;
+    scene.environment.ambient = [0.0; 3];
+    let waves = WaterWaves {
+        amplitude: 0.12,
+        ..WaterWaves::LAKE
+    };
+    let edge = -0.025;
+    scene.water = Some(Arc::new(WaterScene {
+        water: Water {
+            bodies: vec![WaterBody::Pool(Pool {
+                surface: 0.0,
+                // The eye is outside the pool. The entire near plane is
+                // inside it, and intersects the chop in some phases.
+                area: Area::Rect {
+                    min: DVec2::splat(-20.0),
+                    max: DVec2::new(20.0, edge),
+                },
+            })],
+        },
+        looks: vec![WaterLook {
+            scatter: [1.0, 0.0, 0.0],
+            absorption: [0.0; 3],
+            waves: Some(waves),
+            ..Default::default()
+        }],
+    }));
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                ..Default::default()
+            },
+            &assets,
+        )
+        .expect("renderer");
+        let mut split = false;
+        let mut disagreements = 0;
+        for tick in [0, 10, 20, 30, 40, 50, 60] {
+            scene.tick = Tick(tick);
+            let p = renderer.render(&gpu, &scene, &scene, 1.0).projection;
+            let image = renderer.capture_canvas(&gpu).expect("canvas");
+            let (_, mask) = renderer.capture_debug(&gpu).expect("surface mask");
+            let (left, top) = p.screen_crop();
+            let mut counts = [[0; 2]; 2];
+            let forward = p.anchor * DVec3::NEG_Z;
+            let h = |q| waves.displacement(q, tick as f64, 0.0, 0.0);
+            let mut wrong = [0; 2];
+            for x in left..left + width {
+                let mut underwater = false;
+                for y in top..top + height {
+                    let i = (y * p.canvas.0 + x) as usize;
+                    let ray = p.canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                    let near = p.eye + ray * (0.05 / ray.dot(forward));
+                    let a = DVec2::new(near.x.floor(), -1.0);
+                    let f = (near.xz() - a) / DVec2::new(1.0, 1.0 + edge);
+                    let b = if f.x > f.y {
+                        DVec2::X
+                    } else {
+                        DVec2::Y * (1.0 + edge)
+                    };
+                    // Interpolate the independently sampled three vertices
+                    // of the draw triangle that contains the near-plane ray.
+                    let wet = h(a) * (1.0 - f.max_element())
+                        + h(a + b) * (f.x - f.y).abs()
+                        + h(a + DVec2::new(1.0, 1.0 + edge)) * f.min_element()
+                        - near.y;
+                    if wet.abs() < 0.0002 {
+                        continue;
+                    }
+                    let surface = mask[i] & 4 != 0;
+                    let actual = if surface {
+                        mask[i] & 8 != 0
+                    } else {
+                        image.get(x, y)[0] > 80
+                    };
+                    wrong[usize::from(surface)] +=
+                        u32::from(actual != (wet > 0.0) || (underwater && !actual));
+                    underwater |= actual;
+                    counts[usize::from(surface)][usize::from(actual)] += 1;
+                }
+            }
+            split |= counts.iter().map(|c| c[0]).sum::<u32>() > width
+                && counts.iter().map(|c| c[1]).sum::<u32>() > width;
+            println!("{width}x{height}, tick {tick}: dry/wet {counts:?}, disagreements {wrong:?}");
+            disagreements += wrong.iter().sum::<u32>();
+        }
+        assert!(split, "fixture must cross the near plane");
+        assert_eq!(
+            disagreements, 0,
+            "direct and surface media must match the draw triangles"
+        );
+
+        // In the other direction, the eye is under the pool but the
+        // near plane is outside it. Empty map texels must keep the air.
+        let mut out = scene.clone();
+        out.tick = Tick(0);
+        out.camera.pos.z = edge - 0.02;
+        out.camera.yaw = std::f64::consts::PI;
+        renderer.render(&gpu, &out, &out, 1.0);
+        let image = renderer.capture(&gpu).expect("air outside the pool");
+        assert!(
+            image
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[0] <= 80)
+        );
+    }
+}
+
+#[test]
 fn water_goldens_and_observable_effects() {
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let (assets, mut scene) = fixture();

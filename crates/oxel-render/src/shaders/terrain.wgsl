@@ -473,6 +473,7 @@ struct WaterFrame {
 @group(1) @binding(3) var opaque_dist: texture_2d<f32>;
 @group(1) @binding(4) var opaque_normal: texture_2d<f32>;
 @group(1) @binding(5) var shore_height: texture_2d<f32>;
+@group(1) @binding(6) var near_water: texture_2d<f32>;
 
 // The same displaced terrain patches, seen from above on the metre grid.
 // Match the 128 m half-width and 512 texels in water.rs.
@@ -633,7 +634,7 @@ fn fs_water_near(in: WaterOut) -> @location(0) vec4<f32> {
     // composite can reconstruct the plane at its near-plane ray point.
     let height = in.rel_pos.y;
     let slope = vec2<f32>(dpdxFine(height), dpdyFine(height));
-    if water_frame.ocean_offset.w > 0.0 && height > in.base_y && ground_above_water(in) {
+    if water_frame.ocean_offset.w > 0.0 && ground_above_water(in) {
         discard;
     }
     return vec4<f32>(height, slope, 1.0);
@@ -663,6 +664,15 @@ fn trace_water_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, medium: vec3<f
     let size = vec2<i32>(textureDimensions(opaque_dist));
     let a = frame.clip_from_rel * vec4<f32>(origin, 1.0);
     let b = frame.clip_from_rel * vec4<f32>(dir, 0.0);
+    let elevation = dot(dir, medium);
+    let eye_distance = length(origin);
+    let eye_depth = abs(dot(origin, medium));
+    let eye_elevation = eye_depth / max(eye_distance, 1e-5);
+    // Close surface texels can magnify a thin object edge across more
+    // of the canvas. Validate contacts over a wider range of view angles.
+    let close = (1.0 - smoothstep(1.8, 2.55, eye_distance)) * smoothstep(0.25, 0.5, eye_depth);
+    let steep = smoothstep(mix(0.58, 0.27, close), mix(0.68, 0.39, close), eye_elevation)
+        * smoothstep(0.06, 0.22, elevation);
     var before = 0.0;
     var t = 0.055;
     var occluded = false;
@@ -721,13 +731,32 @@ fn trace_water_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32, medium: vec3<f
                 let valid = smoothstep(-0.04, 0.02, submerged);
                 var support = contact * valid;
                 var tap_distance = hi;
+                // On steep rays, a depth discontinuity can appear close
+                // to the march without the ray meeting its source texel.
+                // Require a front-side intersection within that footprint.
+                let incidence = dot(dir, normal);
+                let t_plane = hi + dot(sample_pos - p, normal) / min(incidence, -0.001);
+                let interface_contact = steep * (1.0 - smoothstep(0.55, 1.0, submerged));
+                if interface_contact > 0.0 {
+                    var plane_support = 0.0;
+                    if incidence < -0.001 && t_plane >= before && t_plane <= t {
+                        let q = a + b * t_plane;
+                        let tap = (q.xy / max(q.w, 1e-5) * vec2<f32>(0.5, -0.5) + 0.5)
+                            * vec2<f32>(size) - 0.5 - vec2<f32>(pixel);
+                        // The first few decimetres of a steep trace can
+                        // straddle a swimmer at the interface. Fade support
+                        // into its medium as the sampled layer separates.
+                        plane_support = (1.0 - smoothstep(0.35, 0.85, max(abs(tap.x), abs(tap.y))))
+                            * smoothstep(0.0, 0.32, submerged);
+                        tap_distance = mix(hi, t_plane, interface_contact);
+                    }
+                    support = mix(support, plane_support, interface_contact);
+                }
                 // At the bank a tap can straddle the interface. Its plane
                 // still supports a reflected hit if the ray meets it in
                 // the submerged part of that same source footprint.
-                if reflected && valid < 1.0 && submerged > -0.04 && dot(dir, medium) < 0.06 {
-                    let incidence = dot(dir, normal);
+                if reflected && valid < 1.0 && submerged > -0.04 && elevation < 0.06 {
                     if incidence < -0.001 {
-                        let t_plane = hi + dot(sample_pos - p, normal) / incidence;
                         if t_plane >= 0.0 && t_plane < reach {
                             let q = a + b * t_plane;
                             let tap = (q.xy / max(q.w, 1e-5) * vec2<f32>(0.5, -0.5) + 0.5)
@@ -814,9 +843,14 @@ fn fs_water(in: WaterOut, @builtin(front_facing) front: bool) -> FragmentOut {
     if in.sampled != 0u {
         up = normalize(base_plane) * select(-1.0, 1.0, base_plane.y > 0.0);
     }
-    // The water meshes wind upward. Use the rasterizer's face sign even
-    // at the horizon where interpolated position derivatives lose precision.
-    let under = !front;
+    // The clipped ray starts at the near plane. Resolve its medium with
+    // the same displaced triangle map as the opaque and sky rays.
+    let near = water_frame.depth_foam_origin.w;
+    var under = !front;
+    if near > 0.0 {
+        let p = in.rel_pos * (near * in.clip.w);
+        under = near_water_depth(near_water, p, water_frame.depth_foam_origin.x) > 0.0;
+    }
     // A crest over a dry footprint can overtake the opaque depth. Terrain
     // directly beneath the fragment defines the shoreline for every body.
     if water_frame.ocean_offset.w > 0.0 && in.rel_pos.y > in.base_y && ground_above_water(in) {

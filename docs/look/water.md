@@ -100,12 +100,13 @@ into transmission rather than an additional fullscreen pass. The underwater
 composite also adds shallow caustic contrast to opaque surfaces.
 
 Swimming and breath use the base height of the pool or river. Near the drawn
-interface, a 64×64 top-down map covers the half metre around the eye. It uses
-the same displaced triangles and shoreline guard as the visible surface and
-stores each triangle's height and slope. The composite checks the ray's
-near-plane point against that height for opaque objects and sky. Visible
-water uses the facing side of its displaced triangle. This places air and
-water on the appropriate sides even when the interface crosses the near plane.
+interface, a 64×64 top-down map covers the half metre around the eye.
+Nearby body bounds enable the map even when the eye column misses the water.
+The map stores height and slope from the displaced draw triangles and clears
+dry terrain and uncovered points. Both the surface and the composite check
+the ray's near-plane point against that map. Away from the interface the surface
+uses its triangle's facing side. This places air and water on the
+appropriate sides when the interface crosses the near plane.
 The last 8 cm of surface shading before clipping blend into the optical
 medium on the far side, using the preserved opaque canvas.
 
@@ -119,7 +120,10 @@ march against the opaque canvas's radial depth. Four colour taps,
 weighted by their reconstructed depth planes and which side of the
 surface they occupy, filter a hit near object edges. The hit fades out
 near the edge of the canvas or the search range. The march continues past
-foreground depth crossings that fail the plane-contact check. When a
+foreground depth crossings that fail the plane-contact check. Near the
+interface a steep ray must enter the source plane inside its original
+texel footprint. Taps fade in with their distance into the ray's medium
+to avoid streaks from figures crossing the interface. When a
 foreground object hides the in-canvas reflection, two lateral rays fill
 available background coverage. At grazing incidence the undersurface
 filters short ripple slopes into the broad normal. Where a bank's sampling
@@ -164,7 +168,10 @@ shadowed lamp from under the lake, at a grazing angle and level at 8 cm
 below calm water. W5 adds a 30° upward view and a stronger shadowed lamp
 next to a figure at the waterline, seen from 8.5 cm below. The calm lake and
 the ocean swell paths each cross the line twice. They sample ticks 0, 15,
-30, 45 and 60. The above-water wave sequences sample ticks 0, 30 and 60.
+30, 45 and 60. The chopped waterline fixture samples the same phases from
+a fixed eye 8.5 cm below the base lake with 0.12 m chop, a shadowed lamp,
+and a figure. The swimmer-head fixture looks up 40° at the interface.
+The above-water wave sequences sample ticks 0, 30 and 60.
 The two shallows views also sample tick 45 as the crest reaches the legs.
 The 384×216 and 768×432 lavapipe goldens are in
 `games/demo/tests/golden/water-*.png`. The capture target uses the RTX 4080
@@ -183,7 +190,10 @@ The grazing view also measures the
 bed contrast across the swimmer's occlusion column. The steep view bounds
 the colour where reflected rays leave the canvas. A separate fixture
 checks both ray branches with an opaque marker and compares the near-plane
-split to `WaterBody::visual_height` on calm water and a wave crest.
+split to `WaterBody::visual_height` on calm water and a wave crest. The
+pool-edge test interpolates the displaced draw triangles independently and
+compares their medium with the surface mask and direct-view fog at both
+resolutions. The swimmer-head test measures narrow RGB changes above the head.
 The downstream and low-bank views bound coherent colour steps in the
 water. The radial probe follows distance bands on calm and wavy surfaces.
 Its calm lake control omits opaque terrain, including the material mip
@@ -196,6 +206,7 @@ and lake probes bound the contrast of long glossy bands.
 
 ```sh
 cargo test -p oxel-demo --test terrain continuous_water_frames_match_goldens
+cargo test -p oxel-demo --test terrain near_surface_frames_match_goldens
 cargo test -p oxel-demo --test terrain river_bank_frames_match_goldens
 cargo test -p oxel-demo --test terrain lake_reflection_meets_the_submerged_bank -- --nocapture
 make -C games/demo water-captures

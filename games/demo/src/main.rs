@@ -100,6 +100,12 @@ fn main() -> ExitCode {
             "bend-shallows-grazing" => {
                 oxel_app::run_cli::<water_frames::Fixed<26>>(options.engine, &client)
             }
+            "lake-chop-waterline" => {
+                oxel_app::run_cli::<water_frames::Fixed<27>>(options.engine, &client)
+            }
+            "lake-swimmer-head" => {
+                oxel_app::run_cli::<water_frames::Fixed<28>>(options.engine, &client)
+            }
             _ => oxel_app::run_cli::<water_frames::Fixed<3>>(options.engine, &client),
         }
     } else if let Some(height) = options.stairs {

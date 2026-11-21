@@ -413,19 +413,12 @@ struct Out {
     @location(1) prefog: vec4<f32>,
 }
 
-fn near_water_depth(dir: vec3<f32>) -> f32 {
+fn direct_water_depth(dir: vec3<f32>) -> f32 {
     let depth = comp.water.depth_foam_origin.x;
     let near = comp.water.depth_foam_origin.w;
     if near <= 0.0 { return depth; }
     let p = dir * (near / max(dot(dir, -comp.anchor[2].xyz), 0.001));
-    // Match vs_water_near: an xz square 0.5 m across, centred on the eye.
-    let size = vec2<f32>(textureDimensions(near_water));
-    let q = (p.xz * 2.0 + 0.5) * size;
-    let cell = floor(q);
-    if any(q < vec2<f32>(0.0)) || any(q >= size) { return depth; }
-    let surface = textureLoad(near_water, vec2<i32>(cell), 0);
-    if surface.w == 0.0 { return depth; }
-    return surface.x + dot(surface.yz, q - cell - 0.5) - p.y;
+    return near_water_depth(near_water, p, depth);
 }
 
 fn texel_center(dir: vec3<f32>, dist: f32, nd: vec4<f32>) -> vec3<f32> {
@@ -479,7 +472,8 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     let mask = textureLoad(mask_tex, pix, 0).r;
     let viewmodel = (mask & MASK_VIEWMODEL) != 0u;
     let surface = (mask & MASK_WATER_SURFACE) != 0u;
-    let submerged = select(near_water_depth(dir) > 0.0, (mask & MASK_WATER_UNDERSIDE) != 0u, surface);
+    var submerged = (mask & MASK_WATER_UNDERSIDE) != 0u;
+    if !surface { submerged = direct_water_depth(dir) > 0.0; }
     // The shaded texel's centre: this pixel's point moved across the surface.
     // It assumes the canvas projection; viewmodel pixels are drawn through a
     // narrower one, so theirs is off by a little, which only nudges their fog

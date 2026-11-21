@@ -69,6 +69,7 @@ WATER_OUT = ../../target/water
 WATER_FRAMES = bend-bank bend-above lake-shore ocean-horizon lake-under lake-bed lake-grazing lake-waterline bend-downstream bend-bank-figure bend-channel bend-raised-bank ocean-beach lake-grazing-above bend-downstream-calm bend-shallows lake-grazing-calm bend-channel-calm lake-bank-figure lake-chop
 WATER_FRAMES += lake-under-oblique lake-under-lamp lake-crossing ocean-crossing
 WATER_FRAMES += bend-low-bank bend-low-bank-calm bend-shallows-grazing
+WATER_FRAMES += lake-chop-waterline lake-swimmer-head
 WATER_RES = 384x216 768x432
 WATER_RUNNER ?=
 
@@ -78,7 +79,7 @@ water-captures water-profile:
 		for frame in $(WATER_FRAMES); do \
 			shots=0; \
 			case "$$frame" in bend-bank|lake-shore|ocean-horizon|bend-downstream|bend-bank-figure|bend-channel|bend-raised-bank|ocean-beach|lake-grazing-above|lake-grazing-calm|bend-channel-calm|lake-bank-figure|lake-chop|bend-low-bank|bend-low-bank-calm) shots=0,30,60;; esac; \
-			case "$$frame" in lake-crossing|ocean-crossing) shots=0,15,30,45,60;; esac; \
+			case "$$frame" in lake-crossing|ocean-crossing|lake-chop-waterline) shots=0,15,30,45,60;; esac; \
 			case "$$frame" in bend-shallows|bend-shallows-grazing) shots=0,30,45,60;; esac; \
 			XDG_CACHE_HOME="$(abspath $(WATER_OUT)/cache)" $(WATER_RUNNER) ../../target/release/oxel-demo headless --water-frame "$$frame" --adapter auto --res "$$res" \
 				--display 2560x1440 --script tests/scripts/water-frames.input.ron --shots "$$shots" \
