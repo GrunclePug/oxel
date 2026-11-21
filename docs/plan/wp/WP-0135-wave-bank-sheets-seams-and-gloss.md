@@ -35,6 +35,9 @@ Fix three defects that a game sees on the RTX 4080 with 0.139.0 (WP-0130, waves)
   - **The scope line:** reflections of the sky and objects are W3, but W2's normals and shading must not produce stretched mirror bands.
   - **Likely direction:** filter normals and specular by distance and footprint, so the far surface reads as rough water and not a mirror. One way is to widen the specular lobe by the normal variance lost to filtering.
   - **What to record:** anything that genuinely waits for W3, in the Handoff.
+- **(4) From WP-0131's review (the river colour edge).** WP-0131 fixed one cause on 0.139.0: the wave slopes and texel offsets used a UV Jacobian that jumped at triangle boundaries inside the bend. They now use the course tangent.
+  - **R1-F1:** the cause of the edge a game saw on 0.137.0 and 0.138.0, before waves, is unverified. Render the bend with the waves at zero amplitude, and confirm no colour edge remains. If one does, fix its cause here.
+  - **R1-F2:** the river colour-step test scans only diagonal lines, and its margin is thin (14.36 and 14.49 against 15.5). Extend it to lines near-vertical on screen, along the view direction where a game saw the edge. Get a clear margin by fixing the remaining step, not by loosening the bound.
 - **Fixtures.** The demo's frames missed all three. Add, at 1x and 2x:
   - a river bend seen from the bank at about 30 degrees down, with a figure standing at the water's edge;
   - the river from mid-channel distance, where the seam shows;
@@ -63,7 +66,7 @@ Fix three defects that a game sees on the RTX 4080 with 0.139.0 (WP-0130, waves)
 
 ## Acceptance criteria
 1. No water surface or foam shows over dry bank at any tested wave phase, at 1x or 2x (test), and the cause is named.
-2. No arc or line seams across the river at distance bands or section and tile boundaries (test), and the cause is named.
+2. No arc or line seams across the river at distance bands or section and tile boundaries (test), and the cause is named. The river colour step is measured along diagonal and view-direction lines, with waves and at zero amplitude, with a clear margin under its bound.
 3. The far sea and lake read as rough water without stretched mirror bands at 1x and 2x, with banding bounded by a test. Anything left for W3 is named.
 4. Changed goldens and dumps are named and explained, and the W1 and W2 tests, stability and crawl tests pass.
 5. `make lint`, `make test` and `make build` pass.

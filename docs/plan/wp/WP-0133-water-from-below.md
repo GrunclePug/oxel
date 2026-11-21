@@ -27,6 +27,12 @@ Seen from under the water, the surface looks right. Looking up through Snell's w
 - **Folded in from WP-0129's review:**
   - **R1-F4:** reflections that land inside the canvas (gentler upward views, and the lakebed frame's upper half) still use an approximation.
   - **R1-F3:** the fallback colour for rays that leave the canvas (`body * e_sky`) is far darker than the far-water colour the composite fogs towards.
+- **Folded in from WP-0131's review** (read its Handoff):
+  - **The dimmed reflection:** the remaining reflection is dimmed to 35% across the whole frame by the camera's depth alone. That hides reflections placed at the wrong distance rather than fixing them. Replace it with a per-pixel reflection ray.
+  - **R1-F3:** the speckle test skips the middle of the frame (the lamp and figure) and checks only blue. The fixture never reproduced the dense speckle a game sees. Reproduce it, with a shadowed point light under the water and a swimmer near the surface, and test every channel over the whole frame.
+  - **R1-F4:** the shader's guard against non-finite light values isn't guaranteed on every driver. Avoid producing them: clamp the inputs before the operations that can overflow or divide by zero, rather than testing the results.
+  - **R1-F5:** fog on the underside is now placed per screen pixel, not per texel. Restore texel anchoring.
+  - **Cost:** the grazing-lake frame from below already costs 6.16 ms GPU at p95 at 2x, out of SPEC 2's provisional 8.0 ms. Keep every frame from below within budget, and say where the time goes.
 - **W3 groundwork.** This WP builds only the part of W3 it needs: the Fresnel term for the water-air interface, and a reflection and refraction sampling scheme with a fallback. Use screen-space sampling, with fallbacks to the sky and to the water's scattering colour.
   - Build them as shared pieces that W3 later extends to the view from above.
   - Don't do W3's above-water look here: sky and object reflections seen from above, depth colour, scattering through crests, and sun glitter.
@@ -73,7 +79,7 @@ Seen from under the water, the surface looks right. Looking up through Snell's w
 ## Acceptance criteria
 1. Looking up from below shows Snell's window with refracted sky and scene inside, and total internal reflection of the underwater scene outside. Both are smooth, ripple with the waves, and have no speckle, hard edges or second surface, at 1x and 2x.
 2. Straddling and crossing the waterline gives one clean split along the drawn surface, with no doubled surface and no flicker across the sequence. A test checks the split against `visual_height`.
-3. R1-F3 and R1-F4 from WP-0129 are resolved.
+3. R1-F3 and R1-F4 from WP-0129 and R1-F3, R1-F4 and R1-F5 from WP-0131 are resolved, and the frame-wide reflection dimming is replaced.
 4. Stability bounds for the frames from below are stated and tested, and the existing stability, crawl, W1 and W2 tests pass.
 5. RTX 4080 costs at 1x and 2x are recorded within SPEC 2's provisional budget.
 6. Changed goldens, dumps and spec text are named and explained.
