@@ -4,7 +4,10 @@ use bytemuck::{Pod, Zeroable};
 use oxel_core::glam::{DVec2, DVec3};
 use oxel_core::water::{Area, Water, WaterBody, WaterLook, WaterWaves};
 
-use crate::{Gpu, terrain::WaterVertex};
+use crate::{
+    Gpu,
+    terrain::{TERRAIN_ATTRIBUTES, TerrainVertex, WaterVertex},
+};
 
 mod mesh;
 pub(crate) use mesh::{mesh_center, ocean_grid};
@@ -21,6 +24,7 @@ pub(crate) struct WaterFrame {
     wave_origin: [f32; 2],
     wave_tick: u32,
     wave_subtick: f32,
+    // xz: fixed grid centre relative to the eye. w: shore heights available.
     ocean_offset: [f32; 4],
 }
 
@@ -66,10 +70,28 @@ pub(crate) struct WaterPass {
     pub group: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     copies: [wgpu::Texture; 4],
+    shore: ShoreMap,
+}
+
+/// Covers the longest wave fade (112 m), its mesh triangles and the eye's
+/// offset from the ocean grid centre. Two texels per metre resolve both
+/// halves of every terrain quad.
+pub(crate) const SHORE_RADIUS: f64 = 128.0;
+const SHORE_SIZE: u32 = 512;
+
+struct ShoreMap {
+    view: wgpu::TextureView,
+    pipeline: wgpu::RenderPipeline,
+    group: wgpu::BindGroup,
 }
 
 impl WaterPass {
-    pub fn new(device: &wgpu::Device, size: (u32, u32)) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        size: (u32, u32),
+        world_layout: &wgpu::BindGroupLayout,
+        terrain_source: &str,
+    ) -> Self {
         let copies = [
             wgpu::TextureFormat::Rgba16Float,
             wgpu::TextureFormat::Rgba16Float,
@@ -98,7 +120,7 @@ impl WaterPass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut entries = vec![wgpu::BindGroupLayoutEntry {
+        let frame_entry = wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Buffer {
@@ -107,8 +129,10 @@ impl WaterPass {
                 min_binding_size: None,
             },
             count: None,
-        }];
-        for binding in 1..=4 {
+        };
+        let shore = ShoreMap::new(device, world_layout, terrain_source, &uniform, frame_entry);
+        let mut entries = vec![frame_entry];
+        for binding in 1..=5 {
             entries.push(wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -151,6 +175,10 @@ impl WaterPass {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(&views[3]),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&shore.view),
+                },
             ],
         });
         Self {
@@ -158,7 +186,35 @@ impl WaterPass {
             group,
             uniform,
             copies,
+            shore,
         }
+    }
+
+    pub fn shore_pass<'a>(
+        &self,
+        encoder: &'a mut wgpu::CommandEncoder,
+        world: &wgpu::BindGroup,
+    ) -> wgpu::RenderPass<'a> {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("water shore heights"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.shore.view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: -1e20,
+                        ..wgpu::Color::BLACK
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.shore.pipeline);
+        pass.set_bind_group(0, world, &[]);
+        pass.set_bind_group(1, &self.shore.group, &[]);
+        pass
     }
 
     pub fn copy(
@@ -181,11 +237,98 @@ impl WaterPass {
         tick: f64,
         depth: f32,
         look: oxel_core::water::WaterLook,
+        shore: bool,
     ) -> WaterFrame {
-        let data = frame(eye, tick, depth, look);
+        let mut data = frame(eye, tick, depth, look);
+        data.ocean_offset[3] = if shore { 1.0 } else { 0.0 };
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
         data
+    }
+}
+
+impl ShoreMap {
+    fn new(
+        device: &wgpu::Device,
+        world_layout: &wgpu::BindGroupLayout,
+        terrain_source: &str,
+        uniform: &wgpu::Buffer,
+        frame_entry: wgpu::BindGroupLayoutEntry,
+    ) -> Self {
+        let format = wgpu::TextureFormat::R32Float;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("water shore heights"),
+            size: wgpu::Extent3d {
+                width: SHORE_SIZE,
+                height: SHORE_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("water shore heights"),
+            entries: &[frame_entry],
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water shore heights"),
+            layout: &layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("water shore heights"),
+            bind_group_layouts: &[Some(world_layout), Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("water shore heights"),
+            source: wgpu::ShaderSource::Wgsl(
+                terrain_source
+                    .replace("@early_depth_test(force)", "")
+                    .into(),
+            ),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("water shore heights"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_shore"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<TerrainVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &TERRAIN_ATTRIBUTES[..2],
+                })],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_shore"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self {
+            view: texture.create_view(&Default::default()),
+            pipeline,
+            group,
+        }
     }
 }
 

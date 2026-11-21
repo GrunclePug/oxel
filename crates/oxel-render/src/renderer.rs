@@ -1206,7 +1206,7 @@ impl Renderer {
                 attributes: &crate::terrain::TERRAIN_ATTRIBUTES,
             },
         );
-        let water = crate::water::WaterPass::new(device, canvas);
+        let water = crate::water::WaterPass::new(device, canvas, &world_layout, &terrain_source);
         let water_pipeline = water_world_pipeline(
             device,
             &world_layout,
@@ -2526,9 +2526,37 @@ impl Renderer {
             }
         }
         let underwater = underwater as f32;
-        let water_frame = self
-            .water
-            .write(gpu, eye, frame.sample_tick, underwater, eye_look);
+        let has_waves = |look: &oxel_core::water::WaterLook| {
+            look.waves.is_some_and(|waves| waves.amplitude > 0.0)
+        };
+        let shore = !disabled
+            && omit != Some(ProfileOmit::Water)
+            && underwater <= 0.0
+            && self.terrain.as_ref().is_some_and(|t| {
+                t.apron.is_some() && has_waves(&t.terrain.field.sea_look())
+                    || terrain_water.is_some_and(|s| s.looks.iter().any(has_waves))
+                    || exact.is_some_and(|s| s.looks.iter().any(has_waves))
+            });
+        let water_frame =
+            self.water
+                .write(gpu, eye, frame.sample_tick, underwater, eye_look, shore);
+        if shore && let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
+            let center = crate::water::mesh_center(eye).to_array();
+            let mut pass = self.water.shore_pass(&mut encoder, &self.world_group);
+            pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+            for (key, mask) in &tf.view {
+                if key.distance(center) > crate::water::SHORE_RADIUS * std::f64::consts::SQRT_2
+                    || matches!(omit, Some(ProfileOmit::TerrainLevels(lo, hi)) if (lo..=hi).contains(&key.level))
+                {
+                    continue;
+                }
+                let n = terrain_instances[key];
+                pass.set_vertex_buffer(0, t.patches[key].vertices.slice(..));
+                for range in crate::terrain::quadrant_ranges(*mask) {
+                    pass.draw_indexed(range, 0, n..n + 1);
+                }
+            }
+        }
         let mut body_mesh = Vec::new();
         crate::water::append_mesh(
             &mut body_mesh,

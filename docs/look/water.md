@@ -67,10 +67,13 @@ River shading uses the interpolated course tangent to rotate its snapped
 texel offsets and wave slopes into world space. Width changes and tight
 bends can shear adjacent triangles by different amounts, so using their UV
 derivatives to rotate slopes can leave straight colour steps in the water.
-The above-water pass blends between successive texel spacings across
-distance bands. As the footprint grows, broad slopes and view directions
-use continuous surface coordinates. The sun lobe includes the slope
-variance lost to footprint and distance filtering.
+The above-water pass blends between successive texel spacings on calm and
+wavy water. On rivers and wavy water, broad slopes and view directions
+transition toward continuous surface coordinates as the footprint grows.
+Calm pools retain snapped positions for lighting stability during turns.
+The sun lobe includes the slope variance lost to footprint and distance
+filtering. Reflections on a lake retain resolved chop even where smaller
+capillary waves blur the sky.
 
 `WaterWaves::displacement` evaluates the height field in metres at a
 fractional 60 Hz tick. `WaterBody::visual_height` resolves an authored body's
@@ -80,11 +83,13 @@ Rasterized heights interpolate that function over mesh triangles. On the
 ocean they also include the filter and transition to coarser samples. The wave clock
 uses wrapping per-tick phase steps and a fractional remainder.
 
-River crests can reach above the nearly level outer bank where the
-base ribbon lies below ground. The opaque hit is checked against that base
-triangle before shading such a crest so the dry bank keeps its colour and
-depth. The displaced surface still determines foam depth inside the river.
-Foam covers contact depths
+River, lake and sea crests can rise above ground on a nearly level dry
+bank. The water pass samples a top-down height map of the drawn terrain
+patches, with the same morph as the opaque pass. It rejects crests where
+the terrain directly under the fragment is above the base water level.
+Terrain depth still occludes water along the view ray. Crests over wet
+ground remain visible against figures and banks farther along that ray.
+The displaced surface determines foam depth. Foam covers contact depths
 below 0.3 m and is shaded as a white diffuse layer (albedo 0.75) under sky
 irradiance and the shadowed direct sun. Its texel-snapped texture stays at
 55–100% of the contact band strength at close range, with smoothly blended
@@ -126,11 +131,14 @@ cargo test -p oxel-render --test water -- --nocapture
 
 The demo fixes cameras at a wide river bend, a lake shore, a beach and the
 ocean horizon. A bank camera looks down 30° at a figure at the water's edge,
-while mid-channel and downstream cameras frame the bend. The downstream
-view is also captured with zero wave amplitude. A raised-bank view looks
+while mid-channel and downstream cameras frame the bend. Calm controls
+cover both reaches and the grazing lake surface. The shallow bend looks
+across a figure's legs to the far bank. A raised-bank view looks
 across the bend from behind the figure at midday and bounds the contrast
 of spoke-like streaks. The lake has a grazing
-surface view, a view from below and a view across the lakebed. Two midday views frame a figure and
+surface view, a view from below and a view across the lakebed. The close
+lake bank frames a figure's feet from 30° above the surface. A camera
+10 m back looks down 20° across the chop. Two midday views frame a figure and
 shadowed lamp from under the lake, at a grazing angle and level at 8 cm
 below calm water. The above-water wave sequences sample ticks 0, 30 and 60.
 The 384×216 and 768×432 lavapipe goldens are in
@@ -145,9 +153,11 @@ The underwater frames bound pixel noise, the colour where reflected rays
 leave the canvas, and the step across the former hard edge. On the calm
 lake the depth buffer must show water overhead from 8 cm under and below
 the camera from 5 cm over. The downstream view bounds colour steps along
-diagonal and view-direction lines. The bank probe compares water coverage
-against terrain depth at all three ticks, and the open sea and lake probes
-bound the contrast of long glossy bands.
+diagonal and view-direction lines. The radial probe follows distance bands
+on calm and wavy river and lake surfaces. The bank probe checks the terrain
+under every sampled water pixel at all three ticks. The shallow bend probe
+counts crest pixels in front of the legs and the far bank. The open sea
+and lake probes bound the contrast of long glossy bands.
 
 ```sh
 cargo test -p oxel-demo --test terrain continuous_water_frames_match_goldens

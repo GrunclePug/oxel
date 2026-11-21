@@ -2214,3 +2214,27 @@ The largest measured water-pass increase was 0.174 ms at the 1x river
 bank. The final runs stayed within the 4.0 ms CPU and 8.0 ms GPU p95
 provisional frame budgets. The matched runs overlapped lavapipe golden
 generation.
+
+## Shore heights and calm water (WP-0136)
+
+On 2026-11-20, paired release runs on the RTX 4080 with NVIDIA 620.73.04
+used 180 ticks for the fixed views and the 1,200-tick script for the island
+tour. They presented offscreen at 2560×1440 and overlapped lavapipe
+golden generation. The figures are p95 milliseconds. CPU time excludes the
+profiler's timestamp wait. The water pass includes the terrain height map.
+
+| View | Canvas | CPU frame before → after | GPU frame before → after | GPU water before → after |
+|---|---|---:|---:|---:|
+| Bend channel | 384×216 | 0.654 → 0.579 | 0.959 → 1.333 | 0.184 → 0.287 |
+| Bend channel | 768×432 | 0.675 → 0.688 | 2.052 → 1.837 | 0.339 → 0.328 |
+| Lake shore | 384×216 | 0.584 → 0.674 | 1.241 → 1.063 | 0.223 → 0.193 |
+| Lake shore | 768×432 | 0.765 → 0.853 | 2.842 → 2.816 | 0.359 → 0.334 |
+| Ocean beach | 384×216 | 0.632 → 0.864 | 0.826 → 1.141 | 0.110 → 0.164 |
+| Ocean beach | 768×432 | 0.800 → 0.815 | 2.454 → 2.477 | 0.193 → 0.213 |
+| Island tour | 384×216 | 2.509 → 2.459 | 0.871 → 0.732 | 0.111 → 0.100 |
+| Island tour | 768×432 | 1.999 → 1.839 | 1.901 → 0.644 | 0.138 → 0.097 |
+
+The largest paired water-pass increase was 0.103 ms on the 1x bend.
+All eight final runs met the provisional frame budgets. The largest
+final GPU frame after the first second was 2.822 ms. Paired raw reports
+are under `target/wp136-matched/{before,after}/`.

@@ -452,6 +452,7 @@ struct WaterOut {
     @location(8) @interpolate(flat) wave_kind_flow: vec2<u32>,
     @location(9) @interpolate(flat) wave_amplitude: f32,
     @location(10) base_y: f32,
+    @location(11) @interpolate(flat) sampled: u32,
 }
 
 struct WaterFrame {
@@ -462,6 +463,7 @@ struct WaterFrame {
     wave_origin: vec2<f32>,
     wave_tick: u32,
     wave_subtick: f32,
+    // xz: fixed grid centre relative to the eye. w: shore heights available.
     ocean_offset: vec4<f32>,
 }
 @group(1) @binding(0) var<uniform> water_frame: WaterFrame;
@@ -469,6 +471,49 @@ struct WaterFrame {
 @group(1) @binding(2) var opaque_ambient: texture_2d<f32>;
 @group(1) @binding(3) var opaque_dist: texture_2d<f32>;
 @group(1) @binding(4) var opaque_normal: texture_2d<f32>;
+@group(1) @binding(5) var shore_height: texture_2d<f32>;
+
+// The same displaced terrain patches, seen from above on the metre grid.
+// Match the 128 m half-width and 512 texels in water.rs.
+const SHORE_RADIUS: f32 = 128.0;
+
+struct ShoreOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) height: f32,
+}
+
+@vertex
+fn vs_shore(@location(0) pos: vec3<f32>, @location(1) morph_h: f32,
+    @builtin(instance_index) index: u32) -> ShoreOut {
+    let inst = instances[index];
+    let t = inst.rel_from_model[3].xyz;
+    let xz = pos.xz + t.xz;
+    let k = terrain_morph(xz, inst.params);
+    let p = (xz - water_frame.ocean_offset.xz) / SHORE_RADIUS;
+    return ShoreOut(vec4<f32>(p.x, -p.y, 0.0, 1.0), mix(pos.y, morph_h, k) + t.y);
+}
+
+@fragment
+fn fs_shore(in: ShoreOut) -> @location(0) f32 {
+    return in.height;
+}
+
+fn ground_above_water(in: WaterOut) -> bool {
+    let xz = in.rel_pos.xz - water_frame.ocean_offset.xz + SHORE_RADIUS;
+    if any(xz < vec2<f32>(0.0)) || any(xz >= vec2<f32>(SHORE_RADIUS * 2.0)) {
+        return false;
+    }
+    let cell = vec2<i32>(floor(xz)) * 2;
+    let f = fract(xz);
+    // The diagonal sample pair is shared by both triangles of the cell;
+    // take the third sample on the same side as the water fragment.
+    let a = textureLoad(shore_height, cell, 0).r;
+    if a < -1e19 { return false; }
+    let d = textureLoad(shore_height, cell + vec2<i32>(1, 1), 0).r;
+    let b = textureLoad(shore_height, cell + select(vec2<i32>(0, 1), vec2<i32>(1, 0), f.x > f.y), 0).r;
+    let y = a + 2.0 * (min(f.x, f.y) - 0.25) * (d - a) + 2.0 * abs(f.x - f.y) * (b - a);
+    return y > in.base_y;
+}
 
 fn water_pattern(p: vec2<f32>) -> f32 {
     // Four metre period divides every terrain patch origin, including
@@ -546,6 +591,7 @@ fn vs_water(v: WaterVertexIn, @builtin(instance_index) index: u32) -> WaterOut {
         out.rel_pos = v.pos + vec3<f32>(water_frame.ocean_offset.x, t.y, water_frame.ocean_offset.z);
     }
     out.river = u32(v.depth == -2.0 || v.depth == -3.0);
+    out.sampled = u32(v.depth >= 0.0);
     out.base_y = out.rel_pos.y;
     out.uv = select(out.rel_pos.xz + water_frame.eye_time.xz, v.course_uv, out.river != 0u);
     let uv = select(out.rel_pos.xz + water_frame.wave_origin, v.course_uv, out.river != 0u);
@@ -612,27 +658,28 @@ fn underwater_reflection(dir: vec3<f32>, surface_distance: f32, body: vec3<f32>)
 fn fs_water(in: WaterOut) -> FragmentOut {
     let base = vec3<f32>(in.rel_pos.x, in.base_y, in.rel_pos.z);
     let base_plane = cross(dpdxFine(base), dpdyFine(base));
-    var up = normalize(base_plane) * select(-1.0, 1.0, base_plane.y > 0.0);
+    var up = vec3<f32>(0.0, 1.0, 0.0);
     if in.river != 0u { up = normalize(in.course_normal); }
+    // A custom field's sampled-water fallback can have sloped triangles.
+    if in.sampled != 0u {
+        up = normalize(base_plane) * select(-1.0, 1.0, base_plane.y > 0.0);
+    }
+    let eye_depth = water_frame.depth_foam_origin.x;
+    let under = eye_depth > 0.0;
+    // A crest over a dry footprint can overtake the opaque depth. Terrain
+    // directly beneath the fragment defines the shoreline for every body.
+    if water_frame.ocean_offset.w > 0.0 && in.rel_pos.y > in.base_y && ground_above_water(in) {
+        discard;
+    }
     let size = vec2<i32>(textureDimensions(opaque_dist));
     let pix = clamp(vec2<i32>(in.clip.xy), vec2<i32>(0), size - 1);
     let sampled_distance = textureLoad(opaque_dist, pix, 0).r;
     let ray = normalize(in.rel_pos);
     let sampled_bottom = ray * sampled_distance;
-    let eye_depth = water_frame.depth_foam_origin.x;
-    let under = eye_depth > 0.0;
-    // A crest can overtake the depth of a shallow dry bank. Keep the dry
-    // footprint of the river where the opaque hit is above its base ribbon.
-    if !under && in.river != 0u && in.rel_pos.y > in.base_y && sampled_distance > 0.0 {
-        let above = dot(base_plane, sampled_bottom - base) * sign(base_plane.y);
-        if above >= 0.0 && dot(base_plane, ray) * sign(base_plane.y) < 0.0 {
-            discard;
-        }
-    }
     let footprint = view_footprint(in.rel_pos, up, vec3<f32>(1.0,0.0,0.0), vec3<f32>(0.0,0.0,1.0), frame.sun_params.y);
     let level = clamp(log2(max(footprint * 16.0, 1.0)) + MIP_BIAS, 0.0, 9.0);
     let waves = in.wave_amplitude > 0.0;
-    let mip = water_mip(level, under || !waves);
+    let mip = water_mip(level, under);
     let rho = mip.x;
     let blend = mip.y;
     let uv = water_texel(in.uv, rho, blend);
@@ -647,8 +694,10 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     // patch of swell. Fine ripples have already faded at this footprint.
     // Keep the broad wave and view direction continuous across those cells.
     let detail = 1.0 - smoothstep(0.1, 0.5, footprint);
-    var snap_weight = select(1.0 - smoothstep(0.25, 0.8, footprint), detail, in.wave_kind_flow.x == 1u || under);
-    if !waves && !under { snap_weight = 1.0; }
+    let wave_snap_weight = select(1.0 - smoothstep(0.25, 0.8, footprint), detail, in.wave_kind_flow.x == 1u || under);
+    // Calm pools retain the snapped position for stable lighting on a
+    // turn. Rivers use the course-frame offsets, which fade at distance.
+    let snap_weight = select(1.0, wave_snap_weight, waves || under || in.river != 0u);
     let p = in.rel_pos + snap_offset * snap_weight;
     let time = water_frame.eye_time.w;
     let advected = uv - vec2<f32>(in.course_flow.z * time, 0.0);
@@ -657,6 +706,7 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     // The high-frequency ripples still scatter light once they are too
     // small to resolve. Their two slopes each have an amplitude of 0.025.
     var variance = 0.0;
+    var lake_chop = 0.0;
     if waves {
         variance = 0.000625 * (1.0 - detail * detail);
         let course_uv = mix(in.uv, uv, select(snap_weight, 1.0, under));
@@ -674,6 +724,7 @@ fn fs_water(in: WaterOut) -> FragmentOut {
         // unresolved, particularly along the grazing pixel footprint.
         let capillary = 0.0014 * smoothstep(0.035, 0.2, wave_footprint);
         variance += wave.slope_variance + capillary;
+        lake_chop = 0.35 * (1.0 - smoothstep(0.65, 1.5, wave_footprint));
     }
     let n = normalize(up + detail * vec3<f32>(0.025 * ripple, 0.0, 0.025 * water_pattern(advected.yx)));
     if under {
@@ -705,7 +756,11 @@ fn fs_water(in: WaterOut) -> FragmentOut {
     // At grazing angles unresolved slopes span the sky's steep horizon
     // gradient. Average over that angular spread around the broad normal.
     let sky_blur = smoothstep(0.00003, 0.001, variance);
-    let reflected_normal = normalize(mix(n, base_up, sky_blur));
+    // Lake chop still resolves when the much shorter capillary waves
+    // already need the blurred sky. Preserve some resolved slope in the
+    // lobe centre while limiting coherent glints across the horizon.
+    let reflection_base = mix(base_up, up, select(0.0, lake_chop, in.wave_kind_flow.x == 2u));
+    let reflected_normal = normalize(mix(n, reflection_base, sky_blur));
     let nv = clamp(dot(reflected_normal, v), 1e-3, 1.0);
     let f = WATER_F0 + (1.0 - WATER_F0) * pow(1.0 - nv, 5.0);
     let surface_distance = length(p);
