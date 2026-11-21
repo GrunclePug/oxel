@@ -1,6 +1,6 @@
 ---
 id: WP-0137
-title: Find the straight seam along the view at a river bank, and tighten the W2 shore tests
+title: Find the straight seam along the view at a river bank, and tighten the W2 and W5 probes
 milestone: M5
 lane: water
 status: todo
@@ -36,6 +36,10 @@ Find and remove the faint straight seam a game sees in river water along the vie
   - **R1-F1:** at 2x the calm-lake band probe can't tell the old shader from the new (2.87 old against a 3.1 bound). Separate the bed's own contribution, including the terrain material switch, then set a bound the old shader fails.
   - **R1-F2:** the dry-bank probe accepts shots with very little shoreline in frame (10 shoreline pixels at 1x on `ocean-beach` at tick 60). Set a minimum shoreline count per shot from the measured counts.
   - **R1-F3:** crests show against the figure's legs only at tick 60, and the far-bank crest count barely moved. Add a wave phase where crests reach the legs, and a more grazing far-bank view, so the test separates the old guard from the new.
+- **Probe gaps from WP-0133's reviews (W5):**
+  - **The lamp fixture's speckle caps** (100 at 1x, 245 at 2x) sit just above the measured counts. Nearly all the counted outliers are the reflected figure's striped shirt, which is real texture. Exclude the figure's reflected footprint, then set a cap that would catch speckle coming back, not one that only pins the golden.
+  - **R3-F1:** nothing shows the waterline seam probe failing on a known-bad frame, and the 2x lamp frame sits at 52 against a limit of 64. Add a unit test on a synthetic image with a drifting one-row dip, and check the margin.
+  - **R3-F2:** the reflected leg's distance (`terrain.wgsl`, the bank-plane blend) leans towards the bank plane even when direct contact is the stronger hit. Fix it if it's simple, or name the at-most-one-texel error in `docs/look/water.md`.
 - **Policy.**
   - Lavapipe is for correctness: goldens, dumps and replays.
   - The look and the cost are judged on the RTX 4080 (SPEC 2, provisional budget).
@@ -47,12 +51,12 @@ Find and remove the faint straight seam a game sees in river water along the vie
 
 ## Steps
 - [ ] Reproduce the seam, isolate it by knockouts, and fix it.
-- [ ] Tighten the three probes.
+- [ ] Tighten the three W2 probes and the W5 lamp and waterline probes.
 - [ ] Look at every frame yourself. Run format, lint and workspace tests.
 
 ## Acceptance criteria
 1. The river-bank view shows no straight seam along the view direction at 1x or 2x, with waves on and calm (test). The cause is named, or the Handoff reports why it couldn't be reproduced.
-2. The calm-lake band, dry-bank and crest probes each fail on the pre-WP-0136 shader and pass now.
+2. The calm-lake band, dry-bank and crest probes each fail on the pre-WP-0136 shader and pass now. The W5 lamp speckle cap excludes the reflected figure and has real margin, and the waterline seam probe fails on a synthetic drifting dip.
 3. Changed goldens and dumps are named and explained, and the W1, W2 and W5 tests pass.
 4. `make lint`, `make test` and `make build` pass.
 
