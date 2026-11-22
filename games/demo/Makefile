@@ -45,7 +45,7 @@ foliage:
 creature-goldens:
 	OXEL_BLESS=1 cargo test -p oxel-demo --test headless creature_encounter_golden_fresh_processes_and_save -- --nocapture
 
-.PHONY: water-goldens water-captures water-profile
+.PHONY: water-goldens water-captures water-profile water-seam-captures
 .PHONY: stairs-goldens
 stairs-goldens:
 	OXEL_BLESS=1 cargo test --release -p oxel-demo --test stairs stair_script_goldens_and_saved_preparations -- --nocapture
@@ -62,7 +62,7 @@ stairs-captures:
 
 water-goldens:
 	OXEL_BLESS=1 cargo test -p oxel-render --test water water_goldens_and_observable_effects -- --nocapture
-	OXEL_BLESS=1 cargo test -p oxel-demo --test terrain match_goldens -- --nocapture
+	OXEL_BLESS=1 cargo test -p oxel-demo --test terrain -- --nocapture match_goldens river_seam_has_one_surface_at_the_inside_bend
 	OXEL_BLESS=1 cargo test -p oxel-demo --test island -- --nocapture
 
 WATER_OUT = ../../target/water
@@ -72,6 +72,31 @@ WATER_FRAMES += bend-low-bank bend-low-bank-calm bend-shallows-grazing
 WATER_FRAMES += lake-chop-waterline lake-swimmer-head
 WATER_RES = 384x216 768x432
 WATER_RUNNER ?=
+WATER_SEAM_ADAPTERS ?= software RTX
+WATER_SEAM_MODES = off no-bed-colour no-transmission no-depth-absorption no-reflected-sky no-foam no-lattice-snap no-course-frame no-refraction-offset no-shadows no-caustics no-shore-height no-reflection-trace domain
+
+water-seam-captures:
+	$(MAKE) -C ../.. build
+	@set -e; for adapter in $(WATER_SEAM_ADAPTERS); do \
+		for res in $(WATER_RES); do \
+			for mode in $(WATER_SEAM_MODES); do \
+				shots=0; ticks=0; \
+				case "$$mode" in off|domain) shots=0,30,60; ticks=60;; esac; \
+				$(WATER_RUNNER) ../../target/release/oxel-demo headless --water-frame river-seam \
+					--adapter "$$adapter" --res "$$res" --display 2560x1440 --water-debug "$$mode" \
+					--script tests/scripts/water-frames.input.ron --ticks "$$ticks" --shots "$$shots" --dumps "$$shots" \
+					--out "$(WATER_OUT)/river-seam/$$adapter/$$res/$$mode"; \
+			done; \
+			for yaw in left right; do \
+				for mode in off domain; do \
+					$(WATER_RUNNER) ../../target/release/oxel-demo headless --water-frame "river-seam-yaw-$$yaw" \
+						--adapter "$$adapter" --res "$$res" --display 2560x1440 --water-debug "$$mode" \
+						--script tests/scripts/water-frames.input.ron --ticks 0 --shots 0 --dumps 0 \
+						--out "$(WATER_OUT)/river-seam/$$adapter/$$res/yaw-$$yaw/$$mode"; \
+				done; \
+			done; \
+		done; \
+	done
 
 water-captures water-profile:
 	$(MAKE) -C ../.. build

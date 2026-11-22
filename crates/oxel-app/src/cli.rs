@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use clap::{Args, Parser, Subcommand};
-use oxel_render::AdapterChoice;
+use oxel_render::{AdapterChoice, WaterDebug};
 
 /// An Oxel game.
 #[derive(Parser, Debug)]
@@ -48,6 +48,9 @@ pub struct PlayArgs {
     /// Adapter: `auto`, `software` (lavapipe), or part of an adapter's name.
     #[arg(long, default_value = "auto")]
     pub adapter: AdapterChoice,
+    /// Water diagnostic (see docs/look/water.md for the modes).
+    #[arg(long, default_value = "off")]
+    pub water_debug: WaterDebug,
     /// Write per-stage timings here on exit.
     #[arg(long)]
     pub profile: Option<PathBuf>,
@@ -67,6 +70,9 @@ pub struct ReplayArgs {
     /// Adapter: `auto`, `software` (lavapipe), or part of an adapter's name.
     #[arg(long, default_value = "auto")]
     pub adapter: AdapterChoice,
+    /// Water diagnostic (see docs/look/water.md for the modes).
+    #[arg(long, default_value = "off")]
+    pub water_debug: WaterDebug,
     /// Write per-stage timings here on exit.
     #[arg(long)]
     pub profile: Option<PathBuf>,
@@ -102,6 +108,9 @@ pub struct HeadlessArgs {
     /// Adapter: `auto`, `software` (lavapipe), or part of an adapter's name.
     #[arg(long, default_value = "auto")]
     pub adapter: AdapterChoice,
+    /// Water diagnostic (see docs/look/water.md for the modes).
+    #[arg(long, default_value = "off")]
+    pub water_debug: WaterDebug,
     /// Also present to an offscreen display of this size, and save it with each screenshot.
     #[arg(long)]
     pub display: Option<Resolution>,
@@ -312,6 +321,32 @@ mod tests {
             panic!("replay");
         };
         assert_eq!(args.file, std::path::Path::new("r.ron"));
+    }
+
+    #[test]
+    fn every_runner_accepts_the_same_water_debug_modes() {
+        for runner in [
+            &["game", "play"][..],
+            &["game", "replay", "recording.ron"],
+            &["game", "headless", "--script", "s.ron", "--out", "o"],
+        ] {
+            let parse = |mode| {
+                let mut args = runner.to_vec();
+                if let Some(name) = mode {
+                    args.extend(["--water-debug", name]);
+                }
+                Cli::try_parse_from(args).map(|cli| match cli.command {
+                    Command::Play(args) => args.water_debug,
+                    Command::Replay(args) => args.water_debug,
+                    Command::Headless(args) => args.water_debug,
+                })
+            };
+            assert_eq!(parse(None).unwrap(), WaterDebug::Off);
+            for (name, mode) in WaterDebug::MODES {
+                assert_eq!(parse(Some(name)).unwrap(), mode);
+            }
+            assert!(parse(Some("missing")).is_err());
+        }
     }
 
     #[test]

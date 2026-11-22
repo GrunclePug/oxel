@@ -2,9 +2,9 @@
 
 use std::sync::{Arc, OnceLock};
 
-use oxel_app::{Client, Terrain, TerrainEnv};
+use oxel_app::{Client, Terrain, TerrainEnv, WorldField};
 use oxel_core::glam::{DQuat, DVec2, DVec3, Vec3Swizzles};
-use oxel_core::water::{River, WaterWaves};
+use oxel_core::water::{River, WaterLook, WaterWaves};
 use oxel_core::{
     ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, InputFrame, NoChunks,
     PointLight, Sim, Snapshot, Tick,
@@ -14,7 +14,7 @@ use oxel_terrain::{Recipe, World};
 use crate::{Act, walk};
 
 /// Stable names in capture order.
-pub const FRAMES: [&str; 29] = [
+pub const FRAMES: [&str; 32] = [
     "bend-bank",
     "bend-above",
     "lake-shore",
@@ -44,6 +44,9 @@ pub const FRAMES: [&str; 29] = [
     "bend-shallows-grazing",
     "lake-chop-waterline",
     "lake-swimmer-head",
+    "river-seam",
+    "river-seam-yaw-left",
+    "river-seam-yaw-right",
 ];
 
 /// Ticks sampled in the above-water motion sequences.
@@ -78,6 +81,7 @@ pub fn wave_sequence(shot: &str) -> bool {
             | "lake-bank-figure"
             | "lake-chop"
             | "bend-low-bank"
+            | "river-seam"
     )
 }
 
@@ -115,6 +119,44 @@ fn calm_river_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
 
 fn chop_waterline_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
     Ok(frame_terrain("lake-chop-waterline"))
+}
+
+fn seam_world() -> &'static Arc<World> {
+    static WORLD: OnceLock<Arc<World>> = OnceLock::new();
+    WORLD.get_or_init(|| {
+        let mut recipe = Recipe::parse(walk::RECIPE).expect("the demo terrain recipe parses");
+        recipe.rivers.min_width_m = 24.0;
+        recipe.rivers.max_width_m = 44.0;
+        recipe.rivers.width_m_per_sqrt_km2 = 42.0;
+        Arc::new(World::generate(&recipe, oxel_terrain::default_threads()))
+    })
+}
+
+fn seam_terrain_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
+    Ok(frame_terrain("river-seam"))
+}
+
+fn seam_terrain() -> Terrain {
+    let cold = WaterLook {
+        scatter: [0.012, 0.017, 0.020],
+        absorption: [0.45, 0.16, 0.12],
+        ..Default::default()
+    };
+    Terrain {
+        field: Arc::new(WorldField::new(Arc::clone(seam_world())).with_water_looks(
+            WaterLook {
+                foam_depth: 0.40,
+                ..cold
+            },
+            WaterLook {
+                foam_depth: 0.12,
+                ..cold
+            },
+            cold,
+        )),
+        materials: walk::MATERIALS,
+        view_distance: crate::client::ISLAND_VIEW,
+    }
 }
 
 /// Terrain shared by every water frame.
@@ -165,6 +207,7 @@ pub fn frame_terrain(shot: &str) -> Terrain {
             materials: walk::MATERIALS,
             view_distance: crate::client::ISLAND_VIEW,
         },
+        "river-seam" | "river-seam-yaw-left" | "river-seam-yaw-right" => seam_terrain(),
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain()
         }
@@ -183,6 +226,7 @@ pub fn client(shot: &str) -> Client<Act> {
     .look(walk::look())
     .terrain(match shot {
         "lake-chop-waterline" => chop_waterline_hook,
+        "river-seam" | "river-seam-yaw-left" | "river-seam-yaw-right" => seam_terrain_hook,
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain_hook
         }
@@ -306,6 +350,12 @@ fn sample_camera(shot: usize, tick: u64, frame: &mut Snapshot) {
 }
 
 fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
+    match FRAMES[shot] {
+        "river-seam" => return Ok(seam_snapshot(0.0)),
+        "river-seam-yaw-left" => return Ok(seam_snapshot(0.15)),
+        "river-seam-yaw-right" => return Ok(seam_snapshot(-0.15)),
+        _ => {}
+    }
     let world = world();
     let spots = walk::Spots::find(world);
     let mut frame = walk::snapshot(&crate::assets::asset_set(), world, &walk::shots(&spots)[1]);
@@ -527,6 +577,42 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         }
     }
     Ok(frame)
+}
+
+fn seam_snapshot(yaw_offset: f64) -> Snapshot {
+    // This reach in the seeded terrain is inland and spans a 64 m column edge.
+    let world = seam_world();
+    let at = DVec2::new(-633.936_269_970_680_4, 1_118.833_445_105_280_4);
+    let heading = DVec2::new(-0.974_005_169_057_760_4, -0.226_525_783_629_068_86);
+    let feet = DVec3::new(at.x, world.height_at(at.x, at.y), at.y);
+    let ahead = DVec3::new(heading.x, 0.0, heading.y);
+    let shot = walk::Shot {
+        name: "river-seam",
+        hour: 11.0,
+        view: walk::View::Third {
+            at: at.to_array(),
+            toward: (at + heading).to_array(),
+        },
+    };
+    let mut frame = walk::snapshot(&crate::assets::asset_set(), world, &shot);
+    let right = ahead.cross(DVec3::Y);
+    let mut camera = walk::look_at(feet, feet + ahead);
+    camera.pitch = -0.52;
+    camera.vfov = 1.047;
+    let pivot = feet + 1.5 * DVec3::Y;
+    camera.pos = pivot - 3.0 * (camera.rotation() * DVec3::NEG_Z);
+    frame.camera = camera;
+    frame.instances[0].pos = feet;
+    frame.instances[0].rot = DQuat::from_rotation_y(camera.yaw);
+    frame.camera.yaw += yaw_offset;
+    frame.lights.push(PointLight {
+        key: EntityKey(101),
+        pos: feet + 0.35 * right + 0.3 * ahead + 0.95 * DVec3::Y,
+        color: [10.0, 8.5, 7.0],
+        radius: 6.0,
+        shadows: true,
+    });
+    frame
 }
 
 /// A prescribed camera with advancing simulation time for capture and timing.

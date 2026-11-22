@@ -31,6 +31,7 @@ use crate::ui::{UiContext, UiState};
 pub(crate) struct Options<'a> {
     pub res: Resolution,
     pub adapter: &'a AdapterChoice,
+    pub water_debug: oxel_render::WaterDebug,
     /// Whether input is live (the pointer is captured) or replayed.
     pub live: bool,
 }
@@ -224,6 +225,7 @@ impl<G: Game> App<'_, G> {
             height: res.height,
             profile: self.profile.is_some(),
             look: self.client.look,
+            water_debug: self.options.water_debug,
             ..RenderConfig::default()
         };
         let renderer =

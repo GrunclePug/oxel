@@ -67,6 +67,12 @@ River shading uses the interpolated course tangent to rotate its snapped
 texel offsets and wave slopes into world space. Width changes and tight
 bends can shear adjacent triangles by different amounts, so using their UV
 derivatives to rotate slopes can leave straight colour steps in the water.
+When an inside bank doubles back at a tight turn, the incoming and outgoing
+bank edges join at their intersection. The intervening sections share that
+bank vertex. Its height fits the local fan within the incoming and outgoing
+edge heights. All other bank heights follow the original course. The fan
+shares a shading normal that interpolates to the adjacent course normals.
+Rendering and height queries use the same trimmed ribbon.
 The above-water pass blends between successive texel spacings on calm and
 wavy water. On rivers and wavy water, broad slopes and view directions
 transition toward continuous surface coordinates as the footprint grows.
@@ -196,8 +202,8 @@ compares their medium with the surface mask and direct-view fog at both
 resolutions. The swimmer-head test measures narrow RGB changes above the head.
 The downstream and low-bank views bound coherent colour steps in the
 water. The radial probe follows distance bands on calm and wavy surfaces.
-Its calm lake control omits opaque terrain, including the material mip
-switch, to measure the water's own lattice transitions. The dry-bank probe
+Its calm lake control omits opaque terrain and the shore height pass to
+measure the water's own lattice transitions. The dry-bank probe
 requires measured water and shoreline coverage in each view and checks the
 terrain under each sampled water hit. The shallow bend probes count crest
 pixels against the legs at ticks 45 and 60 and against the far bank in the
@@ -216,3 +222,46 @@ make -C games/demo water-profile
 The depth test measures RGB at 0.5, 2 and 8 m; the rotation test holds simulation
 time fixed and measures the standard 600-frame slow and 300-frame medium yaw
 paths, including re-anchors. See `docs/stability.md` for measured values.
+
+## Diagnostics
+
+Set `RenderConfig::water_debug` or call `Renderer::set_water_debug` to select a
+mode. `headless`, `play` and `replay` all accept `--water-debug <mode>`. Modes
+apply to rendering only. Compare captures at the same camera, tick and resolution.
+
+| Mode | Effect |
+|------|--------|
+| `off` | Regular water shading. This is the default. |
+| `no-bed-colour` | Substitute neutral linear grey (0.18) for the refracted opaque bed colour above water. Absorption, scattering and caustics still operate. |
+| `no-transmission` | Remove bed radiance and its caustics above water and the refracted branch below. This leaves scattering and the reflection terms in place. |
+| `no-depth-absorption` | Bypass Beer–Lambert absorption, including both legs below water. Geometric depths still drive contact foam, refraction offsets, caustics and ray tracing. |
+| `no-reflected-sky` | Remove the above-water Fresnel sky lobe. Diffuse sky irradiance and the sun glint still light the water. |
+| `no-foam` | Remove the contact foam layer. |
+| `no-lattice-snap` | Use continuous coordinates in the surface shader, including the caustic projection. The anchored canvas and wave mesh still operate. |
+| `no-course-frame` | Interpret the river's shading slopes and texel offsets along world XZ axes and use a vertical base normal. Physical displacement and downstream advection still use the course. |
+| `no-refraction-offset` | Sample above-water transmission at the original screen pixel. The underwater Snell ray still operates. |
+| `no-shadows` | Use full visibility for direct water lighting and caustics. Render a copy of the opaque scene without sun or point shadows for water rays to sample. The visible opaque scene retains its shadows. |
+| `no-caustics` | Remove caustics in above-water transmission and underwater composite lighting. |
+| `no-shore-height` | Skip the top-down height guard in both the surface pass and the near-plane map. Opaque depth still occludes water. |
+| `no-reflection-trace` | Skip the W5 underwater reflection trace and use its in-water scattering fallback. The refracted branch still operates. |
+| `domain` | Replace visible water shading with a world-space source and boundary overlay. |
+
+The domain hues are blue for authored bodies, green for generated river
+ribbons, violet for generated pool domains, orange for terrain-sampled water,
+and cyan for the continuous ocean. Brightness varies by body index within its
+source, by column coordinates (XZ), and by the chunk's vertical index (Y).
+Bright lines mark the 64 m column edges, which coincide with the vertical faces
+of chunks. Dark lines mark the horizontal faces where the ribbon or sampled
+surface crosses them. The overlay uses the same depth and shore tests as normal
+water.
+
+Capture the wide inland river fixture at both canvas sizes with the complete
+knockout set and the two yaw controls.
+
+```sh
+make -C games/demo water-seam-captures TARGET_MAX=60
+```
+
+`WATER_SEAM_ADAPTERS=software` runs the software captures on machines without
+the RTX adapter. Find the native canvas, 2560×1440 display and state dump in
+`target/water/river-seam/<adapter>/<resolution>/<mode>/`.

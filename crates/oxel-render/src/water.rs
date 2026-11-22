@@ -11,6 +11,75 @@ use crate::{
 
 const NEAR_RADIUS: f64 = 0.25;
 
+/// Selects one water-rendering diagnostic. The default is ordinary shading.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WaterDebug {
+    /// Ordinary water shading.
+    #[default]
+    Off,
+    /// Replace transmitted bed colour with neutral radiance.
+    NoBedColour,
+    /// Omit the transmitted scene and its caustics.
+    NoTransmission,
+    /// Bypass optical depth and absorption.
+    NoDepthAbsorption,
+    /// Omit the reflected sky lobe.
+    NoReflectedSky,
+    /// Omit contact foam.
+    NoFoam,
+    /// Use continuous coordinates in the surface shader.
+    NoLatticeSnap,
+    /// Use world axes for river surface shading.
+    NoCourseFrame,
+    /// Sample the bed at the unshifted pixel.
+    NoRefractionOffset,
+    /// Bypass sun and point shadows in water shading and its scene samples.
+    NoShadows,
+    /// Omit caustics.
+    NoCaustics,
+    /// Bypass the terrain height test for crests and near-plane coverage.
+    NoShoreHeight,
+    /// Use in-water scattering in place of the underwater reflection trace.
+    NoReflectionTrace,
+    /// Colour visible water by its mesh source, body and world cells.
+    Domain,
+}
+
+impl WaterDebug {
+    /// All modes and their shared runner argument spellings.
+    pub const MODES: [(&str, Self); 14] = [
+        ("off", Self::Off),
+        ("no-bed-colour", Self::NoBedColour),
+        ("no-transmission", Self::NoTransmission),
+        ("no-depth-absorption", Self::NoDepthAbsorption),
+        ("no-reflected-sky", Self::NoReflectedSky),
+        ("no-foam", Self::NoFoam),
+        ("no-lattice-snap", Self::NoLatticeSnap),
+        ("no-course-frame", Self::NoCourseFrame),
+        ("no-refraction-offset", Self::NoRefractionOffset),
+        ("no-shadows", Self::NoShadows),
+        ("no-caustics", Self::NoCaustics),
+        ("no-shore-height", Self::NoShoreHeight),
+        ("no-reflection-trace", Self::NoReflectionTrace),
+        ("domain", Self::Domain),
+    ];
+}
+
+impl std::str::FromStr for WaterDebug {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::MODES
+            .into_iter()
+            .find_map(|(name, mode)| (value == name).then_some(mode))
+            .ok_or_else(|| {
+                let names = Self::MODES.map(|(name, _)| name).join(", ");
+                format!("unknown water debug mode {value:?}; expected one of {names}")
+            })
+    }
+}
+
 pub(crate) fn near_water_band(look: WaterLook) -> f64 {
     0.26 + look
         .waves
@@ -34,6 +103,10 @@ pub(crate) struct WaterFrame {
     wave_subtick: f32,
     // xz: fixed grid centre relative to the eye. w: shore heights available.
     ocean_offset: [f32; 4],
+    // xyz: eye within a chunk. w: chunk size in metres.
+    domain_eye: [f32; 4],
+    // xyz: signed chunk origin cast to u32 for wrapping hashes. w: WaterDebug.
+    domain_chunk_mode: [u32; 4],
 }
 
 // Keep the signed depth for near-plane classification on either side.
@@ -484,9 +557,21 @@ pub(crate) fn frame(
     tick: f64,
     depth: f32,
     look: oxel_core::water::WaterLook,
+    debug: WaterDebug,
 ) -> WaterFrame {
     let (whole, subtick) = WaterWaves::clock(tick);
     let center = mesh_center(eye);
+    let size = oxel_core::chunk::CHUNK_SIZE;
+    let chunk = if debug == WaterDebug::Domain {
+        oxel_core::ChunkCoord::containing(eye).unwrap_or_default()
+    } else {
+        oxel_core::ChunkCoord::default()
+    };
+    let local = if debug == WaterDebug::Domain {
+        eye - chunk.origin()
+    } else {
+        DVec3::ZERO
+    };
     WaterFrame {
         eye_time: [
             eye.x.rem_euclid(32.0) as f32,
@@ -527,6 +612,13 @@ pub(crate) fn frame(
             (center.y - eye.z) as f32,
             0.0,
         ],
+        domain_eye: [local.x as f32, local.y as f32, local.z as f32, size as f32],
+        domain_chunk_mode: [
+            chunk.x.cast_unsigned(),
+            chunk.y.cast_unsigned(),
+            chunk.z.cast_unsigned(),
+            debug as u32,
+        ],
     }
 }
 
@@ -562,6 +654,8 @@ pub(crate) fn append_mesh(
             continue;
         }
         let look = looks.get(index).copied().unwrap_or_default();
+        let first = out.len();
+        let body_id = u32::try_from(index + 1).expect("water body index fits u32");
         let waves = look.waves.filter(|w| w.amplitude > 0.0);
         let corners = match body {
             WaterBody::Pool(p) => {
@@ -569,6 +663,9 @@ pub(crate) fn append_mesh(
                     && let Area::Rect { min, max } | Area::TerrainRect { min, max } = p.area
                 {
                     mesh::pool_grid(out, [min, max], p.surface, eye, center, look, &rect_edges);
+                    for v in &mut out[first..] {
+                        v.body_id = body_id;
+                    }
                     continue;
                 }
                 let corners = match &p.area {
@@ -594,7 +691,9 @@ pub(crate) fn append_mesh(
                         tangent: v.tangent,
                     });
                     mesh::triangle(vertices, center, waves, &mut |v| {
-                        out.push(vertex(v, eye, -2.0, look, r.speed));
+                        let mut v = vertex(v, eye, -2.0, look, r.speed);
+                        v.body_id = body_id;
+                        out.push(v);
                     });
                 }
                 continue;
@@ -637,7 +736,9 @@ pub(crate) fn append_mesh(
             ]
             .map(|j| mesh::Vertex::pool(corners[j]));
             mesh::triangle(triangle, center, waves, &mut |v| {
-                out.push(vertex(v, eye, -1.0, look, 0.0));
+                let mut v = vertex(v, eye, -1.0, look, 0.0);
+                v.body_id = body_id;
+                out.push(v);
             });
             indices.remove(i);
         }
@@ -660,6 +761,7 @@ fn vertex(v: mesh::Vertex, eye: DVec3, depth: f32, look: WaterLook, speed: f64) 
             WaterWaves::flow_step(speed),
         ],
         wave_amplitude: waves.map_or(0.0, |w| w.amplitude),
+        body_id: 0,
     }
 }
 
@@ -872,11 +974,11 @@ mod tests {
             scatter: [0.06, 0.025, 0.008],
             ..Default::default()
         };
-        let f = frame(DVec3::ZERO, 0.0, 1.0, brown);
+        let f = frame(DVec3::ZERO, 0.0, 1.0, brown, WaterDebug::Off);
         assert_eq!(f.scatter, [0.06, 0.025, 0.008, 0.0]);
         assert_eq!(f.absorption, [0.12, 0.3, 0.6, 0.0]);
         // Pinned from before this change: the default look keeps its radiance.
-        let f = frame(DVec3::ZERO, 0.0, 1.0, WaterLook::default());
+        let f = frame(DVec3::ZERO, 0.0, 1.0, WaterLook::default(), WaterDebug::Off);
         assert_eq!(f.scatter, [0.004, 0.035, 0.055, 0.0]);
     }
 

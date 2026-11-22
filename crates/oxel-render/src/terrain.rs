@@ -362,11 +362,13 @@ pub(crate) struct WaterVertex {
     pub course_normal: [f32; 3],
     pub wave_kind_flow: [u32; 2],
     pub wave_amplitude: f32,
+    /// One-based body index, or zero for sampled water and the ocean apron.
+    pub body_id: u32,
 }
 
 /// `WaterVertex`'s attributes.
-pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x3,
-        3 => Float32x2, 4 => Float32x3, 5 => Float32x3, 6 => Float32x2, 7 => Float32x3, 8 => Uint32x2, 9 => Float32];
+pub(crate) const WATER_ATTRIBUTES: [wgpu::VertexAttribute; 11] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x3,
+        3 => Float32x2, 4 => Float32x3, 5 => Float32x3, 6 => Float32x2, 7 => Float32x3, 8 => Uint32x2, 9 => Float32, 10 => Uint32];
 
 /// A patch's meshes, built on the CPU.
 pub(crate) struct PatchMesh {
@@ -563,6 +565,7 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
                     course_normal: [0.0, 1.0, 0.0],
                     wave_kind_flow: [0; 2],
                     wave_amplitude: 0.0,
+                    body_id: 0,
                     scatter: oxel_core::water::WaterLook::default().scatter,
                     absorption: oxel_core::water::WaterLook::default().absorption,
                     foam: [
@@ -1897,6 +1900,7 @@ mod tests {
             offset_of!(WaterVertex, course_normal),
             offset_of!(WaterVertex, wave_kind_flow),
             offset_of!(WaterVertex, wave_amplitude),
+            offset_of!(WaterVertex, body_id),
         ];
         assert_eq!(
             WATER_ATTRIBUTES.map(|a| a.offset),

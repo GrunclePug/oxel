@@ -30,6 +30,8 @@ struct WaterFrame {
     wave_tick: u32,
     wave_subtick: f32,
     ocean_offset: vec4<f32>,
+    domain_eye: vec4<f32>,
+    domain_chunk_mode: vec4<u32>,
 }
 
 // Matches `GpuComp` in look.rs.
@@ -449,15 +451,18 @@ fn apply_water(incoming: vec3<f32>, dist: f32, center: vec3<f32>, mask: u32) -> 
     // accounts for attenuation on the reflected leg.
     let depth = max(comp.water.depth_foam_origin.x, 0.0);
     let extinction = comp.water.absorption.rgb;
-    let water_color = underwater_scatter(comp.water.scatter.rgb, extinction, depth);
+    let debug = comp.water.domain_chunk_mode.w;
+    let water_color = select(underwater_scatter(comp.water.scatter.rgb, extinction, depth),
+        comp.water.scatter.rgb, debug == NO_DEPTH_ABSORPTION);
     if dist <= 0.0 {
         return water_color;
     }
     let light = exp(-extinction * depth);
     let transmission = water_transmittance(extinction, depth, length(center));
-    if (mask & (MASK_VIEWMODEL | MASK_WATER_SURFACE)) == 0u {
+    if debug != NO_CAUSTICS && (mask & (MASK_VIEWMODEL | MASK_WATER_SURFACE)) == 0u {
         hdr *= underwater_caustic(center, depth, comp.sun.xyz, comp.fog3.zw, comp.extinction.w);
     }
+    if debug == NO_DEPTH_ABSORPTION { return hdr; }
     return mix(water_color, hdr * select(light, vec3<f32>(1.0), (mask & MASK_WATER_SURFACE) != 0u), transmission);
 }
 
@@ -491,6 +496,10 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     }
     var out: Out;
     out.prefog = vec4<f32>(display(hdr), 1.0);
+    if surface && comp.water.domain_chunk_mode.w == WATER_DOMAIN {
+        out.color = out.prefog;
+        return out;
+    }
     var fogged: vec3<f32>;
     if submerged {
         fogged = apply_water(hdr, dist, center, mask);

@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use oxel_render::{Image, Tolerance, check_golden};
+use oxel_render::{Image, Tolerance, WaterDebug, check_golden};
 
 /// The tour's length; the dump is taken at the end.
 const TICKS: u64 = 720;
@@ -36,6 +36,38 @@ fn headless(args: &[&str], script: &Path, out: &Path) {
 
 fn shot(dir: &Path, t: u64) -> PathBuf {
     dir.join(format!("shot-{t:06}.png"))
+}
+
+#[test]
+fn water_debug_keeps_the_headless_simulation_dump() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |res, mode| {
+        let out = root.path().join(res).join(mode);
+        headless(
+            &[
+                "--res",
+                res,
+                "--ticks",
+                "3",
+                "--water-debug",
+                mode,
+                "--dumps",
+                "3",
+            ],
+            &script("tour"),
+            &out,
+        );
+        std::fs::read(out.join("state-000003.ron")).unwrap()
+    };
+    let baseline = run("384x216", "off");
+    for res in ["384x216", "768x432"] {
+        for (mode, debug) in WaterDebug::MODES {
+            if res == "384x216" && debug == WaterDebug::Off {
+                continue;
+            }
+            assert_eq!(baseline, run(res, mode), "{res} {mode}");
+        }
+    }
 }
 
 #[test]

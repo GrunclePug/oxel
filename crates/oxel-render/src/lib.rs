@@ -38,6 +38,7 @@ pub use stabilize::{
 pub use state::RenderState;
 pub use terrain::{TERRAIN_MATERIALS, TERRAIN_SURFACES, Terrain, TerrainField, TerrainSamples};
 pub use ui::{GpuUi, UiDrawList, UiUniforms, UiVertex};
+pub use water::WaterDebug;
 
 /// Errors from the renderer.
 #[derive(Debug, thiserror::Error)]

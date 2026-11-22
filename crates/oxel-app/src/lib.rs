@@ -205,6 +205,7 @@ fn play<G: Game>(args: &PlayArgs, client: &Client<G::Action>) -> anyhow::Result<
     let options = window::Options {
         res: args.res,
         adapter: &args.adapter,
+        water_debug: args.water_debug,
         live: true,
     };
     let mut profile = args.profile.as_ref().map(|_| Profile::default());
@@ -260,6 +261,7 @@ fn replay<G: Game>(args: &ReplayArgs, client: &Client<G::Action>) -> anyhow::Res
     let options = window::Options {
         res: args.res,
         adapter: &args.adapter,
+        water_debug: args.water_debug,
         live: false,
     };
     let mut profile = args.profile.as_ref().map(|_| Profile::default());

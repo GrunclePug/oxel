@@ -15,7 +15,7 @@ pub struct RiverPoint {
 /// A cross section of the shared river surface.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RiverSection {
-    /// Centre of the section on the water surface.
+    /// Nominal centre of the section before the bank joins are trimmed.
     pub center: DVec3,
     /// Downstream horizontal unit tangent, in xz.
     pub tangent: DVec2,
@@ -73,17 +73,18 @@ pub struct River {
 
 impl River {
     /// Builds a river from upstream to downstream. Quadratic joins are tangent
-    /// to the incoming and outgoing legs. Uphill control heights are clamped
-    /// to the preceding height. Fewer than two points, coincident consecutive
+    /// to the incoming and outgoing legs. Tight turns join self-crossing inside
+    /// bank edges. Uphill control heights are clamped to the preceding height.
+    /// Fewer than two points, coincident consecutive
     /// xz positions, or invalid coordinates or widths yield an empty surface.
     pub fn new(points: Vec<RiverPoint>, speed: f64) -> Self {
         let sections = sections(&points);
         let mut min = DVec2::splat(f64::INFINITY);
         let mut max = DVec2::splat(f64::NEG_INFINITY);
-        let strips = sections
-            .windows(2)
-            .map(|pair| {
-                let vertex = |s: RiverSection, sign: f64| {
+        let mut banks: [Vec<_>; 2] = [-1.0, 1.0].map(|sign| {
+            sections
+                .iter()
+                .map(|s| {
                     let across = s.tangent.perp() * (s.half_width * sign);
                     RiverVertex {
                         position: s.center + DVec3::new(across.x, 0.0, across.y),
@@ -92,14 +93,15 @@ impl River {
                         normal: DVec3::new(s.tangent.x * s.grade, 1.0, s.tangent.y * s.grade)
                             .normalize(),
                     }
-                };
-                let [a, b] = [pair[0], pair[1]];
-                let corners = [
-                    vertex(a, -1.0),
-                    vertex(b, -1.0),
-                    vertex(b, 1.0),
-                    vertex(a, 1.0),
-                ];
+                })
+                .collect()
+        });
+        let [right, left] = &mut banks;
+        trim_bank_loops(&sections, right, left, true);
+        trim_bank_loops(&sections, left, right, false);
+        let strips = (0..sections.len().saturating_sub(1))
+            .map(|i| {
+                let corners = [banks[0][i], banks[0][i + 1], banks[1][i + 1], banks[1][i]];
                 let strip_min = corners
                     .iter()
                     .fold(DVec2::splat(f64::INFINITY), |v, p| v.min(xz(p.position)));
@@ -215,6 +217,111 @@ impl River {
             }
         }
         best
+    }
+}
+
+// On a turn tighter than the half width, the inside offset can double
+// back over itself. Join the entering and leaving bank at their intersection
+// and fan the intervening cross sections to that one shared vertex.
+fn trim_bank_loops(
+    sections: &[RiverSection],
+    bank: &mut [RiverVertex],
+    opposite: &mut [RiverVertex],
+    right: bool,
+) {
+    let mut search_start = 0;
+    for fold in 1..bank.len().saturating_sub(2) {
+        if fold <= search_start {
+            continue;
+        }
+        let tangent = sections[fold].tangent + sections[fold + 1].tangent;
+        if xz(bank[fold + 1].position - bank[fold].position).dot(tangent) >= 0.0 {
+            continue;
+        }
+        let distance = sections[fold].distance;
+        // Search along the local turn, where the bank offset can reverse.
+        let reach = 4.0 * sections[fold].half_width;
+        let mut join = None;
+        for entry in (search_start..fold).rev() {
+            if distance - sections[entry + 1].distance > reach {
+                break;
+            }
+            let a = xz(bank[entry].position);
+            let ab = xz(bank[entry + 1].position) - a;
+            for exit in fold + 1..bank.len() - 1 {
+                if sections[exit].distance - distance > reach
+                    || join.is_some_and(|(i, j, _)| exit - entry >= j - i)
+                {
+                    break;
+                }
+                let c = xz(bank[exit].position);
+                let cd = xz(bank[exit + 1].position) - c;
+                let det = ab.perp_dot(cd);
+                if det.abs() < 1e-12 {
+                    continue;
+                }
+                let t = (c - a).perp_dot(cd) / det;
+                let u = (c - a).perp_dot(ab) / det;
+                if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                    let before = interpolate_vertex(bank[entry], bank[entry + 1], t);
+                    let after = interpolate_vertex(bank[exit], bank[exit + 1], u);
+                    join = Some((entry, exit, (before, after)));
+                    break;
+                }
+            }
+        }
+        if let Some((entry, exit, (before, after))) = join {
+            let mut vertex = interpolate_vertex(before, after, 0.5);
+            let (first, last) = if right {
+                (entry + 1, exit + 1)
+            } else {
+                (entry, exit)
+            };
+            let edges = std::iter::once([bank[entry], opposite[first]])
+                .chain(opposite[first..=last].windows(2).map(|v| [v[0], v[1]]))
+                .chain(std::iter::once([opposite[last], bank[exit + 1]]));
+            // Minimize squared slopes across the fan edges. Giving each
+            // triangle equal weight keeps a thin triangle from pitching
+            // almost edge-on. Bound the fit by the two crossing heights.
+            let mut total = 0.0;
+            let mut weight = 0.0;
+            for [a, b] in edges {
+                let axis = xz(b.position - a.position);
+                let offset = xz(vertex.position - a.position);
+                let area = offset.perp_dot(axis).abs();
+                if area > 1e-12 {
+                    let length_sq = axis.length_squared();
+                    let w = length_sq / (area * area);
+                    let t = offset.dot(axis) / length_sq;
+                    total += w * (a.position.y + t * (b.position.y - a.position.y));
+                    weight += w;
+                }
+            }
+            if weight > 0.0 {
+                vertex.position.y = (total / weight)
+                    .max(after.position.y)
+                    .min(before.position.y);
+            }
+            bank[entry + 1..=exit].fill(vertex);
+            // Shading crosses narrow triangles with the join's common normal.
+            // The adjacent strips interpolate back to their course normals.
+            for v in bank[entry..=exit + 1]
+                .iter_mut()
+                .chain(&mut opposite[entry..=exit + 1])
+            {
+                v.normal = vertex.normal;
+            }
+            search_start = exit;
+        }
+    }
+}
+
+fn interpolate_vertex(a: RiverVertex, b: RiverVertex, t: f64) -> RiverVertex {
+    RiverVertex {
+        position: a.position.lerp(b.position, t),
+        uv: a.uv.lerp(b.uv, t),
+        tangent: a.tangent.lerp(b.tangent, t),
+        normal: a.normal.lerp(b.normal, t),
     }
 }
 

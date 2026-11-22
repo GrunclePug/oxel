@@ -1,3 +1,17 @@
+// Match WaterDebug in water.rs. Zero is ordinary shading.
+const NO_BED_COLOUR: u32 = 1u;
+const NO_TRANSMISSION: u32 = 2u;
+const NO_DEPTH_ABSORPTION: u32 = 3u;
+const NO_REFLECTED_SKY: u32 = 4u;
+const NO_FOAM: u32 = 5u;
+const NO_LATTICE_SNAP: u32 = 6u;
+const NO_COURSE_FRAME: u32 = 7u;
+const NO_REFRACTION_OFFSET: u32 = 8u;
+const NO_SHADOWS: u32 = 9u;
+const NO_CAUSTICS: u32 = 10u;
+const NO_REFLECTION_TRACE: u32 = 12u;
+const WATER_DOMAIN: u32 = 13u;
+
 // Shared by surface rays and the underwater composite.
 fn near_water_depth(map: texture_2d<f32>, p: vec3<f32>, fallback: f32) -> f32 {
     // Match vs_water_near: an xz square 0.5 m across, centred on the eye.

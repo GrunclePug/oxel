@@ -106,12 +106,13 @@ pub struct DisplayConfig {
     pub sharp: bool,
 }
 
-/// A diagnostic omission for matched profiling runs. Never used unless profiling.
+/// A geometry omission for diagnostic profiling runs and correctness tests.
+/// It takes effect when [`RenderConfig::profile`] is enabled.
 /// Omitted geometry can expose other surfaces; differences are marginal costs,
 /// not additive pass timings. Shadow casters remain present for terrain levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileOmit {
-    /// Skip visual terrain patches at these inclusive levels (water stays).
+    /// Skip visual terrain patches and their shore-height draws at these inclusive levels.
     TerrainLevels(u8, u8),
     /// Skip these models, including their shadow casters.
     Models(&'static [oxel_asset::ModelId]),
@@ -143,8 +144,10 @@ pub struct RenderConfig {
     /// Diagnostic world-stage timestamps, requiring profiling and adapter support.
     /// Disabled for normal profiling and all acceptance tour runs.
     pub profile_world: bool,
-    /// Optional component omission for diagnostic profiling only.
+    /// Optional geometry omission for diagnostic profiling and correctness tests.
     pub profile_omit: Option<ProfileOmit>,
+    /// Water shading and coverage diagnostics.
+    pub water_debug: crate::WaterDebug,
     /// Light, tone map, ambient occlusion and fog settings (docs/look.md).
     pub look: Look,
     /// Whether terrain patches and foliage columns are built synchronously,
@@ -170,6 +173,7 @@ impl Default for RenderConfig {
             profile: false,
             profile_world: false,
             profile_omit: None,
+            water_debug: crate::WaterDebug::Off,
             look: Look::default(),
             terrain_sync: None,
         }
@@ -1401,6 +1405,11 @@ impl Renderer {
             .map_or(&self.water_bodies, |s| &s.water)
     }
 
+    /// Select a water diagnostic for subsequent frames.
+    pub fn set_water_debug(&mut self, mode: crate::WaterDebug) {
+        self.config.water_debug = mode;
+    }
+
     /// Sets or clears the UI draw list to be composited over the presented frame.
     pub fn set_ui(&mut self, list: Option<UiDrawList>) {
         self.ui_list = list;
@@ -2382,10 +2391,7 @@ impl Renderer {
         if let Some(t) = &self.frame_timer {
             t.mark(&mut encoder, 1);
         }
-        if let Some(t) = &self.world_timer {
-            t.mark(&mut encoder, 0);
-        }
-        {
+        let draw_opaque = |encoder: &mut wgpu::CommandEncoder, timer: Option<&GpuTimer>| {
             let clear = |view, color| {
                 Some(wgpu::RenderPassColorAttachment {
                     view,
@@ -2431,7 +2437,7 @@ impl Renderer {
                     pass.draw_indexed(first..first + count, base, n..n + instances);
                 }
             }
-            if let Some(t) = &self.world_timer {
+            if let Some(t) = timer {
                 t.mark_pass(&mut pass, 1);
             }
             if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
@@ -2451,7 +2457,7 @@ impl Renderer {
             }
             // Fill ground depth before leaf cards. Front-to-back models then
             // reject hidden fragments before their lighting and shadow work.
-            if let Some(t) = &self.world_timer {
+            if let Some(t) = timer {
                 t.mark_pass(&mut pass, 2);
             }
             pass.set_pipeline(&self.world_pipeline);
@@ -2468,7 +2474,7 @@ impl Renderer {
                 );
                 pass.draw_indexed(first..first + count, base, n..n + instances);
             }
-            if let Some(t) = &self.world_timer {
+            if let Some(t) = timer {
                 t.mark_pass(&mut pass, 3);
             }
             if !skin_draws.is_empty() {
@@ -2480,21 +2486,49 @@ impl Renderer {
                     pass.draw_indexed(first..first + count, base, n..n + 1);
                 }
             }
-            if let Some(t) = &self.world_timer {
+            if let Some(t) = timer {
                 t.mark_pass(&mut pass, 4);
             }
+        };
+        let copy_opaque = |encoder: &mut wgpu::CommandEncoder| {
+            self.water.copy(
+                encoder,
+                &self.lit.texture,
+                self.look.ambient.texture(),
+                &self.dist.texture,
+                self.look.normal.texture(),
+            );
+        };
+        // Water can sample an unshadowed scene without changing the visible land.
+        let unshadowed_water = self.config.water_debug == crate::WaterDebug::NoShadows;
+        if unshadowed_water {
+            let mut unshadowed = gpu_frame;
+            unshadowed.sun_color[3] = 0.0;
+            for light in &mut unshadowed.lights {
+                light.color[3] = -1.0;
+            }
+            let frames = buffer_init(
+                &gpu.device,
+                "water shadow diagnostic frames",
+                bytemuck::cast_slice(&[unshadowed, gpu_frame]),
+                wgpu::BufferUsages::COPY_SRC,
+            );
+            let size = size_of::<GpuFrame>() as u64;
+            encoder.copy_buffer_to_buffer(&frames, 0, &self.frame_buf, 0, size);
+            draw_opaque(&mut encoder, None);
+            copy_opaque(&mut encoder);
+            encoder.copy_buffer_to_buffer(&frames, size, &self.frame_buf, 0, size);
         }
-        // Preserve the opaque scene before any water writes to the canvas.
+        if let Some(t) = &self.world_timer {
+            t.mark(&mut encoder, 0);
+        }
+        draw_opaque(&mut encoder, self.world_timer.as_ref());
         if let Some(t) = &self.world_timer {
             t.mark(&mut encoder, 5);
         }
-        self.water.copy(
-            &mut encoder,
-            &self.lit.texture,
-            self.look.ambient.texture(),
-            &self.dist.texture,
-            self.look.normal.texture(),
-        );
+        if !unshadowed_water {
+            copy_opaque(&mut encoder);
+        }
         if let Some(t) = &self.world_timer {
             t.mark(&mut encoder, 6);
         }
@@ -2581,6 +2615,7 @@ impl Renderer {
             look.waves.is_some_and(|waves| waves.amplitude > 0.0)
         };
         let shore = draw_water
+            && self.config.water_debug != crate::WaterDebug::NoShoreHeight
             && (water_depth <= 0.0 || near_water)
             && self.terrain.as_ref().is_some_and(|t| {
                 t.apron.is_some() && has_waves(&t.terrain.field.sea_look())
@@ -2589,7 +2624,13 @@ impl Renderer {
             });
         let water_frame = self.water.write(
             gpu,
-            crate::water::frame(eye, frame.sample_tick, water_depth, eye_look),
+            crate::water::frame(
+                eye,
+                frame.sample_tick,
+                water_depth,
+                eye_look,
+                self.config.water_debug,
+            ),
             shore,
             near_water,
         );

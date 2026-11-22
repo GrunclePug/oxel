@@ -227,6 +227,7 @@ Global scene flags work before or after the subcommand:
 | | `--dump` | | Write the final state dump here on exit |
 | | `--ticks` | | `play`: quit after this many ticks |
 | | `--adapter` | `auto` | `auto`, `software` (lavapipe), or part of an adapter's name |
+| | `--water-debug` | `off` | Water shading knockouts and domain view. See the mode table below. |
 | | `--profile` | | Write per-stage timings here on exit |
 
 `headless` takes these:
@@ -242,6 +243,7 @@ Global scene flags work before or after the subcommand:
 | | `--dumps` | | Ticks to save state dumps at, comma-separated |
 | | `--dump-every` | | Also save a dump every N ticks |
 | | `--adapter` | `auto` | `auto`, `software` (lavapipe), or part of an adapter's name |
+| | `--water-debug` | `off` | Water shading knockouts and domain view. See the mode table below. |
 | | `--subframes` | `1` | Frames rendered per tick, interpolated between ticks |
 | | `--crawl` | | Measure pixel crawl between frames into `crawl.txt`; lights are held steady and only static things cast shadows, in the screenshots too |
 | | `--profile` | | Write per-stage CPU and GPU timings to `profile.txt` |
@@ -253,6 +255,25 @@ Global scene flags work before or after the subcommand:
 | | `--out` | | Output directory |
 | `RUST_LOG` | | `warn` | Log filter, written to stderr |
 | `OXEL_BLESS` | | | In tests only: rewrite golden images and dumps instead of comparing |
+
+All three runners accept these `--water-debug` values. See [Water rendering](docs/look/water.md#diagnostics) for details.
+
+| Value | Effect |
+|-------|--------|
+| `off` | Regular water rendering |
+| `no-bed-colour` | Replace refracted bed radiance with neutral grey |
+| `no-transmission` | Omit transmitted scene radiance |
+| `no-depth-absorption` | Bypass optical depth and absorption |
+| `no-reflected-sky` | Omit the reflected sky lobe |
+| `no-foam` | Omit contact foam |
+| `no-lattice-snap` | Use continuous surface shading coordinates |
+| `no-course-frame` | Use world axes for river surface shading |
+| `no-refraction-offset` | Sample the bed at the original screen pixel |
+| `no-shadows` | Bypass sun and point shadows in water and its scene samples |
+| `no-caustics` | Omit caustics |
+| `no-shore-height` | Bypass the terrain height guard |
+| `no-reflection-trace` | Omit the underwater reflection trace |
+| `domain` | Colour water by source, body and world chunk, with 64 m edges |
 
 ## Assets
 

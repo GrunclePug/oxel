@@ -5,7 +5,9 @@ use oxel_asset::{AssetSet, MeshData, ModelId};
 use oxel_core::glam::{DQuat, DVec2, DVec3};
 use oxel_core::water::{Area, Pool, River, Water, WaterBody};
 use oxel_core::{CameraState, EntityKey, Instance, InstanceFlags, Snapshot, Tick};
-use oxel_render::{AdapterChoice, Gpu, Image, RenderConfig, Renderer, Tolerance, check_golden};
+use oxel_render::{
+    AdapterChoice, Gpu, Image, RenderConfig, Renderer, Tolerance, WaterDebug, check_golden,
+};
 
 fn pool() -> Water {
     Water {
@@ -74,6 +76,88 @@ fn render(renderer: &mut Renderer, gpu: &Gpu, scene: &Snapshot) -> Image {
 }
 
 #[test]
+fn water_absorption_and_foam_knockouts_match_the_authored_terms() {
+    use oxel_core::water::{WaterLook, WaterScene};
+    use std::sync::Arc;
+
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let (assets, mut scene) = fixture();
+    let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
+    let water = |look| {
+        Some(Arc::new(WaterScene {
+            water: pool(),
+            looks: vec![look],
+        }))
+    };
+    scene.water = water(WaterLook::default());
+    let normal = render(&mut renderer, &gpu, &scene);
+    for (mode, look) in [
+        (
+            WaterDebug::NoFoam,
+            WaterLook {
+                foam_strength: 0.0,
+                ..Default::default()
+            },
+        ),
+        (
+            WaterDebug::NoDepthAbsorption,
+            WaterLook {
+                absorption: [0.0; 3],
+                ..Default::default()
+            },
+        ),
+    ] {
+        renderer.set_water_debug(mode);
+        let knockout = render(&mut renderer, &gpu, &scene);
+        assert_ne!(knockout.rgba, normal.rgba, "{mode:?} changed nothing");
+        let mut authored = scene.clone();
+        authored.water = water(look);
+        renderer.set_water_debug(WaterDebug::Off);
+        let expected = render(&mut renderer, &gpu, &authored);
+        assert!(knockout == expected, "{mode:?} affected a second term");
+    }
+}
+
+#[test]
+fn water_shadow_knockout_preserves_opaque_point_shadows() {
+    use oxel_core::PointLight;
+
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let (assets, mut scene) = fixture();
+    scene.environment.sky = None;
+    scene.instances[2].flags = InstanceFlags::CASTS_SHADOW;
+    scene.lights.push(PointLight {
+        key: EntityKey(10),
+        pos: DVec3::new(-1.0, -0.2, 0.0),
+        color: [12.0; 3],
+        radius: 6.0,
+        shadows: true,
+    });
+    let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
+    renderer.set_water(pool());
+    let normal = render(&mut renderer, &gpu, &scene);
+    let (_, mask) = renderer.capture_debug(&gpu).unwrap();
+    renderer.set_water_debug(WaterDebug::NoShadows);
+    let knockout = render(&mut renderer, &gpu, &scene);
+    scene.lights[0].shadows = false;
+    renderer.set_water_debug(WaterDebug::Off);
+    let unshadowed = render(&mut renderer, &gpu, &scene);
+    let mut changed = 0;
+    for (i, m) in mask.into_iter().enumerate() {
+        let a = normal.get_index(i);
+        let b = knockout.get_index(i);
+        let c = unshadowed.get_index(i);
+        if m & 4 != 0 {
+            assert_eq!(b, c, "point shadow remains in water at pixel {i}");
+            changed += usize::from(a != b);
+        } else {
+            assert_eq!(a, b, "the knockout changed opaque pixel {i}");
+        }
+    }
+    assert!(changed > 25, "the point shadow never reached the water");
+}
+
+#[test]
 fn underwater_rays_see_opaque_objects_in_both_media() {
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let (assets, mut scene) = fixture();
@@ -104,6 +188,27 @@ fn underwater_rays_see_opaque_objects_in_both_media() {
             .count();
         println!("{name}: {changed} underside pixels show the box");
         assert!(changed > 25, "{name} lost the opaque box");
+
+        renderer.set_water_debug(WaterDebug::NoReflectionTrace);
+        let no_trace_background = render(&mut renderer, &gpu, &scene);
+        scene.instances.push(marker);
+        let no_trace_marker = render(&mut renderer, &gpu, &scene);
+        let (_, mask) = renderer.capture_debug(&gpu).unwrap();
+        scene.instances.pop();
+        let changes = (0..mask.len())
+            .filter(|&i| mask[i] & 8 != 0)
+            .filter(|&i| {
+                let a = no_trace_background.get_index(i);
+                let b = no_trace_marker.get_index(i);
+                (0..3).any(|c| a[c].abs_diff(b[c]) >= 8)
+            })
+            .count();
+        if name == "reflection" {
+            assert_eq!(changes, 0, "the reflected marker is still traced");
+        } else {
+            assert!(changes > 25, "the knockout also removed refraction");
+        }
+        renderer.set_water_debug(WaterDebug::Off);
     }
 }
 

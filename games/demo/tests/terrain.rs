@@ -218,6 +218,7 @@ fn exact_water_shots_match_goldens() {
 fn continuous_water_frames_match_goldens() {
     water_frames_match_goldens(|name| {
         !is_low_bank_fixture(name)
+            && !name.starts_with("river-seam")
             && !matches!(
                 name,
                 "bend-shallows-grazing" | "lake-chop-waterline" | "lake-swimmer-head"
@@ -237,6 +238,318 @@ fn river_bank_frames_match_goldens() {
 
 fn is_low_bank_fixture(name: &str) -> bool {
     matches!(name, "bend-low-bank" | "bend-low-bank-calm")
+}
+
+#[test]
+fn generated_river_fans_keep_bank_heights_downhill() {
+    use oxel_core::glam::Vec3Swizzles;
+    use oxel_core::water::WaterBody;
+    use oxel_demo::water_frames::frame_terrain;
+
+    let geometry = frame_terrain("river-seam").field.water_geometry().unwrap();
+    let mut checked = 0;
+    let mut joined = 0;
+    let mut max_shift = 0.0_f64;
+    let mut max_rise = 0.0_f64;
+    for body in &geometry.water.bodies {
+        let WaterBody::River(river) = body else {
+            continue;
+        };
+        checked += 1;
+        let sections = river.sections();
+        let mut triangles = river.triangles();
+        let mut previous = [f64::INFINITY; 2];
+        let mut end = None;
+        for (i, section) in sections.iter().enumerate() {
+            let banks = if i + 1 < sections.len() {
+                // The two triangles share a diagonal and carry both banks
+                // of this section, followed by both of the next section.
+                let [a, c, b] = triangles.next().unwrap();
+                let [_, d, _] = triangles.next().unwrap();
+                end = Some([b, c]);
+                [a, d]
+            } else {
+                end.unwrap()
+            };
+            for (side, (vertex, sign)) in banks.iter().zip([-1.0, 1.0]).enumerate() {
+                let nominal =
+                    section.center.xz() + section.tangent.perp() * (section.half_width * sign);
+                let height = vertex.position.y;
+                if vertex.position.xz().distance_squared(nominal) < 1e-16 {
+                    max_shift = max_shift.max((height - section.center.y).abs());
+                } else {
+                    joined += 1;
+                }
+                max_rise = max_rise.max(height - previous[side]);
+                previous[side] = height;
+            }
+        }
+        assert!(triangles.next().is_none());
+    }
+    assert!(
+        checked > 1 && joined > 0,
+        "probe must include trimmed rivers"
+    );
+    println!(
+        "{checked} generated rivers, {joined} joined vertices: maximum bank shift {max_shift:.3} m and rise {max_rise:.3} m"
+    );
+    assert!(
+        max_shift < 1e-8,
+        "an unmoved bank shifted by {max_shift:.3} m"
+    );
+    assert!(max_rise < 1e-8, "a bank rose by {max_rise:.3} m downstream");
+}
+
+#[test]
+fn river_seam_has_one_surface_at_the_inside_bend() {
+    use oxel_core::glam::{DVec2, Vec3Swizzles};
+    use oxel_core::water::WaterBody;
+    use oxel_demo::water_frames::{WAVE_TICKS, frame_terrain, snapshot_at};
+
+    let terrain = frame_terrain("river-seam");
+    let geometry = terrain.field.water_geometry().unwrap();
+    let min = DVec2::new(-660.0, 1113.0);
+    let max = DVec2::new(-637.0, 1120.0);
+    let triangles: Vec<_> = geometry
+        .water
+        .bodies
+        .iter()
+        .filter_map(|body| match body {
+            WaterBody::River(river) if river.touches(min, max) => Some(river.triangles()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mut covered = 0;
+    let mut widest_stack = 0.0_f64;
+    for z in 0..28 {
+        for x in 0..92 {
+            let p = min + DVec2::new(f64::from(x), f64::from(z)) * 0.25;
+            let mut low = f64::INFINITY;
+            let mut high = f64::NEG_INFINITY;
+            for &[a, b, c] in &triangles {
+                let ab = (b.position - a.position).xz();
+                let ac = (c.position - a.position).xz();
+                let q = p - a.position.xz();
+                let det = ab.perp_dot(ac);
+                if det.abs() < 1e-12 {
+                    continue;
+                }
+                let u = q.perp_dot(ac) / det;
+                let v = ab.perp_dot(q) / det;
+                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
+                    let height = a.position.y
+                        + u * (b.position.y - a.position.y)
+                        + v * (c.position.y - a.position.y);
+                    low = low.min(height);
+                    high = high.max(height);
+                }
+            }
+            if low.is_finite() {
+                covered += 1;
+                widest_stack = widest_stack.max(high - low);
+            }
+        }
+    }
+    assert!(covered > 1000, "the probe must cover the inside bend");
+    assert!(
+        widest_stack < 1e-6,
+        "stacked ribbon heights differ by {widest_stack:.3} m"
+    );
+
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                ..config(false)
+            },
+            &assets,
+        )
+        .unwrap();
+        renderer.set_terrain(&gpu, Some(terrain.clone())).unwrap();
+        for tick in WAVE_TICKS {
+            let scene = snapshot_at(29, tick).unwrap();
+            let p = renderer.render(&gpu, &scene, &scene, 1.0).projection;
+            let (left, top) = p.screen_crop();
+            let (distances, mask) = renderer.capture_debug(&gpu).unwrap();
+            let scale = width / 384;
+            let samples = (top + 25 * scale..top + 98 * scale).flat_map(|y| {
+                (left + 132 * scale..left + 252 * scale).map(move |x| (y * p.canvas.0 + x) as usize)
+            });
+            let mut visible = 0;
+            let mut underside = 0;
+            let mut depth_step = 0.0_f32;
+            for i in samples {
+                visible += u32::from(mask[i] & 4 != 0);
+                underside += u32::from(mask[i] & 8 != 0);
+                if mask[i] & 4 != 0 && mask[i + 1] & 4 != 0 {
+                    depth_step = depth_step.max((distances[i + 1] - distances[i]).abs());
+                }
+            }
+            println!(
+                "river-seam {width}x{height} tick {tick}: deepest horizontal step {depth_step:.3} m"
+            );
+            assert!(
+                visible > 7500 * scale * scale,
+                "missing open water at tick {tick}"
+            );
+            assert_eq!(
+                underside, 0,
+                "water showed its underside above the reach at tick {tick}"
+            );
+            assert!(depth_step < 0.8, "an occluding edge remains at tick {tick}");
+            if tick == 0 {
+                let image = renderer.capture(&gpu).unwrap();
+                // Follow the former projected crease and subtract the colour
+                // gradient measured at the wider flanks.
+                let scale = i32::try_from(scale).unwrap();
+                let mut sums = [0_i32; 3];
+                for y in 32 * scale..64 * scale {
+                    let x = 203 * scale - 43 * (y - 60 * scale) / 100;
+                    let [a, b, c, d] =
+                        [-3, -1, 1, 3].map(|dx| image.get((x + dx * scale) as u32, y as u32));
+                    for channel in 0..3 {
+                        sums[channel] += 3 * (i32::from(c[channel]) - i32::from(b[channel]))
+                            - (i32::from(d[channel]) - i32::from(a[channel]));
+                    }
+                }
+                let step = f64::from(sums.into_iter().map(i32::abs).max().unwrap())
+                    / f64::from(64 * scale);
+                println!("former crease: {step:.2} display levels");
+                assert!(
+                    step < 1.5,
+                    "the former crease has a {step:.2}-level colour step"
+                );
+                check_golden(
+                    &golden_dir().join(format!("water-river-seam-{width}x{height}.png")),
+                    &image,
+                    Tolerance::default(),
+                )
+                .unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn water_debug_knockouts_stay_in_water() {
+    use oxel_core::{chunk::CHUNK_SIZE, glam::DVec2};
+    use oxel_demo::water_frames::{FRAMES, frame_terrain, snapshot};
+    use oxel_render::WaterDebug::{self, *};
+
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                // Isolate the water pass from the opaque AO taps that read the surface normal.
+                look: oxel_render::Look {
+                    ssao: 0.0,
+                    ..walk::look()
+                },
+                ..config(false)
+            },
+            &assets,
+        )
+        .unwrap();
+        for (name, modes) in [
+            (
+                "river-seam",
+                &[
+                    NoBedColour,
+                    NoTransmission,
+                    NoDepthAbsorption,
+                    NoReflectedSky,
+                    NoFoam,
+                    NoLatticeSnap,
+                    NoCourseFrame,
+                    NoRefractionOffset,
+                    NoShadows,
+                    Domain,
+                ][..],
+            ),
+            ("bend-bank-figure", &[NoCaustics][..]),
+            ("lake-shore", &[NoShoreHeight][..]),
+            ("lake-under-lamp", &[NoReflectionTrace][..]),
+        ] {
+            renderer
+                .set_terrain(&gpu, Some(frame_terrain(name)))
+                .unwrap();
+            let shot = FRAMES.iter().position(|&frame| frame == name).unwrap();
+            let scene = snapshot(shot).unwrap();
+            renderer.set_water_debug(WaterDebug::Off);
+            renderer.render(&gpu, &scene, &scene, 1.0);
+            let normal = renderer.capture_canvas(&gpu).unwrap();
+            let (dist, mask) = renderer.capture_debug(&gpu).unwrap();
+            let mut captures = Vec::new();
+            for &mode in modes {
+                renderer.set_water_debug(mode);
+                let projection = renderer.render(&gpu, &scene, &scene, 1.0).projection;
+                let image = renderer.capture_canvas(&gpu).unwrap();
+                let (new_dist, new_mask) = renderer.capture_debug(&gpu).unwrap();
+                if mode != NoShoreHeight {
+                    assert_eq!(new_mask, mask, "{mode:?} changed coverage");
+                    assert_eq!(new_dist, dist, "{mode:?} changed geometry");
+                }
+                let mut changed = 0;
+                let mut added_water = 0;
+                for i in 0..mask.len() {
+                    let water = mask[i] & 4 != 0;
+                    let new_water = new_mask[i] & 4 != 0;
+                    assert!(!water || new_water, "{mode:?} removed water coverage");
+                    added_water += usize::from(!water && new_water);
+                    if image.get_index(i) != normal.get_index(i) {
+                        assert!(new_water, "{mode:?} changed a non-water pixel at {i}");
+                        changed += 1;
+                    }
+                }
+                println!(
+                    "{name} {width}x{height} {mode:?}: {changed} changed, {added_water} gained water"
+                );
+                assert!(changed > 0, "{mode:?} had no effect");
+                if mode == NoShoreHeight {
+                    assert!(added_water > 0, "the shore height cutoff did not move");
+                }
+                if mode == Domain {
+                    let mut edges = 0;
+                    for (i, &m) in mask.iter().enumerate() {
+                        let distance = f64::from(dist[i]);
+                        if m & 4 == 0 || distance > 50.0 {
+                            continue;
+                        }
+                        let x = i as u32 % projection.canvas.0;
+                        let y = i as u32 / projection.canvas.0;
+                        let ray = projection
+                            .canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                        let p = projection.eye + distance * ray;
+                        let edge_distance =
+                            |v: f64| (v - (v / CHUNK_SIZE).round() * CHUNK_SIZE).abs();
+                        let nearest_edge = edge_distance(p.x).min(edge_distance(p.z));
+                        let white = image.get_index(i)[..3].iter().all(|&c| c > 180);
+                        if nearest_edge < 0.115 {
+                            assert!(white, "missing 64 m column edge");
+                            edges += 1;
+                        } else if nearest_edge > 0.125 {
+                            assert!(!white, "a column edge is misplaced");
+                        }
+                    }
+                    assert!(edges > 0, "the fixture must show a column edge");
+                }
+                assert!(
+                    !captures.contains(&image),
+                    "{mode:?} duplicated another mode"
+                );
+                captures.push(image);
+            }
+        }
+    }
 }
 
 fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
