@@ -32,6 +32,15 @@ impl TerrainField for Island {
     fn sea_level(&self) -> Option<f64> {
         Some(self.0.recipe.sea_level_m)
     }
+    fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+        None
+    }
+    fn sea_look(&self) -> oxel_core::water::WaterLook {
+        Default::default()
+    }
+    fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+        None
+    }
 
     fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
         let c = self.0.patch(origin[0], origin[1], spacing, side);

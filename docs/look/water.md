@@ -255,6 +255,7 @@ apply to rendering only. Compare captures at the same camera, tick and resolutio
 | `no-shore-height` | Skip the top-down height guard in both the surface pass and the near-plane map. Opaque depth still occludes water. |
 | `no-reflection-trace` | Skip the W5 underwater reflection trace and use its in-water scattering fallback. The refracted branch still operates. |
 | `domain` | Replace visible water shading with a world-space source and boundary overlay. |
+| `shadow-cascades` | Tint the water surface and refracted bed by sun cascade and draw their shadow texel grids. |
 
 The domain hues are blue for authored bodies, green for generated river
 ribbons, violet for generated pool domains, orange for terrain-sampled water,
@@ -264,6 +265,13 @@ Bright lines mark the 64 m column edges, which coincide with the vertical faces
 of chunks. Dark lines mark the horizontal faces where the ribbon or sampled
 surface crosses them. The overlay uses the same depth and shore tests as normal
 water.
+
+The shadow cascade view uses red, green, blue and amber from finest to
+coarsest. Dark lines mark the refracted bed's shadow texel edges, and bright
+lines mark the water surface's edges. The bed's position follows the same
+opaque pixel selected by refraction. Within an overlap, both tint and grid
+blend with the same weights as the shadow. Use `--water-frame river-bed-shadow`
+for the demo's below-sea river viewed from a 3 m third-person boom.
 
 Capture the wide inland river fixture at both canvas sizes with the complete
 knockout set and the two yaw controls.

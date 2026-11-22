@@ -10,6 +10,15 @@ impl TerrainField for Bowl {
     fn sea_level(&self) -> Option<f64> {
         None
     }
+    fn ocean_domain(&self) -> Option<crate::terrain::OceanDomain> {
+        None
+    }
+    fn sea_look(&self) -> oxel_core::water::WaterLook {
+        Default::default()
+    }
+    fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+        None
+    }
 
     fn bounds(&self) -> ([f64; 2], [f64; 2]) {
         ([-256.0; 2], [256.0; 2])
@@ -132,6 +141,15 @@ struct Island(oxel_terrain::World);
 impl TerrainField for Island {
     fn sea_level(&self) -> Option<f64> {
         Some(self.0.recipe.sea_level_m)
+    }
+    fn ocean_domain(&self) -> Option<crate::terrain::OceanDomain> {
+        None
+    }
+    fn sea_look(&self) -> oxel_core::water::WaterLook {
+        Default::default()
+    }
+    fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+        None
     }
 
     fn bounds(&self) -> ([f64; 2], [f64; 2]) {

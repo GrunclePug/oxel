@@ -100,6 +100,15 @@ impl oxel_render::TerrainField for BareClearing {
     fn sea_level(&self) -> Option<f64> {
         None
     }
+    fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+        None
+    }
+    fn sea_look(&self) -> oxel_core::water::WaterLook {
+        Default::default()
+    }
+    fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+        None
+    }
     fn sample(&self, p: [f64; 2], spacing: f64, side: usize) -> oxel_render::TerrainSamples {
         Clearing.sample(p, spacing, side)
     }
@@ -109,6 +118,15 @@ impl oxel_render::TerrainField for Clearing {
         ([-512.0; 2], [512.0; 2])
     }
     fn sea_level(&self) -> Option<f64> {
+        None
+    }
+    fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+        None
+    }
+    fn sea_look(&self) -> oxel_core::water::WaterLook {
+        Default::default()
+    }
+    fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
         None
     }
     fn sample(&self, _: [f64; 2], _: f64, side: usize) -> oxel_render::TerrainSamples {

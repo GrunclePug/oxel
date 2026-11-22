@@ -222,7 +222,10 @@ fn continuous_water_frames_match_goldens() {
             && !name.starts_with("below-sea")
             && !matches!(
                 name,
-                "bend-shallows-grazing" | "lake-chop-waterline" | "lake-swimmer-head"
+                "bend-shallows-grazing"
+                    | "lake-chop-waterline"
+                    | "lake-swimmer-head"
+                    | "river-bed-shadow"
             )
     });
 }
@@ -235,6 +238,284 @@ fn near_surface_frames_match_goldens() {
 #[test]
 fn river_bank_frames_match_goldens() {
     water_frames_match_goldens(|name| is_low_bank_fixture(name) || name == "bend-shallows-grazing");
+}
+
+#[test]
+fn river_bed_shadow_frames_match_goldens() {
+    water_frames_match_goldens(|name| name == "river-bed-shadow");
+}
+
+#[test]
+fn forwarding_world_field_keeps_the_generated_water_frame_identical() {
+    use oxel_core::water::{WaterLook, WaterScene};
+    use oxel_demo::water_frames::{FRAMES, frame_terrain, snapshot};
+    use oxel_render::terrain::OceanDomain;
+    use oxel_render::{TerrainField, TerrainSamples};
+
+    struct Forward(Arc<dyn TerrainField>);
+    impl TerrainField for Forward {
+        fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+            self.0.bounds()
+        }
+        fn sea_level(&self) -> Option<f64> {
+            self.0.sea_level()
+        }
+        fn ocean_domain(&self) -> Option<OceanDomain> {
+            self.0.ocean_domain()
+        }
+        fn sea_look(&self) -> WaterLook {
+            self.0.sea_look()
+        }
+        fn water_geometry(&self) -> Option<WaterScene> {
+            self.0.water_geometry()
+        }
+        fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+            self.0.sample(origin, spacing, side)
+        }
+    }
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    let mut renderer = Renderer::new(&gpu, config(false), &assets).unwrap();
+    for name in ["ocean-beach", "bend-bank"] {
+        let scene = snapshot(FRAMES.iter().position(|&frame| frame == name).unwrap()).unwrap();
+        let mut terrain = frame_terrain(name);
+        renderer.set_terrain(&gpu, Some(terrain.clone())).unwrap();
+        renderer.render(&gpu, &scene, &scene, 1.0);
+        let image = renderer.capture_canvas(&gpu).unwrap();
+        let depth_mask = renderer.capture_debug(&gpu).unwrap();
+        assert!(depth_mask.1.iter().any(|m| m & 4 != 0));
+        terrain.field = Arc::new(Forward(terrain.field));
+        renderer.set_terrain(&gpu, Some(terrain)).unwrap();
+        renderer.render(&gpu, &scene, &scene, 1.0);
+        assert_eq!(renderer.capture_canvas(&gpu).unwrap(), image, "{name}");
+        assert_eq!(renderer.capture_debug(&gpu).unwrap(), depth_mask, "{name}");
+    }
+}
+
+#[test]
+fn river_bed_shadow_survives_the_cascade_overlap() {
+    use oxel_asset::{AssetSet, MeshData, ModelId};
+    use oxel_core::glam::{DQuat, DVec2};
+    use oxel_core::{EntityKey, Instance, InstanceFlags};
+    use oxel_demo::water_frames::{FRAMES, SHADOW_BED_HEIGHT, frame_terrain, snapshot};
+    use oxel_render::WaterDebug;
+    use oxel_render::sun::{Basis, cascade};
+
+    let name = "river-bed-shadow";
+    let terrain = frame_terrain(name);
+    let mut scene = snapshot(FRAMES.iter().position(|&frame| frame == name).unwrap()).unwrap();
+    let feet = scene.instances[0].pos;
+    let sun = scene.environment.sky.as_ref().unwrap().sun;
+    let basis = Basis::toward(sun);
+    let near = cascade(&basis, scene.camera.pos, 8.0);
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let mut assets = oxel_demo::assets::asset_set();
+    let model = ModelId(u32::try_from(assets.models.len()).unwrap());
+    assets.models.extend(
+        AssetSet::from_meshes(vec![MeshData::cuboid([32.0, 0.02, 32.0], [0.5; 3])], vec![]).models,
+    );
+    // A uniform near-contact shadow crosses the split. The receiving
+    // terrain and transmitting river are both rendered by the demo field.
+    scene.instances = vec![Instance {
+        key: EntityKey(101),
+        model,
+        pos: DVec3::new(feet.x, SHADOW_BED_HEIGHT + 0.09, feet.z),
+        rot: DQuat::IDENTITY,
+        scale: 1.0,
+        flags: InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW | InstanceFlags::SHADOW_ONLY,
+        fade: 0,
+        skinned: None,
+    }];
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut config = RenderConfig {
+            width,
+            height,
+            look: oxel_render::Look {
+                ssao: 0.0,
+                ..walk::look()
+            },
+            ..config(false)
+        };
+        config.stabilizer.enabled = false;
+        let mut renderer = Renderer::new(&gpu, config, &assets).unwrap();
+        renderer.set_terrain(&gpu, Some(terrain.clone())).unwrap();
+        let projection = renderer.render(&gpu, &scene, &scene, 1.0).projection;
+        let (_, mask) = renderer.capture_debug(&gpu).unwrap();
+        let shaded = renderer.capture_canvas(&gpu).unwrap();
+        renderer.set_water_debug(WaterDebug::NoShadows);
+        renderer.render(&gpu, &scene, &scene, 1.0);
+        let lit = renderer.capture_canvas(&gpu).unwrap();
+        let mut bins = [(0u32, 0i32); 6];
+        for (i, mask) in mask.into_iter().enumerate() {
+            if mask & 4 == 0 {
+                continue;
+            }
+            let w = width as usize;
+            let ray = projection.canvas_dir(DVec2::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5));
+            let hit = projection.eye + ray * ((SHADOW_BED_HEIGHT - projection.eye.y) / ray.y);
+            let q = basis.to_light(hit - near.center);
+            let lateral = q.x.abs().max(q.y.abs());
+            if ray.y >= 0.0 || !(6.4..7.9).contains(&lateral) || hit.distance(feet) > 9.0 {
+                continue;
+            }
+            let contrast: i32 = lit.get_index(i)[..3]
+                .iter()
+                .zip(&shaded.get_index(i)[..3])
+                .map(|(&a, &b)| i32::from(a) - i32::from(b))
+                .sum();
+            let bin = &mut bins[((lateral - 6.4) * 4.0) as usize];
+            bin.0 += 1;
+            bin.1 += contrast;
+        }
+        let means = bins.map(|(n, sum)| f64::from(sum) / f64::from(n));
+        println!("{width}x{height} submerged shadow across overlap {bins:?}: {means:?}");
+        assert!(
+            bins.iter().all(|&(n, _)| n > 20),
+            "too little bed across the split"
+        );
+        // The 0.147.0 shader reaches zero in the last band at 1x.
+        assert!(
+            means.iter().all(|&mean| mean > 40.0),
+            "shadow faded out: {means:?}"
+        );
+        assert!(
+            means
+                .windows(2)
+                .all(|pair| (pair[0] - pair[1]).abs() < 10.0),
+            "shadow step: {means:?}"
+        );
+    }
+}
+
+#[test]
+fn flat_beach_coverage_matches_the_unbounded_ocean_at_the_shore() {
+    use oxel_app::WorldField;
+    use oxel_core::Tick;
+    use oxel_core::water::{WaterLook, WaterScene};
+    use oxel_render::terrain::OceanDomain;
+    use oxel_render::{Terrain, TerrainField, TerrainSamples, WaterDebug};
+    use oxel_terrain::{CellKind, Recipe};
+
+    struct Beach {
+        world: WorldField,
+        unrestricted: bool,
+    }
+    const SLOPE: f64 = 0.015;
+    impl TerrainField for Beach {
+        fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+            self.world.bounds()
+        }
+        fn sea_level(&self) -> Option<f64> {
+            self.world.sea_level()
+        }
+        fn ocean_domain(&self) -> Option<OceanDomain> {
+            if self.unrestricted {
+                None
+            } else {
+                self.world.ocean_domain()
+            }
+        }
+        fn sea_look(&self) -> WaterLook {
+            self.world.sea_look()
+        }
+        fn water_geometry(&self) -> Option<WaterScene> {
+            None
+        }
+        fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+            let mut weights = [0; oxel_render::TERRAIN_MATERIALS];
+            weights[5] = 255;
+            TerrainSamples {
+                side,
+                heights: (0..side * side)
+                    .map(|i| (SLOPE * (origin[0] + (i % side) as f64 * spacing)) as f32)
+                    .collect(),
+                normals: vec![[-SLOPE as f32, 1.0, 0.0]; side * side],
+                weights: vec![weights; side * side],
+                water: vec![f32::NAN; side * side],
+            }
+        }
+    }
+    let mut recipe = Recipe::parse(walk::RECIPE).unwrap();
+    recipe.size_m = 256.0;
+    recipe.cell_m = 4.0;
+    recipe.sea_level_m = 0.0;
+    let mut world = World::generate(&recipe, 1);
+    for i in 0..world.n * world.n {
+        let (x, _) = world.cell_centre(i);
+        world.kind[i] = if x < 0.0 {
+            CellKind::Ocean
+        } else {
+            CellKind::Land
+        };
+        world.height[i] = (x * SLOPE) as f32;
+        world.river_width[i] = 0.0;
+    }
+    let world = Arc::new(world);
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    let mut scene = oxel_core::Snapshot {
+        camera: walk::look_at(DVec3::new(12.0, 4.0, 0.0), DVec3::new(0.0, 0.0, 0.0)),
+        ..Default::default()
+    };
+    let mut render = |unrestricted| {
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                water_debug: WaterDebug::Domain,
+                ..config(false)
+            },
+            &assets,
+        )
+        .unwrap();
+        renderer
+            .set_terrain(
+                &gpu,
+                Some(Terrain {
+                    field: Arc::new(Beach {
+                        world: WorldField::new(Arc::clone(&world)),
+                        unrestricted,
+                    }),
+                    materials: walk::MATERIALS,
+                    view_distance: 256.0,
+                }),
+            )
+            .unwrap();
+        [0, 30, 60, 90].map(|tick| {
+            scene.tick = Tick(tick);
+            let projection = renderer.render(&gpu, &scene, &scene, 1.0).projection;
+            let (distance, mask) = renderer.capture_debug(&gpu).unwrap();
+            let mut wet_beach = Vec::new();
+            for (i, mask) in mask.into_iter().enumerate() {
+                if mask & 4 == 0 || !(0.0..40.0).contains(&distance[i]) {
+                    continue;
+                }
+                let width = projection.canvas.0 as usize;
+                let p = projection.eye
+                    + projection.canvas_dir(oxel_core::glam::DVec2::new(
+                        (i % width) as f64 + 0.5,
+                        (i / width) as f64 + 0.5,
+                    )) * f64::from(distance[i]);
+                if p.x > -3.0 {
+                    wet_beach.push(i);
+                }
+            }
+            wet_beach
+        })
+    };
+    let control = render(true);
+    let covered = render(false);
+    println!(
+        "wet pixels within 3 m of the shoreline: {:?}",
+        control.each_ref().map(Vec::len)
+    );
+    assert!(
+        control.iter().map(Vec::len).sum::<usize>() > 100,
+        "the fixture must show the shoreline"
+    );
+    assert_eq!(
+        covered, control,
+        "the ocean domain clipped water at the shore"
+    );
 }
 
 #[test]
@@ -322,6 +603,12 @@ fn below_sea_river_keeps_the_submerged_bed_and_figure_at_every_phase() {
         }
         fn sea_level(&self) -> Option<f64> {
             None
+        }
+        fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+            self.0.ocean_domain()
+        }
+        fn sea_look(&self) -> oxel_core::water::WaterLook {
+            self.0.sea_look()
         }
         fn water_geometry(&self) -> Option<WaterScene> {
             self.0.water_geometry()
@@ -679,6 +966,7 @@ fn water_debug_knockouts_stay_in_water() {
                     NoRefractionOffset,
                     NoShadows,
                     Domain,
+                    ShadowCascades,
                 ][..],
             ),
             ("bend-bank-figure", &[NoCaustics][..]),
@@ -794,6 +1082,7 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
                     | "lake-under-lamp"
                     | "lake-crossing"
                     | "lake-chop-waterline"
+                    | "river-bed-shadow"
             );
             if custom_terrain {
                 r.set_terrain(&gpu, Some(frame_terrain(name))).unwrap();
@@ -2024,6 +2313,9 @@ fn full_scene_lake_rotation(waves: bool) {
         fn sea_level(&self) -> Option<f64> {
             self.0.sea_level()
         }
+        fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+            self.0.ocean_domain()
+        }
         fn sea_look(&self) -> oxel_core::water::WaterLook {
             oxel_core::water::WaterLook {
                 waves: None,
@@ -2117,6 +2409,9 @@ fn contact_foam_follows_the_visible_bend_and_lake_bank() {
         }
         fn sea_level(&self) -> Option<f64> {
             self.0.sea_level()
+        }
+        fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+            self.0.ocean_domain()
         }
         fn sea_look(&self) -> WaterLook {
             WaterLook {
@@ -2265,6 +2560,15 @@ impl oxel_render::TerrainField for SeaField {
     }
     fn sea_level(&self) -> Option<f64> {
         Some(0.0)
+    }
+    fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+        None
+    }
+    fn sea_look(&self) -> oxel_core::water::WaterLook {
+        Default::default()
+    }
+    fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+        None
     }
     fn sample(&self, _: [f64; 2], _: f64, side: usize) -> oxel_render::TerrainSamples {
         let mut weights = [0; oxel_render::TERRAIN_MATERIALS];

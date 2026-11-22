@@ -277,43 +277,51 @@ fn soft_shadow(slot: u32, light: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> f32 {
     return lit / f32(SHADOW_TAPS);
 }
 
-// The distance along the light stored in cascade `c` (half-width `r`) at
-// light-frame position `xy` about its centre.
-fn sun_stored(c: u32, xy: vec2<f32>, r: f32) -> f32 {
+// The stored light-space depth, corrected from the sampled texel centre
+// to the requested tap position on the receiver plane.
+fn sun_stored(c: u32, xy: vec2<f32>, r: f32, slope: vec2<f32>) -> f32 {
     let uv = vec2<f32>(xy.x / (2.0 * r) + 0.5, 0.5 - xy.y / (2.0 * r));
     let texel = clamp(vec2<i32>(floor(uv * SUN_SIZE)), vec2<i32>(0), vec2<i32>(i32(SUN_SIZE) - 1));
-    return textureLoad(sun_maps, texel, i32(c), 0).r;
+    let center = (vec2<f32>(texel) + 0.5 - 0.5 * SUN_SIZE)
+        * vec2<f32>(1.0, -1.0) * (2.0 * r / SUN_SIZE);
+    return textureLoad(sun_maps, texel, i32(c), 0).r - dot(slope, center - xy);
 }
 
-// The fraction of the sun that reaches `p` (geometric normal `n`): the first
-// cascade holding it, a blocker search sizing the penumbra from the sun's
-// angular radius (PCSS), then a filter of fixed taps over the receiver's
-// plane, all in the cascade's texel-fixed frame.
-fn sun_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
-    let right = frame.sun_right.xyz;
-    let up = frame.sun_up.xyz;
-    let along = frame.sun_along.xyz;
+const SUN_LAND: u32 = 0u;
+const SUN_WATER: u32 = 1u;
+const SUN_BED: u32 = 2u;
+
+// xyz: position in the cascade. w: weight of the next cascade.
+fn sun_cascade_sample(p: vec3<f32>, i: u32, receiver_kind: u32) -> vec4<f32> {
+    let k = frame.cascades[i];
+    let d = p - k.xyz;
+    let q = vec3<f32>(dot(d, frame.sun_right.xyz), dot(d, frame.sun_up.xyz), dot(d, frame.sun_along.xyz));
+    if receiver_kind == SUN_LAND {
+        let limit = 0.92 * k.w;
+        return vec4<f32>(q, select(1.0, 0.0, max(abs(q.x), abs(q.y)) < limit && q.z < limit));
+    }
+    let edge = max(abs(q.x), abs(q.y)) / k.w;
+    if abs(q.z) >= frame.sun_params.w { return vec4<f32>(q, 1.0); }
+    var blend = smoothstep(0.84, 0.92, edge);
+    if receiver_kind == SUN_WATER && i + 1u < CASCADES {
+        blend = max(blend, smoothstep(0.92, 1.16, q.z / k.w));
+    }
+    return vec4<f32>(q, blend);
+}
+
+// Dry shading retains the original down-light selection and depth bias.
+// Submerged terrain uses the full projection depth across the lateral blend.
+fn sun_visibility(p: vec3<f32>, n: vec3<f32>, receiver_kind: u32) -> f32 {
     let reach = frame.sun_params.w;
     var fine_visibility = 1.0;
     var blend = 0.0;
     var have_fine = false;
     for (var i = 0u; i < CASCADES; i++) {
-        let k = frame.cascades[i];
-        let d = p - k.xyz;
-        let lq = vec3<f32>(dot(d, right), dot(d, up), dot(d, along));
-        let edge = max(abs(lq.x), abs(lq.y)) / k.w;
-        if edge >= 0.92 || abs(lq.z) >= reach { continue; }
-        let across_blend = smoothstep(0.84, 0.92, edge);
-        // Down-light receivers gradually need the wider footprint and bias
-        // of the next map. The projection still covers them throughout
-        // this transition, including the range the old projection clipped.
-        var weight = across_blend;
-        if i + 1u < CASCADES {
-            weight = max(weight, smoothstep(0.92, 1.16, lq.z / k.w));
-        }
+        let receiver = sun_cascade_sample(p, i, receiver_kind);
+        let weight = receiver.w;
         if weight >= 1.0 { continue; }
-        let depth_fade = smoothstep(reach - 16.0, reach, abs(lq.z));
-        let visibility = mix(sun_filter(i, lq, k.w, n), 1.0, depth_fade);
+        let depth_fade = select(0.0, smoothstep(reach - 16.0, reach, abs(receiver.z)), receiver_kind != SUN_LAND);
+        let visibility = mix(sun_filter(i, receiver.xyz, frame.cascades[i].w, n, receiver_kind == SUN_BED), 1.0, depth_fade);
         if have_fine {
             return mix(fine_visibility, visibility, blend);
         }
@@ -325,18 +333,50 @@ fn sun_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
     return mix(fine_visibility, 1.0, blend);
 }
 
-fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>) -> f32 {
+fn sun_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
+    return sun_visibility(p, n, SUN_LAND);
+}
+
+// RGB: cascade tint. Alpha: proximity to the nearest shadow texel edge.
+fn sun_cascade_tint(p: vec3<f32>, receiver_kind: u32) -> vec4<f32> {
+    if frame.sun_color.w == 0.0 { return vec4<f32>(0.0); }
+    let palette = array<vec3<f32>, 4>(
+        vec3<f32>(1.0, 0.18, 0.14), vec3<f32>(0.12, 1.0, 0.24),
+        vec3<f32>(0.14, 0.35, 1.0), vec3<f32>(1.0, 0.64, 0.08),
+    );
+    var fine = vec4<f32>(0.0);
+    var blend = 0.0;
+    var have_fine = false;
+    for (var i = 0u; i < CASCADES; i++) {
+        let receiver = sun_cascade_sample(p, i, receiver_kind);
+        if receiver.w >= 1.0 { continue; }
+        let cell = abs(fract(receiver.xy * (SUN_SIZE / (2.0 * frame.cascades[i].w))) - 0.5);
+        let tint = vec4<f32>(palette[i], smoothstep(0.35, 0.5, max(cell.x, cell.y)));
+        if have_fine { return mix(fine, tint, blend); }
+        if receiver.w <= 0.0 { return tint; }
+        fine = tint;
+        blend = receiver.w;
+        have_fine = true;
+    }
+    return mix(fine, vec4<f32>(0.0), blend);
+}
+
+fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>, wet: bool) -> f32 {
     let texel = 2.0 * r / SUN_SIZE;
     let nl = vec3<f32>(
         dot(n, frame.sun_right.xyz), dot(n, frame.sun_up.xyz), dot(n, frame.sun_along.xyz)
     );
     let facing = max(-nl.z, 0.15);
-    let bias = texel * 1.5 / facing + 0.02;
+    let bias = select(texel * 1.5, 0.02, wet) / facing + 0.02;
     // How the receiver's plane recedes along the light per metre across it.
     var slope = vec2<f32>(0.0);
     if -nl.z > 0.05 {
         slope = clamp(-nl.xy / nl.z, vec2<f32>(-8.0), vec2<f32>(8.0));
     }
+    // The depth comparison uses the plane at the actual tap's texel centre.
+    // The remaining bias on wet receivers is measured in metres and stays
+    // the same when the texels grow at the next cascade.
+    let correction = select(vec2<f32>(0.0), slope, wet);
     let tan_r = frame.sun_params.x;
     // Blockers up to about 30 m above the receiver widen the search.
     let search = clamp(tan_r * 30.0, texel * 1.5, texel * 12.0);
@@ -344,7 +384,7 @@ fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>) -> f32 {
     var blocker_sum = 0.0;
     for (var i = 0u; i < BLOCKER_TAPS; i++) {
         let o = vogel(2u * i, SHADOW_TAPS) * search;
-        let s = sun_stored(c, q.xy + o, r);
+        let s = sun_stored(c, q.xy + o, r, correction);
         if s + bias < q.z + dot(slope, o) {
             blockers += 1.0;
             blocker_sum += s;
@@ -365,7 +405,7 @@ fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>) -> f32 {
     }
     for (var i = first; i < SHADOW_TAPS; i += step) {
         let o = vogel(i, SHADOW_TAPS) * radius;
-        if q.z + dot(slope, o) <= sun_stored(c, q.xy + o, r) + bias {
+        if q.z + dot(slope, o) <= sun_stored(c, q.xy + o, r, correction) + bias {
             lit += 1.0;
         }
     }
@@ -766,7 +806,8 @@ fn shade_world(in: VertexOut) -> FragmentOut {
     out.lit = vec4<f32>(clamp(direct, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
     out.dist = length(in.rel_pos);
     out.mask = (in.flags & FLAG_STATIC) | in.mask;
-    out.ambient = vec4<f32>(clamp(indirect, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
+    // Alpha is the submerged terrain weight for the water cascade overlay.
+    out.ambient = vec4<f32>(clamp(indirect, vec3<f32>(0.0), vec3<f32>(65504.0)), 0.0);
     // The geometric normal, octahedral and rounded to the target's halves,
     // and where the texel's centre is from this pixel's point, across that
     // normal's frame: the composite rebuilds the centre from them.

@@ -122,6 +122,9 @@ fn main() -> ExitCode {
             "below-sea-under" => {
                 oxel_app::run_cli::<water_frames::Fixed<34>>(options.engine, &client)
             }
+            "river-bed-shadow" => {
+                oxel_app::run_cli::<water_frames::Fixed<35>>(options.engine, &client)
+            }
             _ => oxel_app::run_cli::<water_frames::Fixed<3>>(options.engine, &client),
         }
     } else if let Some(height) = options.stairs {

@@ -11,6 +11,7 @@ const NO_SHADOWS: u32 = 9u;
 const NO_CAUSTICS: u32 = 10u;
 const NO_REFLECTION_TRACE: u32 = 12u;
 const WATER_DOMAIN: u32 = 13u;
+const WATER_SHADOW_CASCADES: u32 = 14u;
 
 // Shared by surface rays and the underwater composite.
 fn near_water_depth(map: texture_2d<f32>, p: vec3<f32>, fallback: f32) -> f32 {

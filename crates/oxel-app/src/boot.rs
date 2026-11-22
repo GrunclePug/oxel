@@ -203,6 +203,15 @@ mod tests {
         fn sea_level(&self) -> Option<f64> {
             None
         }
+        fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+            None
+        }
+        fn sea_look(&self) -> oxel_core::water::WaterLook {
+            Default::default()
+        }
+        fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+            None
+        }
         fn sample(&self, _: [f64; 2], _: f64, side: usize) -> TerrainSamples {
             let n = side * side;
             let mut w = [0; TERRAIN_MATERIALS];

@@ -44,11 +44,13 @@ pub enum WaterDebug {
     NoReflectionTrace,
     /// Colour visible water by its mesh source, body and world cells.
     Domain,
+    /// Tint the refracted bed by sun cascade and mark shadow texel boundaries.
+    ShadowCascades,
 }
 
 impl WaterDebug {
     /// All modes and their shared runner argument spellings.
-    pub const MODES: [(&str, Self); 14] = [
+    pub const MODES: [(&str, Self); 15] = [
         ("off", Self::Off),
         ("no-bed-colour", Self::NoBedColour),
         ("no-transmission", Self::NoTransmission),
@@ -63,6 +65,7 @@ impl WaterDebug {
         ("no-shore-height", Self::NoShoreHeight),
         ("no-reflection-trace", Self::NoReflectionTrace),
         ("domain", Self::Domain),
+        ("shadow-cascades", Self::ShadowCascades),
     ];
 }
 

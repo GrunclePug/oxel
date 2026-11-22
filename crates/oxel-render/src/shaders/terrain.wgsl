@@ -53,7 +53,7 @@ struct TerrainOut {
     @location(2) normal: vec3<f32>,
     @location(3) w0: vec4<f32>,
     @location(4) w1: vec4<f32>,
-    // xy: weights 8 and 9; z: macro variation.
+    // xy: weights 8 and 9; z: macro variation; w: submerged weight.
     @location(5) w2: vec4<f32>,
     @location(6) @interpolate(flat) consts: u32,
 }
@@ -80,7 +80,8 @@ fn vs_terrain(v: TerrainVertexIn, @builtin(instance_index) index: u32) -> Terrai
     out.normal = mix(v.normal.xyz, v.normal_target.xyz, k);
     out.w0 = mix(v.w0, v.t0, k);
     out.w1 = mix(v.w1, v.t1, k);
-    out.w2 = vec4<f32>(mix(v.w2.xy, v.t2.xy, k), mix(v.normal.w, v.normal_target.w, k), 0.0);
+    let values = mix(v.w2.xyz, v.t2.xyz, k);
+    out.w2 = vec4<f32>(values.xy, mix(v.normal.w, v.normal_target.w, k), values.z);
     out.consts = inst.params.w;
     return out;
 }
@@ -178,9 +179,16 @@ struct Light2 {
     indirect: vec3<f32>,
 }
 
+// Shader weights for the three terrain receiver types, in order of depth.
+fn terrain_shadow_weights(receiver: f32) -> vec3<f32> {
+    let water = smoothstep(0.3, 0.475, receiver);
+    let bed = smoothstep(0.65, 0.95, receiver);
+    return vec3<f32>(1.0 - water, water - bed, bed);
+}
+
 // Direct and indirect light on a dielectric at `p` (shading normal `n`,
 // geometric `geo_n`), as world.wgsl's fs_main lights its surfaces.
-fn terrain_light(p: vec3<f32>, n: vec3<f32>, geo_n: vec3<f32>, albedo: vec3<f32>, roughness: f32, ao: f32) -> Light2 {
+fn terrain_light(p: vec3<f32>, n: vec3<f32>, geo_n: vec3<f32>, plane: vec3<f32>, wet: f32, albedo: vec3<f32>, roughness: f32, ao: f32) -> Light2 {
     let v = normalize(-p);
     let nv = max(dot(n, v), 1e-4);
     let r = clamp(roughness, 0.03, 1.0);
@@ -218,7 +226,11 @@ fn terrain_light(p: vec3<f32>, n: vec3<f32>, geo_n: vec3<f32>, albedo: vec3<f32>
         if nl > 0.0 && dot(geo_n, ld) > -0.05 {
             var vis = 1.0;
             if frame.sun_color.w > 0.0 {
-                vis = sun_shadow(p, geo_n);
+                let weights = terrain_shadow_weights(wet);
+                vis = 0.0;
+                if weights.x > 0.0 { vis += weights.x * sun_shadow(p, geo_n); }
+                if weights.y > 0.0 { vis += weights.y * sun_visibility(p, geo_n, SUN_WATER); }
+                if weights.z > 0.0 { vis += weights.z * sun_visibility(p, plane, SUN_BED); }
             }
             let h = half_vector(ld, v);
             let f = fresnel(f0, dot(v, h));
@@ -408,12 +420,15 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     albedo *= 1.0 - 0.35 * shade.sky.w;
     albedo = mix(albedo, vec3<f32>(0.65, 0.72, 0.82), shade.ground.w * max(geo_n.y, 0.0) * 0.5);
     roughness = mix(roughness, 0.12, shade.sky.w * 0.8);
-    let light = terrain_light(p, n, geo_n, albedo, roughness, ao);
+    let cross_dp = cross(dp_dx, dp_dy);
+    let plane = normalize(cross_dp) * select(-1.0, 1.0, dot(cross_dp, geo_n) > 0.0);
+    let wet = clamp(w2.w, 0.0, 1.0);
+    let light = terrain_light(p, n, geo_n, plane, wet, albedo, roughness, ao);
     var out: FragmentOut;
     out.lit = vec4<f32>(clamp(light.direct, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
     out.dist = length(in.rel_pos);
     out.mask = FLAG_STATIC;
-    out.ambient = vec4<f32>(clamp(light.indirect, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
+    out.ambient = vec4<f32>(clamp(light.indirect, vec3<f32>(0.0), vec3<f32>(65504.0)), wet);
     // Match the world/composite attachment contract, including the half
     // precision normal used by the consumer to choose the surface axes.
     let oct = unpack2x16float(pack2x16float(oct_encode(geo_n)));
@@ -1013,6 +1028,10 @@ fn fs_water(in: WaterOut, @builtin(front_facing) front: bool) -> FragmentOut {
             let coverage = hit.coverage * smoothstep(0.0, 0.04, dot(refracted, base_up));
             light = mix(light, mix(sky, hit.light, coverage), transmission);
         }
+        if debug == WATER_SHADOW_CASCADES {
+            let tint = sun_cascade_tint(p, SUN_WATER);
+            light = tint.rgb * mix(0.3, 1.4, tint.w);
+        }
         var out: FragmentOut;
         out.lit = vec4<f32>(clamp(light, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
         out.dist = length(in.rel_pos);
@@ -1050,6 +1069,39 @@ fn fs_water(in: WaterOut, @builtin(front_facing) front: bool) -> FragmentOut {
     let shifted = clamp(pix + vec2<i32>(n.xz * min(depth, 4.0) * 12.0), vec2<i32>(0), size - 1);
     // Reject an offset that would refract an object in front of the surface.
     let q = select(pix, shifted, debug != NO_REFRACTION_OFFSET && textureLoad(opaque_dist, shifted, 0).r > surface_distance);
+    if debug == WATER_SHADOW_CASCADES {
+        let surface = sun_cascade_tint(p, SUN_WATER);
+        var bed = vec4<f32>(0.0);
+        let dist = textureLoad(opaque_dist, q, 0).r;
+        if dist > 0.0 {
+            let m = frame.clip_from_rel;
+            let forward = vec3<f32>(m[0].w, m[1].w, m[2].w);
+            let row_x = vec3<f32>(m[0].x, m[1].x, m[2].x);
+            let row_y = vec3<f32>(m[0].y, m[1].y, m[2].y);
+            let ndc = ((vec2<f32>(q) + 0.5) / vec2<f32>(size) * 2.0 - 1.0) * vec2<f32>(1.0, -1.0);
+            // Intersect the two projection planes through the opaque pixel.
+            // This includes the anchored canvas offset in the matrix rows.
+            let ray = normalize(cross(row_y - ndc.y * forward, row_x - ndc.x * forward));
+            let opaque = textureLoad(opaque_normal, q, 0);
+            let axes = surface_axes(oct_decode(opaque.xy));
+            let hit = ray * dist + opaque.z * axes[0] + opaque.w * axes[1];
+            let weights = terrain_shadow_weights(textureLoad(opaque_ambient, q, 0).a);
+            if weights.x > 0.0 { bed += weights.x * sun_cascade_tint(hit, SUN_LAND); }
+            if weights.y > 0.0 { bed += weights.y * sun_cascade_tint(hit, SUN_WATER); }
+            if weights.z > 0.0 { bed += weights.z * sun_cascade_tint(hit, SUN_BED); }
+        }
+        var out: FragmentOut;
+        // The bed sets the fill and dark grid. The surface adds a tint
+        // and draws its own texel boundaries as bright lines.
+        let tint = mix(bed.rgb * (0.5 - 0.35 * bed.w), surface.rgb * 0.4, 0.25);
+        out.lit = vec4<f32>(mix(tint, surface.rgb * 1.4, surface.w), 1.0);
+        out.dist = length(in.rel_pos);
+        out.mask = FLAG_STATIC | MASK_WATER_SURFACE;
+        let axes = surface_axes(up);
+        let offset = p - in.rel_pos;
+        out.normal = vec4<f32>(oct_encode(up), dot(offset, axes[0]), dot(offset, axes[1]));
+        return out;
+    }
     var transmitted = textureLoad(opaque_lit, q, 0).rgb + textureLoad(opaque_ambient, q, 0).rgb;
     if debug == NO_BED_COLOUR { transmitted = vec3<f32>(0.18); }
     let extinction = in.absorption;
@@ -1065,7 +1117,7 @@ fn fs_water(in: WaterOut, @builtin(front_facing) front: bool) -> FragmentOut {
     if debug != NO_CAUSTICS && debug != NO_TRANSMISSION
         && frame.sun_dir.w > 0.0 && frame.sun_dir.y > 0.0 && bottom_distance > 0.0 && caustic * shallow > 0.0 {
         var visibility = 1.0;
-        if debug != NO_SHADOWS && frame.sun_color.w > 0.0 { visibility = sun_shadow(bottom, up); }
+        if debug != NO_SHADOWS && frame.sun_color.w > 0.0 { visibility = sun_visibility(bottom, up, SUN_WATER); }
         transmitted += frame.sun_color.rgb * caustic * shallow * frame.sun_dir.y * visibility * 0.1;
     }
     var sky = shade.sky.rgb;
@@ -1097,7 +1149,7 @@ fn fs_water(in: WaterOut, @builtin(front_facing) front: bool) -> FragmentOut {
     let sun_up = frame.sun_dir.w > 0.0 && frame.sun_dir.y > 0.0;
     var vis = 1.0;
     if debug != NO_SHADOWS && sun_up && frame.sun_color.w > 0.0 {
-        vis = sun_shadow(p, n);
+        vis = sun_visibility(p, n, SUN_WATER);
     }
     let origin = select(vec2<i32>(water_frame.depth_foam_origin.yz), vec2<i32>(0), in.river != 0u);
     let texture = foam_pattern(uv * 2.0 + time * 0.15, origin);

@@ -4562,6 +4562,15 @@ mod tests {
             fn sea_level(&self) -> Option<f64> {
                 None
             }
+            fn ocean_domain(&self) -> Option<crate::terrain::OceanDomain> {
+                None
+            }
+            fn sea_look(&self) -> oxel_core::water::WaterLook {
+                Default::default()
+            }
+            fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+                None
+            }
             fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
                 let mut weights = [0; TERRAIN_MATERIALS];
                 weights[0] = 255;
@@ -5558,6 +5567,7 @@ mod tests {
     /// the mask.
     /// WP-0133 re-pins the world shader after bounding light inputs and
     /// half-float buffers used by underwater reflections.
+    /// Re-pinned for the receiver-specific sun cascades and bed depth bias.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -5571,7 +5581,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            16699453360546325078
+            17281350468385108239
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

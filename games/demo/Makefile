@@ -78,11 +78,12 @@ WATER_SEAM_MODES = off no-bed-colour no-transmission no-depth-absorption no-refl
 WATER_INLAND_OUT ?= $(WATER_OUT)/below-sea
 WATER_INLAND_DEMO ?= ../../target/release/oxel-demo
 WATER_INLAND_ADAPTERS ?= software RTX
+WATER_INLAND_FRAMES ?= below-sea-bend below-sea-basin below-sea-under river-bed-shadow
 
 water-inland-captures water-inland-profile:
 	$(MAKE) -C ../.. build
 	@set -e; for res in $(WATER_RES); do \
-		for frame in below-sea-bend below-sea-basin below-sea-under; do \
+		for frame in $(WATER_INLAND_FRAMES); do \
 			if test "$@" = water-inland-profile; then \
 				$(WATER_RUNNER) $(WATER_INLAND_DEMO) headless --water-frame "$$frame" --adapter RTX \
 					--res "$$res" --display 2560x1440 --ticks 180 --profile \
@@ -93,6 +94,8 @@ water-inland-captures water-inland-profile:
 			modes="$(WATER_SEAM_MODES)"; shots=0; ticks=0; \
 			if test "$$frame" = below-sea-under; then \
 				modes="off domain"; shots=0,30,60,90,120,150,180,210,240; ticks=240; \
+			elif test "$$frame" = river-bed-shadow; then \
+				modes="off no-shadows no-bed-colour no-transmission no-depth-absorption no-reflected-sky shadow-cascades"; \
 			fi; \
 			for adapter in $(WATER_INLAND_ADAPTERS); do \
 				for mode in $$modes; do \

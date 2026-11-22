@@ -108,6 +108,22 @@ impl OceanDomain {
 }
 
 /// Terrain as the renderer sees it: samples on demand.
+///
+/// Hooks implemented by `oxel_app::WorldField` are required. A wrapper must
+/// forward each of these hooks or explicitly replace its behaviour. New
+/// hooks implemented by `WorldField` must also be required.
+///
+/// ```compile_fail,E0046
+/// use oxel_render::{TerrainField, TerrainSamples};
+/// struct Wrapper(Box<dyn TerrainField>);
+/// impl TerrainField for Wrapper {
+///     fn bounds(&self) -> ([f64; 2], [f64; 2]) { self.0.bounds() }
+///     fn sea_level(&self) -> Option<f64> { self.0.sea_level() }
+///     fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+///         self.0.sample(origin, spacing, side)
+///     }
+/// }
+/// ```
 pub trait TerrainField: Send + Sync {
     /// Plants rooted in a half-open 64 metre chunk column. Empty by default.
     /// This must depend only on the column coordinate and the field.
@@ -119,19 +135,13 @@ pub trait TerrainField: Send + Sync {
     /// The sea's height, if the world has a sea: it reaches the horizon.
     fn sea_level(&self) -> Option<f64>;
     /// Sea coverage for fields with dry or fresh-water areas below sea level.
-    /// The default covers the whole plane, clipped by terrain depth.
-    fn ocean_domain(&self) -> Option<OceanDomain> {
-        None
-    }
+    /// Return `None` to cover the whole plane, clipped by terrain depth.
+    fn ocean_domain(&self) -> Option<OceanDomain>;
     /// Optics for the ocean, shared by the coast and the horizon.
-    fn sea_look(&self) -> WaterLook {
-        WaterLook::default()
-    }
+    fn sea_look(&self) -> WaterLook;
     /// A field-wide inland surface, when available. It owns the terrain
     /// rivers and lakes across all terrain LODs and simulation residency.
-    fn water_geometry(&self) -> Option<WaterScene> {
-        None
-    }
+    fn water_geometry(&self) -> Option<WaterScene>;
     /// Samples a `side` x `side` block at `spacing` metres from `origin`
     /// (x, z). Must be a pure function of each sample's position and the
     /// spacing; positions outside the world may return anything plausible
@@ -368,7 +378,7 @@ pub(crate) struct TerrainVertex {
     pub normal: [i16; 4],
     /// The normal (and macro variation) fully morphed.
     pub normal_target: [i16; 4],
-    /// The ten material weights, 0 to 255, then two unused.
+    /// The ten material weights, then a water receiver weight and padding.
     pub weights: [u8; 12],
     /// The weights fully morphed.
     pub weights_target: [u8; 12],
@@ -513,6 +523,20 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
     let fine = field.sample(origin, s, SIDE);
     let half = QUADS / 2 + 1;
     let coarse = field.sample(origin, 2.0 * s, half);
+    let sea = field.sea_level().map(|level| level as f32);
+    // Interpolate from dry to submerged, with a separate interval for inland
+    // beds below sea level. The sea floor keeps the ordinary water filter.
+    let water_receiver = |samples: &TerrainSamples, i: usize| {
+        let height = samples.heights[i];
+        let water = samples.water[i];
+        if water <= height || water.is_nan() {
+            0u8
+        } else if sea.is_none_or(|level| height < level && water != level) {
+            255
+        } else {
+            127
+        }
+    };
     let mut vertices = Vec::with_capacity(PATCH_VERTICES);
     let (mut min_h, mut max_h) = (f32::MAX, f32::MIN);
     for j in 0..SIDE {
@@ -546,13 +570,17 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
                 )
             };
             let variation_target = 0.5 * (coarse_at(a) + coarse_at(b));
+            let mut weights = pack_weights(&fine.weights[k]);
+            weights[10] = water_receiver(&fine, k);
+            let mut weights_target = pack_weights(&wt);
+            weights_target[10] = water_receiver(&coarse, ca).midpoint(water_receiver(&coarse, cb));
             vertices.push(TerrainVertex {
                 pos: [(i as f64 * s) as f32, h, (j as f64 * s) as f32],
                 target,
                 normal: pack_normal(fine.normals[k], variation),
                 normal_target: pack_normal(nt, variation_target),
-                weights: pack_weights(&fine.weights[k]),
-                weights_target: pack_weights(&wt),
+                weights,
+                weights_target,
             });
             min_h = min_h.min(h.min(target));
             max_h = max_h.max(h.max(target));
@@ -575,7 +603,6 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
     let mut water_indices = Vec::new();
     let mut water_quadrants = [0u32; 5];
     let h = QUADS / 2;
-    let sea = field.sea_level().map(|level| level as f32);
     for (q, start) in water_quadrants.iter_mut().take(4).enumerate() {
         *start = u32::try_from(water_indices.len()).expect("a patch's water fits in u32");
         let (i0, j0) = ((q & 1) * h, (q >> 1) * h);
@@ -1618,6 +1645,15 @@ mod tests {
         fn sea_level(&self) -> Option<f64> {
             None
         }
+        fn ocean_domain(&self) -> Option<OceanDomain> {
+            None
+        }
+        fn sea_look(&self) -> WaterLook {
+            Default::default()
+        }
+        fn water_geometry(&self) -> Option<WaterScene> {
+            None
+        }
         fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
             let n = side * side;
             let mut out = TerrainSamples {
@@ -2150,6 +2186,15 @@ mod tests {
             fn sea_level(&self) -> Option<f64> {
                 None
             }
+            fn ocean_domain(&self) -> Option<OceanDomain> {
+                None
+            }
+            fn sea_look(&self) -> WaterLook {
+                Default::default()
+            }
+            fn water_geometry(&self) -> Option<WaterScene> {
+                None
+            }
             fn sample(&self, _: [f64; 2], _: f64, _: usize) -> TerrainSamples {
                 panic!("broken field");
             }
@@ -2198,6 +2243,15 @@ mod tests {
         }
         fn sea_level(&self) -> Option<f64> {
             Hills.sea_level()
+        }
+        fn ocean_domain(&self) -> Option<OceanDomain> {
+            None
+        }
+        fn sea_look(&self) -> WaterLook {
+            Default::default()
+        }
+        fn water_geometry(&self) -> Option<WaterScene> {
+            None
         }
         fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
             if spacing < 0.75 * node_size(TOP_LEVEL) / QUADS as f64 {
@@ -2294,6 +2348,15 @@ mod tests {
                 Hills.bounds()
             }
             fn sea_level(&self) -> Option<f64> {
+                None
+            }
+            fn ocean_domain(&self) -> Option<OceanDomain> {
+                None
+            }
+            fn sea_look(&self) -> WaterLook {
+                Default::default()
+            }
+            fn water_geometry(&self) -> Option<WaterScene> {
                 None
             }
             fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {

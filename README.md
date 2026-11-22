@@ -227,7 +227,7 @@ Global scene flags work before or after the subcommand:
 | | `--dump` | | Write the final state dump here on exit |
 | | `--ticks` | | `play`: quit after this many ticks |
 | | `--adapter` | `auto` | `auto`, `software` (lavapipe), or part of an adapter's name |
-| | `--water-debug` | `off` | Water shading knockouts and domain view. See the mode table below. |
+| | `--water-debug` | `off` | Water shading knockouts, domains and sun cascades. See the mode table below. |
 | | `--profile` | | Write per-stage timings here on exit |
 
 `headless` takes these:
@@ -243,7 +243,7 @@ Global scene flags work before or after the subcommand:
 | | `--dumps` | | Ticks to save state dumps at, comma-separated |
 | | `--dump-every` | | Also save a dump every N ticks |
 | | `--adapter` | `auto` | `auto`, `software` (lavapipe), or part of an adapter's name |
-| | `--water-debug` | `off` | Water shading knockouts and domain view. See the mode table below. |
+| | `--water-debug` | `off` | Water shading knockouts, domains and sun cascades. See the mode table below. |
 | | `--subframes` | `1` | Frames rendered per tick, interpolated between ticks |
 | | `--crawl` | | Measure pixel crawl between frames into `crawl.txt`; lights are held steady and only static things cast shadows, in the screenshots too |
 | | `--profile` | | Write per-stage CPU and GPU timings to `profile.txt` |
@@ -274,6 +274,7 @@ All three runners accept these `--water-debug` values. See [Water rendering](doc
 | `no-shore-height` | Bypass the terrain height guard |
 | `no-reflection-trace` | Omit the underwater reflection trace |
 | `domain` | Colour water by source, body and world chunk, with 64 m edges |
+| `shadow-cascades` | Tint the water surface and refracted bed by sun cascade and show their shadow texel boundaries |
 
 ## Assets
 

@@ -198,6 +198,15 @@ mod tests {
         fn sea_level(&self) -> Option<f64> {
             None
         }
+        fn ocean_domain(&self) -> Option<crate::terrain::OceanDomain> {
+            None
+        }
+        fn sea_look(&self) -> oxel_core::water::WaterLook {
+            Default::default()
+        }
+        fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+            None
+        }
         fn sample(&self, _: [f64; 2], _: f64, _: usize) -> crate::TerrainSamples {
             panic!("foliage never samples terrain patches")
         }

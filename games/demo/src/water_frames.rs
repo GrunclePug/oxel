@@ -15,7 +15,7 @@ use oxel_terrain::{Recipe, World};
 use crate::{Act, walk};
 
 /// Stable names in capture order.
-pub const FRAMES: [&str; 35] = [
+pub const FRAMES: [&str; 36] = [
     "bend-bank",
     "bend-above",
     "lake-shore",
@@ -51,6 +51,7 @@ pub const FRAMES: [&str; 35] = [
     "below-sea-bend",
     "below-sea-basin",
     "below-sea-under",
+    "river-bed-shadow",
 ];
 
 /// Ticks sampled in the above-water motion sequences.
@@ -177,8 +178,18 @@ const BASIN: DVec2 = DVec2::new(-560.0, 1060.0);
 
 struct BelowSeaField {
     field: WorldField,
-    basin: bool,
+    ground: BelowSeaGround,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum BelowSeaGround {
+    River,
+    Basin,
+    ShadowBed(DVec2),
+}
+
+/// Level centre of the bed used to measure the cascade transition.
+pub const SHADOW_BED_HEIGHT: f64 = -1.35;
 
 impl TerrainField for BelowSeaField {
     fn bounds(&self) -> ([f64; 2], [f64; 2]) {
@@ -198,7 +209,7 @@ impl TerrainField for BelowSeaField {
     }
 
     fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
-        if self.basin {
+        if self.ground == BelowSeaGround::Basin {
             Some(oxel_core::water::WaterScene::default())
         } else {
             self.field.water_geometry()
@@ -207,7 +218,28 @@ impl TerrainField for BelowSeaField {
 
     fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
         let mut samples = self.field.sample(origin, spacing, side);
-        if self.basin {
+        if let BelowSeaGround::ShadowBed(center) = self.ground {
+            for (i, height) in samples.heights.iter_mut().enumerate() {
+                let p = DVec2::from_array(origin)
+                    + DVec2::new((i % side) as f64, (i / side) as f64) * spacing;
+                let offset = p - center;
+                let r = offset.length();
+                if r >= 17.0 {
+                    continue;
+                }
+                let t = ((r - 13.0) / 4.0).max(0.0);
+                let blend = t * t * (3.0 - 2.0 * t);
+                let delta = f64::from(*height) - SHADOW_BED_HEIGHT;
+                *height = (SHADOW_BED_HEIGHT + delta * blend) as f32;
+                let [nx, ny, nz] = samples.normals[i].map(f64::from);
+                let slope = -DVec2::new(nx, nz) * (blend / ny.max(0.001))
+                    + offset * (delta * 1.5 * t * (1.0 - t) / r.max(1.0));
+                samples.normals[i] = DVec3::new(-slope.x, 1.0, -slope.y)
+                    .normalize()
+                    .as_vec3()
+                    .to_array();
+            }
+        } else if self.ground == BelowSeaGround::Basin {
             for (i, height) in samples.heights.iter_mut().enumerate() {
                 let p = DVec2::from_array(origin)
                     + DVec2::new((i % side) as f64, (i / side) as f64) * spacing;
@@ -227,7 +259,7 @@ impl TerrainField for BelowSeaField {
     }
 }
 
-fn below_sea_terrain(basin: bool) -> Terrain {
+fn below_sea_terrain(ground: BelowSeaGround) -> Terrain {
     Terrain {
         field: Arc::new(BelowSeaField {
             field: WorldField::new(Arc::clone(below_sea_world())).with_water_looks(
@@ -241,7 +273,7 @@ fn below_sea_terrain(basin: bool) -> Terrain {
                     ..Default::default()
                 },
             ),
-            basin,
+            ground,
         }),
         materials: walk::MATERIALS,
         view_distance: crate::client::ISLAND_VIEW,
@@ -249,11 +281,20 @@ fn below_sea_terrain(basin: bool) -> Terrain {
 }
 
 fn below_sea_river_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
-    Ok(below_sea_terrain(false))
+    Ok(below_sea_terrain(BelowSeaGround::River))
 }
 
 fn below_sea_basin_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
-    Ok(below_sea_terrain(true))
+    Ok(below_sea_terrain(BelowSeaGround::Basin))
+}
+
+fn river_bed_shadow_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
+    Ok(river_bed_shadow_terrain())
+}
+
+fn river_bed_shadow_terrain() -> Terrain {
+    let (center, _) = below_sea_reach(below_sea_world());
+    below_sea_terrain(BelowSeaGround::ShadowBed(center.xz()))
 }
 
 fn seam_terrain_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
@@ -332,8 +373,9 @@ pub fn frame_terrain(shot: &str) -> Terrain {
             view_distance: crate::client::ISLAND_VIEW,
         },
         "river-seam" | "river-seam-yaw-left" | "river-seam-yaw-right" => seam_terrain(),
-        "below-sea-bend" | "below-sea-under" => below_sea_terrain(false),
-        "below-sea-basin" => below_sea_terrain(true),
+        "below-sea-bend" | "below-sea-under" => below_sea_terrain(BelowSeaGround::River),
+        "below-sea-basin" => below_sea_terrain(BelowSeaGround::Basin),
+        "river-bed-shadow" => river_bed_shadow_terrain(),
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain()
         }
@@ -355,6 +397,7 @@ pub fn client(shot: &str) -> Client<Act> {
         "river-seam" | "river-seam-yaw-left" | "river-seam-yaw-right" => seam_terrain_hook,
         "below-sea-bend" | "below-sea-under" => below_sea_river_hook,
         "below-sea-basin" => below_sea_basin_hook,
+        "river-bed-shadow" => river_bed_shadow_hook,
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain_hook
         }
@@ -485,6 +528,7 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         "below-sea-bend" => return Ok(below_sea_snapshot(false, false)),
         "below-sea-basin" => return Ok(below_sea_snapshot(true, false)),
         "below-sea-under" => return Ok(below_sea_snapshot(false, true)),
+        "river-bed-shadow" => return Ok(river_bed_shadow_snapshot()),
         _ => {}
     }
     let world = world();
@@ -752,6 +796,34 @@ fn below_sea_snapshot(basin: bool, submerged: bool) -> Snapshot {
     });
     if let Some(sky) = &mut frame.environment.sky {
         sky.sun = (-downstream + left * 0.4 + DVec3::Y * 0.35).normalize();
+        sky.moon = -sky.sun;
+    }
+    frame
+}
+
+fn river_bed_shadow_snapshot() -> Snapshot {
+    let world = below_sea_world();
+    let (center, downstream) = below_sea_reach(world);
+    let at = center - downstream * 2.0;
+    let feet = DVec3::new(at.x, SHADOW_BED_HEIGHT, at.z);
+    let shot = walk::Shot {
+        name: "river-bed-shadow",
+        hour: 11.0,
+        view: walk::View::Third {
+            at: at.xz().to_array(),
+            toward: (at + downstream).xz().to_array(),
+        },
+    };
+    let mut frame = walk::snapshot(&crate::assets::asset_set(), world, &shot);
+    let mut camera = walk::look_at(feet, feet + downstream);
+    camera.pitch = -0.52;
+    camera.pos = feet + 1.5 * DVec3::Y - 3.0 * (camera.rotation() * DVec3::NEG_Z);
+    frame.camera = camera;
+    frame.instances[0].pos = feet;
+    frame.instances[0].rot = DQuat::from_rotation_y(camera.yaw);
+    if let Some(sky) = &mut frame.environment.sky {
+        let left = DVec3::Y.cross(downstream);
+        sky.sun = (-downstream * 0.55 + left * 0.45 + DVec3::Y * 0.8).normalize();
         sky.moon = -sky.sun;
     }
     frame
