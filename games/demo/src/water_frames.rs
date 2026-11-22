@@ -9,12 +9,13 @@ use oxel_core::{
     ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, InputFrame, NoChunks,
     PointLight, Sim, Snapshot, Tick,
 };
+use oxel_render::{TerrainField, TerrainSamples};
 use oxel_terrain::{Recipe, World};
 
 use crate::{Act, walk};
 
 /// Stable names in capture order.
-pub const FRAMES: [&str; 32] = [
+pub const FRAMES: [&str; 35] = [
     "bend-bank",
     "bend-above",
     "lake-shore",
@@ -47,6 +48,9 @@ pub const FRAMES: [&str; 32] = [
     "river-seam",
     "river-seam-yaw-left",
     "river-seam-yaw-right",
+    "below-sea-bend",
+    "below-sea-basin",
+    "below-sea-under",
 ];
 
 /// Ticks sampled in the above-water motion sequences.
@@ -124,12 +128,132 @@ fn chop_waterline_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
 fn seam_world() -> &'static Arc<World> {
     static WORLD: OnceLock<Arc<World>> = OnceLock::new();
     WORLD.get_or_init(|| {
-        let mut recipe = Recipe::parse(walk::RECIPE).expect("the demo terrain recipe parses");
-        recipe.rivers.min_width_m = 24.0;
-        recipe.rivers.max_width_m = 44.0;
-        recipe.rivers.width_m_per_sqrt_km2 = 42.0;
+        let recipe = seam_recipe();
         Arc::new(World::generate(&recipe, oxel_terrain::default_threads()))
     })
+}
+
+fn seam_recipe() -> Recipe {
+    let mut recipe = Recipe::parse(walk::RECIPE).expect("the demo terrain recipe parses");
+    recipe.rivers.min_width_m = 24.0;
+    recipe.rivers.max_width_m = 44.0;
+    recipe.rivers.width_m_per_sqrt_km2 = 42.0;
+    recipe
+}
+
+fn below_sea_reach(world: &World) -> (DVec3, DVec3) {
+    let bend = DVec2::new(-647.0, 1116.5);
+    let pad = DVec2::splat(32.0);
+    let section = world
+        .river_courses_in(bend - pad, bend + pad)
+        .into_iter()
+        .flat_map(|(_, river)| river.sections().to_vec())
+        .min_by(|a, b| {
+            a.center
+                .xz()
+                .distance_squared(bend)
+                .total_cmp(&b.center.xz().distance_squared(bend))
+        })
+        .expect("the seeded inland reach exists");
+    (
+        section.center,
+        DVec3::new(section.tangent.x, 0.0, section.tangent.y),
+    )
+}
+
+fn below_sea_world() -> &'static Arc<World> {
+    static WORLD: OnceLock<Arc<World>> = OnceLock::new();
+    WORLD.get_or_init(|| {
+        let mut recipe = seam_recipe();
+        // Bias the fixture's vertical datum so the inland reach lies just
+        // above the rendered ocean, while its carved bed lies below it.
+        recipe.sea_level_m += 0.4 - below_sea_reach(seam_world()).0.y;
+        recipe.rivers.depth_per_width = 0.046;
+        Arc::new(World::generate(&recipe, oxel_terrain::default_threads()))
+    })
+}
+
+const BASIN: DVec2 = DVec2::new(-560.0, 1060.0);
+
+struct BelowSeaField {
+    field: WorldField,
+    basin: bool,
+}
+
+impl TerrainField for BelowSeaField {
+    fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+        self.field.bounds()
+    }
+
+    fn sea_level(&self) -> Option<f64> {
+        Some(0.0)
+    }
+
+    fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+        self.field.ocean_domain()
+    }
+
+    fn sea_look(&self) -> WaterLook {
+        self.field.sea_look()
+    }
+
+    fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+        if self.basin {
+            Some(oxel_core::water::WaterScene::default())
+        } else {
+            self.field.water_geometry()
+        }
+    }
+
+    fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+        let mut samples = self.field.sample(origin, spacing, side);
+        if self.basin {
+            for (i, height) in samples.heights.iter_mut().enumerate() {
+                let p = DVec2::from_array(origin)
+                    + DVec2::new((i % side) as f64, (i / side) as f64) * spacing;
+                let r = p.distance(BASIN);
+                let bowl = -1.6 + 0.015 * r * r;
+                let t = ((r - 19.0) / 9.0).clamp(0.0, 1.0);
+                let blend = t * t * (3.0 - 2.0 * t);
+                *height = (bowl + (f64::from(*height) - bowl) * blend) as f32;
+                if r < 19.0 {
+                    let n = (DVec3::Y - 0.03 * DVec3::new(p.x - BASIN.x, 0.0, p.y - BASIN.y))
+                        .normalize();
+                    samples.normals[i] = n.as_vec3().to_array();
+                }
+            }
+        }
+        samples
+    }
+}
+
+fn below_sea_terrain(basin: bool) -> Terrain {
+    Terrain {
+        field: Arc::new(BelowSeaField {
+            field: WorldField::new(Arc::clone(below_sea_world())).with_water_looks(
+                WaterLook::default(),
+                WaterLook::default(),
+                WaterLook {
+                    waves: Some(WaterWaves {
+                        amplitude: 0.0,
+                        ..WaterWaves::RIVER
+                    }),
+                    ..Default::default()
+                },
+            ),
+            basin,
+        }),
+        materials: walk::MATERIALS,
+        view_distance: crate::client::ISLAND_VIEW,
+    }
+}
+
+fn below_sea_river_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
+    Ok(below_sea_terrain(false))
+}
+
+fn below_sea_basin_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
+    Ok(below_sea_terrain(true))
 }
 
 fn seam_terrain_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
@@ -208,6 +332,8 @@ pub fn frame_terrain(shot: &str) -> Terrain {
             view_distance: crate::client::ISLAND_VIEW,
         },
         "river-seam" | "river-seam-yaw-left" | "river-seam-yaw-right" => seam_terrain(),
+        "below-sea-bend" | "below-sea-under" => below_sea_terrain(false),
+        "below-sea-basin" => below_sea_terrain(true),
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain()
         }
@@ -227,6 +353,8 @@ pub fn client(shot: &str) -> Client<Act> {
     .terrain(match shot {
         "lake-chop-waterline" => chop_waterline_hook,
         "river-seam" | "river-seam-yaw-left" | "river-seam-yaw-right" => seam_terrain_hook,
+        "below-sea-bend" | "below-sea-under" => below_sea_river_hook,
+        "below-sea-basin" => below_sea_basin_hook,
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain_hook
         }
@@ -354,6 +482,9 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         "river-seam" => return Ok(seam_snapshot(0.0)),
         "river-seam-yaw-left" => return Ok(seam_snapshot(0.15)),
         "river-seam-yaw-right" => return Ok(seam_snapshot(-0.15)),
+        "below-sea-bend" => return Ok(below_sea_snapshot(false, false)),
+        "below-sea-basin" => return Ok(below_sea_snapshot(true, false)),
+        "below-sea-under" => return Ok(below_sea_snapshot(false, true)),
         _ => {}
     }
     let world = world();
@@ -577,6 +708,53 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         }
     }
     Ok(frame)
+}
+
+fn below_sea_snapshot(basin: bool, submerged: bool) -> Snapshot {
+    let world = below_sea_world();
+    let (center, downstream) = below_sea_reach(world);
+    let left = DVec3::Y.cross(downstream);
+    let shot = walk::Shot {
+        name: "below-sea",
+        hour: 10.0,
+        view: walk::View::Third {
+            at: center.xz().to_array(),
+            toward: (center + downstream).xz().to_array(),
+        },
+    };
+    let mut frame = walk::snapshot(&crate::assets::asset_set(), world, &shot);
+    let feet = center + downstream * 3.3;
+    let ground = world.height_at(feet.x, feet.z);
+    frame.instances[0].pos = DVec3::new(feet.x, ground, feet.z);
+    let (eye, target) = if basin {
+        frame.instances.clear();
+        let floor = DVec3::new(BASIN.x, -1.6, BASIN.y);
+        (floor + DVec3::new(0.0, 6.0, 13.0), floor)
+    } else if submerged {
+        let eye = center - DVec3::Y * 0.065;
+        frame.lights.push(PointLight {
+            key: EntityKey(101),
+            pos: eye + 0.9 * left + 1.8 * downstream - 0.25 * DVec3::Y,
+            color: [10.0, 8.5, 7.0],
+            radius: 6.0,
+            shadows: true,
+        });
+        (eye, eye + downstream)
+    } else {
+        (
+            center - downstream * 3.0 + 3.6 * DVec3::Y,
+            center + downstream * 10.0,
+        )
+    };
+    frame.camera = walk::look_at(eye, target);
+    frame.instances.iter_mut().for_each(|instance| {
+        instance.rot = DQuat::from_rotation_y(frame.camera.yaw);
+    });
+    if let Some(sky) = &mut frame.environment.sky {
+        sky.sun = (-downstream + left * 0.4 + DVec3::Y * 0.35).normalize();
+        sky.moon = -sky.sun;
+    }
+    frame
 }
 
 fn seam_snapshot(yaw_offset: f64) -> Snapshot {

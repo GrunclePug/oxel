@@ -107,6 +107,8 @@ pub(crate) struct WaterFrame {
     domain_eye: [f32; 4],
     // xyz: signed chunk origin cast to u32 for wrapping hashes. w: WaterDebug.
     domain_chunk_mode: [u32; 4],
+    // xy: eye in ocean-mask cells, z: reciprocal cell width, w: cell offset.
+    ocean_domain: [f32; 4],
 }
 
 // Keep the signed depth for near-plane classification on either side.
@@ -233,6 +235,48 @@ pub(crate) struct WaterPass {
     shore: ShoreMap,
     pub near_height: wgpu::TextureView,
     near_depth: wgpu::TextureView,
+    empty_ocean: wgpu::TextureView,
+    pub ocean_domain: Option<crate::terrain::OceanDomain>,
+}
+
+fn ocean_texture(device: &wgpu::Device, side: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("ocean coverage"),
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn water_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniform: &wgpu::Buffer,
+    views: [&wgpu::TextureView; 7],
+) -> wgpu::BindGroup {
+    let mut entries = vec![wgpu::BindGroupEntry {
+        binding: 0,
+        resource: uniform.as_entire_binding(),
+    }];
+    for (binding, view) in (1..).zip(views) {
+        entries.push(wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+    }
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("water"),
+        layout,
+        entries: &entries,
+    })
 }
 
 pub(crate) const NEAR_WATER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
@@ -314,7 +358,7 @@ impl WaterPass {
                 .create_view(&Default::default())
         };
         let mut entries = vec![frame_entry];
-        for binding in 1..=6 {
+        for binding in 1..=7 {
             entries.push(wgpu::BindGroupLayoutEntry {
                 binding,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -338,41 +382,22 @@ impl WaterPass {
             NEAR_WATER_FORMAT,
             wgpu::TextureUsages::TEXTURE_BINDING,
         );
+        let empty_ocean = ocean_texture(device, 1).create_view(&Default::default());
         let group = |near| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("water"),
-                layout: &layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: uniform.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&views[0]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&views[1]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&views[2]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&views[3]),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&shore.view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(near),
-                    },
+            water_group(
+                device,
+                &layout,
+                &uniform,
+                [
+                    &views[0],
+                    &views[1],
+                    &views[2],
+                    &views[3],
+                    &shore.view,
+                    near,
+                    &empty_ocean,
                 ],
-            })
+            )
         };
         Self {
             group: group(&near_height),
@@ -384,12 +409,70 @@ impl WaterPass {
             opaque_views: views,
             shore,
             near_height,
+            empty_ocean,
+            ocean_domain: None,
             near_depth: near_target(
                 "local water depth",
                 crate::renderer::DEPTH_FORMAT,
                 wgpu::TextureUsages::empty(),
             ),
         }
+    }
+
+    pub fn set_ocean_domain(
+        &mut self,
+        gpu: &Gpu,
+        domain: Option<crate::terrain::OceanDomain>,
+    ) -> Result<(), crate::RenderError> {
+        let view = if let Some(d) = &domain {
+            let valid = d.side > 0
+                && d.side <= gpu.device.limits().max_texture_dimension_2d
+                && d.cells.len() == d.side as usize * d.side as usize
+                && d.origin.iter().all(|x| x.is_finite())
+                && d.spacing.is_finite()
+                && d.spacing > 0.0
+                && (0.0..=1.0).contains(&d.offset);
+            if !valid {
+                return Err(crate::RenderError::Format(
+                    "invalid ocean coverage grid".into(),
+                ));
+            }
+            let texture = ocean_texture(&gpu.device, d.side);
+            gpu.queue.write_texture(
+                texture.as_image_copy(),
+                &d.cells,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(d.side),
+                    rows_per_image: Some(d.side),
+                },
+                texture.size(),
+            );
+            Some(texture.create_view(&Default::default()))
+        } else {
+            None
+        };
+        let [lit, ambient, distance, normal] = self.opaque_views.each_ref();
+        let group = |near| {
+            water_group(
+                &gpu.device,
+                &self.layout,
+                &self.uniform,
+                [
+                    lit,
+                    ambient,
+                    distance,
+                    normal,
+                    &self.shore.view,
+                    near,
+                    view.as_ref().unwrap_or(&self.empty_ocean),
+                ],
+            )
+        };
+        self.group = group(&self.near_height);
+        self.near_group = group(distance);
+        self.ocean_domain = domain;
+        Ok(())
     }
 
     pub fn near_pass<'a>(&self, encoder: &'a mut wgpu::CommandEncoder) -> wgpu::RenderPass<'a> {
@@ -456,8 +539,24 @@ impl WaterPass {
         }
     }
 
-    pub fn write(&self, gpu: &Gpu, mut data: WaterFrame, shore: bool, near: bool) -> WaterFrame {
+    pub fn write(
+        &self,
+        gpu: &Gpu,
+        mut data: WaterFrame,
+        eye: DVec3,
+        shore: bool,
+        near: bool,
+    ) -> WaterFrame {
         data.ocean_offset[3] = if shore { 1.0 } else { 0.0 };
+        if let Some(domain) = &self.ocean_domain {
+            let [x, z] = domain.coords([eye.x, eye.z]);
+            data.ocean_domain = [
+                x as f32,
+                z as f32,
+                domain.spacing.recip() as f32,
+                domain.offset as f32,
+            ];
+        }
         if near {
             data.depth_foam_origin[3] = crate::renderer::NEAR as f32;
         }
@@ -619,6 +718,7 @@ pub(crate) fn frame(
             chunk.z.cast_unsigned(),
             debug as u32,
         ],
+        ocean_domain: [0.0; 4],
     }
 }
 

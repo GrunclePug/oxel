@@ -158,6 +158,97 @@ fn water_shadow_knockout_preserves_opaque_point_shadows() {
 }
 
 #[test]
+fn submerged_shadow_crosses_the_sun_cascade_boundaries() {
+    let (_, mut scene) = fixture();
+    // A thin, shadow-only sheet 10 cm above a level bed. Its separation
+    // along the light exceeds the first cascade's slope bias but falls
+    // within the second's. Thus an abrupt resolution switch lights it.
+    let assets = AssetSet::from_meshes(
+        vec![
+            MeshData::cuboid([40.0, 0.2, 40.0], [0.48, 0.42, 0.28]),
+            MeshData::cuboid([40.0, 0.02, 40.0], [0.48, 0.42, 0.28]),
+        ],
+        vec![],
+    );
+    scene.instances.truncate(2);
+    scene.instances[0].pos = DVec3::new(0.0, -1.55, 0.0);
+    scene.instances[1].pos = DVec3::new(0.0, -1.36, 0.0);
+    scene.instances[1].flags =
+        InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW | InstanceFlags::SHADOW_ONLY;
+    let eye = DVec3::new(0.0, 2.15, 0.0);
+    let sun = DVec3::new(-0.3, 0.4, 1.0).normalize();
+    let sky = scene.environment.sky.as_mut().unwrap();
+    sky.sun = sun;
+    sky.moon = -sun;
+    let basis = oxel_render::sun::Basis::toward(sun);
+    let target = DVec3::new(4.0, -1.45, -8.0);
+    let ahead = (target - eye).normalize();
+    scene.camera.pos = eye;
+    scene.camera.yaw = oxel_core::libm::atan2(-ahead.x, -ahead.z);
+    scene.camera.pitch = oxel_core::libm::asin(ahead.y);
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let mut failures = Vec::new();
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut config = RenderConfig {
+            width,
+            height,
+            ..Default::default()
+        };
+        config.stabilizer.enabled = false;
+        let mut renderer = Renderer::new(&gpu, config, &assets).unwrap();
+        renderer.set_water(pool());
+        let projection = renderer.render(&gpu, &scene, &scene, 1.0).projection;
+        let shaded = renderer.capture_canvas(&gpu).unwrap();
+        renderer.set_water_debug(WaterDebug::NoShadows);
+        let unshadowed = render(&mut renderer, &gpu, &scene);
+        let contrast = |bed: DVec3| {
+            // No geometric displacement in the fixture. Sample at the
+            // projected bed point and let the ordinary refraction run.
+            let pixel = projection.world_to_canvas(bed).unwrap();
+            let (x, y) = (pixel.x as u32, pixel.y as u32);
+            (0..3)
+                .map(|c| i32::from(unshadowed.get(x, y)[c]) - i32::from(shaded.get(x, y)[c]))
+                .sum::<i32>()
+        };
+        let cascade = oxel_render::sun::cascade(&basis, eye, 8.0);
+        // Sample down-light through the old z cutoff. The lateral
+        // coordinates stay well inside the nearest cascade's square.
+        let down_light = |z| {
+            let dir = DVec3::NEG_Z;
+            let base = DVec3::new(1.0, target.y, 0.0);
+            base + dir * ((z - (base - cascade.center).dot(basis.dir)) / dir.dot(basis.dir))
+        };
+        let depth = [6.9, 7.25, 7.5, 7.9, 8.2].map(|z| contrast(down_light(z)));
+        println!("{width}x{height} bed shadow across depth: {depth:?}");
+        if depth.iter().any(|&s| s <= 20) || depth.windows(2).any(|s| (s[1] - s[0]).abs() >= 42) {
+            failures.push(format!(
+                "{width}x{height} lost bed shadow across the depth boundary: {depth:?}"
+            ));
+        }
+
+        // Follow the bed across the lateral filter overlap. With a hard
+        // split the shadow term drops in a single sample at 0.92 * radius.
+        let lateral = |x| {
+            let base = DVec3::new(0.0, target.y, -3.6);
+            base - DVec3::X * ((x + (base - cascade.center).dot(basis.right)) / basis.right.x)
+        };
+        let lateral_samples: Vec<_> = (0..=20)
+            .map(|i| contrast(lateral(6.5 + f64::from(i) * 0.05)))
+            .collect();
+        println!("{width}x{height} bed shadow across cascade overlap: {lateral_samples:?}");
+        if lateral_samples[0] <= 20
+            || lateral_samples.last() != Some(&0)
+            || lateral_samples
+                .windows(2)
+                .any(|s| (s[1] - s[0]).abs() >= 42)
+        {
+            failures.push(format!("{width}x{height} bed shadow did not blend across the cascade overlap: {lateral_samples:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn underwater_rays_see_opaque_objects_in_both_media() {
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let (assets, mut scene) = fixture();

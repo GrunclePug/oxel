@@ -16,6 +16,9 @@ pub const SUN_SIZE: u32 = 512;
 pub const RADII: [f64; CASCADES] = [8.0, 24.0, 80.0, 300.0];
 /// How far toward the light from a cascade's centre casters are caught, in metres.
 pub const REACH: f64 = 400.0;
+/// Down-light reach shared by all cascades. The lateral resolution can
+/// change without changing which submerged or downhill receivers fit.
+pub const RECEIVER_REACH: f64 = 400.0;
 
 /// The light's frame: `dir` is the way the light travels (away from the sun).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,7 +85,7 @@ impl Cascade {
     pub fn reaches(&self, basis: &Basis, center: DVec3, radius: f64) -> bool {
         let q = basis.to_light(center - self.center);
         let r = self.radius + radius;
-        q.x.abs() <= r && q.y.abs() <= r && q.z >= -REACH - radius && q.z <= r
+        q.x.abs() <= r && q.y.abs() <= r && q.z >= -REACH - radius && q.z <= RECEIVER_REACH + radius
     }
 
     /// The shadow pass's projection of a position relative to the cascade's
@@ -90,12 +93,12 @@ impl Cascade {
     /// light nearest (reversed, as the pass keeps the greatest).
     pub fn clip_from_light(&self, basis: &Basis) -> Mat4 {
         let r = self.radius;
-        let span = r + REACH;
+        let span = RECEIVER_REACH + REACH;
         let row = |v: DVec3, s: f64, w: f64| (v * s).as_vec3().extend(w as f32);
         Mat4::from_cols(
             row(basis.right, 1.0 / r, 0.0),
             row(basis.up, 1.0 / r, 0.0),
-            row(basis.dir, -1.0 / span, r / span),
+            row(basis.dir, -1.0 / span, RECEIVER_REACH / span),
             Vec4::W,
         )
         .transpose()
@@ -160,7 +163,7 @@ mod tests {
         let m = c.clip_from_light(&basis);
         let clip = |q: DVec3| m * q.as_vec3().extend(1.0);
         // The square's corner and the far end of its depth.
-        let corner = clip(basis.right * 24.0 + basis.up * 24.0 + basis.dir * 24.0);
+        let corner = clip(basis.right * 24.0 + basis.up * 24.0 + basis.dir * RECEIVER_REACH);
         assert!(
             (corner - Vec4::new(1.0, 1.0, 0.0, 1.0)).length() < 1e-5,
             "{corner}"
@@ -170,5 +173,23 @@ mod tests {
         assert!((near.z - 1.0).abs() < 1e-5, "{near}");
         assert!(c.reaches(&basis, c.center - basis.dir * 300.0, 1.0));
         assert!(!c.reaches(&basis, c.center + basis.right * 30.0, 1.0));
+    }
+
+    #[test]
+    fn depth_support_does_not_end_at_the_cascade_width() {
+        let basis = Basis::toward(DVec3::new(0.0, 1.0, 0.1));
+        for radius in RADII {
+            let c = cascade(&basis, DVec3::new(1.0, 2.0, 3.0), radius);
+            for z in [0.9 * radius, radius + 1.5, RECEIVER_REACH - 12.0] {
+                let p = basis.dir * z;
+                let clip = c.clip_from_light(&basis) * p.as_vec3().extend(1.0);
+                assert!(
+                    0.0 < clip.z && clip.z < 1.0,
+                    "{radius}: {z} maps to {}",
+                    clip.z
+                );
+                assert!(c.reaches(&basis, c.center + p, 0.0), "{radius}: {z}");
+            }
+        }
     }
 }

@@ -32,6 +32,7 @@ struct WaterFrame {
     ocean_offset: vec4<f32>,
     domain_eye: vec4<f32>,
     domain_chunk_mode: vec4<u32>,
+    ocean_domain: vec4<f32>,
 }
 
 // Matches `GpuComp` in look.rs.

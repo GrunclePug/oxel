@@ -113,6 +113,15 @@ fn main() -> ExitCode {
             "river-seam-yaw-right" => {
                 oxel_app::run_cli::<water_frames::Fixed<31>>(options.engine, &client)
             }
+            "below-sea-bend" => {
+                oxel_app::run_cli::<water_frames::Fixed<32>>(options.engine, &client)
+            }
+            "below-sea-basin" => {
+                oxel_app::run_cli::<water_frames::Fixed<33>>(options.engine, &client)
+            }
+            "below-sea-under" => {
+                oxel_app::run_cli::<water_frames::Fixed<34>>(options.engine, &client)
+            }
             _ => oxel_app::run_cli::<water_frames::Fixed<3>>(options.engine, &client),
         }
     } else if let Some(height) = options.stairs {

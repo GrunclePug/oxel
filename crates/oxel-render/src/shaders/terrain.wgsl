@@ -470,6 +470,7 @@ struct WaterFrame {
     ocean_offset: vec4<f32>,
     domain_eye: vec4<f32>,
     domain_chunk_mode: vec4<u32>,
+    ocean_domain: vec4<f32>,
 }
 @group(1) @binding(0) var<uniform> water_frame: WaterFrame;
 @group(1) @binding(1) var opaque_lit: texture_2d<f32>;
@@ -478,6 +479,17 @@ struct WaterFrame {
 @group(1) @binding(4) var opaque_normal: texture_2d<f32>;
 @group(1) @binding(5) var shore_height: texture_2d<f32>;
 @group(1) @binding(6) var near_water: texture_2d<f32>;
+@group(1) @binding(7) var ocean_coverage: texture_2d<f32>;
+
+fn outside_ocean_domain(in: WaterOut) -> bool {
+    let domain = water_frame.ocean_domain;
+    if in.domain_body.x != 4u || domain.z == 0.0 { return false; }
+    let p = in.rel_pos.xz * domain.z + domain.xy;
+    let size = vec2<f32>(textureDimensions(ocean_coverage));
+    if any(p < vec2<f32>(0.0)) || any(p >= size) { return false; }
+    let cell = vec2<i32>(max(p - domain.w, vec2<f32>(0.0)));
+    return textureLoad(ocean_coverage, cell, 0).r == 0.0;
+}
 
 // The same displaced terrain patches, seen from above on the metre grid.
 // Match the 128 m half-width and 512 texels in water.rs.
@@ -602,9 +614,9 @@ fn water_vertex(v: WaterVertexIn, index: u32) -> WaterOut {
         var domain = 0u;
         if v.depth == -3.0 { domain = 1u; }
         if out.sampled != 0u { domain = select(3u, 2u, v.body_id != 0u); }
-        if v.depth == -4.0 { domain = 4u; }
         out.domain_body = vec2<u32>(domain, v.body_id);
     }
+    if v.depth == -4.0 { out.domain_body.x = 4u; }
     out.base_y = out.rel_pos.y;
     out.uv = select(out.rel_pos.xz + water_frame.eye_time.xz, v.course_uv, out.river != 0u);
     let uv = select(out.rel_pos.xz + water_frame.wave_origin, v.course_uv, out.river != 0u);
@@ -646,6 +658,7 @@ fn fs_water_near(in: WaterOut) -> @location(0) vec4<f32> {
     // composite can reconstruct the plane at its near-plane ray point.
     let height = in.rel_pos.y;
     let slope = vec2<f32>(dpdxFine(height), dpdyFine(height));
+    if outside_ocean_domain(in) { discard; }
     if water_frame.ocean_offset.w > 0.0 && ground_above_water(in) {
         discard;
     }
@@ -882,6 +895,7 @@ fn fs_water(in: WaterOut, @builtin(front_facing) front: bool) -> FragmentOut {
     let course_frame = in.river != 0u && debug != NO_COURSE_FRAME;
     let base = vec3<f32>(in.rel_pos.x, in.base_y, in.rel_pos.z);
     let base_plane = cross(dpdxFine(base), dpdyFine(base));
+    if outside_ocean_domain(in) { discard; }
     var up = vec3<f32>(0.0, 1.0, 0.0);
     if course_frame { up = normalize(in.course_normal); }
     // A custom field's sampled-water fallback can have sloped triangles.

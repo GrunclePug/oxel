@@ -41,12 +41,19 @@ visible shoreline. The simulation keeps resident pool rectangles, and
 solid terrain prevents swimmers from reaching the parts under the banks.
 A single sea surface starts at the coast and extends to 1000 km. The coast
 and horizon share geometry, shading and the same world-space texel lattice.
+Within the generated world grid, the sea covers the interpolation cells
+with an ocean sample at a corner. The terrain cuts the visible shoreline.
+Beyond the grid the sea continues to the horizon. The same coverage applies
+to the displaced near-plane map and the eye-medium query, so low inland
+river beds, lakes and dry depressions keep their own medium.
 
 Use `WorldField::with_water_looks(sea, lake, river)` to set the generated
 palette and profiles by kind at every distance. A supplied look with an
 absent wave profile inherits the field's profile. A custom terrain wrapper can
 set individual generated draw bodies' looks and should forward
-`TerrainField::water_geometry` and `sea_look` from the wrapped field.
+`TerrainField::water_geometry`, `sea_look` and `ocean_domain` from the
+wrapped field. A custom coastal field can supply its own `OceanDomain`
+coverage grid.
 Custom fields can provide flat water through their sampled fallback.
 `Renderer::set_water` also accepts authored rivers and rectangular or
 simple concave polygon pools.
@@ -104,6 +111,9 @@ Caustics project the bottom point toward the sun, add focused sunlight below
 5 m and respect terrain shadows in the surface pass. This projection is folded
 into transmission rather than an additional fullscreen pass. The underwater
 composite also adds shallow caustic contrast to opaque surfaces.
+The bed's opaque lighting and the caustic projection both use the sun's
+cascades. Each cascade covers the same light-space depth range, and near
+the lateral edge its filtered visibility blends with the next cascade.
 
 Swimming and breath use the base height of the pool or river. Near the drawn
 interface, a 64×64 top-down map covers the half metre around the eye.
@@ -265,3 +275,18 @@ make -C games/demo water-seam-captures TARGET_MAX=60
 `WATER_SEAM_ADAPTERS=software` runs the software captures on machines without
 the RTX adapter. Find the native canvas, 2560×1440 display and state dump in
 `target/water/river-seam/<adapter>/<resolution>/<mode>/`.
+
+The inland bend and basin diagnostics use a river bed and a dry depression
+below sea level. The submerged view places a figure and a shadowed lamp
+in the river, with the eye 6.5 cm below the ribbon. It captures ticks 0
+through 240 every 30 ticks to sample the ocean swell.
+
+```sh
+make -C games/demo water-inland-captures TARGET_MAX=60
+make -C games/demo water-inland-profile TARGET_MAX=60
+```
+
+Captures appear in
+`target/water/below-sea/<adapter>/<resolution>/<frame>/<mode>/`.
+The profiles use the RTX 4080 and appear in
+`target/water/below-sea/profile/<resolution>/<frame>/`.
