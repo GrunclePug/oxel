@@ -4,7 +4,7 @@ title: Fix the shadow edge on below-sea-level river beds and the ocean showing i
 milestone: M5
 lane: water
 status: todo
-depends_on: [WP-0141]
+depends_on: [WP-0140]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-core/**, crates/oxel-terrain/**, crates/oxel-render/**, crates/oxel-app/**, crates/oxel-tool/**, games/demo/**, SPEC.md, docs/**, README.md]
