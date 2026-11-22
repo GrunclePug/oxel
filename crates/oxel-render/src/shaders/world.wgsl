@@ -62,8 +62,8 @@ struct Frame {
     sun_along: vec4<f32>,
     // xyz: camera-relative centre; w: half-width (m).
     cascades: array<vec4<f32>, 4>,
-    // x: tangent of the sun's angular radius; y: the pass's focal length in
-    // canvas pixels (mip selection).
+    // x: tangent of the sun's angular radius; y: focal length in canvas
+    // pixels; z: sun elevation (y component); w: shared shadow depth reach.
     sun_params: vec4<f32>,
 }
 
@@ -293,28 +293,43 @@ fn sun_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
     let right = frame.sun_right.xyz;
     let up = frame.sun_up.xyz;
     let along = frame.sun_along.xyz;
-    var c = CASCADES;
-    var q = vec3<f32>(0.0);
-    var r = 1.0;
+    let reach = frame.sun_params.w;
+    var fine_visibility = 1.0;
+    var blend = 0.0;
+    var have_fine = false;
     for (var i = 0u; i < CASCADES; i++) {
         let k = frame.cascades[i];
         let d = p - k.xyz;
         let lq = vec3<f32>(dot(d, right), dot(d, up), dot(d, along));
-        // A margin for the filter's reach, so its taps stay inside; and only
-        // receivers no deeper along the light than the cascade's casters reach
-        // (a low sun's square stretches far down-sun on the ground).
-        if max(abs(lq.x), abs(lq.y)) < k.w * 0.92 && lq.z < k.w * 0.92 {
-            c = i;
-            q = lq;
-            r = k.w;
-            break;
+        let edge = max(abs(lq.x), abs(lq.y)) / k.w;
+        if edge >= 0.92 || abs(lq.z) >= reach { continue; }
+        let across_blend = smoothstep(0.84, 0.92, edge);
+        // Down-light receivers gradually need the wider footprint and bias
+        // of the next map. The projection still covers them throughout
+        // this transition, including the range the old projection clipped.
+        var weight = across_blend;
+        if i + 1u < CASCADES {
+            weight = max(weight, smoothstep(0.92, 1.16, lq.z / k.w));
         }
+        if weight >= 1.0 { continue; }
+        let depth_fade = smoothstep(reach - 16.0, reach, abs(lq.z));
+        let visibility = mix(sun_filter(i, lq, k.w, n), 1.0, depth_fade);
+        if have_fine {
+            return mix(fine_visibility, visibility, blend);
+        }
+        if weight <= 0.0 { return visibility; }
+        fine_visibility = visibility;
+        blend = weight;
+        have_fine = true;
     }
-    if c == CASCADES {
-        return 1.0;
-    }
+    return mix(fine_visibility, 1.0, blend);
+}
+
+fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>) -> f32 {
     let texel = 2.0 * r / SUN_SIZE;
-    let nl = vec3<f32>(dot(n, right), dot(n, up), dot(n, along));
+    let nl = vec3<f32>(
+        dot(n, frame.sun_right.xyz), dot(n, frame.sun_up.xyz), dot(n, frame.sun_along.xyz)
+    );
     let facing = max(-nl.z, 0.15);
     let bias = texel * 1.5 / facing + 0.02;
     // How the receiver's plane recedes along the light per metre across it.

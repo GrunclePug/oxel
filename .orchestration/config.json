@@ -170,7 +170,8 @@
   "routing": {
     "families": [
       "claude",
-      "gpt"
+      "gpt",
+      "agy"
     ]
   },
   "worker_families": [

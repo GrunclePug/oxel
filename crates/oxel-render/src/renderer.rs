@@ -1430,11 +1430,12 @@ impl Renderer {
     ///
     /// # Errors
     ///
-    /// Returns [`RenderError::Format`] if a terrain material is missing or
-    /// has no material maps.
+    /// Returns [`RenderError::Format`] if the ocean coverage grid is invalid
+    /// or a terrain material is missing or has no material maps.
     pub fn set_terrain(&mut self, gpu: &Gpu, terrain: Option<Terrain>) -> Result<(), RenderError> {
         self.terrain_generation += 1;
         let Some(terrain) = terrain else {
+            self.water.set_ocean_domain(gpu, None)?;
             self.terrain = None;
             return Ok(());
         };
@@ -1455,6 +1456,11 @@ impl Renderer {
             // Map set layers are below 64: exact in f32.
             *slot = layer as f32;
         }
+        let ocean = terrain
+            .field
+            .sea_level()
+            .and_then(|_| terrain.field.ocean_domain());
+        self.water.set_ocean_domain(gpu, ocean)?;
         self.terrain = Some(TerrainState::new(
             &gpu.device,
             terrain,
@@ -1803,7 +1809,7 @@ impl Renderer {
                 sun_tan,
                 proj.focal as f32,
                 env.sky.map_or(0.0, |sky| sky.sun.y as f32),
-                0.0,
+                crate::sun::RECEIVER_REACH as f32,
             ],
         };
         gpu.queue
@@ -2399,6 +2405,11 @@ impl Renderer {
         let bodies = exact.map_or(&self.water_bodies, |s| &s.water);
         let terrain_water = self.terrain.as_ref().and_then(|t| t.water_scene.as_ref());
         let disabled = exact.is_some_and(|s| s.water.bodies.is_empty());
+        let eye_over_ocean = self
+            .water
+            .ocean_domain
+            .as_ref()
+            .is_none_or(|domain| domain.covers([eye.x, eye.z]));
         let (mut underwater, mut eye_look) = crate::water::eye_water(
             bodies,
             exact.map_or(&[], |s| &s.looks),
@@ -2415,12 +2426,16 @@ impl Renderer {
                     crate::water::eye_water(&s.water, &s.looks, eye, None, frame.sample_tick)
                 });
             let sea_look = field.sea_look();
-            let sea_depth = field.sea_level().map_or(f64::NEG_INFINITY, |level| {
-                let swell = sea_look.waves.map_or(0.0, |waves| {
-                    waves.displacement(eye.xz(), frame.sample_tick, 0.0, 0.0)
-                });
-                level + swell - eye.y
-            });
+            let sea_depth =
+                field
+                    .sea_level()
+                    .filter(|_| eye_over_ocean)
+                    .map_or(f64::NEG_INFINITY, |level| {
+                        let swell = sea_look.waves.map_or(0.0, |waves| {
+                            waves.displacement(eye.xz(), frame.sample_tick, 0.0, 0.0)
+                        });
+                        level + swell - eye.y
+                    });
             if terrain_water.is_none() || depth.max(sea_depth) > underwater {
                 let sample = field.sample([eye.x, eye.z], 1.0, 2);
                 if eye.y > f64::from(sample.heights[0]) - NEAR {
@@ -2454,6 +2469,9 @@ impl Renderer {
                 .and_then(|s| crate::water::nearby_water(&s.water, &s.looks, eye, None));
             let sea = self.terrain.as_ref().and_then(|t| {
                 t.apron.as_ref()?;
+                if !eye_over_ocean {
+                    return None;
+                }
                 let field = &t.terrain.field;
                 let look = field.sea_look();
                 let depth = field.sea_level()? - eye.y;
@@ -2670,6 +2688,7 @@ impl Renderer {
                 eye_look,
                 self.config.water_debug,
             ),
+            eye,
             shore,
             near_water,
             backdrop,
@@ -5592,7 +5611,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            11349549123459825062
+            16699453360546325078
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

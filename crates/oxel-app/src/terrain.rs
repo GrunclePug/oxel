@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use oxel_core::glam::DVec2;
 use oxel_core::water::{Water, WaterBody, WaterLook, WaterScene, WaterWaves};
+use oxel_render::terrain::OceanDomain;
 use oxel_render::{TERRAIN_MATERIALS, Terrain, TerrainField, TerrainSamples};
-use oxel_terrain::{SURFACES, Surface, WaterKind, World};
+use oxel_terrain::{CellKind, SURFACES, Surface, WaterKind, World};
 
 /// What the runner gives a game's [`TerrainFn`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +159,31 @@ impl TerrainField for WorldField {
 
     fn sea_level(&self) -> Option<f64> {
         Some(self.world.recipe.sea_level_m)
+    }
+
+    fn ocean_domain(&self) -> Option<OceanDomain> {
+        let world = &self.world;
+        let n = world.n;
+        let cells = (0..n * n)
+            .map(|i| {
+                // Match the four generator samples used to decide whether
+                // sea can cover interpolated terrain between cell centres.
+                let (x, z) = (i % n, i / n);
+                let x1 = (x + 1).min(n - 1);
+                let z1 = (z + 1).min(n - 1);
+                let sea = [z * n + x, z * n + x1, z1 * n + x, z1 * n + x1]
+                    .into_iter()
+                    .any(|c| world.kind[c] == CellKind::Ocean);
+                if sea { 255 } else { 0 }
+            })
+            .collect();
+        Some(OceanDomain {
+            origin: [-world.half; 2],
+            spacing: world.cell,
+            side: u32::try_from(n).expect("world grids have at most 8192 cells per side"),
+            offset: 0.5,
+            cells,
+        })
     }
 
     fn sea_look(&self) -> WaterLook {

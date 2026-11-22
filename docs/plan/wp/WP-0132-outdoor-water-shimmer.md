@@ -34,6 +34,7 @@ The demo's outdoor water scenes (lake shore and ocean horizon) meet SPEC 8.6's r
   - **R1-F2:** the 2x calm-lake band keeps a 3.1 bound with no stated reason, and measures 3.06 with the bed removed. Find what makes it, then justify the bound or tighten it.
   - **R1-F4:** the reflection blend in `terrain.wgsl` doesn't match the proportional blend the docs describe. Make code and docs agree.
   - **R1-F5:** the beach dry-bank check at tick 60 has 10 shoreline pixels against a minimum of 8. Reframe the shot so the minimum has margin.
+- **WP-0140 R1-F4:** apart from the foam, depth and absorption, and shadow modes, the `--water-debug` knockouts are only checked to change water pixels. Compare each one with an equivalent scene authored without that term.
 - **Small W2 follow-ups from WP-0130's review:**
   - **R2-F1:** test `WaterBody::visual_height`, which later floating objects and the waterline will rely on, against the drawn surface.
   - **R2-F3:** measure whether river or lake geometry pops when the camera crosses a mesh tile, and fix it if it does.

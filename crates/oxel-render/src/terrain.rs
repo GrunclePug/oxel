@@ -76,6 +76,37 @@ pub struct TerrainSamples {
     pub water: Vec<f32>,
 }
 
+/// Horizontal coverage of a terrain field's sea, independent of height and LOD.
+pub struct OceanDomain {
+    /// World XZ lower corner of the domain.
+    pub origin: [f64; 2],
+    /// Cell width in metres.
+    pub spacing: f64,
+    /// Cells per axis. The ocean continues outside this square.
+    pub side: u32,
+    /// Grid offset in cells (0 to 1). The first cell extends to the lower corner.
+    pub offset: f64,
+    /// Row-major cells (Z rows, X columns), zero for excluded, 255 for covered.
+    pub cells: Vec<u8>,
+}
+
+impl OceanDomain {
+    pub(crate) fn coords(&self, p: [f64; 2]) -> [f64; 2] {
+        std::array::from_fn(|axis| (p[axis] - self.origin[axis]) / self.spacing)
+    }
+
+    pub(crate) fn covers(&self, p: [f64; 2]) -> bool {
+        let [x, z] = self.coords(p);
+        let n = f64::from(self.side);
+        if !(0.0..n).contains(&x) || !(0.0..n).contains(&z) {
+            return true;
+        }
+        let x = (x - self.offset).max(0.0) as usize;
+        let z = (z - self.offset).max(0.0) as usize;
+        self.cells[z * self.side as usize + x] != 0
+    }
+}
+
 /// Terrain as the renderer sees it: samples on demand.
 pub trait TerrainField: Send + Sync {
     /// Plants rooted in a half-open 64 metre chunk column. Empty by default.
@@ -87,6 +118,11 @@ pub trait TerrainField: Send + Sync {
     fn bounds(&self) -> ([f64; 2], [f64; 2]);
     /// The sea's height, if the world has a sea: it reaches the horizon.
     fn sea_level(&self) -> Option<f64>;
+    /// Sea coverage for fields with dry or fresh-water areas below sea level.
+    /// The default covers the whole plane, clipped by terrain depth.
+    fn ocean_domain(&self) -> Option<OceanDomain> {
+        None
+    }
     /// Optics for the ocean, shared by the coast and the horizon.
     fn sea_look(&self) -> WaterLook {
         WaterLook::default()
@@ -1525,7 +1561,7 @@ fn shadow_quadrants(key: NodeKey, patch: &GpuPatch, basis: &Basis, cascade: &Cas
         if p.x.abs() <= cascade.radius + support.x
             && p.y.abs() <= cascade.radius + support.y
             && p.z >= -crate::sun::REACH - support.z
-            && p.z <= cascade.radius + support.z
+            && p.z <= crate::sun::RECEIVER_REACH + support.z
         {
             mask |= 1 << q;
         }

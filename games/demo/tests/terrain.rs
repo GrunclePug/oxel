@@ -219,6 +219,7 @@ fn continuous_water_frames_match_goldens() {
     water_frames_match_goldens(|name| {
         !is_low_bank_fixture(name)
             && !name.starts_with("river-seam")
+            && !name.starts_with("below-sea")
             && !matches!(
                 name,
                 "bend-shallows-grazing"
@@ -455,6 +456,211 @@ fn srgb_to_linear(channel: u8) -> f64 {
 #[test]
 fn river_bank_frames_match_goldens() {
     water_frames_match_goldens(|name| is_low_bank_fixture(name) || name == "bend-shallows-grazing");
+}
+
+#[test]
+fn inland_domain_excludes_the_ocean_and_covers_the_inside_bend() {
+    use oxel_demo::water_frames::{frame_terrain, snapshot};
+    use oxel_render::WaterDebug;
+
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    for scale in [1, 2] {
+        let (width, height) = (384 * scale, 216 * scale);
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                water_debug: WaterDebug::Domain,
+                ..config(false)
+            },
+            &assets,
+        )
+        .unwrap();
+        for (shot, name) in [(36, "below-sea-bend"), (37, "below-sea-basin")] {
+            renderer.set_water_debug(WaterDebug::Domain);
+            renderer
+                .set_terrain(&gpu, Some(frame_terrain(name)))
+                .unwrap();
+            let scene = snapshot(shot).unwrap();
+            let projection = renderer.render(&gpu, &scene, &scene, 1.0).projection;
+            let (distance, mask) = renderer.capture_debug(&gpu).unwrap();
+            let image = renderer.capture(&gpu).unwrap();
+            let (left, top) = projection.screen_crop();
+            let mut sea = 0;
+            let mut missing_ribbon = 0;
+            for y in 0..height {
+                for x in 0..width {
+                    let i = ((top + y) * projection.canvas.0 + left + x) as usize;
+                    let [r, g, b, _] = image.get(x, y);
+                    let water = mask[i] & 4 != 0;
+                    // The camera can see the true ocean in the far distance.
+                    // Probe only inland water within 200 m of the fixture.
+                    if water
+                        && distance[i] < 200.0
+                        && (name == "below-sea-basin" || (g > r.saturating_add(20) && b >= g))
+                    {
+                        sea += 1;
+                    }
+                    if name == "below-sea-bend"
+                        && (96 * scale..288 * scale).contains(&x)
+                        && (90 * scale..133 * scale).contains(&y)
+                        && !(water && g > r.saturating_add(20) && g > b.saturating_add(20))
+                    {
+                        missing_ribbon += 1;
+                    }
+                }
+            }
+            println!(
+                "{name} {width}x{height}: {sea} inland sea pixels, {missing_ribbon} missing bend pixels"
+            );
+            assert_eq!((sea, missing_ribbon), (0, 0));
+            renderer.set_water_debug(WaterDebug::Off);
+            renderer.render(&gpu, &scene, &scene, 1.0);
+            check_golden(
+                &golden_dir().join(format!("water-{name}-{width}x{height}.png")),
+                &renderer.capture(&gpu).unwrap(),
+                Tolerance::default(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn below_sea_river_keeps_the_submerged_bed_and_figure_at_every_phase() {
+    use oxel_core::water::WaterScene;
+    use oxel_demo::water_frames::{frame_terrain, snapshot_at};
+    use oxel_render::{TerrainField, TerrainSamples};
+
+    // An independent control with the same terrain, ribbon, optics and
+    // camera but no sea plane. Every visible inland ray should agree.
+    struct NoSea(Arc<dyn TerrainField>);
+    impl TerrainField for NoSea {
+        fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+            self.0.bounds()
+        }
+        fn sea_level(&self) -> Option<f64> {
+            None
+        }
+        fn water_geometry(&self) -> Option<WaterScene> {
+            self.0.water_geometry()
+        }
+        fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+            self.0.sample(origin, spacing, side)
+        }
+    }
+
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    let terrain = frame_terrain("below-sea-under");
+    let control = oxel_render::Terrain {
+        field: Arc::new(NoSea(terrain.field.clone())),
+        ..terrain.clone()
+    };
+    let water = terrain.field.water_geometry().unwrap().water;
+    for scale in [1, 2] {
+        let (width, height) = (384 * scale, 216 * scale);
+        let new_renderer = || {
+            Renderer::new(
+                &gpu,
+                RenderConfig {
+                    width,
+                    height,
+                    ..config(false)
+                },
+                &assets,
+            )
+            .unwrap()
+        };
+        let mut renderer = new_renderer();
+        let mut no_sea = new_renderer();
+        renderer.set_terrain(&gpu, Some(terrain.clone())).unwrap();
+        no_sea.set_terrain(&gpu, Some(control.clone())).unwrap();
+        for tick in (0..=240).step_by(30) {
+            let mut scene = snapshot_at(38, tick).unwrap();
+            let projection = renderer.render(&gpu, &scene, &scene, 1.0).projection;
+            let (distance, mask) = renderer.capture_debug(&gpu).unwrap();
+            let image = renderer.capture(&gpu).unwrap();
+            no_sea.render(&gpu, &scene, &scene, 1.0);
+            let reference = no_sea.capture(&gpu).unwrap();
+            let (_, reference_mask) = no_sea.capture_debug(&gpu).unwrap();
+            let (left, top) = projection.screen_crop();
+            let (mut bed, mut underside, mut air_side, mut differences) = (0, 0, 0, 0);
+            for y in 0..height {
+                for x in 0..width {
+                    let i = ((top + y) * projection.canvas.0 + left + x) as usize;
+                    let ray = projection.canvas_dir(oxel_core::glam::DVec2::new(
+                        f64::from(left + x) + 0.5,
+                        f64::from(top + y) + 0.5,
+                    ));
+                    let near =
+                        projection.eye + ray * (0.05 / ray.dot(projection.anchor * DVec3::NEG_Z));
+                    let hit = projection.eye + ray * f64::from(distance[i]);
+                    let on_surface = mask[i] & 4 != 0;
+                    let near_depth = water.depth_at(near);
+                    assert!(
+                        near_depth > 0.008,
+                        "{width}x{height} near plane is above the river at ({x}, {y})"
+                    );
+                    if on_surface && distance[i] < 200.0 {
+                        if mask[i] & 8 != 0 {
+                            underside += 1;
+                        } else {
+                            air_side += 1;
+                        }
+                    } else if distance[i] > 0.0 && distance[i] < 15.0 && hit.y < -0.3 {
+                        bed += 1;
+                    }
+                    if distance[i] > 0.0 && distance[i] < 200.0 {
+                        differences += usize::from(
+                            image.get(x, y) != reference.get(x, y) || mask[i] != reference_mask[i],
+                        );
+                    }
+                }
+            }
+            println!(
+                "{width}x{height} tick {tick}: {bed} bed, {underside} underside, {air_side} air-side, {differences} control differences"
+            );
+            assert!(
+                bed > width * height / 8 && underside > width * height / 8,
+                "{width}x{height} tick {tick}: {bed} bed and {underside} underside pixels"
+            );
+            assert_eq!(
+                differences, 0,
+                "{width}x{height} tick {tick}: inland medium differs from the no-ocean control"
+            );
+
+            scene.instances.clear();
+            renderer.render(&gpu, &scene, &scene, 1.0);
+            let (without_distance, without_mask) = renderer.capture_debug(&gpu).unwrap();
+            let figure = mask
+                .iter()
+                .enumerate()
+                .filter(|&(i, &m)| {
+                    (m | without_mask[i]) & 4 == 0
+                        && (2.8..4.0).contains(&distance[i])
+                        && without_distance[i] > distance[i] + 0.15
+                })
+                .count();
+            println!(
+                "{width}x{height} tick {tick}: {bed} bed, {underside} underside and {figure} directly visible figure pixels"
+            );
+            assert!(
+                figure > (30 * scale * scale) as usize,
+                "the figure is obscured"
+            );
+            if tick == 0 {
+                check_golden(
+                    &golden_dir().join(format!("water-below-sea-under-{width}x{height}.png")),
+                    &image,
+                    Tolerance::default(),
+                )
+                .unwrap();
+            }
+        }
+    }
 }
 
 fn is_low_bank_fixture(name: &str) -> bool {

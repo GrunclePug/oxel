@@ -311,7 +311,7 @@ impl Part {
         q.x.abs() <= cascade.radius + support(basis.right)
             && q.y.abs() <= cascade.radius + support(basis.up)
             && q.z >= -crate::sun::REACH - z
-            && q.z <= cascade.radius + z
+            && q.z <= crate::sun::RECEIVER_REACH + z
     }
 }
 

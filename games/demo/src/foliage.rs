@@ -21,6 +21,9 @@ impl TerrainField for Field {
     fn sea_level(&self) -> Option<f64> {
         self.0.sea_level()
     }
+    fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+        self.0.ocean_domain()
+    }
     fn sea_look(&self) -> oxel_core::water::WaterLook {
         self.0.sea_look()
     }

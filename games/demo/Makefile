@@ -46,6 +46,7 @@ creature-goldens:
 	OXEL_BLESS=1 cargo test -p oxel-demo --test headless creature_encounter_golden_fresh_processes_and_save -- --nocapture
 
 .PHONY: water-goldens water-captures water-profile water-seam-captures
+.PHONY: water-inland-captures water-inland-profile
 .PHONY: stairs-goldens
 stairs-goldens:
 	OXEL_BLESS=1 cargo test --release -p oxel-demo --test stairs stair_script_goldens_and_saved_preparations -- --nocapture
@@ -75,6 +76,35 @@ WATER_RES = 384x216 768x432
 WATER_RUNNER ?=
 WATER_SEAM_ADAPTERS ?= software RTX
 WATER_SEAM_MODES = off no-bed-colour no-transmission no-depth-absorption no-reflected-sky no-foam no-lattice-snap no-course-frame no-refraction-offset no-shadows no-caustics no-shore-height no-reflection-trace domain
+WATER_INLAND_OUT ?= $(WATER_OUT)/below-sea
+WATER_INLAND_DEMO ?= ../../target/release/oxel-demo
+WATER_INLAND_ADAPTERS ?= software RTX
+
+water-inland-captures water-inland-profile:
+	$(MAKE) -C ../.. build
+	@set -e; for res in $(WATER_RES); do \
+		for frame in below-sea-bend below-sea-basin below-sea-under; do \
+			if test "$@" = water-inland-profile; then \
+				$(WATER_RUNNER) $(WATER_INLAND_DEMO) headless --water-frame "$$frame" --adapter RTX \
+					--res "$$res" --display 2560x1440 --ticks 180 --profile \
+					--script tests/scripts/water-frames.input.ron \
+					--out "$(WATER_INLAND_OUT)/profile/$$res/$$frame"; \
+				continue; \
+			fi; \
+			modes="$(WATER_SEAM_MODES)"; shots=0; ticks=0; \
+			if test "$$frame" = below-sea-under; then \
+				modes="off domain"; shots=0,30,60,90,120,150,180,210,240; ticks=240; \
+			fi; \
+			for adapter in $(WATER_INLAND_ADAPTERS); do \
+				for mode in $$modes; do \
+					$(WATER_RUNNER) $(WATER_INLAND_DEMO) headless --water-frame "$$frame" \
+						--adapter "$$adapter" --res "$$res" --display 2560x1440 --water-debug "$$mode" \
+						--script tests/scripts/water-frames.input.ron --ticks "$$ticks" --shots "$$shots" \
+						--dumps "$$shots" --out "$(WATER_INLAND_OUT)/$$adapter/$$res/$$frame/$$mode"; \
+				done; \
+			done; \
+		done; \
+	done
 
 water-seam-captures:
 	$(MAKE) -C ../.. build
