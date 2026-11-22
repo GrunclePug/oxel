@@ -104,7 +104,8 @@ pub(crate) struct WaterFrame {
     wave_origin: [f32; 2],
     wave_tick: u32,
     wave_subtick: f32,
-    // xz: fixed grid centre relative to the eye. w: shore heights available.
+    // xz: fixed grid centre relative to the eye. y: terrain backdrop available.
+    // w: shore heights available.
     ocean_offset: [f32; 4],
     // xyz: eye within a chunk. w: chunk size in metres.
     domain_eye: [f32; 4],
@@ -235,6 +236,7 @@ pub(crate) struct WaterPass {
     uniform: wgpu::Buffer,
     copies: [wgpu::Texture; 4],
     pub opaque_views: [wgpu::TextureView; 4],
+    scene_views: [wgpu::TextureView; 4],
     shore: ShoreMap,
     pub near_height: wgpu::TextureView,
     near_depth: wgpu::TextureView,
@@ -311,11 +313,11 @@ impl WaterPass {
         ]
         .map(|format| {
             device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("opaque scene for water"),
+                label: Some("opaque scene and terrain backdrop for water"),
                 size: wgpu::Extent3d {
                     width: size.0,
                     height: size.1,
-                    depth_or_array_layers: 1,
+                    depth_or_array_layers: 2,
                 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -367,7 +369,11 @@ impl WaterPass {
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
+                    view_dimension: if binding <= 4 {
+                        wgpu::TextureViewDimension::D2Array
+                    } else {
+                        wgpu::TextureViewDimension::D2
+                    },
                     multisampled: false,
                 },
                 count: None,
@@ -377,9 +383,16 @@ impl WaterPass {
             label: Some("water"),
             entries: &entries,
         });
-        let views = copies
+        let scene_views = copies
             .each_ref()
             .map(|t| t.create_view(&Default::default()));
+        let opaque_views = copies.each_ref().map(|t| {
+            t.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        });
         let near_height = near_target(
             "displaced water around the eye",
             NEAR_WATER_FORMAT,
@@ -392,10 +405,10 @@ impl WaterPass {
                 &layout,
                 &uniform,
                 [
-                    &views[0],
-                    &views[1],
-                    &views[2],
-                    &views[3],
+                    &scene_views[0],
+                    &scene_views[1],
+                    &scene_views[2],
+                    &scene_views[3],
                     &shore.view,
                     near,
                     &empty_ocean,
@@ -405,11 +418,12 @@ impl WaterPass {
         Self {
             group: group(&near_height),
             // The map pass writes near_height and has no use for slot 6.
-            near_group: group(&views[2]),
+            near_group: group(&opaque_views[2]),
             layout,
             uniform,
             copies,
-            opaque_views: views,
+            opaque_views,
+            scene_views,
             shore,
             near_height,
             empty_ocean,
@@ -455,7 +469,7 @@ impl WaterPass {
         } else {
             None
         };
-        let [lit, ambient, distance, normal] = self.opaque_views.each_ref();
+        let [lit, ambient, distance, normal] = self.scene_views.each_ref();
         let group = |near| {
             water_group(
                 &gpu.device,
@@ -473,7 +487,7 @@ impl WaterPass {
             )
         };
         self.group = group(&self.near_height);
-        self.near_group = group(distance);
+        self.near_group = group(&self.opaque_views[2]);
         self.ocean_domain = domain;
         Ok(())
     }
@@ -532,13 +546,13 @@ impl WaterPass {
     pub fn copy(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        lit: &wgpu::Texture,
-        ambient: &wgpu::Texture,
-        dist: &wgpu::Texture,
-        normal: &wgpu::Texture,
+        sources: [&wgpu::Texture; 4],
+        terrain_only: bool,
     ) {
-        for (src, dst) in [lit, ambient, dist, normal].into_iter().zip(&self.copies) {
-            encoder.copy_texture_to_texture(src.as_image_copy(), dst.as_image_copy(), src.size());
+        for (src, dst) in sources.into_iter().zip(&self.copies) {
+            let mut dest = dst.as_image_copy();
+            dest.origin.z = u32::from(terrain_only);
+            encoder.copy_texture_to_texture(src.as_image_copy(), dest, src.size());
         }
     }
 
@@ -549,7 +563,9 @@ impl WaterPass {
         eye: DVec3,
         shore: bool,
         near: bool,
+        backdrop: bool,
     ) -> WaterFrame {
+        data.ocean_offset[1] = if backdrop { 1.0 } else { 0.0 };
         data.ocean_offset[3] = if shore { 1.0 } else { 0.0 };
         if let Some(domain) = &self.ocean_domain {
             let [x, z] = domain.coords([eye.x, eye.z]);

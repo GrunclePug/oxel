@@ -2305,3 +2305,21 @@ All six runs met the provisional p95 CPU and GPU budgets. The first
 2x island run overlapped lavapipe tests and recorded 8.198 ms CPU p95.
 The repeat is in the table. Raw reports are in
 `target/water/water-profile/<resolution>/<frame>/profile.txt`.
+
+## Shallow lake and head contact (WP-0141)
+
+Release profiles on 2026-11-21 used the RTX 4080 with NVIDIA 620.73.04.
+Each view ran for 180 ticks with 2560×1440 offscreen presentation.
+CPU p95 excludes the timestamp wait. Times are in milliseconds.
+
+| View | Canvas | CPU p95 | GPU p95 | Water p95 | Max GPU |
+|---|---|---:|---:|---:|---:|
+| Default-chop phase sweep | 384×216 | 2.118 | 0.430 | 0.182 | 0.435 |
+| Default-chop phase sweep | 768×432 | 2.084 | 0.606 | 0.254 | 0.879 |
+| Head contact at 1 m | 384×216 | 2.105 | 0.372 | 0.143 | 0.388 |
+| Head contact at 1 m | 768×432 | 1.932 | 0.581 | 0.254 | 0.792 |
+
+All four views met the provisional p95 CPU and GPU budgets. The GPU
+frame totals include the opaque pass split and terrain copy in the
+upward head-contact views. Raw reports are in
+`target/wp-0141-round2/profile/<resolution>/<frame>/profile.txt`.

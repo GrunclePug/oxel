@@ -429,6 +429,49 @@ fn near_plane_waterline_uses_draw_coverage() {
 }
 
 #[test]
+fn pool_edge_gate_keeps_the_eyes_actual_depth() {
+    use oxel_core::water::{WaterLook, WaterScene};
+    use std::sync::Arc;
+
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let (assets, mut scene) = fixture();
+    scene.instances.clear();
+    scene.environment.sky = None;
+    scene.camera = CameraState {
+        // The centre ray enters the pool at the near plane from either eye.
+        pos: DVec3::new(0.0, -0.18, 0.02),
+        ..Default::default()
+    };
+    scene.water = Some(Arc::new(WaterScene {
+        water: Water {
+            bodies: vec![WaterBody::Pool(Pool {
+                surface: 0.0,
+                area: Area::Rect {
+                    min: DVec2::splat(-20.0),
+                    max: DVec2::new(20.0, 0.0),
+                },
+            })],
+        },
+        looks: vec![WaterLook {
+            scatter: [0.55, 0.0, 0.0],
+            absorption: [2.0, 0.0, 0.0],
+            ..Default::default()
+        }],
+    }));
+    let mut renderer = Renderer::new(&gpu, RenderConfig::default(), &assets).unwrap();
+    let outside = render(&mut renderer, &gpu, &scene);
+    scene.camera.pos.z = -0.02;
+    let inside = render(&mut renderer, &gpu, &scene);
+    let center = |image: &Image| image.get(image.width / 2, image.height / 2)[0];
+    assert!(
+        center(&outside).saturating_sub(center(&inside)) >= 10,
+        "a ray entering from air must skip the hypothetical eye depth: outside {}, inside {}",
+        center(&outside),
+        center(&inside)
+    );
+}
+
+#[test]
 fn water_goldens_and_observable_effects() {
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let (assets, mut scene) = fixture();

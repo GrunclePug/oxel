@@ -226,13 +226,232 @@ fn continuous_water_frames_match_goldens() {
                     | "lake-chop-waterline"
                     | "lake-swimmer-head"
                     | "river-bed-shadow"
+                    | "lake-phase-sweep"
             )
+            && !name.starts_with("lake-head-")
     });
 }
 
 #[test]
 fn near_surface_frames_match_goldens() {
     water_frames_match_goldens(|name| matches!(name, "lake-chop-waterline" | "lake-swimmer-head"));
+}
+
+#[test]
+fn lake_phase_sweep_frames_match_goldens() {
+    water_frames_match_goldens(|name| name == "lake-phase-sweep");
+}
+
+#[test]
+fn head_contact_frames_match_goldens() {
+    water_frames_match_goldens(|name| name.starts_with("lake-head-"));
+}
+
+#[test]
+fn lake_phase_sweep_uses_opaque_distance() {
+    use oxel_core::glam::{DVec2, Vec3Swizzles};
+    use oxel_core::water::WaterWaves;
+    use oxel_demo::water_frames::{FRAMES, PHASE_SWEEP_TICKS, frame_terrain, snapshot_at};
+    use oxel_render::sky::Atmosphere;
+    use oxel_render::{Tonemap, WaterDebug};
+
+    let name = "lake-phase-sweep";
+    let shot = FRAMES.iter().position(|&frame| frame == name).unwrap();
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let assets = oxel_demo::assets::asset_set();
+    let sky = snapshot_at(shot, 0).unwrap().environment.sky.unwrap();
+    let exposure = f64::from(Atmosphere::new(sky.haze).light(&sky).exposure);
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut settings = config(false);
+        settings.width = width;
+        settings.height = height;
+        settings.look.tonemap = Tonemap::Aces;
+        settings.look.saturation = 1.0;
+        settings.look.contrast = 1.0;
+        settings.look.aerial = 0.0;
+        settings.look.ssao = 0.0;
+        settings.water_debug = WaterDebug::NoCaustics;
+        let mut renderer = Renderer::new(&gpu, settings, &assets).unwrap();
+        renderer
+            .set_terrain(&gpu, Some(frame_terrain(name)))
+            .unwrap();
+
+        let mut depths = Vec::new();
+        let mut wrong = [0; 2];
+        let mut dry_near_samples = 0;
+        for tick in PHASE_SWEEP_TICKS {
+            let snap = snapshot_at(shot, tick).unwrap();
+            let proj = renderer.render(&gpu, &snap, &snap, 1.0).projection;
+            let wet = renderer.capture_canvas(&gpu).unwrap();
+            let (_, mask) = renderer.capture_debug(&gpu).unwrap();
+            let mut dry = snap.clone();
+            dry.water = Some(Arc::new(Default::default()));
+            renderer.render(&gpu, &dry, &dry, 1.0);
+            let opaque = renderer.capture_canvas(&gpu).unwrap();
+            let (dist, _) = renderer.capture_debug(&gpu).unwrap();
+            let (left, top) = proj.screen_crop();
+            let forward = proj.anchor * DVec3::NEG_Z;
+            let waves = WaterWaves::LAKE;
+            let height_at = |xz| waves.displacement(xz, tick as f64, 0.0, 0.0);
+            let eye_depth = 0.08 + height_at(proj.eye.xz());
+            let lighting = oxel_core::libm::exp(-0.14 * eye_depth);
+            let scatter = 0.032 * exposure;
+            depths.push(eye_depth);
+            let grid = proj.eye.xz().floor() - DVec2::ONE;
+            let heights: [[f64; 4]; 4] = std::array::from_fn(|z| {
+                std::array::from_fn(|x| height_at(grid + DVec2::new(x as f64, z as f64)))
+            });
+            let mut samples = [0; 2];
+            let mut phase_wrong = [0; 2];
+            for y in top..top + height {
+                for x in left..left + width {
+                    let i = (y * proj.canvas.0 + x) as usize;
+                    let ray = proj.canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                    let near = ray * (0.05 / ray.dot(forward));
+                    let q = proj.eye.xz() + near.xz();
+                    let a = q.floor();
+                    let f = q - a;
+                    let cell = (a - grid).as_usizevec2();
+                    let b = if f.x > f.y {
+                        heights[cell.y][cell.x + 1]
+                    } else {
+                        heights[cell.y + 1][cell.x]
+                    };
+                    // Independently interpolate the lake grid triangle.
+                    let surface = heights[cell.y][cell.x] * (1.0 - f.max_element())
+                        + b * (f.x - f.y).abs()
+                        + heights[cell.y + 1][cell.x + 1] * f.min_element();
+                    let depth = 0.08 + surface - near.y;
+                    // One near-height texel can straddle a triangle edge.
+                    if depth.abs() < 0.0005 {
+                        continue;
+                    }
+                    dry_near_samples += u32::from(depth < 0.0);
+                    if mask[i] & 4 != 0 {
+                        samples[0] += 1;
+                        phase_wrong[0] += u32::from((mask[i] & 8 != 0) != (depth > 0.0));
+                        // The trough of default chop is above this eye.
+                        // A downward ray to nearby geometry cannot cross it.
+                        phase_wrong[1] += u32::from(ray.y < 0.0 && (0.05..=6.0).contains(&dist[i]));
+                        continue;
+                    }
+                    let original = opaque.get_index(i)[1];
+                    let actual = wet.get_index(i)[1];
+                    if depth < 0.0 {
+                        phase_wrong[0] += u32::from(actual.abs_diff(original) > 2);
+                        continue;
+                    }
+                    if dist[i] <= 0.0 {
+                        phase_wrong[0] +=
+                            u32::from(!matches_aces_green(actual, scatter * lighting, 2));
+                        continue;
+                    }
+                    if !(0.05..=6.0).contains(&dist[i]) {
+                        continue;
+                    }
+                    if !(45..230).contains(&original) {
+                        continue;
+                    }
+                    samples[1] += 1;
+                    let expected = phase_green(original, dist[i], lighting, scatter);
+                    phase_wrong[1] += u32::from(!matches_aces_green(actual, expected, 4));
+                }
+            }
+            println!(
+                "{width}x{height} tick {tick} depth {eye_depth:.3}: {phase_wrong:?} errors over {samples:?} surface/opaque samples"
+            );
+            assert!(samples.into_iter().all(|n| n > width));
+            for (total, phase) in wrong.iter_mut().zip(phase_wrong) {
+                *total += phase;
+            }
+        }
+        assert!(depths.iter().any(|&depth| depth < 0.06));
+        assert!(depths.iter().any(|&depth| depth > 0.10));
+        assert!(dry_near_samples > 0, "the trough must cross the near plane");
+        assert_eq!(wrong, [0, 0], "medium and opaque-hit transmittance");
+    }
+}
+
+fn phase_green(opaque: u8, distance: f32, lighting: f64, scatter: f64) -> f64 {
+    // Invert ACES before applying Beer-Lambert transmission to the opaque colour.
+    let lit = srgb_to_linear(opaque);
+    let a = 2.51 - lit * 2.43;
+    let b = 0.03 - lit * 0.59;
+    let value = ((b * b + 4.0 * a * lit * 0.14).sqrt() - b) / (2.0 * a);
+    let transmit = oxel_core::libm::exp(-0.14 * f64::from(distance));
+    lighting * (value * transmit + scatter * (1.0 - transmit))
+}
+
+#[test]
+fn direct_water_uses_the_hit_on_a_grazing_triangle() {
+    use oxel_core::glam::Vec3Swizzles;
+    use oxel_core::water::WaterWaves;
+    use oxel_demo::water_frames::{FRAMES, frame_terrain, snapshot_at};
+    use oxel_render::{Tonemap, WaterDebug};
+
+    let name = "lake-phase-sweep";
+    let shot = FRAMES.iter().position(|&frame| frame == name).unwrap();
+    let mut frame = snapshot_at(shot, 50).unwrap();
+    frame.camera.pos += DVec3::new(0.71, 0.0, 0.53);
+    frame.environment.sky = None;
+    frame.environment.ambient = [0.7; 3];
+
+    let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
+    let mut settings = config(false);
+    settings.width = 768;
+    settings.height = 432;
+    settings.look.tonemap = Tonemap::Aces;
+    settings.look.saturation = 1.0;
+    settings.look.contrast = 1.0;
+    settings.look.exposure = 1.0;
+    settings.look.ssao = 0.0;
+    settings.water_debug = WaterDebug::NoCaustics;
+    let mut renderer = Renderer::new(&gpu, settings, &oxel_demo::assets::asset_set()).unwrap();
+    renderer
+        .set_terrain(&gpu, Some(frame_terrain(name)))
+        .unwrap();
+
+    let projection = renderer.render(&gpu, &frame, &frame, 1.0).projection;
+    let (left, top) = projection.screen_crop();
+    let index = ((top + 253) * projection.canvas.0 + left + 500) as usize;
+    let actual = renderer.capture_canvas(&gpu).unwrap().get_index(index)[1];
+    let (distance, mask) = renderer.capture_debug(&gpu).unwrap();
+    assert_eq!(mask[index] & 4, 0, "the triangle must be directly visible");
+    let distance = distance[index];
+    assert!(
+        (2.35..2.45).contains(&distance),
+        "opaque hit at {distance} m"
+    );
+
+    frame.water = Some(Arc::new(Default::default()));
+    renderer.render(&gpu, &frame, &frame, 1.0);
+    let opaque = renderer.capture_canvas(&gpu).unwrap().get_index(index)[1];
+    let eye_depth = 0.08 + WaterWaves::LAKE.displacement(projection.eye.xz(), 50.0, 0.0, 0.0);
+    let lighting = oxel_core::libm::exp(-0.14 * eye_depth);
+    let expected = phase_green(opaque, distance, lighting, 0.032);
+    // 0.145.0 used a 6.21 m lighting offset for the same opaque hit.
+    let snapped = phase_green(opaque, 6.21, lighting, 0.032);
+    assert!(
+        matches_aces_green(actual, expected, 2) && !matches_aces_green(actual, snapped, 2),
+        "green channel {actual}, dry {opaque}, expected linear {expected}, snapped {snapped}"
+    );
+}
+
+fn matches_aces_green(actual: u8, exposure_scaled_light: f64, tolerance: u8) -> bool {
+    let x = exposure_scaled_light;
+    let mapped = x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14);
+    let low = srgb_to_linear(actual.saturating_sub(tolerance));
+    let high = srgb_to_linear(actual.saturating_add(tolerance));
+    (low..=high).contains(&mapped)
+}
+
+fn srgb_to_linear(channel: u8) -> f64 {
+    let c = f64::from(channel) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        oxel_core::libm::pow((c + 0.055) / 1.055, 2.4)
+    }
 }
 
 #[test]
@@ -538,7 +757,7 @@ fn inland_domain_excludes_the_ocean_and_covers_the_inside_bend() {
             &assets,
         )
         .unwrap();
-        for (shot, name) in [(32, "below-sea-bend"), (33, "below-sea-basin")] {
+        for (shot, name) in [(36, "below-sea-bend"), (37, "below-sea-basin")] {
             renderer.set_water_debug(WaterDebug::Domain);
             renderer
                 .set_terrain(&gpu, Some(frame_terrain(name)))
@@ -559,11 +778,11 @@ fn inland_domain_excludes_the_ocean_and_covers_the_inside_bend() {
                     // Probe only inland water within 200 m of the fixture.
                     if water
                         && distance[i] < 200.0
-                        && (shot == 33 || (g > r.saturating_add(20) && b >= g))
+                        && (name == "below-sea-basin" || (g > r.saturating_add(20) && b >= g))
                     {
                         sea += 1;
                     }
-                    if shot == 32
+                    if name == "below-sea-bend"
                         && (96 * scale..288 * scale).contains(&x)
                         && (90 * scale..133 * scale).contains(&y)
                         && !(water && g > r.saturating_add(20) && g > b.saturating_add(20))
@@ -645,7 +864,7 @@ fn below_sea_river_keeps_the_submerged_bed_and_figure_at_every_phase() {
         renderer.set_terrain(&gpu, Some(terrain.clone())).unwrap();
         no_sea.set_terrain(&gpu, Some(control.clone())).unwrap();
         for tick in (0..=240).step_by(30) {
-            let mut scene = snapshot_at(34, tick).unwrap();
+            let mut scene = snapshot_at(38, tick).unwrap();
             let projection = renderer.render(&gpu, &scene, &scene, 1.0).projection;
             let (distance, mask) = renderer.capture_debug(&gpu).unwrap();
             let image = renderer.capture(&gpu).unwrap();
@@ -1049,8 +1268,8 @@ fn water_debug_knockouts_stay_in_water() {
 fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
     use oxel_core::Tick;
     use oxel_demo::water_frames::{
-        CROSSING_TICKS, FRAMES, SHALLOW_TICKS, WAVE_TICKS, capture_sequence, crossing,
-        frame_terrain, snapshot, snapshot_at, terrain, wave_sequence,
+        CROSSING_TICKS, FRAMES, PHASE_SWEEP_TICKS, SHALLOW_TICKS, WAVE_TICKS, capture_sequence,
+        crossing, frame_terrain, snapshot, snapshot_at, terrain, wave_sequence,
     };
     let gpu = Gpu::new(&AdapterChoice::Software).expect("lavapipe");
     let assets = oxel_demo::assets::asset_set();
@@ -1099,6 +1318,9 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
             if name == "lake-swimmer-head" {
                 check_head_streaks(&image);
             }
+            if name.starts_with("lake-head-") {
+                check_head_contact(&gpu, &mut r, &snap, projection, &image, name);
+            }
             if name == "ocean-crossing" {
                 // The seabed ends in this gap below the reflected swell.
                 // At tick zero the empty underwater pixels used to admit
@@ -1138,8 +1360,13 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
                 check_low_bank_seam(&gpu, &r, projection, &image, name, 0);
             }
             check_far_water_bands(name, 0, &image);
-            if crossing(name) || name == "lake-chop-waterline" {
-                for tick in CROSSING_TICKS.into_iter().skip(1) {
+            if crossing(name) || matches!(name, "lake-chop-waterline" | "lake-phase-sweep") {
+                let ticks = if name == "lake-phase-sweep" {
+                    PHASE_SWEEP_TICKS
+                } else {
+                    CROSSING_TICKS
+                };
+                for tick in ticks.into_iter().skip(1) {
                     let snap = snapshot_at(shot, tick).unwrap();
                     let projection = r.render(&gpu, &snap, &snap, 1.0).projection;
                     let frame = r.capture(&gpu).unwrap();
@@ -1249,6 +1476,84 @@ fn check_head_streaks(image: &Image) {
     );
     // Original lavapipe images registered 151 at 1x and 743 at 2x.
     assert!(streaks <= 16 * scale * scale, "streaks above the swimmer");
+}
+
+fn check_head_contact(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    snap: &oxel_core::Snapshot,
+    proj: oxel_render::Projection,
+    image: &Image,
+    name: &str,
+) {
+    let (_, mask) = renderer.capture_debug(gpu).unwrap();
+    let mut empty = snap.clone();
+    empty.instances.clear();
+    renderer.render(gpu, &empty, &empty, 1.0);
+    let background = renderer.capture(gpu).unwrap();
+    let contact = snap.instances[0].pos + DVec3::Y * 1.65;
+    let pixel = proj.world_to_canvas(contact).unwrap();
+    let (left, top) = proj.screen_crop();
+    let x0 = pixel.x - f64::from(left);
+    let y0 = pixel.y - f64::from(top);
+    let scale = proj.focal / (contact - proj.eye).length();
+    // Compare the water pixels around the head and shoulders with the
+    // same interface without the swimmer. The direct silhouette is
+    // excluded by the water mask, including hair at the contact itself.
+    let mut changes = 0;
+    let mut silhouette = 0;
+    let mut contact_pixels = 0;
+    let mut missing_bank = 0;
+    for y in 0..image.height {
+        let dy = f64::from(y) + 0.5 - y0;
+        if !(-0.8 * scale..=0.28 * scale).contains(&dy) {
+            continue;
+        }
+        for x in 0..image.width {
+            let dx = (f64::from(x) + 0.5 - x0).abs();
+            let i = ((y + top) * proj.canvas.0 + x + left) as usize;
+            let pixel = image.get(x, y);
+            let empty = background.get(x, y);
+            // A hole in the transmitted bank reveals blue sky. Include
+            // the adjacent bank outside the projection of the shoulders.
+            if mask[i] & 4 != 0 && dx <= 0.75 * scale {
+                missing_bank += u32::from(
+                    empty[0].saturating_sub(empty[2]) >= 10
+                        && pixel[2].saturating_sub(pixel[0]) >= 12,
+                );
+            }
+            if dx > 0.27 * scale {
+                continue;
+            }
+            let changed = (0..3).any(|c| pixel[c].abs_diff(empty[c]) >= 4);
+            if mask[i] & 4 == 0 {
+                silhouette += u32::from(changed);
+                contact_pixels += u32::from(changed && dy.abs() <= 0.07 * scale);
+            } else {
+                changes += u32::from(changed);
+            }
+        }
+    }
+    println!(
+        "{name} {}x{}: {changes} water pixels changed around {silhouette} direct silhouette pixels, {missing_bank} missing bank pixels",
+        image.width, image.height
+    );
+    assert!(
+        contact_pixels > 0,
+        "contact probe must cover the head at the interface"
+    );
+    let limits = match name {
+        "lake-head-1m" => [55, 220],
+        "lake-head-3m" => [18, 95],
+        "lake-head-6m" => [4, 16],
+        _ => unreachable!("a head contact fixture"),
+    };
+    let limit = limits[usize::from(image.width > 384)];
+    assert!(
+        changes <= limit,
+        "{name}: {changes} stray water pixels exceeds {limit}"
+    );
+    assert_eq!(missing_bank, 0, "{name}: sky broke the transmitted bank");
 }
 
 #[test]

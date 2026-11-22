@@ -459,12 +459,16 @@ fn apply_water(incoming: vec3<f32>, dist: f32, center: vec3<f32>, mask: u32) -> 
         return water_color;
     }
     let light = exp(-extinction * depth);
-    let transmission = water_transmittance(extinction, depth, length(center));
+    // The opaque hit sets the optical path. Its snapped lighting point
+    // can lie off the ray, especially on a nearly edge-on triangle.
+    // Keep the underside anchored to its water texel.
+    let surface = (mask & MASK_WATER_SURFACE) != 0u;
+    let transmission = water_transmittance(extinction, depth, select(dist, length(center), surface));
     if debug != NO_CAUSTICS && (mask & (MASK_VIEWMODEL | MASK_WATER_SURFACE)) == 0u {
         hdr *= underwater_caustic(center, depth, comp.sun.xyz, comp.fog3.zw, comp.extinction.w);
     }
     if debug == NO_DEPTH_ABSORPTION { return hdr; }
-    return mix(water_color, hdr * select(light, vec3<f32>(1.0), (mask & MASK_WATER_SURFACE) != 0u), transmission);
+    return mix(water_color, hdr * select(light, vec3<f32>(1.0), surface), transmission);
 }
 
 @fragment
