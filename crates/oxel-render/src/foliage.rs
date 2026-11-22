@@ -1,9 +1,13 @@
 //! Column streaming and surface-dithered foliage LOD, independent of view rotation.
 
 use oxel_asset::ModelId;
-use oxel_core::glam::{DQuat, DVec3};
+use oxel_core::chunk::CHUNK_SIZE;
+use oxel_core::glam::{DQuat, DVec2, DVec3};
 use oxel_core::{EntityKey, Instance, InstanceFlags};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::TerrainField;
+use crate::sun::{Basis, Cascade};
 
 /// One foliage placement and its three representations.
 #[derive(Clone, Debug)]
@@ -54,34 +58,108 @@ fn transition(distance: f64, start: f64, width: f64) -> u8 {
     (((distance - start) / width).clamp(0.0, 1.0) * 16.0).round() as u8
 }
 
+/// Thin proxies as their projected diameter approaches a single shadow texel.
+/// The fade depends on the caster and the cascade, so it is stable in a map.
+pub(crate) fn shadow_fade(radius: f64, texel: f64) -> u8 {
+    16 - transition(2.0 * radius / texel, 0.5, 1.5)
+}
+
+fn column(p: f64) -> i32 {
+    (p / CHUNK_SIZE).floor() as i32
+}
+
+fn near_eye(x: i32, z: i32, cx: i32, cz: i32) -> bool {
+    (i64::from(x) - i64::from(cx)).abs() <= 7 && (i64::from(z) - i64::from(cz)).abs() <= 7
+}
+
 /// Resident columns, evicted on movement; turning never changes residency.
 #[derive(Default)]
 pub(crate) struct Cache {
     pub(crate) columns: BTreeMap<(i32, i32), Vec<Plant>>,
+    pub(crate) revision: u64,
 }
 
 impl Cache {
-    pub fn wanted(&mut self, eye: DVec3) -> std::collections::BTreeSet<(i32, i32)> {
-        let cx = (eye.x / 64.0).floor() as i32;
-        let cz = (eye.z / 64.0).floor() as i32;
-        // Seven columns either side cover the 384 m visibility and caster margin.
-        self.columns.retain(|&(x, z), _| {
-            (i64::from(x) - i64::from(cx)).abs() <= 7 && (i64::from(z) - i64::from(cz)).abs() <= 7
-        });
-        let mut wanted = std::collections::BTreeSet::new();
+    pub fn wanted(
+        &mut self,
+        eye: DVec3,
+        field: &dyn TerrainField,
+        sun: &[(Basis, Cascade)],
+    ) -> BTreeSet<(i32, i32)> {
+        let (cx, cz) = (column(eye.x), column(eye.z));
+        // Seven columns either side cover the existing visual and point-light ranges.
+        let mut wanted = BTreeSet::new();
         for z in cz.saturating_sub(7)..=cz.saturating_add(7) {
             for x in cx.saturating_sub(7)..=cx.saturating_add(7) {
                 wanted.insert((x, z));
             }
         }
+        let (min, max) = field.bounds();
+        let [min, max] = [min, max].map(DVec2::from_array);
+        // One additional column gives asynchronous workers a lead as the
+        // snapped cascade moves into new columns.
+        let margin = field.foliage_shadow_radius() + CHUNK_SIZE;
+        for (basis, cascade) in sun {
+            let [lo, hi] = cascade.caster_columns(basis, margin);
+            let lo = lo.max(min);
+            let hi = hi.min(max);
+            if lo.x > hi.x || lo.y > hi.y {
+                continue;
+            }
+            for z in column(lo.y)..=column(hi.y) {
+                for x in column(lo.x)..=column(hi.x) {
+                    wanted.insert((x, z));
+                }
+            }
+        }
+        let mut removed_plants = false;
+        self.columns.retain(|key, plants| {
+            let keep = wanted.contains(key);
+            removed_plants |= !keep && !plants.is_empty();
+            keep
+        });
+        self.revision += u64::from(removed_plants);
         wanted
     }
 
-    pub fn append(&self, eye: DVec3, clip: oxel_core::glam::Mat4, out: &mut Vec<Instance>) {
+    pub fn insert(&mut self, key: (i32, i32), plants: Vec<Plant>) {
+        self.revision += u64::from(!plants.is_empty());
+        self.columns.insert(key, plants);
+    }
+
+    pub fn sun_candidates(&self, bounds: [DVec2; 2]) -> impl Iterator<Item = &Plant> {
+        let [lo, hi] = bounds;
+        let z = column(lo.y)..=column(hi.y);
+        self.columns
+            .range((column(lo.x), i32::MIN)..=(column(hi.x), i32::MAX))
+            .filter(move |((_, cz), _)| z.contains(cz))
+            .flat_map(|(_, plants)| plants)
+    }
+
+    pub fn append(
+        &self,
+        eye: DVec3,
+        clip: oxel_core::glam::Mat4,
+        point_shadows: bool,
+        out: &mut Vec<Instance>,
+    ) {
         let planes = crate::terrain::frustum_planes(clip);
-        for p in self.columns.values().flatten() {
+        let (cx, cz) = (column(eye.x), column(eye.z));
+        let plants = self
+            .columns
+            .iter()
+            .filter(|&(&(x, z), _)| near_eye(x, z, cx, cz));
+        for p in plants.flat_map(|(_, plants)| plants) {
             let distance = (p.pos - eye).length();
-            if distance > p.range + 64.0 {
+            let casts_point = point_shadows && distance <= p.range + CHUNK_SIZE;
+            let visible = distance < p.range
+                && crate::terrain::sphere_visible(
+                    &planes,
+                    (p.pos + DVec3::Y * f64::from(4.0 * p.scale) - eye)
+                        .as_vec3()
+                        .extend(6.0 * p.scale),
+                );
+            if !casts_point && !visible {
                 continue;
             }
             let base = Instance {
@@ -94,22 +172,16 @@ impl Cache {
                 fade: 0,
                 skinned: None,
             };
-            // A fixed mesh casts even when the eye uses a billboard. Shadow
-            // signatures and cached cascades never depend on billboard facing.
-            out.push(Instance {
-                model: p.mid,
-                flags: InstanceFlags(base.flags.0 | InstanceFlags::SHADOW_ONLY.0 | SHADOW),
-                ..base
-            });
-            if distance >= p.range {
-                continue;
+            if casts_point {
+                // The fixed proxy casts even when the eye uses a billboard.
+                let shadow_flags = base.flags.0 | InstanceFlags::SHADOW_ONLY.0 | SHADOW;
+                out.push(Instance {
+                    model: p.mid,
+                    flags: InstanceFlags(shadow_flags),
+                    ..base
+                });
             }
-            if !crate::terrain::sphere_visible(
-                &planes,
-                (p.pos + DVec3::Y * f64::from(4.0 * p.scale) - eye)
-                    .as_vec3()
-                    .extend(6.0 * p.scale),
-            ) {
+            if !visible {
                 continue;
             }
             let mut visual = base;
@@ -240,13 +312,13 @@ mod tests {
                 1.0, 1.0, 0.01,
             );
             let mut out = Vec::new();
-            for key in cache.wanted(eye) {
+            for key in cache.wanted(eye, &field, &[]) {
                 cache
                     .columns
                     .entry(key)
                     .or_insert_with(|| field.foliage(key.0, key.1));
             }
-            cache.append(eye, clip, &mut out);
+            cache.append(eye, clip, true, &mut out);
             let shadow = out
                 .iter()
                 .find(|p| p.flags.contains(InstanceFlags::SHADOW_ONLY))
@@ -272,11 +344,11 @@ mod tests {
             );
             assert_eq!(cache.columns.len(), 225);
             let calls = field.0.load(Ordering::Relaxed);
-            cache.append(eye, clip, &mut Vec::new());
+            cache.append(eye, clip, true, &mut Vec::new());
             assert_eq!(field.0.load(Ordering::Relaxed), calls);
         }
-        cache.wanted(DVec3::splat(10000.0));
-        cache.append(DVec3::splat(10000.0), Mat4::IDENTITY, &mut Vec::new());
+        cache.wanted(DVec3::splat(10000.0), &field, &[]);
+        cache.append(DVec3::splat(10000.0), Mat4::IDENTITY, true, &mut Vec::new());
         assert!(cache.columns.len() <= 225);
         assert!(!cache.columns.contains_key(&(0, 0)));
     }
@@ -286,6 +358,33 @@ mod tests {
         assert_eq!(transition(81.0, 56.0, 24.0), 16);
         for t in 0..=16 {
             assert_eq!(transition(56.0 + f64::from(t) * 1.5, 56.0, 24.0), t);
+        }
+    }
+
+    #[test]
+    fn sun_column_selection_reaches_roots_outside_visual_residency() {
+        let field = Field(AtomicUsize::new(0));
+        let mut cache = Cache::default();
+        let eye = DVec3::ZERO;
+        let basis = Basis::toward(DVec3::new(-0.7, 0.7, 0.1));
+        let cascade = crate::sun::cascade(&basis, eye, 300.0);
+        let caster = cascade.center - basis.dir * 398.0 - basis.up * 298.0;
+        assert!(cascade.reaches(&basis, caster, 1.0));
+        let key = (column(caster.x), column(caster.z));
+        assert!(!cache.wanted(eye, &field, &[]).contains(&key));
+        assert!(
+            cache
+                .wanted(eye, &field, &[(basis, cascade)])
+                .contains(&key)
+        );
+    }
+
+    #[test]
+    fn shadow_fade_sweeps_the_subtexel_interval() {
+        let texel = 0.3;
+        for step in 0..=16 {
+            let diameter = 0.5 + 1.5 * f64::from(step) / 16.0;
+            assert_eq!(shadow_fade(diameter * texel / 2.0, texel), 16 - step);
         }
     }
 

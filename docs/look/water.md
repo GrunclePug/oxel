@@ -318,6 +318,16 @@ same refracted bed sample as normal transmission and show the surface where
 that sample has no opaque hit. The knockouts preserve geometry and point-light
 shadow casters. `--water-frame river-sun-casters` shows an inland bed with
 a terrain rise, a model and a foliage proxy casting onto it.
+The `river-foliage-shadow` fixture shows the shadow of an off-camera row of
+trees continuing through a column boundary on the far bank and river bed.
+The RTX 4080 caster captures show foliage in green. On 0.151.0 the green
+shadow stops where the 24 m cascade gives way to the 80 m cascade. The
+second pair shows the tree shadows continuing through that transition.
+
+| Canvas | 0.151.0 | Receiver-based selection |
+|---|---|---|
+| 384×216 | [Baseline](river-foliage-shadow/0.151.0-384x216.png) | [Updated](river-foliage-shadow/receiver-coverage-384x216.png) |
+| 768×432 | [Baseline](river-foliage-shadow/0.151.0-768x432.png) | [Updated](river-foliage-shadow/receiver-coverage-768x432.png) |
 
 Capture the wide inland river fixture at both canvas sizes with the complete
 knockout set and the two yaw controls.

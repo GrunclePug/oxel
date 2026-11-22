@@ -5,7 +5,7 @@
 //! texels stay put in the world and shadow edges don't swim; a cascade only
 //! changes when the eye crosses a texel.
 
-use oxel_core::glam::{DVec3, Mat4, Vec3, Vec4};
+use oxel_core::glam::{DVec2, DVec3, Mat4, Vec3, Vec3Swizzles, Vec4};
 
 /// How many cascades.
 pub const CASCADES: usize = 4;
@@ -81,6 +81,19 @@ pub fn cascade(basis: &Basis, eye: DVec3, radius: f64) -> Cascade {
 }
 
 impl Cascade {
+    /// Horizontal footprint of the receiver square swept up-light to the near
+    /// depth plane. Expand by the greatest distance from a caster's root to
+    /// its mesh, so a root outside the footprint can still contribute.
+    pub(crate) fn caster_columns(&self, basis: &Basis, root_margin: f64) -> [DVec2; 2] {
+        let start = self.center - basis.dir * REACH;
+        let end = self.center + basis.dir * RECEIVER_REACH;
+        let extent = (basis.right.abs() + basis.up.abs()) * self.radius + root_margin;
+        [
+            (start.min(end) - extent).xz(),
+            (start.max(end) + extent).xz(),
+        ]
+    }
+
     /// Whether a sphere at `center` (world) of `radius` can cast into this cascade.
     pub fn reaches(&self, basis: &Basis, center: DVec3, radius: f64) -> bool {
         let q = basis.to_light(center - self.center);
