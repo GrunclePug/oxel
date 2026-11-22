@@ -70,6 +70,7 @@ WATER_FRAMES = bend-bank bend-above lake-shore ocean-horizon lake-under lake-bed
 WATER_FRAMES += lake-under-oblique lake-under-lamp lake-crossing ocean-crossing
 WATER_FRAMES += bend-low-bank bend-low-bank-calm bend-shallows-grazing
 WATER_FRAMES += lake-chop-waterline lake-swimmer-head
+WATER_FRAMES += lake-phase-sweep lake-head-1m lake-head-3m lake-head-6m
 WATER_RES = 384x216 768x432
 WATER_RUNNER ?=
 WATER_SEAM_ADAPTERS ?= software RTX
@@ -103,12 +104,14 @@ water-captures water-profile:
 	@set -e; for res in $(WATER_RES); do \
 		for frame in $(WATER_FRAMES); do \
 			shots=0; \
+			ticks=61; \
 			case "$$frame" in bend-bank|lake-shore|ocean-horizon|bend-downstream|bend-bank-figure|bend-channel|bend-raised-bank|ocean-beach|lake-grazing-above|lake-grazing-calm|bend-channel-calm|lake-bank-figure|lake-chop|bend-low-bank|bend-low-bank-calm) shots=0,30,60;; esac; \
 			case "$$frame" in lake-crossing|ocean-crossing|lake-chop-waterline) shots=0,15,30,45,60;; esac; \
+			case "$$frame" in lake-phase-sweep) shots=0,30,60,80,105; ticks=105;; esac; \
 			case "$$frame" in bend-shallows|bend-shallows-grazing) shots=0,30,45,60;; esac; \
 			XDG_CACHE_HOME="$(abspath $(WATER_OUT)/cache)" $(WATER_RUNNER) ../../target/release/oxel-demo headless --water-frame "$$frame" --adapter auto --res "$$res" \
 				--display 2560x1440 --script tests/scripts/water-frames.input.ron --shots "$$shots" \
-				$(if $(filter water-profile,$@),--profile --ticks 180,--ticks 61 --dumps "$$shots") --out "$(WATER_OUT)/$@/$$res/$$frame"; \
+				$(if $(filter water-profile,$@),--profile --ticks 180,--ticks "$$ticks" --dumps "$$shots") --out "$(WATER_OUT)/$@/$$res/$$frame"; \
 			grep -q 'RTX 4080' "$(WATER_OUT)/$@/$$res/$$frame/run.txt" || \
 				{ cat "$(WATER_OUT)/$@/$$res/$$frame/run.txt"; echo "RTX 4080 was not selected"; exit 1; }; \
 		done; \

@@ -113,6 +113,12 @@ fn main() -> ExitCode {
             "river-seam-yaw-right" => {
                 oxel_app::run_cli::<water_frames::Fixed<31>>(options.engine, &client)
             }
+            "lake-phase-sweep" => {
+                oxel_app::run_cli::<water_frames::Fixed<32>>(options.engine, &client)
+            }
+            "lake-head-1m" => oxel_app::run_cli::<water_frames::Fixed<33>>(options.engine, &client),
+            "lake-head-3m" => oxel_app::run_cli::<water_frames::Fixed<34>>(options.engine, &client),
+            "lake-head-6m" => oxel_app::run_cli::<water_frames::Fixed<35>>(options.engine, &client),
             _ => oxel_app::run_cli::<water_frames::Fixed<3>>(options.engine, &client),
         }
     } else if let Some(height) = options.stairs {

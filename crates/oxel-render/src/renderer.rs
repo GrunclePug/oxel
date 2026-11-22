@@ -2391,148 +2391,7 @@ impl Renderer {
         if let Some(t) = &self.frame_timer {
             t.mark(&mut encoder, 1);
         }
-        let draw_opaque = |encoder: &mut wgpu::CommandEncoder, timer: Option<&GpuTimer>| {
-            let clear = |view, color| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(color),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })
-            };
-            let none = wgpu::Color::TRANSPARENT;
-            let attachments = [
-                clear(&self.lit.view, wgpu::Color::BLACK),
-                clear(&self.dist.view, none),
-                clear(&self.mask.view, none),
-                clear(&self.look.ambient, none),
-                clear(&self.look.normal, none),
-            ];
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("world"),
-                color_attachments: &attachments,
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth.view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            // Coverage first: terrain and lit cards can both reject pixels
-            // hidden by the nearest surviving leaf texel.
-            pass.set_bind_group(0, &self.world_group, &[]);
-            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
-            pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            pass.set_pipeline(&self.foliage_depth_pipeline);
-            for &(n, first, count, base, instances) in &world_draws {
-                if self.staging[n as usize].params[0] & crate::foliage::VISUAL != 0 {
-                    pass.draw_indexed(first..first + count, base, n..n + instances);
-                }
-            }
-            if let Some(t) = timer {
-                t.mark_pass(&mut pass, 1);
-            }
-            if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
-                pass.set_pipeline(&self.terrain_pipeline);
-                pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
-                for (key, mask) in &tf.view {
-                    if matches!(omit, Some(ProfileOmit::TerrainLevels(lo, hi)) if (lo..=hi).contains(&key.level))
-                    {
-                        continue;
-                    }
-                    let n = terrain_instances[key];
-                    pass.set_vertex_buffer(0, t.patches[key].vertices.slice(..));
-                    for range in crate::terrain::quadrant_ranges(*mask) {
-                        pass.draw_indexed(range, 0, n..n + 1);
-                    }
-                }
-            }
-            // Fill ground depth before leaf cards. Front-to-back models then
-            // reject hidden fragments before their lighting and shadow work.
-            if let Some(t) = timer {
-                t.mark_pass(&mut pass, 2);
-            }
-            pass.set_pipeline(&self.world_pipeline);
-            pass.set_bind_group(0, &self.world_group, &[]);
-            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
-            pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-            for &(n, first, count, base, instances) in &world_draws {
-                pass.set_pipeline(
-                    if self.staging[n as usize].params[0] & crate::foliage::VISUAL != 0 {
-                        &self.foliage_shade_pipeline
-                    } else {
-                        &self.world_pipeline
-                    },
-                );
-                pass.draw_indexed(first..first + count, base, n..n + instances);
-            }
-            if let Some(t) = timer {
-                t.mark_pass(&mut pass, 3);
-            }
-            if !skin_draws.is_empty() {
-                pass.set_pipeline(&self.skin_pipeline);
-                pass.set_bind_group(0, &self.skin_group, &[]);
-                pass.set_vertex_buffer(0, self.skin_vertex_buf.slice(..));
-                pass.set_index_buffer(self.skin_index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                for &(n, first, count, base) in &skin_draws {
-                    pass.draw_indexed(first..first + count, base, n..n + 1);
-                }
-            }
-            if let Some(t) = timer {
-                t.mark_pass(&mut pass, 4);
-            }
-        };
-        let copy_opaque = |encoder: &mut wgpu::CommandEncoder| {
-            self.water.copy(
-                encoder,
-                &self.lit.texture,
-                self.look.ambient.texture(),
-                &self.dist.texture,
-                self.look.normal.texture(),
-            );
-        };
-        // Water can sample an unshadowed scene without changing the visible land.
-        let unshadowed_water = self.config.water_debug == crate::WaterDebug::NoShadows;
-        if unshadowed_water {
-            let mut unshadowed = gpu_frame;
-            unshadowed.sun_color[3] = 0.0;
-            for light in &mut unshadowed.lights {
-                light.color[3] = -1.0;
-            }
-            let frames = buffer_init(
-                &gpu.device,
-                "water shadow diagnostic frames",
-                bytemuck::cast_slice(&[unshadowed, gpu_frame]),
-                wgpu::BufferUsages::COPY_SRC,
-            );
-            let size = size_of::<GpuFrame>() as u64;
-            encoder.copy_buffer_to_buffer(&frames, 0, &self.frame_buf, 0, size);
-            draw_opaque(&mut encoder, None);
-            copy_opaque(&mut encoder);
-            encoder.copy_buffer_to_buffer(&frames, size, &self.frame_buf, 0, size);
-        }
-        if let Some(t) = &self.world_timer {
-            t.mark(&mut encoder, 0);
-        }
-        draw_opaque(&mut encoder, self.world_timer.as_ref());
-        if let Some(t) = &self.world_timer {
-            t.mark(&mut encoder, 5);
-        }
-        if !unshadowed_water {
-            copy_opaque(&mut encoder);
-        }
-        if let Some(t) = &self.world_timer {
-            t.mark(&mut encoder, 6);
-        }
-        let water_start = now();
+        let water_prepare_start = now();
         if let Some(t) = &mut self.terrain {
             t.prepare_inland_water(&gpu.device, eye);
         }
@@ -2580,7 +2439,7 @@ impl Renderer {
                 }
             }
         }
-        let mut water_depth = underwater.max(-1e6) as f32;
+        let water_depth = underwater.max(-1e6) as f32;
         let draw_water = !disabled && omit != Some(ProfileOmit::Water);
         let mut near_water =
             draw_water && underwater.abs() < crate::water::near_water_band(eye_look);
@@ -2600,17 +2459,197 @@ impl Renderer {
                 let depth = field.sea_level()? - eye.y;
                 (depth.abs() < crate::water::near_water_band(look)).then_some((depth, look))
             });
-            if let Some((depth, look)) = authored
+            if let Some((_, look)) = authored
                 .into_iter()
                 .chain(generated)
                 .chain(sea)
                 .min_by(|(a, _), (b, _)| a.abs().total_cmp(&b.abs()))
             {
                 near_water = true;
-                water_depth = depth as f32;
                 eye_look = look;
             }
         }
+        // An upward view can transmit terrain behind a foreground model.
+        // Keep the terrain where it was drawn before opaque models cover it.
+        let backdrop = draw_water
+            && self.terrain.is_some()
+            && (water_depth > 0.0 || near_water)
+            && (proj.anchor * DVec3::NEG_Z).y > 0.0
+            && !(world_draws.is_empty() && skin_draws.is_empty());
+        let water_prepare = now() - water_prepare_start;
+        let copy_opaque = |encoder: &mut wgpu::CommandEncoder, terrain_only| {
+            self.water.copy(
+                encoder,
+                [
+                    &self.lit.texture,
+                    self.look.ambient.texture(),
+                    &self.dist.texture,
+                    self.look.normal.texture(),
+                ],
+                terrain_only,
+            );
+        };
+        let draw_opaque = |encoder: &mut wgpu::CommandEncoder,
+                           timer: Option<&GpuTimer>,
+                           save_backdrop: bool| {
+            let attach = |view, load| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })
+            };
+            let none = wgpu::Color::TRANSPARENT;
+            let attachments = [
+                attach(&self.lit.view, wgpu::LoadOp::Clear(wgpu::Color::BLACK)),
+                attach(&self.dist.view, wgpu::LoadOp::Clear(none)),
+                attach(&self.mask.view, wgpu::LoadOp::Clear(none)),
+                attach(&self.look.ambient, wgpu::LoadOp::Clear(none)),
+                attach(&self.look.normal, wgpu::LoadOp::Clear(none)),
+            ];
+            let loaded_attachments = [
+                attach(&self.lit.view, wgpu::LoadOp::Load),
+                attach(&self.dist.view, wgpu::LoadOp::Load),
+                attach(&self.mask.view, wgpu::LoadOp::Load),
+                attach(&self.look.ambient, wgpu::LoadOp::Load),
+                attach(&self.look.normal, wgpu::LoadOp::Load),
+            ];
+            let mut descriptor = wgpu::RenderPassDescriptor {
+                label: Some("world"),
+                color_attachments: &attachments,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth.view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            };
+            let mut pass = encoder.begin_render_pass(&descriptor);
+            // Coverage first: terrain and lit cards can both reject pixels
+            // hidden by the nearest surviving leaf texel.
+            pass.set_bind_group(0, &self.world_group, &[]);
+            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+            pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_pipeline(&self.foliage_depth_pipeline);
+            for &(n, first, count, base, instances) in &world_draws {
+                if self.staging[n as usize].params[0] & crate::foliage::VISUAL != 0 {
+                    pass.draw_indexed(first..first + count, base, n..n + instances);
+                }
+            }
+            if let Some(t) = timer {
+                t.mark_pass(&mut pass, 1);
+            }
+            if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
+                pass.set_pipeline(&self.terrain_pipeline);
+                pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                for (key, mask) in &tf.view {
+                    if matches!(omit, Some(ProfileOmit::TerrainLevels(lo, hi)) if (lo..=hi).contains(&key.level))
+                    {
+                        continue;
+                    }
+                    let n = terrain_instances[key];
+                    pass.set_vertex_buffer(0, t.patches[key].vertices.slice(..));
+                    for range in crate::terrain::quadrant_ranges(*mask) {
+                        pass.draw_indexed(range, 0, n..n + 1);
+                    }
+                }
+            }
+            if save_backdrop {
+                drop(pass);
+                copy_opaque(encoder, true);
+                descriptor.color_attachments = &loaded_attachments;
+                descriptor
+                    .depth_stencil_attachment
+                    .as_mut()
+                    .expect("world pass has depth")
+                    .depth_ops = Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                });
+                pass = encoder.begin_render_pass(&descriptor);
+            }
+            // Fill ground depth before leaf cards. Front-to-back models then
+            // reject hidden fragments before their lighting and shadow work.
+            if let Some(t) = timer {
+                t.mark_pass(&mut pass, 2);
+            }
+            pass.set_pipeline(&self.world_pipeline);
+            pass.set_bind_group(0, &self.world_group, &[]);
+            pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+            pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+            for &(n, first, count, base, instances) in &world_draws {
+                pass.set_pipeline(
+                    if self.staging[n as usize].params[0] & crate::foliage::VISUAL != 0 {
+                        &self.foliage_shade_pipeline
+                    } else {
+                        &self.world_pipeline
+                    },
+                );
+                pass.draw_indexed(first..first + count, base, n..n + instances);
+            }
+            if let Some(t) = timer {
+                t.mark_pass(&mut pass, 3);
+            }
+            if !skin_draws.is_empty() {
+                pass.set_pipeline(&self.skin_pipeline);
+                pass.set_bind_group(0, &self.skin_group, &[]);
+                pass.set_vertex_buffer(0, self.skin_vertex_buf.slice(..));
+                pass.set_index_buffer(self.skin_index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                for &(n, first, count, base) in &skin_draws {
+                    pass.draw_indexed(first..first + count, base, n..n + 1);
+                }
+            }
+            if let Some(t) = timer {
+                t.mark_pass(&mut pass, 4);
+            }
+        };
+        // Water can sample an unshadowed scene without changing the visible land.
+        let unshadowed_water = self.config.water_debug == crate::WaterDebug::NoShadows;
+        if unshadowed_water {
+            let mut unshadowed = gpu_frame;
+            unshadowed.sun_color[3] = 0.0;
+            for light in &mut unshadowed.lights {
+                light.color[3] = -1.0;
+            }
+            let frames = buffer_init(
+                &gpu.device,
+                "water shadow diagnostic frames",
+                bytemuck::cast_slice(&[unshadowed, gpu_frame]),
+                wgpu::BufferUsages::COPY_SRC,
+            );
+            let size = size_of::<GpuFrame>() as u64;
+            encoder.copy_buffer_to_buffer(&frames, 0, &self.frame_buf, 0, size);
+            draw_opaque(&mut encoder, None, backdrop);
+            copy_opaque(&mut encoder, false);
+            encoder.copy_buffer_to_buffer(&frames, size, &self.frame_buf, 0, size);
+        }
+        if let Some(t) = &self.world_timer {
+            t.mark(&mut encoder, 0);
+        }
+        draw_opaque(
+            &mut encoder,
+            self.world_timer.as_ref(),
+            backdrop && !unshadowed_water,
+        );
+        if let Some(t) = &self.world_timer {
+            t.mark(&mut encoder, 5);
+        }
+        if !unshadowed_water {
+            copy_opaque(&mut encoder, false);
+        }
+        if let Some(t) = &self.world_timer {
+            t.mark(&mut encoder, 6);
+        }
+        let water_start = now();
         let has_waves = |look: &oxel_core::water::WaterLook| {
             look.waves.is_some_and(|waves| waves.amplitude > 0.0)
         };
@@ -2633,6 +2672,7 @@ impl Renderer {
             ),
             shore,
             near_water,
+            backdrop,
         );
         if shore && let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
             let center = crate::water::mesh_center(eye).to_array();
@@ -2958,7 +2998,7 @@ impl Renderer {
                 interpolate: interpolated - start,
                 prepare: prepared - interpolated,
                 encode: encoded - prepared,
-                water: water_end - water_start,
+                water: water_prepare + (water_end - water_start),
             },
             gpu: gpu_times,
             world_gpu,

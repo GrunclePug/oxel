@@ -14,7 +14,7 @@ use oxel_terrain::{Recipe, World};
 use crate::{Act, walk};
 
 /// Stable names in capture order.
-pub const FRAMES: [&str; 32] = [
+pub const FRAMES: [&str; 36] = [
     "bend-bank",
     "bend-above",
     "lake-shore",
@@ -47,6 +47,10 @@ pub const FRAMES: [&str; 32] = [
     "river-seam",
     "river-seam-yaw-left",
     "river-seam-yaw-right",
+    "lake-phase-sweep",
+    "lake-head-1m",
+    "lake-head-3m",
+    "lake-head-6m",
 ];
 
 /// Ticks sampled in the above-water motion sequences.
@@ -57,6 +61,9 @@ pub const SHALLOW_TICKS: [u64; 4] = [0, 30, 45, 60];
 
 /// Ticks bracketing both passages through the waterline.
 pub const CROSSING_TICKS: [u64; 5] = [0, 15, 30, 45, 60];
+
+/// Default chop sampled on both sides of the eye-column crest and trough.
+pub const PHASE_SWEEP_TICKS: [u64; 5] = [0, 30, 60, 80, 105];
 
 /// Whether the camera crosses the surface in this fixture.
 pub fn crossing(shot: &str) -> bool {
@@ -466,7 +473,7 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
             .ok_or_else(|| anyhow::anyhow!("no lake bank in the water fixture"))?;
         let (eye, target) = cameras[lake_shot];
         frame.camera = walk::look_at(eye, target);
-    } else if matches!(shot, 6 | 7 | 20..=22 | 27 | 28) {
+    } else if matches!(shot, 6 | 7 | 20..=22 | 27 | 28 | 32..=35) {
         let level = |id| f64::from(world.lakes[id as usize - 1].level);
         let (cell, &lake) = world
             .lake
@@ -482,32 +489,70 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         let center = DVec3::new(x, level(lake), z);
         // Frame a submerged shelf, shallow enough for the lamp to light the
         // bed and deep enough for the grazing camera and figure.
-        let (surface, direction) = [DVec3::X, DVec3::Z, DVec3::NEG_X, DVec3::NEG_Z]
-            .into_iter()
-            .find_map(|shoreward| {
-                let direction = DVec3::Y.cross(shoreward);
-                (1..=192)
-                    .map(|d| center + shoreward * f64::from(d))
-                    .find(|&p| {
-                        [p, p + direction * 3.0]
+        let shallow = || {
+            (0..360).find_map(|degrees| {
+                let theta = f64::from(degrees).to_radians();
+                let radial = DVec3::new(
+                    oxel_core::libm::cos(theta),
+                    0.0,
+                    oxel_core::libm::sin(theta),
+                );
+                let p = (1..=384)
+                    .map(|d| center + radial * (f64::from(d) * 0.5))
+                    .find(|q| (1.30..=1.70).contains(&(q.y - world.height_at(q.x, q.z))))?;
+                let radius = DVec2::splat(12.0);
+                if !world
+                    .river_courses_in(p.xz() - radius, p.xz() + radius)
+                    .is_empty()
+                {
+                    return None;
+                }
+                [DVec3::X, DVec3::Z, DVec3::NEG_X, DVec3::NEG_Z]
+                    .into_iter()
+                    .find(|d| {
+                        [p, p + *d * 3.0]
                             .into_iter()
-                            .all(|q| (2.8..=3.6).contains(&(q.y - world.height_at(q.x, q.z))))
+                            .all(|q| (1.30..=1.70).contains(&(q.y - world.height_at(q.x, q.z))))
                     })
-                    .map(|eye| (eye, direction))
+                    .map(|d| (p, d))
             })
-            .ok_or_else(|| anyhow::anyhow!("no submerged shelf in the water fixture"))?;
+        };
+        let deep = || {
+            [DVec3::X, DVec3::Z, DVec3::NEG_X, DVec3::NEG_Z]
+                .into_iter()
+                .find_map(|shoreward| {
+                    let direction = DVec3::Y.cross(shoreward);
+                    (1..=192)
+                        .map(|d| center + shoreward * f64::from(d))
+                        .find(|&p| {
+                            [p, p + direction * 3.0]
+                                .into_iter()
+                                .all(|q| (2.8..=3.6).contains(&(q.y - world.height_at(q.x, q.z))))
+                        })
+                        .map(|eye| (eye, direction))
+                })
+        };
+        let (surface, direction) = (if shot == 32 {
+            shallow()
+        } else if shot == 35 {
+            Some((center, DVec3::NEG_X))
+        } else {
+            deep()
+        })
+        .ok_or_else(|| anyhow::anyhow!("no submerged shelf in the water fixture"))?;
         let depth = match shot {
-            7 => 0.08,
+            7 | 32 => 0.08,
             20 => 1.1,
             21 | 27 => 0.085,
             22 => 0.0,
             28 => 0.9,
+            33..=35 => [1.0, 3.0, 6.0][shot - 33] * oxel_core::libm::sin(40.0_f64.to_radians()),
             _ => 1.5,
         };
         let rise = match shot {
             6 => 0.10,
             20 => 1.0 / 3.0_f64.sqrt(),
-            28 => oxel_core::libm::tan(40.0_f64.to_radians()),
+            28 | 33..=35 => oxel_core::libm::tan(40.0_f64.to_radians()),
             _ => 0.0,
         };
         let eye = surface - DVec3::Y * depth;
@@ -522,6 +567,14 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
             20 => (3.0, 1.48, 0.8, 0.9, [3.0, 2.4, 1.8]),
             21 | 22 | 27 => (2.3, 1.48, 0.52, 0.55, [15.0, 10.0, 6.0]),
             28 => (1.1, 1.65, 0.52, 0.55, [15.0, 10.0, 6.0]),
+            32 => (3.0, 1.48, 0.52, 0.55, [15.0, 10.0, 6.0]),
+            33..=35 => (
+                [1.0, 3.0, 6.0][shot - 33] * oxel_core::libm::cos(40.0_f64.to_radians()),
+                1.65,
+                0.52,
+                0.55,
+                [15.0, 10.0, 6.0],
+            ),
             _ => (3.0, 2.5, 1.0, 1.15, [3.0, 2.4, 1.8]),
         };
         figure.pos = surface + direction * ahead - DVec3::Y * feet;

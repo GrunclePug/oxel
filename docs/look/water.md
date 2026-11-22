@@ -127,11 +127,18 @@ weighted by their reconstructed depth planes and which side of the
 surface they occupy, filter a hit near object edges. The hit fades out
 near the edge of the canvas or the search range. The march continues past
 foreground depth crossings that fail the plane-contact check. Near the
-interface a steep ray must enter the source plane inside its original
-texel footprint. Taps fade in with their distance into the ray's medium
-to avoid streaks from figures crossing the interface. When a
-foreground object hides the in-canvas reflection, two lateral rays fill
-available background coverage. At grazing incidence the undersurface
+interface, a steep ray must enter the source plane within its texel
+footprint. Its taps fade in over a band sized by their angular distance
+from the interface. Isolated steep taps also lose coverage, which reduces
+streaks around a figure crossing the interface. A nearby reflected texel
+widens the validation band based on its projected size in the canvas.
+When a foreground object hides the in-canvas reflection, two lateral rays
+fill available background coverage. For upward views from under or near the
+waterline, the opaque pass preserves a second layer after drawing the terrain.
+The primary refraction trace uses all opaque geometry. If it has missing
+coverage, the same ray can recover the bank from the terrain layer. That layer
+also identifies foreground reflection taps for the footprint check at the
+interface. At grazing incidence the undersurface
 filters short ripple slopes into the broad normal. Where a bank's sampling
 footprint straddles the interface, a depth plane can support the reflection
 if the ray meets its submerged portion within that footprint. Only support
@@ -141,7 +148,10 @@ extinction shade the reflected and directly seen bank. Missing transmission
 uses sky radiance in the refracted direction. Missing reflection and
 underwater pixels without scene geometry use the same scattering colour.
 Absorption acts along the reflected leg in the water pass and along the eye
-leg in the composite. Fog on the underside uses the snapped texel centre.
+leg in the composite. The direct eye leg uses the opaque ray hit distance.
+Fog on the underside uses the snapped water texel centre. The nearby-body
+gate supplies an optical look to rays that enter a pool within the near
+plane. The eye depth comes from the eye's own column.
 
 Procedural effects use world-aligned texel lattices at power-of-two
 spacings with footprint filtering. Across rivers the lattice is in the two
@@ -177,6 +187,15 @@ the ocean swell paths each cross the line twice. They sample ticks 0, 15,
 30, 45 and 60. The chopped waterline fixture samples the same phases from
 a fixed eye 8.5 cm below the base lake with 0.12 m chop, a shadowed lamp,
 and a figure. The swimmer-head fixture looks up 40° at the interface.
+The default-chop phase sweep puts a level camera 8 cm below a shallow lake
+shelf and the swimmer 3 m ahead, lit by a shadowed point lamp. It samples
+ticks 0, 30, 60, 80 and 105. The test compares the near-plane medium to
+the displaced grid triangles and estimates direct transmittance from the
+green channel and the separately rendered opaque hit distance. The 40°
+head-contact fixtures put the interface at 1, 3 and 6 m and compare
+water pixels around the head with the same view without the swimmer. The
+probe includes the silhouette's contact band and checks the adjacent bank
+for pixels that incorrectly show sky.
 The above-water wave sequences sample ticks 0, 30 and 60.
 The two shallows views also sample tick 45 as the crest reaches the legs.
 The 384×216 and 768×432 lavapipe goldens are in
@@ -213,6 +232,7 @@ and lake probes bound the contrast of long glossy bands.
 ```sh
 cargo test -p oxel-demo --test terrain continuous_water_frames_match_goldens
 cargo test -p oxel-demo --test terrain near_surface_frames_match_goldens
+cargo test -p oxel-demo --test terrain -- lake_phase_sweep_uses_opaque_distance direct_water_uses_the_hit_on_a_grazing_triangle head_contact_frames_match_goldens
 cargo test -p oxel-demo --test terrain river_bank_frames_match_goldens
 cargo test -p oxel-demo --test terrain lake_reflection_meets_the_submerged_bank -- --nocapture
 make -C games/demo water-captures
