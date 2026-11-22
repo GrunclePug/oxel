@@ -664,6 +664,7 @@ fn composite_pipeline(
         label: Some("look composite"),
         source: wgpu::ShaderSource::Wgsl(
             concat!(
+                include_str!("shaders/sun_debug.wgsl"),
                 include_str!("shaders/water_optics.wgsl"),
                 include_str!("shaders/composite.wgsl")
             )

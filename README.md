@@ -275,6 +275,12 @@ All three runners accept these `--water-debug` values. See [Water rendering](doc
 | `no-reflection-trace` | Omit the underwater reflection trace |
 | `domain` | Colour water by source, body and world chunk, with 64 m edges |
 | `shadow-cascades` | Tint the water surface and refracted bed by sun cascade and show their shadow texel boundaries |
+| `sun-casters` | Colour sun-shadow blockers by category on visible and refracted receivers |
+| `sun-coverage` | Show the fine map's lateral bounds and the cascade or full light used as fallback |
+| `no-sun-casters-terrain` | Omit terrain and its skirts from the sun cascades |
+| `no-sun-casters-water` | Omit water from the sun cascades. Built-in water surfaces already cast no opaque shadows |
+| `no-sun-casters-models` | Omit static and skinned models from the sun cascades |
+| `no-sun-casters-foliage` | Omit streamed foliage proxies from the sun cascades |
 
 ## Assets
 

@@ -65,6 +65,7 @@ struct Frame {
     // x: tangent of the sun's angular radius; y: focal length in canvas
     // pixels; z: sun elevation (y component); w: shared shadow depth reach.
     sun_params: vec4<f32>,
+    sun_debug: vec4<u32>,
 }
 
 // Matches `GpuShade` in look.rs.
@@ -279,12 +280,20 @@ fn soft_shadow(slot: u32, light: vec3<f32>, p: vec3<f32>, n: vec3<f32>) -> f32 {
 
 // The stored light-space depth, corrected from the sampled texel centre
 // to the requested tap position on the receiver plane.
-fn sun_stored(c: u32, xy: vec2<f32>, r: f32, slope: vec2<f32>) -> f32 {
+struct SunTap {
+    depth: f32,
+    category: u32,
+}
+
+fn sun_stored(c: u32, xy: vec2<f32>, r: f32, slope: vec2<f32>, categories: bool) -> SunTap {
     let uv = vec2<f32>(xy.x / (2.0 * r) + 0.5, 0.5 - xy.y / (2.0 * r));
     let texel = clamp(vec2<i32>(floor(uv * SUN_SIZE)), vec2<i32>(0), vec2<i32>(i32(SUN_SIZE) - 1));
     let center = (vec2<f32>(texel) + 0.5 - 0.5 * SUN_SIZE)
         * vec2<f32>(1.0, -1.0) * (2.0 * r / SUN_SIZE);
-    return textureLoad(sun_maps, texel, i32(c), 0).r - dot(slope, center - xy);
+    let value = textureLoad(sun_maps, texel, i32(c), 0).r;
+    let bits = bitcast<u32>(value);
+    let depth = select(value, bitcast<f32>(bits & ~7u) - SUN_CATEGORY_DEPTH_OFFSET, categories);
+    return SunTap(depth - dot(slope, center - xy), select(0u, bits & 7u, categories));
 }
 
 const SUN_LAND: u32 = 0u;
@@ -311,9 +320,16 @@ fn sun_cascade_sample(p: vec3<f32>, i: u32, receiver_kind: u32) -> vec4<f32> {
 
 // Dry shading retains the original down-light selection and depth bias.
 // Submerged terrain uses the full projection depth across the lateral blend.
-fn sun_visibility(p: vec3<f32>, n: vec3<f32>, receiver_kind: u32) -> f32 {
+// RGB is the weighted blocker tint in caster view, or the cascade palette
+// in coverage view. Alpha is filtered visibility for ordinary shading.
+fn sun_sample(p: vec3<f32>, n: vec3<f32>, receiver_kind: u32, mode: u32) -> vec4<f32> {
     let reach = frame.sun_params.w;
-    var fine_visibility = 1.0;
+    let uncovered = vec4<f32>(vec3<f32>(0.65), 1.0);
+    let coverage = array<vec3<f32>, 4>(
+        vec3<f32>(0.04, 0.65, 0.80), vec3<f32>(0.10, 0.65, 0.14),
+        vec3<f32>(0.43, 0.15, 0.86), vec3<f32>(0.90, 0.40, 0.04),
+    );
+    var fine = uncovered;
     var blend = 0.0;
     var have_fine = false;
     for (var i = 0u; i < CASCADES; i++) {
@@ -321,16 +337,34 @@ fn sun_visibility(p: vec3<f32>, n: vec3<f32>, receiver_kind: u32) -> f32 {
         let weight = receiver.w;
         if weight >= 1.0 { continue; }
         let depth_fade = select(0.0, smoothstep(reach - 16.0, reach, abs(receiver.z)), receiver_kind != SUN_LAND);
-        let visibility = mix(sun_filter(i, receiver.xyz, frame.cascades[i].w, n, receiver_kind == SUN_BED), 1.0, depth_fade);
-        if have_fine {
-            return mix(fine_visibility, visibility, blend);
+        var sample = vec4<f32>(coverage[i], 1.0);
+        if mode != SUN_COVERAGE {
+            sample = sun_filter(i, receiver.xyz, frame.cascades[i].w, n, receiver_kind == SUN_BED, mode == SUN_CASTERS);
         }
-        if weight <= 0.0 { return visibility; }
-        fine_visibility = visibility;
+        sample = mix(sample, uncovered, depth_fade);
+        if have_fine {
+            return mix(fine, sample, blend);
+        }
+        if weight <= 0.0 { return sample; }
+        fine = sample;
         blend = weight;
         have_fine = true;
     }
-    return mix(fine_visibility, 1.0, blend);
+    return mix(fine, uncovered, blend);
+}
+
+fn sun_visibility(p: vec3<f32>, n: vec3<f32>, receiver_kind: u32) -> f32 {
+    return sun_sample(p, n, receiver_kind, 0u).w;
+}
+
+fn sun_debug_colour(p: vec3<f32>, n: vec3<f32>, receiver_kind: u32) -> vec3<f32> {
+    if frame.sun_color.w == 0.0 { return vec3<f32>(0.035); }
+    let mode = frame.sun_debug.x;
+    let sample = sun_sample(p, n, receiver_kind, mode);
+    if mode == SUN_CASTERS { return sample.rgb; }
+    let fine = sun_cascade_sample(p, 0u, receiver_kind);
+    let outside = max(abs(fine.x), abs(fine.y)) >= frame.cascades[0].w;
+    return sample.rgb * select(0.35, 1.0, outside);
 }
 
 fn sun_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -361,7 +395,21 @@ fn sun_cascade_tint(p: vec3<f32>, receiver_kind: u32) -> vec4<f32> {
     return mix(fine, vec4<f32>(0.0), blend);
 }
 
-fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>, wet: bool) -> f32 {
+// Match the producers in shadow.wgsl, shadow_skin.wgsl and shadow_terrain.wgsl.
+fn sun_caster_palette(category: u32) -> vec3<f32> {
+    let colors = array<vec3<f32>, 7>(
+        vec3<f32>(0.65),                    // clear texel / full light
+        vec3<f32>(0.95, 0.35, 0.04),       // terrain
+        vec3<f32>(0.85, 0.02, 0.65),       // terrain skirt
+        vec3<f32>(0.02, 0.55, 0.90),       // water
+        vec3<f32>(0.92, 0.06, 0.04),       // models
+        vec3<f32>(0.06, 0.78, 0.08),       // foliage
+        vec3<f32>(0.36, 0.16, 0.90),       // other
+    );
+    return colors[min(category, 6u)];
+}
+
+fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>, wet: bool, categories: bool) -> vec4<f32> {
     let texel = 2.0 * r / SUN_SIZE;
     let nl = vec3<f32>(
         dot(n, frame.sun_right.xyz), dot(n, frame.sun_up.xyz), dot(n, frame.sun_along.xyz)
@@ -382,34 +430,41 @@ fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>, wet: bool) -> f32 {
     let search = clamp(tan_r * 30.0, texel * 1.5, texel * 12.0);
     var blockers = 0.0;
     var blocker_sum = 0.0;
+    var blocker_tint = vec3<f32>(0.0);
     for (var i = 0u; i < BLOCKER_TAPS; i++) {
         let o = vogel(2u * i, SHADOW_TAPS) * search;
-        let s = sun_stored(c, q.xy + o, r, correction);
-        if s + bias < q.z + dot(slope, o) {
+        let s = sun_stored(c, q.xy + o, r, correction, categories);
+        if s.depth + bias < q.z + dot(slope, o) {
             blockers += 1.0;
-            blocker_sum += s;
+            blocker_sum += s.depth;
+            if categories { blocker_tint += sun_caster_palette(s.category); }
         }
     }
     if blockers == 0.0 {
-        return 1.0;
+        return vec4<f32>(vec3<f32>(0.65), 1.0);
     }
     let blocker = blocker_sum / blockers;
     let radius = clamp(tan_r * (q.z - blocker), texel, search);
     var lit = 0.0;
+    var tint = vec3<f32>(0.0);
     var first = 0u;
     var step = 1u;
     if radius == search {
         lit = f32(BLOCKER_TAPS) - blockers;
+        tint = blocker_tint;
         first = 1u;
         step = 2u;
     }
     for (var i = first; i < SHADOW_TAPS; i += step) {
         let o = vogel(i, SHADOW_TAPS) * radius;
-        if q.z + dot(slope, o) <= sun_stored(c, q.xy + o, r, correction) + bias {
+        let s = sun_stored(c, q.xy + o, r, correction, categories);
+        if q.z + dot(slope, o) <= s.depth + bias {
             lit += 1.0;
+        } else if categories {
+            tint += sun_caster_palette(s.category);
         }
     }
-    return lit / f32(SHADOW_TAPS);
+    return vec4<f32>((tint + vec3<f32>(0.65) * lit) / f32(SHADOW_TAPS), lit / f32(SHADOW_TAPS));
 }
 
 fn sky_texel(x: i32, y: i32) -> vec3<f32> {
@@ -825,6 +880,10 @@ fn shade_world(in: VertexOut) -> FragmentOut {
     let axes = surface_axes(oct_decode(oct));
     let off = p - in.rel_pos;
     out.normal = vec4<f32>(oct, dot(off, axes[0]), dot(off, axes[1]));
+    if show_sun_debug(frame.sun_debug.x) {
+        out.lit = vec4<f32>(sun_debug_colour(p, geo_n, SUN_LAND), out.lit.a);
+        out.ambient = vec4<f32>(0.0);
+    }
     return out;
 }
 

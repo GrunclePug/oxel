@@ -134,7 +134,9 @@ struct GpuFace {
     /// xyz: the way a directional light travels; w: 1 for a sun cascade, which
     /// stores depth along it instead of distance from a point.
     dir: [f32; 4],
-    pad: [[f32; 4]; 11],
+    /// x: encode caster categories in the depth colour.
+    categories: [u32; 4],
+    pad: [[f32; 4]; 10],
 }
 
 /// The most parts a caster is cut into: body slices or static spatial ranges.
@@ -595,11 +597,15 @@ impl ShadowMaps {
             attr(wgpu::VertexFormat::Uint32, 68, 6),
             attr(wgpu::VertexFormat::Uint32, 72, 7),
         ];
+        let shadow_source = concat!(
+            include_str!("shaders/sun_debug.wgsl"),
+            include_str!("shaders/shadow.wgsl"),
+        );
         let static_pipeline = |fragment| {
             pipeline(
                 device,
                 &layout,
-                include_str!("shaders/shadow.wgsl").into(),
+                shadow_source.into(),
                 "vs_main",
                 fragment,
                 MeshFormat {
@@ -611,7 +617,7 @@ impl ShadowMaps {
         let pipeline = static_pipeline("fs_main");
         let solid_pipeline = static_pipeline("fs_solid");
         let skin_source = [
-            include_str!("shaders/shadow.wgsl"),
+            shadow_source,
             include_str!("shaders/skin.wgsl"),
             include_str!("shaders/shadow_skin.wgsl"),
         ]
@@ -624,11 +630,7 @@ impl ShadowMaps {
             "fs_solid",
             skin,
         );
-        let terrain_source = [
-            include_str!("shaders/shadow.wgsl"),
-            include_str!("shaders/shadow_terrain.wgsl"),
-        ]
-        .concat();
+        let terrain_source = [shadow_source, include_str!("shaders/shadow_terrain.wgsl")].concat();
         let terrain_attributes = [attr(wgpu::VertexFormat::Float32x3, 0, 0)];
         let terrain_pipeline = self::pipeline(
             device,
@@ -691,6 +693,7 @@ impl ShadowMaps {
         mesh: MeshBuffers<'_>,
         skin_mesh: MeshBuffers<'_>,
         terrain: Option<TerrainCasts<'_>>,
+        categories: bool,
     ) -> (usize, u64) {
         let (mut redrawn, mut triangles) = (0, 0);
         for (i, c) in cascades.iter().enumerate().take(CASCADES) {
@@ -703,7 +706,8 @@ impl ShadowMaps {
             let face = GpuFace {
                 clip_from_light: c.clip_from_light.to_cols_array_2d(),
                 dir: c.dir.extend(1.0).to_array(),
-                pad: [[0.0; 4]; 11],
+                categories: [u32::from(categories), 0, 0, 0],
+                pad: [[0.0; 4]; 10],
             };
             let layer = MAX_SHADOWS * 6 + i;
             let offset = FACE_STRIDE * u64::try_from(layer).expect("small");
@@ -717,10 +721,8 @@ impl ShadowMaps {
                     })
                     .collect()
             };
-            let patches = terrain.and_then(|(vertices, indices, draws)| {
-                let &(first, count, base) = draws.get(i)?;
-                (count > 0).then_some((vertices, indices, first, count, base))
-            });
+            let patches = terrain
+                .and_then(|(vertices, indices, draws)| Some((vertices, indices, draws.get(i)?)));
             if self.static_sun_signatures[i] != Some(static_sig) {
                 triangles += self.draw_layer(
                     encoder,
@@ -802,7 +804,7 @@ impl ShadowMaps {
         groups: &ShadowGroups,
         plain: (MeshBuffers<'_>, &[LayerDraw], &[LayerDraw]),
         skinned: (MeshBuffers<'_>, &[LayerDraw]),
-        terrain: Option<(&wgpu::Buffer, &wgpu::Buffer, u32, u32, i32)>,
+        terrain: Option<(&wgpu::Buffer, &wgpu::Buffer, &TerrainShadowDraw)>,
         load: bool,
     ) -> u64 {
         let mut triangles = 0;
@@ -863,13 +865,17 @@ impl ShadowMaps {
                 }
             }
         }
-        if let Some((vertices, indices, first, count, base)) = terrain {
+        if let Some((vertices, indices, draw)) = terrain {
             pass.set_pipeline(&self.terrain_pipeline);
             pass.set_bind_group(0, &groups.plain, &[dynamic]);
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            triangles += u64::from(count) / 3;
             pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.draw_indexed(first..first + count, base, 0..1);
+            for (range, instance) in [(&draw.surface, 0..1), (&draw.skirts, 1..2)] {
+                if !range.is_empty() {
+                    triangles += u64::from(range.end - range.start) / 3;
+                    pass.draw_indexed(range.clone(), draw.base, instance);
+                }
+            }
         }
         triangles
     }
@@ -980,7 +986,8 @@ impl ShadowMaps {
                 let face = GpuFace {
                     clip_from_light: (proj * *view).to_cols_array_2d(),
                     dir: [0.0; 4],
-                    pad: [[0.0; 4]; 11],
+                    categories: [0; 4],
+                    pad: [[0.0; 4]; 10],
                 };
                 let offset = FACE_STRIDE * u64::try_from(layer).expect("small");
                 queue.write_buffer(&self.faces, offset, bytemuck::bytes_of(&face));
@@ -1061,8 +1068,18 @@ impl ShadowMaps {
 pub type MeshBuffers<'a> = (&'a wgpu::Buffer, &'a wgpu::Buffer);
 
 /// Terrain casting into the cascades: packed Float32x3 positions, shared
-/// packed indices, and each cascade's (first index, index count, base vertex).
-pub type TerrainCasts<'a> = (&'a wgpu::Buffer, &'a wgpu::Buffer, &'a [(u32, u32, i32)]);
+/// packed indices, and the draw ranges for each cascade.
+pub type TerrainCasts<'a> = (&'a wgpu::Buffer, &'a wgpu::Buffer, &'a [TerrainShadowDraw]);
+
+/// Terrain batches within one cascade, with skirts separate in the caster view.
+pub struct TerrainShadowDraw {
+    /// Surface only in the caster view, combined with skirts otherwise.
+    pub surface: std::ops::Range<u32>,
+    /// The skirt batch in the caster view.
+    pub skirts: std::ops::Range<u32>,
+    /// Cascade-relative vertex buffer base.
+    pub base: i32,
+}
 
 /// One caster's draws: (first instance, instance count, base vertex, ranges).
 type LayerDraw = (u32, u32, i32, Vec<std::ops::Range<u32>>);

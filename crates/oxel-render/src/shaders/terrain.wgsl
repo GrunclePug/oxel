@@ -436,6 +436,15 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     let axes = surface_axes(oct_decode(oct));
     let off = p - in.rel_pos;
     out.normal = vec4<f32>(oct, dot(off, axes[0]), dot(off, axes[1]));
+    if show_sun_debug(frame.sun_debug.x) {
+        let weights = terrain_shadow_weights(wet);
+        var color = vec3<f32>(0.0);
+        if weights.x > 0.0 { color += weights.x * sun_debug_colour(p, geo_n, SUN_LAND); }
+        if weights.y > 0.0 { color += weights.y * sun_debug_colour(p, geo_n, SUN_WATER); }
+        if weights.z > 0.0 { color += weights.z * sun_debug_colour(p, plane, SUN_BED); }
+        out.lit = vec4<f32>(color, out.lit.a);
+        out.ambient = vec4<f32>(0.0, 0.0, 0.0, wet);
+    }
     return out;
 }
 
@@ -1060,6 +1069,8 @@ fn fs_water(in: WaterOut, @builtin(front_facing) front: bool) -> FragmentOut {
         if debug == WATER_SHADOW_CASCADES {
             let tint = sun_cascade_tint(p, SUN_WATER);
             light = tint.rgb * mix(0.3, 1.4, tint.w);
+        } else if show_sun_debug(debug) {
+            light = sun_debug_colour(p, n, SUN_WATER);
         }
         var out: FragmentOut;
         out.lit = vec4<f32>(clamp(light, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
@@ -1098,6 +1109,22 @@ fn fs_water(in: WaterOut, @builtin(front_facing) front: bool) -> FragmentOut {
     let shifted = clamp(pix + vec2<i32>(n.xz * min(depth, 4.0) * 12.0), vec2<i32>(0), size - 1);
     // Reject an offset that would refract an object in front of the surface.
     let q = select(pix, shifted, debug != NO_REFRACTION_OFFSET && textureLoad(opaque_dist, shifted, 0, 0).r > surface_distance);
+    if show_sun_debug(debug) {
+        // Reuse the diagnostic at the same opaque pixel chosen for transmission.
+        var color = sun_debug_colour(p, n, SUN_WATER);
+        if textureLoad(opaque_dist, q, 0, 0).r > 0.0 {
+            color = textureLoad(opaque_lit, q, 0, 0).rgb;
+        }
+        var out: FragmentOut;
+        out.lit = vec4<f32>(color, 1.0);
+        out.dist = length(in.rel_pos);
+        out.mask = FLAG_STATIC | MASK_WATER_SURFACE;
+        let axes = surface_axes(up);
+        let offset = p - in.rel_pos;
+        out.normal = vec4<f32>(oct_encode(up), dot(offset, axes[0]), dot(offset, axes[1]));
+        out.ambient = vec4<f32>(0.0);
+        return out;
+    }
     if debug == WATER_SHADOW_CASCADES {
         let surface = sun_cascade_tint(p, SUN_WATER);
         var bed = vec4<f32>(0.0);

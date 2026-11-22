@@ -226,6 +226,7 @@ fn continuous_water_frames_match_goldens() {
                     | "lake-chop-waterline"
                     | "lake-swimmer-head"
                     | "river-bed-shadow"
+                    | "river-sun-casters"
                     | "lake-phase-sweep"
             )
             && !name.starts_with("lake-head-")
@@ -864,6 +865,145 @@ fn river_bed_shadow_survives_the_cascade_overlap() {
                 .all(|pair| (pair[0] - pair[1]).abs() < 10.0),
             "shadow step: {means:?}"
         );
+    }
+}
+
+#[test]
+fn sun_caster_diagnostics_keep_river_geometry_and_point_shadows() {
+    use oxel_demo::water_frames::{FRAMES, frame_terrain, snapshot};
+    use oxel_render::WaterDebug::{self, *};
+
+    let name = "river-sun-casters";
+    let scene = snapshot(FRAMES.iter().position(|&frame| frame == name).unwrap()).unwrap();
+    let terrain = frame_terrain(name);
+    let assets = oxel_demo::assets::asset_set();
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                ..config(false)
+            },
+            &assets,
+        )
+        .unwrap();
+        renderer.set_terrain(&gpu, Some(terrain.clone())).unwrap();
+        let baseline = renderer.render(&gpu, &scene, &scene, 1.0);
+        assert_eq!(baseline.cascade_redraws, 4);
+        assert!(baseline.shadow_faces > 0);
+        let normal = renderer.capture_canvas(&gpu).unwrap();
+        let geometry = renderer.capture_debug(&gpu).unwrap();
+        let bed_color_count = |image: &Image, color| {
+            geometry
+                .1
+                .iter()
+                .enumerate()
+                .filter(|&(i, mask)| mask & 4 != 0 && image.get_index(i) == color)
+                .count()
+        };
+        let mut categories = None;
+        for mode in [
+            SunCasters,
+            SunCoverage,
+            NoSunCastersTerrain,
+            NoSunCastersWater,
+            NoSunCastersModels,
+            NoSunCastersFoliage,
+        ] {
+            renderer.set_water_debug(mode);
+            let info = renderer.render(&gpu, &scene, &scene, 1.0);
+            assert_eq!(info.shadow_faces, 0, "{mode:?} invalidated point shadows");
+            assert_eq!(info.drawn, baseline.drawn, "{mode:?} changed visible draws");
+            assert_eq!(renderer.capture_debug(&gpu).unwrap(), geometry, "{mode:?}");
+            let image = renderer.capture_canvas(&gpu).unwrap();
+            let water_changes = geometry
+                .1
+                .iter()
+                .enumerate()
+                .filter(|&(i, mask)| mask & 4 != 0 && image.get_index(i) != normal.get_index(i))
+                .count();
+            println!("{width}x{height} {mode:?}: {water_changes} changed water pixels");
+            if mode == NoSunCastersWater {
+                assert!(image == normal, "water wrote opaque sun shadows");
+                assert_eq!(
+                    info.cascade_redraws, 0,
+                    "water changed the sun caster lists"
+                );
+            } else {
+                assert!(water_changes > 20, "{mode:?} missed the river bed");
+                if mode != SunCoverage {
+                    assert!(
+                        info.cascade_redraws > 0,
+                        "{mode:?} reused a stale caster map"
+                    );
+                }
+            }
+            let terrain = [249, 160, 56, 255];
+            let models = [246, 69, 56, 255];
+            let foliage = [69, 228, 80, 255];
+            let light = [211, 211, 211, 255];
+            match mode {
+                SunCasters => {
+                    for color in [terrain, models, foliage, light] {
+                        assert!(bed_color_count(&image, color) > 100, "missing {color:?}");
+                    }
+                    categories = Some(image);
+                }
+                SunCoverage => {
+                    for color in [[31, 131, 144, 255], [89, 211, 105, 255], light] {
+                        assert!(bed_color_count(&image, color) > 100, "missing {color:?}");
+                    }
+                }
+                NoSunCastersTerrain | NoSunCastersModels | NoSunCastersFoliage => {
+                    let categories = categories.as_ref().unwrap();
+                    let expected = match mode {
+                        NoSunCastersTerrain => terrain,
+                        NoSunCastersModels => models,
+                        _ => foliage,
+                    };
+                    for color in [terrain, models, foliage] {
+                        let changed = geometry
+                            .1
+                            .iter()
+                            .enumerate()
+                            .filter(|&(i, mask)| {
+                                mask & 4 != 0
+                                    && categories.get_index(i) == color
+                                    && normal.get_index(i) != image.get_index(i)
+                            })
+                            .count();
+                        if color == expected {
+                            assert!(
+                                changed > bed_color_count(categories, color) / 2,
+                                "{mode:?}: {changed} pixels for {color:?}"
+                            );
+                        } else {
+                            assert!(
+                                changed < bed_color_count(categories, color) / 4,
+                                "{mode:?}: {changed} pixels for {color:?}"
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+            renderer.set_water_debug(WaterDebug::Off);
+            renderer.render(&gpu, &scene, &scene, 1.0);
+            assert!(
+                renderer.capture_canvas(&gpu).unwrap() == normal,
+                "{mode:?} left stale shadows"
+            );
+        }
+        // Exercise the water submission itself. Removing the course and ocean
+        // affects the rasterized surface but leaves both shadow caches valid.
+        let mut dry = scene.clone();
+        dry.water = Some(Arc::default());
+        let dry_info = renderer.render(&gpu, &dry, &dry, 1.0);
+        assert_eq!(dry_info.cascade_redraws, 0);
+        assert_eq!(dry_info.shadow_faces, 0);
+        assert_ne!(renderer.capture_debug(&gpu).unwrap().1, geometry.1);
     }
 }
 

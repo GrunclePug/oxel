@@ -17,5 +17,6 @@ fn vs_posed(v: PosedIn, @builtin(instance_index) index: u32) -> VertexOut {
     out.layer = NO_TEXTURE;
     out.surface = 0u;
     out.fade = inst.params.y;
+    out.category = 4u;
     return out;
 }

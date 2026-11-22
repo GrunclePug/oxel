@@ -283,6 +283,12 @@ apply to rendering only. Compare captures at the same camera, tick and resolutio
 | `no-reflection-trace` | Skip the W5 underwater reflection trace and use its in-water scattering fallback. The refracted branch still operates. |
 | `domain` | Replace visible water shading with a world-space source and boundary overlay. |
 | `shadow-cascades` | Tint the water surface and refracted bed by sun cascade and draw their shadow texel grids. |
+| `sun-casters` | Colour sun-shadow blockers on opaque receivers and on the bed sampled by refraction. |
+| `sun-coverage` | Show lateral coverage of the fine sun map and which cascade supplies the shadow beyond it. |
+| `no-sun-casters-terrain` | Remove terrain surfaces and skirts from all sun cascades. |
+| `no-sun-casters-water` | Remove water from all sun cascades. Built-in water surfaces already cast no opaque shadows. |
+| `no-sun-casters-models` | Remove static and skinned models from all sun cascades. |
+| `no-sun-casters-foliage` | Remove streamed foliage proxies from the sun cascades where they cast. |
 
 The domain hues are blue for authored bodies, green for generated river
 ribbons, violet for generated pool domains, orange for terrain-sampled water,
@@ -299,6 +305,19 @@ lines mark the water surface's edges. The bed's position follows the same
 opaque pixel selected by refraction. Within an overlap, both tint and grid
 blend with the same weights as the shadow. Use `--water-frame river-bed-shadow`
 for the demo's below-sea river viewed from a 3 m third-person boom.
+
+In `sun-casters`, grey is full light, orange is terrain, magenta is a terrain
+skirt, red is a model and green is foliage. Blue and purple identify water
+and other casters if present. The filter mixes these colours in penumbrae and
+between cascades. In `sun-coverage`, the four cascades are cyan, green, purple
+and amber in order. Grey means full light beyond the maps. The colours are
+dim inside the fine map's physical XY square and bright outside it, even
+where the shader starts using a coarser map before that boundary. Charcoal
+means the scene has no active sun shadows. Above water these views use the
+same refracted bed sample as normal transmission and show the surface where
+that sample has no opaque hit. The knockouts preserve geometry and point-light
+shadow casters. `--water-frame river-sun-casters` shows an inland bed with
+a terrain rise, a model and a foliage proxy casting onto it.
 
 Capture the wide inland river fixture at both canvas sizes with the complete
 knockout set and the two yaw controls.

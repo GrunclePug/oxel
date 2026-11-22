@@ -15,7 +15,7 @@ use oxel_terrain::{Recipe, World};
 use crate::{Act, walk};
 
 /// Stable names in capture order.
-pub const FRAMES: [&str; 40] = [
+pub const FRAMES: [&str; 41] = [
     "bend-bank",
     "bend-above",
     "lake-shore",
@@ -56,6 +56,7 @@ pub const FRAMES: [&str; 40] = [
     "below-sea-basin",
     "below-sea-under",
     "river-bed-shadow",
+    "river-sun-casters",
 ];
 
 /// Ticks sampled in the above-water motion sequences.
@@ -193,12 +194,35 @@ enum BelowSeaGround {
     River,
     Basin,
     ShadowBed(DVec2),
+    SunCasters { center: DVec2, left: DVec2 },
 }
 
 /// Level centre of the bed used to measure the cascade transition.
 pub const SHADOW_BED_HEIGHT: f64 = -1.35;
 
 impl TerrainField for BelowSeaField {
+    fn foliage(&self, cx: i32, cz: i32) -> Vec<oxel_render::foliage::Plant> {
+        use crate::assets::model;
+        let BelowSeaGround::SunCasters { center, left } = self.ground else {
+            return Vec::new();
+        };
+        let p = center - left * 2.2;
+        let chunk = oxel_core::chunk::CHUNK_SIZE;
+        if (p.x / chunk).floor() as i32 != cx || (p.y / chunk).floor() as i32 != cz {
+            return Vec::new();
+        }
+        vec![oxel_render::foliage::Plant {
+            key: EntityKey(1002),
+            pos: DVec3::new(p.x, SHADOW_BED_HEIGHT, p.y),
+            yaw: 0.0,
+            scale: 1.8,
+            near: model::FOLIAGE_SHRUB_NEAR,
+            mid: model::FOLIAGE_SHRUB_MID,
+            impostors: [model::FOLIAGE_SHRUB_MID; 8],
+            range: 96.0,
+        }]
+    }
+
     fn bounds(&self) -> ([f64; 2], [f64; 2]) {
         self.field.bounds()
     }
@@ -225,7 +249,9 @@ impl TerrainField for BelowSeaField {
 
     fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
         let mut samples = self.field.sample(origin, spacing, side);
-        if let BelowSeaGround::ShadowBed(center) = self.ground {
+        if let BelowSeaGround::ShadowBed(center) | BelowSeaGround::SunCasters { center, .. } =
+            self.ground
+        {
             for (i, height) in samples.heights.iter_mut().enumerate() {
                 let p = DVec2::from_array(origin)
                     + DVec2::new((i % side) as f64, (i / side) as f64) * spacing;
@@ -239,8 +265,14 @@ impl TerrainField for BelowSeaField {
                 let delta = f64::from(*height) - SHADOW_BED_HEIGHT;
                 *height = (SHADOW_BED_HEIGHT + delta * blend) as f32;
                 let [nx, ny, nz] = samples.normals[i].map(f64::from);
-                let slope = -DVec2::new(nx, nz) * (blend / ny.max(0.001))
+                let mut slope = -DVec2::new(nx, nz) * (blend / ny.max(0.001))
                     + offset * (delta * 1.5 * t * (1.0 - t) / r.max(1.0));
+                if let BelowSeaGround::SunCasters { left, .. } = self.ground {
+                    let from_ridge = offset - left * 3.0;
+                    let bump = (1.0 - from_ridge.length_squared() / 3.24).max(0.0);
+                    *height += (2.4 * bump * bump) as f32;
+                    slope -= from_ridge * (4.0 * 2.4 / 3.24 * bump);
+                }
                 samples.normals[i] = DVec3::new(-slope.x, 1.0, -slope.y)
                     .normalize()
                     .as_vec3()
@@ -302,6 +334,10 @@ fn river_bed_shadow_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
 fn river_bed_shadow_terrain() -> Terrain {
     let (center, _) = below_sea_reach(below_sea_world());
     below_sea_terrain(BelowSeaGround::ShadowBed(center.xz()))
+}
+
+fn river_sun_casters_terrain(_: &TerrainEnv) -> anyhow::Result<Terrain> {
+    Ok(frame_terrain("river-sun-casters"))
 }
 
 fn seam_terrain_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
@@ -383,6 +419,13 @@ pub fn frame_terrain(shot: &str) -> Terrain {
         "below-sea-bend" | "below-sea-under" => below_sea_terrain(BelowSeaGround::River),
         "below-sea-basin" => below_sea_terrain(BelowSeaGround::Basin),
         "river-bed-shadow" => river_bed_shadow_terrain(),
+        "river-sun-casters" => {
+            let (center, downstream) = below_sea_reach(below_sea_world());
+            below_sea_terrain(BelowSeaGround::SunCasters {
+                center: center.xz(),
+                left: DVec3::Y.cross(downstream).xz(),
+            })
+        }
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain()
         }
@@ -405,6 +448,7 @@ pub fn client(shot: &str) -> Client<Act> {
         "below-sea-bend" | "below-sea-under" => below_sea_river_hook,
         "below-sea-basin" => below_sea_basin_hook,
         "river-bed-shadow" => river_bed_shadow_hook,
+        "river-sun-casters" => river_sun_casters_terrain,
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain_hook
         }
@@ -536,6 +580,7 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         "below-sea-basin" => return Ok(below_sea_snapshot(true, false)),
         "below-sea-under" => return Ok(below_sea_snapshot(false, true)),
         "river-bed-shadow" => return Ok(river_bed_shadow_snapshot()),
+        "river-sun-casters" => return Ok(river_sun_casters_snapshot()),
         _ => {}
     }
     let world = world();
@@ -879,6 +924,31 @@ fn river_bed_shadow_snapshot() -> Snapshot {
         sky.sun = (-downstream * 0.55 + left * 0.45 + DVec3::Y * 0.8).normalize();
         sky.moon = -sky.sun;
     }
+    frame
+}
+
+fn river_sun_casters_snapshot() -> Snapshot {
+    use oxel_core::{Instance, InstanceFlags};
+
+    let mut frame = river_bed_shadow_snapshot();
+    let (center, _) = below_sea_reach(below_sea_world());
+    frame.instances.push(Instance {
+        key: EntityKey(1001),
+        model: crate::assets::model::CRATE,
+        pos: DVec3::new(center.x, SHADOW_BED_HEIGHT + 0.15, center.z),
+        rot: DQuat::from_rotation_y(frame.camera.yaw),
+        scale: 1.6,
+        flags: InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW | InstanceFlags::SHADOW_ONLY,
+        fade: 0,
+        skinned: None,
+    });
+    frame.lights.push(PointLight {
+        key: EntityKey(1003),
+        pos: DVec3::new(center.x, 1.5, center.z),
+        radius: 6.0,
+        color: [2.0, 1.75, 1.0],
+        shadows: true,
+    });
     frame
 }
 

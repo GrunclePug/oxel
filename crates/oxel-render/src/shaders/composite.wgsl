@@ -479,10 +479,16 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     let dir = ray(frag.xy);
     let dist = textureLoad(dist_tex, pix, 0).r;
     let lit = textureLoad(lit_tex, pix, 0);
-    let ambient = textureLoad(ambient_tex, pix, 0).rgb;
-    let nd = textureLoad(normal_tex, pix, 0);
     let mask = textureLoad(mask_tex, pix, 0).r;
     let viewmodel = (mask & MASK_VIEWMODEL) != 0u;
+    var out: Out;
+    if dist > 0.0 && !viewmodel && show_sun_debug(comp.water.domain_chunk_mode.w) {
+        out.color = vec4<f32>(lit.rgb, 1.0);
+        out.prefog = out.color;
+        return out;
+    }
+    let ambient = textureLoad(ambient_tex, pix, 0).rgb;
+    let nd = textureLoad(normal_tex, pix, 0);
     let surface = (mask & MASK_WATER_SURFACE) != 0u;
     var submerged = (mask & MASK_WATER_UNDERSIDE) != 0u;
     if !surface { submerged = direct_water_depth(dir) > 0.0; }
@@ -501,7 +507,6 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     if open && dist <= 0.0 {
         hdr = open_sky(dir);
     }
-    var out: Out;
     out.prefog = vec4<f32>(display(hdr), 1.0);
     if surface && comp.water.domain_chunk_mode.w == WATER_DOMAIN {
         out.color = out.prefog;

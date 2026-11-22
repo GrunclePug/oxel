@@ -46,11 +46,23 @@ pub enum WaterDebug {
     Domain,
     /// Tint the refracted bed by sun cascade and mark shadow texel boundaries.
     ShadowCascades,
+    /// Tint the blocking sun-shadow filter taps by the caster that wrote them.
+    SunCasters,
+    /// Show the fine sun map's lateral coverage and the fallback cascade.
+    SunCoverage,
+    /// Omit terrain, including its skirts, from the sun maps.
+    NoSunCastersTerrain,
+    /// Omit water from the sun maps. Water bodies already cast no opaque shadows.
+    NoSunCastersWater,
+    /// Omit static and skinned models from the sun maps.
+    NoSunCastersModels,
+    /// Omit foliage proxies from the sun maps.
+    NoSunCastersFoliage,
 }
 
 impl WaterDebug {
     /// All modes and their shared runner argument spellings.
-    pub const MODES: [(&str, Self); 15] = [
+    pub const MODES: [(&str, Self); 21] = [
         ("off", Self::Off),
         ("no-bed-colour", Self::NoBedColour),
         ("no-transmission", Self::NoTransmission),
@@ -66,6 +78,12 @@ impl WaterDebug {
         ("no-reflection-trace", Self::NoReflectionTrace),
         ("domain", Self::Domain),
         ("shadow-cascades", Self::ShadowCascades),
+        ("sun-casters", Self::SunCasters),
+        ("sun-coverage", Self::SunCoverage),
+        ("no-sun-casters-terrain", Self::NoSunCastersTerrain),
+        ("no-sun-casters-water", Self::NoSunCastersWater),
+        ("no-sun-casters-models", Self::NoSunCastersModels),
+        ("no-sun-casters-foliage", Self::NoSunCastersFoliage),
     ];
 }
 

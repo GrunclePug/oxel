@@ -56,7 +56,8 @@ const MORPH_START: f64 = RANGE / 2.0 + 0.71;
 /// Vertices per patch: the grid, then a skirt along each quadrant's edges.
 pub(crate) const PATCH_VERTICES: usize = SIDE * SIDE + 16 * (QUADS / 2 + 1);
 /// Indices per quadrant: its quads, then its skirts wound both ways.
-pub(crate) const QUADRANT_INDICES: u32 = (QUADS / 2 * QUADS / 2 * 6 + 4 * QUADS / 2 * 12) as u32;
+pub(crate) const QUADRANT_INDICES: u32 = QUADRANT_SURFACE_INDICES + (4 * QUADS / 2 * 12) as u32;
+const QUADRANT_SURFACE_INDICES: u32 = (QUADS / 2 * QUADS / 2 * 6) as u32;
 /// The instance flag the world pass reads as static (SPEC 7.1: bit 0).
 const FLAG_STATIC: u32 = 1;
 
@@ -888,6 +889,7 @@ pub(crate) struct TerrainState {
     pub shadow_indices: wgpu::Buffer,
     shadow_positions: Vec<[f32; 3]>,
     shadow_index_staging: Vec<u32>,
+    shadow_skirt_staging: Vec<u32>,
     pub foliage: crate::foliage::Cache,
     pub terrain: Terrain,
     /// Each material's map set layer, as floats for the shader.
@@ -984,7 +986,8 @@ impl TerrainState {
     /// Packs the same patch triangles relative to each cascade centre. The
     /// f32 addition matches the former vertex shader, preserving positions.
     /// Quadrants wholly outside the cascade are omitted, retaining the
-    /// original triangles and ordering for every surviving quadrant.
+    /// original triangles for every surviving quadrant. The caster view
+    /// batches skirts separately to give them their own category.
     pub fn shadow_mesh(
         &mut self,
         device: &wgpu::Device,
@@ -992,9 +995,11 @@ impl TerrainState {
         casts: &[Vec<NodeKey>],
         origins: &[Vec<[f32; 3]>],
         cascades: &[crate::shadow::SunCascade],
-    ) -> Vec<(u32, u32, i32)> {
+        categories: bool,
+    ) -> Vec<crate::shadow::TerrainShadowDraw> {
         self.shadow_positions.clear();
         self.shadow_index_staging.clear();
+        self.shadow_skirt_staging.clear();
         let mut draws = Vec::with_capacity(casts.len());
         for ((keys, origins), cascade) in casts.iter().zip(origins).zip(cascades) {
             assert_eq!(
@@ -1015,22 +1020,41 @@ impl TerrainState {
                 let mask =
                     shadow_quadrants(*key, &self.patches[key], &cascade.basis, &cascade.cascade);
                 let offset = u32::try_from(node * PATCH_VERTICES).expect("shadow vertices fit u32");
-                for range in quadrant_ranges(mask) {
-                    self.shadow_index_staging.extend(
-                        self.patch_indices[range.start as usize..range.end as usize]
-                            .iter()
-                            .map(|&index| {
-                                offset.checked_add(index).expect("shadow indices fit u32")
-                            }),
-                    );
+                let indices = |range: std::ops::Range<u32>| {
+                    self.patch_indices[range.start as usize..range.end as usize]
+                        .iter()
+                        .map(move |&index| {
+                            offset.checked_add(index).expect("shadow indices fit u32")
+                        })
+                };
+                if categories {
+                    for q in 0..4 {
+                        if mask & (1 << q) == 0 {
+                            continue;
+                        }
+                        let start = q * QUADRANT_INDICES;
+                        let skirt = start + QUADRANT_SURFACE_INDICES;
+                        self.shadow_index_staging.extend(indices(start..skirt));
+                        self.shadow_skirt_staging
+                            .extend(indices(skirt..start + QUADRANT_INDICES));
+                    }
+                } else {
+                    for range in quadrant_ranges(mask) {
+                        self.shadow_index_staging.extend(indices(range));
+                    }
                 }
             }
-            draws.push((
-                first,
-                u32::try_from(self.shadow_index_staging.len()).expect("shadow indices fit u32")
-                    - first,
+            let skirt =
+                u32::try_from(self.shadow_index_staging.len()).expect("shadow indices fit u32");
+            self.shadow_index_staging
+                .append(&mut self.shadow_skirt_staging);
+            let end =
+                u32::try_from(self.shadow_index_staging.len()).expect("shadow indices fit u32");
+            draws.push(crate::shadow::TerrainShadowDraw {
+                surface: first..skirt,
+                skirts: skirt..end,
                 base,
-            ));
+            });
         }
         write_batch_buffer(
             device,
@@ -1106,6 +1130,7 @@ impl TerrainState {
             ),
             shadow_positions: Vec::new(),
             shadow_index_staging: Vec::new(),
+            shadow_skirt_staging: Vec::new(),
             foliage: crate::foliage::Cache::default(),
             terrain,
             layers,

@@ -14,6 +14,7 @@ struct Face {
     clip_from_light: mat4x4<f32>,
     // xyz: the way a sun's light travels; w: 1 for a sun cascade.
     dir: vec4<f32>,
+    categories: u32,
 }
 
 // What a layer stores: distance from a point light, or depth along a sun's light.
@@ -50,6 +51,7 @@ struct VertexOut {
     @location(2) @interpolate(flat) layer: u32,
     @location(3) @interpolate(flat) surface: u32,
     @location(4) @interpolate(flat) fade: u32,
+    @location(5) @interpolate(flat) category: u32,
 }
 
 @vertex
@@ -65,6 +67,8 @@ fn vs_main(v: VertexIn, @builtin(instance_index) index: u32) -> VertexOut {
     out.layer = v.layer;
     out.surface = v.surface;
     out.fade = inst.params.y;
+    // Match foliage::SHADOW and sun_caster_palette in world.wgsl.
+    out.category = select(4u, 5u, (inst.params.x & (1u << 28u)) != 0u);
     return out;
 }
 
@@ -95,7 +99,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             discard;
         }
     }
-    return vec4<f32>(stored(in.from_light), 0.0, 0.0, 0.0);
+    return shadow_depth(in);
 }
 
 // Casters with no texture (bodies): never cut out, so the stage has no
@@ -103,5 +107,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 @early_depth_test(force)
 fn fs_solid(in: VertexOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(stored(in.from_light), 0.0, 0.0, 0.0);
+    return shadow_depth(in);
+}
+
+fn shadow_depth(in: VertexOut) -> vec4<f32> {
+    var depth = stored(in.from_light);
+    if face.categories != 0u {
+        // Only the diagnostic map uses the three lowest mantissa bits.
+        // The encoded depths are normal f32 values, within 0.5 mm of the
+        // original after decoding. The depth test still uses full precision.
+        let bits = bitcast<u32>(depth + SUN_CATEGORY_DEPTH_OFFSET);
+        depth = bitcast<f32>((bits & ~7u) | in.category);
+    }
+    return vec4<f32>(depth, 0.0, 0.0, 0.0);
 }

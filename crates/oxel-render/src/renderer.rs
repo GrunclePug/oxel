@@ -439,6 +439,8 @@ struct GpuFrame {
     /// canvas pixels, for choosing mips (SPEC 7.6).
     // Disc tangent, focal length in pixels, solar elevation sine.
     sun_params: [f32; 4],
+    /// x: water diagnostic mode for the opaque receiver overlays.
+    sun_debug: [u32; 4],
 }
 
 // Matches `Present` in shaders/present.wgsl.
@@ -812,8 +814,13 @@ fn static_signature(inst: &oxel_core::Instance, model: u64, mesh: GpuMesh) -> u6
 
 // Foliage proxies have always been removed from far cascades by the batcher.
 // Reject them before building their matrices and part bounds as well.
-fn sun_caster_enabled(flags: InstanceFlags, cascade: usize) -> bool {
-    flags.0 & crate::foliage::SHADOW == 0 || cascade < 2
+fn sun_caster_enabled(flags: InstanceFlags, cascade: usize, debug: crate::WaterDebug) -> bool {
+    use crate::WaterDebug::{NoSunCastersFoliage, NoSunCastersModels};
+    if flags.0 & crate::foliage::SHADOW != 0 {
+        debug != NoSunCastersFoliage && cascade < 2
+    } else {
+        debug != NoSunCastersModels
+    }
 }
 
 /// Pack each foliage mesh into one instanced draw. Shadow indices already
@@ -1154,6 +1161,7 @@ impl Renderer {
             4 => Float32x3, 5 => Float32x3, 6 => Uint32, 7 => Uint32
         ];
         let world_source = [
+            include_str!("shaders/sun_debug.wgsl"),
             include_str!("shaders/world.wgsl"),
             include_str!("shaders/pom.wgsl"),
         ]
@@ -1721,6 +1729,9 @@ impl Renderer {
         env.sky = sky.as_ref().map(|(s, _)| *s);
         let sky_light = sky.as_ref().map(|(_, l)| l);
         self.look.write_shade(gpu, &env, sky_light);
+        let water_debug = self.config.water_debug;
+        let categories = water_debug == crate::WaterDebug::SunCasters;
+        let cast_terrain = water_debug != crate::WaterDebug::NoSunCastersTerrain;
         // The key light's cascades about the eye (SPEC 7.5), from the sun by
         // day and the moon by night.
         let mut sun_casts: Vec<SunCascade> = Vec::new();
@@ -1739,6 +1750,8 @@ impl Renderer {
                 let mut sig = Signature::default();
                 sig.add(light_sig);
                 sig.add(i as u64);
+                // The caster view changes the representation of cached depths.
+                sig.add(u64::from(categories));
                 for c in cascade.cell {
                     sig.add(c.cast_unsigned());
                 }
@@ -1774,7 +1787,7 @@ impl Renderer {
                 &cascades,
             );
             // A cascade redraws when its terrain casters change.
-            for (c, keys) in sun_casts.iter_mut().zip(&tf.casts) {
+            for (c, keys) in sun_casts.iter_mut().zip(&tf.casts).filter(|_| cast_terrain) {
                 let mut sig = Signature::default();
                 sig.add(c.signature);
                 sig.add(self.terrain_generation);
@@ -1811,6 +1824,7 @@ impl Renderer {
                 env.sky.map_or(0.0, |sky| sky.sun.y as f32),
                 crate::sun::RECEIVER_REACH as f32,
             ],
+            sun_debug: [water_debug as u32, 0, 0, 0],
         };
         gpu.queue
             .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&gpu_frame));
@@ -1891,7 +1905,9 @@ impl Renderer {
                         };
                     if inst.flags.contains(InstanceFlags::CASTS_SHADOW) {
                         for (i, c) in sun_casts.iter().enumerate() {
-                            if !c.cascade.reaches(&c.basis, center, radius) {
+                            if !sun_caster_enabled(inst.flags, i, water_debug)
+                                || !c.cascade.reaches(&c.basis, center, radius)
+                            {
                                 continue;
                             }
                             let size = (2.0 * radius / c.cascade.texel) as f32;
@@ -2108,7 +2124,7 @@ impl Renderer {
                     }
                     // The sun's cascades: detail by its size in their texels.
                     for (cascade, c) in sun_casts.iter_mut().enumerate() {
-                        if !sun_caster_enabled(inst.flags, cascade) {
+                        if !sun_caster_enabled(inst.flags, cascade, water_debug) {
                             continue;
                         }
                         if !c.cascade.reaches(&c.basis, center, radius) {
@@ -2259,6 +2275,7 @@ impl Renderer {
             vm_frame.sun_params[1] = (proj.focal * k) as f32;
             // Sunlit, but unshadowed, like its other lights.
             vm_frame.sun_color[3] = 0.0;
+            vm_frame.sun_debug = [0; 4];
             let keys: Vec<EntityKey> = chosen.iter().map(|(l, _)| l.key).collect();
             viewmodel_lights(&mut vm_frame.lights, &keys, &frame.viewmodel);
             gpu.queue
@@ -2293,7 +2310,7 @@ impl Renderer {
             // Each cascade's casters are placed relative to its centre, as
             // `shadow_instance` places other casters, so a cached cascade
             // holds nothing of where the eye was when it was drawn.
-            for (c, keys) in sun_casts.iter().zip(&tf.casts) {
+            for (c, keys) in sun_casts.iter().zip(&tf.casts).filter(|_| cast_terrain) {
                 let mut list = Vec::with_capacity(keys.len());
                 for key in keys {
                     let (rel_from_model, _) =
@@ -2324,12 +2341,13 @@ impl Renderer {
         }
         let world_draws = foliage_batches(&draws, &mut self.staging);
         let terrain_shadow_draws = match (&mut self.terrain, &terrain_frame) {
-            (Some(t), Some(tf)) => t.shadow_mesh(
+            (Some(t), Some(tf)) if cast_terrain => t.shadow_mesh(
                 &gpu.device,
                 &gpu.queue,
                 &tf.casts,
                 &cast_origins,
                 &sun_casts,
+                categories,
             ),
             _ => Vec::new(),
         };
@@ -2393,6 +2411,7 @@ impl Renderer {
                     terrain_shadow_draws.as_slice(),
                 )
             }),
+            categories,
         );
         if let Some(t) = &self.frame_timer {
             t.mark(&mut encoder, 1);
@@ -2996,7 +3015,7 @@ impl Renderer {
                 counts.into_iter().collect()
             }),
             terrain_casters: terrain_frame.as_ref().map_or_else(Vec::new, |tf| {
-                if self.config.profile {
+                if self.config.profile && cast_terrain {
                     tf.casts.iter().map(Vec::len).collect()
                 } else {
                     Vec::new()
@@ -4719,7 +4738,10 @@ mod tests {
             (InstanceFlags(crate::foliage::VISUAL), [true; 4]),
         ] {
             for (cascade, expected) in expected.into_iter().enumerate() {
-                assert_eq!(sun_caster_enabled(flags, cascade), expected);
+                assert_eq!(
+                    sun_caster_enabled(flags, cascade, crate::WaterDebug::Off),
+                    expected
+                );
             }
         }
     }
@@ -5606,6 +5628,7 @@ mod tests {
     /// Re-pinned for the receiver-specific sun cascades and bed depth bias.
     /// Re-pinned when the lit attachment gained the opaque texel footprint
     /// for underwater fog (WP-0144).
+    /// Re-pinned for the sun caster and coverage diagnostics (WP-0145).
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -5619,11 +5642,11 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            9108268999119866449
+            3820636616311569681
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),
-            8434761662886870837
+            12556517274343962793
         );
     }
 }
