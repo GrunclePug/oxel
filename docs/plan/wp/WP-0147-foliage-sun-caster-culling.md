@@ -4,7 +4,7 @@ title: Cull foliage and model sun casters by what they can shade, not by chunk o
 milestone: M5
 lane: water
 status: todo
-depends_on: [WP-0146]
+depends_on: [WP-0145]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-core/**, crates/oxel-terrain/**, crates/oxel-render/**, crates/oxel-app/**, crates/oxel-tool/**, games/demo/**, SPEC.md, docs/**, README.md]
