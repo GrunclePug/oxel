@@ -710,7 +710,7 @@ All passes render into fixed-size internal targets, except the final present.
 
 | Target          | Format            | Size                      | Purpose                                                             |
 |-----------------|-------------------|---------------------------|---------------------------------------------------------------------|
-| `canvas_lit`    | Rgba16Float       | canvas (internal + margin) | Direct light, HDR (linear rgb)                                      |
+| `canvas_lit`    | Rgba16Float       | canvas (internal + margin) | Direct light, HDR (linear rgb); alpha: the opaque texel's world footprint, read by the underwater composite |
 | `canvas_ambient`| Rgba16Float       | canvas                    | Indirect light, HDR, kept apart so ambient occlusion darkens only it |
 | `canvas_normal` | Rgba16Float       | canvas                    | Geometric normal (octahedral) and the offset to the shaded texel centre along the surface's axes |
 | `canvas_depth`  | Depth32Float      | canvas                    | Depth test                                                          |
