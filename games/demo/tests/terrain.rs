@@ -227,6 +227,7 @@ fn continuous_water_frames_match_goldens() {
                     | "lake-swimmer-head"
                     | "river-bed-shadow"
                     | "river-sun-casters"
+                    | "river-foliage-shadow"
                     | "river-snell-bank"
                     | "lake-phase-sweep"
             )
@@ -787,6 +788,111 @@ fn snell_window_transmits_the_rising_bank_material() {
             transmitted >= 450 * scale * scale,
             "{width}x{height}: missing refracted bank below the tree line"
         );
+    }
+}
+
+#[test]
+fn river_foliage_shadow_frames_match_goldens() {
+    water_frames_match_goldens(|name| name == "river-foliage-shadow");
+}
+
+#[test]
+fn off_camera_tree_shadows_cross_river_columns_like_model_shadows() {
+    use oxel_core::glam::{DQuat, DVec2};
+    use oxel_core::{Instance, InstanceFlags};
+    use oxel_demo::water_frames::{FRAMES, SHADOW_BED_HEIGHT, frame_terrain, snapshot};
+    use oxel_render::WaterDebug;
+
+    let name = "river-foliage-shadow";
+    let terrain = frame_terrain(name);
+    let frame = snapshot(FRAMES.iter().position(|&n| n == name).unwrap()).unwrap();
+    // Use the identical off-camera meshes as ordinary snapshot casters.
+    let mut models = frame.clone();
+    models.instances = (0..2)
+        .flat_map(|cz| terrain.field.foliage(-1, cz))
+        .map(|plant| Instance {
+            key: plant.key,
+            model: plant.mid,
+            pos: plant.pos,
+            scale: plant.scale,
+            rot: DQuat::from_rotation_y(plant.yaw),
+            fade: 0,
+            flags: InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW,
+            skinned: None,
+        })
+        .collect();
+    assert_eq!(models.instances.len(), 36);
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    let mut measured = Vec::new();
+    for (width, height) in [(384, 216), (768, 432)] {
+        let mut settings = RenderConfig {
+            width,
+            height,
+            ..config(false)
+        };
+        settings.stabilizer.enabled = false;
+        let mut renderer = Renderer::new(&gpu, settings, &assets).unwrap();
+        renderer.set_terrain(&gpu, Some(terrain.clone())).unwrap();
+        let projection = renderer.render(&gpu, &frame, &frame, 1.0).projection;
+        let foliage = renderer.capture_canvas(&gpu).unwrap();
+        let (_, mask) = renderer.capture_debug(&gpu).unwrap();
+        let cached = renderer.render(&gpu, &frame, &frame, 1.0);
+        assert_eq!(cached.cascade_redraws, 0);
+        renderer.set_water_debug(WaterDebug::NoSunCastersFoliage);
+        renderer.render(&gpu, &models, &models, 1.0);
+        let model = renderer.capture_canvas(&gpu).unwrap();
+        renderer.render(&gpu, &frame, &frame, 1.0);
+        let lit = renderer.capture_canvas(&gpu).unwrap();
+
+        let mut bins = [(0u32, 0i32, 0i32); 4];
+        for (i, mask) in mask.into_iter().enumerate() {
+            let water = mask & 4 != 0;
+            let w = projection.canvas.0 as usize;
+            let ray = projection.canvas_dir(DVec2::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5));
+            if ray.y >= 0.0 {
+                continue;
+            }
+            let ground = if water { SHADOW_BED_HEIGHT } else { 0.8 };
+            let hit = projection.eye + ray * ((ground - projection.eye.y) / ray.y);
+            if !(59.0..69.0).contains(&hit.z)
+                || (water && !(2.0..5.0).contains(&hit.x))
+                || (!water && !(11.0..15.0).contains(&hit.x))
+            {
+                continue;
+            }
+            let loss = |image: &oxel_render::Image| -> i32 {
+                lit.get_index(i)[..3]
+                    .iter()
+                    .zip(&image.get_index(i)[..3])
+                    .map(|(&a, &b)| i32::from(a) - i32::from(b))
+                    .sum()
+            };
+            let bin = &mut bins[usize::from(water) * 2 + usize::from(hit.z >= 64.0)];
+            bin.0 += 1;
+            bin.1 += loss(&foliage);
+            bin.2 += loss(&model);
+        }
+        let means =
+            bins.map(|(n, f, m)| (n, f64::from(f) / f64::from(n), f64::from(m) / f64::from(n)));
+        println!(
+            "{width}x{height} dry then wet, before and after z=64 (pixels, foliage, models): {means:?}"
+        );
+        measured.push(means);
+    }
+    for means in measured {
+        for (count, foliage, model) in means {
+            assert!(
+                count > 50 && model > 3.0,
+                "the off-camera model must shade each band"
+            );
+            // On 0.151.0, foliage beyond z=64 lost 0.00/0.003 RGB-sum levels
+            // on dry ground/the bed at both sizes; models still lost 7.68–121.22.
+            assert!(
+                (foliage - model).abs() < 1.0,
+                "foliage {foliage:.2}, model {model:.2}"
+            );
+        }
     }
 }
 
@@ -1771,6 +1877,7 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
                     | "lake-crossing"
                     | "lake-chop-waterline"
                     | "river-bed-shadow"
+                    | "river-foliage-shadow"
                     | "river-snell-bank"
             );
             if custom_terrain {

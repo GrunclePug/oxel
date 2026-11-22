@@ -14,8 +14,10 @@ use oxel_terrain::{Recipe, World};
 
 use crate::{Act, walk};
 
+mod foliage_shadow;
+
 /// Stable names in capture order.
-pub const FRAMES: [&str; 42] = [
+pub const FRAMES: [&str; 43] = [
     "bend-bank",
     "bend-above",
     "lake-shore",
@@ -57,6 +59,7 @@ pub const FRAMES: [&str; 42] = [
     "below-sea-under",
     "river-bed-shadow",
     "river-sun-casters",
+    "river-foliage-shadow",
     "river-snell-bank",
 ];
 
@@ -341,6 +344,10 @@ fn river_sun_casters_terrain(_: &TerrainEnv) -> anyhow::Result<Terrain> {
     Ok(frame_terrain("river-sun-casters"))
 }
 
+fn river_foliage_shadow_terrain(_: &TerrainEnv) -> anyhow::Result<Terrain> {
+    Ok(foliage_shadow::terrain())
+}
+
 fn seam_terrain_hook(_: &TerrainEnv) -> anyhow::Result<Terrain> {
     Ok(frame_terrain("river-seam"))
 }
@@ -421,6 +428,7 @@ pub fn frame_terrain(shot: &str) -> Terrain {
         "below-sea-bend" | "below-sea-under" => below_sea_terrain(BelowSeaGround::River),
         "below-sea-basin" => below_sea_terrain(BelowSeaGround::Basin),
         "river-bed-shadow" => river_bed_shadow_terrain(),
+        "river-foliage-shadow" => foliage_shadow::terrain(),
         "river-sun-casters" => {
             let (center, downstream) = below_sea_reach(below_sea_world());
             below_sea_terrain(BelowSeaGround::SunCasters {
@@ -452,6 +460,7 @@ pub fn client(shot: &str) -> Client<Act> {
         "below-sea-basin" => below_sea_basin_hook,
         "river-bed-shadow" => river_bed_shadow_hook,
         "river-sun-casters" => river_sun_casters_terrain,
+        "river-foliage-shadow" => river_foliage_shadow_terrain,
         "lake-waterline" | "lake-grazing-calm" | "lake-under-lamp" | "lake-crossing" => {
             calm_terrain_hook
         }
@@ -584,6 +593,7 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         "below-sea-under" => return Ok(below_sea_snapshot(false, true)),
         "river-bed-shadow" => return Ok(river_bed_shadow_snapshot()),
         "river-sun-casters" => return Ok(river_sun_casters_snapshot()),
+        "river-foliage-shadow" => return Ok(foliage_shadow::snapshot()),
         "river-snell-bank" => return Ok(snell_bank_snapshot()),
         _ => {}
     }

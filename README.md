@@ -282,6 +282,8 @@ All three runners accept these `--water-debug` values. See [Water rendering](doc
 | `no-sun-casters-models` | Omit static and skinned models from the sun cascades |
 | `no-sun-casters-foliage` | Omit streamed foliage proxies from the sun cascades |
 
+Use `--water-frame river-foliage-shadow --water-debug sun-casters` to see off-camera tree shadows cross a 64 m column boundary on the river bed and bank.
+
 ## Assets
 
 A game keeps its assets under `assets/`, one directory per kind:

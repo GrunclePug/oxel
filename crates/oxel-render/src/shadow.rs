@@ -377,14 +377,18 @@ pub fn shadow_level<M: Copy>(lods: &[(f32, Option<M>)], radius: f32, dist: f32) 
 /// map: the level its LOD list picks, falling back to the next finer level
 /// that has a mesh.
 pub fn level_for_size<M: Copy>(lods: &[(f32, Option<M>)], size: f32) -> Option<M> {
+    level_for_size_ref(lods, size).copied()
+}
+
+pub(crate) fn level_for_size_ref<M>(lods: &[(f32, Option<M>)], size: f32) -> Option<&M> {
     let target = lods
         .iter()
-        .rposition(|&(below, _)| size < below)
+        .rposition(|(below, _)| size < *below)
         .unwrap_or(0);
     lods[..=target.min(lods.len().saturating_sub(1))]
         .iter()
         .rev()
-        .find_map(|l| l.1)
+        .find_map(|l| l.1.as_ref())
 }
 
 /// A vertex buffer's format: its size and the attributes a pass reads.
@@ -673,6 +677,11 @@ impl ShadowMaps {
     /// The sun cascades' array view the world shader samples.
     pub fn sun_view(&self) -> &wgpu::TextureView {
         &self.sun_view
+    }
+
+    /// Can the static layer be reused without uploading its instances?
+    pub(crate) fn static_cascade_cached(&self, slot: usize, cascade: &SunCascade) -> bool {
+        self.static_sun_signatures[slot] == Some(cascade_signatures(cascade).0)
     }
 
     /// Redraws every sun cascade whose signature changed: the light's and

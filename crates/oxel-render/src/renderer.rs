@@ -22,7 +22,7 @@ use crate::shadow::{
 use crate::sky::{Atmosphere, SkyLight};
 use crate::stabilize::{Projection, Stabilizer, StabilizerConfig, canvas_size, focal_length};
 use crate::state::RenderState;
-use crate::sun::{Basis, CASCADES, Cascade, RADII};
+use crate::sun::{Basis, CASCADES, RADII};
 use crate::terrain::{TERRAIN_MATERIALS, TERRAIN_SURFACES, Terrain, TerrainState};
 use crate::timer::GpuTimer;
 use crate::ui::{GpuUi, UiDrawList};
@@ -459,6 +459,7 @@ struct GpuModel {
     lods: Vec<(f32, Option<GpuMesh>)>,
     center: Vec3,
     radius: f32,
+    origin_radius: f64,
 }
 
 /// A coarser level applies below its `below_px`; going back to a finer one
@@ -776,6 +777,7 @@ pub struct Renderer {
     /// Counts `set_terrain` calls; joins the cascade signatures, so a new
     /// field with the same patch keys still redraws them.
     terrain_generation: u64,
+    sun_foliage: [SunFoliage; CASCADES],
     /// Every material's map set layer, for terrain materials.
     material_layers: Vec<(u32, u32)>,
 }
@@ -814,15 +816,40 @@ fn static_signature(inst: &oxel_core::Instance, model: u64, mesh: GpuMesh) -> u6
     sig.value()
 }
 
-// Foliage proxies have always been removed from far cascades by the batcher.
-// Reject them before building their matrices and part bounds as well.
-fn sun_caster_enabled(flags: InstanceFlags, cascade: usize, debug: crate::WaterDebug) -> bool {
-    use crate::WaterDebug::{NoSunCastersFoliage, NoSunCastersModels};
-    if flags.0 & crate::foliage::SHADOW != 0 {
-        debug != NoSunCastersFoliage && cascade < 2
-    } else {
-        debug != NoSunCastersModels
+fn sun_cascades(sky: Option<Sky>, eye: DVec3, categories: bool) -> Vec<SunCascade> {
+    let Some(sky) = sky else {
+        return Vec::new();
+    };
+    let to_key = if sky.sun.y >= 0.0 { sky.sun } else { sky.moon };
+    let basis = Basis::toward(to_key);
+    let mut light_sig = Signature::default();
+    for c in basis.dir.to_array() {
+        light_sig.add(c.to_bits());
     }
+    RADII
+        .into_iter()
+        .enumerate()
+        .map(|(i, radius)| {
+            let cascade = crate::sun::cascade(&basis, eye, radius);
+            let mut sig = Signature::default();
+            sig.add(light_sig.value());
+            sig.add(i as u64);
+            // The caster view changes the representation of cached depths.
+            sig.add(u64::from(categories));
+            for c in cascade.cell {
+                sig.add(c.cast_unsigned());
+            }
+            SunCascade {
+                clip_from_light: cascade.clip_from_light(&basis),
+                dir: basis.dir.as_vec3(),
+                basis,
+                cascade,
+                signature: sig.value(),
+                casters: Vec::new(),
+                skinned: Vec::new(),
+            }
+        })
+        .collect()
 }
 
 /// Pack each foliage mesh into one instanced draw. Shadow indices already
@@ -856,88 +883,146 @@ fn foliage_batches(
     out
 }
 
-/// A static caster's spatial ranges as one part, for batching: the ranges
-/// of one mesh level are contiguous, so their union is a single index range,
-/// bounded by a sphere around every range's sphere. None when `keep`
-/// accepts none of them.
-fn whole_part(caster: &Caster, keep: &impl Fn(&Part) -> bool) -> Option<Part> {
-    let used = || caster.parts.iter().filter(|p| p.index_count > 0);
-    if !used().any(keep) {
-        return None;
-    }
-    let first = used().map(|p| p.first_index).min()?;
-    let end = used().map(|p| p.first_index + p.index_count).max()?;
-    debug_assert_eq!(
-        used().map(|p| p.index_count).sum::<u32>(),
-        end - first,
-        "a caster's ranges are contiguous"
-    );
-    let (lo, hi) = used().fold(
-        (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-        |(lo, hi), p| {
-            let (c, r) = (p.sphere.truncate(), p.sphere.w);
-            (lo.min(c - r), hi.max(c + r))
-        },
-    );
-    let center = (lo + hi) * 0.5;
-    let radius = used()
-        .map(|p| p.sphere.truncate().distance(center) + p.sphere.w)
-        .fold(0.0, f32::max);
-    Some(Part {
-        sphere: center.extend(radius),
-        axes: None,
-        first_index: first,
-        index_count: end - first,
-        solid: false,
-    })
+#[derive(Default)]
+struct SunFoliage {
+    source: Option<(Basis, crate::sun::Cascade, u64, u64)>,
+    instances: Vec<GpuInstance>,
+    casters: Vec<Caster>,
 }
 
-/// Cull each proxy before packing, so grouping cannot add a caster to a
-/// cascade. Preserve the source records used by point-light faces.
-fn foliage_shadow_batches(
-    casters: &mut Vec<Caster>,
-    staging: &mut Vec<GpuInstance>,
-    keep: impl Fn(&Part) -> bool,
-) {
-    let mut groups: BTreeMap<(u32, u32, i32), Vec<Caster>> = BTreeMap::new();
-    let mut out = Vec::new();
-    for caster in std::mem::take(casters) {
-        if staging[caster.instance as usize].params[0] & crate::foliage::SHADOW == 0 {
-            out.push(caster);
-        } else if let Some(whole) = whole_part(&caster, &keep) {
-            let mut caster = caster;
-            caster.parts = [Part::default(); CASTER_PARTS];
-            caster.parts[0] = whole;
-            groups
-                .entry((whole.first_index, whole.index_count, caster.base_vertex))
-                .or_default()
-                .push(caster);
+#[derive(Default)]
+struct ProxyBatch {
+    instances: Vec<GpuInstance>,
+    signature: Signature,
+    bounds: Option<Vec4>,
+}
+
+impl SunFoliage {
+    fn append(
+        &mut self,
+        terrain: &TerrainState,
+        generation: u64,
+        models: &[GpuModel],
+        omit: Option<ProfileOmit>,
+        sun: &mut SunCascade,
+        offset: u32,
+    ) {
+        let source = (sun.basis, sun.cascade, generation, terrain.foliage.revision);
+        if self.source != Some(source) {
+            self.rebuild(terrain, generation, models, omit, sun);
+            self.source = Some(source);
         }
+        sun.casters.extend(self.casters.iter().map(|caster| Caster {
+            instance: caster.instance + offset,
+            ..*caster
+        }));
     }
-    for ((first, count, base), group) in groups {
-        let center = group[0].parts[0].sphere.truncate();
-        let radius = group
-            .iter()
-            .map(|c| {
-                let s = c.parts[0].sphere;
-                (s.truncate() - center).length() + s.w
-            })
-            .fold(0.0, f32::max);
-        let start = u32::try_from(staging.len()).expect("instance count fits u32");
-        let mut sig = Signature::default();
-        for c in group {
-            sig.add(c.signature);
-            sig.add(u64::from(c.instance_count));
-            for offset in 0..c.instance_count {
-                staging.push(staging[(c.instance + offset) as usize]);
+
+    fn rebuild(
+        &mut self,
+        terrain: &TerrainState,
+        generation: u64,
+        models: &[GpuModel],
+        omit: Option<ProfileOmit>,
+        sun: &SunCascade,
+    ) {
+        let mut batches: BTreeMap<_, ProxyBatch> = BTreeMap::new();
+        let (basis, cascade) = (&sun.basis, &sun.cascade);
+        let margin = terrain.terrain.field.foliage_shadow_radius();
+        for plant in terrain
+            .foliage
+            .sun_candidates(cascade.caster_columns(basis, margin))
+        {
+            if matches!(omit, Some(ProfileOmit::Models(ids)) if ids.contains(&plant.mid)) {
+                continue;
             }
+            let Some(model) = models.get(index(plant.mid.0)) else {
+                continue;
+            };
+            let scale = f64::from(plant.scale);
+            let radius = f64::from(model.radius * plant.scale);
+            let fade = crate::foliage::shadow_fade(radius, cascade.texel);
+            if fade == 16 || !cascade.reaches(basis, plant.pos, model.origin_radius * scale) {
+                continue;
+            }
+            let rot = DQuat::from_rotation_y(plant.yaw);
+            let center = plant.pos + rot * (model.center.as_dvec3() * scale);
+            if !cascade.reaches(basis, center, radius) {
+                continue;
+            }
+            let size = (2.0 * radius / cascade.texel) as f32;
+            let Some(mesh) = crate::shadow::level_for_size_ref(&model.lods, size) else {
+                continue;
+            };
+            if !mesh
+                .parts
+                .iter()
+                .filter(|p| p.index_count != 0)
+                .any(|part| {
+                    let at = plant.pos + rot * (part.sphere.truncate().as_dvec3() * scale);
+                    cascade.reaches(basis, at, f64::from(part.sphere.w * plant.scale))
+                })
+            {
+                continue;
+            }
+            let proxy = oxel_core::Instance {
+                key: plant.key,
+                model: plant.mid,
+                pos: plant.pos,
+                rot,
+                scale: plant.scale,
+                flags: InstanceFlags(InstanceFlags::STATIC.0 | crate::foliage::SHADOW),
+                fade,
+                skinned: None,
+            };
+            // The partition also emits a contiguous copy of all indices for
+            // the level. Batch the whole proxy when any of those parts reaches.
+            let range = (
+                mesh.first_index + mesh.index_count,
+                mesh.index_count,
+                mesh.base_vertex,
+            );
+            let batch = batches.entry(range).or_default();
+            batch.instances.push(shadow_instance(
+                &proxy,
+                cascade.center,
+                [proxy.flags.0, u32::from(fade), 0, 0],
+            ));
+            // A plant key identifies its immutable placement within this field.
+            // A cascade has a fixed texel size, which also fixes the proxy fade.
+            batch.signature.add(plant.key.0);
+            let at = (center - cascade.center).as_vec3();
+            let r = radius as f32;
+            batch.bounds = Some(batch.bounds.map_or_else(
+                || at.extend(r),
+                |bounds| {
+                    bounds
+                        .truncate()
+                        .extend(bounds.w.max(bounds.truncate().distance(at) + r))
+                },
+            ));
         }
-        let end = u32::try_from(staging.len()).expect("instance count fits u32");
-        let mut batch = Caster::whole(start, (first, count, base), center, radius, sig.value());
-        batch.instance_count = end - start;
-        out.push(batch);
+        self.instances.clear();
+        self.casters.clear();
+        for (range, mut batch) in batches {
+            let Some(bounds) = batch.bounds else {
+                continue;
+            };
+            batch.signature.add(generation);
+            batch.signature.add(u64::from(range.0));
+            let mut caster = Caster::whole(
+                u32::try_from(self.instances.len()).expect("instance count fits u32"),
+                range,
+                bounds.truncate(),
+                bounds.w,
+                batch.signature.value(),
+            );
+            caster.instance_count =
+                u32::try_from(batch.instances.len()).expect("instance count fits u32");
+            self.instances.extend(batch.instances);
+            self.casters.push(caster);
+        }
     }
-    *casters = out;
 }
 
 impl Renderer {
@@ -1392,6 +1477,7 @@ impl Renderer {
             snapshot_water: None,
             terrain: None,
             terrain_generation: 0,
+            sun_foliage: std::array::from_fn(|_| SunFoliage::default()),
             material_layers: assets
                 .materials
                 .iter()
@@ -1610,11 +1696,24 @@ impl Renderer {
         let proj = stab.projection;
         let eye = frame.camera.pos;
         let omit = self.config.diagnostic_omission();
+        let water_debug = self.config.water_debug;
+        let categories = water_debug == crate::WaterDebug::SunCasters;
+        let cast_terrain = water_debug != crate::WaterDebug::NoSunCastersTerrain;
+        let cast_models = water_debug != crate::WaterDebug::NoSunCastersModels;
+        let cast_foliage = water_debug != crate::WaterDebug::NoSunCastersFoliage;
+        let mut sun_casts = sun_cascades(frame.environment.sky, eye, categories);
+        let cascade_volumes: Vec<_> = sun_casts.iter().map(|c| (c.basis, c.cascade)).collect();
         if let Some(t) = &mut self.terrain {
-            t.update_foliage(eye);
+            let foliage_volumes = if cast_foliage {
+                &cascade_volumes
+            } else {
+                &[][..]
+            };
+            t.update_foliage(eye, foliage_volumes);
             t.foliage.append(
                 eye,
                 proj.clip_from_relative(NEAR).as_mat4(),
+                frame.lights.iter().any(|light| light.shadows),
                 &mut frame.instances,
             );
         }
@@ -1731,43 +1830,14 @@ impl Renderer {
         env.sky = sky.as_ref().map(|(s, _)| *s);
         let sky_light = sky.as_ref().map(|(_, l)| l);
         self.look.write_shade(gpu, &env, sky_light);
-        let water_debug = self.config.water_debug;
-        let categories = water_debug == crate::WaterDebug::SunCasters;
-        let cast_terrain = water_debug != crate::WaterDebug::NoSunCastersTerrain;
-        // The key light's cascades about the eye (SPEC 7.5), from the sun by
-        // day and the moon by night.
-        let mut sun_casts: Vec<SunCascade> = Vec::new();
         let (mut sun_dir, mut sun_color, mut sun_axes) = ([0.0; 4], [0.0; 4], [[0.0; 4]; 3]);
         let mut cascades = [[0.0; 4]; CASCADES];
-        if let Some((s, light)) = &sky {
-            let to_key = if s.sun.y >= 0.0 { s.sun } else { s.moon };
-            let basis = Basis::toward(to_key);
-            let mut sig = Signature::default();
-            for c in basis.dir.to_array() {
-                sig.add(c.to_bits());
-            }
-            let light_sig = sig.value();
-            for (slot, (i, radius)) in cascades.iter_mut().zip(RADII.into_iter().enumerate()) {
-                let cascade = crate::sun::cascade(&basis, eye, radius);
-                let mut sig = Signature::default();
-                sig.add(light_sig);
-                sig.add(i as u64);
-                // The caster view changes the representation of cached depths.
-                sig.add(u64::from(categories));
-                for c in cascade.cell {
-                    sig.add(c.cast_unsigned());
-                }
-                let origin_rel = (cascade.center - eye).as_vec3();
-                *slot = origin_rel.extend(radius as f32).to_array();
-                sun_casts.push(SunCascade {
-                    clip_from_light: cascade.clip_from_light(&basis),
-                    dir: basis.dir.as_vec3(),
-                    basis,
-                    cascade,
-                    signature: sig.value(),
-                    casters: Vec::new(),
-                    skinned: Vec::new(),
-                });
+        if let Some((_, light)) = &sky
+            && let Some(first) = sun_casts.first()
+        {
+            for (slot, c) in cascades.iter_mut().zip(&sun_casts) {
+                let origin_rel = (c.cascade.center - eye).as_vec3();
+                *slot = origin_rel.extend(c.cascade.radius as f32).to_array();
             }
             let shadows_on = light.key_dir.y > 0.0;
             sun_dir = light.key_dir.extend(1.0).to_array();
@@ -1775,18 +1845,16 @@ impl Renderer {
                 .key_color
                 .extend(f32::from(u8::from(shadows_on)))
                 .to_array();
-            sun_axes = crate::sun::basis_f32(&basis).map(|v| v.extend(0.0).to_array());
+            sun_axes = crate::sun::basis_f32(&first.basis).map(|v| v.extend(0.0).to_array());
         }
         // Terrain (SPEC 5.19): the view's patches and each cascade's casters.
         let terrain_start = now();
         let terrain_frame = self.terrain.as_mut().map(|t| {
-            let cascades: Vec<(Basis, Cascade)> =
-                sun_casts.iter().map(|c| (c.basis, c.cascade)).collect();
             let tf = t.prepare(
                 &gpu.device,
                 eye,
                 proj.clip_from_relative(NEAR).as_mat4(),
-                &cascades,
+                &cascade_volumes,
             );
             // A cascade redraws when its terrain casters change.
             for (c, keys) in sun_casts.iter_mut().zip(&tf.casts).filter(|_| cast_terrain) {
@@ -1905,11 +1973,9 @@ impl Renderer {
                         } else {
                             Vec::new()
                         };
-                    if inst.flags.contains(InstanceFlags::CASTS_SHADOW) {
+                    if cast_models && inst.flags.contains(InstanceFlags::CASTS_SHADOW) {
                         for (i, c) in sun_casts.iter().enumerate() {
-                            if !sun_caster_enabled(inst.flags, i, water_debug)
-                                || !c.cascade.reaches(&c.basis, center, radius)
-                            {
+                            if !c.cascade.reaches(&c.basis, center, radius) {
                                 continue;
                             }
                             let size = (2.0 * radius / c.cascade.texel) as f32;
@@ -2125,10 +2191,10 @@ impl Renderer {
                         light.casters.push(caster);
                     }
                     // The sun's cascades: detail by its size in their texels.
-                    for (cascade, c) in sun_casts.iter_mut().enumerate() {
-                        if !sun_caster_enabled(inst.flags, cascade, water_debug) {
-                            continue;
-                        }
+                    for c in sun_casts
+                        .iter_mut()
+                        .filter(|_| cast_models && inst.flags.0 & crate::foliage::SHADOW == 0)
+                    {
                         if !c.cascade.reaches(&c.basis, center, radius) {
                             continue;
                         }
@@ -2334,12 +2400,25 @@ impl Renderer {
         self.lod_state = seen;
         self.pose_state = poses;
         self.resumed_bands.clear();
-        for (cascade, c) in sun_casts.iter_mut().enumerate() {
-            foliage_shadow_batches(&mut c.casters, &mut self.staging, |p| {
-                // Foliage casts into the near sun cascades; terrain and
-                // ordinary snapshot instances retain all four cascades.
-                cascade < 2 && crate::sun::part_reaches(&c.basis, &c.cascade, p.sphere)
-            });
+        if cast_foliage && let Some(terrain) = &self.terrain {
+            for (slot, (foliage, sun)) in
+                self.sun_foliage.iter_mut().zip(&mut sun_casts).enumerate()
+            {
+                let offset = u32::try_from(self.staging.len()).expect("instance count fits u32");
+                foliage.append(
+                    terrain,
+                    self.terrain_generation,
+                    &self.models,
+                    omit,
+                    sun,
+                    offset,
+                );
+                // Dynamic bodies can redraw over the cached static layer
+                // without reading any of that layer's instance data.
+                if !self.shadows.static_cascade_cached(slot, sun) {
+                    self.staging.extend_from_slice(&foliage.instances);
+                }
+            }
         }
         let world_draws = foliage_batches(&draws, &mut self.staging);
         let terrain_shadow_draws = match (&mut self.terrain, &terrain_frame) {
@@ -4230,6 +4309,7 @@ fn pack(assets: &AssetSet) -> Result<Packed, RenderError> {
             lods,
             center,
             radius,
+            origin_radius: center.as_dvec3().length() + f64::from(radius),
         });
     }
     // wgpu rejects zero-sized buffers; keep one dummy element so empty asset sets work.
@@ -4729,134 +4809,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_foliage_proxies_skip_far_sun_cascades() {
-        use super::*;
-        let proxy = InstanceFlags(InstanceFlags::SHADOW_ONLY.0 | crate::foliage::SHADOW);
-        for (flags, expected) in [
-            (proxy, [true, true, false, false]),
-            (InstanceFlags::CASTS_SHADOW, [true; 4]),
-            (InstanceFlags::SHADOW_ONLY, [true; 4]),
-            (InstanceFlags(crate::foliage::VISUAL), [true; 4]),
-        ] {
-            for (cascade, expected) in expected.into_iter().enumerate() {
-                assert_eq!(
-                    sun_caster_enabled(flags, cascade, crate::WaterDebug::Off),
-                    expected
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn foliage_shadow_batches_keep_visible_members_and_invalidate_on_changes() {
-        use super::*;
-        let source: Vec<_> = (0..4)
-            .map(|i| GpuInstance {
-                rel_from_model: Mat4::from_translation(Vec3::new(i as f32, 0.0, 0.0))
-                    .to_cols_array_2d(),
-                params: [
-                    if i < 3 {
-                        crate::foliage::SHADOW
-                    } else {
-                        InstanceFlags::STATIC.0
-                    },
-                    i,
-                    0,
-                    0,
-                ],
-            })
-            .collect();
-        let casters = || {
-            (0..4)
-                .map(|i| {
-                    Caster::whole(
-                        i,
-                        (6, 12, -2),
-                        Vec3::new(i as f32, 0.0, 0.0),
-                        1.0,
-                        u64::from(i),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let keep = |p: &Part| p.sphere.x < 1.5;
-        let mut staging = source.clone();
-        let mut list = casters();
-        foliage_shadow_batches(&mut list, &mut staging, keep);
-        assert_eq!(list.len(), 2);
-        assert_eq!(
-            (list[0].instance, list[0].instance_count, list[0].signature),
-            (3, 1, 3)
-        );
-        assert_eq!((list[1].instance, list[1].instance_count), (4, 2));
-        assert_eq!(list[1].parts[0].sphere, Vec4::new(0.0, 0.0, 0.0, 2.0));
-        assert_eq!(staging.len(), 6);
-        for (a, b) in staging.iter().take(4).zip(&source) {
-            assert_eq!(a.params, b.params);
-            assert_eq!(a.rel_from_model, b.rel_from_model);
-        }
-        for (copy, original) in [(4, 0), (5, 1)] {
-            assert_eq!(staging[copy].params, source[original].params);
-            assert_eq!(
-                staging[copy].rel_from_model,
-                source[original].rel_from_model
-            );
-        }
-        let signature = list[1].signature;
-        let mut changed = casters();
-        changed[1].signature += 100;
-        foliage_shadow_batches(&mut changed, &mut source.clone(), keep);
-        assert_ne!(changed[1].signature, signature);
-        // Far cascades omit foliage while retaining ordinary scene casters.
-        let mut far = casters();
-        foliage_shadow_batches(&mut far, &mut source.clone(), |_| false);
-        assert_eq!(far.len(), 1);
-        assert_eq!((far[0].instance, far[0].signature), (3, 3));
-    }
-    /// A foliage caster split into spatial ranges batches its whole mesh,
-    /// kept when any range reaches the cascade.
-    #[test]
-    fn foliage_shadow_batches_draw_every_spatial_range() {
-        use super::*;
-        let mut staging = vec![
-            GpuInstance {
-                rel_from_model: Mat4::IDENTITY.to_cols_array_2d(),
-                params: [crate::foliage::SHADOW, 0, 0, 0],
-            };
-            2
-        ];
-        let caster = |i: u32| {
-            let mut parts = [Part::default(); CASTER_PARTS];
-            for (n, x) in [0.0_f32, 4.0, 8.0].into_iter().enumerate() {
-                parts[n] = Part {
-                    sphere: Vec4::new(x, 0.0, 0.0, 1.0),
-                    axes: Some([Vec3::X, Vec3::Y, Vec3::Z]),
-                    first_index: 30 + 6 * u32::try_from(n).expect("small"),
-                    index_count: 6,
-                    solid: true,
-                };
-            }
-            Caster {
-                instance: i,
-                instance_count: 1,
-                base_vertex: 0,
-                parts,
-                signature: u64::from(i),
-            }
-        };
-        // Only the last range reaches.
-        let keep = |p: &Part| p.sphere.x > 6.0;
-        let mut list = vec![caster(0), caster(1)];
-        foliage_shadow_batches(&mut list, &mut staging, keep);
-        assert_eq!(list.len(), 1);
-        assert_eq!((list[0].instance, list[0].instance_count), (2, 2));
-        assert_eq!(list[0].ranges_by(|_| true), vec![30..48]);
-        assert_eq!(list[0].parts[0].sphere, Vec4::new(4.0, 0.0, 0.0, 5.0));
-        let mut none = vec![caster(0)];
-        foliage_shadow_batches(&mut none, &mut staging, |p| p.sphere.x > 10.0);
-        assert!(none.is_empty());
-    }
     #[test]
     fn foliage_batches_preserve_transforms_fades_and_original_shadow_records() {
         use super::*;

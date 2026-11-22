@@ -2358,3 +2358,27 @@ fixture ran for 180 ticks. CPU p95 excludes the timestamp wait.
 All runs met the provisional frame budgets. The profiler flagged the
 0.5 ms preparation stage target in every run, including both river
 baselines. Reports are in `target/wp-0146/profile/`.
+
+## Foliage sun caster coverage (WP-0147)
+
+Release profiles on 2026-11-22 used the RTX 4080 with NVIDIA 620.73.04
+and 2560×1440 offscreen presentation. The fixed
+`river-foliage-shadow` view ran for 180 ticks. The moving island tour
+used all 1,200 ticks in `island.input.ron`. CPU times exclude the wait
+for GPU timestamps. Times are in milliseconds.
+
+| View | Canvas | CPU p95 before → after | GPU p95 before → after | Shadow pass p95 before → after | GPU max after first second |
+|---|---|---:|---:|---:|---:|
+| River foliage | 384×216 | 1.010 → 1.016 | 0.207 → 0.178 | 0.002 → 0.002 | 0.196 |
+| River foliage | 768×432 | 1.043 → 1.034 | 0.356 → 0.361 | 0.001 → 0.001 | 0.331 |
+| Island tour | 384×216 | 2.821 → 3.164 | 0.354 → 0.430 | 0.072 → 0.202 | 0.604 |
+| Island tour | 768×432 | 2.899 → 3.246 | 0.584 → 0.630 | 0.073 → 0.203 | 0.818 |
+
+All four runs met the provisional 4 ms CPU and 8 ms GPU p95 budgets.
+The island tour draws foliage into more cascades as their snapped
+volumes move. The fixed fixture reuses the static shadow layers after
+its first frame. The renderer keeps the caster batches for each snapped
+volume and skips uploading their transforms while its static layer is
+cached. Raw profiles are under `target/wp-0147` in `before/profile`
+for the island baseline, `before-wide/profile` for the fixture baseline
+and `verified/profile` for the updated release build.

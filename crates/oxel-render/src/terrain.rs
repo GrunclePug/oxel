@@ -126,10 +126,15 @@ impl OceanDomain {
 /// }
 /// ```
 pub trait TerrainField: Send + Sync {
-    /// Plants rooted in a half-open 64 metre chunk column. Empty by default.
-    /// This must depend only on the column coordinate and the field.
+    /// Plants rooted in a half-open 64 metre chunk column within `bounds()`.
+    /// Empty by default. This must depend only on the column and the field.
     fn foliage(&self, _cx: i32, _cz: i32) -> Vec<crate::foliage::Plant> {
         Vec::new()
+    }
+    /// Maximum distance from a plant's root to its scaled shadow mesh, in
+    /// metres. Override the 32 m default for larger or displaced proxies.
+    fn foliage_shadow_radius(&self) -> f64 {
+        32.0
     }
     /// The world's extent over x and z: (min, max).
     fn bounds(&self) -> ([f64; 2], [f64; 2]);
@@ -928,8 +933,8 @@ pub(crate) const CAST_LEVELS: [u8; crate::sun::CASCADES] = [0, 1, 2, 3];
 impl TerrainState {
     /// Requests missing columns without doing placement work on this thread.
     /// Deterministic headless frames wait for all wanted columns.
-    pub fn update_foliage(&mut self, eye: DVec3) {
-        let wanted = self.foliage.wanted(eye);
+    pub fn update_foliage(&mut self, eye: DVec3, sun: &[(Basis, Cascade)]) {
+        let wanted = self.foliage.wanted(eye, &*self.terrain.field, sun);
         *self
             .workers
             .foliage_wanted
@@ -942,7 +947,7 @@ impl TerrainState {
             if wanted.contains(&key)
                 && let Some(plants) = result.expect("foliage worker panicked")
             {
-                self.foliage.columns.insert(key, plants);
+                self.foliage.insert(key, plants);
             }
         }
         for &key in &wanted {
@@ -968,7 +973,7 @@ impl TerrainState {
                 self.foliage_in_flight.remove(&key);
                 if wanted.contains(&key) {
                     if let Some(plants) = result.expect("foliage worker panicked") {
-                        self.foliage.columns.insert(key, plants);
+                        self.foliage.insert(key, plants);
                     } else {
                         self.foliage_in_flight.insert(key);
                         self.workers
@@ -2398,11 +2403,11 @@ mod tests {
             calls: AtomicUsize::new(0),
         });
         let (_gpu, mut state) = terrain_state(field.clone(), true);
-        state.update_foliage(DVec3::ZERO);
+        state.update_foliage(DVec3::ZERO, &[]);
         assert_eq!(field.calls.load(Ordering::Relaxed), 225);
-        state.update_foliage(DVec3::new(63.99, 0.0, 0.0));
+        state.update_foliage(DVec3::new(63.99, 0.0, 0.0), &[]);
         assert_eq!(field.calls.load(Ordering::Relaxed), 225);
-        state.update_foliage(DVec3::new(64.0, 0.0, 0.0));
+        state.update_foliage(DVec3::new(64.0, 0.0, 0.0), &[]);
         assert_eq!(field.calls.load(Ordering::Relaxed), 240);
         assert_eq!(state.foliage.columns.len(), 225);
         assert!(state.foliage_in_flight.is_empty());
