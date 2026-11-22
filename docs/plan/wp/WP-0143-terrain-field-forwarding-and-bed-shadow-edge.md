@@ -53,6 +53,9 @@ A game that wraps `WorldField` in its own terrain field can't silently lose wate
     - a cascade split or texel snap that lands on the bed;
     - the refracted bed sampling the shadow map at the refracted position against the opaque position;
     - a depth-bias jump between cascades for steep refracted rays.
+- **Land shadows moved too.** WP-0142 extended the sun cascades' depth range below sea level. On lavapipe, 0.147.0 changed several of a game's forest and town frames in 1 to 3% of pixels, with channel steps up to about 120, mostly in tree canopies and foliage towards the horizon. Nothing looks broken, but the precision was redistributed.
+  - Measure whether land shadow detail dropped on the near and mid cascades: texel density, acne and peter-panning. Use 0.146.0 for comparison, on the demo's forest, town and yard scenes.
+  - Make the deeper range cost nothing visible above water, for example by extending only where terrain under water is actually in view, or by reclaiming the precision some other way.
 - **Also from WP-0142's review:**
   - **R1-F1:** a test expects shadows to fade beyond the cascade overlap, which locks in a loss of shadow detail on the deep bed. Replace it with a test that shadow on the submerged bed is continuous, without fading out.
   - **R1-F3:** on a very flat beach the sea may now stop along a grid-cell line. Check it on a flat-beach fixture, and fix it if it shows.
@@ -77,8 +80,9 @@ A game that wraps `WorldField` in its own terrain field can't silently lose wate
 1. A wrapper of `WorldField` that forwards nothing either fails to compile, or forwards every water hook through a single delegate, so the defaults can't be silently used (test).
 2. The Edge A fixture shows no shadow edge on the submerged bed at 1x or 2x. A test that fails on 0.147.0 checks it, and the cause is named.
 3. Shadows on the submerged bed don't fade out beyond the cascade overlap (test).
-4. Changed goldens, dumps and spec text are named and explained.
-5. `make lint`, `make test` and `make build` pass.
+4. Land shadow texel density on the near and mid cascades is at least 0.146.0's, with no new acne or peter-panning, measured on the demo's forest, town and yard scenes.
+5. Changed goldens, dumps and spec text are named and explained.
+6. `make lint`, `make test` and `make build` pass.
 
 ## Verify
 ```
