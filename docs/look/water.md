@@ -286,7 +286,7 @@ apply to rendering only. Compare captures at the same camera, tick and resolutio
 | `sun-casters` | Colour sun-shadow blockers on opaque receivers and on the bed sampled by refraction. |
 | `sun-coverage` | Show lateral coverage of the fine sun map and which cascade supplies the shadow beyond it. |
 | `no-sun-casters-terrain` | Remove terrain surfaces and skirts from all sun cascades. |
-| `no-sun-casters-water` | Remove water from all sun cascades. Built-in water surfaces already cast no opaque shadows. |
+| `no-sun-casters-water` | Placeholder: built-in water never enters the sun cascades, so this matches `off` unless a game submits water as an opaque model. |
 | `no-sun-casters-models` | Remove static and skinned models from all sun cascades. |
 | `no-sun-casters-foliage` | Remove streamed foliage proxies from the sun cascades where they cast. |
 

@@ -38,6 +38,7 @@ The demo's outdoor water scenes (lake shore and ocean horizon) meet SPEC 8.6's r
 - **From WP-0144's review:**
   - **R1-F1:** where the fog clamp engages (elongated or grazing texels), fog follows each pixel's own distance again. Add a probe on `lake-phase-sweep`, and a note in `docs/look/water.md`.
   - **R1-F3:** the terrain-layer copy now runs on every underwater frame. Profile `lake-bed` or `lake-under` on the RTX 4080, and record the result in `docs/performance.md`.
+- **WP-0145 R1-F1:** add a unit test that the caster view labels terrain skirts and terrain correctly: `shadow_mesh(.., true)` and `shadow_mesh(.., false)` produce the same indices per mask.
 - **Small W2 follow-ups from WP-0130's review:**
   - **R2-F1:** test `WaterBody::visual_height`, which later floating objects and the waterline will rely on, against the drawn surface.
   - **R2-F3:** measure whether river or lake geometry pops when the camera crosses a mesh tile, and fix it if it does.
