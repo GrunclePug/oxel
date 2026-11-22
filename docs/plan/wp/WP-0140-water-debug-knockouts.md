@@ -41,6 +41,8 @@ A game can switch off each term of the water shading, or colour water by where i
   - the bed's depth sample switching source at a chunk edge;
   - the shore height pass's tiles (WP-0136).
 
+- **SPEC 5.17 amendment (decided with Sol, 2026-11-21).** The coordinator approved describing the joined inside bank at tight bends, with conditions: the regrade stays in the fan, heights never rise downstream, and other vertices keep their arc-length heights. GPT-6.2 Sol agreed, and asked for wording that doesn't overstate slopes inside the fan. The wording was applied in the 0.146.0 bump.
+
 ## Deliverables
 1. **A debug switch.** A `WaterDebug` setting on the renderer, plus a shared command-line flag on every runner (headless, play, replay), for example `--water-debug <mode>`. It is render-only, has no effect on the simulation, and is off by default.
    - **Knockout modes**, each disabling one term:
