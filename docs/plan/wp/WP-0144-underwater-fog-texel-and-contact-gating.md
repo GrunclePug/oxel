@@ -24,6 +24,9 @@ Close WP-0141's review findings before W6 builds on the underwater fog. Fog stay
 - **R1-F1.** The terrain-layer fill can make the bank's rim inside Snell's window more opaque. With any model in the view, partly covered pixels get coverage `c·(2-c)` instead of `c`.
   - **Fix:** run the fill only when `hit.occluded` is set, or add only the extra coverage.
   - **Test:** the same upward view with and without a model that doesn't cover the bank. It must fail on the current code.
+- **Seen in a game on 0.148.0 (RTX 4080, 1x and 2x).** Looking up at 40 degrees with a figure in view, a dark area now cuts Snell's window along a straight diagonal: from the frame's top-left corner to about a third of the way across. At 0.145.0 the window's edge was a clean arc. This is likely R1-F1.
+  - The R1-F1 fixture must include a figure in view.
+  - Add a test that the window's edge stays a smooth arc, with no straight cut, with and without the figure.
 - **R1-F3.** `backdrop` depends on the camera pointing up and on a model being drawn, so the reflection at the head contact can pop when pitch crosses 0 degrees or a model enters or leaves the view.
   - **Fix:** gate it on the eye being under or near water.
   - **Test:** frames at pitch ±1 degree, and with a model entering the view, show no pop.
@@ -40,7 +43,7 @@ Close WP-0141's review findings before W6 builds on the underwater fog. Fog stay
 
 ## Acceptance criteria
 1. Underwater fog is constant across each texel. The 6.21 m against 2.41 m extinction case stays fixed, with strong absorption included (test).
-2. A model that doesn't cover the bank leaves the rim inside Snell's window unchanged (test).
+2. A model that doesn't cover the bank leaves the rim inside Snell's window unchanged, and with a figure in view at 40 degrees the window's edge stays a smooth arc with no straight cut (tests that fail on 0.148.0).
 3. The head-contact reflection doesn't pop across pitch 0 degrees or when a model enters the view (test).
 4. `make lint`, `make test` and `make build` pass.
 
