@@ -2323,3 +2323,17 @@ All four views met the provisional p95 CPU and GPU budgets. The GPU
 frame totals include the opaque pass split and terrain copy in the
 upward head-contact views. Raw reports are in
 `target/wp-0141-round2/profile/<resolution>/<frame>/profile.txt`.
+
+## Underwater contact gating (WP-0144)
+
+On 2026-11-22, the 1 m head-contact view ran for 180 ticks on the
+RTX 4080 (NVIDIA 620.73.04) with 2560×1440 offscreen presentation.
+Times are in milliseconds. CPU p95 excludes the timestamp wait.
+
+| Canvas | CPU p95 | GPU p95 | Water p95 | Max GPU |
+|---|---:|---:|---:|---:|
+| 384×216 | 1.765 | 0.598 | 0.253 | 0.835 |
+| 768×432 | 2.275 | 0.994 | 0.463 | 2.767 |
+
+Both runs met the provisional 4 ms CPU and 8 ms GPU p95 budgets.
+Reports are in `target/wp-0144-profile/<resolution>/profile.txt`.

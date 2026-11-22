@@ -282,11 +282,11 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     let duv_dx = tri_uv(dp_dx, axis, sign0) * TERRAIN_RHO;
     let duv_dy = tri_uv(dp_dy, axis, sign0) * TERRAIN_RHO;
     let lod = terrain_lod(in.rel_pos, n0, axis, sign0);
+    let cell = f32(1u << lod);
 
     // The screen offset to the texel's centre, along the triangle's plane.
     var s = vec2<f32>(0.0);
     if frame.settings.x != 0u {
-        let cell = f32(1u << lod);
         let d = (floor(uv / cell) + 0.5) * cell - uv;
         let det = duv_dx.x * duv_dy.y - duv_dy.x * duv_dx.y;
         if abs(det) > 1e-12 {
@@ -425,7 +425,8 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     let wet = clamp(w2.w, 0.0, 1.0);
     let light = terrain_light(p, n, geo_n, plane, wet, albedo, roughness, ao);
     var out: FragmentOut;
-    out.lit = vec4<f32>(clamp(light.direct, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
+    let footprint = cell * sqrt(2.0) / TERRAIN_RHO;
+    out.lit = vec4<f32>(clamp(light.direct, vec3<f32>(0.0), vec3<f32>(65504.0)), footprint);
     out.dist = length(in.rel_pos);
     out.mask = FLAG_STATIC;
     out.ambient = vec4<f32>(clamp(light.indirect, vec3<f32>(0.0), vec3<f32>(65504.0)), wet);
@@ -1046,11 +1047,12 @@ fn fs_water(in: WaterOut, @builtin(front_facing) front: bool) -> FragmentOut {
             }
             let hit = trace_water_ray(in.rel_pos, refracted, 80.0, base_up, false, 0);
             var transmitted = mix(sky, hit.light, hit.coverage);
-            // A foreground model can cover the bank in the opaque
-            // canvas even though the bent ray travels past the model.
+            // A model can hide the bank from the eye while the bent ray
+            // passes it. Replace sky only where the bank adds coverage.
             if hit.coverage < 1.0 && water_frame.ocean_offset.y > 0.0 {
                 let bank = trace_water_ray(in.rel_pos, refracted, 80.0, base_up, false, 1);
-                transmitted += (bank.light - sky) * bank.coverage * (1.0 - hit.coverage);
+                let extra = max(bank.coverage - hit.coverage, 0.0);
+                transmitted += (bank.light - sky) * extra;
             }
             let horizon = smoothstep(0.0, 0.04, dot(refracted, base_up));
             light = mix(light, mix(sky, transmitted, horizon), transmission);

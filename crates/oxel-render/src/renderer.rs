@@ -2487,13 +2487,9 @@ impl Renderer {
                 eye_look = look;
             }
         }
-        // An upward view can transmit terrain behind a foreground model.
-        // Keep the terrain where it was drawn before opaque models cover it.
-        let backdrop = draw_water
-            && self.terrain.is_some()
-            && (water_depth > 0.0 || near_water)
-            && (proj.anchor * DVec3::NEG_Z).y > 0.0
-            && !(world_draws.is_empty() && skin_draws.is_empty());
+        // Preserve terrain behind foreground models whenever rays can start
+        // underwater. Contact validation should survive turns and culling.
+        let backdrop = draw_water && self.terrain.is_some() && (water_depth > 0.0 || near_water);
         let water_prepare = now() - water_prepare_start;
         let copy_opaque = |encoder: &mut wgpu::CommandEncoder, terrain_only| {
             self.water.copy(
@@ -5608,6 +5604,8 @@ mod tests {
     /// WP-0133 re-pins the world shader after bounding light inputs and
     /// half-float buffers used by underwater reflections.
     /// Re-pinned for the receiver-specific sun cascades and bed depth bias.
+    /// Re-pinned when the lit attachment gained the opaque texel footprint
+    /// for underwater fog (WP-0144).
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -5621,7 +5619,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            17281350468385108239
+            9108268999119866449
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

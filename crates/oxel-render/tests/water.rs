@@ -76,6 +76,102 @@ fn render(renderer: &mut Renderer, gpu: &Gpu, scene: &Snapshot) -> Image {
 }
 
 #[test]
+fn direct_underwater_fog_is_constant_within_a_texel() {
+    use oxel_asset::mesh::{FLAG_EMISSIVE, Surface};
+    use oxel_asset::texture::TextureData;
+    use oxel_core::water::{WaterLook, WaterScene};
+    use std::sync::Arc;
+
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let wall = MeshData::cuboid_surfaced(
+        [8.0, 6.0, 0.2],
+        Surface {
+            flags: FLAG_EMISSIVE,
+            ..Surface::textured(0, 0.5)
+        },
+    );
+    let assets = AssetSet::from_meshes(
+        vec![wall],
+        vec![TextureData {
+            width: 8,
+            height: 8,
+            pixels: vec![[220, 220, 220, 255]; 64],
+        }],
+    );
+    let mut scene = Snapshot {
+        camera: CameraState {
+            pos: DVec3::new(0.0, -0.15, 0.0),
+            ..Default::default()
+        },
+        instances: vec![Instance {
+            key: EntityKey(1),
+            model: ModelId(0),
+            pos: DVec3::new(0.0, -1.5, -4.1),
+            rot: DQuat::IDENTITY,
+            scale: 1.0,
+            flags: InstanceFlags::STATIC,
+            fade: 0,
+            skinned: None,
+        }],
+        ..Default::default()
+    };
+    let mut failures = Vec::new();
+    for (width, height) in [(384, 216), (768, 432)] {
+        let config = RenderConfig {
+            width,
+            height,
+            water_debug: WaterDebug::NoCaustics,
+            ..Default::default()
+        };
+        let mut renderer = Renderer::new(&gpu, config, &assets).unwrap();
+        for absorption in [0.14, 0.65] {
+            scene.water = Some(Arc::new(WaterScene {
+                water: pool(),
+                looks: vec![WaterLook {
+                    absorption: [absorption; 3],
+                    ..Default::default()
+                }],
+            }));
+            let projection = renderer.render(&gpu, &scene, &scene, 1.0).projection;
+            let image = renderer.capture_canvas(&gpu).unwrap();
+            let (dist, mask) = renderer.capture_debug(&gpu).unwrap();
+            let mut range = [u8::MAX, u8::MIN];
+            let mut distances = [f32::INFINITY, 0.0_f32];
+            let mut samples = 0;
+            for y in 0..image.height {
+                for x in 0..image.width {
+                    let i = (y * image.width + x) as usize;
+                    if mask[i] & 4 != 0 || dist[i] <= 0.0 {
+                        continue;
+                    }
+                    let ray =
+                        projection.canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                    let p = projection.eye + ray * f64::from(dist[i]) - scene.instances[0].pos;
+                    if !(0.05..1.95).contains(&p.x) || !(-1.95..-0.05).contains(&p.y) {
+                        continue;
+                    }
+                    let green = image.get_index(i)[1];
+                    range = [range[0].min(green), range[1].max(green)];
+                    distances = [distances[0].min(dist[i]), distances[1].max(dist[i])];
+                    samples += 1;
+                }
+            }
+            println!(
+                "{width}x{height}, absorption {absorption}: {samples} pixels in one texel, distances {distances:?}, green {range:?}"
+            );
+            assert!(samples > 1000 && distances[1] - distances[0] > 0.5);
+            if range[1] - range[0] > 1 {
+                failures.push((width, absorption, range));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "fog changed within a texel: {failures:?}"
+    );
+}
+
+#[test]
 fn water_absorption_and_foam_knockouts_match_the_authored_terms() {
     use oxel_core::water::{WaterLook, WaterScene};
     use std::sync::Arc;

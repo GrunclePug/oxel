@@ -248,6 +248,235 @@ fn head_contact_frames_match_goldens() {
 }
 
 #[test]
+fn lake_window_rim_is_independent_of_a_figure() {
+    use oxel_core::glam::DVec2;
+    use oxel_demo::water_frames::{FRAMES, frame_terrain, snapshot_at};
+
+    let name = "lake-swimmer-head";
+    let shot = FRAMES.iter().position(|&frame| frame == name).unwrap();
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    let mut failures = Vec::new();
+    for scale in [1, 2] {
+        let (width, height) = (384 * scale, 216 * scale);
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                ..config(false)
+            },
+            &assets,
+        )
+        .unwrap();
+        renderer
+            .set_terrain(&gpu, Some(frame_terrain(name)))
+            .unwrap();
+        let figure = snapshot_at(shot, 0).unwrap();
+        let mut empty = figure.clone();
+        empty.instances.clear();
+        let mut renders = Vec::new();
+        for snap in [&empty, &figure] {
+            let proj = renderer.render(&gpu, snap, snap, 1.0).projection;
+            let image = renderer.capture(&gpu).unwrap();
+            let (_, mask) = renderer.capture_debug(&gpu).unwrap();
+            renders.push((proj, image, mask));
+        }
+        let (proj, empty, _) = &renders[0];
+        let (_, figure, mask) = &renders[1];
+        let (left, top) = proj.screen_crop();
+        for image in [empty, figure] {
+            // The open-sky wing is blue throughout the window. Trace its
+            // blue threshold from above, and require the crossing to follow
+            // one ray elevation. A straight cut across the wing fails this
+            // check even if it leaves part of the original arc below it.
+            let mut elevations = Vec::new();
+            for x in 4 * scale..124 * scale {
+                let edge = (0..height / 2).find(|&y| image.get(x, y)[2] < 60).unwrap();
+                assert!(edge > 12 * scale, "dark cut at column {x}");
+                assert!(
+                    (edge + 3 * scale..height / 2).all(|y| image.get(x, y)[2] < 60),
+                    "blue sky reappeared below the first edge at column {x}"
+                );
+                let dir = proj.canvas_dir(DVec2::new(
+                    f64::from(x + left) + 0.5,
+                    f64::from(edge + top) + 0.5,
+                ));
+                elevations.push(dir.y);
+            }
+            let lo = elevations.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = elevations.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            println!("{width}x{height}: Snell rim ray y {lo:.4}..{hi:.4}");
+            assert!(hi - lo < 0.025, "Snell rim deviated from its arc");
+        }
+        let mut changed = 0;
+        let mut visible_figure = 0;
+        for y in 0..height {
+            for x in 0..width {
+                let i = ((y + top) * proj.canvas.0 + x + left) as usize;
+                let diff = (0..3)
+                    .map(|c| empty.get(x, y)[c].abs_diff(figure.get(x, y)[c]))
+                    .max()
+                    .unwrap();
+                if mask[i] & 4 == 0 {
+                    visible_figure += usize::from(diff >= 4);
+                } else if y < height / 2 && (x < width / 3 || x >= 2 * width / 3) {
+                    changed += usize::from(diff >= 3);
+                }
+            }
+        }
+        println!(
+            "{width}x{height}: {changed} changes outside the figure, {visible_figure} silhouette pixels"
+        );
+        assert!(visible_figure > 100 * scale as usize);
+        if changed != 0 {
+            failures.push((width, changed));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "uncovered Snell window changed: {failures:?}"
+    );
+}
+
+#[test]
+fn lake_contact_reflection_is_continuous_at_level_pitch() {
+    use oxel_core::InstanceFlags;
+    use oxel_core::glam::DVec2;
+    use oxel_demo::water_frames::{FRAMES, frame_terrain, snapshot_at};
+    use oxel_render::WaterDebug;
+
+    let shot = FRAMES
+        .iter()
+        .position(|&frame| frame == "lake-head-1m")
+        .unwrap();
+    let mut scene = snapshot_at(shot, 0).unwrap();
+    let heading = scene.camera.rotation() * DVec3::NEG_Z;
+    let forward = DVec3::new(heading.x, 0.0, heading.z).normalize();
+    scene.instances[0].pos += forward * 0.75;
+    scene.instances[0].flags = InstanceFlags::STATIC;
+    let contact = scene.instances[0].pos + DVec3::Y * 1.65;
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    for (width, height) in [(384, 216), (768, 432)] {
+        let settings = RenderConfig {
+            width,
+            height,
+            water_debug: WaterDebug::NoTransmission,
+            ..config(false)
+        };
+        let mut renderer = Renderer::new(&gpu, settings, &assets).unwrap();
+        renderer
+            .set_terrain(&gpu, Some(frame_terrain("lake-waterline")))
+            .unwrap();
+        let mut captures = Vec::new();
+        for pitch in [-1.0_f64, 1.0] {
+            scene.camera.pitch = pitch.to_radians();
+            // Keep the canvas rays aligned while exercising opposite
+            // anchor signs at the two camera pitches.
+            let mut state = renderer.state();
+            state.anchor = Some(
+                CameraState {
+                    pitch: pitch * 1e-8,
+                    ..scene.camera
+                }
+                .rotation(),
+            );
+            renderer.resume(&state);
+            let projection = renderer.render(&gpu, &scene, &scene, 1.0).projection;
+            assert_eq!((projection.anchor * DVec3::NEG_Z).y.signum(), pitch);
+            let image = renderer.capture_canvas(&gpu).unwrap();
+            let (_, mask) = renderer.capture_debug(&gpu).unwrap();
+            let mut offscreen = scene.clone();
+            offscreen.instances[0].pos += forward.cross(DVec3::Y) * 20.0;
+            renderer.render(&gpu, &offscreen, &offscreen, 1.0);
+            let empty = renderer.capture_canvas(&gpu).unwrap();
+            captures.push((projection, image, mask, empty));
+        }
+        let (proj, image, mask, empty) = &captures[0];
+        let (next_proj, next_image, next_mask, next_empty) = &captures[1];
+        let head = proj.world_to_canvas(contact).unwrap();
+        let radius = proj.focal * 0.3 / (contact - proj.eye).length();
+        let contrast = |a: [u8; 4], b: [u8; 4]| {
+            a[..3]
+                .iter()
+                .zip(b)
+                .map(|(&v, c)| f64::from(v) - f64::from(c))
+                .sum::<f64>()
+                / 3.0
+        };
+        let mut differences = Vec::new();
+        let mut changed = [0, 0];
+        let (canvas_width, canvas_height) = proj.canvas;
+        for y in 0..canvas_height {
+            for x in 0..canvas_width {
+                let pixel = DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                if (pixel - head).length() > radius {
+                    continue;
+                }
+                let i = (y * canvas_width + x) as usize;
+                let world = proj.eye + proj.canvas_dir(pixel);
+                let j = next_proj.world_to_canvas(world).unwrap().floor().as_uvec2();
+                if j.x >= canvas_width || j.y >= canvas_height {
+                    continue;
+                }
+                let j = (j.y * canvas_width + j.x) as usize;
+                if mask[i] & 12 != 12 || next_mask[j] & 12 != 12 {
+                    continue;
+                }
+                let before = contrast(image.get_index(i), empty.get_index(i));
+                let after = contrast(next_image.get_index(j), next_empty.get_index(j));
+                changed[0] += usize::from(before.abs() >= 4.0);
+                changed[1] += usize::from(after.abs() >= 4.0);
+                differences.push((before - after).abs());
+            }
+        }
+        differences.sort_by(f64::total_cmp);
+        assert!(differences.len() > 200);
+        let p99 = differences[differences.len() * 99 / 100];
+        println!(
+            "{width}x{height}: {} contact samples, {changed:?} figure changes, p99 {p99:.2}",
+            differences.len()
+        );
+        assert!(
+            p99 <= 2.0,
+            "{width}x{height} contact reflection popped across level"
+        );
+
+        // Move the culled figure just inside the canvas edge. Its visible
+        // silhouette must enter without changing the central bank reflection.
+        let mut entering = scene.clone();
+        entering.instances[0].pos += forward.cross(DVec3::Y) * 1.5;
+        let entry = renderer.render(&gpu, &entering, &entering, 1.0).projection;
+        let (left, top) = entry.screen_crop();
+        let entered = renderer.capture_canvas(&gpu).unwrap();
+        let (_, entered_mask) = renderer.capture_debug(&gpu).unwrap();
+        let mut silhouette = 0;
+        let mut central_reflection = 0;
+        for y in 0..canvas_height {
+            for x in 0..canvas_width {
+                let i = (y * canvas_width + x) as usize;
+                if (left + 3 * width / 4..left + width).contains(&x)
+                    && (top..top + height).contains(&y)
+                    && entered_mask[i] & 4 == 0
+                {
+                    silhouette += usize::from(
+                        (entered.get_index(i)[0]).abs_diff(next_empty.get_index(i)[0]) >= 4,
+                    );
+                }
+                if (canvas_width / 3..2 * canvas_width / 3).contains(&x)
+                    && entered_mask[i] & 12 == 12
+                {
+                    central_reflection += 1;
+                    assert_eq!(entered.get_index(i), next_empty.get_index(i));
+                }
+            }
+        }
+        assert!(silhouette > 50 && central_reflection > 1000);
+    }
+}
+
+#[test]
 fn lake_phase_sweep_uses_opaque_distance() {
     use oxel_core::glam::{DVec2, Vec3Swizzles};
     use oxel_core::water::WaterWaves;
@@ -353,7 +582,7 @@ fn lake_phase_sweep_uses_opaque_distance() {
                         continue;
                     }
                     samples[1] += 1;
-                    let expected = phase_green(original, dist[i], lighting, scatter);
+                    let expected = phase_green(original, dist[i], lighting, scatter, 0.14);
                     phase_wrong[1] += u32::from(!matches_aces_green(actual, expected, 4));
                 }
             }
@@ -372,22 +601,51 @@ fn lake_phase_sweep_uses_opaque_distance() {
     }
 }
 
-fn phase_green(opaque: u8, distance: f32, lighting: f64, scatter: f64) -> f64 {
+fn phase_green(opaque: u8, distance: f32, lighting: f64, scatter: f64, absorption: f64) -> f64 {
     // Invert ACES before applying Beer-Lambert transmission to the opaque colour.
     let lit = srgb_to_linear(opaque);
     let a = 2.51 - lit * 2.43;
     let b = 0.03 - lit * 0.59;
     let value = ((b * b + 4.0 * a * lit * 0.14).sqrt() - b) / (2.0 * a);
-    let transmit = oxel_core::libm::exp(-0.14 * f64::from(distance));
+    let transmit = oxel_core::libm::exp(-absorption * f64::from(distance));
     lighting * (value * transmit + scatter * (1.0 - transmit))
 }
 
 #[test]
 fn direct_water_uses_the_hit_on_a_grazing_triangle() {
     use oxel_core::glam::Vec3Swizzles;
-    use oxel_core::water::WaterWaves;
+    use oxel_core::water::{WaterBody, WaterLook, WaterScene, WaterWaves};
     use oxel_demo::water_frames::{FRAMES, frame_terrain, snapshot_at};
-    use oxel_render::{Tonemap, WaterDebug};
+    use oxel_render::terrain::OceanDomain;
+    use oxel_render::{TerrainField, TerrainSamples, Tonemap, WaterDebug};
+
+    struct LakeAbsorption(Arc<dyn TerrainField>, f32);
+    impl TerrainField for LakeAbsorption {
+        fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+            self.0.bounds()
+        }
+        fn sea_level(&self) -> Option<f64> {
+            self.0.sea_level()
+        }
+        fn ocean_domain(&self) -> Option<OceanDomain> {
+            self.0.ocean_domain()
+        }
+        fn sea_look(&self) -> WaterLook {
+            self.0.sea_look()
+        }
+        fn water_geometry(&self) -> Option<WaterScene> {
+            let mut scene = self.0.water_geometry()?;
+            for (body, look) in scene.water.bodies.iter().zip(&mut scene.looks) {
+                if matches!(body, WaterBody::Pool(_)) {
+                    look.absorption[1] = self.1;
+                }
+            }
+            Some(scene)
+        }
+        fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+            self.0.sample(origin, spacing, side)
+        }
+    }
 
     let name = "lake-phase-sweep";
     let shot = FRAMES.iter().position(|&frame| frame == name).unwrap();
@@ -407,34 +665,37 @@ fn direct_water_uses_the_hit_on_a_grazing_triangle() {
     settings.look.ssao = 0.0;
     settings.water_debug = WaterDebug::NoCaustics;
     let mut renderer = Renderer::new(&gpu, settings, &oxel_demo::assets::asset_set()).unwrap();
-    renderer
-        .set_terrain(&gpu, Some(frame_terrain(name)))
-        .unwrap();
+    let mut dry = frame.clone();
+    dry.water = Some(Arc::new(Default::default()));
+    for absorption in [0.14, 0.65] {
+        let mut terrain = frame_terrain(name);
+        terrain.field = Arc::new(LakeAbsorption(terrain.field, absorption as f32));
+        renderer.set_terrain(&gpu, Some(terrain)).unwrap();
+        let projection = renderer.render(&gpu, &frame, &frame, 1.0).projection;
+        let (left, top) = projection.screen_crop();
+        let index = ((top + 253) * projection.canvas.0 + left + 500) as usize;
+        let actual = renderer.capture_canvas(&gpu).unwrap().get_index(index)[1];
+        let (distance, mask) = renderer.capture_debug(&gpu).unwrap();
+        assert_eq!(mask[index] & 4, 0, "the triangle must be directly visible");
+        let distance = distance[index];
+        assert!(
+            (2.35..2.45).contains(&distance),
+            "opaque hit at {distance} m"
+        );
 
-    let projection = renderer.render(&gpu, &frame, &frame, 1.0).projection;
-    let (left, top) = projection.screen_crop();
-    let index = ((top + 253) * projection.canvas.0 + left + 500) as usize;
-    let actual = renderer.capture_canvas(&gpu).unwrap().get_index(index)[1];
-    let (distance, mask) = renderer.capture_debug(&gpu).unwrap();
-    assert_eq!(mask[index] & 4, 0, "the triangle must be directly visible");
-    let distance = distance[index];
-    assert!(
-        (2.35..2.45).contains(&distance),
-        "opaque hit at {distance} m"
-    );
-
-    frame.water = Some(Arc::new(Default::default()));
-    renderer.render(&gpu, &frame, &frame, 1.0);
-    let opaque = renderer.capture_canvas(&gpu).unwrap().get_index(index)[1];
-    let eye_depth = 0.08 + WaterWaves::LAKE.displacement(projection.eye.xz(), 50.0, 0.0, 0.0);
-    let lighting = oxel_core::libm::exp(-0.14 * eye_depth);
-    let expected = phase_green(opaque, distance, lighting, 0.032);
-    // 0.145.0 used a 6.21 m lighting offset for the same opaque hit.
-    let snapped = phase_green(opaque, 6.21, lighting, 0.032);
-    assert!(
-        matches_aces_green(actual, expected, 2) && !matches_aces_green(actual, snapped, 2),
-        "green channel {actual}, dry {opaque}, expected linear {expected}, snapped {snapped}"
-    );
+        renderer.render(&gpu, &dry, &dry, 1.0);
+        let opaque = renderer.capture_canvas(&gpu).unwrap().get_index(index)[1];
+        let eye_depth = 0.08 + WaterWaves::LAKE.displacement(projection.eye.xz(), 50.0, 0.0, 0.0);
+        let lighting = oxel_core::libm::exp(-absorption * eye_depth);
+        let expected = phase_green(opaque, distance, lighting, 0.032, absorption);
+        // 0.145.0 used a 6.21 m lighting offset for the same opaque hit.
+        let snapped = phase_green(opaque, 6.21, lighting, 0.032, absorption);
+        println!("absorption {absorption}: hit {distance:.3} m, green {actual}, dry {opaque}");
+        assert!(
+            matches_aces_green(actual, expected, 2) && !matches_aces_green(actual, snapped, 2),
+            "absorption {absorption}: green {actual}, dry {opaque}, expected linear {expected}, snapped {snapped}"
+        );
+    }
 }
 
 fn matches_aces_green(actual: u8, exposure_scaled_light: f64, tolerance: u8) -> bool {

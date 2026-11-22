@@ -446,7 +446,7 @@ fn apply_air(hdr: vec3<f32>, dir: vec3<f32>, dist: f32, center_dist: f32, viewmo
     return fogged;
 }
 
-fn apply_water(incoming: vec3<f32>, dist: f32, center: vec3<f32>, mask: u32) -> vec3<f32> {
+fn apply_water(incoming: vec3<f32>, dist: f32, center: vec3<f32>, footprint: f32, mask: u32) -> vec3<f32> {
     var hdr = incoming;
     // Visibility closes from 30 to 15 m with depth. The underside already
     // accounts for attenuation on the reflected leg.
@@ -459,11 +459,13 @@ fn apply_water(incoming: vec3<f32>, dist: f32, center: vec3<f32>, mask: u32) -> 
         return water_color;
     }
     let light = exp(-extinction * depth);
-    // The opaque hit sets the optical path. Its snapped lighting point
-    // can lie off the ray, especially on a nearly edge-on triangle.
-    // Keep the underside anchored to its water texel.
+    // Light and fog share the texel centre. A poorly conditioned UV
+    // projection can extrapolate metres past the hit. Limit that offset
+    // to one texel. The underside keeps its own water lattice.
     let surface = (mask & MASK_WATER_SURFACE) != 0u;
-    let transmission = water_transmittance(extinction, depth, select(dist, length(center), surface));
+    let snapped = length(center);
+    let path = select(clamp(snapped, dist - footprint, dist + footprint), snapped, surface);
+    let transmission = water_transmittance(extinction, depth, path);
     if debug != NO_CAUSTICS && (mask & (MASK_VIEWMODEL | MASK_WATER_SURFACE)) == 0u {
         hdr *= underwater_caustic(center, depth, comp.sun.xyz, comp.fog3.zw, comp.extinction.w);
     }
@@ -476,7 +478,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     let pix = vec2<i32>(floor(frag.xy));
     let dir = ray(frag.xy);
     let dist = textureLoad(dist_tex, pix, 0).r;
-    let lit = textureLoad(lit_tex, pix, 0).rgb;
+    let lit = textureLoad(lit_tex, pix, 0);
     let ambient = textureLoad(ambient_tex, pix, 0).rgb;
     let nd = textureLoad(normal_tex, pix, 0);
     let mask = textureLoad(mask_tex, pix, 0).r;
@@ -494,7 +496,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     if dist > 0.0 && comp.fog2.w > 0.0 && !viewmodel && !surface {
         ao = ssao(center, n);
     }
-    var hdr = lit + ambient * ao;
+    var hdr = lit.rgb + ambient * ao;
     let open = comp.sky.x > 0.0;
     if open && dist <= 0.0 {
         hdr = open_sky(dir);
@@ -507,7 +509,7 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
     }
     var fogged: vec3<f32>;
     if submerged {
-        fogged = apply_water(hdr, dist, center, mask);
+        fogged = apply_water(hdr, dist, center, lit.a, mask);
     } else {
         fogged = apply_air(hdr, dir, dist, length(center), viewmodel);
     }
@@ -522,12 +524,13 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> Out {
             let beyond = textureLoad(opaque_dist, pix, 0).r;
             let nd_beyond = textureLoad(opaque_normal, pix, 0);
             let point = texel_center(dir, beyond, nd_beyond);
-            var transmitted = textureLoad(opaque_lit, pix, 0).rgb + textureLoad(opaque_ambient, pix, 0).rgb;
+            let opaque = textureLoad(opaque_lit, pix, 0);
+            var transmitted = opaque.rgb + textureLoad(opaque_ambient, pix, 0).rgb;
             if open && beyond <= 0.0 { transmitted = open_sky(dir); }
             if submerged {
                 transmitted = apply_air(transmitted, dir, beyond, length(point), false);
             } else {
-                transmitted = apply_water(transmitted, beyond, point, 0u);
+                transmitted = apply_water(transmitted, beyond, point, opaque.a, 0u);
             }
             fogged = mix(transmitted, fogged, weight);
         }

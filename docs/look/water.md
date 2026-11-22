@@ -143,12 +143,13 @@ from the interface. Isolated steep taps also lose coverage, which reduces
 streaks around a figure crossing the interface. A nearby reflected texel
 widens the validation band based on its projected size in the canvas.
 When a foreground object hides the in-canvas reflection, two lateral rays
-fill available background coverage. For upward views from under or near the
-waterline, the opaque pass preserves a second layer after drawing the terrain.
-The primary refraction trace uses all opaque geometry. If it has missing
-coverage, the same ray can recover the bank from the terrain layer. That layer
-also identifies foreground reflection taps for the footprint check at the
-interface. At grazing incidence the undersurface
+fill available background coverage. With the eye under or near water, the
+opaque pass preserves a second layer after drawing the terrain. The same
+terrain depth is available as the camera pitches or models enter view.
+The primary refraction trace uses all opaque geometry. The same ray can
+recover a bank from the terrain layer wherever it supplies extra coverage.
+That layer also identifies foreground reflection taps for the footprint
+check at the interface. At grazing incidence the undersurface
 filters short ripple slopes into the broad normal. Where a bank's sampling
 footprint straddles the interface, a depth plane can support the reflection
 if the ray meets its submerged portion within that footprint. Only support
@@ -158,7 +159,10 @@ extinction shade the reflected and directly seen bank. Missing transmission
 uses sky radiance in the refracted direction. Missing reflection and
 underwater pixels without scene geometry use the same scattering colour.
 Absorption acts along the reflected leg in the water pass and along the eye
-leg in the composite. The direct eye leg uses the opaque ray hit distance.
+leg in the composite. The direct eye leg uses the shaded texel centre,
+bounded to within one texel footprint of the opaque hit. For an elongated
+UV texel, its narrow axis limits the footprint so a collapsed UV island
+cannot pull the optical path far beyond the hit.
 Fog on the underside uses the snapped water texel centre. The nearby-body
 gate supplies an optical look to rays that enter a pool within the near
 plane. The eye depth comes from the eye's own column.
@@ -205,7 +209,10 @@ green channel and the separately rendered opaque hit distance. The 40°
 head-contact fixtures put the interface at 1, 3 and 6 m and compare
 water pixels around the head with the same view without the swimmer. The
 probe includes the silhouette's contact band and checks the adjacent bank
-for pixels that incorrectly show sky.
+for pixels that incorrectly show sky. At 40°, the window's open-sky wing
+follows a narrow range of ray elevations both with and without the swimmer.
+A level-pitch probe compares reflection coverage at −1° and +1° and with
+a figure entering at the edge of the canvas.
 The above-water wave sequences sample ticks 0, 30 and 60.
 The two shallows views also sample tick 45 as the crest reaches the legs.
 The 384×216 and 768×432 lavapipe goldens are in

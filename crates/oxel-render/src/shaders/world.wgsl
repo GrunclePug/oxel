@@ -538,7 +538,8 @@ fn pom_light(ld: vec3<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f32>, uv: vec2<f
 }
 
 struct FragmentOut {
-    // rgb: direct light and emission.
+    // rgb: direct light and emission. For opaque geometry, alpha is the
+    // world footprint of the shaded texel for the underwater composite.
     @location(0) lit: vec4<f32>,
     @location(1) dist: f32,
     @location(2) mask: u32,
@@ -614,6 +615,7 @@ fn shade_world(in: VertexOut) -> FragmentOut {
     var metallic = f32(in.surface >> METALLIC_SHIFT) / 255.0;
     var map_ao = 1.0;
     var p = in.rel_pos;
+    var footprint = 0.0;
     // Parallax: the material's depth (faded; 0 for none), and the centre
     // and depth fraction of the texel the march found, for the self-shadow
     // march toward each light.
@@ -702,6 +704,14 @@ fn shade_world(in: VertexOut) -> FragmentOut {
             // Light the texel's centre, so lighting is constant across each texel.
             let d = center - in.uv;
             p = in.rel_pos + in.tangent * d.x + in.bitangent * d.y;
+            // A grazing UV island can have a long, almost collapsed texel.
+            // Its narrow axis still sets the scale of a local fog correction.
+            let u2 = dot(in.tangent, in.tangent);
+            let v2 = dot(in.bitangent, in.bitangent);
+            let area = cross(in.tangent, in.bitangent);
+            let width2 = dot(area, area) / max(max(u2, v2), 1e-12);
+            let diagonal2 = u2 + v2 + 2.0 * abs(dot(in.tangent, in.bitangent));
+            footprint = cell * sqrt(min(diagonal2, 16.0 * width2));
         }
     }
 
@@ -803,7 +813,7 @@ fn shade_world(in: VertexOut) -> FragmentOut {
     }
 
     var out: FragmentOut;
-    out.lit = vec4<f32>(clamp(direct, vec3<f32>(0.0), vec3<f32>(65504.0)), 1.0);
+    out.lit = vec4<f32>(clamp(direct, vec3<f32>(0.0), vec3<f32>(65504.0)), min(footprint, 65504.0));
     out.dist = length(in.rel_pos);
     out.mask = (in.flags & FLAG_STATIC) | in.mask;
     // Alpha is the submerged terrain weight for the water cascade overlay.
