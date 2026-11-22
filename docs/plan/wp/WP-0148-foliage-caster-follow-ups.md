@@ -38,7 +38,10 @@ Close WP-0147's review findings, so foliage sun shadows are continuous, correctl
 - **R1-F2.** A plant wider than `foliage_shadow_radius()` can still lose its shadow at a column line, with no warning. Either size the radius from the widest plant, or warn and test.
 - **R1-F3.** The new SPEC 7.5 text and the `caster_columns` comment describe the cascade coverage wrongly. Make both match the code.
 - **R1-F4.** Any column change anywhere rebuilds all four cascades. The island tour's CPU p95 went from 2.82 to 3.16 ms. That is still within SPEC 2's 4.0 ms, but denser worlds would exceed it while the eye moves. Rebuild only the cascades whose coverage the changed columns touch, and measure it on the RTX 4080.
-- **R1-F5.** Trees stop being drawn beyond 48 m in the fixture, but their full-strength shadows now reach the 80 m and 300 m cascades. Shadows from plants that aren't drawn must fade with the same distance fade as the plants, smoothly and not per chunk. Check a far island frame.
+- **R1-F5 (must-fix, a visible regression in a game on 0.152.0).** Trees stop being drawn beyond 48 m, but their full-strength shadows now reach the 80 m and 300 m cascades.
+  - **In the game:** 12 golden sets moved, and land frames changed in 8 to 13% of pixels. The middle distance and horizon strip (a far road, the ground between far tree lines, a meadow beyond about 40 to 50 m) now read as one flat, dark, shadowed band, where 0.151.0 had sunlit ground with scattered shadows. It shows in first- and third-person walkthroughs along a road and in forest views.
+  - **Required:** shadows from plants that aren't drawn fade with the same distance fade as the plants, smoothly and not per chunk. Distant ground keeps soft, partial tree shadowing consistent with the drawn tree density there, and is never darker than the visible canopy explains.
+  - **Test:** in a demo forest-edge scene and a road scene, the mean ground luminance over a 50 to 150 m band matches 0.151.0 within a small stated tolerance, wherever no trees are drawn there. It must fail on 0.152.0.
 - **Policy.** Lavapipe is for correctness: goldens, dumps and replays. Look and cost are judged on the RTX 4080 (SPEC 2, provisional budget). The demo is authored independently.
 
 ## Deliverables
@@ -53,7 +56,7 @@ Close WP-0147's review findings, so foliage sun shadows are continuous, correctl
 
 ## Acceptance criteria
 1. Foliage shadows have equal strength across column joins, including for wide plants, and when the casting column is outside draw residency. Tests that fail on 0.152.0 check this, and the residency overlay exists.
-2. No full-strength shadow from plants beyond their draw distance. Their shadows fade with the plants (test).
+2. No full-strength shadow from plants beyond their draw distance. Their shadows fade with the plants, and the 50 to 150 m ground-luminance band matches 0.151.0 within tolerance in forest-edge and road scenes. A test that fails on 0.152.0 checks this.
 3. The island tour's CPU p95 is back near 2.8 ms, and a column change rebuilds only the cascades it touches (measured).
 4. SPEC 7.5 and the code comments match the behaviour.
 5. `make lint`, `make test` and `make build` pass.
