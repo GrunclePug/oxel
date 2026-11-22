@@ -227,6 +227,7 @@ fn continuous_water_frames_match_goldens() {
                     | "lake-swimmer-head"
                     | "river-bed-shadow"
                     | "river-sun-casters"
+                    | "river-snell-bank"
                     | "lake-phase-sweep"
             )
             && !name.starts_with("lake-head-")
@@ -724,6 +725,69 @@ fn river_bank_frames_match_goldens() {
 #[test]
 fn river_bed_shadow_frames_match_goldens() {
     water_frames_match_goldens(|name| name == "river-bed-shadow");
+}
+
+#[test]
+fn snell_bank_frames_match_goldens() {
+    water_frames_match_goldens(|name| name == "river-snell-bank");
+}
+
+#[test]
+fn snell_window_transmits_the_rising_bank_material() {
+    use oxel_demo::water_frames::{FRAMES, frame_terrain, snapshot_at};
+    use oxel_render::WaterDebug;
+
+    let name = "river-snell-bank";
+    let shot = FRAMES.iter().position(|&frame| frame == name).unwrap();
+    let snap = snapshot_at(shot, 10).unwrap();
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    let terrain = frame_terrain(name);
+    let mut recolored = terrain.clone();
+    recolored.materials[0] = terrain.materials[6];
+    for scale in [1, 2] {
+        let (width, height) = (384 * scale, 216 * scale);
+        let mut renderer = Renderer::new(
+            &gpu,
+            RenderConfig {
+                width,
+                height,
+                water_debug: WaterDebug::NoReflectionTrace,
+                ..config(false)
+            },
+            &assets,
+        )
+        .unwrap();
+        renderer.set_terrain(&gpu, Some(terrain.clone())).unwrap();
+        let proj = renderer.render(&gpu, &snap, &snap, 1.0).projection;
+        let normal = renderer.capture(&gpu).unwrap();
+        let geometry = renderer.capture_debug(&gpu).unwrap();
+        renderer.set_terrain(&gpu, Some(recolored.clone())).unwrap();
+        renderer.render(&gpu, &snap, &snap, 1.0);
+        let contrast = renderer.capture(&gpu).unwrap();
+        assert_eq!(renderer.capture_debug(&gpu).unwrap(), geometry);
+
+        // Only the upper bank's grass material changes. Count the visible
+        // response on water pixels under the tree line with reflection off.
+        let (_, mask) = geometry;
+        let (left, top) = proj.screen_crop();
+        let mut transmitted = 0;
+        for y in 55 * scale..110 * scale {
+            for x in 45 * scale..165 * scale {
+                let index = ((y + top) * proj.canvas.0 + x + left) as usize;
+                if mask[index] & 12 == 12
+                    && (0..3).any(|c| normal.get(x, y)[c].abs_diff(contrast.get(x, y)[c]) >= 4)
+                {
+                    transmitted += 1;
+                }
+            }
+        }
+        println!("{width}x{height}: {transmitted} transmitted bank pixels");
+        assert!(
+            transmitted >= 450 * scale * scale,
+            "{width}x{height}: missing refracted bank below the tree line"
+        );
+    }
 }
 
 #[test]
@@ -1691,7 +1755,11 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
             if !include(name) {
                 continue;
             }
-            let mut snap = snapshot(shot).unwrap();
+            let mut snap = if name == "river-snell-bank" {
+                snapshot_at(shot, 10).unwrap()
+            } else {
+                snapshot(shot).unwrap()
+            };
             let custom_terrain = matches!(
                 name,
                 "bend-downstream-calm"
@@ -1703,6 +1771,7 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
                     | "lake-crossing"
                     | "lake-chop-waterline"
                     | "river-bed-shadow"
+                    | "river-snell-bank"
             );
             if custom_terrain {
                 r.set_terrain(&gpu, Some(frame_terrain(name))).unwrap();

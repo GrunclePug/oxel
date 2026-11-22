@@ -149,7 +149,12 @@ terrain depth is available as the camera pitches or models enter view.
 The primary refraction trace uses all opaque geometry. The same ray can
 recover a bank from the terrain layer wherever it supplies extra coverage.
 That layer also identifies foreground reflection taps for the footprint
-check at the interface. At grazing incidence the undersurface
+check at the interface.
+Near the critical angle, a second shallower ray samples the transmitting
+part of the unresolved slope band. This recovers low terrain that the mean
+refraction ray passes above. The two samples blend by their Fresnel
+transmittance, with the shallow sample fading out toward the window centre.
+At grazing incidence the undersurface
 filters short ripple slopes into the broad normal. Where a bank's sampling
 footprint straddles the interface, a depth plane can support the reflection
 if the ray meets its submerged portion within that footprint. Only support
@@ -213,6 +218,13 @@ for pixels that incorrectly show sky. At 40°, the window's open-sky wing
 follows a narrow range of ray elevations both with and without the swimmer.
 A level-pitch probe compares reflection coverage at −1° and +1° and with
 a figure entering at the edge of the canvas.
+The `river-snell-bank` fixture puts the eye 1.35 m below the base river
+surface and 19 cm above the bed. It looks up by 0.7 radians at a vertical
+field of view of 60°. A low, tree-lined bank rises at the left about 10–13 m
+from the eye, and a figure stands 1.6 m ahead at the waterline. The inland
+capture target compares ordinary shading at tick 10 with the diagnostic
+modes at both canvas sizes on lavapipe and the RTX 4080. The material probe
+compares grass with snow on the upper bank, with reflection disabled.
 The above-water wave sequences sample ticks 0, 30 and 60.
 The two shallows views also sample tick 45 as the crest reaches the legs.
 The 384×216 and 768×432 lavapipe goldens are in
@@ -254,6 +266,9 @@ cargo test -p oxel-demo --test terrain river_bank_frames_match_goldens
 cargo test -p oxel-demo --test terrain lake_reflection_meets_the_submerged_bank -- --nocapture
 make -C games/demo water-captures
 make -C games/demo water-profile
+cargo test -p oxel-demo --test terrain snell_bank_frames_match_goldens
+cargo test -p oxel-demo --test terrain snell_window_transmits_the_rising_bank_material
+make -C games/demo water-inland-captures WATER_INLAND_FRAMES=river-snell-bank WATER_INLAND_OUT=../../target/water/snell-bank
 ```
 
 The depth test measures RGB at 0.5, 2 and 8 m; the rotation test holds simulation

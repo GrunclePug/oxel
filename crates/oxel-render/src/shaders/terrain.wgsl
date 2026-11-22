@@ -905,6 +905,24 @@ fn dielectric_fresnel(cos_i: f32, cos_t: f32, eta: f32) -> f32 {
     return 0.5 * (s * s + p * p);
 }
 
+fn underwater_transmission(origin: vec3<f32>, refracted: vec3<f32>, base_up: vec3<f32>) -> vec3<f32> {
+    var sky = shade.sky.rgb;
+    if shade.params.w > 0.0 {
+        sky = sky_radiance(refracted);
+    }
+    let hit = trace_water_ray(origin, refracted, 80.0, base_up, false, 0);
+    var transmitted = mix(sky, hit.light, hit.coverage);
+    // A model can hide the bank from the eye while the bent ray
+    // passes it. Replace sky only where the bank adds coverage.
+    if hit.coverage < 1.0 && water_frame.ocean_offset.y > 0.0 {
+        let bank = trace_water_ray(origin, refracted, 80.0, base_up, false, 1);
+        let extra = max(bank.coverage - hit.coverage, 0.0);
+        transmitted += (bank.light - sky) * extra;
+    }
+    let horizon = smoothstep(0.0, 0.04, dot(refracted, base_up));
+    return mix(sky, transmitted, horizon);
+}
+
 // Vary luminance by body index and world cell within each source hue.
 fn domain_shade(in: WaterOut, under: bool) -> FragmentOut {
     let colors = array(
@@ -1046,25 +1064,27 @@ fn fs_water(in: WaterOut, @builtin(front_facing) front: bool) -> FragmentOut {
             let cos_i = max(nv, 0.5 * (critical + nv + spread));
             let sin_t = eta * sqrt(max(1.0 - cos_i * cos_i, 0.0));
             let cos_t = sqrt(max(1.0 - sin_t * sin_t, 0.0));
-            let transmission = window * (1.0 - dielectric_fresnel(cos_i, cos_t, eta));
+            let central_weight = 1.0 - dielectric_fresnel(cos_i, cos_t, eta);
+            let transmission = window * central_weight;
             let tangent_ray = ray - nv * n;
-            let refracted = tangent_ray * (sin_t / max(length(tangent_ray), 1e-5))
-                + cos_t * n;
-            var sky = shade.sky.rgb;
-            if shade.params.w > 0.0 {
-                sky = sky_radiance(refracted);
+            let tangent_length = max(length(tangent_ray), 1e-5);
+            let refracted = tangent_ray * (sin_t / tangent_length) + cos_t * n;
+            var transmitted = underwater_transmission(in.rel_pos, refracted, base_up);
+            let rim = 1.0 - smoothstep(critical + spread, critical + 2.0 * spread, nv);
+            if rim > 0.0 {
+                // Refraction stretches the transmitting slope band near the
+                // critical angle. Its mean ray can clear a low bank that the
+                // shallow part of the band sees. Sample that part separately.
+                let shallow_i = mix(max(critical, nv - spread), cos_i, 0.25);
+                let shallow_sin = eta * sqrt(max(1.0 - shallow_i * shallow_i, 0.0));
+                let shallow_cos = sqrt(max(1.0 - shallow_sin * shallow_sin, 0.0));
+                let shallow = tangent_ray * (shallow_sin / tangent_length) + n * shallow_cos;
+                let shallow_light = underwater_transmission(in.rel_pos, shallow, base_up);
+                let shallow_weight = 1.0 - dielectric_fresnel(shallow_i, shallow_cos, eta);
+                transmitted = mix(transmitted, shallow_light,
+                    rim * shallow_weight / max(shallow_weight + central_weight, 1e-5));
             }
-            let hit = trace_water_ray(in.rel_pos, refracted, 80.0, base_up, false, 0);
-            var transmitted = mix(sky, hit.light, hit.coverage);
-            // A model can hide the bank from the eye while the bent ray
-            // passes it. Replace sky only where the bank adds coverage.
-            if hit.coverage < 1.0 && water_frame.ocean_offset.y > 0.0 {
-                let bank = trace_water_ray(in.rel_pos, refracted, 80.0, base_up, false, 1);
-                let extra = max(bank.coverage - hit.coverage, 0.0);
-                transmitted += (bank.light - sky) * extra;
-            }
-            let horizon = smoothstep(0.0, 0.04, dot(refracted, base_up));
-            light = mix(light, mix(sky, transmitted, horizon), transmission);
+            light = mix(light, transmitted, transmission);
         }
         if debug == WATER_SHADOW_CASCADES {
             let tint = sun_cascade_tint(p, SUN_WATER);
