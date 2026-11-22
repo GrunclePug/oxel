@@ -4,7 +4,7 @@ title: Explain and fix the RTX 4080 profile's first-second gap, so budgets use s
 milestone: M5
 lane: water
 status: todo
-depends_on: [WP-0141]
+depends_on: [WP-0142]
 builder: code-hard
 reviewer: review
 owns: [crates/oxel-app/**, crates/oxel-render/**, games/demo/Makefile, games/demo/tools/**, docs/performance.md, SPEC.md]
