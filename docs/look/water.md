@@ -287,6 +287,6 @@ make -C games/demo water-inland-profile TARGET_MAX=60
 ```
 
 Captures appear in
-`target/water/below-sea/<adapter>/<resolution>/<frame>/<mode>/`.
+`target/water/below-sea/<adapter>/<resolution>/<frame>/<mode>/`. Set `WATER_INLAND_ADAPTERS=software` on machines without the RTX adapter.
 The profiles use the RTX 4080 and appear in
 `target/water/below-sea/profile/<resolution>/<frame>/`.
