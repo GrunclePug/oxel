@@ -31,6 +31,8 @@ use oxel_core::snapshot::Sky;
 
 /// Colour format of the canvas: tone-mapped display colour, sRGB encoded.
 pub const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+// The lit target holds direct light in rgb; its alpha holds the opaque texel's
+// world footprint, which the underwater composite reads to clamp fog distance.
 const LIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DIST_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
