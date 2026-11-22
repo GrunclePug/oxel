@@ -30,6 +30,9 @@ Close WP-0141's review findings before W6 builds on the underwater fog. Fog stay
 - **R1-F3.** `backdrop` depends on the camera pointing up and on a model being drawn, so the reflection at the head contact can pop when pitch crosses 0 degrees or a model enters or leaves the view.
   - **Fix:** gate it on the eye being under or near water.
   - **Test:** frames at pitch ±1 degree, and with a model entering the view, show no pop.
+- **From WP-0143's second review:**
+  - **R2-F1.** Models under the waterline (rocks, logs, a wading figure's legs) still get the dry shadow filter. They keep the old hard edge while the bed around them is smooth. Give them the bed filter if that's simple; otherwise state in SPEC that models always use the dry filter.
+  - **R2-F2.** Where dry ground meets a bed below sea level, the blend between the two filters passes through a one-quad strip of the ordinary water filter at the waterline. Render that strip at 1x and 2x, and smooth it if it shows.
 - **Policy.** Lavapipe is for correctness: goldens, dumps and replays. Look and cost are judged on the RTX 4080 (SPEC 2, provisional budget). The demo is authored independently.
 
 ## Deliverables
