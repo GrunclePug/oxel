@@ -397,9 +397,25 @@ impl<G: Game> App<'_, G> {
         if self.pause.is_some() {
             return;
         }
-        self.ui.set_interactive(false);
+        self.ui.set_interactive(self.router.cursor());
         let route = self.router.set_ui_focus(false);
         self.route(event_loop, route);
+    }
+
+    /// Ctrl toggles cursor mode in live play once the game runs, outside the
+    /// menus, unless the game binds Ctrl itself.
+    fn cursor_key(&self, code: crate::KeyCode) -> bool {
+        use crate::KeyCode;
+        self.options.live
+            && matches!(code, KeyCode::ControlLeft | KeyCode::ControlRight)
+            && self.boot.session().is_some()
+            && self.pause.is_none()
+            && self.menu.is_none()
+            && !self
+                .client
+                .bindings
+                .iter()
+                .any(|(inp, _)| *inp == crate::Input::Key(code))
     }
 
     /// F5 quick-saves, F9 quick-loads and F6 opens or closes the save menu,
@@ -479,7 +495,7 @@ impl<G: Game> App<'_, G> {
 
     fn close_pause(&mut self, event_loop: &ActiveEventLoop) {
         self.pause = None;
-        self.ui.set_interactive(false);
+        self.ui.set_interactive(self.router.cursor());
         let route = self.router.set_ui_focus(false);
         self.route(event_loop, route);
         if let Some(view) = &mut self.view {
@@ -605,7 +621,7 @@ impl<G: Game> App<'_, G> {
                         return;
                     }
                     let grab_route = self.router.set_ui_focus(false);
-                    self.ui.set_interactive(false);
+                    self.ui.set_interactive(self.router.cursor());
                     self.route(event_loop, grab_route);
                 }
             }
@@ -624,6 +640,20 @@ impl<G: Game> App<'_, G> {
                 }
             }
             Route::Menu => self.open_pause(event_loop),
+            Route::Free => {
+                if let Some(view) = &self.view {
+                    view.grab(false);
+                }
+                self.router.grabbed(false);
+            }
+            Route::Look(down) => {
+                if let Some(view) = &self.view {
+                    self.router.grabbed(down && view.grab(down));
+                    if !down {
+                        view.grab(false);
+                    }
+                }
+            }
             Route::Quit => event_loop.exit(),
             Route::Ignore => {}
         }
@@ -724,7 +754,7 @@ impl<G: Game> App<'_, G> {
 
         if !self.ui.is_interactive() && self.router.is_ui_focused() {
             self.router.set_ui_focus(false);
-            if self.options.live {
+            if self.options.live && !self.router.cursor() {
                 self.router.grabbed(view.grab(true));
             }
         }
@@ -927,6 +957,17 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
                         && self.save_key(event_loop, code) =>
                 {
                     Route::Ignore
+                }
+                PhysicalKey::Code(code)
+                    if event.state == ElementState::Pressed
+                        && !is_synthetic
+                        && !event.repeat
+                        && self.cursor_key(code) =>
+                {
+                    let on = !self.router.cursor();
+                    let route = self.router.set_cursor(on);
+                    self.ui.set_interactive(on || self.router.is_ui_focused());
+                    route
                 }
                 PhysicalKey::Code(code) => {
                     if !self.router.is_ui_focused()

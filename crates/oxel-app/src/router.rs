@@ -26,6 +26,11 @@ pub(crate) enum Route {
     Release,
     /// Open the pause menu (it takes UI focus, releasing the pointer).
     Menu,
+    /// Free the pointer for the UI without letting go of held keys (cursor mode).
+    Free,
+    /// Cursor mode's camera drag: capture the pointer while the button is
+    /// down so motion turns the camera, then free it again.
+    Look(bool),
     /// Close the window.
     Quit,
     /// Drop it.
@@ -45,6 +50,7 @@ pub(crate) struct Router {
     ui_focused: bool,
     escape_down: bool,
     menu: bool,
+    cursor: bool,
 }
 
 impl Router {
@@ -57,6 +63,29 @@ impl Router {
             ui_focused: false,
             escape_down: false,
             menu: false,
+            cursor: false,
+        }
+    }
+
+    /// Whether cursor mode is on: the pointer is free for the game's screens
+    /// while the keys still play.
+    pub(crate) fn cursor(&self) -> bool {
+        self.cursor
+    }
+
+    /// Turns cursor mode on or off. Returns the route that frees or captures the pointer.
+    pub(crate) fn set_cursor(&mut self, on: bool) -> Route {
+        if self.cursor == on || !self.live {
+            return Route::Ignore;
+        }
+        self.cursor = on;
+        if self.ui_focused {
+            Route::Ignore
+        } else if on {
+            Route::Free
+        } else {
+            self.wanted = true;
+            Route::Grab
         }
     }
 
@@ -83,7 +112,7 @@ impl Router {
             } else {
                 Route::Ignore
             }
-        } else if self.live {
+        } else if self.live && !self.cursor {
             self.wanted = true;
             Route::Grab
         } else {
@@ -93,7 +122,7 @@ impl Router {
 
     /// Whether the pointer should be captured now but isn't.
     pub(crate) fn wants_grab(&self) -> bool {
-        !self.ui_focused && self.wanted && !self.grabbed
+        !self.ui_focused && !self.cursor && self.wanted && !self.grabbed
     }
 
     /// Whether pointer motion reaches the game.
@@ -150,8 +179,9 @@ impl Router {
                 Route::Quit
             };
         }
-        // Releases always pass, so nothing sticks down.
-        if !down || (self.grabbed && !synthetic) {
+        // Releases always pass, so nothing sticks down. In cursor mode the
+        // keys play although the pointer is free.
+        if !down || ((self.grabbed || self.cursor) && !synthetic) {
             Route::Game(Input::Key(code), down)
         } else {
             Route::Ignore
@@ -162,6 +192,14 @@ impl Router {
     pub(crate) fn button(&mut self, button: MouseButton, down: bool) -> Route {
         if self.ui_focused {
             return Route::Ui(UiEvent::Button(button, down));
+        }
+        if self.cursor {
+            // The right button drags the camera; the others are the screens'.
+            return if button == MouseButton::Right {
+                Route::Look(down)
+            } else {
+                Route::Ui(UiEvent::Button(button, down))
+            };
         }
         if !down || self.grabbed {
             Route::Game(Input::Mouse(button), down)
@@ -364,6 +402,32 @@ mod tests {
             Route::Menu,
             "with the pointer free, Escape opens the menu rather than quitting"
         );
+    }
+
+    #[test]
+    fn cursor_mode_frees_the_pointer_but_keys_still_play() {
+        let mut r = Router::new(true);
+        apply(&mut r, Route::Grab);
+        assert_eq!(r.set_cursor(true), Route::Free);
+        r.grabbed(false);
+        assert!(r.cursor() && !r.wants_grab());
+        // Movement keys still reach the game; clicks go to the screens.
+        assert_eq!(
+            r.key(W, true, false, false, false),
+            Route::Game(Input::Key(W), true)
+        );
+        assert_eq!(
+            r.button(MouseButton::Left, true),
+            Route::Ui(UiEvent::Button(MouseButton::Left, true))
+        );
+        // The right button drags the camera.
+        assert_eq!(r.button(MouseButton::Right, true), Route::Look(true));
+        assert_eq!(r.button(MouseButton::Right, false), Route::Look(false));
+        // A menu opening and closing leaves the pointer free.
+        assert_eq!(r.set_ui_focus(true), Route::Ignore);
+        assert_eq!(r.set_ui_focus(false), Route::Ignore);
+        // Off again: the pointer is captured.
+        assert_eq!(r.set_cursor(false), Route::Grab);
     }
 
     #[test]
