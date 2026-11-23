@@ -95,7 +95,7 @@ oxel-demo play --record session.input.ron
 | `F5` | Quick-save to `$XDG_DATA_HOME/oxel-demo/saves/quicksave.ron` |
 | `F9` | Quick-load that save into the running game |
 | `F6` | Open or close the save menu: load, delete or save (autosaves every 5 minutes of play) |
-| `Escape` | Close dialogue; otherwise release the pointer, then press again to quit |
+| `Escape` | Close dialogue; otherwise open the pause menu (resume, go to a place, pixel scale, saves, quit) |
 | Click | Capture the pointer again |
 
 Watch the recording, or replay it headless to the same state:
@@ -222,7 +222,7 @@ Global scene flags work before or after the subcommand:
 | Variable | Flag | Default | Description |
 |----------|------|---------|-------------|
 | | `--seed` | `0` | `play`: simulation seed |
-| | `--res` | `384x216` | Internal resolution; the window shows it at the largest whole scale |
+| | `--res` | the pause menu's pixel scale, else the game's | Internal resolution; the window shows it at the largest whole scale. The pause menu's 1x, 1.5x or 2x choice is kept in `$XDG_CONFIG_HOME/<game>/settings.ron` |
 | | `--record` | | `play`: write the session's input here on exit |
 | | `--dump` | | Write the final state dump here on exit |
 | | `--ticks` | | `play`: quit after this many ticks |
