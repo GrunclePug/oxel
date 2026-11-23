@@ -79,6 +79,7 @@ pub(crate) fn run<'a, G: Game>(
         pause: None,
         halves: halves_of(client.canvas, options.res),
         terrain: None,
+        screen_cursor: false,
     };
     // A game without terrain has its session already; one with terrain
     // sets up its saves when the session starts.
@@ -150,6 +151,8 @@ struct App<'a, G: Game> {
     halves: u32,
     /// The terrain the renderer draws, kept to hand a rebuilt renderer.
     terrain: Option<oxel_render::Terrain>,
+    /// Cursor mode is on because a game screen asked for it, not the player.
+    screen_cursor: bool,
 }
 
 /// Frames a save or load message stays on screen.
@@ -693,6 +696,31 @@ impl<G: Game> App<'_, G> {
         self.fps_counter.update(elapsed);
         // Escape opens the pause menu once the game runs, in live play.
         self.router.set_menu(self.options.live);
+        // A game screen that wants the mouse gets cursor mode while it's open.
+        let wants = self.options.live && {
+            let runner = session.runner();
+            runner.game.wants_cursor(&runner.sim)
+        };
+        let route = if wants && !self.router.cursor() {
+            self.screen_cursor = true;
+            self.ui.set_interactive(true);
+            self.router.set_cursor(true)
+        } else if !wants && self.screen_cursor {
+            self.screen_cursor = false;
+            let route = self.router.set_cursor(false);
+            self.ui.set_interactive(self.router.is_ui_focused());
+            route
+        } else {
+            Route::Ignore
+        };
+        match route {
+            Route::Free => {
+                view.grab(false);
+                self.router.grabbed(false);
+            }
+            Route::Grab => self.router.grabbed(view.grab(true)),
+            _ => {}
+        }
         let before = session.ticks();
         // The pause menu stops the clock: nothing ticks and the time isn't owed later.
         let alpha = if self.pause.is_some() {
@@ -972,6 +1000,7 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
                         && self.cursor_key(code) =>
                 {
                     let on = !self.router.cursor();
+                    self.screen_cursor = false;
                     let route = self.router.set_cursor(on);
                     self.ui.set_interactive(on || self.router.is_ui_focused());
                     route

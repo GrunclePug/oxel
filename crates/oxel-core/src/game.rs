@@ -72,6 +72,14 @@ pub trait Game: Sized {
         false
     }
 
+    /// Whether a game screen wants the pointer free for the mouse (an
+    /// inventory, say). The window turns cursor mode on while it does and
+    /// back off after, unless the player turned it on themselves.
+    fn wants_cursor(&self, sim: &Sim) -> bool {
+        let _ = sim;
+        false
+    }
+
     /// Places the pause menu offers to jump to, by name. None by default.
     fn places(&self) -> Vec<String> {
         Vec::new()
