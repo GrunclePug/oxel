@@ -16,6 +16,9 @@ pub enum Input {
     Wheel(bool),
 }
 
+/// The most screen commands queued at once; more are dropped.
+const MAX_COMMANDS: usize = 64;
+
 /// The most wheel notches queued in one direction.
 const MAX_NOTCHES: u32 = 16;
 
@@ -43,6 +46,8 @@ pub struct InputState<A: Action> {
     notches: [u32; 2],
     // The wheel bindings held last tick, so the next notch waits a tick.
     previous_bindings: u64,
+    // Screen commands not yet given a tick, oldest first.
+    commands: std::collections::VecDeque<oxel_core::Command>,
 }
 
 impl<A: Action> InputState<A> {
@@ -61,6 +66,14 @@ impl<A: Action> InputState<A> {
             look: [0.0; 2],
             notches: [0; 2],
             previous_bindings: 0,
+            commands: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// Queues a screen command: each tick takes the oldest one.
+    pub fn command(&mut self, command: oxel_core::Command) {
+        if self.commands.len() < MAX_COMMANDS {
+            self.commands.push_back(command);
         }
     }
 
@@ -139,7 +152,7 @@ impl<A: Action> InputState<A> {
         let pressed = held & !self.previous;
         self.previous = held;
         let look = [whole(&mut self.look[0]), whole(&mut self.look[1])];
-        InputFrame::new(held, pressed, look)
+        InputFrame::new(held, pressed, look).with_command(self.commands.pop_front())
     }
 }
 
@@ -181,6 +194,17 @@ mod tests {
     const W: Input = Input::Key(KeyCode::KeyW);
     const UP: Input = Input::Key(KeyCode::ArrowUp);
     const CLICK: Input = Input::Mouse(MouseButton::Left);
+
+    #[test]
+    fn screen_commands_take_a_tick_each_in_order() {
+        let mut s = InputState::new(BINDINGS);
+        let c = |kind| oxel_core::Command { kind, a: 0, b: 0 };
+        s.command(c(1));
+        s.command(c(2));
+        assert_eq!(s.frame().command, Some(c(1)));
+        assert_eq!(s.frame().command, Some(c(2)));
+        assert_eq!(s.frame().command, None);
+    }
 
     #[test]
     fn every_wheel_notch_is_its_own_press() {

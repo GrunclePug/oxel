@@ -112,6 +112,13 @@ impl<G: Game> Session<G> {
         }
     }
 
+    /// Queues a game screen's command in a live session (see [`oxel_core::Command`]).
+    pub fn command(&mut self, command: oxel_core::Command) {
+        if let Source::Live { input, .. } = &mut self.source {
+            input.command(command);
+        }
+    }
+
     /// Passes raw pointer motion to a live session.
     pub fn motion(&mut self, dx: f64, dy: f64) {
         if let Source::Live { input, .. } = &mut self.source {

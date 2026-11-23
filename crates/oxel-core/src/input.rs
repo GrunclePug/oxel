@@ -35,7 +35,23 @@ pub struct InputFrame<A> {
     pub pressed: u64,
     /// Look delta in mouse counts: (right, down).
     pub look: [i32; 2],
+    /// What the player did in a game screen this tick, if anything.
+    pub command: Option<Command>,
     actions: PhantomData<fn() -> A>,
+}
+
+/// Something the player did with the mouse in a game screen, such as moving
+/// a stack from one slot to another. The game gives `kind`, `a` and `b` their
+/// meaning. It goes through the input like a key, so it records and replays
+/// exactly; a tick carries at most one, and the runner queues the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    /// Which command, in the game's numbering.
+    pub kind: u32,
+    /// Its first argument.
+    pub a: u32,
+    /// Its second argument.
+    pub b: u32,
 }
 
 impl<A> Default for InputFrame<A> {
@@ -44,6 +60,7 @@ impl<A> Default for InputFrame<A> {
             held: 0,
             pressed: 0,
             look: [0, 0],
+            command: None,
             actions: PhantomData,
         }
     }
@@ -56,8 +73,16 @@ impl<A: Action> InputFrame<A> {
             held,
             pressed,
             look,
+            command: None,
             actions: PhantomData,
         }
+    }
+
+    /// This frame carrying `command`.
+    #[must_use]
+    pub fn with_command(mut self, command: Option<Command>) -> Self {
+        self.command = command;
+        self
     }
 
     /// Whether `action` is held this tick.
@@ -121,6 +146,9 @@ pub struct Segment<A> {
     /// Look delta per tick, in mouse counts.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub look: (i32, i32),
+    /// A game-screen command on the segment's first tick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Command>,
 }
 
 fn is_zero(look: &(i32, i32)) -> bool {
@@ -186,6 +214,9 @@ impl<A: Action> InputScript<A> {
                 frame.look[1] = frame.look[1].saturating_add(seg.look.1);
             }
             frames[from].held |= mask(&seg.press);
+            if seg.command.is_some() {
+                frames[from].command = seg.command;
+            }
         }
         let mut previous = 0;
         for frame in &mut frames {
@@ -202,20 +233,24 @@ impl<A: Action> InputScript<A> {
         let mut segments: Vec<Segment<A>> = Vec::new();
         let mut start = 0;
         for i in 1..=frames.len() {
+            // A tick with a command is a segment of its own.
             let run_ends = i == frames.len()
                 || frames[i].held != frames[start].held
-                || frames[i].look != frames[start].look;
+                || frames[i].look != frames[start].look
+                || frames[i].command.is_some()
+                || frames[start].command.is_some();
             if !run_ends {
                 continue;
             }
             let f = frames[start];
-            if f.held != 0 || f.look != [0, 0] {
+            if f.held != 0 || f.look != [0, 0] || f.command.is_some() {
                 segments.push(Segment {
                     from: to_u64(start),
                     to: to_u64(i - 1),
                     hold: A::ALL.iter().copied().filter(|&a| f.held(a)).collect(),
                     press: Vec::new(),
                     look: (f.look[0], f.look[1]),
+                    command: f.command,
                 });
             }
             start = i;
@@ -324,6 +359,33 @@ mod tests {
         assert_eq!(look, [[0, 0], [4, -1], [1, 0], [1, 0], [1, 0], [0, 0]]);
         assert!(frames[1].pressed(Act::Use));
         assert!(!frames[2].held(Act::Use));
+    }
+
+    #[test]
+    fn screen_commands_record_and_replay_exactly() {
+        let take = Command {
+            kind: 1,
+            a: 3,
+            b: 7,
+        };
+        let drop = Command {
+            kind: 2,
+            a: 7,
+            b: 0,
+        };
+        let held = 1 << Act::Forward.index();
+        let mut frames = vec![InputFrame::<Act>::new(held, 0, [0, 0]); 8];
+        frames[0].pressed = held;
+        frames[3].command = Some(take);
+        frames[4].command = Some(drop);
+        let script = InputScript::record(9, &frames);
+        let text = script.to_ron();
+        assert!(
+            text.contains("command: Some((kind: 1, a: 3, b: 7))"),
+            "{text}"
+        );
+        let back = InputScript::<Act>::parse(&text).expect("parses");
+        assert_eq!(back.compile().expect("compiles"), frames);
     }
 
     #[test]

@@ -37,7 +37,7 @@ pub use oxel_render::{
 };
 pub use profile::Profile;
 pub use session::Session;
-pub use ui::{DebugStats, UiContext, UiEvent, UiState};
+pub use ui::{DebugStats, GridLayout, SlotEvent, SlotRef, SlotView, UiContext, UiEvent, UiState};
 
 /// Signature for client-provided immediate-mode UI rendering callbacks.
 pub type UiFn = fn(&UiState<'_>, &mut UiContext, &mut UiDrawList);

@@ -751,6 +751,9 @@ impl<G: Game> App<'_, G> {
             }
         }
         self.ui.end_frame();
+        for command in self.ui.take_commands() {
+            session.command(command);
+        }
 
         if !self.ui.is_interactive() && self.router.is_ui_focused() {
             self.router.set_ui_focus(false);
@@ -921,6 +924,10 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
             WindowEvent::Focused(focused) => self.router.focus(focused),
             WindowEvent::CursorMoved { position, .. } => {
                 self.ui.on_cursor(position.x as f32, position.y as f32);
+                Route::Ignore
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.ui.set_shift(modifiers.state().shift_key());
                 Route::Ignore
             }
             WindowEvent::CursorLeft { .. } => {

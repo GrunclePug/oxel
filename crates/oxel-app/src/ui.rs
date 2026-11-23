@@ -111,12 +111,86 @@ pub struct UiContext {
     down_pressed: bool,
     /// Escape was pressed this frame.
     escape_pressed: bool,
+    /// Commands the game's screens sent this frame, for the session to queue.
+    outbox: Vec<oxel_core::Command>,
+    /// The secondary (right) button went down this frame.
+    right_clicked: bool,
+    /// The stack being dragged: its grid and slot, and what it shows.
+    drag: Option<(SlotRef, String)>,
+    /// Where the primary button went down, to tell a click from a drag.
+    press_pos: Option<[f32; 2]>,
+    /// A slot grid took this frame's release.
+    drop_taken: bool,
     /// Vertical scroll delta accumulated this frame.
     scroll_delta: f32,
     /// Each list's first visible item, by widget ID.
     scroll: Vec<(u64, usize)>,
     /// Values the game keeps between frames, by widget ID ([`UiContext::memory`]).
     memory: Vec<(u64, usize)>,
+}
+
+/// A slot of one of the screens' grids.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SlotRef {
+    /// The grid's ID.
+    pub grid: u64,
+    /// The slot's index in the grid.
+    pub slot: usize,
+}
+
+/// Where a [`UiContext::slot_grid`] goes: its top-left corner, how many
+/// slots wide it is, and each slot's side, in display pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridLayout {
+    /// The top-left corner.
+    pub origin: [f32; 2],
+    /// Slots per row.
+    pub cols: usize,
+    /// Each slot's side.
+    pub cell: f32,
+}
+
+/// What a [`UiContext::slot_grid`] slot shows.
+#[derive(Clone, Copy, Debug)]
+pub struct SlotView<'a> {
+    /// A short label for the item; empty for an empty slot.
+    pub label: &'a str,
+    /// The stack's size; shown when over one.
+    pub count: u32,
+    /// The item's colour behind its label.
+    pub tint: [f32; 4],
+    /// Drawn with a highlighted edge, such as a slot the dragged item fits.
+    pub highlight: bool,
+}
+
+impl SlotView<'_> {
+    /// An empty slot.
+    pub const EMPTY: SlotView<'static> = SlotView {
+        label: "",
+        count: 0,
+        tint: [0.0; 4],
+        highlight: false,
+    };
+}
+
+/// What the player did with a slot grid this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotEvent {
+    /// The pointer is over this slot (for a tooltip).
+    Hover(usize),
+    /// Pressed and released on this slot.
+    Click(usize),
+    /// Shift-clicked: split the stack.
+    Split(usize),
+    /// Right-clicked: use or equip it.
+    Use(usize),
+    /// A stack dragged from one slot and dropped on another.
+    Move {
+        /// Where it came from.
+        from: SlotRef,
+        /// Where it was dropped.
+        to: SlotRef,
+    },
 }
 
 /// The entry for `id` in a small ID-keyed table, added as 0 if missing.
@@ -209,11 +283,13 @@ impl UiContext {
                 if down {
                     self.mouse_down = true;
                     self.mouse_clicked = true;
+                    self.press_pos = self.cursor_pos;
                 } else {
                     self.mouse_down = false;
                     self.mouse_released = true;
                 }
             }
+            UiEvent::Button(MouseButton::Right, true) => self.right_clicked = true,
             UiEvent::Button(_, _) => {}
             UiEvent::Key(code, down) => match code {
                 KeyCode::ShiftLeft | KeyCode::ShiftRight => {
@@ -306,6 +382,12 @@ impl UiContext {
     /// Ends a frame after the widgets ran: clears the one-shot input (clicks,
     /// releases, key presses, scrolling) they have seen.
     pub fn end_frame(&mut self) {
+        if self.mouse_released {
+            self.drag = None;
+            self.press_pos = None;
+        }
+        self.drop_taken = false;
+        self.right_clicked = false;
         self.mouse_clicked = false;
         self.mouse_released = false;
         self.tab_pressed = false;
@@ -315,6 +397,306 @@ impl UiContext {
         self.down_pressed = false;
         self.escape_pressed = false;
         self.scroll_delta = 0.0;
+    }
+
+    /// Sets whether Shift is held. The window passes the keyboard's modifiers
+    /// on even while the keys play the game (cursor mode).
+    pub fn set_shift(&mut self, held: bool) {
+        self.shift_held = held;
+    }
+
+    /// Draws a grid of item slots laid out by `layout`, and reports what the
+    /// player did with them.
+    ///
+    /// A press and release on one slot is a click (with Shift held, a split);
+    /// the right button uses a slot. Pressing a filled slot and moving away
+    /// drags its stack, and releasing over a slot of any grid drawn this
+    /// frame moves it there. Draw the dragged stack last with
+    /// [`UiContext::draw_drag`], and pick up a drop on no grid with
+    /// [`UiContext::take_drop_outside`].
+    pub fn slot_grid(
+        &mut self,
+        list: &mut UiDrawList,
+        font: &FontData,
+        grid: u64,
+        layout: GridLayout,
+        slots: &[SlotView<'_>],
+    ) -> Vec<SlotEvent> {
+        let GridLayout { origin, cols, cell } = layout;
+        let s = self.scale as f32;
+        let gap = 2.0 * s;
+        let mut events = Vec::new();
+        let cols = cols.max(1);
+        for (i, view) in slots.iter().enumerate() {
+            let (col, row) = (i % cols, i / cols);
+            let rect = [
+                origin[0] + col as f32 * (cell + gap),
+                origin[1] + row as f32 * (cell + gap),
+                cell,
+                cell,
+            ];
+            let here = SlotRef { grid, slot: i };
+            let hovered = self.interactive && self.is_hovered(rect);
+            let dragged_from_here = self.drag.as_ref().is_some_and(|(r, _)| *r == here);
+            let fill = if hovered {
+                [0.20, 0.16, 0.12, 0.95]
+            } else {
+                [0.11, 0.09, 0.07, 0.92]
+            };
+            list.push_rect(rect, fill);
+            let edge = if view.highlight {
+                [0.96, 0.78, 0.22, 1.0]
+            } else if hovered {
+                [0.62, 0.50, 0.32, 1.0]
+            } else {
+                [0.34, 0.27, 0.19, 1.0]
+            };
+            list.push_rect_outline(rect, s, edge);
+            if !view.label.is_empty() && !dragged_from_here {
+                let inset = 3.0 * s;
+                list.push_rect(
+                    [
+                        rect[0] + inset,
+                        rect[1] + inset,
+                        cell - 2.0 * inset,
+                        cell - 2.0 * inset,
+                    ],
+                    view.tint,
+                );
+                let [tw, th] = font.measure(view.label, s);
+                list.push_text(
+                    font,
+                    view.label,
+                    [rect[0] + (cell - tw) * 0.5, rect[1] + (cell - th) * 0.5],
+                    s,
+                    [0.98, 0.94, 0.84, 1.0],
+                    None,
+                );
+                if view.count > 1 {
+                    let n = view.count.to_string();
+                    let [nw, nh] = font.measure(&n, s);
+                    list.push_text(
+                        font,
+                        &n,
+                        [rect[0] + cell - nw - 2.0 * s, rect[1] + cell - nh - s],
+                        s,
+                        [1.0, 1.0, 1.0, 1.0],
+                        None,
+                    );
+                }
+            }
+            if !hovered {
+                continue;
+            }
+            events.push(SlotEvent::Hover(i));
+            if self.right_clicked && !view.label.is_empty() {
+                events.push(SlotEvent::Use(i));
+            }
+            if self.mouse_clicked && !view.label.is_empty() {
+                if self.shift_held {
+                    events.push(SlotEvent::Split(i));
+                } else {
+                    self.drag = Some((here, view.label.to_owned()));
+                }
+            }
+            if self.mouse_released {
+                self.drop_taken = true;
+                if let Some((from, _)) = self.drag.take() {
+                    if from == here {
+                        events.push(SlotEvent::Click(i));
+                    } else {
+                        events.push(SlotEvent::Move { from, to: here });
+                    }
+                }
+            }
+        }
+        events
+    }
+
+    /// Draws the stack being dragged at the pointer. Call it after the screens.
+    pub fn draw_drag(&self, list: &mut UiDrawList, font: &FontData) {
+        let (Some((_, label)), Some([x, y]), Some(start)) =
+            (&self.drag, self.cursor_pos, self.press_pos)
+        else {
+            return;
+        };
+        // Only once it has moved: a click shouldn't flash a ghost.
+        if (x - start[0]).abs() + (y - start[1]).abs() < 3.0 {
+            return;
+        }
+        let s = self.scale as f32;
+        let [tw, th] = font.measure(label, s);
+        let rect = [
+            x - tw * 0.5 - 3.0 * s,
+            y - th * 0.5 - 2.0 * s,
+            tw + 6.0 * s,
+            th + 4.0 * s,
+        ];
+        list.push_rect(rect, [0.20, 0.16, 0.12, 0.85]);
+        list.push_text(
+            font,
+            label,
+            [rect[0] + 3.0 * s, rect[1] + 2.0 * s],
+            s,
+            [1.0, 0.96, 0.86, 1.0],
+            None,
+        );
+    }
+
+    /// The stack dragged and let go of over no grid this frame, if any: the
+    /// screen decides what that means (dropping it, say). Call it after the grids.
+    pub fn take_drop_outside(&mut self) -> Option<SlotRef> {
+        if self.mouse_released && !self.drop_taken {
+            self.drag.take().map(|(r, _)| r)
+        } else {
+            None
+        }
+    }
+
+    /// Draws a row of tabs across `rect` and returns whether the selection changed.
+    pub fn tabs(
+        &mut self,
+        list: &mut UiDrawList,
+        font: &FontData,
+        id: u64,
+        rect: [f32; 4],
+        labels: &[&str],
+        selected: &mut usize,
+    ) -> bool {
+        let s = self.scale as f32;
+        let n = labels.len().max(1) as f32;
+        let w = rect[2] / n;
+        let mut changed = false;
+        for (i, label) in labels.iter().enumerate() {
+            let r = [rect[0] + i as f32 * w, rect[1], w, rect[3]];
+            let on = i == *selected;
+            let hovered = self.interactive && self.is_hovered(r);
+            let fill = if on {
+                [0.24, 0.18, 0.12, 0.98]
+            } else if hovered {
+                [0.17, 0.13, 0.10, 0.95]
+            } else {
+                [0.10, 0.08, 0.06, 0.92]
+            };
+            list.push_rect(r, fill);
+            if on {
+                list.push_rect(
+                    [r[0], r[1] + r[3] - 2.0 * s, r[2], 2.0 * s],
+                    [0.86, 0.66, 0.30, 1.0],
+                );
+            }
+            let [tw, th] = font.measure(label, s);
+            let color = if on {
+                [1.0, 0.92, 0.74, 1.0]
+            } else {
+                [0.72, 0.66, 0.56, 1.0]
+            };
+            list.push_text(
+                font,
+                label,
+                [r[0] + (w - tw) * 0.5, r[1] + (r[3] - th) * 0.5],
+                s,
+                color,
+                None,
+            );
+            if hovered && self.mouse_clicked && !on {
+                *selected = i;
+                changed = true;
+            }
+        }
+        let _ = id;
+        changed
+    }
+
+    /// Draws a bar `fraction` full (0 to 1) across `rect` in `color`, with
+    /// optional text on it.
+    pub fn bar(
+        &self,
+        list: &mut UiDrawList,
+        font: &FontData,
+        rect: [f32; 4],
+        fraction: f32,
+        color: [f32; 4],
+        text: Option<&str>,
+    ) {
+        let s = self.scale as f32;
+        list.push_rect(rect, [0.06, 0.05, 0.04, 0.92]);
+        let f = fraction.clamp(0.0, 1.0);
+        list.push_rect(
+            [
+                rect[0] + s,
+                rect[1] + s,
+                (rect[2] - 2.0 * s) * f,
+                rect[3] - 2.0 * s,
+            ],
+            color,
+        );
+        list.push_rect_outline(rect, s, [0.34, 0.27, 0.19, 1.0]);
+        if let Some(text) = text {
+            let [tw, th] = font.measure(text, s);
+            list.push_text(
+                font,
+                text,
+                [
+                    rect[0] + (rect[2] - tw) * 0.5,
+                    rect[1] + (rect[3] - th) * 0.5,
+                ],
+                s,
+                [1.0, 0.97, 0.90, 1.0],
+                None,
+            );
+        }
+    }
+
+    /// Draws a tooltip of `lines` by the pointer, kept on screen. Call it
+    /// after the screens so it sits on top. The first line is the title.
+    pub fn tooltip(&self, list: &mut UiDrawList, font: &FontData, lines: &[&str]) {
+        let Some([x, y]) = self.cursor_pos else {
+            return;
+        };
+        if lines.is_empty() {
+            return;
+        }
+        let s = self.scale as f32;
+        let pad = 5.0 * s;
+        let lh = font.line_height * s + 2.0 * s;
+        let w = lines
+            .iter()
+            .map(|l| font.measure(l, s)[0])
+            .fold(0.0, f32::max)
+            + 2.0 * pad;
+        let h = lines.len() as f32 * lh + 2.0 * pad;
+        let (sw, sh) = (self.screen_size.0 as f32, self.screen_size.1 as f32);
+        let tx = (x + 14.0 * s).min(sw - w).max(0.0);
+        let ty = (y + 14.0 * s).min(sh - h).max(0.0);
+        list.push_rect([tx, ty, w, h], [0.06, 0.05, 0.04, 0.96]);
+        list.push_rect_outline([tx, ty, w, h], s, [0.62, 0.50, 0.32, 1.0]);
+        for (i, line) in lines.iter().enumerate() {
+            let color = if i == 0 {
+                [1.0, 0.86, 0.52, 1.0]
+            } else {
+                [0.88, 0.84, 0.76, 1.0]
+            };
+            list.push_text(
+                font,
+                line,
+                [tx + pad, ty + pad + i as f32 * lh],
+                s,
+                color,
+                None,
+            );
+        }
+    }
+
+    /// Sends `command` to the simulation: it is queued and runs in a coming
+    /// tick, recorded with the input, so a screen's mouse actions replay.
+    pub fn send(&mut self, command: oxel_core::Command) {
+        self.outbox.push(command);
+    }
+
+    /// The commands sent since the last call, oldest first.
+    pub fn take_commands(&mut self) -> Vec<oxel_core::Command> {
+        std::mem::take(&mut self.outbox)
     }
 
     /// Checks if Escape was pressed during this frame, clearing the flag.
@@ -674,6 +1056,66 @@ pub fn debug_lines(stats: &DebugStats) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_grids_click_drag_between_grids_and_drop_outside() {
+        let mut ui = UiContext::new();
+        ui.set_interactive(true);
+        let item = SlotView {
+            label: "Kn",
+            count: 1,
+            tint: [0.5; 4],
+            highlight: false,
+        };
+        let pack = [item, SlotView::EMPTY];
+        let gear = [SlotView::EMPTY];
+        let down = UiEvent::Button(MouseButton::Left, true);
+        let up = UiEvent::Button(MouseButton::Left, false);
+        // Pack slot 0 at (10, 10), slot 1 at (42, 10); the gear slot at (10, 100).
+        let draw = |ui: &mut UiContext, list: &mut UiDrawList, font: &FontData| {
+            let at = |origin, cols| GridLayout {
+                origin,
+                cols,
+                cell: 30.0,
+            };
+            let mut e = ui.slot_grid(list, font, 1, at([10.0, 10.0], 2), &pack);
+            e.extend(ui.slot_grid(list, font, 2, at([10.0, 100.0], 1), &gear));
+            let outside = ui.take_drop_outside();
+            (e, outside)
+        };
+        // Press and release on the same slot: a click.
+        ui.on_cursor(20.0, 20.0);
+        frame(&mut ui, &[down], draw);
+        let (events, _) = frame(&mut ui, &[up], draw);
+        assert!(events.contains(&SlotEvent::Click(0)), "{events:?}");
+        // Drag from pack slot 0 to the gear grid: a move between grids.
+        frame(&mut ui, &[down], draw);
+        ui.on_cursor(20.0, 110.0);
+        let (events, _) = frame(&mut ui, &[up], draw);
+        let from = SlotRef { grid: 1, slot: 0 };
+        let to = SlotRef { grid: 2, slot: 0 };
+        assert!(events.contains(&SlotEvent::Move { from, to }), "{events:?}");
+        // Drag off every grid: dropped outside.
+        ui.on_cursor(20.0, 20.0);
+        frame(&mut ui, &[down], draw);
+        ui.on_cursor(400.0, 400.0);
+        let (_, outside) = frame(&mut ui, &[up], draw);
+        assert_eq!(outside, Some(from));
+        // Shift-click splits; the right button uses; empty slots do neither.
+        ui.on_cursor(20.0, 20.0);
+        ui.set_shift(true);
+        let (events, _) = frame(&mut ui, &[down, up], draw);
+        assert!(events.contains(&SlotEvent::Split(0)), "{events:?}");
+        ui.set_shift(false);
+        let (events, _) = frame(&mut ui, &[UiEvent::Button(MouseButton::Right, true)], draw);
+        assert!(events.contains(&SlotEvent::Use(0)), "{events:?}");
+        ui.on_cursor(50.0, 20.0);
+        let (events, _) = frame(&mut ui, &[UiEvent::Button(MouseButton::Right, true)], draw);
+        assert!(
+            !events.iter().any(|e| matches!(e, SlotEvent::Use(_))),
+            "{events:?}"
+        );
+    }
 
     #[test]
     fn recommend_scale_ladder() {

@@ -45,7 +45,9 @@ pub use door::{Door, DoorState, Hinge};
 pub use dump::{Dump, DumpError};
 pub use flicker::flicker;
 pub use game::{Choice, Game, SimRunner};
-pub use input::{Action, InputError, InputFrame, InputScript, MAX_TICKS, Segment, check_actions};
+pub use input::{
+    Action, Command, InputError, InputFrame, InputScript, MAX_TICKS, Segment, check_actions,
+};
 pub use interior::{Doorway, EnvironmentOverride, IndoorFog, Indoors, InteriorSpace};
 pub use items::{
     EquipSlot, Equipment, Held, Inventory, ItemDef, ItemError, ItemEvent, ItemId, ItemLog,
