@@ -20,6 +20,7 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 use crate::Client;
 use crate::boot::{Boot, Poll, Start};
 use crate::cli::Resolution;
+use crate::pause::{PauseAction, PauseMenu};
 use crate::profile::Profile;
 use crate::router::{Route, Router};
 use crate::saves::{self, Autosave, MenuAction, QUICKSAVE, SaveManager, SaveMenu};
@@ -34,6 +35,8 @@ pub(crate) struct Options<'a> {
     pub water_debug: oxel_render::WaterDebug,
     /// Whether input is live (the pointer is captured) or replayed.
     pub live: bool,
+    /// Where the pause menu stores the player's settings; `None` keeps them for this run.
+    pub settings: Option<std::path::PathBuf>,
 }
 
 /// Runs the session `start` makes in a window until it finishes or the
@@ -73,6 +76,9 @@ pub(crate) fn run<'a, G: Game>(
         menu: None,
         writing: None,
         status: None,
+        pause: None,
+        halves: halves_of(client.canvas, options.res),
+        terrain: None,
     };
     // A game without terrain has its session already; one with terrain
     // sets up its saves when the session starts.
@@ -138,10 +144,24 @@ struct App<'a, G: Game> {
     writing: Option<std::thread::JoinHandle<anyhow::Result<std::path::PathBuf>>>,
     /// A short message for the player, and the frames it still shows for.
     status: Option<(String, u32)>,
+    /// The pause menu, while it is open; the simulation stands still meanwhile.
+    pause: Option<PauseMenu>,
+    /// The canvas drawn now, in halves of the game's 1x canvas.
+    halves: u32,
+    /// The terrain the renderer draws, kept to hand a rebuilt renderer.
+    terrain: Option<oxel_render::Terrain>,
 }
 
 /// Frames a save or load message stays on screen.
 const STATUS_FRAMES: u32 = 150;
+
+/// The scale in halves at which `base` becomes `res`, or 0 when it is none of the menu's.
+fn halves_of(base: Resolution, res: Resolution) -> u32 {
+    crate::settings::SCALES
+        .into_iter()
+        .find(|&h| crate::settings::scaled(base, h) == res)
+        .unwrap_or(0)
+}
 
 /// The window and everything that draws into it, created once the event loop is running.
 struct View {
@@ -431,6 +451,102 @@ impl<G: Game> App<'_, G> {
         }
     }
 
+    fn open_pause(&mut self, event_loop: &ActiveEventLoop) {
+        let places = self.boot.session().map(Session::places).unwrap_or_default();
+        self.pause = Some(PauseMenu::new(places, self.halves));
+        self.ui.set_interactive(true);
+        let route = self.router.set_ui_focus(true);
+        self.route(event_loop, route);
+        if let Some(session) = self.boot.session_mut() {
+            session.release_all();
+        }
+    }
+
+    fn close_pause(&mut self, event_loop: &ActiveEventLoop) {
+        self.pause = None;
+        self.ui.set_interactive(false);
+        let route = self.router.set_ui_focus(false);
+        self.route(event_loop, route);
+        if let Some(view) = &mut self.view {
+            // The paused time isn't owed to the simulation.
+            view.last = now();
+        }
+    }
+
+    /// Carries out the pause menu's choice.
+    fn pause_action(&mut self, event_loop: &ActiveEventLoop, action: PauseAction) {
+        match action {
+            PauseAction::None => {}
+            PauseAction::Resume => self.close_pause(event_loop),
+            PauseAction::GoTo(index) => {
+                let name = self
+                    .pause
+                    .as_ref()
+                    .and_then(|p| p.places.get(index).cloned())
+                    .unwrap_or_default();
+                let result = match self.boot.session_mut() {
+                    Some(session) => session.go_to(index),
+                    None => Err(anyhow!("the game hasn't started")),
+                };
+                self.close_pause(event_loop);
+                match result {
+                    Ok(()) => self.say(format!("went to {name}")),
+                    Err(e) => self.say(format!("go to {name}: {e:#}")),
+                }
+            }
+            PauseAction::Scale(halves) => {
+                if let Err(e) = self.rescale(halves) {
+                    self.say(format!("pixel scale: {e:#}"));
+                }
+                if let Some(pause) = &mut self.pause {
+                    pause.halves = self.halves;
+                }
+            }
+            PauseAction::Saves => {
+                self.open_menu(event_loop);
+            }
+            PauseAction::Quit => event_loop.exit(),
+        }
+    }
+
+    /// Redraws at `halves` of the game's 1x canvas: a new renderer at the new
+    /// size, given the terrain and resumed from the old one's state, and the
+    /// choice written to the settings file.
+    fn rescale(&mut self, halves: u32) -> anyhow::Result<()> {
+        if halves == self.halves {
+            return Ok(());
+        }
+        let Some(view) = &mut self.view else {
+            return Ok(());
+        };
+        let res = crate::settings::scaled(self.client.canvas, halves);
+        let config = RenderConfig {
+            width: res.width,
+            height: res.height,
+            ..view.renderer.config()
+        };
+        let state = view.renderer.state();
+        let mut renderer =
+            Renderer::new(&view.gpu, config, &(self.client.assets)()).context("create renderer")?;
+        renderer
+            .set_terrain(&view.gpu, self.terrain.clone())
+            .context("draw the terrain")?;
+        renderer.resume(&state);
+        view.renderer = renderer;
+        view.last = now();
+        self.halves = halves;
+        if let Some(path) = &self.options.settings {
+            let settings = crate::settings::Settings {
+                scale_halves: Some(halves),
+            };
+            settings
+                .write(path)
+                .with_context(|| format!("save settings to {}", path.display()))?;
+        }
+        self.say(format!("pixel scale {}x{}", res.width, res.height));
+        Ok(())
+    }
+
     /// Carries out a route.
     fn route(&mut self, event_loop: &ActiveEventLoop, route: Route) {
         match route {
@@ -442,7 +558,11 @@ impl<G: Game> App<'_, G> {
             Route::Ui(event) => {
                 self.ui.on_event(&event);
                 if self.ui.take_escape() {
-                    self.menu = None;
+                    // Escape steps back: from the save menu to the pause menu, if one is open.
+                    if self.menu.take().is_some() && self.pause.is_some() {
+                        return;
+                    }
+                    self.pause = None;
                     let grab_route = self.router.set_ui_focus(false);
                     self.ui.set_interactive(false);
                     self.route(event_loop, grab_route);
@@ -462,21 +582,23 @@ impl<G: Game> App<'_, G> {
                     session.release_all();
                 }
             }
+            Route::Menu => self.open_pause(event_loop),
             Route::Quit => event_loop.exit(),
             Route::Ignore => {}
         }
     }
 
-    fn redraw(&mut self) -> anyhow::Result<(bool, MenuAction)> {
+    fn redraw(&mut self) -> anyhow::Result<(bool, MenuAction, PauseAction)> {
         let Some(view) = &mut self.view else {
-            return Ok((true, MenuAction::None));
+            return Ok((true, MenuAction::None, PauseAction::None));
         };
         match self.boot.poll()? {
             Poll::Waiting => {
                 view.loading(&mut self.ui)?;
-                return Ok((true, MenuAction::None));
+                return Ok((true, MenuAction::None, PauseAction::None));
             }
             Poll::Started(terrain) => {
+                self.terrain = Some(terrain.clone());
                 view.renderer
                     .set_terrain(&view.gpu, Some(terrain))
                     .context("draw the terrain")?;
@@ -498,8 +620,15 @@ impl<G: Game> App<'_, G> {
         let elapsed = t.duration_since(view.last);
         view.last = t;
         self.fps_counter.update(elapsed);
+        // Escape opens the pause menu once the game runs, in live play.
+        self.router.set_menu(self.options.live);
         let before = session.ticks();
-        let alpha = session.advance(elapsed)?;
+        // The pause menu stops the clock: nothing ticks and the time isn't owed later.
+        let alpha = if self.pause.is_some() {
+            1.0
+        } else {
+            session.advance(elapsed)?
+        };
         let ticked = now();
         let runner = session.runner();
         let info = view
@@ -523,11 +652,13 @@ impl<G: Game> App<'_, G> {
             screen_size,
         };
 
-        // The save menu takes the game's UI's place while it is open.
+        // The save or pause menu takes the game's UI's place while it is open.
         let mut action = MenuAction::None;
-        match &mut self.menu {
-            Some(menu) => action = menu.draw(&mut self.ui, &mut ui_list, font),
-            None => {
+        let mut paused = PauseAction::None;
+        match (&mut self.menu, &mut self.pause) {
+            (Some(menu), _) => action = menu.draw(&mut self.ui, &mut ui_list, font),
+            (None, Some(pause)) => paused = pause.draw(&mut self.ui, &mut ui_list, font),
+            (None, None) => {
                 if let Some(ui_fn) = self.client.ui {
                     ui_fn(&ui_state, &mut self.ui, &mut ui_list);
                 }
@@ -573,7 +704,7 @@ impl<G: Game> App<'_, G> {
             p.present_opt(present);
             p.cpu_frame(rendered - t);
         }
-        Ok((!session.finished(), action))
+        Ok((!session.finished(), action, paused))
     }
 }
 
@@ -726,11 +857,21 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
                 Route::Ignore
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                match delta {
-                    winit::event::MouseScrollDelta::LineDelta(_, y) => self.ui.on_scroll(y),
-                    winit::event::MouseScrollDelta::PixelDelta(pos) => {
-                        self.ui.on_scroll((pos.y / 20.0) as f32)
+                let notches = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(pos) => (pos.y / 20.0) as f32,
+                };
+                if self.router.is_grabbed() {
+                    // In play the wheel is game input: each notch a tap of its binding.
+                    if notches != 0.0
+                        && let Some(session) = self.boot.session_mut()
+                    {
+                        let wheel = crate::Input::Wheel(notches > 0.0);
+                        session.input(wheel, true);
+                        session.input(wheel, false);
                     }
+                } else {
+                    self.ui.on_scroll(notches);
                 }
                 Route::Ignore
             }
@@ -782,12 +923,14 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
             }
             WindowEvent::RedrawRequested => {
                 match self.redraw() {
-                    Ok((true, action)) => {
+                    Ok((true, action, paused)) => {
                         self.start_saves();
                         self.menu_action(event_loop, action);
+                        self.pause_action(event_loop, paused);
                         let tick = self.ticks();
                         if let Some(a) = &mut self.autosave
                             && self.menu.is_none()
+                            && self.pause.is_none()
                             && let Some(slot) = a.due(tick)
                         {
                             self.save(&slot, true);
@@ -796,7 +939,7 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
                             view.window.request_redraw();
                         }
                     }
-                    Ok((false, _)) => event_loop.exit(),
+                    Ok((false, _, _)) => event_loop.exit(),
                     Err(e) => self.fail(event_loop, e),
                 }
                 Route::Ignore

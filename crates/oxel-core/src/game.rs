@@ -60,6 +60,23 @@ pub trait Game: Sized {
         false
     }
 
+    /// Places the pause menu offers to jump to, by name. None by default.
+    fn places(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Moves the player to place `index` of [`Game::places`], between ticks.
+    /// A jump is not recorded input, so the runner stops recording after one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the place doesn't exist or the move fails; the
+    /// game must be left as it was.
+    fn go_to(&mut self, sim: &mut Sim, index: usize) -> anyhow::Result<()> {
+        let _ = sim;
+        anyhow::bail!("no place {index}")
+    }
+
     /// Weather control; by default runs the seeded process with the local climate.
     fn weather_mode(&self, sim: &Sim) -> crate::weather::WeatherMode {
         crate::weather::WeatherMode::Dynamic(self.weather_climate(sim))

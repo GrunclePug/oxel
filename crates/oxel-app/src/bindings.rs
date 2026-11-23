@@ -11,6 +11,9 @@ pub enum Input {
     Key(KeyCode),
     /// A mouse button.
     Mouse(MouseButton),
+    /// One notch of the mouse wheel: `true` away from the player (up), `false`
+    /// towards them. Each notch is a tap: the action is pressed for one tick.
+    Wheel(bool),
 }
 
 /// Releases the pointer, then quits, unless a game screen claims it or the UI is open.

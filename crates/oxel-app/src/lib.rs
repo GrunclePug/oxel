@@ -7,10 +7,12 @@ mod boot;
 mod cli;
 mod clock;
 mod headless;
+mod pause;
 mod profile;
 mod router;
 pub mod saves;
 mod session;
+pub mod settings;
 mod sound;
 pub mod terrain;
 pub mod ui;
@@ -68,6 +70,12 @@ pub struct Client<A: Action + 'static> {
     /// Minutes of play between autosaves in `play` ([`saves::AUTOSAVE_MINUTES`]
     /// by default); 0 turns them off.
     pub autosave_minutes: u32,
+    /// The canvas at 1x (384x216 by default). The pause menu scales it by 1x,
+    /// 1.5x or 2x, and `play` remembers the choice.
+    pub canvas: Resolution,
+    /// The canvas scale `play` starts at until the player picks one, in halves
+    /// of [`Client::canvas`]: 2 (1x) by default, 4 for 2x.
+    pub canvas_halves: u32,
 }
 
 /// An empty sound bank: the default for [`Client::sounds`].
@@ -94,7 +102,20 @@ impl<A: Action + 'static> Client<A> {
             sounds: no_sounds,
             terrain: None,
             autosave_minutes: saves::AUTOSAVE_MINUTES,
+            canvas: Resolution {
+                width: 384,
+                height: 216,
+            },
+            canvas_halves: 2,
         }
+    }
+
+    /// Sets the 1x canvas and the scale `play` starts at, in halves (4 is 2x).
+    #[must_use]
+    pub fn canvas(mut self, base: Resolution, halves: u32) -> Self {
+        self.canvas = base;
+        self.canvas_halves = halves;
+        self
     }
 
     /// Sets the terrain hook (SPEC 5.19).
@@ -202,11 +223,27 @@ fn play<G: Game>(args: &PlayArgs, client: &Client<G::Action>) -> anyhow::Result<
         session.set_sounds(bank);
         Ok(session)
     });
+    // An explicit --res wins, then the player's saved choice, then the game's default.
+    let settings_path = settings::settings_path(client.name);
+    let saved = match &settings_path {
+        Ok(path) => settings::Settings::read(path).unwrap_or_else(|e| {
+            log::warn!("{e:#}; using default settings");
+            settings::Settings::default()
+        }),
+        Err(_) => settings::Settings::default(),
+    };
+    let halves = saved
+        .scale_halves
+        .filter(|h| settings::SCALES.contains(h))
+        .unwrap_or(client.canvas_halves);
     let options = window::Options {
-        res: args.res,
+        res: args
+            .res
+            .unwrap_or_else(|| settings::scaled(client.canvas, halves)),
         adapter: &args.adapter,
         water_debug: args.water_debug,
         live: true,
+        settings: settings_path.ok(),
     };
     let mut profile = args.profile.as_ref().map(|_| Profile::default());
     let (result, session) = window::run(start, client, &options, profile.as_mut());
@@ -263,6 +300,7 @@ fn replay<G: Game>(args: &ReplayArgs, client: &Client<G::Action>) -> anyhow::Res
         adapter: &args.adapter,
         water_debug: args.water_debug,
         live: false,
+        settings: None,
     };
     let mut profile = args.profile.as_ref().map(|_| Profile::default());
     let (result, session) = window::run(start, client, &options, profile.as_mut());

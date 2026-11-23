@@ -20,9 +20,17 @@ pub const THIRD_PERSON_PITCH_MAX: f64 = 70.0 * std::f64::consts::PI / 180.0;
 /// Ticks a mode change takes.
 pub const BLEND_TICKS: u32 = 10;
 /// Shortest and longest third-person boom.
-pub const BOOM_RANGE: (f64, f64) = (0.5, 6.0);
-/// Below this distance from the body, the body fades out.
-pub const FADE_DISTANCE: f64 = 0.8;
+pub const BOOM_RANGE: (f64, f64) = (0.5, 10.0);
+/// The boom [`PlayerRig::zoom`] keeps to: in to a hand's width for close-ups
+/// of any part of the body, out to the longest boom.
+pub const ZOOM_RANGE: (f64, f64) = (0.2, BOOM_RANGE.1);
+/// How far [`PlayerRig::nudge`] moves the third-person pivot from where it started, in
+/// metres: sideways either way, then down and up.
+pub const NUDGE_RANGE: (f64, f64, f64) = (2.0, 1.2, 1.5);
+/// The body fades as the camera nears its centre line: drawn whole beyond the
+/// second distance, gone inside the first, so a close-up keeps it and only a
+/// camera about to pass inside it loses it.
+pub const FADE_RANGE: (f64, f64) = (0.12, 0.22);
 /// How far the shoulder stays off a wall it was cast into, so the boom cast
 /// that starts there doesn't graze the wall.
 const SKIN: f64 = 0.01;
@@ -190,6 +198,10 @@ pub struct PlayerRig {
     pub toggled: bool,
     // 0 is first person, BLEND_TICKS full third person.
     pub blend: u32,
+    /// The third-person pivot and boom before [`Self::zoom`] or [`Self::nudge`]
+    /// changed them; going back to third person restores them.
+    #[serde(default)]
+    pub home: Option<(DVec3, f64)>,
     #[serde(skip)]
     pub view: Option<CameraState>,
 }
@@ -200,6 +212,29 @@ impl PlayerRig {
         self.first.yaw += yaw;
         let (lo, hi) = self.pitch_limits();
         self.first.pitch = (self.first.pitch + pitch).clamp(lo, hi);
+    }
+
+    /// Zooms the third-person camera: each step in shortens the boom by a
+    /// sixth, each step out (negative) lengthens it, within [`ZOOM_RANGE`].
+    pub fn zoom(&mut self, steps: f64) {
+        self.keep_home();
+        let boom = self.third.boom * libm::pow(5.0 / 6.0, steps);
+        self.third.boom = boom.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+    }
+
+    /// Moves the third-person pivot `right` and `up` metres in the body's
+    /// frame, within [`NUDGE_RANGE`] of where it started.
+    pub fn nudge(&mut self, right: f64, up: f64) {
+        let (home, _) = self.keep_home();
+        let (side, down, high) = NUDGE_RANGE;
+        let pivot = &mut self.third.pivot;
+        pivot.x = (pivot.x + right).clamp(home.x - side, home.x + side);
+        pivot.y = (pivot.y + up).clamp(home.y - down, home.y + high);
+    }
+
+    /// Remembers the pivot and boom before the first zoom or nudge.
+    fn keep_home(&mut self) -> (DVec3, f64) {
+        *self.home.get_or_insert((self.third.pivot, self.third.boom))
     }
 
     /// The look direction about +Y.
@@ -258,6 +293,13 @@ impl PlayerRig {
                 CameraMode::FirstPerson => CameraMode::ThirdPerson,
                 CameraMode::ThirdPerson => CameraMode::FirstPerson,
             };
+            // Coming back to third person starts from the camera's own place again.
+            if self.mode == CameraMode::ThirdPerson
+                && let Some((pivot, boom)) = self.home.take()
+            {
+                self.third.pivot = pivot;
+                self.third.boom = boom;
+            }
             let (lo, hi) = self.pitch_limits();
             self.first.pitch = self.first.pitch.clamp(lo, hi);
         }
@@ -309,7 +351,8 @@ impl PlayerRig {
             let along = (c.pos - body).dot(head - body) / (head - body).length_squared().max(1e-12);
             c.pos.distance(body + (head - body) * along.clamp(0.0, 1.0))
         });
-        let hidden = (1.0 - d / FADE_DISTANCE).clamp(0.0, 1.0);
+        let (inside, near) = FADE_RANGE;
+        let hidden = ((near - d) / (near - inside)).clamp(0.0, 1.0);
         // At most 16, so the cast can't truncate.
         BodyView::Drawn {
             fade: (hidden * 16.0).ceil() as u8,
@@ -375,6 +418,33 @@ mod tests {
             "{}",
             cam.pos
         );
+    }
+
+    #[test]
+    fn zoom_and_nudge_stay_in_range_and_reset_on_return_to_third_person() {
+        let mut rig = PlayerRig::default();
+        rig.toggle();
+        rig.update(DVec3::ZERO, clear);
+        let (pivot, boom) = (rig.third.pivot, rig.third.boom);
+        rig.zoom(1.0);
+        assert!((rig.third.boom - boom * 5.0 / 6.0).abs() < 1e-12);
+        rig.zoom(-100.0);
+        assert_eq!(rig.third.boom, ZOOM_RANGE.1);
+        rig.zoom(100.0);
+        assert_eq!(rig.third.boom, ZOOM_RANGE.0);
+        assert!(ZOOM_RANGE.0 < 0.25, "close-ups reach a hand's width");
+        rig.nudge(10.0, -10.0);
+        assert_eq!(rig.third.pivot.x, pivot.x + NUDGE_RANGE.0);
+        assert_eq!(rig.third.pivot.y, pivot.y - NUDGE_RANGE.1);
+        rig.nudge(-0.5, 0.25);
+        assert_eq!(rig.home, Some((pivot, boom)), "home is the first place");
+        // To first person and back: the camera is where it started.
+        rig.toggle();
+        rig.update(DVec3::ZERO, clear);
+        rig.toggle();
+        rig.update(DVec3::ZERO, clear);
+        assert_eq!((rig.third.pivot, rig.third.boom), (pivot, boom));
+        assert_eq!(rig.home, None);
     }
 
     #[test]
@@ -572,18 +642,25 @@ mod tests {
     }
 
     #[test]
-    fn the_body_fades_when_the_camera_is_close() {
-        let mut rig = PlayerRig::default();
-        rig.toggle();
-        // A wall right behind the head: the boom can't grow.
-        for _ in 0..20 {
-            rig.update(DVec3::ZERO, wall_behind(0.3));
-        }
-        let BodyView::Drawn { fade } = rig.body_view(DVec3::ZERO) else {
-            panic!("third person draws the body");
+    fn the_body_fades_only_when_the_camera_is_about_to_enter_it() {
+        let fade = |shoulder: f64, wall: f64| {
+            let mut rig = PlayerRig::default();
+            rig.toggle();
+            rig.third.pivot.x = shoulder;
+            for _ in 0..20 {
+                rig.update(DVec3::ZERO, wall_behind(wall));
+            }
+            let BodyView::Drawn { fade } = rig.body_view(DVec3::ZERO) else {
+                panic!("third person draws the body");
+            };
+            fade
         };
-        // The camera is about 0.35 m from the head (the shoulder offset).
-        assert!((8..16).contains(&fade), "{fade}");
+        // Pushed in behind the shoulder, 0.35 m from the centre line: still whole.
+        assert_eq!(fade(0.35, 0.3), 0);
+        // Centred and pushed right against the head: gone.
+        assert_eq!(fade(0.0, 0.05), 16);
+        // Centred, 0.17 m back: half way.
+        assert!((6..=10).contains(&fade(0.0, 0.37)), "{}", fade(0.0, 0.37));
     }
 
     #[test]

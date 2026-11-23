@@ -193,6 +193,25 @@ impl<G: Game> Session<G> {
         }
     }
 
+    /// The places [`Game::go_to`] can jump to.
+    pub fn places(&self) -> Vec<String> {
+        self.runner.game.places()
+    }
+
+    /// Jumps to place `index` (see [`Game::go_to`]). Like a load, a jump
+    /// ends the recording: the ticks after it no longer follow from input.
+    ///
+    /// # Errors
+    ///
+    /// Returns the game's error; the session is then unchanged.
+    pub fn go_to(&mut self, index: usize) -> anyhow::Result<()> {
+        let runner = &mut self.runner;
+        runner.game.go_to(&mut runner.sim, index)?;
+        self.loaded = true;
+        self.release_all();
+        Ok(())
+    }
+
     /// Sets the scene identity attached to live recordings.
     pub fn set_scene(&mut self, scene: Option<String>) {
         self.scene = scene;

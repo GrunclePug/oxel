@@ -24,6 +24,8 @@ pub(crate) enum Route {
     Grab,
     /// Release the pointer and let go of every held input.
     Release,
+    /// Open the pause menu (it takes UI focus, releasing the pointer).
+    Menu,
     /// Close the window.
     Quit,
     /// Drop it.
@@ -42,6 +44,7 @@ pub(crate) struct Router {
     wanted: bool,
     ui_focused: bool,
     escape_down: bool,
+    menu: bool,
 }
 
 impl Router {
@@ -53,7 +56,13 @@ impl Router {
             wanted: live,
             ui_focused: false,
             escape_down: false,
+            menu: false,
         }
+    }
+
+    /// Lets Escape open the pause menu instead of releasing the pointer and quitting.
+    pub(crate) fn set_menu(&mut self, menu: bool) {
+        self.menu = menu;
     }
 
     /// Whether the UI layer currently captures input focus.
@@ -130,6 +139,9 @@ impl Router {
             }
             if !down || synthetic {
                 return Route::Ignore;
+            }
+            if self.menu {
+                return Route::Menu;
             }
             return if self.grabbed || self.wanted {
                 self.wanted = false;
@@ -332,6 +344,25 @@ mod tests {
         assert_eq!(
             r.key(W, false, false, true, false),
             Route::Game(Input::Key(W), false)
+        );
+    }
+
+    #[test]
+    fn escape_opens_the_menu_when_one_exists_unless_a_screen_claims_it() {
+        let mut r = Router::new(true);
+        r.set_menu(true);
+        apply(&mut r, Route::Grab);
+        assert_eq!(r.key(RELEASE_KEY, true, false, false, false), Route::Menu);
+        // A game screen claiming Escape still gets it.
+        assert_eq!(
+            r.key(RELEASE_KEY, true, false, false, true),
+            Route::Game(Input::Key(RELEASE_KEY), true)
+        );
+        r.grabbed(false);
+        assert_eq!(
+            r.key(RELEASE_KEY, true, false, false, false),
+            Route::Menu,
+            "with the pointer free, Escape opens the menu rather than quitting"
         );
     }
 

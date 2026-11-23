@@ -33,9 +33,10 @@ pub struct PlayArgs {
     /// Simulation seed.
     #[arg(long, default_value_t = 0)]
     pub seed: u64,
-    /// Internal resolution.
-    #[arg(long, default_value = "384x216")]
-    pub res: Resolution,
+    /// Internal resolution; by default the canvas scale picked in the pause
+    /// menu, else the game's default.
+    #[arg(long)]
+    pub res: Option<Resolution>,
     /// Write the session's input here on exit, as an input script that replays it.
     #[arg(long)]
     pub record: Option<PathBuf>,
@@ -309,13 +310,7 @@ mod tests {
         assert_eq!(args.seed, 0);
         assert_eq!(args.record.as_deref(), Some(std::path::Path::new("r.ron")));
         assert_eq!(args.ticks, Some(60));
-        assert_eq!(
-            args.res,
-            Resolution {
-                width: 384,
-                height: 216
-            }
-        );
+        assert_eq!(args.res, None);
         let cli = Cli::try_parse_from(["game", "replay", "r.ron"]).expect("parses");
         let Command::Replay(args) = cli.command else {
             panic!("replay");

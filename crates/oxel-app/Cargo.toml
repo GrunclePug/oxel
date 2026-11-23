@@ -18,6 +18,8 @@ oxel-audio.workspace = true
 oxel-core.workspace = true
 oxel-render.workspace = true
 oxel-terrain = { path = "../oxel-terrain" }
+ron.workspace = true
+serde.workspace = true
 wgpu.workspace = true
 winit.workspace = true
 
@@ -25,5 +27,4 @@ winit.workspace = true
 workspace = true
 
 [dev-dependencies]
-serde.workspace = true
 tempfile.workspace = true

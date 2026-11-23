@@ -1584,6 +1584,7 @@ dependencies = [
  "oxel-core",
  "oxel-render",
  "oxel-terrain",
+ "ron",
  "serde",
  "tempfile",
  "wgpu",
