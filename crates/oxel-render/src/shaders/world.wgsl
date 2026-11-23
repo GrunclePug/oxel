@@ -66,6 +66,7 @@ struct Frame {
     // pixels; z: sun elevation (y component); w: shared shadow depth reach.
     sun_params: vec4<f32>,
     sun_debug: vec4<u32>,
+    foliage_columns: array<vec4<u32>, 16>,
 }
 
 // Matches `GpuShade` in look.rs.
@@ -324,7 +325,7 @@ fn sun_cascade_sample(p: vec3<f32>, i: u32, receiver_kind: u32) -> vec4<f32> {
 // in coverage view. Alpha is filtered visibility for ordinary shading.
 fn sun_sample(p: vec3<f32>, n: vec3<f32>, receiver_kind: u32, mode: u32) -> vec4<f32> {
     let reach = frame.sun_params.w;
-    let uncovered = vec4<f32>(vec3<f32>(0.65), 1.0);
+    let uncovered = vec4<f32>(vec3<f32>(select(0.65, 0.0, mode == FOLIAGE_COLUMNS)), 1.0);
     let coverage = array<vec3<f32>, 4>(
         vec3<f32>(0.04, 0.65, 0.80), vec3<f32>(0.10, 0.65, 0.14),
         vec3<f32>(0.43, 0.15, 0.86), vec3<f32>(0.90, 0.40, 0.04),
@@ -339,7 +340,7 @@ fn sun_sample(p: vec3<f32>, n: vec3<f32>, receiver_kind: u32, mode: u32) -> vec4
         let depth_fade = select(0.0, smoothstep(reach - 16.0, reach, abs(receiver.z)), receiver_kind != SUN_LAND);
         var sample = vec4<f32>(coverage[i], 1.0);
         if mode != SUN_COVERAGE {
-            sample = sun_filter(i, receiver.xyz, frame.cascades[i].w, n, receiver_kind == SUN_BED, mode == SUN_CASTERS);
+            sample = sun_filter(i, receiver.xyz, frame.cascades[i].w, n, receiver_kind == SUN_BED, mode);
         }
         sample = mix(sample, uncovered, depth_fade);
         if have_fine {
@@ -358,8 +359,28 @@ fn sun_visibility(p: vec3<f32>, n: vec3<f32>, receiver_kind: u32) -> f32 {
 }
 
 fn sun_debug_colour(p: vec3<f32>, n: vec3<f32>, receiver_kind: u32) -> vec3<f32> {
-    if frame.sun_color.w == 0.0 { return vec3<f32>(0.035); }
     let mode = frame.sun_debug.x;
+    if mode == FOLIAGE_COLUMNS {
+        let offset = bitcast<vec2<f32>>(frame.sun_debug.yz);
+        let cell_pos = (p.xz + offset) / 64.0;
+        let cell = vec2<i32>(floor(cell_pos)) + 16;
+        var state = 0u;
+        if all(cell >= vec2<i32>(0)) && all(cell < vec2<i32>(32)) {
+            let index = u32(cell.x + 32 * cell.y);
+            let word = frame.foliage_columns[index / 64u][(index / 16u) % 4u];
+            state = (word >> (2u * (index % 16u))) & 3u;
+        }
+        let palette = array<vec3<f32>, 4>(
+            vec3<f32>(0.08), vec3<f32>(0.06, 0.10, 0.38),
+            vec3<f32>(0.35, 0.08, 0.28), vec3<f32>(0.36, 0.17, 0.04),
+        );
+        let edge = min(fract(cell_pos), 1.0 - fract(cell_pos));
+        let grid = select(0.0, 0.10, min(edge.x, edge.y) < 0.015);
+        let base = palette[state] + vec3<f32>(grid);
+        if frame.sun_color.w == 0.0 { return base; }
+        return base + sun_sample(p, n, receiver_kind, mode).rgb;
+    }
+    if frame.sun_color.w == 0.0 { return vec3<f32>(0.035); }
     let sample = sun_sample(p, n, receiver_kind, mode);
     if mode == SUN_CASTERS { return sample.rgb; }
     let fine = sun_cascade_sample(p, 0u, receiver_kind);
@@ -396,7 +417,10 @@ fn sun_cascade_tint(p: vec3<f32>, receiver_kind: u32) -> vec4<f32> {
 }
 
 // Match the producers in shadow.wgsl, shadow_skin.wgsl and shadow_terrain.wgsl.
-fn sun_caster_palette(category: u32) -> vec3<f32> {
+fn sun_caster_palette(category: u32, mode: u32) -> vec3<f32> {
+    if mode == FOLIAGE_COLUMNS {
+        return select(vec3<f32>(0.0), vec3<f32>(0.0, 0.72, 0.0), category == 5u);
+    }
     let colors = array<vec3<f32>, 7>(
         vec3<f32>(0.65),                    // clear texel / full light
         vec3<f32>(0.95, 0.35, 0.04),       // terrain
@@ -409,7 +433,9 @@ fn sun_caster_palette(category: u32) -> vec3<f32> {
     return colors[min(category, 6u)];
 }
 
-fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>, wet: bool, categories: bool) -> vec4<f32> {
+fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>, wet: bool, mode: u32) -> vec4<f32> {
+    let categories = mode == SUN_CASTERS || mode == FOLIAGE_COLUMNS;
+    let clear = select(0.65, 0.0, mode == FOLIAGE_COLUMNS);
     let texel = 2.0 * r / SUN_SIZE;
     let nl = vec3<f32>(
         dot(n, frame.sun_right.xyz), dot(n, frame.sun_up.xyz), dot(n, frame.sun_along.xyz)
@@ -437,11 +463,11 @@ fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>, wet: bool, categories:
         if s.depth + bias < q.z + dot(slope, o) {
             blockers += 1.0;
             blocker_sum += s.depth;
-            if categories { blocker_tint += sun_caster_palette(s.category); }
+            if categories { blocker_tint += sun_caster_palette(s.category, mode); }
         }
     }
     if blockers == 0.0 {
-        return vec4<f32>(vec3<f32>(0.65), 1.0);
+        return vec4<f32>(vec3<f32>(clear), 1.0);
     }
     let blocker = blocker_sum / blockers;
     let radius = clamp(tan_r * (q.z - blocker), texel, search);
@@ -461,10 +487,10 @@ fn sun_filter(c: u32, q: vec3<f32>, r: f32, n: vec3<f32>, wet: bool, categories:
         if q.z + dot(slope, o) <= s.depth + bias {
             lit += 1.0;
         } else if categories {
-            tint += sun_caster_palette(s.category);
+            tint += sun_caster_palette(s.category, mode);
         }
     }
-    return vec4<f32>((tint + vec3<f32>(0.65) * lit) / f32(SHADOW_TAPS), lit / f32(SHADOW_TAPS));
+    return vec4<f32>((tint + vec3<f32>(clear) * lit) / f32(SHADOW_TAPS), lit / f32(SHADOW_TAPS));
 }
 
 fn sky_texel(x: i32, y: i32) -> vec3<f32> {

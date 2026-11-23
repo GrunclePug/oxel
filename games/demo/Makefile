@@ -97,8 +97,8 @@ water-inland-captures water-inland-profile:
 				modes="off domain"; shots=0,30,60,90,120,150,180,210,240; ticks=240; \
 			elif test "$$frame" = river-bed-shadow; then \
 				modes="off no-shadows no-bed-colour no-transmission no-depth-absorption no-reflected-sky shadow-cascades"; \
-			elif test "$$frame" = river-foliage-shadow; then \
-				modes="off sun-casters sun-coverage no-sun-casters-foliage"; \
+			elif test "$$frame" = river-foliage-shadow || test "$$frame" = river-wide-foliage-shadow; then \
+				modes="off sun-casters sun-coverage foliage-columns no-sun-casters-foliage"; \
 			elif test "$$frame" = river-sun-casters; then \
 				modes="off sun-casters sun-coverage no-sun-casters-terrain no-sun-casters-water no-sun-casters-models no-sun-casters-foliage"; \
 			fi; \

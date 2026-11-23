@@ -277,12 +277,14 @@ All three runners accept these `--water-debug` values. See [Water rendering](doc
 | `shadow-cascades` | Tint the water surface and refracted bed by sun cascade and show their shadow texel boundaries |
 | `sun-casters` | Colour sun-shadow blockers by category on visible and refracted receivers |
 | `sun-coverage` | Show the fine map's lateral bounds and the cascade or full light used as fallback |
+| `foliage-columns` | Show foliage column residency and the shadow filter taps blocked by foliage |
 | `no-sun-casters-terrain` | Omit terrain and its skirts from the sun cascades |
 | `no-sun-casters-water` | Omit water from the sun cascades. Built-in water surfaces already cast no opaque shadows |
 | `no-sun-casters-models` | Omit static and skinned models from the sun cascades |
 | `no-sun-casters-foliage` | Omit streamed foliage proxies from the sun cascades |
 
 Use `--water-frame river-foliage-shadow --water-debug sun-casters` to see off-camera tree shadows cross a 64 m column boundary on the river bed and bank.
+Use `--water-frame river-wide-foliage-shadow --water-debug foliage-columns` to see a wide canopy cast from a shadow-only column.
 
 ## Assets
 

@@ -228,6 +228,7 @@ fn continuous_water_frames_match_goldens() {
                     | "river-bed-shadow"
                     | "river-sun-casters"
                     | "river-foliage-shadow"
+                    | "river-wide-foliage-shadow"
                     | "lake-phase-sweep"
             )
             && !name.starts_with("lake-head-")
@@ -817,6 +818,11 @@ fn off_camera_tree_shadows_cross_river_columns_like_model_shadows() {
         measured.push(means);
     }
     for means in measured {
+        let [(_, before, _), (_, after, _), ..] = means;
+        assert!(
+            (0.95..=1.05).contains(&(after / before)),
+            "dry-bank shadow changed strength across z=64: {before:.2} to {after:.2}"
+        );
         for (count, foliage, model) in means {
             assert!(
                 count > 50 && model > 3.0,
@@ -829,6 +835,199 @@ fn off_camera_tree_shadows_cross_river_columns_like_model_shadows() {
                 "foliage {foliage:.2}, model {model:.2}"
             );
         }
+    }
+}
+
+#[test]
+fn wide_shadow_only_foliage_keeps_the_bank_shadow_across_the_column_join() {
+    use oxel_core::glam::DVec2;
+    use oxel_demo::water_frames::{FRAMES, client, frame_terrain, snapshot};
+    use oxel_render::WaterDebug;
+
+    let name = "river-wide-foliage-shadow";
+    let terrain = frame_terrain(name);
+    let frame = snapshot(FRAMES.iter().position(|&n| n == name).unwrap()).unwrap();
+    assert_eq!(terrain.field.foliage(-7, 0).len(), 1);
+    assert_eq!(terrain.field.foliage(-9, 1).len(), 1);
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = (client(name).assets)();
+    let mut renderer = Renderer::new(&gpu, config(false), &assets).unwrap();
+    renderer.set_terrain(&gpu, Some(terrain)).unwrap();
+    let projection = renderer.render(&gpu, &frame, &frame, 1.0).projection;
+    let shadowed = renderer.capture_canvas(&gpu).unwrap();
+    renderer.set_water_debug(WaterDebug::NoSunCastersFoliage);
+    renderer.render(&gpu, &frame, &frame, 1.0);
+    let lit = renderer.capture_canvas(&gpu).unwrap();
+    let mut count = [0_u32; 2];
+    let mut sum = [0_i32; 2];
+    for y in 0..projection.canvas.1 {
+        for x in 0..projection.canvas.0 {
+            let ray = projection.canvas_dir(DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+            if ray.y >= 0.0 {
+                continue;
+            }
+            let hit = projection.eye + ray * ((0.8 - projection.eye.y) / ray.y);
+            if !(59.0..69.0).contains(&hit.z) || !(11.0..15.0).contains(&hit.x) {
+                continue;
+            }
+            let i = usize::from(hit.z >= 64.0);
+            count[i] += 1;
+            sum[i] += lit.get(x, y)[..3]
+                .iter()
+                .zip(&shadowed.get(x, y)[..3])
+                .map(|(&a, &b)| i32::from(a) - i32::from(b))
+                .sum::<i32>();
+        }
+    }
+    let [before, after] = std::array::from_fn(|i| f64::from(sum[i]) / f64::from(count[i]));
+    println!("wide canopy shadow at z=64, RGB-sum loss: {before:.2} and {after:.2}");
+    assert!(count.into_iter().all(|n| n > 200));
+    assert!(before > 50.0 && (0.95..=1.05).contains(&(after / before)));
+}
+
+#[test]
+fn distant_ground_keeps_its_light_beyond_the_foliage_draw_range() {
+    use oxel_core::{EntityKey, chunk::CHUNK_SIZE, glam::DVec2, snapshot::Sky};
+    use oxel_demo::assets::model;
+    use oxel_render::foliage::Plant;
+    use oxel_render::{Terrain, TerrainField, TerrainSamples, WaterDebug};
+
+    struct DistanceBand(bool);
+
+    impl TerrainField for DistanceBand {
+        fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+            ([-192.0, -256.0], [192.0, 64.0])
+        }
+
+        fn sea_level(&self) -> Option<f64> {
+            None
+        }
+
+        fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+            None
+        }
+
+        fn sea_look(&self) -> oxel_core::water::WaterLook {
+            Default::default()
+        }
+
+        fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+            None
+        }
+
+        fn sample(&self, _origin: [f64; 2], _spacing: f64, side: usize) -> TerrainSamples {
+            let mut weights = [0; oxel_render::terrain::TERRAIN_MATERIALS];
+            weights[0] = 255;
+            TerrainSamples {
+                side,
+                heights: vec![0.0; side * side],
+                normals: vec![[0.0, 1.0, 0.0]; side * side],
+                weights: vec![weights; side * side],
+                water: vec![f32::NAN; side * side],
+            }
+        }
+
+        fn foliage(&self, cx: i32, cz: i32) -> Vec<Plant> {
+            (0..24_u32)
+                .flat_map(|i| (0..12_u32).map(move |j| (i, j)))
+                .filter_map(|(i, j)| {
+                    let x = -46.0 + 4.0 * f64::from(i);
+                    let z = -52.0 - 7.0 * f64::from(j);
+                    if (self.0 && x.abs() < 5.0)
+                        || (!self.0 && j >= 4)
+                        || (cx, cz)
+                            != (
+                                (x / CHUNK_SIZE).floor() as i32,
+                                (z / CHUNK_SIZE).floor() as i32,
+                            )
+                    {
+                        return None;
+                    }
+                    Some(Plant {
+                        key: EntityKey(1 + u64::from(i * 12 + j)),
+                        pos: DVec3::new(x, 0.0, z),
+                        yaw: f64::from(i + j),
+                        scale: 2.5,
+                        near: model::FOLIAGE_TREE_NEAR,
+                        mid: model::FOLIAGE_TREE_MID,
+                        impostors: [model::FOLIAGE_TREE_VIEW0; 8],
+                        range: 48.0,
+                    })
+                })
+                .collect()
+        }
+    }
+
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap();
+    let assets = oxel_demo::assets::asset_set();
+    let mut renderer = Renderer::new(&gpu, config(false), &assets).unwrap();
+    let mut measured = Vec::new();
+    for road in [false, true] {
+        let sun = if road {
+            DVec3::new(-1.0, 0.38, 0.45)
+        } else {
+            DVec3::new(0.0, 0.35, 1.0)
+        }
+        .normalize();
+        let mut scene = oxel_core::Snapshot::default();
+        scene.camera.pos = DVec3::new(0.0, 5.0, 0.0);
+        scene.camera.pitch = -0.12;
+        scene.environment.sky = Some(Sky {
+            hour: 16.0,
+            sun,
+            moon: -sun,
+            pole: DVec3::Y,
+            illuminance: 32.0,
+            haze: 1.0,
+            daylight: 1.0,
+        });
+        renderer
+            .set_terrain(
+                &gpu,
+                Some(Terrain {
+                    field: Arc::new(DistanceBand(road)),
+                    materials: walk::MATERIALS,
+                    view_distance: 192.0,
+                }),
+            )
+            .unwrap();
+        renderer.set_water_debug(WaterDebug::Off);
+        let frame = renderer.render(&gpu, &scene, &scene, 1.0);
+        assert_eq!(frame.drawn, 0, "distant trees showed up in the ground band");
+        let normal = renderer.capture_canvas(&gpu).unwrap();
+        let (depth, _) = renderer.capture_debug(&gpu).unwrap();
+        let w = frame.projection.canvas.0 as usize;
+        let mut total = 0.0;
+        let mut count = 0;
+        for (i, d) in depth.into_iter().enumerate() {
+            let ray = frame
+                .projection
+                .canvas_dir(DVec2::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5));
+            let hit = frame.projection.eye + f64::from(d) * ray;
+            if !(50.0..=150.0).contains(&-hit.z)
+                || hit.y.abs() > 0.1
+                || hit.x.abs() > if road { 4.0 } else { 25.0 }
+            {
+                continue;
+            }
+            count += 1;
+            let [r, g, b, _] = normal.get_index(i);
+            total += 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
+        }
+        assert!(count > 100);
+        let mean = total / f64::from(count);
+        // Ground-only means measured with the 0.151.0 renderer on lavapipe.
+        let reference = if road { 117.542 } else { 117.190 };
+        println!(
+            "road={road}: {count} ground pixels, display luma {mean:.3}, reference {reference:.3}"
+        );
+        measured.push((mean, reference));
+    }
+    for (mean, reference) in measured {
+        assert!(
+            (mean - reference).abs() <= 1.0,
+            "distant ground luma {mean:.3}, reference {reference:.3}"
+        );
     }
 }
 
@@ -1810,6 +2009,7 @@ fn water_frames_match_goldens(include: impl Fn(&str) -> bool) {
                     | "lake-chop-waterline"
                     | "river-bed-shadow"
                     | "river-foliage-shadow"
+                    | "river-wide-foliage-shadow"
             );
             if custom_terrain {
                 r.set_terrain(&gpu, Some(frame_terrain(name))).unwrap();

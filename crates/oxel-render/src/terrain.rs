@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use bytemuck::{Pod, Zeroable};
-use oxel_asset::MaterialId;
+use oxel_asset::{MaterialId, ModelId};
 use oxel_core::glam::{DVec2, DVec3, Mat4, Vec4};
 use oxel_core::water::{WaterLook, WaterScene};
 
@@ -132,7 +132,8 @@ pub trait TerrainField: Send + Sync {
         Vec::new()
     }
     /// Maximum distance from a plant's root to its scaled shadow mesh, in
-    /// metres. Override the 32 m default for larger or displaced proxies.
+    /// metres. Override the 32 m default for larger or displaced proxies so
+    /// their root columns can be requested before the renderer sees them.
     fn foliage_shadow_radius(&self) -> f64 {
         32.0
     }
@@ -775,7 +776,7 @@ struct TerrainWorkers {
     req_tx: Option<mpsc::Sender<Work>>,
     res_rx: mpsc::Receiver<(NodeKey, Built)>,
     foliage_rx: mpsc::Receiver<FoliageResult>,
-    foliage_wanted: Arc<Mutex<BTreeSet<(i32, i32)>>>,
+    foliage_wanted: Arc<Mutex<crate::foliage::ColumnKeys>>,
     /// The patches the render thread still wants. A worker skips a request
     /// not in it, so requests the view has moved past cost no build.
     wanted: Arc<Mutex<BTreeSet<NodeKey>>>,
@@ -787,7 +788,7 @@ impl TerrainWorkers {
         let (req_tx, req_rx) = mpsc::channel::<Work>();
         let (res_tx, res_rx) = mpsc::channel();
         let (foliage_tx, foliage_rx) = mpsc::channel();
-        let foliage_wanted = Arc::new(Mutex::new(BTreeSet::new()));
+        let foliage_wanted = Arc::new(Mutex::new(Arc::new(BTreeSet::new())));
         let req_rx = Arc::new(Mutex::new(req_rx));
         let wanted = Arc::new(Mutex::new(BTreeSet::new()));
         let count = std::thread::available_parallelism()
@@ -879,7 +880,7 @@ impl Drop for TerrainWorkers {
         // than built, so the render thread waits for at most one patch per worker.
         self.set_wanted(BTreeSet::new());
         if let Ok(mut w) = self.foliage_wanted.lock() {
-            w.clear();
+            *w = Arc::default();
         }
         drop(self.req_tx.take());
         for h in self.threads.drain(..) {
@@ -933,13 +934,38 @@ pub(crate) const CAST_LEVELS: [u8; crate::sun::CASCADES] = [0, 1, 2, 3];
 impl TerrainState {
     /// Requests missing columns without doing placement work on this thread.
     /// Deterministic headless frames wait for all wanted columns.
-    pub fn update_foliage(&mut self, eye: DVec3, sun: &[(Basis, Cascade)]) {
-        let wanted = self.foliage.wanted(eye, &*self.terrain.field, sun);
-        *self
-            .workers
-            .foliage_wanted
-            .lock()
-            .expect("foliage wanted lock") = wanted.clone();
+    pub fn update_foliage(
+        &mut self,
+        eye: DVec3,
+        sun: &[(Basis, Cascade)],
+        model_radius: impl Fn(ModelId) -> f64,
+    ) {
+        loop {
+            let wanted = self.foliage.wanted(eye, &*self.terrain.field, sun);
+            let margin = self.foliage.margin;
+            self.stream_foliage(wanted, &model_radius);
+            if !self.sync_mode || sun.is_empty() || self.foliage.margin == margin {
+                break;
+            }
+        }
+    }
+
+    fn stream_foliage(
+        &mut self,
+        wanted: crate::foliage::ColumnKeys,
+        model_radius: &impl Fn(ModelId) -> f64,
+    ) {
+        {
+            let mut current = self
+                .workers
+                .foliage_wanted
+                .lock()
+                .expect("foliage wanted lock");
+            if Arc::ptr_eq(&current, &wanted) && self.foliage_in_flight.is_empty() {
+                return;
+            }
+            *current = Arc::clone(&wanted);
+        }
         // Drain old completions before requesting: a skipped column from a
         // previous view must be requested again when returning to that view.
         while let Ok((key, result)) = self.workers.foliage_rx.try_recv() {
@@ -947,10 +973,10 @@ impl TerrainState {
             if wanted.contains(&key)
                 && let Some(plants) = result.expect("foliage worker panicked")
             {
-                self.foliage.insert(key, plants);
+                self.foliage.insert(key, plants, model_radius);
             }
         }
-        for &key in &wanted {
+        for &key in wanted.iter() {
             if !self.foliage.columns.contains_key(&key) && self.foliage_in_flight.insert(key) {
                 self.workers
                     .req_tx
@@ -973,7 +999,7 @@ impl TerrainState {
                 self.foliage_in_flight.remove(&key);
                 if wanted.contains(&key) {
                     if let Some(plants) = result.expect("foliage worker panicked") {
-                        self.foliage.insert(key, plants);
+                        self.foliage.insert(key, plants, model_radius);
                     } else {
                         self.foliage_in_flight.insert(key);
                         self.workers
@@ -2403,11 +2429,11 @@ mod tests {
             calls: AtomicUsize::new(0),
         });
         let (_gpu, mut state) = terrain_state(field.clone(), true);
-        state.update_foliage(DVec3::ZERO, &[]);
+        state.update_foliage(DVec3::ZERO, &[], |_| 0.0);
         assert_eq!(field.calls.load(Ordering::Relaxed), 225);
-        state.update_foliage(DVec3::new(63.99, 0.0, 0.0), &[]);
+        state.update_foliage(DVec3::new(63.99, 0.0, 0.0), &[], |_| 0.0);
         assert_eq!(field.calls.load(Ordering::Relaxed), 225);
-        state.update_foliage(DVec3::new(64.0, 0.0, 0.0), &[]);
+        state.update_foliage(DVec3::new(64.0, 0.0, 0.0), &[], |_| 0.0);
         assert_eq!(field.calls.load(Ordering::Relaxed), 240);
         assert_eq!(state.foliage.columns.len(), 225);
         assert!(state.foliage_in_flight.is_empty());

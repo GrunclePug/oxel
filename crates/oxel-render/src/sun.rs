@@ -81,9 +81,9 @@ pub fn cascade(basis: &Basis, eye: DVec3, radius: f64) -> Cascade {
 }
 
 impl Cascade {
-    /// Horizontal footprint of the receiver square swept up-light to the near
-    /// depth plane. Expand by the greatest distance from a caster's root to
-    /// its mesh, so a root outside the footprint can still contribute.
+    /// Horizontal bounds of the fixed square extruded to both depth planes,
+    /// `REACH` toward the sun and `RECEIVER_REACH` away from it. Expand by
+    /// the root-to-mesh extent so a root outside the volume can contribute.
     pub(crate) fn caster_columns(&self, basis: &Basis, root_margin: f64) -> [DVec2; 2] {
         let start = self.center - basis.dir * REACH;
         let end = self.center + basis.dir * RECEIVER_REACH;

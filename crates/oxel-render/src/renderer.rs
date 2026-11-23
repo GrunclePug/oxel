@@ -443,6 +443,7 @@ struct GpuFrame {
     sun_params: [f32; 4],
     /// x: water diagnostic mode for the opaque receiver overlays.
     sun_debug: [u32; 4],
+    foliage_columns: [[u32; 4]; 16],
 }
 
 // Matches `Present` in shaders/present.wgsl.
@@ -886,15 +887,28 @@ fn foliage_batches(
 #[derive(Default)]
 struct SunFoliage {
     source: Option<(Basis, crate::sun::Cascade, u64, u64)>,
+    coverage: Option<(crate::foliage::Columns, u64, u64, u64)>,
+    eye: DVec3,
+    stable_move: f64,
+    batches: BTreeMap<(u32, u32, i32), ProxyBatch>,
     instances: Vec<GpuInstance>,
     casters: Vec<Caster>,
 }
 
 #[derive(Default)]
 struct ProxyBatch {
-    instances: Vec<GpuInstance>,
-    signature: Signature,
+    fixed: Vec<GpuInstance>,
+    fixed_signature: Signature,
+    fading: Vec<SunProxy>,
     bounds: Option<Vec4>,
+}
+
+struct SunProxy {
+    key: EntityKey,
+    pos: DVec3,
+    range: f64,
+    size_fade: u8,
+    instance: GpuInstance,
 }
 
 impl SunFoliage {
@@ -905,12 +919,17 @@ impl SunFoliage {
         models: &[GpuModel],
         omit: Option<ProfileOmit>,
         sun: &mut SunCascade,
-        offset: u32,
+        (offset, eye): (u32, DVec3),
     ) {
-        let source = (sun.basis, sun.cascade, generation, terrain.foliage.revision);
-        if self.source != Some(source) {
-            self.rebuild(terrain, generation, models, omit, sun);
-            self.source = Some(source);
+        let coverage = self.update_source(&terrain.foliage, generation, sun);
+        if let Some(coverage) = coverage {
+            self.rebuild(terrain, models, omit, sun, coverage);
+        }
+        // Fades can change while the cascade is still in its snapped cell.
+        // Keep the mesh selection and instance transforms in that case.
+        if coverage.is_some() || (eye != self.eye && (eye - self.eye).length() >= self.stable_move)
+        {
+            self.update_fades(eye, generation);
         }
         sun.casters.extend(self.casters.iter().map(|caster| Caster {
             instance: caster.instance + offset,
@@ -918,31 +937,90 @@ impl SunFoliage {
         }));
     }
 
+    fn update_source(
+        &mut self,
+        cache: &crate::foliage::Cache,
+        generation: u64,
+        sun: &SunCascade,
+    ) -> Option<crate::foliage::Columns> {
+        let coverage =
+            crate::foliage::Columns::cover(sun.cascade.caster_columns(&sun.basis, cache.margin));
+        let revision = match self.coverage {
+            Some((rect, seen_generation, seen_revision, revision))
+                if rect == coverage
+                    && seen_generation == generation
+                    && seen_revision == cache.revision =>
+            {
+                revision
+            }
+            _ => cache.caster_revision(coverage),
+        };
+        self.coverage = Some((coverage, generation, cache.revision, revision));
+        let source = (sun.basis, sun.cascade, generation, revision);
+        if self.source != Some(source) {
+            self.source = Some(source);
+            Some(coverage)
+        } else {
+            None
+        }
+    }
+
     fn rebuild(
         &mut self,
         terrain: &TerrainState,
-        generation: u64,
         models: &[GpuModel],
         omit: Option<ProfileOmit>,
         sun: &SunCascade,
+        coverage: crate::foliage::Columns,
     ) {
-        let mut batches: BTreeMap<_, ProxyBatch> = BTreeMap::new();
+        for batch in self.batches.values_mut() {
+            batch.fixed.clear();
+            batch.fixed_signature = Signature::default();
+            batch.fading.clear();
+            batch.bounds = None;
+        }
         let (basis, cascade) = (&sun.basis, &sun.cascade);
-        let margin = terrain.terrain.field.foliage_shadow_radius();
-        for plant in terrain
+        // Snapping drops each light-space coordinate by less than one texel.
+        // Round the cell diagonal up so these distance exclusions apply to
+        // all possible eyes in this cell.
+        let eye_pad = 2.0 * cascade.texel;
+        let plants = terrain
             .foliage
-            .sun_candidates(cascade.caster_columns(basis, margin))
-        {
+            .residents(coverage)
+            .filter(|(key, r)| {
+                !r.plants.is_empty()
+                    && crate::foliage::column_distance(**key, cascade.center)
+                        <= r.max_range + eye_pad
+            })
+            .flat_map(|(_, r)| &r.plants);
+        for plant in plants {
             if matches!(omit, Some(ProfileOmit::Models(ids)) if ids.contains(&plant.mid)) {
                 continue;
             }
             let Some(model) = models.get(index(plant.mid.0)) else {
                 continue;
             };
+            let max_range = plant.range + eye_pad;
+            let distance_sq = plant.pos.distance_squared(cascade.center);
+            if distance_sq > max_range * max_range {
+                continue;
+            }
             let scale = f64::from(plant.scale);
             let radius = f64::from(model.radius * plant.scale);
-            let fade = crate::foliage::shadow_fade(radius, cascade.texel);
-            if fade == 16 || !cascade.reaches(basis, plant.pos, model.origin_radius * scale) {
+            let size_fade = crate::foliage::shadow_fade(radius, cascade.texel);
+            if size_fade == 16 || !cascade.reaches(basis, plant.pos, model.origin_radius * scale) {
+                continue;
+            }
+            let full_coverage = plant.range * 0.85 - eye_pad;
+            let fixed_fade = if full_coverage >= 0.0 && distance_sq <= full_coverage * full_coverage
+            {
+                Some(size_fade)
+            } else {
+                let (fade, margin) =
+                    crate::foliage::proxy_fade(distance_sq.sqrt(), plant.range, size_fade);
+                (margin > eye_pad).then_some(fade)
+            };
+            if fixed_fade == Some(16) {
                 continue;
             }
             let rot = DQuat::from_rotation_y(plant.yaw);
@@ -972,7 +1050,7 @@ impl SunFoliage {
                 rot,
                 scale: plant.scale,
                 flags: InstanceFlags(InstanceFlags::STATIC.0 | crate::foliage::SHADOW),
-                fade,
+                fade: 0,
                 skinned: None,
             };
             // The partition also emits a contiguous copy of all indices for
@@ -982,15 +1060,22 @@ impl SunFoliage {
                 mesh.index_count,
                 mesh.base_vertex,
             );
-            let batch = batches.entry(range).or_default();
-            batch.instances.push(shadow_instance(
-                &proxy,
-                cascade.center,
-                [proxy.flags.0, u32::from(fade), 0, 0],
-            ));
-            // A plant key identifies its immutable placement within this field.
-            // A cascade has a fixed texel size, which also fixes the proxy fade.
-            batch.signature.add(plant.key.0);
+            let batch = self.batches.entry(range).or_default();
+            let mut instance = shadow_instance(&proxy, cascade.center, [proxy.flags.0, 0, 0, 0]);
+            if let Some(fade) = fixed_fade {
+                instance.params[1] = u32::from(fade);
+                batch.fixed.push(instance);
+                batch.fixed_signature.add(plant.key.0);
+                batch.fixed_signature.add(u64::from(fade));
+            } else {
+                batch.fading.push(SunProxy {
+                    key: plant.key,
+                    pos: plant.pos,
+                    range: plant.range,
+                    size_fade,
+                    instance,
+                });
+            }
             let at = (center - cascade.center).as_vec3();
             let r = radius as f32;
             batch.bounds = Some(batch.bounds.map_or_else(
@@ -1002,24 +1087,50 @@ impl SunFoliage {
                 },
             ));
         }
+    }
+
+    fn update_fades(&mut self, eye: DVec3, generation: u64) {
+        self.eye = eye;
+        self.stable_move = f64::INFINITY;
         self.instances.clear();
         self.casters.clear();
-        for (range, mut batch) in batches {
+        for (&range, batch) in &self.batches {
             let Some(bounds) = batch.bounds else {
                 continue;
             };
-            batch.signature.add(generation);
-            batch.signature.add(u64::from(range.0));
+            let first = self.instances.len();
+            self.instances.extend_from_slice(&batch.fixed);
+            let mut signature = batch.fixed_signature;
+            for proxy in &batch.fading {
+                let (fade, margin) = crate::foliage::proxy_fade(
+                    eye.distance(proxy.pos),
+                    proxy.range,
+                    proxy.size_fade,
+                );
+                self.stable_move = self.stable_move.min(margin);
+                if fade < 16 {
+                    let mut inst = proxy.instance;
+                    inst.params[1] = u32::from(fade);
+                    self.instances.push(inst);
+                    // The key identifies an immutable placement within this field.
+                    signature.add(proxy.key.0);
+                    signature.add(u64::from(fade));
+                }
+            }
+            let count = self.instances.len() - first;
+            if count == 0 {
+                continue;
+            }
+            signature.add(generation);
+            signature.add(u64::from(range.0));
             let mut caster = Caster::whole(
-                u32::try_from(self.instances.len()).expect("instance count fits u32"),
+                u32::try_from(first).expect("instance count fits u32"),
                 range,
                 bounds.truncate(),
                 bounds.w,
-                batch.signature.value(),
+                signature.value(),
             );
-            caster.instance_count =
-                u32::try_from(batch.instances.len()).expect("instance count fits u32");
-            self.instances.extend(batch.instances);
+            caster.instance_count = u32::try_from(count).expect("instance count fits u32");
             self.casters.push(caster);
         }
     }
@@ -1697,7 +1808,10 @@ impl Renderer {
         let eye = frame.camera.pos;
         let omit = self.config.diagnostic_omission();
         let water_debug = self.config.water_debug;
-        let categories = water_debug == crate::WaterDebug::SunCasters;
+        let categories = matches!(
+            water_debug,
+            crate::WaterDebug::SunCasters | crate::WaterDebug::FoliageColumns
+        );
         let cast_terrain = water_debug != crate::WaterDebug::NoSunCastersTerrain;
         let cast_models = water_debug != crate::WaterDebug::NoSunCastersModels;
         let cast_foliage = water_debug != crate::WaterDebug::NoSunCastersFoliage;
@@ -1709,7 +1823,11 @@ impl Renderer {
             } else {
                 &[][..]
             };
-            t.update_foliage(eye, foliage_volumes);
+            t.update_foliage(eye, foliage_volumes, |id| {
+                self.models
+                    .get(index(id.0))
+                    .map_or(0.0, |model| model.origin_radius)
+            });
             t.foliage.append(
                 eye,
                 proj.clip_from_relative(NEAR).as_mat4(),
@@ -1872,6 +1990,16 @@ impl Renderer {
         });
         let terrain_prepared = now();
         let sun_tan = libm::tanf(self.look.look.sun_size.to_radians());
+        let mut sun_debug = [water_debug as u32, 0, 0, 0];
+        let mut foliage_columns = [[0; 4]; 16];
+        if water_debug == crate::WaterDebug::FoliageColumns
+            && let Some(terrain) = &self.terrain
+        {
+            let (offset, columns) = terrain.foliage.debug_columns(eye);
+            sun_debug[1] = offset[0].to_bits();
+            sun_debug[2] = offset[1].to_bits();
+            foliage_columns = columns;
+        }
         let gpu_frame = GpuFrame {
             clip_from_rel: proj.clip_from_relative(NEAR).as_mat4().to_cols_array_2d(),
             settings: [
@@ -1894,7 +2022,8 @@ impl Renderer {
                 env.sky.map_or(0.0, |sky| sky.sun.y as f32),
                 crate::sun::RECEIVER_REACH as f32,
             ],
-            sun_debug: [water_debug as u32, 0, 0, 0],
+            sun_debug,
+            foliage_columns,
         };
         gpu.queue
             .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&gpu_frame));
@@ -2411,7 +2540,7 @@ impl Renderer {
                     &self.models,
                     omit,
                     sun,
-                    offset,
+                    (offset, eye),
                 );
                 // Dynamic bodies can redraw over the cached static layer
                 // without reading any of that layer's instance data.
@@ -4617,6 +4746,51 @@ fn read_texture(gpu: &Gpu, texture: &wgpu::Texture, bpp: u32) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     #[test]
+    fn foliage_column_change_only_rebuilds_the_cascades_it_reaches() {
+        use super::*;
+        use crate::foliage::{Cache, Plant};
+        use oxel_asset::ModelId;
+
+        let mut cache = Cache::default();
+        let eye = DVec3::ZERO;
+        let sky = Sky {
+            hour: 12.0,
+            sun: DVec3::Y,
+            moon: -DVec3::Y,
+            pole: DVec3::Z,
+            illuminance: 8.0,
+            haze: 1.0,
+            daylight: 1.0,
+        };
+        let sun = sun_cascades(Some(sky), eye, false);
+        assert_eq!(sun.len(), CASCADES);
+        let mut foliage: [SunFoliage; CASCADES] = std::array::from_fn(|_| SunFoliage::default());
+        for (batch, cascade) in foliage.iter_mut().zip(&sun) {
+            assert!(batch.update_source(&cache, 0, cascade).is_some());
+        }
+        cache.insert(
+            (2, 0),
+            vec![Plant {
+                key: EntityKey(1),
+                pos: DVec3::new(144.0, 0.0, 25.0),
+                yaw: 0.0,
+                scale: 1.0,
+                near: ModelId(0),
+                mid: ModelId(0),
+                impostors: [ModelId(0); 8],
+                range: 384.0,
+            }],
+            &|_| 0.0,
+        );
+        let rebuilt: Vec<_> = foliage
+            .iter_mut()
+            .zip(&sun)
+            .map(|(batch, cascade)| batch.update_source(&cache, 0, cascade).is_some())
+            .collect();
+        assert_eq!(rebuilt, [false, false, false, true]);
+    }
+
+    #[test]
     fn world_timestamps_are_optional_and_preserve_pixels() {
         use super::*;
         let gpu = Gpu::new(&crate::AdapterChoice::Software).unwrap();
@@ -5583,6 +5757,7 @@ mod tests {
     /// Re-pinned when the lit attachment gained the opaque texel footprint
     /// for underwater fog (WP-0144).
     /// Re-pinned for the sun caster and coverage diagnostics (WP-0145).
+    /// Re-pinned for the foliage column and blocker overlay (WP-0148).
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -5594,10 +5769,7 @@ mod tests {
         };
         assert_eq!(std::mem::size_of::<GpuVertex>(), 76);
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
-        assert_eq!(
-            hash(include_str!("shaders/world.wgsl")),
-            3820636616311569681
-        );
+        assert_eq!(hash(include_str!("shaders/world.wgsl")), 941441097290363351);
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),
             12556517274343962793

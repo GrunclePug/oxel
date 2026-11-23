@@ -285,6 +285,7 @@ apply to rendering only. Compare captures at the same camera, tick and resolutio
 | `shadow-cascades` | Tint the water surface and refracted bed by sun cascade and draw their shadow texel grids. |
 | `sun-casters` | Colour sun-shadow blockers on opaque receivers and on the bed sampled by refraction. |
 | `sun-coverage` | Show lateral coverage of the fine sun map and which cascade supplies the shadow beyond it. |
+| `foliage-columns` | Show resident draw columns in blue, resident shadow-only columns in purple, and pending columns in amber. Green marks the share of the receiver's shadow filter taps blocked by foliage. |
 | `no-sun-casters-terrain` | Remove terrain surfaces and skirts from all sun cascades. |
 | `no-sun-casters-water` | Placeholder: built-in water never enters the sun cascades, so this matches `off` unless a game submits water as an opaque model. |
 | `no-sun-casters-models` | Remove static and skinned models from all sun cascades. |
@@ -323,6 +324,10 @@ trees continuing through a column boundary on the far bank and river bed.
 The RTX 4080 caster captures show foliage in green. On 0.151.0 the green
 shadow stops where the 24 m cascade gives way to the 80 m cascade. The
 second pair shows the tree shadows continuing through that transition.
+The `river-wide-foliage-shadow` fixture places two adjacent canopy proxies
+up-light of the river. The second is rooted outside the draw ring and its
+canopy reaches beyond the default root margin. In `foliage-columns`, the
+green shadow extends across the z = 64 m join on the dry bank.
 
 | Canvas | 0.151.0 | Receiver-based selection |
 |---|---|---|

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::assets::model;
+use oxel_asset::{AssetSet, MeshData, ModelId};
 use oxel_core::chunk::CHUNK_SIZE;
 use oxel_core::snapshot::Sky;
 use oxel_core::water::{RiverPoint, Water, WaterBody, WaterScene};
@@ -9,14 +10,64 @@ use oxel_core::{CameraState, Environment};
 use oxel_render::foliage::Plant;
 use oxel_render::terrain::{OceanDomain, TERRAIN_MATERIALS};
 
-struct Bank;
+struct Bank {
+    canopy: Option<ModelId>,
+}
+
+fn canopy_id(assets: &AssetSet) -> ModelId {
+    ModelId(u32::try_from(assets.models.len()).expect("demo models fit u32"))
+}
+
+pub(super) fn wide_assets() -> AssetSet {
+    let mut assets = crate::assets::asset_set();
+    // Keep the fixture mesh out of the shared model IDs and use a continuous
+    // silhouette so the measured step comes from residency.
+    let mut mesh = MeshData::cuboid([230.0, 0.25, 28.0], [0.20, 0.33, 0.14]);
+    for vertex in &mut mesh.vertices {
+        vertex.pos[0] += 120.0;
+        vertex.pos[1] += 42.0;
+    }
+    assets
+        .models
+        .extend(AssetSet::from_meshes(vec![mesh], Vec::new()).models);
+    assets
+}
 
 impl TerrainField for Bank {
     fn bounds(&self) -> ([f64; 2], [f64; 2]) {
-        ([-128.0; 2], [192.0; 2])
+        (
+            [
+                if self.canopy.is_some() {
+                    -640.0
+                } else {
+                    -128.0
+                },
+                -128.0,
+            ],
+            [192.0; 2],
+        )
     }
 
     fn foliage(&self, cx: i32, cz: i32) -> Vec<Plant> {
+        if let Some(canopy) = self.canopy {
+            let (x, z) = match (cx, cz) {
+                (-7, 0) => (-447.0, 50.0),
+                // This column is past the draw ring and inside the worker lead.
+                // Its crown reaches back into the receiver's light-space volume.
+                (-9, 1) => (-513.0, 78.0),
+                _ => return Vec::new(),
+            };
+            return vec![Plant {
+                key: EntityKey(2000 + u64::try_from(cz).expect("two fixture columns")),
+                pos: DVec3::new(x, 0.8, z),
+                yaw: 0.0,
+                scale: 1.0,
+                near: canopy,
+                mid: canopy,
+                impostors: [canopy; 8],
+                range: 800.0,
+            }];
+        }
         (0..36_u32)
             .filter_map(|i| {
                 let x = -37.0 + f64::from(i % 3) * 0.9;
@@ -37,7 +88,7 @@ impl TerrainField for Bank {
                     near: model::FOLIAGE_TREE_NEAR,
                     mid: model::FOLIAGE_TREE_MID,
                     impostors: [model::FOLIAGE_TREE_VIEW0; 8],
-                    range: 48.0,
+                    range: 112.0,
                 })
             })
             .collect()
@@ -116,16 +167,18 @@ impl TerrainField for Bank {
     }
 }
 
-pub(super) fn terrain() -> Terrain {
+pub(super) fn terrain(wide: bool) -> Terrain {
     Terrain {
-        field: Arc::new(Bank),
+        field: Arc::new(Bank {
+            canopy: wide.then(|| canopy_id(&crate::assets::asset_set())),
+        }),
         materials: walk::MATERIALS,
         view_distance: 160.0,
     }
 }
 
-pub(super) fn snapshot() -> Snapshot {
-    let sun = DVec3::new(-1.0, 0.2, 0.0).normalize();
+pub(super) fn snapshot(wide: bool) -> Snapshot {
+    let sun = DVec3::new(-1.0, if wide { 0.115 } else { 0.2 }, 0.0).normalize();
     Snapshot {
         camera: CameraState {
             pos: DVec3::new(1.0, 9.5, 42.0),

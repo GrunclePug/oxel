@@ -2361,3 +2361,23 @@ volume and skips uploading their transforms while its static layer is
 cached. Raw profiles are under `target/wp-0147` in `before/profile`
 for the island baseline, `before-wide/profile` for the fixture baseline
 and `verified/profile` for the updated release build.
+
+## Foliage sun caster follow-ups (WP-0148)
+
+Paired release runs on 2026-11-22 replayed all 1,200 ticks of
+`island.input.ron` on the RTX 4080 with NVIDIA 620.73.04 and 2560×1440
+offscreen presentation. Each pair ran the 0.152.0 renderer first. The
+desktop and software verification workload were active. CPU time
+excludes the wait for GPU timestamps. All times are p95 in ms.
+
+| Canvas | CPU frame before → after | CPU prepare before → after | GPU frame before → after | GPU shadows before → after |
+|---|---:|---:|---:|---:|
+| 384×216 | 2.456 → 1.416 | 1.995 → 0.970 | 0.632 → 0.529 | 0.259 → 0.145 |
+| 768×432 | 2.503 → 1.544 | 2.025 → 1.035 | 1.639 → 0.817 | 0.301 → 0.146 |
+
+A fixed-view test adds a nonempty column in range of the 300 m
+cascade and sees one geometry rebuild, with the three finer cascades
+reused. While the eye stays in a snapped cell, a change to plant fade
+reuses the selected meshes, transforms and signatures for proxies whose
+fade is constant in that cell. The raw paired profiles are under
+`target/wp-0148/tour-fixed-fades`.

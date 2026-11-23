@@ -58,11 +58,13 @@ pub enum WaterDebug {
     NoSunCastersModels,
     /// Omit foliage proxies from the sun maps.
     NoSunCastersFoliage,
+    /// Show foliage residency by column and foliage blockers on receivers.
+    FoliageColumns,
 }
 
 impl WaterDebug {
     /// All modes and their shared runner argument spellings.
-    pub const MODES: [(&str, Self); 21] = [
+    pub const MODES: [(&str, Self); 22] = [
         ("off", Self::Off),
         ("no-bed-colour", Self::NoBedColour),
         ("no-transmission", Self::NoTransmission),
@@ -84,6 +86,7 @@ impl WaterDebug {
         ("no-sun-casters-water", Self::NoSunCastersWater),
         ("no-sun-casters-models", Self::NoSunCastersModels),
         ("no-sun-casters-foliage", Self::NoSunCastersFoliage),
+        ("foliage-columns", Self::FoliageColumns),
     ];
 }
 

@@ -5,6 +5,7 @@ use oxel_core::chunk::CHUNK_SIZE;
 use oxel_core::glam::{DQuat, DVec2, DVec3};
 use oxel_core::{EntityKey, Instance, InstanceFlags};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::TerrainField;
 use crate::sun::{Basis, Cascade};
@@ -68,15 +69,79 @@ fn column(p: f64) -> i32 {
     (p / CHUNK_SIZE).floor() as i32
 }
 
-fn near_eye(x: i32, z: i32, cx: i32, cz: i32) -> bool {
-    (i64::from(x) - i64::from(cx)).abs() <= 7 && (i64::from(z) - i64::from(cz)).abs() <= 7
+/// A lower bound on the eye's distance to any plant rooted in this column.
+pub(crate) fn column_distance((x, z): (i32, i32), eye: DVec3) -> f64 {
+    let lo = DVec2::new(f64::from(x), f64::from(z)) * CHUNK_SIZE;
+    let eye = DVec2::new(eye.x, eye.z);
+    eye.distance(eye.clamp(lo, lo + CHUNK_SIZE))
 }
+
+pub(crate) fn distance_fade(distance: f64, range: f64) -> u8 {
+    if distance >= range {
+        return 16;
+    }
+    transition(distance, range * 0.85, range * 0.15)
+}
+
+/// The fade and its distance to the next step in either direction.
+pub(crate) fn proxy_fade(distance: f64, range: f64, size_fade: u8) -> (u8, f64) {
+    let fade = distance_fade(distance, range).max(size_fade);
+    let start = range * 0.85;
+    let step = range * 0.15 / 16.0;
+    let upper = if fade < 16 {
+        start + (f64::from(fade) + 0.5) * step - distance
+    } else {
+        f64::INFINITY
+    };
+    let lower = if fade > size_fade {
+        distance - (start + (f64::from(fade) - 0.5) * step)
+    } else {
+        f64::INFINITY
+    };
+    (fade, upper.min(lower))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Columns {
+    lo: (i32, i32),
+    hi: (i32, i32),
+}
+
+impl Columns {
+    pub fn cover([lo, hi]: [DVec2; 2]) -> Self {
+        Self {
+            lo: (column(lo.x), column(lo.y)),
+            hi: (column(hi.x), column(hi.y)),
+        }
+    }
+
+    fn contains(self, (x, z): (i32, i32)) -> bool {
+        (self.lo.0..=self.hi.0).contains(&x) && (self.lo.1..=self.hi.1).contains(&z)
+    }
+
+    fn keys(self) -> impl Iterator<Item = (i32, i32)> {
+        (self.lo.0..=self.hi.0).flat_map(move |x| (self.lo.1..=self.hi.1).map(move |z| (x, z)))
+    }
+}
+
+pub(crate) struct Resident {
+    pub plants: Vec<Plant>,
+    pub max_range: f64,
+    revision: u64,
+}
+
+pub(crate) type ColumnKeys = Arc<BTreeSet<(i32, i32)>>;
 
 /// Resident columns, evicted on movement; turning never changes residency.
 #[derive(Default)]
 pub(crate) struct Cache {
-    pub(crate) columns: BTreeMap<(i32, i32), Vec<Plant>>,
-    pub(crate) revision: u64,
+    pub columns: BTreeMap<(i32, i32), Resident>,
+    pub revision: u64,
+    pub margin: f64,
+    draw: Option<Columns>,
+    shadow: Vec<Option<Columns>>,
+    wanted: ColumnKeys,
+    warned: bool,
 }
 
 impl Cache {
@@ -85,55 +150,126 @@ impl Cache {
         eye: DVec3,
         field: &dyn TerrainField,
         sun: &[(Basis, Cascade)],
-    ) -> BTreeSet<(i32, i32)> {
+    ) -> ColumnKeys {
         let (cx, cz) = (column(eye.x), column(eye.z));
         // Seven columns either side cover the existing visual and point-light ranges.
-        let mut wanted = BTreeSet::new();
-        for z in cz.saturating_sub(7)..=cz.saturating_add(7) {
-            for x in cx.saturating_sub(7)..=cx.saturating_add(7) {
-                wanted.insert((x, z));
-            }
-        }
+        let draw = Columns {
+            lo: (cx.saturating_sub(7), cz.saturating_sub(7)),
+            hi: (cx.saturating_add(7), cz.saturating_add(7)),
+        };
         let (min, max) = field.bounds();
         let [min, max] = [min, max].map(DVec2::from_array);
         // One additional column gives asynchronous workers a lead as the
         // snapped cascade moves into new columns.
-        let margin = field.foliage_shadow_radius() + CHUNK_SIZE;
-        for (basis, cascade) in sun {
-            let [lo, hi] = cascade.caster_columns(basis, margin);
-            let lo = lo.max(min);
-            let hi = hi.min(max);
-            if lo.x > hi.x || lo.y > hi.y {
-                continue;
+        self.margin = self.margin.max(field.foliage_shadow_radius());
+        let margin = self.margin + CHUNK_SIZE;
+        let shadow: Vec<_> = sun
+            .iter()
+            .map(|(basis, cascade)| {
+                let [lo, hi] = cascade.caster_columns(basis, margin);
+                let lo = lo.max(min);
+                let hi = hi.min(max);
+                lo.cmple(hi).all().then(|| Columns::cover([lo, hi]))
+            })
+            .collect();
+        if self.draw != Some(draw) || self.shadow != shadow {
+            let wanted = draw
+                .keys()
+                .chain(shadow.iter().flatten().flat_map(|rect| rect.keys()))
+                .collect::<BTreeSet<_>>();
+            self.columns.retain(|key, resident| {
+                let keep = wanted.contains(key);
+                self.revision += u64::from(!keep && !resident.plants.is_empty());
+                keep
+            });
+            self.wanted = Arc::new(wanted);
+            self.draw = Some(draw);
+            self.shadow = shadow;
+        }
+        Arc::clone(&self.wanted)
+    }
+
+    pub fn insert(
+        &mut self,
+        key: (i32, i32),
+        plants: Vec<Plant>,
+        model_radius: &impl Fn(ModelId) -> f64,
+    ) {
+        let mut max_range = 0.0_f64;
+        for p in &plants {
+            max_range = max_range.max(p.range);
+            let extent = model_radius(p.mid) * f64::from(p.scale);
+            if extent > self.margin && !self.warned {
+                log::warn!(
+                    "foliage proxy {:?} in column {key:?} reaches {extent:.2} m from its root, \
+                     beyond the {:.2} m shadow margin. Increase TerrainField::foliage_shadow_radius \
+                     to cover oversized proxies before their columns stream in",
+                    p.key,
+                    self.margin
+                );
+                self.warned = true;
             }
-            for z in column(lo.y)..=column(hi.y) {
-                for x in column(lo.x)..=column(hi.x) {
-                    wanted.insert((x, z));
-                }
+            self.margin = self.margin.max(extent);
+        }
+        self.revision += 1;
+        self.columns.insert(
+            key,
+            Resident {
+                plants,
+                max_range,
+                revision: self.revision,
+            },
+        );
+    }
+
+    pub fn residents(&self, rect: Columns) -> impl Iterator<Item = (&(i32, i32), &Resident)> {
+        self.columns
+            .range((rect.lo.0, i32::MIN)..=(rect.hi.0, i32::MAX))
+            .filter(move |(key, _)| rect.contains(**key))
+    }
+
+    pub fn caster_revision(&self, coverage: Columns) -> u64 {
+        let mut signature = crate::shadow::Signature::default();
+        for (_, resident) in self
+            .residents(coverage)
+            .filter(|(_, r)| !r.plants.is_empty())
+        {
+            signature.add(resident.revision);
+        }
+        signature.value()
+    }
+
+    /// Two bits per column in the 32 by 32 receiver window around the eye.
+    /// See the matching indexing and palette in world.wgsl.
+    pub fn debug_columns(&self, eye: DVec3) -> ([f32; 2], [[u32; 4]; 16]) {
+        let (cx, cz) = (column(eye.x), column(eye.z));
+        let offset = [
+            (eye.x - f64::from(cx) * CHUNK_SIZE) as f32,
+            (eye.z - f64::from(cz) * CHUNK_SIZE) as f32,
+        ];
+        let mut packed = [[0; 4]; 16];
+        for z in 0..32_usize {
+            for x in 0..32_usize {
+                let key = (
+                    cx.saturating_add(x as i32 - 16),
+                    cz.saturating_add(z as i32 - 16),
+                );
+                let state = if self.columns.contains_key(&key) {
+                    if self.draw.is_some_and(|draw| draw.contains(key)) {
+                        1
+                    } else {
+                        2
+                    }
+                } else if self.wanted.contains(&key) {
+                    3
+                } else {
+                    0
+                };
+                let index = x + 32 * z;
+                packed[index / 64][(index / 16) % 4] |= state << (2 * (index % 16));
             }
         }
-        let mut removed_plants = false;
-        self.columns.retain(|key, plants| {
-            let keep = wanted.contains(key);
-            removed_plants |= !keep && !plants.is_empty();
-            keep
-        });
-        self.revision += u64::from(removed_plants);
-        wanted
-    }
-
-    pub fn insert(&mut self, key: (i32, i32), plants: Vec<Plant>) {
-        self.revision += u64::from(!plants.is_empty());
-        self.columns.insert(key, plants);
-    }
-
-    pub fn sun_candidates(&self, bounds: [DVec2; 2]) -> impl Iterator<Item = &Plant> {
-        let [lo, hi] = bounds;
-        let z = column(lo.y)..=column(hi.y);
-        self.columns
-            .range((column(lo.x), i32::MIN)..=(column(hi.x), i32::MAX))
-            .filter(move |((_, cz), _)| z.contains(cz))
-            .flat_map(|(_, plants)| plants)
+        (offset, packed)
     }
 
     pub fn append(
@@ -144,12 +280,13 @@ impl Cache {
         out: &mut Vec<Instance>,
     ) {
         let planes = crate::terrain::frustum_planes(clip);
-        let (cx, cz) = (column(eye.x), column(eye.z));
+        let Some(draw) = self.draw else { return };
+        let pad = if point_shadows { CHUNK_SIZE } else { 0.0 };
         let plants = self
-            .columns
-            .iter()
-            .filter(|&(&(x, z), _)| near_eye(x, z, cx, cz));
-        for p in plants.flat_map(|(_, plants)| plants) {
+            .residents(draw)
+            .filter(|(key, r)| column_distance(**key, eye) <= r.max_range + pad)
+            .flat_map(|(_, r)| &r.plants);
+        for p in plants {
             let distance = (p.pos - eye).length();
             let casts_point = point_shadows && distance <= p.range + CHUNK_SIZE;
             let visible = distance < p.range
@@ -194,7 +331,7 @@ impl Cache {
                 let view = if t == 16 { b } else { a };
                 (p.mid, p.impostors[view], transition(distance, 144.0, 48.0))
             };
-            let far_fade = transition(distance, p.range * 0.85, p.range * 0.15);
+            let far_fade = distance_fade(distance, p.range);
             if t < 16 {
                 out.push(Instance {
                     model: from,
@@ -312,11 +449,10 @@ mod tests {
                 1.0, 1.0, 0.01,
             );
             let mut out = Vec::new();
-            for key in cache.wanted(eye, &field, &[]) {
-                cache
-                    .columns
-                    .entry(key)
-                    .or_insert_with(|| field.foliage(key.0, key.1));
+            for &key in cache.wanted(eye, &field, &[]).iter() {
+                if !cache.columns.contains_key(&key) {
+                    cache.insert(key, field.foliage(key.0, key.1), &|_| 0.0);
+                }
             }
             cache.append(eye, clip, true, &mut out);
             let shadow = out
@@ -377,6 +513,19 @@ mod tests {
                 .wanted(eye, &field, &[(basis, cascade)])
                 .contains(&key)
         );
+    }
+
+    #[test]
+    fn sun_proxies_share_the_per_plant_distance_fade() {
+        for (distance, expected) in [(40.0, 0), (43.0, 5), (45.0, 9), (48.0, 16)] {
+            let (fade, movement) = proxy_fade(distance, 48.0, 0);
+            assert_eq!(fade, expected);
+            assert_eq!(distance_fade(distance, 48.0), fade);
+            assert_eq!(proxy_fade(distance, 48.0, 7).0, fade.max(7));
+            assert!(movement > 0.0);
+            assert_eq!(proxy_fade(distance + movement * 0.99, 48.0, 0).0, fade);
+            assert_eq!(proxy_fade(distance - movement * 0.99, 48.0, 0).0, fade);
+        }
     }
 
     #[test]
