@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use oxel_app::{Client, Terrain, TerrainEnv, WorldField};
 use oxel_core::glam::{DQuat, DVec2, DVec3, Vec3Swizzles};
-use oxel_core::water::{River, WaterLook, WaterWaves};
+use oxel_core::water::{River, Water, WaterBody, WaterLook, WaterScene, WaterWaves};
 use oxel_core::{
     ChunkCoord, ChunkSource, ChunkView, Dump, DumpError, EntityKey, Game, InputFrame, NoChunks,
     PointLight, Sim, Snapshot, Tick,
@@ -17,7 +17,7 @@ use crate::{Act, walk};
 mod foliage_shadow;
 
 /// Stable names in capture order.
-pub const FRAMES: [&str; 43] = [
+pub const FRAMES: [&str; 44] = [
     "bend-bank",
     "bend-above",
     "lake-shore",
@@ -61,6 +61,7 @@ pub const FRAMES: [&str; 43] = [
     "river-sun-casters",
     "river-foliage-shadow",
     "river-wide-foliage-shadow",
+    "river-snell-bank",
 ];
 
 /// Ticks sampled in the above-water motion sequences.
@@ -415,6 +416,7 @@ pub fn calm_river_terrain() -> Terrain {
 /// Terrain used by this fixture in the runner and the image tests.
 pub fn frame_terrain(shot: &str) -> Terrain {
     match shot {
+        "river-snell-bank" => snell_bank_terrain(),
         "lake-chop-waterline" => Terrain {
             field: Arc::new(walk::water_field_with_waves(
                 world(),
@@ -461,6 +463,7 @@ pub fn client(shot: &str) -> Client<Act> {
     )
     .look(walk::look())
     .terrain(match shot {
+        "river-snell-bank" => |_| Ok(snell_bank_terrain()),
         "lake-chop-waterline" => chop_waterline_hook,
         "river-seam" | "river-seam-yaw-left" | "river-seam-yaw-right" => seam_terrain_hook,
         "below-sea-bend" | "below-sea-under" => below_sea_river_hook,
@@ -603,6 +606,7 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         "river-sun-casters" => return Ok(river_sun_casters_snapshot()),
         "river-foliage-shadow" => return Ok(foliage_shadow::snapshot(false)),
         "river-wide-foliage-shadow" => return Ok(foliage_shadow::snapshot(true)),
+        "river-snell-bank" => return Ok(snell_bank_snapshot()),
         _ => {}
     }
     let world = world();
@@ -872,6 +876,137 @@ fn base_snapshot(shot: usize) -> anyhow::Result<Snapshot> {
         }
     }
     Ok(frame)
+}
+
+struct SnellBank;
+
+const SNELL_WATER: f64 = 0.385;
+const SNELL_BED: f64 = SNELL_WATER - 1.54;
+
+fn snell_bank_rise(x: f64, z: f64) -> f64 {
+    (0.42 * (-x - 7.2 - 0.45 * z)).clamp(0.0, 2.9)
+}
+
+impl TerrainField for SnellBank {
+    fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+        ([-64.0; 2], [64.0; 2])
+    }
+
+    fn sea_level(&self) -> Option<f64> {
+        None
+    }
+
+    fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+        None
+    }
+
+    fn sea_look(&self) -> WaterLook {
+        WaterLook::default()
+    }
+
+    fn water_geometry(&self) -> Option<WaterScene> {
+        Some(WaterScene {
+            water: Water {
+                bodies: vec![WaterBody::River(River::straight(
+                    DVec3::new(0.0, SNELL_WATER + 0.015, 15.0),
+                    DVec3::new(0.0, SNELL_WATER - 0.040, -40.0),
+                    16.0,
+                    1.0,
+                ))],
+            },
+            looks: vec![WaterLook {
+                waves: Some(WaterWaves::RIVER),
+                ..Default::default()
+            }],
+        })
+    }
+
+    fn foliage(&self, cx: i32, cz: i32) -> Vec<oxel_render::foliage::Plant> {
+        use crate::assets::model;
+        use oxel_render::foliage::Plant;
+        if (cx, cz) != (-1, -1) {
+            return Vec::new();
+        }
+        (0_u32..6)
+            .map(|i| {
+                let z = -8.0 - f64::from(i) * 1.9;
+                let x = -13.3 - 0.45 * z;
+                Plant {
+                    key: EntityKey(1020 + u64::from(i)),
+                    pos: DVec3::new(x, SNELL_BED + snell_bank_rise(x, z), z),
+                    yaw: f64::from(i) * 0.9,
+                    scale: 0.7,
+                    near: model::FOLIAGE_TREE_NEAR,
+                    mid: model::FOLIAGE_TREE_MID,
+                    impostors: [
+                        model::FOLIAGE_TREE_VIEW0,
+                        model::FOLIAGE_TREE_VIEW1,
+                        model::FOLIAGE_TREE_VIEW2,
+                        model::FOLIAGE_TREE_VIEW3,
+                        model::FOLIAGE_TREE_VIEW4,
+                        model::FOLIAGE_TREE_VIEW5,
+                        model::FOLIAGE_TREE_VIEW6,
+                        model::FOLIAGE_TREE_VIEW7,
+                    ],
+                    range: 64.0,
+                }
+            })
+            .collect()
+    }
+
+    fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+        let mut samples = TerrainSamples {
+            side,
+            heights: Vec::with_capacity(side * side),
+            normals: Vec::with_capacity(side * side),
+            weights: Vec::with_capacity(side * side),
+            water: vec![f32::NAN; side * side],
+        };
+        for j in 0..side {
+            for i in 0..side {
+                let x = origin[0] + i as f64 * spacing;
+                let z = origin[1] + j as f64 * spacing;
+                let rise = snell_bank_rise(x, z);
+                samples.heights.push((SNELL_BED + rise) as f32);
+                let normal = if rise > 0.0 && rise < 2.9 {
+                    DVec3::new(0.42, 1.0, 0.42 * 0.45).normalize()
+                } else {
+                    DVec3::Y
+                };
+                samples.normals.push(normal.as_vec3().to_array());
+                let mut weights = [0; 10];
+                weights[if rise >= 2.0 { 0 } else { 3 }] = 255;
+                samples.weights.push(weights);
+            }
+        }
+        samples
+    }
+}
+
+fn snell_bank_terrain() -> Terrain {
+    Terrain {
+        field: Arc::new(SnellBank),
+        materials: walk::MATERIALS,
+        view_distance: 64.0,
+    }
+}
+
+fn snell_bank_snapshot() -> Snapshot {
+    let shot = walk::Shot {
+        name: "river-snell-bank",
+        hour: 12.0,
+        view: walk::View::Third {
+            at: [0.0, -1.6],
+            toward: [0.0, -2.6],
+        },
+    };
+    let mut frame = walk::snapshot(&crate::assets::asset_set(), world(), &shot);
+    frame.instances[0].pos = DVec3::new(0.0, SNELL_BED, -1.6);
+    let eye = DVec3::new(0.0, SNELL_WATER - 1.35, 0.0);
+    frame.camera = walk::look_at(eye, eye + DVec3::NEG_Z);
+    frame.camera.pitch = 0.7;
+    frame.camera.vfov = 60.0_f64.to_radians();
+    frame
 }
 
 fn below_sea_snapshot(basin: bool, submerged: bool) -> Snapshot {

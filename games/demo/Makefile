@@ -72,6 +72,7 @@ WATER_FRAMES += lake-under-oblique lake-under-lamp lake-crossing ocean-crossing
 WATER_FRAMES += bend-low-bank bend-low-bank-calm bend-shallows-grazing
 WATER_FRAMES += lake-chop-waterline lake-swimmer-head
 WATER_FRAMES += lake-phase-sweep lake-head-1m lake-head-3m lake-head-6m
+WATER_FRAMES += river-snell-bank
 WATER_RES = 384x216 768x432
 WATER_RUNNER ?=
 WATER_SEAM_ADAPTERS ?= software RTX
@@ -101,6 +102,9 @@ water-inland-captures water-inland-profile:
 				modes="off sun-casters sun-coverage foliage-columns no-sun-casters-foliage"; \
 			elif test "$$frame" = river-sun-casters; then \
 				modes="off sun-casters sun-coverage no-sun-casters-terrain no-sun-casters-water no-sun-casters-models no-sun-casters-foliage"; \
+			elif test "$$frame" = river-snell-bank; then \
+				modes="off no-depth-absorption no-reflection-trace no-shore-height domain no-transmission no-sun-casters-foliage no-sun-casters-terrain"; \
+				shots=10; ticks=10; \
 			fi; \
 			for adapter in $(WATER_INLAND_ADAPTERS); do \
 				for mode in $$modes; do \
@@ -145,6 +149,7 @@ water-captures water-profile:
 			case "$$frame" in bend-bank|lake-shore|ocean-horizon|bend-downstream|bend-bank-figure|bend-channel|bend-raised-bank|ocean-beach|lake-grazing-above|lake-grazing-calm|bend-channel-calm|lake-bank-figure|lake-chop|bend-low-bank|bend-low-bank-calm) shots=0,30,60;; esac; \
 			case "$$frame" in lake-crossing|ocean-crossing|lake-chop-waterline) shots=0,15,30,45,60;; esac; \
 			case "$$frame" in lake-phase-sweep) shots=0,30,60,80,105; ticks=105;; esac; \
+			case "$$frame" in river-snell-bank) shots=10; ticks=10;; esac; \
 			case "$$frame" in bend-shallows|bend-shallows-grazing) shots=0,30,45,60;; esac; \
 			XDG_CACHE_HOME="$(abspath $(WATER_OUT)/cache)" $(WATER_RUNNER) ../../target/release/oxel-demo headless --water-frame "$$frame" --adapter auto --res "$$res" \
 				--display 2560x1440 --script tests/scripts/water-frames.input.ron --shots "$$shots" \

@@ -2338,6 +2338,27 @@ Times are in milliseconds. CPU p95 excludes the timestamp wait.
 Both runs met the provisional 4 ms CPU and 8 ms GPU p95 budgets.
 Reports are in `target/wp-0144-profile/<resolution>/profile.txt`.
 
+## Snell's window beside a river bank (WP-0146)
+
+On 2026-11-22, release profiles ran on the RTX 4080 with NVIDIA
+620.73.04 and 2560×1440 offscreen presentation. The fixed-camera river
+fixture ran for 180 ticks. CPU p95 excludes the timestamp wait.
+
+| View | Canvas | CPU p95 (ms) | GPU p95 (ms) | Water p95 (ms) | Max GPU after 1 s (ms) |
+|---|---|---:|---:|---:|---:|
+| River, baseline | 384×216 | 1.281 | 0.430 | 0.241 | 0.437 |
+| River, shallow sample | 384×216 | 1.259 | 0.453 | 0.291 | 0.485 |
+| River, baseline repeat | 384×216 | 1.269 | 0.431 | 0.243 | 0.420 |
+| River, baseline | 768×432 | 1.355 | 0.648 | 0.396 | 0.543 |
+| River, shallow sample | 768×432 | 1.447 | 0.795 | 0.539 | 0.726 |
+| River, baseline repeat | 768×432 | 1.293 | 0.636 | 0.383 | 0.556 |
+| Moving island, shallow sample | 384×216 | 3.088 | 0.358 | 0.122 | 0.468 |
+| Moving island, shallow sample | 768×432 | 3.069 | 0.611 | 0.155 | 0.726 |
+
+All runs met the provisional frame budgets. The profiler flagged the
+0.5 ms preparation stage target in every run, including both river
+baselines. Reports are in `target/wp-0146/profile/`.
+
 ## Foliage sun caster coverage (WP-0147)
 
 Release profiles on 2026-11-22 used the RTX 4080 with NVIDIA 620.73.04
