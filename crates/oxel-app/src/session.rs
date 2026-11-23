@@ -105,6 +105,13 @@ impl<G: Game> Session<G> {
         }
     }
 
+    /// Passes wheel notches to a live session (see [`crate::InputState::wheel`]).
+    pub fn wheel(&mut self, up: bool, count: u32) {
+        if let Source::Live { input, .. } = &mut self.source {
+            input.wheel(up, count);
+        }
+    }
+
     /// Passes raw pointer motion to a live session.
     pub fn motion(&mut self, dx: f64, dy: f64) {
         if let Source::Live { input, .. } = &mut self.source {
@@ -209,6 +216,12 @@ impl<G: Game> Session<G> {
         runner.game.go_to(&mut runner.sim, index)?;
         self.loaded = true;
         self.release_all();
+        // One still tick at once, so the camera, collision, water and snapshot
+        // all stand at the new place before anything draws or saves it; then a
+        // cut, so the first frame doesn't sweep across the world.
+        let runner = &mut self.runner;
+        runner.step(&oxel_core::InputFrame::default())?;
+        runner.cut();
         Ok(())
     }
 

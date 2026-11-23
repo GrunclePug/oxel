@@ -393,6 +393,10 @@ impl<G: Game> App<'_, G> {
 
     fn close_menu(&mut self, event_loop: &ActiveEventLoop) {
         self.menu = None;
+        // Opened from the pause menu: back to it, still holding the pointer free.
+        if self.pause.is_some() {
+            return;
+        }
         self.ui.set_interactive(false);
         let route = self.router.set_ui_focus(false);
         self.route(event_loop, route);
@@ -418,6 +422,9 @@ impl<G: Game> App<'_, G> {
                 if self.menu.is_some() {
                     self.close_menu(event_loop);
                 }
+                if self.pause.is_some() {
+                    self.close_pause(event_loop);
+                }
                 self.load(QUICKSAVE);
             }
             _ if self.menu.is_some() => self.close_menu(event_loop),
@@ -432,6 +439,9 @@ impl<G: Game> App<'_, G> {
             MenuAction::None => {}
             MenuAction::Load(name) => {
                 self.close_menu(event_loop);
+                if self.pause.is_some() {
+                    self.close_pause(event_loop);
+                }
                 self.load(&name);
             }
             MenuAction::Delete(name) => {
@@ -513,9 +523,22 @@ impl<G: Game> App<'_, G> {
     /// size, given the terrain and resumed from the old one's state, and the
     /// choice written to the settings file.
     fn rescale(&mut self, halves: u32) -> anyhow::Result<()> {
-        if halves == self.halves {
-            return Ok(());
+        if halves != self.halves {
+            self.rebuild(halves)?;
         }
+        if let Some(path) = &self.options.settings {
+            let settings = crate::settings::Settings {
+                scale_halves: Some(halves),
+            };
+            settings
+                .write(path)
+                .with_context(|| format!("save settings to {}", path.display()))?;
+        }
+        Ok(())
+    }
+
+    /// Replaces the renderer with one drawing `halves` of the game's 1x canvas.
+    fn rebuild(&mut self, halves: u32) -> anyhow::Result<()> {
         let Some(view) = &mut self.view else {
             return Ok(());
         };
@@ -535,14 +558,6 @@ impl<G: Game> App<'_, G> {
         view.renderer = renderer;
         view.last = now();
         self.halves = halves;
-        if let Some(path) = &self.options.settings {
-            let settings = crate::settings::Settings {
-                scale_halves: Some(halves),
-            };
-            settings
-                .write(path)
-                .with_context(|| format!("save settings to {}", path.display()))?;
-        }
         self.say(format!("pixel scale {}x{}", res.width, res.height));
         Ok(())
     }
@@ -562,7 +577,10 @@ impl<G: Game> App<'_, G> {
                     if self.menu.take().is_some() && self.pause.is_some() {
                         return;
                     }
-                    self.pause = None;
+                    if self.pause.is_some() {
+                        self.close_pause(event_loop);
+                        return;
+                    }
                     let grab_route = self.router.set_ui_focus(false);
                     self.ui.set_interactive(false);
                     self.route(event_loop, grab_route);
@@ -862,13 +880,12 @@ impl<G: Game> ApplicationHandler for App<'_, G> {
                     winit::event::MouseScrollDelta::PixelDelta(pos) => (pos.y / 20.0) as f32,
                 };
                 if self.router.is_grabbed() {
-                    // In play the wheel is game input: each notch a tap of its binding.
+                    // In play the wheel is game input: each notch a press of its binding.
                     if notches != 0.0
                         && let Some(session) = self.boot.session_mut()
                     {
-                        let wheel = crate::Input::Wheel(notches > 0.0);
-                        session.input(wheel, true);
-                        session.input(wheel, false);
+                        let count = notches.abs().round().clamp(1.0, 16.0) as u32;
+                        session.wheel(notches > 0.0, count);
                     }
                 } else {
                     self.ui.on_scroll(notches);

@@ -20,10 +20,10 @@ pub const THIRD_PERSON_PITCH_MAX: f64 = 70.0 * std::f64::consts::PI / 180.0;
 /// Ticks a mode change takes.
 pub const BLEND_TICKS: u32 = 10;
 /// Shortest and longest third-person boom.
-pub const BOOM_RANGE: (f64, f64) = (0.5, 10.0);
+pub const BOOM_RANGE: (f64, f64) = (0.2, 10.0);
 /// The boom [`PlayerRig::zoom`] keeps to: in to a hand's width for close-ups
 /// of any part of the body, out to the longest boom.
-pub const ZOOM_RANGE: (f64, f64) = (0.2, BOOM_RANGE.1);
+pub const ZOOM_RANGE: (f64, f64) = BOOM_RANGE;
 /// How far [`PlayerRig::nudge`] moves the third-person pivot from where it started, in
 /// metres: sideways either way, then down and up.
 pub const NUDGE_RANGE: (f64, f64, f64) = (2.0, 1.2, 1.5);
@@ -346,7 +346,10 @@ impl PlayerRig {
         if self.blend == 0 {
             return BodyView::ShadowOnly;
         }
-        let head = body + DVec3::Y * self.third.pivot.y;
+        // Her whole height, wherever the pivot was slid to: the top of the head
+        // is a little above the eyes.
+        let top = self.third.pivot.y.max(self.first.eye_height + 0.15);
+        let head = body + DVec3::Y * top;
         let d = self.view.map_or(0.0, |c| {
             let along = (c.pos - body).dot(head - body) / (head - body).length_squared().max(1e-12);
             c.pos.distance(body + (head - body) * along.clamp(0.0, 1.0))
@@ -432,6 +435,15 @@ mod tests {
         assert_eq!(rig.third.boom, ZOOM_RANGE.1);
         rig.zoom(100.0);
         assert_eq!(rig.third.boom, ZOOM_RANGE.0);
+        // In open space the camera really gets that close.
+        for _ in 0..40 {
+            rig.update(DVec3::ZERO, clear);
+        }
+        assert!(
+            (rig.third.current() - ZOOM_RANGE.0).abs() < 1e-9,
+            "{}",
+            rig.third.current()
+        );
         assert!(ZOOM_RANGE.0 < 0.25, "close-ups reach a hand's width");
         rig.nudge(10.0, -10.0);
         assert_eq!(rig.third.pivot.x, pivot.x + NUDGE_RANGE.0);
@@ -655,6 +667,17 @@ mod tests {
             };
             fade
         };
+        // A pivot slid down to the knees and a camera at the eyes, just behind
+        // the head: measured against her whole height, so she fades.
+        let mut rig = PlayerRig::default();
+        rig.toggle();
+        rig.third.pivot = DVec3::new(0.0, 0.3, 0.0);
+        rig.update(DVec3::ZERO, clear);
+        rig.view = Some(CameraState {
+            pos: DVec3::new(0.0, rig.first.eye_height, 0.05),
+            ..CameraState::default()
+        });
+        assert_eq!(rig.body_view(DVec3::ZERO), BodyView::Drawn { fade: 16 });
         // Pushed in behind the shoulder, 0.35 m from the centre line: still whole.
         assert_eq!(fade(0.35, 0.3), 0);
         // Centred and pushed right against the head: gone.

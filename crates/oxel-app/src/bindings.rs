@@ -16,6 +16,9 @@ pub enum Input {
     Wheel(bool),
 }
 
+/// The most wheel notches queued in one direction.
+const MAX_NOTCHES: u32 = 16;
+
 /// Releases the pointer, then quits, unless a game screen claims it or the UI is open.
 pub const RELEASE_KEY: KeyCode = KeyCode::Escape;
 
@@ -36,6 +39,10 @@ pub struct InputState<A: Action> {
     tapped: u64,
     previous: u64,
     look: [f64; 2],
+    // Wheel notches not yet turned into ticks: away from the player, towards them.
+    notches: [u32; 2],
+    // The wheel bindings held last tick, so the next notch waits a tick.
+    previous_bindings: u64,
 }
 
 impl<A: Action> InputState<A> {
@@ -52,7 +59,26 @@ impl<A: Action> InputState<A> {
             tapped: 0,
             previous: 0,
             look: [0.0; 2],
+            notches: [0; 2],
+            previous_bindings: 0,
         }
+    }
+
+    /// The binding bits `input` holds.
+    fn bound(&self, input: Input) -> u64 {
+        self.bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, (bound, _))| *bound == input)
+            .fold(0, |bits, (i, _)| bits | (1u64 << i))
+    }
+
+    /// Queues `count` wheel notches, away from the player when `up`. Each
+    /// becomes one tick with the wheel's binding held, after a tick without it,
+    /// so every notch is a separate press however fast the wheel spins.
+    pub fn wheel(&mut self, up: bool, count: u32) {
+        let queued = &mut self.notches[usize::from(!up)];
+        *queued = queued.saturating_add(count).min(MAX_NOTCHES);
     }
 
     /// Records `input` going down or up. Unbound inputs are ignored.
@@ -84,13 +110,27 @@ impl<A: Action> InputState<A> {
     pub fn release_all(&mut self) {
         self.down = 0;
         self.look = [0.0; 2];
+        self.notches = [0; 2];
     }
 
     /// The input for the next tick.
     pub fn frame(&mut self) -> InputFrame<A> {
         let mut held = 0;
+        let mut wheel = 0;
+        for (dir, up) in [(0, true), (1, false)] {
+            if self.notches[dir] == 0 {
+                continue;
+            }
+            let bits = self.bound(Input::Wheel(up));
+            // A tick held, then a tick free: each notch its own press.
+            if bits & self.previous_bindings == 0 {
+                wheel |= bits;
+                self.notches[dir] -= 1;
+            }
+        }
+        self.previous_bindings = wheel;
         for (i, &(_, action)) in self.bindings.iter().enumerate() {
-            if (self.down | self.tapped) & (1u64 << i) != 0 {
+            if (self.down | self.tapped | wheel) & (1u64 << i) != 0 {
                 // An index of 64 or more (which `check_actions` rejects) holds nothing.
                 held |= 1u64.checked_shl(action.index()).unwrap_or(0);
             }
@@ -141,6 +181,29 @@ mod tests {
     const W: Input = Input::Key(KeyCode::KeyW);
     const UP: Input = Input::Key(KeyCode::ArrowUp);
     const CLICK: Input = Input::Mouse(MouseButton::Left);
+
+    #[test]
+    fn every_wheel_notch_is_its_own_press() {
+        static WHEEL: &[(Input, Act)] = &[(Input::Wheel(true), Act::Use)];
+        let mut s = InputState::new(WHEEL);
+        // Three notches in one event, then two more on the next tick.
+        s.wheel(true, 3);
+        let mut presses = 0;
+        for tick in 0..12 {
+            if tick == 1 {
+                s.wheel(true, 2);
+            }
+            if s.frame().pressed(Act::Use) {
+                presses += 1;
+            }
+        }
+        assert_eq!(presses, 5);
+        // The other direction isn't bound here, and releasing drops the queue.
+        s.wheel(false, 4);
+        s.wheel(true, 4);
+        s.release_all();
+        assert!((0..4).all(|_| !s.frame().pressed(Act::Use)));
+    }
 
     #[test]
     fn holds_and_presses() {

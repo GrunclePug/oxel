@@ -220,6 +220,12 @@ impl<G: Game> SimRunner<G> {
         &self.curr
     }
 
+    /// Makes the previous snapshot the current one, so rendering doesn't
+    /// interpolate across a cut such as a jump to another place.
+    pub fn cut(&mut self) {
+        self.prev.clone_from(&self.curr);
+    }
+
     /// The chunk set, for render-side `want` and `get_any`.
     pub fn chunks_mut(&mut self) -> &mut Chunks<G::Chunk> {
         &mut self.chunks
