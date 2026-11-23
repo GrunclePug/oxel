@@ -11,6 +11,18 @@ use crate::save::{self, GameState, Registry, SaveError, SaveFile, SaveKind};
 use crate::sim::{Sim, Tick};
 use crate::snapshot::Snapshot;
 
+/// A setting the pause menu offers the player, such as what the character wears:
+/// a heading, its options and the one in effect.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Choice {
+    /// The heading, such as `APPAREL`.
+    pub name: String,
+    /// The options, such as `NUDE`, `UNDERWEAR`, `OUTFIT`.
+    pub options: Vec<String>,
+    /// The index of the option in effect.
+    pub current: usize,
+}
+
 /// A game: its simulation, written as plain functions called in order from [`Game::tick`].
 ///
 /// The game owns its resources as fields. The engine owns the [`Sim`] and the
@@ -75,6 +87,24 @@ pub trait Game: Sized {
     fn go_to(&mut self, sim: &mut Sim, index: usize) -> anyhow::Result<()> {
         let _ = sim;
         anyhow::bail!("no place {index}")
+    }
+
+    /// Settings the pause menu offers, such as what the character wears. None by default.
+    fn choices(&self, sim: &Sim) -> Vec<Choice> {
+        let _ = sim;
+        Vec::new()
+    }
+
+    /// Sets option `option` of choice `choice` (see [`Game::choices`]), between
+    /// ticks. Not recorded input, so the runner stops recording after one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the choice or option doesn't exist; the game must
+    /// be left as it was.
+    fn choose(&mut self, sim: &mut Sim, choice: usize, option: usize) -> anyhow::Result<()> {
+        let _ = sim;
+        anyhow::bail!("no choice {choice} option {option}")
     }
 
     /// Weather control; by default runs the seeded process with the local climate.

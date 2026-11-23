@@ -463,7 +463,12 @@ impl<G: Game> App<'_, G> {
 
     fn open_pause(&mut self, event_loop: &ActiveEventLoop) {
         let places = self.boot.session().map(Session::places).unwrap_or_default();
-        self.pause = Some(PauseMenu::new(places, self.halves));
+        let choices = self
+            .boot
+            .session()
+            .map(Session::choices)
+            .unwrap_or_default();
+        self.pause = Some(PauseMenu::new(places, choices, self.halves));
         self.ui.set_interactive(true);
         let route = self.router.set_ui_focus(true);
         self.route(event_loop, route);
@@ -502,6 +507,24 @@ impl<G: Game> App<'_, G> {
                 match result {
                     Ok(()) => self.say(format!("went to {name}")),
                     Err(e) => self.say(format!("go to {name}: {e:#}")),
+                }
+            }
+            PauseAction::Choose(choice, option) => {
+                let result = match self.boot.session_mut() {
+                    Some(session) => session.choose(choice, option),
+                    None => Err(anyhow!("the game hasn't started")),
+                };
+                if let Err(e) = result {
+                    self.say(format!("{e:#}"));
+                }
+                // Stay in the menu, showing what's in effect now.
+                let choices = self
+                    .boot
+                    .session()
+                    .map(Session::choices)
+                    .unwrap_or_default();
+                if let Some(pause) = &mut self.pause {
+                    pause.choices = choices;
                 }
             }
             PauseAction::Scale(halves) => {

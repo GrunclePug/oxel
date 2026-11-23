@@ -12,6 +12,8 @@ pub enum PauseAction {
     Resume,
     /// Jump to place `index` of the game's places.
     GoTo(usize),
+    /// Set option `.1` of the game's choice `.0`.
+    Choose(usize, usize),
     /// Draw the canvas at this scale, in halves of the game's 1x canvas.
     Scale(u32),
     /// Open the save menu.
@@ -25,6 +27,8 @@ pub enum PauseAction {
 pub struct PauseMenu {
     /// The places [`oxel_core::Game::places`] offers.
     pub places: Vec<String>,
+    /// The settings [`oxel_core::Game::choices`] offers.
+    pub choices: Vec<oxel_core::Choice>,
     /// The canvas scale now drawn, in halves.
     pub halves: u32,
 }
@@ -34,6 +38,7 @@ const SAVES: u64 = 0x9a05_0002;
 const QUIT: u64 = 0x9a05_0003;
 const SCALE: u64 = 0x9a05_0100;
 const PLACE: u64 = 0x9a05_1000;
+const CHOICE: u64 = 0x9a05_2000;
 
 /// A scale in halves as the menu shows it: `1x`, `1.5x`, `2x`.
 fn scale_label(halves: u32) -> String {
@@ -51,8 +56,12 @@ fn place_label(name: &str) -> String {
 
 impl PauseMenu {
     /// A menu offering `places`, with the canvas drawn at `halves`.
-    pub fn new(places: Vec<String>, halves: u32) -> Self {
-        Self { places, halves }
+    pub fn new(places: Vec<String>, choices: Vec<oxel_core::Choice>, halves: u32) -> Self {
+        Self {
+            places,
+            choices,
+            halves,
+        }
     }
 
     /// Draws the menu centred on the screen and returns what was chosen.
@@ -74,6 +83,7 @@ impl PauseMenu {
         if place_rows > 0.0 {
             h += heading + place_rows * (row + gap);
         }
+        h += self.choices.len() as f32 * (heading + row + gap);
         let w = (300.0 * s).min(sw);
         let h = h.min(sh);
         let (x, y) = ((sw - w) * 0.5, (sh - h) * 0.5);
@@ -99,6 +109,26 @@ impl PauseMenu {
                 }
                 cy += row + gap;
             }
+        }
+
+        for (c, choice) in self.choices.iter().enumerate() {
+            ui.label(list, font, [bx, cy], &choice.name, grey);
+            cy += heading;
+            let n = choice.options.len().max(1) as f32;
+            let obw = (bw - (n - 1.0) * gap) / n;
+            for (o, option) in choice.options.iter().enumerate() {
+                let label = if o == choice.current {
+                    format!("[{option}]")
+                } else {
+                    option.clone()
+                };
+                let ox = bx + o as f32 * (obw + gap);
+                let id = CHOICE + ((c as u64) << 8) + o as u64;
+                if ui.button(list, font, id, [ox, cy, obw, row], &label) {
+                    action = PauseAction::Choose(c, o);
+                }
+            }
+            cy += row + gap;
         }
 
         ui.label(list, font, [bx, cy], "PIXEL SCALE", grey);

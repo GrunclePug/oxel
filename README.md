@@ -95,7 +95,7 @@ oxel-demo play --record session.input.ron
 | `F5` | Quick-save to `$XDG_DATA_HOME/oxel-demo/saves/quicksave.ron` |
 | `F9` | Quick-load that save into the running game |
 | `F6` | Open or close the save menu: load, delete or save (autosaves every 5 minutes of play) |
-| `Escape` | Close dialogue; otherwise open the pause menu (resume, go to a place, pixel scale, saves, quit) |
+| `Escape` | Close dialogue; otherwise open the pause menu (resume, go to a place, the game's own settings, pixel scale, saves, quit) |
 | Click | Capture the pointer again |
 
 Watch the recording, or replay it headless to the same state:

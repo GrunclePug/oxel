@@ -225,6 +225,28 @@ impl<G: Game> Session<G> {
         Ok(())
     }
 
+    /// The settings [`Game::choose`] can change.
+    pub fn choices(&self) -> Vec<oxel_core::Choice> {
+        self.runner.game.choices(&self.runner.sim)
+    }
+
+    /// Sets an option of one of the game's choices. Like a jump, it ends the
+    /// recording, and runs one still tick so the change is drawn at once.
+    ///
+    /// # Errors
+    ///
+    /// Returns the game's error; the session is then unchanged.
+    pub fn choose(&mut self, choice: usize, option: usize) -> anyhow::Result<()> {
+        let runner = &mut self.runner;
+        runner.game.choose(&mut runner.sim, choice, option)?;
+        self.loaded = true;
+        self.release_all();
+        let runner = &mut self.runner;
+        runner.step(&oxel_core::InputFrame::default())?;
+        runner.cut();
+        Ok(())
+    }
+
     /// Sets the scene identity attached to live recordings.
     pub fn set_scene(&mut self, scene: Option<String>) {
         self.scene = scene;
