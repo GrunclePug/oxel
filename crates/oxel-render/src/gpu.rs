@@ -27,6 +27,24 @@ static INSTANCE: LazyLock<wgpu::Instance> = LazyLock::new(|| {
 // serialized as a mitigation; rendering on opened devices is not.
 static OPEN: Mutex<()> = Mutex::new(());
 
+/// The renderer's lighting tier. `Raster` lights with shadow maps and
+/// screen-space ambient occlusion everywhere; `Rt` also traces rays for some
+/// of that light and needs a device with ray queries. The tier is chosen
+/// when the device opens and never by detection alone: `Raster` is the
+/// default, and forcing `Rt` where it's unavailable fails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tier {
+    /// Shadow maps and screen-space ambient occlusion.
+    #[default]
+    Raster,
+    /// Ray-traced terms over the raster tier.
+    Rt,
+}
+
+/// The fewest acceleration structures a shader stage must bind for the
+/// ray-traced tier: a static and a dynamic top level.
+pub const RT_ACCELERATION_STRUCTURES: u32 = 2;
+
 /// Which adapter to render with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum AdapterChoice {
@@ -63,6 +81,8 @@ impl fmt::Display for AdapterChoice {
 
 /// The GPU objects every pass needs.
 pub struct Gpu {
+    /// The lighting tier the device was opened for.
+    pub tier: Tier,
     /// The wgpu instance.
     pub instance: wgpu::Instance,
     /// The chosen adapter.
@@ -92,6 +112,15 @@ impl Gpu {
         Self::open(Self::instance(), choice, None)
     }
 
+    /// A device on the shared instance for `tier`, without a window.
+    ///
+    /// # Errors
+    ///
+    /// As [`Gpu::open_tier`].
+    pub fn new_tier(choice: &AdapterChoice, tier: Tier) -> Result<Self, RenderError> {
+        Self::open_tier(Self::instance(), choice, None, tier)
+    }
+
     /// Opens a device on `instance`. With `surface`, only adapters that can
     /// present to it are considered.
     ///
@@ -102,6 +131,24 @@ impl Gpu {
         instance: wgpu::Instance,
         choice: &AdapterChoice,
         surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Self, RenderError> {
+        Self::open_tier(instance, choice, surface, Tier::Raster)
+    }
+
+    /// Opens a device on `instance` for `tier`. With `surface`, only adapters
+    /// that can present to it are considered. The `Rt` tier also requests
+    /// ray queries and the adapter's acceleration-structure limits.
+    ///
+    /// # Errors
+    ///
+    /// As [`Gpu::new`], and [`RenderError::RtUnavailable`] for `Rt` on an
+    /// adapter without ray queries or with fewer than
+    /// [`RT_ACCELERATION_STRUCTURES`] acceleration structures per stage.
+    pub fn open_tier(
+        instance: wgpu::Instance,
+        choice: &AdapterChoice,
+        surface: Option<&wgpu::Surface<'_>>,
+        tier: Tier,
     ) -> Result<Self, RenderError> {
         // Held until the device is open; a panic while holding it leaves
         // nothing half-initialized that a later opener could trip over.
@@ -121,15 +168,46 @@ impl Gpu {
                 },
                 available: all.iter().map(|a| describe(&a.get_info())).collect(),
             })?;
+        // Optional pass timing and early rejection for coverage-tested foliage.
+        let mut required_features = adapter.features()
+            & (wgpu::Features::TIMESTAMP_QUERY
+                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
+                | wgpu::Features::SHADER_EARLY_DEPTH_TEST);
+        let mut required_limits = wgpu::Limits::default();
+        let mut experimental_features = wgpu::ExperimentalFeatures::disabled();
+        if tier == Tier::Rt {
+            let limits = adapter.limits();
+            let reason = if !adapter
+                .features()
+                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+            {
+                Some("no ray queries".to_string())
+            } else if limits.max_acceleration_structures_per_shader_stage
+                < RT_ACCELERATION_STRUCTURES
+            {
+                Some(format!(
+                    "{} acceleration structures per shader stage, {RT_ACCELERATION_STRUCTURES} needed",
+                    limits.max_acceleration_structures_per_shader_stage
+                ))
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return Err(RenderError::RtUnavailable {
+                    adapter: describe(&adapter.get_info()),
+                    reason,
+                });
+            }
+            required_features |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+            required_limits = required_limits.using_acceleration_structure_values(limits);
+            experimental_features = oxel_experimental::ray_query_opt_in();
+        }
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("oxel"),
-            // Optional pass timing and early rejection for coverage-tested foliage.
-            required_features: adapter.features()
-                & (wgpu::Features::TIMESTAMP_QUERY
-                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
-                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
-                    | wgpu::Features::SHADER_EARLY_DEPTH_TEST),
-            required_limits: wgpu::Limits::default(),
+            required_features,
+            required_limits,
+            experimental_features,
             ..Default::default()
         }))?;
         Ok(Self {
@@ -138,6 +216,7 @@ impl Gpu {
             device,
             queue,
             windowed: surface.is_some(),
+            tier,
         })
     }
 

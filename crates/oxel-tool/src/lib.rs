@@ -10,5 +10,6 @@ pub mod look;
 pub mod paths;
 pub mod preview;
 pub mod retarget;
+pub mod rt_spike;
 pub mod sky;
 pub mod terrain_maps;

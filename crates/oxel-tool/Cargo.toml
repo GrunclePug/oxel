@@ -20,6 +20,7 @@ anyhow.workspace = true
 clap.workspace = true
 env_logger.workspace = true
 gltf.workspace = true
+wgpu.workspace = true
 oxel-asset.workspace = true
 oxel-core.workspace = true
 oxel-render.workspace = true

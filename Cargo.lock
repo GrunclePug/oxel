@@ -1652,6 +1652,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxel-experimental"
+version = "0.159.0"
+dependencies = [
+ "wgpu",
+]
+
+[[package]]
 name = "oxel-nav"
 version = "0.159.0"
 dependencies = [
@@ -1689,6 +1696,7 @@ dependencies = [
  "oxel-anim",
  "oxel-asset",
  "oxel-core",
+ "oxel-experimental",
  "oxel-terrain",
  "png",
  "ron",
@@ -1723,6 +1731,7 @@ dependencies = [
  "oxel-core",
  "oxel-render",
  "tempfile",
+ "wgpu",
 ]
 
 [[package]]

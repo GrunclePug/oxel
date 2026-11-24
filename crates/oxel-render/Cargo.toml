@@ -14,6 +14,7 @@ log.workspace = true
 oxel-anim.workspace = true
 oxel-asset.workspace = true
 oxel-core.workspace = true
+oxel-experimental.workspace = true
 png.workspace = true
 ron.workspace = true
 serde.workspace = true

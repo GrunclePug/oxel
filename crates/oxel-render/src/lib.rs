@@ -25,7 +25,7 @@ use std::path::Path;
 
 pub use crawl::{CrawlCount, CrawlFrame, crawl, crawl_display, crawl_map};
 pub use frame::Frame;
-pub use gpu::{AdapterChoice, Gpu};
+pub use gpu::{AdapterChoice, Gpu, RT_ACCELERATION_STRUCTURES, Tier};
 pub use image::{Comparison, Image, Tolerance, check_golden, compare};
 pub use look::{Look, LookFog, Tonemap};
 pub use renderer::{
@@ -76,6 +76,14 @@ pub enum RenderError {
     /// A GPU buffer couldn't be read back.
     #[error("read back: {0}")]
     Map(String),
+    /// The ray-traced tier was asked for on an adapter that can't run it.
+    #[error("the ray-traced tier is unavailable on {adapter}: {reason}")]
+    RtUnavailable {
+        /// The adapter.
+        adapter: String,
+        /// What it lacks.
+        reason: String,
+    },
 }
 
 impl RenderError {
