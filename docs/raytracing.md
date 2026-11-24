@@ -54,4 +54,6 @@ Measured on 2026-11-23:
 | Trace at 1x (470x264, 2.3M rays) | (not run) | 26 ms, 88 Mrays/s |
 | Top-level rebuild, CPU (1k / 10k / 40k instances) | 0.06 / 0.53 / 2.1 ms | 0.01 ms (8) |
 
-The village is small and its rays coherent; the open world's terrain, foliage proxies and bodies remain to be measured, as do the rest of step 1's list (one versus two top levels, banding with real normals, a low sun, streaming, self-intersection, and CI's lavapipe).
+CI's runner (Ubuntu 24.04, `mesa-vulkan-drivers` 25.2.8, LLVM 20) exposes `VK_KHR_ray_query` and `VK_KHR_acceleration_structure` on lavapipe, checked in an Ubuntu 24.04 container on 2026-11-23, so the forced-RT fixture needs no newer Mesa there; running it on CI itself is still to do.
+
+The village is small and its rays coherent; the open world's terrain, foliage proxies and bodies remain to be measured, as do the rest of step 1's list (one versus two top levels, banding with real normals, a low sun, streaming, and self-intersection).
