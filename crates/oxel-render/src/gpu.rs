@@ -41,6 +41,27 @@ pub enum Tier {
     Rt,
 }
 
+impl FromStr for Tier {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "raster" => Ok(Self::Raster),
+            "rt" => Ok(Self::Rt),
+            other => Err(format!("unknown tier {other:?}: raster or rt")),
+        }
+    }
+}
+
+impl fmt::Display for Tier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Raster => "raster",
+            Self::Rt => "rt",
+        })
+    }
+}
+
 /// The fewest acceleration structures a shader stage must bind for the
 /// ray-traced tier: a static and a dynamic top level.
 pub const RT_ACCELERATION_STRUCTURES: u32 = 2;

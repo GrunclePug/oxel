@@ -32,6 +32,8 @@ use crate::ui::{UiContext, UiState};
 pub(crate) struct Options<'a> {
     pub res: Resolution,
     pub adapter: &'a AdapterChoice,
+    /// The lighting tier the device opens for.
+    pub tier: oxel_render::Tier,
     pub water_debug: oxel_render::WaterDebug,
     /// Whether input is live (the pointer is captured) or replayed.
     pub live: bool,
@@ -211,7 +213,13 @@ impl<G: Game> App<'_, G> {
         let surface = instance
             .create_surface(Arc::clone(&window))
             .context("create surface")?;
-        let gpu = Gpu::open(instance, self.options.adapter, Some(&surface)).context("open GPU")?;
+        let gpu = Gpu::open_tier(
+            instance,
+            self.options.adapter,
+            Some(&surface),
+            self.options.tier,
+        )
+        .context("open GPU")?;
         log::info!("adapter: {}", gpu.describe());
         let caps = surface.get_capabilities(&gpu.adapter);
         // The canvas is sRGB. Drawing through an sRGB view shows its colours unchanged,

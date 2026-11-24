@@ -234,6 +234,7 @@ Global scene flags work before or after the subcommand:
 | | `--dump` | | Write the final state dump here on exit |
 | | `--ticks` | | `play`: quit after this many ticks |
 | | `--adapter` | `auto` | `auto`, `software` (lavapipe), or part of an adapter's name |
+| | `--tier` | `raster` | Lighting tier: `raster`, or `rt` for ray-traced sun shadows near the eye (needs a GPU with ray queries; see [ray tracing](docs/raytracing.md)) |
 | | `--water-debug` | `off` | Water shading knockouts, domains and sun cascades. See the mode table below. |
 | | `--profile` | | Write per-stage timings here on exit |
 
@@ -250,6 +251,7 @@ Global scene flags work before or after the subcommand:
 | | `--dumps` | | Ticks to save state dumps at, comma-separated |
 | | `--dump-every` | | Also save a dump every N ticks |
 | | `--adapter` | `auto` | `auto`, `software` (lavapipe), or part of an adapter's name |
+| | `--tier` | `raster` | Lighting tier: `raster`, or `rt` for ray-traced sun shadows near the eye (needs a GPU with ray queries; see [ray tracing](docs/raytracing.md)) |
 | | `--water-debug` | `off` | Water shading knockouts, domains and sun cascades. See the mode table below. |
 | | `--subframes` | `1` | Frames rendered per tick, interpolated between ticks |
 | | `--crawl` | | Measure pixel crawl between frames into `crawl.txt`; lights are held steady and only static things cast shadows, in the screenshots too |

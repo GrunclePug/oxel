@@ -241,6 +241,7 @@ fn play<G: Game>(args: &PlayArgs, client: &Client<G::Action>) -> anyhow::Result<
             .res
             .unwrap_or_else(|| settings::scaled(client.canvas, halves)),
         adapter: &args.adapter,
+        tier: args.tier,
         water_debug: args.water_debug,
         live: true,
         settings: settings_path.ok(),
@@ -298,6 +299,7 @@ fn replay<G: Game>(args: &ReplayArgs, client: &Client<G::Action>) -> anyhow::Res
     let options = window::Options {
         res: args.res,
         adapter: &args.adapter,
+        tier: args.tier,
         water_debug: args.water_debug,
         live: false,
         settings: None,

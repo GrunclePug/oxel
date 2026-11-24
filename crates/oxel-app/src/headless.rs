@@ -35,7 +35,7 @@ pub(crate) fn run<G: Game>(args: &HeadlessArgs, client: &Client<G::Action>) -> a
     let seed = args.seed.unwrap_or(script.seed);
     args.check_schedule(ticks).map_err(anyhow::Error::msg)?;
 
-    let gpu = Gpu::new(&args.adapter).context("open GPU")?;
+    let gpu = Gpu::new_tier(&args.adapter, args.tier).context("open GPU")?;
     let mut config = RenderConfig {
         width: args.res.width,
         height: args.res.height,

@@ -49,6 +49,9 @@ pub struct PlayArgs {
     /// Adapter: `auto`, `software` (lavapipe), or part of an adapter's name.
     #[arg(long, default_value = "auto")]
     pub adapter: AdapterChoice,
+    /// Lighting tier: `raster`, or `rt` for ray-traced terms (needs ray queries).
+    #[arg(long, default_value = "raster")]
+    pub tier: oxel_render::Tier,
     /// Water diagnostic (see docs/look/water.md for the modes).
     #[arg(long, default_value = "off")]
     pub water_debug: WaterDebug,
@@ -71,6 +74,9 @@ pub struct ReplayArgs {
     /// Adapter: `auto`, `software` (lavapipe), or part of an adapter's name.
     #[arg(long, default_value = "auto")]
     pub adapter: AdapterChoice,
+    /// Lighting tier: `raster`, or `rt` for ray-traced terms (needs ray queries).
+    #[arg(long, default_value = "raster")]
+    pub tier: oxel_render::Tier,
     /// Water diagnostic (see docs/look/water.md for the modes).
     #[arg(long, default_value = "off")]
     pub water_debug: WaterDebug,
@@ -109,6 +115,9 @@ pub struct HeadlessArgs {
     /// Adapter: `auto`, `software` (lavapipe), or part of an adapter's name.
     #[arg(long, default_value = "auto")]
     pub adapter: AdapterChoice,
+    /// Lighting tier: `raster`, or `rt` for ray-traced terms (needs ray queries).
+    #[arg(long, default_value = "raster")]
+    pub tier: oxel_render::Tier,
     /// Water diagnostic (see docs/look/water.md for the modes).
     #[arg(long, default_value = "off")]
     pub water_debug: WaterDebug,
