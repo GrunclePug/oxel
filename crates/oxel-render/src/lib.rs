@@ -11,6 +11,7 @@ pub mod gpu;
 pub mod image;
 pub mod look;
 pub mod renderer;
+mod rt;
 pub mod shadow;
 pub mod sky;
 pub mod stabilize;

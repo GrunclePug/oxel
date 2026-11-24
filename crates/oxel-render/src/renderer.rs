@@ -775,6 +775,8 @@ pub struct Renderer {
     water_bodies: oxel_core::water::Water,
     snapshot_water: Option<std::sync::Arc<oxel_core::water::WaterScene>>,
     terrain: Option<TerrainState>,
+    /// The ray-traced tier's caster scene, on an `Rt` device.
+    rt: Option<crate::rt::RtScene>,
     /// Counts `set_terrain` calls; joins the cascade signatures, so a new
     /// field with the same patch keys still redraws them.
     terrain_generation: u64,
@@ -1286,6 +1288,23 @@ impl Renderer {
         ];
         let mut static_entries = world_entries.to_vec();
         static_entries.extend(look_entries);
+        // The ray-traced tier traces the sun's disk against its caster scene.
+        let mut rt = (gpu.tier == crate::Tier::Rt).then(|| crate::rt::RtScene::new(device));
+        if rt.is_some() {
+            static_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 13,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::AccelerationStructure {
+                    vertex_return: false,
+                },
+                count: None,
+            });
+            static_entries.push(buffer_entry(
+                14,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::BufferBindingType::Uniform,
+            ));
+        }
         // The joint palettes, for the skinned pipeline only.
         let mut skin_entries = static_entries.clone();
         skin_entries.push(buffer_entry(
@@ -1338,6 +1357,7 @@ impl Renderer {
             shadows: shadows.view(),
             sun: shadows.sun_view(),
             look: &look,
+            rt: rt.as_ref(),
         };
         let world_group = world_group(device, &world_layout, &resources, false);
         let skin_group = self::world_group(device, &skin_layout, &resources, true);
@@ -1371,6 +1391,10 @@ impl Renderer {
             world_source
         } else {
             world_source.replace("@early_depth_test(force)", "")
+        };
+        let world_source = match rt {
+            Some(_) => crate::rt::world_source(&world_source)?,
+            None => world_source,
         };
         let world_pipeline = world_pipeline(
             device,
@@ -1478,18 +1502,49 @@ impl Renderer {
         let present_pipeline = present_pipeline(device, &present_layout, CANVAS_FORMAT);
 
         let (vertices, indices, gpu_models) = pack(assets)?;
+        // In the ray-traced tier the models' bottom levels build from these.
+        let traced = if rt.is_some() {
+            wgpu::BufferUsages::BLAS_INPUT
+        } else {
+            wgpu::BufferUsages::empty()
+        };
         let vertex_buf = buffer_init(
             device,
             "vertices",
             bytemuck::cast_slice(&vertices),
-            wgpu::BufferUsages::VERTEX,
+            wgpu::BufferUsages::VERTEX | traced,
         );
         let index_buf = buffer_init(
             device,
             "indices",
             bytemuck::cast_slice(&indices),
-            wgpu::BufferUsages::INDEX,
+            wgpu::BufferUsages::INDEX | traced,
         );
+        if let Some(rt) = &mut rt {
+            let levels: Vec<Vec<Option<crate::rt::LevelGeometry>>> = gpu_models
+                .iter()
+                .map(|m| {
+                    m.lods
+                        .iter()
+                        .map(|(_, mesh)| {
+                            mesh.map(|g| crate::rt::LevelGeometry {
+                                first_index: g.first_index,
+                                index_count: g.index_count,
+                                base_vertex: g.base_vertex,
+                            })
+                        })
+                        .collect()
+                })
+                .collect();
+            rt.add_models(
+                gpu,
+                &levels,
+                &indices,
+                &vertex_buf,
+                &index_buf,
+                size_of::<GpuVertex>() as u64,
+            )?;
+        }
         let (skin_vertices, skin_indices, bodies) = pack_bodies(assets)?;
         let skin_vertex_buf = buffer_init(
             device,
@@ -1587,6 +1642,7 @@ impl Renderer {
             water_bodies: Default::default(),
             snapshot_water: None,
             terrain: None,
+            rt,
             terrain_generation: 0,
             sun_foliage: std::array::from_fn(|_| SunFoliage::default()),
             material_layers: assets
@@ -2595,6 +2651,11 @@ impl Renderer {
         if let Some(t) = &self.frame_timer {
             t.mark(&mut encoder, 0);
         }
+        // The ray-traced tier's casters near the eye, before anything shades.
+        if let Some(rt) = &mut self.rt {
+            rt.prepare(&gpu.queue, frame.camera.pos, frame.instances.iter());
+            rt.build(&mut encoder);
+        }
         let shadow_lights: Vec<Option<ShadowLight>> = shadow_lights
             .into_iter()
             .map(|s| s.map(|(l, _, _)| l))
@@ -3598,6 +3659,7 @@ impl Renderer {
             shadows: self.shadows.view(),
             sun: self.shadows.sun_view(),
             look: &self.look,
+            rt: self.rt.as_ref(),
         };
         self.world_group = world_group(&gpu.device, &self.world_layout, &resources, false);
         self.skin_group = world_group(&gpu.device, &self.skin_layout, &resources, true);
@@ -3939,6 +4001,8 @@ struct WorldResources<'a> {
     sun: &'a wgpu::TextureView,
     /// The material maps, shading settings and sky table (bindings 6 to 9).
     look: &'a LookPath,
+    /// The ray-traced tier's caster scene and parameters (bindings 13 and 14).
+    rt: Option<&'a crate::rt::RtScene>,
 }
 
 /// The world pass's bind group; `skinned` adds the joint palettes.
@@ -4003,6 +4067,16 @@ fn world_group(
         entries.push(wgpu::BindGroupEntry {
             binding: 5,
             resource: r.joints.as_entire_binding(),
+        });
+    }
+    if let Some(rt) = r.rt {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 13,
+            resource: rt.tlas().as_binding(),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 14,
+            resource: rt.params().as_entire_binding(),
         });
     }
     device.create_bind_group(&wgpu::BindGroupDescriptor {
