@@ -41,19 +41,26 @@ An additive **RT tier** over today's raster lighting, which stays the shipping p
 
 ## Spike results
 
-`oxel rt-spike --assets games/demo/assets scene/village` (crates/oxel-tool/src/rt_spike.rs) opens an `Rt` device, builds a compacted bottom level for each model the scene uses and a top level of its instances (`--copies` tiles them to load the top level), then traces per pixel a camera ray, 8 sun-disk shadow rays and 16 one-metre AO rays, with fixed patterns and no normals (it offsets along the view ray). It writes `rt-spike.png` and `rt-spike.txt`.
+`oxel rt-spike --assets games/demo/assets scene/village` (crates/oxel-tool/src/rt_spike.rs) opens an `Rt` device and traces a scene: the scene's models, and with `--world R --trees N --bodies K` a synthetic open world around them (level-0 terrain patches to R metres, N tree proxies, K bodies at full detail whose bottom levels are rebuilt every frame). Static bottom levels are compacted. Bodies go into the one top level, rebuilt every frame, or with `--split` into a second top level of their own. Per pixel it traces a camera ray, then from the hit, about the hit triangle's own normal (read from one shared geometry store), 8 sun-disk shadow rays and 16 one-metre AO rays, all fixed patterns. It writes `rt-spike.png` and `rt-spike.txt`.
 
-Measured on 2026-11-23:
+Measured on 2026-11-23 at the 2x canvas with margins (940x528), unless noted:
 
-| Measure | RTX 4080 (NVIDIA 620.73) | lavapipe (Mesa 26.3.1) |
+| Measure | RTX 4080 (NVIDIA 620.73) | lavapipe (Mesa 26.3.1), 1x (470x264) |
 |---|---|---|
 | Ray queries through wgpu 30, compaction | work | work |
 | Acceleration structures per stage | 524288 | 126952 |
-| Village bottom levels (7 models, 4264 triangles) | 7.7 ms | 1157 ms |
-| Trace at 2x with margins (940x528, 9.3M rays, 18.7 a pixel) | 0.51 ms, about 18 Grays/s | (not run) |
-| Trace at 1x (470x264, 2.3M rays) | (not run) | 26 ms, 88 Mrays/s |
-| Top-level rebuild, CPU (1k / 10k / 40k instances) | 0.06 / 0.53 / 2.1 ms | 0.01 ms (8) |
+| Village alone (7 models, 4264 triangles): trace, 7.6M rays | 0.41 ms | (not run) |
+| Open world (160 m of terrain, 205k triangles; 3000 trees; 3108 static instances): static bottom levels, once | 10 ms | 937 ms |
+| Static top level rebuild (a signature change) | 0.25 ms CPU, 0.63 ms with GPU | 103 ms |
+| Per frame, one top level rebuilt, 8 bodies (20648 triangles each) rebuilt | 0.24 ms CPU, 0.51 ms GPU | 67 ms GPU |
+| Per frame, bodies in a second top level | 0.07 ms CPU, 0.40 ms GPU | (not run) |
+| 32 bodies: one top level / second top level | 0.39 / 0.21 ms CPU, 1.09 / 1.15 ms GPU | (not run) |
+| Trace, 8.1M rays (16 a pixel): one top level / two | 0.59 / 0.69 ms | 45 ms (2.0M rays) |
+| Trace with the sun at 5 degrees, two top levels | 0.72 ms | (not run) |
+| Top-level rebuild, CPU, village copies (1k / 10k / 40k instances) | 0.06 / 0.53 / 2.1 ms | |
 
-CI's runner (Ubuntu 24.04, `mesa-vulkan-drivers` 25.2.8, LLVM 20) exposes `VK_KHR_ray_query` and `VK_KHR_acceleration_structure` on lavapipe, checked in an Ubuntu 24.04 container on 2026-11-23, so the forced-RT fixture needs no newer Mesa there; running it on CI itself is still to do.
+CI's runner (Ubuntu 24.04, `mesa-vulkan-drivers` 25.2.8, LLVM 20) exposes `VK_KHR_ray_query` and `VK_KHR_acceleration_structure` on lavapipe, checked in an Ubuntu 24.04 container; CI itself doesn't run (the repository's Actions are off), so the forced-RT fixture runs in the local nightly suite.
 
-The village is small and its rays coherent; the open world's terrain, foliage proxies and bodies remain to be measured, as do the rest of step 1's list (one versus two top levels, banding with real normals, a low sun, streaming, and self-intersection).
+**Gate: go.** The whole traced cost of a frame, bodies' rebuilds and the trace together, is about 1.1 to 1.8 ms of GPU and under 0.4 ms of CPU at 2x, well inside the 8 ms GPU and 4 ms CPU budgets; on lavapipe a frame of the open world costs about 110 ms, so a forced-RT fixture of a few frames is cheap. **One top level, rebuilt every frame,** is the choice: it traces about 15% faster than two (each ray traverses one structure), and rebuilding all 3108 static instances costs a quarter of a millisecond of CPU; a second top level is kept in reserve for scenes whose instance counts make the rebuild expensive (the CPU cost grows about 0.05 ms per thousand instances). Fixed patterns read as smooth gradients in the debug images, without grain.
+
+Left for step 2, which needs the renderer: banding judged on real shading at 1x and 2x, self-intersection from texel-snapped and parallax-shifted origins, a streaming handoff, and posed (rather than resting) bodies, whose rebuild costs the same.

@@ -1,11 +1,14 @@
 //! `oxel rt-spike`: measurements for the ray-traced tier's go/no-go gate
-//! (docs/raytracing.md). It opens a device for the `Rt` tier, builds a
-//! compacted bottom-level acceleration structure for each model a scene
-//! uses and a top level of its instances (optionally copied beside it to
-//! load the top level), then traces, per pixel, a camera ray, a fixed
-//! sun-disk pattern of shadow rays and a fixed hemisphere of short ambient
-//! occlusion rays. It reports build and trace times and rays a second, and
-//! writes the last frame as a debug image.
+//! (docs/raytracing.md). It opens a device for the `Rt` tier and builds a
+//! scene to trace: a game scene's models, and optionally a synthetic open
+//! world around it (level-0 terrain patches, tree proxies) and moving bodies
+//! whose bottom levels are rebuilt every frame. Static bottom levels are
+//! compacted. Bodies go either into the one top level, rebuilt every frame,
+//! or into a second top level of their own (`--split`). Per pixel it traces
+//! a camera ray, a fixed sun-disk pattern of shadow rays and a fixed
+//! hemisphere of short ambient occlusion rays about the hit triangle's
+//! normal. It reports build and trace times and rays a second, and writes
+//! the last frame as a debug image.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -15,6 +18,7 @@ use anyhow::{Context, bail};
 use clap::Args;
 use oxel_asset::AssetSet;
 use oxel_core::glam::{DVec3, Mat4, Quat, Vec3};
+use oxel_core::libm;
 use oxel_render::{AdapterChoice, Gpu, Tier};
 
 /// Arguments of `oxel rt-spike`.
@@ -44,6 +48,21 @@ pub struct RtSpikeArgs {
     /// Copies of the scene's instances, tiled beside it, to load the top level.
     #[arg(long, default_value_t = 1)]
     pub copies: u32,
+    /// Synthetic terrain around the camera out to this many metres: level-0
+    /// patches (32 m, 1 m spacing); 0 for none.
+    #[arg(long, default_value_t = 0.0)]
+    pub world: f64,
+    /// Tree proxies scattered over the synthetic terrain.
+    #[arg(long, default_value_t = 0)]
+    pub trees: u32,
+    /// Bodies (the asset set's first humanoid body, full detail) whose bottom
+    /// levels are rebuilt every frame.
+    #[arg(long, default_value_t = 0)]
+    pub bodies: u32,
+    /// Put the bodies in a second top level of their own, rebuilt every
+    /// frame, instead of rebuilding one top level of everything.
+    #[arg(long)]
+    pub split: bool,
     /// Frames to time.
     #[arg(long, default_value_t = 20)]
     pub frames: u32,
@@ -52,10 +71,16 @@ pub struct RtSpikeArgs {
     pub out: PathBuf,
 }
 
-/// One bottom-level structure and how many triangles it holds.
-struct Built {
-    blas: wgpu::Blas,
-    triangles: u32,
+/// Geometry on the CPU: positions and triangle indices, local to the mesh.
+struct Mesh {
+    positions: Vec<[f32; 3]>,
+    indices: Vec<u32>,
+}
+
+/// An instance of a mesh.
+struct Placed {
+    mesh: usize,
+    at: Mat4,
 }
 
 /// Now, for timing: the spike is a profile, the one use wall-clock time may have.
@@ -81,6 +106,83 @@ fn wait(gpu: &Gpu) -> anyhow::Result<()> {
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v.get(v.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// A hash of `i` in [0, 1).
+fn hash(i: u64) -> f64 {
+    let mut z = i.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    (z >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// The synthetic terrain's height: rolling hills with small bumps, flattened
+/// to the scene's ground (y 0) within 40 m of `flat`, fully free by 80 m.
+fn height(x: f64, z: f64, flat: (f64, f64)) -> f64 {
+    let (sin, cos) = (libm::sin, libm::cos);
+    let h = 3.0 * sin(x / 23.0) * cos(z / 17.0)
+        + 1.5 * sin((x + z) / 9.0)
+        + 0.4 * sin(x / 3.1) * cos(z / 2.7)
+        + 6.0 * sin(x / 71.0) * sin(z / 53.0);
+    let d = libm::hypot(x - flat.0, z - flat.1);
+    let t = ((d - 40.0) / 40.0).clamp(0.0, 1.0);
+    h * t * t * (3.0 - 2.0 * t) - 0.05
+}
+
+/// A level-0 terrain patch with its corner at (x0, z0): 32 quads a side at
+/// 1 m, in world coordinates.
+fn patch(x0: f64, z0: f64, flat: (f64, f64)) -> Mesh {
+    let n = 32u32;
+    let mut positions = Vec::new();
+    for j in 0..=n {
+        for i in 0..=n {
+            let (x, z) = (x0 + f64::from(i), z0 + f64::from(j));
+            positions.push([x as f32, height(x, z, flat) as f32, z as f32]);
+        }
+    }
+    let mut indices = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * (n + 1) + i;
+            let (b, c, d) = (a + 1, a + n + 1, a + n + 2);
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    Mesh { positions, indices }
+}
+
+/// A tree proxy about 6 m tall: a trunk prism and a double-cone crown, as
+/// opaque as the cascades' fixed proxies.
+fn tree() -> Mesh {
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut indices = Vec::new();
+    let ring = |y: f32, r: f32, positions: &mut Vec<[f32; 3]>| -> u32 {
+        let base = positions.len() as u32;
+        for k in 0..6 {
+            let a = k as f32 * std::f32::consts::TAU / 6.0;
+            positions.push([r * libm::cosf(a), y, r * libm::sinf(a)]);
+        }
+        base
+    };
+    // Trunk: two rings joined.
+    let lo = ring(0.0, 0.2, &mut positions);
+    let hi = ring(2.5, 0.15, &mut positions);
+    for k in 0..6 {
+        let (a, b) = (k, (k + 1) % 6);
+        indices.extend_from_slice(&[lo + a, hi + a, lo + b, lo + b, hi + a, hi + b]);
+    }
+    // Crown: a ring with a top and a bottom apex.
+    let mid = ring(4.0, 1.8, &mut positions);
+    let top = positions.len() as u32;
+    positions.push([0.0, 6.5, 0.0]);
+    let bottom = top + 1;
+    positions.push([0.0, 2.2, 0.0]);
+    for k in 0..6 {
+        let (a, b) = (mid + k, mid + (k + 1) % 6);
+        indices.extend_from_slice(&[a, top, b, b, bottom, a]);
+    }
+    Mesh { positions, indices }
 }
 
 /// Runs `oxel rt-spike`.
@@ -131,8 +233,12 @@ pub fn run(args: &RtSpikeArgs) -> anyhow::Result<()> {
         .find(|s| s.name == scene_name)
         .with_context(|| format!("{} has no scene/{scene_name}", args.assets.display()))?;
 
-    // The scene's instances: its props, and its brushes where they stand.
-    let mut instances: Vec<(usize, Mat4)> = Vec::new();
+    // Meshes and static instances: the scene's props and brushes, copied on
+    // a grid with --copies, then the synthetic world.
+    let mut meshes: Vec<Mesh> = Vec::new();
+    let mut statics: Vec<Placed> = Vec::new();
+    let mut model_mesh: Vec<Option<usize>> = vec![None; set.models.len()];
+    let mut scene_items: Vec<(usize, Mat4)> = Vec::new();
     for prop in &scene.props {
         let at = &prop.at;
         let m = Mat4::from_scale_rotation_translation(
@@ -140,195 +246,340 @@ pub fn run(args: &RtSpikeArgs) -> anyhow::Result<()> {
             at.rotation().as_quat(),
             at.position().as_vec3(),
         );
-        instances.push((usize::try_from(prop.model.0)?, m));
+        scene_items.push((usize::try_from(prop.model.0)?, m));
     }
     if let Some(brushes) = scene.brushes {
-        instances.push((usize::try_from(brushes.0)?, Mat4::IDENTITY));
+        scene_items.push((usize::try_from(brushes.0)?, Mat4::IDENTITY));
     }
-    if instances.is_empty() {
-        bail!("scene/{scene_name} has nothing to trace");
+    for (model, _) in &scene_items {
+        if model_mesh[*model].is_some() {
+            continue;
+        }
+        if let Some(mesh) = set.models[*model]
+            .lods
+            .first()
+            .and_then(|l| l.mesh.as_ref())
+        {
+            model_mesh[*model] = Some(meshes.len());
+            meshes.push(Mesh {
+                positions: mesh.vertices.iter().map(|v| v.pos).collect(),
+                indices: mesh.indices.clone(),
+            });
+        }
+    }
+    let copies = args.copies.max(1);
+    let grid = f64::from(copies).sqrt().ceil();
+    for c in 0..copies {
+        let c = f64::from(c);
+        let offset = Vec3::new(
+            ((c % grid) * 96.0) as f32,
+            0.0,
+            ((c / grid).floor() * 96.0) as f32,
+        );
+        for (model, at) in &scene_items {
+            if let Some(mesh) = model_mesh[*model] {
+                statics.push(Placed {
+                    mesh,
+                    at: Mat4::from_translation(offset) * *at,
+                });
+            }
+        }
+    }
+    let spawn = scene.spawn.position();
+    let flat = (spawn.x, spawn.z);
+    let mut terrain_triangles = 0usize;
+    if args.world > 0.0 {
+        let n = libm::ceil(args.world / 32.0) as i64;
+        let (cx, cz) = (
+            libm::floor(spawn.x / 32.0) * 32.0,
+            libm::floor(spawn.z / 32.0) * 32.0,
+        );
+        for j in -n..n {
+            for i in -n..n {
+                let mesh = patch(cx + i as f64 * 32.0, cz + j as f64 * 32.0, flat);
+                terrain_triangles += mesh.indices.len() / 3;
+                statics.push(Placed {
+                    mesh: meshes.len(),
+                    at: Mat4::IDENTITY,
+                });
+                meshes.push(mesh);
+            }
+        }
+    }
+    if args.trees > 0 {
+        let tree_mesh = meshes.len();
+        meshes.push(tree());
+        let r = args.world.max(60.0);
+        let mut placed = 0u64;
+        let mut k = 0u64;
+        while placed < u64::from(args.trees) && k < u64::from(args.trees) * 8 {
+            let x = spawn.x + (hash(2 * k) * 2.0 - 1.0) * r;
+            let z = spawn.z + (hash(2 * k + 1) * 2.0 - 1.0) * r;
+            k += 1;
+            if libm::hypot(x - flat.0, z - flat.1) < 30.0 {
+                continue;
+            }
+            let s = 0.8 + 0.6 * hash(k + 7_000_000);
+            let yaw = hash(k + 9_000_000) * std::f64::consts::TAU;
+            statics.push(Placed {
+                mesh: tree_mesh,
+                at: Mat4::from_scale_rotation_translation(
+                    Vec3::splat(s as f32),
+                    Quat::from_rotation_y(yaw as f32),
+                    Vec3::new(x as f32, height(x, z, flat) as f32, z as f32),
+                ),
+            });
+            placed += 1;
+        }
+    }
+    let rot: Quat = scene.spawn.rotation().as_quat();
+    let fwd = rot * Vec3::NEG_Z;
+    let right = rot * Vec3::X;
+    let up = rot * Vec3::Y;
+    let mut dynamics: Vec<Placed> = Vec::new();
+    if args.bodies > 0 {
+        let body = set
+            .bodies
+            .iter()
+            .find(|b| b.rig == oxel_asset::format::RigKind::Humanoid)
+            .context("the asset set has no humanoid body")?;
+        let level = &body.levels[0];
+        let body_mesh = meshes.len();
+        meshes.push(Mesh {
+            positions: level.positions.clone(),
+            indices: level.triangles.iter().flatten().copied().collect(),
+        });
+        for b in 0..args.bodies {
+            // In rows ahead of the camera, facing it.
+            let row = f64::from(b / 8);
+            let col = f64::from(b % 8) - 3.5;
+            let at = spawn.as_vec3() + fwd * (6.0 + 2.0 * row as f32) + right * (1.2 * col as f32);
+            dynamics.push(Placed {
+                mesh: body_mesh,
+                at: Mat4::from_rotation_translation(
+                    rot * Quat::from_rotation_y(std::f32::consts::PI),
+                    at,
+                ),
+            });
+        }
     }
 
-    // A bottom level for each model used, from its finest level.
-    let mut used: Vec<usize> = instances.iter().map(|(m, _)| *m).collect();
-    used.sort_unstable();
-    used.dedup();
-    let mut buffers = Vec::new();
-    for &m in &used {
-        let model = &set.models[m];
-        let Some(mesh) = model.lods.first().and_then(|l| l.mesh.as_ref()) else {
-            continue;
-        };
-        let positions: Vec<u8> = mesh
-            .vertices
-            .iter()
-            .flat_map(|v| v.pos.iter().flat_map(|c| c.to_le_bytes()))
-            .collect();
-        let indices: Vec<u8> = mesh.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        let make = |label: &str, data: &[u8]| {
-            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: data.len() as u64,
-                usage: wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            gpu.queue.write_buffer(&buffer, 0, data);
-            buffer
-        };
-        let size = wgpu::BlasTriangleGeometrySizeDescriptor {
-            vertex_format: wgpu::VertexFormat::Float32x3,
-            vertex_count: u32::try_from(mesh.vertices.len())?,
-            index_format: Some(wgpu::IndexFormat::Uint32),
-            index_count: Some(u32::try_from(mesh.indices.len())?),
-            flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
-        };
-        buffers.push((
-            m,
-            make("rt positions", &positions),
-            make("rt indices", &indices),
-            size,
-        ));
+    // One geometry store for every mesh: positions flat, indices local to
+    // their mesh; the table holds each mesh's first position and index.
+    let mut positions: Vec<u8> = Vec::new();
+    let mut indices: Vec<u8> = Vec::new();
+    let mut table: Vec<u8> = Vec::new();
+    let mut bases: Vec<(u32, u32)> = Vec::new();
+    let (mut vbase, mut ibase) = (0u32, 0u32);
+    for mesh in &meshes {
+        bases.push((vbase, ibase));
+        table.extend_from_slice(&vbase.to_le_bytes());
+        table.extend_from_slice(&ibase.to_le_bytes());
+        for p in &mesh.positions {
+            for c in p {
+                positions.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        for i in &mesh.indices {
+            indices.extend_from_slice(&i.to_le_bytes());
+        }
+        vbase += u32::try_from(mesh.positions.len())?;
+        ibase += u32::try_from(mesh.indices.len())?;
     }
-    let start = now();
-    let mut built: Vec<(usize, Built)> = buffers
+    let make = |label: &str, data: &[u8], usage: wgpu::BufferUsages| {
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: (data.len() as u64).max(16),
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(&buffer, 0, data);
+        buffer
+    };
+    let geometry = wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::STORAGE;
+    let position_buffer = make("rt positions", &positions, geometry);
+    let index_buffer = make("rt indices", &indices, geometry);
+    let table_buffer = make("rt meshes", &table, wgpu::BufferUsages::STORAGE);
+    let sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor> = meshes
         .iter()
-        .map(|(m, _, _, size)| {
-            let blas = gpu.device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("rt model"),
-                    flags: wgpu::AccelerationStructureFlags::ALLOW_COMPACTION
-                        | wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
-                wgpu::BlasGeometrySizeDescriptors::Triangles {
-                    descriptors: vec![size.clone()],
-                },
-            );
-            let triangles = size.index_count.unwrap_or(0) / 3;
-            (*m, Built { blas, triangles })
+        .map(|m| -> anyhow::Result<_> {
+            Ok(wgpu::BlasTriangleGeometrySizeDescriptor {
+                vertex_format: wgpu::VertexFormat::Float32x3,
+                vertex_count: u32::try_from(m.positions.len())?,
+                index_format: Some(wgpu::IndexFormat::Uint32),
+                index_count: Some(u32::try_from(m.indices.len())?),
+                flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+            })
         })
-        .collect();
-    let entries: Vec<wgpu::BlasBuildEntry<'_>> = buffers
-        .iter()
-        .zip(&built)
-        .map(
-            |((_, vertices, indices, size), (_, b))| wgpu::BlasBuildEntry {
-                blas: &b.blas,
-                geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
-                    wgpu::BlasTriangleGeometry {
-                        size,
-                        vertex_buffer: vertices,
-                        first_vertex: 0,
-                        vertex_stride: 12,
-                        index_buffer: Some(indices),
-                        first_index: Some(0),
-                        transform_buffer: None,
-                        transform_buffer_offset: None,
-                    },
-                ]),
+        .collect::<anyhow::Result<_>>()?;
+    let geometry_of = |mesh: usize| wgpu::BlasTriangleGeometry {
+        size: &sizes[mesh],
+        vertex_buffer: &position_buffer,
+        first_vertex: bases[mesh].0,
+        vertex_stride: 12,
+        index_buffer: Some(&index_buffer),
+        first_index: Some(bases[mesh].1),
+        transform_buffer: None,
+        transform_buffer_offset: None,
+    };
+    let blas_for = |mesh: usize, flags: wgpu::AccelerationStructureFlags| {
+        gpu.device.create_blas(
+            &wgpu::CreateBlasDescriptor {
+                label: Some("rt mesh"),
+                flags,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            },
+            wgpu::BlasGeometrySizeDescriptors::Triangles {
+                descriptors: vec![sizes[mesh].clone()],
             },
         )
-        .collect();
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    encoder.build_acceleration_structures(entries.iter(), std::iter::empty::<&wgpu::Tlas>());
-    let encode = start.elapsed();
-    gpu.queue.submit([encoder.finish()]);
+    };
+
+    // Static bottom levels: built once, then compacted.
+    let mut used: Vec<usize> = statics.iter().map(|p| p.mesh).collect();
+    used.sort_unstable();
+    used.dedup();
+    let start = now();
+    let mut static_blas: Vec<Option<wgpu::Blas>> = vec![None; meshes.len()];
+    for &m in &used {
+        static_blas[m] = Some(blas_for(
+            m,
+            wgpu::AccelerationStructureFlags::ALLOW_COMPACTION
+                | wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+        ));
+    }
+    {
+        let entries: Vec<wgpu::BlasBuildEntry<'_>> = used
+            .iter()
+            .filter_map(|&m| {
+                static_blas[m].as_ref().map(|blas| wgpu::BlasBuildEntry {
+                    blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![geometry_of(m)]),
+                })
+            })
+            .collect();
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.build_acceleration_structures(entries.iter(), std::iter::empty::<&wgpu::Tlas>());
+        gpu.queue.submit([encoder.finish()]);
+    }
     wait(&gpu)?;
-    let blas_total = start.elapsed();
-    let triangles: u64 = built.iter().map(|(_, b)| u64::from(b.triangles)).sum();
+    let static_triangles: usize = used.iter().map(|&m| meshes[m].indices.len() / 3).sum();
     writeln!(
         report,
-        "bottom levels: {} models, {triangles} triangles; build {:.2} ms (encode {:.2} ms)",
-        built.len(),
-        ms(blas_total),
-        ms(encode)
+        "static bottom levels: {} meshes, {static_triangles} triangles ({terrain_triangles} terrain); build {:.2} ms",
+        used.len(),
+        ms(start.elapsed())
     )?;
-
-    // Compaction, deferred: prepare, wait for it, then compact.
     let start = now();
     let ready = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    for (_, b) in &built {
+    for blas in static_blas.iter().flatten() {
         let ready = ready.clone();
-        b.blas.prepare_compaction_async(move |r| {
+        blas.prepare_compaction_async(move |r| {
             if r.is_ok() {
                 ready.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
         });
     }
     wait(&gpu)?;
-    let prepared = ready.load(std::sync::atomic::Ordering::SeqCst);
-    for (_, b) in &mut built {
-        if b.blas.ready_for_compaction() {
-            b.blas = gpu.queue.compact_blas(&b.blas);
+    for blas in static_blas.iter_mut().flatten() {
+        if blas.ready_for_compaction() {
+            *blas = gpu.queue.compact_blas(blas);
         }
     }
     wait(&gpu)?;
     writeln!(
         report,
-        "compaction: {prepared} of {} ready; {:.2} ms",
-        built.len(),
+        "compaction: {} of {} ready; {:.2} ms",
+        ready.load(std::sync::atomic::Ordering::SeqCst),
+        used.len(),
         ms(start.elapsed())
     )?;
 
-    // The top level: the scene's instances, copied on a grid beside it.
-    let copies = args.copies.max(1);
-    let grid = f64::from(copies).sqrt().ceil();
-    let count = u32::try_from(instances.len())? * copies;
-    let mut tlas = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
+    // Body bottom levels, rebuilt every frame for speed of building.
+    let body_blas: Vec<wgpu::Blas> = dynamics
+        .iter()
+        .map(|p| blas_for(p.mesh, wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD))
+        .collect();
+    let transform = |m: &Mat4| -> [f32; 12] {
+        let r = [m.row(0), m.row(1), m.row(2)];
+        [
+            r[0].x, r[0].y, r[0].z, r[0].w, r[1].x, r[1].y, r[1].z, r[1].w, r[2].x, r[2].y, r[2].z,
+            r[2].w,
+        ]
+    };
+    let custom = |mesh: usize| u32::try_from(mesh).unwrap_or(0) & 0x00ff_ffff;
+    let static_count = u32::try_from(statics.len())?;
+    let body_count = u32::try_from(dynamics.len())?;
+    let (main_count, second_count) = if args.split {
+        (static_count, body_count.max(1))
+    } else {
+        (static_count + body_count, 1)
+    };
+    let mut main = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
         label: Some("rt scene"),
-        max_instances: count,
+        max_instances: main_count.max(1),
         flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
         update_mode: wgpu::AccelerationStructureUpdateMode::Build,
     });
-    let blas_of = |m: usize| built.iter().find(|(id, _)| *id == m).map(|(_, b)| &b.blas);
-    let fill = |tlas: &mut wgpu::Tlas| -> anyhow::Result<()> {
-        let mut i = 0usize;
-        for c in 0..copies {
-            let c = f64::from(c);
-            let offset = Vec3::new(
-                ((c % grid) * 96.0) as f32,
-                0.0,
-                ((c / grid).floor() * 96.0) as f32,
+    let mut second = gpu.device.create_tlas(&wgpu::CreateTlasDescriptor {
+        label: Some("rt bodies"),
+        max_instances: second_count,
+        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+    });
+    let fill_statics = |tlas: &mut wgpu::Tlas| -> anyhow::Result<()> {
+        for (i, p) in statics.iter().enumerate() {
+            let blas = static_blas[p.mesh]
+                .as_ref()
+                .context("static bottom level")?;
+            *tlas.get_mut_single(i).context("room in the top level")? = Some(
+                wgpu::TlasInstance::new(blas, transform(&p.at), custom(p.mesh), 0xff),
             );
-            for (m, at) in &instances {
-                let Some(blas) = blas_of(*m) else { continue };
-                let t = Mat4::from_translation(offset) * *at;
-                let r = [t.row(0), t.row(1), t.row(2)];
-                let transform = [
-                    r[0].x, r[0].y, r[0].z, r[0].w, r[1].x, r[1].y, r[1].z, r[1].w, r[2].x, r[2].y,
-                    r[2].z, r[2].w,
-                ];
-                let slot = tlas
-                    .get_mut_single(i)
-                    .context("the top level holds every instance")?;
-                *slot = Some(wgpu::TlasInstance::new(blas, transform, 0, 0xff));
-                i += 1;
-            }
         }
         Ok(())
     };
-    let mut tlas_cpu = Vec::new();
-    let mut tlas_total = Vec::new();
-    for _ in 0..args.frames.max(1) {
-        let start = now();
-        fill(&mut tlas)?;
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.build_acceleration_structures(
-            std::iter::empty::<&wgpu::BlasBuildEntry<'_>>(),
-            std::iter::once(&tlas),
-        );
-        let cmd = encoder.finish();
-        tlas_cpu.push(ms(start.elapsed()));
-        gpu.queue.submit([cmd]);
-        wait(&gpu)?;
-        tlas_total.push(ms(start.elapsed()));
+    let fill_bodies = |tlas: &mut wgpu::Tlas, first: usize| -> anyhow::Result<()> {
+        for (i, (p, blas)) in dynamics.iter().zip(&body_blas).enumerate() {
+            *tlas
+                .get_mut_single(first + i)
+                .context("room in the top level")? = Some(wgpu::TlasInstance::new(
+                blas,
+                transform(&p.at),
+                custom(p.mesh),
+                0xff,
+            ));
+        }
+        Ok(())
+    };
+    if body_count == 0 {
+        // A top level must hold something; park an instance far away.
+        if let Some(blas) = static_blas.iter().flatten().next() {
+            *second.get_mut_single(0).context("room")? = Some(wgpu::TlasInstance::new(
+                blas,
+                transform(&Mat4::from_translation(Vec3::splat(-1.0e6))),
+                0,
+                0xff,
+            ));
+        }
     }
+    // The static top level's rebuild (a signature change), and the parked
+    // second level's first build, once.
+    let start = now();
+    fill_statics(&mut main)?;
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.build_acceleration_structures(
+        std::iter::empty::<&wgpu::BlasBuildEntry<'_>>(),
+        [&main, &second],
+    );
+    let cmd = encoder.finish();
+    let static_cpu = start.elapsed();
+    gpu.queue.submit([cmd]);
+    wait(&gpu)?;
     writeln!(
         report,
-        "top level: {count} instances; per rebuild CPU {:.3} ms, with GPU {:.3} ms (median of {})",
-        median(tlas_cpu),
-        median(tlas_total),
-        args.frames.max(1)
+        "static top level: {static_count} instances; fill and encode {:.3} ms, with GPU {:.3} ms",
+        ms(static_cpu),
+        ms(start.elapsed())
     )?;
 
     // The trace.
@@ -370,15 +621,10 @@ pub fn run(args: &RtSpikeArgs) -> anyhow::Result<()> {
             | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let spawn = &scene.spawn;
-    let eye = spawn.position() + DVec3::new(0.0, 1.6, 0.0);
-    let rot: Quat = spawn.rotation().as_quat();
-    let fwd = rot * Vec3::NEG_Z;
-    let right = rot * Vec3::X;
-    let up = rot * Vec3::Y;
+    let eye: DVec3 = spawn + DVec3::new(0.0, 1.6, 0.0);
     let elevation = args.sun_elevation.to_radians();
     let azimuth = 140f64.to_radians();
-    let (sin, cos) = (oxel_core::libm::sin, oxel_core::libm::cos);
+    let (sin, cos) = (libm::sin, libm::cos);
     let sun = DVec3::new(
         cos(elevation) * sin(azimuth),
         sin(elevation),
@@ -386,7 +632,7 @@ pub fn run(args: &RtSpikeArgs) -> anyhow::Result<()> {
     )
     .as_vec3();
     let params = |count_rays: u32| -> Vec<u8> {
-        let tan_half = oxel_core::libm::tanf(30f32.to_radians());
+        let tan_half = libm::tanf(30f32.to_radians());
         let aspect = w as f32 / h as f32;
         let floats = [
             eye.x as f32,
@@ -409,10 +655,19 @@ pub fn run(args: &RtSpikeArgs) -> anyhow::Result<()> {
             sun.y,
             sun.z,
             // The sun's disk: 0.27 degrees in angular radius.
-            oxel_core::libm::tanf(0.27f32.to_radians()),
+            libm::tanf(0.27f32.to_radians()),
         ];
         let mut out: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
-        for u in [w, h, args.sun_rays, args.ao_rays, count_rays, 0, 0, 0] {
+        for u in [
+            w,
+            h,
+            args.sun_rays,
+            args.ao_rays,
+            count_rays,
+            u32::from(args.split),
+            0,
+            0,
+        ] {
             out.extend_from_slice(&u.to_le_bytes());
         }
         out
@@ -424,28 +679,6 @@ pub fn run(args: &RtSpikeArgs) -> anyhow::Result<()> {
         mapped_at_creation: false,
     });
     let view = image.create_view(&Default::default());
-    let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("rt spike"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: tlas.as_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: uniform.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(&view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: counter.as_entire_binding(),
-            },
-        ],
-    });
     let timestamps = gpu.device.features().contains(
         wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
     );
@@ -453,18 +686,18 @@ pub fn run(args: &RtSpikeArgs) -> anyhow::Result<()> {
         gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("rt spike"),
             ty: wgpu::QueryType::Timestamp,
-            count: 2,
+            count: 3,
         })
     });
     let resolve = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rt spike resolve"),
-        size: 16,
+        size: 24,
         usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
     let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rt spike readback"),
-        size: 16,
+        size: 24,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -483,13 +716,83 @@ pub fn run(args: &RtSpikeArgs) -> anyhow::Result<()> {
         buffer.unmap();
         Ok(data)
     };
-    let dispatch = |count_rays: u32| -> anyhow::Result<f64> {
+
+    // A frame: rebuild the bodies' bottom levels and the top level they're
+    // in (all of it, or their own), then trace. Returns CPU encode, GPU build
+    // and GPU trace milliseconds.
+    let frame = |count_rays: u32,
+                 main: &mut wgpu::Tlas,
+                 second: &mut wgpu::Tlas|
+     -> anyhow::Result<(f64, f64, f64)> {
         gpu.queue.write_buffer(&uniform, 0, &params(count_rays));
         gpu.queue.write_buffer(&counter, 0, &0u32.to_le_bytes());
+        let start = now();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         if let Some(q) = &query {
             encoder.write_timestamp(q, 0);
         }
+        {
+            let entries: Vec<wgpu::BlasBuildEntry<'_>> = dynamics
+                .iter()
+                .zip(&body_blas)
+                .map(|(p, blas)| wgpu::BlasBuildEntry {
+                    blas,
+                    geometry: wgpu::BlasGeometries::TriangleGeometries(vec![geometry_of(p.mesh)]),
+                })
+                .collect();
+            if args.split {
+                if body_count > 0 {
+                    fill_bodies(second, 0)?;
+                    encoder
+                        .build_acceleration_structures(entries.iter(), std::iter::once(&*second));
+                }
+            } else {
+                fill_statics(main)?;
+                fill_bodies(main, statics.len())?;
+                encoder.build_acceleration_structures(entries.iter(), std::iter::once(&*main));
+            }
+        }
+        if let Some(q) = &query {
+            encoder.write_timestamp(q, 1);
+        }
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rt spike"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: main.as_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: counter.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: second.as_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: position_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: index_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: table_buffer.as_entire_binding(),
+                },
+            ],
+        });
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipeline);
@@ -497,26 +800,34 @@ pub fn run(args: &RtSpikeArgs) -> anyhow::Result<()> {
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
         if let Some(q) = &query {
-            encoder.write_timestamp(q, 1);
-            encoder.resolve_query_set(q, 0..2, &resolve, 0);
-            encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, 16);
+            encoder.write_timestamp(q, 2);
+            encoder.resolve_query_set(q, 0..3, &resolve, 0);
+            encoder.copy_buffer_to_buffer(&resolve, 0, &readback, 0, 24);
         }
-        let start = now();
-        gpu.queue.submit([encoder.finish()]);
+        let cmd = encoder.finish();
+        let cpu = ms(start.elapsed());
+        let submitted = now();
+        gpu.queue.submit([cmd]);
         if query.is_some() {
             let data = read(&readback)?;
-            let t0 = u64::from_le_bytes(data[0..8].try_into()?);
-            let t1 = u64::from_le_bytes(data[8..16].try_into()?);
-            let ns = t1.saturating_sub(t0) as f64 * f64::from(gpu.queue.get_timestamp_period());
-            Ok(ns / 1e6)
+            let t = |i: usize| -> anyhow::Result<u64> {
+                Ok(u64::from_le_bytes(data[i * 8..i * 8 + 8].try_into()?))
+            };
+            let period = f64::from(gpu.queue.get_timestamp_period()) / 1e6;
+            let (t0, t1, t2) = (t(0)?, t(1)?, t(2)?);
+            Ok((
+                cpu,
+                t1.saturating_sub(t0) as f64 * period,
+                t2.saturating_sub(t1) as f64 * period,
+            ))
         } else {
             wait(&gpu)?;
-            Ok(ms(start.elapsed()))
+            Ok((cpu, 0.0, ms(submitted.elapsed())))
         }
     };
 
-    // One counted frame for the ray count, then timed frames without counting.
-    dispatch(1)?;
+    // One counted frame for the ray count, then timed frames.
+    frame(1, &mut main, &mut second)?;
     let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("rt spike rays read"),
         size: 4,
@@ -527,16 +838,34 @@ pub fn run(args: &RtSpikeArgs) -> anyhow::Result<()> {
     encoder.copy_buffer_to_buffer(&counter, 0, &staging, 0, 4);
     gpu.queue.submit([encoder.finish()]);
     let rays = u32::from_le_bytes(read(&staging)?[..4].try_into()?);
-    let mut times = Vec::new();
+    let (mut cpus, mut builds, mut traces) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..args.frames.max(1) {
-        times.push(dispatch(0)?);
+        let (c, b, t) = frame(0, &mut main, &mut second)?;
+        cpus.push(c);
+        builds.push(b);
+        traces.push(t);
     }
-    let trace = median(times);
+    let trace = median(traces);
     writeln!(
         report,
-        "trace {w}x{h}, {} sun + {} AO rays: {rays} rays a frame ({:.1} a pixel); {trace:.3} ms ({} timer); {:.0} Mrays/s",
+        "per frame ({}, {body_count} bodies of {} triangles rebuilt): CPU encode {:.3} ms, GPU build {:.3} ms",
+        if args.split {
+            "bodies in their own top level"
+        } else {
+            "one top level rebuilt"
+        },
+        dynamics
+            .first()
+            .map_or(0, |p| meshes[p.mesh].indices.len() / 3),
+        median(cpus),
+        median(builds)
+    )?;
+    writeln!(
+        report,
+        "trace {w}x{h}, {} sun + {} AO rays, sun at {} degrees: {rays} rays a frame ({:.1} a pixel); {trace:.3} ms ({} timer); {:.0} Mrays/s",
         args.sun_rays,
         args.ao_rays,
+        args.sun_elevation,
         f64::from(rays) / f64::from(w * h),
         if timestamps { "GPU" } else { "wall" },
         f64::from(rays) / trace / 1000.0
