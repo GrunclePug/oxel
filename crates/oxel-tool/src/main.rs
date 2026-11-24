@@ -1,6 +1,6 @@
 //! `oxel`: developer tool for the Oxel engine.
 
-use oxel_tool::{anims, crawl_cmd, diff, look, preview, sky, terrain_maps};
+use oxel_tool::{anims, crawl_cmd, diff, look, preview, retarget, sky, terrain_maps};
 
 use std::process::ExitCode;
 
@@ -22,6 +22,8 @@ enum Command {
     Preview(preview::PreviewArgs),
     /// Write humanoid gait cycles or quadruped idle, walk, run and lunge clips.
     Anims(anims::AnimsArgs),
+    /// Turn a motion clip made on another skeleton into a body's animation.
+    Retarget(retarget::RetargetArgs),
     /// Compare two images with the golden-test tolerance.
     Diff(diff::DiffArgs),
     /// Render the look prototype's chamber (docs/look.md).
@@ -41,6 +43,7 @@ fn main() -> ExitCode {
         Command::Crawl(args) => crawl_cmd::run(args),
         Command::Preview(args) => preview::run(args),
         Command::Anims(args) => anims::run(args),
+        Command::Retarget(args) => retarget::run(args),
         Command::Diff(args) => diff::run(args),
         Command::Look(args) => look::run(args),
         Command::LookMaps(args) => look::run_maps(args),

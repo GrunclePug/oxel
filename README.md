@@ -150,6 +150,13 @@ animation events are checked at build time and exposed through `AnimData.events`
 oxel anims --assets games/demo/assets body/yard_wolf --speeds 1.0,2.5 --out games/demo/assets/anim
 ```
 
+Retarget a motion clip made on another skeleton (Mixamo's, say) onto a body's rig: convert its FBX with Blender, then time a cycle to a gait speed or cut and resample a span (SPEC section 10):
+
+```sh
+blender -b --python tools/anims/fbx_to_glb.py -- walking.fbx walking.glb
+oxel retarget --assets games/demo/assets body/woman --source walking.glb --loop --speed 1.6 --out games/demo/assets/anim/walk.ron
+```
+
 Measure pixel stability along camera paths through a test hall (on lavapipe):
 
 ```sh

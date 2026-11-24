@@ -1717,6 +1717,7 @@ dependencies = [
  "anyhow",
  "clap",
  "env_logger",
+ "gltf",
  "oxel-anim",
  "oxel-asset",
  "oxel-core",
