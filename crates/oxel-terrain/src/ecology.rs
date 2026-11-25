@@ -419,7 +419,10 @@ pub fn scatter_column(
     excluded: impl Fn(usize, f64, f64) -> bool,
 ) -> Vec<EcoPlacement> {
     let mut out = Vec::new();
+    let mut shore_lattice: Option<crate::chunk::ShoreLattice> = None;
     for (stratum_idx, stratum) in config.strata.iter().enumerate() {
+        let needs_shore = stratum.domain == WaterDomain::Shoreline
+            || stratum.rules.iter().any(|r| r.shore_dist.is_some());
         let cell_m = stratum.cell_m.clamp(MIN_CELL_M, 64.0);
         let cells = ((64.0 / cell_m).round() as i64).max(1);
         let spacing = 64.0 / cells as f64;
@@ -465,7 +468,14 @@ pub fn scatter_column(
                     continue;
                 }
 
-                let info = world.shore_info(px, pz);
+                let mut info = world.shore_info_coarse(px, pz);
+                if needs_shore
+                    && matches!(info.water, WaterKind::Sea | WaterKind::Lake)
+                    && info.depth <= 4.0
+                {
+                    let grid = shore_lattice.get_or_insert_with(|| world.shore_lattice(cx, cz, 42));
+                    info.to_land = info.to_land.min(grid.to_dry_m(px, pz));
+                }
                 match stratum.domain {
                     WaterDomain::Dry if info.water != WaterKind::None => continue,
                     WaterDomain::Submerged | WaterDomain::Surface
@@ -667,8 +677,9 @@ mod tests {
             offshore.len()
         );
 
-        // S3 wet-side precision on a 64 m coarse grid: test both Sol's exact coastal points
-        // (-994, 1246) (dry within 0.50 m) and (1746, -402) (dry within 37.50 m, depth ~2.38 m).
+        // S3 wet-side precision on a 64 m coarse grid: test all three coastal points
+        // (-994, 1246) (dry within 0.50 m), (1746, -402) (dry within 37.50 m, depth ~2.38 m),
+        // and (1715.423917, -265.221116) (dry patch at (1696, -288), depth ~1.0 m).
         let mut recipe64 = Recipe::parse(include_str!("../recipes/small.ron")).unwrap();
         recipe64.cell_m = 64.0;
         let w64 = World::generate(&recipe64, 2);
@@ -684,6 +695,28 @@ mod tests {
             "64 m grid point (1746, -402) (depth {:.2} m) must report <= 38.0 m to shore, got {:.2} m",
             p_mid.depth,
             p_mid.nearest_shore_m()
+        );
+        let p_narrow = w64.shore_info(1715.423917, -265.221116);
+        assert!(
+            p_narrow.nearest_shore_m() < 31.0,
+            "64 m grid point (1715.42, -265.22) must see narrow dry patch (1696, -288) within 31 m, got {:.2} m",
+            p_narrow.nearest_shore_m()
+        );
+        // Shared column lattice agrees with standalone shore_info and retains the shoreline candidate.
+        let cx = (1715.423917_f64 / 64.0).floor() as i32;
+        let cz = (-265.221116_f64 / 64.0).floor() as i32;
+        let lattice = w64.shore_lattice(cx, cz, 42);
+        assert!(
+            lattice.to_dry_m(1715.423917, -265.221116) < 31.0,
+            "shared column lattice must see narrow dry patch within 31 m, got {:.2} m",
+            lattice.to_dry_m(1715.423917, -265.221116)
+        );
+        let shore_col = scatter_column(&w64, &shore_cfg, cx, cz, |_, _| "any", |_, _, _| false);
+        assert!(
+            shore_col
+                .iter()
+                .any(|p| { libm::hypot(p.pos.x - 1715.423917, p.pos.z - (-265.221116)) < 4.5 }),
+            "shoreline scatter in ({cx}, {cz}) must retain candidates near (1715.42, -265.22)"
         );
 
         // S7: cell_m: 0.5 is honored (not silently clamped to 1.0), and unsupported values fail parse.

@@ -809,9 +809,112 @@ impl World {
         self.fine(x, z, &river_cand, &[]).h
     }
 
-    /// Hydrological, slope, climate and shoreline sample at `(x, z)` for ecology
-    /// scatter, aquatic zoning and settlement layout.
-    pub fn shore_info(&self, x: f64, z: f64) -> ShoreInfo {
+    /// Returns true if `(x, z)` is dry (`WaterKind::None`) using pre-fetched river/road candidates.
+    fn is_dry_with(&self, x: f64, z: f64, river_cand: &[u32], road_cand: &[u32]) -> bool {
+        let f = self.fine(x, z, river_cand, road_cand);
+        let (r0, c0, r1, c1, _, _) = self.corners(x, z);
+        let nx = self.nx;
+        let cells = [r0 * nx + c0, r0 * nx + c1, r1 * nx + c0, r1 * nx + c1];
+        let sea = self.recipe.sea_level_m;
+        if cells.iter().any(|&idx| self.kind[idx] == CellKind::Ocean) && f.h < sea {
+            return false;
+        }
+        if let Some(id) = cells
+            .iter()
+            .filter(|&&idx| self.kind[idx] == CellKind::Lake)
+            .map(|&idx| self.lake[idx])
+            .min()
+            && f.h < f64::from(self.lakes[id as usize - 1].level)
+        {
+            return false;
+        }
+        if let Some(r) = f.river.as_ref()
+            && r.d < r.half
+            && f.h < r.surface
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Builds a column-shared terrain-lattice distance-to-dry-land field over
+    /// `[cx*64 - pad_m ..= cx*64 + 64 + pad_m]` at the world's `sample_m` spacing.
+    pub(crate) fn shore_lattice(&self, cx: i32, cz: i32, pad_m: usize) -> ShoreLattice {
+        let step = self.recipe.sample_m.max(0.25);
+        let pad_cells = (pad_m as f64 / step).ceil() as i64;
+        let col_cells = (CHUNK_SIZE / step).round() as i64;
+        let x0_idx = i64::from(cx) * col_cells - pad_cells;
+        let z0_idx = i64::from(cz) * col_cells - pad_cells;
+        let side = (col_cells + 1 + 2 * pad_cells) as usize;
+        let min_x = x0_idx as f64 * step;
+        let min_z = z0_idx as f64 * step;
+        let max_x = (x0_idx + side as i64 - 1) as f64 * step;
+        let max_z = (z0_idx + side as i64 - 1) as f64 * step;
+        let river_cand = self.pieces_in(min_x, min_z, max_x, max_z);
+        let road_cand = self.road_pieces_in_box(min_x, min_z, max_x, max_z);
+
+        let n = side * side;
+        let mut grid = vec![f64::INFINITY; n];
+        let mut any_dry = false;
+        for iz in 0..side {
+            let z = (z0_idx + iz as i64) as f64 * step;
+            for ix in 0..side {
+                let x = (x0_idx + ix as i64) as f64 * step;
+                if self.cell_at(x, z).is_some() && self.is_dry_with(x, z, &river_cand, &road_cand) {
+                    grid[iz * side + ix] = 0.0;
+                    any_dry = true;
+                }
+            }
+        }
+        if !any_dry {
+            return ShoreLattice {
+                min_x,
+                min_z,
+                step,
+                side,
+                to_dry: vec![f32::INFINITY; n],
+            };
+        }
+        let mut tmp = vec![f64::INFINITY; n];
+        let mut col_in = vec![0.0_f64; side];
+        let mut col_out = vec![0.0_f64; side];
+        let mut v = vec![0_usize; side];
+        let mut z_buf = vec![0.0_f64; side + 1];
+        for iz in 0..side {
+            let row = iz * side;
+            edt_1d(
+                &grid[row..row + side],
+                &mut tmp[row..row + side],
+                &mut v,
+                &mut z_buf,
+            );
+        }
+        let mut to_dry = vec![f32::INFINITY; n];
+        for ix in 0..side {
+            for iz in 0..side {
+                col_in[iz] = tmp[iz * side + ix];
+            }
+            edt_1d(&col_in, &mut col_out, &mut v, &mut z_buf);
+            for iz in 0..side {
+                let d2 = col_out[iz];
+                to_dry[iz * side + ix] = if d2.is_finite() {
+                    (libm::sqrt(d2) * step) as f32
+                } else {
+                    f32::INFINITY
+                };
+            }
+        }
+        ShoreLattice {
+            min_x,
+            min_z,
+            step,
+            side,
+            to_dry,
+        }
+    }
+
+    /// Fast hydrological, slope, climate and shoreline sample using coarse distance fields.
+    pub(crate) fn shore_info_coarse(&self, x: f64, z: f64) -> ShoreInfo {
         let d = &self.derived;
         let s = 1.0;
         let river_cand = self.pieces_in(x - s, z - s, x + s, z + s);
@@ -856,74 +959,7 @@ impl World {
             Some(r) => (Some(r.d), r.half, r.flow),
             None => (None, 0.0, DVec2::ZERO),
         };
-        let mut to_land = self.lerp_field(&d.to_land, x, z);
-        if matches!(water, WaterKind::Sea | WaterKind::Lake) && depth <= 4.0 {
-            // Coarse distance-to-land cells can overestimate shore distance by up to a full
-            // grid cell right at the waterline; search the fine wet/dry contour in 2D.
-            let mut best_d = to_land.min(42.0);
-            let mut best_pt: Option<(f64, f64)> = None;
-            let test_pt = |px: f64, pz: f64, best_d: &mut f64, best_pt: &mut Option<(f64, f64)>| {
-                let dist = libm::hypot(px - x, pz - z);
-                if dist >= *best_d {
-                    return;
-                }
-                if self.height_at(px, pz) >= water_level {
-                    *best_d = dist;
-                    *best_pt = Some((px, pz));
-                }
-            };
-            // Fine 8-way rings catch nearby peninsulas or diagonal shores immediately.
-            let diag = std::f64::consts::FRAC_1_SQRT_2;
-            let ring_dirs = [
-                (1.0, 0.0),
-                (-1.0, 0.0),
-                (0.0, 1.0),
-                (0.0, -1.0),
-                (diag, diag),
-                (diag, -diag),
-                (-diag, diag),
-                (-diag, -diag),
-            ];
-            for r in [0.5_f64, 1.5, 3.0] {
-                if r >= best_d {
-                    break;
-                }
-                for &(ux, uz) in &ring_dirs {
-                    test_pt(x + ux * r, z + uz * r, &mut best_d, &mut best_pt);
-                }
-            }
-            // 2D expanding square shells at 2 m spacing up to 40 m cover every angle.
-            let step = 2.0_f64;
-            for shell in 1_i32..=20 {
-                let min_r = f64::from(shell) * step;
-                if min_r >= best_d {
-                    break;
-                }
-                for k in -shell..=shell {
-                    let s = f64::from(shell) * step;
-                    let t = f64::from(k) * step;
-                    test_pt(x + s, z + t, &mut best_d, &mut best_pt);
-                    test_pt(x - s, z + t, &mut best_d, &mut best_pt);
-                    if k > -shell && k < shell {
-                        test_pt(x + t, z + s, &mut best_d, &mut best_pt);
-                        test_pt(x + t, z - s, &mut best_d, &mut best_pt);
-                    }
-                }
-            }
-            if let Some((bx, bz)) = best_pt {
-                let mut lo = 0.0_f64;
-                let mut hi = 1.0_f64;
-                for _ in 0..7 {
-                    let mid = 0.5 * (lo + hi);
-                    if self.height_at(x + (bx - x) * mid, z + (bz - z) * mid) >= water_level {
-                        hi = mid;
-                    } else {
-                        lo = mid;
-                    }
-                }
-                to_land = to_land.min(best_d * hi);
-            }
-        }
+        let to_land = self.lerp_field(&d.to_land, x, z);
         ShoreInfo {
             elevation: c.h,
             normal,
@@ -953,6 +989,72 @@ impl World {
             lava: self.lerp_field(&self.lava, x, z),
             road_masks: c.road_masks,
         }
+    }
+
+    /// Hydrological, slope, climate and shoreline sample at `(x, z)` for ecology
+    /// scatter, aquatic zoning and settlement layout.
+    ///
+    /// For shallow sea or lake samples (`depth <= 4 m`), refines `to_land` against
+    /// the fine terrain lattice wet/dry contour so littoral queries stay accurate
+    /// even on coarse macro grids.
+    pub fn shore_info(&self, x: f64, z: f64) -> ShoreInfo {
+        let mut info = self.shore_info_coarse(x, z);
+        if matches!(info.water, WaterKind::Sea | WaterKind::Lake) && info.depth <= 4.0 {
+            let step = self.recipe.sample_m.max(0.25);
+            let rad = 42.0_f64;
+            let max_shell = (rad / step).ceil() as i64;
+            let river_cand = self.pieces_in(x - rad, z - rad, x + rad, z + rad);
+            let road_cand = self.road_pieces_in_box(x - rad, z - rad, x + rad, z + rad);
+            let bx = (x / step).round() as i64;
+            let bz = (z / step).round() as i64;
+            let mut best_d = info.to_land.min(rad);
+            let mut best_pt: Option<(f64, f64)> = None;
+            let test_pt = |ix: i64, iz: i64, best_d: &mut f64, best_pt: &mut Option<(f64, f64)>| {
+                let px = ix as f64 * step;
+                let pz = iz as f64 * step;
+                let dist = libm::hypot(px - x, pz - z);
+                if dist >= *best_d {
+                    return;
+                }
+                if self.cell_at(px, pz).is_some()
+                    && self.is_dry_with(px, pz, &river_cand, &road_cand)
+                {
+                    *best_d = dist;
+                    *best_pt = Some((px, pz));
+                }
+            };
+            test_pt(bx, bz, &mut best_d, &mut best_pt);
+            for shell in 1_i64..=max_shell {
+                if ((shell - 1) as f64) * step >= best_d {
+                    break;
+                }
+                for k in -shell..=shell {
+                    test_pt(bx + shell, bz + k, &mut best_d, &mut best_pt);
+                    test_pt(bx - shell, bz + k, &mut best_d, &mut best_pt);
+                    if k > -shell && k < shell {
+                        test_pt(bx + k, bz + shell, &mut best_d, &mut best_pt);
+                        test_pt(bx + k, bz - shell, &mut best_d, &mut best_pt);
+                    }
+                }
+            }
+            if let Some((dx_pt, dz_pt)) = best_pt {
+                let mut lo = 0.0_f64;
+                let mut hi = 1.0_f64;
+                for _ in 0..6 {
+                    let mid = 0.5 * (lo + hi);
+                    let mx = x + (dx_pt - x) * mid;
+                    let mz = z + (dz_pt - z) * mid;
+                    if self.is_dry_with(mx, mz, &river_cand, &road_cand) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                best_d *= hi;
+            }
+            info.to_land = info.to_land.min(best_d);
+        }
+        info
     }
 
     /// Chunk indices `lo..hi` covering the world along the east-west (X) axis.
@@ -1233,4 +1335,88 @@ fn catmull(t: f64) -> [f64; 4] {
         0.5 * (t + 4.0 * t2 - 3.0 * t3),
         0.5 * (-t2 + t3),
     ]
+}
+
+/// Exact 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher).
+fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
+    let n = f.len();
+    let mut k = 0_usize;
+    v[0] = 0;
+    z[0] = f64::NEG_INFINITY;
+    z[1] = f64::INFINITY;
+    for q in 1..n {
+        if !f[q].is_finite() {
+            continue;
+        }
+        let qf = q as f64;
+        loop {
+            let vk = v[k] as f64;
+            let s = if !f[v[k]].is_finite() {
+                f64::NEG_INFINITY
+            } else {
+                ((f[q] + qf * qf) - (f[v[k]] + vk * vk)) / (2.0 * (qf - vk))
+            };
+            if s <= z[k] {
+                if k == 0 {
+                    v[0] = q;
+                    z[0] = f64::NEG_INFINITY;
+                    z[1] = f64::INFINITY;
+                    break;
+                }
+                k -= 1;
+            } else {
+                k += 1;
+                v[k] = q;
+                z[k] = s;
+                z[k + 1] = f64::INFINITY;
+                break;
+            }
+        }
+    }
+    let mut k = 0_usize;
+    for (q, dst) in out.iter_mut().enumerate().take(n) {
+        let qf = q as f64;
+        while z[k + 1] < qf {
+            k += 1;
+        }
+        let d = qf - v[k] as f64;
+        *dst = d * d + f[v[k]];
+    }
+}
+
+/// Column-shared terrain-lattice distance-to-dry-land grid for a single 64 m column.
+pub(crate) struct ShoreLattice {
+    min_x: f64,
+    min_z: f64,
+    step: f64,
+    side: usize,
+    to_dry: Vec<f32>,
+}
+
+impl ShoreLattice {
+    /// Bilinearly interpolated Euclidean distance (metres) to the nearest dry lattice sample.
+    pub(crate) fn to_dry_m(&self, x: f64, z: f64) -> f64 {
+        let fx = (x - self.min_x) / self.step;
+        let fz = (z - self.min_z) / self.step;
+        let max_i = (self.side - 2) as f64;
+        if fx < 0.0 || fz < 0.0 || fx > max_i + 1.0 || fz > max_i + 1.0 {
+            return f64::INFINITY;
+        }
+        let ix = (fx.floor() as usize).min(self.side - 2);
+        let iz = (fz.floor() as usize).min(self.side - 2);
+        let tx = (fx - ix as f64).clamp(0.0, 1.0);
+        let tz = (fz - iz as f64).clamp(0.0, 1.0);
+        let row0 = iz * self.side + ix;
+        let row1 = row0 + self.side;
+        let d00 = f64::from(self.to_dry[row0]);
+        let d10 = f64::from(self.to_dry[row0 + 1]);
+        let d01 = f64::from(self.to_dry[row1]);
+        let d11 = f64::from(self.to_dry[row1 + 1]);
+        if !(d00.is_finite() && d10.is_finite() && d01.is_finite() && d11.is_finite()) {
+            return d00.min(d10).min(d01).min(d11);
+        }
+        let a = d00 + (d10 - d00) * tx;
+        let b = d01 + (d11 - d01) * tx;
+        a + (b - a) * tz
+    }
 }
