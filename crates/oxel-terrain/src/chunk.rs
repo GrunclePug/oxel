@@ -837,11 +837,13 @@ impl World {
         true
     }
 
-    /// Builds a column-shared terrain-lattice nearest-dry-node field over
-    /// `[cx*64 - pad_m ..= cx*64 + 64 + pad_m]` at the world's `sample_m` spacing.
-    pub(crate) fn shore_lattice(&self, cx: i32, cz: i32, pad_m: usize) -> ShoreLattice {
+    /// Builds a column-shared terrain-lattice dry mask and exact 2D EDT over
+    /// `[cx*64 - pad ..= cx*64 + 64 + pad]` at the world's `sample_m` spacing so
+    /// per-column shoreline queries reproduce [`World::shore_info`] bit-for-bit
+    /// without re-evaluating fine terrain samples in the shell search.
+    pub(crate) fn shore_lattice(&self, cx: i32, cz: i32) -> ShoreLattice {
         let step = self.recipe.sample_m.max(0.25);
-        let pad_cells = (pad_m as f64 / step).ceil() as i64;
+        let pad_cells = (SHORE_REFINE_RAD_M / step).ceil() as i64 + 2;
         let col_cells = (CHUNK_SIZE / step).round() as i64;
         let x0_idx = i64::from(cx) * col_cells - pad_cells;
         let z0_idx = i64::from(cz) * col_cells - pad_cells;
@@ -854,6 +856,7 @@ impl World {
         let road_cand = self.road_pieces_in_box(min_x, min_z, max_x, max_z);
 
         let n = side * side;
+        let mut dry = vec![0_u8; n];
         let mut grid = vec![f64::INFINITY; n];
         let mut any_dry = false;
         for iz in 0..side {
@@ -861,61 +864,56 @@ impl World {
             for ix in 0..side {
                 let x = (x0_idx + ix as i64) as f64 * step;
                 if self.cell_at(x, z).is_some() && self.is_dry_with(x, z, &river_cand, &road_cand) {
-                    grid[iz * side + ix] = 0.0;
+                    let idx = iz * side + ix;
+                    dry[idx] = 1;
+                    grid[idx] = 0.0;
                     any_dry = true;
                 }
             }
         }
         if !any_dry {
             return ShoreLattice {
-                min_x,
-                min_z,
+                x0_idx,
+                z0_idx,
                 step,
                 side,
-                nearest_dry: Vec::new(),
+                dry: Vec::new(),
+                edt_sq: Vec::new(),
                 river_cand,
                 road_cand,
             };
         }
         let mut tmp = vec![f64::INFINITY; n];
-        let mut arg_x = vec![u32::MAX; n];
         let mut col_in = vec![0.0_f64; side];
         let mut col_out = vec![0.0_f64; side];
-        let mut col_arg = vec![u32::MAX; side];
         let mut v = vec![0_usize; side];
         let mut z_buf = vec![0.0_f64; side + 1];
         for iz in 0..side {
             let row = iz * side;
-            edt_1d_arg(
+            edt_1d(
                 &grid[row..row + side],
                 &mut tmp[row..row + side],
-                &mut arg_x[row..row + side],
                 &mut v,
                 &mut z_buf,
             );
         }
-        let mut nearest_dry = vec![(u32::MAX, u32::MAX); n];
+        let mut edt_sq = vec![f32::INFINITY; n];
         for ix in 0..side {
             for iz in 0..side {
                 col_in[iz] = tmp[iz * side + ix];
             }
-            edt_1d_arg(&col_in, &mut col_out, &mut col_arg, &mut v, &mut z_buf);
+            edt_1d(&col_in, &mut col_out, &mut v, &mut z_buf);
             for iz in 0..side {
-                let jz = col_arg[iz];
-                if col_out[iz].is_finite() && jz != u32::MAX {
-                    let jx = arg_x[jz as usize * side + ix];
-                    if jx != u32::MAX {
-                        nearest_dry[iz * side + ix] = (jx, jz);
-                    }
-                }
+                edt_sq[iz * side + ix] = col_out[iz] as f32;
             }
         }
         ShoreLattice {
-            min_x,
-            min_z,
+            x0_idx,
+            z0_idx,
             step,
             side,
-            nearest_dry,
+            dry,
+            edt_sq,
             river_cand,
             road_cand,
         }
@@ -1352,9 +1350,8 @@ fn catmull(t: f64) -> [f64; 4] {
 /// Maximum search radius (metres) for fine wet-side littoral shore refinement.
 pub(crate) const SHORE_REFINE_RAD_M: f64 = 42.0;
 
-/// Exact 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher),
-/// also recording the argmin index for each cell (`u32::MAX` when infinite).
-fn edt_1d_arg(f: &[f64], out: &mut [f64], arg: &mut [u32], v: &mut [usize], z: &mut [f64]) {
+/// Exact 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher).
+fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
     let n = f.len();
     let mut k = 0_usize;
     v[0] = 0;
@@ -1390,73 +1387,91 @@ fn edt_1d_arg(f: &[f64], out: &mut [f64], arg: &mut [u32], v: &mut [usize], z: &
         }
     }
     let mut k = 0_usize;
-    for q in 0..n {
+    for (q, dst) in out.iter_mut().enumerate().take(n) {
         let qf = q as f64;
         while z[k + 1] < qf {
             k += 1;
         }
         let d = qf - v[k] as f64;
-        let val = d * d + f[v[k]];
-        out[q] = val;
-        arg[q] = if val.is_finite() {
-            v[k] as u32
-        } else {
-            u32::MAX
-        };
+        *dst = d * d + f[v[k]];
     }
 }
 
-/// Column-shared terrain-lattice nearest-dry-node grid for a single 64 m column.
+/// Column-shared terrain-lattice dry mask and EDT for a single 64 m column.
 pub(crate) struct ShoreLattice {
-    min_x: f64,
-    min_z: f64,
+    x0_idx: i64,
+    z0_idx: i64,
     step: f64,
     side: usize,
-    nearest_dry: Vec<(u32, u32)>,
+    dry: Vec<u8>,
+    edt_sq: Vec<f32>,
     river_cand: Vec<u32>,
     road_cand: Vec<u32>,
 }
 
 impl ShoreLattice {
-    /// Refined Euclidean distance (metres) to the wet/dry contour within `max_rad`
-    /// using the column's exact nearest dry lattice node and 6-step contour bisection.
-    /// Returns `f64::INFINITY` if no dry lattice node lies within `max_rad`.
-    pub(crate) fn to_dry_m(&self, world: &World, x: f64, z: f64, max_rad: f64) -> f64 {
-        if !x.is_finite() || !z.is_finite() || self.nearest_dry.is_empty() {
+    /// Refined Euclidean distance (metres) to the wet/dry contour at `(x, z)`, using
+    /// the exact same shell search bound, visit order, tie-breaking, and 6-step contour
+    /// bisection as [`World::shore_info`], accelerated by the precomputed dry mask and EDT.
+    /// Returns `f64::INFINITY` if no dry lattice node beats the search bound.
+    pub(crate) fn to_dry_m(&self, world: &World, x: f64, z: f64, coarse_to_land: f64) -> f64 {
+        if !x.is_finite() || !z.is_finite() || self.dry.is_empty() {
             return f64::INFINITY;
         }
-        let fx = (x - self.min_x) / self.step;
-        let fz = (z - self.min_z) / self.step;
-        let max_idx = (self.side - 1) as f64;
-        if fx < 0.0 || fz < 0.0 || fx > max_idx || fz > max_idx {
+        let step = self.step;
+        let rad = SHORE_REFINE_RAD_M;
+        let bx = (x / step).round() as i64;
+        let bz = (z / step).round() as i64;
+        let lx = bx - self.x0_idx;
+        let lz = bz - self.z0_idx;
+        let side_i = self.side as i64;
+        if lx < 0 || lz < 0 || lx >= side_i || lz >= side_i {
             return f64::INFINITY;
         }
-        let cx = (fx.round() as isize).clamp(0, (self.side - 1) as isize);
-        let cz = (fz.round() as isize).clamp(0, (self.side - 1) as isize);
-        let side_i = self.side as isize;
-        let mut best_d = max_rad;
+        let mut best_d = (coarse_to_land + 2.0 * step).min(rad);
+        let d0_sq = f64::from(self.edt_sq[lz as usize * self.side + lx as usize]);
+        if !d0_sq.is_finite() {
+            return f64::INFINITY;
+        }
+        // Triangle inequality from P0 = (bx*step, bz*step): |P0 - (x, z)| < step.
+        if libm::sqrt(d0_sq) * step - step >= best_d {
+            return f64::INFINITY;
+        }
+        let max_shell = (rad / step).ceil() as i64;
         let mut best_pt: Option<(f64, f64)> = None;
-        for dz in -1_isize..=1 {
-            let az = cz + dz;
-            if az < 0 || az >= side_i {
-                continue;
+        let test_pt = |ix: i64, iz: i64, best_d: &mut f64, best_pt: &mut Option<(f64, f64)>| {
+            let rx = ix - self.x0_idx;
+            let rz = iz - self.z0_idx;
+            if rx < 0 || rz < 0 || rx >= side_i || rz >= side_i {
+                return;
             }
-            let row = (az as usize) * self.side;
-            for dx in -1_isize..=1 {
-                let ax = cx + dx;
-                if ax < 0 || ax >= side_i {
-                    continue;
-                }
-                let (gx, gz) = self.nearest_dry[row + (ax as usize)];
-                if gx == u32::MAX {
-                    continue;
-                }
-                let px = self.min_x + f64::from(gx) * self.step;
-                let pz = self.min_z + f64::from(gz) * self.step;
-                let d = libm::hypot(px - x, pz - z);
-                if d < best_d {
-                    best_d = d;
-                    best_pt = Some((px, pz));
+            if self.dry[rz as usize * self.side + rx as usize] == 0 {
+                return;
+            }
+            let px = ix as f64 * step;
+            let pz = iz as f64 * step;
+            let dist = libm::hypot(px - x, pz - z);
+            if dist < *best_d {
+                *best_d = dist;
+                *best_pt = Some((px, pz));
+            }
+        };
+        if d0_sq == 0.0 {
+            test_pt(bx, bz, &mut best_d, &mut best_pt);
+        }
+        // Every point on Chebyshev shell `s` has squared cell distance <= 2 * s^2 from (bx, bz),
+        // so shells strictly below sqrt(d0_sq / 2) contain zero dry lattice nodes.
+        let start_shell = ((libm::sqrt(d0_sq * 0.5).floor() as i64) - 1).max(1);
+        for shell in start_shell..=max_shell {
+            if ((shell - 1) as f64) * step >= best_d {
+                break;
+            }
+            for k in -shell..=shell {
+                test_pt(bx + shell, bz + k, &mut best_d, &mut best_pt);
+                test_pt(bx - shell, bz + k, &mut best_d, &mut best_pt);
+                if k > -shell && k < shell {
+                    test_pt(bx + k, bz + shell, &mut best_d, &mut best_pt);
+                    test_pt(bx + k, bz - shell, &mut best_d, &mut best_pt);
                 }
             }
         }

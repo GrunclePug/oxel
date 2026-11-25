@@ -473,13 +473,8 @@ pub fn scatter_column(
                     && matches!(info.water, WaterKind::Sea | WaterKind::Lake)
                     && info.depth <= 4.0
                 {
-                    let grid = shore_lattice.get_or_insert_with(|| world.shore_lattice(cx, cz, 44));
-                    info.to_land = info.to_land.min(grid.to_dry_m(
-                        world,
-                        px,
-                        pz,
-                        crate::chunk::SHORE_REFINE_RAD_M,
-                    ));
+                    let grid = shore_lattice.get_or_insert_with(|| world.shore_lattice(cx, cz));
+                    info.to_land = info.to_land.min(grid.to_dry_m(world, px, pz, info.to_land));
                 }
                 match stratum.domain {
                     WaterDomain::Dry if info.water != WaterKind::None => continue,
@@ -707,20 +702,22 @@ mod tests {
             "64 m grid point (1715.42, -265.22) must see narrow dry patch (1696, -288) within 31 m, got {:.2} m",
             p_narrow.nearest_shore_m()
         );
-        // Shared column lattice matches standalone shore_info contour bisection and retains
-        // candidates near narrow dry patches, tight 0..1 m shoreline bands, and the 38 m cutoff.
+        // Shared column lattice matches standalone shore_info bit-for-bit across narrow
+        // dry patches, tight 0..1 m bands, 0..5.3 m bands (seed 12786161406612405947),
+        // and the 38 m cutoff (seed 7406675395183573570).
         let cx = (1715.423917_f64 / 64.0).floor() as i32;
         let cz = (-265.221116_f64 / 64.0).floor() as i32;
-        let lattice = w64.shore_lattice(cx, cz, 44);
-        let lat_narrow = lattice.to_dry_m(
+        let lattice = w64.shore_lattice(cx, cz);
+        let c_narrow = w64.shore_info_coarse(1715.423917, -265.221116);
+        let lat_narrow = c_narrow.to_land.min(lattice.to_dry_m(
             &w64,
             1715.423917,
             -265.221116,
-            crate::chunk::SHORE_REFINE_RAD_M,
-        );
+            c_narrow.to_land,
+        ));
         assert!(
-            (lat_narrow - p_narrow.nearest_shore_m()).abs() < 1e-3,
-            "shared column lattice ({lat_narrow:.6} m) must match standalone shore_info ({:.6} m)",
+            (lat_narrow - p_narrow.nearest_shore_m()).abs() < 1e-12,
+            "shared column lattice ({lat_narrow:.9} m) must match standalone shore_info ({:.9} m)",
             p_narrow.nearest_shore_m()
         );
         let shore_col = scatter_column(&w64, &shore_cfg, cx, cz, |_, _| "any", |_, _, _| false);
@@ -734,15 +731,18 @@ mod tests {
         // Close contour band (0..1 m) near (-994, 1246): lattice must match bisected shore_info.
         let cx_close = (-994.0_f64 / 64.0).floor() as i32;
         let cz_close = (1246.0_f64 / 64.0).floor() as i32;
-        let lat_close = w64.shore_lattice(cx_close, cz_close, 44).to_dry_m(
-            &w64,
-            -994.0,
-            1246.0,
-            crate::chunk::SHORE_REFINE_RAD_M,
-        );
+        let c_close = w64.shore_info_coarse(-994.0, 1246.0);
+        let lat_close = c_close
+            .to_land
+            .min(w64.shore_lattice(cx_close, cz_close).to_dry_m(
+                &w64,
+                -994.0,
+                1246.0,
+                c_close.to_land,
+            ));
         assert!(
-            (lat_close - p_close.nearest_shore_m()).abs() < 1e-3 && lat_close <= 1.0,
-            "close lattice ({lat_close:.6} m) must match standalone shore_info ({:.6} m)",
+            (lat_close - p_close.nearest_shore_m()).abs() < 1e-12 && lat_close <= 1.0,
+            "close lattice ({lat_close:.9} m) must match standalone shore_info ({:.9} m)",
             p_close.nearest_shore_m()
         );
         let tight_shore = EcologyConfig::parse(
@@ -772,7 +772,8 @@ mod tests {
             "0..1 m shoreline band must retain bisected littoral candidates near (-994, 1246)"
         );
 
-        // Column (21, 10) 38 m shoreline cutoff agreement with standalone shore_info.
+        // Column (21, 10): exact agreement with standalone shore_info on both 38 m cutoff
+        // (seed 7406675395183573570) and 0..5.3 m band (seed 12786161406612405947).
         let fine_shore = EcologyConfig::parse(
             r#"(
                 strata: [(
@@ -790,6 +791,43 @@ mod tests {
             col_21_10.iter().any(|p| p.seed == 7406675395183573570),
             "column (21, 10) must retain seed 7406675395183573570 whose bisected shore distance is < 38 m"
         );
+        let band_5_3 = EcologyConfig::parse(
+            r#"(
+                strata: [(
+                    name: "shore",
+                    cell_m: 0.5,
+                    density: 1.0,
+                    domain: Shoreline,
+                    rules: [(species: "reeds", weight: 1.0, shore_dist: Some((min: 0.0, max: 5.3, feather: 0.0)))],
+                )],
+            )"#,
+        )
+        .unwrap();
+        let hits_5_3 = scatter_column(&w64, &band_5_3, 21, 10, |_, _| "any", |_, _, _| false);
+        let lat_21_10 = w64.shore_lattice(21, 10);
+        for hit in hits_5_3.iter().take(64) {
+            let standalone = w64.shore_info(hit.pos.x, hit.pos.z);
+            let coarse = w64.shore_info_coarse(hit.pos.x, hit.pos.z);
+            let refined =
+                coarse
+                    .to_land
+                    .min(lat_21_10.to_dry_m(&w64, hit.pos.x, hit.pos.z, coarse.to_land));
+            assert!(
+                (refined - standalone.to_land).abs() < 1e-12,
+                "lattice ({refined:.9}) must equal standalone shore_info ({:.9}) at ({:.3}, {:.3})",
+                standalone.to_land,
+                hit.pos.x,
+                hit.pos.z
+            );
+        }
+        assert!(
+            hits_5_3.iter().any(|p| p.seed == 12786161406612405947)
+                || col_21_10
+                    .iter()
+                    .find(|p| p.seed == 12786161406612405947)
+                    .is_none(),
+            "if seed 12786161406612405947 is in (21, 10), it must pass the 0..5.3 m band"
+        );
 
         // Search miss beyond 42 m must preserve coarse to_land instead of clamping to 42 m.
         let p_far_coarse = w64.shore_info_coarse(1760.0, -416.0);
@@ -804,9 +842,8 @@ mod tests {
             .shore_lattice(
                 (1760.0_f64 / 64.0).floor() as i32,
                 (-416.0_f64 / 64.0).floor() as i32,
-                44,
             )
-            .to_dry_m(&w64, 1760.0, -416.0, crate::chunk::SHORE_REFINE_RAD_M);
+            .to_dry_m(&w64, 1760.0, -416.0, p_far_coarse.to_land);
         assert!(
             lat_far.is_infinite(),
             "lattice search miss at (1760, -416) must return infinity, got {lat_far:.2} m"
