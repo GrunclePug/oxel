@@ -487,7 +487,7 @@ struct Bend {
 }
 
 fn river_cameras(world: &World) -> Option<Bend> {
-    let half = DVec2::splat(world.half);
+    let half = DVec2::new(world.half_x, world.half_z);
     let mut best = None;
     for (_, river) in world.river_courses_in(-half, half) {
         for points in river.points().windows(3) {

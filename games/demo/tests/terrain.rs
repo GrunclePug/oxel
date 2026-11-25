@@ -1429,7 +1429,7 @@ fn flat_beach_coverage_matches_the_unbounded_ocean_at_the_shore() {
     recipe.cell_m = 4.0;
     recipe.sea_level_m = 0.0;
     let mut world = World::generate(&recipe, 1);
-    for i in 0..world.n * world.n {
+    for i in 0..world.nx * world.nz {
         let (x, _) = world.cell_centre(i);
         world.kind[i] = if x < 0.0 {
             CellKind::Ocean

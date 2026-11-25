@@ -148,6 +148,8 @@ mod tests {
             Biome::Beach,
             Biome::Snow,
             Biome::Volcanic,
+            Biome::Desert,
+            Biome::Badlands,
         ] {
             assert_eq!(density(b, 1.0), [0.0; 3]);
         }

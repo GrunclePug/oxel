@@ -33,13 +33,16 @@ use std::path::PathBuf;
 
 pub use chunk::{Chunk, SURFACES, Surface, WaterKind};
 pub use par::default_threads;
-pub use recipe::{PinnedSite, Recipe, Roads, SettlementKindDef, Settlements, WaterPreference};
+pub use recipe::{
+    PinnedLake, PinnedSite, Recipe, Region, RegionStyle, Roads, SettlementKindDef, Settlements,
+    WaterPreference,
+};
 pub use road::{Bridge, Road, RoadKind, RoadPiece, Switchback, switchbacks};
 pub use settlement::Site;
 pub use stream::{COLLISION_RADIUS, TerrainChunk, TerrainSource, required_around};
 
 /// Bumped whenever generation changes, so old caches are rebuilt.
-pub const GENERATOR_VERSION: u32 = 3;
+pub const GENERATOR_VERSION: u32 = 4;
 
 /// Errors from parsing recipes and reading or writing the cache.
 #[derive(Debug, thiserror::Error)]
@@ -109,6 +112,10 @@ pub enum Biome {
     Snow = 8,
     /// Lava fields.
     Volcanic = 9,
+    /// Arid sand desert and dunes.
+    Desert = 10,
+    /// Arid canyon badlands and stepped mesas.
+    Badlands = 11,
 }
 
 /// A lake: every cell of it drains to `outlet`, whose height is `level`.
@@ -124,20 +131,24 @@ pub struct Lake {
 
 /// The global grid of a generated world.
 ///
-/// Cell `i = row * n + col` covers the square centred on
-/// `(-half + (col + 0.5) * cell, -half + (row + 0.5) * cell)`; rows run
+/// Cell `i = row * nx + col` covers the square centred on
+/// `(-half_x + (col + 0.5) * cell, -half_z + (row + 0.5) * cell)`; rows run
 /// north to south (+Z). The fields are plain data for maps and tools;
 /// chunk sampling uses data derived from them when the world was built.
 #[derive(Clone, Debug)]
 pub struct World {
     /// The recipe this world came from.
     pub recipe: Recipe,
-    /// Cells per side.
-    pub n: usize,
+    /// Grid columns (east-west, +X).
+    pub nx: usize,
+    /// Grid rows (north-south, +Z).
+    pub nz: usize,
     /// Cell size in metres.
     pub cell: f64,
-    /// Half the world's side in metres.
-    pub half: f64,
+    /// Half the world's east-west extent in metres.
+    pub half_x: f64,
+    /// Half the world's north-south extent in metres.
+    pub half_z: f64,
     /// Ground height (lake bed under lakes, sea floor under the sea).
     pub height: Vec<f32>,
     /// Land, sea or lake.
@@ -242,18 +253,21 @@ impl World {
 
     /// Index of the cell containing `(x, z)`, if inside the world.
     pub fn cell_at(&self, x: f64, z: f64) -> Option<usize> {
-        let c = ((x + self.half) / self.cell).floor();
-        let r = ((z + self.half) / self.cell).floor();
-        let n = flow::fu(self.n);
-        (c >= 0.0 && r >= 0.0 && c < n && r < n).then(|| r as usize * self.n + c as usize)
+        let c = ((x + self.half_x) / self.cell).floor();
+        let r = ((z + self.half_z) / self.cell).floor();
+        let nx = flow::fu(self.nx);
+        let nz = flow::fu(self.nz);
+        (c >= 0.0 && r >= 0.0 && c < nx && r < nz).then(|| r as usize * self.nx + c as usize)
     }
 
     /// Centre `(x, z)` of cell `i`.
     pub fn cell_centre(&self, i: usize) -> (f64, f64) {
         flow::Grid {
-            n: self.n,
+            nx: self.nx,
+            nz: self.nz,
             cell: self.cell,
-            half: self.half,
+            half_x: self.half_x,
+            half_z: self.half_z,
         }
         .centre(i)
     }

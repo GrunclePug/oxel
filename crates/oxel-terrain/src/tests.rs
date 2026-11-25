@@ -26,8 +26,8 @@ fn combined(w: &World, threads: usize) -> u64 {
 }
 
 /// Pinned hash of the small world's global grid and six chunks. Changes
-/// only when generation changes on purpose (bump GENERATOR_VERSION too).
-const PINNED: u64 = 0xab4a_1c42_b1d0_52b1;
+/// only when generation or grid encoding changes on purpose (bump GENERATOR_VERSION too).
+const PINNED: u64 = 0x7b5d_52c8_001e_3821;
 
 #[test]
 fn output_is_identical_across_runs_and_thread_counts() {
@@ -154,8 +154,8 @@ fn rivers_skirt_a_lava_crater() {
     let v = w.recipe.volcano.clone().expect("has a volcano");
     let cell_xz = |i: usize| {
         (
-            -w.half + (fu(i % w.n) + 0.5) * w.cell,
-            -w.half + (fu(i / w.n) + 0.5) * w.cell,
+            -w.half_x + (fu(i % w.nx) + 0.5) * w.cell,
+            -w.half_z + (fu(i / w.nx) + 0.5) * w.cell,
         )
     };
     let in_crater = |i: usize| {
@@ -163,7 +163,7 @@ fn rivers_skirt_a_lava_crater() {
         let (dx, dz) = (x - v.centre.0, z - v.centre.1);
         dx * dx + dz * dz < v.crater_radius_m * v.crater_radius_m
     };
-    let crater: Vec<usize> = (0..w.n * w.n).filter(|&i| in_crater(i)).collect();
+    let crater: Vec<usize> = (0..w.nx * w.nz).filter(|&i| in_crater(i)).collect();
     assert!(!crater.is_empty(), "the crater covers cells");
     for &i in &crater {
         assert_eq!(
@@ -188,7 +188,7 @@ fn fu(v: usize) -> f64 {
 /// downhill or level along a river and ends in the sea, a lake or the map
 /// edge. Returns how many walks ended in the sea, a lake and a self-sink.
 fn walk_rivers(w: &World) -> [usize; 3] {
-    let len = w.n * w.n;
+    let len = w.nx * w.nz;
     let rivers: Vec<usize> = (0..len)
         .filter(|&i| w.kind[i] == CellKind::Land && w.river_width[i] > 0.0)
         .collect();
@@ -202,10 +202,10 @@ fn walk_rivers(w: &World) -> [usize; 3] {
             if r == c {
                 assert!(
                     w.kind[c] == CellKind::Ocean
-                        || c / w.n == 0
-                        || c % w.n == 0
-                        || c / w.n == w.n - 1
-                        || c % w.n == w.n - 1,
+                        || c / w.nx == 0
+                        || c % w.nx == 0
+                        || c / w.nx == w.nz - 1
+                        || c % w.nx == w.nx - 1,
                     "river from {start} ends at {c} inland"
                 );
                 ends[2] += 1;
@@ -249,7 +249,7 @@ fn every_lake_has_one_outlet_at_its_level() {
             "the outlet is outside the lake"
         );
         assert_eq!(w.height[outlet], lake.level, "lake {k} spills at its level");
-        let cells: Vec<usize> = (0..w.n * w.n).filter(|&i| w.lake[i] == id).collect();
+        let cells: Vec<usize> = (0..w.nx * w.nz).filter(|&i| w.lake[i] == id).collect();
         assert_eq!(cells.len(), lake.cells as usize);
         for &start in &cells {
             assert!(w.height[start] <= lake.level, "lake bed below the surface");
@@ -429,7 +429,7 @@ fn a_course_crossing_two_columns_keeps_its_id_and_ribbon() {
     use oxel_core::glam::DVec2;
     use oxel_core::{ChunkCoord, Chunks, WaterBody};
     let w = std::sync::Arc::new(small().clone());
-    let half = DVec2::splat(w.half);
+    let half = DVec2::new(w.half_x, w.half_z);
     let (id, river, coords) = w
         .river_courses_in(-half, half)
         .into_iter()
@@ -645,6 +645,40 @@ fn recipes_are_validated() {
         (
             "crater depth",
             Box::new(|r| r.volcano.as_mut().expect("has one").crater_depth_m = -1.0),
+        ),
+        ("size_z", Box::new(|r| r.size_z_m = Some(1000.0))),
+        (
+            "sea blob",
+            Box::new(|r| {
+                r.sea.push(crate::recipe::Blob {
+                    centre: (0.0, 0.0),
+                    radius_m: 0.0,
+                });
+            }),
+        ),
+        (
+            "region",
+            Box::new(|r| {
+                r.regions.push(crate::recipe::Region {
+                    centre: (0.0, 0.0),
+                    radius_m: (0.0, 100.0),
+                    angle_deg: 0.0,
+                    temp_c: 0.0,
+                    moisture: 0.0,
+                    style: crate::RegionStyle::Normal,
+                    relief_m: 0.0,
+                });
+            }),
+        ),
+        (
+            "pinned lake",
+            Box::new(|r| {
+                r.lakes.pinned.push(crate::PinnedLake {
+                    centre: (99999.0, 0.0),
+                    radius_m: 100.0,
+                    depth_m: 10.0,
+                });
+            }),
         ),
     ];
     for (name, change) in cases {
@@ -1107,9 +1141,11 @@ fn the_road_checks_catch_deep_cuts_and_wet_beds() {
         .expect("small has a lake");
     let level = f64::from(w.lakes[w.lake[lake] as usize - 1].level);
     let (lx, lz) = crate::flow::Grid {
-        n: w.n,
+        nx: w.nx,
+        nz: w.nz,
         cell: w.cell,
-        half: w.half,
+        half_x: w.half_x,
+        half_z: w.half_z,
     }
     .centre(lake);
     let wet = small_with_road_point(|p| *p = [lx, level - 1.0, lz]);
@@ -1126,9 +1162,11 @@ fn the_platform_test_catches_a_flooded_pad() {
         .expect("small has a lake");
     let level = f64::from(w.lakes[w.lake[lake] as usize - 1].level);
     let centre = crate::flow::Grid {
-        n: w.n,
+        nx: w.nx,
+        nz: w.nz,
         cell: w.cell,
-        half: w.half,
+        half_x: w.half_x,
+        half_z: w.half_z,
     }
     .centre(lake);
     let site = &mut w.sites[0];
@@ -1154,9 +1192,11 @@ fn a_pin_over_water_fails_to_generate() {
         .find(|&i| w.kind[i] == CellKind::Lake)
         .expect("small has a lake");
     let centre = crate::flow::Grid {
-        n: w.n,
+        nx: w.nx,
+        nz: w.nz,
         cell: w.cell,
-        half: w.half,
+        half_x: w.half_x,
+        half_z: w.half_z,
     }
     .centre(lake);
     let mut r = w.recipe.clone();
@@ -1239,4 +1279,161 @@ fn the_isle_has_a_switchback() {
     for s in &found {
         assert!(s.turn_deg >= 120.0 && s.climb_m >= 15.0, "{s:?}");
     }
+}
+
+#[test]
+fn rectangular_world_with_sea_carving_regions_pinned_lakes_and_island_roads() {
+    use crate::Biome;
+    let ron = r#"(
+        name: "archipelago",
+        seed: 77,
+        size_m: 3072,
+        size_z_m: Some(2048),
+        cell_m: 16,
+        sample_m: 1,
+        sea_level_m: 0,
+        peak_m: 240,
+        land: [
+            (centre: (-880, 0), radius_m: 700),
+            (centre: (650, 0), radius_m: 840),
+        ],
+        sea: [
+            (centre: (-120, 0), radius_m: 280),
+        ],
+        coast: (noise: 0.12, scale_m: 700, shelf_depth_m: 40, shelf_width_m: 400),
+        ranges: [
+            (points: [(200, -480), (950, -480)], width_m: 340, uplift: 0.9),
+        ],
+        hills: 0.08,
+        plains: [
+            (centre: (-880, 0), radius_m: 620, flatten: 0.95),
+            (centre: (650, 180), radius_m: 680, flatten: 0.95),
+        ],
+        regions: [
+            (centre: (-880, 0), radius_m: (620, 560), style: Volcanic, temp_c: 4.0, moisture: -0.3),
+            (centre: (-1080, 150), radius_m: (180, 180), style: Lush, temp_c: 0.0, moisture: 0.8),
+            (centre: (420, 260), radius_m: (360, 280), style: Mesas, temp_c: 4.0, moisture: -0.4, relief_m: 35.0),
+            (centre: (960, 220), radius_m: (380, 320), style: Dunes, temp_c: 10.0, moisture: -0.8, relief_m: 14.0),
+        ],
+        lakes: (
+            count: 0,
+            pinned: [
+                (centre: (-1080, 150), radius_m: 85, depth_m: 12),
+                (centre: (960, 220), radius_m: 95, depth_m: 14),
+            ],
+            radius_m: (120, 250),
+            depth_m: (10, 20),
+            min_depth_m: 2,
+            min_area_m2: 10000,
+        ),
+        rivers: (min_catchment_km2: 0.8, width_m_per_sqrt_km2: 3.0, min_width_m: 2.0, max_width_m: 24, depth_per_width: 0.08),
+        climate: (wind_from_deg: 250, sea_level_temp_c: 14, lapse_c_per_km: 6.5, north_south_c: 2, snow_temp_c: -1, rain_shadow: 0.4),
+        erosion: (
+            iterations: [40, 16, 6],
+            time_step_yr: 15000,
+            uplift_m_per_yr: 0.0005,
+            erodibility: 0.000005,
+            diffusion_m2_per_yr: 0.02,
+            post_iterations: 2,
+            talus_deg: 36,
+            thermal_passes: 24,
+        ),
+        detail: (amplitude_m: 1.0, rock_amplitude_m: 3.0, scale_m: 40),
+        settlements: (
+            kinds: [
+                (name: "town", count: 0, radius_m: 40, max_slope: 0.08, blend_m: 30, min_spacing_m: 250, height_range_m: (4, 300), water: None, tier: 1),
+            ],
+            pinned: [
+                (name: "WestA", kind: "town", centre: (-760, -180), terrace_m: 0),
+                (name: "WestB", kind: "town", centre: (-760, 180), terrace_m: 0),
+                (name: "EastA", kind: "town", centre: (520, -40), terrace_m: 0),
+                (name: "EastB", kind: "town", centre: (780, 40), terrace_m: 0),
+            ],
+            min_spacing_m: 200,
+        ),
+        roads: (max_grade: 0.16, per_landmass: true),
+    )"#;
+    let recipe = Recipe::parse(ron).expect("archipelago recipe parses");
+    let one = World::try_generate(&recipe, 1).expect("generates with per_landmass");
+    let three = World::try_generate(&recipe, 3).expect("generates on 3 threads");
+    assert_eq!(one.nx, 192);
+    assert_eq!(one.nz, 128);
+    assert_eq!(one.half_x, 1536.0);
+    assert_eq!(one.half_z, 1024.0);
+    assert_eq!(
+        one.hash(),
+        three.hash(),
+        "rectangular world is deterministic"
+    );
+    assert_eq!(one.chunk_range_x(), (-24, 24));
+    assert_eq!(one.chunk_range_z(), (-16, 16));
+
+    // Carved strait stays ocean.
+    let strait = one.cell_at(-120.0, 0.0).expect("in bounds");
+    assert_eq!(one.kind[strait], CellKind::Ocean, "sea blob carved strait");
+
+    // Both islands routed their own roads (at least 2 roads total, one on each side).
+    let west_roads = one
+        .roads
+        .iter()
+        .filter(|r| r.points[0][0] < -200.0 && r.points.last().unwrap()[0] < -200.0)
+        .count();
+    let east_roads = one
+        .roads
+        .iter()
+        .filter(|r| r.points[0][0] > 200.0 && r.points.last().unwrap()[0] > 200.0)
+        .count();
+    assert!(
+        west_roads >= 1 && east_roads >= 1,
+        "west={west_roads}, east={east_roads}"
+    );
+
+    // Without per_landmass, the separated island pins fail as Unreachable.
+    let mut single = recipe.clone();
+    single.roads.per_landmass = false;
+    assert!(matches!(
+        World::try_generate(&single, 2),
+        Err(TerrainError::Unreachable(_))
+    ));
+
+    // Authored biomes and pinned lakes exist.
+    assert!(
+        one.biome.contains(&Biome::Volcanic),
+        "volcanic region present"
+    );
+    assert!(one.biome.contains(&Biome::Desert), "desert region present");
+    assert!(
+        one.biome.contains(&Biome::Badlands),
+        "badlands region present"
+    );
+    assert!(
+        one.lakes.len() >= 2,
+        "pinned lakes filled: {}",
+        one.lakes.len()
+    );
+    // Lush oasis inside volcanic island clears volcanic biome around the oasis shore.
+    let oasis_lush = (0..one.nx * one.nz)
+        .filter(|&i| {
+            let (x, z) = one.cell_centre(i);
+            let d = oxel_core::libm::hypot(x - (-1080.0), z - 150.0);
+            d < 190.0
+                && matches!(
+                    one.biome[i],
+                    Biome::Forest | Biome::Grassland | Biome::Wetland
+                )
+        })
+        .count();
+    assert!(
+        oasis_lush > 10,
+        "lush crater oasis grew vegetation ({oasis_lush} cells)"
+    );
+
+    // Cache round-trip preserves rectangular world bit-identically.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_, cached0) = World::load_or_generate(&recipe, dir.path(), 2).expect("save");
+    let (loaded, cached1) = World::load_or_generate(&recipe, dir.path(), 2).expect("load");
+    assert!(!cached0 && cached1);
+    assert_eq!(loaded.nx, one.nx);
+    assert_eq!(loaded.nz, one.nz);
+    assert_eq!(loaded.hash(), one.hash());
 }

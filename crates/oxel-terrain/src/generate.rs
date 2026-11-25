@@ -17,15 +17,18 @@ use crate::{Biome, CellKind, Lake, World, erosion};
 /// pins that can't stand where pinned as `(name, problem)`.
 pub(crate) fn generate(r: &Recipe, threads: usize) -> (World, Vec<(String, String)>) {
     let shape = Shape::new(r);
-    let half = r.size_m / 2.0;
+    let half_x = r.size_x() / 2.0;
+    let half_z = r.size_z() / 2.0;
     let e = &r.erosion;
     let levels = e.iterations.len();
     let mut g = Grid {
-        n: r.cells() >> (levels - 1),
+        nx: r.cells_x() >> (levels - 1),
+        nz: r.cells_z() >> (levels - 1),
         cell: r.cell_m * f64::from(1u32 << (levels - 1)),
-        half,
+        half_x,
+        half_z,
     };
-    let mut h = par::map(g.n, threads, |i| {
+    let mut h = par::map(g.nx, g.nz, threads, |i| {
         let (x, z) = g.centre(i);
         if shape.land(x, z) > 0.0 {
             3.0 * (1.0 + shape.init.fbm(x / 700.0, z / 700.0, 5))
@@ -44,23 +47,25 @@ pub(crate) fn generate(r: &Recipe, threads: usize) -> (World, Vec<(String, Strin
     for (level, &iterations) in e.iterations.iter().enumerate() {
         if level > 0 {
             let fine = Grid {
-                n: g.n * 2,
+                nx: g.nx * 2,
+                nz: g.nz * 2,
                 cell: g.cell / 2.0,
-                half,
+                half_x,
+                half_z,
             };
             let (coarse, old) = (g, h);
-            h = par::map(fine.n, threads, |i| {
+            h = par::map(fine.nx, fine.nz, threads, |i| {
                 let (x, z) = fine.centre(i);
                 let s = 3.0 * fine.cell;
                 coarse.bilinear(&old, x, z) + 0.5 * jitter.fbm(x / s, z / s, 2)
             });
             g = fine;
         }
-        sink = par::map(g.n, threads, |i| {
+        sink = par::map(g.nx, g.nz, threads, |i| {
             let (x, z) = g.centre(i);
             g.border(i) || shape.land(x, z) <= 0.0
         });
-        uplift = par::map(g.n, threads, |i| {
+        uplift = par::map(g.nx, g.nz, threads, |i| {
             if sink[i] {
                 return 0.0;
             }
@@ -101,7 +106,7 @@ pub(crate) fn generate(r: &Recipe, threads: usize) -> (World, Vec<(String, Strin
     let mut crater = vec![false; g.len()];
     if let Some(v) = &r.volcano {
         let old = h;
-        h = par::map(g.n, threads, |i| {
+        h = par::map(g.nx, g.nz, threads, |i| {
             let (x, z) = g.centre(i);
             if sink[i] {
                 old[i]
@@ -115,6 +120,24 @@ pub(crate) fn generate(r: &Recipe, threads: usize) -> (World, Vec<(String, Strin
         ..step
     };
     erosion::stream_power(&mut h, &uplift, &sink, g, post, e.post_iterations, threads);
+    if !r.regions.is_empty() {
+        // Stepped mesas: a monotonic staircase keeps drainage downhill while
+        // turning canyon slopes into flat-topped sandstone plateaus.
+        for i in 0..g.len() {
+            if sink[i] || h[i] <= 0.0 {
+                continue;
+            }
+            let (x, z) = g.centre(i);
+            let reg = shape.region(x, z);
+            if reg.mesas > 0.0 && reg.mesa_step_m > 0.0 {
+                let s = reg.mesa_step_m;
+                let k = (h[i] / s).floor();
+                let f = h[i] / s - k;
+                let terraced = s * (k + smoothstep(0.18, 0.82, f));
+                h[i] += (terraced - h[i]) * reg.mesas;
+            }
+        }
+    }
     // Talus relaxation trims the peaks; rescale between rounds so the peak
     // ends close to the recipe's.
     let talus = libm::tan(e.talus_deg.to_radians());
@@ -149,22 +172,111 @@ pub(crate) fn generate(r: &Recipe, threads: usize) -> (World, Vec<(String, Strin
             }
         }
     }
-    dig_basins(&mut h, &sink, g, r, threads);
+    if !r.regions.is_empty() {
+        // Macro dune ridges over arid sand deserts, faded near coasts and pinned oases.
+        let old = h;
+        h = par::map(g.nx, g.nz, threads, |i| {
+            if sink[i] || old[i] <= 2.0 {
+                return old[i];
+            }
+            let (x, z) = g.centre(i);
+            let reg = shape.region(x, z);
+            if reg.dune_relief_m <= 0.0 {
+                return old[i];
+            }
+            let mut oasis_fade = 1.0;
+            for pl in &r.lakes.pinned {
+                let d = libm::hypot(x - pl.centre.0, z - pl.centre.1);
+                oasis_fade *= smoothstep(pl.radius_m * 1.1, pl.radius_m * 2.2, d);
+            }
+            let coast_fade = smoothstep(2.0, 14.0, old[i]);
+            let ridge = shape.dune_ridge(x, z, r.climate.wind_from_deg, 320.0);
+            old[i] + reg.dune_relief_m * ridge * coast_fade * oasis_fade
+        });
+    }
+    let pinned_lake = dig_basins(&mut h, &sink, &shape, g, r, threads);
     let ocean: Vec<bool> = (0..g.len())
         .map(|i| {
             let (x, z) = g.centre(i);
             shape.land(x, z) <= 0.0
         })
         .collect();
-    hydrology(h, &sink, &ocean, &crater, g, r, threads)
+    hydrology(
+        h,
+        &sink,
+        &ocean,
+        &crater,
+        &pinned_lake,
+        &shape,
+        g,
+        r,
+        threads,
+    )
 }
 
-/// Digs lake basins into valleys: seeded sites on mid-sized rivers away from
-/// the coast and the volcano. The lakes themselves fill in [`hydrology`].
-fn dig_basins(h: &mut [f64], sink: &[bool], g: Grid, r: &Recipe, threads: usize) {
+/// Digs pinned lake/oasis basins and seeded valley basins. The lakes
+/// themselves fill in [`hydrology`]. Returns a mask of cells belonging to
+/// pinned basins.
+fn dig_basins(
+    h: &mut [f64],
+    sink: &[bool],
+    shape: &Shape<'_>,
+    g: Grid,
+    r: &Recipe,
+    threads: usize,
+) -> Vec<bool> {
     let lk = &r.lakes;
+    let mut pinned_mask = vec![false; g.len()];
+    let mut placed: Vec<(f64, f64, f64)> = Vec::new();
+    if !lk.pinned.is_empty() {
+        let noise = Noise::new(noise_seed(r.seed, stream::LAKE_SHAPE));
+        for pl in &lk.pinned {
+            let (x, z) = pl.centre;
+            let radius = pl.radius_m;
+            let depth = pl.depth_m;
+            let reach = 1.4 * radius;
+            let mut rim_samples = Vec::new();
+            for j in 0..g.len() {
+                let (cx, cz) = g.centre(j);
+                let (dx, dz) = (cx - x, cz - z);
+                if sink[j] || dx.abs() > reach || dz.abs() > reach {
+                    continue;
+                }
+                let d = libm::hypot(dx, dz) / radius;
+                if (0.9..=1.25).contains(&d) {
+                    rim_samples.push(h[j]);
+                }
+            }
+            if rim_samples.is_empty() {
+                continue;
+            }
+            rim_samples.sort_by(f64::total_cmp);
+            // Low rim height so the basin always traps a clean pool even on mild slopes.
+            let rim = rim_samples[rim_samples.len() / 5].max(2.0);
+            placed.push((x, z, radius));
+            for j in 0..g.len() {
+                let (cx, cz) = g.centre(j);
+                let (dx, dz) = (cx - x, cz - z);
+                if sink[j] || dx.abs() > reach || dz.abs() > reach {
+                    continue;
+                }
+                let s = 0.7 * radius;
+                let t = (dx * dx + dz * dz).sqrt() / radius + 0.22 * noise.fbm(cx / s, cz / s, 3);
+                if t < 1.0 {
+                    let b = 1.0 - t * t;
+                    let target = (rim - depth * b * b).max(0.5);
+                    if target < h[j] {
+                        h[j] = target;
+                    }
+                    if t < 0.85 {
+                        pinned_mask[j] = true;
+                    }
+                }
+            }
+        }
+    }
     if lk.count == 0 {
-        return;
+        return pinned_mask;
     }
     let mut f = h.to_vec();
     flow::flood(&mut f, g, sink, true);
@@ -174,10 +286,11 @@ fn dig_basins(h: &mut [f64], sink: &[bool], g: Grid, r: &Recipe, threads: usize)
     let coast = flow::distance(g, sink);
     let noise = Noise::new(noise_seed(r.seed, stream::LAKE_SHAPE));
     let mut rng = Rng::new(r.seed).fork(stream::LAKES);
-    let mut placed: Vec<(f64, f64, f64)> = Vec::new();
+    let pinned_count = placed.len();
     let cells = u(g.len());
+    let coast_pad = r.size_x().min(r.size_z()) / 20.0;
     for _ in 0..4000 {
-        if placed.len() >= lk.count as usize {
+        if placed.len() - pinned_count >= lk.count as usize {
             break;
         }
         let i = rng.below(cells) as usize;
@@ -188,7 +301,8 @@ fn dig_basins(h: &mut [f64], sink: &[bool], g: Grid, r: &Recipe, threads: usize)
             && (0.5e6..400e6).contains(&area[i])
             && h[i] > 20.0
             && h[i] < 0.6 * r.peak_m
-            && coast[i] > radius + r.size_m / 20.0
+            && coast[i] > radius + coast_pad
+            && (r.regions.is_empty() || shape.region(x, z).dunes < 0.3)
             && r.plains.iter().all(|p| {
                 let (dx, dz) = (x - p.centre.0, z - p.centre.1);
                 (dx * dx + dz * dz).sqrt() > p.radius_m + radius
@@ -220,16 +334,20 @@ fn dig_basins(h: &mut [f64], sink: &[bool], g: Grid, r: &Recipe, threads: usize)
             }
         }
     }
+    pinned_mask
 }
 
 /// The final drainage: fills small depressions with sediment, keeps the rest
 /// as lakes with one outlet each, routes every cell, accumulates rain into
 /// rivers, then adds the sea floor, climate, biomes, lava, settlements and roads.
+#[expect(clippy::too_many_arguments, reason = "single internal pipeline step")]
 fn hydrology(
     mut h: Vec<f64>,
     sink: &[bool],
     ocean: &[bool],
     crater: &[bool],
+    pinned_lake: &[bool],
+    shape: &Shape<'_>,
     g: Grid,
     r: &Recipe,
     threads: usize,
@@ -273,10 +391,20 @@ fn hydrology(
             .map(|&c| level[c as usize] - h[c as usize])
             .fold(0.0, f64::max);
         let in_crater = cells.iter().any(|&c| crater[c as usize]);
-        let keep = depth >= r.lakes.min_depth_m
-            && fu(cells.len()) >= min_cells
-            && fu(cells.len()) <= max_cells
-            && !(in_crater && lava_crater);
+        let is_pinned = cells.iter().any(|&c| pinned_lake[c as usize]);
+        let in_dunes = !is_pinned && !r.regions.is_empty() && {
+            let (x, z) = g.centre(cells[0] as usize);
+            shape.region(x, z).dunes > 0.45
+        };
+        let keep = if is_pinned {
+            depth >= 1.0 && fu(cells.len()) >= 4.0 && fu(cells.len()) <= max_cells
+        } else {
+            depth >= r.lakes.min_depth_m
+                && fu(cells.len()) >= min_cells
+                && fu(cells.len()) <= max_cells
+                && !(in_crater && lava_crater)
+                && !in_dunes
+        };
         if in_crater && lava_crater {
             // A lava crater stays sunken: no sediment, no water. Routing
             // below still passes across it to the lowest point of its rim.
@@ -400,14 +528,24 @@ fn hydrology(
     let to_ocean = flow::distance(g, ocean);
     let slope = slope(&h, g, threads);
     let cl = &r.climate;
+    let z_span = r.size_z();
+    let has_regions = !r.regions.is_empty();
     let mut temperature = vec![0.0f32; len];
     let mut moisture = vec![0.0f32; len];
     let mut biome = vec![Biome::Ocean; len];
     for i in 0..len {
-        let (_, z) = g.centre(i);
-        let t = cl.sea_level_temp_c - cl.lapse_c_per_km * h[i].max(0.0) / 1000.0
-            + cl.north_south_c * z / r.size_m;
-        let m = (0.55 * rain[i] + 0.45 * libm::exp(-to_water[i] / 1200.0)).clamp(0.0, 1.0);
+        let (x, z) = g.centre(i);
+        let mut t = cl.sea_level_temp_c - cl.lapse_c_per_km * h[i].max(0.0) / 1000.0
+            + cl.north_south_c * z / z_span;
+        let mut m = (0.55 * rain[i] + 0.45 * libm::exp(-to_water[i] / 1200.0)).clamp(0.0, 1.0);
+        let reg = if has_regions {
+            let reg = shape.region(x, z);
+            t += reg.temp_c;
+            m = (m + reg.moisture).clamp(0.0, 1.0);
+            reg
+        } else {
+            crate::shape::RegionSample::default()
+        };
         temperature[i] = t as f32;
         moisture[i] = m as f32;
         biome[i] = match kind[i] {
@@ -421,13 +559,19 @@ fn hydrology(
                     Biome::Beach
                 } else if t < cl.snow_temp_c {
                     Biome::Snow
+                } else if has_regions && reg.dunes > 0.45 && m < 0.45 {
+                    Biome::Desert
+                } else if has_regions && reg.mesas > 0.45 {
+                    Biome::Badlands
                 } else if t < cl.snow_temp_c + 3.5 || s > 1.0 {
                     Biome::Alpine
                 } else if m > 0.85 && s < 0.04 {
                     Biome::Wetland
                 } else if m < 0.3 {
                     Biome::Steppe
-                } else if m > 0.5 && t < 24.0 && s < 0.8 {
+                } else if (m > 0.5 && t < 24.0 && s < 0.8)
+                    || (has_regions && reg.lush > 0.4 && m > 0.45 && s < 0.8)
+                {
                     Biome::Forest
                 } else {
                     Biome::Grassland
@@ -445,9 +589,11 @@ fn hydrology(
 
     let w = World {
         recipe: r.clone(),
-        n: g.n,
+        nx: g.nx,
+        nz: g.nz,
         cell: g.cell,
-        half: g.half,
+        half_x: g.half_x,
+        half_z: g.half_z,
         height,
         kind,
         lake,
@@ -468,19 +614,26 @@ fn hydrology(
     (w, bad_pins)
 }
 
-/// Ash cover per cell, 0 to 1: the volcano's upper flanks, dry land only.
+/// Ash cover per cell, 0 to 1: the volcano's upper flanks and volcanic regions,
+/// suppressed by lush oasis regions, dry land only.
 pub(crate) fn ash(r: &Recipe, g: Grid, kind: &[CellKind]) -> Vec<f32> {
-    let Some(v) = &r.volcano else {
+    if r.volcano.is_none() && r.regions.is_empty() {
         return vec![0.0; g.len()];
-    };
+    }
     let shape = Shape::new(r);
+    let has_regions = !r.regions.is_empty();
     (0..g.len())
         .map(|i| {
             if kind[i] != CellKind::Land {
                 return 0.0;
             }
             let (x, z) = g.centre(i);
-            shape.ash(v, x, z) as f32
+            let mut a = r.volcano.as_ref().map_or(0.0, |v| shape.ash(v, x, z));
+            if has_regions {
+                let reg = shape.region(x, z);
+                a = a.max(reg.volcanic) * (1.0 - reg.lush);
+            }
+            a as f32
         })
         .collect()
 }
@@ -543,12 +696,12 @@ fn spill_distance(cells: &[u32], h: &[f64], level: &[f64], sink: &[bool], g: Gri
 
 /// Slope magnitude (rise over run) from central differences.
 pub(crate) fn slope(h: &[f64], g: Grid, threads: usize) -> Vec<f64> {
-    let n = g.n;
-    par::map(n, threads, |i| {
-        let (r, c) = (i / n, i % n);
-        let at = |r: usize, c: usize| h[r * n + c];
-        let (c0, c1) = (c.saturating_sub(1), (c + 1).min(n - 1));
-        let (r0, r1) = (r.saturating_sub(1), (r + 1).min(n - 1));
+    let (nx, nz) = (g.nx, g.nz);
+    par::map(nx, nz, threads, |i| {
+        let (r, c) = (i / nx, i % nx);
+        let at = |r: usize, c: usize| h[r * nx + c];
+        let (c0, c1) = (c.saturating_sub(1), (c + 1).min(nx - 1));
+        let (r0, r1) = (r.saturating_sub(1), (r + 1).min(nz - 1));
         let dx = (at(r, c1) - at(r, c0)) / (fu(c1 - c0) * g.cell);
         let dz = (at(r1, c) - at(r0, c)) / (fu(r1 - r0) * g.cell);
         (dx * dx + dz * dz).sqrt()
@@ -564,7 +717,7 @@ fn rain(h: &[f64], ocean: &[bool], g: Grid, r: &Recipe, threads: usize) -> Vec<f
     let (ux, uz) = (libm::sin(a), -libm::cos(a));
     let step = 4.0 * g.cell;
     let steps = (6000.0 / step).ceil().max(1.0) as u32;
-    par::map(g.n, threads, |i| {
+    par::map(g.nx, g.nz, threads, |i| {
         if ocean[i] {
             return 1.0;
         }
@@ -594,18 +747,19 @@ fn lava(rec: &[u32], kind: &[CellKind], crater: &[bool], g: Grid, r: &Recipe) ->
         }
     }
     let mut rng = Rng::new(r.seed).fork(stream::LAVA);
-    let side = i64::from(u(g.n));
+    let nx = i64::from(u(g.nx));
+    let nz = i64::from(u(g.nz));
     for _ in 0..v.lava_flows {
         let a = rng.range_f64(0.0, 360.0).to_radians();
         let length = v.lava_length_m * rng.range_f64(0.5, 1.0);
         let sx = v.centre.0 + 1.2 * v.crater_radius_m * libm::sin(a);
         let sz = v.centre.1 - 1.2 * v.crater_radius_m * libm::cos(a);
-        let col = ((sx + g.half) / g.cell).floor() as i64;
-        let row = ((sz + g.half) / g.cell).floor() as i64;
-        if !(0..side).contains(&col) || !(0..side).contains(&row) {
+        let col = ((sx + g.half_x) / g.cell).floor() as i64;
+        let row = ((sz + g.half_z) / g.cell).floor() as i64;
+        if !(0..nx).contains(&col) || !(0..nz).contains(&row) {
             continue;
         }
-        let mut c = usize::try_from(row * side + col).expect("inside the grid");
+        let mut c = usize::try_from(row * nx + col).expect("inside the grid");
         let mut run = 0.0;
         loop {
             let w = v.lava_width_m * (0.7 + 1.3 * run / length);
@@ -639,7 +793,7 @@ fn lava(rec: &[u32], kind: &[CellKind], crater: &[bool], g: Grid, r: &Recipe) ->
 fn stamp(m: &mut [f64], g: Grid, c: usize, w: f64) {
     let (cx, cz) = g.centre(c);
     let reach = (w / g.cell).ceil() as isize + 1;
-    let (row, col) = ((c / g.n) as isize, (c % g.n) as isize);
+    let (row, col) = ((c / g.nx) as isize, (c % g.nx) as isize);
     for dr in -reach..=reach {
         for dc in -reach..=reach {
             let (Some(r), Some(cc)) = (row.checked_add(dr), col.checked_add(dc)) else {
@@ -648,10 +802,10 @@ fn stamp(m: &mut [f64], g: Grid, c: usize, w: f64) {
             let (Ok(r), Ok(cc)) = (usize::try_from(r), usize::try_from(cc)) else {
                 continue;
             };
-            if r >= g.n || cc >= g.n {
+            if r >= g.nz || cc >= g.nx {
                 continue;
             }
-            let j = r * g.n + cc;
+            let j = r * g.nx + cc;
             let (x, z) = g.centre(j);
             let d = ((x - cx) * (x - cx) + (z - cz) * (z - cz)).sqrt();
             m[j] = f64::max(m[j], smoothstep(w, 0.6 * w, d));

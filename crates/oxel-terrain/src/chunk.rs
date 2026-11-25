@@ -162,11 +162,16 @@ pub(crate) struct Derived {
     to_lake: Vec<f32>,
     /// Volcanic ash cover per cell, 0 to 1.
     ash: Vec<f32>,
+    /// Desert sand cover per cell, 0 to 1 (non-zero only when regions are defined).
+    desert: Vec<f32>,
+    /// Badlands rock/scree cover per cell, 0 to 1 (non-zero only when regions are defined).
+    badlands: Vec<f32>,
     pieces: Vec<Piece>,
     rivers: Vec<(u32, River)>,
     /// Piece ids per 256 m block, ascending.
     blocks: Vec<Vec<u32>>,
-    blocks_side: usize,
+    blocks_x: usize,
+    blocks_z: usize,
     road_pieces: Vec<RoadPiece>,
     road_blocks: Vec<Vec<u32>>,
     detail: Option<(Noise, Noise, Noise)>,
@@ -192,9 +197,11 @@ struct Fine {
 impl World {
     fn grid(&self) -> Grid {
         Grid {
-            n: self.n,
+            nx: self.nx,
+            nz: self.nz,
             cell: self.cell,
-            half: self.half,
+            half_x: self.half_x,
+            half_z: self.half_z,
         }
     }
 
@@ -211,8 +218,8 @@ impl World {
         let point = |i: usize| {
             let (x, z) = g.centre(i);
             let (r, c) = (
-                i64::from(crate::flow::u(i / g.n)),
-                i64::from(crate::flow::u(i % g.n)),
+                i64::from(crate::flow::u(i / g.nx)),
+                i64::from(crate::flow::u(i % g.nx)),
             );
             (
                 x + 0.3 * g.cell * signed_unit(hash2(jseed, c, r)),
@@ -314,14 +321,17 @@ impl World {
             }
             rivers.push((crate::flow::u(head), river));
         }
-        let blocks_side = (2.0 * self.half / BLOCK_M) as usize;
-        let mut blocks = vec![Vec::new(); blocks_side * blocks_side];
-        let cell_of =
-            |v: f64| (((v + self.half) / BLOCK_M).floor().max(0.0) as usize).min(blocks_side - 1);
+        let blocks_x = (2.0 * self.half_x / BLOCK_M) as usize;
+        let blocks_z = (2.0 * self.half_z / BLOCK_M) as usize;
+        let mut blocks = vec![Vec::new(); blocks_x * blocks_z];
+        let cell_x =
+            |v: f64| (((v + self.half_x) / BLOCK_M).floor().max(0.0) as usize).min(blocks_x - 1);
+        let cell_z =
+            |v: f64| (((v + self.half_z) / BLOCK_M).floor().max(0.0) as usize).min(blocks_z - 1);
         for (id, p) in pieces.iter().enumerate() {
-            for bz in cell_of(p.bbox[1])..=cell_of(p.bbox[3]) {
-                for bx in cell_of(p.bbox[0])..=cell_of(p.bbox[2]) {
-                    blocks[bz * blocks_side + bx].push(crate::flow::u(id));
+            for bz in cell_z(p.bbox[1])..=cell_z(p.bbox[3]) {
+                for bx in cell_x(p.bbox[0])..=cell_x(p.bbox[2]) {
+                    blocks[bz * blocks_x + bx].push(crate::flow::u(id));
                 }
             }
         }
@@ -335,15 +345,39 @@ impl World {
                 .map(|&v| v.min(1e6) as f32)
                 .collect::<Vec<f32>>()
         };
+        let (desert, badlands) = if self.recipe.regions.is_empty() {
+            (vec![0.0; g.len()], vec![0.0; g.len()])
+        } else {
+            let desert = self
+                .biome
+                .iter()
+                .map(|&b| if b == crate::Biome::Desert { 1.0 } else { 0.0 })
+                .collect();
+            let badlands = self
+                .biome
+                .iter()
+                .map(|&b| {
+                    if b == crate::Biome::Badlands {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            (desert, badlands)
+        };
         self.derived = Derived {
             slope,
             to_ocean: distance_to(CellKind::Ocean),
             to_lake: distance_to(CellKind::Lake),
             ash: generate::ash(&self.recipe, g, &self.kind),
+            desert,
+            badlands,
             pieces,
             rivers,
             blocks,
-            blocks_side,
+            blocks_x,
+            blocks_z,
             road_pieces: Vec::new(),
             road_blocks: Vec::new(),
             detail: Some((n(stream::DETAIL), n(stream::ROCK), n(stream::PATCH))),
@@ -353,15 +387,18 @@ impl World {
 
     /// Builds the road pieces and their spatial index from `self.roads`.
     pub(crate) fn derive_roads(&mut self) {
-        let side = self.derived.blocks_side;
-        let half = self.half;
-        let cell_of = |v: f64| (((v + half) / BLOCK_M).floor().max(0.0) as usize).min(side - 1);
+        let bx_max = self.derived.blocks_x;
+        let bz_max = self.derived.blocks_z;
+        let half_x = self.half_x;
+        let half_z = self.half_z;
+        let cell_x = |v: f64| (((v + half_x) / BLOCK_M).floor().max(0.0) as usize).min(bx_max - 1);
+        let cell_z = |v: f64| (((v + half_z) / BLOCK_M).floor().max(0.0) as usize).min(bz_max - 1);
         let road_pieces = crate::road::build_road_pieces(&self.roads);
-        let mut road_blocks = vec![Vec::new(); side * side];
+        let mut road_blocks = vec![Vec::new(); bx_max * bz_max];
         for (id, p) in road_pieces.iter().enumerate() {
-            for bz in cell_of(p.bbox[1])..=cell_of(p.bbox[3]) {
-                for bx in cell_of(p.bbox[0])..=cell_of(p.bbox[2]) {
-                    road_blocks[bz * side + bx].push(crate::flow::u(id));
+            for bz in cell_z(p.bbox[1])..=cell_z(p.bbox[3]) {
+                for bx in cell_x(p.bbox[0])..=cell_x(p.bbox[2]) {
+                    road_blocks[bz * bx_max + bx].push(crate::flow::u(id));
                 }
             }
         }
@@ -391,9 +428,9 @@ impl World {
     /// lake, a river's surface inside its channel. `None` where no water can be.
     pub fn water_surface_at(&self, x: f64, z: f64) -> Option<f64> {
         let (r0, c0, r1, c1, _, _) = self.corners(x, z);
-        let n = self.n;
+        let nx = self.nx;
         let mut out = self.river_within(x, z, 0.0);
-        for c in [r0 * n + c0, r0 * n + c1, r1 * n + c0, r1 * n + c1] {
+        for c in [r0 * nx + c0, r0 * nx + c1, r1 * nx + c0, r1 * nx + c1] {
             let level = match self.kind[c] {
                 CellKind::Ocean => self.recipe.sea_level_m,
                 CellKind::Lake => f64::from(self.lakes[self.lake[c] as usize - 1].level),
@@ -407,16 +444,18 @@ impl World {
     /// Ids of every river piece whose reach overlaps `[x0, z0]..[x1, z1]`, ascending.
     fn pieces_in(&self, x0: f64, z0: f64, x1: f64, z1: f64) -> Vec<u32> {
         let d = &self.derived;
-        let side = d.blocks_side;
-        if side == 0 {
+        let (bx_max, bz_max) = (d.blocks_x, d.blocks_z);
+        if bx_max == 0 || bz_max == 0 {
             return Vec::new();
         }
-        let cell_of =
-            |v: f64| (((v + self.half) / BLOCK_M).floor().max(0.0) as usize).min(side - 1);
+        let cell_x =
+            |v: f64| (((v + self.half_x) / BLOCK_M).floor().max(0.0) as usize).min(bx_max - 1);
+        let cell_z =
+            |v: f64| (((v + self.half_z) / BLOCK_M).floor().max(0.0) as usize).min(bz_max - 1);
         let mut ids = Vec::new();
-        for bz in cell_of(z0)..=cell_of(z1) {
-            for bx in cell_of(x0)..=cell_of(x1) {
-                for &id in &d.blocks[bz * side + bx] {
+        for bz in cell_z(z0)..=cell_z(z1) {
+            for bx in cell_x(x0)..=cell_x(x1) {
+                for &id in &d.blocks[bz * bx_max + bx] {
                     let b = &d.pieces[id as usize].bbox;
                     if b[0] <= x1 && b[2] >= x0 && b[1] <= z1 && b[3] >= z0 {
                         ids.push(id);
@@ -432,16 +471,18 @@ impl World {
     /// Ids of every road piece whose reach overlaps `[x0, z0]..[x1, z1]`, ascending.
     pub(crate) fn road_pieces_in_box(&self, x0: f64, z0: f64, x1: f64, z1: f64) -> Vec<u32> {
         let d = &self.derived;
-        let side = d.blocks_side;
-        if side == 0 {
+        let (bx_max, bz_max) = (d.blocks_x, d.blocks_z);
+        if bx_max == 0 || bz_max == 0 {
             return Vec::new();
         }
-        let cell_of =
-            |v: f64| (((v + self.half) / BLOCK_M).floor().max(0.0) as usize).min(side - 1);
+        let cell_x =
+            |v: f64| (((v + self.half_x) / BLOCK_M).floor().max(0.0) as usize).min(bx_max - 1);
+        let cell_z =
+            |v: f64| (((v + self.half_z) / BLOCK_M).floor().max(0.0) as usize).min(bz_max - 1);
         let mut ids = Vec::new();
-        for bz in cell_of(z0)..=cell_of(z1) {
-            for bx in cell_of(x0)..=cell_of(x1) {
-                for &id in &d.road_blocks[bz * side + bx] {
+        for bz in cell_z(z0)..=cell_z(z1) {
+            for bx in cell_x(x0)..=cell_x(x1) {
+                for &id in &d.road_blocks[bz * bx_max + bx] {
                     let b = &d.road_pieces[id as usize].bbox;
                     if b[0] <= x1 && b[2] >= x0 && b[1] <= z1 && b[3] >= z0 {
                         ids.push(id);
@@ -483,20 +524,21 @@ impl World {
 
     /// Catmull-Rom sample of the global height grid.
     fn bicubic(&self, x: f64, z: f64) -> f64 {
-        let n = self.n;
-        let gx = (x + self.half) / self.cell - 0.5;
-        let gz = (z + self.half) / self.cell - 0.5;
+        let nx = self.nx;
+        let gx = (x + self.half_x) / self.cell - 0.5;
+        let gz = (z + self.half_z) / self.cell - 0.5;
         let (x0, z0) = (gx.floor(), gz.floor());
         let (wx, wz) = (catmull(gx - x0), catmull(gz - z0));
-        let max = i64::from(crate::flow::u(n - 1));
+        let max_x = i64::from(crate::flow::u(nx - 1));
+        let max_z = i64::from(crate::flow::u(self.nz - 1));
         let (ix, iz) = (x0 as i64, z0 as i64);
         let mut sum = 0.0;
         for (a, wzk) in wz.iter().enumerate() {
-            let r = (iz + i64::from(crate::flow::u(a)) - 1).clamp(0, max) as usize;
+            let r = (iz + i64::from(crate::flow::u(a)) - 1).clamp(0, max_z) as usize;
             let mut row = 0.0;
             for (b, wxk) in wx.iter().enumerate() {
-                let c = (ix + i64::from(crate::flow::u(b)) - 1).clamp(0, max) as usize;
-                row += wxk * f64::from(self.height[r * n + c]);
+                let c = (ix + i64::from(crate::flow::u(b)) - 1).clamp(0, max_x) as usize;
+                row += wxk * f64::from(self.height[r * nx + c]);
             }
             sum += wzk * row;
         }
@@ -506,8 +548,8 @@ impl World {
     /// Bilinear sample of a cell-centred f32 field.
     fn lerp_field(&self, v: &[f32], x: f64, z: f64) -> f64 {
         let (r0, c0, r1, c1, fx, fz) = self.corners(x, z);
-        let n = self.n;
-        let at = |r: usize, c: usize| f64::from(v[r * n + c]);
+        let nx = self.nx;
+        let at = |r: usize, c: usize| f64::from(v[r * nx + c]);
         let a = at(r0, c0) + (at(r0, c1) - at(r0, c0)) * fx;
         let b = at(r1, c0) + (at(r1, c1) - at(r1, c0)) * fx;
         a + (b - a) * fz
@@ -515,16 +557,17 @@ impl World {
 
     /// The four cells around `(x, z)` and the blend fractions.
     fn corners(&self, x: f64, z: f64) -> (usize, usize, usize, usize, f64, f64) {
-        let max = fu(self.n - 1);
-        let gx = ((x + self.half) / self.cell - 0.5).clamp(0.0, max);
-        let gz = ((z + self.half) / self.cell - 0.5).clamp(0.0, max);
+        let max_x = fu(self.nx - 1);
+        let max_z = fu(self.nz - 1);
+        let gx = ((x + self.half_x) / self.cell - 0.5).clamp(0.0, max_x);
+        let gz = ((z + self.half_z) / self.cell - 0.5).clamp(0.0, max_z);
         let (x0, z0) = (gx.floor(), gz.floor());
         let (c0, r0) = (x0 as usize, z0 as usize);
         (
             r0,
             c0,
-            (r0 + 1).min(self.n - 1),
-            (c0 + 1).min(self.n - 1),
+            (r0 + 1).min(self.nz - 1),
+            (c0 + 1).min(self.nx - 1),
             gx - x0,
             gz - z0,
         )
@@ -679,9 +722,15 @@ impl World {
         self.fine(x, z, &river_cand, &[]).h
     }
 
-    /// Chunk indices `lo..hi` covering the world along each axis.
-    pub fn chunk_range(&self) -> (i32, i32) {
-        let k = (self.half / CHUNK_SIZE) as i32;
+    /// Chunk indices `lo..hi` covering the world along the east-west (X) axis.
+    pub fn chunk_range_x(&self) -> (i32, i32) {
+        let k = (self.half_x / CHUNK_SIZE) as i32;
+        (-k, k)
+    }
+
+    /// Chunk indices `lo..hi` covering the world along the north-south (Z) axis.
+    pub fn chunk_range_z(&self) -> (i32, i32) {
+        let k = (self.half_z / CHUNK_SIZE) as i32;
         (-k, k)
     }
 
@@ -748,8 +797,8 @@ impl World {
                 let len = (dx * dx + 1.0 + dz * dz).sqrt();
                 let normal = [(-dx / len) as f32, (1.0 / len) as f32, (-dz / len) as f32];
                 let (r0, c0, r1, c1, _, _) = self.corners(x, z);
-                let n = self.n;
-                let cells = [r0 * n + c0, r0 * n + c1, r1 * n + c0, r1 * n + c1];
+                let nx = self.nx;
+                let cells = [r0 * nx + c0, r0 * nx + c1, r1 * nx + c0, r1 * nx + c1];
                 let sea_near = cells.iter().any(|&c| self.kind[c] == CellKind::Ocean);
                 let lake_level = cells
                     .iter()
@@ -803,6 +852,36 @@ impl World {
                     );
                     sand = sand.max(0.7 * shore * smoothstep(1.2, 0.3, f.h - l + 0.5 * n1));
                 }
+                let desert = if self.recipe.regions.is_empty() {
+                    0.0
+                } else {
+                    self.lerp_field(&d.desert, x, z)
+                };
+                if desert > 0.0 {
+                    sand = sand.max(
+                        smoothstep(0.25, 0.65, desert + 0.15 * n2)
+                            * (1.0 - smoothstep(0.85, 1.25, slope)),
+                    );
+                }
+                let badlands = if self.recipe.regions.is_empty() {
+                    0.0
+                } else {
+                    self.lerp_field(&d.badlands, x, z)
+                };
+                let rock = if badlands > 0.0 {
+                    smoothstep(0.7, 1.0, slope + 0.1 * n1).max(
+                        smoothstep(0.25, 0.65, badlands + 0.15 * n2)
+                            * smoothstep(0.35, 0.65, slope + 0.08 * n1),
+                    )
+                } else {
+                    smoothstep(0.7, 1.0, slope + 0.1 * n1)
+                };
+                let scree = if badlands > 0.0 {
+                    (smoothstep(0.45, 0.7, slope) * smoothstep(0.5, 0.8, slope_c))
+                        .max(0.9 * smoothstep(0.25, 0.65, badlands + 0.15 * n2))
+                } else {
+                    smoothstep(0.45, 0.7, slope) * smoothstep(0.5, 0.8, slope_c)
+                };
                 let layers = [
                     (Surface::Bed, bed),
                     (Surface::Lava, smoothstep(0.35, 0.6, lava + 0.15 * n1)),
@@ -817,11 +896,8 @@ impl World {
                         smoothstep(snow + 1.5, snow - 1.5, temp + 2.0 * n1)
                             * (1.0 - smoothstep(0.9, 1.4, slope)),
                     ),
-                    (Surface::Rock, smoothstep(0.7, 1.0, slope + 0.1 * n1)),
-                    (
-                        Surface::Scree,
-                        smoothstep(0.45, 0.7, slope) * smoothstep(0.5, 0.8, slope_c),
-                    ),
+                    (Surface::Rock, rock),
+                    (Surface::Scree, scree),
                     (
                         Surface::Forest,
                         smoothstep(0.42, 0.55, moist + 0.15 * n2)

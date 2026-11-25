@@ -25,8 +25,10 @@ struct Island(Arc<World>);
 
 impl TerrainField for Island {
     fn bounds(&self) -> ([f64; 2], [f64; 2]) {
-        let h = self.0.half;
-        ([-h, -h], [h, h])
+        (
+            [-self.0.half_x, -self.0.half_z],
+            [self.0.half_x, self.0.half_z],
+        )
     }
 
     fn sea_level(&self) -> Option<f64> {

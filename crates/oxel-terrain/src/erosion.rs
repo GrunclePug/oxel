@@ -61,17 +61,17 @@ pub(crate) struct Step {
 /// One explicit step of linear hillslope diffusion (`a` = D dt / dx², at most 0.25).
 fn diffuse(h: &mut Vec<f64>, sink: &[bool], g: Grid, a: f64, threads: usize) {
     let old = std::mem::take(h);
-    let n = g.n;
-    *h = par::map(n, threads, |i| {
+    let (nx, nz) = (g.nx, g.nz);
+    *h = par::map(nx, nz, threads, |i| {
         if sink[i] {
             return old[i];
         }
-        let (r, c) = (i / n, i % n);
+        let (r, c) = (i / nx, i % nx);
         let at = |j: usize| old[j];
         let w = if c > 0 { at(i - 1) } else { old[i] };
-        let e = if c + 1 < n { at(i + 1) } else { old[i] };
-        let no = if r > 0 { at(i - n) } else { old[i] };
-        let s = if r + 1 < n { at(i + n) } else { old[i] };
+        let e = if c + 1 < nx { at(i + 1) } else { old[i] };
+        let no = if r > 0 { at(i - nx) } else { old[i] };
+        let s = if r + 1 < nz { at(i + nx) } else { old[i] };
         old[i] + a * (w + e + no + s - 4.0 * old[i])
     });
 }
@@ -91,7 +91,7 @@ pub(crate) fn thermal(
     const RATE: f64 = 0.12;
     for _ in 0..passes {
         let old = std::mem::take(h);
-        *h = par::map(g.n, threads, |i| {
+        *h = par::map(g.nx, g.nz, threads, |i| {
             if sink[i] {
                 return old[i];
             }
@@ -118,9 +118,11 @@ mod tests {
     #[test]
     fn thermal_caps_slopes_and_conserves_mass_away_from_sinks() {
         let g = Grid {
-            n: 8,
+            nx: 8,
+            nz: 8,
             cell: 1.0,
-            half: 4.0,
+            half_x: 4.0,
+            half_z: 4.0,
         };
         let mut h = vec![0.0; 64];
         h[27] = 20.0;
@@ -141,9 +143,11 @@ mod tests {
     #[test]
     fn stream_power_lowers_land_toward_its_outlet() {
         let g = Grid {
-            n: 16,
+            nx: 16,
+            nz: 16,
             cell: 50.0,
-            half: 400.0,
+            half_x: 400.0,
+            half_z: 400.0,
         };
         let sink: Vec<bool> = (0..g.len()).map(|i| g.border(i)).collect();
         let mut h: Vec<f64> = (0..g.len())

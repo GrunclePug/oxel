@@ -141,12 +141,14 @@ impl World {
         if self.lakes.is_empty() {
             return Vec::new();
         }
-        let side = self.n - 1;
+        let cols = self.nx - 1;
+        let rows = self.nz - 1;
+        let nx = self.nx;
         let runs = |row: usize| {
             let mut out: Vec<Run> = Vec::new();
-            for col in 0..side {
-                let a = row * self.n + col;
-                let Some(id) = [a, a + 1, a + self.n, a + self.n + 1]
+            for col in 0..cols {
+                let a = row * nx + col;
+                let Some(id) = [a, a + 1, a + nx, a + nx + 1]
                     .into_iter()
                     .map(|i| self.lake[i])
                     .filter(|&id| id != 0)
@@ -161,14 +163,15 @@ impl World {
             }
             out
         };
-        let pos = |n| (crate::flow::fu(n) + 0.5) * self.cell - self.half;
-        rectangles(side, runs)
+        let pos_x = |c| (crate::flow::fu(c) + 0.5) * self.cell - self.half_x;
+        let pos_z = |r| (crate::flow::fu(r) + 0.5) * self.cell - self.half_z;
+        rectangles(rows, runs)
             .into_iter()
             .map(|(r0, r1, (c0, c1, id))| Pool {
                 surface: f64::from(self.lakes[id as usize - 1].level),
                 area: Area::Rect {
-                    min: DVec2::new(pos(c0), pos(r0)),
-                    max: DVec2::new(pos(c1 + 1), pos(r1 + 1)),
+                    min: DVec2::new(pos_x(c0), pos_z(r0)),
+                    max: DVec2::new(pos_x(c1 + 1), pos_z(r1 + 1)),
                 },
             })
             .collect()

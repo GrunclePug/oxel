@@ -81,24 +81,25 @@ Positions are `(x, z)` metres from the world centre, +X east, -Z north. Fields w
 | Field | Meaning |
 |-------|---------|
 | `name`, `seed` | A name for maps and logs; the seed for every random choice. |
-| `size_m` | Side of the square world, a multiple of 256 (the isle: 16384). |
-| `cell_m` | Spacing of the global grid (isle: 16 m; up to 8192 cells a side). |
+| `size_m`, `size_z_m` | East-west extent (`size_m`) and optional north-south extent (`size_z_m`, defaults to `size_m`), multiples of 256 (the isle: 16384). |
+| `cell_m` | Spacing of the global grid (isle: 16 m; up to 8192 cells per axis). |
 | `sample_m` | Chunk sample spacing: 0.25, 0.5, 1, 2, 4 or 8 m (default 1). Powers of two keep sample positions exact. |
 | `sea_level_m` | Height of the sea surface (default 0). |
 | `peak_m` | Height of the highest land outside the volcano. |
-| `land` | Blobs `(centre, radius_m)`; their union with a noisy coast is the land. |
+| `land`, `sea` | `land` blobs `(centre, radius_m)` unioned with a noisy coast; optional `sea` blobs subtracted to carve bays, straits and channels. |
 | `coast` | `noise` (wobble as a fraction of a radius), `scale_m` (bay size), `shelf_depth_m`, `shelf_width_m`. |
 | `ranges` | Mountain ranges: a crest polyline `points`, half-width `width_m`, relative `uplift`. The crest is domain-warped and its strength modulated by noise. |
 | `hills` | Background uplift of all land relative to a range (default 0.12). |
 | `plains` | `(centre, radius_m, flatten)`: uplift is scaled down by `flatten` inside, leaving low, gentle ground for towns. |
+| `regions` | Optional elliptical climate/landform regions `(centre, radius_m: (rx, rz), angle_deg, temp_c, moisture, style: Normal \| Dunes \| Mesas \| Lush \| Volcanic, relief_m)` for deserts, stepped mesas, oases and volcanic belts. |
 | `volcano` | `centre`, `radius_m`, `height_m`, `crater_radius_m`, `crater_depth_m`, `crater_lake` (water, or a lava lake when false), `lava_flows`, `lava_length_m`, `lava_width_m`. |
-| `lakes` | `count` basins to dig into valleys, their `radius_m` and `depth_m` ranges; depressions shallower than `min_depth_m`, smaller than `min_area_m2` or larger than `max_area_m2` are filled with sediment instead. |
+| `lakes` | `count` valley basins plus optional `pinned` basins `(centre, radius_m, depth_m)`; `radius_m` and `depth_m` ranges; depressions outside `min_depth_m` or `min_area_m2..max_area_m2` are filled with sediment. |
 | `rivers` | `min_catchment_km2` (rain-weighted) for a river; width `width_m_per_sqrt_km2 * sqrt(catchment)` clamped to `min_width_m..max_width_m`; depth `0.3 + width * depth_per_width`. |
 | `climate` | `wind_from_deg` (0 north, 90 east), `sea_level_temp_c`, `lapse_c_per_km`, `north_south_c` (south edge warmer by this), `snow_temp_c`, `rain_shadow` (0 to 1). |
 | `erosion` | `iterations` per resolution level (coarsest first, each level halves the spacing, the last is `cell_m`), `time_step_yr`, `uplift_m_per_yr`, `erodibility` (stream-power K), `diffusion_m2_per_yr` (hillslope), `post_iterations`, `talus_deg`, `thermal_passes`. |
 | `detail` | Chunk detail noise: `amplitude_m` on all land, `rock_amplitude_m` extra ridged detail on steep ground, `scale_m`. |
 | `settlements` | `kinds` definitions (name, count, footprint `radius_m`, `max_slope`, `blend_m`, `min_spacing_m`, `height_range_m`, `water: Coast \| River \| Any \| None`, `tier`), `pinned` hand placements `(name, kind, centre, terrace_m)`, where `terrace_m` (default 0) cuts a level bench of that radius into the global grid around the pin, eased back to the ground over half the radius again, and global `min_spacing_m`. |
-| `roads` | `max_grade` (maximum vertical gradient outside bridges, default 0.15), `main_width_m` (default 6.0), `path_width_m` (default 3.5), `verge_m` (default 2.5), `max_bridge_length_m` (default 160), `max_cut_m` (deepest cut or fill of a road bed below or above the natural ground outside bridges and pads, default 3), `extra_loop_edges` (default 2). |
+| `roads` | `max_grade` (maximum vertical gradient outside bridges, default 0.15), `main_width_m` (default 6.0), `path_width_m` (default 3.5), `verge_m` (default 2.5), `max_bridge_length_m` (default 160), `max_cut_m` (deepest cut or fill of a road bed below or above the natural ground outside bridges and pads, default 3), `extra_loop_edges` (default 2), `per_landmass` (route per passable landmass component instead of rejecting separate islands, default false). |
 
 `Recipe::parse` rejects unknown fields and values out of range with a message naming the field.
 

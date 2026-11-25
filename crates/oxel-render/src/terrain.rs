@@ -86,8 +86,8 @@ pub struct OceanDomain {
     pub origin: [f64; 2],
     /// Cell width in metres.
     pub spacing: f64,
-    /// Cells per axis. The ocean continues outside this square.
-    pub side: u32,
+    /// Cells along X and Z (`[width, height]`). The ocean continues outside this rectangle.
+    pub size: [u32; 2],
     /// Grid offset in cells (0 to 1). The first cell extends to the lower corner.
     pub offset: f64,
     /// Row-major cells (Z rows, X columns), zero for excluded, 255 for covered.
@@ -101,13 +101,13 @@ impl OceanDomain {
 
     pub(crate) fn covers(&self, p: [f64; 2]) -> bool {
         let [x, z] = self.coords(p);
-        let n = f64::from(self.side);
-        if !(0.0..n).contains(&x) || !(0.0..n).contains(&z) {
+        let [w, h] = self.size.map(f64::from);
+        if !(0.0..w).contains(&x) || !(0.0..h).contains(&z) {
             return true;
         }
         let x = (x - self.offset).max(0.0) as usize;
         let z = (z - self.offset).max(0.0) as usize;
-        self.cells[z * self.side as usize + x] != 0
+        self.cells[z * self.size[0] as usize + x] != 0
     }
 }
 

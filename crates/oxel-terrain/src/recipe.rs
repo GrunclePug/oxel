@@ -15,8 +15,12 @@ pub struct Recipe {
     pub name: String,
     /// Seed for every random choice and noise field.
     pub seed: u64,
-    /// Side of the square world in metres, centred on the origin. A multiple of 256.
+    /// East-west extent of the world in metres, centred on the origin. A multiple of 256.
     pub size_m: f64,
+    /// Optional north-south extent in metres, centred on the origin. A multiple of 256;
+    /// defaults to `size_m` (a square world).
+    #[serde(default)]
+    pub size_z_m: Option<f64>,
     /// Spacing of the global grid in metres.
     pub cell_m: f64,
     /// Spacing of chunk samples in metres; divides 64.
@@ -30,6 +34,9 @@ pub struct Recipe {
     pub peak_m: f64,
     /// Land masses: their union, with a noisy coast, is the continent.
     pub land: Vec<Blob>,
+    /// Sea areas subtracted from `land` to carve bays, straits and channels.
+    #[serde(default)]
+    pub sea: Vec<Blob>,
     /// Coastline and sea floor.
     #[serde(default)]
     pub coast: Coast,
@@ -42,6 +49,9 @@ pub struct Recipe {
     /// Areas with reduced uplift, for low flat ground (towns, farmland).
     #[serde(default)]
     pub plains: Vec<Plain>,
+    /// Optional authored climate, biome and landform regions (deserts, mesas, oases, volcanic belts).
+    #[serde(default)]
+    pub regions: Vec<Region>,
     /// An optional volcano.
     #[serde(default)]
     pub volcano: Option<Volcano>,
@@ -157,12 +167,68 @@ pub struct Volcano {
     pub lava_width_m: f64,
 }
 
+/// Landform and surface character of an authored climate region.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum RegionStyle {
+    /// Temperature and moisture offsets only.
+    #[default]
+    Normal,
+    /// Arid sand desert with wind-sculpted dune ridges.
+    Dunes,
+    /// Arid badlands with stepped mesa plateaus and canyon walls.
+    Mesas,
+    /// Lush vegetated oasis or woodland; suppresses volcanic ash, dunes and mesas.
+    Lush,
+    /// Volcanic ash and basalt ground outside the main cone.
+    Volcanic,
+}
+
+/// A soft-edged elliptical region that shifts climate, biomes and landforms.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    /// Centre `(x, z)` in metres.
+    pub centre: (f64, f64),
+    /// Semi-axes `(rx, rz)` in metres (east-west, north-south).
+    pub radius_m: (f64, f64),
+    /// Rotation of the ellipse in degrees (clockwise from +X toward +Z).
+    #[serde(default)]
+    pub angle_deg: f64,
+    /// Temperature offset in °C at the centre.
+    #[serde(default)]
+    pub temp_c: f64,
+    /// Moisture offset (-1 to +1) at the centre.
+    #[serde(default)]
+    pub moisture: f64,
+    /// Landform and biome character.
+    #[serde(default)]
+    pub style: RegionStyle,
+    /// Height scale in metres for `Dunes` (ridge amplitude) or `Mesas` (terrace step);
+    /// 0 uses a default (18 m for dunes, 45 m for mesas).
+    #[serde(default)]
+    pub relief_m: f64,
+}
+
+/// A hand-placed lake or oasis basin dug before hydrology fills lakes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedLake {
+    /// Centre `(x, z)` in metres.
+    pub centre: (f64, f64),
+    /// Basin radius in metres.
+    pub radius_m: f64,
+    /// Basin depth in metres.
+    pub depth_m: f64,
+}
+
 /// Lake basins.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Lakes {
     /// Basins to try to place in valleys.
     pub count: u32,
+    /// Hand-placed lake or oasis basins dug before random valley basins.
+    pub pinned: Vec<PinnedLake>,
     /// Basin radius range in metres.
     pub radius_m: (f64, f64),
     /// Basin depth range in metres.
@@ -180,6 +246,7 @@ impl Default for Lakes {
     fn default() -> Self {
         Self {
             count: 0,
+            pinned: Vec::new(),
             radius_m: (250.0, 600.0),
             depth_m: (15.0, 35.0),
             min_depth_m: 2.0,
@@ -409,6 +476,10 @@ pub struct Roads {
     /// Number of extra loop edges to add to the spanning tree.
     #[serde(default = "default_extra_loop_edges")]
     pub extra_loop_edges: u32,
+    /// Route a road network within each passable landmass component rather than
+    /// rejecting sites on separate islands as unreachable.
+    #[serde(default)]
+    pub per_landmass: bool,
 }
 
 impl Default for Roads {
@@ -421,6 +492,7 @@ impl Default for Roads {
             max_bridge_length_m: default_max_bridge_length_m(),
             max_cut_m: default_max_cut_m(),
             extra_loop_edges: default_extra_loop_edges(),
+            per_landmass: false,
         }
     }
 }
@@ -487,10 +559,26 @@ impl Recipe {
         Ok(recipe)
     }
 
-    /// Number of global grid cells along a side.
-    pub fn cells(&self) -> usize {
+    /// East-west extent of the world in metres.
+    pub fn size_x(&self) -> f64 {
+        self.size_m
+    }
+
+    /// North-south extent of the world in metres.
+    pub fn size_z(&self) -> f64 {
+        self.size_z_m.unwrap_or(self.size_m)
+    }
+
+    /// Number of global grid cells along the east-west (X) axis.
+    pub fn cells_x(&self) -> usize {
         // validate() checks the ratio is a whole number in range.
-        (self.size_m / self.cell_m) as usize
+        (self.size_x() / self.cell_m) as usize
+    }
+
+    /// Number of global grid cells along the north-south (Z) axis.
+    pub fn cells_z(&self) -> usize {
+        // validate() checks the ratio is a whole number in range.
+        (self.size_z() / self.cell_m) as usize
     }
 
     /// Checks every value is in range.
@@ -503,19 +591,28 @@ impl Recipe {
         if !(self.size_m >= 256.0 && self.size_m <= 262_144.0 && self.size_m % 256.0 == 0.0) {
             return bad("size_m must be a multiple of 256 from 256 to 262144");
         }
+        let size_z = self.size_z();
+        if !((256.0..=262_144.0).contains(&size_z) && size_z % 256.0 == 0.0) {
+            return bad("size_z_m must be a multiple of 256 from 256 to 262144");
+        }
         if !(self.cell_m >= 1.0 && self.cell_m <= 256.0) {
             return bad("cell_m must be from 1 to 256");
         }
-        let cells = self.size_m / self.cell_m;
-        if cells.fract() != 0.0 || cells > 8192.0 {
-            return bad("size_m / cell_m must be a whole number up to 8192");
+        let cells_x = self.size_x() / self.cell_m;
+        let cells_z = size_z / self.cell_m;
+        if cells_x.fract() != 0.0 || cells_x > 8192.0 || cells_z.fract() != 0.0 || cells_z > 8192.0
+        {
+            return bad("size_m / cell_m and size_z_m / cell_m must be whole numbers up to 8192");
         }
         let levels = self.erosion.iterations.len();
         if levels == 0 || levels > 6 {
             return bad("erosion.iterations needs 1 to 6 levels");
         }
-        let coarse = cells / f64::from(1u32 << (levels - 1));
-        if coarse.fract() != 0.0 || coarse < 16.0 {
+        let div = f64::from(1u32 << (levels - 1));
+        let coarse_x = cells_x / div;
+        let coarse_z = cells_z / div;
+        if coarse_x.fract() != 0.0 || coarse_x < 16.0 || coarse_z.fract() != 0.0 || coarse_z < 16.0
+        {
             return bad("the coarsest erosion level needs a whole number of at least 16 cells");
         }
         // Powers of two keep every sample position exact, so shared edges match bit for bit.
@@ -528,6 +625,9 @@ impl Recipe {
         if self.land.is_empty() || self.land.iter().any(|b| !positive(b.radius_m)) {
             return bad("land needs at least one blob with a radius above 0");
         }
+        if self.sea.iter().any(|b| !positive(b.radius_m)) {
+            return bad("each sea blob needs a radius above 0");
+        }
         if self
             .ranges
             .iter()
@@ -537,6 +637,18 @@ impl Recipe {
         }
         if self.plains.iter().any(|p| !positive(p.radius_m)) {
             return bad("each plain needs a radius above 0");
+        }
+        for reg in &self.regions {
+            if !positive(reg.radius_m.0)
+                || !positive(reg.radius_m.1)
+                || !reg.angle_deg.is_finite()
+                || !reg.temp_c.is_finite()
+                || !reg.moisture.is_finite()
+                || !reg.relief_m.is_finite()
+                || reg.relief_m < 0.0
+            {
+                return bad("each region needs positive radii and finite climate/relief values");
+            }
         }
         if let Some(v) = &self.volcano
             && !(v.radius_m > v.crater_radius_m && v.crater_radius_m > 0.0 && v.height_m > 0.0)
@@ -553,12 +665,22 @@ impl Recipe {
                 "volcano needs lava_length_m > 0, lava_width_m > 0 and crater_depth_m >= 0",
             );
         }
+        let half_x = self.size_x() / 2.0;
+        let half_z = size_z / 2.0;
         let l = &self.lakes;
         if !(l.radius_m.0 > 0.0 && l.radius_m.1 >= l.radius_m.0 && l.depth_m.1 >= l.depth_m.0) {
             return bad("lakes radius_m and depth_m must be increasing ranges above 0");
         }
         if l.max_area_m2.is_nan() || l.max_area_m2 < l.min_area_m2 {
             return bad("lakes max_area_m2 must be at least min_area_m2");
+        }
+        for pl in &l.pinned {
+            if !positive(pl.radius_m) || !positive(pl.depth_m) {
+                return bad("each pinned lake needs positive radius_m and depth_m");
+            }
+            if pl.centre.0.abs() > half_x || pl.centre.1.abs() > half_z {
+                return bad("pinned lake centre must be within the world bounds");
+            }
         }
         let r = &self.rivers;
         if !(r.min_catchment_km2 > 0.0 && r.max_width_m >= r.min_width_m && r.min_width_m > 0.0) {
@@ -583,12 +705,11 @@ impl Recipe {
                 return bad("settlement kind height_range_m must be increasing");
             }
         }
-        let half = self.size_m / 2.0;
         for p in &self.settlements.pinned {
             if !self.settlements.kinds.iter().any(|k| k.name == p.kind) {
                 return bad("each pinned site must match a defined settlement kind");
             }
-            if p.centre.0.abs() > half || p.centre.1.abs() > half {
+            if p.centre.0.abs() > half_x || p.centre.1.abs() > half_z {
                 return bad("pinned site centre must be within the world bounds");
             }
             if !(p.terrace_m >= 0.0 && p.terrace_m <= 2000.0) {

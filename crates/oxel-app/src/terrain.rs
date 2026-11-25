@@ -153,8 +153,10 @@ pub fn weights(mask: [u8; SURFACES], road: [u8; 2]) -> [u8; TERRAIN_MATERIALS] {
 
 impl TerrainField for WorldField {
     fn bounds(&self) -> ([f64; 2], [f64; 2]) {
-        let h = self.world.half;
-        ([-h, -h], [h, h])
+        (
+            [-self.world.half_x, -self.world.half_z],
+            [self.world.half_x, self.world.half_z],
+        )
     }
 
     fn sea_level(&self) -> Option<f64> {
@@ -163,24 +165,27 @@ impl TerrainField for WorldField {
 
     fn ocean_domain(&self) -> Option<OceanDomain> {
         let world = &self.world;
-        let n = world.n;
-        let cells = (0..n * n)
+        let (nx, nz) = (world.nx, world.nz);
+        let cells = (0..nx * nz)
             .map(|i| {
                 // Match the four generator samples used to decide whether
                 // sea can cover interpolated terrain between cell centres.
-                let (x, z) = (i % n, i / n);
-                let x1 = (x + 1).min(n - 1);
-                let z1 = (z + 1).min(n - 1);
-                let sea = [z * n + x, z * n + x1, z1 * n + x, z1 * n + x1]
+                let (x, z) = (i % nx, i / nx);
+                let x1 = (x + 1).min(nx - 1);
+                let z1 = (z + 1).min(nz - 1);
+                let sea = [z * nx + x, z * nx + x1, z1 * nx + x, z1 * nx + x1]
                     .into_iter()
                     .any(|c| world.kind[c] == CellKind::Ocean);
                 if sea { 255 } else { 0 }
             })
             .collect();
         Some(OceanDomain {
-            origin: [-world.half; 2],
+            origin: [-world.half_x, -world.half_z],
             spacing: world.cell,
-            side: u32::try_from(n).expect("world grids have at most 8192 cells per side"),
+            size: [
+                u32::try_from(nx).expect("world grids have at most 8192 cells per axis"),
+                u32::try_from(nz).expect("world grids have at most 8192 cells per axis"),
+            ],
             offset: 0.5,
             cells,
         })
@@ -198,7 +203,7 @@ impl TerrainField for WorldField {
             .map(WaterBody::Pool)
             .collect();
         let mut looks = vec![self.lake_look; bodies.len()];
-        let half = DVec2::splat(self.world.half);
+        let half = DVec2::new(self.world.half_x, self.world.half_z);
         for (_, river) in self.world.river_courses_in(-half, half) {
             bodies.push(WaterBody::River(river));
             looks.push(self.river_look);
@@ -213,14 +218,14 @@ impl TerrainField for WorldField {
         let c = self.world.patch(origin[0], origin[1], spacing, side);
         // Beyond the world's edge the generator has no water: ground below
         // the sea there is under the sea, so the sea runs on to the apron.
-        let half = self.world.half;
+        let (half_x, half_z) = (self.world.half_x, self.world.half_z);
         // Exact in f32 for any sea level a recipe takes.
         let sea = self.world.recipe.sea_level_m as f32;
         let water = (0..c.heights.len())
             .map(|i| {
                 let x = origin[0] + (i % side) as f64 * spacing;
                 let z = origin[1] + (i / side) as f64 * spacing;
-                let outside = x.abs() > half || z.abs() > half;
+                let outside = x.abs() > half_x || z.abs() > half_z;
                 match c.water[i] {
                     WaterKind::None if outside && c.heights[i] < sea => sea,
                     WaterKind::None => f32::NAN,

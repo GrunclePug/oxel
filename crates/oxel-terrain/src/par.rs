@@ -30,16 +30,17 @@ pub(crate) fn rows<T: Send>(
     });
 }
 
-/// Builds an `n * n` grid with `f(index)` per element.
+/// Builds an `nx * nz` grid (`nz` rows of `nx` elements) with `f(index)` per element.
 pub(crate) fn map<T: Send + Clone + Default>(
-    n: usize,
+    nx: usize,
+    nz: usize,
     threads: usize,
     f: impl Fn(usize) -> T + Sync,
 ) -> Vec<T> {
-    let mut out = vec![T::default(); n * n];
-    rows(&mut out, n, threads, |r, row| {
+    let mut out = vec![T::default(); nx * nz];
+    rows(&mut out, nx, threads, |r, row| {
         for (c, v) in row.iter_mut().enumerate() {
-            *v = f(r * n + c);
+            *v = f(r * nx + c);
         }
     });
     out

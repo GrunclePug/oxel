@@ -114,19 +114,21 @@ fn make_footprint(cx: f64, cz: f64, radius: f64, rng: &mut Rng, points: usize) -
 
 /// Cells whose centres lie within `reach` of `(cx, cz)`.
 fn cells_within(g: Grid, cx: f64, cz: f64, reach: f64) -> Vec<usize> {
-    let lo = |v: f64| ((v - reach + g.half) / g.cell).floor().max(0.0);
-    let hi = |v: f64| ((v + reach + g.half) / g.cell).ceil().min(fu(g.n - 1));
+    let lo_x = ((cx - reach + g.half_x) / g.cell).floor().max(0.0);
+    let hi_x = ((cx + reach + g.half_x) / g.cell).ceil().min(fu(g.nx - 1));
+    let lo_z = ((cz - reach + g.half_z) / g.cell).floor().max(0.0);
+    let hi_z = ((cz + reach + g.half_z) / g.cell).ceil().min(fu(g.nz - 1));
     let mut out = Vec::new();
-    let mut r = lo(cz);
-    while r <= hi(cz) {
-        let mut c = lo(cx);
-        while c <= hi(cx) {
+    let mut r = lo_z;
+    while r <= hi_z {
+        let mut c = lo_x;
+        while c <= hi_x {
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
-                reason = "row and column are clamped to 0..n"
+                reason = "row and column are clamped to 0..nz and 0..nx"
             )]
-            let i = r as usize * g.n + c as usize;
+            let i = r as usize * g.nx + c as usize;
             let (x, z) = g.centre(i);
             if libm::hypot(x - cx, z - cz) <= reach {
                 out.push(i);

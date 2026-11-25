@@ -191,14 +191,14 @@ impl Spots {
             .expect("the island has a river");
         // The steepest land: the largest rise to a neighbour (row-major
         // grid), with the way down toward the lowest neighbour.
-        let n = world.n;
+        let (nx, nz) = (world.nx, world.nz);
         let neighbours = |i: usize| {
-            let (r, c) = (i / n, i % n);
+            let (r, c) = (i / nx, i % nx);
             [
-                (r > 0).then(|| i - n),
-                (r + 1 < n).then(|| i + n),
+                (r > 0).then(|| i - nx),
+                (r + 1 < nz).then(|| i + nx),
                 (c > 0).then(|| i - 1),
-                (c + 1 < n).then(|| i + 1),
+                (c + 1 < nx).then(|| i + 1),
             ]
             .into_iter()
             .flatten()
@@ -237,8 +237,9 @@ const SCREE_SEARCH: f64 = 8.0;
 /// of the three weights; ties to the first in row order), and the point
 /// 6 m downhill of it.
 fn scree_spot(world: &World) -> ([f64; 2], [f64; 2]) {
-    let side = (2.0 * world.half / SCREE_SEARCH) as usize + 1;
-    let c = world.patch(-world.half, -world.half, SCREE_SEARCH, side);
+    let half = world.half_x.min(world.half_z);
+    let side = (2.0 * half / SCREE_SEARCH) as usize + 1;
+    let c = world.patch(-half, -half, SCREE_SEARCH, side);
     let mix = |i: usize| {
         let m = c.masks[i];
         m[Surface::Scree as usize]
@@ -250,8 +251,8 @@ fn scree_spot(world: &World) -> ([f64; 2], [f64; 2]) {
         .max_by(|&a, &b| mix(a).cmp(&mix(b)).then(b.cmp(&a)))
         .expect("the world has dry land");
     let at = [
-        -world.half + (best % side) as f64 * SCREE_SEARCH,
-        -world.half + (best / side) as f64 * SCREE_SEARCH,
+        -half + (best % side) as f64 * SCREE_SEARCH,
+        -half + (best / side) as f64 * SCREE_SEARCH,
     ];
     let [nx, _, nz] = c.normals[best];
     let (dx, dz) = (f64::from(nx), f64::from(nz));
@@ -531,7 +532,7 @@ mod tests {
         );
         for p in [s.beach, s.valley, s.ridge] {
             assert!(
-                p[0].abs().max(p[1].abs()) < w.half - 300.0,
+                p[0].abs() < w.half_x - 300.0 && p[1].abs() < w.half_z - 300.0,
                 "{p:?} near the edge"
             );
         }

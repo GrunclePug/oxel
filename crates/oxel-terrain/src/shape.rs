@@ -4,7 +4,7 @@
 use oxel_core::{Rng, libm};
 
 use crate::noise::Noise;
-use crate::recipe::{Recipe, Volcano};
+use crate::recipe::{Recipe, RegionStyle, Volcano};
 
 /// Noise streams; each field forks its own so adding one never shifts another.
 pub(crate) mod stream {
@@ -24,6 +24,7 @@ pub(crate) mod stream {
     pub const PATCH: u64 = 14;
     pub const ALLUVIUM: u64 = 15;
     pub const SETTLEMENTS: u64 = 16;
+    pub const REGION: u64 = 17;
 }
 
 /// Seed for a noise stream.
@@ -49,6 +50,19 @@ pub(crate) fn segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> (
     ((qx * qx + qz * qz).sqrt(), t)
 }
 
+/// Blended influence of authored climate/landform regions at a point.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RegionSample {
+    pub temp_c: f64,
+    pub moisture: f64,
+    pub dunes: f64,
+    pub mesas: f64,
+    pub lush: f64,
+    pub volcanic: f64,
+    pub dune_relief_m: f64,
+    pub mesa_step_m: f64,
+}
+
 pub(crate) struct Shape<'a> {
     pub r: &'a Recipe,
     coast: Noise,
@@ -57,6 +71,7 @@ pub(crate) struct Shape<'a> {
     hills: Noise,
     pub init: Noise,
     volcano: Noise,
+    region: Noise,
 }
 
 impl<'a> Shape<'a> {
@@ -70,11 +85,12 @@ impl<'a> Shape<'a> {
             hills: n(stream::HILLS),
             init: n(stream::INIT),
             volcano: n(stream::VOLCANO),
+            region: n(stream::REGION),
         }
     }
 
     /// Positive on land, negative at sea: 1 minus the nearest land blob's
-    /// relative distance, plus coast noise.
+    /// relative distance, plus coast noise, minus any carved `sea` blobs.
     pub(crate) fn land(&self, x: f64, z: f64) -> f64 {
         let c = &self.r.coast;
         let s = c.scale_m;
@@ -88,9 +104,109 @@ impl<'a> Shape<'a> {
             let (dx, dz) = (wx - b.centre.0, wz - b.centre.1);
             best = best.min((dx * dx + dz * dz).sqrt() / b.radius_m);
         }
-        1.0 - best
+        let mut v = 1.0 - best
             + c.noise * self.coast.fbm(x / s, z / s, 6)
-            + 0.5 * c.noise * (self.coast.ridged(x / (0.3 * s) + 5.0, z / (0.3 * s), 4) - 0.5)
+            + 0.5 * c.noise * (self.coast.ridged(x / (0.3 * s) + 5.0, z / (0.3 * s), 4) - 0.5);
+        if !self.r.sea.is_empty() {
+            let mut sea_best = f64::MAX;
+            for b in &self.r.sea {
+                let (dx, dz) = (wx - b.centre.0, wz - b.centre.1);
+                sea_best = sea_best.min((dx * dx + dz * dz).sqrt() / b.radius_m);
+            }
+            let sea_v =
+                1.0 - sea_best - 0.5 * c.noise * self.coast.fbm(x / s + 19.0, z / s - 19.0, 4);
+            v = v.min(-sea_v);
+        }
+        v
+    }
+
+    /// Evaluates authored climate and landform regions at `(x, z)`.
+    pub(crate) fn region(&self, x: f64, z: f64) -> RegionSample {
+        if self.r.regions.is_empty() {
+            return RegionSample::default();
+        }
+        let mut out = RegionSample::default();
+        let mut best_mesa_w = 0.0;
+        for (k, reg) in self.r.regions.iter().enumerate() {
+            let (dx, dz) = (x - reg.centre.0, z - reg.centre.1);
+            let a = -reg.angle_deg.to_radians();
+            let (ca, sa) = (libm::cos(a), libm::sin(a));
+            let lx = dx * ca - dz * sa;
+            let lz = dx * sa + dz * ca;
+            let d = libm::hypot(lx / reg.radius_m.0, lz / reg.radius_m.1);
+            if d > 1.5 {
+                continue;
+            }
+            let s = (0.35 * reg.radius_m.0.min(reg.radius_m.1)).max(80.0);
+            let off = f64::from(u32::try_from(k).expect("few regions")) * 43.1;
+            let t = d + 0.22 * self.region.fbm(x / s + off, z / s - off, 3);
+            let w = smoothstep(1.05, 0.55, t);
+            if w <= 0.0 {
+                continue;
+            }
+            out.temp_c += w * reg.temp_c;
+            out.moisture += w * reg.moisture;
+            match reg.style {
+                RegionStyle::Normal => {}
+                RegionStyle::Dunes => {
+                    out.dunes = out.dunes.max(w);
+                    let amp = if reg.relief_m > 0.0 {
+                        reg.relief_m
+                    } else {
+                        18.0
+                    };
+                    out.dune_relief_m = out.dune_relief_m.max(w * amp);
+                }
+                RegionStyle::Mesas => {
+                    out.mesas = out.mesas.max(w);
+                    if w > best_mesa_w {
+                        best_mesa_w = w;
+                        out.mesa_step_m = if reg.relief_m > 0.0 {
+                            reg.relief_m
+                        } else {
+                            45.0
+                        };
+                    }
+                }
+                RegionStyle::Lush => {
+                    out.lush = out.lush.max(w);
+                }
+                RegionStyle::Volcanic => {
+                    out.volcanic = out.volcanic.max(w);
+                }
+            }
+        }
+        let suppress = 1.0 - out.lush;
+        out.dunes *= suppress;
+        out.dune_relief_m *= suppress;
+        out.mesas *= suppress;
+        out.volcanic *= suppress;
+        out
+    }
+
+    /// Wind-sculpted dune ridge factor in `[0, 1]` at `(x, z)` for `wavelength_m`.
+    pub(crate) fn dune_ridge(&self, x: f64, z: f64, wind_from_deg: f64, wavelength_m: f64) -> f64 {
+        let a = wind_from_deg.to_radians();
+        let (ux, uz) = (libm::sin(a), -libm::cos(a));
+        let along = x * ux + z * uz;
+        let across = -x * uz + z * ux;
+        let warp = 0.55
+            * wavelength_m
+            * self.region.fbm(
+                along / (3.2 * wavelength_m) + 11.0,
+                across / (2.4 * wavelength_m),
+                3,
+            );
+        let phase = std::f64::consts::TAU * (along + warp) / wavelength_m;
+        let crest = libm::pow((1.0 - libm::sin(phase).abs()).clamp(0.0, 1.0), 1.4);
+        let chain = 0.65
+            + 0.35
+                * self.region.fbm(
+                    across / (3.5 * wavelength_m) - 23.0,
+                    along / (5.0 * wavelength_m),
+                    2,
+                );
+        (crest * chain).clamp(0.0, 1.0)
     }
 
     /// Relative uplift (1.0 on the crest of a full-strength range).

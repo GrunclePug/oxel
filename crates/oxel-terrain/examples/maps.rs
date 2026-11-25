@@ -63,8 +63,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "{}: {} x {} cells of {} m, {} threads, global grid {} in {:.2} s",
         recipe.name,
-        world.n,
-        world.n,
+        world.nx,
+        world.nz,
         world.cell,
         threads,
         if fresh {
@@ -76,16 +76,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     stats(&world);
     std::fs::create_dir_all(&out)?;
-    write_png(&out.join("relief.png"), world.n, world.n, &relief(&world))?;
-    write_png(&out.join("water.png"), world.n, world.n, &water(&world))?;
-    write_png(&out.join("biome.png"), world.n, world.n, &biomes(&world))?;
+    write_png(&out.join("relief.png"), world.nx, world.nz, &relief(&world))?;
+    write_png(&out.join("water.png"), world.nx, world.nz, &water(&world))?;
+    write_png(&out.join("biome.png"), world.nx, world.nz, &biomes(&world))?;
+    write_png(
+        &out.join("overview.png"),
+        world.nx,
+        world.nz,
+        &overview(&world),
+    )?;
     chunk_timing(&world);
     previews(&world, &out)?;
     Ok(())
 }
 
 fn stats(w: &World) {
-    let len = w.n * w.n;
+    let len = w.nx * w.nz;
     let land = (0..len).filter(|&i| w.kind[i] != CellKind::Ocean).count();
     let rivers = (0..len).filter(|&i| w.river_width[i] > 0.0).count();
     let top = (0..len).map(|i| w.height[i]).fold(f32::MIN, f32::max);
@@ -203,10 +209,12 @@ fn stats(w: &World) {
 }
 
 fn chunk_timing(w: &World) {
-    let (lo, hi) = w.chunk_range();
-    let mid = (lo + hi) / 2;
+    let (lox, hix) = w.chunk_range_x();
+    let (loz, hiz) = w.chunk_range_z();
+    let mid_x = (lox + hix) / 2;
+    let mid_z = (loz + hiz) / 2;
     let coords: Vec<(i32, i32)> = (0..8)
-        .flat_map(|j| (0..8).map(move |i| (mid - 4 + i, mid - 12 + j)))
+        .flat_map(|j| (0..8).map(move |i| (mid_x - 4 + i, mid_z - 4 + j)))
         .collect();
     let t = now();
     let mut samples = 0;
@@ -248,11 +256,13 @@ fn write_png(
 
 /// Lambert shade of cell `i` under a north-west sun, 0 to 1.
 fn shade(w: &World, i: usize, exaggerate: f64) -> f64 {
-    let n = w.n;
-    let (r, c) = (i / n, i % n);
-    let at = |r: usize, c: usize| f64::from(w.height[r * n + c].max(w.recipe.sea_level_m as f32));
-    let dx = (at(r, (c + 1).min(n - 1)) - at(r, c.saturating_sub(1))) / (2.0 * w.cell) * exaggerate;
-    let dz = (at((r + 1).min(n - 1), c) - at(r.saturating_sub(1), c)) / (2.0 * w.cell) * exaggerate;
+    let (nx, nz) = (w.nx, w.nz);
+    let (r, c) = (i / nx, i % nx);
+    let at = |r: usize, c: usize| f64::from(w.height[r * nx + c].max(w.recipe.sea_level_m as f32));
+    let dx =
+        (at(r, (c + 1).min(nx - 1)) - at(r, c.saturating_sub(1))) / (2.0 * w.cell) * exaggerate;
+    let dz =
+        (at((r + 1).min(nz - 1), c) - at(r.saturating_sub(1), c)) / (2.0 * w.cell) * exaggerate;
     let len = (dx * dx + 1.0 + dz * dz).sqrt();
     let (lx, ly, lz) = (-0.5, 0.707, -0.5);
     ((-dx * lx + ly - dz * lz) / len).clamp(0.0, 1.0)
@@ -292,28 +302,12 @@ fn hypsometric(h: f64, peak: f64) -> [f64; 3] {
     stops[stops.len() - 1].1
 }
 
-fn relief(w: &World) -> Vec<u8> {
-    let mut out = Vec::with_capacity(w.n * w.n * 3);
-    let peak = w.recipe.peak_m;
-    for i in 0..w.n * w.n {
-        let s = shade(w, i, 1.5);
-        let h = f64::from(w.height[i]) - w.recipe.sea_level_m;
-        let c = match w.kind[i] {
-            CellKind::Ocean => lerp3([120.0, 170.0, 200.0], [30.0, 60.0, 110.0], -h / 150.0),
-            CellKind::Lake => [70.0, 120.0, 180.0],
-            CellKind::Land => {
-                let base = hypsometric(h, peak);
-                let k = 0.35 + 0.85 * s;
-                [base[0] * k, base[1] * k, base[2] * k]
-            }
-        };
-        push(&mut out, c);
-    }
-
-    let n = w.n as isize;
+fn draw_overlay(w: &World, out: &mut [u8]) {
+    let nx = w.nx as isize;
+    let nz = w.nz as isize;
     let mut set_px = |c: isize, r: isize, col: [f64; 3], alpha: f64| {
-        if c >= 0 && c < n && r >= 0 && r < n {
-            let o = (r as usize * w.n + c as usize) * 3;
+        if c >= 0 && c < nx && r >= 0 && r < nz {
+            let o = (r as usize * w.nx + c as usize) * 3;
             for ch in 0..3 {
                 let existing = f64::from(out[o + ch]);
                 let blended = existing * (1.0 - alpha) + col[ch] * alpha;
@@ -322,11 +316,11 @@ fn relief(w: &World) -> Vec<u8> {
         }
     };
 
-    // Draw roads onto relief map
+    // Draw roads
     for road in &w.roads {
         let (col, radius) = match road.kind {
-            RoadKind::Main => ([225.0, 165.0, 85.0], 1isize),
-            RoadKind::Path => ([190.0, 150.0, 95.0], 0isize),
+            RoadKind::Main => ([235.0, 175.0, 90.0], 1isize),
+            RoadKind::Path => ([200.0, 160.0, 105.0], 0isize),
         };
         for window in road.points.windows(2) {
             let (p0, p1) = (window[0], window[1]);
@@ -336,8 +330,8 @@ fn relief(w: &World) -> Vec<u8> {
                 let t = s as f64 / steps as f64;
                 let x = p0[0] + (p1[0] - p0[0]) * t;
                 let z = p0[2] + (p1[2] - p0[2]) * t;
-                let c = ((x + w.half) / w.cell).round() as isize;
-                let r = ((z + w.half) / w.cell).round() as isize;
+                let c = ((x + w.half_x) / w.cell).round() as isize;
+                let r = ((z + w.half_z) / w.cell).round() as isize;
                 for dr in -radius..=radius {
                     for dc in -radius..=radius {
                         if dr * dr + dc * dc <= radius * radius {
@@ -359,8 +353,8 @@ fn relief(w: &World) -> Vec<u8> {
             let t = s as f64 / steps as f64;
             let x = p0.0 + (p1.0 - p0.0) * t;
             let z = p0.1 + (p1.1 - p0.1) * t;
-            let c = ((x + w.half) / w.cell).round() as isize;
-            let r = ((z + w.half) / w.cell).round() as isize;
+            let c = ((x + w.half_x) / w.cell).round() as isize;
+            let r = ((z + w.half_z) / w.cell).round() as isize;
             for dr in -1..=1 {
                 for dc in -1..=1 {
                     set_px(c + dc, r + dr, col, 1.0);
@@ -371,8 +365,8 @@ fn relief(w: &World) -> Vec<u8> {
 
     // Draw settlement sites
     for site in &w.sites {
-        let sc = ((site.centre.0 + w.half) / w.cell).round() as isize;
-        let sr = ((site.centre.1 + w.half) / w.cell).round() as isize;
+        let sc = ((site.centre.0 + w.half_x) / w.cell).round() as isize;
+        let sr = ((site.centre.1 + w.half_z) / w.cell).round() as isize;
         let ring_r = (site.radius_m / w.cell).round() as isize;
 
         // Platform footprint ring
@@ -412,13 +406,34 @@ fn relief(w: &World) -> Vec<u8> {
             }
         }
     }
+}
 
+fn relief(w: &World) -> Vec<u8> {
+    let len = w.nx * w.nz;
+    let mut out = Vec::with_capacity(len * 3);
+    let peak = w.recipe.peak_m;
+    for i in 0..len {
+        let s = shade(w, i, 1.5);
+        let h = f64::from(w.height[i]) - w.recipe.sea_level_m;
+        let c = match w.kind[i] {
+            CellKind::Ocean => lerp3([120.0, 170.0, 200.0], [30.0, 60.0, 110.0], -h / 150.0),
+            CellKind::Lake => [70.0, 120.0, 180.0],
+            CellKind::Land => {
+                let base = hypsometric(h, peak);
+                let k = 0.35 + 0.85 * s;
+                [base[0] * k, base[1] * k, base[2] * k]
+            }
+        };
+        push(&mut out, c);
+    }
+    draw_overlay(w, &mut out);
     out
 }
 
 fn water(w: &World) -> Vec<u8> {
-    let mut out = Vec::with_capacity(w.n * w.n * 3);
-    for i in 0..w.n * w.n {
+    let len = w.nx * w.nz;
+    let mut out = Vec::with_capacity(len * 3);
+    for i in 0..len {
         let s = shade(w, i, 1.5);
         let c = match w.kind[i] {
             CellKind::Ocean => [40.0, 80.0, 140.0],
@@ -448,13 +463,16 @@ fn biome_colour(b: Biome) -> [f64; 3] {
         Biome::Wetland => [80.0, 140.0, 120.0],
         Biome::Alpine => [145.0, 135.0, 125.0],
         Biome::Snow => [245.0, 245.0, 250.0],
-        Biome::Volcanic => [70.0, 45.0, 45.0],
+        Biome::Volcanic => [64.0, 48.0, 48.0],
+        Biome::Desert => [228.0, 185.0, 102.0],
+        Biome::Badlands => [156.0, 84.0, 58.0],
     }
 }
 
 fn biomes(w: &World) -> Vec<u8> {
-    let mut out = Vec::with_capacity(w.n * w.n * 3);
-    for i in 0..w.n * w.n {
+    let len = w.nx * w.nz;
+    let mut out = Vec::with_capacity(len * 3);
+    for i in 0..len {
         let b = biome_colour(w.biome[i]);
         let k = if w.kind[i] == CellKind::Land {
             0.55 + 0.6 * shade(w, i, 1.5)
@@ -467,6 +485,36 @@ fn biomes(w: &World) -> Vec<u8> {
         }
         push(&mut out, c);
     }
+    out
+}
+
+/// Combined atlas: shaded biomes, ocean bathymetry, rivers, roads, bridges and settlements.
+fn overview(w: &World) -> Vec<u8> {
+    let len = w.nx * w.nz;
+    let mut out = Vec::with_capacity(len * 3);
+    for i in 0..len {
+        let h = f64::from(w.height[i]) - w.recipe.sea_level_m;
+        let c = match w.kind[i] {
+            CellKind::Ocean => lerp3([95.0, 148.0, 178.0], [24.0, 52.0, 92.0], -h / 160.0),
+            CellKind::Lake => [48.0, 128.0, 198.0],
+            CellKind::Land => {
+                let b = biome_colour(w.biome[i]);
+                let k = 0.42 + 0.78 * shade(w, i, 2.0);
+                let mut c = [b[0] * k, b[1] * k, b[2] * k];
+                if w.lava[i] > 0.5 {
+                    c = lerp3(c, [220.0, 75.0, 28.0], 0.7);
+                }
+                if w.river_width[i] > 0.0 && w.flow_km2[i] > 1.5 {
+                    let t =
+                        (oxel_core::libm::log10(f64::from(w.flow_km2[i])) / 2.2).clamp(0.25, 1.0);
+                    c = lerp3(c, [46.0, 112.0, 196.0], t);
+                }
+                c
+            }
+        };
+        push(&mut out, c);
+    }
+    draw_overlay(w, &mut out);
     out
 }
 
@@ -593,7 +641,7 @@ fn find_switchback(w: &World) -> Option<(f64, f64)> {
 }
 
 fn previews(w: &World, out: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let len = w.n * w.n;
+    let len = w.nx * w.nz;
     let land_river = |i: usize| w.kind[i] == CellKind::Land && w.river_width[i] > 0.0;
     // A mid-size river in a valley, the highest peak, the largest river
     // mouth, and the volcano's summit.

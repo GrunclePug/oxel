@@ -265,12 +265,12 @@ pub(crate) struct WaterPass {
     pub ocean_domain: Option<crate::terrain::OceanDomain>,
 }
 
-fn ocean_texture(device: &wgpu::Device, side: u32) -> wgpu::Texture {
+fn ocean_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("ocean coverage"),
         size: wgpu::Extent3d {
-            width: side,
-            height: side,
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -419,7 +419,7 @@ impl WaterPass {
             NEAR_WATER_FORMAT,
             wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        let empty_ocean = ocean_texture(device, 1).create_view(&Default::default());
+        let empty_ocean = ocean_texture(device, 1, 1).create_view(&Default::default());
         let group = |near| {
             water_group(
                 device,
@@ -463,9 +463,13 @@ impl WaterPass {
         domain: Option<crate::terrain::OceanDomain>,
     ) -> Result<(), crate::RenderError> {
         let view = if let Some(d) = &domain {
-            let valid = d.side > 0
-                && d.side <= gpu.device.limits().max_texture_dimension_2d
-                && d.cells.len() == d.side as usize * d.side as usize
+            let [width, height] = d.size;
+            let limit = gpu.device.limits().max_texture_dimension_2d;
+            let valid = width > 0
+                && height > 0
+                && width <= limit
+                && height <= limit
+                && d.cells.len() == width as usize * height as usize
                 && d.origin.iter().all(|x| x.is_finite())
                 && d.spacing.is_finite()
                 && d.spacing > 0.0
@@ -475,14 +479,14 @@ impl WaterPass {
                     "invalid ocean coverage grid".into(),
                 ));
             }
-            let texture = ocean_texture(&gpu.device, d.side);
+            let texture = ocean_texture(&gpu.device, width, height);
             gpu.queue.write_texture(
                 texture.as_image_copy(),
                 &d.cells,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(d.side),
-                    rows_per_image: Some(d.side),
+                    bytes_per_row: Some(width),
+                    rows_per_image: Some(height),
                 },
                 texture.size(),
             );

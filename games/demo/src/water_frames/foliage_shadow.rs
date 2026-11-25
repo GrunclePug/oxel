@@ -102,7 +102,7 @@ impl TerrainField for Bank {
         Some(OceanDomain {
             origin: [-128.0; 2],
             spacing: 320.0,
-            side: 1,
+            size: [1, 1],
             offset: 0.0,
             cells: vec![0],
         })

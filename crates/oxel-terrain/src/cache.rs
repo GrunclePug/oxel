@@ -51,7 +51,8 @@ fn encode_bridge(out: &mut Vec<u8>, b: &Bridge) {
 
 /// Appends the world's fields (not the header) to `out`.
 pub(crate) fn encode(w: &World, out: &mut Vec<u8>) {
-    out.extend_from_slice(&crate::flow::u(w.n).to_le_bytes());
+    out.extend_from_slice(&crate::flow::u(w.nx).to_le_bytes());
+    out.extend_from_slice(&crate::flow::u(w.nz).to_le_bytes());
     out.extend_from_slice(&crate::flow::u(w.lakes.len()).to_le_bytes());
     for l in &w.lakes {
         out.extend_from_slice(&l.level.to_le_bytes());
@@ -204,7 +205,8 @@ fn kind(b: u8) -> Option<CellKind> {
 fn biome(b: u8) -> Option<Biome> {
     use Biome::*;
     [
-        Ocean, Lake, Beach, Grassland, Steppe, Forest, Wetland, Alpine, Snow, Volcanic,
+        Ocean, Lake, Beach, Grassland, Steppe, Forest, Wetland, Alpine, Snow, Volcanic, Desert,
+        Badlands,
     ]
     .get(usize::from(b))
     .copied()
@@ -249,11 +251,12 @@ fn decode(data: &[u8], r: &Recipe) -> Option<World> {
     if rd.take(8)? != MAGIC || u64::from_le_bytes(rd.take(8)?.try_into().ok()?) != key(r) {
         return None;
     }
-    let n = rd.u32()? as usize;
-    if n != r.cells() {
+    let nx = rd.u32()? as usize;
+    let nz = rd.u32()? as usize;
+    if nx != r.cells_x() || nz != r.cells_z() {
         return None;
     }
-    let len = n * n;
+    let len = nx * nz;
     let lakes = (0..rd.u32()?)
         .map(|_| {
             Some(Lake {
@@ -356,9 +359,11 @@ fn decode(data: &[u8], r: &Recipe) -> Option<World> {
     }
     Some(World {
         recipe: r.clone(),
-        n,
+        nx,
+        nz,
         cell: r.cell_m,
-        half: r.size_m / 2.0,
+        half_x: r.size_x() / 2.0,
+        half_z: r.size_z() / 2.0,
         height,
         kind: kinds,
         lake,

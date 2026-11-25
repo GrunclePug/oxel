@@ -234,9 +234,9 @@ fn through(dc: isize, dr: isize) -> Vec<Through> {
 }
 
 fn offset(g: Grid, i: usize, dc: isize, dr: isize) -> Option<usize> {
-    let r = (i / g.n).checked_add_signed(dr)?;
-    let c = (i % g.n).checked_add_signed(dc)?;
-    (r < g.n && c < g.n).then_some(r * g.n + c)
+    let r = (i / g.nx).checked_add_signed(dr)?;
+    let c = (i % g.nx).checked_add_signed(dc)?;
+    (r < g.nz && c < g.nx).then_some(r * g.nx + c)
 }
 
 impl Routing {
@@ -334,21 +334,22 @@ impl Routing {
 
     /// The passable cell nearest `centre` within `radius`, lowest index first on ties.
     pub(crate) fn anchor(&self, g: Grid, centre: (f64, f64), radius: f64) -> Option<usize> {
-        let col = ((centre.0 + g.half) / g.cell).floor();
-        let row = ((centre.1 + g.half) / g.cell).floor();
+        let col = ((centre.0 + g.half_x) / g.cell).floor();
+        let row = ((centre.1 + g.half_z) / g.cell).floor();
         let reach = (radius / g.cell).ceil().max(1.0);
-        let n = fu(g.n);
+        let nx = fu(g.nx);
+        let nz = fu(g.nz);
         let mut best: Option<(f64, usize)> = None;
         let mut r = (row - reach).max(0.0);
-        while r <= (row + reach).min(n - 1.0) {
+        while r <= (row + reach).min(nz - 1.0) {
             let mut c = (col - reach).max(0.0);
-            while c <= (col + reach).min(n - 1.0) {
+            while c <= (col + reach).min(nx - 1.0) {
                 #[expect(
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss,
-                    reason = "row and column are clamped to 0..n"
+                    reason = "row and column are clamped to 0..nz and 0..nx"
                 )]
-                let i = r as usize * g.n + c as usize;
+                let i = r as usize * g.nx + c as usize;
                 if self.pass[i] {
                     let (x, z) = g.centre(i);
                     let d = libm::hypot(x - centre.0, z - centre.1);
@@ -635,44 +636,66 @@ pub(crate) fn route(w: &World, threads: usize) -> Network {
         return (Vec::new(), Vec::new(), Vec::new());
     }
     let g = Grid {
-        n: w.n,
+        nx: w.nx,
+        nz: w.nz,
         cell: w.cell,
-        half: w.half,
+        half_x: w.half_x,
+        half_z: w.half_z,
     };
     let rt = Routing::new(g, &w.height, &w.kind, &w.river_width, rd, threads);
     let anchors: Vec<Option<usize>> = sites
         .iter()
         .map(|s| rt.anchor(g, s.centre, s.radius_m))
         .collect();
-    // The network spans the component holding the most sites (the first on ties).
     let comp_of = |i: usize| anchors[i].map_or(0, |c| rt.comp[c]);
-    let main = (0..sites.len())
-        .map(comp_of)
-        .filter(|&c| c != 0)
-        .max_by_key(|&c| {
-            (
-                (0..sites.len()).filter(|&i| comp_of(i) == c).count(),
-                Reverse(c),
-            )
-        })
-        .unwrap_or(0);
-    let unreached: Vec<String> = (0..sites.len())
-        .filter(|&i| comp_of(i) != main || main == 0)
-        .map(|i| sites[i].name.clone())
-        .collect();
-
-    // Minimum spanning tree over straight-line distance, then the shortest
-    // remaining pairs as loops.
-    let mut pairs = Vec::new();
-    for i in 0..sites.len() {
-        for j in i + 1..sites.len() {
-            if comp_of(i) == main && comp_of(j) == main && main != 0 {
-                let (x1, z1) = sites[i].centre;
-                let (x2, z2) = sites[j].centre;
-                pairs.push((libm::hypot(x2 - x1, z2 - z1), i, j));
+    let (unreached, mut pairs) = if rd.per_landmass {
+        let unreached: Vec<String> = (0..sites.len())
+            .filter(|&i| comp_of(i) == 0)
+            .map(|i| sites[i].name.clone())
+            .collect();
+        let mut pairs = Vec::new();
+        for i in 0..sites.len() {
+            let ci = comp_of(i);
+            if ci == 0 {
+                continue;
+            }
+            for j in i + 1..sites.len() {
+                if comp_of(j) == ci {
+                    let (x1, z1) = sites[i].centre;
+                    let (x2, z2) = sites[j].centre;
+                    pairs.push((libm::hypot(x2 - x1, z2 - z1), i, j));
+                }
             }
         }
-    }
+        (unreached, pairs)
+    } else {
+        // The network spans the component holding the most sites (the first on ties).
+        let main = (0..sites.len())
+            .map(comp_of)
+            .filter(|&c| c != 0)
+            .max_by_key(|&c| {
+                (
+                    (0..sites.len()).filter(|&i| comp_of(i) == c).count(),
+                    Reverse(c),
+                )
+            })
+            .unwrap_or(0);
+        let unreached: Vec<String> = (0..sites.len())
+            .filter(|&i| comp_of(i) != main || main == 0)
+            .map(|i| sites[i].name.clone())
+            .collect();
+        let mut pairs = Vec::new();
+        for i in 0..sites.len() {
+            for j in i + 1..sites.len() {
+                if comp_of(i) == main && comp_of(j) == main && main != 0 {
+                    let (x1, z1) = sites[i].centre;
+                    let (x2, z2) = sites[j].centre;
+                    pairs.push((libm::hypot(x2 - x1, z2 - z1), i, j));
+                }
+            }
+        }
+        (unreached, pairs)
+    };
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     let mut dsu = Dsu::new(sites.len());
     let mut edges = Vec::new();

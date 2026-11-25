@@ -153,7 +153,10 @@ impl TerrainField for Island {
     }
 
     fn bounds(&self) -> ([f64; 2], [f64; 2]) {
-        ([-self.0.half; 2], [self.0.half; 2])
+        (
+            [-self.0.half_x, -self.0.half_z],
+            [self.0.half_x, self.0.half_z],
+        )
     }
 
     fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
