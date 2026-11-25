@@ -348,9 +348,11 @@ impl Cache {
                     ..visual
                 };
                 incoming.flags.0 |= INCOMING;
+                let directional = p.impostors.iter().any(|m| *m != p.impostors[0]);
                 // The billboard plane follows the selected world angle, never
                 // camera yaw. Rotation in place cannot move a plant's texels.
-                if distance >= 80.0 {
+                // Non-directional 3D meshes (all impostor slots identical) keep their placed yaw.
+                if distance >= 80.0 && directional {
                     let angle = oxel_core::libm::atan2(eye.x - p.pos.x, eye.z - p.pos.z);
                     incoming.rot = DQuat::from_rotation_y(
                         p.yaw
@@ -362,7 +364,7 @@ impl Cache {
                     incoming.flags.0 &= !INCOMING;
                     incoming.fade = incoming.fade.max(far_fade);
                 }
-                if distance >= 80.0 && p.impostors.iter().any(|m| *m != p.impostors[0]) {
+                if distance >= 80.0 && directional {
                     let angle = oxel_core::libm::atan2(eye.x - p.pos.x, eye.z - p.pos.z);
                     let (a, b, weight) = views(angle - p.yaw);
                     for (view, upper) in [(a, false), (b, true)] {
@@ -535,6 +537,60 @@ mod tests {
             let diameter = 0.5 + 1.5 * f64::from(step) / 16.0;
             assert_eq!(shadow_fade(diameter * texel / 2.0, texel), 16 - step);
         }
+    }
+
+    #[test]
+    fn non_directional_impostors_keep_placed_yaw() {
+        struct RockField;
+        impl TerrainField for RockField {
+            fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+                ([-1000.0; 2], [1000.0; 2])
+            }
+            fn sea_level(&self) -> Option<f64> {
+                None
+            }
+            fn ocean_domain(&self) -> Option<crate::terrain::OceanDomain> {
+                None
+            }
+            fn sea_look(&self) -> oxel_core::water::WaterLook {
+                Default::default()
+            }
+            fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+                None
+            }
+            fn sample(&self, _: [f64; 2], _: f64, _: usize) -> crate::TerrainSamples {
+                unreachable!()
+            }
+            fn foliage(&self, cx: i32, cz: i32) -> Vec<Plant> {
+                if (cx, cz) != (0, 0) {
+                    return vec![];
+                }
+                vec![Plant {
+                    key: EntityKey(7),
+                    pos: DVec3::ZERO,
+                    yaw: 1.1,
+                    scale: 1.0,
+                    near: ModelId(0),
+                    mid: ModelId(1),
+                    impostors: [ModelId(2); 8],
+                    range: 300.0,
+                }]
+            }
+        }
+        let field = RockField;
+        let mut cache = Cache::default();
+        let eye = DVec3::new(0.0, 4.0, 210.0);
+        let clip = oxel_core::glam::camera::rh::proj::directx::perspective_infinite_reverse(
+            1.0, 1.0, 0.01,
+        );
+        for &key in cache.wanted(eye, &field, &[]).iter() {
+            cache.insert(key, field.foliage(key.0, key.1), &|_| 0.0);
+        }
+        let mut out = Vec::new();
+        cache.append(eye, clip, false, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].model, ModelId(2));
+        assert_eq!(out[0].rot, DQuat::from_rotation_y(1.1));
     }
 
     #[test]
