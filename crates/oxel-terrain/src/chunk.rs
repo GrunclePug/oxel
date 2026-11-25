@@ -856,6 +856,40 @@ impl World {
             Some(r) => (Some(r.d), r.half, r.flow),
             None => (None, 0.0, DVec2::ZERO),
         };
+        let mut to_land = self.lerp_field(&d.to_land, x, z);
+        if matches!(water, WaterKind::Sea | WaterKind::Lake) && depth <= 4.0 {
+            // Coarse distance-to-land cells can overestimate shore distance by up to a full
+            // grid cell right at the waterline; refine against the actual fine wet/dry contour.
+            let mut dirs = [[0.0_f64; 2]; 5];
+            let mut n_dirs = 0_usize;
+            if slope > 1e-4 {
+                dirs[n_dirs] = [dx / slope, dz / slope];
+                n_dirs += 1;
+            }
+            for dir in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
+                dirs[n_dirs] = dir;
+                n_dirs += 1;
+            }
+            let probes = [0.5_f64, 1.0, 2.0, 4.0, 8.0, 16.0, 28.0, 40.0];
+            for &[ux, uz] in &dirs[..n_dirs] {
+                let mut prev_d = 0.0;
+                let mut prev_h = c.h;
+                for &dist in &probes {
+                    if dist >= to_land {
+                        break;
+                    }
+                    let h = self.height_at(x + ux * dist, z + uz * dist);
+                    if h >= water_level {
+                        let denom = (h - prev_h).max(1e-6);
+                        let t = ((water_level - prev_h) / denom).clamp(0.0, 1.0);
+                        to_land = to_land.min(prev_d + (dist - prev_d) * t);
+                        break;
+                    }
+                    prev_d = dist;
+                    prev_h = h;
+                }
+            }
+        }
         ShoreInfo {
             elevation: c.h,
             normal,
@@ -864,7 +898,7 @@ impl World {
             depth,
             to_ocean: self.lerp_field(&d.to_ocean, x, z),
             to_lake: self.lerp_field(&d.to_lake, x, z),
-            to_land: self.lerp_field(&d.to_land, x, z),
+            to_land,
             river_dist,
             river_half_width,
             river_flow,

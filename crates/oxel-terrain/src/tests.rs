@@ -1527,6 +1527,34 @@ fn rich_surfaces_micro_relief_shore_info_and_streets() {
         footpaths > 0,
         "expected r>=70 m site to emit inter-spoke footpaths"
     );
+    // S6: A coastal site where a footpath arc would hit water must not emit a partial
+    // dangling footpath; every emitted footpath must still anchor at both spokes.
+    let mut coastal_world = rich.clone();
+    coastal_world.sites[0].centre = (-581.0, -1477.0);
+    coastal_world.sites[0].radius_m = 75.0;
+    let coastal_streets = crate::road::settlement_streets(&coastal_world, &base.roads);
+    let coastal_spokes: Vec<[f64; 3]> = coastal_streets
+        .iter()
+        .filter(|r| r.kind == crate::RoadKind::Main && (r.width_m - 3.6).abs() < 0.05)
+        .flat_map(|r| r.points.iter().copied())
+        .collect();
+    for path in coastal_streets
+        .iter()
+        .filter(|r| r.kind == crate::RoadKind::Path && (r.width_m - 2.3).abs() < 0.05)
+    {
+        for end in [path.points.first().unwrap(), path.points.last().unwrap()] {
+            let best = coastal_spokes
+                .iter()
+                .map(|m| oxel_core::libm::hypot(m[0] - end[0], m[2] - end[2]))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                best < 1e-6,
+                "coastal footpath endpoint ({:.3}, {:.3}) missed spoke centreline by {best:.4} m",
+                end[0],
+                end[2]
+            );
+        }
+    }
     // Seabed ripples fade smoothly across base == sea - 0.8 (no step jump).
     let sea = rich.recipe.sea_level_m;
     let mut crossed = false;

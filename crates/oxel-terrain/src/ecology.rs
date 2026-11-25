@@ -667,6 +667,38 @@ mod tests {
             offshore.len()
         );
 
+        // S3 wet-side precision: even on small.ron's 64 m coarse grid, a shallow sea sample
+        // right next to the wet/dry transition must report sub-5 m shore distance (not ~64 m).
+        let sea = w.recipe.sea_level_m;
+        let mut checked_littoral = false;
+        'scan: for iz in -30..30 {
+            let z = f64::from(iz) * 40.0;
+            let mut prev_dry = false;
+            for ix in -1600..1600 {
+                let x = f64::from(ix);
+                let h = w.height_at(x, z);
+                let is_dry = h >= sea;
+                if prev_dry && !is_dry {
+                    let info = w.shore_info(x, z);
+                    if info.water == WaterKind::Sea && info.depth > 0.0 && info.depth < 1.5 {
+                        assert!(
+                            info.nearest_shore_m() < 5.0,
+                            "littoral sea sample ({x}, {z}) depth {:.2} m reported stale coarse shore_dist {:.2} m",
+                            info.depth,
+                            info.nearest_shore_m()
+                        );
+                        checked_littoral = true;
+                        break 'scan;
+                    }
+                }
+                prev_dry = is_dry;
+            }
+        }
+        assert!(
+            checked_littoral,
+            "expected shallow sea sample adjacent to dry ground in small.ron"
+        );
+
         // S7: cell_m: 0.5 is honored (not silently clamped to 1.0), and unsupported values fail parse.
         assert!(
             EcologyConfig::parse(

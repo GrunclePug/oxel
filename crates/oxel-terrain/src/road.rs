@@ -1133,6 +1133,7 @@ pub(crate) fn settlement_streets(w: &World, main_roads: &[Road]) -> Vec<Road> {
                 }
                 let mid_r = 0.5 * (r0 + r1);
                 let mut pts = Vec::new();
+                let mut complete = true;
                 let steps = ((mid_r * da) / 2.5).ceil().max(4.0) as usize;
                 for k in 0..=steps {
                     let pt = if k == 0 {
@@ -1146,11 +1147,12 @@ pub(crate) fn settlement_streets(w: &World, main_roads: &[Road]) -> Vec<Road> {
                         make_pt(cx + r * libm::cos(a), cz + r * libm::sin(a))
                     };
                     if !dry(pt[0], pt[2]) {
+                        complete = false;
                         break;
                     }
                     pts.push(pt);
                 }
-                if pts.len() >= 4 {
+                if complete && pts.len() >= 4 {
                     out.push(Road {
                         kind: RoadKind::Path,
                         width_m: 2.3,
