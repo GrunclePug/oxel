@@ -220,7 +220,8 @@ impl Gpu {
                     reason,
                 });
             }
-            required_features |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+            required_features |= wgpu::Features::EXPERIMENTAL_RAY_QUERY
+                | (adapter.features() & wgpu::Features::DEPTH32FLOAT_STENCIL8);
             required_limits = required_limits.using_acceleration_structure_values(limits);
             experimental_features = oxel_experimental::ray_query_opt_in();
         }

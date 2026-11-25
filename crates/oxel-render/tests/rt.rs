@@ -1,12 +1,28 @@
-//! The ray-traced tier (docs/raytracing.md): the traced sun term shadows
-//! where the geometry says, on lavapipe, and the raster tier is untouched.
+//! The ray-traced tier (docs/raytracing.md, step 2): traced sun and moon
+//! shadows from models, terrain hills, posed skinned bodies (with cutout parts
+//! left out), and foliage proxies; far casters beyond the cutoff plane; cap
+//! easing and cascade fallback; low-sun and concave-corner self-intersection
+//! freedom; same-driver repeatability; and the raster tier left untouched.
 
-use oxel_asset::{AssetSet, MeshData, ModelId};
+use std::path::Path;
+use std::sync::Arc;
+
+use oxel_asset::mesh::{FLAG_PBR, Surface};
+use oxel_asset::{
+    AnimId, AssetSet, BodyId, MATERIAL_DENSITY, MaterialData, MaterialId, MaterialMaps, MeshData,
+    ModelId,
+};
 use oxel_core::glam::{DQuat, DVec3};
 use oxel_core::snapshot::Sky;
-use oxel_core::{CameraState, EntityKey, Environment, Instance, InstanceFlags, Snapshot, libm};
-
-use oxel_render::{AdapterChoice, Gpu, Image, RenderConfig, Renderer, Tier};
+use oxel_core::{
+    AnimState, CameraState, Clip, EntityKey, Environment, Instance, InstanceFlags, Skinned,
+    Snapshot, Tick, libm,
+};
+use oxel_render::foliage::Plant;
+use oxel_render::{
+    AdapterChoice, Gpu, Image, RenderConfig, RenderError, Renderer, RtCaps, TERRAIN_MATERIALS,
+    Terrain, TerrainField, TerrainSamples, Tier, Tolerance, check_golden,
+};
 
 fn place(key: u64, model: u32, pos: DVec3) -> Instance {
     Instance {
@@ -25,6 +41,53 @@ fn brightness(p: [u8; 4]) -> u32 {
     u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])
 }
 
+fn sun_sky(elevation_deg: f64) -> (DVec3, Sky) {
+    let e = elevation_deg.to_radians();
+    let sun = DVec3::new(-libm::cos(e), libm::sin(e), 0.0);
+    let sky = Sky {
+        hour: 15.0,
+        sun,
+        moon: -sun,
+        pole: DVec3::new(0.0, 0.7, -0.7).normalize(),
+        illuminance: 8.0,
+        haze: 1.0,
+        daylight: 1.0,
+    };
+    (sun, sky)
+}
+
+fn look_at(eye: DVec3, at: DVec3) -> CameraState {
+    let f = (at - eye).normalize();
+    CameraState {
+        pos: eye,
+        yaw: libm::atan2(-f.x, -f.z),
+        pitch: libm::asin(f.y),
+        ..Default::default()
+    }
+}
+
+fn terrain_assets(extra_meshes: Vec<MeshData>) -> (AssetSet, [MaterialId; TERRAIN_MATERIALS]) {
+    let mut set = AssetSet::from_meshes(extra_meshes, Vec::new());
+    for i in 0..TERRAIN_MATERIALS {
+        set.maps.push(MaterialMaps::filled(
+            &format!("rt_mat_{i}"),
+            [170, 175, 165],
+            200,
+            0,
+        ));
+        set.materials.push(MaterialData {
+            surface: Surface {
+                flags: FLAG_PBR,
+                layer: i as u32,
+                ..Surface::textured(i as u32, MATERIAL_DENSITY)
+            },
+            color: [0.6, 0.6, 0.6],
+        });
+    }
+    let ids = std::array::from_fn(|i| MaterialId(i as u32));
+    (set, ids)
+}
+
 /// A 4 m column on open ground under a sun 35 degrees up in the west,
 /// rendered in `tier`: the image and where its shadow's points fall.
 fn column(tier: Tier) -> (Image, Vec<u32>, Vec<u32>) {
@@ -36,29 +99,13 @@ fn column(tier: Tier) -> (Image, Vec<u32>, Vec<u32>) {
         ],
         Vec::new(),
     );
-    let e = 35f64.to_radians();
-    let sun = DVec3::new(-libm::cos(e), libm::sin(e), 0.0);
-    let sky = Sky {
-        hour: 15.0,
-        sun,
-        moon: -sun,
-        pole: DVec3::new(0.0, 0.7, -0.7).normalize(),
-        illuminance: 8.0,
-        haze: 1.0,
-        daylight: 1.0,
-    };
+    let (sun, sky) = sun_sky(35.0);
     let top = DVec3::new(0.0, 4.0, 0.0);
     let tip = top - sun * (top.y / sun.y);
     let eye = DVec3::new(tip.x * 0.5, 7.0, 9.0);
     let at = DVec3::new(tip.x * 0.5, 0.0, 0.0);
-    let f = (at - eye).normalize();
     let snapshot = Snapshot {
-        camera: CameraState {
-            pos: eye,
-            yaw: libm::atan2(-f.x, -f.z),
-            pitch: libm::asin(f.y),
-            ..Default::default()
-        },
+        camera: look_at(eye, at),
         instances: vec![
             place(1, 0, DVec3::new(0.0, -0.1, 0.0)),
             place(2, 1, DVec3::new(0.0, 2.0, 0.0)),
@@ -112,7 +159,6 @@ fn the_traced_sun_shadows_where_the_geometry_says() {
             "traced shadow {s} against the darkest lit point {darkest_lit}"
         );
     }
-    // Away from shadow edges the tiers match: count pixels that differ a lot.
     let differ = raster
         .rgba
         .chunks(4)
@@ -122,4 +168,823 @@ fn the_traced_sun_shadows_where_the_geometry_says() {
     let total = raster.rgba.len() / 4;
     println!("{differ} of {total} pixels differ by more than 24");
     assert!(differ * 20 < total, "{differ} of {total} pixels differ");
+}
+
+/// Asking for `Tier::Rt` in `RenderConfig` on a `Tier::Raster` device fails loudly.
+#[test]
+fn rt_config_rejected_on_raster_device() {
+    let gpu = Gpu::new(&AdapterChoice::Software).unwrap_or_else(|e| panic!("{e}"));
+    let assets = AssetSet::from_meshes(
+        vec![MeshData::cuboid([1.0, 1.0, 1.0], [0.5, 0.5, 0.5])],
+        Vec::new(),
+    );
+    let config = RenderConfig {
+        tier: Some(Tier::Rt),
+        ..Default::default()
+    };
+    let err = match Renderer::new(&gpu, config, &assets) {
+        Err(e) => e,
+        Ok(_) => panic!("Rt config on Raster device must fail"),
+    };
+    assert!(
+        matches!(err, RenderError::RtUnavailable { .. }),
+        "expected RtUnavailable, got {err:?}"
+    );
+}
+
+/// A steep 12 m ridge in the west (`-X`) overlooking a flat valley at `y = 0`,
+/// with an optional tree proxy planted on the flat ground.
+struct RidgeField {
+    ridge: bool,
+    plant: Option<Plant>,
+}
+
+impl RidgeField {
+    fn height(&self, x: f64) -> f64 {
+        if !self.ridge || x >= -6.0 {
+            return 0.0;
+        }
+        // Smooth ridge cresting at x = -14 (height 12 m), back down past x = -22.
+        let t = ((x + 14.0) / 8.0).abs();
+        if t >= 1.0 {
+            0.0
+        } else {
+            let s = 1.0 - t * t * (3.0 - 2.0 * t);
+            12.0 * s
+        }
+    }
+}
+
+impl TerrainField for RidgeField {
+    fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+        ([-256.0, -256.0], [256.0, 256.0])
+    }
+    fn sea_level(&self) -> Option<f64> {
+        None
+    }
+    fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+        None
+    }
+    fn sea_look(&self) -> oxel_core::water::WaterLook {
+        Default::default()
+    }
+    fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+        None
+    }
+    fn sample(&self, origin: [f64; 2], spacing: f64, side: usize) -> TerrainSamples {
+        let n = side * side;
+        let mut heights = Vec::with_capacity(n);
+        let mut normals = Vec::with_capacity(n);
+        let mut weights = Vec::with_capacity(n);
+        let mut water = Vec::with_capacity(n);
+        for _j in 0..side {
+            for i in 0..side {
+                let x = origin[0] + i as f64 * spacing;
+                let h = self.height(x);
+                let dh = (self.height(x + 0.5) - self.height(x - 0.5)) / 1.0;
+                let norm = DVec3::new(-dh, 1.0, 0.0).normalize().as_vec3().to_array();
+                heights.push(h as f32);
+                normals.push(norm);
+                let mut w = [0u8; TERRAIN_MATERIALS];
+                w[0] = 255;
+                weights.push(w);
+                water.push(f32::NAN);
+            }
+        }
+        let _ = origin[1];
+        TerrainSamples {
+            side,
+            heights,
+            normals,
+            weights,
+            water,
+        }
+    }
+    fn foliage(&self, cx: i32, cz: i32) -> Vec<Plant> {
+        if let Some(p) = &self.plant
+            && cx == (p.pos.x / 64.0).floor() as i32
+            && cz == (p.pos.z / 64.0).floor() as i32
+        {
+            return vec![p.clone()];
+        }
+        Vec::new()
+    }
+}
+
+/// Hills and slopes cast traced shadows onto the valley floor, even when the
+/// hill stands off camera, and foliage proxies cast traced shadows onto terrain.
+#[test]
+fn terrain_ridge_and_foliage_proxy_cast_traced_shadows() {
+    let gpu = Gpu::new_tier(&AdapterChoice::Software, Tier::Rt).unwrap_or_else(|e| panic!("{e}"));
+    let (sun, sky) = sun_sky(30.0);
+    // 1. Ridge at x = -14, height 12 m -> shadow tip at x = -14 + 12 / tan(30°) ≈ +6.8 m.
+    {
+        let (assets, mats) = terrain_assets(Vec::new());
+        let mut config = RenderConfig::default();
+        config.stabilizer.enabled = false;
+        let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+        renderer
+            .set_terrain(
+                &gpu,
+                Some(Terrain {
+                    field: Arc::new(RidgeField {
+                        ridge: true,
+                        plant: None,
+                    }),
+                    materials: mats,
+                    view_distance: 256.0,
+                }),
+            )
+            .expect("terrain");
+        // Camera looks east (+X), so the western ridge is completely behind the camera!
+        let eye = DVec3::new(-2.0, 6.0, 0.0);
+        let at = DVec3::new(14.0, 0.0, 0.0);
+        let snap = Snapshot {
+            camera: look_at(eye, at),
+            environment: Environment {
+                ambient: [0.0; 3],
+                sky: Some(sky),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let info = renderer.render(&gpu, &snap, &snap, 1.0);
+        let img = renderer.capture_canvas(&gpu).expect("capture");
+        let px = |x: f64| {
+            let c = info
+                .projection
+                .world_to_canvas(DVec3::new(x, 0.0, 0.0))
+                .expect("in front");
+            brightness(img.get(c.x as u32, c.y as u32))
+        };
+        let in_shadow = px(3.0);
+        let in_sun = px(14.0);
+        assert!(
+            in_shadow * 3 < in_sun * 2,
+            "off-camera ridge failed to shadow valley: shadow={in_shadow}, lit={in_sun}"
+        );
+    }
+
+    // 2. Foliage opaque proxy (`plant.mid`: 1 m wide, 5 m tall pillar) at (-2, 0, 0)
+    //    on flat terrain casts its shadow east onto x ≈ +3 m.
+    {
+        let proxy_mesh = MeshData::cuboid([1.2, 5.0, 1.2], [0.2, 0.5, 0.2]);
+        let (assets, mats) = terrain_assets(vec![proxy_mesh]);
+        let mut config = RenderConfig::default();
+        config.stabilizer.enabled = false;
+        let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+        let plant = Plant {
+            key: EntityKey(1 << 63),
+            pos: DVec3::new(-2.0, 2.5, 0.0),
+            yaw: 0.0,
+            scale: 1.0,
+            near: ModelId(0),
+            mid: ModelId(0),
+            impostors: [ModelId(0); 8],
+            range: 200.0,
+        };
+        renderer
+            .set_terrain(
+                &gpu,
+                Some(Terrain {
+                    field: Arc::new(RidgeField {
+                        ridge: false,
+                        plant: Some(plant),
+                    }),
+                    materials: mats,
+                    view_distance: 256.0,
+                }),
+            )
+            .expect("terrain");
+        let tip = -2.0 + 5.0 / (sun.y / -sun.x);
+        let eye = DVec3::new(2.0, 7.0, 10.0);
+        let snap = Snapshot {
+            camera: look_at(eye, DVec3::new(2.0, 0.0, 0.0)),
+            environment: Environment {
+                ambient: [0.0; 3],
+                sky: Some(sky),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let info = renderer.render(&gpu, &snap, &snap, 1.0);
+        let img = renderer.capture_canvas(&gpu).expect("capture");
+        let px = |p: DVec3| {
+            let c = info.projection.world_to_canvas(p).expect("in front");
+            brightness(img.get(c.x as u32, c.y as u32))
+        };
+        let in_shadow = px(DVec3::new(2.0, 0.0, 0.0));
+        let in_sun = px(DVec3::new(tip + 2.0, 0.0, 0.0));
+        let beside = px(DVec3::new(2.0, 0.0, 2.5));
+        assert!(
+            in_shadow * 3 < in_sun.min(beside) * 2,
+            "foliage proxy failed to shadow terrain: shadow={in_shadow}, sun={in_sun}, beside={beside}"
+        );
+    }
+}
+
+/// A skinned body casts traced shadows, rebuilds its BLAS when its pose moves,
+/// and still casts when `SHADOW_ONLY` (first-person player).
+#[test]
+fn skinned_body_casts_traced_shadow_and_updates_on_pose() {
+    const RAISE: &str = r#"Anim(
+        skeleton: "woman",
+        length: 40,
+        looped: false,
+        interp: Linear,
+        tracks: [
+            (bone: "upperarm_l", rot: [(0, (0.0, 0.0, 0.0)), (40, (0.0, 0.0, 130.0))]),
+        ],
+    )"#;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+    let (sources, binaries) = oxel_asset::build::read_body(&root, "woman").expect("woman body");
+    let mut text: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    text.push(("anim/raise.ron", RAISE));
+    let bins: Vec<(&str, &[u8])> = binaries
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let mut assets = AssetSet::build_with(&text, &bins).expect("assets");
+    let floor = MeshData::cuboid([40.0, 0.2, 40.0], [0.65, 0.65, 0.65]);
+    assets.models = AssetSet::from_meshes(vec![floor], Vec::new()).models;
+
+    let gpu = Gpu::new_tier(&AdapterChoice::Software, Tier::Rt).unwrap_or_else(|e| panic!("{e}"));
+    let mut config = RenderConfig::default();
+    config.stabilizer.enabled = false;
+    let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+    let (_sun, sky) = sun_sky(30.0);
+    let make_snap = |tick: u64, shadow_only: bool| Snapshot {
+        tick: Tick(tick),
+        camera: look_at(DVec3::new(1.5, 4.5, 4.5), DVec3::new(1.2, 0.0, 0.0)),
+        instances: vec![
+            place(1, 0, DVec3::new(0.0, -0.1, 0.0)),
+            Instance {
+                key: EntityKey(10),
+                model: ModelId(0),
+                pos: DVec3::ZERO,
+                rot: DQuat::IDENTITY,
+                scale: 1.0,
+                flags: if shadow_only {
+                    InstanceFlags::CASTS_SHADOW | InstanceFlags::SHADOW_ONLY
+                } else {
+                    InstanceFlags::CASTS_SHADOW
+                },
+                fade: 0,
+                skinned: Some(Skinned::new(
+                    BodyId(0),
+                    AnimState::new(Clip::new(AnimId(0), Tick(0))),
+                )),
+            },
+        ],
+        environment: Environment {
+            ambient: [0.0; 3],
+            sky: Some(sky),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    // Frame 0 (arms down)
+    let snap0 = make_snap(0, false);
+    let info0 = renderer.render(&gpu, &snap0, &snap0, 1.0);
+    let img0 = renderer.capture_canvas(&gpu).expect("capture 0");
+    let px = |img: &Image, info: &oxel_render::FrameInfo, p: DVec3| {
+        let c = info.projection.world_to_canvas(p).expect("in front");
+        brightness(img.get(c.x as u32, c.y as u32))
+    };
+    let body_shadow = px(&img0, &info0, DVec3::new(1.5, 0.0, 0.0));
+    let lit = px(&img0, &info0, DVec3::new(1.5, 0.0, 1.8));
+    assert!(
+        body_shadow * 3 < lit * 2,
+        "body failed to cast traced shadow: shadow={body_shadow}, lit={lit}"
+    );
+
+    // Frame 40 (left arm raised) -> shadow pixels on the ground must move.
+    let snap40 = make_snap(40, false);
+    renderer.render(&gpu, &snap40, &snap40, 1.0);
+    let img40 = renderer.capture_canvas(&gpu).expect("capture 40");
+    let changed = img0
+        .rgba
+        .chunks(4)
+        .zip(img40.rgba.chunks(4))
+        .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 20))
+        .count();
+    assert!(
+        changed > 20,
+        "raising her arm should update her posed shadow ({changed} pixels changed)"
+    );
+
+    // First-person SHADOW_ONLY body still casts its shadow onto the ground.
+    let snap_fp = make_snap(0, true);
+    let info_fp = renderer.render(&gpu, &snap_fp, &snap_fp, 1.0);
+    let img_fp = renderer.capture_canvas(&gpu).expect("capture fp");
+    let fp_shadow = px(&img_fp, &info_fp, DVec3::new(1.5, 0.0, 0.0));
+    let fp_lit = px(&img_fp, &info_fp, DVec3::new(1.5, 0.0, 1.8));
+    assert!(
+        fp_shadow * 3 < fp_lit * 2,
+        "SHADOW_ONLY body failed to cast traced shadow: shadow={fp_shadow}, lit={fp_lit}"
+    );
+}
+
+/// Overlapping near (< 120 m) and far (> 120 m) casters across the cutoff plane,
+/// plus a caster straddling the cutoff plane at 120 m (no light leak line).
+#[test]
+fn overlapping_near_and_far_casters_across_cutoff_plane() {
+    let gpu = Gpu::new_tier(&AdapterChoice::Software, Tier::Rt).unwrap_or_else(|e| panic!("{e}"));
+    let assets = AssetSet::from_meshes(
+        vec![
+            // 0: receiver floor
+            MeshData::cuboid([60.0, 0.2, 60.0], [0.65, 0.65, 0.65]),
+            // 1: near blocker (4 m cube)
+            MeshData::cuboid([4.0, 4.0, 4.0], [0.5, 0.5, 0.5]),
+            // 2: far / boundary blocker (10 m cube)
+            MeshData::cuboid([10.0, 10.0, 10.0], [0.5, 0.5, 0.5]),
+        ],
+        Vec::new(),
+    );
+    let (sun, sky) = sun_sky(35.0);
+    let along_sun = |target: DVec3, dist: f64| target + sun * dist;
+    let near_only = DVec3::new(0.0, 0.0, -8.0);
+    let cutoff_pt = DVec3::new(0.0, 0.0, 0.0);
+    let overlap_pt = DVec3::new(0.0, 0.0, 8.0);
+    let far_only = DVec3::new(0.0, 0.0, 16.0);
+    let lit_pt = DVec3::new(0.0, 0.0, -16.0);
+
+    let snap = Snapshot {
+        camera: look_at(DVec3::new(22.0, 16.0, 0.0), DVec3::new(0.0, 0.0, 0.0)),
+        instances: vec![
+            place(1, 0, DVec3::new(0.0, -0.1, 0.0)),
+            // Near caster 15 m up-light from near_only
+            place(2, 1, along_sun(near_only, 15.0)),
+            // Boundary caster right on the 120 m cutoff plane
+            place(3, 2, along_sun(cutoff_pt, 120.0)),
+            // Overlapping pair: near at 15 m AND far at 180 m on overlap_pt
+            place(4, 1, along_sun(overlap_pt, 15.0)),
+            place(5, 2, along_sun(overlap_pt, 180.0)),
+            // Far-only caster at 180 m up-light from far_only
+            place(6, 2, along_sun(far_only, 180.0)),
+        ],
+        environment: Environment {
+            ambient: [0.0; 3],
+            sky: Some(sky),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut config = RenderConfig::default();
+    config.stabilizer.enabled = false;
+    let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+    let info = renderer.render(&gpu, &snap, &snap, 1.0);
+    let img = renderer.capture_canvas(&gpu).expect("capture");
+    let px = |p: DVec3| {
+        let c = info.projection.world_to_canvas(p).expect("in front");
+        brightness(img.get(c.x as u32, c.y as u32))
+    };
+    let lit = px(lit_pt);
+    for (name, pt) in [
+        ("near-only", near_only),
+        ("cutoff-120m", cutoff_pt),
+        ("near+far-overlap", overlap_pt),
+        ("far-only-180m", far_only),
+    ] {
+        let s = px(pt);
+        assert!(
+            s * 3 < lit * 2,
+            "{name} should be shadowed: got {s} vs lit {lit}"
+        );
+    }
+
+    // Partial near blocker (cube edge centered on the sun ray so ~half the
+    // disk rays miss the near caster): adding the far caster at 180 m must
+    // darken the receiver further through `sun_shadow_far`.
+    let partial_near_pos = along_sun(overlap_pt, 15.0) + DVec3::new(0.0, 0.0, 2.0);
+    let snap_partial_near = Snapshot {
+        instances: vec![
+            place(1, 0, DVec3::new(0.0, -0.1, 0.0)),
+            place(4, 1, partial_near_pos),
+        ],
+        ..snap.clone()
+    };
+    let info_pn = renderer.render(&gpu, &snap_partial_near, &snap_partial_near, 1.0);
+    let img_pn = renderer.capture_canvas(&gpu).expect("capture partial near");
+    let px_of = |img: &Image, info: &oxel_render::FrameInfo, p: DVec3| {
+        let c = info.projection.world_to_canvas(p).expect("in front");
+        brightness(img.get(c.x as u32, c.y as u32))
+    };
+    let partial_only = px_of(&img_pn, &info_pn, overlap_pt);
+    let partial_lit = px_of(&img_pn, &info_pn, lit_pt);
+
+    let snap_partial_both = Snapshot {
+        instances: vec![
+            place(1, 0, DVec3::new(0.0, -0.1, 0.0)),
+            place(4, 1, partial_near_pos),
+            place(5, 2, along_sun(overlap_pt, 180.0)),
+        ],
+        ..snap
+    };
+    let info_pb = renderer.render(&gpu, &snap_partial_both, &snap_partial_both, 1.0);
+    let img_pb = renderer.capture_canvas(&gpu).expect("capture partial both");
+    let partial_with_far = px_of(&img_pb, &info_pb, overlap_pt);
+    assert!(
+        partial_only < partial_lit - 20 && partial_with_far + 20 < partial_only,
+        "partial near blocker should leave room for far filter to darken further: \
+         lit={partial_lit}, partial_near={partial_only}, partial_near+far={partial_with_far}"
+    );
+}
+
+/// CPU caps ease the ring down without dropping casters inside it, and a hard
+/// cap exceeded even at 0 m falls back cleanly to full cascades.
+#[test]
+fn caps_ease_ring_and_fall_back_to_cascades() {
+    let gpu = Gpu::new_tier(&AdapterChoice::Software, Tier::Rt).unwrap_or_else(|e| panic!("{e}"));
+    let assets = AssetSet::from_meshes(
+        vec![
+            MeshData::cuboid([80.0, 0.2, 80.0], [0.6, 0.6, 0.6]),
+            MeshData::cuboid([0.6, 4.0, 0.6], [0.6, 0.6, 0.6]),
+        ],
+        Vec::new(),
+    );
+    let (sun, sky) = sun_sky(35.0);
+    let tip = DVec3::new(0.0, 4.0, 0.0) - sun * (4.0 / sun.y);
+    let eye = DVec3::new(tip.x * 0.5, 7.0, 9.0);
+    let make_snap = |tick: u64, extras: usize| {
+        let mut instances = vec![
+            place(1, 0, DVec3::new(0.0, -0.1, 0.0)),
+            place(2, 1, DVec3::new(0.0, 2.0, 0.0)),
+        ];
+        for i in 0..extras {
+            // Place down-light along +X so each enters at a larger ring radius.
+            instances.push(place(
+                10 + i as u64,
+                1,
+                DVec3::new(eye.x + 15.0 + i as f64 * 10.0, 2.0, eye.z),
+            ));
+        }
+        Snapshot {
+            tick: Tick(tick),
+            camera: look_at(eye, DVec3::new(tip.x * 0.5, 0.0, 0.0)),
+            instances,
+            environment: Environment {
+                ambient: [0.0; 3],
+                sky: Some(sky),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    };
+
+    // 1. Soft cap easing: start with 2 instances at full 60 m ring, then add
+    //    distant casters so soft cap (3 of 6) targets a smaller ring and eases.
+    let mut config = RenderConfig::default();
+    config.stabilizer.enabled = false;
+    config.rt_caps = RtCaps {
+        max_instances: 6,
+        soft_percent: 50, // soft cap = 3
+        ..Default::default()
+    };
+    let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+    let s0 = make_snap(0, 0);
+    renderer.render(&gpu, &s0, &s0, 1.0);
+    let st0 = renderer.rt_stats().expect("rt stats");
+    assert!((st0.ring - 60.0).abs() < 1e-3, "initial ring {}", st0.ring);
+
+    // Tick 1: add 3 distant casters -> target_ring drops, ring eases smoothly by ~2 m/tick.
+    let s1 = make_snap(1, 3);
+    renderer.render(&gpu, &s1, &s1, 1.0);
+    let st1 = renderer.rt_stats().expect("rt stats");
+    assert!(st1.target_ring < 60.0, "soft cap should lower target_ring");
+    assert!(
+        st1.ring < st0.ring && st1.ring > st1.target_ring,
+        "ring should ease smoothly: prev={}, now={}, target={}",
+        st0.ring,
+        st1.ring,
+        st1.target_ring
+    );
+    assert!(st1.instances <= 6);
+
+    // Warm vs cold cache independence: re-rendering the same scene keeps the
+    // exact same soft target radius.
+    let s2 = make_snap(2, 3);
+    renderer.render(&gpu, &s2, &s2, 1.0);
+    let st2 = renderer.rt_stats().expect("rt stats");
+    assert_eq!(
+        st2.target_ring, st1.target_ring,
+        "soft target_ring must not depend on warm vs cold cache"
+    );
+
+    // Save/resume idempotence mid-ease (SPEC 8.8): saving at tick 2 and
+    // resuming a fresh renderer reproduces the eased ring and image exactly.
+    let saved = renderer.state();
+    let img_t2 = renderer.capture_canvas(&gpu).expect("capture t2");
+    assert_eq!(saved.rt_ring, Some((st2.ring, 2)));
+    let mut resumed = Renderer::new(&gpu, config, &assets).expect("resumed renderer");
+    resumed.resume(&saved);
+    resumed.render(&gpu, &s2, &s2, 1.0);
+    let st_resumed = resumed.rt_stats().expect("resumed rt stats");
+    let img_resumed = resumed.capture_canvas(&gpu).expect("capture resumed");
+    assert_eq!(
+        st_resumed.ring, st2.ring,
+        "resumed ring must match saved tick"
+    );
+    assert!(
+        img_resumed == img_t2,
+        "resuming mid-ease and redrawing the saved tick must be identical"
+    );
+
+    // 2. Hard cap fallback: cap of 1 instance with 2 casters at r_enter == 0 -> full cascades.
+    let mut fb_snap = make_snap(0, 0);
+    // Second column right beside the eye so both floor and column have r_enter == 0.
+    fb_snap
+        .instances
+        .push(place(3, 1, DVec3::new(eye.x, 2.0, eye.z)));
+    let mut fb_cfg = RenderConfig::default();
+    fb_cfg.stabilizer.enabled = false;
+    fb_cfg.rt_caps = RtCaps {
+        max_instances: 1,
+        ..Default::default()
+    };
+    let mut fb_renderer = Renderer::new(&gpu, fb_cfg, &assets).expect("renderer");
+    let info = fb_renderer.render(&gpu, &fb_snap, &fb_snap, 1.0);
+    let st_fb = fb_renderer.rt_stats().expect("rt stats");
+    assert_eq!(st_fb.ring, 0.0);
+    assert_eq!(st_fb.instances, 0);
+    assert_eq!(st_fb.resident_bytes, 0);
+    assert_eq!(st_fb.build_scratch_bytes, 0);
+    assert_eq!(st_fb.fallbacks, 1);
+    let img = fb_renderer.capture_canvas(&gpu).expect("capture fallback");
+    let px = |p: DVec3| {
+        let c = info.projection.world_to_canvas(p).expect("in front");
+        brightness(img.get(c.x as u32, c.y as u32))
+    };
+    assert!(
+        px(DVec3::new(tip.x * 0.5, 0.0, 0.0)) * 3 < px(DVec3::new(tip.x + 0.5, 0.0, 0.0)) * 2,
+        "cascade fallback must still shadow the column"
+    );
+
+    // 3. Zero-scratch cap fallback: allocates no model BLASes and submits 0 scratch.
+    let mut zero_cfg = RenderConfig::default();
+    zero_cfg.stabilizer.enabled = false;
+    zero_cfg.rt_caps = RtCaps {
+        max_build_scratch_bytes: 0,
+        ..Default::default()
+    };
+    let mut zero_renderer = Renderer::new(&gpu, zero_cfg, &assets).expect("zero scratch renderer");
+    zero_renderer.render(&gpu, &s0, &s0, 1.0);
+    let st_zero = zero_renderer.rt_stats().expect("zero rt stats");
+    assert_eq!(st_zero.ring, 0.0);
+    assert_eq!(st_zero.instances, 0);
+    assert_eq!(st_zero.resident_bytes, 0);
+    assert_eq!(st_zero.build_scratch_bytes, 0);
+    assert_eq!(st_zero.fallbacks, 1);
+}
+
+/// Coplanar opaque models at identical depth: the RT shading pass shades and
+/// traces only once per pixel and keeps the `Greater` prepass winner rather
+/// than letting a later coplanar draw overwrite it.
+#[test]
+fn coplanar_models_keep_prepass_winner() {
+    let gpu = Gpu::new_tier(&AdapterChoice::Software, Tier::Rt).unwrap_or_else(|e| panic!("{e}"));
+    let assets = AssetSet::from_meshes(
+        vec![
+            MeshData::cuboid([4.0, 4.0, 0.2], [0.85, 0.12, 0.12]),
+            MeshData::cuboid([4.0, 4.0, 0.2], [0.12, 0.18, 0.85]),
+        ],
+        Vec::new(),
+    );
+    let (_sun, sky) = sun_sky(45.0);
+    // Camera on the sunlit -X side looking east at the coplanar -X faces.
+    let snap = Snapshot {
+        camera: look_at(DVec3::new(-5.0, 0.0, 0.0), DVec3::ZERO),
+        instances: vec![
+            place(1, 0, DVec3::ZERO), // red first: wins strict `Greater` prepass
+            place(2, 1, DVec3::ZERO), // blue second: exact same depth
+        ],
+        environment: Environment {
+            ambient: [0.0; 3],
+            sky: Some(sky),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut config = RenderConfig::default();
+    config.stabilizer.enabled = false;
+    let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+    let info = renderer.render(&gpu, &snap, &snap, 1.0);
+    let img = renderer.capture_canvas(&gpu).expect("capture");
+    let c = info
+        .projection
+        .world_to_canvas(DVec3::new(-2.0, 0.0, 0.0))
+        .expect("in front");
+    let px = img.get(c.x as u32, c.y as u32);
+    assert!(
+        px[0] > px[2].saturating_add(60),
+        "coplanar second draw overwrote prepass winner: pixel rgba={px:?}"
+    );
+}
+
+/// Low-angle sun (5 deg) and a concave 90-degree corner: sunlit wall and floor
+/// show no self-intersection acne, and the shadow holds tight into the corner.
+#[test]
+fn low_sun_and_concave_corner_no_self_intersection() {
+    let gpu = Gpu::new_tier(&AdapterChoice::Software, Tier::Rt).unwrap_or_else(|e| panic!("{e}"));
+    let assets = AssetSet::from_meshes(
+        vec![
+            MeshData::cuboid([40.0, 0.2, 40.0], [0.65, 0.65, 0.65]),
+            MeshData::cuboid([0.5, 4.0, 10.0], [0.65, 0.65, 0.65]),
+        ],
+        Vec::new(),
+    );
+    // Low sun 5 degrees up in the west (-X): hits the -X face of the wall at x = 2
+    // and shadows the floor behind it (x > 2.25). Camera views both sides cleanly
+    // from south-west and slightly above.
+    let (_sun, sky) = sun_sky(5.0);
+    let snap = Snapshot {
+        camera: look_at(DVec3::new(0.5, 7.0, 12.0), DVec3::new(2.0, 1.0, 0.0)),
+        instances: vec![
+            place(1, 0, DVec3::new(0.0, -0.1, 0.0)),
+            place(2, 1, DVec3::new(2.0, 2.0, 0.0)),
+        ],
+        environment: Environment {
+            ambient: [0.0; 3],
+            sky: Some(sky),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut config = RenderConfig::default();
+    config.stabilizer.enabled = false;
+    let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+    let info = renderer.render(&gpu, &snap, &snap, 1.0);
+    let img = renderer.capture_canvas(&gpu).expect("capture");
+    let px = |p: DVec3| {
+        let c = info.projection.world_to_canvas(p).expect("in front");
+        brightness(img.get(c.x as u32, c.y as u32))
+    };
+    // Sunlit floor in front of the corner and sunlit -X wall face must both be bright.
+    let floor_lit = px(DVec3::new(0.0, 0.0, 0.0));
+    let wall_lit = px(DVec3::new(1.74, 1.5, 0.0));
+    // Floor tucked behind the wall (unobstructed from camera at y=7, z=12) must be shadowed.
+    let floor_shadow = px(DVec3::new(4.5, 0.0, 0.0));
+    // At 5 degrees elevation, sin(5°) ≈ 0.087 so sky ambient dominates the
+    // horizontal floor while the vertical wall receives ~99.6% of direct sun.
+    // The shadowed floor must still be clearly darker than the lit floor, and
+    // the sunlit vertical wall must be brighter than the lit floor (no acne).
+    assert!(
+        floor_shadow + 40 < floor_lit,
+        "low-sun floor shadow failed: shadow={floor_shadow}, lit={floor_lit}"
+    );
+    assert!(
+        wall_lit > floor_lit,
+        "low-sun wall face self-shadowed: wall={wall_lit}, floor_lit={floor_lit}, shadow={floor_shadow}"
+    );
+}
+
+/// Asynchronous terrain streaming handoff (`terrain_sync: Some(false)`):
+/// starts from coarse root patches (immediate fallback in the TLAS) and steps
+/// across frames while background workers stream in finer quadrants/children,
+/// verifying quadrant-mask BLAS transitions, compaction, and unbroken shadows.
+#[test]
+fn terrain_async_streaming_handoff_keeps_shadows() {
+    let gpu = Gpu::new_tier(&AdapterChoice::Software, Tier::Rt).unwrap_or_else(|e| panic!("{e}"));
+    let (assets, mats) = terrain_assets(Vec::new());
+    let (_sun, sky) = sun_sky(30.0);
+    let mut config = RenderConfig::default();
+    config.stabilizer.enabled = false;
+    config.terrain_sync = Some(false);
+    let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+    renderer
+        .set_terrain(
+            &gpu,
+            Some(Terrain {
+                field: Arc::new(RidgeField {
+                    ridge: true,
+                    plant: None,
+                }),
+                materials: mats,
+                view_distance: 256.0,
+            }),
+        )
+        .expect("terrain");
+
+    let snap = Snapshot {
+        camera: look_at(DVec3::new(4.0, 7.0, 14.0), DVec3::new(4.0, 0.0, 0.0)),
+        environment: Environment {
+            ambient: [0.0; 3],
+            sky: Some(sky),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut seen_counts = std::collections::BTreeSet::new();
+    let mut first_shadow_instances = None;
+    let mut max_instances_after_shadow = 0u32;
+    let mut converged_tick = None;
+    for tick in 0..40u64 {
+        let mut s = snap.clone();
+        s.tick = Tick(tick);
+        let info = renderer.render(&gpu, &s, &s, 1.0);
+        let stats = renderer.rt_stats().expect("rt stats");
+        assert!(
+            stats.instances > 0,
+            "tick {tick}: resident terrain fallback must always populate TLAS"
+        );
+        seen_counts.insert(stats.instances);
+        let img = renderer.capture_canvas(&gpu).expect("capture");
+        let px = |p: DVec3| {
+            let c = info.projection.world_to_canvas(p).expect("in front");
+            brightness(img.get(c.x as u32, c.y as u32))
+        };
+        let shadow = px(DVec3::new(-4.0, 0.0, 0.0));
+        let lit = px(DVec3::new(14.0, 0.0, 0.0));
+        if shadow * 3 < lit * 2 {
+            first_shadow_instances.get_or_insert(stats.instances);
+            max_instances_after_shadow = max_instances_after_shadow.max(stats.instances);
+            let start = *converged_tick.get_or_insert(tick);
+            // Keep stepping several frames while finer children continue to
+            // replace parent quadrants, exercising handoff and compaction.
+            if tick >= start + 6 && max_instances_after_shadow > first_shadow_instances.unwrap() {
+                break;
+            }
+        } else if converged_tick.is_some() {
+            panic!(
+                "tick {tick}: ridge shadow dropped out across parent-to-child handoff \
+                 (shadow={shadow}, lit={lit}, instances={})",
+                stats.instances
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        converged_tick.is_some(),
+        "async terrain streaming should refine and cast the ridge shadow (instance counts seen: {seen_counts:?})"
+    );
+    assert!(
+        seen_counts.len() >= 2,
+        "expected TLAS instance count to evolve across streaming handoff (seen: {seen_counts:?})"
+    );
+}
+
+/// Forced-RT reference fixture: same-driver repeatability on lavapipe and a
+/// pinned golden image (`tests/golden/rt-sun.png`).
+#[test]
+fn forced_rt_repeatability_and_golden() {
+    let gpu = Gpu::new_tier(&AdapterChoice::Software, Tier::Rt).unwrap_or_else(|e| panic!("{e}"));
+    let (assets, mats) = terrain_assets(vec![
+        MeshData::cuboid([0.8, 4.0, 0.8], [0.65, 0.60, 0.55]),
+        MeshData::cuboid([1.2, 5.0, 1.2], [0.22, 0.45, 0.20]),
+    ]);
+    let (_sun, sky) = sun_sky(32.0);
+    // Ridge shadow ends near x = 2 m; place the grey column and green foliage
+    // proxy east of it so all three caster shadows read distinctly on lit ground.
+    let snap = Snapshot {
+        camera: look_at(DVec3::new(11.0, 7.0, 14.0), DVec3::new(9.0, 1.0, 0.0)),
+        instances: vec![place(1, 0, DVec3::new(6.0, 2.0, 1.0))],
+        environment: Environment {
+            ambient: [0.0; 3],
+            sky: Some(sky),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let render_once = || {
+        let mut config = RenderConfig::default();
+        config.stabilizer.enabled = false;
+        let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+        let plant = Plant {
+            key: EntityKey(1 << 63),
+            pos: DVec3::new(11.0, 2.5, -3.0),
+            yaw: 0.4,
+            scale: 1.0,
+            near: ModelId(1),
+            mid: ModelId(1),
+            impostors: [ModelId(1); 8],
+            range: 200.0,
+        };
+        renderer
+            .set_terrain(
+                &gpu,
+                Some(Terrain {
+                    field: Arc::new(RidgeField {
+                        ridge: true,
+                        plant: Some(plant),
+                    }),
+                    materials: mats,
+                    view_distance: 256.0,
+                }),
+            )
+            .expect("terrain");
+        renderer.render(&gpu, &snap, &snap, 1.0);
+        renderer.capture_canvas(&gpu).expect("capture")
+    };
+    let a = render_once();
+    let b = render_once();
+    assert!(
+        a == b,
+        "forced-RT renders on lavapipe must repeat byte for byte"
+    );
+    let golden_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/rt-sun.png");
+    check_golden(&golden_path, &a, Tolerance::default()).unwrap_or_else(|e| panic!("{e}"));
 }

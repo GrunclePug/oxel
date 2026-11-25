@@ -33,6 +33,7 @@ pub use renderer::{
     CANVAS_FORMAT, CpuTimes, DisplayConfig, FrameInfo, GpuTimes, HeldPoser, ProfileOmit,
     RenderConfig, Renderer, Shading, held_offsets,
 };
+pub use rt::{RtCaps, RtStats};
 pub use stabilize::{
     Projection, Stabilized, Stabilizer, StabilizerConfig, canvas_size, focal_length,
 };

@@ -55,9 +55,12 @@ pub const RANGE: f64 = 2.5;
 const MORPH_START: f64 = RANGE / 2.0 + 0.71;
 /// Vertices per patch: the grid, then a skirt along each quadrant's edges.
 pub(crate) const PATCH_VERTICES: usize = SIDE * SIDE + 16 * (QUADS / 2 + 1);
+/// Surface grid vertices per patch (without skirts), for ray-traced terrain.
+pub(crate) const PATCH_SURFACE_VERTICES: u32 = (SIDE * SIDE) as u32;
 /// Indices per quadrant: its quads, then its skirts wound both ways.
 pub(crate) const QUADRANT_INDICES: u32 = QUADRANT_SURFACE_INDICES + (4 * QUADS / 2 * 12) as u32;
-const QUADRANT_SURFACE_INDICES: u32 = (QUADS / 2 * QUADS / 2 * 6) as u32;
+/// Surface quad indices per quadrant (without skirts).
+pub(crate) const QUADRANT_SURFACE_INDICES: u32 = (QUADS / 2 * QUADS / 2 * 6) as u32;
 /// The instance flag the world pass reads as static (SPEC 7.1: bit 0).
 const FLAG_STATIC: u32 = 1;
 
@@ -691,6 +694,26 @@ pub(crate) fn patch_indices() -> Vec<u32> {
     out
 }
 
+/// The shared surface-only patch index list: four quadrants of
+/// [`QUADRANT_SURFACE_INDICES`] each (quads only, no skirts), for ray-traced
+/// terrain bottom-level acceleration structures.
+pub(crate) fn surface_quad_indices() -> Vec<u32> {
+    let h = QUADS / 2;
+    let idx = |k: usize| u32::try_from(k).expect("a patch's vertices fit in u32");
+    let mut out = Vec::with_capacity(4 * QUADRANT_SURFACE_INDICES as usize);
+    for q in 0..4 {
+        let (i0, j0) = ((q & 1) * h, (q >> 1) * h);
+        for j in j0..j0 + h {
+            for i in i0..i0 + h {
+                let a = j * SIDE + i;
+                let (b, c, d) = (a + 1, a + SIDE + 1, a + SIDE);
+                out.extend([a, c, b, a, d, c].map(idx));
+            }
+        }
+    }
+    out
+}
+
 /// The index ranges drawing the quadrants in `mask`, adjacent ones joined.
 pub(crate) fn quadrant_ranges(mask: u8) -> Vec<std::ops::Range<u32>> {
     let starts: [u32; 5] = std::array::from_fn(|q| q as u32 * QUADRANT_INDICES);
@@ -914,6 +937,8 @@ pub(crate) struct TerrainState {
     in_flight: BTreeSet<NodeKey>,
     foliage_in_flight: BTreeSet<(i32, i32)>,
     sync_mode: bool,
+    /// Whether patch vertex buffers carry `BLAS_INPUT` for the RT tier.
+    rt: bool,
 }
 
 /// One frame's terrain: what the world pass and the cascades draw.
@@ -921,6 +946,8 @@ pub(crate) struct TerrainState {
 pub(crate) struct TerrainFrame {
     /// Drawn nodes and their quadrants, frustum-culled.
     pub view: Vec<(NodeKey, u8)>,
+    /// Drawn nodes and their quadrants before frustum culling, for the RT tier.
+    pub selected_nodes: Vec<(NodeKey, u8)>,
     /// Each cascade's casters, all at the cascade's level.
     pub casts: Vec<Vec<NodeKey>>,
     /// Nodes selected before culling, for the stats.
@@ -1117,6 +1144,7 @@ impl TerrainState {
         terrain: Terrain,
         layers: [f32; TERRAIN_MATERIALS],
         sync_mode: bool,
+        rt: bool,
     ) -> Self {
         let bounds = terrain.field.bounds();
         let roots = roots(bounds);
@@ -1178,6 +1206,7 @@ impl TerrainState {
             in_flight: BTreeSet::new(),
             foliage_in_flight: BTreeSet::new(),
             sync_mode,
+            rt,
         };
         // Roots are always pre-built and pinned so resident ancestors always exist.
         state.sync_keys(device, &roots);
@@ -1195,11 +1224,16 @@ impl TerrainState {
         let half = key.size() / 2.0;
         let mid = 0.5 * (f64::from(mesh.min_h) + f64::from(mesh.max_h));
         let dy = 0.5 * (f64::from(mesh.max_h) - f64::from(mesh.min_h));
+        let traced = if self.rt {
+            wgpu::BufferUsages::BLAS_INPUT
+        } else {
+            wgpu::BufferUsages::empty()
+        };
         let vertices = crate::renderer::buffer_init(
             device,
             "terrain patch",
             bytemuck::cast_slice(&mesh.vertices),
-            wgpu::BufferUsages::VERTEX,
+            wgpu::BufferUsages::VERTEX | traced,
         );
         let shadow_positions = mesh.vertices.iter().map(|v| v.pos).collect();
         let water = (!mesh.water.is_empty()).then(|| {
@@ -1511,10 +1545,12 @@ impl TerrainState {
         self.patches
             .retain(|k, p| k.level == TOP_LEVEL || p.last_used + 3600 >= frame);
 
+        let selected_count = selected.len();
         TerrainFrame {
             view,
+            selected_nodes: selected,
             casts,
-            selected: selected.len(),
+            selected: selected_count,
         }
     }
 
@@ -2328,7 +2364,7 @@ mod tests {
             materials: [MaterialId(0); TERRAIN_MATERIALS],
             view_distance: 3000.0,
         };
-        let state = TerrainState::new(&gpu.device, terrain, [0.0; TERRAIN_MATERIALS], sync);
+        let state = TerrainState::new(&gpu.device, terrain, [0.0; TERRAIN_MATERIALS], sync, false);
         (gpu, state)
     }
 

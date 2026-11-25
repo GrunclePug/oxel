@@ -160,6 +160,12 @@ pub struct RenderConfig {
     /// an offscreen [`Gpu`] (headless runs, tools and tests) and asynchronous
     /// for one opened for a window ([`Gpu::windowed`]).
     pub terrain_sync: Option<bool>,
+    /// Requested lighting tier, or `None` to match the device's [`Gpu::tier`].
+    /// Asking for [`crate::Tier::Rt`] on a [`crate::Tier::Raster`] device is
+    /// rejected by [`Renderer::new`].
+    pub tier: Option<crate::Tier>,
+    /// CPU-enforced caps for the ray-traced tier's caster scene.
+    pub rt_caps: crate::RtCaps,
 }
 
 impl Default for RenderConfig {
@@ -178,6 +184,8 @@ impl Default for RenderConfig {
             water_debug: crate::WaterDebug::Off,
             look: Look::default(),
             terrain_sync: None,
+            tier: None,
+            rt_caps: crate::RtCaps::default(),
         }
     }
 }
@@ -355,6 +363,10 @@ struct Dressing {
     lods: Vec<(f32, Option<GpuMesh>)>,
     slices: Vec<SliceLevel>,
     arms: Option<GpuMesh>,
+    /// Per level in `slices` order: opaque-only index buffer (`BLAS_INPUT`)
+    /// and index count for the RT tier (cutout parts such as hair and lashes
+    /// left out). Empty in the raster tier.
+    rt_solid: Vec<Option<(wgpu::Buffer, u32)>>,
 }
 
 /// A body's [`oxel_asset::body::Wardrobe`] with its vertices packed: each
@@ -368,12 +380,20 @@ struct GpuWardrobe {
 
 impl GpuBody {
     /// How to draw it wearing `garments`: its own outfit for `None`, a set
-    /// equal to it, or a set not built yet (see [`Renderer::dress_bodies`]).
-    fn dressing(&self, garments: Option<oxel_core::Garments>) -> &Dressing {
+    /// equal to it, or a set not built yet (see [`Renderer::dress_bodies`]),
+    /// together with the resolved garment key.
+    fn dressing_with_key(&self, garments: Option<oxel_core::Garments>) -> (u64, &Dressing) {
         match garments {
-            Some(g) if g.0 != self.outfit => self.dressings.get(&g.0).unwrap_or(&self.dress),
-            _ => &self.dress,
+            Some(g) if g.0 != self.outfit => match self.dressings.get(&g.0) {
+                Some(d) => (g.0, d),
+                None => (self.outfit, &self.dress),
+            },
+            _ => (self.outfit, &self.dress),
         }
+    }
+
+    fn dressing(&self, garments: Option<oxel_core::Garments>) -> &Dressing {
+        self.dressing_with_key(garments).1
     }
 }
 
@@ -684,6 +704,18 @@ struct Target {
     view: wgpu::TextureView,
 }
 
+/// Depth prepass and `Equal`-depth shading pipelines for the ray-traced tier
+/// only (docs/raytracing.md, step 2), so every visible pixel is shaded and
+/// traced once while the raster tier stays bit-identical.
+struct RtPipelines {
+    terrain_depth: wgpu::RenderPipeline,
+    world_depth: wgpu::RenderPipeline,
+    skin_depth: wgpu::RenderPipeline,
+    terrain_shade: wgpu::RenderPipeline,
+    world_shade: wgpu::RenderPipeline,
+    skin_shade: wgpu::RenderPipeline,
+}
+
 /// Draws snapshots into an offscreen canvas, and presents it.
 pub struct Renderer {
     config: RenderConfig,
@@ -777,6 +809,11 @@ pub struct Renderer {
     terrain: Option<TerrainState>,
     /// The ray-traced tier's caster scene, on an `Rt` device.
     rt: Option<crate::rt::RtScene>,
+    /// The ray-traced tier's depth-prepass and `Equal`-depth shading pipelines.
+    rt_pipelines: Option<RtPipelines>,
+    /// Whether the canvas depth target carries 8-bit stencil (`Depth32FloatStencil8`)
+    /// so coplanar `Equal`-depth fragments shade and trace at most once.
+    rt_stencil: bool,
     /// Counts `set_terrain` calls; joins the cascade signatures, so a new
     /// field with the same patch keys still redraws them.
     terrain_generation: u64,
@@ -1182,6 +1219,28 @@ impl Renderer {
             CANVAS_FORMAT,
             usage | wgpu::TextureUsages::TEXTURE_BINDING,
         );
+        // The ray-traced tier traces the sun's disk against its caster scene.
+        let tier = match config.tier {
+            Some(crate::Tier::Rt) if gpu.tier != crate::Tier::Rt => {
+                return Err(RenderError::RtUnavailable {
+                    adapter: gpu.describe(),
+                    reason: "device was opened for the raster tier".into(),
+                });
+            }
+            Some(t) => t,
+            None => gpu.tier,
+        };
+        let mut rt =
+            (tier == crate::Tier::Rt).then(|| crate::rt::RtScene::new(gpu, config.rt_caps));
+        let rt_stencil = rt.is_some()
+            && device
+                .features()
+                .contains(wgpu::Features::DEPTH32FLOAT_STENCIL8);
+        let canvas_depth_format = if rt_stencil {
+            wgpu::TextureFormat::Depth32FloatStencil8
+        } else {
+            DEPTH_FORMAT
+        };
         // The composite reads distance and mask too.
         let read = usage | wgpu::TextureUsages::TEXTURE_BINDING;
         let dist = target(device, "canvas distance", canvas, DIST_FORMAT, read);
@@ -1190,7 +1249,7 @@ impl Renderer {
             device,
             "canvas depth",
             canvas,
-            DEPTH_FORMAT,
+            canvas_depth_format,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
         let display = config
@@ -1288,8 +1347,6 @@ impl Renderer {
         ];
         let mut static_entries = world_entries.to_vec();
         static_entries.extend(look_entries);
-        // The ray-traced tier traces the sun's disk against its caster scene.
-        let mut rt = (gpu.tier == crate::Tier::Rt).then(|| crate::rt::RtScene::new(device));
         if rt.is_some() {
             static_entries.push(wgpu::BindGroupLayoutEntry {
                 binding: 13,
@@ -1405,6 +1462,7 @@ impl Renderer {
                 stride: size_of::<GpuVertex>() as u64,
                 attributes: &world_attributes,
             },
+            canvas_depth_format,
         );
         let foliage_depth_pipeline = self::world_pipeline(
             device,
@@ -1415,6 +1473,7 @@ impl Renderer {
                 stride: size_of::<GpuVertex>() as u64,
                 attributes: &world_attributes,
             },
+            canvas_depth_format,
         );
         let foliage_shade_pipeline = self::world_pipeline(
             device,
@@ -1425,12 +1484,17 @@ impl Renderer {
                 stride: size_of::<GpuVertex>() as u64,
                 attributes: &world_attributes,
             },
+            canvas_depth_format,
         );
+        let terrain_wgsl = match rt {
+            Some(_) => crate::rt::terrain_source(include_str!("shaders/terrain.wgsl"))?,
+            None => include_str!("shaders/terrain.wgsl").to_string(),
+        };
         let terrain_source = [
             world_source.as_str(),
             include_str!("shaders/waves.wgsl"),
             include_str!("shaders/water_optics.wgsl"),
-            include_str!("shaders/terrain.wgsl"),
+            terrain_wgsl.as_str(),
         ]
         .concat();
         let terrain_pipeline = self::world_pipeline(
@@ -1442,9 +1506,10 @@ impl Renderer {
                 stride: size_of::<crate::terrain::TerrainVertex>() as u64,
                 attributes: &crate::terrain::TERRAIN_ATTRIBUTES,
             },
+            canvas_depth_format,
         );
         let water = crate::water::WaterPass::new(device, canvas, &world_layout, &terrain_source);
-        let make_water_pipeline = |entry, fragment| {
+        let make_water_pipeline = |entry, fragment, depth_format| {
             water_world_pipeline(
                 device,
                 &world_layout,
@@ -1455,10 +1520,12 @@ impl Renderer {
                     stride: size_of::<crate::terrain::WaterVertex>() as u64,
                     attributes: &crate::terrain::WATER_ATTRIBUTES,
                 },
+                depth_format,
             )
         };
-        let water_pipeline = make_water_pipeline("vs_water", "fs_water");
-        let water_near_pipeline = make_water_pipeline("vs_water_near", "fs_water_near");
+        let water_pipeline = make_water_pipeline("vs_water", "fs_water", canvas_depth_format);
+        let water_near_pipeline =
+            make_water_pipeline("vs_water_near", "fs_water_near", DEPTH_FORMAT);
         let skin_source = [
             world_source.as_str(),
             include_str!("shaders/skin.wgsl"),
@@ -1468,10 +1535,83 @@ impl Renderer {
         let skin_pipeline = self::world_pipeline(
             device,
             &skin_layout,
-            skin_source.into(),
+            skin_source.as_str().into(),
             ("vs_skinned", "fs_main"),
             skin_format,
+            canvas_depth_format,
         );
+        let rt_pipelines = rt.is_some().then(|| {
+            let world_fmt = MeshFormat {
+                stride: size_of::<GpuVertex>() as u64,
+                attributes: &world_attributes,
+            };
+            let terrain_fmt = MeshFormat {
+                stride: size_of::<crate::terrain::TerrainVertex>() as u64,
+                attributes: &crate::terrain::TERRAIN_ATTRIBUTES,
+            };
+            RtPipelines {
+                terrain_depth: rt_depth_pipeline(
+                    device,
+                    &world_layout,
+                    terrain_source.as_str().into(),
+                    "vs_terrain",
+                    None,
+                    terrain_fmt,
+                    wgpu::CompareFunction::GreaterEqual,
+                    canvas_depth_format,
+                    false,
+                ),
+                world_depth: rt_depth_pipeline(
+                    device,
+                    &world_layout,
+                    world_source.as_str().into(),
+                    "vs_main",
+                    Some("fs_rt_depth"),
+                    world_fmt,
+                    wgpu::CompareFunction::Greater,
+                    canvas_depth_format,
+                    rt_stencil,
+                ),
+                skin_depth: rt_depth_pipeline(
+                    device,
+                    &skin_layout,
+                    skin_source.as_str().into(),
+                    "vs_skinned",
+                    Some("fs_rt_depth"),
+                    skin_format,
+                    wgpu::CompareFunction::Greater,
+                    canvas_depth_format,
+                    rt_stencil,
+                ),
+                terrain_shade: rt_shade_pipeline(
+                    device,
+                    &world_layout,
+                    terrain_source.as_str().into(),
+                    ("vs_terrain", "fs_terrain"),
+                    terrain_fmt,
+                    canvas_depth_format,
+                    rt_stencil,
+                ),
+                world_shade: rt_shade_pipeline(
+                    device,
+                    &world_layout,
+                    world_source.as_str().into(),
+                    ("vs_main", "fs_foliage_shade"),
+                    world_fmt,
+                    canvas_depth_format,
+                    rt_stencil,
+                ),
+                skin_shade: rt_shade_pipeline(
+                    device,
+                    &skin_layout,
+                    skin_source.as_str().into(),
+                    ("vs_skinned", "fs_foliage_shade"),
+                    skin_format,
+                    canvas_depth_format,
+                    rt_stencil,
+                ),
+            }
+        });
 
         let present_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("present"),
@@ -1536,16 +1676,10 @@ impl Renderer {
                         .collect()
                 })
                 .collect();
-            rt.add_models(
-                gpu,
-                &levels,
-                &indices,
-                &vertex_buf,
-                &index_buf,
-                size_of::<GpuVertex>() as u64,
-            )?;
+            rt.add_models(&levels, &indices)?;
         }
-        let (skin_vertices, skin_indices, bodies) = pack_bodies(assets)?;
+        let (skin_vertices, skin_indices, bodies) =
+            pack_bodies(assets, rt.is_some().then_some(device))?;
         let skin_vertex_buf = buffer_init(
             device,
             "body vertices",
@@ -1643,6 +1777,8 @@ impl Renderer {
             snapshot_water: None,
             terrain: None,
             rt,
+            rt_pipelines,
+            rt_stencil,
             terrain_generation: 0,
             sun_foliage: std::array::from_fn(|_| SunFoliage::default()),
             material_layers: assets
@@ -1729,6 +1865,7 @@ impl Renderer {
             terrain,
             layers,
             self.config.terrain_sync.unwrap_or(!gpu.windowed),
+            self.rt.is_some(),
         ));
         Ok(())
     }
@@ -1808,6 +1945,7 @@ impl Renderer {
             shadow_slots: self.shadow_slots.to_vec(),
             lods: self.lod_state.iter().map(|(k, l)| (*k, *l)).collect(),
             bands: self.pose_state.iter().map(|(k, p)| (*k, p.band)).collect(),
+            rt_ring: self.rt.as_ref().and_then(crate::rt::RtScene::ring_state),
         }
     }
 
@@ -1827,6 +1965,9 @@ impl Renderer {
         self.lod_state = state.lods.iter().copied().collect();
         self.pose_state.clear();
         self.resumed_bands = state.bands.iter().copied().collect();
+        if let Some(rt) = &mut self.rt {
+            rt.restore_easing(state.rt_ring);
+        }
     }
 
     /// The renderer's settings.
@@ -1837,6 +1978,12 @@ impl Renderer {
     /// The canvas size in pixels.
     pub fn canvas_size(&self) -> (u32, u32) {
         self.canvas
+    }
+
+    /// Telemetry from the ray-traced tier's caster scene, or `None` in the
+    /// raster tier.
+    pub fn rt_stats(&self) -> Option<crate::RtStats> {
+        self.rt.as_ref().map(crate::rt::RtScene::stats)
     }
 
     /// Draws the frame between `prev` and `curr` at `alpha` into the canvas,
@@ -2089,6 +2236,18 @@ impl Renderer {
         self.posed_staging.clear();
         let mut draws = Vec::new();
         let mut skin_draws = Vec::new();
+        let mut rt_models: Vec<crate::rt::ModelCaster> = Vec::new();
+        let mut rt_bodies: Vec<crate::rt::BodyCaster> = Vec::new();
+        let rt_volume = self.rt.as_ref().map(|_| {
+            let to_sun = sky.as_ref().map(|(_, light)| light.key_dir.as_dvec3());
+            crate::rt::CasterVolume::new(
+                eye,
+                to_sun,
+                f64::from(sun_tan),
+                f64::from(crate::rt::REACH),
+                self.terrain.as_ref().map(|t| t.terrain.view_distance),
+            )
+        });
         let mut seen = BTreeMap::new();
         let mut poses = BTreeMap::new();
         let (mut posed, mut reused) = (0u32, 0u32);
@@ -2116,7 +2275,7 @@ impl Renderer {
                     if inst.fade >= 16 {
                         continue;
                     }
-                    let dress = body.dressing(skinned.garments);
+                    let (resolved_garments, dress) = body.dressing_with_key(skinned.garments);
                     let center =
                         inst.pos + inst.rot * (body.center.as_dvec3() * f64::from(inst.scale));
                     let radius = f64::from(body.radius * inst.scale);
@@ -2169,7 +2328,29 @@ impl Renderer {
                             }
                         }
                     }
-                    if mesh.is_none() && lit_by.is_empty() {
+                    let rt_mesh = if let Some(vol) = &rt_volume
+                        && cast_models
+                        && inst.flags.contains(InstanceFlags::CASTS_SHADOW)
+                        // Conservative pre-pose reach so an extended limb or
+                        // garment entering the caster volume is never culled
+                        // before posing.
+                        && vol.r_enter_sphere(center, radius * 2.0 + 0.5).is_some()
+                    {
+                        mesh.or_else(|| {
+                            let size =
+                                2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
+                            let level = select_lod(
+                                &dress.lods,
+                                size as f32,
+                                self.lod_state.get(&inst.key).copied(),
+                            );
+                            let cap = level.min(dress.lods.len().saturating_sub(1));
+                            dress.lods[..=cap].iter().rev().find_map(|l| l.1)
+                        })
+                    } else {
+                        None
+                    };
+                    if mesh.is_none() && lit_by.is_empty() && rt_mesh.is_none() {
                         continue;
                     }
                     // Posed after culling, in a band by distance (SPEC 7.9).
@@ -2261,6 +2442,48 @@ impl Renderer {
                             }
                         };
                         shadow_casts.push((i, shadow_mesh, level.ranges, posed_level.bounds, base));
+                    }
+                    if let Some(rt_mesh) = rt_mesh
+                        && let Some(slice_idx) = dress
+                            .slices
+                            .iter()
+                            .position(|s| s.first_index == rt_mesh.first_index)
+                    {
+                        let level = &dress.slices[slice_idx];
+                        let posed_idx = match entry
+                            .shadow_levels
+                            .iter()
+                            .position(|p| p.first_index == level.first_index)
+                        {
+                            Some(k) => k,
+                            None => {
+                                entry.shadow_levels.push(level.pose(&entry.joints));
+                                entry.shadow_levels.len() - 1
+                            }
+                        };
+                        let mut rt_radius = radius;
+                        for b in &entry.shadow_levels[posed_idx].bounds {
+                            if b.w <= 0.0 {
+                                continue;
+                            }
+                            let at = inst.pos
+                                + inst.rot * (b.truncate().as_dvec3() * f64::from(inst.scale));
+                            let reach = at.distance(center) + f64::from(b.w * inst.scale);
+                            rt_radius = rt_radius.max(reach);
+                        }
+                        rt_bodies.push(crate::rt::BodyCaster {
+                            key: inst.key,
+                            body: skinned.body.0,
+                            garments: resolved_garments,
+                            slice_idx,
+                            first_index: level.first_index,
+                            pose_sig: entry.signature,
+                            pos: inst.pos,
+                            rot: inst.rot,
+                            scale: inst.scale,
+                            center,
+                            radius: rt_radius,
+                        });
                     }
                     let base =
                         u32::try_from(self.joint_staging.len()).expect("joint count fits in u32");
@@ -2399,34 +2622,62 @@ impl Renderer {
                         ));
                     }
                 }
-                if inst.flags.contains(InstanceFlags::SHADOW_ONLY) || inst.fade >= 16 {
-                    continue;
+                let mut drawn_level = None;
+                if !inst.flags.contains(InstanceFlags::SHADOW_ONLY) && inst.fade < 16 {
+                    // Projected diameter of the bounding sphere in canvas pixels (SPEC 7.9).
+                    let size = 2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
+                    if size >= 1.0 {
+                        // f32 is plenty for a pixel size.
+                        let level = instance_lod(
+                            &model.lods,
+                            size as f32,
+                            inst.key,
+                            inst.flags,
+                            &self.lod_state,
+                            &mut seen,
+                        );
+                        drawn_level = Some(level);
+                        if let Some(mesh) = model.lods[level].1 {
+                            let (offset, rot) = relative(inst, eye);
+                            let m = Mat4::from_scale_rotation_translation(
+                                Vec3::splat(inst.scale),
+                                rot,
+                                offset,
+                            );
+                            self.staging.push(GpuInstance {
+                                rel_from_model: m.to_cols_array_2d(),
+                                params,
+                            });
+                            let n = u32::try_from(self.staging.len() - 1)
+                                .expect("instance count fits in u32");
+                            draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
+                        }
+                    }
                 }
-                // Projected diameter of the bounding sphere in canvas pixels (SPEC 7.9).
-                let size = 2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
-                if size < 1.0 {
-                    continue;
+                if self.rt.is_some()
+                    && cast_models
+                    && inst.flags.contains(InstanceFlags::CASTS_SHADOW)
+                    && inst.fade < 16
+                    && inst.flags.0 & crate::foliage::SHADOW == 0
+                {
+                    let level = drawn_level.unwrap_or_else(|| {
+                        let size = 2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
+                        select_lod(
+                            &model.lods,
+                            size as f32,
+                            self.lod_state.get(&inst.key).copied(),
+                        )
+                    });
+                    rt_models.push(crate::rt::ModelCaster {
+                        model: index(inst.model.0),
+                        level,
+                        pos: inst.pos,
+                        rot: inst.rot,
+                        scale: inst.scale,
+                        center,
+                        radius,
+                    });
                 }
-                // f32 is plenty for a pixel size.
-                let level = instance_lod(
-                    &model.lods,
-                    size as f32,
-                    inst.key,
-                    inst.flags,
-                    &self.lod_state,
-                    &mut seen,
-                );
-                let Some(mesh) = model.lods[level].1 else {
-                    continue;
-                };
-                let (offset, rot) = relative(inst, eye);
-                let m = Mat4::from_scale_rotation_translation(Vec3::splat(inst.scale), rot, offset);
-                self.staging.push(GpuInstance {
-                    rel_from_model: m.to_cols_array_2d(),
-                    params,
-                });
-                let n = u32::try_from(self.staging.len() - 1).expect("instance count fits in u32");
-                draws.push((n, mesh.first_index, mesh.index_count, mesh.base_vertex));
             }
             if pass == 0 {
                 resolved = self.place_attached(&frame.attached, &placed, &poses);
@@ -2652,9 +2903,92 @@ impl Renderer {
             t.mark(&mut encoder, 0);
         }
         // The ray-traced tier's casters near the eye, before anything shades.
-        if let Some(rt) = &mut self.rt {
-            rt.prepare(&gpu.queue, frame.camera.pos, frame.instances.iter());
-            rt.build(&mut encoder);
+        if let (Some(rt), Some(volume)) = (&mut self.rt, &rt_volume) {
+            rt.maintain(&gpu.device, &gpu.queue);
+            if cast_foliage && let Some(terrain) = &self.terrain {
+                let a = oxel_core::glam::DVec2::new(eye.x, eye.z);
+                let b = a + volume.sweep_xz;
+                let pad = volume.max_ring + volume.cone_pad + terrain.foliage.margin;
+                let rect = crate::foliage::Columns::cover([a.min(b) - pad, a.max(b) + pad]);
+                for (key, resident) in terrain.foliage.residents(rect) {
+                    if resident.plants.is_empty()
+                        || crate::foliage::column_distance(*key, eye) > resident.max_range
+                    {
+                        continue;
+                    }
+                    for plant in &resident.plants {
+                        if matches!(omit, Some(ProfileOmit::Models(ids)) if ids.contains(&plant.mid))
+                        {
+                            continue;
+                        }
+                        if plant.pos.distance_squared(eye) >= plant.range * plant.range {
+                            continue;
+                        }
+                        let Some(model) = self.models.get(index(plant.mid.0)) else {
+                            continue;
+                        };
+                        let rot = DQuat::from_rotation_y(plant.yaw);
+                        let scale = f64::from(plant.scale);
+                        let center = plant.pos + rot * (model.center.as_dvec3() * scale);
+                        let radius = f64::from(model.radius * plant.scale);
+                        if volume.r_enter_sphere(center, radius).is_none() {
+                            continue;
+                        }
+                        let size = 2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
+                        let level = select_lod(&model.lods, size as f32, None);
+                        rt_models.push(crate::rt::ModelCaster {
+                            model: index(plant.mid.0),
+                            level,
+                            pos: plant.pos,
+                            rot,
+                            scale: plant.scale,
+                            center,
+                            radius,
+                        });
+                    }
+                }
+            }
+            let rt_terrain = match (&self.terrain, &terrain_frame) {
+                (Some(state), Some(tf)) if cast_terrain => Some(crate::rt::RtTerrain {
+                    state,
+                    selected: tf.selected_nodes.as_slice(),
+                    generation: self.terrain_generation,
+                }),
+                _ => None,
+            };
+            let body_mesh =
+                |c: &crate::rt::BodyCaster| -> Option<(&wgpu::Buffer, u32, &[[f32; 3]])> {
+                    let body = self.bodies.get(index(c.body))?;
+                    let dress = if c.garments == body.outfit {
+                        &body.dress
+                    } else {
+                        body.dressings.get(&c.garments)?
+                    };
+                    let (idx_buf, idx_count) = dress.rt_solid.get(c.slice_idx)?.as_ref()?;
+                    let posed = self
+                        .pose_state
+                        .get(&c.key)?
+                        .shadow_levels
+                        .iter()
+                        .find(|p| p.first_index == c.first_index)?;
+                    Some((idx_buf, *idx_count, posed.positions.as_slice()))
+                };
+            rt.prepare_and_build(
+                &gpu.device,
+                &gpu.queue,
+                &mut encoder,
+                frame.whole_tick.0,
+                volume,
+                &rt_models,
+                (
+                    &self.vertex_buf,
+                    &self.index_buf,
+                    size_of::<GpuVertex>() as u64,
+                ),
+                &rt_bodies,
+                &body_mesh,
+                rt_terrain,
+            );
         }
         let shadow_lights: Vec<Option<ShadowLight>> = shadow_lights
             .into_iter()
@@ -2822,6 +3156,216 @@ impl Renderer {
                 attach(&self.look.ambient, wgpu::LoadOp::Load),
                 attach(&self.look.normal, wgpu::LoadOp::Load),
             ];
+            let draw_terrain = |pass: &mut wgpu::RenderPass<'_>,
+                                pipeline: &wgpu::RenderPipeline| {
+                if let (Some(t), Some(tf)) = (&self.terrain, &terrain_frame) {
+                    pass.set_bind_group(0, &self.world_group, &[]);
+                    pass.set_pipeline(pipeline);
+                    pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    for (key, mask) in &tf.view {
+                        if matches!(omit, Some(ProfileOmit::TerrainLevels(lo, hi)) if (lo..=hi).contains(&key.level))
+                        {
+                            continue;
+                        }
+                        let n = terrain_instances[key];
+                        pass.set_vertex_buffer(0, t.patches[key].vertices.slice(..));
+                        for range in crate::terrain::quadrant_ranges(*mask) {
+                            pass.draw_indexed(range, 0, n..n + 1);
+                        }
+                    }
+                }
+            };
+            let draw_world_kind = |pass: &mut wgpu::RenderPass<'_>,
+                                   pipeline: &wgpu::RenderPipeline,
+                                   foliage_filter: Option<bool>| {
+                pass.set_bind_group(0, &self.world_group, &[]);
+                pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+                pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_pipeline(pipeline);
+                for &(n, first, count, base, instances) in &world_draws {
+                    let is_foliage =
+                        self.staging[n as usize].params[0] & crate::foliage::VISUAL != 0;
+                    if foliage_filter.is_none_or(|want| want == is_foliage) {
+                        pass.draw_indexed(first..first + count, base, n..n + instances);
+                    }
+                }
+            };
+            let draw_bodies = |pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline| {
+                if !skin_draws.is_empty() {
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &self.skin_group, &[]);
+                    pass.set_vertex_buffer(0, self.skin_vertex_buf.slice(..));
+                    pass.set_index_buffer(self.skin_index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                    for &(n, first, count, base) in &skin_draws {
+                        pass.draw_indexed(first..first + count, base, n..n + 1);
+                    }
+                }
+            };
+            if let Some(rt_pipes) = &self.rt_pipelines {
+                let stencil_ops = |load| {
+                    self.rt_stencil.then_some(wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    })
+                };
+                let depth_desc = |depth_load, stencil_load| wgpu::RenderPassDescriptor {
+                    label: Some("rt depth prepass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.depth.view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: depth_load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: stencil_ops(stencil_load),
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                };
+                if save_backdrop {
+                    // Underwater / near-water: prepass and shade terrain first so
+                    // `copy_opaque(true)` keeps the full terrain backdrop behind models.
+                    {
+                        let mut pass = encoder.begin_render_pass(&depth_desc(
+                            wgpu::LoadOp::Clear(0.0),
+                            wgpu::LoadOp::Clear(0),
+                        ));
+                        draw_terrain(&mut pass, &rt_pipes.terrain_depth);
+                        if let Some(t) = timer {
+                            t.mark_pass(&mut pass, 1);
+                        }
+                    }
+                    {
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("rt terrain"),
+                            color_attachments: &attachments,
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: &self.depth.view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: stencil_ops(wgpu::LoadOp::Load),
+                                },
+                            ),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        if self.rt_stencil {
+                            pass.set_stencil_reference(0);
+                        }
+                        draw_terrain(&mut pass, &rt_pipes.terrain_shade);
+                        if let Some(t) = timer {
+                            t.mark_pass(&mut pass, 2);
+                        }
+                    }
+                    copy_opaque(encoder, true);
+                    {
+                        // Foreground prepass resets stencil to 0 only where `Greater`
+                        // depth wins, so models coplanar with already-shaded terrain
+                        // keep stencil = 1 and never overwrite terrain.
+                        let mut pass = encoder
+                            .begin_render_pass(&depth_desc(wgpu::LoadOp::Load, wgpu::LoadOp::Load));
+                        if self.rt_stencil {
+                            pass.set_stencil_reference(0);
+                        }
+                        draw_world_kind(&mut pass, &rt_pipes.world_depth, Some(false));
+                        draw_world_kind(&mut pass, &rt_pipes.world_depth, Some(true));
+                        draw_bodies(&mut pass, &rt_pipes.skin_depth);
+                    }
+                    {
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("rt world"),
+                            color_attachments: &loaded_attachments,
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: &self.depth.view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: stencil_ops(wgpu::LoadOp::Load),
+                                },
+                            ),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        if self.rt_stencil {
+                            pass.set_stencil_reference(0);
+                        }
+                        draw_world_kind(&mut pass, &rt_pipes.world_shade, Some(false));
+                        draw_world_kind(&mut pass, &rt_pipes.world_shade, Some(true));
+                        if let Some(t) = timer {
+                            t.mark_pass(&mut pass, 3);
+                        }
+                        draw_bodies(&mut pass, &rt_pipes.skin_shade);
+                        if let Some(t) = timer {
+                            t.mark_pass(&mut pass, 4);
+                        }
+                    }
+                } else {
+                    // Single depth + cutout prepass for all opaque/cutout geometry,
+                    // then `Equal` depth + stencil-0-once + `@early_depth_test(force)`
+                    // shading in the same draw order so every visible pixel is shaded
+                    // and traced at most once and coplanar draws keep the prepass winner.
+                    {
+                        let mut pass = encoder.begin_render_pass(&depth_desc(
+                            wgpu::LoadOp::Clear(0.0),
+                            wgpu::LoadOp::Clear(0),
+                        ));
+                        if self.rt_stencil {
+                            pass.set_stencil_reference(0);
+                        }
+                        draw_terrain(&mut pass, &rt_pipes.terrain_depth);
+                        draw_world_kind(&mut pass, &rt_pipes.world_depth, Some(false));
+                        draw_world_kind(&mut pass, &rt_pipes.world_depth, Some(true));
+                        draw_bodies(&mut pass, &rt_pipes.skin_depth);
+                        if let Some(t) = timer {
+                            t.mark_pass(&mut pass, 1);
+                        }
+                    }
+                    {
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("rt world"),
+                            color_attachments: &attachments,
+                            depth_stencil_attachment: Some(
+                                wgpu::RenderPassDepthStencilAttachment {
+                                    view: &self.depth.view,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: stencil_ops(wgpu::LoadOp::Load),
+                                },
+                            ),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        if self.rt_stencil {
+                            pass.set_stencil_reference(0);
+                        }
+                        draw_terrain(&mut pass, &rt_pipes.terrain_shade);
+                        if let Some(t) = timer {
+                            t.mark_pass(&mut pass, 2);
+                        }
+                        draw_world_kind(&mut pass, &rt_pipes.world_shade, Some(false));
+                        draw_world_kind(&mut pass, &rt_pipes.world_shade, Some(true));
+                        if let Some(t) = timer {
+                            t.mark_pass(&mut pass, 3);
+                        }
+                        draw_bodies(&mut pass, &rt_pipes.skin_shade);
+                        if let Some(t) = timer {
+                            t.mark_pass(&mut pass, 4);
+                        }
+                    }
+                }
+                return;
+            }
             let mut descriptor = wgpu::RenderPassDescriptor {
                 label: Some("world"),
                 color_attachments: &attachments,
@@ -3084,7 +3628,10 @@ impl Renderer {
                         load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     }),
-                    stencil_ops: None,
+                    stencil_ops: self.rt_stencil.then_some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Discard,
+                    }),
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -3125,7 +3672,10 @@ impl Renderer {
                         load: wgpu::LoadOp::Clear(0.0),
                         store: wgpu::StoreOp::Store,
                     }),
-                    stencil_ops: None,
+                    stencil_ops: self.rt_stencil.then_some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
                 }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -3203,6 +3753,9 @@ impl Renderer {
             t.finish(&mut encoder);
         }
         gpu.queue.submit([encoder.finish()]);
+        if let Some(rt) = &mut self.rt {
+            rt.after_submit();
+        }
         let encoded = now();
         self.last = Some(proj);
         let gpu_times = self
@@ -3603,12 +4156,36 @@ impl Renderer {
             let Some(w) = &body.wardrobe else {
                 continue;
             };
-            let levels: Vec<(&oxel_asset::BodyLevel, Vec<[u32; 3]>)> = w
+            let is_cutout = |m: oxel_asset::MaterialId| {
+                self.material_layers
+                    .get(index(m.0))
+                    .is_some_and(|&(_, flags)| flags & oxel_asset::mesh::FLAG_CUTOUT != 0)
+            };
+            let levels: Vec<DressingLevel<'_>> = w
                 .wardrobe
                 .levels
                 .iter()
                 .enumerate()
-                .map(|(k, l)| (l, w.wardrobe.triangles(k, garments.0)))
+                .map(|(k, level)| {
+                    let tags = w.wardrobe.tags.get(k).map_or(&[][..], Vec::as_slice);
+                    let mut triangles = Vec::new();
+                    let mut solid = Vec::new();
+                    for ((&tri, &mat), &tag) in
+                        level.triangles.iter().zip(&level.materials).zip(tags)
+                    {
+                        if tag.kept(garments.0) {
+                            triangles.push(tri);
+                            if !is_cutout(mat) {
+                                solid.push(tri);
+                            }
+                        }
+                    }
+                    DressingLevel {
+                        level,
+                        triangles,
+                        solid,
+                    }
+                })
                 .collect();
             match pack_dressing(
                 &w.lods,
@@ -3616,6 +4193,7 @@ impl Renderer {
                 &w.base_vertex,
                 &w.arm_bones,
                 &mut self.skin_indices,
+                self.rt.is_some().then_some(&gpu.device),
             ) {
                 Ok(d) => {
                     body.dressings.insert(garments.0, d);
@@ -3809,7 +4387,7 @@ impl HeldPoser {
     /// [`RenderError::Format`] if `assets` has no such body or its skeleton
     /// is missing.
     pub fn new(assets: &AssetSet, body: oxel_asset::BodyId) -> Result<Self, RenderError> {
-        let (_, _, bodies) = pack_bodies(assets)?;
+        let (_, _, bodies) = pack_bodies(assets, None)?;
         let found = usize::try_from(body.0)
             .ok()
             .and_then(|i| bodies.into_iter().nth(i))
@@ -4094,8 +4672,17 @@ fn world_pipeline(
     source: std::borrow::Cow<'_, str>,
     (entry, fragment): (&str, &str),
     format: MeshFormat<'_>,
+    depth_format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
-    water_world_pipeline(device, layout, source, (entry, fragment), None, format)
+    water_world_pipeline(
+        device,
+        layout,
+        source,
+        (entry, fragment),
+        None,
+        format,
+        depth_format,
+    )
 }
 
 fn water_world_pipeline(
@@ -4105,6 +4692,7 @@ fn water_world_pipeline(
     (entry, fragment): (&str, &str),
     water_layout: Option<&wgpu::BindGroupLayout>,
     format: MeshFormat<'_>,
+    depth_format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     let source = if device
         .features()
@@ -4176,7 +4764,7 @@ fn water_world_pipeline(
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
+            format: depth_format,
             depth_write_enabled: Some(fragment != "fs_foliage_shade"),
             // Reverse Z: near is 1, infinity is 0.
             depth_compare: Some(match fragment {
@@ -4194,6 +4782,188 @@ fn water_world_pipeline(
             entry_point: Some(fragment),
             compilation_options: Default::default(),
             targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Depth-only prepass pipeline for the ray-traced tier (`targets: &[]`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "depth prepass pipeline mirrors wgpu descriptor parameters directly"
+)]
+fn rt_depth_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    source: std::borrow::Cow<'_, str>,
+    entry: &str,
+    fragment: Option<&str>,
+    format: MeshFormat<'_>,
+    compare: wgpu::CompareFunction,
+    depth_format: wgpu::TextureFormat,
+    reset_stencil_on_pass: bool,
+) -> wgpu::RenderPipeline {
+    let source = if device
+        .features()
+        .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST)
+    {
+        source
+    } else {
+        std::borrow::Cow::Owned(source.replace("@early_depth_test(force)", ""))
+    };
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rt depth"),
+        source: wgpu::ShaderSource::Wgsl(source),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("rt depth"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    let stencil = if reset_stencil_on_pass {
+        let face = wgpu::StencilFaceState {
+            compare: wgpu::CompareFunction::Always,
+            fail_op: wgpu::StencilOperation::Keep,
+            depth_fail_op: wgpu::StencilOperation::Keep,
+            pass_op: wgpu::StencilOperation::Replace,
+        };
+        wgpu::StencilState {
+            front: face,
+            back: face,
+            read_mask: 0xff,
+            write_mask: 0xff,
+        }
+    } else {
+        wgpu::StencilState::default()
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("rt depth"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: format.stride,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: format.attributes,
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth_format,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(compare),
+            stencil,
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: fragment.map(|frag| wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(frag),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// `Equal`-depth, no-depth-write shading pipeline for the ray-traced tier.
+fn rt_shade_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    source: std::borrow::Cow<'_, str>,
+    (entry, fragment): (&str, &str),
+    format: MeshFormat<'_>,
+    depth_format: wgpu::TextureFormat,
+    stencil_once: bool,
+) -> wgpu::RenderPipeline {
+    let source = if device
+        .features()
+        .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST)
+    {
+        source
+    } else {
+        std::borrow::Cow::Owned(source.replace("@early_depth_test(force)", ""))
+    };
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rt shade"),
+        source: wgpu::ShaderSource::Wgsl(source),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("rt shade"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    let target = |format| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    let targets = [
+        target(LIT_FORMAT),
+        target(DIST_FORMAT),
+        target(MASK_FORMAT),
+        target(AMBIENT_FORMAT),
+        target(NORMAL_FORMAT),
+    ];
+    let stencil = if stencil_once {
+        let face = wgpu::StencilFaceState {
+            compare: wgpu::CompareFunction::Equal,
+            fail_op: wgpu::StencilOperation::Keep,
+            depth_fail_op: wgpu::StencilOperation::Keep,
+            pass_op: wgpu::StencilOperation::IncrementClamp,
+        };
+        wgpu::StencilState {
+            front: face,
+            back: face,
+            read_mask: 0xff,
+            write_mask: 0xff,
+        }
+    } else {
+        wgpu::StencilState::default()
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("rt shade"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: format.stride,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: format.attributes,
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: Some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: depth_format,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Equal),
+            stencil,
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(fragment),
+            compilation_options: Default::default(),
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,
@@ -4573,33 +5343,57 @@ fn push_skin_vertices(
 /// with base vertex `bases[k]`, and the triangles drawn), the triangles in
 /// slices of height for the shadow faces, then the full-detail level's arm
 /// triangles; `lods` picks levels by size as the body file says.
+struct DressingLevel<'a> {
+    level: &'a oxel_asset::BodyLevel,
+    triangles: Vec<[u32; 3]>,
+    solid: Vec<[u32; 3]>,
+}
+
 fn pack_dressing(
     lods: &[oxel_asset::BodyLodData],
-    levels: &[(&oxel_asset::BodyLevel, Vec<[u32; 3]>)],
+    levels: &[DressingLevel<'_>],
     bases: &[i32],
     arm_bones: &[bool],
     indices: &mut Vec<u32>,
+    rt_device: Option<&wgpu::Device>,
 ) -> Result<Dressing, RenderError> {
     let too_big = || RenderError::Format("bodies exceed 2^32 indices".into());
     let mut meshes = Vec::new();
     let mut slices = Vec::new();
-    for ((level, triangles), &base_vertex) in levels.iter().zip(bases) {
+    let mut rt_solid = Vec::new();
+    for (entry, &base_vertex) in levels.iter().zip(bases) {
         let first_index = u32::try_from(indices.len()).map_err(|_| too_big())?;
         meshes.push(GpuMesh {
             first_index,
-            index_count: u32::try_from(triangles.len() * 3).map_err(|_| too_big())?,
+            index_count: u32::try_from(entry.triangles.len() * 3).map_err(|_| too_big())?,
             base_vertex,
             parts: [Part::default(); crate::shadow::CASTER_PARTS],
         });
         // In slices of height, so a shadow face draws only the slices it sees.
-        let mut sliced = triangles.clone();
-        slices.push(SliceLevel::cut(level, &mut sliced, first_index));
+        let mut sliced = entry.triangles.clone();
+        slices.push(SliceLevel::cut(entry.level, &mut sliced, first_index));
         indices.extend(sliced.iter().flatten());
+        if let Some(device) = rt_device {
+            let flat: Vec<u32> = entry.solid.iter().flatten().copied().collect();
+            let count = u32::try_from(flat.len()).map_err(|_| too_big())?;
+            let buf = (count > 0).then(|| {
+                (
+                    buffer_init(
+                        device,
+                        "rt body solid indices",
+                        bytemuck::cast_slice(&flat),
+                        wgpu::BufferUsages::INDEX | wgpu::BufferUsages::BLAS_INPUT,
+                    ),
+                    count,
+                )
+            });
+            rt_solid.push(buf);
+        }
     }
     // The arms: an index subset of the full-detail level.
     let arms = match (levels.first(), meshes.first()) {
-        (Some((level, triangles)), Some(full)) => {
-            let arm = oxel_asset::body::arm_subset(level, triangles, arm_bones);
+        (Some(entry), Some(full)) => {
+            let arm = oxel_asset::body::arm_subset(entry.level, &entry.triangles, arm_bones);
             let mesh = GpuMesh {
                 first_index: u32::try_from(indices.len()).map_err(|_| too_big())?,
                 index_count: u32::try_from(arm.len() * 3).map_err(|_| too_big())?,
@@ -4615,6 +5409,7 @@ fn pack_dressing(
         lods: body_lods(lods, &meshes),
         slices,
         arms,
+        rt_solid,
     })
 }
 
@@ -4649,7 +5444,16 @@ fn texel_size(assets: &AssetSet, surface: &oxel_asset::Surface) -> f32 {
 
 /// Flattens every body's levels into one vertex and one index list, and
 /// prepares each body's rig for posing.
-fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
+fn pack_bodies(
+    assets: &AssetSet,
+    rt_device: Option<&wgpu::Device>,
+) -> Result<PackedBodies, RenderError> {
+    let is_cutout = |m: oxel_asset::MaterialId| {
+        assets
+            .materials
+            .get(index(m.0))
+            .is_some_and(|mat| mat.surface.flags & oxel_asset::mesh::FLAG_CUTOUT != 0)
+    };
     let mut vertices = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut out = Vec::new();
@@ -4663,12 +5467,32 @@ fn pack_bodies(assets: &AssetSet) -> Result<PackedBodies, RenderError> {
         for level in &body.levels {
             bases.push(push_skin_vertices(assets, level, &mut vertices)?);
         }
-        let levels: Vec<(&oxel_asset::BodyLevel, Vec<[u32; 3]>)> = body
+        let levels: Vec<DressingLevel<'_>> = body
             .levels
             .iter()
-            .map(|l| (l, l.triangles.clone()))
+            .map(|level| {
+                let solid = level
+                    .triangles
+                    .iter()
+                    .zip(&level.materials)
+                    .filter(|&(_, &mat)| !is_cutout(mat))
+                    .map(|(&tri, _)| tri)
+                    .collect();
+                DressingLevel {
+                    level,
+                    triangles: level.triangles.clone(),
+                    solid,
+                }
+            })
             .collect();
-        let dress = pack_dressing(&body.lods, &levels, &bases, &arm_bones, &mut indices)?;
+        let dress = pack_dressing(
+            &body.lods,
+            &levels,
+            &bases,
+            &arm_bones,
+            &mut indices,
+            rt_device,
+        )?;
         // Every part side by side, for garment sets other than the outfit.
         let wardrobe = if body.garments.is_empty() {
             None
@@ -5748,7 +6572,7 @@ mod tests {
     #[test]
     fn body_lod_selection_at_thresholds() {
         let set = woman_set();
-        let (_, _, bodies) = pack_bodies(&set).expect("packs");
+        let (_, _, bodies) = pack_bodies(&set, None).expect("packs");
         let lods = &bodies[0].dress.lods;
         let thresholds: Vec<f32> = lods.iter().map(|l| l.0).collect();
         assert_eq!(thresholds, [f32::INFINITY, 90.0, 40.0, 1.0]);

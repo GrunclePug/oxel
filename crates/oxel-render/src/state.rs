@@ -38,6 +38,10 @@ pub struct RenderState {
     pub lods: Vec<(EntityKey, usize)>,
     /// Each posed body's animation band.
     pub bands: Vec<(EntityKey, usize)>,
+    /// Active ray-traced ring radius and its tick, for easing across saves
+    /// (`None` in the raster tier).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rt_ring: Option<(f32, u64)>,
 }
 
 /// Just the version, read before the rest.
@@ -90,8 +94,10 @@ mod tests {
             shadow_slots: vec![None, Some(EntityKey(9)), None, Some(EntityKey(3))],
             lods: vec![(EntityKey(1), 2)],
             bands: vec![(EntityKey(4), 1)],
+            rt_ring: None,
         };
         let text = state.to_ron().expect("write");
+        assert!(!text.contains("rt_ring"), "raster saves omit rt_ring");
         let back = RenderState::from_ron(&text)
             .expect("read")
             .expect("this version");
@@ -101,6 +107,17 @@ mod tests {
             back.anchor.map(bits),
             state.anchor.map(bits),
             "bit for bit, signed zero included"
+        );
+        let rt_state = RenderState {
+            rt_ring: Some((42.5, 17)),
+            ..state
+        };
+        let rt_text = rt_state.to_ron().expect("write rt");
+        assert_eq!(
+            RenderState::from_ron(&rt_text)
+                .expect("read rt")
+                .expect("this version"),
+            rt_state
         );
     }
 
