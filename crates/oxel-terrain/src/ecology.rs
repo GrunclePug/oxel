@@ -6,12 +6,11 @@
 //! consistent Poisson-disc minimum spacing.
 
 use oxel_core::glam::{DQuat, DVec3};
-use oxel_core::libm;
 use serde::{Deserialize, Serialize};
 
 use crate::noise::{Noise, hash2, mix, signed_unit};
 use crate::shape::smoothstep;
-use crate::{Biome, CellKind, ShoreInfo, WaterKind, World};
+use crate::{Biome, ShoreInfo, WaterKind, World};
 
 /// Smooth `[lo, hi]` acceptance band with soft transition edge `feather`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -216,13 +215,44 @@ pub struct EcologyConfig {
     pub strata: Vec<Stratum>,
 }
 
+/// Maximum water depth (metres) permitted for [`WaterDomain::Shoreline`] placements.
+const SHORELINE_MAX_DEPTH_M: f64 = 2.5;
+/// Smallest supported lattice spacing in metres (`64.0 / 0.25 = 256` cells per chunk axis).
+const MIN_CELL_M: f64 = 0.25;
+
 impl EcologyConfig {
-    /// Parses an ecology table from RON text.
+    /// Parses and validates an ecology table from RON text.
     ///
     /// # Errors
-    /// Returns a RON parse error if malformed.
-    pub fn parse(text: &str) -> Result<Self, ron::error::SpannedError> {
-        ron::from_str(text)
+    /// Returns an error if the RON is malformed or a stratum specifies an
+    /// unsupported `cell_m` (must divide 64.0 evenly within `[0.25, 64.0]`).
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let cfg: Self = ron::from_str(text).map_err(|e| e.to_string())?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Checks that every stratum's lattice spacing divides the 64 m column cleanly.
+    ///
+    /// # Errors
+    /// Returns a message naming the offending stratum on invalid `cell_m`.
+    pub fn validate(&self) -> Result<(), String> {
+        for s in &self.strata {
+            if !s.cell_m.is_finite() || s.cell_m < MIN_CELL_M || s.cell_m > 64.0 {
+                return Err(format!(
+                    "stratum {:?}: cell_m {} must be in [{MIN_CELL_M}, 64.0]",
+                    s.name, s.cell_m
+                ));
+            }
+            let cells = 64.0 / s.cell_m;
+            if (cells - cells.round()).abs() > 1e-6 {
+                return Err(format!(
+                    "stratum {:?}: cell_m {} does not divide 64.0 evenly",
+                    s.name, s.cell_m
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -377,7 +407,7 @@ fn rule_weight(
 
 /// Evaluates `config` deterministically over half-open 64 m column `(cx, cz)`.
 ///
-/// `region_of(x, z)` supplies an optional region tag (e.g. `"greenvale"`), and
+/// `region_of(x, z)` supplies an optional region tag (e.g. `"coastal"`), and
 /// `excluded(stratum_idx, x, z)` lets the caller mask out town pads, landmarks,
 /// or viewpoints cleanly.
 pub fn scatter_column(
@@ -389,32 +419,8 @@ pub fn scatter_column(
     excluded: impl Fn(usize, f64, f64) -> bool,
 ) -> Vec<EcoPlacement> {
     let mut out = Vec::new();
-    let x0 = f64::from(cx) * 64.0;
-    let z0 = f64::from(cz) * 64.0;
-    let mut has_land = false;
-    let mut has_water = false;
-    for sz in [0.0, 32.0, 64.0] {
-        for sx in [0.0, 32.0, 64.0] {
-            if let Some(i) = world.cell_at(x0 + sx, z0 + sz) {
-                if world.kind[i] == CellKind::Land {
-                    has_land = true;
-                    if world.river_width[i] > 0.0 {
-                        has_water = true;
-                    }
-                } else {
-                    has_water = true;
-                }
-            }
-        }
-    }
-
     for (stratum_idx, stratum) in config.strata.iter().enumerate() {
-        match stratum.domain {
-            WaterDomain::Dry if !has_land => continue,
-            WaterDomain::Submerged | WaterDomain::Surface if !has_water => continue,
-            _ => {}
-        }
-        let cell_m = stratum.cell_m.clamp(1.0, 64.0);
+        let cell_m = stratum.cell_m.clamp(MIN_CELL_M, 64.0);
         let cells = ((64.0 / cell_m).round() as i64).max(1);
         let spacing = 64.0 / cells as f64;
         let name_hash = fnv_str(&stratum.name);
@@ -469,7 +475,7 @@ pub fn scatter_column(
                     }
                     WaterDomain::Shoreline => {
                         let sd = info.nearest_shore_m();
-                        if sd > 38.0 {
+                        if sd > 38.0 || info.depth > SHORELINE_MAX_DEPTH_M {
                             continue;
                         }
                     }
@@ -534,7 +540,6 @@ pub fn scatter_column(
                 } else {
                     DQuat::IDENTITY
                 };
-                let _ = libm::sin(0.0); // keep libm available for deterministic math
                 out.push(EcoPlacement {
                     seed,
                     stratum: stratum_idx,
@@ -554,6 +559,7 @@ pub fn scatter_column(
 mod tests {
     use super::*;
     use crate::Recipe;
+    use oxel_core::libm;
 
     fn sample_world() -> World {
         let recipe = Recipe::parse(include_str!("../recipes/small.ron")).unwrap();
@@ -608,5 +614,85 @@ mod tests {
                 assert!(d >= 6.49, "Poisson spacing violated: {d} m");
             }
         }
+    }
+
+    #[test]
+    fn aquatic_column_shoreline_bounds_and_half_metre_lattice() {
+        let w = sample_world();
+        // S2: column (-7, -26) in small.ron has valid aquatic placements despite coarse corners.
+        let aquatic = EcologyConfig::parse(
+            r#"(
+                strata: [(
+                    name: "kelp",
+                    cell_m: 4.0,
+                    density: 1.0,
+                    domain: Submerged,
+                    rules: [(species: "kelp", weight: 1.0)],
+                )],
+            )"#,
+        )
+        .unwrap();
+        let sub = scatter_column(&w, &aquatic, -7, -26, |_, _| "any", |_, _, _| false);
+        assert!(
+            !sub.is_empty(),
+            "aquatic column (-7, -26) must not be dropped by coarse prefiltering"
+        );
+
+        // S3: deep open ocean emits zero Shoreline placements.
+        let shore_cfg = EcologyConfig::parse(
+            r#"(
+                strata: [(
+                    name: "shore",
+                    cell_m: 4.0,
+                    density: 1.0,
+                    domain: Shoreline,
+                    rules: [(species: "reeds", weight: 1.0)],
+                )],
+            )"#,
+        )
+        .unwrap();
+        let offshore_cx = ((-w.half_x + 64.0) / 64.0).floor() as i32;
+        let offshore_cz = ((-w.half_z + 64.0) / 64.0).floor() as i32;
+        let offshore = scatter_column(
+            &w,
+            &shore_cfg,
+            offshore_cx,
+            offshore_cz,
+            |_, _| "any",
+            |_, _, _| false,
+        );
+        assert!(
+            offshore.is_empty(),
+            "deep offshore ocean must emit zero shoreline placements, got {}",
+            offshore.len()
+        );
+
+        // S7: cell_m: 0.5 is honored (not silently clamped to 1.0), and unsupported values fail parse.
+        assert!(
+            EcologyConfig::parse(
+                r#"(strata: [(name: "bad", cell_m: 3.0, rules: [(species: "a")])])"#
+            )
+            .is_err()
+        );
+        assert!(
+            EcologyConfig::parse(
+                r#"(strata: [(name: "bad", cell_m: 0.0, rules: [(species: "a")])])"#
+            )
+            .is_err()
+        );
+        let one_m = EcologyConfig::parse(
+            r#"(strata: [(name: "fine", cell_m: 1.0, density: 1.0, domain: Dry, rules: [(species: "a")])])"#,
+        )
+        .unwrap();
+        let half_m = EcologyConfig::parse(
+            r#"(strata: [(name: "fine", cell_m: 0.5, density: 1.0, domain: Dry, rules: [(species: "a")])])"#,
+        )
+        .unwrap();
+        let c1 = scatter_column(&w, &one_m, 0, 0, |_, _| "any", |_, _, _| false).len();
+        let c05 = scatter_column(&w, &half_m, 0, 0, |_, _| "any", |_, _, _| false).len();
+        assert!(
+            c05 > c1 * 2,
+            "cell_m: 0.5 must emit ~4x the candidates of 1.0 (got {c05} vs {c1})"
+        );
     }
 }

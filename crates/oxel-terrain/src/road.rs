@@ -1114,12 +1114,16 @@ pub(crate) fn settlement_streets(w: &World, main_roads: &[Road]) -> Vec<Road> {
             }
         }
 
-        // 3. Narrow dirt residential/outskirt footpaths arcing between mid-spokes.
+        // 3. Narrow dirt residential/outskirt footpaths arcing between mid-spokes,
+        // anchored squarely to the sampled spoke centreline endpoints.
         if r_site >= 70.0 && spoke_tips.len() >= 2 {
-            let mid_r = r_site * 0.56;
             for s in 0..spoke_tips.len() {
-                let a0 = spoke_tips[s].0;
-                let a1 = spoke_tips[(s + 1) % spoke_tips.len()].0;
+                let p0 = spoke_tips[s].1;
+                let p1 = spoke_tips[(s + 1) % spoke_tips.len()].1;
+                let r0 = libm::hypot(p0[0] - cx, p0[2] - cz);
+                let r1 = libm::hypot(p1[0] - cx, p1[2] - cz);
+                let a0 = libm::atan2(p0[2] - cz, p0[0] - cx);
+                let a1 = libm::atan2(p1[2] - cz, p1[0] - cx);
                 let mut da = a1 - a0;
                 while da <= 0.0 {
                     da += std::f64::consts::TAU;
@@ -1127,18 +1131,24 @@ pub(crate) fn settlement_streets(w: &World, main_roads: &[Road]) -> Vec<Road> {
                 if da > std::f64::consts::PI * 1.1 {
                     continue;
                 }
+                let mid_r = 0.5 * (r0 + r1);
                 let mut pts = Vec::new();
                 let steps = ((mid_r * da) / 2.5).ceil().max(4.0) as usize;
                 for k in 0..=steps {
-                    let t = (k as f64) / (steps as f64);
-                    let a = a0 + da * t;
-                    let wobble = 2.4 * libm::sin(t * std::f64::consts::PI);
-                    let px = cx + (mid_r + wobble) * libm::cos(a);
-                    let pz = cz + (mid_r + wobble) * libm::sin(a);
-                    if !dry(px, pz) {
+                    let pt = if k == 0 {
+                        p0
+                    } else if k == steps {
+                        p1
+                    } else {
+                        let t = (k as f64) / (steps as f64);
+                        let a = a0 + da * t;
+                        let r = r0 + (r1 - r0) * t + 2.4 * libm::sin(t * std::f64::consts::PI);
+                        make_pt(cx + r * libm::cos(a), cz + r * libm::sin(a))
+                    };
+                    if !dry(pt[0], pt[2]) {
                         break;
                     }
-                    pts.push(make_pt(px, pz));
+                    pts.push(pt);
                 }
                 if pts.len() >= 4 {
                     out.push(Road {

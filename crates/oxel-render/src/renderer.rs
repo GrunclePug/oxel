@@ -892,56 +892,67 @@ fn sun_cascades(sky: Option<Sky>, eye: DVec3, categories: bool) -> Vec<SunCascad
         .collect()
 }
 
-/// Pack each repeated static and foliage mesh into one instanced draw, keeping
-/// non-foliage draws in first-occurrence order (so coplanar surfaces keep
-/// identical tie-breaking) and foliage batches after them sorted front-to-back.
-/// Shadow indices already refer to original records, so multi-instance batches
-/// append contiguous copies without moving them.
+/// Pack adjacent `STATIC` non-foliage draws of the same mesh into instanced
+/// calls without reordering across other draws, and pack foliage draws after
+/// them sorted front-to-back. Dynamic meshes keep their exact individual draws
+/// and order. Shadow indices already refer to original records, so
+/// multi-instance batches append contiguous copies without moving them.
 fn foliage_batches(
     draws: &[(u32, u32, u32, i32)],
     staging: &mut Vec<GpuInstance>,
 ) -> Vec<(u32, u32, u32, i32, u32)> {
     let mut out = Vec::new();
-    let mut static_order: Vec<(u32, u32, i32)> = Vec::new();
-    let mut static_groups: BTreeMap<(u32, u32, i32), Vec<u32>> = BTreeMap::new();
     let mut foliage_groups: BTreeMap<(u32, u32, i32), Vec<u32>> = BTreeMap::new();
-    for &(n, first, count, base) in draws {
-        if staging[n as usize].params[0] & crate::foliage::VISUAL == 0 {
-            let key = (first, count, base);
-            static_groups
-                .entry(key)
-                .or_insert_with(|| {
-                    static_order.push(key);
-                    Vec::new()
-                })
-                .push(n);
+    let mut run_key: Option<(u32, u32, i32)> = None;
+    let mut run_items: Vec<u32> = Vec::new();
+    let flush_run = |run_key: &mut Option<(u32, u32, i32)>,
+                     run_items: &mut Vec<u32>,
+                     staging: &mut Vec<GpuInstance>,
+                     out: &mut Vec<(u32, u32, u32, i32, u32)>| {
+        let Some((first, count, base)) = run_key.take() else {
+            return;
+        };
+        if run_items.len() == 1 {
+            out.push((run_items[0], first, count, base, 1));
         } else {
+            let start = u32::try_from(staging.len()).expect("instance count fits u32");
+            let len = u32::try_from(run_items.len()).expect("instance count fits u32");
+            for &n in run_items.iter() {
+                staging.push(staging[n as usize]);
+            }
+            out.push((start, first, count, base, len));
+        }
+        run_items.clear();
+    };
+    for &(n, first, count, base) in draws {
+        let flags = staging[n as usize].params[0];
+        if flags & crate::foliage::VISUAL != 0 {
             foliage_groups
                 .entry((first, count, base))
                 .or_default()
                 .push(n);
+            continue;
+        }
+        let is_static = flags & InstanceFlags::STATIC.0 != 0;
+        let key = (first, count, base);
+        if is_static {
+            if run_key == Some(key) {
+                run_items.push(n);
+            } else {
+                flush_run(&mut run_key, &mut run_items, staging, &mut out);
+                run_key = Some(key);
+                run_items.push(n);
+            }
+        } else {
+            flush_run(&mut run_key, &mut run_items, staging, &mut out);
+            out.push((n, first, count, base, 1));
         }
     }
+    flush_run(&mut run_key, &mut run_items, staging, &mut out);
     let depth = |staging: &[GpuInstance], n: u32| {
         let p = staging[n as usize].rel_from_model[3];
         p[0] * p[0] + p[1] * p[1] + p[2] * p[2]
     };
-    for key in static_order {
-        let (first, count, base) = key;
-        let group = static_groups
-            .remove(&key)
-            .expect("key came from static_groups");
-        if group.len() == 1 {
-            out.push((group[0], first, count, base, 1));
-            continue;
-        }
-        let start = u32::try_from(staging.len()).expect("instance count fits u32");
-        let len = u32::try_from(group.len()).expect("instance count fits u32");
-        for n in group {
-            staging.push(staging[n as usize]);
-        }
-        out.push((start, first, count, base, len));
-    }
     for ((first, count, base), mut group) in foliage_groups {
         group.sort_by(|a, b| depth(staging, *a).total_cmp(&depth(staging, *b)));
         let start = u32::try_from(staging.len()).expect("instance count fits u32");
@@ -956,8 +967,9 @@ fn foliage_batches(
 
 #[derive(Default)]
 struct SunFoliage {
-    source: Option<(Basis, crate::sun::Cascade, u64, u64)>,
+    source: Option<(Basis, crate::sun::Cascade, u64, u64, u64)>,
     coverage: Option<(crate::foliage::Columns, u64, u64, u64)>,
+    clutter_coverage: Option<(crate::foliage::Columns, u64, u64, u64)>,
     eye: DVec3,
     stable_move: f64,
     batches: BTreeMap<(u32, u32, i32), ProxyBatch>,
@@ -991,9 +1003,9 @@ impl SunFoliage {
         sun: &mut SunCascade,
         (offset, eye): (u32, DVec3),
     ) {
-        let coverage = self.update_source(&terrain.foliage, generation, sun);
-        if let Some(coverage) = coverage {
-            self.rebuild(terrain, models, omit, sun, coverage);
+        let coverage = self.update_source(&terrain.foliage, &terrain.clutter, generation, sun);
+        if let Some((fol_cov, clut_cov)) = coverage {
+            self.rebuild(terrain, models, omit, sun, fol_cov, clut_cov);
         }
         // Fades can change while the cascade is still in its snapped cell.
         // Keep the mesh selection and instance transforms in that case.
@@ -1007,15 +1019,15 @@ impl SunFoliage {
         }));
     }
 
-    fn update_source(
-        &mut self,
+    fn cache_revision(
+        slot: &mut Option<(crate::foliage::Columns, u64, u64, u64)>,
         cache: &crate::foliage::Cache,
         generation: u64,
         sun: &SunCascade,
-    ) -> Option<crate::foliage::Columns> {
+    ) -> (crate::foliage::Columns, u64) {
         let coverage =
             crate::foliage::Columns::cover(sun.cascade.caster_columns(&sun.basis, cache.margin));
-        let revision = match self.coverage {
+        let revision = match *slot {
             Some((rect, seen_generation, seen_revision, revision))
                 if rect == coverage
                     && seen_generation == generation
@@ -1025,11 +1037,24 @@ impl SunFoliage {
             }
             _ => cache.caster_revision(coverage),
         };
-        self.coverage = Some((coverage, generation, cache.revision, revision));
-        let source = (sun.basis, sun.cascade, generation, revision);
+        *slot = Some((coverage, generation, cache.revision, revision));
+        (coverage, revision)
+    }
+
+    fn update_source(
+        &mut self,
+        foliage: &crate::foliage::Cache,
+        clutter: &crate::foliage::Cache,
+        generation: u64,
+        sun: &SunCascade,
+    ) -> Option<(crate::foliage::Columns, crate::foliage::Columns)> {
+        let (fol_cov, fol_rev) = Self::cache_revision(&mut self.coverage, foliage, generation, sun);
+        let (clut_cov, clut_rev) =
+            Self::cache_revision(&mut self.clutter_coverage, clutter, generation, sun);
+        let source = (sun.basis, sun.cascade, generation, fol_rev, clut_rev);
         if self.source != Some(source) {
             self.source = Some(source);
-            Some(coverage)
+            Some((fol_cov, clut_cov))
         } else {
             None
         }
@@ -1041,7 +1066,8 @@ impl SunFoliage {
         models: &[GpuModel],
         omit: Option<ProfileOmit>,
         sun: &SunCascade,
-        coverage: crate::foliage::Columns,
+        fol_cov: crate::foliage::Columns,
+        clut_cov: crate::foliage::Columns,
     ) {
         for batch in self.batches.values_mut() {
             batch.fixed.clear();
@@ -1056,7 +1082,8 @@ impl SunFoliage {
         let eye_pad = 2.0 * cascade.texel;
         let plants = terrain
             .foliage
-            .residents(coverage)
+            .residents(fol_cov)
+            .chain(terrain.clutter.residents(clut_cov))
             .filter(|(key, r)| {
                 !r.plants.is_empty()
                     && crate::foliage::column_distance(**key, cascade.center)
@@ -2060,17 +2087,19 @@ impl Renderer {
             } else {
                 &[][..]
             };
-            t.update_foliage(eye, foliage_volumes, |id| {
+            let model_radius = |id: oxel_asset::ModelId| {
                 self.models
                     .get(index(id.0))
                     .map_or(0.0, |model| model.origin_radius)
-            });
-            t.update_clutter(eye);
+            };
+            t.update_foliage(eye, foliage_volumes, model_radius);
+            t.update_clutter(eye, model_radius);
             let clip = proj.clip_from_relative(NEAR).as_mat4();
             let point_shadows = frame.lights.iter().any(|light| light.shadows);
             t.foliage
                 .append(eye, clip, point_shadows, &mut frame.instances);
-            t.clutter.append(eye, clip, false, &mut frame.instances);
+            t.clutter
+                .append(eye, clip, point_shadows, &mut frame.instances);
         }
 
         if let Some(ProfileOmit::Models(models)) = omit {
@@ -2942,46 +2971,49 @@ impl Renderer {
             if cast_foliage && let Some(terrain) = &self.terrain {
                 let a = oxel_core::glam::DVec2::new(eye.x, eye.z);
                 let b = a + volume.sweep_xz;
-                let pad = volume.max_ring + volume.cone_pad + terrain.foliage.margin;
-                let rect = crate::foliage::Columns::cover([a.min(b) - pad, a.max(b) + pad]);
-                for (key, resident) in terrain.foliage.residents(rect) {
-                    if resident.plants.is_empty()
-                        || crate::foliage::column_distance(*key, eye) > resident.max_range
-                    {
-                        continue;
-                    }
-                    for plant in &resident.plants {
-                        if !plant.casts_shadow {
-                            continue;
-                        }
-                        if matches!(omit, Some(ProfileOmit::Models(ids)) if ids.contains(&plant.mid))
+                for cache in [&terrain.foliage, &terrain.clutter] {
+                    let pad = volume.max_ring + volume.cone_pad + cache.margin;
+                    let rect = crate::foliage::Columns::cover([a.min(b) - pad, a.max(b) + pad]);
+                    for (key, resident) in cache.residents(rect) {
+                        if resident.plants.is_empty()
+                            || crate::foliage::column_distance(*key, eye) > resident.max_range
                         {
                             continue;
                         }
-                        if plant.pos.distance_squared(eye) >= plant.range * plant.range {
-                            continue;
+                        for plant in &resident.plants {
+                            if !plant.casts_shadow {
+                                continue;
+                            }
+                            if matches!(omit, Some(ProfileOmit::Models(ids)) if ids.contains(&plant.mid))
+                            {
+                                continue;
+                            }
+                            if plant.pos.distance_squared(eye) >= plant.range * plant.range {
+                                continue;
+                            }
+                            let Some(model) = self.models.get(index(plant.mid.0)) else {
+                                continue;
+                            };
+                            let rot = plant.placement_rot();
+                            let scale = f64::from(plant.scale);
+                            let center = plant.pos + rot * (model.center.as_dvec3() * scale);
+                            let radius = f64::from(model.radius * plant.scale);
+                            if volume.r_enter_sphere(center, radius).is_none() {
+                                continue;
+                            }
+                            let size =
+                                2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
+                            let level = select_lod(&model.lods, size as f32, None);
+                            rt_models.push(crate::rt::ModelCaster {
+                                model: index(plant.mid.0),
+                                level,
+                                pos: plant.pos,
+                                rot,
+                                scale: plant.scale,
+                                center,
+                                radius,
+                            });
                         }
-                        let Some(model) = self.models.get(index(plant.mid.0)) else {
-                            continue;
-                        };
-                        let rot = plant.placement_rot();
-                        let scale = f64::from(plant.scale);
-                        let center = plant.pos + rot * (model.center.as_dvec3() * scale);
-                        let radius = f64::from(model.radius * plant.scale);
-                        if volume.r_enter_sphere(center, radius).is_none() {
-                            continue;
-                        }
-                        let size = 2.0 * radius * proj.focal / (center - eye).length().max(NEAR);
-                        let level = select_lod(&model.lods, size as f32, None);
-                        rt_models.push(crate::rt::ModelCaster {
-                            model: index(plant.mid.0),
-                            level,
-                            pos: plant.pos,
-                            rot,
-                            scale: plant.scale,
-                            center,
-                            radius,
-                        });
                     }
                 }
             }
@@ -5700,8 +5732,9 @@ mod tests {
         let sun = sun_cascades(Some(sky), eye, false);
         assert_eq!(sun.len(), CASCADES);
         let mut foliage: [SunFoliage; CASCADES] = std::array::from_fn(|_| SunFoliage::default());
+        let empty = crate::foliage::Cache::default();
         for (batch, cascade) in foliage.iter_mut().zip(&sun) {
-            assert!(batch.update_source(&cache, 0, cascade).is_some());
+            assert!(batch.update_source(&cache, &empty, 0, cascade).is_some());
         }
         cache.insert(
             (2, 0),
@@ -5723,7 +5756,7 @@ mod tests {
         let rebuilt: Vec<_> = foliage
             .iter_mut()
             .zip(&sun)
-            .map(|(batch, cascade)| batch.update_source(&cache, 0, cascade).is_some())
+            .map(|(batch, cascade)| batch.update_source(&cache, &empty, 0, cascade).is_some())
             .collect();
         assert_eq!(rebuilt, [false, false, false, true]);
     }
@@ -5955,25 +5988,45 @@ mod tests {
     #[test]
     fn static_world_draws_batch_identical_meshes_into_instanced_calls() {
         use super::*;
-        let mut staging: Vec<_> = (0..4)
-            .map(|i| GpuInstance {
-                rel_from_model: Mat4::from_translation(Vec3::new((4 - i) as f32, 0.0, 0.0))
-                    .to_cols_array_2d(),
-                params: [InstanceFlags::STATIC.0, 0, 0, 0],
-            })
-            .collect();
+        let make = |x: f32, flags: u32| GpuInstance {
+            rel_from_model: Mat4::from_translation(Vec3::new(x, 0.0, 0.0)).to_cols_array_2d(),
+            params: [flags, 0, 0, 0],
+        };
+        // Adjacent STATIC runs batch together, while interleaved STATIC draws (A, B, A)
+        // and dynamic draws preserve their exact original order without reordering.
+        let mut staging = vec![
+            make(6.0, InstanceFlags::STATIC.0),
+            make(5.0, InstanceFlags::STATIC.0),
+            make(4.0, InstanceFlags::STATIC.0),
+            make(3.0, InstanceFlags::STATIC.0),
+            make(2.0, InstanceFlags::STATIC.0),
+            make(1.0, 0),
+            make(0.0, 0),
+        ];
         let draws = [
             (0, 10, 36, 0),
             (1, 10, 36, 0),
             (2, 10, 36, 0),
             (3, 50, 24, 8),
+            (4, 10, 36, 0),
+            (5, 10, 36, 0),
+            (6, 10, 36, 0),
         ];
         let batches = foliage_batches(&draws, &mut staging);
-        assert_eq!(batches, [(4, 10, 36, 0, 3), (3, 50, 24, 8, 1)]);
-        // Original draw order (0, 1, 2) is preserved inside the static batch.
-        assert_eq!(staging[4].rel_from_model[3][0], 4.0);
-        assert_eq!(staging[5].rel_from_model[3][0], 3.0);
-        assert_eq!(staging[6].rel_from_model[3][0], 2.0);
+        assert_eq!(
+            batches,
+            [
+                (7, 10, 36, 0, 3),
+                (3, 50, 24, 8, 1),
+                (4, 10, 36, 0, 1),
+                (5, 10, 36, 0, 1),
+                (6, 10, 36, 0, 1),
+            ]
+        );
+        // Original draw order (0, 1, 2) is preserved inside the adjacent static batch.
+        assert_eq!(staging[7].rel_from_model[3][0], 6.0);
+        assert_eq!(staging[8].rel_from_model[3][0], 5.0);
+        assert_eq!(staging[9].rel_from_model[3][0], 4.0);
     }
     use super::*;
 

@@ -66,6 +66,8 @@ pub struct ShoreInfo {
     pub to_ocean: f64,
     /// Distance to nearest lake cell (metres).
     pub to_lake: f64,
+    /// Distance to nearest dry land cell (metres; 0.0 on dry land).
+    pub to_land: f64,
     /// Distance from nearest river channel centerline, if within bank reach (metres).
     pub river_dist: Option<f64>,
     /// Half-width of that river channel (metres; 0.0 if no river nearby).
@@ -91,13 +93,21 @@ pub struct ShoreInfo {
 }
 
 impl ShoreInfo {
-    /// Approximate horizontal distance in metres to the nearest ocean, lake or river water edge.
+    /// Approximate horizontal distance in metres to the nearest wet/dry shore boundary.
     pub fn nearest_shore_m(&self) -> f64 {
-        let mut d = self.to_ocean.min(self.to_lake);
-        if let Some(rd) = self.river_dist {
-            d = d.min((rd - self.river_half_width).max(0.0));
+        match self.water {
+            WaterKind::None => {
+                let mut d = self.to_ocean.min(self.to_lake);
+                if let Some(rd) = self.river_dist {
+                    d = d.min((rd - self.river_half_width).max(0.0));
+                }
+                d
+            }
+            WaterKind::Sea | WaterKind::Lake => self.to_land,
+            WaterKind::River => self
+                .river_dist
+                .map_or(self.to_land, |rd| (self.river_half_width - rd).max(0.0)),
         }
-        d
     }
 }
 
@@ -220,6 +230,8 @@ pub(crate) struct Derived {
     to_ocean: Vec<f32>,
     /// Distance from each cell to the nearest lake cell, metres.
     to_lake: Vec<f32>,
+    /// Distance from each cell to the nearest dry land cell, metres.
+    to_land: Vec<f32>,
     /// Volcanic ash cover per cell, 0 to 1.
     ash: Vec<f32>,
     /// Desert sand cover per cell, 0 to 1 (non-zero only when regions are defined).
@@ -431,6 +443,7 @@ impl World {
             slope,
             to_ocean: distance_to(CellKind::Ocean),
             to_lake: distance_to(CellKind::Lake),
+            to_land: distance_to(CellKind::Land),
             ash: generate::ash(&self.recipe, g, &self.kind),
             desert,
             badlands,
@@ -723,8 +736,9 @@ impl World {
         }
         let mut h = base + calm * detail;
         if det.micro_amplitude_m > 0.0 && base < sea - 0.8 {
-            // Subtle seabed ripples and sandbars below the coastal wave zone.
-            h += 0.35 * det.micro_amplitude_m * soft.fbm(x / 11.0, z / 11.0, 2);
+            // Smoothly fade in seabed ripples and sandbars below the coastal wave zone.
+            let bed_fade = smoothstep(sea - 0.8, sea - 2.8, base);
+            h += 0.35 * bed_fade * det.micro_amplitude_m * soft.fbm(x / 11.0, z / 11.0, 2);
         }
         if let Some((hit, depth, b)) = &river {
             if hit.d < hit.half {
@@ -850,6 +864,7 @@ impl World {
             depth,
             to_ocean: self.lerp_field(&d.to_ocean, x, z),
             to_lake: self.lerp_field(&d.to_lake, x, z),
+            to_land: self.lerp_field(&d.to_land, x, z),
             river_dist,
             river_half_width,
             river_flow,

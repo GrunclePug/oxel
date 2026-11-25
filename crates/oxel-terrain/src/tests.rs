@@ -1465,7 +1465,9 @@ fn rich_surfaces_micro_relief_shore_info_and_streets() {
         rich.roads.len(),
         base.roads.len()
     );
-    // Intra-settlement streets remain dry on their site platform.
+    // Intra-settlement streets remain dry on their site platform, and on a large
+    // (r >= 70 m) site every inter-spoke footpath anchors both endpoints squarely
+    // onto actual sampled spoke road points.
     for street in &rich.roads[base.roads.len()..] {
         for p in &street.points {
             assert!(
@@ -1476,6 +1478,82 @@ fn rich_surfaces_micro_relief_shore_info_and_streets() {
             );
         }
     }
+    let mut wide_site_world = rich.clone();
+    wide_site_world.sites[0].radius_m = 75.0;
+    let streets = crate::road::settlement_streets(&wide_site_world, &base.roads);
+    assert!(
+        !streets.is_empty(),
+        "settlements.streets adds intra-settlement streets"
+    );
+    for street in &streets {
+        for p in &street.points {
+            assert!(
+                rich.water_surface_at(p[0], p[2]).is_none(),
+                "street point ({:.1}, {:.1}) fell into water",
+                p[0],
+                p[2]
+            );
+        }
+    }
+    let spoke_pts: Vec<[f64; 3]> = streets
+        .iter()
+        .filter(|r| r.kind == crate::RoadKind::Main && (r.width_m - 3.6).abs() < 0.05)
+        .flat_map(|r| r.points.iter().copied())
+        .collect();
+    assert!(
+        !spoke_pts.is_empty(),
+        "expected r>=70 m site to emit spokes"
+    );
+    let mut footpaths = 0;
+    for path in streets
+        .iter()
+        .filter(|r| r.kind == crate::RoadKind::Path && (r.width_m - 2.3).abs() < 0.05)
+    {
+        footpaths += 1;
+        for end in [path.points.first().unwrap(), path.points.last().unwrap()] {
+            let best = spoke_pts
+                .iter()
+                .map(|m| oxel_core::libm::hypot(m[0] - end[0], m[2] - end[2]))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                best < 1e-6,
+                "footpath endpoint ({:.3}, {:.3}) missed spoke centreline by {best:.4} m",
+                end[0],
+                end[2]
+            );
+        }
+    }
+    assert!(
+        footpaths > 0,
+        "expected r>=70 m site to emit inter-spoke footpaths"
+    );
+    // Seabed ripples fade smoothly across base == sea - 0.8 (no step jump).
+    let sea = rich.recipe.sea_level_m;
+    let mut crossed = false;
+    for iz in -40..40 {
+        let z = f64::from(iz) * 40.0;
+        let mut prev_h = None;
+        for ix in -400..400 {
+            let x = f64::from(ix) * 0.5;
+            let h = rich.height_at(x, z);
+            if let Some(ph) = prev_h
+                && ((ph >= sea - 0.8 && h < sea - 0.8) || (ph < sea - 0.8 && h >= sea - 0.8))
+            {
+                let h_before = rich.height_at(x - 0.05, z);
+                let h_after = rich.height_at(x + 0.05, z);
+                assert!(
+                    (h_after - h_before).abs() < 0.06,
+                    "seabed height discontinuity across sea - 0.8 at ({x:.2}, {z:.2}): {h_before:.4} -> {h_after:.4}"
+                );
+                crossed = true;
+            }
+            prev_h = Some(h);
+        }
+        if crossed {
+            break;
+        }
+    }
+    assert!(crossed, "expected coastline crossing sea - 0.8");
     let mut saw_extended = false;
     let mut height_diff = 0.0_f64;
     for cz in -3..=3 {
@@ -1512,4 +1590,9 @@ fn rich_surfaces_micro_relief_shore_info_and_streets() {
     assert_eq!(dry.depth, 0.0);
     let ocean = rich.shore_info(-rich.half_x + 32.0, -rich.half_z + 32.0);
     assert!(ocean.depth > 0.0 && ocean.water == WaterKind::Sea);
+    assert!(
+        ocean.nearest_shore_m() > 38.0,
+        "deep offshore ocean must report distance back to dry land, got {:.1} m",
+        ocean.nearest_shore_m()
+    );
 }

@@ -997,7 +997,15 @@ pub(crate) const CAST_LEVELS: [u8; crate::sun::CASCADES] = [0, 1, 2, 3];
 
 impl TerrainState {
     /// Streams near-field micro-clutter columns within a fixed `±2` column ring around `eye`.
-    pub fn update_clutter(&mut self, eye: DVec3) {
+    pub fn update_clutter(
+        &mut self,
+        eye: DVec3,
+        model_radius: impl Fn(oxel_asset::ModelId) -> f64,
+    ) {
+        self.clutter.margin = self
+            .clutter
+            .margin
+            .max(self.terrain.field.foliage_shadow_radius());
         let wanted = self.clutter.wanted_radius(eye, 2);
         {
             let mut current = self
@@ -1015,7 +1023,7 @@ impl TerrainState {
             if wanted.contains(&key)
                 && let Some(plants) = result.expect("clutter worker panicked")
             {
-                self.clutter.insert(key, plants, &|_| 0.0);
+                self.clutter.insert(key, plants, &model_radius);
             }
         }
         for &key in wanted.iter() {
@@ -1041,7 +1049,7 @@ impl TerrainState {
                 self.clutter_in_flight.remove(&key);
                 if wanted.contains(&key) {
                     if let Some(plants) = result.expect("clutter worker panicked") {
-                        self.clutter.insert(key, plants, &|_| 0.0);
+                        self.clutter.insert(key, plants, &model_radius);
                     } else {
                         self.clutter_in_flight.insert(key);
                         self.workers
