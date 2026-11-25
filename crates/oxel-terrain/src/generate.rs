@@ -243,7 +243,7 @@ fn dig_basins(
                     continue;
                 }
                 let d = libm::hypot(dx, dz) / radius;
-                if (0.9..=1.25).contains(&d) {
+                if (0.95..=1.2).contains(&d) {
                     rim_samples.push(h[j]);
                 }
             }
@@ -251,8 +251,9 @@ fn dig_basins(
                 continue;
             }
             rim_samples.sort_by(f64::total_cmp);
-            // Low rim height so the basin always traps a clean pool even on mild slopes.
-            let rim = rim_samples[rim_samples.len() / 5].max(2.0);
+            // Lowest rim height keeps the lake inside its own basin without
+            // spilling into neighbouring troughs or dune swales.
+            let rim = rim_samples[0].max(2.0);
             placed.push((x, z, radius));
             for j in 0..g.len() {
                 let (cx, cz) = g.centre(j);
