@@ -837,7 +837,7 @@ impl World {
         true
     }
 
-    /// Builds a column-shared terrain-lattice distance-to-dry-land field over
+    /// Builds a column-shared terrain-lattice nearest-dry-node field over
     /// `[cx*64 - pad_m ..= cx*64 + 64 + pad_m]` at the world's `sample_m` spacing.
     pub(crate) fn shore_lattice(&self, cx: i32, cz: i32, pad_m: usize) -> ShoreLattice {
         let step = self.recipe.sample_m.max(0.25);
@@ -872,36 +872,42 @@ impl World {
                 min_z,
                 step,
                 side,
-                to_dry: vec![f32::INFINITY; n],
+                nearest_dry: Vec::new(),
+                river_cand,
+                road_cand,
             };
         }
         let mut tmp = vec![f64::INFINITY; n];
+        let mut arg_x = vec![u32::MAX; n];
         let mut col_in = vec![0.0_f64; side];
         let mut col_out = vec![0.0_f64; side];
+        let mut col_arg = vec![u32::MAX; side];
         let mut v = vec![0_usize; side];
         let mut z_buf = vec![0.0_f64; side + 1];
         for iz in 0..side {
             let row = iz * side;
-            edt_1d(
+            edt_1d_arg(
                 &grid[row..row + side],
                 &mut tmp[row..row + side],
+                &mut arg_x[row..row + side],
                 &mut v,
                 &mut z_buf,
             );
         }
-        let mut to_dry = vec![f32::INFINITY; n];
+        let mut nearest_dry = vec![(u32::MAX, u32::MAX); n];
         for ix in 0..side {
             for iz in 0..side {
                 col_in[iz] = tmp[iz * side + ix];
             }
-            edt_1d(&col_in, &mut col_out, &mut v, &mut z_buf);
+            edt_1d_arg(&col_in, &mut col_out, &mut col_arg, &mut v, &mut z_buf);
             for iz in 0..side {
-                let d2 = col_out[iz];
-                to_dry[iz * side + ix] = if d2.is_finite() {
-                    (libm::sqrt(d2) * step) as f32
-                } else {
-                    f32::INFINITY
-                };
+                let jz = col_arg[iz];
+                if col_out[iz].is_finite() && jz != u32::MAX {
+                    let jx = arg_x[jz as usize * side + ix];
+                    if jx != u32::MAX {
+                        nearest_dry[iz * side + ix] = (jx, jz);
+                    }
+                }
             }
         }
         ShoreLattice {
@@ -909,7 +915,9 @@ impl World {
             min_z,
             step,
             side,
-            to_dry,
+            nearest_dry,
+            river_cand,
+            road_cand,
         }
     }
 
@@ -999,15 +1007,19 @@ impl World {
     /// even on coarse macro grids.
     pub fn shore_info(&self, x: f64, z: f64) -> ShoreInfo {
         let mut info = self.shore_info_coarse(x, z);
-        if matches!(info.water, WaterKind::Sea | WaterKind::Lake) && info.depth <= 4.0 {
+        if x.is_finite()
+            && z.is_finite()
+            && matches!(info.water, WaterKind::Sea | WaterKind::Lake)
+            && info.depth <= 4.0
+        {
             let step = self.recipe.sample_m.max(0.25);
-            let rad = 42.0_f64;
+            let rad = SHORE_REFINE_RAD_M;
             let max_shell = (rad / step).ceil() as i64;
             let river_cand = self.pieces_in(x - rad, z - rad, x + rad, z + rad);
             let road_cand = self.road_pieces_in_box(x - rad, z - rad, x + rad, z + rad);
             let bx = (x / step).round() as i64;
             let bz = (z / step).round() as i64;
-            let mut best_d = info.to_land.min(rad);
+            let mut best_d = (info.to_land + 2.0 * step).min(rad);
             let mut best_pt: Option<(f64, f64)> = None;
             let test_pt = |ix: i64, iz: i64, best_d: &mut f64, best_pt: &mut Option<(f64, f64)>| {
                 let px = ix as f64 * step;
@@ -1051,8 +1063,8 @@ impl World {
                     }
                 }
                 best_d *= hi;
+                info.to_land = info.to_land.min(best_d);
             }
-            info.to_land = info.to_land.min(best_d);
         }
         info
     }
@@ -1337,8 +1349,12 @@ fn catmull(t: f64) -> [f64; 4] {
     ]
 }
 
-/// Exact 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher).
-fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
+/// Maximum search radius (metres) for fine wet-side littoral shore refinement.
+pub(crate) const SHORE_REFINE_RAD_M: f64 = 42.0;
+
+/// Exact 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher),
+/// also recording the argmin index for each cell (`u32::MAX` when infinite).
+fn edt_1d_arg(f: &[f64], out: &mut [f64], arg: &mut [u32], v: &mut [usize], z: &mut [f64]) {
     let n = f.len();
     let mut k = 0_usize;
     v[0] = 0;
@@ -1374,49 +1390,91 @@ fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
         }
     }
     let mut k = 0_usize;
-    for (q, dst) in out.iter_mut().enumerate().take(n) {
+    for q in 0..n {
         let qf = q as f64;
         while z[k + 1] < qf {
             k += 1;
         }
         let d = qf - v[k] as f64;
-        *dst = d * d + f[v[k]];
+        let val = d * d + f[v[k]];
+        out[q] = val;
+        arg[q] = if val.is_finite() {
+            v[k] as u32
+        } else {
+            u32::MAX
+        };
     }
 }
 
-/// Column-shared terrain-lattice distance-to-dry-land grid for a single 64 m column.
+/// Column-shared terrain-lattice nearest-dry-node grid for a single 64 m column.
 pub(crate) struct ShoreLattice {
     min_x: f64,
     min_z: f64,
     step: f64,
     side: usize,
-    to_dry: Vec<f32>,
+    nearest_dry: Vec<(u32, u32)>,
+    river_cand: Vec<u32>,
+    road_cand: Vec<u32>,
 }
 
 impl ShoreLattice {
-    /// Bilinearly interpolated Euclidean distance (metres) to the nearest dry lattice sample.
-    pub(crate) fn to_dry_m(&self, x: f64, z: f64) -> f64 {
-        let fx = (x - self.min_x) / self.step;
-        let fz = (z - self.min_z) / self.step;
-        let max_i = (self.side - 2) as f64;
-        if fx < 0.0 || fz < 0.0 || fx > max_i + 1.0 || fz > max_i + 1.0 {
+    /// Refined Euclidean distance (metres) to the wet/dry contour within `max_rad`
+    /// using the column's exact nearest dry lattice node and 6-step contour bisection.
+    /// Returns `f64::INFINITY` if no dry lattice node lies within `max_rad`.
+    pub(crate) fn to_dry_m(&self, world: &World, x: f64, z: f64, max_rad: f64) -> f64 {
+        if !x.is_finite() || !z.is_finite() || self.nearest_dry.is_empty() {
             return f64::INFINITY;
         }
-        let ix = (fx.floor() as usize).min(self.side - 2);
-        let iz = (fz.floor() as usize).min(self.side - 2);
-        let tx = (fx - ix as f64).clamp(0.0, 1.0);
-        let tz = (fz - iz as f64).clamp(0.0, 1.0);
-        let row0 = iz * self.side + ix;
-        let row1 = row0 + self.side;
-        let d00 = f64::from(self.to_dry[row0]);
-        let d10 = f64::from(self.to_dry[row0 + 1]);
-        let d01 = f64::from(self.to_dry[row1]);
-        let d11 = f64::from(self.to_dry[row1 + 1]);
-        if !(d00.is_finite() && d10.is_finite() && d01.is_finite() && d11.is_finite()) {
-            return d00.min(d10).min(d01).min(d11);
+        let fx = (x - self.min_x) / self.step;
+        let fz = (z - self.min_z) / self.step;
+        let max_idx = (self.side - 1) as f64;
+        if fx < 0.0 || fz < 0.0 || fx > max_idx || fz > max_idx {
+            return f64::INFINITY;
         }
-        let a = d00 + (d10 - d00) * tx;
-        let b = d01 + (d11 - d01) * tx;
-        a + (b - a) * tz
+        let cx = (fx.round() as isize).clamp(0, (self.side - 1) as isize);
+        let cz = (fz.round() as isize).clamp(0, (self.side - 1) as isize);
+        let side_i = self.side as isize;
+        let mut best_d = max_rad;
+        let mut best_pt: Option<(f64, f64)> = None;
+        for dz in -1_isize..=1 {
+            let az = cz + dz;
+            if az < 0 || az >= side_i {
+                continue;
+            }
+            let row = (az as usize) * self.side;
+            for dx in -1_isize..=1 {
+                let ax = cx + dx;
+                if ax < 0 || ax >= side_i {
+                    continue;
+                }
+                let (gx, gz) = self.nearest_dry[row + (ax as usize)];
+                if gx == u32::MAX {
+                    continue;
+                }
+                let px = self.min_x + f64::from(gx) * self.step;
+                let pz = self.min_z + f64::from(gz) * self.step;
+                let d = libm::hypot(px - x, pz - z);
+                if d < best_d {
+                    best_d = d;
+                    best_pt = Some((px, pz));
+                }
+            }
+        }
+        let Some((dx_pt, dz_pt)) = best_pt else {
+            return f64::INFINITY;
+        };
+        let mut lo = 0.0_f64;
+        let mut hi = 1.0_f64;
+        for _ in 0..6 {
+            let mid = 0.5 * (lo + hi);
+            let mx = x + (dx_pt - x) * mid;
+            let mz = z + (dz_pt - z) * mid;
+            if world.is_dry_with(mx, mz, &self.river_cand, &self.road_cand) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        best_d * hi
     }
 }
