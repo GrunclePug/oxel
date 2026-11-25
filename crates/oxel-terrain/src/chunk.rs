@@ -837,10 +837,10 @@ impl World {
         true
     }
 
-    /// Builds a column-shared terrain-lattice dry mask and exact 2D EDT over
-    /// `[cx*64 - pad ..= cx*64 + 64 + pad]` at the world's `sample_m` spacing so
-    /// per-column shoreline queries reproduce [`World::shore_info`] bit-for-bit
-    /// without re-evaluating fine terrain samples in the shell search.
+    /// Builds a column-shared terrain-lattice dry mask, exact 2D nearest-dry EDT, and
+    /// row-indexed shore-edge dry list over `[cx*64 - pad ..= cx*64 + 64 + pad]` so
+    /// per-column shoreline queries reproduce [`World::shore_info`] bit-for-bit at
+    /// minimal per-candidate cost.
     pub(crate) fn shore_lattice(&self, cx: i32, cz: i32) -> ShoreLattice {
         let step = self.recipe.sample_m.max(0.25);
         let pad_cells = (SHORE_REFINE_RAD_M / step).ceil() as i64 + 2;
@@ -878,33 +878,77 @@ impl World {
                 step,
                 side,
                 dry: Vec::new(),
-                edt_sq: Vec::new(),
+                nearest_dry: Vec::new(),
+                edge_row_offsets: Vec::new(),
+                edge_ix: Vec::new(),
                 river_cand,
                 road_cand,
             };
         }
+
+        // Collect only shore-edge dry cells per row (dry cells with at least one wet
+        // cardinal neighbor or on the lattice border). An interior dry cell whose 4
+        // cardinal neighbors are all dry can never be the closest dry cell to a wet
+        // query point whose nearest lattice node is wet.
+        let mut edge_row_offsets = Vec::with_capacity(side + 1);
+        let mut edge_ix = Vec::new();
+        edge_row_offsets.push(0_u32);
+        for iz in 0..side {
+            let row = iz * side;
+            let on_z_border = iz == 0 || iz + 1 == side;
+            for ix in 0..side {
+                if dry[row + ix] == 0 {
+                    continue;
+                }
+                let on_edge = on_z_border
+                    || ix == 0
+                    || ix + 1 == side
+                    || dry[row + ix - 1] == 0
+                    || dry[row + ix + 1] == 0
+                    || dry[row - side + ix] == 0
+                    || dry[row + side + ix] == 0
+                    || dry[row - side + ix - 1] == 0
+                    || dry[row - side + ix + 1] == 0
+                    || dry[row + side + ix - 1] == 0
+                    || dry[row + side + ix + 1] == 0;
+                if on_edge {
+                    edge_ix.push(x0_idx + ix as i64);
+                }
+            }
+            edge_row_offsets.push(edge_ix.len() as u32);
+        }
+
         let mut tmp = vec![f64::INFINITY; n];
+        let mut arg_x = vec![u32::MAX; n];
         let mut col_in = vec![0.0_f64; side];
         let mut col_out = vec![0.0_f64; side];
+        let mut col_arg = vec![u32::MAX; side];
         let mut v = vec![0_usize; side];
         let mut z_buf = vec![0.0_f64; side + 1];
         for iz in 0..side {
             let row = iz * side;
-            edt_1d(
+            edt_1d_arg(
                 &grid[row..row + side],
                 &mut tmp[row..row + side],
+                &mut arg_x[row..row + side],
                 &mut v,
                 &mut z_buf,
             );
         }
-        let mut edt_sq = vec![f32::INFINITY; n];
+        let mut nearest_dry = vec![(u32::MAX, u32::MAX); n];
         for ix in 0..side {
             for iz in 0..side {
                 col_in[iz] = tmp[iz * side + ix];
             }
-            edt_1d(&col_in, &mut col_out, &mut v, &mut z_buf);
+            edt_1d_arg(&col_in, &mut col_out, &mut col_arg, &mut v, &mut z_buf);
             for iz in 0..side {
-                edt_sq[iz * side + ix] = col_out[iz] as f32;
+                let jz = col_arg[iz];
+                if col_out[iz].is_finite() && jz != u32::MAX {
+                    let jx = arg_x[jz as usize * side + ix];
+                    if jx != u32::MAX {
+                        nearest_dry[iz * side + ix] = (jx, jz);
+                    }
+                }
             }
         }
         ShoreLattice {
@@ -913,7 +957,9 @@ impl World {
             step,
             side,
             dry,
-            edt_sq,
+            nearest_dry,
+            edge_row_offsets,
+            edge_ix,
             river_cand,
             road_cand,
         }
@@ -1350,8 +1396,9 @@ fn catmull(t: f64) -> [f64; 4] {
 /// Maximum search radius (metres) for fine wet-side littoral shore refinement.
 pub(crate) const SHORE_REFINE_RAD_M: f64 = 42.0;
 
-/// Exact 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher).
-fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
+/// Exact 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher),
+/// recording the winning index (`u32::MAX` when infinite).
+fn edt_1d_arg(f: &[f64], out: &mut [f64], arg: &mut [u32], v: &mut [usize], z: &mut [f64]) {
     let n = f.len();
     let mut k = 0_usize;
     v[0] = 0;
@@ -1387,35 +1434,62 @@ fn edt_1d(f: &[f64], out: &mut [f64], v: &mut [usize], z: &mut [f64]) {
         }
     }
     let mut k = 0_usize;
-    for (q, dst) in out.iter_mut().enumerate().take(n) {
+    for q in 0..n {
         let qf = q as f64;
         while z[k + 1] < qf {
             k += 1;
         }
         let d = qf - v[k] as f64;
-        *dst = d * d + f[v[k]];
+        let val = d * d + f[v[k]];
+        out[q] = val;
+        arg[q] = if val.is_finite() {
+            v[k] as u32
+        } else {
+            u32::MAX
+        };
     }
 }
 
-/// Column-shared terrain-lattice dry mask and EDT for a single 64 m column.
+/// Exact lexicographic visit order of `(ix, iz)` in [`World::shore_info`]'s expanding
+/// Chebyshev shell loop centered on `(bx, bz)`, so distance ties pick the exact same node.
+#[inline]
+fn shore_visit_rank(bx: i64, bz: i64, ix: i64, iz: i64) -> (i64, i64, u8) {
+    let dx = ix - bx;
+    let dz = iz - bz;
+    let shell = dx.abs().max(dz.abs());
+    if shell == 0 {
+        (0, 0, 0)
+    } else if dx == shell {
+        (shell, dz, 0)
+    } else if dx == -shell {
+        (shell, dz, 1)
+    } else if dz == shell {
+        (shell, dx, 2)
+    } else {
+        (shell, dx, 3)
+    }
+}
+
+/// Column-shared terrain-lattice dry mask, exact EDT seed, and row-indexed shore-edge list.
 pub(crate) struct ShoreLattice {
     x0_idx: i64,
     z0_idx: i64,
     step: f64,
     side: usize,
     dry: Vec<u8>,
-    edt_sq: Vec<f32>,
+    nearest_dry: Vec<(u32, u32)>,
+    edge_row_offsets: Vec<u32>,
+    edge_ix: Vec<i64>,
     river_cand: Vec<u32>,
     road_cand: Vec<u32>,
 }
 
 impl ShoreLattice {
-    /// Refined Euclidean distance (metres) to the wet/dry contour at `(x, z)`, using
-    /// the exact same shell search bound, visit order, tie-breaking, and 6-step contour
-    /// bisection as [`World::shore_info`], accelerated by the precomputed dry mask and EDT.
-    /// Returns `f64::INFINITY` if no dry lattice node beats the search bound.
+    /// Refined Euclidean distance (metres) to the wet/dry contour at `(x, z)`, reproducing
+    /// [`World::shore_info`]'s search bound, exact nearest dry node, tie-breaking, and
+    /// 6-step contour bisection using the EDT upper bound and row-indexed shore-edge cells.
     pub(crate) fn to_dry_m(&self, world: &World, x: f64, z: f64, coarse_to_land: f64) -> f64 {
-        if !x.is_finite() || !z.is_finite() || self.dry.is_empty() {
+        if !x.is_finite() || !z.is_finite() || self.nearest_dry.is_empty() {
             return f64::INFINITY;
         }
         let step = self.step;
@@ -1428,53 +1502,116 @@ impl ShoreLattice {
         if lx < 0 || lz < 0 || lx >= side_i || lz >= side_i {
             return f64::INFINITY;
         }
-        let mut best_d = (coarse_to_land + 2.0 * step).min(rad);
-        let d0_sq = f64::from(self.edt_sq[lz as usize * self.side + lx as usize]);
-        if !d0_sq.is_finite() {
+        let limit = (coarse_to_land + 2.0 * step).min(rad);
+        let (qx, qz) = self.nearest_dry[lz as usize * self.side + lx as usize];
+        if qx == u32::MAX {
             return f64::INFINITY;
         }
+        let qx_i = i64::from(qx);
+        let qz_i = i64::from(qz);
+        let d0_dx = (qx_i - lx) as f64;
+        let d0_dz = (qz_i - lz) as f64;
+        let d0_sq = d0_dx * d0_dx + d0_dz * d0_dz;
         // Triangle inequality from P0 = (bx*step, bz*step): |P0 - (x, z)| < step.
-        if libm::sqrt(d0_sq) * step - step >= best_d {
+        if d0_sq.sqrt() * step - step >= limit {
             return f64::INFINITY;
         }
-        let max_shell = (rad / step).ceil() as i64;
+
+        let mut best_d = limit;
         let mut best_pt: Option<(f64, f64)> = None;
-        let test_pt = |ix: i64, iz: i64, best_d: &mut f64, best_pt: &mut Option<(f64, f64)>| {
-            let rx = ix - self.x0_idx;
-            let rz = iz - self.z0_idx;
-            if rx < 0 || rz < 0 || rx >= side_i || rz >= side_i {
-                return;
-            }
-            if self.dry[rz as usize * self.side + rx as usize] == 0 {
-                return;
-            }
-            let px = ix as f64 * step;
-            let pz = iz as f64 * step;
-            let dist = libm::hypot(px - x, pz - z);
-            if dist < *best_d {
-                *best_d = dist;
-                *best_pt = Some((px, pz));
-            }
-        };
+        let mut best_rank = (i64::MAX, i64::MAX, u8::MAX);
+
         if d0_sq == 0.0 {
-            test_pt(bx, bz, &mut best_d, &mut best_pt);
-        }
-        // Every point on Chebyshev shell `s` has squared cell distance <= 2 * s^2 from (bx, bz),
-        // so shells strictly below sqrt(d0_sq / 2) contain zero dry lattice nodes.
-        let start_shell = ((libm::sqrt(d0_sq * 0.5).floor() as i64) - 1).max(1);
-        for shell in start_shell..=max_shell {
-            if ((shell - 1) as f64) * step >= best_d {
-                break;
+            // P0 itself is dry (distance <= 0.71 * step), so only shell 0 and shell 1
+            // (at most 9 cells) can ever tie or beat P0.
+            let mut consider = |ix: i64, iz: i64| {
+                let rx = ix - self.x0_idx;
+                let rz = iz - self.z0_idx;
+                if rx < 0 || rz < 0 || rx >= side_i || rz >= side_i {
+                    return;
+                }
+                if self.dry[rz as usize * self.side + rx as usize] == 0 {
+                    return;
+                }
+                let px = ix as f64 * step;
+                let pz = iz as f64 * step;
+                let dist = libm::hypot(px - x, pz - z);
+                if dist < best_d {
+                    best_d = dist;
+                    best_pt = Some((px, pz));
+                }
+            };
+            consider(bx, bz);
+            for k in -1_i64..=1 {
+                consider(bx + 1, bz + k);
+                consider(bx - 1, bz + k);
+                if k == 0 {
+                    consider(bx, bz + 1);
+                    consider(bx, bz - 1);
+                }
             }
-            for k in -shell..=shell {
-                test_pt(bx + shell, bz + k, &mut best_d, &mut best_pt);
-                test_pt(bx - shell, bz + k, &mut best_d, &mut best_pt);
-                if k > -shell && k < shell {
-                    test_pt(bx + k, bz + shell, &mut best_d, &mut best_pt);
-                    test_pt(bx + k, bz - shell, &mut best_d, &mut best_pt);
+        } else {
+            // Seed with P0's exact EDT nearest dry node Q0 (already within 0.71 * step of
+            // the true optimum), shrinking the search window to a tight band around Q0.
+            let q_ix = self.x0_idx + qx_i;
+            let q_iz = self.z0_idx + qz_i;
+            let q_px = q_ix as f64 * step;
+            let q_pz = q_iz as f64 * step;
+            let q_d = libm::hypot(q_px - x, q_pz - z);
+            if q_d < best_d {
+                best_d = q_d;
+                best_pt = Some((q_px, q_pz));
+                best_rank = shore_visit_rank(bx, bz, q_ix, q_iz);
+            }
+
+            // Squared-distance gate (with tiny slack) avoids calling libm::hypot except on
+            // the 1-3 shore-edge cells actually competing with Q0.
+            let mut best_d2_gate = (best_d + 1e-9) * (best_d + 1e-9);
+            let iz_lo = (((z - best_d) / step).floor() as i64 - self.z0_idx).clamp(0, side_i - 1);
+            let iz_hi = (((z + best_d) / step).ceil() as i64 - self.z0_idx).clamp(0, side_i - 1);
+            for row_i in iz_lo..=iz_hi {
+                let row_u = row_i as usize;
+                let start = self.edge_row_offsets[row_u] as usize;
+                let end = self.edge_row_offsets[row_u + 1] as usize;
+                if start == end {
+                    continue;
+                }
+                let iz_world = self.z0_idx + row_i;
+                let pz = iz_world as f64 * step;
+                let dz = pz - z;
+                let dz2 = dz * dz;
+                if dz2 > best_d2_gate {
+                    continue;
+                }
+                let rem_x = (best_d2_gate - dz2).sqrt();
+                let ix_lo = ((x - rem_x) / step).floor() as i64;
+                let ix_hi = ((x + rem_x) / step).ceil() as i64;
+                let xs = &self.edge_ix[start..end];
+                let lo_pos = xs.partition_point(|&ix| ix < ix_lo);
+                for &ix_world in &xs[lo_pos..] {
+                    if ix_world > ix_hi {
+                        break;
+                    }
+                    let px = ix_world as f64 * step;
+                    let dx = px - x;
+                    let d2 = dx * dx + dz2;
+                    if d2 > best_d2_gate {
+                        continue;
+                    }
+                    let dist = libm::hypot(dx, dz);
+                    if dist < best_d
+                        || (dist == best_d
+                            && shore_visit_rank(bx, bz, ix_world, iz_world) < best_rank)
+                    {
+                        best_d = dist;
+                        best_d2_gate = (best_d + 1e-9) * (best_d + 1e-9);
+                        best_pt = Some((px, pz));
+                        best_rank = shore_visit_rank(bx, bz, ix_world, iz_world);
+                    }
                 }
             }
         }
+
         let Some((dx_pt, dz_pt)) = best_pt else {
             return f64::INFINITY;
         };

@@ -772,8 +772,46 @@ mod tests {
             "0..1 m shoreline band must retain bisected littoral candidates near (-994, 1246)"
         );
 
-        // Column (21, 10): exact agreement with standalone shore_info on both 38 m cutoff
-        // (seed 7406675395183573570) and 0..5.3 m band (seed 12786161406612405947).
+        // Column (-16, 19) at 1 m spacing: require seed 12786161406612405947 in the 0..5.3 m band
+        // (its exact contour distance is ~5.1778 m, which a coarse 3x3 lookup missed).
+        let band_5_3 = EcologyConfig::parse(
+            r#"(
+                strata: [(
+                    name: "shore",
+                    cell_m: 1.0,
+                    density: 1.0,
+                    domain: Shoreline,
+                    rules: [(species: "reeds", weight: 1.0, shore_dist: Some((min: 0.0, max: 5.3, feather: 0.0)))],
+                )],
+            )"#,
+        )
+        .unwrap();
+        let hits_5_3 = scatter_column(&w64, &band_5_3, -16, 19, |_, _| "any", |_, _, _| false);
+        assert!(
+            hits_5_3.iter().any(|p| p.seed == 12786161406612405947),
+            "column (-16, 19) at 1 m spacing must retain seed 12786161406612405947 in the 0..5.3 m band"
+        );
+        let lat_close_full = w64.shore_lattice(-16, 19);
+        for hit in hits_5_3.iter().take(64) {
+            let standalone = w64.shore_info(hit.pos.x, hit.pos.z);
+            let coarse = w64.shore_info_coarse(hit.pos.x, hit.pos.z);
+            let refined = coarse.to_land.min(lat_close_full.to_dry_m(
+                &w64,
+                hit.pos.x,
+                hit.pos.z,
+                coarse.to_land,
+            ));
+            assert!(
+                (refined - standalone.to_land).abs() < 1e-12,
+                "(-16, 19) lattice ({refined:.9}) must equal standalone shore_info ({:.9}) at ({:.3}, {:.3})",
+                standalone.to_land,
+                hit.pos.x,
+                hit.pos.z
+            );
+        }
+
+        // Column (21, 10) at 0.5 m spacing: exact agreement with standalone shore_info on the
+        // 38 m shoreline cutoff (seed 7406675395183573570) and sampled candidates.
         let fine_shore = EcologyConfig::parse(
             r#"(
                 strata: [(
@@ -791,21 +829,8 @@ mod tests {
             col_21_10.iter().any(|p| p.seed == 7406675395183573570),
             "column (21, 10) must retain seed 7406675395183573570 whose bisected shore distance is < 38 m"
         );
-        let band_5_3 = EcologyConfig::parse(
-            r#"(
-                strata: [(
-                    name: "shore",
-                    cell_m: 0.5,
-                    density: 1.0,
-                    domain: Shoreline,
-                    rules: [(species: "reeds", weight: 1.0, shore_dist: Some((min: 0.0, max: 5.3, feather: 0.0)))],
-                )],
-            )"#,
-        )
-        .unwrap();
-        let hits_5_3 = scatter_column(&w64, &band_5_3, 21, 10, |_, _| "any", |_, _, _| false);
         let lat_21_10 = w64.shore_lattice(21, 10);
-        for hit in hits_5_3.iter().take(64) {
+        for hit in col_21_10.iter().take(64) {
             let standalone = w64.shore_info(hit.pos.x, hit.pos.z);
             let coarse = w64.shore_info_coarse(hit.pos.x, hit.pos.z);
             let refined =
@@ -814,20 +839,12 @@ mod tests {
                     .min(lat_21_10.to_dry_m(&w64, hit.pos.x, hit.pos.z, coarse.to_land));
             assert!(
                 (refined - standalone.to_land).abs() < 1e-12,
-                "lattice ({refined:.9}) must equal standalone shore_info ({:.9}) at ({:.3}, {:.3})",
+                "(21, 10) lattice ({refined:.9}) must equal standalone shore_info ({:.9}) at ({:.3}, {:.3})",
                 standalone.to_land,
                 hit.pos.x,
                 hit.pos.z
             );
         }
-        assert!(
-            hits_5_3.iter().any(|p| p.seed == 12786161406612405947)
-                || col_21_10
-                    .iter()
-                    .find(|p| p.seed == 12786161406612405947)
-                    .is_none(),
-            "if seed 12786161406612405947 is in (21, 10), it must pass the 0..5.3 m band"
-        );
 
         // Search miss beyond 42 m must preserve coarse to_land instead of clamping to 42 m.
         let p_far_coarse = w64.shore_info_coarse(1760.0, -416.0);
