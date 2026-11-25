@@ -37,7 +37,7 @@ const EYE: f64 = 1.62;
 const HER: EntityKey = EntityKey(900);
 
 /// The terrain materials, in [`TERRAIN_SURFACES`] order.
-pub const MATERIALS: [MaterialId; 10] = [
+pub const MATERIALS: [MaterialId; 14] = [
     material::TERRAIN_GRASS,
     material::TERRAIN_FOREST,
     material::TERRAIN_DIRT,
@@ -48,6 +48,10 @@ pub const MATERIALS: [MaterialId; 10] = [
     material::TERRAIN_ROAD,
     material::TERRAIN_ASH,
     material::TERRAIN_LAVA,
+    material::TERRAIN_FOREST,
+    material::TERRAIN_DIRT,
+    material::TERRAIN_SCREE,
+    material::TERRAIN_ROCK,
 ];
 
 /// Generates the island on up to `threads` threads; the result doesn't

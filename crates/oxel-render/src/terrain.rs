@@ -35,10 +35,11 @@ mod attribute_probe;
 use crate::sun::{Basis, Cascade};
 
 /// Terrain materials, in weight order.
-pub const TERRAIN_MATERIALS: usize = 10;
+pub const TERRAIN_MATERIALS: usize = 14;
 /// The terrain materials' names, in weight order: what each weight means.
 pub const TERRAIN_SURFACES: [&str; TERRAIN_MATERIALS] = [
-    "grass", "forest", "dirt", "rock", "scree", "sand", "snow", "road", "ash", "lava",
+    "grass", "forest", "dirt", "rock", "scree", "sand", "snow", "road", "ash", "lava", "moss",
+    "mud", "gravel", "redrock",
 ];
 /// Quads along a patch's side.
 pub const QUADS: usize = 32;
@@ -132,6 +133,12 @@ pub trait TerrainField: Send + Sync {
     /// Plants rooted in a half-open 64 metre chunk column within `bounds()`.
     /// Empty by default. This must depend only on the column and the field.
     fn foliage(&self, _cx: i32, _cz: i32) -> Vec<crate::foliage::Plant> {
+        Vec::new()
+    }
+    /// Near-range micro-clutter (pebbles, shells, twigs, moss, lily pads, submerged
+    /// bed flora) streamed in a tighter `±2` column ring (128 m) without inflating
+    /// far column caches or shadow maps. Empty by default.
+    fn clutter(&self, _cx: i32, _cz: i32) -> Vec<crate::foliage::Plant> {
         Vec::new()
     }
     /// Maximum distance from a plant's root to its scaled shadow mesh, in
@@ -388,17 +395,18 @@ pub(crate) struct TerrainVertex {
     pub normal: [i16; 4],
     /// The normal (and macro variation) fully morphed.
     pub normal_target: [i16; 4],
-    /// The ten material weights, then a water receiver weight and padding.
-    pub weights: [u8; 12],
+    /// The fourteen material weights, then a water receiver weight and padding.
+    pub weights: [u8; 16],
     /// The weights fully morphed.
-    pub weights_target: [u8; 12],
+    pub weights_target: [u8; 16],
 }
 
 /// `TerrainVertex`'s attributes, at offsets 0, 12, 16, 24, 32, 36, 40, 44,
-/// 48 and 52 bytes.
-pub(crate) const TERRAIN_ATTRIBUTES: [wgpu::VertexAttribute; 10] = wgpu::vertex_attr_array![
+/// 48, 52, 56 and 60 bytes.
+pub(crate) const TERRAIN_ATTRIBUTES: [wgpu::VertexAttribute; 12] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Float32, 2 => Snorm16x4, 3 => Snorm16x4, 4 => Unorm8x4,
-    5 => Unorm8x4, 6 => Unorm8x4, 7 => Unorm8x4, 8 => Unorm8x4, 9 => Unorm8x4
+    5 => Unorm8x4, 6 => Unorm8x4, 7 => Unorm8x4, 8 => Unorm8x4, 9 => Unorm8x4,
+    10 => Unorm8x4, 11 => Unorm8x4
 ];
 
 // Matches `WaterVertexIn` in shaders/terrain.wgsl.
@@ -449,8 +457,8 @@ fn pack_normal(n: [f32; 3], extra: f32) -> [i16; 4] {
     [snorm(n[0]), snorm(n[1]), snorm(n[2]), snorm(extra)]
 }
 
-fn pack_weights(w: &[u8; TERRAIN_MATERIALS]) -> [u8; 12] {
-    let mut out = [0; 12];
+fn pack_weights(w: &[u8; TERRAIN_MATERIALS]) -> [u8; 16] {
+    let mut out = [0; 16];
     out[..TERRAIN_MATERIALS].copy_from_slice(w);
     out
 }
@@ -581,9 +589,9 @@ pub(crate) fn build_patch(field: &dyn TerrainField, key: NodeKey) -> PatchMesh {
             };
             let variation_target = 0.5 * (coarse_at(a) + coarse_at(b));
             let mut weights = pack_weights(&fine.weights[k]);
-            weights[10] = water_receiver(&fine, k);
+            weights[14] = water_receiver(&fine, k);
             let mut weights_target = pack_weights(&wt);
-            weights_target[10] = water_receiver(&coarse, ca).midpoint(water_receiver(&coarse, cb));
+            weights_target[14] = water_receiver(&coarse, ca).midpoint(water_receiver(&coarse, cb));
             vertices.push(TerrainVertex {
                 pos: [(i as f64 * s) as f32, h, (j as f64 * s) as f32],
                 target,
@@ -790,16 +798,19 @@ const UPLOADS_PER_FRAME: usize = 8;
 enum Work {
     Patch(NodeKey),
     Foliage((i32, i32)),
+    Clutter((i32, i32)),
 }
 
 type FoliageResult = ((i32, i32), Result<Option<Vec<crate::foliage::Plant>>, ()>);
 
-/// Worker pool for terrain patch meshes and foliage columns.
+/// Worker pool for terrain patch meshes, foliage columns and near clutter columns.
 struct TerrainWorkers {
     req_tx: Option<mpsc::Sender<Work>>,
     res_rx: mpsc::Receiver<(NodeKey, Built)>,
     foliage_rx: mpsc::Receiver<FoliageResult>,
     foliage_wanted: Arc<Mutex<crate::foliage::ColumnKeys>>,
+    clutter_rx: mpsc::Receiver<FoliageResult>,
+    clutter_wanted: Arc<Mutex<crate::foliage::ColumnKeys>>,
     /// The patches the render thread still wants. A worker skips a request
     /// not in it, so requests the view has moved past cost no build.
     wanted: Arc<Mutex<BTreeSet<NodeKey>>>,
@@ -812,6 +823,8 @@ impl TerrainWorkers {
         let (res_tx, res_rx) = mpsc::channel();
         let (foliage_tx, foliage_rx) = mpsc::channel();
         let foliage_wanted = Arc::new(Mutex::new(Arc::new(BTreeSet::new())));
+        let (clutter_tx, clutter_rx) = mpsc::channel();
+        let clutter_wanted = Arc::new(Mutex::new(Arc::new(BTreeSet::new())));
         let req_rx = Arc::new(Mutex::new(req_rx));
         let wanted = Arc::new(Mutex::new(BTreeSet::new()));
         let count = std::thread::available_parallelism()
@@ -825,6 +838,8 @@ impl TerrainWorkers {
             let res_tx = res_tx.clone();
             let foliage_tx = foliage_tx.clone();
             let foliage_wanted = Arc::clone(&foliage_wanted);
+            let clutter_tx = clutter_tx.clone();
+            let clutter_wanted = Arc::clone(&clutter_wanted);
             threads.push(std::thread::spawn(move || {
                 loop {
                     let key = {
@@ -847,6 +862,21 @@ impl TerrainWorkers {
                                 Ok(None)
                             };
                             if foliage_tx.send((key, plants)).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        Work::Clutter(key) => {
+                            let live = clutter_wanted.lock().is_ok_and(|w| w.contains(&key));
+                            let plants = if live {
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    Some(field.clutter(key.0, key.1))
+                                }))
+                                .map_err(|_| ())
+                            } else {
+                                Ok(None)
+                            };
+                            if clutter_tx.send((key, plants)).is_err() {
                                 break;
                             }
                             continue;
@@ -877,6 +907,8 @@ impl TerrainWorkers {
             res_rx,
             foliage_rx,
             foliage_wanted,
+            clutter_rx,
+            clutter_wanted,
             wanted,
             threads,
         }
@@ -905,6 +937,9 @@ impl Drop for TerrainWorkers {
         if let Ok(mut w) = self.foliage_wanted.lock() {
             *w = Arc::default();
         }
+        if let Ok(mut w) = self.clutter_wanted.lock() {
+            *w = Arc::default();
+        }
         drop(self.req_tx.take());
         for h in self.threads.drain(..) {
             let _ = h.join();
@@ -920,6 +955,7 @@ pub(crate) struct TerrainState {
     shadow_index_staging: Vec<u32>,
     shadow_skirt_staging: Vec<u32>,
     pub foliage: crate::foliage::Cache,
+    pub clutter: crate::foliage::Cache,
     pub terrain: Terrain,
     /// Each material's map set layer, as floats for the shader.
     pub layers: [f32; TERRAIN_MATERIALS],
@@ -936,6 +972,7 @@ pub(crate) struct TerrainState {
     workers: TerrainWorkers,
     in_flight: BTreeSet<NodeKey>,
     foliage_in_flight: BTreeSet<(i32, i32)>,
+    clutter_in_flight: BTreeSet<(i32, i32)>,
     sync_mode: bool,
     /// Whether patch vertex buffers carry `BLAS_INPUT` for the RT tier.
     rt: bool,
@@ -959,6 +996,66 @@ pub(crate) struct TerrainFrame {
 pub(crate) const CAST_LEVELS: [u8; crate::sun::CASCADES] = [0, 1, 2, 3];
 
 impl TerrainState {
+    /// Streams near-field micro-clutter columns within a fixed `±2` column ring around `eye`.
+    pub fn update_clutter(&mut self, eye: DVec3) {
+        let wanted = self.clutter.wanted_radius(eye, 2);
+        {
+            let mut current = self
+                .workers
+                .clutter_wanted
+                .lock()
+                .expect("clutter wanted lock");
+            if Arc::ptr_eq(&current, &wanted) && self.clutter_in_flight.is_empty() {
+                return;
+            }
+            *current = Arc::clone(&wanted);
+        }
+        while let Ok((key, result)) = self.workers.clutter_rx.try_recv() {
+            self.clutter_in_flight.remove(&key);
+            if wanted.contains(&key)
+                && let Some(plants) = result.expect("clutter worker panicked")
+            {
+                self.clutter.insert(key, plants, &|_| 0.0);
+            }
+        }
+        for &key in wanted.iter() {
+            if !self.clutter.columns.contains_key(&key) && self.clutter_in_flight.insert(key) {
+                self.workers
+                    .req_tx
+                    .as_ref()
+                    .expect("terrain worker sender")
+                    .send(Work::Clutter(key))
+                    .expect("terrain workers remain alive");
+            }
+        }
+        if self.sync_mode {
+            while wanted
+                .iter()
+                .any(|key| !self.clutter.columns.contains_key(key))
+            {
+                let (key, result) = self
+                    .workers
+                    .clutter_rx
+                    .recv()
+                    .expect("terrain workers remain alive");
+                self.clutter_in_flight.remove(&key);
+                if wanted.contains(&key) {
+                    if let Some(plants) = result.expect("clutter worker panicked") {
+                        self.clutter.insert(key, plants, &|_| 0.0);
+                    } else {
+                        self.clutter_in_flight.insert(key);
+                        self.workers
+                            .req_tx
+                            .as_ref()
+                            .expect("terrain worker sender")
+                            .send(Work::Clutter(key))
+                            .expect("terrain workers remain alive");
+                    }
+                }
+            }
+        }
+    }
+
     /// Requests missing columns without doing placement work on this thread.
     /// Deterministic headless frames wait for all wanted columns.
     pub fn update_foliage(
@@ -1191,6 +1288,7 @@ impl TerrainState {
             shadow_index_staging: Vec::new(),
             shadow_skirt_staging: Vec::new(),
             foliage: crate::foliage::Cache::default(),
+            clutter: crate::foliage::Cache::default(),
             terrain,
             layers,
             roots: roots.clone(),
@@ -1205,6 +1303,7 @@ impl TerrainState {
             workers,
             in_flight: BTreeSet::new(),
             foliage_in_flight: BTreeSet::new(),
+            clutter_in_flight: BTreeSet::new(),
             sync_mode,
             rt,
         };
@@ -1581,8 +1680,8 @@ impl TerrainState {
             [
                 [l[0], l[1], l[2], l[3]],
                 [l[4], l[5], l[6], l[7]],
-                [l[8], l[9], 0.0, 0.0],
-                [0.0; 4],
+                [l[8], l[9], l[10], l[11]],
+                [l[12], l[13], 0.0, 0.0],
             ],
             [0; 4],
         )

@@ -53,6 +53,7 @@ fn room() -> InteriorSpace {
         name: "room".into(),
         min: DVec3::ZERO,
         max: DVec3::new(6.0, 3.0, 5.0),
+        frame: None,
         doorways: vec![Doorway {
             door: None,
             center: DVec3::new(3.0, 0.0, 5.2),

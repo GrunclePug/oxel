@@ -337,11 +337,14 @@ fn terrain_ridge_and_foliage_proxy_cast_traced_shadows() {
             key: EntityKey(1 << 63),
             pos: DVec3::new(-2.0, 2.5, 0.0),
             yaw: 0.0,
+            tilt: DQuat::IDENTITY,
             scale: 1.0,
             near: ModelId(0),
             mid: ModelId(0),
             impostors: [ModelId(0); 8],
             range: 200.0,
+            near_range: 0.0,
+            casts_shadow: true,
         };
         renderer
             .set_terrain(
@@ -957,11 +960,14 @@ fn forced_rt_repeatability_and_golden() {
             key: EntityKey(1 << 63),
             pos: DVec3::new(11.0, 2.5, -3.0),
             yaw: 0.4,
+            tilt: DQuat::IDENTITY,
             scale: 1.0,
             near: ModelId(1),
             mid: ModelId(1),
             impostors: [ModelId(1); 8],
             range: 200.0,
+            near_range: 0.0,
+            casts_shadow: true,
         };
         renderer
             .set_terrain(

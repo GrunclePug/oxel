@@ -74,11 +74,14 @@ impl TerrainField for Field {
                     key: EntityKey((p.seed & ((1 << 60) - 1)) | (1 << 63)),
                     pos: DVec3::from_array(p.pos.to_array()),
                     yaw: p.yaw,
+                    tilt: oxel_core::glam::DQuat::IDENTITY,
                     scale: p.scale,
                     near,
                     mid,
                     impostors,
                     range,
+                    near_range: 0.0,
+                    casts_shadow: true,
                 }
             })
             .collect()

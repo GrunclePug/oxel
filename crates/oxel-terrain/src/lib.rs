@@ -16,6 +16,7 @@
 
 mod cache;
 pub mod chunk;
+pub mod ecology;
 mod erosion;
 mod flow;
 pub mod foliage;
@@ -31,7 +32,11 @@ pub mod stream;
 
 use std::path::PathBuf;
 
-pub use chunk::{Chunk, SURFACES, Surface, WaterKind};
+pub use chunk::{Chunk, SURFACES, ShoreInfo, Surface, WaterKind};
+pub use ecology::{
+    Band, BiomeTag, EcoPlacement, EcologyConfig, SpeciesRule, Stratum, WaterDomain, WaterFilter,
+    scatter_column,
+};
 pub use par::default_threads;
 pub use recipe::{
     PinnedLake, PinnedSite, Recipe, Region, RegionStyle, Roads, SettlementKindDef, Settlements,
@@ -42,7 +47,7 @@ pub use settlement::Site;
 pub use stream::{COLLISION_RADIUS, TerrainChunk, TerrainSource, required_around};
 
 /// Bumped whenever generation changes, so old caches are rebuilt.
-pub const GENERATOR_VERSION: u32 = 4;
+pub const GENERATOR_VERSION: u32 = 5;
 
 /// Errors from parsing recipes and reading or writing the cache.
 #[derive(Debug, thiserror::Error)]
@@ -218,7 +223,10 @@ impl World {
         let (mut w, bad_pins) = generate::generate(recipe, threads);
         w.derive(threads);
         // Roads follow the sampled ground and bridge the derived river curves.
-        let (roads, bridges, unreached) = road::route(&w, threads);
+        let (mut roads, bridges, unreached) = road::route(&w, threads);
+        if recipe.settlements.streets {
+            roads.extend(road::settlement_streets(&w, &roads));
+        }
         w.roads = roads;
         w.bridges = bridges;
         w.derive_roads();

@@ -319,6 +319,7 @@ pub struct Physics {
     /// Door leaves by their door's key (door.rs).
     doors: BTreeMap<EntityKey, ColliderHandle>,
     terrain: BTreeMap<ChunkCoord, ColliderHandle>,
+    chunk_boxes: BTreeMap<ChunkCoord, Vec<ColliderHandle>>,
     /// The realm point rapier's coordinates are relative to: a chunk corner
     /// (see [`Physics::follow`]).
     origin: DVec3,
@@ -379,6 +380,7 @@ impl Physics {
             hit_capsules: BTreeMap::new(),
             doors: BTreeMap::new(),
             terrain: BTreeMap::new(),
+            chunk_boxes: BTreeMap::new(),
             origin: DVec3::ZERO,
             grid: false,
         }

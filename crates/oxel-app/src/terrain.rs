@@ -115,7 +115,7 @@ impl WorldField {
 
 /// Where each generator surface goes among the renderer's materials
 /// ([`oxel_render::TERRAIN_SURFACES`]: grass, forest, dirt, rock, scree,
-/// sand, snow, road, ash, lava). River and lake beds draw as dirt.
+/// sand, snow, road, ash, lava, moss, mud, gravel, redrock). River and lake beds draw as dirt.
 const SURFACE_MATERIAL: [usize; SURFACES] = {
     let mut m = [0; SURFACES];
     m[Surface::Rock as usize] = 3;
@@ -127,6 +127,10 @@ const SURFACE_MATERIAL: [usize; SURFACES] = {
     m[Surface::Bed as usize] = 2;
     m[Surface::Lava as usize] = 9;
     m[Surface::Ash as usize] = 8;
+    m[Surface::Moss as usize] = 10;
+    m[Surface::Mud as usize] = 11;
+    m[Surface::Gravel as usize] = 12;
+    m[Surface::Redrock as usize] = 13;
     m
 };
 /// The road and dirt materials' indices.
@@ -294,6 +298,6 @@ mod tests {
         for m in SURFACE_MATERIAL {
             seen[m] += 1;
         }
-        assert_eq!(seen, [1, 1, 1, 1, 1, 1, 1, 0, 1, 1]);
+        assert_eq!(seen, [1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1]);
     }
 }

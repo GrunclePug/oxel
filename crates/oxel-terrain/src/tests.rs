@@ -27,7 +27,7 @@ fn combined(w: &World, threads: usize) -> u64 {
 
 /// Pinned hash of the small world's global grid and six chunks. Changes
 /// only when generation or grid encoding changes on purpose (bump GENERATOR_VERSION too).
-const PINNED: u64 = 0x7b5d_52c8_001e_3821;
+const PINNED: u64 = 0xc0b3_0ec7_615d_9712;
 
 #[test]
 fn output_is_identical_across_runs_and_thread_counts() {
@@ -1436,4 +1436,80 @@ fn rectangular_world_with_sea_carving_regions_pinned_lakes_and_island_roads() {
     assert_eq!(loaded.nx, one.nx);
     assert_eq!(loaded.nz, one.nz);
     assert_eq!(loaded.hash(), one.hash());
+}
+
+#[test]
+fn rich_surfaces_micro_relief_shore_info_and_streets() {
+    use crate::{Surface, WaterKind};
+    let mut recipe = Recipe::parse(SMALL).expect("small recipe");
+    let base = World::try_generate(&recipe, 2).expect("base world");
+    let base_chunk = base.chunk(0, 0);
+    // Defaults keep extended masks strictly zero.
+    assert!(
+        base_chunk
+            .masks
+            .iter()
+            .all(|m| m[Surface::Moss as usize] == 0
+                && m[Surface::Mud as usize] == 0
+                && m[Surface::Gravel as usize] == 0
+                && m[Surface::Redrock as usize] == 0)
+    );
+
+    recipe.detail.micro_amplitude_m = 0.6;
+    recipe.detail.rich_surfaces = true;
+    recipe.settlements.streets = true;
+    let rich = World::try_generate(&recipe, 2).expect("rich world");
+    assert!(
+        rich.roads.len() > base.roads.len(),
+        "settlements.streets adds intra-settlement streets: {} vs {}",
+        rich.roads.len(),
+        base.roads.len()
+    );
+    // Intra-settlement streets remain dry on their site platform.
+    for street in &rich.roads[base.roads.len()..] {
+        for p in &street.points {
+            assert!(
+                rich.water_surface_at(p[0], p[2]).is_none(),
+                "street point ({:.1}, {:.1}) fell into water",
+                p[0],
+                p[2]
+            );
+        }
+    }
+    let mut saw_extended = false;
+    let mut height_diff = 0.0_f64;
+    for cz in -3..=3 {
+        for cx in -3..=3 {
+            let c0 = base.chunk(cx, cz);
+            let c1 = rich.chunk(cx, cz);
+            for (h0, h1) in c0.heights.iter().zip(&c1.heights) {
+                height_diff = height_diff.max(f64::from((*h1 - *h0).abs()));
+            }
+            for m in &c1.masks {
+                if m[Surface::Moss as usize] > 0
+                    || m[Surface::Mud as usize] > 0
+                    || m[Surface::Gravel as usize] > 0
+                    || m[Surface::Redrock as usize] > 0
+                {
+                    saw_extended = true;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_extended,
+        "rich_surfaces populates extended surface masks"
+    );
+    assert!(
+        height_diff > 0.05,
+        "micro_amplitude_m modulates fine terrain heights (max diff {height_diff:.4} m)"
+    );
+
+    // shore_info reports dry land at a site centre and positive depth in ocean.
+    let dry_site = rich.sites[0].centre;
+    let dry = rich.shore_info(dry_site.0, dry_site.1);
+    assert_eq!(dry.water, WaterKind::None);
+    assert_eq!(dry.depth, 0.0);
+    let ocean = rich.shore_info(-rich.half_x + 32.0, -rich.half_z + 32.0);
+    assert!(ocean.depth > 0.0 && ocean.water == WaterKind::Sea);
 }

@@ -40,9 +40,11 @@ struct TerrainVertexIn {
     @location(4) w0: vec4<f32>,
     @location(5) w1: vec4<f32>,
     @location(6) w2: vec4<f32>,
-    @location(7) t0: vec4<f32>,
-    @location(8) t1: vec4<f32>,
-    @location(9) t2: vec4<f32>,
+    @location(7) w3: vec4<f32>,
+    @location(8) t0: vec4<f32>,
+    @location(9) t1: vec4<f32>,
+    @location(10) t2: vec4<f32>,
+    @location(11) t3: vec4<f32>,
 }
 
 struct TerrainOut {
@@ -53,9 +55,10 @@ struct TerrainOut {
     @location(2) normal: vec3<f32>,
     @location(3) w0: vec4<f32>,
     @location(4) w1: vec4<f32>,
-    // xy: weights 8 and 9; z: macro variation; w: submerged weight.
     @location(5) w2: vec4<f32>,
-    @location(6) @interpolate(flat) consts: u32,
+    // xy: weights 12 and 13; z: macro variation; w: submerged weight.
+    @location(6) w3: vec4<f32>,
+    @location(7) @interpolate(flat) consts: u32,
 }
 
 // How far a vertex at `rel_xz` (from the eye) has morphed: params y and z
@@ -80,8 +83,9 @@ fn vs_terrain(v: TerrainVertexIn, @builtin(instance_index) index: u32) -> Terrai
     out.normal = mix(v.normal.xyz, v.normal_target.xyz, k);
     out.w0 = mix(v.w0, v.t0, k);
     out.w1 = mix(v.w1, v.t1, k);
-    let values = mix(v.w2.xyz, v.t2.xyz, k);
-    out.w2 = vec4<f32>(values.xy, mix(v.normal.w, v.normal_target.w, k), values.z);
+    out.w2 = mix(v.w2, v.t2, k);
+    let values = mix(v.w3.xyz, v.t3.xyz, k);
+    out.w3 = vec4<f32>(values.xy, mix(v.normal.w, v.normal_target.w, k), values.z);
     out.consts = inst.params.w;
     return out;
 }
@@ -267,6 +271,8 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     let dw1_dy = dpdyFine(in.w1);
     let dw2_dx = dpdxFine(in.w2);
     let dw2_dy = dpdyFine(in.w2);
+    let dw3_dx = dpdxFine(in.w3);
+    let dw3_dy = dpdyFine(in.w3);
 
     // The projection the surface faces most picks the texel grid.
     let n0 = normalize(in.normal);
@@ -298,13 +304,19 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     let geo_n = normalize(in.normal + dn_dx * s.x + dn_dy * s.y);
     let w0 = max(in.w0 + dw0_dx * s.x + dw0_dy * s.y, vec4<f32>(0.0));
     let w1 = max(in.w1 + dw1_dx * s.x + dw1_dy * s.y, vec4<f32>(0.0));
-    let w2 = in.w2 + dw2_dx * s.x + dw2_dy * s.y;
+    let w2 = max(in.w2 + dw2_dx * s.x + dw2_dy * s.y, vec4<f32>(0.0));
+    let w3 = in.w3 + dw3_dx * s.x + dw3_dy * s.y;
 
     // The three heaviest materials.
-    var w = array<f32, 10>(w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w, max(w2.x, 0.0), max(w2.y, 0.0));
+    var w = array<f32, 14>(
+        w0.x, w0.y, w0.z, w0.w,
+        w1.x, w1.y, w1.z, w1.w,
+        w2.x, w2.y, w2.z, w2.w,
+        max(w3.x, 0.0), max(w3.y, 0.0),
+    );
     var top = array<f32, 3>(-1.0, -1.0, -1.0);
     var ids = array<u32, 3>(0u, 0u, 0u);
-    for (var i = 0u; i < 10u; i++) {
+    for (var i = 0u; i < 14u; i++) {
         let x = w[i];
         if x > top[0] {
             top[2] = top[1];
@@ -414,7 +426,7 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
         n = geo_n;
     }
     // Macro variation breaks the maps' tiling at a distance.
-    let mv = clamp(w2.z, -1.0, 1.0);
+    let mv = clamp(w3.z, -1.0, 1.0);
     albedo *= vec3<f32>(1.0 + 0.2 * mv, 1.0 + 0.14 * mv, 1.0 + 0.06 * mv);
 
     albedo *= 1.0 - 0.35 * shade.sky.w;
@@ -422,7 +434,7 @@ fn fs_terrain(in: TerrainOut) -> FragmentOut {
     roughness = mix(roughness, 0.12, shade.sky.w * 0.8);
     let cross_dp = cross(dp_dx, dp_dy);
     let plane = normalize(cross_dp) * select(-1.0, 1.0, dot(cross_dp, geo_n) > 0.0);
-    let wet = clamp(w2.w, 0.0, 1.0);
+    let wet = clamp(w3.w, 0.0, 1.0);
     let light = terrain_light(p, n, geo_n, plane, wet, albedo, roughness, ao);
     var out: FragmentOut;
     let footprint = cell * sqrt(2.0) / TERRAIN_RHO;

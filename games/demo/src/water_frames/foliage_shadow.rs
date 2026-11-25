@@ -61,11 +61,14 @@ impl TerrainField for Bank {
                 key: EntityKey(2000 + u64::try_from(cz).expect("two fixture columns")),
                 pos: DVec3::new(x, 0.8, z),
                 yaw: 0.0,
+                tilt: oxel_core::glam::DQuat::IDENTITY,
                 scale: 1.0,
                 near: canopy,
                 mid: canopy,
                 impostors: [canopy; 8],
                 range: 800.0,
+                near_range: 0.0,
+                casts_shadow: true,
             }];
         }
         (0..36_u32)
@@ -84,11 +87,14 @@ impl TerrainField for Bank {
                     key: EntityKey(2000 + u64::from(i)),
                     pos: DVec3::new(x, 0.8, z),
                     yaw: f64::from(i) * 2.4,
+                    tilt: oxel_core::glam::DQuat::IDENTITY,
                     scale: 2.0,
                     near: model::FOLIAGE_TREE_NEAR,
                     mid: model::FOLIAGE_TREE_MID,
                     impostors: [model::FOLIAGE_TREE_VIEW0; 8],
                     range: 112.0,
+                    near_range: 0.0,
+                    casts_shadow: true,
                 })
             })
             .collect()

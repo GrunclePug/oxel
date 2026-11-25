@@ -1,0 +1,612 @@
+//! Data-driven, deterministic ecological scatter over a generated [`World`].
+//!
+//! Replaces hardcoded biome tables with RON-configurable vertical strata,
+//! continuous smoothstep ecotone masks (climate, slope, elevation, water depth,
+//! shore distance), multi-scale FBM grove/clearing clumping, and chunk-border-
+//! consistent Poisson-disc minimum spacing.
+
+use oxel_core::glam::{DQuat, DVec3};
+use oxel_core::libm;
+use serde::{Deserialize, Serialize};
+
+use crate::noise::{Noise, hash2, mix, signed_unit};
+use crate::shape::smoothstep;
+use crate::{Biome, CellKind, ShoreInfo, WaterKind, World};
+
+/// Smooth `[lo, hi]` acceptance band with soft transition edge `feather`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Band {
+    /// Lower bound of full weight.
+    pub min: f64,
+    /// Upper bound of full weight.
+    pub max: f64,
+    /// Smoothstep ramp width outside `[min, max]`; 0 gives a hard cutoff.
+    #[serde(default)]
+    pub feather: f64,
+}
+
+impl Band {
+    /// Weight in `0..=1` for `value`.
+    pub fn weight(self, value: f64) -> f64 {
+        if self.feather <= 0.0 {
+            if value >= self.min && value <= self.max {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            let lo = smoothstep(self.min - self.feather, self.min, value);
+            let hi = 1.0 - smoothstep(self.max, self.max + self.feather, value);
+            (lo * hi).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// Where in the land/water continuum a stratum places items.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WaterDomain {
+    /// Dry ground only (`WaterKind::None`).
+    #[default]
+    Dry,
+    /// Shoreline / littoral zone (dry or shallow water near a coast, lake or river).
+    Shoreline,
+    /// Fully submerged beds (`WaterKind::Sea`, `Lake` or `River`, `depth > 0`).
+    Submerged,
+    /// Floating on calm water surfaces (`y = water_level`, e.g. lily pads).
+    Surface,
+}
+
+/// Optional water-kind filter matching [`WaterKind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WaterFilter {
+    /// Ocean / sea water.
+    Sea,
+    /// Inland lake or oasis pool.
+    Lake,
+    /// Flowing river channel.
+    River,
+}
+
+impl WaterFilter {
+    fn matches(self, kind: WaterKind) -> bool {
+        matches!(
+            (self, kind),
+            (Self::Sea, WaterKind::Sea)
+                | (Self::Lake, WaterKind::Lake)
+                | (Self::River, WaterKind::River)
+        )
+    }
+}
+
+/// Biome tag matching [`Biome`] for optional biome gating alongside continuous ecotones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BiomeTag {
+    /// Ocean floor.
+    Ocean,
+    /// Lake bed.
+    Lake,
+    /// Coastal beach.
+    Beach,
+    /// Grassland and meadow.
+    Grassland,
+    /// Dry steppe.
+    Steppe,
+    /// Forest.
+    Forest,
+    /// Marsh / wetland.
+    Wetland,
+    /// Alpine rock / tundra.
+    Alpine,
+    /// Snowfield.
+    Snow,
+    /// Volcanic ash / lava flank.
+    Volcanic,
+    /// Sand desert / dunes.
+    Desert,
+    /// Badlands mesas / canyons.
+    Badlands,
+}
+
+impl BiomeTag {
+    fn matches(self, b: Biome) -> bool {
+        matches!(
+            (self, b),
+            (Self::Ocean, Biome::Ocean)
+                | (Self::Lake, Biome::Lake)
+                | (Self::Beach, Biome::Beach)
+                | (Self::Grassland, Biome::Grassland)
+                | (Self::Steppe, Biome::Steppe)
+                | (Self::Forest, Biome::Forest)
+                | (Self::Wetland, Biome::Wetland)
+                | (Self::Alpine, Biome::Alpine)
+                | (Self::Snow, Biome::Snow)
+                | (Self::Volcanic, Biome::Volcanic)
+                | (Self::Desert, Biome::Desert)
+                | (Self::Badlands, Biome::Badlands)
+        )
+    }
+}
+
+/// One species or geological prop rule inside a [`Stratum`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpeciesRule {
+    /// Game-defined species identifier (resolved to models by the game).
+    pub species: String,
+    /// Relative selection weight when environmental masks pass.
+    #[serde(default = "default_one")]
+    pub weight: f64,
+    /// Optional region tags (matched against caller-supplied region label); empty matches all.
+    #[serde(default)]
+    pub regions: Vec<String>,
+    /// Optional discrete biome filter; empty relies purely on continuous climate/slope/water bands.
+    #[serde(default)]
+    pub biomes: Vec<BiomeTag>,
+    /// Optional water kind filter for `Submerged` / `Surface` / `Shoreline` rules.
+    #[serde(default)]
+    pub water_kinds: Vec<WaterFilter>,
+    /// Continuous elevation band (metres).
+    #[serde(default)]
+    pub elevation: Option<Band>,
+    /// Continuous terrain slope band (rise / run).
+    #[serde(default)]
+    pub slope: Option<Band>,
+    /// Continuous moisture band (0 to 1).
+    #[serde(default)]
+    pub moisture: Option<Band>,
+    /// Continuous temperature band (°C).
+    #[serde(default)]
+    pub temperature: Option<Band>,
+    /// Continuous water depth band (metres; 0 on dry land).
+    #[serde(default)]
+    pub depth: Option<Band>,
+    /// Continuous distance to nearest water shore (metres: `min(to_ocean, to_lake, river_edge)`).
+    #[serde(default)]
+    pub shore_dist: Option<Band>,
+    /// Minimum/maximum uniform scale.
+    #[serde(default = "default_scale")]
+    pub scale: (f32, f32),
+    /// Vertical offset in metres (negative embeds boulders/logs slightly into slopes).
+    #[serde(default)]
+    pub sink_m: f64,
+    /// How strongly the placement tilts toward the ground normal (`0.0` upright, `1.0` flat on slope).
+    #[serde(default)]
+    pub align_normal: f32,
+    /// Maximum tolerated road-verge mask (`0` = keep off roads & verges; `255` = allow verges).
+    #[serde(default = "default_verge")]
+    pub max_verge: u8,
+}
+
+/// One ecological layer (e.g. canopy, geology, understory, ground cover, micro-detritus, aquatic).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stratum {
+    /// Stratum name (also hashed into the per-cell seed).
+    pub name: String,
+    /// Base lattice spacing in metres (`64.0 / cell_m` must be a positive integer).
+    pub cell_m: f64,
+    /// Minimum separation between placements in this stratum (Poisson-disc rejection, metres).
+    #[serde(default)]
+    pub min_spacing_m: f64,
+    /// Base spawn probability before clumping and species weights (`0..=1`).
+    #[serde(default = "default_density")]
+    pub density: f64,
+    /// Wavelength of FBM grove/clearing clumping noise (metres; `0` disables clumping).
+    #[serde(default)]
+    pub clump_scale_m: f64,
+    /// Strength of FBM clumping (`0` = uniform, `1` = strong groves & open clearings).
+    #[serde(default)]
+    pub clump_strength: f64,
+    /// Clump bias shifting open vs dense balance (`-1..=1`).
+    #[serde(default)]
+    pub clump_bias: f64,
+    /// Land/water placement domain.
+    #[serde(default)]
+    pub domain: WaterDomain,
+    /// Candidate species competing inside this stratum.
+    pub rules: Vec<SpeciesRule>,
+}
+
+/// A full data-driven ecology table loaded from RON.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EcologyConfig {
+    /// Ordered ecological strata.
+    pub strata: Vec<Stratum>,
+}
+
+impl EcologyConfig {
+    /// Parses an ecology table from RON text.
+    ///
+    /// # Errors
+    /// Returns a RON parse error if malformed.
+    pub fn parse(text: &str) -> Result<Self, ron::error::SpannedError> {
+        ron::from_str(text)
+    }
+}
+
+/// One deterministic placement emitted by [`scatter_column`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct EcoPlacement {
+    /// Stable deterministic seed (also usable as a unique key hash).
+    pub seed: u64,
+    /// Stratum index in [`EcologyConfig::strata`].
+    pub stratum: usize,
+    /// Selected species identifier from [`SpeciesRule::species`].
+    pub species: String,
+    /// World contact position (or water surface position for [`WaterDomain::Surface`]).
+    pub pos: DVec3,
+    /// Random rotation around +Y in radians.
+    pub yaw: f64,
+    /// Surface-normal tilt quaternion (`DQuat::IDENTITY` when upright).
+    pub tilt: DQuat,
+    /// Uniform scale.
+    pub scale: f32,
+}
+
+fn default_one() -> f64 {
+    1.0
+}
+fn default_density() -> f64 {
+    0.5
+}
+fn default_scale() -> (f32, f32) {
+    (0.85, 1.25)
+}
+fn default_verge() -> u8 {
+    64
+}
+
+fn unit(seed: u64, salt: u64) -> f64 {
+    (signed_unit(mix(seed ^ salt)) + 1.0) * 0.5
+}
+
+fn fnv_str(s: &str) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for b in s.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Deterministic candidate point and priority inside global grid cell `(gx, gz)`.
+fn candidate(seed_base: u64, gx: i64, gz: i64, cell_m: f64) -> (u64, f64, f64) {
+    let seed = hash2(seed_base, gx, gz);
+    let px = (gx as f64 + 0.12 + unit(seed, 1) * 0.76) * cell_m;
+    let pz = (gz as f64 + 0.12 + unit(seed, 2) * 0.76) * cell_m;
+    (seed, px, pz)
+}
+
+/// Chunk-border-consistent Poisson rejection: keeps `(gx, gz)` only if no higher-priority
+/// neighbor cell within `min_spacing_m` lies closer than `min_spacing_m`.
+fn poisson_accept(
+    seed_base: u64,
+    (gx, gz): (i64, i64),
+    (px, pz): (f64, f64),
+    cell_m: f64,
+    min_spacing_m: f64,
+    my_prio: u64,
+) -> bool {
+    if min_spacing_m <= 0.0 {
+        return true;
+    }
+    let reach = (min_spacing_m / cell_m).ceil() as i64;
+    let min_sq = min_spacing_m * min_spacing_m;
+    for dz in -reach..=reach {
+        for dx in -reach..=reach {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            let (ns, nx, nz) = candidate(seed_base, gx + dx, gz + dz, cell_m);
+            let n_prio = mix(ns ^ 0x99);
+            if n_prio > my_prio || (n_prio == my_prio && (dx < 0 || (dx == 0 && dz < 0))) {
+                let ddx = nx - px;
+                let ddz = nz - pz;
+                if ddx * ddx + ddz * ddz < min_sq {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn rule_weight(
+    rule: &SpeciesRule,
+    region: &str,
+    biome: Biome,
+    info: &ShoreInfo,
+    shore_d: f64,
+) -> f64 {
+    if rule.weight <= 0.0 {
+        return 0.0;
+    }
+    if !rule.regions.is_empty() && !rule.regions.iter().any(|r| r == region) {
+        return 0.0;
+    }
+    if !rule.biomes.is_empty() && !rule.biomes.iter().any(|b| b.matches(biome)) {
+        return 0.0;
+    }
+    if !rule.water_kinds.is_empty() && !rule.water_kinds.iter().any(|wf| wf.matches(info.water)) {
+        return 0.0;
+    }
+    if info.road_masks[0] > 0 || info.road_masks[1] > rule.max_verge {
+        return 0.0;
+    }
+    let mut w = rule.weight;
+    if let Some(b) = rule.elevation {
+        w *= b.weight(info.elevation);
+        if w <= 1e-4 {
+            return 0.0;
+        }
+    }
+    if let Some(b) = rule.slope {
+        w *= b.weight(info.slope);
+        if w <= 1e-4 {
+            return 0.0;
+        }
+    }
+    if let Some(b) = rule.moisture {
+        w *= b.weight(info.moisture);
+        if w <= 1e-4 {
+            return 0.0;
+        }
+    }
+    if let Some(b) = rule.temperature {
+        w *= b.weight(info.temperature);
+        if w <= 1e-4 {
+            return 0.0;
+        }
+    }
+    if let Some(b) = rule.depth {
+        w *= b.weight(info.depth);
+        if w <= 1e-4 {
+            return 0.0;
+        }
+    }
+    if let Some(b) = rule.shore_dist {
+        w *= b.weight(shore_d);
+        if w <= 1e-4 {
+            return 0.0;
+        }
+    }
+    w
+}
+
+/// Evaluates `config` deterministically over half-open 64 m column `(cx, cz)`.
+///
+/// `region_of(x, z)` supplies an optional region tag (e.g. `"greenvale"`), and
+/// `excluded(stratum_idx, x, z)` lets the caller mask out town pads, landmarks,
+/// or viewpoints cleanly.
+pub fn scatter_column(
+    world: &World,
+    config: &EcologyConfig,
+    cx: i32,
+    cz: i32,
+    region_of: impl Fn(f64, f64) -> &'static str,
+    excluded: impl Fn(usize, f64, f64) -> bool,
+) -> Vec<EcoPlacement> {
+    let mut out = Vec::new();
+    let x0 = f64::from(cx) * 64.0;
+    let z0 = f64::from(cz) * 64.0;
+    let mut has_land = false;
+    let mut has_water = false;
+    for sz in [0.0, 32.0, 64.0] {
+        for sx in [0.0, 32.0, 64.0] {
+            if let Some(i) = world.cell_at(x0 + sx, z0 + sz) {
+                if world.kind[i] == CellKind::Land {
+                    has_land = true;
+                    if world.river_width[i] > 0.0 {
+                        has_water = true;
+                    }
+                } else {
+                    has_water = true;
+                }
+            }
+        }
+    }
+
+    for (stratum_idx, stratum) in config.strata.iter().enumerate() {
+        match stratum.domain {
+            WaterDomain::Dry if !has_land => continue,
+            WaterDomain::Submerged | WaterDomain::Surface if !has_water => continue,
+            _ => {}
+        }
+        let cell_m = stratum.cell_m.clamp(1.0, 64.0);
+        let cells = ((64.0 / cell_m).round() as i64).max(1);
+        let spacing = 64.0 / cells as f64;
+        let name_hash = fnv_str(&stratum.name);
+        let seed_base = world.recipe.seed ^ name_hash ^ ((stratum_idx as u64) << 40);
+        let clump_noise = (stratum.clump_scale_m > 0.0 && stratum.clump_strength > 0.0)
+            .then(|| Noise::new(seed_base ^ 0x51a7_c10b));
+
+        for rz in 0..cells {
+            for rx in 0..cells {
+                let gx = i64::from(cx) * cells + rx;
+                let gz = i64::from(cz) * cells + rz;
+                let (seed, px, pz) = candidate(seed_base, gx, gz, spacing);
+                if excluded(stratum_idx, px, pz) {
+                    continue;
+                }
+                let Some(ci) = world.cell_at(px, pz) else {
+                    continue;
+                };
+                let prio = mix(seed ^ 0x99);
+                if !poisson_accept(
+                    seed_base,
+                    (gx, gz),
+                    (px, pz),
+                    spacing,
+                    stratum.min_spacing_m,
+                    prio,
+                ) {
+                    continue;
+                }
+
+                // Multi-scale FBM clumping (groves & clearings).
+                let clump_mul = if let Some(noise) = &clump_noise {
+                    let s = stratum.clump_scale_m;
+                    let n = (noise.fbm(px / s, pz / s, 3) + 0.65) * 0.77 + stratum.clump_bias;
+                    let mask = smoothstep(0.18, 0.78, n);
+                    (1.0 - stratum.clump_strength) + stratum.clump_strength * mask
+                } else {
+                    1.0
+                };
+                let prob = (stratum.density * clump_mul).clamp(0.0, 1.0);
+                if unit(seed, 3) >= prob {
+                    continue;
+                }
+
+                let info = world.shore_info(px, pz);
+                match stratum.domain {
+                    WaterDomain::Dry if info.water != WaterKind::None => continue,
+                    WaterDomain::Submerged | WaterDomain::Surface
+                        if info.water == WaterKind::None || info.depth <= 0.02 =>
+                    {
+                        continue;
+                    }
+                    WaterDomain::Shoreline => {
+                        let sd = info.nearest_shore_m();
+                        if sd > 38.0 {
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+
+                let biome = world.biome[ci];
+                let region = region_of(px, pz);
+                let shore_d = info.nearest_shore_m();
+
+                let mut total_w = 0.0_f64;
+                for r in &stratum.rules {
+                    total_w += rule_weight(r, region, biome, &info, shore_d);
+                }
+                if total_w <= 1e-4 {
+                    continue;
+                }
+
+                // Modulate survival smoothly by total ecotone suitability when < 1.0.
+                if total_w < 1.0 && unit(seed, 4) >= total_w {
+                    continue;
+                }
+                let pick = unit(seed, 5) * total_w;
+                let mut acc = 0.0_f64;
+                let mut chosen = None;
+                for r in &stratum.rules {
+                    let w = rule_weight(r, region, biome, &info, shore_d);
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    acc += w;
+                    if pick <= acc {
+                        chosen = Some(r);
+                        break;
+                    }
+                }
+                let Some(rule) = chosen else {
+                    continue;
+                };
+
+                let scale = rule.scale.0 + (rule.scale.1 - rule.scale.0) * (unit(seed, 6) as f32);
+                let yaw = unit(seed, 7) * std::f64::consts::TAU;
+                let y = match stratum.domain {
+                    WaterDomain::Surface => info.water_level + rule.sink_m,
+                    _ => info.elevation + rule.sink_m,
+                };
+                let tilt = if rule.align_normal > 0.01 && stratum.domain != WaterDomain::Surface {
+                    let n = DVec3::new(
+                        f64::from(info.normal[0]),
+                        f64::from(info.normal[1]),
+                        f64::from(info.normal[2]),
+                    )
+                    .normalize_or(DVec3::Y);
+                    let blended = DVec3::Y
+                        .lerp(n, f64::from(rule.align_normal.clamp(0.0, 1.0)))
+                        .normalize_or(DVec3::Y);
+                    if blended.y < 0.9999 {
+                        DQuat::from_rotation_arc(DVec3::Y, blended)
+                    } else {
+                        DQuat::IDENTITY
+                    }
+                } else {
+                    DQuat::IDENTITY
+                };
+                let _ = libm::sin(0.0); // keep libm available for deterministic math
+                out.push(EcoPlacement {
+                    seed,
+                    stratum: stratum_idx,
+                    species: rule.species.clone(),
+                    pos: DVec3::new(px, y, pz),
+                    yaw,
+                    tilt,
+                    scale,
+                });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Recipe;
+
+    fn sample_world() -> World {
+        let recipe = Recipe::parse(include_str!("../recipes/small.ron")).unwrap();
+        World::generate(&recipe, 2)
+    }
+
+    #[test]
+    fn ecology_scatter_is_deterministic_and_honors_poisson_spacing() {
+        let w = sample_world();
+        let cfg = EcologyConfig::parse(
+            r#"(
+                strata: [
+                    (
+                        name: "canopy",
+                        cell_m: 8.0,
+                        min_spacing_m: 6.5,
+                        density: 0.95,
+                        clump_scale_m: 48.0,
+                        clump_strength: 0.5,
+                        domain: Dry,
+                        rules: [
+                            (
+                                species: "oak",
+                                weight: 1.0,
+                                slope: Some((min: 0.0, max: 0.45, feather: 0.1)),
+                                elevation: Some((min: 2.0, max: 300.0, feather: 2.0)),
+                                scale: (0.9, 1.2),
+                            ),
+                        ],
+                    ),
+                ],
+            )"#,
+        )
+        .unwrap();
+        let a = scatter_column(&w, &cfg, 0, 0, |_, _| "any", |_, _, _| false);
+        let b = scatter_column(&w, &cfg, 0, 0, |_, _| "any", |_, _, _| false);
+        assert_eq!(a, b);
+        assert!(!a.is_empty(), "expected placements in central chunk");
+        // Check minimum spacing across both this chunk and adjacent chunk (1, 0).
+        let mut all = a;
+        all.extend(scatter_column(
+            &w,
+            &cfg,
+            1,
+            0,
+            |_, _| "any",
+            |_, _, _| false,
+        ));
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                let d = libm::hypot(all[i].pos.x - all[j].pos.x, all[i].pos.z - all[j].pos.z);
+                assert!(d >= 6.49, "Poisson spacing violated: {d} m");
+            }
+        }
+    }
+}

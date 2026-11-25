@@ -108,6 +108,49 @@ impl Physics {
     pub fn terrain_chunks(&self) -> impl Iterator<Item = ChunkCoord> + '_ {
         self.terrain.keys().copied()
     }
+
+    /// Streams static oriented box colliders `(center, rot, half_extents)` by chunk column,
+    /// mirroring [`Physics::sync_terrain`]: removes chunks absent from `chunks` and inserts
+    /// new chunks in ascending chunk coordinate order.
+    pub fn sync_chunk_boxes<'a>(
+        &mut self,
+        chunks: impl IntoIterator<Item = (ChunkCoord, &'a [(DVec3, glam::DQuat, DVec3)])>,
+    ) -> TerrainSync {
+        let wanted: BTreeMap<ChunkCoord, &'a [(DVec3, glam::DQuat, DVec3)]> =
+            chunks.into_iter().map(|(c, b)| (column(c), b)).collect();
+        let gone: Vec<ChunkCoord> = self
+            .chunk_boxes
+            .keys()
+            .filter(|c| !wanted.contains_key(c))
+            .copied()
+            .collect();
+        let mut sync = TerrainSync::default();
+        for coord in gone {
+            if let Some(handles) = self.chunk_boxes.remove(&coord) {
+                for handle in handles {
+                    self.world.remove_collider(handle);
+                }
+                self.synced = false;
+                sync.removed += 1;
+            }
+        }
+        for (coord, boxes) in wanted {
+            if !self.chunk_boxes.contains_key(&coord) {
+                let mut handles = Vec::with_capacity(boxes.len());
+                for &(center, rot, half) in boxes {
+                    let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
+                        .position(Pose::from_parts(self.local(center), rot))
+                        .collision_groups(world_groups())
+                        .build();
+                    handles.push(self.world.insert_collider(collider, None));
+                }
+                self.chunk_boxes.insert(coord, handles);
+                self.synced = false;
+                sync.added += 1;
+            }
+        }
+        sync
+    }
 }
 
 /// Terrain chunks are columns: keyed with `y = 0`.
@@ -365,5 +408,43 @@ mod tests {
             }
         }
         assert!(c.feet.z > 100.0, "{}", c.feet);
+    }
+
+    #[test]
+    fn sync_chunk_boxes_adds_and_evicts_oriented_colliders() {
+        let mut p = Physics::with_floating_origin();
+        let deck = [(
+            DVec3::new(10.0, 5.0, 10.0),
+            glam::DQuat::IDENTITY,
+            DVec3::new(4.0, 0.5, 4.0),
+        )];
+        let c0 = ChunkCoord::new(0, 0, 0);
+        let sync = p.sync_chunk_boxes([(c0, &deck[..])]);
+        assert_eq!(
+            sync,
+            TerrainSync {
+                added: 1,
+                removed: 0
+            }
+        );
+        assert_eq!(down(&mut p, 10.0, 10.0), Some(5.5));
+        // Unchanging sync is a no-op.
+        assert_eq!(
+            p.sync_chunk_boxes([(c0, &deck[..])]),
+            TerrainSync {
+                added: 0,
+                removed: 0
+            }
+        );
+        // Evicting removes the collider cleanly.
+        let sync = p.sync_chunk_boxes(std::iter::empty());
+        assert_eq!(
+            sync,
+            TerrainSync {
+                added: 0,
+                removed: 1
+            }
+        );
+        assert_eq!(down(&mut p, 10.0, 10.0), None);
     }
 }

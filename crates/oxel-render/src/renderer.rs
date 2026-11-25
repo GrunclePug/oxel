@@ -892,27 +892,58 @@ fn sun_cascades(sky: Option<Sky>, eye: DVec3, categories: bool) -> Vec<SunCascad
         .collect()
 }
 
-/// Pack each foliage mesh into one instanced draw. Shadow indices already
-/// refer to the original records, so append copies without moving those.
+/// Pack each repeated static and foliage mesh into one instanced draw, keeping
+/// non-foliage draws in first-occurrence order (so coplanar surfaces keep
+/// identical tie-breaking) and foliage batches after them sorted front-to-back.
+/// Shadow indices already refer to original records, so multi-instance batches
+/// append contiguous copies without moving them.
 fn foliage_batches(
     draws: &[(u32, u32, u32, i32)],
     staging: &mut Vec<GpuInstance>,
 ) -> Vec<(u32, u32, u32, i32, u32)> {
     let mut out = Vec::new();
-    let mut groups: BTreeMap<(u32, u32, i32), Vec<u32>> = BTreeMap::new();
+    let mut static_order: Vec<(u32, u32, i32)> = Vec::new();
+    let mut static_groups: BTreeMap<(u32, u32, i32), Vec<u32>> = BTreeMap::new();
+    let mut foliage_groups: BTreeMap<(u32, u32, i32), Vec<u32>> = BTreeMap::new();
     for &(n, first, count, base) in draws {
         if staging[n as usize].params[0] & crate::foliage::VISUAL == 0 {
-            out.push((n, first, count, base, 1));
+            let key = (first, count, base);
+            static_groups
+                .entry(key)
+                .or_insert_with(|| {
+                    static_order.push(key);
+                    Vec::new()
+                })
+                .push(n);
         } else {
-            groups.entry((first, count, base)).or_default().push(n);
+            foliage_groups
+                .entry((first, count, base))
+                .or_default()
+                .push(n);
         }
     }
-    for ((first, count, base), mut group) in groups {
-        let depth = |n: u32| {
-            let p = staging[n as usize].rel_from_model[3];
-            p[0] * p[0] + p[1] * p[1] + p[2] * p[2]
-        };
-        group.sort_by(|a, b| depth(*a).total_cmp(&depth(*b)));
+    let depth = |staging: &[GpuInstance], n: u32| {
+        let p = staging[n as usize].rel_from_model[3];
+        p[0] * p[0] + p[1] * p[1] + p[2] * p[2]
+    };
+    for key in static_order {
+        let (first, count, base) = key;
+        let group = static_groups
+            .remove(&key)
+            .expect("key came from static_groups");
+        if group.len() == 1 {
+            out.push((group[0], first, count, base, 1));
+            continue;
+        }
+        let start = u32::try_from(staging.len()).expect("instance count fits u32");
+        let len = u32::try_from(group.len()).expect("instance count fits u32");
+        for n in group {
+            staging.push(staging[n as usize]);
+        }
+        out.push((start, first, count, base, len));
+    }
+    for ((first, count, base), mut group) in foliage_groups {
+        group.sort_by(|a, b| depth(staging, *a).total_cmp(&depth(staging, *b)));
         let start = u32::try_from(staging.len()).expect("instance count fits u32");
         let len = u32::try_from(group.len()).expect("instance count fits u32");
         for n in group {
@@ -1033,6 +1064,9 @@ impl SunFoliage {
             })
             .flat_map(|(_, r)| &r.plants);
         for plant in plants {
+            if !plant.casts_shadow {
+                continue;
+            }
             if matches!(omit, Some(ProfileOmit::Models(ids)) if ids.contains(&plant.mid)) {
                 continue;
             }
@@ -1062,7 +1096,7 @@ impl SunFoliage {
             if fixed_fade == Some(16) {
                 continue;
             }
-            let rot = DQuat::from_rotation_y(plant.yaw);
+            let rot = plant.placement_rot();
             let center = plant.pos + rot * (model.center.as_dvec3() * scale);
             if !cascade.reaches(basis, center, radius) {
                 continue;
@@ -2031,12 +2065,12 @@ impl Renderer {
                     .get(index(id.0))
                     .map_or(0.0, |model| model.origin_radius)
             });
-            t.foliage.append(
-                eye,
-                proj.clip_from_relative(NEAR).as_mat4(),
-                frame.lights.iter().any(|light| light.shadows),
-                &mut frame.instances,
-            );
+            t.update_clutter(eye);
+            let clip = proj.clip_from_relative(NEAR).as_mat4();
+            let point_shadows = frame.lights.iter().any(|light| light.shadows);
+            t.foliage
+                .append(eye, clip, point_shadows, &mut frame.instances);
+            t.clutter.append(eye, clip, false, &mut frame.instances);
         }
 
         if let Some(ProfileOmit::Models(models)) = omit {
@@ -2917,6 +2951,9 @@ impl Renderer {
                         continue;
                     }
                     for plant in &resident.plants {
+                        if !plant.casts_shadow {
+                            continue;
+                        }
                         if matches!(omit, Some(ProfileOmit::Models(ids)) if ids.contains(&plant.mid))
                         {
                             continue;
@@ -2927,7 +2964,7 @@ impl Renderer {
                         let Some(model) = self.models.get(index(plant.mid.0)) else {
                             continue;
                         };
-                        let rot = DQuat::from_rotation_y(plant.yaw);
+                        let rot = plant.placement_rot();
                         let scale = f64::from(plant.scale);
                         let center = plant.pos + rot * (model.center.as_dvec3() * scale);
                         let radius = f64::from(model.radius * plant.scale);
@@ -5672,11 +5709,14 @@ mod tests {
                 key: EntityKey(1),
                 pos: DVec3::new(144.0, 0.0, 25.0),
                 yaw: 0.0,
+                tilt: DQuat::IDENTITY,
                 scale: 1.0,
                 near: ModelId(0),
                 mid: ModelId(0),
                 impostors: [ModelId(0); 8],
                 range: 384.0,
+                near_range: 0.0,
+                casts_shadow: true,
             }],
             &|_| 0.0,
         );
@@ -5910,6 +5950,30 @@ mod tests {
                 originals[original].rel_from_model
             );
         }
+    }
+
+    #[test]
+    fn static_world_draws_batch_identical_meshes_into_instanced_calls() {
+        use super::*;
+        let mut staging: Vec<_> = (0..4)
+            .map(|i| GpuInstance {
+                rel_from_model: Mat4::from_translation(Vec3::new((4 - i) as f32, 0.0, 0.0))
+                    .to_cols_array_2d(),
+                params: [InstanceFlags::STATIC.0, 0, 0, 0],
+            })
+            .collect();
+        let draws = [
+            (0, 10, 36, 0),
+            (1, 10, 36, 0),
+            (2, 10, 36, 0),
+            (3, 50, 24, 8),
+        ];
+        let batches = foliage_batches(&draws, &mut staging);
+        assert_eq!(batches, [(4, 10, 36, 0, 3), (3, 50, 24, 8, 1)]);
+        // Original draw order (0, 1, 2) is preserved inside the static batch.
+        assert_eq!(staging[4].rel_from_model[3][0], 4.0);
+        assert_eq!(staging[5].rel_from_model[3][0], 3.0);
+        assert_eq!(staging[6].rel_from_model[3][0], 2.0);
     }
     use super::*;
 

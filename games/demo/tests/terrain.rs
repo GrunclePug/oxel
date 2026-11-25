@@ -1011,11 +1011,14 @@ fn distant_ground_keeps_its_light_beyond_the_foliage_draw_range() {
                         key: EntityKey(1 + u64::from(i * 12 + j)),
                         pos: DVec3::new(x, 0.0, z),
                         yaw: f64::from(i + j),
+                        tilt: oxel_core::glam::DQuat::IDENTITY,
                         scale: 2.5,
                         near: model::FOLIAGE_TREE_NEAR,
                         mid: model::FOLIAGE_TREE_MID,
                         impostors: [model::FOLIAGE_TREE_VIEW0; 8],
                         range: 48.0,
+                        near_range: 0.0,
+                        casts_shadow: true,
                     })
                 })
                 .collect()

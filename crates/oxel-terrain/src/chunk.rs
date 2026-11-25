@@ -16,7 +16,7 @@ use crate::shape::{noise_seed, segment_distance, smoothstep, stream};
 use crate::{CellKind, World, generate, par};
 
 /// Number of surface masks per sample.
-pub const SURFACES: usize = 9;
+pub const SURFACES: usize = 13;
 
 /// Surface materials, in mask order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,66 @@ pub enum Surface {
     Lava = 7,
     /// Volcanic ash and cinders on a volcano's upper flanks.
     Ash = 8,
+    /// Lush damp moss in wetlands and humid forests.
+    Moss = 9,
+    /// Wet mud and silt on marshes, riverbanks and lake margins.
+    Mud = 10,
+    /// Smooth cobbles and gravel on riverbeds and shingle shores.
+    Gravel = 11,
+    /// Stratified terracotta red-rock mesas and canyon slopes.
+    Redrock = 12,
+}
+
+/// Hydrological, slope, climate and shoreline context at one world point `(x, z)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShoreInfo {
+    /// Sampled ground height (bed height underwater), metres.
+    pub elevation: f64,
+    /// Unit ground normal.
+    pub normal: [f32; 3],
+    /// Water kind covering this point, if any.
+    pub water: WaterKind,
+    /// Water surface height (0.0 when dry).
+    pub water_level: f64,
+    /// Water depth above bed (`(water_level - elevation).max(0.0)`, 0.0 when dry).
+    pub depth: f64,
+    /// Distance to nearest ocean cell (metres).
+    pub to_ocean: f64,
+    /// Distance to nearest lake cell (metres).
+    pub to_lake: f64,
+    /// Distance from nearest river channel centerline, if within bank reach (metres).
+    pub river_dist: Option<f64>,
+    /// Half-width of that river channel (metres; 0.0 if no river nearby).
+    pub river_half_width: f64,
+    /// Unit downstream flow direction of that river, or zero.
+    pub river_flow: DVec2,
+    /// Local fine slope (rise / run).
+    pub slope: f64,
+    /// Interpolated moisture (0..=1).
+    pub moisture: f64,
+    /// Interpolated temperature (°C).
+    pub temperature: f64,
+    /// Authored desert weight (0..=1).
+    pub desert: f64,
+    /// Authored badlands weight (0..=1).
+    pub badlands: f64,
+    /// Volcanic ash cover (0..=1).
+    pub ash: f64,
+    /// Lava cover (0..=1).
+    pub lava: f64,
+    /// Road masks `[road_surface, verge]`.
+    pub road_masks: [u8; 2],
+}
+
+impl ShoreInfo {
+    /// Approximate horizontal distance in metres to the nearest ocean, lake or river water edge.
+    pub fn nearest_shore_m(&self) -> f64 {
+        let mut d = self.to_ocean.min(self.to_lake);
+        if let Some(rd) = self.river_dist {
+            d = d.min((rd - self.river_half_width).max(0.0));
+        }
+        d
+    }
 }
 
 /// What water, if any, lies over a sample.
@@ -186,6 +246,7 @@ struct RiverHit {
     d: f64,
     half: f64,
     surface: f64,
+    flow: DVec2,
 }
 
 struct Fine {
@@ -611,11 +672,13 @@ impl World {
         let river = best.map(|(dist, id, t)| {
             let p = &d.pieces[id as usize];
             let w = p.width.0 + (p.width.1 - p.width.0) * t;
+            let flow = DVec2::new(p.b.0 - p.a.0, p.b.1 - p.a.1).normalize_or_zero();
             (
                 RiverHit {
                     d: dist,
                     half: w / 2.0,
                     surface: p.surface.0 + (p.surface.1 - p.surface.0) * t,
+                    flow,
                 },
                 p.depth.0 + (p.depth.1 - p.depth.0) * t,
                 bank(w),
@@ -650,9 +713,19 @@ impl World {
 
         let s = det.scale_m;
         let rock = smoothstep(0.45, 0.9, slope_c);
-        let detail = det.amplitude_m * soft.fbm(x / s, z / s, 4)
+        let mut detail = det.amplitude_m * soft.fbm(x / s, z / s, 4)
             + det.rock_amplitude_m * rock * (rough.ridged(x / (0.6 * s), z / (0.6 * s), 4) - 0.4);
+        if det.micro_amplitude_m > 0.0 {
+            let m = det.micro_amplitude_m;
+            // Short-wavelength hummocks (9.5 m) and rocky micro-crags (4.2 m) break up flat planes.
+            detail += m * soft.fbm(x / 9.5 + 17.3, z / 9.5 - 11.7, 3)
+                + m * (0.35 + 1.15 * rock) * (rough.ridged(x / 4.2, z / 4.2, 2) - 0.45);
+        }
         let mut h = base + calm * detail;
+        if det.micro_amplitude_m > 0.0 && base < sea - 0.8 {
+            // Subtle seabed ripples and sandbars below the coastal wave zone.
+            h += 0.35 * det.micro_amplitude_m * soft.fbm(x / 11.0, z / 11.0, 2);
+        }
         if let Some((hit, depth, b)) = &river {
             if hit.d < hit.half {
                 let q = hit.d / hit.half;
@@ -720,6 +793,83 @@ impl World {
     pub fn ground_height_at(&self, x: f64, z: f64) -> f64 {
         let river_cand = self.pieces_in(x, z, x, z);
         self.fine(x, z, &river_cand, &[]).h
+    }
+
+    /// Hydrological, slope, climate and shoreline sample at `(x, z)` for ecology
+    /// scatter, aquatic zoning and settlement layout.
+    pub fn shore_info(&self, x: f64, z: f64) -> ShoreInfo {
+        let d = &self.derived;
+        let s = 1.0;
+        let river_cand = self.pieces_in(x - s, z - s, x + s, z + s);
+        let road_cand = self.road_pieces_in_box(x - s, z - s, x + s, z + s);
+        let c = self.fine(x, z, &river_cand, &road_cand);
+        let hx0 = self.fine(x - s, z, &river_cand, &road_cand).h;
+        let hx1 = self.fine(x + s, z, &river_cand, &road_cand).h;
+        let hz0 = self.fine(x, z - s, &river_cand, &road_cand).h;
+        let hz1 = self.fine(x, z + s, &river_cand, &road_cand).h;
+        let dx = (hx1 - hx0) / (2.0 * s);
+        let dz = (hz1 - hz0) / (2.0 * s);
+        let len = (dx * dx + 1.0 + dz * dz).sqrt();
+        let normal = [(-dx / len) as f32, (1.0 / len) as f32, (-dz / len) as f32];
+        let slope = (dx * dx + dz * dz).sqrt();
+
+        let (r0, c0, r1, c1, _, _) = self.corners(x, z);
+        let nx = self.nx;
+        let cells = [r0 * nx + c0, r0 * nx + c1, r1 * nx + c0, r1 * nx + c1];
+        let sea = self.recipe.sea_level_m;
+        let sea_near = cells.iter().any(|&idx| self.kind[idx] == CellKind::Ocean);
+        let lake_level = cells
+            .iter()
+            .filter(|&&idx| self.kind[idx] == CellKind::Lake)
+            .map(|&idx| self.lake[idx])
+            .min()
+            .map(|id| f64::from(self.lakes[id as usize - 1].level));
+        let (water, water_level) = if sea_near && c.h < sea {
+            (WaterKind::Sea, sea)
+        } else if let Some(l) = lake_level.filter(|&l| c.h < l) {
+            (WaterKind::Lake, l)
+        } else if let Some(r) = c.river.as_ref().filter(|r| r.d < r.half && c.h < r.surface) {
+            (WaterKind::River, r.surface)
+        } else {
+            (WaterKind::None, 0.0)
+        };
+        let depth = if water == WaterKind::None {
+            0.0
+        } else {
+            (water_level - c.h).max(0.0)
+        };
+        let (river_dist, river_half_width, river_flow) = match &c.river {
+            Some(r) => (Some(r.d), r.half, r.flow),
+            None => (None, 0.0, DVec2::ZERO),
+        };
+        ShoreInfo {
+            elevation: c.h,
+            normal,
+            water,
+            water_level,
+            depth,
+            to_ocean: self.lerp_field(&d.to_ocean, x, z),
+            to_lake: self.lerp_field(&d.to_lake, x, z),
+            river_dist,
+            river_half_width,
+            river_flow,
+            slope,
+            moisture: self.lerp_field(&self.moisture, x, z),
+            temperature: self.lerp_field(&self.temperature, x, z),
+            desert: if self.recipe.regions.is_empty() {
+                0.0
+            } else {
+                self.lerp_field(&d.desert, x, z)
+            },
+            badlands: if self.recipe.regions.is_empty() {
+                0.0
+            } else {
+                self.lerp_field(&d.badlands, x, z)
+            },
+            ash: self.lerp_field(&d.ash, x, z),
+            lava: self.lerp_field(&self.lava, x, z),
+            road_masks: c.road_masks,
+        }
     }
 
     /// Chunk indices `lo..hi` covering the world along the east-west (X) axis.
@@ -868,7 +1018,8 @@ impl World {
                 } else {
                     self.lerp_field(&d.badlands, x, z)
                 };
-                let rock = if badlands > 0.0 {
+                let rich = self.recipe.detail.rich_surfaces;
+                let rock = if badlands > 0.0 && !rich {
                     smoothstep(0.7, 1.0, slope + 0.1 * n1).max(
                         smoothstep(0.25, 0.65, badlands + 0.15 * n2)
                             * smoothstep(0.35, 0.65, slope + 0.08 * n1),
@@ -876,13 +1027,61 @@ impl World {
                 } else {
                     smoothstep(0.7, 1.0, slope + 0.1 * n1)
                 };
-                let scree = if badlands > 0.0 {
+                let scree = if badlands > 0.0 && !rich {
                     (smoothstep(0.45, 0.7, slope) * smoothstep(0.5, 0.8, slope_c))
                         .max(0.9 * smoothstep(0.25, 0.65, badlands + 0.15 * n2))
                 } else {
                     smoothstep(0.45, 0.7, slope) * smoothstep(0.5, 0.8, slope_c)
                 };
+                let (redrock, gravel, mud, moss) = if rich {
+                    let red = if badlands > 0.0 {
+                        smoothstep(0.22, 0.62, badlands + 0.15 * n2)
+                    } else {
+                        0.0
+                    };
+                    let river_edge = f
+                        .river
+                        .as_ref()
+                        .map_or(0.0, |r| smoothstep(r.half + 5.5, r.half + 0.2, r.d));
+                    let lake_edge = if let Some(l) = lake_level {
+                        smoothstep(
+                            1.3 * self.cell,
+                            0.3 * self.cell,
+                            self.lerp_field(&d.to_lake, x, z),
+                        ) * smoothstep(1.8, 0.2, (f.h - l).abs() + 0.4 * n1)
+                    } else {
+                        0.0
+                    };
+                    let coast_shingle = smoothstep(3.2, 0.6, f.h - sea + 0.8 * n1)
+                        * smoothstep(
+                            2.8 * self.cell,
+                            0.8 * self.cell,
+                            self.lerp_field(&d.to_ocean, x, z),
+                        )
+                        * smoothstep(0.18, 0.45, slope + 0.1 * n1);
+                    let grav = if water == WaterKind::River {
+                        0.82
+                    } else {
+                        (river_edge * smoothstep(0.08, 0.32, slope + 0.12 * n1)).max(coast_shingle)
+                    };
+                    let wet_flat = smoothstep(0.76, 0.92, moist + 0.10 * n1)
+                        * (1.0 - smoothstep(0.06, 0.22, slope));
+                    let m = (river_edge * (1.0 - smoothstep(0.12, 0.35, slope)) * 0.78)
+                        .max(lake_edge * 0.65 * (1.0 - desert))
+                        .max(wet_flat * 0.65);
+                    let ms = smoothstep(0.56, 0.80, moist + 0.16 * n1)
+                        * smoothstep(snow + 1.5, snow + 4.5, temp)
+                        * smoothstep(23.0, 18.0, temp)
+                        * (1.0 - smoothstep(0.45, 0.78, slope))
+                        * (1.0 - desert)
+                        * (1.0 - badlands)
+                        * (0.45 + 0.55 * smoothstep(-0.1, 0.35, n2));
+                    (red, grav, m, ms)
+                } else {
+                    (0.0, 0.0, 0.0, 0.0)
+                };
                 let layers = [
+                    (Surface::Gravel, gravel),
                     (Surface::Bed, bed),
                     (Surface::Lava, smoothstep(0.35, 0.6, lava + 0.15 * n1)),
                     (
@@ -890,6 +1089,8 @@ impl World {
                         smoothstep(0.2, 0.6, self.lerp_field(&d.ash, x, z) + 0.15 * n2)
                             * (1.0 - smoothstep(0.9, 1.3, slope)),
                     ),
+                    (Surface::Redrock, redrock),
+                    (Surface::Mud, mud),
                     (Surface::Sand, sand),
                     (
                         Surface::Snow,
@@ -898,6 +1099,7 @@ impl World {
                     ),
                     (Surface::Rock, rock),
                     (Surface::Scree, scree),
+                    (Surface::Moss, moss),
                     (
                         Surface::Forest,
                         smoothstep(0.42, 0.55, moist + 0.15 * n2)
