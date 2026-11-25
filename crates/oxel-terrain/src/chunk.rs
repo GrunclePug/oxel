@@ -859,35 +859,69 @@ impl World {
         let mut to_land = self.lerp_field(&d.to_land, x, z);
         if matches!(water, WaterKind::Sea | WaterKind::Lake) && depth <= 4.0 {
             // Coarse distance-to-land cells can overestimate shore distance by up to a full
-            // grid cell right at the waterline; refine against the actual fine wet/dry contour.
-            let mut dirs = [[0.0_f64; 2]; 5];
-            let mut n_dirs = 0_usize;
-            if slope > 1e-4 {
-                dirs[n_dirs] = [dx / slope, dz / slope];
-                n_dirs += 1;
-            }
-            for dir in [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]] {
-                dirs[n_dirs] = dir;
-                n_dirs += 1;
-            }
-            let probes = [0.5_f64, 1.0, 2.0, 4.0, 8.0, 16.0, 28.0, 40.0];
-            for &[ux, uz] in &dirs[..n_dirs] {
-                let mut prev_d = 0.0;
-                let mut prev_h = c.h;
-                for &dist in &probes {
-                    if dist >= to_land {
-                        break;
-                    }
-                    let h = self.height_at(x + ux * dist, z + uz * dist);
-                    if h >= water_level {
-                        let denom = (h - prev_h).max(1e-6);
-                        let t = ((water_level - prev_h) / denom).clamp(0.0, 1.0);
-                        to_land = to_land.min(prev_d + (dist - prev_d) * t);
-                        break;
-                    }
-                    prev_d = dist;
-                    prev_h = h;
+            // grid cell right at the waterline; search the fine wet/dry contour in 2D.
+            let mut best_d = to_land.min(42.0);
+            let mut best_pt: Option<(f64, f64)> = None;
+            let test_pt = |px: f64, pz: f64, best_d: &mut f64, best_pt: &mut Option<(f64, f64)>| {
+                let dist = libm::hypot(px - x, pz - z);
+                if dist >= *best_d {
+                    return;
                 }
+                if self.height_at(px, pz) >= water_level {
+                    *best_d = dist;
+                    *best_pt = Some((px, pz));
+                }
+            };
+            // Fine 8-way rings catch nearby peninsulas or diagonal shores immediately.
+            let diag = std::f64::consts::FRAC_1_SQRT_2;
+            let ring_dirs = [
+                (1.0, 0.0),
+                (-1.0, 0.0),
+                (0.0, 1.0),
+                (0.0, -1.0),
+                (diag, diag),
+                (diag, -diag),
+                (-diag, diag),
+                (-diag, -diag),
+            ];
+            for r in [0.5_f64, 1.5, 3.0] {
+                if r >= best_d {
+                    break;
+                }
+                for &(ux, uz) in &ring_dirs {
+                    test_pt(x + ux * r, z + uz * r, &mut best_d, &mut best_pt);
+                }
+            }
+            // 2D expanding square shells at 2 m spacing up to 40 m cover every angle.
+            let step = 2.0_f64;
+            for shell in 1_i32..=20 {
+                let min_r = f64::from(shell) * step;
+                if min_r >= best_d {
+                    break;
+                }
+                for k in -shell..=shell {
+                    let s = f64::from(shell) * step;
+                    let t = f64::from(k) * step;
+                    test_pt(x + s, z + t, &mut best_d, &mut best_pt);
+                    test_pt(x - s, z + t, &mut best_d, &mut best_pt);
+                    if k > -shell && k < shell {
+                        test_pt(x + t, z + s, &mut best_d, &mut best_pt);
+                        test_pt(x + t, z - s, &mut best_d, &mut best_pt);
+                    }
+                }
+            }
+            if let Some((bx, bz)) = best_pt {
+                let mut lo = 0.0_f64;
+                let mut hi = 1.0_f64;
+                for _ in 0..7 {
+                    let mid = 0.5 * (lo + hi);
+                    if self.height_at(x + (bx - x) * mid, z + (bz - z) * mid) >= water_level {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                to_land = to_land.min(best_d * hi);
             }
         }
         ShoreInfo {

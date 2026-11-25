@@ -667,36 +667,23 @@ mod tests {
             offshore.len()
         );
 
-        // S3 wet-side precision: even on small.ron's 64 m coarse grid, a shallow sea sample
-        // right next to the wet/dry transition must report sub-5 m shore distance (not ~64 m).
-        let sea = w.recipe.sea_level_m;
-        let mut checked_littoral = false;
-        'scan: for iz in -30..30 {
-            let z = f64::from(iz) * 40.0;
-            let mut prev_dry = false;
-            for ix in -1600..1600 {
-                let x = f64::from(ix);
-                let h = w.height_at(x, z);
-                let is_dry = h >= sea;
-                if prev_dry && !is_dry {
-                    let info = w.shore_info(x, z);
-                    if info.water == WaterKind::Sea && info.depth > 0.0 && info.depth < 1.5 {
-                        assert!(
-                            info.nearest_shore_m() < 5.0,
-                            "littoral sea sample ({x}, {z}) depth {:.2} m reported stale coarse shore_dist {:.2} m",
-                            info.depth,
-                            info.nearest_shore_m()
-                        );
-                        checked_littoral = true;
-                        break 'scan;
-                    }
-                }
-                prev_dry = is_dry;
-            }
-        }
+        // S3 wet-side precision on a 64 m coarse grid: test both Sol's exact coastal points
+        // (-994, 1246) (dry within 0.50 m) and (1746, -402) (dry within 37.50 m, depth ~2.38 m).
+        let mut recipe64 = Recipe::parse(include_str!("../recipes/small.ron")).unwrap();
+        recipe64.cell_m = 64.0;
+        let w64 = World::generate(&recipe64, 2);
+        let p_close = w64.shore_info(-994.0, 1246.0);
         assert!(
-            checked_littoral,
-            "expected shallow sea sample adjacent to dry ground in small.ron"
+            p_close.nearest_shore_m() <= 1.0,
+            "64 m grid point (-994, 1246) must report <= 1.0 m to shore, got {:.2} m",
+            p_close.nearest_shore_m()
+        );
+        let p_mid = w64.shore_info(1746.0, -402.0);
+        assert!(
+            p_mid.nearest_shore_m() <= 38.0,
+            "64 m grid point (1746, -402) (depth {:.2} m) must report <= 38.0 m to shore, got {:.2} m",
+            p_mid.depth,
+            p_mid.nearest_shore_m()
         );
 
         // S7: cell_m: 0.5 is honored (not silently clamped to 1.0), and unsupported values fail parse.
