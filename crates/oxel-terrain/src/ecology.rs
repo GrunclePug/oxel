@@ -865,6 +865,17 @@ mod tests {
             lat_far.is_infinite(),
             "lattice search miss at (1760, -416) must return infinity, got {lat_far:.2} m"
         );
+        // Exact 42 m boundary at (1374, 686) in column (21, 10) must not accept a dry node
+        // at dist == 42 m when no strictly closer node was found (must preserve coarse to_land).
+        let p_edge_coarse = w64.shore_info_coarse(1374.0, 686.0);
+        let p_edge = w64.shore_info(1374.0, 686.0);
+        let lat_edge = lat_21_10.to_dry_m(&w64, 1374.0, 686.0, p_edge_coarse.to_land);
+        assert!(
+            lat_edge.is_infinite() && (p_edge.to_land - p_edge_coarse.to_land).abs() < 1e-9,
+            "exact 42 m boundary at (1374, 686) must miss (lattice={lat_edge}, standalone={:.6}, coarse={:.6})",
+            p_edge.to_land,
+            p_edge_coarse.to_land
+        );
 
         // S7: cell_m: 0.5 is honored (not silently clamped to 1.0), and unsupported values fail parse.
         assert!(

@@ -1600,7 +1600,8 @@ impl ShoreLattice {
                     }
                     let dist = libm::hypot(dx, dz);
                     if dist < best_d
-                        || (dist == best_d
+                        || (best_pt.is_some()
+                            && dist == best_d
                             && shore_visit_rank(bx, bz, ix_world, iz_world) < best_rank)
                     {
                         best_d = dist;
