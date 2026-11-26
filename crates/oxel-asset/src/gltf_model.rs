@@ -475,6 +475,8 @@ fn build_lod<'a>(
     let near_mesh = format!("mesh: {mesh_file:?}");
     let mut out = MeshData::default();
     let mut tri_count = 0usize;
+    let mut decoded_verts = 0usize;
+    let max_elements = MAX_TRIANGLES * 3;
 
     for nm in group {
         let mesh = &meshes[nm.mesh_index];
@@ -531,7 +533,6 @@ fn build_lod<'a>(
                 continue;
             };
 
-            let max_elements = MAX_TRIANGLES * 3;
             let Some(pos_acc) = prim.get(&gltf::Semantic::Positions) else {
                 problems.push((
                     near_mesh.clone(),
@@ -560,6 +561,17 @@ fn build_lod<'a>(
                     ),
                 ));
                 continue;
+            }
+            decoded_verts = decoded_verts.saturating_add(pos_acc.count());
+            if decoded_verts > max_elements {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: lod{lod_k} decodes over {max_elements} vertices (got {decoded_verts})"
+                    ),
+                ));
+                return out;
             }
             if let Some(nrm_acc) = prim.get(&gltf::Semantic::Normals)
                 && let Err(err) = validate_accessor(
@@ -748,6 +760,18 @@ fn build_lod<'a>(
                 ));
                 continue;
             }
+            let (tex_u, tex_v) = if surface.layer == NO_TEXTURE {
+                (0.0_f32, 0.0_f32)
+            } else if (surface.flags & FLAG_PBR) != 0 {
+                let s = maps
+                    .get(surface.layer as usize)
+                    .map_or(0.0, |m| m.size as f32);
+                (s, s)
+            } else {
+                textures
+                    .get(surface.layer as usize)
+                    .map_or((0.0, 0.0), |t| (t.width as f32, t.height as f32))
+            };
             if let Some(uvs) = &raw_uvs {
                 if uvs.len() != positions.len() {
                     problems.push((
@@ -760,12 +784,16 @@ fn build_lod<'a>(
                     ));
                     continue;
                 }
-                if !uvs.iter().all(|uv| uv.is_finite()) {
+                if !uvs.iter().all(|uv| {
+                    uv.is_finite()
+                        && (tex_u <= 0.0 || (uv.x * tex_u).is_finite())
+                        && (tex_v <= 0.0 || (uv.y * tex_v).is_finite())
+                }) {
                     problems.push((
                         near_mesh.clone(),
                         0,
                         format!(
-                            "{mesh_file}: mesh {mname:?} primitive {} has non-finite TEXCOORD_0",
+                            "{mesh_file}: mesh {mname:?} primitive {} has non-finite or out-of-range TEXCOORD_0",
                             prim.index()
                         ),
                     ));
@@ -849,25 +877,13 @@ fn build_lod<'a>(
 
             let base_uvs: Vec<Vec2> = raw_uvs.unwrap_or_else(|| vec![Vec2::ZERO; positions.len()]);
             // Per glTF 2.0 §3.7.2.1, when NORMAL is absent, emit flat face normals
-            // without smoothing across shared vertices.
+            // without smoothing across shared vertices. With authored normals, pack
+            // only referenced vertices so unreferenced vertices cannot bloat buffers.
             let (positions, normals, uvs, tris) = match raw_normals {
-                Some(ns) => (positions, ns, base_uvs, tris),
+                Some(ns) => compact_referenced(&positions, &ns, &base_uvs, &tris),
                 None => expand_flat_normals(&positions, &base_uvs, &tris),
             };
             let (tangents, bitangents) = derive_tangents(&positions, &normals, &uvs, &tris);
-
-            let (tex_u, tex_v) = if surface.layer == NO_TEXTURE {
-                (0.0_f32, 0.0_f32)
-            } else if (surface.flags & FLAG_PBR) != 0 {
-                let s = maps
-                    .get(surface.layer as usize)
-                    .map_or(0.0, |m| m.size as f32);
-                (s, s)
-            } else {
-                textures
-                    .get(surface.layer as usize)
-                    .map_or((0.0, 0.0), |t| (t.width as f32, t.height as f32))
-            };
 
             let Ok(base_v) = u32::try_from(out.vertices.len()) else {
                 problems.push((
@@ -951,6 +967,39 @@ fn build_lod<'a>(
         ));
     }
     out
+}
+
+/// Compacts an indexed primitive to only the vertices referenced by `tris`,
+/// preserving smooth normals and shared indices without packing unused vertices.
+fn compact_referenced(
+    positions: &[Vec3],
+    normals: &[Vec3],
+    uvs: &[Vec2],
+    tris: &[[usize; 3]],
+) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec2>, Vec<[usize; 3]>) {
+    let mut remap = vec![usize::MAX; positions.len()];
+    let mut out_pos = Vec::new();
+    let mut out_nrm = Vec::new();
+    let mut out_uv = Vec::new();
+    let mut out_tris = Vec::with_capacity(tris.len());
+    for &[a, b, c] in tris {
+        let mut tri = [0usize; 3];
+        for (slot, orig) in tri.iter_mut().zip([a, b, c]) {
+            let mapped = if remap[orig] == usize::MAX {
+                let next = out_pos.len();
+                remap[orig] = next;
+                out_pos.push(positions[orig]);
+                out_nrm.push(normals[orig]);
+                out_uv.push(uvs[orig]);
+                next
+            } else {
+                remap[orig]
+            };
+            *slot = mapped;
+        }
+        out_tris.push(tri);
+    }
+    (out_pos, out_nrm, out_uv, out_tris)
 }
 
 /// Unshares vertices per triangle and assigns each triangle its flat geometric
@@ -1668,5 +1717,145 @@ mod tests {
         );
         let err = build(&pack_glb(&parented_root_json, &scaled_bin));
         assert!(err.contains("has a parent node"), "{err}");
+
+        // 7. Finite UV that overflows f32 when scaled by map size is rejected before packing.
+        let mut base2 = Vec::new();
+        let mut enc = png::Encoder::new(&mut base2, 2, 2);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()
+            .expect("hdr")
+            .write_image_data(&[128u8; 16])
+            .expect("data");
+        let mut huge_uv_bin = Vec::new();
+        for v in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            huge_uv_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let huge_uv_off = huge_uv_bin.len();
+        for v in [f32::MAX * 0.75, 0.0, 1.0, 0.0, 0.0, 1.0] {
+            huge_uv_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let huge_uv_json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":[0]}}],
+              "nodes":[{{"mesh":0}}],
+              "materials":[{{"name":"foliage_mat"}}],
+              "meshes":[{{"name":"leaf","primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1}},"material":0}}]}}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[
+                {{"buffer":0,"byteOffset":0,"byteLength":{huge_uv_off}}},
+                {{"buffer":0,"byteOffset":{huge_uv_off},"byteLength":24}}
+              ],
+              "accessors":[
+                {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+                {{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}}
+              ]
+            }}"#,
+            huge_uv_bin.len()
+        );
+        let err = AssetSet::build_with(
+            &sources,
+            &[
+                ("material/leaf.base.png", &base2),
+                ("material/leaf.surface.png", &base2),
+                ("model/branch.glb", &pack_glb(&huge_uv_json, &huge_uv_bin)),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("TEXCOORD_0"), "{err}");
+
+        // 8. Unreferenced vertices are compacted out, and cumulative decoded vertices across
+        //    repeated node instances are capped at the LOD budget.
+        let lod_set = AssetSet::build_with(
+            &[
+                (
+                    "material/leaf.ron",
+                    r#"Material(base: "leaf.base.png", surface: "leaf.surface.png")"#,
+                ),
+                (
+                    "model/branch.ron",
+                    r#"Model(mesh: "branch.glb", materials: {"foliage_mat": "leaf"}, lod: [(below_px: 20.0, mesh: 1)])"#,
+                ),
+            ],
+            &[
+                ("material/leaf.base.png", &base),
+                ("material/leaf.surface.png", &surf),
+                ("model/branch.glb", &sample_glb(true)),
+            ],
+        )
+        .expect("multi-lod builds");
+        // lod1 in sample_glb(true) has 4 source vertices but only references [0, 1, 2].
+        let lod1 = lod_set.models[0].lods[1].mesh.as_ref().expect("lod1");
+        assert_eq!(
+            lod1.vertices.len(),
+            3,
+            "unreferenced vertex must not be packed"
+        );
+
+        // 12 node instances of a 30,000-vertex 1-triangle mesh decode 360,000 > 300,000 verts.
+        let mut sparse_big_bin = Vec::new();
+        for idx in [0u16, 1, 2] {
+            sparse_big_bin.extend_from_slice(&idx.to_le_bytes());
+        }
+        sparse_big_bin.extend_from_slice(&[0u8; 2]); // pad to 4
+        let val_off = sparse_big_bin.len();
+        for v in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            sparse_big_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let nodes_json = (0..12)
+            .map(|_| r#"{"mesh":0}"#)
+            .collect::<Vec<_>>()
+            .join(",");
+        let roots_json = (0..12).map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        let bloated_json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":[{roots_json}]}}],
+              "nodes":[{nodes_json}],
+              "materials":[{{"name":"stone_mat"}}],
+              "meshes":[{{"name":"leaf","primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0}}]}}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[
+                {{"buffer":0,"byteOffset":0,"byteLength":6}},
+                {{"buffer":0,"byteOffset":{val_off},"byteLength":36}}
+              ],
+              "accessors":[
+                {{
+                  "componentType":5126,
+                  "count":30000,
+                  "type":"VEC3",
+                  "min":[0,0,0],
+                  "max":[1,1,0],
+                  "sparse":{{
+                    "count":3,
+                    "indices":{{"bufferView":0,"componentType":5123}},
+                    "values":{{"bufferView":1}}
+                  }}
+                }},
+                {{"bufferView":0,"componentType":5123,"count":3,"type":"SCALAR"}}
+              ]
+            }}"#,
+            sparse_big_bin.len()
+        );
+        let err = AssetSet::build_with(
+            &[
+                ("material/stone.ron", r##"Material(color: "#888888")"##),
+                (
+                    "model/bloated.ron",
+                    r#"Model(mesh: "bloated.glb", materials: {"stone_mat": "stone"})"#,
+                ),
+            ],
+            &[(
+                "model/bloated.glb",
+                &pack_glb(&bloated_json, &sparse_big_bin),
+            )],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("decodes over"), "{err}");
     }
 }
