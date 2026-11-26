@@ -813,7 +813,7 @@ fn shade_world(in: VertexOut) -> FragmentOut {
     let skin = (in.surface & SURFACE_SKIN) != 0u;
     let foliage = (in.surface & SURFACE_FOLIAGE) != 0u;
     let wrap = select(select(vec3<f32>(0.0), vec3<f32>(0.6), foliage), SKIN_WRAP, skin);
-    let spec_scale = select(1.0, SKIN_SPECULAR, skin);
+    let spec_scale = select(select(1.0, 0.15, foliage), SKIN_SPECULAR, skin);
 
     var direct = vec3<f32>(0.0);
     var bounce = vec3<f32>(0.0);
@@ -879,18 +879,19 @@ fn shade_world(in: VertexOut) -> FragmentOut {
                 }
                 if foliage {
                     // Thin leaves, pine needles, petals, and mushroom gills transmit warm
-                    // sunlight when viewed from behind the canopy toward the sun.
-                    let back_view = pow(max(dot(-ld, v), 0.0), 3.0);
-                    let back_face = max(-nl, 0.0) * 0.55 + 0.45;
-                    let trans = (0.14 + 0.52 * back_view) * back_face * select(0.55, 1.0, !front_lit);
-                    direct += (diffuse_color / PI) * vec3<f32>(1.08, 1.02, 0.84) * trans * frame.sun_color.rgb * vis;
+                    // colour-saturated sunlight through backlit surfaces toward the eye.
+                    let back_view = pow(max(dot(-ld, v), 0.0), 4.0);
+                    let back_face = max(-nl, 0.0);
+                    let trans = (0.08 + 0.28 * back_view) * back_face;
+                    let leaf_tint = sqrt(max(diffuse_color, vec3<f32>(0.0))) * diffuse_color;
+                    direct += (leaf_tint / PI) * vec3<f32>(1.15, 1.04, 0.72) * trans * frame.sun_color.rgb * vis;
                 }
             }
         }
     }
     let hemi = mix(shade.ground.rgb, shade.sky.rgb, n.y * 0.5 + 0.5);
     // Indirect specular from a dull environment: metals don't go black.
-    let env_spec = f0 * (1.0 - r * 0.7);
+    let env_spec = f0 * (1.0 - r * 0.7) * select(1.0, 0.15, foliage);
     var indirect = (hemi + bounce) * (diffuse_color + env_spec) * map_ao;
     if shade.params.w > 0.0 {
         // Light from the open sky: diffuse from its irradiance, specular
