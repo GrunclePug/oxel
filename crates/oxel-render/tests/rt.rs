@@ -337,11 +337,14 @@ fn terrain_ridge_and_foliage_proxy_cast_traced_shadows() {
             key: EntityKey(1 << 63),
             pos: DVec3::new(-2.0, 2.5, 0.0),
             yaw: 0.0,
+            tilt: DQuat::IDENTITY,
             scale: 1.0,
             near: ModelId(0),
             mid: ModelId(0),
             impostors: [ModelId(0); 8],
             range: 200.0,
+            near_range: 0.0,
+            casts_shadow: true,
         };
         renderer
             .set_terrain(
@@ -957,11 +960,14 @@ fn forced_rt_repeatability_and_golden() {
             key: EntityKey(1 << 63),
             pos: DVec3::new(11.0, 2.5, -3.0),
             yaw: 0.4,
+            tilt: DQuat::IDENTITY,
             scale: 1.0,
             near: ModelId(1),
             mid: ModelId(1),
             impostors: [ModelId(1); 8],
             range: 200.0,
+            near_range: 0.0,
+            casts_shadow: true,
         };
         renderer
             .set_terrain(
@@ -987,4 +993,132 @@ fn forced_rt_repeatability_and_golden() {
     );
     let golden_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/rt-sun.png");
     check_golden(&golden_path, &a, Tolerance::default()).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Shadow-enabled clutter casts sun cascade shadows, point-light shadows, and
+/// ray-traced shadows while `casts_shadow: false` clutter skips all three.
+#[test]
+fn clutter_casts_sun_point_and_rt_shadows() {
+    struct ClutterField(Plant);
+    impl TerrainField for ClutterField {
+        fn bounds(&self) -> ([f64; 2], [f64; 2]) {
+            ([-256.0, -256.0], [256.0, 256.0])
+        }
+        fn sea_level(&self) -> Option<f64> {
+            None
+        }
+        fn ocean_domain(&self) -> Option<oxel_render::terrain::OceanDomain> {
+            None
+        }
+        fn sea_look(&self) -> oxel_core::water::WaterLook {
+            Default::default()
+        }
+        fn water_geometry(&self) -> Option<oxel_core::water::WaterScene> {
+            None
+        }
+        fn sample(&self, _origin: [f64; 2], _spacing: f64, side: usize) -> TerrainSamples {
+            let n = side * side;
+            let mut w = [0u8; TERRAIN_MATERIALS];
+            w[0] = 255;
+            TerrainSamples {
+                side,
+                heights: vec![0.0; n],
+                normals: vec![[0.0, 1.0, 0.0]; n],
+                weights: vec![w; n],
+                water: vec![f32::NAN; n],
+            }
+        }
+        fn clutter(&self, cx: i32, cz: i32) -> Vec<Plant> {
+            if (cx, cz) == (0, 0) {
+                vec![self.0.clone()]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    let (assets, mats) = terrain_assets(vec![MeshData::cuboid([1.2, 4.0, 1.2], [0.6, 0.6, 0.6])]);
+    let (sun, sky) = sun_sky(35.0);
+    let pillar_pos = DVec3::new(0.0, 2.0, 0.0);
+    let tip = DVec3::new(0.0, 4.0, 0.0) - sun * (4.0 / sun.y);
+    let sun_shadow_pt = DVec3::new(tip.x * 0.5, 0.0, 0.0);
+    let point_shadow_pt = DVec3::new(3.5, 0.0, 0.0);
+
+    let render_brightness = |tier: Tier, casts_shadow: bool, point_light: bool, probe: DVec3| {
+        let gpu = Gpu::new_tier(&AdapterChoice::Software, tier).unwrap_or_else(|e| panic!("{e}"));
+        let mut config = RenderConfig::default();
+        config.stabilizer.enabled = false;
+        let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+        let plant = Plant {
+            key: EntityKey((1 << 63) | 77),
+            pos: pillar_pos,
+            yaw: 0.0,
+            tilt: DQuat::IDENTITY,
+            scale: 1.0,
+            near: ModelId(0),
+            mid: ModelId(0),
+            impostors: [ModelId(0); 8],
+            range: 64.0,
+            near_range: 32.0,
+            casts_shadow,
+        };
+        renderer
+            .set_terrain(
+                &gpu,
+                Some(Terrain {
+                    field: Arc::new(ClutterField(plant)),
+                    materials: mats,
+                    view_distance: 256.0,
+                }),
+            )
+            .expect("terrain");
+        let snap = Snapshot {
+            camera: look_at(DVec3::new(2.0, 7.0, 9.0), DVec3::new(2.0, 0.0, 0.0)),
+            lights: if point_light {
+                vec![oxel_core::PointLight {
+                    key: EntityKey(99),
+                    pos: DVec3::new(-4.0, 2.5, 0.0),
+                    color: [16.0, 16.0, 16.0],
+                    radius: 24.0,
+                    shadows: true,
+                }]
+            } else {
+                Vec::new()
+            },
+            environment: Environment {
+                ambient: [0.0; 3],
+                sky: (!point_light).then_some(sky),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let info = renderer.render(&gpu, &snap, &snap, 1.0);
+        let img = renderer.capture_canvas(&gpu).expect("capture");
+        let c = info.projection.world_to_canvas(probe).expect("in front");
+        brightness(img.get(c.x as u32, c.y as u32))
+    };
+
+    // 1. Sun shadow cascades (Raster tier)
+    let sun_lit = render_brightness(Tier::Raster, false, false, sun_shadow_pt);
+    let sun_dark = render_brightness(Tier::Raster, true, false, sun_shadow_pt);
+    assert!(
+        sun_dark * 3 < sun_lit * 2,
+        "clutter must cast sun cascade shadow: dark={sun_dark} vs lit={sun_lit}"
+    );
+
+    // 2. Point-light shadow (Raster tier)
+    let pt_lit = render_brightness(Tier::Raster, false, true, point_shadow_pt);
+    let pt_dark = render_brightness(Tier::Raster, true, true, point_shadow_pt);
+    assert!(
+        pt_dark * 3 < pt_lit * 2,
+        "clutter must cast point-light shadow: dark={pt_dark} vs lit={pt_lit}"
+    );
+
+    // 3. Ray-traced sun shadow (RT tier)
+    let rt_lit = render_brightness(Tier::Rt, false, false, sun_shadow_pt);
+    let rt_dark = render_brightness(Tier::Rt, true, false, sun_shadow_pt);
+    assert!(
+        rt_dark * 3 < rt_lit * 2,
+        "clutter must cast RT sun shadow: dark={rt_dark} vs lit={rt_lit}"
+    );
 }

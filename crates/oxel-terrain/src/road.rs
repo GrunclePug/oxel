@@ -993,6 +993,180 @@ pub fn switchbacks(road: &Road) -> Vec<Switchback> {
     out
 }
 
+/// Generates deterministic intra-settlement street networks (central cobbled
+/// plaza ring, branching secondary lanes, and narrow yard footpaths) inside
+/// each site platform when `recipe.settlements.streets` is enabled.
+pub(crate) fn settlement_streets(w: &World, main_roads: &[Road]) -> Vec<Road> {
+    let mut out = Vec::new();
+    for (site_idx, site) in w.sites.iter().enumerate() {
+        let (cx, cz) = site.centre;
+        let r_site = site.radius_m;
+        // Anchor angle from the first highway entering this site, else deterministic seed angle.
+        let base_angle = main_roads
+            .iter()
+            .flat_map(|r| r.points.iter())
+            .filter(|p| {
+                let d = libm::hypot(p[0] - cx, p[2] - cz);
+                d > r_site * 0.35 && d < r_site * 0.9
+            })
+            .min_by(|a, b| {
+                let da = libm::hypot(a[0] - cx, a[2] - cz);
+                let db = libm::hypot(b[0] - cx, b[2] - cz);
+                da.total_cmp(&db)
+            })
+            .map_or((site_idx as f64) * 1.13, |p| {
+                libm::atan2(p[2] - cz, p[0] - cx)
+            });
+
+        let dry = |x: f64, z: f64| site.contains(x, z) && w.water_surface_at(x, z).is_none();
+        let make_pt = |x: f64, z: f64| [x, w.ground_height_at(x, z), z];
+
+        // 1. Focal cobbled plaza ring around the town centre (split on water so coastal arcs never bridge wet gaps).
+        let plaza_r = if r_site >= 100.0 {
+            21.0
+        } else if r_site >= 70.0 {
+            16.5
+        } else if r_site >= 50.0 {
+            13.0
+        } else {
+            9.0
+        };
+        let ring_steps = 24_usize;
+        let mut ring_runs: Vec<Vec<[f64; 3]>> = Vec::new();
+        let mut current = Vec::new();
+        for k in 0..=ring_steps {
+            let a = base_angle + (k as f64) * std::f64::consts::TAU / (ring_steps as f64);
+            let px = cx + plaza_r * libm::cos(a);
+            let pz = cz + plaza_r * libm::sin(a);
+            if dry(px, pz) {
+                current.push(make_pt(px, pz));
+            } else if current.len() >= 4 {
+                ring_runs.push(std::mem::take(&mut current));
+            } else {
+                current.clear();
+            }
+        }
+        if current.len() >= 4 {
+            ring_runs.push(current);
+        }
+        for ring in ring_runs {
+            out.push(Road {
+                kind: if r_site >= 70.0 {
+                    RoadKind::Main
+                } else {
+                    RoadKind::Path
+                },
+                width_m: if r_site >= 70.0 { 4.6 } else { 3.2 },
+                verge_m: 1.5,
+                points: ring,
+                bridges: Vec::new(),
+            });
+        }
+
+        // 2. Branching secondary streets radiating from the plaza ring.
+        let spoke_count: usize = if r_site >= 100.0 {
+            4
+        } else if r_site >= 70.0 {
+            3
+        } else if r_site >= 50.0 {
+            2
+        } else {
+            0
+        };
+        let mut spoke_tips = Vec::new();
+        for s in 0..spoke_count {
+            let offset = (s as f64 + 0.5) * std::f64::consts::TAU / (spoke_count as f64);
+            let ang = base_angle + offset;
+            let max_len = r_site * 0.80;
+            let mut pts = Vec::new();
+            let dir_x = libm::cos(ang);
+            let dir_z = libm::sin(ang);
+            let perp_x = -dir_z;
+            let perp_z = dir_x;
+            let sway_sign = if (site_idx + s).is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            };
+            let steps = ((max_len - plaza_r).max(6.0) / 2.0).ceil() as usize;
+            for k in 0..=steps {
+                let t = (k as f64) / (steps as f64);
+                let dist = plaza_r + (max_len - plaza_r) * t;
+                let sway = sway_sign * 3.2 * libm::sin(t * std::f64::consts::PI);
+                let px = cx + dir_x * dist + perp_x * sway;
+                let pz = cz + dir_z * dist + perp_z * sway;
+                if !dry(px, pz) {
+                    break;
+                }
+                pts.push(make_pt(px, pz));
+            }
+            if pts.len() >= 5 {
+                if let Some(&mid) = pts.get(pts.len() / 2) {
+                    spoke_tips.push((ang, mid));
+                }
+                out.push(Road {
+                    kind: RoadKind::Main,
+                    width_m: 3.6,
+                    verge_m: 1.4,
+                    points: pts,
+                    bridges: Vec::new(),
+                });
+            }
+        }
+
+        // 3. Narrow dirt residential/outskirt footpaths arcing between mid-spokes,
+        // anchored squarely to the sampled spoke centreline endpoints.
+        if r_site >= 70.0 && spoke_tips.len() >= 2 {
+            for s in 0..spoke_tips.len() {
+                let p0 = spoke_tips[s].1;
+                let p1 = spoke_tips[(s + 1) % spoke_tips.len()].1;
+                let r0 = libm::hypot(p0[0] - cx, p0[2] - cz);
+                let r1 = libm::hypot(p1[0] - cx, p1[2] - cz);
+                let a0 = libm::atan2(p0[2] - cz, p0[0] - cx);
+                let a1 = libm::atan2(p1[2] - cz, p1[0] - cx);
+                let mut da = a1 - a0;
+                while da <= 0.0 {
+                    da += std::f64::consts::TAU;
+                }
+                if da > std::f64::consts::PI * 1.1 {
+                    continue;
+                }
+                let mid_r = 0.5 * (r0 + r1);
+                let mut pts = Vec::new();
+                let mut complete = true;
+                let steps = ((mid_r * da) / 2.5).ceil().max(4.0) as usize;
+                for k in 0..=steps {
+                    let pt = if k == 0 {
+                        p0
+                    } else if k == steps {
+                        p1
+                    } else {
+                        let t = (k as f64) / (steps as f64);
+                        let a = a0 + da * t;
+                        let r = r0 + (r1 - r0) * t + 2.4 * libm::sin(t * std::f64::consts::PI);
+                        make_pt(cx + r * libm::cos(a), cz + r * libm::sin(a))
+                    };
+                    if !dry(pt[0], pt[2]) {
+                        complete = false;
+                        break;
+                    }
+                    pts.push(pt);
+                }
+                if complete && pts.len() >= 4 {
+                    out.push(Road {
+                        kind: RoadKind::Path,
+                        width_m: 2.3,
+                        verge_m: 1.0,
+                        points: pts,
+                        bridges: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Converts roads into spatial indexed `RoadPiece` segments for chunk sampling.
 pub(crate) fn build_road_pieces(roads: &[Road]) -> Vec<RoadPiece> {
     let mut pieces = Vec::new();

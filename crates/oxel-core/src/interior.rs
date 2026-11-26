@@ -13,7 +13,7 @@
 //! at the camera each tick and puts the result in its snapshot, so the
 //! renderer only ever sees an ordinary [`Environment`].
 
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 
 use crate::save::Registry;
@@ -92,6 +92,10 @@ pub struct InteriorSpace {
     pub min: DVec3,
     /// The corner with the highest x, y and z.
     pub max: DVec3,
+    /// Optional local-to-world frame `(origin, rotation)` for non-cardinal rooms.
+    /// When `Some`, `min` and `max` are local bounds around `origin` rotated by `rotation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<(DVec3, DQuat)>,
     /// Its doorways.
     pub doorways: Vec<Doorway>,
     /// Metres either side of a doorway's threshold over which the
@@ -104,7 +108,11 @@ pub struct InteriorSpace {
 impl InteriorSpace {
     /// Whether `p` is inside the box, edges included.
     pub fn contains(&self, p: DVec3) -> bool {
-        p.cmpge(self.min).all() && p.cmple(self.max).all()
+        let local = match self.frame {
+            Some((origin, rot)) => rot.inverse() * (p - origin),
+            None => p,
+        };
+        local.cmpge(self.min).all() && local.cmple(self.max).all()
     }
 
     /// How far inside `p` is, 0 outside to 1 inside. Away from the doorways
@@ -440,6 +448,7 @@ mod tests {
             name: "house".into(),
             min: DVec3::new(0.0, 0.0, 0.0),
             max: DVec3::new(6.0, 3.0, 5.0),
+            frame: None,
             // In the south wall at z = 5, facing north into the room.
             doorways: vec![Doorway {
                 door: None,
@@ -609,5 +618,20 @@ mod tests {
             Indoors::at(&sim, DVec3::new(6.0, 1.0, 2.0)).interior,
             Some(a)
         );
+    }
+
+    #[test]
+    fn angled_room_uses_oriented_bounds() {
+        let origin = DVec3::new(10.0, 2.0, -4.0);
+        let rot = DQuat::from_rotation_y(37.0_f64.to_radians());
+        let mut room = house();
+        room.min = DVec3::new(-3.0, 0.0, -2.0);
+        room.max = DVec3::new(3.0, 3.0, 2.0);
+        room.frame = Some((origin, rot));
+        room.doorways.clear();
+        let inside = origin + rot * DVec3::new(2.5, 1.0, -1.5);
+        let outside = origin + rot * DVec3::new(3.5, 1.0, 0.0);
+        assert!(room.contains(inside));
+        assert!(!room.contains(outside));
     }
 }

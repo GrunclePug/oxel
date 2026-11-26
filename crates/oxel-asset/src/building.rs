@@ -29,6 +29,14 @@ impl BuildingPose {
         Self { origin, rotation }
     }
 
+    /// Composes a platform frame with an arbitrary yaw angle in radians about local +Y.
+    pub fn on_platform_yaw(origin: DVec3, tilt: glam::DQuat, yaw_rad: f64) -> Self {
+        Self {
+            origin,
+            rotation: tilt * glam::DQuat::from_rotation_y(yaw_rad),
+        }
+    }
+
     /// Transforms all eight corners to a conservative world axis-aligned box.
     pub fn bounds(self, bounds: [[f64; 3]; 2]) -> [DVec3; 2] {
         (0..8)
@@ -737,5 +745,26 @@ mod tests {
         ] {
             assert!(validate(&sources(&kit, &b)).is_err());
         }
+    }
+
+    #[test]
+    fn on_platform_yaw_rotates_and_tilts_around_origin() {
+        use super::{BuildingPose, Instance};
+        use crate::ModelId;
+        use glam::{DQuat, DVec3};
+        let origin = DVec3::new(12.0, 4.0, -6.0);
+        let tilt = DQuat::from_rotation_x(0.05);
+        let yaw = std::f64::consts::FRAC_PI_4;
+        let pose = BuildingPose::on_platform_yaw(origin, tilt, yaw);
+        let local = DVec3::new(2.0, 0.0, 0.0);
+        let (world, rot) = pose.instance(&Instance {
+            model: ModelId(0),
+            pos: local,
+            turns: 0,
+        });
+        let expected_rot = tilt * DQuat::from_rotation_y(yaw);
+        let expected_world = origin + expected_rot * local;
+        assert!(world.distance(expected_world) < 1e-12);
+        assert!(rot.angle_between(expected_rot) < 1e-12);
     }
 }

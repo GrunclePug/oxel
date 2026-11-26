@@ -44,6 +44,7 @@ pub fn cottage() -> InteriorSpace {
         name: "cottage".into(),
         min: o + DVec3::new(26.0, 0.0, 20.0),
         max: o + DVec3::new(34.0, 3.0, 26.0),
+        frame: None,
         doorways: vec![Doorway {
             door: None,
             center: o + DVec3::new(30.0, 0.05, 26.2),
@@ -156,6 +157,7 @@ fn spawn_halls(sim: &mut Sim, physics: &mut Physics) {
                 name: format!("hall-{x}-{name}"),
                 min,
                 max,
+                frame: None,
                 doorways,
                 blend: 0.5,
                 environment: cottage().environment,

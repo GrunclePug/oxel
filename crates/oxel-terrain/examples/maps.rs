@@ -528,6 +528,10 @@ const SURFACE_RGB: [[f64; 3]; oxel_terrain::SURFACES] = [
     [112.0, 100.0, 80.0],  // bed
     [55.0, 42.0, 40.0],    // lava
     [92.0, 86.0, 84.0],    // ash
+    [56.0, 102.0, 44.0],   // moss
+    [96.0, 78.0, 62.0],    // mud
+    [146.0, 140.0, 132.0], // gravel
+    [156.0, 84.0, 62.0],   // redrock
 ];
 
 /// Renders a 4 x 4 chunk block whose corner chunk is `(cx, cz)`.

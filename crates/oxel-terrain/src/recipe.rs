@@ -363,6 +363,10 @@ pub struct Detail {
     pub rock_amplitude_m: f64,
     /// Size of the largest detail features.
     pub scale_m: f64,
+    /// Short-wavelength micro-relief amplitude (3-12 m hummocks, eroded lips, ripples); 0 disables.
+    pub micro_amplitude_m: f64,
+    /// Enable extended moisture/shore/biome surface weights (moss, mud, gravel, redrock).
+    pub rich_surfaces: bool,
 }
 
 impl Default for Detail {
@@ -371,6 +375,8 @@ impl Default for Detail {
             amplitude_m: 1.2,
             rock_amplitude_m: 4.0,
             scale_m: 48.0,
+            micro_amplitude_m: 0.0,
+            rich_surfaces: false,
         }
     }
 }
@@ -448,6 +454,9 @@ pub struct Settlements {
     pub pinned: Vec<PinnedSite>,
     /// Minimum spacing between any two sites in metres.
     pub min_spacing_m: f64,
+    /// Generate organic internal street networks (central square, secondary lanes, dirt paths)
+    /// inside each settlement platform.
+    pub streets: bool,
 }
 
 /// Road network parameters.
@@ -690,6 +699,9 @@ impl Recipe {
         if !(e.time_step_yr > 0.0 && e.erodibility > 0.0 && e.talus_deg > 0.0 && e.talus_deg < 89.0)
         {
             return bad("erosion needs time_step_yr > 0, erodibility > 0 and talus_deg in 0..89");
+        }
+        if !self.detail.micro_amplitude_m.is_finite() || self.detail.micro_amplitude_m < 0.0 {
+            return bad("detail micro_amplitude_m must be finite and >= 0");
         }
         for k in &self.settlements.kinds {
             if !positive(k.radius_m) {

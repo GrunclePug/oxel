@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::TerrainField;
 use crate::sun::{Basis, Cascade};
 
-/// One foliage placement and its three representations.
+/// One foliage or clutter placement and its three representations.
 #[derive(Clone, Debug)]
 pub struct Plant {
     /// Unique render key; use a range separate from snapshot entity keys.
@@ -19,6 +19,8 @@ pub struct Plant {
     pub pos: DVec3,
     /// Rotation about +Y.
     pub yaw: f64,
+    /// Surface-normal tilt applied over `yaw` (`DQuat::IDENTITY` for upright flora).
+    pub tilt: DQuat,
     /// Uniform scale.
     pub scale: f32,
     /// Branches and leaf cards.
@@ -29,6 +31,17 @@ pub struct Plant {
     pub impostors: [ModelId; 8],
     /// Maximum visible distance (m).
     pub range: f64,
+    /// Distance where `near` finishes blending into `mid` (m; `0.0` uses the 80 m default).
+    pub near_range: f64,
+    /// Whether this placement casts sun and point-light shadows.
+    pub casts_shadow: bool,
+}
+
+impl Plant {
+    /// Combined world orientation (`tilt` over `yaw`).
+    pub fn placement_rot(&self) -> DQuat {
+        self.tilt * DQuat::from_rotation_y(self.yaw)
+    }
 }
 
 /// An incoming representation uses the opposite Bayer comparison.
@@ -189,6 +202,27 @@ impl Cache {
         Arc::clone(&self.wanted)
     }
 
+    /// Wanted column keys within a fixed square radius `radius` around `eye` (no shadow expansion).
+    pub fn wanted_radius(&mut self, eye: DVec3, radius: i32) -> ColumnKeys {
+        let (cx, cz) = (column(eye.x), column(eye.z));
+        let draw = Columns {
+            lo: (cx.saturating_sub(radius), cz.saturating_sub(radius)),
+            hi: (cx.saturating_add(radius), cz.saturating_add(radius)),
+        };
+        if self.draw != Some(draw) || !self.shadow.is_empty() {
+            let wanted: BTreeSet<_> = draw.keys().collect();
+            self.columns.retain(|key, resident| {
+                let keep = wanted.contains(key);
+                self.revision += u64::from(!keep && !resident.plants.is_empty());
+                keep
+            });
+            self.wanted = Arc::new(wanted);
+            self.draw = Some(draw);
+            self.shadow.clear();
+        }
+        Arc::clone(&self.wanted)
+    }
+
     pub fn insert(
         &mut self,
         key: (i32, i32),
@@ -198,6 +232,9 @@ impl Cache {
         let mut max_range = 0.0_f64;
         for p in &plants {
             max_range = max_range.max(p.range);
+            if !p.casts_shadow {
+                continue;
+            }
             let extent = model_radius(p.mid) * f64::from(p.scale);
             if extent > self.margin && !self.warned {
                 log::warn!(
@@ -288,7 +325,7 @@ impl Cache {
             .flat_map(|(_, r)| &r.plants);
         for p in plants {
             let distance = (p.pos - eye).length();
-            let casts_point = point_shadows && distance <= p.range + CHUNK_SIZE;
+            let casts_point = point_shadows && p.casts_shadow && distance <= p.range + CHUNK_SIZE;
             let visible = distance < p.range
                 && crate::terrain::sphere_visible(
                     &planes,
@@ -299,13 +336,21 @@ impl Cache {
             if !casts_point && !visible {
                 continue;
             }
+            let rot = p.placement_rot();
             let base = Instance {
                 key: p.key,
                 model: p.near,
                 pos: p.pos,
-                rot: DQuat::from_rotation_y(p.yaw),
+                rot,
                 scale: p.scale,
-                flags: InstanceFlags(InstanceFlags::STATIC.0 | InstanceFlags::CASTS_SHADOW.0),
+                flags: InstanceFlags(
+                    InstanceFlags::STATIC.0
+                        | if p.casts_shadow {
+                            InstanceFlags::CASTS_SHADOW.0
+                        } else {
+                            0
+                        },
+                ),
                 fade: 0,
                 skinned: None,
             };
@@ -323,13 +368,29 @@ impl Cache {
             }
             let mut visual = base;
             visual.flags = InstanceFlags(InstanceFlags::STATIC.0 | VISUAL);
-            let (from, to, t) = if distance < 80.0 {
-                (p.near, p.mid, transition(distance, 56.0, 24.0))
+            let near_end = if p.near_range > 0.0 {
+                p.near_range
+            } else {
+                80.0
+            };
+            let near_start = near_end * 0.7;
+            let mid_start = near_end * 1.8;
+            let mid_width = near_end * 0.6;
+            let (from, to, t) = if distance < near_end {
+                (
+                    p.near,
+                    p.mid,
+                    transition(distance, near_start, near_end - near_start),
+                )
             } else {
                 let angle = oxel_core::libm::atan2(eye.x - p.pos.x, eye.z - p.pos.z);
                 let (a, b, t) = views(angle - p.yaw);
                 let view = if t == 16 { b } else { a };
-                (p.mid, p.impostors[view], transition(distance, 144.0, 48.0))
+                (
+                    p.mid,
+                    p.impostors[view],
+                    transition(distance, mid_start, mid_width),
+                )
             };
             let far_fade = distance_fade(distance, p.range);
             if t < 16 {
@@ -351,8 +412,8 @@ impl Cache {
                 let directional = p.impostors.iter().any(|m| *m != p.impostors[0]);
                 // The billboard plane follows the selected world angle, never
                 // camera yaw. Rotation in place cannot move a plant's texels.
-                // Non-directional 3D meshes (all impostor slots identical) keep their placed yaw.
-                if distance >= 80.0 && directional {
+                // Non-directional 3D meshes (all impostor slots identical) keep their placed rot.
+                if distance >= near_end && directional {
                     let angle = oxel_core::libm::atan2(eye.x - p.pos.x, eye.z - p.pos.z);
                     incoming.rot = DQuat::from_rotation_y(
                         p.yaw
@@ -364,7 +425,7 @@ impl Cache {
                     incoming.flags.0 &= !INCOMING;
                     incoming.fade = incoming.fade.max(far_fade);
                 }
-                if distance >= 80.0 && directional {
+                if distance >= near_end && directional {
                     let angle = oxel_core::libm::atan2(eye.x - p.pos.x, eye.z - p.pos.z);
                     let (a, b, weight) = views(angle - p.yaw);
                     for (view, upper) in [(a, false), (b, true)] {
@@ -430,11 +491,14 @@ mod tests {
                 key: EntityKey(1),
                 pos: DVec3::ZERO,
                 yaw: 0.0,
+                tilt: DQuat::IDENTITY,
                 scale: 1.0,
                 near: ModelId(0),
                 mid: ModelId(1),
                 impostors: [ModelId(2); 8],
                 range: 384.0,
+                near_range: 0.0,
+                casts_shadow: true,
             }]
         }
     }
@@ -569,11 +633,14 @@ mod tests {
                     key: EntityKey(7),
                     pos: DVec3::ZERO,
                     yaw: 1.1,
+                    tilt: DQuat::IDENTITY,
                     scale: 1.0,
                     near: ModelId(0),
                     mid: ModelId(1),
                     impostors: [ModelId(2); 8],
                     range: 300.0,
+                    near_range: 0.0,
+                    casts_shadow: true,
                 }]
             }
         }
@@ -603,5 +670,49 @@ mod tests {
             assert_eq!(views(boundary - 0.001), (a, b, 8));
             assert_eq!(views(boundary + 0.001), (a, b, 8));
         }
+    }
+
+    #[test]
+    fn clutter_tilt_custom_near_range_and_no_shadows() {
+        let mut cache = Cache::default();
+        let eye = DVec3::new(0.0, 2.0, 20.0);
+        let wanted = cache.wanted_radius(eye, 2);
+        assert_eq!(wanted.len(), 25, "±2 ring covers 5×5 columns");
+        let tilt = DQuat::from_rotation_x(0.25);
+        let plant = Plant {
+            key: EntityKey(42),
+            pos: DVec3::ZERO,
+            yaw: 0.5,
+            tilt,
+            scale: 1.0,
+            near: ModelId(0),
+            mid: ModelId(1),
+            impostors: [ModelId(2); 8],
+            range: 48.0,
+            near_range: 16.0,
+            casts_shadow: false,
+        };
+        cache.insert((0, 0), vec![plant.clone()], &|_| 10.0);
+        assert_eq!(
+            cache.margin, 0.0,
+            "non-shadow-casting clutter must not grow shadow margin"
+        );
+        let clip = oxel_core::glam::camera::rh::proj::directx::perspective_infinite_reverse(
+            1.0, 1.0, 0.01,
+        );
+        let mut out = Vec::new();
+        cache.append(eye, clip, true, &mut out);
+        assert!(
+            out.iter()
+                .all(|i| !i.flags.contains(InstanceFlags::SHADOW_ONLY)),
+            "casts_shadow: false emits no point-shadow proxy"
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out[0].model,
+            ModelId(1),
+            "distance 20 > near_range 16 uses mid"
+        );
+        assert_eq!(out[0].rot, plant.placement_rot());
     }
 }

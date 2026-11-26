@@ -220,11 +220,14 @@ impl TerrainField for BelowSeaField {
             key: EntityKey(1002),
             pos: DVec3::new(p.x, SHADOW_BED_HEIGHT, p.y),
             yaw: 0.0,
+            tilt: oxel_core::glam::DQuat::IDENTITY,
             scale: 1.8,
             near: model::FOLIAGE_SHRUB_NEAR,
             mid: model::FOLIAGE_SHRUB_MID,
             impostors: [model::FOLIAGE_SHRUB_MID; 8],
             range: 96.0,
+            near_range: 0.0,
+            casts_shadow: true,
         }]
     }
 
@@ -935,6 +938,7 @@ impl TerrainField for SnellBank {
                     key: EntityKey(1020 + u64::from(i)),
                     pos: DVec3::new(x, SNELL_BED + snell_bank_rise(x, z), z),
                     yaw: f64::from(i) * 0.9,
+                    tilt: oxel_core::glam::DQuat::IDENTITY,
                     scale: 0.7,
                     near: model::FOLIAGE_TREE_NEAR,
                     mid: model::FOLIAGE_TREE_MID,
@@ -949,6 +953,8 @@ impl TerrainField for SnellBank {
                         model::FOLIAGE_TREE_VIEW7,
                     ],
                     range: 64.0,
+                    near_range: 0.0,
+                    casts_shadow: true,
                 }
             })
             .collect()
@@ -974,7 +980,7 @@ impl TerrainField for SnellBank {
                     DVec3::Y
                 };
                 samples.normals.push(normal.as_vec3().to_array());
-                let mut weights = [0; 10];
+                let mut weights = [0; oxel_render::TERRAIN_MATERIALS];
                 weights[if rise >= 2.0 { 0 } else { 3 }] = 255;
                 samples.weights.push(weights);
             }

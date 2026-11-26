@@ -29,25 +29,31 @@ pub struct TerrainMapsArgs {
     pub out: PathBuf,
 }
 
+/// Core terrain surfaces required in every `SOURCES-terrain.txt`; extended
+/// surfaces (`moss`, `mud`, `gravel`, `redrock`) are included when listed.
+const CORE_SURFACES: usize = 10;
+
 /// Each surface's source (`ambientcg/Grass004`) from a `SOURCES-terrain.txt`.
 ///
 /// # Errors
 ///
-/// Returns an error when a surface has no source line.
+/// Returns an error when a core surface has no source line.
 pub fn sources(text: &str) -> anyhow::Result<Vec<(&'static str, String)>> {
-    TERRAIN_SURFACES
-        .iter()
-        .map(|&surface| {
-            text.lines()
-                .filter(|l| !l.starts_with('#'))
-                .find_map(|l| {
-                    let mut f = l.split_whitespace();
-                    (f.next() == Some(surface)).then(|| f.next().map(str::to_owned))?
-                })
-                .map(|s| (surface, s))
-                .with_context(|| format!("no source for terrain surface {surface:?}"))
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (idx, &surface) in TERRAIN_SURFACES.iter().enumerate() {
+        let found = text.lines().filter(|l| !l.starts_with('#')).find_map(|l| {
+            let mut f = l.split_whitespace();
+            (f.next() == Some(surface)).then(|| f.next().map(str::to_owned))?
+        });
+        match found {
+            Some(source) => out.push((surface, source)),
+            None if idx < CORE_SURFACES => {
+                bail!("no source for terrain surface {surface:?}");
+            }
+            None => {}
+        }
+    }
+    Ok(out)
 }
 
 /// Stretches `heights` (0..=1) so its 1st and 99th percentiles span 0..=255.
@@ -121,7 +127,7 @@ mod tests {
         )
         .expect("the record is committed");
         let s = sources(&text).expect("every surface has a source");
-        assert_eq!(s.len(), TERRAIN_SURFACES.len());
+        assert_eq!(s.len(), CORE_SURFACES);
         assert_eq!(s[0], ("grass", "ambientcg/Grass004".to_owned()));
         assert_eq!(s[3], ("rock", "polyhaven/rock_face".to_owned()));
         assert!(sources("# nothing\ngrass a/b\n").is_err());
