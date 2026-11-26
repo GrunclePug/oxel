@@ -858,22 +858,33 @@ fn shade_world(in: VertexOut) -> FragmentOut {
     if frame.sun_dir.w > 0.0 {
         let ld = frame.sun_dir.xyz;
         let nl = dot(n, ld);
-        if nl > -wrap.r && dot(geo_n, ld) > -0.05 - wrap.r {
+        let front_lit = nl > -wrap.r && dot(geo_n, ld) > -0.05 - wrap.r;
+        if front_lit || foliage {
             var vis = 1.0;
             if frame.sun_color.w > 0.0 {
                 vis = sun_shadow(p, geo_n);
-                if pom_depth > 0.0 && vis > 0.0 {
+                if front_lit && pom_depth > 0.0 && vis > 0.0 {
                     vis *= pom_light(ld, geo_n, in.tangent, in.bitangent, pom_uv, pom_s, pom_depth, frame.sun_params.x, in.layer, pom_lod);
                 }
             }
             if vis > 0.0 {
-                let h = half_vector(ld, v);
-                let f = fresnel(f0, dot(v, h));
-                let lit_nl = max(nl, 0.0);
-                let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, lit_nl, a2) * spec_scale;
-                let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-                let diffuse_nl = max((vec3<f32>(nl) + wrap) / (vec3<f32>(1.0) + wrap), vec3<f32>(0.0));
-                direct += (kd * diffuse_nl + spec * lit_nl) * frame.sun_color.rgb * vis;
+                if front_lit {
+                    let h = half_vector(ld, v);
+                    let f = fresnel(f0, dot(v, h));
+                    let lit_nl = max(nl, 0.0);
+                    let spec = f * ggx(max(dot(n, h), 0.0), a2) * smith(nv, lit_nl, a2) * spec_scale;
+                    let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
+                    let diffuse_nl = max((vec3<f32>(nl) + wrap) / (vec3<f32>(1.0) + wrap), vec3<f32>(0.0));
+                    direct += (kd * diffuse_nl + spec * lit_nl) * frame.sun_color.rgb * vis;
+                }
+                if foliage {
+                    // Thin leaves, pine needles, petals, and mushroom gills transmit warm
+                    // sunlight when viewed from behind the canopy toward the sun.
+                    let back_view = pow(max(dot(-ld, v), 0.0), 3.0);
+                    let back_face = max(-nl, 0.0) * 0.55 + 0.45;
+                    let trans = (0.14 + 0.52 * back_view) * back_face * select(0.55, 1.0, !front_lit);
+                    direct += (diffuse_color / PI) * vec3<f32>(1.08, 1.02, 0.84) * trans * frame.sun_color.rgb * vis;
+                }
             }
         }
     }

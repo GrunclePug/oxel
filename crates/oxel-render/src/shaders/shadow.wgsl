@@ -4,9 +4,11 @@
 
 const NO_TEXTURE: u32 = 0xffffffffu;
 const LAYER_SIZE: f32 = 32.0;
+const MATERIAL_SIZE: f32 = 512.0;
 // Surface flags; match FLAG_* and DITHER_SHIFT in oxel-asset's mesh.rs.
 const SURFACE_CUTOUT: u32 = 1u;
 const SURFACE_DITHER: u32 = 4u;
+const SURFACE_PBR: u32 = 8u;
 const DITHER_SHIFT: u32 = 8u;
 
 // Matches `GpuFace` in shadow.rs.
@@ -35,6 +37,7 @@ struct InstanceData {
 @group(0) @binding(1) var<storage, read> instances: array<InstanceData>;
 @group(0) @binding(2) var textures: texture_2d_array<f32>;
 @group(0) @binding(3) var point_repeat: sampler;
+@group(0) @binding(4) var base_maps: texture_2d_array<f32>;
 
 struct VertexIn {
     @location(0) pos: vec3<f32>,
@@ -88,8 +91,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let cell = floor(in.uv);
         let threshold = bayer(vec2<i32>(cell));
         if (in.surface & SURFACE_CUTOUT) != 0u {
-            let texel = textureSampleLevel(textures, point_repeat, (cell + 0.5) / LAYER_SIZE, in.layer, 0.0);
-            if texel.a < 0.5 { discard; }
+            var alpha = 1.0;
+            if (in.surface & SURFACE_PBR) != 0u {
+                alpha = textureSampleLevel(base_maps, point_repeat, (cell + 0.5) / MATERIAL_SIZE, in.layer, 0.0).a;
+            } else {
+                alpha = textureSampleLevel(textures, point_repeat, (cell + 0.5) / LAYER_SIZE, in.layer, 0.0).a;
+            }
+            if alpha < 0.5 { discard; }
         }
         if (in.surface & SURFACE_DITHER) != 0u
             && threshold >= f32((in.surface >> DITHER_SHIFT) & 15u) / 16.0 {

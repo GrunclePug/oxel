@@ -210,10 +210,10 @@ pub fn read_body(root: &Path, name: &str) -> Result<Assets, String> {
     Ok((texts, binaries))
 }
 
-/// Whether an asset path is a binary file: a body's glTF mesh or a
-/// material's map PNG.
+/// Whether an asset path is a binary file: a body or static model glTF mesh,
+/// or a material's map PNG.
 fn is_binary(rel: &str) -> bool {
-    (rel.starts_with("body/") && rel.ends_with(".glb"))
+    ((rel.starts_with("body/") || rel.starts_with("model/")) && rel.ends_with(".glb"))
         || (rel.starts_with("material/") && rel.ends_with(".png"))
 }
 

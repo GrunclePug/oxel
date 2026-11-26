@@ -14,6 +14,7 @@ pub mod craft;
 pub mod font;
 pub mod format;
 pub mod gather;
+mod gltf_model;
 pub mod library;
 pub mod mesh;
 pub mod model;

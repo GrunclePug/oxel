@@ -562,6 +562,17 @@ impl ShadowMaps {
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
+            // Material PBR base maps, for alpha-cutout PBR shadows.
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
             // The joint palettes, for the skinned pipeline only.
             wgpu::BindGroupLayoutEntry {
                 binding: 5,
@@ -576,7 +587,7 @@ impl ShadowMaps {
         ];
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow"),
-            entries: &entries[..4],
+            entries: &entries[..5],
         });
         let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow skinned"),
@@ -898,6 +909,7 @@ impl ShadowMaps {
         instances: &wgpu::Buffer,
         joints: &wgpu::Buffer,
         textures: &wgpu::TextureView,
+        base_maps: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
     ) -> ShadowGroups {
         let entries = [
@@ -922,6 +934,10 @@ impl ShadowMaps {
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
             wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(base_maps),
+            },
+            wgpu::BindGroupEntry {
                 binding: 5,
                 resource: joints.as_entire_binding(),
             },
@@ -930,7 +946,7 @@ impl ShadowMaps {
             plain: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shadow"),
                 layout: &self.layout,
-                entries: &entries[..4],
+                entries: &entries[..5],
             }),
             skinned: device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shadow skinned"),

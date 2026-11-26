@@ -1464,8 +1464,14 @@ impl Renderer {
             attributes: &posed_attributes,
         };
         let shadows = ShadowMaps::new(device, size_of::<GpuVertex>() as u64, posed_format);
-        let shadow_groups =
-            shadows.bind_groups(device, &instance_buf, &joint_buf, &texture_view, &sampler);
+        let shadow_groups = shadows.bind_groups(
+            device,
+            &instance_buf,
+            &joint_buf,
+            &texture_view,
+            &look.base,
+            &sampler,
+        );
         let resources = WorldResources {
             frame: &frame_buf,
             instances: &instance_buf,
@@ -4321,6 +4327,7 @@ impl Renderer {
             &self.instance_buf,
             &self.joint_buf,
             &self.texture_view,
+            &self.look.base,
             &self.sampler,
         );
     }
@@ -6773,6 +6780,8 @@ mod tests {
     /// for underwater fog (WP-0144).
     /// Re-pinned for the sun caster and coverage diagnostics (WP-0145).
     /// Re-pinned for the foliage column and blocker overlay (WP-0148).
+    /// Re-pinned for PBR alpha-cutout shadows in `shadow.wgsl` and backlit
+    /// sun transmission on `foliage` materials in `world.wgsl`.
     #[test]
     fn static_pipeline_is_unchanged() {
         let hash = |s: &str| {
@@ -6784,10 +6793,13 @@ mod tests {
         };
         assert_eq!(std::mem::size_of::<GpuVertex>(), 76);
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
-        assert_eq!(hash(include_str!("shaders/world.wgsl")), 941441097290363351);
+        assert_eq!(
+            hash(include_str!("shaders/world.wgsl")),
+            2292682318605732111
+        );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),
-            12556517274343962793
+            161428034077479448
         );
     }
 }

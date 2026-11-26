@@ -412,23 +412,34 @@ fn one() -> f32 {
 pub struct Lod {
     /// Projected diameter in canvas pixels below which this level applies.
     pub below_px: f32,
-    /// Multiplier for `sides` and `rings` of round shapes.
+    /// Multiplier for `sides` and `rings` of round shapes (primitive models).
     #[serde(default = "one")]
     pub sides: f32,
-    /// Parts left out at this level.
+    /// Parts left out at this level (primitive models).
     #[serde(default)]
     pub drop: Vec<String>,
+    /// glTF detail level index (`lod<k>`) to draw at this level (glTF models).
+    #[serde(default, deserialize_with = "some_u32")]
+    pub mesh: Option<u32>,
     /// Draw nothing at this level.
     #[serde(default)]
     pub cull: bool,
 }
 
-/// A model: parts built from primitives and operations (SPEC 9.5).
+/// A model: either primitive parts and operations (SPEC 9.5) or a static glTF
+/// binary beside the file (`mesh` + `materials`).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Model {
-    /// The parts.
+    /// The primitive parts (empty when `mesh` is set).
+    #[serde(default)]
     pub parts: Vec<Part>,
+    /// Static glTF binary file name in `model/` (empty when `parts` are used).
+    #[serde(default, deserialize_with = "some_string")]
+    pub mesh: Option<String>,
+    /// glTF material name -> game material name (used with `mesh`).
+    #[serde(default)]
+    pub materials: BTreeMap<String, String>,
     /// Levels of detail, largest `below_px` first.
     #[serde(default)]
     pub lod: Vec<Lod>,

@@ -1,0 +1,841 @@
+//! Static glTF binary (`.glb`) models: multi-material, smooth-normal, custom-UV
+//! meshes with optional multi-LOD tiers (`lod0`, `lod1`, ...) for `assets/model/`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::{Mat3, Mat4, Vec2, Vec3};
+use gltf::buffer::Source;
+use gltf::mesh::Mode;
+
+use crate::format::Model;
+use crate::library::ModelAsset;
+use crate::mesh::{FLAG_PBR, MeshData, NO_TEXTURE, Surface, Vertex};
+use crate::model::{LodMesh, MAX_TRIANGLES, bounding_sphere};
+use crate::pbr::MaterialMaps;
+use crate::texture::TextureData;
+
+type Problem = (String, usize, String);
+
+struct NodeMesh {
+    mesh_index: usize,
+    world: Mat4,
+}
+
+/// Parses a static `.glb` mesh referenced by `model`, validates its materials
+/// and LODs, and packs every level into Oxel's texel-space `MeshData`.
+pub(crate) fn load(
+    file: &str,
+    name: &str,
+    model: &Model,
+    bytes: &[u8],
+    surfaces: &BTreeMap<String, Surface>,
+    maps: &[MaterialMaps],
+    textures: &[TextureData],
+) -> Result<ModelAsset, Vec<Problem>> {
+    let mesh_file = model.mesh.as_deref().unwrap_or("");
+    let near_mesh = format!("mesh: {mesh_file:?}");
+    let fail = |msg: String| Err(vec![(near_mesh.clone(), 0, msg)]);
+
+    if !bytes.starts_with(b"glTF") {
+        return fail(format!("{mesh_file}: isn't a glTF binary (.glb)"));
+    }
+    let gltf = match gltf::Gltf::from_slice(bytes) {
+        Ok(g) => g,
+        Err(e) => return fail(format!("{mesh_file}: isn't a valid glTF binary: {e}")),
+    };
+    let blob = gltf.blob.as_deref();
+    for buffer in gltf.buffers() {
+        if !matches!(buffer.source(), Source::Bin) || blob.is_none() {
+            return fail(format!(
+                "{mesh_file}: buffer {} isn't embedded; export a .glb with its data inside",
+                buffer.index()
+            ));
+        }
+    }
+
+    let nodes = collect_scene_meshes(&gltf);
+    if nodes.is_empty() {
+        return fail(format!("{mesh_file}: contains no meshes"));
+    }
+
+    let meshes: Vec<gltf::Mesh<'_>> = gltf.meshes().collect();
+    let any_lod_named = nodes
+        .iter()
+        .any(|nm| lod_index(meshes[nm.mesh_index].name().unwrap_or("")).is_some());
+
+    let mut problems: Vec<Problem> = Vec::new();
+    let mut by_lod: BTreeMap<u32, Vec<&NodeMesh>> = BTreeMap::new();
+    for nm in &nodes {
+        let mname = meshes[nm.mesh_index].name().unwrap_or("");
+        if any_lod_named {
+            match lod_index(mname) {
+                Some(k) => by_lod.entry(k).or_default().push(nm),
+                None => problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} has no `.lod<k>` suffix, while other meshes in the file do"
+                    ),
+                )),
+            }
+        } else {
+            by_lod.entry(0).or_default().push(nm);
+        }
+    }
+    if !by_lod.contains_key(&0) {
+        problems.push((
+            near_mesh.clone(),
+            0,
+            format!("{mesh_file}: has no full-detail level (lod0)"),
+        ));
+    }
+
+    // Collect which LOD levels the RON actually requests (always 0, plus non-culled lods).
+    let mut wanted_lods: BTreeSet<u32> = BTreeSet::new();
+    wanted_lods.insert(0);
+    for (i, lod) in model.lod.iter().enumerate() {
+        if lod.cull {
+            continue;
+        }
+        if let Some(k) = lod.mesh {
+            if !by_lod.contains_key(&k) {
+                problems.push((
+                    "mesh:".into(),
+                    i + 1,
+                    format!("{mesh_file}: has no detail level lod{k}"),
+                ));
+            } else {
+                wanted_lods.insert(k);
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
+    let mut used_materials: BTreeSet<String> = BTreeSet::new();
+    let mut built_lods: BTreeMap<u32, MeshData> = BTreeMap::new();
+    for &k in &wanted_lods {
+        let group = &by_lod[&k];
+        let mesh_data = build_lod(
+            file,
+            mesh_file,
+            k,
+            group,
+            &meshes,
+            blob,
+            model,
+            surfaces,
+            maps,
+            textures,
+            &mut used_materials,
+            &mut problems,
+        );
+        built_lods.insert(k, mesh_data);
+    }
+
+    for key in model.materials.keys() {
+        if !used_materials.contains(key) {
+            problems.push((
+                format!("{key:?}:"),
+                0,
+                format!("{mesh_file}: has no glTF material {key:?}"),
+            ));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
+    let lod0 = built_lods.remove(&0).expect("lod0 built above");
+    let (center, radius) = bounding_sphere(&lod0);
+    let mut lods = Vec::with_capacity(1 + model.lod.len());
+    lods.push(LodMesh {
+        below_px: f32::INFINITY,
+        mesh: Some(lod0),
+    });
+    for lod in &model.lod {
+        if lod.cull {
+            lods.push(LodMesh {
+                below_px: lod.below_px,
+                mesh: None,
+            });
+        } else {
+            let k = lod.mesh.expect("validated lod.mesh");
+            let m = built_lods.get(&k).cloned().expect("wanted lod built above");
+            lods.push(LodMesh {
+                below_px: lod.below_px,
+                mesh: Some(m),
+            });
+        }
+    }
+
+    Ok(ModelAsset {
+        name: name.to_string(),
+        lods,
+        center,
+        radius,
+        colliders: Vec::new(),
+        base: None,
+    })
+}
+
+/// Parses `"lod<k>"` or `"<prefix>.lod<k>"` into `Some(k)`.
+fn lod_index(name: &str) -> Option<u32> {
+    let suffix = if let Some(s) = name.strip_prefix("lod") {
+        s
+    } else if let Some((_, s)) = name.rsplit_once(".lod") {
+        s
+    } else {
+        return None;
+    };
+    let k: u32 = suffix.parse().ok()?;
+    (suffix == k.to_string()).then_some(k)
+}
+
+/// Walks the default scene's node tree, accumulating world transforms for every
+/// node carrying a mesh. Falls back to every mesh at identity when the file
+/// defines no scene nodes.
+fn collect_scene_meshes(gltf: &gltf::Gltf) -> Vec<NodeMesh> {
+    fn visit(node: gltf::Node<'_>, parent: Mat4, out: &mut Vec<NodeMesh>) {
+        let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+        let world = parent * local;
+        if let Some(mesh) = node.mesh() {
+            out.push(NodeMesh {
+                mesh_index: mesh.index(),
+                world,
+            });
+        }
+        for child in node.children() {
+            visit(child, world, out);
+        }
+    }
+
+    let mut out = Vec::new();
+    let scene = gltf.default_scene().or_else(|| gltf.scenes().next());
+    if let Some(scene) = scene {
+        for root in scene.nodes() {
+            visit(root, Mat4::IDENTITY, &mut out);
+        }
+    }
+    if out.is_empty() {
+        for mesh in gltf.meshes() {
+            out.push(NodeMesh {
+                mesh_index: mesh.index(),
+                world: Mat4::IDENTITY,
+            });
+        }
+    }
+    out
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal glTF LOD packing helper passes validated context directly"
+)]
+fn build_lod<'a>(
+    _file: &str,
+    mesh_file: &str,
+    lod_k: u32,
+    group: &[&NodeMesh],
+    meshes: &[gltf::Mesh<'a>],
+    blob: Option<&'a [u8]>,
+    model: &Model,
+    surfaces: &BTreeMap<String, Surface>,
+    maps: &[MaterialMaps],
+    textures: &[TextureData],
+    used_materials: &mut BTreeSet<String>,
+    problems: &mut Vec<Problem>,
+) -> MeshData {
+    let get = |buffer: gltf::Buffer<'_>| match buffer.source() {
+        Source::Bin => blob,
+        Source::Uri(_) => None,
+    };
+    let near_mesh = format!("mesh: {mesh_file:?}");
+    let mut out = MeshData::default();
+    let mut tri_count = 0usize;
+
+    for nm in group {
+        let mesh = &meshes[nm.mesh_index];
+        let mname = mesh.name().unwrap_or("<unnamed>");
+        let world = nm.world;
+        let det = world.determinant();
+        if !det.is_finite() || det.abs() <= 1e-12 {
+            problems.push((
+                near_mesh.clone(),
+                0,
+                format!("{mesh_file}: mesh {mname:?} has a degenerate node transform"),
+            ));
+            continue;
+        }
+        let flip_winding = det < 0.0;
+        let normal_mat = Mat3::from_mat4(world).inverse().transpose();
+
+        for prim in mesh.primitives() {
+            if prim.mode() != Mode::Triangles {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {} isn't a triangle list",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            }
+            let Some(gltf_mat) = prim.material().name() else {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {} has no named glTF material",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            };
+            used_materials.insert(gltf_mat.to_string());
+            let Some(game_mat) = model.materials.get(gltf_mat) else {
+                problems.push((
+                    "materials".into(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} uses glTF material {gltf_mat:?}, which materials doesn't map"
+                    ),
+                ));
+                continue;
+            };
+            let Some(surface) = surfaces.get(game_mat) else {
+                // Already reported against the materials map.
+                continue;
+            };
+
+            let reader = prim.reader(get);
+            let Some(pos_iter) = reader.read_positions() else {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {} has no POSITION",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            };
+            let positions: Vec<Vec3> = pos_iter
+                .map(|p| world.transform_point3(Vec3::from_array(p)))
+                .collect();
+            if positions.is_empty() {
+                continue;
+            }
+            if !positions
+                .iter()
+                .all(|p| p.is_finite() && p.abs().max_element() <= 1e4)
+            {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {} has non-finite or out-of-range positions (> 10 km)",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            }
+
+            let raw_normals: Option<Vec<Vec3>> = reader.read_normals().map(|it| {
+                it.map(|n| {
+                    let tn = normal_mat * Vec3::from_array(n);
+                    let len = tn.length();
+                    if len > 1e-6 && tn.is_finite() {
+                        tn / len
+                    } else {
+                        Vec3::Y
+                    }
+                })
+                .collect()
+            });
+            if let Some(ns) = &raw_normals
+                && ns.len() != positions.len()
+            {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {} NORMAL count mismatches POSITION",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            }
+
+            let raw_uvs: Option<Vec<Vec2>> = reader
+                .read_tex_coords(0)
+                .map(|tc| tc.into_f32().map(Vec2::from_array).collect());
+            if surface.layer != NO_TEXTURE && raw_uvs.is_none() {
+                problems.push((
+                    format!("{gltf_mat:?}:"),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {} has no TEXCOORD_0, but material {game_mat:?} is textured",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            }
+            if let Some(uvs) = &raw_uvs {
+                if uvs.len() != positions.len() {
+                    problems.push((
+                        near_mesh.clone(),
+                        0,
+                        format!(
+                            "{mesh_file}: mesh {mname:?} primitive {} TEXCOORD_0 count mismatches POSITION",
+                            prim.index()
+                        ),
+                    ));
+                    continue;
+                }
+                if !uvs.iter().all(|uv| uv.is_finite()) {
+                    problems.push((
+                        near_mesh.clone(),
+                        0,
+                        format!(
+                            "{mesh_file}: mesh {mname:?} primitive {} has non-finite TEXCOORD_0",
+                            prim.index()
+                        ),
+                    ));
+                    continue;
+                }
+            }
+
+            let indices: Vec<u32> = match reader.read_indices() {
+                Some(idx) => idx.into_u32().collect(),
+                None => (0..u32::try_from(positions.len()).unwrap_or(u32::MAX)).collect(),
+            };
+            if !indices.len().is_multiple_of(3) {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {} index count isn't a multiple of 3",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            }
+            let mut tris: Vec<[usize; 3]> = Vec::with_capacity(indices.len() / 3);
+            let mut bad_idx = false;
+            for chunk in indices.as_chunks::<3>().0 {
+                let [a, b, c] = if flip_winding {
+                    [chunk[0] as usize, chunk[2] as usize, chunk[1] as usize]
+                } else {
+                    [chunk[0] as usize, chunk[1] as usize, chunk[2] as usize]
+                };
+                if a >= positions.len() || b >= positions.len() || c >= positions.len() {
+                    bad_idx = true;
+                    break;
+                }
+                tris.push([a, b, c]);
+            }
+            if bad_idx {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {} has out-of-bounds indices",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            }
+
+            let added_tris = tris.len() * if surface.double_sided { 2 } else { 1 };
+            tri_count = tri_count.saturating_add(added_tris);
+            if tri_count > MAX_TRIANGLES {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: lod{lod_k} has over {MAX_TRIANGLES} triangles (got {tri_count})"
+                    ),
+                ));
+                return out;
+            }
+
+            let normals: Vec<Vec3> = match raw_normals {
+                Some(ns) => ns,
+                None => derive_normals(&positions, &tris),
+            };
+            let uvs: Vec<Vec2> = raw_uvs.unwrap_or_else(|| vec![Vec2::ZERO; positions.len()]);
+            let (tangents, bitangents) = derive_tangents(&positions, &normals, &uvs, &tris);
+
+            let (tex_u, tex_v) = if surface.layer == NO_TEXTURE {
+                (0.0_f32, 0.0_f32)
+            } else if (surface.flags & FLAG_PBR) != 0 {
+                let s = maps
+                    .get(surface.layer as usize)
+                    .map_or(0.0, |m| m.size as f32);
+                (s, s)
+            } else {
+                textures
+                    .get(surface.layer as usize)
+                    .map_or((0.0, 0.0), |t| (t.width as f32, t.height as f32))
+            };
+
+            let Ok(base_v) = u32::try_from(out.vertices.len()) else {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!("{mesh_file}: lod{lod_k} exceeds u32 vertex indices"),
+                ));
+                return out;
+            };
+            for i in 0..positions.len() {
+                let (uv, tan, bitan) = if tex_u > 0.0 && tex_v > 0.0 {
+                    (
+                        [uvs[i].x * tex_u, uvs[i].y * tex_v],
+                        (tangents[i] / tex_u).to_array(),
+                        (bitangents[i] / tex_v).to_array(),
+                    )
+                } else {
+                    ([0.0, 0.0], tangents[i].to_array(), bitangents[i].to_array())
+                };
+                out.vertices.push(Vertex {
+                    pos: positions[i].to_array(),
+                    normal: normals[i].to_array(),
+                    color: surface.tint,
+                    uv,
+                    tangent: tan,
+                    bitangent: bitan,
+                    layer: surface.layer,
+                    flags: surface.flags,
+                });
+            }
+            for &[a, b, c] in &tris {
+                out.indices.push(base_v + a as u32);
+                out.indices.push(base_v + b as u32);
+                out.indices.push(base_v + c as u32);
+            }
+
+            if surface.double_sided {
+                let Ok(back_v) = u32::try_from(out.vertices.len()) else {
+                    problems.push((
+                        near_mesh.clone(),
+                        0,
+                        format!("{mesh_file}: lod{lod_k} exceeds u32 vertex indices"),
+                    ));
+                    return out;
+                };
+                for i in 0..positions.len() {
+                    let (uv, tan, bitan) = if tex_u > 0.0 && tex_v > 0.0 {
+                        (
+                            [uvs[i].x * tex_u, uvs[i].y * tex_v],
+                            (tangents[i] / tex_u).to_array(),
+                            (bitangents[i] / tex_v).to_array(),
+                        )
+                    } else {
+                        ([0.0, 0.0], tangents[i].to_array(), bitangents[i].to_array())
+                    };
+                    out.vertices.push(Vertex {
+                        pos: positions[i].to_array(),
+                        normal: (-normals[i]).to_array(),
+                        color: surface.tint,
+                        uv,
+                        tangent: tan,
+                        bitangent: bitan,
+                        layer: surface.layer,
+                        flags: surface.flags,
+                    });
+                }
+                for &[a, b, c] in &tris {
+                    out.indices.push(back_v + a as u32);
+                    out.indices.push(back_v + c as u32);
+                    out.indices.push(back_v + b as u32);
+                }
+            }
+        }
+    }
+
+    if out.indices.is_empty() && problems.is_empty() {
+        problems.push((
+            near_mesh,
+            0,
+            format!("{mesh_file}: lod{lod_k} has no triangles"),
+        ));
+    }
+    out
+}
+
+fn derive_normals(positions: &[Vec3], tris: &[[usize; 3]]) -> Vec<Vec3> {
+    let mut acc = vec![Vec3::ZERO; positions.len()];
+    for &[a, b, c] in tris {
+        let n = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
+        acc[a] += n;
+        acc[b] += n;
+        acc[c] += n;
+    }
+    acc.into_iter()
+        .map(|n| {
+            let len = n.length();
+            if len > 1e-6 { n / len } else { Vec3::Y }
+        })
+        .collect()
+}
+
+fn fallback_frame(n: Vec3) -> (Vec3, Vec3) {
+    let ref_axis = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+    let t = ref_axis.cross(n).normalize_or_zero();
+    let t = if t.length_squared() > 0.5 { t } else { Vec3::X };
+    let b = n.cross(t).normalize_or_zero();
+    (t, b)
+}
+
+/// Computes per-vertex metres-per-UV `(dP/du, dP/dv)` averaged over triangles,
+/// matching `BodyLevel::derive_tangents` and falling back to an orthonormal
+/// tangent frame when UV area is degenerate.
+fn derive_tangents(
+    positions: &[Vec3],
+    normals: &[Vec3],
+    uvs: &[Vec2],
+    tris: &[[usize; 3]],
+) -> (Vec<Vec3>, Vec<Vec3>) {
+    let mut sums = vec![(Vec3::ZERO, Vec3::ZERO, 0.0_f32); positions.len()];
+    for &[a, b, c] in tris {
+        let e1 = positions[b] - positions[a];
+        let e2 = positions[c] - positions[a];
+        let d1 = uvs[b] - uvs[a];
+        let d2 = uvs[c] - uvs[a];
+        let det = d1.x * d2.y - d2.x * d1.y;
+        if det.is_nan() || det.abs() <= 1e-12 {
+            continue;
+        }
+        let du = (e1 * d2.y - e2 * d1.y) / det;
+        let dv = (e2 * d1.x - e1 * d2.x) / det;
+        if !(du.is_finite() && dv.is_finite()) {
+            continue;
+        }
+        for v in [a, b, c] {
+            sums[v].0 += du;
+            sums[v].1 += dv;
+            sums[v].2 += 1.0;
+        }
+    }
+    let mut tangents = Vec::with_capacity(positions.len());
+    let mut bitangents = Vec::with_capacity(positions.len());
+    for (i, (t, b, k)) in sums.into_iter().enumerate() {
+        if k > 0.0 && t.length_squared() > 1e-12 && b.length_squared() > 1e-12 {
+            tangents.push(t / k);
+            bitangents.push(b / k);
+        } else {
+            let (ft, fb) = fallback_frame(normals[i]);
+            tangents.push(ft);
+            bitangents.push(fb);
+        }
+    }
+    (tangents, bitangents)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::AssetSet;
+    use crate::mesh::{FLAG_CUTOUT, FLAG_FOLIAGE, FLAG_PBR};
+
+    /// Builds a minimal valid 1-buffer GLB from JSON string and raw binary payload.
+    fn pack_glb(json: &str, bin: &[u8]) -> Vec<u8> {
+        let mut json_bytes = json.as_bytes().to_vec();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let mut bin_bytes = bin.to_vec();
+        while !bin_bytes.len().is_multiple_of(4) {
+            bin_bytes.push(0);
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin_bytes.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes()); // JSON
+        out.extend_from_slice(&json_bytes);
+        out.extend_from_slice(&(bin_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E_4942u32.to_le_bytes()); // BIN
+        out.extend_from_slice(&bin_bytes);
+        out
+    }
+
+    fn png_1x1(rgba: [u8; 4]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, 1, 1);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().expect("png header");
+        writer.write_image_data(&rgba).expect("png data");
+        drop(writer);
+        out
+    }
+
+    fn sample_glb(multi_lod: bool) -> Vec<u8> {
+        // Two triangles (a 1x1 m quad) in XY at z = 0, facing +Z, plus a 1-tri LOD1.
+        let mut bin = Vec::new();
+        let push_f32s = |bin: &mut Vec<u8>, vals: &[f32]| {
+            let offset = bin.len();
+            for v in vals {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+            (offset, bin.len() - offset)
+        };
+        let push_u16s = |bin: &mut Vec<u8>, vals: &[u16]| {
+            let offset = bin.len();
+            for v in vals {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+            while !bin.len().is_multiple_of(4) {
+                bin.push(0);
+            }
+            (offset, vals.len() * 2)
+        };
+        let (pos_off, pos_len) = push_f32s(
+            &mut bin,
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0],
+        );
+        let (nrm_off, nrm_len) = push_f32s(
+            &mut bin,
+            &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        );
+        let (uv_off, uv_len) = push_f32s(&mut bin, &[0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]);
+        let (idx0_off, idx0_len) = push_u16s(&mut bin, &[0, 1, 2, 0, 2, 3]);
+        let (idx1_off, idx1_len) = push_u16s(&mut bin, &[0, 1, 2]);
+        let mesh0_name = if multi_lod { "leaf.lod0" } else { "leaf" };
+        let extra_mesh = if multi_lod {
+            r#",{"name":"leaf.lod1","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"indices":4,"material":0}]}"#
+        } else {
+            ""
+        };
+        let extra_node = if multi_lod {
+            r#",{"mesh":1,"translation":[0,2,0]}"#
+        } else {
+            ""
+        };
+        let scene_nodes = if multi_lod { "[0,1]" } else { "[0]" };
+        let json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":{scene_nodes}}}],
+              "nodes":[{{"mesh":0,"translation":[0,2,0]}}{extra_node}],
+              "materials":[{{"name":"foliage_mat"}}],
+              "meshes":[{{"name":"{mesh0_name}","primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2}},"indices":3,"material":0}}]}}{extra_mesh}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[
+                {{"buffer":0,"byteOffset":{pos_off},"byteLength":{pos_len}}},
+                {{"buffer":0,"byteOffset":{nrm_off},"byteLength":{nrm_len}}},
+                {{"buffer":0,"byteOffset":{uv_off},"byteLength":{uv_len}}},
+                {{"buffer":0,"byteOffset":{idx0_off},"byteLength":{idx0_len}}},
+                {{"buffer":0,"byteOffset":{idx1_off},"byteLength":{idx1_len}}}
+              ],
+              "accessors":[
+                {{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+                {{"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"}},
+                {{"bufferView":2,"componentType":5126,"count":4,"type":"VEC2"}},
+                {{"bufferView":3,"componentType":5123,"count":6,"type":"SCALAR"}},
+                {{"bufferView":4,"componentType":5123,"count":3,"type":"SCALAR"}}
+              ]
+            }}"#,
+            bin.len()
+        );
+        pack_glb(&json, &bin)
+    }
+
+    #[test]
+    fn loads_static_gltf_multi_lod_double_sided_pbr_model() {
+        let glb = sample_glb(true);
+        let base = png_1x1([60, 140, 40, 255]);
+        let surf = png_1x1([128, 128, 220, 0]);
+        let sources = [
+            (
+                "material/leaf.ron",
+                r#"Material(base: "leaf.base.png", surface: "leaf.surface.png", alpha: Cutout, double_sided: true, foliage: true)"#,
+            ),
+            (
+                "model/branch.ron",
+                r#"Model(
+                    mesh: "branch.glb",
+                    materials: {"foliage_mat": "leaf"},
+                    lod: [(below_px: 48.0, mesh: 1), (below_px: 8.0, cull: true)],
+                )"#,
+            ),
+        ];
+        let binaries: [(&str, &[u8]); 3] = [
+            ("material/leaf.base.png", &base),
+            ("material/leaf.surface.png", &surf),
+            ("model/branch.glb", &glb),
+        ];
+        let set = AssetSet::build_with(&sources, &binaries).expect("static gltf model builds");
+        assert_eq!(set.models.len(), 1);
+        let m = &set.models[0];
+        assert_eq!(m.lods.len(), 3);
+        let lod0 = m.lods[0].mesh.as_ref().expect("lod0");
+        let lod1 = m.lods[1].mesh.as_ref().expect("lod1");
+        assert!(m.lods[2].mesh.is_none());
+        // Double-sided: 2 tris -> 4 tris (12 indices) on lod0, 1 tri -> 2 tris (6 indices) on lod1.
+        assert_eq!(lod0.indices.len(), 12);
+        assert_eq!(lod1.indices.len(), 6);
+        // Node translation (0, 2, 0) applied, PBR flags preserved, UVs scaled to the map's 1x1 texel size.
+        assert!((lod0.vertices[0].pos[1] - 2.0).abs() < 1e-5);
+        assert_eq!(
+            lod0.vertices[0].flags & (FLAG_PBR | FLAG_CUTOUT | FLAG_FOLIAGE),
+            FLAG_PBR | FLAG_CUTOUT | FLAG_FOLIAGE
+        );
+        assert!((lod0.vertices[1].uv[0] - 1.0).abs() < 1e-3);
+        // Back face has flipped normal.
+        assert!((lod0.vertices[4].normal[2] + 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn rejects_invalid_gltf_model_definitions() {
+        let glb = sample_glb(false);
+        let base = png_1x1([60, 140, 40, 255]);
+        let surf = png_1x1([128, 128, 220, 0]);
+        let binaries: [(&str, &[u8]); 3] = [
+            ("material/leaf.base.png", &base),
+            ("material/leaf.surface.png", &surf),
+            ("model/branch.glb", &glb),
+        ];
+        // Unmapped glTF material.
+        let err = AssetSet::build_with(
+            &[
+                (
+                    "material/leaf.ron",
+                    r#"Material(base: "leaf.base.png", surface: "leaf.surface.png")"#,
+                ),
+                (
+                    "model/branch.ron",
+                    r#"Model(mesh: "branch.glb", materials: {"wrong_name": "leaf"})"#,
+                ),
+            ],
+            &binaries,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("foliage_mat"), "{err}");
+
+        // Mixing primitive parts with glTF mesh.
+        let err2 = AssetSet::build_with(
+            &[
+                (
+                    "material/leaf.ron",
+                    r#"Material(base: "leaf.base.png", surface: "leaf.surface.png")"#,
+                ),
+                (
+                    "model/branch.ron",
+                    r#"Model(mesh: "branch.glb", materials: {"foliage_mat": "leaf"}, parts: [(name: "a", shape: Box(size: (1,1,1)), material: {"*": "leaf"})])"#,
+                ),
+            ],
+            &binaries,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err2.contains("uses mesh, not parts"), "{err2}");
+    }
+}

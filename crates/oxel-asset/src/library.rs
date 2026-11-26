@@ -568,14 +568,14 @@ impl Library {
                 path.strip_prefix(dir)
                     .is_some_and(|f| f.ends_with(ext) && !f.contains('/'))
             };
-            if in_dir("body/", ".glb") || in_dir("material/", ".png") {
+            if in_dir("body/", ".glb") || in_dir("model/", ".glb") || in_dir("material/", ".png") {
                 lib.binaries.insert(path.to_string(), bytes.to_vec());
             } else {
                 errors.push(AssetError {
                     file: path.to_string(),
                     line: 1,
                     col: 1,
-                    message: "binary files are bodies' body/<name>.glb and materials' material/<name>.png"
+                    message: "binary files are body/<name>.glb, model/<name>.glb, and material/<name>.png"
                         .into(),
                 });
             }
@@ -741,7 +741,9 @@ impl Library {
         }
         let mut models = Vec::new();
         for (name, (file, model)) in &self.models {
-            if let Some(m) = build_one(&mut r, file, name, model, &surfaces) {
+            if let Some(m) =
+                self.build_model_asset(&mut r, file, name, model, &surfaces, &maps, &textures)
+            {
                 models.push(m);
             }
         }
@@ -1517,6 +1519,8 @@ impl Library {
                         hidden: b.hidden,
                     })
                     .collect(),
+                mesh: None,
+                materials: BTreeMap::new(),
                 lod: Vec::new(),
             };
             if !brush_model.parts.is_empty() {
@@ -1583,6 +1587,86 @@ impl Library {
     }
 
     fn check_model(&self, r: &mut Report<'_>, file: &str, model: &Model) {
+        if let Some(mesh) = &model.mesh {
+            if !model.parts.is_empty() {
+                r.at(file, "parts", "a glTF model uses mesh, not parts");
+            }
+            if !mesh.ends_with(".glb") || mesh.contains('/') {
+                r.at(
+                    file,
+                    &quoted(mesh),
+                    "model mesh must be a .glb file name in model/",
+                );
+            } else if !self.binaries.contains_key(&format!("model/{mesh}")) {
+                r.at(
+                    file,
+                    &quoted(mesh),
+                    format!("mesh {mesh:?} doesn't exist beside {file}"),
+                );
+            }
+            if model.materials.is_empty() {
+                r.at(
+                    file,
+                    "materials",
+                    "a glTF model needs materials mapping its glTF materials",
+                );
+            }
+            for mat in model.materials.values() {
+                if !self.materials.contains_key(mat) {
+                    r.at(
+                        file,
+                        &quoted(mat),
+                        format!("material {mat:?} doesn't exist"),
+                    );
+                }
+            }
+            let mut last = f32::INFINITY;
+            for (i, lod) in model.lod.iter().enumerate() {
+                if !(lod.below_px > 0.0 && lod.below_px < last) {
+                    r.nth(
+                        file,
+                        "below_px",
+                        i,
+                        "lod below_px values must be positive and decreasing",
+                    );
+                }
+                last = lod.below_px;
+                if lod.sides != 1.0 {
+                    r.nth(file, "sides", i, "glTF model lod doesn't use sides");
+                }
+                if !lod.drop.is_empty() {
+                    r.nth(file, "drop", i, "glTF model lod doesn't use drop");
+                }
+                if lod.cull {
+                    if lod.mesh.is_some() {
+                        r.nth(
+                            file,
+                            "cull",
+                            i,
+                            "a culled lod draws nothing, so it takes no mesh",
+                        );
+                    }
+                } else {
+                    match lod.mesh {
+                        Some(k) if k >= 1 => {}
+                        _ => r.nth(
+                            file,
+                            "below_px",
+                            i,
+                            "a non-culled glTF lod needs mesh: <k> with k >= 1",
+                        ),
+                    }
+                }
+            }
+            return;
+        }
+        if !model.materials.is_empty() {
+            r.at(
+                file,
+                "materials",
+                "materials is only used on glTF models (with mesh: \"...\")",
+            );
+        }
         if model.parts.is_empty() {
             r.at(file, "parts", "a model needs at least one part");
         }
@@ -1672,6 +1756,14 @@ impl Library {
                     "lod sides must be above 0 and at most 1",
                 );
             }
+            if lod.mesh.is_some() {
+                r.nth(
+                    file,
+                    "mesh",
+                    i,
+                    "lod mesh is only used on glTF models (with mesh: \"...\")",
+                );
+            }
             for d in &lod.drop {
                 match model.parts.iter().find(|q| &q.name == d) {
                     None => r.at(file, &quoted(d), format!("lod drops missing part {d:?}")),
@@ -1683,6 +1775,36 @@ impl Library {
                     Some(_) => {}
                 }
             }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal asset build helper passes validated tables directly"
+    )]
+    fn build_model_asset(
+        &self,
+        r: &mut Report<'_>,
+        file: &str,
+        name: &str,
+        model: &Model,
+        surfaces: &BTreeMap<String, Surface>,
+        maps: &[MaterialMaps],
+        textures: &[TextureData],
+    ) -> Option<ModelAsset> {
+        if let Some(mesh) = &model.mesh {
+            let bytes = self.binaries.get(&format!("model/{mesh}"))?;
+            match crate::gltf_model::load(file, name, model, bytes, surfaces, maps, textures) {
+                Ok(asset) => Some(asset),
+                Err(problems) => {
+                    for (near, n, msg) in problems {
+                        r.nth(file, &near, n, msg);
+                    }
+                    None
+                }
+            }
+        } else {
+            build_one(r, file, name, model, surfaces)
         }
     }
 }

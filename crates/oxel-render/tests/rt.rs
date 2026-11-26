@@ -1122,3 +1122,252 @@ fn clutter_casts_sun_point_and_rt_shadows() {
         "clutter must cast RT sun shadow: dark={rt_dark} vs lit={rt_lit}"
     );
 }
+
+#[test]
+fn pbr_cutout_casts_holed_shadows_and_foliage_backlights() {
+    use oxel_asset::AssetSet;
+    use oxel_core::{Instance, InstanceFlags};
+
+    // Build a minimal 1-buffer GLB containing a 4x4 m quad in XY (x in [-2, 2], y in [0, 4])
+    // with UV u in [0, 1] across left-to-right so left half (x < 0, u < 0.5) is opaque
+    // (alpha 255) and right half (x > 0, u >= 0.5) is cutout (alpha 0) on both front and back.
+    let pack_glb = |json: &str, bin: &[u8]| {
+        let mut jb = json.as_bytes().to_vec();
+        while !jb.len().is_multiple_of(4) {
+            jb.push(b' ');
+        }
+        let mut bb = bin.to_vec();
+        while !bb.len().is_multiple_of(4) {
+            bb.push(0);
+        }
+        let total = 12 + 8 + jb.len() + 8 + bb.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        out.extend_from_slice(&jb);
+        out.extend_from_slice(&(bb.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+        out.extend_from_slice(&bb);
+        out
+    };
+    let mut bin = Vec::new();
+    let push_f32s = |bin: &mut Vec<u8>, vals: &[f32]| {
+        let off = bin.len();
+        for v in vals {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        (off, bin.len() - off)
+    };
+    let push_u16s = |bin: &mut Vec<u8>, vals: &[u16]| {
+        let off = bin.len();
+        for v in vals {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        (off, vals.len() * 2)
+    };
+    let (pos_off, pos_len) = push_f32s(
+        &mut bin,
+        &[-2.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 4.0, 0.0, -2.0, 4.0, 0.0],
+    );
+    let (nrm_off, nrm_len) = push_f32s(
+        &mut bin,
+        &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+    );
+    let (uv_off, uv_len) = push_f32s(&mut bin, &[0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]);
+    let (idx_off, idx_len) = push_u16s(&mut bin, &[0, 1, 2, 0, 2, 3]);
+    let quad_json = format!(
+        r#"{{
+          "asset":{{"version":"2.0"}},
+          "scene":0,
+          "scenes":[{{"nodes":[0]}}],
+          "nodes":[{{"mesh":0}}],
+          "materials":[{{"name":"card_mat"}}],
+          "meshes":[{{"name":"card","primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2}},"indices":3,"material":0}}]}}],
+          "buffers":[{{"byteLength":{}}}],
+          "bufferViews":[
+            {{"buffer":0,"byteOffset":{pos_off},"byteLength":{pos_len}}},
+            {{"buffer":0,"byteOffset":{nrm_off},"byteLength":{nrm_len}}},
+            {{"buffer":0,"byteOffset":{uv_off},"byteLength":{uv_len}}},
+            {{"buffer":0,"byteOffset":{idx_off},"byteLength":{idx_len}}}
+          ],
+          "accessors":[
+            {{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[-2,0,0],"max":[2,4,0]}},
+            {{"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"}},
+            {{"bufferView":2,"componentType":5126,"count":4,"type":"VEC2"}},
+            {{"bufferView":3,"componentType":5123,"count":6,"type":"SCALAR"}}
+          ]
+        }}"#,
+        bin.len()
+    );
+    let quad_glb = pack_glb(&quad_json, &bin);
+
+    // 512x512 PBR base map: left half opaque bright green (alpha 255), right half cutout hole (alpha 0).
+    let encode_png = |rgba: &[u8], side: u32| {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, side, side);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut w = enc.write_header().expect("png header");
+        w.write_image_data(rgba).expect("png data");
+        drop(w);
+        out
+    };
+    let mut base_px = Vec::with_capacity(512 * 512 * 4);
+    let mut surf_px = Vec::with_capacity(512 * 512 * 4);
+    for _y in 0..512 {
+        for x in 0..512 {
+            let alpha = if x < 256 { 255 } else { 0 };
+            base_px.extend_from_slice(&[70, 175, 55, alpha]);
+            surf_px.extend_from_slice(&[128, 128, 220, 0]);
+        }
+    }
+    let base_png = encode_png(&base_px, 512);
+    let surf_png = encode_png(&surf_px, 512);
+    let solid_base = encode_png(&[70, 175, 55, 255], 1);
+    let solid_surf = encode_png(&[128, 128, 220, 0], 1);
+
+    let sources = [
+        ("material/floor.ron", r##"Material(color: "#d8d8d8")"##),
+        (
+            "material/leaf_cutout.ron",
+            r#"Material(base: "leaf.base.png", surface: "leaf.surface.png", alpha: Cutout, double_sided: true, foliage: true)"#,
+        ),
+        (
+            "material/leaf_opaque.ron",
+            r#"Material(base: "solid.base.png", surface: "solid.surface.png", double_sided: true, foliage: false)"#,
+        ),
+        (
+            "model/floor.ron",
+            r#"Model(parts: [(name: "f", shape: Box(size: (24.0, 0.2, 24.0)), material: {"*": "floor"})])"#,
+        ),
+        (
+            "model/cutout_card.ron",
+            r#"Model(mesh: "quad.glb", materials: {"card_mat": "leaf_cutout"})"#,
+        ),
+        (
+            "model/opaque_card.ron",
+            r#"Model(mesh: "quad.glb", materials: {"card_mat": "leaf_opaque"})"#,
+        ),
+    ];
+    let binaries: [(&str, &[u8]); 5] = [
+        ("material/leaf.base.png", &base_png),
+        ("material/leaf.surface.png", &surf_png),
+        ("material/solid.base.png", &solid_base),
+        ("material/solid.surface.png", &solid_surf),
+        ("model/quad.glb", &quad_glb),
+    ];
+    let assets = AssetSet::build_with(&sources, &binaries).expect("assets build");
+    let model_id = |name: &str| {
+        ModelId(
+            assets
+                .models
+                .iter()
+                .position(|m| m.name == name)
+                .expect("model exists") as u32,
+        )
+    };
+    let floor_id = model_id("floor");
+    let cutout_id = model_id("cutout_card");
+    let opaque_id = model_id("opaque_card");
+
+    let gpu = Gpu::new_tier(&AdapterChoice::Software, Tier::Raster).expect("software gpu");
+    let mut config = RenderConfig::default();
+    config.stabilizer.enabled = false;
+    let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+
+    // 1. PBR alpha-cutout shadow test: sun from (-cos 45, +sin 45, 0) shines toward +X through
+    // the card rotated into the YZ plane: z < 0 is opaque (alpha=255), z > 0 is cutout (alpha=0).
+    let (sun, sky) = sun_sky(45.0);
+    let card_rot = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    let snap_shadow = Snapshot {
+        camera: look_at(DVec3::new(6.5, 6.0, 0.0), DVec3::new(1.8, 0.0, 0.0)),
+        instances: vec![
+            Instance {
+                key: EntityKey(1),
+                model: floor_id,
+                pos: DVec3::new(0.0, -0.1, 0.0),
+                rot: DQuat::IDENTITY,
+                scale: 1.0,
+                flags: InstanceFlags::STATIC,
+                fade: 0,
+                skinned: None,
+            },
+            Instance {
+                key: EntityKey(2),
+                model: cutout_id,
+                pos: DVec3::new(0.0, 0.0, 0.0),
+                rot: card_rot,
+                scale: 1.0,
+                flags: InstanceFlags::STATIC | InstanceFlags::CASTS_SHADOW,
+                fade: 0,
+                skinned: None,
+            },
+        ],
+        environment: Environment {
+            ambient: [0.02; 3],
+            sky: Some(sky),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let info = renderer.render(&gpu, &snap_shadow, &snap_shadow, 1.0);
+    let img = renderer.capture_canvas(&gpu).expect("shadow capture");
+    // Card local +X maps to world -Z under +PI/2 Y rotation: local x < 0 (opaque) -> world z > 0,
+    // local x > 0 (cutout hole) -> world z < 0.
+    let dark_c = info
+        .projection
+        .world_to_canvas(DVec3::new(1.8, 0.0, 1.0))
+        .expect("dark probe");
+    let hole_c = info
+        .projection
+        .world_to_canvas(DVec3::new(1.8, 0.0, -1.0))
+        .expect("hole probe");
+    let dark = brightness(img.get(dark_c.x as u32, dark_c.y as u32));
+    let hole = brightness(img.get(hole_c.x as u32, hole_c.y as u32));
+    assert!(
+        dark * 5 < hole * 4,
+        "PBR cutout shadow must cast dark shadow under opaque half ({dark}) and pass sun through alpha=0 hole ({hole})"
+    );
+
+    // 2. Backlit foliage transmission test: camera sits on the +X (shadowed) side of the card
+    // looking toward the sun (-X/+Y) through the back face of the opaque half (z = +1.0).
+    let mut render_backlit = |card: ModelId| {
+        let target = DVec3::new(0.0, 2.0, 1.0);
+        let eye = target - sun * 3.0;
+        let snap = Snapshot {
+            camera: look_at(eye, target),
+            instances: vec![Instance {
+                key: EntityKey(3),
+                model: card,
+                pos: DVec3::new(0.0, 0.0, 0.0),
+                rot: card_rot,
+                scale: 1.0,
+                flags: InstanceFlags::STATIC,
+                fade: 0,
+                skinned: None,
+            }],
+            environment: Environment {
+                ambient: [0.02; 3],
+                sky: Some(sky),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let inf = renderer.render(&gpu, &snap, &snap, 1.0);
+        let im = renderer.capture_canvas(&gpu).expect("backlit capture");
+        let pt = inf.projection.world_to_canvas(target).expect("card center");
+        brightness(im.get(pt.x as u32, pt.y as u32))
+    };
+    let foliage_back = render_backlit(cutout_id);
+    let opaque_back = render_backlit(opaque_id);
+    assert!(
+        foliage_back > opaque_back + 15,
+        "backlit foliage card ({foliage_back}) must transmit sun radiance brighter than non-foliage card ({opaque_back})"
+    );
+}
