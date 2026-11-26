@@ -36,12 +36,46 @@ pub(crate) fn load(
     let near_mesh = format!("mesh: {mesh_file:?}");
     let fail = |msg: String| Err(vec![(near_mesh.clone(), 0, msg)]);
 
-    if !bytes.starts_with(b"glTF") {
+    if bytes.len() < 12 || !bytes.starts_with(b"glTF") {
         return fail(format!("{mesh_file}: isn't a glTF binary (.glb)"));
     }
-    let gltf = match gltf::Gltf::from_slice(bytes) {
+    let declared_len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
+    if declared_len < 12 || declared_len > bytes.len() {
+        return fail(format!(
+            "{mesh_file}: invalid glTF binary header length ({declared_len} for {} bytes)",
+            bytes.len()
+        ));
+    }
+    let glb = match gltf::Glb::from_slice(&bytes[..declared_len]) {
         Ok(g) => g,
         Err(e) => return fail(format!("{mesh_file}: isn't a valid glTF binary: {e}")),
+    };
+    let root = match gltf::json::Root::from_slice(&glb.json) {
+        Ok(r) => r,
+        Err(e) => return fail(format!("{mesh_file}: isn't valid glTF JSON: {e}")),
+    };
+    // Guard against gltf-json 1.4.1 indexing `root.accessors[idx]` directly inside
+    // `primitive_validate_hook` before accessor bounds are checked.
+    for (mi, mesh) in root.meshes.iter().enumerate() {
+        for (pi, prim) in mesh.primitives.iter().enumerate() {
+            if let Some(pos_idx) = prim.attributes.get(&gltf::json::validation::Checked::Valid(
+                gltf::Semantic::Positions,
+            )) && pos_idx.value() >= root.accessors.len()
+            {
+                return fail(format!(
+                    "{mesh_file}: mesh {mi} primitive {pi} POSITION accessor {} is out of range",
+                    pos_idx.value()
+                ));
+            }
+        }
+    }
+    let document = match gltf::Document::from_json(root) {
+        Ok(d) => d,
+        Err(e) => return fail(format!("{mesh_file}: isn't a valid glTF binary: {e}")),
+    };
+    let gltf = gltf::Gltf {
+        document,
+        blob: glb.bin.map(std::borrow::Cow::into_owned),
     };
     let blob = gltf.blob.as_deref();
     for buffer in gltf.buffers() {
@@ -193,54 +227,82 @@ fn lod_index(name: &str) -> Option<u32> {
     (suffix == k.to_string()).then_some(k)
 }
 
-/// Walks the default scene's node tree iteratively, validating that it is a
-/// disjoint union of strict trees (glTF 2.0 §3.5.2) and accumulating world
-/// transforms for every node carrying a mesh. Falls back to every mesh at
-/// identity when the file defines no scene nodes with meshes.
+/// Validates that the entire document's node graph is a disjoint union of strict
+/// trees (glTF 2.0 §3.5.2), ensures every selected scene root has no parent
+/// elsewhere in the document, and iteratively accumulates world transforms for
+/// every reachable node carrying a mesh. Falls back to every mesh at identity
+/// when the file defines no scene nodes with meshes.
 fn collect_scene_meshes(gltf: &gltf::Gltf) -> Result<Vec<NodeMesh>, String> {
-    enum Step<'a> {
-        Enter(gltf::Node<'a>, Mat4),
-        Exit(usize),
+    let node_count = gltf.nodes().len();
+    let mut parents: Vec<Option<usize>> = vec![None; node_count];
+    for node in gltf.nodes() {
+        let p_idx = node.index();
+        for child in node.children() {
+            let c_idx = child.index();
+            if parents[c_idx].is_some() {
+                return Err(format!(
+                    "node {c_idx} is referenced by more than one parent"
+                ));
+            }
+            parents[c_idx] = Some(p_idx);
+        }
+    }
+    // Detect cycles across all nodes in the document iteratively (0 = unvisited,
+    // 1 = current chain, 2 = verified acyclic).
+    let mut state = vec![0u8; node_count];
+    let mut chain: Vec<usize> = Vec::new();
+    for start in 0..node_count {
+        if state[start] != 0 {
+            continue;
+        }
+        chain.clear();
+        let mut cur = Some(start);
+        while let Some(idx) = cur {
+            match state[idx] {
+                1 => return Err(format!("node hierarchy contains a cycle at node {idx}")),
+                2 => break,
+                _ => {
+                    state[idx] = 1;
+                    chain.push(idx);
+                    cur = parents[idx];
+                }
+            }
+        }
+        for &idx in &chain {
+            state[idx] = 2;
+        }
     }
 
     let mut out = Vec::new();
     let scene = gltf.default_scene().or_else(|| gltf.scenes().next());
     if let Some(scene) = scene {
-        let mut stack: Vec<Step<'_>> = Vec::new();
+        let mut roots_seen: BTreeSet<usize> = BTreeSet::new();
+        let mut stack: Vec<(gltf::Node<'_>, Mat4)> = Vec::new();
         let roots: Vec<gltf::Node<'_>> = scene.nodes().collect();
-        for root in roots.into_iter().rev() {
-            stack.push(Step::Enter(root, Mat4::IDENTITY));
+        for root in &roots {
+            let r_idx = root.index();
+            if parents[r_idx].is_some() {
+                return Err(format!("scene root node {r_idx} has a parent node"));
+            }
+            if !roots_seen.insert(r_idx) {
+                return Err(format!("scene lists root node {r_idx} more than once"));
+            }
         }
-        let mut visiting: BTreeSet<usize> = BTreeSet::new();
-        let mut seen: BTreeSet<usize> = BTreeSet::new();
-        while let Some(step) = stack.pop() {
-            match step {
-                Step::Exit(idx) => {
-                    visiting.remove(&idx);
-                }
-                Step::Enter(node, parent) => {
-                    let idx = node.index();
-                    if visiting.contains(&idx) {
-                        return Err(format!("node hierarchy contains a cycle at node {idx}"));
-                    }
-                    if !seen.insert(idx) {
-                        return Err(format!("node {idx} is referenced by more than one parent"));
-                    }
-                    visiting.insert(idx);
-                    let local = Mat4::from_cols_array_2d(&node.transform().matrix());
-                    let world = parent * local;
-                    if let Some(mesh) = node.mesh() {
-                        out.push(NodeMesh {
-                            mesh_index: mesh.index(),
-                            world,
-                        });
-                    }
-                    stack.push(Step::Exit(idx));
-                    let children: Vec<gltf::Node<'_>> = node.children().collect();
-                    for child in children.into_iter().rev() {
-                        stack.push(Step::Enter(child, world));
-                    }
-                }
+        for root in roots.into_iter().rev() {
+            stack.push((root, Mat4::IDENTITY));
+        }
+        while let Some((node, parent)) = stack.pop() {
+            let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+            let world = parent * local;
+            if let Some(mesh) = node.mesh() {
+                out.push(NodeMesh {
+                    mesh_index: mesh.index(),
+                    world,
+                });
+            }
+            let children: Vec<gltf::Node<'_>> = node.children().collect();
+            for child in children.into_iter().rev() {
+                stack.push((child, world));
             }
         }
     }
@@ -294,13 +356,15 @@ fn check_view_range(
     Ok(())
 }
 
-/// Validates a glTF accessor's type, non-zero element count, stride, and byte
-/// ranges before calling `gltf`'s unchecked `Reader` helpers.
+/// Validates a glTF accessor's type, non-zero element count, decoded budget,
+/// stride, byte ranges, and sparse index ordering before calling `gltf`'s
+/// unchecked `Reader` helpers.
 fn validate_accessor(
     accessor: &gltf::Accessor<'_>,
     blob: Option<&[u8]>,
     expected_dims: gltf::accessor::Dimensions,
     allowed_types: &[gltf::accessor::DataType],
+    max_count: usize,
     label: &str,
 ) -> Result<(), String> {
     if accessor.dimensions() != expected_dims {
@@ -318,6 +382,11 @@ fn validate_accessor(
     let count = accessor.count();
     if count == 0 {
         return Err(format!("{label} accessor has zero elements"));
+    }
+    if count > max_count {
+        return Err(format!(
+            "{label} accessor count ({count}) exceeds mesh budget ({max_count})"
+        ));
     }
     let elem_size = accessor.size();
     if elem_size == 0 {
@@ -337,16 +406,44 @@ fn validate_accessor(
             ));
         }
         let sidx = sparse.indices();
-        check_view_range(
-            &sidx.view(),
-            sidx.offset(),
-            scount,
-            sidx.index_type().size(),
-            blob,
-            label,
-        )?;
+        let idx_type = sidx.index_type();
+        let idx_size = idx_type.size();
+        let idx_view = sidx.view();
+        check_view_range(&idx_view, sidx.offset(), scount, idx_size, blob, label)?;
         let sval = sparse.values();
         check_view_range(&sval.view(), sval.offset(), scount, elem_size, blob, label)?;
+
+        // glTF 2.0 §3.6.2.3: sparse indices must be strictly increasing and < accessor.count.
+        let bytes = blob.expect("checked in check_view_range");
+        let base = idx_view.offset() + sidx.offset();
+        let stride = idx_view.stride().unwrap_or(idx_size);
+        let mut prev: Option<usize> = None;
+        for i in 0..scount {
+            let at = base + i * stride;
+            let idx = match idx_type {
+                gltf::accessor::sparse::IndexType::U8 => usize::from(bytes[at]),
+                gltf::accessor::sparse::IndexType::U16 => {
+                    usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]))
+                }
+                gltf::accessor::sparse::IndexType::U32 => {
+                    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+                        as usize
+                }
+            };
+            if idx >= count {
+                return Err(format!(
+                    "{label} sparse index {idx} is out of range for count {count}"
+                ));
+            }
+            if let Some(p) = prev
+                && idx <= p
+            {
+                return Err(format!(
+                    "{label} sparse indices must be strictly increasing ({idx} after {p})"
+                ));
+            }
+            prev = Some(idx);
+        }
     } else if accessor.view().is_none() {
         return Err(format!("{label} accessor has no buffer view"));
     }
@@ -434,6 +531,7 @@ fn build_lod<'a>(
                 continue;
             };
 
+            let max_elements = MAX_TRIANGLES * 3;
             let Some(pos_acc) = prim.get(&gltf::Semantic::Positions) else {
                 problems.push((
                     near_mesh.clone(),
@@ -450,6 +548,7 @@ fn build_lod<'a>(
                 blob,
                 gltf::accessor::Dimensions::Vec3,
                 &[gltf::accessor::DataType::F32],
+                max_elements,
                 "POSITION",
             ) {
                 problems.push((
@@ -468,6 +567,7 @@ fn build_lod<'a>(
                     blob,
                     gltf::accessor::Dimensions::Vec3,
                     &[gltf::accessor::DataType::F32],
+                    max_elements,
                     "NORMAL",
                 )
             {
@@ -491,6 +591,7 @@ fn build_lod<'a>(
                         gltf::accessor::DataType::U8,
                         gltf::accessor::DataType::U16,
                     ],
+                    max_elements,
                     "TEXCOORD_0",
                 )
             {
@@ -514,6 +615,7 @@ fn build_lod<'a>(
                         gltf::accessor::DataType::U16,
                         gltf::accessor::DataType::U32,
                     ],
+                    max_elements,
                     "indices",
                 )
             {
@@ -574,14 +676,23 @@ fn build_lod<'a>(
                 let mut bad_normal = false;
                 for n in nrm_iter {
                     let v = Vec3::from_array(n);
-                    let tn = normal_mat * v;
-                    let len = tn.length();
-                    if v.is_finite() && tn.is_finite() && len > 1e-6 {
-                        ns.push(tn / len);
-                    } else {
+                    let v_len = v.length();
+                    if !v.is_finite() || !v_len.is_finite() || v_len <= 1e-6 {
                         bad_normal = true;
                         break;
                     }
+                    let tn = normal_mat * v;
+                    let len = tn.length();
+                    if !tn.is_finite() || !len.is_finite() || len <= 1e-6 {
+                        bad_normal = true;
+                        break;
+                    }
+                    let unit = tn / len;
+                    if !unit.is_finite() || unit.length_squared() <= 0.5 {
+                        bad_normal = true;
+                        break;
+                    }
+                    ns.push(unit);
                 }
                 if bad_normal {
                     problems.push((
@@ -1368,5 +1479,194 @@ mod tests {
         .to_string();
         assert!(err.contains("model/corner.ron:6:"), "{err}");
         assert!(err.contains("lod2"), "{err}");
+    }
+
+    #[test]
+    fn guards_header_underflow_position_oob_sparse_rules_scaled_normals_and_scene_roots() {
+        let base = png_1x1([60, 140, 40, 255]);
+        let surf = png_1x1([128, 128, 220, 0]);
+        let sources = [
+            (
+                "material/leaf.ron",
+                r#"Material(base: "leaf.base.png", surface: "leaf.surface.png")"#,
+            ),
+            (
+                "model/branch.ron",
+                r#"Model(mesh: "branch.glb", materials: {"foliage_mat": "leaf"})"#,
+            ),
+        ];
+        let build = |glb: &[u8]| {
+            AssetSet::build_with(
+                &sources,
+                &[
+                    ("material/leaf.base.png", &base),
+                    ("material/leaf.surface.png", &surf),
+                    ("model/branch.glb", glb),
+                ],
+            )
+            .unwrap_err()
+            .to_string()
+        };
+
+        // 1. GLB header declaring length < 12 returns an asset error instead of underflowing.
+        let mut short_hdr = Vec::new();
+        short_hdr.extend_from_slice(b"glTF");
+        short_hdr.extend_from_slice(&2u32.to_le_bytes());
+        short_hdr.extend_from_slice(&4u32.to_le_bytes());
+        let err = build(&short_hdr);
+        assert!(err.contains("header length"), "{err}");
+
+        // 2. Out-of-range POSITION accessor index returns an error instead of panicking in gltf-json.
+        let oob_pos_json = r#"{
+          "asset":{"version":"2.0"},
+          "scene":0,
+          "scenes":[{"nodes":[0]}],
+          "nodes":[{"mesh":0}],
+          "materials":[{"name":"foliage_mat"}],
+          "meshes":[{"name":"leaf","primitives":[{"attributes":{"POSITION":99},"material":0}]}],
+          "buffers":[{"byteLength":4}],
+          "accessors":[]
+        }"#;
+        let err = build(&pack_glb(oob_pos_json, &[0u8; 4]));
+        assert!(err.contains("POSITION accessor 99"), "{err}");
+
+        // 3. Oversized sparse accessor without a base bufferView is rejected before decoding.
+        let mut sparse_bin = Vec::new();
+        sparse_bin.extend_from_slice(&0u16.to_le_bytes());
+        sparse_bin.extend_from_slice(&[0u8; 2]); // pad
+        for v in [0.0_f32, 0.0, 0.0] {
+            sparse_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let huge_sparse_json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":[0]}}],
+              "nodes":[{{"mesh":0}}],
+              "materials":[{{"name":"foliage_mat"}}],
+              "meshes":[{{"name":"leaf","primitives":[{{"attributes":{{"POSITION":0}},"material":0}}]}}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[
+                {{"buffer":0,"byteOffset":0,"byteLength":2}},
+                {{"buffer":0,"byteOffset":4,"byteLength":12}}
+              ],
+              "accessors":[{{
+                "componentType":5126,
+                "count":1000000000,
+                "type":"VEC3",
+                "min":[0,0,0],
+                "max":[1,1,0],
+                "sparse":{{
+                  "count":1,
+                  "indices":{{"bufferView":0,"componentType":5123}},
+                  "values":{{"bufferView":1}}
+                }}
+              }}]
+            }}"#,
+            sparse_bin.len()
+        );
+        let err = build(&pack_glb(&huge_sparse_json, &sparse_bin));
+        assert!(err.contains("exceeds mesh budget"), "{err}");
+
+        // 4. Non-increasing sparse indices are rejected (glTF 2.0 §3.6.2.3).
+        let mut dup_sparse_bin = Vec::new();
+        for idx in [1u16, 1u16] {
+            dup_sparse_bin.extend_from_slice(&idx.to_le_bytes());
+        }
+        for v in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            dup_sparse_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let dup_sparse_json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":[0]}}],
+              "nodes":[{{"mesh":0}}],
+              "materials":[{{"name":"foliage_mat"}}],
+              "meshes":[{{"name":"leaf","primitives":[{{"attributes":{{"POSITION":0}},"material":0}}]}}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[
+                {{"buffer":0,"byteOffset":0,"byteLength":4}},
+                {{"buffer":0,"byteOffset":4,"byteLength":24}}
+              ],
+              "accessors":[{{
+                "componentType":5126,
+                "count":3,
+                "type":"VEC3",
+                "min":[0,0,0],
+                "max":[1,1,0],
+                "sparse":{{
+                  "count":2,
+                  "indices":{{"bufferView":0,"componentType":5123}},
+                  "values":{{"bufferView":1}}
+                }}
+              }}]
+            }}"#,
+            dup_sparse_bin.len()
+        );
+        let err = build(&pack_glb(&dup_sparse_json, &dup_sparse_bin));
+        assert!(err.contains("strictly increasing"), "{err}");
+
+        // 5. Near-zero authored normal is rejected in mesh space even when node scale inflates it.
+        let mut scaled_bin = Vec::new();
+        for v in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            scaled_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let uv_off = scaled_bin.len();
+        for v in [0.0_f32, 0.0, 1.0, 0.0, 0.0, 1.0] {
+            scaled_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let nrm_off = scaled_bin.len();
+        for v in [1e-7_f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0] {
+            scaled_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let scaled_json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":[0]}}],
+              "nodes":[{{"mesh":0,"scale":[0.001,0.001,0.001]}}],
+              "materials":[{{"name":"foliage_mat"}}],
+              "meshes":[{{"name":"leaf","primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1,"NORMAL":2}},"material":0}}]}}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[
+                {{"buffer":0,"byteOffset":0,"byteLength":{uv_off}}},
+                {{"buffer":0,"byteOffset":{uv_off},"byteLength":24}},
+                {{"buffer":0,"byteOffset":{nrm_off},"byteLength":36}}
+              ],
+              "accessors":[
+                {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+                {{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}},
+                {{"bufferView":2,"componentType":5126,"count":3,"type":"VEC3"}}
+              ]
+            }}"#,
+            scaled_bin.len()
+        );
+        let err = build(&pack_glb(&scaled_json, &scaled_bin));
+        assert!(err.contains("zero or non-finite NORMAL"), "{err}");
+
+        // 6. Scene root that is also a child of another node elsewhere in the file is rejected.
+        let parented_root_json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":[1]}}],
+              "nodes":[{{"children":[1],"translation":[5,0,0]}},{{"mesh":0}}],
+              "materials":[{{"name":"foliage_mat"}}],
+              "meshes":[{{"name":"leaf","primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1}},"material":0}}]}}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[
+                {{"buffer":0,"byteOffset":0,"byteLength":{uv_off}}},
+                {{"buffer":0,"byteOffset":{uv_off},"byteLength":24}}
+              ],
+              "accessors":[
+                {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+                {{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}}
+              ]
+            }}"#,
+            scaled_bin.len()
+        );
+        let err = build(&pack_glb(&parented_root_json, &scaled_bin));
+        assert!(err.contains("has a parent node"), "{err}");
     }
 }
