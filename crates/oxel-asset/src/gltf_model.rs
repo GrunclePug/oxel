@@ -53,7 +53,10 @@ pub(crate) fn load(
         }
     }
 
-    let nodes = collect_scene_meshes(&gltf);
+    let nodes = match collect_scene_meshes(&gltf) {
+        Ok(nodes) => nodes,
+        Err(msg) => return fail(format!("{mesh_file}: {msg}")),
+    };
     if nodes.is_empty() {
         return fail(format!("{mesh_file}: contains no meshes"));
     }
@@ -100,8 +103,8 @@ pub(crate) fn load(
         if let Some(k) = lod.mesh {
             if !by_lod.contains_key(&k) {
                 problems.push((
-                    "mesh:".into(),
-                    i + 1,
+                    "below_px".into(),
+                    i,
                     format!("{mesh_file}: has no detail level lod{k}"),
                 ));
             } else {
@@ -182,40 +185,63 @@ pub(crate) fn load(
 
 /// Parses `"lod<k>"` or `"<prefix>.lod<k>"` into `Some(k)`.
 fn lod_index(name: &str) -> Option<u32> {
-    let suffix = if let Some(s) = name.strip_prefix("lod") {
-        s
-    } else if let Some((_, s)) = name.rsplit_once(".lod") {
-        s
-    } else {
-        return None;
-    };
+    let suffix = name
+        .rsplit_once(".lod")
+        .map(|(_, s)| s)
+        .or_else(|| name.strip_prefix("lod"))?;
     let k: u32 = suffix.parse().ok()?;
     (suffix == k.to_string()).then_some(k)
 }
 
-/// Walks the default scene's node tree, accumulating world transforms for every
-/// node carrying a mesh. Falls back to every mesh at identity when the file
-/// defines no scene nodes.
-fn collect_scene_meshes(gltf: &gltf::Gltf) -> Vec<NodeMesh> {
-    fn visit(node: gltf::Node<'_>, parent: Mat4, out: &mut Vec<NodeMesh>) {
-        let local = Mat4::from_cols_array_2d(&node.transform().matrix());
-        let world = parent * local;
-        if let Some(mesh) = node.mesh() {
-            out.push(NodeMesh {
-                mesh_index: mesh.index(),
-                world,
-            });
-        }
-        for child in node.children() {
-            visit(child, world, out);
-        }
+/// Walks the default scene's node tree iteratively, validating that it is a
+/// disjoint union of strict trees (glTF 2.0 §3.5.2) and accumulating world
+/// transforms for every node carrying a mesh. Falls back to every mesh at
+/// identity when the file defines no scene nodes with meshes.
+fn collect_scene_meshes(gltf: &gltf::Gltf) -> Result<Vec<NodeMesh>, String> {
+    enum Step<'a> {
+        Enter(gltf::Node<'a>, Mat4),
+        Exit(usize),
     }
 
     let mut out = Vec::new();
     let scene = gltf.default_scene().or_else(|| gltf.scenes().next());
     if let Some(scene) = scene {
-        for root in scene.nodes() {
-            visit(root, Mat4::IDENTITY, &mut out);
+        let mut stack: Vec<Step<'_>> = Vec::new();
+        let roots: Vec<gltf::Node<'_>> = scene.nodes().collect();
+        for root in roots.into_iter().rev() {
+            stack.push(Step::Enter(root, Mat4::IDENTITY));
+        }
+        let mut visiting: BTreeSet<usize> = BTreeSet::new();
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Exit(idx) => {
+                    visiting.remove(&idx);
+                }
+                Step::Enter(node, parent) => {
+                    let idx = node.index();
+                    if visiting.contains(&idx) {
+                        return Err(format!("node hierarchy contains a cycle at node {idx}"));
+                    }
+                    if !seen.insert(idx) {
+                        return Err(format!("node {idx} is referenced by more than one parent"));
+                    }
+                    visiting.insert(idx);
+                    let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+                    let world = parent * local;
+                    if let Some(mesh) = node.mesh() {
+                        out.push(NodeMesh {
+                            mesh_index: mesh.index(),
+                            world,
+                        });
+                    }
+                    stack.push(Step::Exit(idx));
+                    let children: Vec<gltf::Node<'_>> = node.children().collect();
+                    for child in children.into_iter().rev() {
+                        stack.push(Step::Enter(child, world));
+                    }
+                }
+            }
         }
     }
     if out.is_empty() {
@@ -226,7 +252,105 @@ fn collect_scene_meshes(gltf: &gltf::Gltf) -> Vec<NodeMesh> {
             });
         }
     }
-    out
+    Ok(out)
+}
+
+fn check_view_range(
+    view: &gltf::buffer::View<'_>,
+    offset: usize,
+    count: usize,
+    elem_size: usize,
+    blob: Option<&[u8]>,
+    label: &str,
+) -> Result<(), String> {
+    let Some(bytes) = blob else {
+        return Err(format!("{label} buffer data is missing"));
+    };
+    if !matches!(view.buffer().source(), Source::Bin) {
+        return Err(format!("{label} references a non-embedded buffer"));
+    }
+    let view_end = view
+        .offset()
+        .checked_add(view.length())
+        .ok_or_else(|| format!("{label} buffer view range overflows"))?;
+    if view_end > bytes.len() {
+        return Err(format!("{label} buffer view exceeds embedded buffer"));
+    }
+    let stride = view.stride().unwrap_or(elem_size);
+    if stride < elem_size {
+        return Err(format!(
+            "{label} buffer view stride ({stride}) is smaller than element size ({elem_size})"
+        ));
+    }
+    let span = count
+        .checked_sub(1)
+        .and_then(|n| stride.checked_mul(n))
+        .and_then(|s| s.checked_add(elem_size))
+        .and_then(|s| offset.checked_add(s))
+        .ok_or_else(|| format!("{label} accessor byte range overflows"))?;
+    if span > view.length() {
+        return Err(format!("{label} accessor exceeds its buffer view"));
+    }
+    Ok(())
+}
+
+/// Validates a glTF accessor's type, non-zero element count, stride, and byte
+/// ranges before calling `gltf`'s unchecked `Reader` helpers.
+fn validate_accessor(
+    accessor: &gltf::Accessor<'_>,
+    blob: Option<&[u8]>,
+    expected_dims: gltf::accessor::Dimensions,
+    allowed_types: &[gltf::accessor::DataType],
+    label: &str,
+) -> Result<(), String> {
+    if accessor.dimensions() != expected_dims {
+        return Err(format!(
+            "{label} has unsupported accessor type {:?}",
+            accessor.dimensions()
+        ));
+    }
+    if !allowed_types.contains(&accessor.data_type()) {
+        return Err(format!(
+            "{label} has unsupported component type {:?}",
+            accessor.data_type()
+        ));
+    }
+    let count = accessor.count();
+    if count == 0 {
+        return Err(format!("{label} accessor has zero elements"));
+    }
+    let elem_size = accessor.size();
+    if elem_size == 0 {
+        return Err(format!("{label} accessor has zero element size"));
+    }
+    if let Some(view) = accessor.view() {
+        check_view_range(&view, accessor.offset(), count, elem_size, blob, label)?;
+    }
+    if let Some(sparse) = accessor.sparse() {
+        let scount = sparse.count();
+        if scount == 0 {
+            return Err(format!("{label} sparse accessor has zero entries"));
+        }
+        if scount > count {
+            return Err(format!(
+                "{label} sparse count ({scount}) exceeds accessor count ({count})"
+            ));
+        }
+        let sidx = sparse.indices();
+        check_view_range(
+            &sidx.view(),
+            sidx.offset(),
+            scount,
+            sidx.index_type().size(),
+            blob,
+            label,
+        )?;
+        let sval = sparse.values();
+        check_view_range(&sval.view(), sval.offset(), scount, elem_size, blob, label)?;
+    } else if accessor.view().is_none() {
+        return Err(format!("{label} accessor has no buffer view"));
+    }
+    Ok(())
 }
 
 #[expect(
@@ -310,8 +434,7 @@ fn build_lod<'a>(
                 continue;
             };
 
-            let reader = prim.reader(get);
-            let Some(pos_iter) = reader.read_positions() else {
+            let Some(pos_acc) = prim.get(&gltf::Semantic::Positions) else {
                 problems.push((
                     near_mesh.clone(),
                     0,
@@ -322,12 +445,104 @@ fn build_lod<'a>(
                 ));
                 continue;
             };
+            if let Err(err) = validate_accessor(
+                &pos_acc,
+                blob,
+                gltf::accessor::Dimensions::Vec3,
+                &[gltf::accessor::DataType::F32],
+                "POSITION",
+            ) {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {}: {err}",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            }
+            if let Some(nrm_acc) = prim.get(&gltf::Semantic::Normals)
+                && let Err(err) = validate_accessor(
+                    &nrm_acc,
+                    blob,
+                    gltf::accessor::Dimensions::Vec3,
+                    &[gltf::accessor::DataType::F32],
+                    "NORMAL",
+                )
+            {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {}: {err}",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            }
+            if let Some(uv_acc) = prim.get(&gltf::Semantic::TexCoords(0))
+                && let Err(err) = validate_accessor(
+                    &uv_acc,
+                    blob,
+                    gltf::accessor::Dimensions::Vec2,
+                    &[
+                        gltf::accessor::DataType::F32,
+                        gltf::accessor::DataType::U8,
+                        gltf::accessor::DataType::U16,
+                    ],
+                    "TEXCOORD_0",
+                )
+            {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {}: {err}",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            }
+            if let Some(idx_acc) = prim.indices()
+                && let Err(err) = validate_accessor(
+                    &idx_acc,
+                    blob,
+                    gltf::accessor::Dimensions::Scalar,
+                    &[
+                        gltf::accessor::DataType::U8,
+                        gltf::accessor::DataType::U16,
+                        gltf::accessor::DataType::U32,
+                    ],
+                    "indices",
+                )
+            {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {}: {err}",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            }
+
+            let reader = prim.reader(get);
+            let Some(pos_iter) = reader.read_positions() else {
+                problems.push((
+                    near_mesh.clone(),
+                    0,
+                    format!(
+                        "{mesh_file}: mesh {mname:?} primitive {} POSITION couldn't be read",
+                        prim.index()
+                    ),
+                ));
+                continue;
+            };
             let positions: Vec<Vec3> = pos_iter
                 .map(|p| world.transform_point3(Vec3::from_array(p)))
                 .collect();
-            if positions.is_empty() {
-                continue;
-            }
             if !positions
                 .iter()
                 .all(|p| p.is_finite() && p.abs().max_element() <= 1e4)
@@ -343,35 +558,74 @@ fn build_lod<'a>(
                 continue;
             }
 
-            let raw_normals: Option<Vec<Vec3>> = reader.read_normals().map(|it| {
-                it.map(|n| {
-                    let tn = normal_mat * Vec3::from_array(n);
+            let raw_normals: Option<Vec<Vec3>> = if prim.get(&gltf::Semantic::Normals).is_some() {
+                let Some(nrm_iter) = reader.read_normals() else {
+                    problems.push((
+                        near_mesh.clone(),
+                        0,
+                        format!(
+                            "{mesh_file}: mesh {mname:?} primitive {} NORMAL couldn't be read",
+                            prim.index()
+                        ),
+                    ));
+                    continue;
+                };
+                let mut ns = Vec::with_capacity(positions.len());
+                let mut bad_normal = false;
+                for n in nrm_iter {
+                    let v = Vec3::from_array(n);
+                    let tn = normal_mat * v;
                     let len = tn.length();
-                    if len > 1e-6 && tn.is_finite() {
-                        tn / len
+                    if v.is_finite() && tn.is_finite() && len > 1e-6 {
+                        ns.push(tn / len);
                     } else {
-                        Vec3::Y
+                        bad_normal = true;
+                        break;
                     }
-                })
-                .collect()
-            });
-            if let Some(ns) = &raw_normals
-                && ns.len() != positions.len()
-            {
-                problems.push((
-                    near_mesh.clone(),
-                    0,
-                    format!(
-                        "{mesh_file}: mesh {mname:?} primitive {} NORMAL count mismatches POSITION",
-                        prim.index()
-                    ),
-                ));
-                continue;
-            }
+                }
+                if bad_normal {
+                    problems.push((
+                        near_mesh.clone(),
+                        0,
+                        format!(
+                            "{mesh_file}: mesh {mname:?} primitive {} has a zero or non-finite NORMAL",
+                            prim.index()
+                        ),
+                    ));
+                    continue;
+                }
+                if ns.len() != positions.len() {
+                    problems.push((
+                        near_mesh.clone(),
+                        0,
+                        format!(
+                            "{mesh_file}: mesh {mname:?} primitive {} NORMAL count mismatches POSITION",
+                            prim.index()
+                        ),
+                    ));
+                    continue;
+                }
+                Some(ns)
+            } else {
+                None
+            };
 
-            let raw_uvs: Option<Vec<Vec2>> = reader
-                .read_tex_coords(0)
-                .map(|tc| tc.into_f32().map(Vec2::from_array).collect());
+            let raw_uvs: Option<Vec<Vec2>> = if prim.get(&gltf::Semantic::TexCoords(0)).is_some() {
+                let Some(tc) = reader.read_tex_coords(0) else {
+                    problems.push((
+                        near_mesh.clone(),
+                        0,
+                        format!(
+                            "{mesh_file}: mesh {mname:?} primitive {} TEXCOORD_0 couldn't be read",
+                            prim.index()
+                        ),
+                    ));
+                    continue;
+                };
+                Some(tc.into_f32().map(Vec2::from_array).collect())
+            } else {
+                None
+            };
             if surface.layer != NO_TEXTURE && raw_uvs.is_none() {
                 problems.push((
                     format!("{gltf_mat:?}:"),
@@ -408,9 +662,29 @@ fn build_lod<'a>(
                 }
             }
 
-            let indices: Vec<u32> = match reader.read_indices() {
-                Some(idx) => idx.into_u32().collect(),
-                None => (0..u32::try_from(positions.len()).unwrap_or(u32::MAX)).collect(),
+            let indices: Vec<u32> = if prim.indices().is_some() {
+                let Some(idx) = reader.read_indices() else {
+                    problems.push((
+                        near_mesh.clone(),
+                        0,
+                        format!(
+                            "{mesh_file}: mesh {mname:?} primitive {} indices couldn't be read",
+                            prim.index()
+                        ),
+                    ));
+                    continue;
+                };
+                idx.into_u32().collect()
+            } else {
+                let Ok(count) = u32::try_from(positions.len()) else {
+                    problems.push((
+                        near_mesh.clone(),
+                        0,
+                        format!("{mesh_file}: lod{lod_k} exceeds u32 vertex indices"),
+                    ));
+                    return out;
+                };
+                (0..count).collect()
             };
             if !indices.len().is_multiple_of(3) {
                 problems.push((
@@ -462,11 +736,13 @@ fn build_lod<'a>(
                 return out;
             }
 
-            let normals: Vec<Vec3> = match raw_normals {
-                Some(ns) => ns,
-                None => derive_normals(&positions, &tris),
+            let base_uvs: Vec<Vec2> = raw_uvs.unwrap_or_else(|| vec![Vec2::ZERO; positions.len()]);
+            // Per glTF 2.0 §3.7.2.1, when NORMAL is absent, emit flat face normals
+            // without smoothing across shared vertices.
+            let (positions, normals, uvs, tris) = match raw_normals {
+                Some(ns) => (positions, ns, base_uvs, tris),
+                None => expand_flat_normals(&positions, &base_uvs, &tris),
             };
-            let uvs: Vec<Vec2> = raw_uvs.unwrap_or_else(|| vec![Vec2::ZERO; positions.len()]);
             let (tangents, bitangents) = derive_tangents(&positions, &normals, &uvs, &tris);
 
             let (tex_u, tex_v) = if surface.layer == NO_TEXTURE {
@@ -566,20 +842,32 @@ fn build_lod<'a>(
     out
 }
 
-fn derive_normals(positions: &[Vec3], tris: &[[usize; 3]]) -> Vec<Vec3> {
-    let mut acc = vec![Vec3::ZERO; positions.len()];
+/// Unshares vertices per triangle and assigns each triangle its flat geometric
+/// face normal (glTF 2.0 §3.7.2.1).
+fn expand_flat_normals(
+    positions: &[Vec3],
+    uvs: &[Vec2],
+    tris: &[[usize; 3]],
+) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec2>, Vec<[usize; 3]>) {
+    let mut out_pos = Vec::with_capacity(tris.len() * 3);
+    let mut out_nrm = Vec::with_capacity(tris.len() * 3);
+    let mut out_uv = Vec::with_capacity(tris.len() * 3);
+    let mut out_tris = Vec::with_capacity(tris.len());
     for &[a, b, c] in tris {
-        let n = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
-        acc[a] += n;
-        acc[b] += n;
-        acc[c] += n;
+        let raw = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
+        let len = raw.length();
+        let face_n = if len > 1e-12 && raw.is_finite() {
+            raw / len
+        } else {
+            Vec3::Y
+        };
+        let base = out_pos.len();
+        out_pos.extend_from_slice(&[positions[a], positions[b], positions[c]]);
+        out_nrm.extend_from_slice(&[face_n, face_n, face_n]);
+        out_uv.extend_from_slice(&[uvs[a], uvs[b], uvs[c]]);
+        out_tris.push([base, base + 1, base + 2]);
     }
-    acc.into_iter()
-        .map(|n| {
-            let len = n.length();
-            if len > 1e-6 { n / len } else { Vec3::Y }
-        })
-        .collect()
+    (out_pos, out_nrm, out_uv, out_tris)
 }
 
 fn fallback_frame(n: Vec3) -> (Vec3, Vec3) {
@@ -837,5 +1125,248 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err2.contains("uses mesh, not parts"), "{err2}");
+    }
+
+    #[test]
+    fn rejects_cyclic_node_hierarchy_and_invalid_accessors() {
+        let base = png_1x1([60, 140, 40, 255]);
+        let surf = png_1x1([128, 128, 220, 0]);
+        let sources = [
+            (
+                "material/leaf.ron",
+                r#"Material(base: "leaf.base.png", surface: "leaf.surface.png")"#,
+            ),
+            (
+                "model/branch.ron",
+                r#"Model(mesh: "branch.glb", materials: {"foliage_mat": "leaf"})"#,
+            ),
+        ];
+
+        // 1. Cyclic node graph (node 0 -> node 1 -> node 0) returns an error instead of recursing.
+        let mut pos_bin = Vec::new();
+        for v in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            pos_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let cyclic_json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":[0]}}],
+              "nodes":[{{"mesh":0,"children":[1]}},{{"children":[0]}}],
+              "materials":[{{"name":"foliage_mat"}}],
+              "meshes":[{{"name":"leaf","primitives":[{{"attributes":{{"POSITION":0}},"material":0}}]}}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{}}}],
+              "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}}]
+            }}"#,
+            pos_bin.len(),
+            pos_bin.len()
+        );
+        let cyclic_glb = pack_glb(&cyclic_json, &pos_bin);
+        let err = AssetSet::build_with(
+            &sources,
+            &[
+                ("material/leaf.base.png", &base),
+                ("material/leaf.surface.png", &surf),
+                ("model/branch.glb", &cyclic_glb),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("cycle"), "{err}");
+
+        // 2. Zero-count POSITION accessor returns an error without panicking in gltf.
+        let zero_count_json = r#"{
+          "asset":{"version":"2.0"},
+          "scene":0,
+          "scenes":[{"nodes":[0]}],
+          "nodes":[{"mesh":0}],
+          "materials":[{"name":"foliage_mat"}],
+          "meshes":[{"name":"leaf","primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+          "buffers":[{"byteLength":12}],
+          "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":12}],
+          "accessors":[{"bufferView":0,"componentType":5126,"count":0,"type":"VEC3","min":[0,0,0],"max":[0,0,0]}]
+        }"#;
+        let zero_glb = pack_glb(zero_count_json, &[0u8; 12]);
+        let err = AssetSet::build_with(
+            &sources,
+            &[
+                ("material/leaf.base.png", &base),
+                ("material/leaf.surface.png", &surf),
+                ("model/branch.glb", &zero_glb),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("zero elements"), "{err}");
+
+        // 3. Declared index accessor whose bufferView is too short fails instead of falling back.
+        let mut uv_bin = pos_bin.clone();
+        let uv_off = uv_bin.len();
+        for v in [0.0_f32, 0.0, 1.0, 0.0, 0.0, 1.0] {
+            uv_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let short_idx_off = uv_bin.len();
+        uv_bin.extend_from_slice(&[0u8; 4]);
+        let bad_idx_json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":[0]}}],
+              "nodes":[{{"mesh":0}}],
+              "materials":[{{"name":"foliage_mat"}}],
+              "meshes":[{{"name":"leaf","primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1}},"indices":2,"material":0}}]}}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[
+                {{"buffer":0,"byteOffset":0,"byteLength":{}}},
+                {{"buffer":0,"byteOffset":{uv_off},"byteLength":24}},
+                {{"buffer":0,"byteOffset":{short_idx_off},"byteLength":4}}
+              ],
+              "accessors":[
+                {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+                {{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}},
+                {{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"}}
+              ]
+            }}"#,
+            uv_bin.len(),
+            pos_bin.len()
+        );
+        let bad_idx_glb = pack_glb(&bad_idx_json, &uv_bin);
+        let err = AssetSet::build_with(
+            &sources,
+            &[
+                ("material/leaf.base.png", &base),
+                ("material/leaf.surface.png", &surf),
+                ("model/branch.glb", &bad_idx_glb),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("indices") && err.contains("exceeds"), "{err}");
+
+        // 4. Invalid authored zero NORMAL is reported as an error instead of becoming +Y.
+        let mut bad_nrm_bin = uv_bin.clone();
+        let nrm_off = bad_nrm_bin.len();
+        for v in [0.0_f32, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0] {
+            bad_nrm_bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let bad_nrm_json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":[0]}}],
+              "nodes":[{{"mesh":0}}],
+              "materials":[{{"name":"foliage_mat"}}],
+              "meshes":[{{"name":"leaf","primitives":[{{"attributes":{{"POSITION":0,"TEXCOORD_0":1,"NORMAL":2}},"material":0}}]}}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[
+                {{"buffer":0,"byteOffset":0,"byteLength":{}}},
+                {{"buffer":0,"byteOffset":{uv_off},"byteLength":24}},
+                {{"buffer":0,"byteOffset":{nrm_off},"byteLength":36}}
+              ],
+              "accessors":[
+                {{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+                {{"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}},
+                {{"bufferView":2,"componentType":5126,"count":3,"type":"VEC3"}}
+              ]
+            }}"#,
+            bad_nrm_bin.len(),
+            pos_bin.len()
+        );
+        let bad_nrm_glb = pack_glb(&bad_nrm_json, &bad_nrm_bin);
+        let err = AssetSet::build_with(
+            &sources,
+            &[
+                ("material/leaf.base.png", &base),
+                ("material/leaf.surface.png", &surf),
+                ("model/branch.glb", &bad_nrm_glb),
+            ],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("zero or non-finite NORMAL"), "{err}");
+    }
+
+    #[test]
+    fn missing_normals_emit_flat_face_normals_and_lod_names_parse_suffix_first() {
+        assert_eq!(super::lod_index("lodge.lod0"), Some(0));
+        assert_eq!(super::lod_index("lodge.lod2"), Some(2));
+        assert_eq!(super::lod_index("lod1"), Some(1));
+        assert_eq!(super::lod_index("lodge"), None);
+
+        // Two triangles sharing an edge at 90 degrees (XY facing +Z and YZ facing +X),
+        // with NO NORMAL attribute: glTF 2.0 §3.7.2.1 requires flat per-triangle normals.
+        let mut bin = Vec::new();
+        let positions = [
+            0.0_f32, 0.0, 0.0, // v0 (shared)
+            1.0, 0.0, 0.0, // v1
+            0.0, 1.0, 0.0, // v2 (shared)
+            0.0, 0.0, -1.0, // v3
+        ];
+        for v in positions {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        let idx_off = bin.len();
+        for i in [0u16, 1, 2, 0, 2, 3] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        let json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":[0]}}],
+              "nodes":[{{"mesh":0}}],
+              "materials":[{{"name":"stone_mat"}}],
+              "meshes":[{{"name":"lodge.lod0","primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0}}]}}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[
+                {{"buffer":0,"byteOffset":0,"byteLength":{idx_off}}},
+                {{"buffer":0,"byteOffset":{idx_off},"byteLength":12}}
+              ],
+              "accessors":[
+                {{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[0,0,-1],"max":[1,1,0]}},
+                {{"bufferView":1,"componentType":5123,"count":6,"type":"SCALAR"}}
+              ]
+            }}"#,
+            bin.len()
+        );
+        let glb = pack_glb(&json, &bin);
+        let sources = [
+            ("material/stone.ron", r##"Material(color: "#888888")"##),
+            (
+                "model/corner.ron",
+                r#"Model(mesh: "corner.glb", materials: {"stone_mat": "stone"})"#,
+            ),
+        ];
+        let set = AssetSet::build_with(&sources, &[("model/corner.glb", &glb)])
+            .expect("flat normal glb builds");
+        let mesh = set.models[0].lods[0].mesh.as_ref().expect("lod0");
+        assert_eq!(
+            mesh.vertices.len(),
+            6,
+            "shared vertices split for flat normals"
+        );
+        // Triangle 0 lies in XY -> normal (0, 0, +1).
+        for v in &mesh.vertices[0..3] {
+            assert!((v.normal[2] - 1.0).abs() < 1e-5, "{:?}", v.normal);
+        }
+        // Triangle 1 lies in YZ (v0->v2 is +Y, v0->v3 is -Z, cross is -X).
+        for v in &mesh.vertices[3..6] {
+            assert!((v.normal[0] + 1.0).abs() < 1e-5, "{:?}", v.normal);
+        }
+
+        // Missing LOD after a culled entry reports the missing entry's own line.
+        let bad_lod_ron = "Model(\n    mesh: \"corner.glb\",\n    materials: {\"stone_mat\": \"stone\"},\n    lod: [\n        (below_px: 40.0, cull: true),\n        (below_px: 10.0, mesh: 2),\n    ],\n)";
+        let err = AssetSet::build_with(
+            &[
+                ("material/stone.ron", r##"Material(color: "#888888")"##),
+                ("model/corner.ron", bad_lod_ron),
+            ],
+            &[("model/corner.glb", &glb)],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("model/corner.ron:6:"), "{err}");
+        assert!(err.contains("lod2"), "{err}");
     }
 }

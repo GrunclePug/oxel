@@ -599,7 +599,8 @@ fn view_footprint(p: vec3<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f32>, focal:
     let tt = dot(t, t);
     let tb = dot(t, b);
     let bb = dot(b, b);
-    let det = max(tt * bb - tb * tb, 1e-12);
+    let scale = max(tt * bb, 1e-30);
+    let det = max(tt * bb - tb * tb, scale * 1e-4);
     let mt = dot(m, t);
     let mb = dot(m, b);
     let wt = dot(w, t);
@@ -812,6 +813,7 @@ fn shade_world(in: VertexOut) -> FragmentOut {
     // softer than plain GGX at f0 0.04.
     let skin = (in.surface & SURFACE_SKIN) != 0u;
     let foliage = (in.surface & SURFACE_FOLIAGE) != 0u;
+    let foliage_only = foliage && !skin;
     let wrap = select(select(vec3<f32>(0.0), vec3<f32>(0.6), foliage), SKIN_WRAP, skin);
     let spec_scale = select(select(1.0, 0.15, foliage), SKIN_SPECULAR, skin);
 
@@ -859,7 +861,7 @@ fn shade_world(in: VertexOut) -> FragmentOut {
         let ld = frame.sun_dir.xyz;
         let nl = dot(n, ld);
         let front_lit = nl > -wrap.r && dot(geo_n, ld) > -0.05 - wrap.r;
-        if front_lit || foliage {
+        if front_lit || foliage_only {
             var vis = 1.0;
             if frame.sun_color.w > 0.0 {
                 vis = sun_shadow(p, geo_n);
@@ -877,7 +879,7 @@ fn shade_world(in: VertexOut) -> FragmentOut {
                     let diffuse_nl = max((vec3<f32>(nl) + wrap) / (vec3<f32>(1.0) + wrap), vec3<f32>(0.0));
                     direct += (kd * diffuse_nl + spec * lit_nl) * frame.sun_color.rgb * vis;
                 }
-                if foliage {
+                if foliage_only {
                     // Thin leaves, pine needles, petals, and mushroom gills transmit warm
                     // colour-saturated sunlight through backlit surfaces toward the eye.
                     let back_view = pow(max(dot(-ld, v), 0.0), 4.0);
@@ -891,7 +893,7 @@ fn shade_world(in: VertexOut) -> FragmentOut {
     }
     let hemi = mix(shade.ground.rgb, shade.sky.rgb, n.y * 0.5 + 0.5);
     // Indirect specular from a dull environment: metals don't go black.
-    let env_spec = f0 * (1.0 - r * 0.7) * select(1.0, 0.15, foliage);
+    let env_spec = f0 * (1.0 - r * 0.7) * select(1.0, 0.15, foliage_only);
     var indirect = (hemi + bounce) * (diffuse_color + env_spec) * map_ao;
     if shade.params.w > 0.0 {
         // Light from the open sky: diffuse from its irradiance, specular

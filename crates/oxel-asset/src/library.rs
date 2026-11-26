@@ -1867,7 +1867,9 @@ fn build_one(
                 | ModelError::UnusedKey { part, .. }
                 | ModelError::TooBig { part, .. } => r.part(file, part, e.to_string()),
                 ModelError::UnknownPart(p) => r.at(file, &quoted(p), e.to_string()),
-                ModelError::UnknownMaterial(m) => r.at(file, &quoted(m), e.to_string()),
+                ModelError::UnknownMaterial(m) | ModelError::ExternalMesh(m) => {
+                    r.at(file, &quoted(m), e.to_string())
+                }
             }
             None
         }

@@ -1123,6 +1123,40 @@ fn clutter_casts_sun_point_and_rt_shadows() {
     );
 }
 
+fn pack_glb(json: &str, bin: &[u8]) -> Vec<u8> {
+    let mut jb = json.as_bytes().to_vec();
+    while !jb.len().is_multiple_of(4) {
+        jb.push(b' ');
+    }
+    let mut bb = bin.to_vec();
+    while !bb.len().is_multiple_of(4) {
+        bb.push(0);
+    }
+    let total = 12 + 8 + jb.len() + 8 + bb.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    out.extend_from_slice(&jb);
+    out.extend_from_slice(&(bb.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+    out.extend_from_slice(&bb);
+    out
+}
+
+fn png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, width, height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut w = enc.write_header().expect("png header");
+    w.write_image_data(rgba).expect("png data");
+    drop(w);
+    out
+}
+
 #[test]
 fn pbr_cutout_casts_holed_shadows_and_foliage_backlights() {
     use oxel_asset::AssetSet;
@@ -1131,28 +1165,6 @@ fn pbr_cutout_casts_holed_shadows_and_foliage_backlights() {
     // Build a minimal 1-buffer GLB containing a 4x4 m quad in XY (x in [-2, 2], y in [0, 4])
     // with UV u in [0, 1] across left-to-right so left half (x < 0, u < 0.5) is opaque
     // (alpha 255) and right half (x > 0, u >= 0.5) is cutout (alpha 0) on both front and back.
-    let pack_glb = |json: &str, bin: &[u8]| {
-        let mut jb = json.as_bytes().to_vec();
-        while !jb.len().is_multiple_of(4) {
-            jb.push(b' ');
-        }
-        let mut bb = bin.to_vec();
-        while !bb.len().is_multiple_of(4) {
-            bb.push(0);
-        }
-        let total = 12 + 8 + jb.len() + 8 + bb.len();
-        let mut out = Vec::with_capacity(total);
-        out.extend_from_slice(b"glTF");
-        out.extend_from_slice(&2u32.to_le_bytes());
-        out.extend_from_slice(&(total as u32).to_le_bytes());
-        out.extend_from_slice(&(jb.len() as u32).to_le_bytes());
-        out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
-        out.extend_from_slice(&jb);
-        out.extend_from_slice(&(bb.len() as u32).to_le_bytes());
-        out.extend_from_slice(&0x004E_4942u32.to_le_bytes());
-        out.extend_from_slice(&bb);
-        out
-    };
     let mut bin = Vec::new();
     let push_f32s = |bin: &mut Vec<u8>, vals: &[f32]| {
         let off = bin.len();
@@ -1369,5 +1381,213 @@ fn pbr_cutout_casts_holed_shadows_and_foliage_backlights() {
     assert!(
         foliage_back > opaque_back + 15,
         "backlit foliage card ({foliage_back}) must transmit sun radiance brighter than non-foliage card ({opaque_back})"
+    );
+}
+
+/// 1. Materials with both `skin: true` and `foliage: true` preserve `skin: true`
+///    lighting (no backlit foliage transmission or foliage indirect-specular damping).
+/// 2. Small imported glTF cards spanning a high-res map select a coarse mip at
+///    distance rather than collapsing to mip 0 via an absolute determinant clamp.
+#[test]
+fn skin_foliage_precedence_and_small_card_mip_selection() {
+    use oxel_asset::AssetSet;
+    use oxel_core::{Instance, InstanceFlags};
+
+    // 256x256 1-texel checkerboard: mip 0 alternates bright/dark; mip >= 1 is uniform grey.
+    let mut checker_rgba = vec![0u8; 256 * 256 * 4];
+    for y in 0..256usize {
+        for x in 0..256usize {
+            let v = if (x ^ y) & 1 == 0 { 245 } else { 15 };
+            let i = (y * 256 + x) * 4;
+            checker_rgba[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let checker_base = png_rgba(256, 256, &checker_rgba);
+    let checker_surf = png_rgba(256, 256, &[128, 128, 220, 0].repeat(256 * 256));
+    let solid_base = png_rgba(2, 2, &[180, 130, 110, 255].repeat(4));
+    let solid_surf = png_rgba(2, 2, &[128, 128, 110, 0].repeat(4));
+
+    let make_quad = |half_w: f32, height: f32| -> Vec<u8> {
+        let mut bin = Vec::new();
+        let push_f32s = |bin: &mut Vec<u8>, vals: &[f32]| {
+            let off = bin.len();
+            for v in vals {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+            (off, bin.len() - off)
+        };
+        let (p_off, p_len) = push_f32s(
+            &mut bin,
+            &[
+                -half_w, 0.0, 0.0, half_w, 0.0, 0.0, half_w, height, 0.0, -half_w, height, 0.0,
+            ],
+        );
+        let (n_off, n_len) = push_f32s(
+            &mut bin,
+            &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        );
+        let (u_off, u_len) = push_f32s(&mut bin, &[0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0]);
+        let idx_off = bin.len();
+        for idx in [0u16, 1, 2, 0, 2, 3] {
+            bin.extend_from_slice(&idx.to_le_bytes());
+        }
+        let json = format!(
+            r#"{{
+              "asset":{{"version":"2.0"}},
+              "scene":0,
+              "scenes":[{{"nodes":[0]}}],
+              "nodes":[{{"mesh":0}}],
+              "materials":[{{"name":"card_mat"}}],
+              "meshes":[{{"name":"quad","primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2}},"indices":3,"material":0}}]}}],
+              "buffers":[{{"byteLength":{}}}],
+              "bufferViews":[
+                {{"buffer":0,"byteOffset":{p_off},"byteLength":{p_len}}},
+                {{"buffer":0,"byteOffset":{n_off},"byteLength":{n_len}}},
+                {{"buffer":0,"byteOffset":{u_off},"byteLength":{u_len}}},
+                {{"buffer":0,"byteOffset":{idx_off},"byteLength":12}}
+              ],
+              "accessors":[
+                {{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[{},{},0],"max":[{},{},0]}},
+                {{"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"}},
+                {{"bufferView":2,"componentType":5126,"count":4,"type":"VEC2"}},
+                {{"bufferView":3,"componentType":5123,"count":6,"type":"SCALAR"}}
+              ]
+            }}"#,
+            bin.len(),
+            -half_w,
+            0.0,
+            half_w,
+            height
+        );
+        pack_glb(&json, &bin)
+    };
+    let big_glb = make_quad(1.5, 3.0);
+    // 8 cm card across a 256x256 map: |t| = 0.08/256 ≈ 3.125e-4 -> tt*bb ≈ 9.5e-15 << 1e-12.
+    let small_glb = make_quad(0.04, 0.08);
+
+    let sources = [
+        (
+            "material/skin_only.ron",
+            r#"Material(base: "solid.base.png", surface: "solid.surface.png", double_sided: true, skin: true)"#,
+        ),
+        (
+            "material/skin_and_foliage.ron",
+            r#"Material(base: "solid.base.png", surface: "solid.surface.png", double_sided: true, skin: true, foliage: true)"#,
+        ),
+        (
+            "material/checker.ron",
+            r#"Material(base: "checker.base.png", surface: "checker.surface.png")"#,
+        ),
+        (
+            "model/skin_only.ron",
+            r#"Model(mesh: "big.glb", materials: {"card_mat": "skin_only"})"#,
+        ),
+        (
+            "model/skin_and_foliage.ron",
+            r#"Model(mesh: "big.glb", materials: {"card_mat": "skin_and_foliage"})"#,
+        ),
+        (
+            "model/small_checker.ron",
+            r#"Model(mesh: "small.glb", materials: {"card_mat": "checker"})"#,
+        ),
+    ];
+    let binaries: [(&str, &[u8]); 6] = [
+        ("material/solid.base.png", &solid_base),
+        ("material/solid.surface.png", &solid_surf),
+        ("material/checker.base.png", &checker_base),
+        ("material/checker.surface.png", &checker_surf),
+        ("model/big.glb", &big_glb),
+        ("model/small.glb", &small_glb),
+    ];
+    let assets = AssetSet::build_with(&sources, &binaries).expect("assets build");
+    let model_id = |name: &str| {
+        ModelId(
+            assets
+                .models
+                .iter()
+                .position(|m| m.name == name)
+                .expect("model exists") as u32,
+        )
+    };
+
+    let gpu = Gpu::new_tier(&AdapterChoice::Software, Tier::Raster).expect("software gpu");
+    let mut config = RenderConfig::default();
+    config.stabilizer.enabled = false;
+    let mut renderer = Renderer::new(&gpu, config, &assets).expect("renderer");
+    let (sun, sky) = sun_sky(40.0);
+
+    // 1. Backlit skin+foliage matches skin-only byte-for-byte.
+    let render_card = |renderer: &mut Renderer, card: ModelId| {
+        let target = DVec3::new(0.0, 1.5, 0.0);
+        let eye = target - sun * 3.5;
+        let snap = Snapshot {
+            camera: look_at(eye, target),
+            instances: vec![Instance {
+                key: EntityKey(1),
+                model: card,
+                pos: DVec3::ZERO,
+                rot: DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2),
+                scale: 1.0,
+                flags: InstanceFlags::STATIC,
+                fade: 0,
+                skinned: None,
+            }],
+            environment: Environment {
+                ambient: [0.02; 3],
+                sky: Some(sky),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        renderer.render(&gpu, &snap, &snap, 1.0);
+        renderer.capture_canvas(&gpu).expect("capture")
+    };
+    let img_skin = render_card(&mut renderer, model_id("skin_only"));
+    let img_both = render_card(&mut renderer, model_id("skin_and_foliage"));
+    assert_eq!(
+        img_skin.rgba, img_both.rgba,
+        "skin: true + foliage: true must match skin: true lighting identically"
+    );
+
+    // 2. Small 8 cm checkerboard card viewed from 0.25 m away covers ~30x30 px across 256x256
+    // texels (~8.5 texels/px -> mip 3), so its interior pixels must be smooth uniform grey,
+    // not high-contrast mip 0 checkerboard speckles.
+    let target = DVec3::new(0.0, 0.04, 0.0);
+    let snap = Snapshot {
+        camera: look_at(DVec3::new(0.0, 0.04, 0.25), target),
+        instances: vec![Instance {
+            key: EntityKey(2),
+            model: model_id("small_checker"),
+            pos: DVec3::ZERO,
+            rot: DQuat::IDENTITY,
+            scale: 1.0,
+            flags: InstanceFlags::STATIC,
+            fade: 0,
+            skinned: None,
+        }],
+        environment: Environment {
+            ambient: [0.25; 3],
+            sky: Some(sky),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let inf = renderer.render(&gpu, &snap, &snap, 1.0);
+    let img = renderer.capture_canvas(&gpu).expect("checker capture");
+    let center = inf.projection.world_to_canvas(target).expect("center");
+    let cx = center.x as u32;
+    let cy = center.y as u32;
+    let mut lo = u32::MAX;
+    let mut hi = 0u32;
+    for dy in -6i32..=6 {
+        for dx in -6i32..=6 {
+            let b = brightness(img.get((cx as i32 + dx) as u32, (cy as i32 + dy) as u32));
+            lo = lo.min(b);
+            hi = hi.max(b);
+        }
+    }
+    assert!(
+        hi - lo < 25,
+        "small 8 cm card should sample averaged coarse mip (uniform grey), got brightness range {lo}..={hi}"
     );
 }

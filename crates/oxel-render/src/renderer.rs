@@ -6795,7 +6795,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GpuSkinVertex>(), 100);
         assert_eq!(
             hash(include_str!("shaders/world.wgsl")),
-            1479634713020534663
+            3682193992914868781
         );
         assert_eq!(
             hash(include_str!("shaders/shadow.wgsl")),

@@ -107,6 +107,9 @@ pub enum ModelError {
         /// The budget.
         limit: usize,
     },
+    /// The model references an external `.glb` mesh and must be loaded through [`crate::AssetSet`].
+    #[error("model uses external mesh {0:?}; build it through AssetSet::build_with")]
+    ExternalMesh(String),
 }
 
 /// Builds every level of detail of `model`. `surfaces` maps material names to surfaces.
@@ -127,6 +130,9 @@ pub(crate) fn build_model_with_displacement(
     model: &Model,
     surfaces: &BTreeMap<String, Surface>,
 ) -> Result<(Vec<LodMesh>, bool), ModelError> {
+    if let Some(mesh) = &model.mesh {
+        return Err(ModelError::ExternalMesh(mesh.clone()));
+    }
     let (full, displaced) = build_level(model, surfaces, 1.0, 1.0, &[])?;
     let mut levels = vec![LodMesh {
         below_px: f32::INFINITY,
@@ -195,6 +201,9 @@ pub fn build_base(
     model: &Model,
     surfaces: &BTreeMap<String, Surface>,
 ) -> Result<Option<MeshData>, ModelError> {
+    if let Some(mesh) = &model.mesh {
+        return Err(ModelError::ExternalMesh(mesh.clone()));
+    }
     let (mesh, displaced) = build_level(model, surfaces, 1.0, 0.0, &[])?;
     Ok(displaced.then_some(mesh))
 }
@@ -228,6 +237,9 @@ pub enum Collider {
 /// Returns [`ModelError`] for references that don't resolve, and models over
 /// the triangle budget.
 pub fn colliders(model: &Model) -> Result<Vec<Collider>, ModelError> {
+    if let Some(mesh) = &model.mesh {
+        return Err(ModelError::ExternalMesh(mesh.clone()));
+    }
     let mut b = Builder {
         parts: model.parts.iter().map(|p| (p.name.as_str(), p)).collect(),
         sides: 1.0,
@@ -2029,5 +2041,14 @@ mod tests {
         let (c, r) = bounding_sphere(&one("Box(size: (2.0, 4.0, 2.0))", "(pos: (0.0, 2.0, 0.0))"));
         assert_eq!(c, [0.0, 2.0, 0.0]);
         assert!((r - 6f32.sqrt()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn rejects_external_glb_model_without_asset_set() {
+        let model = parse(r#"(mesh: "tree.glb", materials: { "bark": "iron" })"#);
+        let expected = ModelError::ExternalMesh("tree.glb".into());
+        assert_eq!(build_model(&model, &surfaces()).unwrap_err(), expected);
+        assert_eq!(build_base(&model, &surfaces()).unwrap_err(), expected);
+        assert_eq!(colliders(&model).unwrap_err(), expected);
     }
 }

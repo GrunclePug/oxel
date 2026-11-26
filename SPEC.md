@@ -9,7 +9,7 @@ Status: approved 2026-11-07 (decisions in section 15).
 * **Compile-time correctness.** Games are Rust crates linked against the engine. There is no scripting language. Asset references are typed constants generated at build time, so a missing or misspelled asset is a build error.
 * **Verifiable without a person.** Every feature can be checked by a headless run: render offscreen, play back recorded input, step N ticks, and write PNG screenshots plus a text dump of the world state. The headless runner comes before any windowed feature and runs on lavapipe (Mesa's software Vulkan driver).
 * **Deterministic.** A fixed 60 Hz simulation tick, seeded RNG, recorded input and platform-independent math. A run replays exactly from its input file, on any machine.
-* **Everything is text.** Scenes, entities, materials, palettes, textures, models, skeletons and animations are plain text files that can be read, written and diffed like code. Three generated exceptions, each made by a committed text recipe with its binary output committed beside it: a humanoid skinned body's glTF, exported by a Blender + MPFB2 script with its slider values (9.6), a generated creature body's glTF made by a committed Blender recipe without third-party sources (9.6), and a material's map set, either a CC0 scan fetched by a script that records its URL, licence and SHA-256, or baked by a Blender script (9.3).
+* **Everything is text.** Scenes, entities, materials, palettes, textures, models, skeletons and animations are plain text files that can be read, written and diffed like code. Four generated exceptions, each made by a committed text recipe with its binary output committed beside it: a humanoid skinned body's glTF, exported by a Blender + MPFB2 script with its slider values (9.6), a generated creature body's glTF made by a committed Blender recipe without third-party sources (9.6), a static model's glTF binary (`assets/model/*.glb`) made by a committed procedural recipe without third-party sources (9.5), and a material's map set, either a CC0 scan fetched by a script that records its URL, licence and SHA-256, or baked by a Blender script (9.3).
 * **A specific look.** Open-world 3D (towns, wilderness, water) at high quality, drawn as pixel art rather than retro: physically based light on scanned material maps, HDR with a tone map, soft shadows, ambient occlusion and height fog, at about 384x216, point-sampled, under a free perspective camera in first or third person, with pixels that stay attached to the world while the camera turns.
 
 Non-goals for now: an editor, a GUI toolkit (egui or similar), scripting, hot reload, Windows and macOS, networking, mobile, and any temporal effect that smears pixels (TAA, motion blur).
@@ -1074,7 +1074,11 @@ with the part; `Material.foliage` changes shading, not the transform.
 
 ### 9.5 Model (`assets/model/*.ron`)
 
-A model is a list of named parts. Each part is a primitive or an operation on earlier parts, with materials assigned per named face. UVs are generated per face by projecting onto the face plane at the material's texel density, so every surface has the same texel size in metres and exact `T`/`B` vectors for texel snapping.
+A model is either a list of named primitive parts, or a static glTF binary (`assets/model/*.glb`) mapped to engine materials. Mixing `parts` and `mesh` in the same definition is a build error.
+
+#### Primitive models
+
+Each part is a primitive or an operation on earlier parts, with materials assigned per named face. UVs are generated per face by projecting onto the face plane at the material's texel density, so every surface has the same texel size in metres and exact `T`/`B` vectors for texel snapping.
 
 ```ron
 // A lamp on a post, with a brass ring array and levels of detail.
@@ -1146,6 +1150,28 @@ First-milestone operations: `Mirror(part, axis)`, `Array(part, count, step)`, an
 Displaced faces: at build time, every face of a model or scene brush whose material has a height map and a depth, and isn't `double_sided`, is displaced, at levels with `sides` of 0.5 or more (7.9). Each face is cut into triangles by halving each triangle's longest edge at its midpoint until no edge is longer than the level's edge length, 0.2 m at full detail and `0.2 / sides` below it, so long thin faces become well-shaped triangles; every edge longer than the length is halved whichever triangle it belongs to, so two faces sharing an edge cut it alike. If the model's displaced faces would make more than 4,000 triangles times `sides` squared, the edge is lengthened until they fit: shadow faces draw the spatial ranges whose conservative bounds reach them, at the light-selected LOD, so this cap limits both shadow work and visible geometry (measurements in `docs/performance.md`). Every vertex then sinks inward, never outward, by its faces' height maps: each face samples the mean height over a square half an edge across at the vertex's texture coordinate, and the vertex moves along the sum of its faces' normals so that each face's plane sinks by the mean of those samples. A sample sinks by the material's `depth` times its `displace` (9.3) where the height map is black. Because surfaces only sink, a deep `displace` also shrinks a small shape such as a rock a little. Coincident vertices receive identical movement, so the edges of a shape stay closed. Two kinds of vertex stay at the base shape: those on a rim, an edge with no matching edge on another displaced face (a displaced face meeting a flat one, an open edge), and those lying on a face that isn't their own, where parts touch (a wall standing on a floor, a lintel's end against a wall). Both sides of a contact therefore meet on the base plane, and no slit opens between them. Parallax (7.6) still runs on displaced faces at the material's full depth, so low-frequency relief appears in both geometry (scaled by `displace`) and parallax. Rocks are displaced the same way when their material has a height map. Colliders and navigation geometry are the base shapes (5.9).
 
 Texture coordinates are an isometric projection onto each face's own plane at the material's texel density, taken after the part's transform, so texels keep their size on tilted, scaled and round faces; round sides wrap the texture around without seams between columns. Materials with `double_sided` get a back-facing copy of each face.
+
+#### Static glTF models (`assets/model/*.glb`)
+
+For organic or sculpted shapes (trees, flora, hero props) that need smooth normals, branching silhouettes, or custom UV layouts, a `Model` may reference a committed embedded `.glb` file beside `assets/model/*.ron` and map every glTF material name used by its meshes to an engine material:
+
+```ron
+Model(
+    mesh: "oak.glb",
+    materials: {
+        "bark": "oak_bark",
+        "leaves": "oak_leaf",
+    },
+    lod: [
+        (below_px: 48.0, mesh: 1),
+        (below_px: 8.0, cull: true),
+    ],
+)
+```
+
+* **Validation and geometry.** Only embedded glTF 2.0 binaries (`assets/model/<name>.glb`) with triangle-list primitives and valid non-cyclic strict-tree node hierarchies are accepted. Authored `NORMAL` vectors must be finite and non-zero; when `NORMAL` is omitted, flat per-triangle normals are emitted (glTF 2.0 §3.7.2.1). Textured engine materials require `TEXCOORD_0`, scaled at load time into the material's texel space with derived per-vertex `T`/`B` vectors. `double_sided` materials duplicate each triangle with flipped winding and inverted normals while preserving UVs. Every material in `materials` must match at least one mesh primitive, and every primitive material must be mapped.
+* **Levels of detail.** When any mesh in the file carries a `lod<k>` or `<prefix>.lod<k>` name, every mesh in the file must name its level and `lod0` is required; otherwise all meshes belong to `lod0`. Each `lod` entry selects either `mesh: <k>` (`k >= 1`) or `cull: true` (at strictly decreasing positive `below_px` thresholds) and may not use `sides` or `drop`.
+* **Displacement, collision, and loading.** Static glTF meshes are not automatically height-displaced at build time (surface relief uses normal maps and parallax) and generate no automatic `colliders` (games add explicit collision shapes where needed). Because loading reads binary assets alongside the RON definition, `oxel_asset::model::build_model`, `build_base`, and `colliders` reject `mesh`-backed `Model`s with `ModelError::ExternalMesh` and direct callers to `AssetSet::build_with`.
 
 ### 9.6 Skeleton, animation and skinned body (`assets/skeleton`, `assets/anim`, `assets/body`; milestone M2)
 
