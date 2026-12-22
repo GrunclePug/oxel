@@ -1,0 +1,8 @@
+InputScript(
+    seed: 0, ticks: 8,
+    segments: [
+        (from: 1, to: 1, press: [Talk]),
+        (from: 3, to: 3, press: [ChooseFirst]),
+        (from: 6, to: 6, press: [ChooseFirst]),
+    ],
+)

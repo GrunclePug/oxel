@@ -1,0 +1,1 @@
+Material(texture: "foliage_leaf", texel_density: 4, roughness: 0.95, alpha: Dither(level: 14), double_sided: true, foliage: true)

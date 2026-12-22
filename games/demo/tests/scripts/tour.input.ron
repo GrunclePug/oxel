@@ -1,0 +1,18 @@
+// A tour of the gallery: through the doorway onto the dais, a turn to the
+// east wall, then third person: standing, a run past a lamp, a camera swing,
+// a walk (Ctrl) and a sprint (Shift); then back to first person and a strafe.
+InputScript(
+    seed: 0,
+    ticks: 720,
+    segments: [
+        (from: 30, to: 229, hold: [Forward]),
+        (from: 230, to: 349, look: (7, 0)),
+        (from: 350, to: 350, press: [Camera]),
+        (from: 360, to: 419, hold: [Forward]),
+        (from: 420, to: 539, look: (-13, 1)),
+        (from: 540, to: 599, hold: [Forward, Walk]),
+        (from: 600, to: 659, hold: [Forward, Sprint]),
+        (from: 660, to: 660, press: [Camera]),
+        (from: 661, to: 719, hold: [Left]),
+    ],
+)

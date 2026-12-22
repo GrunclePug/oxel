@@ -1,0 +1,19 @@
+// Sixteen 12.5 cm risers, each 25 cm deep.
+Model(parts: [
+(name: "step_0", shape: Box(size: (4.0, 0.125, 0.25)), at: (pos: (0.0, 0.0625, 0.125)), material: {"*": "oak"}),
+(name: "step_1", shape: Box(size: (4.0, 0.25, 0.25)), at: (pos: (0.0, 0.125, 0.375)), material: {"*": "oak"}),
+(name: "step_2", shape: Box(size: (4.0, 0.375, 0.25)), at: (pos: (0.0, 0.1875, 0.625)), material: {"*": "oak"}),
+(name: "step_3", shape: Box(size: (4.0, 0.5, 0.25)), at: (pos: (0.0, 0.25, 0.875)), material: {"*": "oak"}),
+(name: "step_4", shape: Box(size: (4.0, 0.625, 0.25)), at: (pos: (0.0, 0.3125, 1.125)), material: {"*": "oak"}),
+(name: "step_5", shape: Box(size: (4.0, 0.75, 0.25)), at: (pos: (0.0, 0.375, 1.375)), material: {"*": "oak"}),
+(name: "step_6", shape: Box(size: (4.0, 0.875, 0.25)), at: (pos: (0.0, 0.4375, 1.625)), material: {"*": "oak"}),
+(name: "step_7", shape: Box(size: (4.0, 1, 0.25)), at: (pos: (0.0, 0.5, 1.875)), material: {"*": "oak"}),
+(name: "step_8", shape: Box(size: (4.0, 1.125, 0.25)), at: (pos: (0.0, 0.5625, 2.125)), material: {"*": "oak"}),
+(name: "step_9", shape: Box(size: (4.0, 1.25, 0.25)), at: (pos: (0.0, 0.625, 2.375)), material: {"*": "oak"}),
+(name: "step_10", shape: Box(size: (4.0, 1.375, 0.25)), at: (pos: (0.0, 0.6875, 2.625)), material: {"*": "oak"}),
+(name: "step_11", shape: Box(size: (4.0, 1.5, 0.25)), at: (pos: (0.0, 0.75, 2.875)), material: {"*": "oak"}),
+(name: "step_12", shape: Box(size: (4.0, 1.625, 0.25)), at: (pos: (0.0, 0.8125, 3.125)), material: {"*": "oak"}),
+(name: "step_13", shape: Box(size: (4.0, 1.75, 0.25)), at: (pos: (0.0, 0.875, 3.375)), material: {"*": "oak"}),
+(name: "step_14", shape: Box(size: (4.0, 1.875, 0.25)), at: (pos: (0.0, 0.9375, 3.625)), material: {"*": "oak"}),
+(name: "step_15", shape: Box(size: (4.0, 2, 0.25)), at: (pos: (0.0, 1, 3.875)), material: {"*": "oak"}),
+])

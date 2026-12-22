@@ -1,0 +1,9 @@
+// Brown planks: crates, barrels and the dais (scanned, SOURCES.txt).
+Material(
+    base: "wood.base.png",
+    surface: "wood.surface.png",
+    height: "wood.height.png",
+    depth: 0.008,
+    // Too shallow to show in outline: parallax only.
+    displace: 0.0,
+)

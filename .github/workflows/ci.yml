@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_AUDIT_VERSION: '0.23.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustup default stable
+      - name: Lavapipe and ALSA
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1 libasound2-dev pkg-config
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-registry-
+      - name: Cache cargo-audit
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: audit-cache
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-audit-${{ env.CARGO_AUDIT_VERSION }}
+      - name: Install cargo-audit
+        if: steps.audit-cache.outputs.cache-hit != 'true'
+        run: cargo install --locked --version "=$CARGO_AUDIT_VERSION" cargo-audit
+      - name: Install nextest
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://get.nexte.st/0.9.151/linux -o nextest.tar.gz
+          echo '1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4  nextest.tar.gz' | sha256sum --check
+          tar -xzf nextest.tar.gz -C "$HOME/.cargo/bin" cargo-nextest
+      - name: Check workspace
+        run: make ${{ github.event_name == 'workflow_dispatch' && 'ci-full' || 'ci' }}
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oxel-test-out
+          path: target/oxel-test-out/
+          if-no-files-found: ignore

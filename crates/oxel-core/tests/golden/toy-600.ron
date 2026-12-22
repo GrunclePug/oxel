@@ -1,0 +1,23 @@
+Dump(
+    tick: 600,
+    seed: 42,
+    rng: (seed: 42, stream: 0, state: 15403440593478376592, inc: 1),
+    resources: {
+        "weather": (conditions: (kind: Rain, rain: 0.65, snow: 0.0, ash: 0.0, cloud: 1.0, fog_density: 2.5, wind: (-0.3174721669720295, 0.0, -1.5141638283470291)), from: (kind: Clear, rain: 0.0, snow: 0.0, ash: 0.0, cloud: 0.1, fog_density: 1.0, wind: (0.0, 0.0, 0.0)), target: (kind: Rain, rain: 0.65, snow: 0.0, ash: 0.0, cloud: 1.0, fog_density: 2.5, wind: (-0.3174721669720295, 0.0, -1.5141638283470291)), rng: (seed: 42, stream: 6158251800055377831, state: 10848284095728520698, inc: 12316503600110755663), remaining: 4020, blend_tick: 300),
+        "score": 1500,
+    },
+    entities: [
+        (key: 1, components: {
+            "Pos": ((35.44262497018924, 0.0, -0.048090848740387965)),
+            "Player": (yaw: -1.0000000000000056),
+        }),
+        (key: 8, components: {
+            "Pos": ((43.09594503232108, 0.0, -14.281075707989055)),
+            "Wander": (rng: (seed: 42, stream: 16467744205524398373, state: 17348231020587200834, inc: 14488744337339245131), heading: -3.3770587731022137),
+        }),
+        (key: 9, components: {
+            "Pos": ((48.182588069453715, 0.0, -4.138418277111491)),
+            "Wander": (rng: (seed: 42, stream: 10417302387917868542, state: 14662526553824065034, inc: 2387860702126185469), heading: 0.5352252415234793),
+        }),
+    ],
+)

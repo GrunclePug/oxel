@@ -1,0 +1,5 @@
+Model(parts: [
+    (name: "shaft", shape: Box(size: (0.025, 0.025, 0.7)), material: {"*": "oak"}, at: (pos: (0.0, 0.0, 0.35))),
+    (name: "tip", shape: Box(size: (0.05, 0.05, 0.12)), material: {"*": "iron"}),
+    (name: "feathers", shape: Box(size: (0.15, 0.02, 0.15)), material: {"*": "cloth"}, at: (pos: (0.0, 0.0, 0.65))),
+])

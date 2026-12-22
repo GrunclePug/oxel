@@ -1,0 +1,9 @@
+// Daily hours use the village simulation clock. Work and bed keys are
+// resolved to the independently placed hall anchors when residents spawn.
+(slots: [
+    (hour: 0.0, activity: Sleep((0))),
+    (hour: 6.0, activity: TravelTo((46.0, 0.0, 34.0))),
+    (hour: 8.0, activity: Work((0))),
+    (hour: 17.0, activity: Wander(5.0)),
+    (hour: 21.0, activity: Sleep((0))),
+])

@@ -1,0 +1,34 @@
+[package]
+name = "oxel-inventory"
+description = "Item tables, inventories, equipment and item events for Oxel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+default = ["events", "visuals"]
+events = ["dep:oxel-core"]
+visuals = ["dep:oxel-asset", "dep:oxel-core"]
+
+[[test]]
+name = "items"
+required-features = ["events"]
+
+[dependencies]
+oxel-asset = { workspace = true, optional = true }
+oxel-core = { workspace = true, optional = true }
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ron.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "inventory"
+path = "../../examples/inventory.rs"

@@ -1,0 +1,16 @@
+// To the village (Visit) on a still afternoon: up the path to the cottage's
+// closed front door, open it (Use) and watch it swing in, walk into the
+// lamplit room, turn about to look back out of the doorway at the green,
+// then walk out across the threshold into the sun.
+InputScript(
+    seed: 0,
+    ticks: 480,
+    segments: [
+        (from: 10, to: 10, press: [Visit]),
+        (from: 20, to: 119, hold: [Forward]),
+        (from: 130, to: 130, press: [Use]),
+        (from: 170, to: 229, hold: [Forward]),
+        (from: 240, to: 299, look: (26, 0)),
+        (from: 320, to: 459, hold: [Forward, Walk]),
+    ],
+)

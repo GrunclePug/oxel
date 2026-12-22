@@ -1,0 +1,14 @@
+// A walk on the island: in third person she sprints down the beach into the
+// sea, wades and swims out, turns back while swimming, and comes back out of
+// the water and up the slope of the beach, running once out of breath.
+InputScript(
+    seed: 0,
+    ticks: 1200,
+    segments: [
+        (from: 1, to: 1, press: [Camera]),
+        (from: 10, to: 479, hold: [Forward, Sprint]),
+        (from: 480, to: 509, hold: [Forward]),
+        (from: 510, to: 569, hold: [Forward], look: (26, 0)),
+        (from: 570, to: 1199, hold: [Forward, Sprint]),
+    ],
+)

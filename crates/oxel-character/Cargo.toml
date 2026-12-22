@@ -1,0 +1,38 @@
+[package]
+name = "oxel-character"
+description = "Character locomotion, grounding, jumps, ledges and swimming for Oxel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+swim = ["dep:oxel-water"]
+
+[dependencies]
+oxel-asset.workspace = true
+oxel-core.workspace = true
+oxel-physics.workspace = true
+serde.workspace = true
+oxel-water = { workspace = true, optional = true }
+
+[dev-dependencies]
+oxel-world.workspace = true
+oxel-physics = { workspace = true, features = ["doors"] }
+anyhow.workspace = true
+oxel-combat.workspace = true
+oxel-terrain.workspace = true
+ron.workspace = true
+
+[[test]]
+name = "swim"
+required-features = ["swim"]
+
+[[test]]
+name = "terrain"
+required-features = ["swim"]
+
+[lints]
+workspace = true

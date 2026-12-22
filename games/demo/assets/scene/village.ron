@@ -1,0 +1,56 @@
+// A stone cottage on a paved green, two kilometres east of the gallery,
+// with a 24-minute day beginning in the afternoon. The player starts on the
+// path before its front door; the door and the room inside, with its own
+// light and air, are added by the game (games/demo/src/village.rs): the
+// room is the inside of the walls, x 26 to 34, z 20 to 26, 3 m high, and
+// the doorway in the south wall runs from x 29.4 to 30.6, 2.2 m high.
+Scene(
+    chunk: (32, 0, 0),
+    environment: (
+        // The open sky lights the shade; this is only a trace.
+        ambient: ("#8090a8", 0.002),
+        sky: Some((hour: 15.5, day_minutes: 24.0, latitude: 45.0, declination: 10.0, north: 20.0)),
+    ),
+    spawn: (pos: (30.0, 0.0, 32.0)),
+    brushes: [
+        // The green, its top at y = 0.
+        (shape: Box(size: (96.0, 0.4, 96.0)), at: (pos: (32.0, -0.2, 32.0)),
+         material: { "top": "tiles", "*": "slate" }),
+        // The cottage's floor, 5 cm proud of the green, under the walls too.
+        (shape: Box(size: (8.8, 0.05, 6.8)), at: (pos: (30.0, 0.025, 23.0)),
+         material: { "top": "oak", "*": "slate" }),
+        // Walls, 40 cm thick, 3 m high: west, east and north.
+        (shape: Box(size: (0.4, 3.0, 6.8)), at: (pos: (25.8, 1.55, 23.0)), material: { "*": "slate" }),
+        (shape: Box(size: (0.4, 3.0, 6.8)), at: (pos: (34.2, 1.55, 23.0)), material: { "*": "slate" }),
+        (shape: Box(size: (8.0, 3.0, 0.4)), at: (pos: (30.0, 1.55, 19.8)), material: { "*": "slate" }),
+        // The south wall either side of the doorway, and its lintel.
+        (shape: Box(size: (3.4, 3.0, 0.4)), at: (pos: (27.7, 1.55, 26.2)), material: { "*": "slate" }),
+        (shape: Box(size: (3.4, 3.0, 0.4)), at: (pos: (32.3, 1.55, 26.2)), material: { "*": "slate" }),
+        (shape: Box(size: (1.2, 0.8, 0.4)), at: (pos: (30.0, 2.65, 26.2)), material: { "*": "slate" }),
+        // The roof: a slab with eaves all round, and a chimney over the hearth.
+        (shape: Box(size: (10.0, 0.3, 8.0)), at: (pos: (30.0, 3.2, 23.0)),
+         material: { "bottom": "oak", "*": "slate" }),
+        (shape: Box(size: (1.0, 1.4, 1.0)), at: (pos: (26.6, 4.05, 20.6)), material: { "*": "slate" }),
+        // The hearth against the west wall.
+        (shape: Box(size: (0.6, 0.5, 1.6)), at: (pos: (26.3, 0.3, 21.4)), material: { "*": "slate" }),
+    ],
+    props: [
+        // Inside: a table (the crate) and stores.
+        (model: "crate", at: (pos: (31.0, 0.05, 22.2), rot: (8.0, 0.0, 0.0))),
+        (model: "barrel", at: (pos: (33.3, 0.05, 20.7))),
+        (model: "barrel", at: (pos: (32.6, 0.05, 20.6), scale: (0.9, 0.9, 0.9))),
+        // Outside: a lamp by the path, and stones on the green.
+        (model: "lamp_post", at: (pos: (28.4, 0.0, 28.0))),
+        (model: "boulder", at: (pos: (37.5, 0.0, 30.5), scale: (1.4, 1.4, 1.4)), generator_seed: Some(21)),
+        (model: "boulder", at: (pos: (22.0, 0.0, 27.5), scale: (2.0, 2.0, 2.0)), generator_seed: Some(22)),
+        (model: "column", at: (pos: (36.5, 0.0, 26.5))),
+    ],
+    lights: [
+        // The hearth's glow, low and flickering, and a lamp hung from a beam.
+        (pos: (26.9, 0.7, 21.4), color: "#ff9a4a", intensity: 1.4, radius: 8.0, shadows: true,
+         flicker: Some((hz: 7, depth: 0.15, seed: 9))),
+        (pos: (30.2, 2.5, 23.4), color: "#ffcf96", intensity: 1.2, radius: 9.0, shadows: true),
+        // The lamp post by the path, lit at night.
+        (pos: (28.4, 2.1, 28.0), color: "#ffc27a", intensity: 0.4, radius: 9.0, shadows: true),
+    ],
+)

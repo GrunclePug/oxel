@@ -1,0 +1,6 @@
+// The woman's leggings: the lower half of MakeHuman's female_sportsuit01
+// (CC0, body/SOURCES-woman.txt). Exported by bodies/woman.py (make bodies).
+Material(
+    base: "woman_leggings.base.png",
+    surface: "woman_leggings.surface.png",
+)

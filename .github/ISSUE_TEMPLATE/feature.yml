@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest a change to the engine, CLI or demo.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to build?
+      description: Describe the game or experiment and where the current API gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Which crates would you use?
+      description: Mention any features or dependencies you would like to keep optional.
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would success look like?
+      description: A short example, expected behaviour or way to verify the result helps.

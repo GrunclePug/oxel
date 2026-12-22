@@ -1,0 +1,40 @@
+[package]
+name = "oxel-core"
+description = "Simulation core of the Oxel engine: tick loop, world, input, chunks and the headless runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+water = ["dep:oxel-water"]
+weather = ["dep:oxel-weather"]
+
+[[test]]
+name = "weather_modes"
+required-features = ["weather"]
+
+[dependencies]
+oxel-water = { workspace = true, optional = true }
+oxel-weather = { workspace = true, optional = true }
+anyhow.workspace = true
+glam.workspace = true
+hecs.workspace = true
+libm.workspace = true
+oxel-asset.workspace = true
+ron.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+oxel-combat.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "game"
+path = "../../examples/game.rs"

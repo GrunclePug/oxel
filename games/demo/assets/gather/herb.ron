@@ -1,0 +1,1 @@
+(yields: [(item: "token", weight: 1, min: 1, max: 2)], range: 1.5, duration: 2, harvests: 1, respawn_hours: 1.0)

@@ -1,0 +1,64 @@
+[package]
+name = "oxel-demo"
+description = "A small first- and third-person demo of the Oxel engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "oxel-demo"
+path = "src/main.rs"
+required-features = ["client"]
+
+[features]
+default = ["client", "sound"]
+sound = ["client", "oxel-app/audio-device"]
+# The windowed and headless client. Without it, only the simulation library builds.
+client = ["dep:oxel-app", "dep:oxel-render"]
+
+[dependencies]
+anyhow.workspace = true
+oxel-app = { workspace = true, optional = true }
+oxel-render = { workspace = true, optional = true }
+oxel-asset = { workspace = true, features = ["pipeline"] }
+oxel-core = { workspace = true, features = ["water", "weather"] }
+oxel-inventory = { workspace = true, features = ["events", "visuals"] }
+oxel-lifeskill.workspace = true
+oxel-quests.workspace = true
+oxel-physics = { workspace = true, features = ["doors"] }
+oxel-nav = { workspace = true, features = ["doors"] }
+oxel-npc = { workspace = true, features = ["movement", "hostile"] }
+oxel-character = { workspace = true, features = ["swim"] }
+oxel-combat = { workspace = true, features = ["physics"] }
+oxel-water.workspace = true
+oxel-world.workspace = true
+ron.workspace = true
+oxel-terrain.workspace = true
+serde.workspace = true
+
+[build-dependencies]
+oxel-npc = { workspace = true, features = ["hostile"] }
+oxel-core.workspace = true
+oxel-inventory = { workspace = true, features = ["events", "visuals"] }
+oxel-lifeskill.workspace = true
+oxel-quests.workspace = true
+oxel-asset = { workspace = true, features = ["pipeline"] }
+oxel-anim.workspace = true
+
+[dev-dependencies]
+oxel-anim.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "foliage"
+test = false
+
+[[test]]
+name = "island_profile"
+test = false

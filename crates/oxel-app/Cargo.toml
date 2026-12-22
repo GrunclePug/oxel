@@ -1,0 +1,39 @@
+[package]
+name = "oxel-app"
+description = "Runner for Oxel games: shared command line, headless and windowed modes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+default = ["generated-terrain", "audio"]
+audio = ["dep:oxel-audio"]
+audio-device = ["audio", "dep:cpal"]
+generated-terrain = ["dep:oxel-terrain"]
+
+[dependencies]
+oxel-ui.workspace = true
+oxel-water.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+cpal = { workspace = true, optional = true }
+env_logger.workspace = true
+log.workspace = true
+oxel-asset = { workspace = true, features = ["runtime"] }
+oxel-audio = { workspace = true, optional = true }
+oxel-core.workspace = true
+oxel-render.workspace = true
+oxel-terrain = { workspace = true, optional = true }
+ron.workspace = true
+serde.workspace = true
+wgpu.workspace = true
+winit = { workspace = true, features = ["serde"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

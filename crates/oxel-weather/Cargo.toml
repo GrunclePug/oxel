@@ -1,0 +1,20 @@
+[package]
+name = "oxel-weather"
+description = "Deterministic weather, climate and transitions for Oxel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+glam.workspace = true
+oxel-asset.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+ron.workspace = true
+
+[lints]
+workspace = true

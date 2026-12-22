@@ -1,0 +1,28 @@
+// A turned slate column, round from foot to head, with a brass collar under
+// a flared capital; 3 m to the ceiling.
+Model(
+    parts: [
+        (
+            name: "foot",
+            shape: Lathe(profile: [(0.36, 0.0), (0.36, 0.08), (0.31, 0.16), (0.27, 0.24)], sides: 12),
+            material: { "*": "slate" },
+        ),
+        // The shaft swells slightly a third of the way up and narrows toward the top.
+        (
+            name: "shaft",
+            shape: Lathe(profile: [(0.25, 0.24), (0.26, 1.0), (0.21, 2.5)], sides: 12),
+            material: { "*": "slate" },
+        ),
+        (name: "collar", shape: Cylinder(radius: 0.235, height: 0.08, sides: 12), material: { "*": "iron" }, at: (pos: (0.0, 2.5, 0.0))),
+        (
+            name: "capital",
+            shape: Lathe(profile: [(0.21, 2.54), (0.26, 2.75), (0.38, 2.92), (0.38, 3.0)], sides: 12),
+            material: { "*": "slate" },
+        ),
+    ],
+    lod: [
+        (below_px: 30, sides: 0.5),
+        (below_px: 8, drop: ["collar"]),
+        (below_px: 2, cull: true),
+    ],
+)

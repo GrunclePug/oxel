@@ -1,0 +1,23 @@
+[package]
+name = "oxel-audio"
+description = "Audio for the Oxel engine: a deterministic mixer with positional sound, loops and buses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+glam.workspace = true
+libm.workspace = true
+log.workspace = true
+ron.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

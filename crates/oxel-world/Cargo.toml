@@ -1,0 +1,22 @@
+[package]
+name = "oxel-world"
+description = "Doors, interiors and environment transitions for Oxel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+libm.workspace = true
+glam.workspace = true
+oxel-core.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+ron.workspace = true
+
+[lints]
+workspace = true

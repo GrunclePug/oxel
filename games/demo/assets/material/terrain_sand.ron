@@ -1,0 +1,6 @@
+// Terrain sand (scanned polyhaven/coast_sand_01, SOURCES-terrain.txt); the
+// surface map's alpha is height, for height blending.
+Material(
+    base: "terrain_sand.base.png",
+    surface: "terrain_sand.surface.png",
+)

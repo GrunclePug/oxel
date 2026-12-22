@@ -1,0 +1,33 @@
+[package]
+name = "oxel-tool"
+description = "Developer tool for the Oxel engine: asset previews, gait cycles, crawl reports and image diffs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "oxel"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+env_logger.workspace = true
+gltf.workspace = true
+wgpu.workspace = true
+oxel-asset = { workspace = true, features = ["pipeline"] }
+oxel-core.workspace = true
+oxel-render.workspace = true
+
+[dev-dependencies]
+oxel-anim.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

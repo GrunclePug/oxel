@@ -1,0 +1,45 @@
+// The demo's outdoor yard: a paved square 160 m across under an open sky,
+// a kilometre east of the gallery. A ruined colonnade stands north of the
+// spawn with boulders and a crate around it, and one lamp post lights the
+// way at night. The sky opens at mid-morning; the clock runs a day in 24
+// real minutes (Hasten, H, runs it faster).
+Scene(
+    chunk: (16, 0, 0),
+    environment: (
+        // The open sky lights the shade; this is only a trace.
+        ambient: ("#8090a8", 0.002),
+        sky: Some((hour: 9.5, day_minutes: 24.0, latitude: 45.0, declination: 10.0, north: 20.0)),
+    ),
+    spawn: (pos: (32.0, 0.0, 44.0), rot: (-10.0, 0.0, 0.0)),
+    brushes: [
+        // The ground, its top at y = 0.
+        (shape: Box(size: (160.0, 0.4, 160.0)), at: (pos: (32.0, -0.2, 32.0)),
+         material: { "*": "tiles" }),
+        // A low wall on the far side, broken in the middle.
+        (shape: Box(size: (14.0, 1.2, 0.6)), at: (pos: (21.0, 0.6, 18.0)), material: { "*": "slate" }),
+        (shape: Box(size: (10.0, 0.8, 0.6)), at: (pos: (41.0, 0.4, 18.0)), material: { "*": "slate" }),
+    ],
+    props: [
+        // The colonnade: two rows of four, one fallen short.
+        (model: "column", at: (pos: (28.0, 0.0, 34.0))),
+        (model: "column", at: (pos: (28.0, 0.0, 30.0))),
+        (model: "column", at: (pos: (28.0, 0.0, 26.0))),
+        (model: "column", at: (pos: (28.0, 0.0, 22.0))),
+        (model: "column", at: (pos: (36.0, 0.0, 34.0))),
+        (model: "column", at: (pos: (36.0, 0.0, 30.0))),
+        (model: "column", at: (pos: (36.0, 0.0, 22.0))),
+        (model: "column", at: (pos: (37.4, 0.4, 26.6), rot: (30.0, 0.0, 90.0))),
+        (model: "crate", at: (pos: (33.5, 0.0, 38.5), rot: (20.0, 0.0, 0.0))),
+        (model: "crate", at: (pos: (34.4, 0.0, 39.4), rot: (-12.0, 0.0, 0.0))),
+        (model: "barrel", at: (pos: (30.4, 0.0, 39.0))),
+        (model: "boulder", at: (pos: (24.0, 0.0, 38.0), scale: (2.2, 2.2, 2.2)), generator_seed: Some(11)),
+        (model: "boulder", at: (pos: (41.0, 0.0, 33.0), scale: (1.6, 1.6, 1.6)), generator_seed: Some(12)),
+        (model: "boulder", at: (pos: (39.5, 0.0, 41.5)), generator_seed: Some(13)),
+        (model: "boulder", at: (pos: (18.0, 0.0, 26.0), scale: (3.0, 3.0, 3.0)), generator_seed: Some(14)),
+        (model: "boulder", at: (pos: (48.0, 0.0, 20.0), scale: (4.0, 4.0, 4.0)), generator_seed: Some(15)),
+        (model: "lamp_post", at: (pos: (31.0, 0.0, 41.0))),
+    ],
+    lights: [
+        (pos: (31.0, 2.1, 41.0), color: "#ffc27a", intensity: 0.4, radius: 9.0, shadows: true),
+    ],
+)

@@ -1,0 +1,15 @@
+// A plain teal weave.
+Texture(
+    palette: "demo",
+    keys: [('#', "teal_0"), ('.', "teal_1"), ('o', "teal_2")],
+    rows: r#"
+        .o.o.o.o
+        o.#.o.o.
+        .o.o.o.o
+        o.o.o.#.
+        .o.o.o.o
+        o.o.o.o.
+        .#.o.o.o
+        o.o.o.o.
+    "#,
+)

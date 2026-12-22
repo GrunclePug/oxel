@@ -1,0 +1,6 @@
+// Polished brass: lamp posts and the lantern's frame.
+Material(
+    color: "#c49a44",
+    roughness: 0.35,
+    metallic: 1.0,
+)

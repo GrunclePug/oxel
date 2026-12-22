@@ -1,0 +1,28 @@
+[package]
+name = "oxel-lifeskill"
+description = "Crafting, gathering and fishing for Oxel games"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+default = ["fishing"]
+fishing = ["dep:oxel-asset", "dep:oxel-water"]
+
+[dependencies]
+oxel-water = { workspace = true, optional = true }
+oxel-asset = { workspace = true, optional = true, features = ["runtime"] }
+oxel-core.workspace = true
+oxel-inventory = { workspace = true, features = ["events"] }
+ron.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

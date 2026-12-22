@@ -1,0 +1,6 @@
+// Terrain grass (scanned ambientcg/Grass004, SOURCES-terrain.txt); the
+// surface map's alpha is height, for height blending.
+Material(
+    base: "terrain_grass.base.png",
+    surface: "terrain_grass.surface.png",
+)

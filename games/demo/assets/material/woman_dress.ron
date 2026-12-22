@@ -1,0 +1,6 @@
+// The woman's dress: MakeHuman's female_elegantsuit01 blouse and skirt (CC0,
+// body/SOURCES-woman.txt). Exported by bodies/woman.py (make bodies).
+Material(
+    base: "woman_dress.base.png",
+    surface: "woman_dress.surface.png",
+)

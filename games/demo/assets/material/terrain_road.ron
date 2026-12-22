@@ -1,0 +1,6 @@
+// Terrain road (scanned polyhaven/cobblestone_floor_001, SOURCES-terrain.txt); the
+// surface map's alpha is height, for height blending.
+Material(
+    base: "terrain_road.base.png",
+    surface: "terrain_road.surface.png",
+)

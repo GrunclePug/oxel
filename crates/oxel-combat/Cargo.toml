@@ -1,0 +1,29 @@
+[package]
+name = "oxel-combat"
+description = "Ordered damage, health and optional melee and projectile simulation for Oxel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+physics = ["dep:oxel-physics"]
+
+[dependencies]
+oxel-core.workspace = true
+serde.workspace = true
+oxel-physics = { workspace = true, optional = true }
+
+[dev-dependencies]
+oxel-character.workspace = true
+anyhow.workspace = true
+ron.workspace = true
+
+[[test]]
+name = "duel"
+required-features = ["physics"]
+
+[lints]
+workspace = true

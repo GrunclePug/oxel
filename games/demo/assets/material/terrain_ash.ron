@@ -1,0 +1,6 @@
+// Terrain ash (scanned polyhaven/aerial_ground_rock, SOURCES-terrain.txt); the
+// surface map's alpha is height, for height blending.
+Material(
+    base: "terrain_ash.base.png",
+    surface: "terrain_ash.surface.png",
+)

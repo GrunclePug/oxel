@@ -1,0 +1,22 @@
+// An open slatted crate, 1 m long, holding a cloth-wrapped load.
+Model(
+    parts: [
+        (name: "load", shape: Box(size: (0.9, 0.5, 0.54)), material: { "*": "cloth" }, at: (pos: (0.0, 0.25, 0.0))),
+        // Corner posts: one placed, three mirrored.
+        (name: "post", shape: Box(size: (0.07, 0.6, 0.07)), material: { "*": "oak" }, at: (pos: (0.465, 0.3, 0.285))),
+        (name: "post_x", shape: Mirror(part: "post", axis: X)),
+        (name: "post_z", shape: Mirror(part: "post", axis: Z)),
+        (name: "post_xz", shape: Mirror(part: "post_z", axis: X)),
+        // Three slats down each long side and each end, with gaps the load shows through.
+        (name: "slat", shape: Box(size: (0.86, 0.09, 0.03)), material: { "*": "oak" }, at: (pos: (0.0, 0.1, 0.3)), hidden: true),
+        (name: "slats", shape: Array(part: "slat", count: 3, step: (0.0, 0.19, 0.0))),
+        (name: "slats_back", shape: Mirror(part: "slats", axis: Z)),
+        (name: "end_slat", shape: Box(size: (0.03, 0.09, 0.5)), material: { "*": "oak" }, at: (pos: (0.48, 0.1, 0.0)), hidden: true),
+        (name: "ends", shape: Array(part: "end_slat", count: 3, step: (0.0, 0.19, 0.0))),
+        (name: "ends_back", shape: Mirror(part: "ends", axis: X)),
+    ],
+    lod: [
+        (below_px: 12, drop: ["slats", "slats_back", "ends", "ends_back"]),
+        (below_px: 2, cull: true),
+    ],
+)

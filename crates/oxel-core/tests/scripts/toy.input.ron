@@ -1,0 +1,14 @@
+// Toy game: walk, turn, spawn a few wanderers, cross into the next chunk.
+InputScript(
+    seed: 42,
+    ticks: 600,
+    segments: [
+        (from: 0, to: 199, hold: [Forward]),
+        (from: 60, to: 119, look: (5, 0)),
+        (from: 150, to: 150, press: [Spawn]),
+        (from: 200, to: 399, hold: [Forward, Right], look: (-2, 0)),
+        (from: 320, to: 320, press: [Spawn]),
+        (from: 400, to: 599, hold: [Back]),
+        (from: 500, to: 500, press: [Spawn]),
+    ],
+)

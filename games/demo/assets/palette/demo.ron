@@ -1,0 +1,28 @@
+// Named colours for the demo's text textures (the crates' cloth) and tests.
+Palette(
+    colors: [
+        ("void",    "#0a0c12"),
+        ("slate_0", "#1c212c"),
+        ("slate_1", "#2c3442"),
+        ("slate_2", "#435064"),
+        ("slate_3", "#64748a"),
+        ("clay_0",  "#2e1a16"),
+        ("clay_1",  "#552e24"),
+        ("clay_2",  "#7e4632"),
+        ("clay_3",  "#a8664a"),
+        ("oak_0",   "#2f2a10"),
+        ("oak_1",   "#5c4a22"),
+        ("oak_2",   "#8a6c34"),
+        ("brass_0", "#3a2a10"),
+        ("brass_1", "#7a5a22"),
+        ("brass_2", "#c49a44"),
+        ("glow_0",  "#f0b45a"),
+        ("glow_1",  "#ffe2a0"),
+        ("teal_0",  "#12302e"),
+        ("teal_1",  "#1f524c"),
+        ("teal_2",  "#33786c"),
+        ("skin_0",  "#5a3a2c"),
+        ("skin_1",  "#8a5e46"),
+        ("skin_2",  "#b8876a"),
+    ],
+)

@@ -1,0 +1,30 @@
+name: Bug report
+description: Report a problem with an Oxel crate, the CLI or the demo.
+labels: [bug]
+body:
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: What happened?
+      description: Which crate, command or scene were you using? What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: Include a small example or the command you ran. For a replay, include the scene, seed, input script and first affected tick if available.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Version and environment
+      description: Include the Oxel version or commit, OS and enabled features. For rendering issues, include the GPU, driver and lighting tier.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Relevant output
+      description: Attach a screenshot, state diff or short error log. Remove personal paths and game content you cannot share.

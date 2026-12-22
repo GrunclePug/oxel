@@ -1,0 +1,6 @@
+// Terrain rock (scanned polyhaven/rock_face, SOURCES-terrain.txt); the
+// surface map's alpha is height, for height blending.
+Material(
+    base: "terrain_rock.base.png",
+    surface: "terrain_rock.surface.png",
+)

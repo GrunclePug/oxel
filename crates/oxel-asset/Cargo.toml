@@ -1,0 +1,38 @@
+[package]
+name = "oxel-asset"
+description = "Text asset formats for the Oxel engine: parsing, validation, and mesh and texture building"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+default = ["pipeline"]
+runtime = ["dep:thiserror"]
+pipeline = ["runtime", "dep:gltf", "dep:png", "dep:ron"]
+
+[[test]]
+name = "animation_events"
+required-features = ["pipeline"]
+
+[[test]]
+name = "creatures"
+required-features = ["pipeline"]
+
+[dependencies]
+glam.workspace = true
+gltf = { workspace = true, optional = true }
+ron = { workspace = true, optional = true }
+libm.workspace = true
+png = { workspace = true, optional = true }
+serde.workspace = true
+thiserror = { workspace = true, optional = true }
+
+[dev-dependencies]
+ron.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

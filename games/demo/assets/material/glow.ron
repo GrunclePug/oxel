@@ -1,0 +1,5 @@
+// Lamp glass: lit by nothing, it glows in its own colour.
+Material(
+    color: "#ffb45a",
+    emissive: true,
+)

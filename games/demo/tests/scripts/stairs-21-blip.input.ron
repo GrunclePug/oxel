@@ -1,0 +1,4 @@
+InputScript(scene: Some("stairs-21"), seed: 0, ticks: 599, segments: [
+    (from: 59, to: 160, hold: [Forward]),
+    (from: 162, to: 598, hold: [Forward]),
+])

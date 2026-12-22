@@ -1,0 +1,6 @@
+(
+    inputs: [(item: "token", count: 2)],
+    outputs: [(item: "boots", count: 1)],
+    station: Some("hearth"),
+    duration: 4,
+)

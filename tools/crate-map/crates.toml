@@ -1,0 +1,33 @@
+["Foundation"]
+oxel-core = "60 Hz simulation, ECS, input, saves and replay"
+oxel-asset = "Typed IDs, scenes, meshes and textures"
+oxel-app = "Windowed and headless game runners"
+oxel-physics = "Rapier collisions, casts and movement"
+
+["World"]
+oxel-terrain = "Terrain generation, biomes and streaming"
+oxel-water = "Pools, rivers, currents and waves"
+oxel-weather = "Seeded weather and climate transitions"
+oxel-world = "Doors, interiors and lighting transitions"
+
+["Characters"]
+oxel-character = "Walking, jumping, ledges and swimming"
+oxel-anim = "Skeletons, clip blending and foot placement"
+oxel-nav = "Navigation meshes and pathfinding"
+oxel-npc = "Daily routines, movement and hostile AI"
+
+["Gameplay"]
+oxel-inventory = "Item stacks, equipment, pickups and drops"
+oxel-quests = "Quests, dialogue, journals and progress"
+oxel-lifeskill = "Crafting, gathering and fishing"
+oxel-combat = "Health, damage, melee and projectiles"
+
+["Presentation"]
+oxel-render = "3D pixel art, lighting, shadows and effects"
+oxel-ui = "HUD, menus, widgets and draw lists"
+oxel-audio = "Positional sound, mixing and synthesis"
+oxel-experimental = "wgpu ray query opt-in for ray tracing"
+
+["Tools & demo"]
+oxel-tool = "Asset previews, animation tools and image diffs"
+oxel-demo = "Playable demo and headless replay tests"

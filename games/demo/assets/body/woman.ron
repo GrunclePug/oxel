@@ -1,0 +1,24 @@
+// The demo's first body: an adult woman with MPFB's game-engine rig, her
+// eyes, brows, lashes and hair, and the garments her outfits wear, all
+// MakeHuman's (CC0, SOURCES-woman.txt). woman.glb and the woman_* maps are
+// exported by bodies/woman.py (make bodies).
+Body(
+    mesh: "woman.glb",
+    // glTF material name -> material. The body's faces under garments are
+    // "skin~<garments>", mapped by "skin".
+    materials: {
+        "skin": "woman_skin",
+        "eyes": "woman_eyes",
+        "brows": "woman_brows",
+        "lashes": "woman_lashes",
+        "hair": "woman_hair",
+        "dress": "woman_dress",
+        "leggings": "woman_leggings",
+        "boots": "woman_boots",
+    },
+    outfits: {
+        "travel": ["dress", "leggings", "boots"],
+    },
+    outfit: "travel",
+    lod: [(below_px: 90, mesh: 1), (below_px: 40, mesh: 2), (below_px: 1, cull: true)],
+)

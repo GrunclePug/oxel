@@ -1,0 +1,17 @@
+[package]
+name = "oxel-ui"
+description = "Window-independent UI widgets, menus, layout and display draw lists for Oxel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+oxel-core.workspace = true
+oxel-asset = { workspace = true, features = ["runtime"] }
+
+[lints]
+workspace = true

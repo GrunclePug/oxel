@@ -1,0 +1,12 @@
+Kit(grid: 2.0, pieces: {
+"floor": (model: "kit_floor", sockets: {"edge": (pos: (0.0,0.0,0.0), facing: 0, kind: "landing")}),
+"wall": (model: "kit_wall"),
+"roof": (model: "kit_roof"),
+"chimney": (model: "kit_chimney", collision: Box(((-0.4,-0.6,-1.4),(0.4,1.8,-0.6)))),
+"trim": (model: "kit_trim", collision: None),
+"doorway": (model: "kit_doorway", doorway: Some(((-1.4,0.0,-0.2),(1.4,2.4,0.2)))),
+"stairs": (model: "kit_stairs", stairs: true, sockets: {
+"lower": (pos: (0.0,0.0,0.0), facing: 2, kind: "landing"),
+"upper": (pos: (0.0,2.0,4.0), facing: 0, kind: "landing"),
+}),
+})

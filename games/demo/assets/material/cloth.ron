@@ -1,0 +1,5 @@
+// Coarse teal sacking over the crates' loads: a text texture.
+Material(
+    texture: "cloth",
+    roughness: 0.9,
+)

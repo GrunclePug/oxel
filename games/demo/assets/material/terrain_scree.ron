@@ -1,0 +1,6 @@
+// Terrain scree (scanned polyhaven/aerial_rocks_02, SOURCES-terrain.txt); the
+// surface map's alpha is height, for height blending.
+Material(
+    base: "terrain_scree.base.png",
+    surface: "terrain_scree.surface.png",
+)

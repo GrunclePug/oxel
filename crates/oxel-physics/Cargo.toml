@@ -1,0 +1,30 @@
+[package]
+name = "oxel-physics"
+description = "Physics for Oxel games: static colliders, a character controller and scene queries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+doors = ["dep:oxel-world"]
+
+[dependencies]
+oxel-world = { workspace = true, optional = true }
+glam.workspace = true
+oxel-asset = { workspace = true, features = ["runtime"] }
+oxel-core.workspace = true
+rapier3d-f64.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+ron.workspace = true
+oxel-character.workspace = true
+oxel-combat = { workspace = true, features = ["physics"] }
+oxel-npc = { workspace = true, features = ["hostile"] }
+
+[lints]
+workspace = true

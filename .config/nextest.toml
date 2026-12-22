@@ -1,0 +1,5 @@
+# Start the longest software rendering checks first so shorter tests can fill
+# free worker slots as the long ones finish.
+[[profile.default.overrides]]
+filter = 'binary(=preview) | (package(=oxel-demo) & binary(=client)) | binary(=rt) | binary(=frames)'
+priority = 50

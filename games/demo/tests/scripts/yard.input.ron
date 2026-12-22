@@ -1,0 +1,15 @@
+// To the yard (Travel) under the morning sun: a run toward the colonnade,
+// a slow turn, third person with a run past the columns, then Hasten
+// running the clock on toward noon while she stands.
+InputScript(
+    seed: 0,
+    ticks: 600,
+    segments: [
+        (from: 10, to: 10, press: [Travel]),
+        (from: 30, to: 179, hold: [Forward]),
+        (from: 180, to: 299, look: (6, 0)),
+        (from: 300, to: 300, press: [Camera]),
+        (from: 310, to: 449, hold: [Forward]),
+        (from: 450, to: 599, hold: [Hasten]),
+    ],
+)

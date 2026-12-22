@@ -1,0 +1,5 @@
+// Rusted iron: barrel hoops and column collars (scanned, SOURCES.txt).
+Material(
+    base: "metal.base.png",
+    surface: "metal.surface.png",
+)

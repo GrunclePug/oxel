@@ -1,0 +1,6 @@
+// Terrain dirt (scanned polyhaven/brown_mud_02, SOURCES-terrain.txt); the
+// surface map's alpha is height, for height blending.
+Material(
+    base: "terrain_dirt.base.png",
+    surface: "terrain_dirt.surface.png",
+)
