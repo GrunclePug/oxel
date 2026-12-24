@@ -1,9 +1,22 @@
 Recast and Detour
 https://github.com/recastnavigation/recastnavigation
 
-Parts of oxel-nav are modified Rust ports of Recast and Detour, including
-polygon triangulation in src/polymesh.rs and segment clipping in src/query.rs.
-The following Zlib notice applies to those portions.
+Parts of oxel-nav are modified Rust ports of Recast and Detour:
+
+  src/heightfield.rs            triangle rasterization, span filters
+  src/heightfield_reference.rs  rasterizer copy used by the tests
+  src/compact.rs                compact heightfield, erosion, regions
+  src/contour.rs                contour tracing and simplification
+  src/polymesh.rs               triangulation, polygon merging, adjacency
+  src/detail.rs                 height sampling along edges and inside polygons
+  src/tile.rs                   polygon edge encoding
+  src/mesh.rs                   links between neighbouring tiles
+  src/query.rs                  geometry helpers and mesh queries
+
+The Zlib notice below applies to those portions. If they move to another file
+or crate, update this list and keep the notice with them. Once none are left
+anywhere in the workspace, delete this file, drop its mention from the README
+and src/lib.rs, and set the crate's license back to the workspace's.
 
 //
 // Copyright (c) 2009-2010 Mikko Mononen memon@inside.org

@@ -19,6 +19,10 @@
 //! traversal, ties broken by polygon reference, and transcendental math
 //! only through `libm`. The same input gives the same tile bytes on every
 //! machine ([`Tile::hash`]).
+//!
+//! Much of this crate is ported from Recast and Detour under the Zlib
+//! license. Before replacing or moving that code, read `NOTICE`: it lists
+//! the ported parts and what to update.
 
 mod compact;
 mod contour;
