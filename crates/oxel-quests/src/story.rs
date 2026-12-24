@@ -14,283 +14,6 @@ pub struct Catalog {
     pub npcs: BTreeSet<u64>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn load_locates_reference_in_effect_instead_of_spoken_text() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir(root.path().join("quest")).unwrap();
-        std::fs::create_dir(root.path().join("dialogue")).unwrap();
-        let path = root.path().join("dialogue/welcome.ron");
-        let text = "(\n id: \"welcome\", npc: 1,\n nodes: [(id: \"greeting\", speaker: \"Guide\", lines: [\"gift\"],\n choices: [(text: \"Accept gift\", conditions: [],\n effects: [GiveItem(\"gift\", 1)], next: None)])],\n)";
-        std::fs::write(&path, text).unwrap();
-        let error = Story::load(
-            root.path(),
-            &Catalog {
-                items: BTreeSet::new(),
-                npcs: [1].into(),
-            },
-        )
-        .unwrap_err();
-        assert_eq!(
-            error,
-            format!(
-                "{}:5:12: dialogue/welcome/nodes/0/choices/0/effects/0: dialogue/welcome/node/greeting/choice/0: unknown item gift",
-                path.display()
-            )
-        );
-    }
-
-    /// Copies the demo story into a temporary root, applies `edit` to the
-    /// named file's text (or writes a new file), and returns the load error.
-    fn broken(file: &str, edit: impl Fn(&str) -> String) -> (tempfile::TempDir, String) {
-        let source =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
-        let root = tempfile::tempdir().unwrap();
-        for dir in ["quest", "dialogue"] {
-            std::fs::create_dir(root.path().join(dir)).unwrap();
-            let rel = format!("{dir}/welcome.ron");
-            let text = std::fs::read_to_string(source.join(&rel)).unwrap();
-            let text = if rel == file { edit(&text) } else { text };
-            std::fs::write(root.path().join(&rel), text).unwrap();
-        }
-        if !file.ends_with("welcome.ron") {
-            std::fs::write(root.path().join(file), edit("")).unwrap();
-        }
-        let catalog = Catalog {
-            items: ["token".to_owned()].into(),
-            npcs: [1].into(),
-        };
-        let error = Story::load(root.path(), &catalog).unwrap_err();
-        (root, error)
-    }
-
-    /// Graph errors and empty quests point at their own node or file, never
-    /// at a location an earlier check left behind (the three cases a review
-    /// of the first story change reproduced, and a self-successor stage).
-    #[test]
-    fn errors_locate_their_own_node_and_file() {
-        let extra = |node: &'static str| {
-            move |text: &str| text.replacen("    )],\n)", &format!("    ), {node}],\n)"), 1)
-        };
-        let orphan = "(\n        id: \"orphan\", speaker: \"Guide\", lines: [],\n        choices: [(text: \"Bye\", conditions: [], effects: [], next: None)],\n    )";
-        let cycle = "(\n        id: \"loop\", speaker: \"Guide\", lines: [],\n        choices: [(text: \"Again\", conditions: [], effects: [], next: Some(\"spin\"))],\n    ), (\n        id: \"spin\", speaker: \"Guide\", lines: [],\n        choices: [(text: \"Again\", conditions: [], effects: [], next: Some(\"loop\"))],\n    )";
-        type Edit = Box<dyn Fn(&str) -> String>;
-        let cases: [(&str, Edit, &str); 4] = [
-            (
-                "quest/zzz.ron",
-                Box::new(|_: &str| "(\n    id: \"zzz\", title: \"Z\",\n    stages: [],\n)".into()),
-                "quest/zzz.ron:3:13: quest/zzz/stages: quest/zzz: empty stages",
-            ),
-            (
-                "dialogue/welcome.ron",
-                Box::new(extra(orphan)),
-                "dialogue/welcome.ron:14:8: dialogue/welcome/nodes/2: dialogue/welcome/node/orphan: unreachable",
-            ),
-            (
-                "dialogue/welcome.ron",
-                Box::new(extra(cycle)),
-                "dialogue/welcome.ron:14:8: dialogue/welcome/nodes/2: dialogue/welcome/node/loop: cycle without exit through loop, spin",
-            ),
-            (
-                "quest/welcome.ron",
-                Box::new(|text: &str| text.replacen("next: None", "next: Some(\"gift\")", 1)),
-                "quest/welcome.ron:6:58: quest/welcome/stages/0/next/0: quest/welcome/stage/gift: stage names itself as next",
-            ),
-        ];
-        for (file, edit, expected) in cases {
-            let (root, error) = broken(file, edit);
-            assert_eq!(error, format!("{}/{expected}", root.path().display()));
-        }
-    }
-
-    #[test]
-    fn cycle_location_excludes_its_predecessor() {
-        let (root, error) = broken("dialogue/welcome.ron", |_| {
-            "(id: \"welcome\", npc: 1, nodes: [\n (id: \"greeting\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"loop\"))]),\n (id: \"loop\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"spin\"))]),\n (id: \"spin\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"loop\"))])])".into()
-        });
-        assert_eq!(
-            error,
-            format!(
-                "{}/dialogue/welcome.ron:3:2: dialogue/welcome/nodes/1: dialogue/welcome/node/loop: cycle without exit through loop, spin",
-                root.path().display()
-            )
-        );
-    }
-
-    #[test]
-    fn demo_source_locations() {
-        let source =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
-        let cases = [
-            (
-                "quest",
-                "    )],",
-                "    ), (\n        id: \"second\", journal: \"text: CollectItems(\\\"gift\\\", 1)\",\n        objectives: [CollectItems(\"gift\", 1)], conditions: [], rewards: [], next: None,\n    )],",
-                9,
-                22,
-                "/stages/1/objectives/0",
-                "quest/welcome/stage/second: unknown item gift",
-            ),
-            (
-                "dialogue",
-                "GiveItem(\"token\", 1)",
-                "SetFlag(r#\"text: GiveItem(\"gift\", 1)\"#, true), GiveItem(\"gift\", 1)",
-                7,
-                105,
-                "/nodes/0/choices/0/effects/2",
-                "dialogue/welcome/node/greeting/choice/0: unknown item gift",
-            ),
-            (
-                "dialogue",
-                "effects: [SetQuestStage(\"welcome\", \"gift\"), GiveItem(\"token\", 1)]",
-                "effects: [GiveItem(\"token\", 1), /* text: GiveItem(\"gift\", 1) /* nested */ */\n SetFlag(\"é\", true), GiveItem ( \"gift\", 1)]",
-                8,
-                22,
-                "/nodes/0/choices/0/effects/2",
-                "dialogue/welcome/node/greeting/choice/0: unknown item gift",
-            ),
-            (
-                "dialogue",
-                "GiveItem(\"token\", 1)",
-                "GiveItem(\"gift\", 1)",
-                7,
-                58,
-                "/nodes/0/choices/0/effects/1",
-                "dialogue/welcome/node/greeting/choice/0: unknown item gift",
-            ),
-            (
-                "dialogue",
-                "SetQuestStage(\"welcome\", \"gift\")",
-                "SetQuestStage(\"welcom\", \"gift\")",
-                7,
-                24,
-                "/nodes/0/choices/0/effects/0",
-                "dialogue/welcome/node/greeting/choice/0: unknown quest/stage welcom/gift",
-            ),
-            (
-                "dialogue",
-                "HasItem(\"token\", 1)",
-                "HasItem(\"gift\", 1)",
-                13,
-                50,
-                "/nodes/1/choices/0/conditions/0",
-                "dialogue/welcome/node/farewell/choice/0: unknown item gift",
-            ),
-            (
-                "quest",
-                "CollectItems(\"token\", 1)",
-                "CollectItems(\"welcome\", 1)",
-                5,
-                22,
-                "/stages/0/objectives/0",
-                "quest/welcome/stage/gift: unknown item welcome",
-            ),
-            (
-                "dialogue",
-                "QuestNotStarted(\"welcome\")",
-                "QuestNotStarted(\"welcom\")",
-                6,
-                52,
-                "/nodes/0/choices/0/conditions/0",
-                "dialogue/welcome/node/greeting/choice/0: unknown quest welcom",
-            ),
-            (
-                "dialogue",
-                "QuestNotStarted(\"welcome\")",
-                "QuestStageIs(\"welcom\", \"gift\")",
-                6,
-                52,
-                "/nodes/0/choices/0/conditions/0",
-                "dialogue/welcome/node/greeting/choice/0: unknown quest/stage welcom/gift",
-            ),
-            (
-                "dialogue",
-                "QuestNotStarted(\"welcome\")",
-                "QuestStageIs(\"welcome\", \"bad\")",
-                6,
-                52,
-                "/nodes/0/choices/0/conditions/0",
-                "dialogue/welcome/node/greeting/choice/0: unknown quest/stage welcome/bad",
-            ),
-            (
-                "dialogue",
-                "npc: 1",
-                "npc: 99",
-                2,
-                25,
-                "/npc",
-                "dialogue/welcome: unknown NPC 99",
-            ),
-            (
-                "dialogue",
-                "GiveItem(\"token\", 1)",
-                "StartCombat(99)",
-                7,
-                58,
-                "/nodes/0/choices/0/effects/1",
-                "dialogue/welcome/node/greeting/choice/0: unknown NPC 99",
-            ),
-            (
-                "quest",
-                "CollectItems(\"token\", 1)",
-                "TalkToNpc(99)",
-                5,
-                22,
-                "/stages/0/objectives/0",
-                "quest/welcome/stage/gift: unknown NPC 99",
-            ),
-            (
-                "quest",
-                "CollectItems(\"token\", 1)",
-                "DefeatTarget(99)",
-                5,
-                22,
-                "/stages/0/objectives/0",
-                "quest/welcome/stage/gift: unknown NPC 99",
-            ),
-            (
-                "dialogue",
-                "next: Some(\"farewell\")",
-                "next: Some(\n  \"missing\")",
-                8,
-                3,
-                "/nodes/0/choices/0/next/0",
-                "dialogue/welcome/node/greeting/choice/0: dangling branch",
-            ),
-        ];
-        for (kind, old, new, line, column, field, message) in cases {
-            let root = tempfile::tempdir().unwrap();
-            for dir in ["quest", "dialogue"] {
-                std::fs::create_dir(root.path().join(dir)).unwrap();
-                let text = std::fs::read_to_string(source.join(dir).join("welcome.ron")).unwrap();
-                std::fs::write(
-                    root.path().join(dir).join("welcome.ron"),
-                    if kind == dir {
-                        text.replacen(old, new, 1)
-                    } else {
-                        text
-                    },
-                )
-                .unwrap();
-            }
-            let catalog = Catalog {
-                items: ["token".to_owned()].into(),
-                npcs: [1].into(),
-            };
-            assert_eq!(
-                Story::load(root.path(), &catalog).unwrap_err(),
-                format!(
-                    "{}:{line}:{column}: {kind}/welcome{field}: {message}",
-                    root.path().join(kind).join("welcome.ron").display()
-                ),
-                "{new}"
-            );
-        }
-    }
-}
 /// A prerequisite shared by stages and dialogue choices.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Condition {
@@ -694,5 +417,283 @@ impl Story {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_locates_reference_in_effect_instead_of_spoken_text() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("quest")).unwrap();
+        std::fs::create_dir(root.path().join("dialogue")).unwrap();
+        let path = root.path().join("dialogue/welcome.ron");
+        let text = "(\n id: \"welcome\", npc: 1,\n nodes: [(id: \"greeting\", speaker: \"Guide\", lines: [\"gift\"],\n choices: [(text: \"Accept gift\", conditions: [],\n effects: [GiveItem(\"gift\", 1)], next: None)])],\n)";
+        std::fs::write(&path, text).unwrap();
+        let error = Story::load(
+            root.path(),
+            &Catalog {
+                items: BTreeSet::new(),
+                npcs: [1].into(),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "{}:5:12: dialogue/welcome/nodes/0/choices/0/effects/0: dialogue/welcome/node/greeting/choice/0: unknown item gift",
+                path.display()
+            )
+        );
+    }
+
+    /// Copies the demo story into a temporary root, applies `edit` to the
+    /// named file's text (or writes a new file), and returns the load error.
+    fn broken(file: &str, edit: impl Fn(&str) -> String) -> (tempfile::TempDir, String) {
+        let source =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["quest", "dialogue"] {
+            std::fs::create_dir(root.path().join(dir)).unwrap();
+            let rel = format!("{dir}/welcome.ron");
+            let text = std::fs::read_to_string(source.join(&rel)).unwrap();
+            let text = if rel == file { edit(&text) } else { text };
+            std::fs::write(root.path().join(&rel), text).unwrap();
+        }
+        if !file.ends_with("welcome.ron") {
+            std::fs::write(root.path().join(file), edit("")).unwrap();
+        }
+        let catalog = Catalog {
+            items: ["token".to_owned()].into(),
+            npcs: [1].into(),
+        };
+        let error = Story::load(root.path(), &catalog).unwrap_err();
+        (root, error)
+    }
+
+    /// Graph errors and empty quests point at their own node or file, never
+    /// at a location an earlier check left behind (the three cases a review
+    /// of the first story change reproduced, and a self-successor stage).
+    #[test]
+    fn errors_locate_their_own_node_and_file() {
+        let extra = |node: &'static str| {
+            move |text: &str| text.replacen("    )],\n)", &format!("    ), {node}],\n)"), 1)
+        };
+        let orphan = "(\n        id: \"orphan\", speaker: \"Guide\", lines: [],\n        choices: [(text: \"Bye\", conditions: [], effects: [], next: None)],\n    )";
+        let cycle = "(\n        id: \"loop\", speaker: \"Guide\", lines: [],\n        choices: [(text: \"Again\", conditions: [], effects: [], next: Some(\"spin\"))],\n    ), (\n        id: \"spin\", speaker: \"Guide\", lines: [],\n        choices: [(text: \"Again\", conditions: [], effects: [], next: Some(\"loop\"))],\n    )";
+        type Edit = Box<dyn Fn(&str) -> String>;
+        let cases: [(&str, Edit, &str); 4] = [
+            (
+                "quest/zzz.ron",
+                Box::new(|_: &str| "(\n    id: \"zzz\", title: \"Z\",\n    stages: [],\n)".into()),
+                "quest/zzz.ron:3:13: quest/zzz/stages: quest/zzz: empty stages",
+            ),
+            (
+                "dialogue/welcome.ron",
+                Box::new(extra(orphan)),
+                "dialogue/welcome.ron:14:8: dialogue/welcome/nodes/2: dialogue/welcome/node/orphan: unreachable",
+            ),
+            (
+                "dialogue/welcome.ron",
+                Box::new(extra(cycle)),
+                "dialogue/welcome.ron:14:8: dialogue/welcome/nodes/2: dialogue/welcome/node/loop: cycle without exit through loop, spin",
+            ),
+            (
+                "quest/welcome.ron",
+                Box::new(|text: &str| text.replacen("next: None", "next: Some(\"gift\")", 1)),
+                "quest/welcome.ron:6:58: quest/welcome/stages/0/next/0: quest/welcome/stage/gift: stage names itself as next",
+            ),
+        ];
+        for (file, edit, expected) in cases {
+            let (root, error) = broken(file, edit);
+            assert_eq!(error, format!("{}/{expected}", root.path().display()));
+        }
+    }
+
+    #[test]
+    fn cycle_location_excludes_its_predecessor() {
+        let (root, error) = broken("dialogue/welcome.ron", |_| {
+            "(id: \"welcome\", npc: 1, nodes: [\n (id: \"greeting\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"loop\"))]),\n (id: \"loop\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"spin\"))]),\n (id: \"spin\", speaker: \"Guide\", lines: [], choices: [(text: \"Go\", conditions: [], effects: [], next: Some(\"loop\"))])])".into()
+        });
+        assert_eq!(
+            error,
+            format!(
+                "{}/dialogue/welcome.ron:3:2: dialogue/welcome/nodes/1: dialogue/welcome/node/loop: cycle without exit through loop, spin",
+                root.path().display()
+            )
+        );
+    }
+
+    #[test]
+    fn demo_source_locations() {
+        let source =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/demo/assets");
+        let cases = [
+            (
+                "quest",
+                "    )],",
+                "    ), (\n        id: \"second\", journal: \"text: CollectItems(\\\"gift\\\", 1)\",\n        objectives: [CollectItems(\"gift\", 1)], conditions: [], rewards: [], next: None,\n    )],",
+                9,
+                22,
+                "/stages/1/objectives/0",
+                "quest/welcome/stage/second: unknown item gift",
+            ),
+            (
+                "dialogue",
+                "GiveItem(\"token\", 1)",
+                "SetFlag(r#\"text: GiveItem(\"gift\", 1)\"#, true), GiveItem(\"gift\", 1)",
+                7,
+                105,
+                "/nodes/0/choices/0/effects/2",
+                "dialogue/welcome/node/greeting/choice/0: unknown item gift",
+            ),
+            (
+                "dialogue",
+                "effects: [SetQuestStage(\"welcome\", \"gift\"), GiveItem(\"token\", 1)]",
+                "effects: [GiveItem(\"token\", 1), /* text: GiveItem(\"gift\", 1) /* nested */ */\n SetFlag(\"é\", true), GiveItem ( \"gift\", 1)]",
+                8,
+                22,
+                "/nodes/0/choices/0/effects/2",
+                "dialogue/welcome/node/greeting/choice/0: unknown item gift",
+            ),
+            (
+                "dialogue",
+                "GiveItem(\"token\", 1)",
+                "GiveItem(\"gift\", 1)",
+                7,
+                58,
+                "/nodes/0/choices/0/effects/1",
+                "dialogue/welcome/node/greeting/choice/0: unknown item gift",
+            ),
+            (
+                "dialogue",
+                "SetQuestStage(\"welcome\", \"gift\")",
+                "SetQuestStage(\"welcom\", \"gift\")",
+                7,
+                24,
+                "/nodes/0/choices/0/effects/0",
+                "dialogue/welcome/node/greeting/choice/0: unknown quest/stage welcom/gift",
+            ),
+            (
+                "dialogue",
+                "HasItem(\"token\", 1)",
+                "HasItem(\"gift\", 1)",
+                13,
+                50,
+                "/nodes/1/choices/0/conditions/0",
+                "dialogue/welcome/node/farewell/choice/0: unknown item gift",
+            ),
+            (
+                "quest",
+                "CollectItems(\"token\", 1)",
+                "CollectItems(\"welcome\", 1)",
+                5,
+                22,
+                "/stages/0/objectives/0",
+                "quest/welcome/stage/gift: unknown item welcome",
+            ),
+            (
+                "dialogue",
+                "QuestNotStarted(\"welcome\")",
+                "QuestNotStarted(\"welcom\")",
+                6,
+                52,
+                "/nodes/0/choices/0/conditions/0",
+                "dialogue/welcome/node/greeting/choice/0: unknown quest welcom",
+            ),
+            (
+                "dialogue",
+                "QuestNotStarted(\"welcome\")",
+                "QuestStageIs(\"welcom\", \"gift\")",
+                6,
+                52,
+                "/nodes/0/choices/0/conditions/0",
+                "dialogue/welcome/node/greeting/choice/0: unknown quest/stage welcom/gift",
+            ),
+            (
+                "dialogue",
+                "QuestNotStarted(\"welcome\")",
+                "QuestStageIs(\"welcome\", \"bad\")",
+                6,
+                52,
+                "/nodes/0/choices/0/conditions/0",
+                "dialogue/welcome/node/greeting/choice/0: unknown quest/stage welcome/bad",
+            ),
+            (
+                "dialogue",
+                "npc: 1",
+                "npc: 99",
+                2,
+                25,
+                "/npc",
+                "dialogue/welcome: unknown NPC 99",
+            ),
+            (
+                "dialogue",
+                "GiveItem(\"token\", 1)",
+                "StartCombat(99)",
+                7,
+                58,
+                "/nodes/0/choices/0/effects/1",
+                "dialogue/welcome/node/greeting/choice/0: unknown NPC 99",
+            ),
+            (
+                "quest",
+                "CollectItems(\"token\", 1)",
+                "TalkToNpc(99)",
+                5,
+                22,
+                "/stages/0/objectives/0",
+                "quest/welcome/stage/gift: unknown NPC 99",
+            ),
+            (
+                "quest",
+                "CollectItems(\"token\", 1)",
+                "DefeatTarget(99)",
+                5,
+                22,
+                "/stages/0/objectives/0",
+                "quest/welcome/stage/gift: unknown NPC 99",
+            ),
+            (
+                "dialogue",
+                "next: Some(\"farewell\")",
+                "next: Some(\n  \"missing\")",
+                8,
+                3,
+                "/nodes/0/choices/0/next/0",
+                "dialogue/welcome/node/greeting/choice/0: dangling branch",
+            ),
+        ];
+        for (kind, old, new, line, column, field, message) in cases {
+            let root = tempfile::tempdir().unwrap();
+            for dir in ["quest", "dialogue"] {
+                std::fs::create_dir(root.path().join(dir)).unwrap();
+                let text = std::fs::read_to_string(source.join(dir).join("welcome.ron")).unwrap();
+                std::fs::write(
+                    root.path().join(dir).join("welcome.ron"),
+                    if kind == dir {
+                        text.replacen(old, new, 1)
+                    } else {
+                        text
+                    },
+                )
+                .unwrap();
+            }
+            let catalog = Catalog {
+                items: ["token".to_owned()].into(),
+                npcs: [1].into(),
+            };
+            assert_eq!(
+                Story::load(root.path(), &catalog).unwrap_err(),
+                format!(
+                    "{}:{line}:{column}: {kind}/welcome{field}: {message}",
+                    root.path().join(kind).join("welcome.ron").display()
+                ),
+                "{new}"
+            );
+        }
     }
 }
