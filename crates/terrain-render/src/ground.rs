@@ -1,0 +1,316 @@
+//! The pieces of the ground on the graphics card: their vertices stay where they are, and
+//! each pass draws those that it can see.
+use super::gpu::*;
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec2, Vec3, Vec4};
+use std::ops::Range;
+use terrain::{Mesh, Piece, QUADS, Vertex};
+use wgpu::*;
+
+/// Squares along a quarter of a piece, and corners of its triangles.
+const HALF: usize = QUADS / 2;
+const QUARTER: u32 = (6 * HALF * HALF) as u32;
+/// Nearby vertices go up together, with what lies between them.
+const GAP: usize = 24;
+
+/// What went to the card for the ground of a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MeshUpload {
+    pub vertices: usize,
+    pub writes: usize,
+}
+
+/// The terrain supplies ten vectors, a packed normal, snow coverage, liquid depth and the clock of the weather. Keep every offset explicit
+/// so changing a field or adding padding cannot silently corrupt the GPU inputs.
+fn vertex_bytes(v: &[Vertex]) -> &[u8] {
+    const _: fn(&Vertex) -> f32 = |v| v.liquid;
+    const _: fn(&Vertex) -> u32 = |v| v.label_normal;
+    const _: fn(&Vertex) -> [u16; 2] = |v| v.coverage;
+    const _: () = {
+        use std::mem::offset_of;
+        assert!(size_of::<Vertex>() == 176);
+        assert!(offset_of!(Vertex, position) == 0 && offset_of!(Vertex, water) == 12);
+        assert!(offset_of!(Vertex, normal) == 16 && offset_of!(Vertex, asphalt) == 28);
+        assert!(offset_of!(Vertex, water_normal) == 32 && offset_of!(Vertex, bedrock) == 44);
+        assert!(offset_of!(Vertex, material) == 48 && offset_of!(Vertex, soil) == 64);
+        assert!(
+            offset_of!(Vertex, sediment) == 80
+                && offset_of!(Vertex, transport) == 96
+                && offset_of!(Vertex, overburden) == 108
+        );
+        assert!(offset_of!(Vertex, snow) == 112 && offset_of!(Vertex, snow_density) == 116);
+        assert!(offset_of!(Vertex, snow_swe) == 120 && offset_of!(Vertex, moisture) == 124);
+        assert!(
+            offset_of!(Vertex, flow) == 128
+                && offset_of!(Vertex, compaction) == 136
+                && offset_of!(Vertex, rut) == 140
+        );
+        assert!(offset_of!(Vertex, substrate) == 144 && offset_of!(Vertex, snow_transport) == 152);
+        assert!(offset_of!(Vertex, label_normal) == 160);
+        assert!(offset_of!(Vertex, coverage) == 164);
+        assert!(offset_of!(Vertex, liquid) == 168 && offset_of!(Vertex, weather) == 172);
+    };
+    // SAFETY: repr(C) Vertex consists of 40 initialized f32s, one u32, two u16s and two final f32s.
+    // The offset assertions above and exact size exclude padding. No alias
+    // outlives the shared slice, and write_buffer copies before returning.
+    unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), size_of_val(v)) }
+}
+
+/// A piece as `PostCorner` in `ground.wgsl` has it.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Placed {
+    place: [f32; 4],
+    away: [f32; 4],
+    ids: [u32; 4],
+}
+impl Placed {
+    fn of(p: &Piece) -> Self {
+        let (parent, [x, z]) = p.parent.unwrap_or_default();
+        let [[x0, x1], [z0, z1]] = p.rim;
+        Self {
+            place: [p.corner[0], p.corner[1], p.step, 0.],
+            away: [p.away[0], p.away[1], p.turns[0], p.turns[1]],
+            ids: [
+                p.slot,
+                parent,
+                p.sides | x << 4 | z << 8,
+                x0 | x1 << 5 | z0 << 10 | z1 << 15,
+            ],
+        }
+    }
+}
+/// How the pipelines read a [`Placed`].
+pub(crate) fn placed_layout() -> VertexBufferLayout<'static> {
+    const ATTRS: [VertexAttribute; 3] = vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Uint32x4];
+    VertexBufferLayout {
+        array_stride: size_of::<Placed>() as u64,
+        step_mode: VertexStepMode::Instance,
+        attributes: &ATTRS,
+    }
+}
+/// The layout of group 3, the vertices of all pieces.
+pub(crate) fn layout(device: &Device) -> BindGroupLayout {
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("Vertices of the ground"),
+        entries: &[BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::VERTEX,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
+}
+
+/// What a pass can see: four planes with that on their upper side.
+#[derive(Clone, Copy)]
+pub(crate) struct View([Vec4; 4]);
+impl View {
+    /// Everything between the four sides of a picture.
+    pub fn of(m: &Mat4) -> Self {
+        let [x, y, w] = [0, 1, 3].map(|k| m.row(k));
+        Self([w + x, w - x, w + y, w - y])
+    }
+    /// Everything over and below a square of the map, by two of its corners.
+    pub fn over(low: Vec2, high: Vec2) -> Self {
+        let (x, z) = (Vec4::X, Vec4::Z);
+        Self([
+            x - Vec4::W * low.x,
+            Vec4::W * high.x - x,
+            z - Vec4::W * low.y,
+            Vec4::W * high.y - z,
+        ])
+    }
+    /// Whether some of a piece may show, if that lies `beside` metres farther to a side.
+    fn shows(&self, p: &Piece, beside: f32) -> bool {
+        // Since the mesh was made snow may have fallen, and waves ride on its water [m].
+        const MORE: f32 = 3.;
+        let half = 0.5 * QUADS as f32 * p.step;
+        let middle = Vec3::new(
+            p.corner[0] + half,
+            0.5 * (p.reach[0] + p.reach[1]),
+            p.corner[1] + half,
+        );
+        let wide = Vec3::new(
+            half + beside,
+            0.5 * (p.reach[1] - p.reach[0]) + MORE,
+            half + beside,
+        );
+        self.0.iter().all(|plane| {
+            plane.truncate().dot(middle) + plane.w + plane.truncate().abs().dot(wide) >= 0.
+        })
+    }
+}
+/// How far from its place light finds a point under water that lies as deep as that, at
+/// most. It bends there, see `water_unbent` in `pool.wgsl`.
+const BENT: f32 = 8.;
+
+/// The pieces that a pass draws: those that show as a whole, and those of which a quarter
+/// does, for each of the four.
+#[derive(Clone)]
+pub(crate) struct Seen([Range<u32>; 5]);
+
+/// Which picture of which world the card holds.
+type Last = Option<(u64, u64, usize)>;
+
+pub(crate) struct Ground {
+    posts: Stream,
+    placed: Stream,
+    corners: Buffer,
+    group: BindGroup,
+    previous: Last,
+    /// Room for the pieces of all passes of a frame, and for those of one.
+    room: Vec<Placed>,
+    picked: Vec<u32>,
+}
+
+impl Ground {
+    pub fn new(device: &Device, layout: &BindGroupLayout) -> Self {
+        // Quarter by quarter. The diagonal of a square runs from its low to its high corner.
+        let mut corners: Vec<u16> = Vec::with_capacity(4 * QUARTER as usize);
+        for quarter in 0..4 {
+            let first = [quarter & 1, quarter >> 1].map(|k| k * HALF);
+            for (x, z) in
+                (0..HALF).flat_map(|z| (0..HALF).map(move |x| (first[0] + x, first[1] + z)))
+            {
+                let at = |i: usize, j: usize| ((z + j) * (QUADS + 1) + x + i) as u16;
+                corners.extend([at(0, 0), at(0, 1), at(1, 1), at(0, 0), at(1, 1), at(1, 0)]);
+            }
+        }
+        let corners = util::DeviceExt::create_buffer_init(
+            device,
+            &util::BufferInitDescriptor {
+                label: Some("Triangles of a piece"),
+                contents: bytemuck::cast_slice(&corners),
+                usage: BufferUsages::INDEX,
+            },
+        );
+        let posts = Stream::new(device, "Vertices of the ground", BufferUsages::STORAGE);
+        let group = group(device, layout, &[posts.buffer.as_entire_binding()]);
+        Self {
+            posts,
+            placed: Stream::new(device, "Pieces of the ground", BufferUsages::VERTEX),
+            corners,
+            group,
+            previous: None,
+            room: Vec::new(),
+            picked: Vec::new(),
+        }
+    }
+    /// Take all vertices again.
+    pub fn reset(&mut self) {
+        self.previous = None;
+    }
+    /// Bring the vertices up to date.
+    pub fn upload(&mut self, gpu: &Gpu, layout: &BindGroupLayout, mesh: &Mesh) -> MeshUpload {
+        let mut stats = MeshUpload::default();
+        let key = (mesh.owner(), mesh.revision, mesh.vertices.len());
+        let previous = self.previous.replace(key);
+        if previous == Some(key) {
+            return stats;
+        }
+        // The revision goes up by one per update, so nothing was missed.
+        if previous != Some((key.0, key.1.wrapping_sub(1), key.2)) {
+            if self
+                .posts
+                .reserve(&gpu.device, size_of_val(&mesh.vertices[..]))
+            {
+                self.group = group(
+                    &gpu.device,
+                    layout,
+                    &[self.posts.buffer.as_entire_binding()],
+                );
+            }
+            self.posts.write(gpu, vertex_bytes(&mesh.vertices));
+            return MeshUpload {
+                vertices: mesh.vertices.len(),
+                writes: 1,
+            };
+        }
+        let mut ranges = mesh.changed.iter().cloned().peekable();
+        while let Some(mut span) = ranges.next() {
+            while let Some(next) = ranges.next_if(|r| r.start <= span.end + GAP) {
+                span.end = next.end;
+            }
+            stats.vertices += span.len();
+            stats.writes += 1;
+            gpu.queue.write_buffer(
+                &self.posts.buffer,
+                (span.start * size_of::<Vertex>()) as u64,
+                vertex_bytes(&mesh.vertices[span]),
+            );
+        }
+        stats
+    }
+    /// Begin to tell which pieces the passes of a frame see.
+    pub fn begin(&mut self) {
+        self.room.clear();
+    }
+    /// The pieces that a pass can see, and of those only what `which` says by their place in
+    /// the list. They keep their order, the finest first.
+    pub fn see(&mut self, pieces: &[Piece], view: View, which: impl Fn(usize) -> bool) -> Seen {
+        self.pick(pieces, |i, p| which(i) && view.shows(p, 0.))
+    }
+    /// Those that throw a shadow into a map of the sun.
+    pub fn shade(&mut self, pieces: &[Piece], sun: &Mat4) -> Seen {
+        let view = View::of(sun);
+        self.pick(pieces, |_, p| {
+            view.shows(
+                p,
+                if p.wet == 0 {
+                    0.
+                } else {
+                    BENT * (p.reach[1] - p.reach[0])
+                },
+            )
+        })
+    }
+    fn pick(&mut self, pieces: &[Piece], which: impl Fn(usize, &Piece) -> bool) -> Seen {
+        self.picked.clear();
+        self.picked.extend(
+            (0..pieces.len())
+                .filter(|&i| which(i, &pieces[i]))
+                .map(|i| i as u32),
+        );
+        // Most pieces show as a whole, and those at the edge of a finer level in quarters.
+        let whole = |p: &Piece| p.quarters == 0b1111;
+        let draws = std::array::from_fn(|k| {
+            let first = self.room.len() as u32;
+            let picked = self.picked.iter().map(|&i| &pieces[i as usize]);
+            self.room.extend(
+                picked
+                    .filter(|p| {
+                        if k == 0 {
+                            whole(p)
+                        } else {
+                            !whole(p) && p.quarters >> (k - 1) & 1 != 0
+                        }
+                    })
+                    .map(Placed::of),
+            );
+            first..self.room.len() as u32
+        });
+        Seen(draws)
+    }
+    /// Hand what all passes see to the card.
+    pub fn finish(&mut self, gpu: &Gpu) {
+        self.placed.write(gpu, bytemuck::cast_slice(&self.room));
+    }
+    pub fn draw(&self, p: &mut RenderPass<'_>, seen: &Seen) {
+        p.set_bind_group(3, &self.group, &[]);
+        p.set_vertex_buffer(0, self.placed.buffer.slice(..));
+        p.set_index_buffer(self.corners.slice(..), IndexFormat::Uint16);
+        let corners =
+            std::iter::once(0..4 * QUARTER).chain((0..4).map(|q| q * QUARTER..(q + 1) * QUARTER));
+        for (corners, pieces) in corners
+            .zip(&seen.0)
+            .filter(|(_, pieces)| !pieces.is_empty())
+        {
+            p.draw_indexed(corners, 0, pieces.clone());
+        }
+    }
+}

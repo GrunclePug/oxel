@@ -1,0 +1,654 @@
+//! All bodies of a world and their turn in its ticks.
+use crate::{
+    Link, Pose,
+    bubble::{Bubble, NEAR, Outside},
+    dig::{Dig, Pit},
+    floor::Plate,
+    guest::Guest,
+    joint::Joint,
+    press::{self, Footing},
+    seat::{self, Base},
+    solid::{self, Drag, Solid},
+    water::{Cuts, Swim},
+};
+use rapier3d_f64::prelude as engine;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+};
+use terrain::{Afloat, Land, Location};
+use terrain_systems::math::norm;
+use terrain_systems::{
+    Body, Field, Io, Keep, Look, Next, Port, Ports, Push, Six, Slot, Span, Store, Tape, Vec3,
+    Wires, skin::Form,
+};
+
+/// One body, wherever the engine keeps it.
+pub(crate) struct Entry {
+    pub solid: Solid,
+    /// Its centre of mass in its own axes.
+    pub com: Vec3,
+    pub weight: engine::MassProperties,
+    pub round: f64,
+    pub drag: Drag,
+    /// The sides on which it can stand.
+    pub bases: Vec<Base>,
+    pub bubble: u32,
+    pub handle: engine::RigidBodyHandle,
+    pub foot: Footing,
+    /// What others gave it for this tick, in N s and N m s.
+    pub given: Six,
+    /// The speed that it has whatever pushes it.
+    pub led: Option<Six>,
+    /// Gravity where it is, m/s².
+    pub fall: Vec3,
+    pub cuts: OnceLock<Arc<Cuts>>,
+    pub swim: Swim,
+    /// Water that goes along with it, see [`Raft::drags`](crate::water::Raft).
+    pub drags: Six,
+    /// What the ground and other bodies bore in its last step, N and N m.
+    pub stands: Six,
+    /// On its way into soft ground, and where it came to rest there.
+    pub dig: Option<Dig>,
+    pub pit: Option<Pit>,
+    /// What it stands on with a flat side.
+    pub plate: Option<Plate>,
+    /// Whether the ground meets its skin instead.
+    pub ploughs: bool,
+}
+pub(crate) struct Tie {
+    pub joint: Joint,
+    pub ends: [Slot; 2],
+    pub handle: engine::ImpulseJointHandle,
+}
+/// Short steps in each of the engine for bodies with joints. With 1 a load of 100 kg
+/// on a strut never came to rest over a foot of 40 kg, with 4 one of 400 kg did not
+/// if it was welded to it, and with 8 it does.
+const FIRM: usize = 8;
+/// So close two bodies come that others move until these know of both, m.
+const GAP: f64 = 1.;
+
+#[derive(Default)]
+pub(crate) struct Yard {
+    pub entries: Entries,
+    pub ties: Store<Tie>,
+    /// Bodies that others move and these run into.
+    pub guests: BTreeMap<Slot, Guest>,
+    bubbles: BTreeMap<u32, Bubble>,
+    named: u32,
+    /// Seconds since somebody looked whether a bubble has come apart.
+    since: f64,
+    /// Whether the water has to hear anew what is displaced.
+    stirred: bool,
+}
+/// Bodies under the slots that they have in [`Ports::bodies`], where others
+/// have theirs too.
+#[derive(Default)]
+pub(crate) struct Entries(Vec<Option<(Slot, Entry)>>);
+impl Entries {
+    pub fn get(&self, slot: Slot) -> Option<&Entry> {
+        self.0
+            .get(slot.index() as usize)?
+            .as_ref()
+            .filter(|e| e.0 == slot)
+            .map(|e| &e.1)
+    }
+    pub fn get_mut(&mut self, slot: Slot) -> Option<&mut Entry> {
+        self.0
+            .get_mut(slot.index() as usize)?
+            .as_mut()
+            .filter(|e| e.0 == slot)
+            .map(|e| &mut e.1)
+    }
+    fn put(&mut self, slot: Slot, entry: Entry) {
+        let index = slot.index() as usize;
+        if self.0.len() <= index {
+            self.0.resize_with(index + 1, || None);
+        }
+        self.0[index] = Some((slot, entry));
+    }
+    fn remove(&mut self, slot: Slot) -> Option<Entry> {
+        self.get(slot)?;
+        self.0[slot.index() as usize].take().map(|e| e.1)
+    }
+    fn iter(&self) -> impl Iterator<Item = &(Slot, Entry)> {
+        self.0.iter().flatten()
+    }
+    /// One more than the index of the last body.
+    pub fn rows(&self) -> usize {
+        self.0.len()
+    }
+}
+impl Keep for Yard {
+    fn keep(&mut self, tape: &mut Tape) {
+        tape.refuse("the bodies of a Domain cannot be saved yet");
+    }
+}
+
+impl Yard {
+    pub fn add(
+        &mut self,
+        slot: Slot,
+        solid: Solid,
+        pose: Pose,
+        velocity: Vec3,
+        spin: Vec3,
+    ) -> Body {
+        let sound = pose
+            .at
+            .local
+            .iter()
+            .chain(&pose.turn)
+            .chain(&velocity)
+            .chain(&spin)
+            .all(|v| v.is_finite());
+        assert!(
+            sound,
+            "a body at {pose:?} with {velocity:?} m/s and {spin:?} rad/s"
+        );
+        let weight = solid.weight();
+        let com = weight.local_com.to_array();
+        let round = solid
+            .parts
+            .iter()
+            .filter(|p| p.touches)
+            .map(|p| p.shape.roundness())
+            .fold(0., f64::max);
+        let handle = engine::RigidBodyHandle::invalid();
+        let (bases, drag) = (seat::bases(&solid, com), solid.drag());
+        let (foot, given, fall) = (Footing::default(), [0.; 6], [0.; 3]);
+        self.entries.put(
+            slot,
+            Entry {
+                solid,
+                com,
+                weight,
+                round,
+                drag,
+                bases,
+                bubble: 0,
+                handle,
+                foot,
+                given,
+                led: None,
+                fall,
+                cuts: OnceLock::new(),
+                swim: Swim::default(),
+                drags: [0.; 6],
+                stands: [0.; 6],
+                dig: None,
+                pit: None,
+                plate: None,
+                ploughs: false,
+            },
+        );
+        let at = pose.at.translated(solid::centre([0.; 3], pose.turn, com));
+        let state = Body {
+            at,
+            turn: pose.turn,
+            twist: [
+                velocity[0],
+                velocity[1],
+                velocity[2],
+                spin[0],
+                spin[1],
+                spin[2],
+            ],
+            ..Body::default()
+        };
+        let bubble = self.bubble([at]);
+        let home = self.bubbles.get_mut(&bubble).unwrap();
+        let entry = self.entries.get_mut(slot).unwrap();
+        entry.bubble = bubble;
+        home.take_in(slot, entry, &state, false);
+        home.show(entry, 0.)
+    }
+    /// The bubble that one of these places is close to, or else a new one.
+    fn bubble<const N: usize>(&mut self, places: [Location; N]) -> u32 {
+        let near = self
+            .bubbles
+            .iter()
+            .find(|(_, b)| places.iter().any(|at| b.is_near(*at, NEAR)))
+            .map(|(k, _)| *k);
+        near.unwrap_or_else(|| {
+            self.named += 1;
+            self.bubbles.insert(self.named, Bubble::new(places[0]));
+            self.named
+        })
+    }
+    /// Let these run into a body that somebody else moves, or tell them that its form
+    /// has changed.
+    pub fn host(&mut self, slot: Slot, solid: Solid) {
+        let Some(guest) = self.guests.get_mut(&slot) else {
+            self.guests.insert(slot, Guest::new(solid));
+            return;
+        };
+        for (bubble, body) in guest.reshape(solid) {
+            self.bubbles
+                .get_mut(&bubble)
+                .unwrap()
+                .world
+                .remove_body(body);
+        }
+    }
+    pub fn remove(&mut self, slot: Slot) -> bool {
+        if self.entries.get(slot).is_none() {
+            return false;
+        }
+        let gone: Vec<_> = self
+            .ties
+            .iter()
+            .filter(|t| t.1.ends.contains(&slot))
+            .map(|t| t.0)
+            .collect();
+        let ends: Vec<Slot> = gone
+            .into_iter()
+            .filter_map(|tie| self.ties.remove(tie))
+            .flat_map(|tie| tie.ends)
+            .collect();
+        ends.into_iter().for_each(|end| self.firm(end));
+        let entry = self.entries.remove(slot).unwrap();
+        let home = self.bubbles.get_mut(&entry.bubble).unwrap();
+        home.let_go(slot, &entry);
+        self.stirred |= !entry.swim.holds.is_empty();
+        if home.members.is_empty() {
+            self.bubbles.remove(&entry.bubble);
+            self.guests
+                .values_mut()
+                .for_each(|g| g.forget(entry.bubble));
+        }
+        true
+    }
+    /// Leave the ground to the skin of a body, which this returns.
+    pub fn plough(&mut self, slot: Slot, pitch: f64) -> Option<Form> {
+        let entry = self.entries.get_mut(slot)?;
+        let world = &mut self.bubbles.get_mut(&entry.bubble).unwrap().world;
+        for part in [
+            entry.pit.take().map(|p| p.collider),
+            entry.plate.take().map(|p| p.collider),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            world.remove_collider(part);
+        }
+        (entry.ploughs, entry.dig, entry.foot) = (true, None, Footing::default());
+        world.wake_up(entry.handle, true);
+        Some(entry.solid.skin(pitch))
+    }
+    pub fn link(&mut self, a: Slot, b: Slot, joint: Joint) -> Link {
+        let home = |slot| {
+            self.entries
+                .get(slot)
+                .expect("a joint needs two bodies that are there")
+                .bubble
+        };
+        let (first, second) = (home(a), home(b));
+        self.merge(first, second);
+        let [(ha, ca), (hb, cb)] =
+            [a, b].map(|s| self.entries.get(s).map(|e| (e.handle, e.com)).unwrap());
+        let world = &mut self.bubbles.get_mut(&first).unwrap().world;
+        let handle = world.insert_impulse_joint(ha, hb, joint.about(ca, cb));
+        for body in [ha, hb] {
+            world.wake_up(body, true);
+        }
+        let tie = self.ties.add(Tie {
+            joint,
+            ends: [a, b],
+            handle,
+        });
+        [a, b].into_iter().for_each(|end| self.firm(end));
+        Link(tie)
+    }
+    /// What hangs together gets shorter steps, and so does what touches it.
+    fn firm(&mut self, slot: Slot) {
+        let tied = self.ties.iter().any(|t| t.1.ends.contains(&slot));
+        let entry = self.entries.get(slot).unwrap();
+        let body = &mut self.bubbles.get_mut(&entry.bubble).unwrap().world.bodies[entry.handle];
+        body.set_additional_solver_iterations(if tied { FIRM - 1 } else { 0 });
+    }
+    pub fn unlink(&mut self, link: Link) -> bool {
+        let Some(tie) = self.ties.remove(link.0) else {
+            return false;
+        };
+        let home = self.entries.get(tie.ends[0]).unwrap().bubble;
+        let world = &mut self.bubbles.get_mut(&home).unwrap().world;
+        world.remove_impulse_joint(tie.handle);
+        for end in tie.ends {
+            world.wake_up(self.entries.get(end).unwrap().handle, true);
+        }
+        tie.ends.into_iter().for_each(|end| self.firm(end));
+        true
+    }
+    /// Lead a body, or let it go.
+    pub fn lead(&mut self, slot: Slot, twist: Option<Six>) -> bool {
+        let Some(entry) = self.entries.get_mut(slot) else {
+            return false;
+        };
+        entry.led = twist;
+        let world = &mut self.bubbles.get_mut(&entry.bubble).unwrap().world;
+        let body = &mut world.bodies[entry.handle];
+        let kind = if twist.is_some() {
+            engine::RigidBodyType::KinematicVelocityBased
+        } else {
+            engine::RigidBodyType::Dynamic
+        };
+        body.set_body_type(kind, true);
+        if let Some([x, y, z, a, b, c]) = twist {
+            body.set_linvel(engine::Vector::new(x, y, z), true);
+            body.set_angvel(engine::Vector::new(a, b, c), true);
+        }
+        true
+    }
+    pub fn holds(&self, link: Link) -> bool {
+        self.ties.get(link.0).is_some()
+    }
+    pub fn solid(&self, slot: Slot) -> Option<(&Solid, Vec3)> {
+        self.entries.get(slot).map(|e| (&e.solid, e.com))
+    }
+    pub fn slots(&self) -> impl Iterator<Item = Slot> {
+        self.entries.iter().map(|e| e.0)
+    }
+    pub fn rests(&self, slot: Slot) -> bool {
+        self.entries
+            .get(slot)
+            .is_some_and(|e| self.bubbles[&e.bubble].world.bodies[e.handle].is_sleeping())
+    }
+    pub fn awake(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|(slot, _)| !self.rests(*slot))
+            .count()
+    }
+    /// Make two bubbles one. The one with fewer bodies moves.
+    fn merge(&mut self, a: u32, b: u32) {
+        if a == b {
+            return;
+        }
+        let count = |k: u32| self.bubbles[&k].members.len();
+        let (into, from) = if count(a) >= count(b) { (a, b) } else { (b, a) };
+        let members = self.bubbles[&from].members.clone();
+        self.carry(&members, from, into);
+    }
+    /// Move bodies with all that ties them from one bubble into another.
+    fn carry(&mut self, members: &[Slot], from: u32, into: u32) {
+        let mut old = self.bubbles.remove(&from).unwrap();
+        let home = self.bubbles.get_mut(&into).unwrap();
+        let by = old.origin.relative_to(home.origin);
+        for &slot in members {
+            let entry = self.entries.get_mut(slot).unwrap();
+            let (state, asleep) = (
+                old.show(entry, 0.),
+                old.world.bodies[entry.handle].is_sleeping(),
+            );
+            let pit = entry.pit.as_mut().map(|pit| pit.shift(&old.world, by));
+            old.let_go(slot, entry);
+            if let (Some(pit), Some(shape)) = (&mut entry.pit, pit) {
+                pit.collider = home.world.insert_collider(shape, None);
+            }
+            // It begins anew if it is still fast.
+            entry.dig = None;
+            entry.plate = None;
+            entry.bubble = into;
+            if let Some(level) = &mut entry.swim.level {
+                *level += by[1];
+                entry.swim.middle += by[1];
+            }
+            if let Some(seat) = &mut entry.foot.seat {
+                seat.shift(by);
+            }
+            home.take_in(slot, entry, &state, asleep);
+        }
+        if old.members.is_empty() {
+            home.expect_all(&old);
+        }
+        let ties: Vec<_> = self
+            .ties
+            .iter()
+            .filter(|t| members.contains(&t.1.ends[0]))
+            .map(|t| t.0)
+            .collect();
+        for tie in ties {
+            let tie = self.ties.get_mut(tie).unwrap();
+            let [(ha, ca), (hb, cb)] = tie
+                .ends
+                .map(|s| self.entries.get(s).map(|e| (e.handle, e.com)).unwrap());
+            tie.handle = home
+                .world
+                .insert_impulse_joint(ha, hb, tie.joint.about(ca, cb));
+        }
+        if old.members.is_empty() {
+            self.guests.values_mut().for_each(|g| g.forget(from));
+        } else {
+            self.bubbles.insert(from, old);
+        }
+        let ends: Vec<Slot> = self
+            .ties
+            .iter()
+            .flat_map(|t| t.1.ends)
+            .filter(|end| members.contains(end))
+            .collect();
+        ends.into_iter().for_each(|end| self.firm(end));
+    }
+    /// Bubbles that come close become one, and one that has come apart becomes two.
+    fn meet(&mut self, look: &Look<Body>, dt: f64) {
+        self.since += dt;
+        if self.since > 2. {
+            self.since = 0.;
+            let names: Vec<u32> = self.bubbles.keys().copied().collect();
+            names.into_iter().for_each(|name| self.part(name));
+        }
+        self.gather(look, dt);
+        // Two of those that others move are never both in two bubbles, or they would
+        // hit each other twice. One that has grown may be close to one that it was not
+        // close to before.
+        while let Some((a, b)) = self.close() {
+            self.merge(a, b);
+        }
+    }
+    fn close(&self) -> Option<(u32, u32)> {
+        let mut rest = self.bubbles.iter();
+        while let Some((a, one)) = rest.next() {
+            if let Some((b, _)) = rest.clone().find(|b| one.touches(b.1)) {
+                return Some((*a, *b));
+            }
+        }
+        None
+    }
+    /// Those that others move need a bubble wherever they come close to each other,
+    /// also where there is nothing else. While they do not, they cost this look.
+    fn gather(&mut self, look: &Look<Body>, dt: f64) {
+        self.guests
+            .retain(|slot, guest| guest.is_here() || look.last(*slot).is_some());
+        self.bubbles.values_mut().for_each(Bubble::clear);
+        let all: Vec<(Location, f64, f64)> = (self.guests.iter())
+            .filter_map(|(slot, guest)| {
+                let body = look.last(*slot)?[0];
+                let [x, y, z, a, b, c] = body.twist;
+                Some((
+                    body.at,
+                    guest.size,
+                    guest.size + dt * (norm([x, y, z]) + guest.size * norm([a, b, c])),
+                ))
+            })
+            .collect();
+        for (i, &(a, size, far)) in all.iter().enumerate() {
+            for &(b, other, reach) in &all[i + 1..] {
+                if norm(a.relative_to(b)) < far + reach + GAP {
+                    let name = self.bubble([a, b]);
+                    let home = self.bubbles.get_mut(&name).unwrap();
+                    home.expect(a, size);
+                    home.expect(b, other);
+                }
+            }
+        }
+        let idle: Vec<u32> = self
+            .bubbles
+            .iter()
+            .filter(|b| b.1.is_idle())
+            .map(|b| *b.0)
+            .collect();
+        for name in idle {
+            self.bubbles.remove(&name);
+            self.guests.values_mut().for_each(|g| g.forget(name));
+        }
+    }
+    /// Move those out of a bubble that have come far from the others.
+    fn part(&mut self, name: u32) {
+        let Some(bubble) = self.bubbles.get_mut(&name) else {
+            return;
+        };
+        bubble.measure(&self.entries);
+        let apart = bubble.apart(&self.entries);
+        let tied = |t: &(Slot, &Tie)| apart.contains(&t.1.ends[0]) != apart.contains(&t.1.ends[1]);
+        if apart.is_empty() || self.ties.iter().any(|t| tied(&t)) {
+            return;
+        }
+        let at = bubble.place_of(self.entries.get(apart[0]).unwrap());
+        self.named += 1;
+        self.bubbles.insert(self.named, Bubble::new(at));
+        self.carry(&apart, name, self.named);
+        self.bubbles.get_mut(&name).unwrap().measure(&self.entries);
+    }
+}
+
+/// The turn of all bodies.
+pub(crate) fn system(
+    w: &mut Wires,
+    yard: &Port<Yard>,
+    ports: &Ports,
+    ground: &Port<Land>,
+) -> impl FnMut(&Io, Span) -> Next + Send + use<> {
+    let (yard, look, pushes) = (
+        w.writes(yard),
+        w.writes(&ports.bodies),
+        w.takes(&ports.pushes),
+    );
+    let gives = w.gives(&ports.pushes);
+    let (gravity, air, land) = (
+        w.reads(&ports.gravity),
+        w.reads(&ports.air),
+        w.writes(ground),
+    );
+    let mut known: Option<Field<Vec3>> = None;
+    let mut holds = Vec::new();
+    move |io, over| {
+        let (mut yard, mut look, mut pushes) = (io.write(&yard), io.write(&look), io.take(&pushes));
+        let (yard, gravity, air): (&mut Yard, _, _) = (&mut yard, io.read(&gravity), io.read(&air));
+        let mut land = io.write(&land);
+        yard.meet(&look, over.dt());
+        if known.as_ref() != Some(&*gravity) {
+            if known.is_some() {
+                yard.bubbles.values_mut().for_each(Bubble::wake);
+            }
+            known = Some(gravity.clone());
+        }
+        holds.clear();
+        holds.resize(yard.entries.rows(), press::Hold::default());
+        let mut held = Vec::new();
+        if pushes.waits() {
+            yard.bubbles
+                .values_mut()
+                .for_each(|b| b.receive(&mut yard.entries, &mut pushes, over));
+        }
+        for (slot, guest) in &mut yard.guests {
+            let state = look.last(*slot).map(|b| &b[0]);
+            guest.begin(pushes.due(*slot, 0, over.to).six, state, over.dt());
+        }
+        drop(pushes);
+        let waves = land.waves();
+        let mut outside = Outside {
+            land: &mut land,
+            waves: &waves,
+            look: &mut look,
+            gravity: &gravity,
+            air: &air,
+            over,
+        };
+        for (name, bubble) in &mut yard.bubbles {
+            bubble.step(
+                *name,
+                &mut yard.entries,
+                &mut yard.guests,
+                &mut outside,
+                &mut holds,
+            );
+            bubble.holds(&mut held);
+            yard.stirred |= bubble.stirred;
+        }
+        // Even a push of zero would round the way of who gets it.
+        for (slot, guest) in yard
+            .guests
+            .iter()
+            .filter(|(_, guest)| guest.gets() != [[0.; 6]; 2])
+        {
+            let Some(axes) = look.last(*slot).map(|b| b[0].at.chart) else {
+                continue;
+            };
+            let [mean, all] = guest.gets().map(|six| Push { axes, six });
+            io.give(&gives).blow(*slot, 0, mean, all, over);
+        }
+        if std::mem::take(&mut yard.stirred) {
+            let mut all: BTreeMap<_, [f64; 2]> = BTreeMap::new();
+            for (_, entry) in yard.entries.iter() {
+                let level =
+                    entry.swim.level.unwrap_or(0.) + yard.bubbles[&entry.bubble].origin.local[1];
+                for &(cell, depth) in &entry.swim.holds {
+                    let sum = all.entry(cell).or_default();
+                    *sum = [sum[0] + depth, sum[1] + depth * level];
+                }
+            }
+            land.float(
+                all.into_iter()
+                    .map(|(cell, [depth, level])| Afloat {
+                        cell,
+                        depth,
+                        level: level / depth,
+                    })
+                    .collect(),
+            );
+        }
+        held.sort_unstable();
+        held.dedup();
+        land.hold(&held);
+        yard.snap();
+        Next::Again
+    }
+}
+impl Yard {
+    /// Joints that had to hold too much break.
+    fn snap(&mut self) {
+        let mut broken = Vec::new();
+        for (slot, tie) in self
+            .ties
+            .iter()
+            .filter(|t| t.1.joint.strength != [f64::INFINITY; 2])
+        {
+            let home = self.entries.get(tie.ends[0]).unwrap().bubble;
+            let world = &self.bubbles[&home].world;
+            let Some(joint) = world.impulse_joints.get(tie.handle) else {
+                continue;
+            };
+            let (force, moment) = joint_load(joint, world.integration_parameters.dt / FIRM as f64);
+            if force > tie.joint.strength[0] || moment > tie.joint.strength[1] {
+                broken.push(Link(slot));
+            }
+        }
+        broken.into_iter().for_each(|link| {
+            self.unlink(link);
+        });
+    }
+}
+/// Force and moment in the last of the short steps, `dt` long.
+fn joint_load(joint: &engine::ImpulseJoint, dt: f64) -> (f64, f64) {
+    let part = |from: usize| {
+        (from..from + 3)
+            .map(|i| (joint.impulses[i] / dt).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    (part(0), part(3))
+}
+pub(crate) fn place(at: Vec3, origin: Location) -> Location {
+    origin.translated(at)
+}

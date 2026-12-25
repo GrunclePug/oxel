@@ -1,0 +1,411 @@
+//! Gravity and contact sources for one mobile snow layer. SI, Y-up.
+//! The world applies a single donor limiter to geometrical volume and advects
+//! all extensive stocks using the same donor fraction. This module owns no
+//! heat, phase change, pressure ejection, history or spatial storage.
+use super::{dot, stream, Change, Face, G};
+
+mod age;
+mod bonds;
+mod loft;
+mod press;
+pub use age::{new_density, STIFFENS};
+pub use bonds::{broken, grown};
+pub use loft::Torn;
+pub use press::Press;
+
+pub const ICE: f64 = 917.;
+/// Grains of new snow and of snow that rested in the cold, m.
+pub const GRAIN_M: f64 = 0.3e-3;
+
+/// One column of snow. Everything that makes one kind differ from another is in here:
+/// how dense it is, how much of that a load has done, and its bonds, water, warmth and
+/// grains.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Snow {
+    /// Elevation of the mineral surface (m).
+    pub bed: f64,
+    /// Snow thickness, ice water equivalent and retained liquid (m).
+    pub depth: f64,
+    pub swe: f64,
+    pub liquid: f64,
+    /// Degrees Celsius.
+    pub temperature: f64,
+    /// Horizontal depth-averaged velocity (m/s, XZ).
+    pub velocity: [f64; 2],
+    /// How much shorter loads have made it, m. It remembers them: snow packed to
+    /// 300 kg/m³ is far harder than snow that settled to it.
+    pub pressed: f64,
+    /// Strength of the bonds as a share of what they reach in weeks. Anything below
+    /// that of just broken snow counts as that.
+    pub bond: f64,
+    /// Diameter of the grains, m. Anything below [`GRAIN_M`] counts as that.
+    pub grain: f64,
+}
+
+/// Signed geometrical volume, pressure forces and face geometry.
+pub use super::Flux;
+
+// Rounded grains, Willibald et al. (2020), Table 2 and Figure 4.
+// We resolve incipient shear over one optical grain diameter.
+const DIAMETER: f64 = 2. * 0.00026;
+const SLIDES_DEG: f64 = 19.7 + 8.3;
+/// A heap comes to rest five degrees flatter than the slope that gives way, so that slope
+/// is fitted to the heaps and not taken from them.
+const COLD_DEG: f64 = SLIDES_DEG + 5.;
+const WARM_DEG: f64 = 10.5;
+/// Snow slides freely once its speed would carry it as high as it is deep, or this high
+/// in m. With the width of a grain instead, heaps at -2 °C came out as flat as at -22,
+/// and with 10 cm those of broken snow ran out. From 20 cm up all heaps come out the same
+/// at steps from 1/240 to 1/15 s, but with 30 cm a pillar of new snow as high as a person
+/// stopped where it stood.
+const SLIPS_M: f64 = 0.2;
+/// Bits of new or broken snow hook into each other and stand this much steeper than round
+/// old grains: 45 degrees at -20 °C, 47 at -12 and 55 at -3.5 (Kuroiwa and others 1967, in
+/// Willibald and others 2020, fig. 4, https://doi.org/10.1017/jog.2020.36).
+const BITS_DEG: f64 = 16.;
+const ACTIVATION_K: f64 = 1.2 / 8.617_333_262e-5;
+
+fn thermal_gain(celsius: f64) -> f64 {
+    // Reference the observed RG endpoints directly. The printed precision
+    // of the Arrhenius prefactor and exponent loses several degrees.
+    if celsius <= -30. {
+        return 0.;
+    }
+    if celsius >= -2. {
+        return 1.;
+    }
+    let t = 273.15 + celsius;
+    let warm = 271.15;
+    let cold = 243.15;
+    let y = (ACTIVATION_K * (1. / warm - 1. / t)).exp();
+    let lo = (ACTIVATION_K * (1. / warm - 1. / cold)).exp();
+    (y - lo) / (1. - lo)
+}
+
+impl Snow {
+    #[inline]
+    fn thickness(&self) -> f64 {
+        if self.swe > 0. {
+            self.depth.max(0.)
+        } else {
+            0.
+        }
+    }
+
+    #[inline]
+    pub fn mass_per_area(&self) -> f64 {
+        1000. * (self.swe + self.liquid)
+    }
+
+    /// Fraction of the pack free to leave a cell of this area (m²). What
+    /// lodges in the hollows of the bed stays, as with minerals, and so does
+    /// less than one grain above it.
+    #[inline]
+    pub fn mobile_share(&self, area: f64) -> f64 {
+        let free = self.thickness() - super::LODGED_M;
+        if free <= 0. {
+            return 0.;
+        }
+        let share = free / self.depth;
+        let grain = 917. * std::f64::consts::FRAC_PI_6 * DIAMETER * DIAMETER * DIAMETER;
+        if share * self.swe * 1000. * area >= grain {
+            share
+        } else {
+            0.
+        }
+    }
+
+    #[inline]
+    pub fn courant_rate(&self, dx: f64) -> f64 {
+        if self.depth <= 0. || self.swe <= 0. || dx <= 0. {
+            return 0.;
+        }
+        (dot(self.velocity, self.velocity).sqrt() + (G * self.depth).sqrt()) / dx
+    }
+
+    /// Sparse surface grains lose normal kinetic energy in impacts with
+    /// the exposed bed. Use the same random-asperity closure as minerals.
+    /// Ice rebound on ice is 0.60 at -5 C and 0.90 at -20 C (Kobayashi,
+    /// 1972). Transfer to mineral ground and linear interpolation between
+    /// those endpoints are model assumptions. Dense snow shields the bed.
+    #[inline]
+    fn encounter_rate(&self) -> f64 {
+        let tau = self.swe * (1500. / (917. * DIAMETER));
+        if tau >= -f64::EPSILON.ln() || self.velocity == [0.; 2] {
+            return 0.;
+        }
+        let e = 0.6 + 0.02 * (-self.temperature - 5.).clamp(0., 15.);
+        let k = (-tau).exp() * (1. - e * e) / (8. * DIAMETER);
+        k * dot(self.velocity, self.velocity).sqrt()
+    }
+
+    #[inline]
+    fn transported_speed(&self, n: [f64; 2], dt: f64) -> f64 {
+        let v = dot(self.velocity, n);
+        if v == 0. {
+            return 0.;
+        }
+        // Integral of u(t)=u0/(1+k*|u0|*t) over the donor path.
+        let b = dt * self.encounter_rate();
+        if b > 0. {
+            v * (b.ln_1p() / b)
+        } else {
+            v
+        }
+    }
+
+    #[inline]
+    fn after_impacts(&self, dt: f64) -> [f64; 2] {
+        let b = dt * self.encounter_rate();
+        self.velocity.map(|v| v / (1. + b))
+    }
+
+    /// Yamanoi & Endo (2002), equations 3, 8 and 9. theta is in volume
+    /// percent. Strength is a shear-frame measurement on *intact* snow.
+    /// Use the measured range, never extrapolate it to solid ice.
+    pub fn intact_shear_pa(&self) -> f64 {
+        if self.depth <= 0. || self.swe <= 0. {
+            return 0.;
+        }
+        let rho = (1000. * self.swe / self.depth).clamp(50., 500.);
+        let theta = 100. * self.liquid / self.depth;
+        9.40e-4 * rho.powf(2.91) * (-0.235 * theta).exp()
+    }
+
+    /// Static stress divided by the column's weight per horizontal area. Broken snow has
+    /// the slope of a heap, and bonds let it stand as steep as they can carry.
+    pub fn rest_slope(&self) -> f64 {
+        if self.depth <= 0. || self.swe <= 0. {
+            return 0.;
+        }
+        let bits = 1. - self.coarse();
+        let angle = COLD_DEG + WARM_DEG * thermal_gain(self.temperature) + BITS_DEG * bits;
+        let loose = angle.to_radians().tan();
+        let whole = self.whole();
+        if whole <= 0. {
+            return loose;
+        }
+        let yield_pa = whole * self.intact_shear_pa();
+        // Once the deposit is thinner than a layer of grains, bond area
+        // decreases with inventory. A solid ice sphere presents 3/(2ρD)
+        // m²/kg. Factor the ratio first to avoid a singular shear/weight
+        // from applying a full square metre of bonds to a speck of ice.
+        let ice = 1000. * self.swe;
+        let covered_per_mass = -(-ice * (1.5 / (917. * DIAMETER))).exp_m1() / self.mass_per_area();
+        loose.max(yield_pa / G * covered_per_mass)
+    }
+
+    /// Its thickness as far as it pushes on the layer beside it. A bank that stands by its
+    /// own strength does not lean on what lies at its foot, which only feels the slope
+    /// of the ground. With the push of a liquid, loose snow in a pit ran at 28 m/s
+    /// against the wall across from the bank and never came to rest. It loses that
+    /// strength as it slips. When all of it was gone at any speed above zero, a heap
+    /// stood or ran out by how much a step slows it: 45° at 1/60 s, 20° at 1/240 s.
+    fn leans_on(&self, foot: &Snow, spacing: f64) -> f64 {
+        let (h, low) = (self.thickness(), foot.thickness());
+        let above = self.bed + h - foot.bed - low;
+        if above <= 0. || above > spacing * self.rest_slope() {
+            return h;
+        }
+        let stands = h.min(low).max(foot.bed + low - self.bed);
+        stands + self.slip() * (h - stands)
+    }
+
+    /// How far it has come from standing, 0, to sliding freely, 1.
+    #[inline]
+    fn slip(&self) -> f64 {
+        let f = dot(self.velocity, self.velocity) / (G * self.depth.clamp(DIAMETER, SLIPS_M));
+        if f >= 1. {
+            1.
+        } else {
+            f * (3. - 2. * f.sqrt())
+        }
+    }
+
+    #[inline]
+    fn basal_slope(&self) -> f64 {
+        if self.swe <= 0. || self.depth <= 0. {
+            return 0.;
+        }
+        // The dynamic end point is independent of temperature and
+        // packing once shear has broken the contact network.
+        let slip = self.slip();
+        if slip >= 1. {
+            return SLIDES_DEG.to_radians().tan();
+        }
+        let rest = self.rest_slope();
+        // Broken bonds leave geometric interlocking alone. The cold
+        // rounded-grain tangent is inside the measured 0.22..0.55 dynamic
+        // chute range of Platzer et al. (2007). This is not a chute fit.
+        let sliding = SLIDES_DEG.to_radians().tan().min(rest);
+
+        (1. - slip) * rest + slip * sliding
+    }
+}
+
+/// The horizontal centre offset includes the tangential shift at 2:1
+/// faces. Evaluate on old columns. Do not limit pressure with the volume.
+#[inline]
+pub fn flux_between(a: &Snow, b: &Snow, face: Face, center_delta: [f64; 2], dt: f64) -> Flux {
+    if dt <= 0. || face.length <= 0. || face.distance <= 0. {
+        return Flux::default();
+    }
+    let lip = a.bed.max(b.bed);
+    let ha = (a.thickness() - (lip - a.bed)).max(0.);
+    let hb = (b.thickness() - (lip - b.bed)).max(0.);
+    let oa = if ha > 0. { ha / a.thickness() } else { 0. };
+    let ob = if hb > 0. { hb / b.thickness() } else { 0. };
+    let geometry = Flux {
+        face,
+        center_delta,
+        open: [
+            if a.thickness() == 0. && a.bed >= b.bed {
+                1.
+            } else {
+                oa
+            },
+            if b.thickness() == 0. && b.bed >= a.bed {
+                1.
+            } else {
+                ob
+            },
+        ],
+        ..Default::default()
+    };
+    if ha == 0. && hb == 0. {
+        return geometry;
+    }
+    let ua = a.transported_speed(face.normal, dt);
+    let ub = b.transported_speed(face.normal, dt);
+    // Contact speed is weighted by communicating mass. An infinitesimal
+    // moving sheet cannot entrain half of a neighbouring stationary bank.
+    let speed = stream::contact_mean(ua, ub, oa * a.mass_per_area(), ob * b.mass_per_area());
+    // Nor can a film that slides away pull a bank along that stands. It drew a trickle
+    // out of it for minutes.
+    let speed = if speed >= 0. {
+        speed.min(ua.max(0.))
+    } else {
+        speed.max(ub.min(0.))
+    };
+    let mut rate = speed * if speed >= 0. { ha } else { hb };
+    let head = ha - hb;
+    // Even cold loose grains cannot pass below this slope. Avoid
+    // evaluating the full bonding law for these strictly static faces.
+    if head.abs() > face.distance * COLD_DEG.to_radians().tan() {
+        let donor = if head > 0. { a } else { b };
+        let spacing = dot(center_delta, center_delta).sqrt();
+        let excess = (head.abs() - spacing * donor.rest_slope()).max(0.);
+        if excess > 0. {
+            let gradient = head / face.distance;
+            let wave = (G * ha.max(hb) / (1. + gradient * gradient / 3.)).sqrt();
+            rate += 0.5 * head.signum() * wave * excess;
+        }
+    }
+    // Both halves feel the same signed pressure gradient. A height drop
+    // outside the communicating layer adds no fictitious static pressure.
+    let force = 0.5 * G * head * face.length;
+    Flux {
+        volume: rate * face.length * dt,
+        force_a: face.normal.map(|n| n * force * a.mass_per_area() * oa),
+        force_b: face.normal.map(|n| n * force * b.mass_per_area() * ob),
+        ..geometry
+    }
+}
+
+/// Update the advected velocity after applying donor-limited mass and
+/// momentum. Scale the force by min(1,new_mass/old_mass) on depletion so
+/// removing material cannot amplify the pressure impulse on its residue.
+pub fn advance(snow: &mut Snow, area: f64, dt: f64, force: [f64; 2]) {
+    if dt <= 0. || area <= 0. {
+        return;
+    }
+    let mass = area * snow.mass_per_area();
+    if mass <= 0. || snow.swe <= 0. || snow.depth <= 0. {
+        snow.velocity = [0.; 2];
+        return;
+    }
+    snow.velocity = snow.after_impacts(dt);
+    let next = [
+        snow.velocity[0] + dt * force[0] / mass,
+        snow.velocity[1] + dt * force[1] / mass,
+    ];
+    let speed = next[0].hypot(next[1]);
+    let arrest = G * dt * snow.basal_slope();
+    snow.velocity = if speed <= arrest {
+        [0.; 2]
+    } else {
+        next.map(|v| v * (1. - arrest / speed))
+    };
+}
+
+/// Accumulate one endpoint, including faces whose transport is zero.
+/// Scratch is shared with the mineral step. Start at Change::default().
+#[inline]
+pub fn add_force(stress: &mut Change, a: &Snow, b: &Snow, f: &Flux, first: bool) {
+    let (this, other) = if first { (a, b) } else { (b, a) };
+    let spacing = dot(f.center_delta, f.center_delta).sqrt();
+    stream::add_force(
+        stress,
+        *f,
+        first,
+        b.bed - a.bed,
+        other.leans_on(this, spacing),
+    );
+}
+
+/// Full stencil update. Old state supplies pressure and geometric slopes.
+/// New state already contains advected mass and specific momentum. The
+/// layer is isotropic. Never apply the mineral fabric tensor to snow.
+pub fn advance_resolved(old: &Snow, snow: &mut Snow, area: f64, dt: f64, mut stress: Change) {
+    if dt <= 0. || area <= 0. {
+        return;
+    }
+    let previous = old.mass_per_area();
+    let now = snow.mass_per_area();
+    if now <= 0. || snow.depth <= 0. || snow.swe <= 0. {
+        snow.velocity = [0.; 2];
+        return;
+    }
+    let source = stress.resolve(area, previous, 1., old.thickness());
+    if snow.velocity == [0.; 2] {
+        let low = G * COLD_DEG.to_radians().tan() * area * now.max(previous);
+        if dot(source.force, source.force) <= low * low {
+            return;
+        }
+    }
+    let mass = area * now.max(previous);
+    let impulse = if mass > 0. {
+        source.force.map(|f| dt * f / mass)
+    } else {
+        [0.; 2]
+    };
+    snow.velocity = snow.after_impacts(dt);
+    snow.velocity = stress.project(
+        &source,
+        snow.velocity,
+        impulse,
+        G * dt * snow.basal_slope(),
+        area.sqrt(),
+        dt,
+    );
+}
+
+/// Apparent optical cover inferred from a fresh 160 kg/m³ snowfall over
+/// a dark platform, Perovich (2007), Fig. 3, approximately 550 nm. This
+/// interpolates *apparent albedo*, not measured direct transmission. For
+/// a projected tile, average this quantity after evaluating each cell.
+#[inline]
+pub fn opacity(swe_m: f64) -> f64 {
+    // Optical resistance proportional to ice mass. Solve the rational
+    // response at 5 mm with the bare and deepest measurements as anchors.
+    const HALF_MASS: f64 = 0.8 * (0.934 - 0.588) / (0.588 - 0.165);
+    let mass = 1000. * swe_m.max(0.);
+    // Close smoothly between the end of rapid growth (100 mm) and
+    // the deepest sample (147 mm). No transmission through an opaque
+    // bank and no artificial mass added by the renderer.
+    if mass >= 23.52 {
+        return 1.;
+    }
+    let x = ((mass - 16.) / (23.52 - 16.)).max(0.);
+    (mass + HALF_MASS * x * x * (3. - 2. * x)) / (mass + HALF_MASS)
+}

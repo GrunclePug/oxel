@@ -1,0 +1,73 @@
+# tl84 = Taylor and Lee 1984 https://www.cmosarchives.ca/CB/cb1802.pdf; lubitz07 = Lubitz and White 2007 doi:10.1016/j.jweia.2006.09.001; h L z0 z in m; wind = direction it comes from in degrees; speedup = U(z)/U0(z) - 1 at equal height above ground; typed from the scanned tables
+name,shape,setting,h_m,L_m,z0_m,wind_from,place,z_m,speedup,speedup_sd,estimate,estimate_rule,source,note
+Brent Knoll,round,field,137,250,,,top,2,1.3,,0.9,1.6 h/L,tl84,about; Mason and Sykes 1979; steep and grassy
+Bungendore,ridge,field,7.5,75,,across,top,3,0.15,,0.14,0.5(2.0+0.8) h/L,tl84,about; 0.1 to 0.3 with stability and roughness; ground stays higher behind; pure ridge rule gives 0.2; Bradley 1983
+Black Mountain,round,field,170,275,1,,top,28,1.07,,0.99,1.6 h/L,tl84,mean of all heights below 28 m; forest; Bradley 1980
+Kettles Hill,oblong,field,100,520,0.01,257,top,3,0.33,,0.31,1.6 h/L,tl84,run 5a; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,257,top,6,0.3,,0.31,1.6 h/L,tl84,run 5a; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,257,top,10,0.31,,0.31,1.6 h/L,tl84,run 5a; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,440,0.01,255,top,3,0.23,,0.36,1.6 h/L,tl84,run 5b; L and estimate given for 250 deg
+Kettles Hill,oblong,field,100,440,0.01,255,top,6,0.23,,0.36,1.6 h/L,tl84,run 5b; L and estimate given for 250 deg
+Kettles Hill,oblong,field,100,440,0.01,255,top,10,0.25,,0.36,1.6 h/L,tl84,run 5b; L and estimate given for 250 deg
+Kettles Hill,oblong,field,100,330,0.01,220,top,3,0.61,,0.55,1.8 h/L,tl84,run 6a; L and estimate given for 220 deg
+Kettles Hill,oblong,field,100,330,0.01,220,top,6,0.55,,0.55,1.8 h/L,tl84,run 6a; L and estimate given for 220 deg
+Kettles Hill,oblong,field,100,330,0.01,220,top,10,0.57,,0.55,1.8 h/L,tl84,run 6a; L and estimate given for 220 deg
+Kettles Hill,oblong,field,100,520,0.01,262,top,3,0.17,,0.31,1.6 h/L,tl84,run 7a; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,262,top,6,0.15,,0.31,1.6 h/L,tl84,run 7a; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,262,top,10,0.18,,0.31,1.6 h/L,tl84,run 7a; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,260,top,3,0.2,,0.31,1.6 h/L,tl84,run 7b; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,260,top,6,0.19,,0.31,1.6 h/L,tl84,run 7b; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,260,top,10,0.21,,0.31,1.6 h/L,tl84,run 7b; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,263,top,3,0.26,,0.31,1.6 h/L,tl84,run 8a; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,263,top,6,0.22,,0.31,1.6 h/L,tl84,run 8a; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,263,top,10,0.26,,0.31,1.6 h/L,tl84,run 8a; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,440,0.01,251,top,3,0.22,,0.36,1.6 h/L,tl84,run 9a; L and estimate given for 250 deg
+Kettles Hill,oblong,field,100,440,0.01,251,top,6,0.26,,0.36,1.6 h/L,tl84,run 9a; L and estimate given for 250 deg
+Kettles Hill,oblong,field,100,440,0.01,251,top,10,0.31,,0.36,1.6 h/L,tl84,run 9a; L and estimate given for 250 deg
+Kettles Hill,oblong,field,100,520,0.01,261,top,3,0.26,,0.31,1.6 h/L,tl84,run 9b; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,261,top,6,0.22,,0.31,1.6 h/L,tl84,run 9b; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,520,0.01,261,top,10,0.23,,0.31,1.6 h/L,tl84,run 9b; L and estimate given for 260 deg
+Kettles Hill,oblong,field,100,,0.01,250-263,foot upwind,,-0.05,,,,tl84,tower 1 against undisturbed flow (their correction)
+Kettles Hill,oblong,field,100,330,0.01,220,foot upwind,,-0.01,,,,tl84,tower 1 against undisturbed flow (their correction)
+Askervein,oblong,field,116,280,0.02-0.05,180,top,10,0.61,,0.66,1.6 h/L,tl84,1982 run 1.22; near neutral; 1.8 h/L gives 0.75
+Askervein,oblong,field,116,220,0.02-0.05,230,top,10,0.78,,0.95,1.8 h/L,tl84,1982 run 1.23a; near neutral
+Askervein,oblong,field,116,240,0.02-0.05,245,top,10,0.61,,0.87,1.8 h/L,tl84,1982 run 1.23b; near neutral
+Askervein,oblong,field,116,650,0.02-0.05,120,top,10,0.34,,0.29,1.6 h/L,tl84,"1982 run 2.25; near neutral; contour distance is 790 m, 650 m is their more typical value"
+Askervein,oblong,field,116,380,0.02-0.05,165,top,10,0.62,,0.49,1.6 h/L,tl84,1982 run 2.27; near neutral; 1.8 h/L gives 0.55
+Askervein,oblong,field,116,220,0.02-0.05,235,top,10,0.65,,0.95,1.8 h/L,tl84,1982 run 2.29b; near neutral
+Askervein,oblong,field,116,380,0.02-0.05,165,top,10,0.53,,0.49,1.6 h/L,tl84,1982 run 2.01a; near neutral; 1.8 h/L gives 0.55
+Askervein,oblong,field,116,530,0.02-0.05,155,top,10,0.4,,0.35,1.6 h/L,tl84,1982 run 2.01b; near neutral
+Askervein,oblong,field,116,210,0.02-0.05,200,top,10,0.82,,0.99,1.8 h/L,tl84,1982 run 2.02; near neutral
+South Wales valleys,rows of ridges,field,200,400,,across,valley against top,,-2,,-1.6,3.1 h/L,tl84,"(valley - top)/mean of both; wind in the valley near zero, flow separates; Mason and King 1984"
+Altamont tower A,ridge,field,235,503,0.015,240,top,24.4,0.87,0.52,0.935,2 h/L,lubitz07,"neutral (class C), 200 half hours"
+Altamont tower A,ridge,field,235,503,0.015,240,top,24.4,1.64,1.47,0.935,2 h/L,lubitz07,"all stabilities, 1104 half hours"
+Altamont tower A,ridge,field,235,503,0.015,240,top,24.4,3.28,2.38,0.935,2 h/L,lubitz07,"very stable (class F), 51 half hours"
+RUSHIL H3,ridge,wind tunnel,0.117,0.1755,0.00016,across,top,,1.08,,1.33,2 h/L,lubitz07,largest speed-up at the lowest point measured
+Miller and Davenport,ridge,wind tunnel,0.0965,0.1525,0.00016,across,top,0.00965,0.8,,1.27,2 h/L,lubitz07,about; height of the largest speed-up
+RUSHIL H5,ridge,wind tunnel,0.117,0.2925,0.00016,across,top,,0.7,,0.8,2 h/L,lubitz07,largest speed-up at the lowest point measured
+Gong and Ibbetson ridge,ridge,wind tunnel,0.031,0.1,0.00017,across,top,0.00465,0.61,,0.62,2 h/L,lubitz07,height of the largest speed-up
+RUSHIL H8,ridge,wind tunnel,0.117,0.468,0.00016,across,top,0.01755,0.35,,0.5,2 h/L,lubitz07,height of the largest speed-up
+UC Davis oblong 4 to 1,oblong,wind tunnel,0.038,0.0715,0.0002,across,top,,0.74,,1.06,2 h/L,lubitz07,largest speed-up at the lowest point measured
+Ohba,round,wind tunnel,0.1,0.2,,across,top,,0.43,,0.8,1.6 h/L,lubitz07,largest speed-up at the lowest point measured
+UC Davis round,round,wind tunnel,0.038,0.0715,0.0002,across,top,0.0076,0.69,,0.85,1.6 h/L,lubitz07,height of the largest speed-up
+Gong and Ibbetson round,round,wind tunnel,0.035,0.1,0.00017,across,top,0.00595,0.56,,0.56,1.6 h/L,lubitz07,height of the largest speed-up
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,across,top,0.005,0.677,,1.06,2 h/L,lubitz07,profile over the top
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,across,top,0.0075,0.626,,1.06,2 h/L,lubitz07,profile over the top
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,across,top,0.01,0.56,,1.06,2 h/L,lubitz07,profile over the top
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,across,top,0.0125,0.504,,1.06,2 h/L,lubitz07,profile over the top
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,across,top,0.015,0.443,,1.06,2 h/L,lubitz07,profile over the top
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,across,top,0.02,0.399,,1.06,2 h/L,lubitz07,profile over the top
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,across,top,0.03,0.31,,1.06,2 h/L,lubitz07,profile over the top
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,across,top,0.05,0.242,,1.06,2 h/L,lubitz07,profile over the top
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,across,top,0.075,0.189,,1.06,2 h/L,lubitz07,profile over the top
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,along,top,0.005,-0.043,,,,lubitz07,wind along the ridge; below 0.06 at all heights
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,across,half way up,0.005,0.24,,,,lubitz07,largest value on the windward face; height of the point not stated
+UC Davis ridge,ridge,wind tunnel,0.038,0.0715,0.0002,across,foot upwind,0.005,-0.27,,,,lubitz07,"smallest value, 2 L upwind of the top"
+UC Davis oblong 4 to 1,oblong,wind tunnel,0.038,0.0715,0.0002,across,foot upwind,,-0.3,,,,lubitz07,"smallest value, 2 L upwind of the top"
+UC Davis round,round,wind tunnel,0.038,0.0715,0.0002,across,foot upwind,,-0.25,,,,lubitz07,"smallest value, 2 L upwind of the top"
+Model hill cosine squared,round,computed,100,300,0.03,,top,2,0.49,,0.53,1.6 h/L,tl84,"linear model MS3DJH/3.1 of the authors, not measured"
+Model hill cosine squared,round,computed,100,300,0.03,,foot upwind,2,-0.29,,,,tl84,"linear model MS3DJH/3.1 of the authors, not measured"
+Model hill cosine squared,round,computed,100,300,0.03,,lee,2,-0.33,,,,tl84,"linear model MS3DJH/3.1 of the authors, not measured"
+Model hill bell,round,computed,100,300,0.03,,top,2,0.59,,0.53,1.6 h/L,tl84,"linear model MS3DJH/3.1 of the authors, not measured"
+Model hill bell,round,computed,100,300,0.03,,foot upwind,2,-0.07,,,,tl84,"linear model MS3DJH/3.1 of the authors, not measured"
+Model hill bell,round,computed,100,300,0.03,,lee,2,-0.13,,,,tl84,"linear model MS3DJH/3.1 of the authors, not measured"

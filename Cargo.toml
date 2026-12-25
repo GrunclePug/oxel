@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "games/*"]
+# What a bare `cargo build` means. The crates of `terrain` are built by name.
+default-members = ["crates/oxel-*", "games/demo"]
 
 [workspace.package]
 version = "0.164.2"
@@ -51,6 +53,41 @@ tempfile = "3.27.0"
 thiserror = "2.0.21"
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+# terrain: dependencies
+terrain = { path = "crates/terrain" }
+terrain-boat = { path = "crates/terrain-boat" }
+terrain-bodies = { path = "crates/terrain-bodies" }
+terrain-bolts = { path = "crates/terrain-bolts" }
+terrain-burn = { path = "crates/terrain-burn" }
+terrain-cloth = { path = "crates/terrain-cloth" }
+terrain-divide = { path = "crates/terrain-divide" }
+terrain-drift = { path = "crates/terrain-drift" }
+terrain-hydro = { path = "crates/terrain-hydro" }
+terrain-matter = { path = "crates/terrain-matter" }
+terrain-plants = { path = "crates/terrain-plants" }
+terrain-race = { path = "crates/terrain-race" }
+terrain-render = { path = "crates/terrain-render" }
+terrain-scenes = { path = "crates/terrain-scenes" }
+terrain-sea = { path = "crates/terrain-sea" }
+terrain-sky = { path = "crates/terrain-sky" }
+terrain-soil = { path = "crates/terrain-soil" }
+terrain-space = { path = "crates/terrain-space" }
+terrain-systems = { path = "crates/terrain-systems" }
+terrain-vehicle = { path = "crates/terrain-vehicle" }
+terrain-walker = { path = "crates/terrain-walker" }
+terrain-world = { path = "crates/terrain-world" }
+egui = "0.38.1"
+egui-wgpu = { version = "0.38.1", default-features = false }
+egui-winit = { version = "0.38.1", default-features = false, features = ["x11", "wayland"] }
+half = { version = "2.7.1", default-features = false, features = ["std", "bytemuck"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+pollster = "0.4.0"
+rapier2d-f64 = { version = "0.36.1", features = ["enhanced-determinism"] }
+rayon = "1.12.0"
+rustix = { version = "1.1.6", default-features = false, features = ["std", "thread"] }
+serde_json = "1.0.150"
+# end of terrain: dependencies
 
 # Parry 0.31 requires rstar 0.13. Use the upstream heapless 0.9 update
 # until Parry accepts a released rstar with that fix.
@@ -110,3 +147,92 @@ opt-level = 2
 
 [profile.test.package.oxel-npc]
 opt-level = 2
+
+# terrain: profiles
+# What gets played and timed. In 16 parts, any commit in `terrain` can cost or
+# win a millisecond a tick, only because the compiler inlines something else.
+[profile.play]
+inherits = "release"
+strip = false
+lto = false
+debug = "line-tables-only"
+
+[profile.play.package.terrain]
+codegen-units = 1
+
+[profile.play.package.terrain-divide]
+codegen-units = 1
+
+# The solvers are unusably slow without optimization.
+[profile.dev.package.terrain]
+opt-level = 1
+
+[profile.dev.package.terrain-boat]
+opt-level = 1
+
+[profile.dev.package.terrain-bodies]
+opt-level = 1
+
+[profile.dev.package.terrain-bolts]
+opt-level = 1
+
+[profile.dev.package.terrain-burn]
+opt-level = 1
+
+[profile.dev.package.terrain-cloth]
+opt-level = 1
+
+[profile.dev.package.terrain-divide]
+opt-level = 1
+
+[profile.dev.package.terrain-drift]
+opt-level = 1
+
+[profile.dev.package.terrain-hydro]
+opt-level = 1
+
+[profile.dev.package.terrain-matter]
+opt-level = 1
+
+[profile.dev.package.terrain-plants]
+opt-level = 1
+
+[profile.dev.package.terrain-race]
+opt-level = 1
+
+[profile.dev.package.terrain-render]
+opt-level = 1
+
+[profile.dev.package.terrain-rigs]
+opt-level = 1
+
+[profile.dev.package.terrain-scenes]
+opt-level = 1
+
+[profile.dev.package.terrain-sea]
+opt-level = 1
+
+[profile.dev.package.terrain-sky]
+opt-level = 1
+
+[profile.dev.package.terrain-soil]
+opt-level = 1
+
+[profile.dev.package.terrain-space]
+opt-level = 1
+
+[profile.dev.package.terrain-systems]
+opt-level = 1
+
+[profile.dev.package.terrain-vehicle]
+opt-level = 1
+
+[profile.dev.package.terrain-walker]
+opt-level = 1
+
+[profile.dev.package.terrain-world]
+opt-level = 1
+
+[profile.dev.package.terrain-lab]
+opt-level = 1
+# end of terrain: profiles

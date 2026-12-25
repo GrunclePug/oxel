@@ -1,0 +1,12 @@
+# Sutton and Graves NASA TR R-376 Table II (heat-transfer coefficient from their boundary-layer computer results, enthalpy 2.3 to 116.2 MJ/kg, 0.001 to 100 atm, wall 300 and 1111 K), https://ntrs.nasa.gov/api/citations/19720003329/downloads/19720003329.pdf, 1971, K in kg s^-1 m^-3/2 atm^-1/2; k_SI in kg^0.5 m^-1 computed here as K/(2 sqrt(101325))
+gas,K,k_SI
+"N2",0.1112,1.7467e-04
+"O2",0.1201,1.8865e-04
+"H2",0.0395,6.2045e-05
+"He",0.0797,1.2519e-04
+"Ne",0.1474,2.3153e-04
+"Ar",0.1495,2.3483e-04
+"CO2",0.121,1.9006e-04
+"NH3",0.099,1.5551e-04
+"CH4",0.0807,1.2676e-04
+"air (0.232 O2, 0.768 N2)",0.1113,1.7483e-04

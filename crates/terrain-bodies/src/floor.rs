@@ -1,0 +1,218 @@
+//! The ground as the engine sees it: one height field for each tile that a
+//! body is over, read again when that tile has changed.
+use crate::{guest::GROUND, seat::Held};
+use rapier3d_f64::parry::{shape::HeightFieldFlags, utils::Array2};
+use rapier3d_f64::prelude as engine;
+use std::collections::BTreeMap;
+use terrain::{CELL, FLOOR, Land, Location};
+use terrain_systems::Vec3;
+use terrain_systems::math::*;
+
+/// Cells along a tile, and its length in m.
+const SIDE: i128 = FLOOR as i128 - 1;
+pub(crate) const TILE: f64 = SIDE as f64 * CELL;
+/// A tile by its place among all tiles.
+pub(crate) type Key = [i128; 2];
+
+/// Who asks before two things of the ground and of the bodies touch.
+const HOOKS: engine::ActiveHooks =
+    engine::ActiveHooks::MODIFY_SOLVER_CONTACTS.union(engine::ActiveHooks::FILTER_CONTACT_PAIRS);
+
+/// What a part of the ground is, by the user data of its collider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// All of it, for everybody.
+    World,
+    /// The pit, or the plane under a flat side, of the body with this index.
+    Pit(u32),
+    Plate(u32),
+}
+impl Part {
+    pub fn of(data: u128) -> Self {
+        let index = (data >> 2) as u32;
+        [Self::World, Self::Pit(index), Self::Plate(index)][(data & 3) as usize]
+    }
+    fn data(self) -> u128 {
+        match self {
+            Self::World => 0,
+            Self::Pit(i) => u128::from(i) << 2 | 1,
+            Self::Plate(i) => u128::from(i) << 2 | 2,
+        }
+    }
+    pub fn collider(self, shape: engine::SharedShape) -> engine::ColliderBuilder {
+        // The hook gives the friction of a contact.
+        engine::ColliderBuilder::new(shape)
+            .friction(0.)
+            .collision_groups(GROUND)
+            .active_hooks(HOOKS)
+            .user_data(self.data())
+    }
+}
+/// The plane on which a flat side stands. A contact with it costs a thirtieth of
+/// one with the triangles of the ground under a crate.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Plate {
+    pub collider: engine::ColliderHandle,
+    wide: f64,
+    at: Vec3,
+    up: Vec3,
+}
+impl Plate {
+    /// Where a seat is now. `old` is where it was.
+    pub fn lay(
+        old: Option<Self>,
+        world: &mut engine::PhysicsWorld,
+        slot: u32,
+        held: &Held,
+    ) -> Self {
+        const THICK: f64 = 0.5;
+        let wide = 0.5 * (held.high[0] - held.low[0]).hypot(held.high[1] - held.low[1]);
+        let pose = || {
+            let turn = engine::Rotation::from_rotation_arc(
+                engine::Vector::Y,
+                engine::Vector::from_array(held.up),
+            );
+            engine::Pose::from_parts(
+                engine::Vector::from_array(sub(held.at, scale(held.up, THICK))),
+                turn,
+            )
+        };
+        if let Some(old) = old {
+            if wide > old.wide {
+                world.remove_collider(old.collider);
+            } else {
+                // It has a margin, so it need not follow each step to the side.
+                let to = sub(held.at, old.at);
+                let same = dot(to, held.up).abs() < 1e-7
+                    && dot(held.up, old.up) > 1. - 1e-12
+                    && norm(to) < 0.1;
+                if same {
+                    return old;
+                }
+                world.colliders[old.collider].set_position(pose());
+                return Self {
+                    at: held.at,
+                    up: held.up,
+                    ..old
+                };
+            }
+        }
+        let wide = wide + 0.2;
+        let shape = engine::SharedShape::cuboid(wide, THICK, wide);
+        let collider =
+            world.insert_collider(Part::Plate(slot).collider(shape).position(pose()), None);
+        Self {
+            collider,
+            wide,
+            at: held.at,
+            up: held.up,
+        }
+    }
+}
+
+struct Slab {
+    collider: engine::ColliderHandle,
+    /// The change of the tile that it shows, and the tick that read it.
+    stamp: u64,
+    read: u64,
+    heights: Box<[f64; FLOOR * FLOOR]>,
+    top: f64,
+}
+#[derive(Default)]
+pub(crate) struct Floor(BTreeMap<Key, Slab>);
+
+/// Tiles under a box that reaches from `low` to `high`, in m from `origin`.
+pub(crate) fn tiles(origin: Location, low: [f64; 2], high: [f64; 2]) -> impl Iterator<Item = Key> {
+    // The field of a tile begins at the centre of its first cell.
+    let tile = |x: f64, z: f64| {
+        let at = origin.translated([x - 0.5 * CELL, 0., z - 0.5 * CELL]);
+        at.cell.map(|c| c.div_euclid(SIDE))
+    };
+    let (a, b) = (tile(low[0], low[1]), tile(high[0], high[1]));
+    (a[0]..=b[0]).flat_map(move |x| (a[1]..=b[1]).map(move |z| [x, z]))
+}
+
+impl Floor {
+    /// Bring a tile up to date for a body whose lowest point is at `low`.
+    pub fn lay(
+        &mut self,
+        world: &mut engine::PhysicsWorld,
+        origin: Location,
+        land: &Land,
+        tile: Key,
+        low: f64,
+    ) {
+        let (stamp, now) = (land.stamp(tile), land.serial());
+        if let Some(slab) = self.0.get_mut(&tile) {
+            // It may have changed again in the tick that read it.
+            let same = slab.stamp == stamp && stamp < slab.read;
+            if same || low > slab.top + 1. {
+                return;
+            }
+            let mut heights = Box::new([0.; FLOOR * FLOOR]);
+            land.floor(tile, &mut heights);
+            (slab.stamp, slab.read) = (stamp, now);
+            if heights != slab.heights {
+                slab.top = top(&heights[..]);
+                world.colliders[slab.collider].set_shape(shape(&heights));
+                slab.heights = heights;
+            }
+            return;
+        }
+        let mut heights = Box::new([0.; FLOOR * FLOOR]);
+        land.floor(tile, &mut heights);
+        let corner = Location::at_cell(tile[0] * SIDE, tile[1] * SIDE).relative_to(origin);
+        let middle = 0.5 * (TILE + CELL);
+        let collider = Part::World
+            .collider(shape(&heights))
+            .translation(engine::Vector::new(
+                corner[0] + middle,
+                0.,
+                corner[2] + middle,
+            ));
+        let collider = world.insert_collider(collider, None);
+        self.0.insert(
+            tile,
+            Slab {
+                collider,
+                stamp,
+                read: now,
+                top: top(&heights[..]),
+                heights,
+            },
+        );
+    }
+    /// Forget the tiles that nothing is over.
+    pub fn sweep(&mut self, world: &mut engine::PhysicsWorld, used: impl Fn(&Key) -> bool) {
+        self.0.retain(|key, slab| {
+            let keep = used(key);
+            if !keep {
+                world.remove_collider(slab.collider);
+            }
+            keep
+        });
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+fn top(heights: &[f64]) -> f64 {
+    heights.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+}
+fn shape(heights: &[f64; FLOOR * FLOOR]) -> engine::SharedShape {
+    let turned = (0..FLOOR * FLOOR)
+        .map(|i| heights[(i % FLOOR) * FLOOR + i / FLOOR])
+        .collect();
+    field(turned, [TILE; 2])
+}
+/// As many points each way, in rows along Z, one for each step along X, over a
+/// rectangle of this size in m around its middle.
+pub(crate) fn field(heights: Vec<f64>, size: [f64; 2]) -> engine::SharedShape {
+    let side = heights.len().isqrt();
+    let size = engine::Vector::new(size[0], 1., size[1]);
+    engine::SharedShape::heightfield_with_flags(
+        Array2::new(side, side, heights),
+        size,
+        HeightFieldFlags::FIX_INTERNAL_EDGES,
+    )
+}

@@ -1,0 +1,435 @@
+//! User controls. Interactive and recorded inputs configure the same rig.
+use crate::{
+    craft::{Card, Helm, Keys, Shown, person::CARD as PERSON},
+    maps::{Map, Site},
+    options::{Options, TOOLS, TYRES},
+    weather::{Outside, Passes},
+};
+use egui::{Key, PointerButton};
+use std::collections::BTreeSet;
+use terrain::{Brush, Controls, Tool, Wind, systems::clock::Rate};
+use terrain_render::camera::Orbit;
+
+/// Seconds between two frames of a film, and in a tick of a replay that names no
+/// other.
+pub const STEP: f64 = terrain::systems::TICK;
+/// Ticks a second to pick from. None lets the machine choose.
+pub const TICKS: [Option<f64>; 5] = [None, Some(30.), Some(60.), Some(120.), Some(144.)];
+/// As few as a slow machine takes before the game slows down. Half of the usual ticks
+/// save about a quarter of the processor's time, and fewer than these save nothing
+/// more.
+const FEWEST: f64 = 30.;
+pub const MODES: [&str; 8] = [
+    "Shaded",
+    "Materials",
+    "Moisture",
+    "Motion",
+    "Normal",
+    "Albedo",
+    "Rough",
+    "Depth",
+];
+pub const DETAIL: [&str; 4] = ["Low", "Medium", "High", "Ultra"];
+
+pub struct Desk {
+    pub map: &'static Map,
+    pub look: usize,
+    pub site: &'static Site,
+    /// What the player is in, and what they can get into from there.
+    pub craft: &'static Card,
+    pub near: Option<&'static Card>,
+    /// They cannot get out now.
+    pub sealed: bool,
+    /// Where the player wants to go next.
+    pub enter: Option<&'static Card>,
+    /// Tie the craft's cable to a tree, or let go. On foot, saw one through.
+    pub tree: bool,
+    pub control: Controls,
+    pub camera: Orbit,
+    /// Metres of the eye above the water, or the land, in a replay that wants it
+    /// there. Below the water when negative.
+    pub above_water: Option<f64>,
+    pub brush: Brush,
+    pub view: u8,
+    pub quality: u8,
+    pub hud: bool,
+    pub paused: bool,
+    pub rain: f64,
+    pub temperature: f64,
+    pub wind: Wind,
+    /// Weather that passes, instead of that by hand, and what it is like.
+    pub passes: Option<Passes>,
+    pub outside: Option<Outside>,
+    pub tide: bool,
+    pub reset: Option<(&'static Map, &'static Site)>,
+    pub rescue: bool,
+    pub single_step: bool,
+    pub pointer: Option<[f64; 2]>,
+    pub pressing: bool,
+    pub begin_stroke: bool,
+    // egui derives repeat from a logical key. Shift can change that key
+    // midway through a physical hold, so detect our own down edges.
+    physical_down: BTreeSet<Key>,
+    held: BTreeSet<Key>,
+    // Rising edges since the last frame. A complete press and release can
+    // arrive within one, and a tick has to see it all the same.
+    unsampled: BTreeSet<Key>,
+    /// Controls were let go for the player, with any tap still under way.
+    pub released: bool,
+    pub fps: f32,
+    /// Whole ticks by which the simulation trails real time.
+    pub debt: u32,
+    /// Simulated seconds per real second.
+    pub rate: f32,
+    pub sim_ms: f32,
+    /// Which of [`SPEEDS`] the clock runs at.
+    pub pace: usize,
+    /// Ticks a second that the player wants, None for what the machine can do, and
+    /// how many there are.
+    pub ticks: Option<f64>,
+    pub ran: f64,
+}
+/// Metres to the camera for someone's own eyes, and up to where it counts.
+const NEAREST: f64 = 0.16;
+const EYES: f64 = 0.5;
+/// Real time and slow motion, as shares of it.
+pub const SPEEDS: [(f64, &str); 3] = [(1., "Real"), (0.25, "1/4"), (0.0625, "1/16")];
+
+/// The view from behind a craft.
+pub fn chase(craft: &Shown) -> Orbit {
+    if let Some(seen) = &craft.exhibit {
+        let terrain_scenes::scene::View {
+            middle,
+            range,
+            yaw,
+            pitch,
+        } = seen.view;
+        return Orbit {
+            target: middle,
+            yaw,
+            pitch,
+            range,
+            following: true,
+            align: false,
+            glance: 0.,
+        };
+    }
+    let super::craft::Camera { range, behind, .. } = craft.card.camera;
+    Orbit {
+        range,
+        align: behind,
+        ..Orbit::chase(craft.subject())
+    }
+}
+
+impl Desk {
+    pub fn new(opts: &Options, site: &'static Site, craft: &Shown) -> Self {
+        Self {
+            map: opts.map,
+            look: opts.look,
+            site,
+            craft: craft.card,
+            near: None,
+            sealed: false,
+            enter: None,
+            tree: false,
+            control: Default::default(),
+            camera: chase(craft),
+            above_water: None,
+            brush: Default::default(),
+            view: 0,
+            quality: opts.quality,
+            hud: !opts.no_hud,
+            paused: false,
+            rain: 0.,
+            temperature: opts.map.temperature,
+            wind: opts.map.wind,
+            passes: None,
+            outside: None,
+            tide: false,
+            reset: None,
+            rescue: false,
+            single_step: false,
+            pointer: None,
+            pressing: false,
+            begin_stroke: false,
+            physical_down: BTreeSet::new(),
+            held: BTreeSet::new(),
+            unsampled: BTreeSet::new(),
+            released: false,
+            fps: 0.,
+            debt: 0,
+            rate: 1.,
+            sim_ms: 0.,
+            pace: 0,
+            ticks: opts.ticks,
+            ran: opts.ticks.unwrap_or(1. / STEP),
+        }
+    }
+    pub fn lose_focus(&mut self) {
+        self.physical_down.clear();
+        self.release();
+    }
+    pub fn release(&mut self) {
+        self.control.throttle = 0.;
+        self.control.steer = 0.;
+        self.control.brake = false;
+        self.pressing = false;
+        self.begin_stroke = false;
+        self.held.clear();
+        self.unsampled.clear();
+        self.released = true;
+        self.pointer = None;
+    }
+    pub fn speed(&self) -> f64 {
+        SPEEDS[self.pace].0
+    }
+    /// The ticks for the clock.
+    pub fn beat(&self) -> Rate {
+        self.ticks.map_or(
+            Rate::Free {
+                usual: 1. / STEP,
+                least: FEWEST,
+            },
+            Rate::Fixed,
+        )
+    }
+    /// The experiment before or after this one in the hall.
+    pub fn step_aside(&mut self, step: isize) {
+        self.reset = Some((self.map, self.site.beside(self.map, step)));
+    }
+    /// Whether the player looks out of the eyes of the person they are.
+    pub fn own_eyes(&self) -> bool {
+        self.craft.is_person() && self.camera.following && self.camera.range < EYES
+    }
+    /// Come nearer by some steps of the wheel. The last one before a person's
+    /// back goes into their head.
+    pub fn zoom(&mut self, steps: f64) {
+        let inside = self.own_eyes();
+        self.camera.zoom(steps);
+        if self.craft.is_person() && self.camera.following {
+            self.camera.range = match (inside, self.camera.range) {
+                (true, range) if range > NEAREST => 1.2,
+                (false, range) if range < 1.1 => NEAREST,
+                (_, range) => range,
+            };
+        }
+    }
+    pub fn cycle_tyre(&mut self) {
+        let k = TYRES
+            .iter()
+            .position(|t| t.value == self.control.tyre)
+            .unwrap();
+        self.control.tyre = TYRES[(k + 1) % TYRES.len()].value;
+    }
+    pub fn clear_taps(&mut self) {
+        self.unsampled.clear();
+    }
+    fn axes(&self, include_taps: bool) -> Controls {
+        let down = |k| self.held.contains(&k) || (include_taps && self.unsampled.contains(&k));
+        let axis = |a, b, c, d| f64::from(down(a) || down(b)) - f64::from(down(c) || down(d));
+        Controls {
+            throttle: axis(Key::W, Key::ArrowUp, Key::S, Key::ArrowDown),
+            // +Z is the nose, so +X is driver's left.
+            steer: axis(Key::A, Key::ArrowLeft, Key::D, Key::ArrowRight),
+            brake: down(Key::Space),
+            ..self.control
+        }
+    }
+    /// What the hands do now.
+    pub fn helm(&self) -> Helm {
+        let mine = |key: &&Key| self.craft.keys.contains(key);
+        Helm {
+            controls: self.control,
+            look: [self.camera.yaw, self.camera.pitch],
+            own_eyes: self.own_eyes(),
+            held: self.held.iter().filter(mine).copied().collect(),
+            tapped: Keys::default(),
+        }
+    }
+    /// The same with every key pressed since the last call held down.
+    pub fn take_taps(&mut self) -> Option<Helm> {
+        if self.unsampled.is_empty() {
+            return None;
+        }
+        let mine = |key: &&Key| self.craft.keys.contains(key);
+        let tapped = self.unsampled.iter().filter(mine).copied().collect();
+        let input = Helm {
+            controls: self.axes(true),
+            tapped,
+            ..self.helm()
+        };
+        self.clear_taps();
+        Some(input)
+    }
+    /// Hold exactly these keys of the craft down, for a replay.
+    pub fn hold(&mut self, keys: impl IntoIterator<Item = Key>) {
+        let before = std::mem::replace(&mut self.held, keys.into_iter().collect());
+        self.unsampled.extend(
+            self.held
+                .difference(&before)
+                .filter(|k| self.craft.keys.contains(k)),
+        );
+    }
+    pub fn key(&mut self, key: Key, shift: bool) {
+        match key {
+            Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 => {
+                let i = [
+                    Key::Num1,
+                    Key::Num2,
+                    Key::Num3,
+                    Key::Num4,
+                    Key::Num5,
+                    Key::Num6,
+                ]
+                .iter()
+                .position(|k| *k == key)
+                .unwrap();
+                self.brush.tool = TOOLS[i].value;
+            }
+            Key::P => self.paused = !self.paused,
+            Key::Period => {
+                self.paused = true;
+                self.single_step = true;
+            }
+            Key::E if self.craft.is_person() => self.enter = self.near,
+            Key::E if self.site.show.is_none() && !self.sealed => self.enter = Some(&PERSON),
+            Key::M => self.pace = (self.pace + 1) % SPEEDS.len(),
+            Key::A | Key::ArrowLeft if self.site.show.is_some() => self.step_aside(-1),
+            Key::D | Key::ArrowRight if self.site.show.is_some() => self.step_aside(1),
+            Key::Space if self.site.show.is_some() => self.rescue = true,
+            Key::F | Key::L | Key::X | Key::T if !self.craft.is_pickup() => {}
+            Key::G if self.craft.hooks.is_empty() && !self.craft.is_person() => {}
+            Key::G => self.tree = true,
+            Key::F => self.control.four_wheel_drive = !self.control.four_wheel_drive,
+            Key::L => self.control.low_gear = !self.control.low_gear,
+            Key::X => self.control.diff_lock = !self.control.diff_lock,
+            Key::T => self.cycle_tyre(),
+            Key::V => self.view = (self.view + 1) % MODES.len() as u8,
+            Key::H => self.hud = !self.hud,
+            Key::C => {
+                let behind = self.craft.camera.behind;
+                self.camera.align = behind && self.camera.following && !self.camera.align;
+                self.camera.following = true;
+            }
+            Key::R => {
+                if shift {
+                    self.reset = Some((self.map, self.site));
+                } else {
+                    self.rescue = true;
+                }
+            }
+            Key::OpenBracket => self.brush.radius = (self.brush.radius / 1.18).max(0.1),
+            Key::CloseBracket => self.brush.radius = (self.brush.radius * 1.18).min(8.),
+            _ => {}
+        }
+    }
+    pub fn keyboard(&mut self, i: &egui::InputState, elapsed: f64, mut shortcut: impl FnMut(Key)) {
+        if !i.focused {
+            self.lose_focus();
+            return;
+        }
+        for event in &i.events {
+            // One render interval can contain both loss and regain.
+            if matches!(event, egui::Event::WindowFocused(false)) {
+                self.lose_focus();
+                continue;
+            }
+            if let egui::Event::Key {
+                key,
+                physical_key,
+                pressed,
+                modifiers,
+                ..
+            } = event
+            {
+                let code = physical_key.unwrap_or(*key);
+                if !pressed {
+                    self.physical_down.remove(&code);
+                    self.held.remove(&code);
+                } else if self.physical_down.insert(code) && !modifiers.command && !modifiers.alt {
+                    self.held.insert(code);
+                    let own = self.craft.keys.contains(&code);
+                    if (!self.paused || self.single_step)
+                        && (own
+                            || matches!(
+                                code,
+                                Key::W
+                                    | Key::A
+                                    | Key::S
+                                    | Key::D
+                                    | Key::ArrowUp
+                                    | Key::ArrowDown
+                                    | Key::ArrowLeft
+                                    | Key::ArrowRight
+                                    | Key::Space
+                            ))
+                    {
+                        self.unsampled.insert(code);
+                    }
+                    match code {
+                        Key::Escape | Key::F1 => shortcut(code),
+                        Key::Tab if !modifiers.shift => shortcut(code),
+                        _ if own => {}
+                        _ => self.key(code, modifiers.shift),
+                    }
+                }
+            }
+        }
+        let down = |k| f64::from(self.held.contains(&k) && !self.craft.keys.contains(&k));
+        self.control = self.axes(false);
+        let x = down(Key::J) - down(Key::Semicolon);
+        let z = down(Key::I) - down(Key::K);
+        let vertical = down(Key::U) - down(Key::O);
+        if x != 0. || z != 0. || vertical != 0. {
+            let speed =
+                (self.camera.range * 1.3).clamp(2., 250.) * if i.modifiers.shift { 5. } else { 1. };
+            let d = elapsed.min(0.1) * speed;
+            self.camera.fly(x * d, z * d, vertical * d);
+        }
+    }
+    pub fn pointer(&mut self, ui: &egui::Ui, world: &egui::Response, blocked: bool) {
+        self.begin_stroke = false;
+        if blocked {
+            self.pressing = false;
+            self.pointer = None;
+            return;
+        }
+        let here = world.hovered()
+            || world.dragged()
+            || world.clicked()
+            || world.is_pointer_button_down_on();
+        self.pointer = if here {
+            ui.ctx().pointer_hover_pos().map(|p| {
+                let px = ui.ctx().pixels_per_point();
+                [(p.x * px) as f64, (p.y * px) as f64]
+            })
+        } else {
+            None
+        };
+        let primary = PointerButton::Primary;
+        if self.brush.tool != Tool::Drive && here {
+            self.pressing =
+                world.is_pointer_button_down_on() && ui.input(|i| i.pointer.button_down(primary));
+            self.begin_stroke = (self.pressing || world.clicked_by(primary))
+                && ui.input(|i| i.pointer.button_pressed(primary));
+        } else {
+            self.pressing = false;
+        }
+        let delta = world.drag_delta();
+        if world.dragged_by(PointerButton::Middle) {
+            self.camera
+                .pan(delta.x as f64, delta.y as f64, world.rect.height() as f64);
+        } else if world.dragged_by(PointerButton::Secondary)
+            || (self.brush.tool == Tool::Drive && world.dragged_by(PointerButton::Primary))
+        {
+            self.camera.rotate(delta.x as f64, delta.y as f64);
+        }
+        if here {
+            let scroll = ui.input(|i| i.smooth_scroll_delta().y as f64);
+            if scroll != 0. {
+                self.zoom(scroll / 35.);
+            }
+        }
+    }
+}

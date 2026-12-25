@@ -1,0 +1,549 @@
+//! The renderer, its look and all crafts, shared by the window and replays.
+mod hall;
+
+use crate::{
+    craft::{FLEET, Shape, Shown},
+    drive::Desk,
+    field::Report,
+    film::Eye,
+    looks,
+    maps::{Map, Pole},
+    truck::{self, Truck},
+    woods::{self, Grown, Moment},
+};
+use anyhow::Result;
+use glam::{DVec3, Mat4};
+use terrain::{Location, Tread, TruckPose, sky::Lately};
+use terrain_race::churn::ACROSS;
+use terrain_render::{
+    Actors, Churn, Flame, Gpu, Kit, MeshUpload, OCCLUDERS, Occluder, Part, Renderer, Scene,
+    Skylight, Solids, Style, Wake,
+};
+use terrain_walker::draw::{Figure, Look};
+use wgpu::{CommandEncoder, RenderPass, TextureFormat, TextureView};
+
+/// All that the lab puts into the picture: the pickup with its own model, and
+/// everything else as coloured shapes.
+struct Cast {
+    truck: Truck,
+    solids: Solids,
+    people: Figure,
+    /// The first shape of each craft of the fleet.
+    first: Vec<usize>,
+    hall: hall::Hall,
+    grown: Grown,
+    /// One shape for all poles of a map, and where the first of them stands if
+    /// this map has some.
+    poles: Option<usize>,
+    first_pole: Option<Location>,
+}
+impl Cast {
+    fn new(gpu: &Gpu) -> Result<Self> {
+        let mut solids = Solids::default();
+        let mut count = 0;
+        let mut first = Vec::new();
+        for card in FLEET {
+            first.push(count);
+            for shape in (card.shapes)() {
+                if shape.lid {
+                    solids.lid(gpu, &shape.corners, &shape.indices);
+                } else {
+                    solids.shape(gpu, &shape.corners, &shape.indices);
+                }
+                count += 1;
+            }
+        }
+        Ok(Self {
+            truck: Truck::new(gpu)?,
+            people: Figure::new(gpu)?,
+            solids,
+            first,
+            hall: Default::default(),
+            grown: Default::default(),
+            poles: None,
+            first_pole: None,
+        })
+    }
+    /// Set up the poles of another map.
+    fn mark(&mut self, gpu: &Gpu, poles: &[Pole]) {
+        self.first_pole = poles.first().map(|p| p.at);
+        let Some(first) = self.first_pole else { return };
+        let mut all = Shape::default();
+        for pole in poles {
+            let foot = DVec3::from_array(pole.at.relative_to(first));
+            // So thin that one could drive over it, with a band that shows in the dark and in fog.
+            for (up, half, colour) in [(0.65, 0.95, pole.colour), (1.35, 0.12, [0.9, 0.9, 0.86])] {
+                let thick = if half < 0.5 { 0.028 } else { 0.022 };
+                all.block(
+                    foot + DVec3::Y * up,
+                    DVec3::new(thick, half, thick),
+                    colour,
+                    0.5,
+                );
+            }
+        }
+        let shape = *self
+            .poles
+            .get_or_insert_with(|| self.solids.shape(gpu, &[], &[]));
+        self.solids.reshape(gpu, shape, &all.corners, &all.indices);
+    }
+    /// `own_eyes` when the player looks out of a person's head.
+    fn show(&mut self, gpu: &Gpu, crafts: &[Shown], own_eyes: bool) {
+        let mut parts = Vec::new();
+        let poles = self.poles.zip(self.first_pole);
+        parts.extend(poles.map(|(shape, at)| Part {
+            key: 1,
+            shape,
+            at,
+            turn: [0., 0., 0., 1.],
+        }));
+        for (ci, craft) in crafts.iter().enumerate() {
+            if let Some(i) = FLEET.iter().position(|card| card == craft.card) {
+                parts.extend(craft.parts.iter().enumerate().map(|(pi, part)| Part {
+                    key: ((craft.placed.wrapping_add(1)) << 32)
+                        | ((ci as u64 + 1) << 16)
+                        | (pi as u64 + 1),
+                    shape: self.first[i] + part.shape,
+                    ..*part
+                }));
+            } else {
+                parts.extend(self.hall.parts(gpu, &mut self.solids, craft));
+            }
+        }
+        self.solids.show(parts);
+        let looks = crafts.iter().enumerate().filter_map(|(ci, craft)| {
+            let pose = craft.person.as_ref()?.pose();
+            let ground = craft
+                .ground
+                .map(|(at, normal)| (at.relative_to(pose.place), normal));
+            let key = ((craft.placed.wrapping_add(1)) << 32) | (ci as u64 + 1);
+            Some(Look {
+                key,
+                first_person: own_eyes,
+                ground,
+                ..Look::new(pose)
+            })
+        });
+        self.people.show(&looks.collect::<Vec<_>>());
+    }
+}
+impl Actors for Cast {
+    fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
+        self.truck.restyle(kit)?;
+        self.people.restyle(kit)?;
+        self.solids.restyle(kit)?;
+        self.grown.crowd.restyle(kit)
+    }
+    fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
+        self.truck.prepare(gpu, scene);
+        self.people.prepare(gpu, scene);
+        self.solids.prepare(gpu, scene);
+        self.grown.crowd.prepare(gpu, scene);
+    }
+    fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
+        self.grown.crowd.light(gpu, scene, maps);
+    }
+    fn occluders(&self) -> [Option<Occluder>; OCCLUDERS] {
+        self.truck.occluders()
+    }
+    fn support(&self) -> Option<Location> {
+        self.truck.support()
+    }
+    fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.truck.shadow(pass, cascade);
+        self.people.shadow(pass, cascade);
+        self.solids.shadow(pass, cascade);
+        self.grown.crowd.shadow(pass, cascade);
+    }
+    fn opaque(&self, pass: &mut RenderPass<'_>) {
+        self.truck.opaque(pass);
+        self.people.opaque(pass);
+        self.solids.opaque(pass);
+        self.grown.crowd.opaque(pass);
+    }
+    fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
+        self.truck.opaque_gbuffer(pass);
+        self.people.opaque_gbuffer(pass);
+        self.solids.opaque_gbuffer(pass);
+        self.grown.crowd.opaque_gbuffer(pass);
+    }
+    fn transparent(&self, pass: &mut RenderPass<'_>) {
+        self.truck.transparent(pass);
+        self.people.transparent(pass);
+    }
+}
+
+pub struct Stage {
+    pub renderer: Renderer,
+    cast: Cast,
+    look: usize,
+    place: &'static Map,
+    epoch: u64,
+    /// Wait for whatever is made beside the frames, so that each run gives the
+    /// same pictures.
+    pub patient: bool,
+}
+/// The waves around each boat.
+pub fn wakes(crafts: &[Shown]) -> Vec<Wake<'_>> {
+    let all = crafts.iter().filter_map(|craft| craft.wake.as_ref());
+    all.map(|w| Wake {
+        at: w.at,
+        cell: w.cell,
+        drift: w.drift.to_array(),
+        cells: &w.cells,
+        stamp: w.stamp,
+    })
+    .collect()
+}
+/// The water that the craft stir, for two squares in all.
+pub fn churns(crafts: &[Shown]) -> Vec<Churn<'_>> {
+    let all = crafts.iter().filter_map(|craft| craft.churn.as_ref());
+    all.map(|c| Churn {
+        at: c.at,
+        cell: c.water.cell,
+        side: ACROSS,
+        rim: 0.5,
+        top: &c.water.top,
+        flow: &c.water.flow,
+        stamp: c.stamp,
+        beyond: false,
+    })
+    .collect()
+}
+/// What burns behind the engines of all ships.
+fn flames(crafts: &[Shown]) -> Vec<Flame> {
+    crafts
+        .iter()
+        .flat_map(|c| c.flames.iter().map(|f| f.1))
+        .collect()
+}
+/// The world as one frame shows it.
+pub struct Picture<'a> {
+    pub report: &'a Report,
+    pub crafts: &'a [Shown],
+    pub woods: Option<&'a woods::Seen>,
+    pub pose: TruckPose,
+    pub treads: [&'a Tread; 4],
+    pub scene: Scene<'a>,
+    /// Where weather passes.
+    pub sky: Skylight,
+    pub lately: &'a Lately,
+}
+impl Stage {
+    pub fn new(gpu: &Gpu, size: [u32; 2], format: TextureFormat, desk: &Desk) -> Result<Self> {
+        Self::in_style(gpu, size, format, desk, looks::style(desk.look))
+    }
+    pub fn in_style(
+        gpu: &Gpu,
+        size: [u32; 2],
+        format: TextureFormat,
+        desk: &Desk,
+        style: Style,
+    ) -> Result<Self> {
+        let renderer = Renderer::new(gpu, size, format, style, desk.map.sun, Some(truck::ACCESS))?;
+        let mut cast = Cast::new(gpu)?;
+        cast.restyle(&renderer.kit(gpu))?;
+        cast.mark(gpu, &(desk.map.poles)());
+        Ok(Self {
+            renderer,
+            cast,
+            look: desk.look,
+            place: desk.map,
+            epoch: 0,
+            patient: false,
+        })
+    }
+    pub fn draw(
+        &mut self,
+        gpu: &Gpu,
+        commands: &mut CommandEncoder,
+        view: &TextureView,
+        desk: &Desk,
+        picture: Picture<'_>,
+    ) -> Result<MeshUpload> {
+        let Picture {
+            report,
+            crafts,
+            woods,
+            pose,
+            treads,
+            scene,
+            sky,
+            lately,
+        } = picture;
+        if self.look != desk.look {
+            self.renderer
+                .set_style(gpu, looks::style(desk.look), &mut self.cast)?;
+            self.look = desk.look;
+        }
+        self.dress(gpu, desk, report, (crafts, woods), pose, treads);
+        self.renderer.follow(gpu, Some(&sky), self.patient);
+        self.renderer.weather(gpu, lately);
+        let (wakes, churns, flames) = (wakes(crafts), churns(crafts), flames(crafts));
+        let scene = Scene {
+            wakes: &wakes,
+            churns: &churns,
+            flames: &flames,
+            ..scene
+        };
+        Ok(self
+            .renderer
+            .draw(gpu, commands, view, scene, &mut self.cast))
+    }
+    /// Put the map's light and all crafts where they are.
+    pub fn dress(
+        &mut self,
+        gpu: &Gpu,
+        desk: &Desk,
+        report: &Report,
+        (crafts, woods): (&[Shown], Option<&woods::Seen>),
+        pose: TruckPose,
+        treads: [&Tread; 4],
+    ) {
+        if self.epoch != report.epoch {
+            self.epoch = report.epoch;
+            self.renderer.reset();
+            self.cast.truck.invalidate_treads();
+            self.cast.people.reset();
+            self.cast.solids.reset();
+            self.cast.grown.crowd.reset();
+        }
+        // The old world stays in view, in its own light, until the new one is ready.
+        if self.place != report.map {
+            self.place = report.map;
+            self.renderer.set_sun(gpu, report.map.sun);
+            self.cast.mark(gpu, &(report.map.poles)());
+        }
+        self.cast.show(gpu, crafts, desk.own_eyes());
+        if let Some(seen) = woods {
+            let cold = report.map.temperature < 1.;
+            let moment = Moment {
+                epoch: report.epoch,
+                winter: cold,
+                laden: if cold { 0.8 } else { 0. },
+                eye: desk.camera.eye(),
+                wait: self.patient,
+            };
+            self.cast.grown.show(gpu, seen, &moment);
+        } else {
+            self.cast.grown.clear();
+        }
+        self.cast.truck.update(
+            gpu,
+            truck::State {
+                pose,
+                treads,
+                brake: desk.control.brake || !desk.craft.is_pickup(),
+                paint: report.map.paint,
+                laden: report.laden as f32,
+                whole: report.pickup,
+            },
+        );
+    }
+    pub fn eye(&mut self) -> Eye<'_> {
+        Eye {
+            renderer: &mut self.renderer,
+            actors: &mut self.cast,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wgpu::{BackendOptions, Backends, Instance, InstanceDescriptor, NoopBackendOptions};
+
+    /// wgpu's empty backend draws nothing, but it checks every shader and
+    /// pipeline. So this catches what a compiler of Rust cannot see, on any
+    /// machine, with or without a graphics card.
+    #[test]
+    fn every_look_builds_without_a_graphics_card() {
+        let instance = Instance::new(InstanceDescriptor {
+            backends: Backends::NOOP,
+            backend_options: BackendOptions {
+                noop: NoopBackendOptions::enabled(),
+                ..Default::default()
+            },
+            ..InstanceDescriptor::new_without_display_handle()
+        });
+        let gpu = Gpu::new(&instance, None).unwrap();
+        let mut cast = Cast::new(&gpu).unwrap();
+        let sun = terrain_render::Sun::default();
+        for look in 0..looks::LOOKS.len() {
+            let built = Renderer::new(
+                &gpu,
+                [64; 2],
+                TextureFormat::Rgba8UnormSrgb,
+                looks::style(look),
+                sun,
+                Some(truck::ACCESS),
+            )
+            .and_then(|renderer| cast.restyle(&renderer.kit(&gpu)));
+            if let Err(error) = built {
+                panic!("{}: {error:?}", looks::LOOKS[look]);
+            }
+        }
+    }
+
+    /// A pickup moving at 10 m/s before a standing camera gives the motion
+    /// geometry predicts, within 0.1 pixel, while the ground around it stays still.
+    #[test]
+    fn truck_moving_at_10_m_s_gives_geometric_motion() {
+        use terrain::{Column, Domain, Mesh};
+        use terrain_render::{Settings, camera::Orbit, motion_known, offscreen};
+
+        let Ok(gpu) = Gpu::new(&Instance::default(), None) else {
+            return;
+        };
+        let size = [480, 270];
+        let mut renderer = Renderer::new(
+            &gpu,
+            size,
+            TextureFormat::Rgba8Unorm,
+            Style::natural(),
+            terrain_render::Sun::default(),
+            Some(truck::ACCESS),
+        )
+        .unwrap();
+        let mut truck = Truck::new(&gpu).unwrap();
+        truck.restyle(&renderer.kit(&gpu)).unwrap();
+
+        let world = Domain::new_empty(|_: [f64; 2]| Column {
+            height: 0.,
+            soil: [0., 0.5, 0., 0.],
+            ..Column::default()
+        });
+        let mut mesh = Mesh::default();
+        let camera = Orbit {
+            target: Location::new(0., 1.1, 0.),
+            yaw: 0.,
+            pitch: 0.18,
+            range: 9.,
+            following: false,
+            align: false,
+            glance: 0.,
+        };
+        world.mesh(camera.target, 1800., 2, &mut mesh);
+        let lens = camera.lens(mesh.anchor, size, 0.);
+        let tread_refs = std::array::from_fn(|i| world.tread(i));
+
+        let pose_at = |x: f64| {
+            let mut pose = TruckPose {
+                position: Location::new(x, 0.88, 0.),
+                orientation: [0., 0., 0., 1.],
+                ..TruckPose::default()
+            };
+            let offsets = [
+                [-0.84, 0.44, 1.32],
+                [0.84, 0.44, 1.32],
+                [-0.84, 0.44, -1.32],
+                [0.84, 0.44, -1.32],
+            ];
+            for (w, off) in pose.wheels.iter_mut().zip(offsets) {
+                w.position = Location::new(x + off[0], off[1], off[2]);
+                w.orientation = [0., 0., 0., 1.];
+                w.radius = 0.44;
+                w.grounded = false;
+            }
+            pose
+        };
+
+        let target = offscreen(&gpu.device, size);
+        let view = target.create_view(&Default::default());
+        let settings = Settings {
+            targets: true,
+            ..Settings::default()
+        };
+        let step = 10.0 / 60.0;
+
+        for x in [0.0, step] {
+            truck.update(
+                &gpu,
+                truck::State {
+                    pose: pose_at(x),
+                    treads: tread_refs,
+                    brake: false,
+                    paint: [0.6, 0.15, 0.12],
+                    laden: 0.,
+                    whole: true,
+                },
+            );
+            let mut cmd = gpu.device.create_command_encoder(&Default::default());
+            renderer.draw(
+                &gpu,
+                &mut cmd,
+                &view,
+                Scene {
+                    mesh: &mesh,
+                    particles: &[],
+                    imprints: None,
+                    foam: &[],
+                    swell: None,
+                    wakes: &[],
+                    churns: &[],
+                    flames: &[],
+                    globe: None,
+                    lens: &lens,
+                    settings,
+                },
+                &mut truck,
+            );
+            gpu.queue.submit([cmd.finish()]);
+        }
+
+        let snap = renderer.targets().expect("targets should exist");
+        let motion_raw = gpu.read_pixels(snap.motion).unwrap();
+        let depth_raw = gpu.read_pixels(snap.depth).unwrap();
+        let motion = bytemuck::cast_slice::<u8, [f32; 2]>(&motion_raw);
+        let depth = bytemuck::cast_slice::<u8, f32>(&depth_raw);
+        let inv = lens.view_proj_f64.inverse();
+        let (mut truck_px, mut max_truck_err, mut max_truck_mag, mut max_ground_err) =
+            (0usize, 0.0_f64, 0.0_f64, 0.0_f64);
+        for y in 2..size[1] - 2 {
+            for x in 2..size[0] - 2 {
+                let idx = (y * size[0] + x) as usize;
+                let z = depth[idx];
+                if z <= 1e-4 {
+                    continue;
+                }
+                let ndc_x = (f64::from(x) + 0.5) / f64::from(size[0]) * 2. - 1.;
+                let ndc_y = 1. - (f64::from(y) + 0.5) / f64::from(size[1]) * 2.;
+                let w = inv * glam::DVec4::new(ndc_x, ndc_y, f64::from(z), 1.);
+                let p = w.truncate() / w.w;
+                let got = motion[idx];
+                assert!(motion_known(got), "unknown motion at ({x},{y})");
+                if p.y > 0.1 {
+                    let prev_clip = lens.view_proj_f64 * (p - DVec3::new(step, 0., 0.)).extend(1.);
+                    let prev_ndc = prev_clip.truncate() / prev_clip.w;
+                    let prev_px = glam::DVec2::new(
+                        (prev_ndc.x * 0.5 + 0.5) * f64::from(size[0]),
+                        (-prev_ndc.y * 0.5 + 0.5) * f64::from(size[1]),
+                    );
+                    let expected =
+                        glam::DVec2::new(f64::from(x) + 0.5, f64::from(y) + 0.5) - prev_px;
+                    let err = (glam::DVec2::new(f64::from(got[0]), f64::from(got[1])) - expected)
+                        .length();
+                    max_truck_err = max_truck_err.max(err);
+                    max_truck_mag = max_truck_mag.max(expected.length());
+                    truck_px += 1;
+                } else if p.x.abs() > 2.5 || p.z.abs() > 3.0 {
+                    let err = glam::DVec2::new(f64::from(got[0]), f64::from(got[1])).length();
+                    max_ground_err = max_ground_err.max(err);
+                }
+            }
+        }
+        assert!(truck_px > 4000, "only {truck_px} pickup pixels");
+        assert!(
+            max_truck_mag > 5.,
+            "pickup motion too small: {max_truck_mag:.3} px"
+        );
+        assert!(
+            max_truck_err < 0.1,
+            "10 m/s pickup motion error {max_truck_err:.4} px (motion {max_truck_mag:.2} px)"
+        );
+        assert!(
+            max_ground_err < 0.01,
+            "standing ground error {max_ground_err:.4} px"
+        );
+    }
+}

@@ -1,0 +1,471 @@
+//! Drift in a [`Domain`]. The wind of its air blows over the ground wherever
+//! something changed it.
+use crate::law::{Snow, Surface, water_percent};
+use crate::seen::{Come, Known};
+use crate::shape::Side;
+use crate::sweep::SAND;
+use crate::things::{Thing, Things};
+use crate::{Block, CELLS, Drift, Ground, Key, Lies, SIDE, Spot, Weather};
+use std::collections::BTreeMap;
+use terrain::{Cover, Covering, Domain, Land};
+use terrain_systems::{
+    Air, Body, Field, Io, Keep, Location, Look, Next, Port, Quat, Slot, Span, Step, Tape, Time,
+    Writing,
+};
+use terrain_vehicle::rigid::{
+    HALF_TRACK, HALF_WHEELBASE, HULL_BOXES, RADIUS, STATIC_TRAVEL, WIDTH,
+};
+
+/// Tiles that it works on for each second of the world. One takes some 0.2 ms.
+const MOST: f64 = 360.;
+/// Places over which it takes the mean of the wind, m from one end to the other.
+/// The longest gusts have 1.8 km.
+const WIDE: f64 = 4000.;
+/// Seconds over which it takes the mean of what it sees of the wind.
+const LATELY: f64 = 30.;
+/// Density of the engine's sand in a heap, kg/m³.
+const HEAP: f64 = 1590.;
+/// How often it looks whether the wind or the ground has changed: about once a
+/// second.
+const LOOK: Step = Step::within(1.1);
+/// Friction speed below which neither snow nor sand moves, m/s.
+const CALM: f64 = 0.15;
+
+/// Snow and sand that the wind carries through one [`Domain`]. Clones speak of
+/// the same.
+#[derive(Clone)]
+pub struct Drifts {
+    pub(crate) state: Port<State>,
+}
+
+pub(crate) struct State {
+    pub drift: Drift,
+    pub weather: Option<Weather>,
+    /// What it saw of the wind lately, and when.
+    seems: Option<(Time, Weather)>,
+    pub come: Come,
+    pub known: Known,
+    /// Tick up to which it knows what changed. 0 if it knows nothing.
+    seen: u64,
+    /// The last tick in which the wind changed a tile, and heights of the ground
+    /// there before anything happened to it.
+    own: BTreeMap<Key, u64>,
+    bare: BTreeMap<Key, [f64; CELLS]>,
+    laid: [f64; 2],
+    things: Things,
+    /// Share of the land that was wet with rain when it last looked.
+    wet: f64,
+}
+impl Default for State {
+    fn default() -> Self {
+        let mut drift = Drift::default();
+        drift.most = Some(MOST);
+        Self {
+            drift,
+            weather: None,
+            seems: None,
+            come: Come::default(),
+            known: Known::default(),
+            seen: 0,
+            own: BTreeMap::new(),
+            bare: BTreeMap::new(),
+            laid: [0.; 2],
+            things: Things::default(),
+            wet: 0.,
+        }
+    }
+}
+/// A save loses which tiles were due. They are found again.
+impl Keep for State {
+    fn keep(&mut self, tape: &mut Tape) {
+        self.laid.keep(tape);
+        self.things.keep(tape);
+        if tape.plays() {
+            let (laid, things) = (self.laid, std::mem::take(&mut self.things));
+            *self = Self {
+                laid,
+                things,
+                ..Self::default()
+            };
+        }
+    }
+}
+
+impl Drifts {
+    /// Let a world have drift. Do it once.
+    ///
+    /// Only ground that something changed takes part: what nobody touched lies
+    /// as the wind has left it long ago. In a closed box all of it takes part.
+    ///
+    /// The pickup stands in the wind while it is parked. For other things see
+    /// [`stand`](Self::stand) and [`follow`](Self::follow).
+    ///
+    /// # Panics
+    /// If it has it already.
+    pub fn join(world: &mut Domain) -> Self {
+        let (ports, ground) = (world.ports(), world.ground());
+        let graph = world.graph_mut();
+        let mut state = State::default();
+        state.things.add(Thing {
+            blocks: pickup(),
+            body: Some(Domain::PICKUP),
+            ..Thing::default()
+        });
+        let state = graph.port("drift", "", state);
+        let own = state.clone();
+        graph.add("drift", Step::new(0), |w| {
+            w.rank(Domain::MEET);
+            let (state, air) = (w.writes(&own), w.reads(&ports.air));
+            let bodies = w.reads(&ports.bodies);
+            let land = w.writes(&ground);
+            move |io: &Io, over: Span| {
+                let state = &mut *io.write(&state);
+                let mut land = io.write(&land);
+                let look = if state.weather.is_none() {
+                    over.from
+                } else {
+                    io.ladder.next(LOOK, over.from)
+                };
+                if look < over.to {
+                    state.blow(&mut land, Span { to: look, ..over });
+                    state.look(&io.read(&air), &io.read(&bodies), &land, look);
+                    state.blow(&mut land, Span { from: look, ..over });
+                } else {
+                    state.blow(&mut land, over);
+                }
+                let look = io.ladder.next(LOOK, Time(over.to.0.max(look.0 + 1)));
+                match state.drift.next().filter(|_| state.windy()) {
+                    Some(due) if due <= over.to => Next::Again,
+                    Some(due) => Next::At(due.min(look)),
+                    None => Next::At(look),
+                }
+            }
+        });
+        Self { state }
+    }
+    /// Something stands there from now on: a wall, a rock, a tree with its trunk and
+    /// its crown.
+    ///
+    /// ```
+    /// # use terrain::{Column, Domain, Location};
+    /// # use terrain_drift::{Block, Drifts};
+    /// # let mut world = Domain::new_empty(|_: [f64; 2]| Column { snow_depth: 0.3, ..Column::default() });
+    /// let drifts = Drifts::join(&mut world);
+    /// let wall = [Block::new([0.1, 0.6, 2.])];
+    /// let wall = drifts.stand(&mut world, wall, Location::new(5., 0.6, 0.), [0., 0., 0., 1.]);
+    /// assert!(drifts.remove(&mut world, wall));
+    /// ```
+    pub fn stand(
+        &self,
+        world: &mut Domain,
+        blocks: impl Into<Vec<Block>>,
+        at: terrain::Location,
+        turn: Quat,
+    ) -> Slot {
+        self.add(
+            world,
+            Thing {
+                blocks: blocks.into(),
+                body: None,
+                at,
+                turn,
+                stands: true,
+            },
+        )
+    }
+    /// The same for a body in [`Domain::ports`]. It counts while it stands still.
+    pub fn follow(&self, world: &mut Domain, body: Slot, blocks: impl Into<Vec<Block>>) -> Slot {
+        self.add(
+            world,
+            Thing {
+                blocks: blocks.into(),
+                body: Some(body),
+                ..Thing::default()
+            },
+        )
+    }
+    fn add(&self, world: &mut Domain, thing: Thing) -> Slot {
+        world.graph_mut().edit(&self.state).things.add(thing)
+    }
+    /// It no longer stands there. False if it had gone already.
+    pub fn remove(&self, world: &mut Domain, thing: Slot) -> bool {
+        world.graph_mut().edit(&self.state).things.remove(thing)
+    }
+    /// Mean load over the tiles where something drifts, kg/m/s of snow and sand.
+    pub fn loads(&self, world: &Domain) -> Vec<(Key, [f64; 2])> {
+        let state = world.graph().look(&self.state);
+        let loads = state
+            .drift
+            .tiles()
+            .map(|tile| (tile, state.drift.load(tile)));
+        loads.filter(|(_, load)| *load != [0.; 2]).collect()
+    }
+    /// kg of snow and of sand that the wind has brought to the ground so far, less
+    /// what it took. Open land around the changed tiles gave them.
+    pub fn laid(&self, world: &Domain) -> [f64; 2] {
+        world.graph().look(&self.state).laid
+    }
+}
+
+/// Whether anything can move at all.
+pub(crate) fn windy(weather: &Weather) -> bool {
+    let top = weather.speeds.iter().fold(0_f64, |a, &b| a.max(b));
+    0.4 * top / (10_f64 / 1e-4).ln() > CALM
+}
+
+/// Hull and wheels of the pickup, the wheels where they are when it stands.
+fn pickup() -> Vec<Block> {
+    let hull = HULL_BOXES.iter().map(|[low, high]| {
+        let half = std::array::from_fn(|k| 0.5 * (high[k] - low[k]));
+        Block::new(half).at(std::array::from_fn(|k| 0.5 * (high[k] + low[k])))
+    });
+    let wheels = [[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]].map(|[x, z]| {
+        let hub = [x * HALF_TRACK, -STATIC_TRAVEL, z * HALF_WHEELBASE];
+        Block::new([0.5 * WIDTH, RADIUS, 0.6 * RADIUS]).at(hub)
+    });
+    hull.chain(wheels).collect()
+}
+
+impl State {
+    /// See what the wind does now and what else has changed the ground.
+    fn look(&mut self, air: &Field<Air>, bodies: &Look<Body>, land: &Land, now: Time) {
+        self.things.follow(bodies);
+        // The gusts are chance, and only the mean over some looks says whether the
+        // wind has changed.
+        let weather = match (self.seems.take(), mean(air, now)) {
+            (Some((last, old)), new) if alike(&old, &new, 0.3) => {
+                old.nearer(&new, 1. - (-Time(now.0 - last.0).seconds() / LATELY).exp())
+            }
+            (_, new) => new,
+        };
+        self.seems = Some((now, weather.clone()));
+        let known = self.weather.take().filter(windy);
+        if !windy(&weather) {
+            // It has to find out anew what changed until the wind is back.
+            (self.weather, self.seen) = (Some(weather), 0);
+            return;
+        }
+        let same = known.filter(|old| alike(old, &weather, 0.05));
+        if same.is_none() {
+            self.drift.rises(&weather, now);
+        }
+        self.weather = Some(same.unwrap_or(weather));
+        // Rain sticks sand together, and it dries again. Nothing else says so.
+        if (land.rained() - self.wet).abs() > 0.1 {
+            (self.wet, self.seen) = (land.rained(), 0);
+        }
+        for tile in tiles(land, self.seen) {
+            let stamp = land.stamped(tile);
+            if self.seen == 0 || self.own.get(&tile) != Some(&stamp) {
+                self.drift.touch(tile, now);
+            }
+        }
+        let news = self.things.news();
+        let stood = self.things.tiles().filter(|_| self.seen == 0);
+        for tile in stood.chain(news) {
+            self.drift.touch(tile, now);
+        }
+        self.seen = land.serial();
+    }
+    fn windy(&self) -> bool {
+        self.weather.as_ref().is_some_and(windy)
+    }
+    fn blow(&mut self, land: &mut Writing<Land>, over: Span) {
+        let Some(weather) = self.weather.as_ref().filter(|w| windy(w)) else {
+            return;
+        };
+        let mut place = Place {
+            walls: land
+                .walls()
+                .map(|[low, high]| [low.map(|c| c >> 4), high.map(|c| (c - 1) >> 4)]),
+            land,
+            own: &mut self.own,
+            bare: &mut self.bare,
+            laid: &mut self.laid,
+            things: &self.things,
+            air: weather.air,
+            celsius: weather.celsius,
+        };
+        self.drift.turn(&mut place, weather, over);
+    }
+}
+
+/// All tiles of a box at first, and otherwise those that changed.
+fn tiles(land: &Land, since: u64) -> Vec<Key> {
+    let Some([low, high]) = land.walls().filter(|_| since == 0) else {
+        return land.changed(since);
+    };
+    let [first, last] = [low.map(|c| c >> 4), high.map(|c| (c - 1) >> 4)];
+    let row = |z| (first[0]..=last[0]).map(move |x| [x, z]);
+    (first[1]..=last[1]).flat_map(row).collect()
+}
+
+/// The wind over some km around the origin, in eight parts from the weakest
+/// gusts to the strongest. One tile sees all of them within minutes. If each
+/// went by the gust that is over it, they would hand each other loads that do
+/// not fit, and the borders between them would show.
+fn mean(air: &Field<Air>, now: Time) -> Weather {
+    const PLACES: usize = 32;
+    const PARTS: usize = 8;
+    let place = |k: usize| {
+        // Spread evenly, whatever their number (Roberts 2018).
+        let [x, z] = [0.754_877_666, 0.569_840_291].map(|s| (s * k as f64).fract() - 0.5);
+        Location {
+            chart: 0,
+            cell: [0; 2],
+            local: [0.; 3],
+        }
+        .translated([WIDE * x, 0., WIDE * z])
+    };
+    let all: Vec<Air> = (0..PLACES).map(|k| air.at(place(k), 10., now)).collect();
+    let sum = |f: fn(&Air) -> f64| all.iter().map(f).sum::<f64>() / PLACES as f64;
+    let [x, z] = [sum(|a| a.wind[0]), sum(|a| a.wind[2])];
+    let much = x.hypot(z);
+    let mut speeds: Vec<f64> = all.iter().map(|a| a.wind[0].hypot(a.wind[2])).collect();
+    speeds.sort_by(f64::total_cmp);
+    let part = |s: &[f64]| s.iter().sum::<f64>() / s.len() as f64;
+    Weather {
+        way: if much > 0. {
+            [x / much, z / much]
+        } else {
+            [1., 0.]
+        },
+        speeds: speeds.chunks(PLACES / PARTS).map(part).collect(),
+        air: sum(Air::density),
+        celsius: sum(|a| a.temperature) - 273.15,
+    }
+}
+/// Whether two winds differ by no more than such a share of their speed.
+fn alike(a: &Weather, b: &Weather, share: f64) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() <= share * a.max(b);
+    let turned = a.way[0] * b.way[0] + a.way[1] * b.way[1];
+    turned > 1. - 2. * share * share
+        && (a.celsius - b.celsius).abs() < 1.
+        && a.speeds.iter().zip(&b.speeds).all(|(&a, &b)| near(a, b))
+}
+
+/// The ground of a world as the wind finds it.
+struct Place<'a, 'b> {
+    land: &'a mut Writing<'b, Land>,
+    own: &'a mut BTreeMap<Key, u64>,
+    bare: &'a mut BTreeMap<Key, [f64; CELLS]>,
+    laid: &'a mut [f64; 2],
+    things: &'a Things,
+    walls: Option<[Key; 2]>,
+    air: f64,
+    celsius: f64,
+}
+/// What the wind finds where this lies, in air of so many kg/m³.
+pub(crate) fn lies(cover: &Cover, air: f64) -> Lies {
+    match cover.what {
+        Covering::Firm => Lies::Hard,
+        Covering::Water => Lies::Water,
+        Covering::Snow {
+            ice,
+            density,
+            celsius,
+            wet,
+        } => Lies::Loose {
+            surface: Snow::of(density, celsius, wet).surface(air),
+            stock: ice,
+            heap: density,
+        },
+        Covering::Sand { dry, moisture } => Lies::Loose {
+            surface: Surface::sand(SAND, water_percent(moisture, HEAP), air),
+            stock: dry,
+            heap: HEAP,
+        },
+    }
+}
+impl Ground for Place<'_, '_> {
+    fn read(&mut self, tile: Key, spots: &mut [Spot; CELLS]) {
+        let mut covers = [Cover::default(); CELLS];
+        self.land.covers(tile, &mut covers);
+        let (land, box_) = (&self.land, self.walls.is_some());
+        let bare = self.bare.entry(tile).or_insert_with(|| {
+            // Nothing was there before a box.
+            if box_ {
+                [0.; CELLS]
+            } else {
+                land.untouched(tile)
+            }
+        });
+        for ((spot, cover), bare) in spots.iter_mut().zip(&covers).zip(bare) {
+            spot.top = cover.top - *bare;
+        }
+        for (spot, cover) in spots.iter_mut().zip(&covers) {
+            spot.lies = lies(cover, self.air);
+        }
+        let Some(over) = self.things.over(tile, covers.map(|c| c.top)) else {
+            return;
+        };
+        for (spot, (stands, foot)) in spots.iter_mut().zip(over) {
+            if foot {
+                (spot.top, spot.lies) = (spot.top + stands.high, Lies::Hard);
+            } else {
+                spot.stands = stands;
+            }
+        }
+    }
+    fn open(&mut self, tile: Key) -> Spot {
+        let middle = tile.map(|k| (k * 2 + 1) * SIDE as i128 / 2);
+        let cover = self.land.cover(middle);
+        Spot {
+            lies: lies(&cover, self.air),
+            ..Spot::default()
+        }
+    }
+    fn change(&mut self, tile: Key, came: &[[f64; CELLS]; 2]) {
+        if came.iter().flatten().all(|&kg| kg == 0.) {
+            return;
+        }
+        let laid = self.land.settle(tile, came.each_ref(), self.celsius);
+        (0..2).for_each(|k| self.laid[k] += laid[k]);
+        self.own.insert(tile, self.land.stamped(tile));
+    }
+    fn beyond(&self, tile: Key, (axis, high): Side) -> Option<Key> {
+        let mut next = tile;
+        next[axis] += if high { 1 } else { -1 };
+        let inside = |[low, high]: [Key; 2]| (low[axis]..=high[axis]).contains(&next[axis]);
+        self.walls.is_none_or(inside).then_some(next)
+    }
+    fn forget(&mut self, tile: Key) {
+        self.bare.remove(&tile);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On level ground its wheels touch it, and wind goes through under its floor.
+    #[test]
+    fn the_pickup_stands_on_its_wheels() {
+        let mut things = Things::default();
+        things.add(Thing {
+            blocks: pickup(),
+            at: Location::default().translated([0., STATIC_TRAVEL + RADIUS, 0.]),
+            turn: [0., 0., 0., 1.],
+            stands: true,
+            ..Thing::default()
+        });
+        let touches = |x: f64, z: f64| {
+            let (cell, side) = (
+                Location::default().translated([x, 0., z]).cell,
+                SIDE as i128,
+            );
+            let over = things
+                .over(cell.map(|c| c.div_euclid(side)), [0.; CELLS])
+                .expect("a tile of the pickup");
+            let [i, k] = cell.map(|c| c.rem_euclid(side) as usize);
+            over[k * SIDE + i].1
+        };
+        for (x, z) in [(-1., -1.), (-1., 1.), (1., -1.), (1., 1.)] {
+            assert!(
+                touches(x * HALF_TRACK, z * HALF_WHEELBASE),
+                "the wheel at {x}, {z}"
+            );
+        }
+        assert!(!touches(0., 0.));
+    }
+}

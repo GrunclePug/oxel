@@ -1,0 +1,4 @@
+# Third-Party 3D Assets
+
+- **`desert-pickup.glb`**: Derived (LOD1 extraction, wheelbase alignment, vertex welding, `KHR_mesh_quantization` packing, a strip of the underbody cut out of the four wheel openings, and the arches rounded and the boxes over the wheels raised so that the tyres have room at full bump) from **"Desert Performance Pickup"** by **vinish.dev** (<https://vinish.dev/free-3d-models/premium-vehicles>), licensed under **Creative Commons Attribution 4.0 International (CC BY 4.0)** (<https://creativecommons.org/licenses/by/4.0/>).
+- **`pickup-access.png`**: Baked ambient-occlusion volume (64 x 24336 RGBA) computed from the derived body and wheel meshes of `desert-pickup.glb` (**"Desert Performance Pickup"** by **vinish.dev**, <https://vinish.dev/free-3d-models/premium-vehicles>), under the same **CC BY 4.0** licence (<https://creativecommons.org/licenses/by/4.0/>).

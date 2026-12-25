@@ -1,0 +1,50 @@
+[package]
+name = "terrain-rigs"
+description = "Published experiments, rebuilt small and judged against their own numbers"
+version = "0.2.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam = { version = "0.33.12", features = ["bytemuck"] }
+num-complex = "0.4.6"
+# For the example of terrain-bodies that rigs/engines measures.
+rapier2d-f64.workspace = true
+rayon.workspace = true
+rustfft = "6.4"
+serde_json.workspace = true
+terrain-bodies.workspace = true
+terrain.workspace = true
+terrain-boat.workspace = true
+terrain-bolts.workspace = true
+terrain-burn.workspace = true
+terrain-cloth.workspace = true
+terrain-drift.workspace = true
+terrain-hydro.workspace = true
+terrain-matter.workspace = true
+terrain-plants.workspace = true
+terrain-race.workspace = true
+terrain-scenes.workspace = true
+terrain-sea.workspace = true
+terrain-sky.workspace = true
+terrain-soil.workspace = true
+terrain-space.workspace = true
+terrain-systems.workspace = true
+terrain-vehicle.workspace = true
+terrain-walker.workspace = true
+terrain-world.workspace = true
+
+[dev-dependencies]
+libtest-mimic = "0.8.2"
+
+[[test]]
+name = "rigs"
+harness = false
+
+# The laws here use the maths of the standard library and time themselves against
+# the clock. Only the crates of the engine promise equal bits on every platform.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"

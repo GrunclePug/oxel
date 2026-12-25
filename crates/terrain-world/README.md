@@ -1,0 +1,44 @@
+# terrain-world
+
+`terrain-world` generates real-size Earth-like planets deterministically from a 64-bit seed using tectonics, climate, and drainage-network erosion down to 0.14 m soil columns, with an on-disk cache for the coarse globe.
+
+## What it computes
+
+- **Coarse globe** (`sphere`, `globe`, `climate`, `store`): an equal-angle cubed sphere (`RADIUS = 6,371,000 m`) rotated so cube corners fall in deep ocean. At level 10 (~9.8 km cells), plate tectonics, GDH1 sea-floor age-depth (Stein and Stein 1992), continental margin profiles, moisture-advection rainfall, Fu/Budyko runoff, and global stream-power drainage (`S = k_s (A + A_0)^-0.45`, `k_s = 257 E^0.45`) with closed basins and lakes are solved once and cached to disk (`globe-<seed>-10-3.bin`, ~230 MB).
+- **Hierarchical refinement** (`tile`, `law`): each finer level locks major rivers from its parent and re-solves the land between them inside a fixed margin down to level 19 (~19 m), producing identical bits regardless of traversal order or thread count.
+- **Fine ground and airless bodies** (`fine`, `land`, `moon`): stateless sub-cell evaluation adds river channels, gullies, coastal cliffs and beaches, dunes, soil horizons, rock exposure, and snow down to `terrain::CELL` (0.14 m). `moon::moon` models cratered airless bodies (Neukum et al. 2001, Pike 1977, McGetchin 1973).
+- Static terrain generator (no simulation time step); `Land` implements `terrain_space::Relief` for use in `terrain::Domain`.
+
+## Starting points
+
+- `land::Land` (`Land::open`, `Land::prepare`, `Land::spot`, `Relief` impl): main entry point with background neighbour prefetching.
+- `store::Globe` (`Globe::open`, `store::folder`, `store::ready`): coarse globe generation and disk cache.
+- `tile::World`: on-demand multi-level tile cache (`World::tile`, `World::ready`).
+- `places::Place` / `places::planet`: preset start sites on `places::SEED` (`7`) as a `ChartGround`.
+- `moon::moon`: procedural cratered height and mare fraction for an airless body.
+- `check` (`order`, `windows`, `seams`, `uphill`, `ends`): determinism and drainage invariant checks.
+
+## Running tests and examples
+
+```sh
+cargo test -p terrain-world
+cargo run --release -p terrain-world --example pictures -- globe
+cargo run --release -p terrain-world --example play -- bay 20
+cargo run --release -p terrain-world --example bits
+```
+
+Unit tests live in `keep`, `land`, `law`, `places`, and `sphere`. `pictures` writes PNGs to `captures/world` (`globe`, `sites`, `above`, `from`, `moon`).
+
+## Workspace dependencies
+
+Depends on `terrain` (`Column`, `Location`, `CELL`), `terrain-space` (`Relief`, `ChartGround`, `Globe`, `Shape`, `direction`), and `terrain-systems`, plus `bytemuck`, `glam`, `half`, `rayon` (and `image` for examples).
+
+## Data and sources
+
+Reference Earth measurements in [data/expected.json](data/expected.json) and all dataset licences and literature citations are documented in [SOURCES.md](SOURCES.md).
+
+## Limits
+
+- Building a level-10 globe for a new seed takes minutes on the first run and writes ~230 MB to the user cache folder (`store::folder()`).
+- `Land` uses a spherical planet (`RADIUS`, zero flattening).
+- As noted in [SOURCES.md](SOURCES.md), the GDH1 sea-floor and lunar crater parameters were taken from secondary/memory references rather than primary papers read in full.

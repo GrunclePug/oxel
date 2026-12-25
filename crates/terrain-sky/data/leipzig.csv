@@ -1,0 +1,29 @@
+# Lettau 1950 (lettau50), A re-examination of the Leipzig wind profile, https://tellusjournal.org/articles/10.3402/tellusa.v2i2.8534, checked against https://zenodo.org/records/4090378 (CC BY 4.0). u along the wind far above the ground, v across it towards low pressure; turned_deg from the wind above
+part,z_m,u_m_s,v_m_s,speed_m_s,turned_deg,mixing_m2_s,name,value,unit,note
+fact,,,,,,,geostrophic_wind,17.51,m/s,lettau50
+fact,,,,,,,ground_stress,0.531,Pa,"lettau50, 5.31 dyn/cm2"
+fact,,,,,,,friction_speed,0.652,m/s,from that stress with 1.25 kg/m3
+fact,,,,,,,turning_at_ground,26.1,deg,"lettau50, between the wind at the ground and the wind above"
+fact,,,,,,,coriolis,0.000114,1/s,from rho f = 1.425e-7 g/cm3/s in lettau50; its text prints 0.000140
+fact,,,,,,,roughness,0.3,m,not in lettau50: from the WEMEP benchmark page
+fact,,,,,,,warming_with_height,3.5,K/km,"lettau50, potential temperature: the air was slightly stable"
+fact,,,,,,,ascents,28,1,"lettau50, balloons on 20 October 1931, 09:15 to 16:15"
+profile,50,9.15,4.35,10.131,25.427,10.56,,,,
+profile,100,10.45,4.64,11.434,23.942,13.04,,,,
+profile,150,11.58,4.8,12.535,22.514,13.84,,,,
+profile,200,12.6,4.95,13.537,21.448,14.32,,,,
+profile,250,13.48,4.96,14.364,20.201,14.4,,,,
+profile,300,14.3,4.9,15.116,18.914,14.32,,,,
+profile,350,14.97,4.78,15.715,17.709,14,,,,
+profile,400,15.62,4.6,16.283,16.409,13.28,,,,
+profile,450,16.28,4.29,16.836,14.763,12.8,,,,
+profile,500,16.83,4,17.299,13.369,12,,,,
+profile,550,17.3,3.71,17.693,12.104,11.36,,,,
+profile,600,17.7,3.37,18.018,10.78,10.96,,,,
+profile,650,17.99,3.07,18.25,9.6843,10.24,,,,
+profile,700,18.23,2.73,18.433,8.5169,9.44,,,,
+profile,750,18.42,2.43,18.58,7.5152,8.64,,,,
+profile,800,18.6,2.06,18.714,6.3199,7.6,,,,
+profile,850,18.66,1.7,18.737,5.2055,6.48,,,,
+profile,900,18.68,1.31,18.726,4.0115,5.6,,,,
+profile,950,18.62,0.91,18.642,2.7979,4.64,,,,

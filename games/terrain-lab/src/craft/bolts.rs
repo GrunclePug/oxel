@@ -1,0 +1,174 @@
+//! The benches of `terrain-bolts`: a wheel of the pickup with five nuts, and two
+//! flanges with a gasket. The bolts, the tools and the hands are all there. Here
+//! they get keys, a place and gauges.
+use super::{Camera, Card, Craft, Helm, Shape, Shown, bumps::Moves};
+use egui::Key;
+use glam::DQuat;
+use std::f64::consts::PI;
+use terrain::{Domain, Location};
+use terrain_bodies::Bodies;
+use terrain_bolts::{Exhibit, Hands, Works, mesh, scene::Thing};
+use terrain_render::{Part, SolidVertex};
+
+pub const WHEEL: Card = Card {
+    key: "wheel",
+    label: "Wheel, nuts",
+    stick: ["Tighten, loosen", "Next nut", "Put a nut or the wheel on"],
+    keys: &[Key::Q, Key::G, Key::ShiftLeft],
+    help: &[
+        ("Next tool", "Q"),
+        ("With both arms", "Shift"),
+        ("Pull it off without nuts", "G"),
+    ],
+    camera: Camera {
+        range: 1.6,
+        lift: 0.3,
+        behind: false,
+    },
+    reach: 2.,
+    only: None,
+    build: || bench(Exhibit::Wheel),
+    shapes: || shapes(Exhibit::Wheel),
+    hooks: &[],
+};
+pub const FLANGE: Card = Card {
+    key: "flange",
+    label: "Pipe flange",
+    stick: ["Tighten, loosen", "Next nut", "Put a nut or the flange on"],
+    camera: Camera {
+        range: 1.15,
+        lift: 0.72,
+        behind: false,
+    },
+    build: || bench(Exhibit::Flange),
+    shapes: || shapes(Exhibit::Flange),
+    ..WHEEL
+};
+
+struct Bench {
+    kind: Exhibit,
+    bodies: Option<Bodies>,
+    /// Once it stands somewhere.
+    works: Option<Works>,
+    hands: Hands,
+    /// What the hands did in the last tick, since a nut and a push count once.
+    aside: f64,
+    puts: bool,
+}
+fn bench(kind: Exhibit) -> Box<dyn Craft> {
+    Box::new(Bench {
+        kind,
+        bodies: None,
+        works: None,
+        hands: Hands::default(),
+        aside: 0.,
+        puts: false,
+    })
+}
+/// The first of this kind's shapes among those of both.
+fn first(kind: Exhibit) -> usize {
+    Thing::Stand.shape(kind)
+}
+
+impl Craft for Bench {
+    fn launch(&mut self, _: &mut Domain, bodies: &Bodies) {
+        self.bodies = Some(bodies.clone());
+    }
+    /// Everything as new. It turns its front to whoever comes from behind.
+    fn place(&mut self, world: &mut Domain, at: Location, heading: f64) {
+        let heading = heading + PI;
+        if let Some(works) = &mut self.works {
+            works.place(world, at, heading);
+        } else if let Some(bodies) = &self.bodies {
+            self.works = Some(Works::new(world, bodies, self.kind, at, heading));
+        }
+    }
+    fn steer(&mut self, helm: Option<&Helm>, _: f64) {
+        let Some(helm) = helm else {
+            (self.hands, self.aside, self.puts) = (Hands::default(), 0., false);
+            return;
+        };
+        let c = &helm.controls;
+        let aside = if c.steer.abs() > 0.5 {
+            c.steer.signum()
+        } else {
+            0.
+        };
+        self.hands = Hands {
+            turn: c.throttle,
+            hard: helm.held.has(Key::ShiftLeft),
+            pull: helm.held.has(Key::G),
+            next: if aside == self.aside { 0 } else { aside as i32 },
+            tool: i32::from(helm.tapped.has(Key::Q)),
+            put: c.brake && !self.puts,
+            ..Hands::default()
+        };
+        (self.aside, self.puts) = (aside, c.brake);
+    }
+    fn act(&mut self, world: &mut Domain, _: f64) {
+        if let Some(works) = &mut self.works {
+            works.hands(world, self.hands);
+        }
+    }
+    fn moves(&mut self) -> Moves<'_> {
+        Moves::World
+    }
+    fn here(&self, world: &Domain) -> Option<Location> {
+        Some(self.works.as_ref()?.body(world)?.at)
+    }
+    fn show(&self, world: &Domain) -> Shown {
+        let key = if self.kind == Exhibit::Wheel {
+            WHEEL.key
+        } else {
+            FLANGE.key
+        };
+        let card = Card::find(key).expect("in the fleet");
+        let Some((works, body)) = self.works.as_ref().and_then(|w| Some((w, w.body(world)?)))
+        else {
+            return Shown::new(card, Location::ZERO);
+        };
+        let pieces = works.pieces(world);
+        let [x, y, z, ..] = body.twist;
+        Shown {
+            turn: (DQuat::from_array(body.turn) * DQuat::from_rotation_y(PI)).to_array(),
+            velocity: [x, y, z],
+            placed: works.placed,
+            parts: pieces
+                .iter()
+                .map(|p| Part {
+                    key: 0,
+                    shape: p.shape - first(self.kind),
+                    at: p.at,
+                    turn: p.turn,
+                })
+                .collect(),
+            // The tool in hand, since fingers are not drawn.
+            title: Some(self.kind.tools()[works.bench(world).tool].0),
+            gauges: works.bench(world).gauges(),
+            ..Shown::new(card, body.at)
+        }
+    }
+}
+
+fn shapes(kind: Exhibit) -> Vec<Shape> {
+    let corner = |c: &mesh::Corner| SolidVertex {
+        position: c.at,
+        normal: c.normal,
+        colour: c.look.colour,
+        rough: c.look.rough,
+        metal: c.look.metal,
+        ..Default::default()
+    };
+    let shape = |s: mesh::Shape| Shape {
+        corners: s.corners.iter().map(corner).collect(),
+        indices: s.indices,
+        lid: false,
+    };
+    let each = first(Exhibit::Flange);
+    terrain_bolts::shapes()
+        .into_iter()
+        .skip(first(kind))
+        .take(each)
+        .map(shape)
+        .collect()
+}

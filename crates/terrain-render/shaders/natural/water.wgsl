@@ -1,0 +1,143 @@
+// One wet interface for every level. Suspended loads are solid volume
+// fractions. All normals refer to the physical mesh.
+fn style_water(w:Water) -> vec3f {
+    let uv=w.uv;
+    let v=w.view;
+    let d=max(w.depth,0.);
+    let water_g=-w.n.xz/max(w.n.y,0.05);
+    let bed_g=-w.bed.xz/max(w.bed.y,0.05);
+    let grad=water_g-bed_g;
+    let slope=max(length(grad),1e-6);
+    // Young-Laplace capillary length of water at 20 °C. Pixel footprint
+    // attenuates the bank curl before it becomes smaller than one sample.
+    let lc=0.002724;
+    let pixel=w.edge/slope;
+    let rise=exp(-d/(lc*slope))*lc/(lc+pixel);
+    let ripples=water_ripples(w);
+    let g=water_g-grad/max(1.,slope)*rise+ripples.slope;
+    let surface=normalize(vec3f(-g.x,1.,-g.y));
+    let n=normalize(surface+v*max(0.,0.001-dot(v,surface)));
+    let nv=clamp(dot(v,n),0.,1.);
+    let ray=refract(-v,n,1./1.333);
+    let cosine=max(0.06,-dot(ray,w.bed));
+    let path=clamp(d*max(0.05,w.bed.y)/cosine,0.,d*5.);
+    // Something that stands or floats in the water may catch the ray before
+    // the bed does.
+    var reach=path;
+    let near=frame.phase.w;
+    if d>0.04 && w.pixel<0.05 {
+        var free=0.;
+        for(var i=1;i<6;i++) {
+            let t=path*f32(i)*(1./6.);
+            let there=water_project(w.p+ray*t);
+            let seen=behind_depth(there.xy);
+            let within=there.z*seen-near;
+            // Behind what the picture shows there, but not far behind.
+            if within>0. && seen<w.z && there.z-near/seen<0.3+0.3*path {
+                var hit=t;
+                for(var k=0;k<4;k++) {
+                    let mid=0.5*(free+hit);
+                    let m=water_project(w.p+ray*mid);
+                    if behind_depth(m.xy)*m.z>near { hit=mid; } else { free=mid; }
+                }
+                reach=hit;
+                break;
+            }
+            free=t;
+        }
+    }
+    let q=water_project(w.p+ray*reach);
+    // Match the bilinear footprint to the depth test. Exclude the sky
+    // and foreground occluders even if they cover only one colour tap.
+    let lookup=clamp(q.xy,vec2f(0.),vec2f(1.));
+    let z=behind_depth(lookup);
+    let z0=behind_depth(uv);
+    var base=behind_at(uv);
+    if z0>0. {
+        base=water_radiance(uv,unproject(uv,z0));
+    }
+    var under=base;
+    var l=path;
+    var bottom=w.p-vec3f(0.,d,0.);
+    if z0>0. { bottom=unproject(uv,z0); }
+    // An intervening wheel or bank in front of this water sample has
+    // greater reversed depth even on a steep facet. Sky has depth zero.
+    if q.z>frame.phase.w && z>0. && z<w.z {
+        let hit=unproject(lookup,z);
+        let below=dot(w.p-hit,n);
+        let front=dot(hit-w.p,ray);
+        let miss=length(hit-w.p-ray*front);
+        let margin=max(0.015,0.45*reach);
+        let dz=frame.phase.w*(1./z-1./w.z);
+        let corner=floor(lookup*frame.viewport.xy-0.5);
+        let taps=vec4f(behind_depth((corner+vec2f(0.5,0.5))*frame.viewport.zw),
+            behind_depth((corner+vec2f(0.5,1.5))*frame.viewport.zw),
+            behind_depth((corner+vec2f(1.5,0.5))*frame.viewport.zw),
+            behind_depth((corner+vec2f(1.5,1.5))*frame.viewport.zw));
+        let ok=all(taps>vec4f(0.)) && all(taps<vec4f(w.z));
+        let valid=select(0.,1.,ok)*smoothstep(0.,max(0.001,0.05*reach),min(min(below,front),dz))*
+            (1.-smoothstep(0.,margin,miss));
+        under=mix(base,water_radiance(lookup,hit),valid);
+        l=mix(path,min(path*1.5,max(0.,front)),valid);
+        bottom=mix(bottom,hit,valid);
+    }
+    // Close to the eye the ray lands beside the picture. There the bed itself
+    // answers, unless something else stands in the way.
+    let rim=min(q.xy,1.-q.xy);
+    let inside=smoothstep(0.,0.05,min(rim.x,rim.y));
+    if inside<1. && w.pixel<0.05 {
+        let hit=w.p+ray*path;
+        let clear=1.-smoothstep(0.08,0.2,abs(dot(unproject(uv,max(z0,1e-9))-hit,w.bed)));
+        let share=select(0.,(1.-inside)*clear,reach==path);
+        if share>0. {
+            under=mix(under,bed_at(hit),share);
+            l=mix(l,path,share);
+            bottom=mix(bottom,hit,share);
+        }
+    }
+    // Geometric particle cross section per unit liquid volume, 3φ/(2D).
+    // The three representative diameters agree with the transport model.
+    let cross_section=w.silt*1.5/vec3f(0.00025,0.000056,0.000008);
+    let mineral=dot(cross_section,vec3f(1.));
+    // Bubbles make it milky, and a wash for as long as they rise.
+    let air=1.5*water_bubbles(w)/BUBBLE_M+water_milk(w)/max(d,0.01);
+    let pigment=dot(cross_section,GRAINS_PALE)/max(1e-7,mineral);
+    let body=water_medium(mineral,pigment,air);
+    let lake=water_medium(0.,0.,0.);
+    // Silt fills the whole depth, and bubbles its upper part.
+    let bubbly=0.232*air/max(body.turn,1e-6);
+    let deep=mix(d,min(d,BUBBLES_DEEP_M),bubbly);
+    let cloud=water_cloud(body.turn*d,lake.absorb*deep+(body.absorb-lake.absorb)*d);
+    // Light that a cloud takes from the picture of the bed still comes through it,
+    // from anywhere near.
+    let veiled=1.-exp(-body.veil*l);
+    let wide=0.5*l/w.pixel;
+    if veiled>0.02 && wide>2. {
+        var sum=under;
+        var taps=1.;
+        for(var i=1;i<=6;i++) {
+            let turn=2.39996*f32(i);
+            let at=lookup+wide*sqrt(f32(i)*(1./6.))*vec2f(cos(turn),sin(turn))*frame.viewport.zw;
+            let there=behind_depth(at);
+            if there>0. && there<w.z { sum+=behind_at(at); taps+=1.; }
+        }
+        under=mix(under,sum/taps,veiled);
+    }
+    // On the way down to the bed, and from there to the eye.
+    let trans=exp(-body.absorb*l);
+    under*=exp(-body.fade*clamp(w.p.y-bottom.y,0.,d))*trans*cloud.left*cloud.left;
+    let sky=sky_irradiance(w.p,vec3f(0.,1.,0.),n,9u);
+    let sun=frame.sun.w*frame.insolation.xyz*w.sun;
+    let diffuse=sky+sun*max(frame.sun.y,0.);
+    let clouds=water_clouds(w,n);
+    let through=(under+(body.shine*(1.-trans)*(1.-cloud.sent)+water_out(cloud.sent))*diffuse*0.31831)*clouds.a+clouds.rgb;
+    let reflected=water_reflect(w.p,n,reflect(-v,n));
+    let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*water_stands(w.p,d,w.pixel);
+    let whole=mix(through,reflected,water_fresnel(nv))+water_glint(w,n,2.*ripples.hidden);
+    let foam=water_foam(w);
+    let top=normalize(surface-vec3f(foam.y,0.,foam.z));
+    // Light meets some 4 mm of the water in its films before it comes back, by
+    // assumption, and takes the colour of the silt in there.
+    let white=0.82*0.31831*water_tint(w.silt,0.004)*(sky+sun*max(dot(top,frame.sun.xyz),0.));
+    return mix(base,mix(whole,white,0.94*foam.x),coverage);
+}

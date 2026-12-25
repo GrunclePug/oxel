@@ -1,0 +1,261 @@
+//! What air does to cloth. Three parts, each at every point: the drag of a plate
+//! that the flow crosses, friction along both faces, and the air that the cloth
+//! pushes ahead of itself and that the stream carries along it. The last one makes
+//! a flag flap. It weighs more than thin cloth does.
+use crate::sheet::Sheet;
+use crate::wide::{Job, N, Trio, Way, Wide, each};
+use std::f32::consts::PI;
+
+/// Drag of a flat plate square to the flow, Hoerner 1965.
+const PLATE: f32 = 1.17;
+/// Friction of both faces together, Hoerner 1965, turbulent, 1e5 to 1e7.
+const SKIN: f32 = 0.0125;
+
+/// The air around one cloth.
+#[derive(Clone, Debug)]
+pub struct Air {
+    /// kg/m³. 0 for a cloth in nothing.
+    pub density: f32,
+    /// How fast it goes at each point, m/s.
+    pub wind: Trio,
+    /// The way each point faces.
+    pub normal: Trio,
+    /// 1 where there is a next point: along the warp forth and back, along the
+    /// weft forth and back.
+    next: [Vec<f32>; 4],
+    /// m², m between points, and points in each direction.
+    area: Vec<f32>,
+    cell: [f32; 2],
+    count: [usize; 2],
+    wide: usize,
+    /// How far from the middle to the edge a point is, -1 to 1, both ways.
+    from_mid: [Vec<f32>; 2],
+    /// Speed of the air beside the cloth across it in the last step, against the
+    /// stream, m/s. With two rows and columns of nothing all around.
+    beside: Vec<f32>,
+    /// Along the cloth, cells per second, and across it, m/s.
+    flow: [Vec<f32>; 2],
+    across: Vec<f32>,
+    /// What the air gave to the cloth in this tick, N s.
+    pub push: glam::Vec3A,
+    /// Part of the cloth that faces the same way. Air does not go through layers.
+    open: f32,
+}
+const RIM: usize = 2;
+
+impl Air {
+    pub fn new(sheet: &Sheet, wide: usize, rows: usize, area: &[f32]) -> Self {
+        let n = wide * rows + N;
+        let [nu, nv] = sheet.size;
+        let mut next = each!(4, _k => vec![0.; n]);
+        let mut from_mid = each!(2, _k => vec![0.; n]);
+        for j in 0..nv {
+            for i in 0..nu {
+                let (k, i, j) = (j * wide + i, i as isize, j as isize);
+                if !sheet.there(i, j) {
+                    continue;
+                }
+                for (next, (a, b)) in next.iter_mut().zip([(1, 0), (-1, 0), (0, 1), (0, -1)]) {
+                    next[k] = sheet.there(i + a, j + b) as u8 as f32;
+                }
+                for (to, (a, b)) in from_mid.iter_mut().zip([(1, 0), (0, 1)]) {
+                    let run = |s: isize| {
+                        (1..)
+                            .take_while(|d| sheet.there(i + a * d * s, j + b * d * s))
+                            .count() as f32
+                    };
+                    let (forth, back) = (run(1), run(-1));
+                    // Half a cell of its own belongs to the last point.
+                    to[k] = (back - forth) / (back + forth + 1.);
+                }
+            }
+        }
+        let flat = |a: usize, b: usize| Some(sheet.flat[a]?.distance(sheet.flat[b]?));
+        let mean = |way: usize| {
+            let step = [1, nu][way];
+            let all = (0..sheet.flat.len() - step).filter(|k| way == 1 || k % nu + 1 < nu);
+            let all: Vec<f64> = all.filter_map(|k| flat(k, k + step)).collect();
+            (all.iter().sum::<f64>() / all.len().max(1) as f64) as f32
+        };
+        Self {
+            density: 1.2,
+            wind: Trio::new(n),
+            normal: Trio::new(n),
+            next,
+            area: area.to_vec(),
+            cell: [mean(0), mean(1)],
+            count: [nu, nv],
+            wide,
+            from_mid,
+            beside: vec![0.; (nu + 2 * RIM) * (nv + 2 * RIM)],
+            flow: each!(2, _k => vec![0.; n]),
+            across: vec![0.; n],
+            push: glam::Vec3A::ZERO,
+            open: 1.,
+        }
+    }
+    /// What went beside the cloth `back` cells from here, third order along each
+    /// thread: less damps what flutters.
+    fn was(&self, i: usize, j: usize, back: [f32; 2]) -> f32 {
+        let across = self.count[0] + 2 * RIM;
+        let place = |i: usize, back: f32, n: usize| {
+            let x = (i as f32 - back).clamp(-1., n as f32);
+            let whole = x.floor().min(n as f32 - 1.);
+            ((whole + RIM as f32) as usize - 1, x - whole)
+        };
+        let ((i, s), (j, t)) = (
+            place(i, back[0], self.count[0]),
+            place(j, back[1], self.count[1]),
+        );
+        let four = |t: f32| {
+            let (one, two) = (1. - t, 2. - t);
+            [
+                -t * one * two / 6.,
+                (1. - t * t) * two / 2.,
+                t * (1. + t) * two / 2.,
+                -t * (1. - t * t) / 6.,
+            ]
+        };
+        let (s, t) = (four(s), four(t));
+        let mut sum = 0.;
+        for (k, t) in t.iter().enumerate() {
+            let at = (j + k) * across + i;
+            let row = &self.beside[at..at + 4];
+            sum += t * (row[0] * s[0] + row[1] * s[1] + row[2] * s[2] + row[3] * s[3]);
+        }
+        sum
+    }
+}
+
+/// Changes how far points want to go in a step of `h` seconds, from how fast they
+/// were, where they are, and what the air does. Everything is a pull towards a
+/// speed, so no step is too long for it.
+pub struct Blow<'a> {
+    pub air: &'a mut Air,
+    pub place: &'a Trio,
+    pub speed: &'a Trio,
+    pub light: &'a [f32],
+    /// Where to, m from where the step begins.
+    pub gone: &'a Trio,
+    pub go: &'a mut Trio,
+    pub h: f32,
+}
+impl Job for Blow<'_> {
+    type Out = ();
+    #[inline(always)]
+    fn run<W: Wide>(self) {
+        let Self {
+            air,
+            place,
+            speed,
+            light,
+            gone,
+            go,
+            h,
+        } = self;
+        let n = go.len() - N;
+        let (wide, zero, one, tiny) = (air.wide, W::all(0.), W::all(1.), W::all(1e-12));
+        let (mut sum, mut all) = (Way::<W>::zero(), zero);
+        for k in (0..n).step_by(N) {
+            let x = Way::<W>::read(place, k);
+            let next = each!(4, i => W::read(&air.next[i], k));
+            // Before the first and after the last there is nothing to read.
+            let read = [k + 1, k.saturating_sub(1), k + wide, k.saturating_sub(wide)];
+            let [a, b, c, d] = each!(4, i => if i == 1 && k == 0 { shifted::<W>(place) } else { Way::<W>::read(place, read[i].min(n)) });
+            let u = (a - x) * next[0] + (x - b) * next[1];
+            let v = (c - x) * next[2] + (x - d) * next[3];
+            let u = u * (one / ((next[0] + next[1]).max(one) * W::all(air.cell[0])));
+            let v = v * (one / ((next[2] + next[3]).max(one) * W::all(air.cell[1])));
+            let face = u.cross(v);
+            let area = W::read(&air.area, k);
+            (sum, all) = (sum + face * area, all + face.dot(face).root() * area);
+            let face = face * (one / face.dot(face).root().max(tiny));
+            let off = Way::read(speed, k) - Way::read(&air.wind, k);
+            let across = off.dot(face);
+            let along = face * across - off;
+            let (uu, vv, uv) = (u.dot(u), v.dot(v), u.dot(v));
+            let (pu, pv) = (along.dot(u), along.dot(v));
+            let over = one
+                / (uu * vv - uv * uv)
+                    .max(uu * vv * W::all(1e-2))
+                    .max(W::all(1e-6));
+            ((pu * vv - pv * uv) * over * W::all(1. / air.cell[0])).write(&mut air.flow[0], k);
+            ((pv * uu - pu * uv) * over * W::all(1. / air.cell[1])).write(&mut air.flow[1], k);
+            face.write(&mut air.normal, k);
+            across.write(&mut air.across, k);
+        }
+        let total = |w: W| w.array().iter().sum::<f32>();
+        let sum = glam::Vec3A::new(total(sum.0), total(sum.1), total(sum.2)).length();
+        air.open = (sum / total(all).max(1e-9)).max(0.05);
+        let size = each!(2, i => air.cell[i] * air.count[i] as f32);
+        let mut push = Way::<W>::zero();
+        let (hw, half) = (W::all(h), W::all(0.5 * air.density));
+        for k in (0..n).step_by(N) {
+            let mut was = [0.; N];
+            let (i, j) = (k % wide, k / wide);
+            if j >= air.count[1] {
+                break;
+            }
+            for l in 0..N.min(air.count[0].saturating_sub(i)) {
+                was[l] = air.was(i + l, j, [air.flow[0][k + l] * h, air.flow[1][k + l] * h]);
+            }
+            let (across, area) = (W::read(&air.across, k), W::read(&air.area, k));
+            let flow = each!(2, i => W::read(&air.flow[i], k) * W::all(air.cell[i]));
+            let swift = (flow[0] * flow[0] + flow[1] * flow[1]).root();
+            // Parts of the stream along warp and weft.
+            let to = each!(2, i => flow[i] / swift.max(W::all(1e-6)));
+            let part = to[0] * to[0];
+            let part = [part, one - part];
+            // Air that moves with the cloth, by the size of what it must flow
+            // around: the width across the stream and half a wave along it.
+            let chord = part[0] * W::all(size[0]) + part[1] * W::all(size[1]);
+            let span = part[1] * W::all(size[0]) + part[0] * W::all(size[1]);
+            let layer = one / (W::all(4. / PI) / span + W::all(PI) / chord);
+            // At a free edge both faces meet, and at the one where the stream
+            // leaves it does so without a jump of pressure.
+            let mid = each!(2, i => W::read(&air.from_mid[i], k));
+            let side = each!(2, i => (one - mid[i] * mid[i]).max(zero).root() * W::all(4. / PI));
+            let lee = each!(2, i => {
+                let left = one - mid[i] * to[i].below(zero, -one, one);
+                left.min(one).max(zero).root()
+            });
+            let edge = part[0] * side[1] * lee[0] + part[1] * side[0] * lee[1];
+            let carried = W::all(air.density * air.open) * layer * area * edge;
+            let plate = half * W::all(PLATE) * across.max(zero - across) * area * hw;
+            let rub = half * W::all(SKIN) * swift * area * hw;
+            let light = W::read(light, k);
+            let face = Way::<W>::read(&air.normal, k);
+            let (start, wind) = (Way::<W>::read(gone, k), Way::<W>::read(&air.wind, k));
+            let way = Way::read(go, k) - start - wind * hw;
+            let on = way.dot(face);
+            let across =
+                (on + (carried * W::of(was) * hw) * light) / (one + (plate + carried) * light);
+            let rest = (way - face * on) * (one / (one + rub * light));
+            let there = zero.below(light, one, zero);
+            // The air goes at the speed that it and the cloth agree on here. What
+            // threads change after this they change without it, and it takes part
+            // in that in the next step. Were its speed that at the end of the step,
+            // it would get the difference for nothing.
+            (across / hw).write(&mut air.across, k);
+            let to = face * across + rest + wind * hw - Way::read(go, k) + start;
+            let to = to * there;
+            // Held points take their share, too, but someone else moves them.
+            let heavy = there / light.max(W::all(1e-9)) / hw;
+            push = push + to * heavy;
+            (Way::read(go, k) + to).write(go, k);
+        }
+        let row = air.count[0] + 2 * RIM;
+        for j in 0..air.count[1] {
+            let to = (j + RIM) * row + RIM;
+            air.beside[to..to + air.count[0]]
+                .copy_from_slice(&air.across[j * wide..j * wide + air.count[0]]);
+        }
+        air.push += glam::Vec3A::new(total(push.0), total(push.1), total(push.2));
+    }
+}
+/// Eight points from the first on, each with the one before it.
+#[inline(always)]
+fn shifted<W: Wide>(from: &Trio) -> Way<W> {
+    let one = |v: &[f32]| W::of([v[0], v[0], v[1], v[2], v[3], v[4], v[5], v[6]]);
+    Way(one(&from.x), one(&from.y), one(&from.z))
+}
