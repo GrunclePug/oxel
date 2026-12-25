@@ -10,7 +10,6 @@ priority = 50
 # at the end of the list. `make test-terrain-full` runs all of them. The known ones:
 # - the_bench_beside_the_parked_pickup_soon_sleeps: a bench beside the pickup creeps by 1 mm a second and stays awake
 # - over_snow_with_stops_and_jumps: a dozen vertices keep where their snow came from to 0.005 mm
-# - those_that_meet_in_the_water_do_not_drive_each_other: a crate and a drum that touch in still water push each other
 # - the_ridge_sinks_into_the_snow_as_in_its_rig_and_comes_back: a ridge shows through fresh snow by 3 % more than measured
 # - what_met_the_truck_in_a_ford_is_on_it_or_has_left: at 15 steps a second some water stays on the truck after a ford
 # - a_calm_world_is_drawn_without_taking_memory: a calm frame still asks for memory now and then
@@ -50,7 +49,6 @@ default-filter = """not (
     + test(=no_spike_stands_in_the_water_at_240_steps_a_second)
     + test(/(^|::)the_bench_beside_the_parked_pickup_soon_sleeps$/)
     + test(/(^|::)over_snow_with_stops_and_jumps$/)
-    + test(/(^|::)those_that_meet_in_the_water_do_not_drive_each_other$/)
     + test(/(^|::)the_ridge_sinks_into_the_snow_as_in_its_rig_and_comes_back$/)
     + test(/(^|::)what_met_the_truck_in_a_ford_is_on_it_or_has_left$/)
     + test(/(^|::)a_calm_world_is_drawn_without_taking_memory$/)

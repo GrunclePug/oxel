@@ -1501,9 +1501,20 @@ mod tests {
             };
             let before = books(&mut w.inventory()).map(|n| *n);
             let mut visits = 0;
-            for k in known.keys().step_by(known.len() / 20) {
+            // Some lie beside ground that still moves and had to come back.
+            let rest: Vec<_> = known
+                .keys()
+                .filter(|k| w.bed.map.dormant.contains_key(k))
+                .copied()
+                .collect();
+            assert!(
+                rest.len() > 40,
+                "{air} °C: only {} tiles are at rest",
+                rest.len()
+            );
+            for k in rest.iter().step_by(rest.len().div_ceil(12)) {
                 let was = look(&w, *k);
-                // Some lie beside ground that still moves and had to come back.
+                // A visit to its neighbour may have woken it.
                 let Some(a) = w.bed.map.dormant.get(k).cloned() else {
                     continue;
                 };
@@ -1531,7 +1542,11 @@ mod tests {
                     );
                 }
             }
-            assert!(visits >= 8, "{air} °C: only {visits} tiles were at rest");
+            eprintln!("{air} °C: {} at rest, {visits} visited", rest.len());
+            assert!(
+                visits >= 8,
+                "{air} °C: only {visits} of them stayed at rest"
+            );
         }
     }
 

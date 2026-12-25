@@ -1373,8 +1373,8 @@ mod tests {
                     });
                     // The way that soil has gone only shifts its grain in the picture, and nobody sees half a mm of that.
                     let label = if fine && !late { most } else { 5e-4 };
-                    // A slope is a height over the width of a cell, and so is what it may miss.
-                    let steep = if fine { most / CELL } else { most };
+                    // A slope is what two heights differ over the width of a cell, and each may miss.
+                    let steep = if fine { 2. * most / CELL } else { most };
                     let within = |a: &[f64], b: &[f64], most: f64| {
                         a.iter().zip(b).all(|(a, b)| (a - b).abs() < most)
                     };
@@ -1405,7 +1405,7 @@ mod tests {
                             && within(&a.transport, &b.transport, label)
                             && near(&a.substrate, &b.substrate)
                             && within(&a.normal, &b.normal, steep)
-                            && within(&a.label_normal, &b.label_normal, label / CELL),
+                            && within(&a.label_normal, &b.label_normal, 2. * label / CELL),
                         "{p:?}: {a:?} and {b:?}"
                     );
                     assert!(

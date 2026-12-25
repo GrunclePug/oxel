@@ -20,6 +20,9 @@ pub const REACH: f64 = 4500.;
 /// and must not go below the sea. Look again when the laws of the planet change,
 /// because its coasts move with them.
 const PLACE: [f64; 2] = [-25.132, -88.329];
+/// The same on the rough planet that stands in for it, where the first place is
+/// deep under the sea: 60 m high, and dry for 220 km around.
+const ROUGH_PLACE: [f64; 2] = [-25.25, -162.];
 
 pub struct Home {
     pub sky: Arc<Sky>,
@@ -52,7 +55,8 @@ pub static HOME: LazyLock<Home> = LazyLock::new(|| {
         .with_relief("Earth", land)
         .with_relief("Moon", Rough::moon())
         .with_relief("Mars", Rough::mars());
-    let up = direction(PLACE[0], PLACE[1]);
+    let [latitude, longitude] = if rough { ROUGH_PLACE } else { PLACE };
+    let up = direction(latitude, longitude);
     let sun = maps::find("lake").expect("the lake is a map").sun;
     let [azimuth, elevation] = [sun.azimuth, sun.elevation].map(|v| f64::from(v).to_radians());
     let earth = sky.find("Earth").expect("the Earth");
@@ -215,6 +219,7 @@ fn shade(c: &terrain::Column) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::TAU;
     use terrain::Location;
 
     #[test]
@@ -237,6 +242,21 @@ mod tests {
             (seen.x.atan2(seen.z).to_degrees() - f64::from(sun.azimuth)).abs() < 0.05,
             "{seen}"
         );
+    }
+
+    /// Whoever starts the game for the first time flies over the rough planet.
+    #[test]
+    fn the_rough_planet_is_dry_around_the_map() {
+        let (land, up) = (Rough::earth(), direction(ROUGH_PLACE[0], ROUGH_PLACE[1]));
+        let sea = land.sea().unwrap();
+        for (km, way) in (0..=22)
+            .flat_map(|r| (0..36).map(move |k| (10. * f64::from(r), f64::from(k) * TAU / 36.)))
+        {
+            let there =
+                up + compass(up) * DVec3::new(way.cos(), 0., way.sin()) * (km * 1e3 / SHAPE.radius);
+            let height = land.height(there.normalize(), 6.) - sea;
+            assert!(height > 20., "{height:.0} m over the sea, {km} km away");
+        }
     }
 
     #[test]

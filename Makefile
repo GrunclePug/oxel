@@ -326,9 +326,9 @@ play-terrain: terrain-lab
 	target/play/terrain-lab $(ARGS)
 
 test-terrain:
-	$(CARGO) nextest run --profile terrain --release --locked --no-fail-fast -p 'terrain*' $(ARGS)
+	$(CARGO) nextest run --profile terrain --cargo-profile play --locked --no-fail-fast -p 'terrain*' $(ARGS)
 
 # With the tests that drive for minutes.
 test-terrain-full:
-	$(CARGO) nextest run --profile terrain --release --locked --no-fail-fast -p 'terrain*' --ignore-default-filter
+	$(CARGO) nextest run --profile terrain --cargo-profile play --locked --no-fail-fast -p 'terrain*' --ignore-default-filter
 # end of terrain: targets

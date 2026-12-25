@@ -1,6 +1,7 @@
 //! The promises of a world on its own thread, with a real clock.
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::{
+    cell::Cell,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc::{self, RecvTimeoutError},
@@ -295,14 +296,18 @@ fn a_rescue_and_a_new_world_are_shown_as_jumps() {
     for order in [Order::Rescue, Order::Restart] {
         let new_world = matches!(order, Order::Restart);
         live.send(order);
-        let mut jumps = 0;
+        // A busy machine takes its time to make a world, so the frames count from the jump.
+        let (jumps, mut after) = (Cell::new(0), 0);
         play(
             &mut live,
             240.,
-            |_, i| i > 200,
+            |_, _| {
+                after += jumps.get().min(1);
+                after > 200
+            },
             |f| {
                 if f.jumped {
-                    jumps += 1;
+                    jumps.set(jumps.get() + 1);
                     assert_eq!(f.picture.pose(f.blend).position, f.states[1].pose.position);
                     assert_eq!(f.picture.mesh.owner() != owner, new_world);
                     owner = f.picture.mesh.owner();
@@ -316,7 +321,7 @@ fn a_rescue_and_a_new_world_are_shown_as_jumps() {
                 }
             },
         );
-        assert_eq!(jumps, 1);
+        assert_eq!(jumps.get(), 1);
     }
 }
 
