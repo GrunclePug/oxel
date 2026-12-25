@@ -60,7 +60,7 @@ run: sweep
 
 # The demo enables every engine feature in the full suite. Match that here
 # and filter in nextest so both suites can reuse the same executables.
-ENGINE_TESTS = --workspace --all-features --exclude oxel-demo
+ENGINE_TESTS = --workspace --all-features --exclude oxel-demo --exclude 'terrain*'
 CLIENT_PACKAGES = package(=oxel-app) | package(=oxel-experimental) | package(=oxel-render) | package(=oxel-tool)
 
 # Nextest runs each test in its own process. Cargo runs the doctests for each feature set.
@@ -81,8 +81,8 @@ test-render: sweep
 test-full: test-modules test-workspace
 
 test-workspace: sweep
-	$(RUN_TESTS) --workspace --all-targets --locked
-	$(CARGO) test --workspace --doc --locked
+	$(RUN_TESTS) --workspace --exclude 'terrain*' --all-targets --locked
+	$(CARGO) test --workspace --exclude 'terrain*' --doc --locked
 
 # Workspace builds unify features. Exercise each reduced build in its own Cargo invocation.
 OPTIONAL_CRATES = oxel-asset oxel-inventory oxel-lifeskill oxel-core oxel-world oxel-combat oxel-character oxel-physics oxel-nav oxel-npc
@@ -314,3 +314,21 @@ uninstall:
 # Regenerate the terrain maps in target/terrain-maps/ from the default recipe.
 terrain-maps: sweep
 	$(CARGO) run --locked --release -p oxel-terrain --example maps
+
+# terrain: targets
+# The crates of `terrain` and the game on them (games/terrain-lab/README.md). They
+# need optimization, so they are built and tested apart from the engine.
+.PHONY: terrain-lab play-terrain test-terrain test-terrain-full
+terrain-lab:
+	$(CARGO) build --profile play --locked -p terrain-lab
+
+play-terrain: terrain-lab
+	target/play/terrain-lab $(ARGS)
+
+test-terrain:
+	$(CARGO) nextest run --profile terrain --release --locked --no-fail-fast -p 'terrain*' $(ARGS)
+
+# With the tests that drive for minutes.
+test-terrain-full:
+	$(CARGO) nextest run --profile terrain --release --locked --no-fail-fast -p 'terrain*' --ignore-default-filter
+# end of terrain: targets
