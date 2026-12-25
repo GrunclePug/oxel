@@ -61,7 +61,7 @@ fn solid_material(s:SolidOut, front:bool)->Material {
     return m;
 }
 @fragment fn solid_fs(s:SolidOut,@builtin(front_facing) front:bool)->@location(0) vec4f {
-    return vec4f(shade_material(solid_material(s,front),s.p),1.);
+    return shade_solid(solid_material(s,front),s.p,1.);
 }
 @fragment fn solid_gbuf_fs(s:SolidGbufOut,@builtin(front_facing) front:bool)->GbufferOut {
     let base=SolidOut(s.clip,s.p,s.normal,s.colour,s.finish);

@@ -8,7 +8,7 @@ use crate::{
     camera::{FAR, Lens},
     checked,
     gpu::Stream,
-    rays::{GROUPS, REACH},
+    rays::{BESIDE, GROUPS, REACH},
     targets::{CASCADES, SHADOW_SIZE},
 };
 use anyhow::Result;
@@ -456,13 +456,13 @@ fn nearest(to: Vec3, [a, b]: [Vec3; 2]) -> Vec3 {
 fn falls(down: Vec3, radius: f32) -> Vec3 {
     6. * radius / (-down.y).max(6. / UMBRA) * down
 }
-/// Whether neither a ball nor its shadow shows between these sides.
-fn unseen(sides: &[Vec4; 4], down: Vec3, middle: Vec3, radius: f32) -> bool {
+/// Whether neither a ball nor its shadow shows between these sides, or so far `beside` them.
+fn unseen(sides: &[Vec4; 4], down: Vec3, middle: Vec3, radius: f32, beside: f32) -> bool {
     let end = middle + falls(down, radius);
     sides.iter().any(|p| {
         [middle, end]
             .iter()
-            .all(|v| p.truncate().dot(*v) + p.w < -radius)
+            .all(|v| p.truncate().dot(*v) + p.w < -radius - beside)
     })
 }
 /// Where a copy with its foot there stands. Its trunk leans instead of bending.
@@ -1240,7 +1240,7 @@ impl Actors for Crowd {
             let texel = [0.6, 1., 2., 2.][i] * 2. / (scale * SHADOW_SIZE as f32);
             let deep = map.row(2).truncate().length();
             self.gather(i + 1, scene.lens.anchor, false, |middle, radius, _| {
-                if unseen(&sides, down, middle, radius) {
+                if unseen(&sides, down, middle, radius, 0.) {
                     return None;
                 }
                 let at = map.transform_point3(middle);
@@ -1282,7 +1282,7 @@ impl Actors for Crowd {
             let from = Vec3::from(from.map(|v| v as f32));
             let (middle, around) = (from + plot.feet.0, plot.feet.1 + reach * plot.size);
             let ends = middle + falls(down, around);
-            if unseen(&sides, down, middle, around)
+            if unseen(&sides, down, middle, around, BESIDE)
                 || nearest(lens.eye, [middle, ends]).distance(lens.eye) > REACH + around
             {
                 continue;
@@ -1295,7 +1295,7 @@ impl Actors for Crowd {
                 let radius =
                     (shape.middle + shape.radius) * size + copy.bend[0].hypot(copy.bend[1]);
                 let end = foot + falls(down, radius);
-                if unseen(&sides, down, foot, radius)
+                if unseen(&sides, down, foot, radius, BESIDE)
                     || nearest(lens.eye, [foot, end]).distance(lens.eye) > REACH + radius
                 {
                     continue;

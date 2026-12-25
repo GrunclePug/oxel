@@ -1114,6 +1114,221 @@ fn no_shadow_leaps_as_the_ground_gets_coarser() {
     film::as_steady([&maps, &rays], 500);
 }
 
+/// Water bends the light, so at the lower edge it shows a bed that lies below the picture, at a
+/// place that it only estimates. The bed has no shade there either.
+#[test]
+fn no_shadow_slides_over_the_bed_below_the_picture() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: 0.4 * (0.5 * x).sin() * (0.4 * z).cos(),
+        soil: [0., 0.5, 0., 0.],
+        water_level: Some(3.),
+        ..Column::default()
+    });
+    let shade = Style {
+        name: "Shade".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return vec3f(8.*sun); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, shade, &mut ())
+        .unwrap();
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 70.,
+            elevation: 30.,
+        },
+    );
+    let [maps, rays] = [false, true].map(|rays| {
+        stage.rays = rays;
+        let film = (0..20).map(|frame| {
+            let target = Location::new(0.25 * f64::from(frame), 3., 0.);
+            stage
+                .seen(
+                    &Orbit {
+                        target,
+                        yaw: 0.6,
+                        pitch: 0.45,
+                        range: 9.,
+                        following: false,
+                        align: false,
+                        glance: 0.,
+                    },
+                    SIZE,
+                    &[],
+                )
+                .unwrap()
+        });
+        film.collect::<Vec<_>>()
+    });
+    for (frame, (maps, rays)) in maps.iter().zip(&rays).enumerate() {
+        let darker = maps
+            .pixels()
+            .zip(rays.pixels())
+            .filter(|(a, b)| a.0[1] > b.0[1].saturating_add(12))
+            .count();
+        assert!(
+            darker < 200,
+            "{darker} pixels of frame {frame} are darker than with shadow maps"
+        );
+    }
+}
+
+/// Half as deep as wide, and long.
+fn trench() -> Domain {
+    Domain::new_empty(|[x, _]: [f64; 2]| Column {
+        height: 4. * ((x.abs() - 3.8) / 0.4).clamp(0., 1.),
+        soil: [0., 0.5, 0., 0.],
+        ..Column::default()
+    })
+}
+/// The floor of such a trench sees sin 45 degrees of an even sky, and its walls send some
+/// light back.
+#[test]
+fn the_sky_reaches_a_floor_by_as_much_as_it_sees() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = trench();
+    let sky = Style {
+        name: "Light of the sky".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return 0.5*env/irradiance_term(incident_uv(vec3f(0.,1.,0.)),0).rgb; }".into(),
+        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.5),1.,0.,g.n); }".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage.renderer.set_style(&stage.gpu, sky, &mut ()).unwrap();
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 0.,
+            elevation: 60.,
+        },
+    );
+    stage.rays = true;
+    let mut seen = |x: f64| {
+        let camera = Orbit {
+            target: Location::new(x, if x == 0. { 1. } else { 5. }, 0.),
+            yaw: 0.,
+            pitch: 1.5,
+            range: 3.,
+            following: false,
+            align: false,
+            glance: 0.,
+        };
+        let frames: Vec<_> = (0..40)
+            .map(|_| {
+                stage.time += 1. / 60.;
+                stage.seen(&camera, SIZE, &[]).unwrap()
+            })
+            .collect();
+        let light = |c: u8| ((f64::from(c) / 255. + 0.055) / 1.055).powf(2.4);
+        // Of the middle: the mean, and how far the worst pixel is from it.
+        let of = |image: &image::RgbaImage| {
+            let all: Vec<_> = (0..40 * 40)
+                .map(|i| light(image.get_pixel(220 + i % 40, 115 + i / 40).0[1]))
+                .collect();
+            let mean = all.iter().sum::<f64>() / all.len() as f64;
+            (
+                mean,
+                all.iter().map(|v| (v / mean - 1.).abs()).fold(0., f64::max),
+            )
+        };
+        [of(&frames[39]), of(&frames[0])]
+    };
+    let [[(open, _), _], [(floor, worst), (_, first)]] = [30., 0.].map(&mut seen);
+    let expected = 0.5_f64.sqrt();
+    let expected = expected + 0.16 * (1. - expected);
+    println!(
+        "{:.3} of the light in the open reaches the floor, expected {expected:.3}, the worst pixel is {:.1} % beside, {:.1} % in the first frame",
+        floor / open,
+        100. * worst,
+        100. * first
+    );
+    assert!((open - 0.5).abs() < 0.02, "{open:.3} in the open");
+    assert!(
+        (floor / open - expected).abs() < 0.08,
+        "{:.3} of the light reaches the floor",
+        floor / open
+    );
+    assert!(
+        worst < 0.1,
+        "a pixel is {:.0} % beside the others",
+        100. * worst
+    );
+    // After a cut there are two rays for each. Chance may not show as dots.
+    assert!(
+        first < 0.08,
+        "a pixel is {:.0} % beside the others in the first frame",
+        100. * first
+    );
+}
+
+/// Rays into the sky go another way in each frame. While the game is paused nobody may see
+/// that, whatever one does with the camera and the switch.
+#[test]
+fn a_paused_game_stands_still() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    stage.world = trench();
+    let from = |yaw| Orbit {
+        target: Location::new(0., 1., 0.),
+        yaw,
+        pitch: 0.9,
+        range: 5.,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    for rays in stage.ways() {
+        stage.rays = rays;
+        let mut frame = |rays: bool, yaw: f64, seconds: f64| {
+            stage.rays = rays;
+            stage.time += seconds;
+            stage.seen(&from(yaw), SIZE, &[]).unwrap()
+        };
+        let running: Vec<_> = (0..40).map(|_| frame(rays, 0.4, 1. / 60.)).collect();
+        assert!(
+            !rays || running[38] != running[39],
+            "nothing ever changes, so this shows nothing"
+        );
+        let paused = [(); 3].map(|_| frame(rays, 0.4, 0.));
+        assert!(
+            paused[0] == running[39] && paused[1] == paused[0] && paused[2] == paused[0],
+            "{rays}: {:.4} levels",
+            differ(&paused[0], &paused[2])
+        );
+        // Look elsewhere and back, and use the switch. Soon it stands still again.
+        for (yaw, without) in [(0.7, 0), (0.4, 0), (0.4, 3)] {
+            (0..without).for_each(|_| drop(frame(false, yaw, 0.)));
+            (0..40).for_each(|_| drop(frame(rays, yaw, 0.)));
+            let [first, second] = [(); 2].map(|_| frame(rays, yaw, 0.));
+            assert!(
+                first == second,
+                "{rays}, {yaw}, {without}: {:.4} levels",
+                differ(&first, &second)
+            );
+            let off = differ(&first, &paused[0]);
+            assert!(
+                yaw != 0.4 || off < 0.6,
+                "{off:.2} levels beside the picture before"
+            );
+        }
+    }
+}
+
 /// A card that follows no rays has shaders of its own, and draws the same picture as another
 /// one with the switch off.
 #[test]
@@ -1121,6 +1336,7 @@ fn a_card_without_rays_draws_the_same() {
     let Some(mut stage) = Stage::new() else {
         return;
     };
+    stage.renderer.follow_rays(&stage.gpu, &mut ()).unwrap();
     let image = stage.image();
     stage.gpu.rays = false;
     let format = wgpu::TextureFormat::Rgba8Unorm;

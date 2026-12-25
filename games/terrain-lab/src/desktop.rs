@@ -318,6 +318,7 @@ impl Session {
         };
         self.stage
             .draw(&self.gpu, &mut encoder, &target, &self.game.desk, picture)?;
+        self.game.desk.learns = self.stage.learns();
         let drawn = Instant::now();
         self.display
             .paint(&self.gpu, encoder, &target, size, overlay);

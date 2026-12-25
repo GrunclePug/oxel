@@ -97,6 +97,7 @@ struct Shown {
     first_person: bool,
     shovel: bool,
     grounded: bool,
+    place: Vec3,
 }
 
 struct Pipelines {
@@ -633,6 +634,7 @@ impl Actors for Figure {
                 first_person: look.first_person,
                 shovel: look.shovel.is_some(),
                 grounded: slope.y > 0.2,
+                place: place.as_vec3(),
             });
         }
         self.prev_poses = next_prev;
@@ -728,7 +730,11 @@ impl Actors for Figure {
                 }
                 if let Some((_, caster)) = &skin.casters[who] {
                     casters.again(caster);
-                    casters.place(caster, &Affine3A::IDENTITY);
+                    casters.carry(
+                        caster,
+                        &Affine3A::IDENTITY,
+                        &Affine3A::from_translation(s.place),
+                    );
                 }
             }
         }

@@ -535,5 +535,5 @@ fn crowd_material(s:CrowdOut, cut:vec4f)->Material {
     return m;
 }
 fn crowd_lit(s:CrowdOut, cut:vec4f)->vec4f {
-    return vec4f(shade_material(crowd_material(s,cut),s.p),1.);
+    return shade_solid(crowd_material(s,cut),s.p,1.);
 }

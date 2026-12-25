@@ -449,11 +449,16 @@ impl Hud {
                 let half = 0.5 * (w - 4.);
                 let mut last = row(10);
                 if d.traces {
+                    let label = if d.rays && d.learns {
+                        "Rays in a moment"
+                    } else {
+                        "Shadows by rays"
+                    };
                     if chip(
                         ui,
                         Rect::from_min_size(last.min, vec2(half, last.height())),
                         "rays",
-                        "Shadows by rays",
+                        label,
                         d.rays,
                     ) {
                         d.rays = !d.rays;

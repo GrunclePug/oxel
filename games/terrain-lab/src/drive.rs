@@ -55,6 +55,8 @@ pub struct Desk {
     /// Shadows of the sun by rays, and whether the graphics card has them.
     pub rays: bool,
     pub traces: bool,
+    /// Its driver still compiles the shaders for them.
+    pub learns: bool,
     pub hud: bool,
     pub paused: bool,
     pub rain: f64,
@@ -144,6 +146,7 @@ impl Desk {
             quality: opts.quality,
             rays: opts.rays,
             traces: false,
+            learns: false,
             hud: !opts.no_hud,
             paused: false,
             rain: 0.,

@@ -6,7 +6,11 @@ use super::{
     meter::Meter,
 };
 use glam::{Affine3A, Mat4, Vec3};
-use terrain::{Mesh, POSTS, Piece, QUADS};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+};
+use terrain::{Location, Mesh, POSTS, Piece, QUADS};
 use wgpu::*;
 
 /// Rays find the shadows up to so many metres from the eye. Farther off a texel of the shadow
@@ -32,6 +36,8 @@ pub struct Caster {
     corners: Buffer,
     stride: u64,
     first: u32,
+    /// The same number for all copies of it.
+    name: u64,
     /// Which corners belong together, or else every three in a row.
     faces: Option<Buffer>,
 }
@@ -60,7 +66,10 @@ impl Caster {
                 descriptors: vec![size.clone()],
             },
         );
+        static NAMES: AtomicU64 = AtomicU64::new(0);
+        let name = NAMES.fetch_add(1, Ordering::Relaxed);
         Self {
+            name,
             blas,
             size,
             corners: corners.buffer.clone(),
@@ -94,6 +103,15 @@ pub struct Casters {
     scene: Option<BindGroup>,
     builds: Vec<(Caster, u32)>,
     places: Vec<TlasInstance>,
+    anchor: Location,
+    /// Where each shape was a frame ago, by its name and which one of them it is.
+    was: HashMap<(u64, u32), Affine3A>,
+    now: HashMap<(u64, u32), Affine3A>,
+    /// How many of each shape there are so far.
+    count: HashMap<u64, u32>,
+    /// Back to where things were a frame ago, one for all that stand still and one for each
+    /// that moves.
+    moves: Vec<Mat4>,
 }
 impl Casters {
     /// Bind group 0 as passes have it that shade solids, see [`Kit::scene`](crate::Kit::scene).
@@ -167,25 +185,62 @@ impl Casters {
     pub fn again(&mut self, shape: &Caster) {
         self.builds.push((shape.clone(), 0));
     }
-    /// A shape throws a shadow in this frame, `at` from its own axes to those of the scene.
+    /// A shape is there in this frame, `at` from its own axes to those of the scene.
     pub fn place(&mut self, shape: &Caster, at: &Affine3A) {
-        self.share(shape, at, 0..GROUPS);
+        self.carry(shape, at, at);
     }
-    /// The same for so many of all rays as `groups` has of [`GROUPS`]. While one shape turns
-    /// into another, each has its share.
+    /// A plant, which never moves, for so many of all rays as `groups` has of [`GROUPS`]. While
+    /// one shape turns into another, each has its share.
     pub(crate) fn share(&mut self, shape: &Caster, at: &Affine3A, groups: std::ops::Range<u32>) {
-        self.put(shape, at, groups.map(|group| 2 << group).sum());
+        self.put(shape, at, IS_PLANT, groups.map(|group| 2 << group).sum());
     }
-    fn put(&mut self, shape: &Caster, at: &Affine3A, mask: u8) {
+    /// The same for a [`moving`](Self::moving) shape that is part of something that is now
+    /// at `body`.
+    pub fn carry(&mut self, shape: &Caster, at: &Affine3A, body: &Affine3A) {
+        let nth = self.count.entry(shape.name).or_default();
+        let key = (shape.name, *nth);
+        *nth += 1;
+        self.now.insert(key, *body);
+        let moved = self
+            .was
+            .get(&key)
+            .filter(|was| *was != body && self.moves.len() < MOVES);
+        let slot = moved.map_or(0, |was| {
+            self.moves.push(Mat4::from(*was * body.inverse()));
+            self.moves.len() as u32 - 1
+        });
+        self.put(shape, at, slot, THINGS);
+    }
+    /// Forget the last frame, but not where things were in it.
+    fn begin(&mut self, anchor: Location) {
+        let shift = Vec3::from(self.anchor.relative_to(anchor).map(|v| v as f32));
+        self.anchor = anchor;
+        std::mem::swap(&mut self.was, &mut self.now);
+        if shift != Vec3::ZERO {
+            self.was
+                .values_mut()
+                .for_each(|at| at.translation += glam::Vec3A::from(shift));
+        }
+        self.now.clear();
+        self.count.clear();
+        self.moves.clear();
+        self.moves.push(Mat4::IDENTITY);
+    }
+    /// See `RAY_MOVES` in `shelter.wgsl` for `with`, and `RAY_PLANT` in `sun_rays.wgsl`.
+    fn put(&mut self, shape: &Caster, at: &Affine3A, with: u32, mask: u8) {
         let [x, y, z] = [0, 1, 2].map(|k| Mat4::from(*at).row(k).to_array());
         let rows = std::array::from_fn(|i| [x, y, z][i / 4][i % 4]);
         self.places
-            .push(TlasInstance::new(&shape.blas, rows, 0, mask));
+            .push(TlasInstance::new(&shape.blas, rows, with, mask));
     }
 }
 
 /// What a ray may ask for, as in `rays.wgsl`.
 const GROUND: u8 = 1;
+const THINGS: u8 = 254;
+const IS_PLANT: u32 = 1 << 22;
+/// Things that move, at most. More of them count as if they stood still.
+pub(crate) const MOVES: usize = 1024;
 /// Rays share themselves out over so many groups, and a thing is in the way of some of them or
 /// of all.
 pub(crate) const GROUPS: u32 = 7;
@@ -356,6 +411,11 @@ impl Rays {
                 scene: None,
                 builds: Vec::new(),
                 places: Vec::new(),
+                anchor: Location::ZERO,
+                was: HashMap::new(),
+                now: HashMap::new(),
+                count: HashMap::new(),
+                moves: Vec::new(),
             },
             tlas: room(&gpu.device, 1024),
             nothing: room(&gpu.device, 1),
@@ -377,10 +437,21 @@ impl Rays {
         gpu.queue.submit([cmd.finish()]);
         Some(rays)
     }
-    /// `scene` is a group 0 without any of them.
-    pub fn casters(&mut self, scene: &BindGroup) -> &mut Casters {
+    /// `scene` is a group 0 without any of them, and `anchor` that of the frame.
+    pub fn casters(&mut self, scene: &BindGroup, anchor: Location) -> &mut Casters {
         self.casters.scene = Some(scene.clone());
+        self.casters.begin(anchor);
         &mut self.casters
+    }
+    /// Whether everything is where it was a frame ago. Ask before [`Self::build`].
+    pub fn rests(&self) -> bool {
+        self.casters.moves.len() == 1
+            && self.casters.places.len() == self.filled
+            && self.anew.is_empty()
+    }
+    /// See `moves` in `shelter.wgsl`.
+    pub fn moves(&self) -> &[Mat4] {
+        &self.casters.moves
     }
     /// What shaders ask. It is another one after [`Self::build`] has said so.
     pub fn tlas(&self) -> &Tlas {
@@ -392,7 +463,8 @@ impl Rays {
     }
     /// The ground as it is drawn, also where a piece turns into a coarser one: a shape that
     /// goes over to the next at once would throw another shadow from one frame to the next.
-    /// Only what shows or throws a shadow on something that does, when the light goes `down`.
+    /// Only what shows or throws a shadow on something that does, when the light goes `down`,
+    /// or that is close beside it and so hides the sky from what shows.
     pub fn lay(
         &mut self,
         gpu: &Gpu,
@@ -479,7 +551,7 @@ impl Rays {
         for piece in mesh
             .pieces
             .iter()
-            .filter(|p| p.quarters != 0 && eyes.shaded_by(p, down, low))
+            .filter(|p| p.quarters != 0 && (eyes.shows(p, BESIDE) || eyes.shaded_by(p, down, low)))
         {
             let shown = Shown::of(piece, &self.ages, layer.clock);
             if shown.away.is_some() && shown.quarters == 0b1111 && turning.pieces.len() < TURNING {
@@ -500,6 +572,7 @@ impl Rays {
             self.casters.put(
                 &laid.caster,
                 &Affine3A::from_translation(Vec3::new(x, 0., z)),
+                0,
                 GROUND,
             );
         }
@@ -516,7 +589,7 @@ impl Rays {
                 caster.size.index_count = Some((pieces.len() * FACES) as u32);
                 self.casters.builds.push((caster.clone(), 0));
             }
-            self.casters.put(caster, &Affine3A::IDENTITY, GROUND);
+            self.casters.put(caster, &Affine3A::IDENTITY, 0, GROUND);
         }
         let Some(places) = self.places.as_ref().filter(|_| !self.anew.is_empty()) else {
             return;
@@ -585,6 +658,10 @@ impl Rays {
         grown
     }
 }
+
+/// What lies up to so many metres beside the picture is among the shapes too, since it hides the
+/// sky from what shows. Things farther off hide little of it.
+pub(crate) const BESIDE: f32 = 20.;
 
 fn room(device: &Device, places: u32) -> Tlas {
     device.create_tlas(&CreateTlasDescriptor {

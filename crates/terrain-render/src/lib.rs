@@ -32,6 +32,7 @@ mod reflectance;
 mod relief;
 mod shade;
 mod sheets;
+mod shelter;
 mod skylight;
 mod solids;
 mod style;
@@ -116,6 +117,8 @@ struct PrevCamera {
     forward: glam::DVec3,
     size: [u32; 2],
     time: f32,
+    sun: glam::Vec3,
+    view: u8,
     planet: glam::Vec4,
     has_globe: bool,
 }
@@ -353,6 +356,8 @@ struct Screen {
     gathered: Option<murk::Gathered>,
     /// Allocated only when somebody asks for motion, normal and base colour + roughness.
     gbuffer: Option<Gbuffer>,
+    /// From the first frame on that has rays.
+    shelter: Option<shelter::Kept>,
 }
 impl Screen {
     fn new(device: &Device, at: &Layouts, size: [u32; 2]) -> Self {
@@ -375,6 +380,7 @@ impl Screen {
             wet: None,
             gathered: None,
             gbuffer: None,
+            shelter: None,
         }
     }
 }
@@ -391,6 +397,9 @@ pub struct Renderer {
     plain: BindGroup,
     style: Style,
     prelude: String,
+    /// Whether the shaders know how to follow rays. They take the driver so much longer to
+    /// compile that it only happens once somebody wants rays.
+    follows: bool,
     survey: Survey,
     /// The light of a sky that somebody has it follow.
     moving: Option<skylight::Moving>,
@@ -406,6 +415,10 @@ pub struct Renderer {
     track_view: TextureView,
     ground: ground::Ground,
     rays: Option<rays::Rays>,
+    /// Since its shaders follow rays.
+    shelter: Option<shelter::Shelter>,
+    /// Where the first occluder was in the last frame.
+    carrier: Option<Occluder>,
     bodies: bodies::Bodies,
     thrown: thrown::Thrown,
     haze: haze::Haze,
@@ -424,8 +437,14 @@ pub struct Renderer {
 }
 
 /// Compile a style, returning its first WGSL error instead of panicking.
-fn compile(gpu: &Gpu, style: &Style, at: &Layouts, format: TextureFormat) -> Result<Pipelines> {
-    let mut source = style.source(gpu.rays);
+fn compile(
+    gpu: &Gpu,
+    style: &Style,
+    rays: bool,
+    at: &Layouts,
+    format: TextureFormat,
+) -> Result<Pipelines> {
+    let mut source = style.source(rays);
     if gpu
         .device
         .features()
@@ -444,7 +463,7 @@ fn compile(gpu: &Gpu, style: &Style, at: &Layouts, format: TextureFormat) -> Res
         shader(&gpu.device, &style.name, &[&source])
     })?;
     checked(gpu, &style.name, || {
-        Pipelines::new(&gpu.device, &module, at, format, gpu.rays)
+        Pipelines::new(&gpu.device, &module, at, format, rays)
     })
 }
 
@@ -602,8 +621,9 @@ impl Renderer {
             format,
             lit: tables.group(device, &layouts.scene, rays.as_ref().map(|r| r.tlas())),
             plain: tables.group(device, &layouts.scene, rays.as_ref().map(|r| r.nothing())),
-            pipelines: compile(gpu, &style, &layouts, format)?,
-            prelude: style.prelude(gpu.rays),
+            pipelines: compile(gpu, &style, false, &layouts, format)?,
+            prelude: style.prelude(false),
+            follows: false,
             screen: Screen::new(device, &layouts, size.map(|s| s.max(1))),
             uniform,
             tables,
@@ -619,6 +639,8 @@ impl Renderer {
             murk: murk::Murk::new(device, &layouts.murk[1]),
             ground: ground::Ground::new(gpu, &layouts.ground),
             rays,
+            shelter: None,
+            carrier: None,
             layouts,
             prev_camera: None,
             targets_ready: false,
@@ -649,14 +671,41 @@ impl Renderer {
     /// Swap the look. Keeps the current one, whole, when any part of the new
     /// one is refused.
     pub fn set_style(&mut self, gpu: &Gpu, style: Style, actors: &mut dyn Actors) -> Result<()> {
+        self.restyle(gpu, style, self.follows, actors)
+    }
+    /// Have shaders that follow rays, on a card that does. The first frame with
+    /// [`Settings::rays`] calls it, but the driver may take 20 s for them unless it has
+    /// compiled the same before. So a window may first do that on a thread, with another
+    /// renderer and actors.
+    pub fn follow_rays(&mut self, gpu: &Gpu, actors: &mut dyn Actors) -> Result<()> {
+        if self.rays.is_none() || self.follows {
+            return Ok(());
+        }
+        self.restyle(gpu, self.style.clone(), true, actors)
+    }
+    pub fn follows_rays(&self) -> bool {
+        self.follows
+    }
+    fn restyle(
+        &mut self,
+        gpu: &Gpu,
+        style: Style,
+        rays: bool,
+        actors: &mut dyn Actors,
+    ) -> Result<()> {
         let packs = pack::texture(gpu, &style.maps)?;
-        let pipelines = compile(gpu, &style, &self.layouts, self.format)?;
-        let prelude = style.prelude(gpu.rays);
+        let pipelines = compile(gpu, &style, rays, &self.layouts, self.format)?;
+        let prelude = style.prelude(rays);
         actors.restyle(&Kit {
             prelude: &prelude,
             ..self.kit(gpu)
         })?;
         self.pipelines = pipelines;
+        self.screen.shelter = None;
+        if rays && self.shelter.is_none() {
+            self.shelter = Some(shelter::Shelter::new(gpu, &self.layouts.scene));
+        }
+        self.follows = rays;
         self.tables.packs = packs;
         self.bind(gpu);
         self.prelude = prelude;
@@ -799,6 +848,12 @@ impl Renderer {
             lens.anchor, s.mesh.anchor,
             "camera and mesh must share a coordinate frame"
         );
+        let traced = s.settings.rays && self.rays.is_some();
+        if traced {
+            // Before actors prepare, since new shaders take away what those have so far.
+            self.follow_rays(gpu, actors)
+                .expect("a look that compiles without rays");
+        }
         actors.prepare(gpu, &s);
         let over = self.deck.as_ref().map_or_else(Default::default, |d| d.over);
         let moving = self.moving.as_ref().and_then(|m| m.light);
@@ -811,6 +866,7 @@ impl Renderer {
         };
         let sun = light.sun;
         let mut frame = Frame::new(lens, light, s.settings, self.style.tuning);
+        let mut back = None;
         let eye_world = lens.anchor.translated(lens.eye.as_dvec3().to_array());
         let forward = (lens.focus - lens.eye).as_dvec3().normalize_or_zero();
         if !s.settings.cut
@@ -822,8 +878,9 @@ impl Renderer {
             let jumped = !move_m.is_finite() || move_m > jump_m || prev.forward.dot(forward) < 0.7;
             if !jumped {
                 let shift = glam::DVec3::from_array(lens.anchor.relative_to(prev.anchor));
-                frame.prev_view_proj =
-                    (prev.view_proj * glam::DMat4::from_translation(shift)).as_mat4();
+                let seen = prev.view_proj * glam::DMat4::from_translation(shift);
+                back = Some(seen.inverse().as_mat4());
+                frame.prev_view_proj = seen.as_mat4();
                 frame.prev_info =
                     glam::Vec4::new(1., prev.time, f32::from(u8::from(prev.has_globe)), 0.);
                 frame.prev_planet = prev.planet;
@@ -860,8 +917,25 @@ impl Renderer {
         self.port.see(&dip, s.settings.time);
         let dewy = dip.below || self.port.is_wet();
         depths::describe(&mut frame, lens, dip, &self.port);
-        let traced = s.settings.rays && self.rays.is_some();
         frame.lens.w = if traced { rays::REACH } else { 0. };
+        // Targets have one sample for each pixel, and are for whoever has a way of their own.
+        let sheltered = traced && !wants_targets;
+        let time = s.settings.time.rem_euclid(3600.) as f32;
+        if !sheltered {
+            // What it has would be of another picture.
+            self.screen.shelter = None;
+        }
+        // A game that is paused shows the same picture again.
+        let paused = self.prev_camera.as_ref().is_some_and(|p| p.time == time);
+        let same = self.prev_camera.as_ref().is_some_and(|p| {
+            p.anchor == lens.anchor
+                && p.view_proj == lens.view_proj_f64
+                && p.size == lens.size
+                && p.sun == sun
+                && p.view == s.settings.view
+        });
+        let mut finds = true;
+        frame.prev_info.w = f32::from(u8::from(sheltered));
         let hole = globe::Hole(s.mesh.covers());
         if let Some(globe) = &s.globe {
             globe.describe(&mut frame, hole);
@@ -883,7 +957,9 @@ impl Renderer {
             eye: eye_world,
             forward,
             size: lens.size,
-            time: s.settings.time.rem_euclid(3600.) as f32,
+            time,
+            sun,
+            view: s.settings.view,
             planet: frame.planet,
             has_globe: s.globe.is_some(),
         });
@@ -918,7 +994,7 @@ impl Renderer {
                 &ground::View::of(&lens.view_proj),
                 -sun,
             );
-            let casters = rays.casters(&self.plain);
+            let casters = rays.casters(&self.plain, lens.anchor);
             actors.cast(gpu, cmd, &s, casters);
             self.bodies.cast(
                 gpu,
@@ -928,10 +1004,38 @@ impl Renderer {
                 &air,
                 casters,
             );
+            let rests = same && rays.rests();
             if rays.build(gpu, cmd) {
                 self.lit = self
                     .tables
                     .group(&gpu.device, &self.layouts.scene, Some(rays.tlas()));
+            }
+            if sheltered {
+                let shelter = self
+                    .shelter
+                    .as_mut()
+                    .expect("made with the shaders for rays");
+                let screen = &mut self.screen;
+                let kept = screen
+                    .shelter
+                    .get_or_insert_with(|| shelter.kept(&gpu.device, lens.size, &screen.covered));
+                let first = actors.occluders()[0];
+                let carried = self
+                    .carrier
+                    .zip(first)
+                    .map_or(glam::Mat4::IDENTITY, |(was, now)| {
+                        now.back_to(&was, lens.anchor)
+                    });
+                self.carrier = first;
+                let moment = shelter::Moment {
+                    back,
+                    carried,
+                    pixel: lens.pixel_at(1.),
+                };
+                finds = kept.finds(paused, rests);
+                if finds {
+                    shelter.follow(gpu, kept, rays.moves(), &moment);
+                }
             }
         }
         let deep = self.prints.deep_tiles(eye);
@@ -1077,6 +1181,14 @@ impl Renderer {
                 p.set_pipeline(&look.sky);
                 p.draw(0..3, 0..1);
             }
+            let shelter = self
+                .shelter
+                .as_ref()
+                .zip(screen.shelter.as_ref())
+                .filter(|_| sheltered);
+            if let Some((shelter, kept)) = shelter.filter(|_| finds) {
+                shelter.find(cmd, &mut self.meter, kept, lit, plain_light);
+            }
             {
                 let mut p = pass(
                     cmd,
@@ -1086,9 +1198,13 @@ impl Renderer {
                     Some(&screen.opaque.z),
                     true,
                 );
-                p.set_bind_group(0, &screen.covered.group, &[]);
-                p.set_pipeline(&self.resolve);
-                p.draw(0..3, 0..1);
+                if let Some((shelter, kept)) = shelter {
+                    shelter.resolve(&mut p, kept, plain_light);
+                } else {
+                    p.set_bind_group(0, &screen.covered.group, &[]);
+                    p.set_pipeline(&self.resolve);
+                    p.draw(0..3, 0..1);
+                }
             }
         }
         if let Some(wet) = wet.filter(|_| dip.below) {

@@ -278,7 +278,7 @@ fn model_material(s:ModelOut, front:bool)->Material {
     return m;
 }
 @fragment fn model_fs(s:ModelOut,@builtin(front_facing) front:bool)->@location(0) vec4f {
-    return vec4f(shade_material(model_material(s,front),s.p),1.);
+    return shade_solid(model_material(s,front),s.p,1.);
 }
 @fragment fn model_gbuf_fs(s:ModelGbufOut,@builtin(front_facing) front:bool)->GbufferOut {
     let base=ModelOut(s.clip,s.p,s.normal,s.uv,s.color,s.finish,s.transfer,s.wheel,s.displacement,s.object);

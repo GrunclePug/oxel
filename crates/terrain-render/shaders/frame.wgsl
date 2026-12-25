@@ -8,7 +8,8 @@ struct Frame {
     view_proj: mat4x4f,
     inv_view_proj: mat4x4f,
     prev_view_proj: mat4x4f,
-    prev_info: vec4f,  // 1 if previous frame is valid, previous time (s), 1 if planet was drawn last frame, 0
+    prev_info: vec4f,  // 1 if previous frame is valid, previous time (s), 1 if planet was drawn last frame, 1 if
+                       // rays find how much light of the sky gets to each place, see shelter.wgsl
     prev_planet: vec4f,
     light: array<mat4x4f,CASCADES>,
     eye: vec4f,

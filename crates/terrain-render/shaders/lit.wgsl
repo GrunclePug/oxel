@@ -113,13 +113,27 @@ fn sun_across(m: Material, p: vec3f) -> f32 {
     var seen = 0.;
     if asks { seen = sun_rays(p, m.outer, s.lift, s.over, s.apart, first, false) * SUN_EACH; }
     let mean = ray_mean(seen, p);
+    let leaves = ray_mean(select(0., 1., ray_leaves), p) > 0.;
     if s.maps >= 1. { return visibility_at(p, m.outer); }
     if !asks { return 0.; }
-    if mean > 0.01 && mean < 0.99 {
+    if (mean > 0.01 || leaves) && mean < 0.99 {
         seen = (seen / SUN_EACH + sun_rays(p, m.outer, s.lift, s.over, s.apart, first, true)) / f32(SUN_RAYS);
     }
     if s.maps > 0. { seen = mix(seen, unblocked_at(p, m.outer, s.over), s.maps); }
     return s.share * seen;
+}
+
+/// What of the light of the last `light_with` came from the sky, where rays find how much
+/// of it gets there. `shelter.wgsl` dims it after the picture is drawn.
+var<private> light_open: vec3f;
+/// How much of it somebody will.
+var<private> sheltered: f32;
+fn from_sky(p: vec3f, n: vec3f, outer: vec3f, owner: u32) -> vec3f {
+    if sheltered <= 0. { return sky_irradiance(p, n, outer, owner); }
+    var whole = irradiance_term(incident_uv(n), 0).rgb;
+    if frame.globe.w > 0. { whole = globe_irradiance(whole, n); }
+    if sheltered >= 1. { return whole; }
+    return mix(sky_irradiance(p, n, outer, owner), whole, sheltered);
 }
 
 /// Radiance leaving an opaque surface at `p`, before air haze.
@@ -134,9 +148,14 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
     let m = surface_material(raw);
     let n = m.n;
     let outer = m.outer;
-    let env = sky_irradiance(p, n, outer, m.owner) * m.open;
+    let env = from_sky(p, n, outer, m.owner) * m.open;
     let at = select(p, frame.eye.xyz - n, m.kind == SURFACE_CROWN);
     var light = style_light(m, at, n, vis * m.sun, env);
+    if sheltered > 0. {
+        // What is left without the sun came from the sky, but in a look that knows no sky.
+        light_open = style_light(m, at, n, 0., env);
+        if all(light_open == style_light(m, at, n, 0., vec3f(0.))) { light_open = vec3f(0.); }
+    }
     if m.kind == SURFACE_SKIN {
         // Red light travels millimetres under skin. It comes out beyond the
         // edge of the light and softens the pores.
@@ -156,7 +175,9 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
     if m.coat > 0. {
         let view = normalize(frame.eye.xyz - p);
         let clearcoat = fresnel_schlick(max(0., dot(outer, view)), vec3f(0.04));
-        light = mix(light, style_sky(reflect(-view, outer)), clearcoat * m.coat);
+        let mirrored = style_sky(reflect(-view, outer));
+        light = mix(light, mirrored, clearcoat * m.coat);
+        if sheltered > 0. { light_open = mix(light_open, mirrored, clearcoat * m.coat); }
     }
     return light;
 }
@@ -165,6 +186,32 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
 fn shade_material(m: Material, p: vec3f) -> vec3f {
     if !RAYS || frame.lens.w == 0. { return style_air(p, light_material(m, p)); }
     return style_air(p, light_with(m, p, sun_across(m, p)));
+}
+
+/// The same for a solid thing or the ground, and in alpha how much of it `shelter.wgsl` dims.
+/// `brush` is what alpha has without that, 1 up to 2.
+fn shade_solid(m: Material, p: vec3f, brush: f32) -> vec4f {
+    // Leaves and all that is far have a way of their own.
+    sheltered = 0.;
+    if frame.prev_info.w > 0. && m.kind != SURFACE_CROWN && m.kind != SURFACE_TREE && m.kind != SURFACE_GLOBE {
+        // As far as rays go, and there it fades like the shadows of the sun.
+        sheltered = 1. - smoothstep(0.8, 1., distance(p, frame.eye.xyz) / frame.lens.w);
+    }
+    let light = shade_material(m, p);
+    if sheltered <= 0. { return vec4f(light, brush); }
+    let bright = vec3f(0.2126, 0.7152, 0.0722);
+    let share = sheltered * saturate(dot(style_air(p, light_open) - style_air(p, vec3f(0.)), bright) / max(dot(light, bright), 1e-9));
+    if frame.brush.w > 0. { return vec4f(light, min(brush, 1.96) + 2. * round(31. * share)); }
+    return vec4f(light, 1. + share);
+}
+/// Both of them again.
+fn solid_share(alpha: f32) -> vec2f {
+    if frame.prev_info.w == 0. { return vec2f(alpha, 0.); }
+    if frame.brush.w > 0. {
+        let whole = floor(0.5 * (alpha - 1.));
+        return vec2f(alpha - 2. * whole, whole / 31.);
+    }
+    return vec2f(1., alpha - 1.);
 }
 
 /// Share of light left on a matte ground patch when the sky is narrowed to `open`.

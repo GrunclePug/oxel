@@ -164,7 +164,7 @@ fn figure_material(s:FigureOut, front:bool, base:vec4f, skin:bool)->Material {
 }
 @fragment fn figure_fs(s:FigureOut,@builtin(front_facing) front:bool)->@location(0) vec4f {
     let m=figure_material(s,front,textureSample(figure_base,figure_sampler,s.uv,s.layer),s.layer==1u);
-    return vec4f(shade_material(m,s.p),1.);
+    return shade_solid(m,s.p,1.);
 }
 @fragment fn figure_gbuf_fs(s:FigureGbufOut,@builtin(front_facing) front:bool)->GbufferOut {
     let base=FigureOut(s.clip,s.p,s.normal,s.tangent,s.uv,s.layer);
@@ -182,7 +182,7 @@ struct HairOut {
     let filled=clamp((base.a-0.5)/slope+0.5,0.,1.);
     let count=u32(filled*4.+0.5);
     if count==0u { discard; }
-    return HairOut(vec4f(shade_material(figure_material(s,front,base,false),s.p),1.),(1u<<count)-1u);
+    return HairOut(shade_solid(figure_material(s,front,base,false),s.p,1.),(1u<<count)-1u);
 }
 @fragment fn figure_hair_gbuf_fs(s:FigureGbufOut,@builtin(front_facing) front:bool)->GbufferOut {
     let base=textureSample(figure_base,figure_sampler,s.uv,s.layer);

@@ -43,6 +43,8 @@ pub const SAMPLES: u32 = 4;
 
 pub(crate) const FLOAT: TextureSampleType = TextureSampleType::Float { filterable: true };
 
+/// A copy of it is the same card.
+#[derive(Clone)]
 pub struct Gpu {
     pub device: Device,
     pub queue: Queue,

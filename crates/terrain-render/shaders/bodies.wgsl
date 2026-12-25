@@ -184,7 +184,8 @@ struct CrumbGbufOut {
 }
 @fragment fn crumb_fs(s:CrumbOut)->@location(0) vec4f {
     if inspect_material() { return vec4f(s.albedo*1.4,1.); }
-    // The haze goes over all that is solid afterwards, crumbs included.
+    // The haze goes over all that is solid afterwards, crumbs included. They are too small for
+    // `shelter.wgsl`, which would give them the shade of what lies behind.
     return vec4f(shade_material(crumb_material(s),s.p),1.);
 }
 @fragment fn crumb_gbuf_fs(s:CrumbGbufOut)->GbufferOut {

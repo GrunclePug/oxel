@@ -414,7 +414,7 @@ fn land_colour(s:Land)->vec4f {
     let g=ground_at(s);
     let brush=brush_at(g.p);
     if inspect_material() { return vec4f(inspect_ground(g),brush); }
-    return vec4f(shade_material(ground_material(g),g.p),brush);
+    return shade_solid(ground_material(g),g.p,brush);
 }
 @fragment fn land_fs(s:Land) -> @location(0) vec4f { return land_colour(s); }
 // Ground that sank since the last picture counts as standing still.
@@ -522,7 +522,10 @@ fn bed_at(p:vec3f)->vec3f {
     g.pixel=max(1e-5,sqrt(length(cross(g.dx,g.dy))));
     g.label_fit=s.cover.w;
     g.snow_fit=1.;
-    return light_material(ground_material(g),p);
+    // The caller only estimates the point. It may lie a little under the ground, where a ray would
+    // meet the other side of that, so the shadow maps say what the sun does.
+    let m=ground_material(g);
+    return light_with(m,p,visibility_at(p,m.outer));
 }
 /// One map of the foam that lies on the water, at a place in cells of the first.
 /// `smoothly` takes a cubic spline through its cells.
@@ -706,7 +709,8 @@ fn behind_at(uv:vec2f)->vec3f { return textureSampleLevel(behind,behind_sampler,
 fn behind_depth(uv:vec2f)->f32 {
     return textureLoad(behind_z,vec2i(clamp(uv*frame.viewport.xy,vec2f(0.),frame.viewport.xy-1.)),0);
 }
-/// Share of the light of things that thrown water before them lets through.
+/// Share of the light of things that thrown water before them lets through, or none where
+/// `shelter.wgsl` has found their shade.
 fn behind_shows(uv:vec2f)->f32 { return saturate(textureSampleLevel(behind,behind_sampler,uv,0.).a); }
 /// The style's display colour with the edit brush drawn over it.
 fn developed(uv:vec2f)->vec3f {

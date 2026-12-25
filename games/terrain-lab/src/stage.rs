@@ -13,11 +13,12 @@ use crate::{
 };
 use anyhow::Result;
 use glam::{DVec3, Mat4};
+use std::thread::{self, JoinHandle};
 use terrain::{Location, Tread, TruckPose, sky::Lately};
 use terrain_race::churn::ACROSS;
 use terrain_render::{
     Actors, Casters, Churn, Flame, Gpu, Kit, MeshUpload, OCCLUDERS, Occluder, Part, Renderer,
-    Scene, Skylight, Solids, Style, Wake,
+    Scene, Settings, Skylight, Solids, Style, Sun, Wake,
 };
 use terrain_walker::draw::{Figure, Look};
 use wgpu::{CommandEncoder, RenderPass, TextureFormat, TextureView};
@@ -189,6 +190,9 @@ pub struct Stage {
     pub renderer: Renderer,
     cast: Cast,
     look: usize,
+    format: TextureFormat,
+    /// Has the driver compile what rays need.
+    learns: Option<JoinHandle<()>>,
     place: &'static Map,
     epoch: u64,
     /// Wait for whatever is made beside the frames, so that each run gives the
@@ -260,6 +264,8 @@ impl Stage {
             renderer,
             cast,
             look: desk.look,
+            format,
+            learns: None,
             place: desk.map,
             epoch: 0,
             patient: false,
@@ -287,20 +293,58 @@ impl Stage {
             self.renderer
                 .set_style(gpu, looks::style(desk.look), &mut self.cast)?;
             self.look = desk.look;
+            self.learns = None;
         }
+        let rays = scene.settings.rays && self.knows_rays(gpu);
         self.dress(gpu, desk, report, (crafts, woods), pose, treads);
         self.renderer.follow(gpu, Some(&sky), self.patient);
         self.renderer.weather(gpu, lately);
         let (wakes, churns, flames) = (wakes(crafts), churns(crafts), flames(crafts));
+        let settings = Settings {
+            rays,
+            ..scene.settings
+        };
         let scene = Scene {
             wakes: &wakes,
             churns: &churns,
             flames: &flames,
+            settings,
             ..scene
         };
         Ok(self
             .renderer
             .draw(gpu, commands, view, scene, &mut self.cast))
+    }
+    /// Whether the next frame can have rays without a stop. The driver takes some 20 s for
+    /// their shaders, and does that on a thread, once for each build and look.
+    fn knows_rays(&mut self, gpu: &Gpu) -> bool {
+        if self.patient || !gpu.rays || self.renderer.follows_rays() {
+            return true;
+        }
+        let (look, format) = (self.look, self.format);
+        let learns = self.learns.get_or_insert_with(|| {
+            let gpu = gpu.clone();
+            thread::spawn(move || {
+                let learnt = Renderer::new(
+                    &gpu,
+                    [64; 2],
+                    format,
+                    looks::style(look),
+                    Sun::default(),
+                    Some(truck::ACCESS),
+                )
+                .and_then(|mut renderer| renderer.follow_rays(&gpu, &mut Cast::new(&gpu)?));
+                if let Err(error) = learnt {
+                    eprintln!("No shaders for rays: {error:#}");
+                }
+            })
+        });
+        // From then on it has them at hand.
+        learns.is_finished()
+    }
+    /// Whether that goes on.
+    pub fn learns(&self) -> bool {
+        self.learns.as_ref().is_some_and(|l| !l.is_finished())
     }
     /// Put the map's light and all crafts where they are.
     pub fn dress(
@@ -390,7 +434,10 @@ mod tests {
                 sun,
                 Some(truck::ACCESS),
             )
-            .and_then(|renderer| cast.restyle(&renderer.kit(&gpu)));
+            .and_then(|mut renderer| {
+                cast.restyle(&renderer.kit(&gpu))?;
+                renderer.follow_rays(&gpu, &mut cast)
+            });
             if let Err(error) = built {
                 panic!("{}: {error:?}", looks::LOOKS[look]);
             }

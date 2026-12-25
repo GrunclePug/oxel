@@ -18,13 +18,23 @@ pub struct Occluder {
     pub rotation: Quat,
     pub scale: f32,
 }
+impl Occluder {
+    /// From here to where it `was`, in the axes of a scene around `anchor`.
+    pub(crate) fn back_to(&self, was: &Self, anchor: Location) -> Mat4 {
+        let [now, then] = [self, was].map(|o| {
+            let at = o.position.relative_to(anchor).map(|v| v as f32);
+            Mat4::from_rotation_translation(o.rotation, at.into())
+        });
+        then * now.inverse()
+    }
+}
 
 /// What an actor needs to build pipelines that fit the renderer's passes.
 pub struct Kit<'a> {
     pub gpu: &'a Gpu,
     /// WGSL to put before the actor's own code. It declares `frame`,
-    /// `Material`, `material`, `light_material`, `shade_material` and the
-    /// style's hooks.
+    /// `Material`, `material`, `light_material`, `shade_solid` for the colour and alpha
+    /// of whatever `opaque` draws, and the style's hooks.
     pub prelude: &'a str,
     /// Bind group 0 of the opaque and transparent passes.
     pub scene: &'a BindGroupLayout,

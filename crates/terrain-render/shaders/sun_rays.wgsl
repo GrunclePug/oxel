@@ -8,6 +8,10 @@ const RAY_GROUND=1u;
 /// All rays that ask for things. A thing that turns into another shape is in the way of some
 /// of seven groups only, and that in the way of the others.
 const RAY_THINGS=254u;
+/// A ray has met something. What that has with it comes beside this bit.
+const RAY_MET=0x80000000u;
+/// Plants have this with them.
+const RAY_PLANT=1u<<22u;
 fn ray_group(i:i32)->u32 { return 2u<<u32(i%7); }
 const SUN_RAYS=16;
 /// Rays start from all of an area with these sides around the point: what the pixel shows, or
@@ -33,6 +37,9 @@ fn ray_mean(v:f32, p:vec3f)->f32 {
     let row=v+dpdxFine(v)*side.x;
     return clamp(row+dpdyFine(row)*side.y,0.,1.);
 }
+/// Whether a plant stopped one of the rays. Between its leaves some of the light comes through,
+/// and a few rays can miss that.
+var<private> ray_leaves:bool;
 /// Two axes across a way.
 fn ray_sides(way:vec3f)->array<vec3f,2> {
     let across=normalize(cross(way,select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(way.y)>0.9)));
@@ -69,14 +76,15 @@ fn sun_rays(p:vec3f, outer:vec3f, lift:f32, over:f32, apart:f32, first:i32, othe
         let again=select(0.,apart,asks==RAY_GROUND);
         let start=at+select(off.z*ray_wide[0]+off.w*ray_wide[1]+outer*(0.3*(off.z+0.5)*again),outer*(0.1*apart),dives);
         let way=select(normalize(frame.sun.xyz+SUN_WIDE*(off.x*sun[0]+off.y*sun[1])),up,dives);
-        let meets=ray_meets(start,way,0.5*again,select(4e4,deep,dives),select(asks&(RAY_GROUND|own),asks,dives),how);
+        let met=ray_meets(start,way,0.5*again,select(4e4,deep,dives),select(asks&(RAY_GROUND|own),asks,dives),how);
         var done=!dives;
         if dives {
-            if meets { return 0.; }
+            if met!=0u { return 0.; }
             at+=up*deep;
             dives=false;
-        } else if meets {
+        } else if met!=0u {
             if asks==(RAY_GROUND|RAY_THINGS) && apart>0. { asks=RAY_GROUND; done=false; }
+            ray_leaves|=(met&RAY_PLANT)!=0u;
         } else if asks==RAY_GROUND {
             asks=RAY_THINGS;
             done=false;
