@@ -168,8 +168,10 @@ struct Spot {
     stir: [f64; 2],
     /// What the water did to them on its faces towards +X and +Z, N s.
     wave: [f64; 2],
-    /// How much each of them ends or begins there, all added up, m.
+    /// How much each of them ends or begins there, all added up, m, and what is left of
+    /// that where one ends and another one begins.
     steps: [f64; 2],
+    left: [f64; 2],
 }
 /// Cells along a tile.
 const SIDE: i128 = 16;
@@ -212,7 +214,7 @@ impl Basin {
         self.known.clear();
         for i in self.waved.drain(..) {
             let spot = &mut self.spots[i as usize];
-            (spot.wave, spot.steps) = ([0.; 2], [0.; 2]);
+            (spot.wave, spot.steps, spot.left) = ([0.; 2], [0.; 2], [0.; 2]);
         }
         // Water that they have left long ago.
         let anew = self.tiles.len() > 256;
@@ -232,13 +234,11 @@ impl Basin {
                 self.waved.push(i);
             }
         }
-        if self.waved.is_empty() {
-            return;
-        }
         for swim in all {
             swim.faces(|cell, axis, step| {
                 let i = self.place(cell);
                 self.spots[i as usize].steps[axis] += step.abs();
+                self.spots[i as usize].left[axis] += step;
                 self.waved.push(i);
             });
         }
@@ -259,6 +259,7 @@ impl Basin {
                         stir: [0.; 2],
                         wave: [0.; 2],
                         steps: [0.; 2],
+                        left: [0.; 2],
                     };
                     self.spots
                         .resize(next as usize + (SIDE * SIDE) as usize, empty);
@@ -442,14 +443,30 @@ impl Basin {
         let deep = swim.middle - at[1];
         let mut sum = [0.; 6];
         swim.faces(|cell, axis, step| {
-            let i = self.place(cell) as usize;
-            let j = self.spots[i].wave[axis];
-            if j == 0. {
+            let next = self.place(if axis == 0 {
+                [cell[0] + 1, cell[1]]
+            } else {
+                [cell[0], cell[1] + 1]
+            }) as usize;
+            let spots = [self.place(cell) as usize, next].map(|i| self.spots[i]);
+            let Spot {
+                wave, steps, left, ..
+            } = spots[0];
+            if steps[axis] == 0. {
                 return;
             }
             // Bodies that meet over a face share its push. Together they get no more of
-            // it than the water gave, or they would drive each other.
-            let f = j * step.abs() / self.spots[i].steps[axis] / dt;
+            // it than the water gave, or they would drive each other. But the water knows
+            // only what is left where one ends and another one begins. Each of them feels
+            // the pressure on its own step, or their outer sides would press them together.
+            let free = 0.5
+                * spots
+                    .iter()
+                    .map(|s| (s.pool.depth - s.passes.height).max(0.))
+                    .sum::<f64>();
+            let press = DENSE * G * free * CELL;
+            let theirs = left[axis] * (step.abs() / steps[axis]) - step;
+            let f = wave[axis] * step.abs() / steps[axis] / dt + press * theirs;
             let arm = |k: usize, i: usize| {
                 ((cell[k] - origin.cell[k]) as f64 + if k == axis { 1. } else { 0.5 }) * CELL
                     - at[i]

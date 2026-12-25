@@ -248,8 +248,8 @@ fn a_drum_rides_on_waves_that_come_through() {
 }
 
 /// A crate drifts against another one and a drum. Together they have what the push gave
-/// the first one, and lose it to the water. Nothing drives them on. How they meet again
-/// hangs on the last digit of the push, so one push says little.
+/// the first one, and lose it to the water. Nothing drives them on, whatever the last
+/// digit of the push and the rate of the steps.
 #[test]
 fn those_that_meet_in_the_water_do_not_drive_each_other() {
     let lake = |_: [f64; 2]| Column {
@@ -261,8 +261,8 @@ fn those_that_meet_in_the_water_do_not_drive_each_other() {
     };
     let raft = || Solid::new(Shape::cuboid([0.75, 0.55, 0.75]), 1.).weighing(350.);
     let float = 2. + 0.55 - 0.35 / 2.25;
-    // The fastest of both after 15 s.
-    let meet = |with_drum: bool, push: f64| {
+    // The fastest of both from the push on, and after 15 s.
+    let meet = |with_drum: bool, push: f64, rate: u32| {
         let (other, high, near) = if with_drum {
             (drum(75.).0, 2. - drum(75.).1, 1.15)
         } else {
@@ -280,36 +280,47 @@ fn those_that_meet_in_the_water_do_not_drive_each_other() {
                 ..at(0., 0.)
             },
         );
-        (0..30).for_each(|_| pool.step_empty(TICK, Location::ZERO));
+        let dt = 1. / f64::from(rate);
+        (0..rate / 2).for_each(|_| pool.step_empty(dt, Location::ZERO));
         bodies.push(
             &mut pool,
             one,
             Location::new(0., 2., 0.),
             [350. * push, 0., 0.],
         );
-        let mut most = 0_f64;
-        for tick in 0..60 * 25 {
-            pool.step_empty(TICK, Location::ZERO);
-            if tick > 60 * 15 {
-                let fast = [one, two]
-                    .map(|body| bodies.state(&pool, body).unwrap().twist)
-                    .map(|v| v[0].hypot(v[2]));
-                most = most.max(fast[0]).max(fast[1]);
-            }
+        let mut most = [0_f64; 2];
+        for tick in 0..rate * 25 {
+            pool.step_empty(dt, Location::ZERO);
+            let fast = [one, two]
+                .map(|body| bodies.state(&pool, body).unwrap().twist)
+                .map(|v| v[0].hypot(v[2]));
+            let fast = fast[0].max(fast[1]);
+            most = [
+                most[0].max(fast),
+                if tick > rate * 15 {
+                    most[1].max(fast)
+                } else {
+                    most[1]
+                },
+            ];
         }
         most
     };
     for (name, with_drum) in [("crate", false), ("drum", true)] {
-        let pushes = (0..3).map(|k| 0.3 + 1e-6 * f64::from(k));
-        let most: Vec<f64> = std::thread::scope(|s| {
-            let runs: Vec<_> = pushes
-                .map(|push| s.spawn(move || meet(with_drum, push)))
-                .collect();
+        let runs = [
+            (0.3, 60),
+            (0.3 + 1e-6, 60),
+            (0.3 + 2e-6, 60),
+            (0.3, 15),
+            (0.3, 240),
+        ];
+        let most: Vec<[f64; 2]> = std::thread::scope(|s| {
+            let runs = runs.map(|(push, rate)| s.spawn(move || meet(with_drum, push, rate)));
             runs.into_iter().map(|r| r.join().unwrap()).collect()
         });
         assert!(
-            most.iter().all(|m| *m < 0.1),
-            "with a {name} they still go at {most:.3?} m/s"
+            most.iter().all(|m| m[0] < 0.35 && m[1] < 0.1),
+            "with a {name} they go at {most:.3?} m/s, at first and after 15 s"
         );
     }
 }
