@@ -1,0 +1,7 @@
+# Hillje NASA TN D-4185 (AS-202 flight) and DeRose NASA TN D-5276 (free flight), https://ntrs.nasa.gov/api/citations/19670027745/downloads/19670027745.pdf ; https://ntrs.nasa.gov/api/citations/19690020179/downloads/19690020179.pdf, 1967/1969, angles deg (alpha measured from the nose-forward axis, trim near 160 = heat shield forward); L/D dimensionless
+source,type,mach,alpha_trim_deg,L_over_D,note
+Hillje 1967,flight AS-202,28.0,162.5,0.27,steady trim; wind tunnel at same M: alpha 159.0, L/D about 0.32 (18 percent above flight)
+Hillje 1967,flight AS-202,6.0,160.3,0.31,wind tunnel: alpha 159.3, L/D 2 percent above flight
+Hillje 1967,preflight L/D uncertainty,23.0,,0.04,stated +-0.04 band, flight within it from M 23 to M 1.35
+DeRose 1969,free flight Ames,10-29,151,0.435,cg offset Zcg/d 0.046; trim and L/D independent of M and Re (Re 20000 to 300000)
+DeRose 1969,free flight Ames,10-29,162,0.255,cg offset Zcg/d 0.028; trim digit read as 162 from a scan

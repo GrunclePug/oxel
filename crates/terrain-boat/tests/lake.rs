@@ -1,0 +1,600 @@
+//! The boat on the water of a world.
+use glam::DVec3;
+use terrain::{Column, Controls as Pedals, Domain, Location};
+use terrain_boat::{Boat, Controls};
+
+const TICK: f64 = 1. / 60.;
+
+fn sand(height: f64) -> Column {
+    Column {
+        height,
+        soil: [0., 0.6, 0., 0.],
+        water_level: Some(0.),
+        moisture: 0.3,
+        ..Column::default()
+    }
+}
+/// A lake of one depth without a shore.
+fn lake(depth: f64) -> Domain {
+    Domain::new_empty(move |_: [f64; 2]| sand(-depth))
+}
+fn run(
+    world: &mut Domain,
+    boat: &mut Boat,
+    seconds: f64,
+    controls: Controls,
+    mut watch: impl FnMut(&Boat),
+) {
+    boat.controls = controls;
+    for _ in 0..(seconds / TICK).round() as usize {
+        let at = boat.pose().at;
+        world.step_among(TICK, Pedals::default(), Some(at), &mut [boat]);
+        watch(boat);
+    }
+}
+fn say(what: &str, boat: &Boat) {
+    let (p, g) = (boat.pose(), boat.gauges());
+    let [x, y, z] = p.at.relative_to(Location::ZERO);
+    println!(
+        "{what:>12}: at {x:7.1} {y:6.3} {z:7.1}  {:5.2} m/s  trim {:5.2}  heel {:5.2}  draught {:.3}  under keel {:.3}  {:4.0} rpm  air {:.2}  {}",
+        g.speed, g.trim, g.heel, g.draught, g.clearance, g.rpm[0], g.air, if g.aground { "aground" } else { "" }
+    );
+}
+const IDLE: Controls = Controls {
+    throttle: 0.,
+    wheel: 0.,
+    tilt: 0.,
+};
+const AHEAD: Controls = Controls {
+    throttle: 1.,
+    ..IDLE
+};
+
+/// Someone jumps aboard at the side. The boat rocks and calms down, as deep as it
+/// lay before.
+#[test]
+fn it_rocks_and_calms_down() {
+    let mut world = lake(3.);
+    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+    run(&mut world, &mut boat, 4., IDLE, |_| {});
+    say("floats", &boat);
+    let (from, before) = (boat.pose(), boat.gauges());
+    assert!(
+        before.speed.abs() < 2e-3 && before.heel.abs() < 0.05,
+        "{before:?}"
+    );
+    boat.push(
+        from.place(DVec3::new(1.2, 0.5, 4.)),
+        DVec3::new(0., -500., 0.),
+    );
+    let mut most = 0f64;
+    run(&mut world, &mut boat, 60., IDLE, |b| {
+        most = most.max(b.gauges().heel.abs())
+    });
+    say("rocked", &boat);
+    let (to, after) = (boat.pose(), boat.gauges());
+    assert!(most > 0.3, "heels {most} degrees at most");
+    assert!(
+        to.velocity.length() < 0.02 && to.spin.length() < 0.03,
+        "still moves with {} and {}",
+        to.velocity,
+        to.spin
+    );
+    assert!(
+        (after.draught - before.draught).abs() < 4e-3,
+        "{} then {} m deep",
+        before.draught,
+        after.draught
+    );
+}
+
+#[test]
+fn it_planes_leans_into_a_turn_and_backs() {
+    let mut world = lake(4.);
+    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+    let mut bow = 0f64;
+    run(&mut world, &mut boat, 20., AHEAD, |b| {
+        bow = bow.max(b.gauges().trim)
+    });
+    say("planes", &boat);
+    let g = boat.gauges();
+    let [x, _, z] = boat.pose().at.relative_to(Location::ZERO);
+    assert!(
+        (14. ..20.).contains(&g.speed) && (1. ..4.5).contains(&g.trim),
+        "{g:?}"
+    );
+    assert!(bow > g.trim + 1., "the bow never rose over the hump: {bow}");
+    assert!(x.abs() < 1. && z > 180., "ran to {x}, {z}");
+    let mut lean = 0f64;
+    run(
+        &mut world,
+        &mut boat,
+        5.,
+        Controls { wheel: 1., ..AHEAD },
+        |b| lean = lean.min(b.gauges().heel),
+    );
+    say("turns", &boat);
+    assert!((-25. ..-5.).contains(&lean), "leans {lean} degrees");
+    assert!(
+        boat.pose().at.relative_to(Location::ZERO)[0] > x + 10.,
+        "a positive wheel turns to port"
+    );
+    run(
+        &mut world,
+        &mut boat,
+        10.,
+        Controls {
+            throttle: -1.,
+            ..IDLE
+        },
+        |_| {},
+    );
+    say("backs", &boat);
+    assert!(
+        (-8. ..-1.).contains(&boat.gauges().speed),
+        "{:?}",
+        boat.gauges()
+    );
+}
+
+/// In open water nobody has to think about the engines, whatever they do with the
+/// lever: the gear waits until the shaft has come down.
+#[test]
+fn water_alone_stalls_no_engine() {
+    let mut world = lake(4.);
+    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+    for (seconds, throttle) in [
+        (12., 1.),
+        (6., -1.),
+        (1., 0.),
+        (1., 1.),
+        (2., -1.),
+        (0.3, 0.),
+        (3., 0.1),
+        (2., -0.1),
+        (8., -1.),
+        (6., 1.),
+        (3., 0.),
+        (3., -0.2),
+    ] {
+        run(
+            &mut world,
+            &mut boat,
+            seconds,
+            Controls { throttle, ..IDLE },
+            |b| {
+                assert!(
+                    !b.gauges().stalled,
+                    "stalled at {throttle}: {:?}",
+                    b.gauges()
+                );
+            },
+        );
+        say(&throttle.to_string(), &boat);
+    }
+}
+
+/// Gently onto a beach of 1 in 8: it stops on the sand and gets off again.
+#[test]
+fn it_runs_aground_and_backs_off() {
+    let mut world = Domain::new_box(
+        |[_, z]: [f64; 2]| sand((z / 8. - 2.5).clamp(-2.5, 1.)),
+        [[-7., -14.], [7., 30.]],
+    );
+    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+    run(
+        &mut world,
+        &mut boat,
+        9.,
+        Controls {
+            throttle: 0.25,
+            ..IDLE
+        },
+        |_| {},
+    );
+    say("lands", &boat);
+    run(&mut world, &mut boat, 6., IDLE, |_| {});
+    say("lies", &boat);
+    let g = boat.gauges();
+    let bow = boat.pose().at.relative_to(Location::ZERO)[2] + 4.8;
+    assert!(g.aground && g.speed.abs() < 0.03, "{g:?}");
+    assert!((14. ..24.).contains(&bow), "bow at {bow}, waterline at 20");
+    run(
+        &mut world,
+        &mut boat,
+        12.,
+        Controls {
+            throttle: -0.8,
+            ..IDLE
+        },
+        |_| {},
+    );
+    say("backs off", &boat);
+    assert!(
+        !boat.gauges().aground && boat.gauges().speed < 0.05,
+        "{:?}",
+        boat.gauges()
+    );
+}
+
+/// Slowly onto a bar that lies a hand's breadth higher than its keel: it strands
+/// there, and full astern pulls it off.
+#[test]
+fn it_strands_on_a_bar_and_comes_off_astern() {
+    let bar = |z: f64| -2. + 1.8 * (1. - ((z - 18.) / 9.).powi(2)).max(0.);
+    let mut world = Domain::new_box(
+        move |[_, z]: [f64; 2]| sand(bar(z)),
+        [[-7., -14.], [7., 32.]],
+    );
+    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+    run(
+        &mut world,
+        &mut boat,
+        14.,
+        Controls {
+            throttle: 0.25,
+            ..IDLE
+        },
+        |_| {},
+    );
+    run(&mut world, &mut boat, 3., IDLE, |_| {});
+    say("strands", &boat);
+    let there = boat.pose().at.relative_to(Location::ZERO)[2];
+    assert!(
+        boat.gauges().aground && boat.gauges().speed.abs() < 0.05 && (6. ..24.).contains(&there),
+        "{there} {:?}",
+        boat.gauges()
+    );
+    run(
+        &mut world,
+        &mut boat,
+        9.,
+        Controls {
+            throttle: -1.,
+            ..IDLE
+        },
+        |_| {},
+    );
+    say("comes off", &boat);
+    assert!(
+        !boat.gauges().aground && boat.pose().at.relative_to(Location::ZERO)[2] < there - 6.,
+        "{:?}",
+        boat.gauges()
+    );
+}
+
+/// Hard onto a beach: the sand kicks the legs up, the keel ploughs in and stops the
+/// boat, and once it lies there it costs nothing. A tick may take any time.
+#[test]
+fn it_slides_up_a_beach_and_rests() {
+    let ends = [30., 60., 120.].map(|rate| {
+        let mut world = Domain::new_box(
+            |[_, z]: [f64; 2]| sand((z / 8. - 2.5).clamp(-2.5, 1.)),
+            [[-7., -14.], [7., 30.]],
+        );
+        let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+        let mut kick = 0f64;
+        let mut rests = None;
+        for i in 0..(24. * rate) as usize {
+            let time = i as f64 / rate;
+            boat.controls = if time < 4.5 { AHEAD } else { IDLE };
+            let at = boat.pose().at;
+            world.step_among(1. / rate, Pedals::default(), Some(at), &mut [&mut boat]);
+            kick = kick.max(boat.vessel.drives[0].kick[0]);
+            if boat.rests() && rests.is_none() {
+                rests = Some(time);
+            }
+        }
+        say(&format!("{rate} Hz"), &boat);
+        println!("kicked up by {kick:.2}, at rest after {rests:.1?} s");
+        assert!(kick > 0.2 && rests.is_some());
+        // The ground bears its weight and nothing more.
+        assert!(
+            (boat.vessel.aground - 1.).abs() < 0.02,
+            "{}",
+            boat.vessel.aground
+        );
+        boat.pose().at.relative_to(Location::ZERO)
+    });
+    assert!((20. ..28.).contains(&ends[2][2]), "{ends:?}");
+    // The sand feels the blades at one angle in each tick, and at 30 Hz the boat comes in
+    // by 30 cm in one. From four starts it stopped 8 cm further than at 120 Hz on average,
+    // give or take 3.
+    for (at, off) in ends.iter().zip([0.15, 0.1]) {
+        assert!((0..3).all(|k| (at[k] - ends[2][k]).abs() < off), "{ends:?}");
+    }
+}
+
+/// Its propellers lie buried in dry sand. In gear the engines stall, whatever the
+/// throttle, and out of gear they start again.
+#[test]
+fn blades_do_not_turn_in_sand() {
+    let dry = Column {
+        height: 0.,
+        soil: [0., 1., 0., 0.],
+        water_level: None,
+        moisture: 0.1,
+        ..Column::default()
+    };
+    let mut world = Domain::new_box(move |_: [f64; 2]| dry, [[-5., -10.], [5., 10.]]);
+    let mut at = Location::ZERO;
+    at.local[1] = 0.35;
+    let mut boat = Boat::landing_craft(at, 0.);
+    run(&mut world, &mut boat, 4., IDLE, |_| {});
+    say("set down", &boat);
+    for throttle in [0.2, 1., -1.] {
+        run(
+            &mut world,
+            &mut boat,
+            2.,
+            Controls { throttle, ..IDLE },
+            |_| {},
+        );
+        say(&throttle.to_string(), &boat);
+        let g = boat.gauges();
+        assert!(g.stalled && g.rpm.iter().all(|r| *r < 1.), "{g:?}");
+        run(&mut world, &mut boat, 2., IDLE, |_| {});
+        assert!(!boat.gauges().stalled, "{:?}", boat.gauges());
+    }
+}
+
+/// The same drive a long way from the origin of the world, at a place that lies alike on
+/// the squares of the waves. A few cells to the side, the wide cells of its waves lie
+/// otherwise under the boat, and it goes the same way but for a hand's breadth or so.
+#[test]
+fn it_is_the_same_boat_far_away() {
+    let drive = |cell: [i128; 2]| {
+        let from = Location {
+            chart: 0,
+            cell,
+            local: [0.; 3],
+        };
+        let mut world = lake(3.);
+        let mut boat = Boat::landing_craft(from, 0.7);
+        run(&mut world, &mut boat, 6., AHEAD, |_| {});
+        run(
+            &mut world,
+            &mut boat,
+            4.,
+            Controls {
+                wheel: -0.6,
+                ..AHEAD
+            },
+            |_| {},
+        );
+        boat.pose().at.relative_to(from)
+    };
+    let [a, far, aside] = [[0; 2], [15 << 80, -(15 << 70)], [2, -3]].map(drive);
+    assert!(
+        (0..3).all(|k| (a[k] - far[k]).abs() < 1e-6),
+        "{a:?} and {far:?}"
+    );
+    assert!(
+        (0..3).all(|k| (a[k] - aside[k]).abs() < 0.2),
+        "{a:?} and {aside:?}"
+    );
+}
+
+/// Where the time of a tick goes at full speed, over a kilometre.
+#[test]
+#[ignore = "a measurement"]
+fn cost() {
+    let mut world = lake(4.);
+    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+    for part in 0..6 {
+        let from = std::time::Instant::now();
+        run(&mut world, &mut boat, 8., AHEAD, |_| {});
+        let ms = from.elapsed().as_secs_f64() * 1e3 / 480.;
+        let (hot, cold, bytes) = world.residency();
+        let d = world.diagnostics();
+        println!("{part}: {ms:.2} ms a tick, {} drops, {hot} hot tiles, {cold} cold ({} kB), {} active, {} water steps", world.particles().len(), bytes / 1024, d.active_tiles, d.substeps);
+    }
+    say("ran", &boat);
+    for s in world.graph().systems() {
+        println!("    {s:?}");
+    }
+}
+
+/// The waves behind it, by how far. With MAP it leaves the heights there as well, in
+/// lines of 361 numbers for 180 m across, one line for every half metre along.
+#[test]
+#[ignore = "a measurement"]
+fn waves_behind_it() {
+    use std::{env, fmt::Write, fs};
+    for (depth, throttle, seconds) in [(4., 1., 24.), (12., 1., 24.), (12., 0.3, 60.)] {
+        let mut world = lake(depth);
+        let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+        run(
+            &mut world,
+            &mut boat,
+            seconds,
+            Controls { throttle, ..AHEAD },
+            |_| {},
+        );
+        say("ran", &boat);
+        let bow = boat.pose().at;
+        let high = |x: f64, back: f64| {
+            let at = bow.translated([x, 0., -back]);
+            boat.wave(at) + world.swell().at(at).height
+        };
+        println!("{depth} m deep: {:?} squares", world.swell().len());
+        for back in [10., 20., 40., 80., 120., 160., 200.] {
+            let across: Vec<[f64; 2]> = (0..720)
+                .map(|i| 0.125 * f64::from(i))
+                .map(|x| [x, high(x, back)])
+                .collect();
+            let [top, low] = [1., -1.].map(|s| {
+                *across
+                    .iter()
+                    .max_by(|a, b| (s * a[1]).total_cmp(&(s * b[1])))
+                    .unwrap()
+            });
+            let steep = across
+                .windows(2)
+                .map(|w| ((w[1][1] - w[0][1]) / 0.125).abs())
+                .fold(0., f64::max);
+            println!("  {back:4} m behind: {:6.3} m at {:5.1} m, {:6.3} m at {:5.1} m, slopes to {steep:.2}", top[1], top[0], low[1], low[0]);
+        }
+        if let Ok(folder) = env::var("MAP") {
+            let mut text = String::new();
+            for i in 0..500 {
+                (0..361).for_each(|k| {
+                    write!(
+                        text,
+                        "{:.4} ",
+                        high(0.5 * f64::from(k) - 90., 0.5 * f64::from(i) - 10.)
+                    )
+                    .unwrap()
+                });
+                text.push('\n');
+            }
+            fs::write(format!("{folder}/{depth}-{throttle}.txt"), text).unwrap();
+        }
+    }
+}
+
+/// The foam behind it, by how old it is, at full speed and slowly.
+#[test]
+#[ignore = "a measurement"]
+fn foam_behind_it() {
+    for (throttle, seconds) in [(1., 24.), (0.3, 60.)] {
+        let mut world = lake(6.);
+        let mut boat = terrain_boat::race::Racing::new(Boat::landing_craft(Location::ZERO, 0.));
+        boat.boat.controls = Controls { throttle, ..AHEAD };
+        for _ in 0..(seconds / TICK).round() as usize {
+            let at = boat.boat.pose().at;
+            world.step_among(TICK, Pedals::default(), Some(at), &mut [&mut boat]);
+        }
+        let (at, speed) = (boat.boat.pose().at, boat.boat.gauges().speed);
+        let [foam, air] = world.foam().sums();
+        println!(
+            "{speed:.2} m/s, {} tiles, {foam:.1} m2 of foam, {:.1} l of air",
+            world.foam().len(),
+            1e3 * air
+        );
+        for age in [0.3, 0.6, 1., 1.5, 2., 3., 5., 8., 12., 20., 30., 45.] {
+            let back = 5. + age * speed;
+            // Half a metre along, so that no gap in the lace counts for all.
+            let look = |x: f64| -> [f32; 2] {
+                let some = (0..8).map(|k| {
+                    world
+                        .foam()
+                        .at(at.translated([x, 0., 0.0625 * f64::from(k) - back]))
+                });
+                some.fold([0.; 2], |sum, v| [sum[0] + v[0] / 8., sum[1] + v[1] / 8.])
+            };
+            let across: Vec<[f32; 2]> = (-160..160).map(|i| look(0.0625 * f64::from(i))).collect();
+            let row = |k: usize| {
+                across
+                    .chunks(8)
+                    .skip(12)
+                    .take(16)
+                    .map(|c| format!("{:5.2}", c.iter().map(|v| v[k]).sum::<f32>() / 8.))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            println!(
+                "  {age:4} s, {back:5.0} m: layers {}\n                   milk {}",
+                row(0),
+                row(1)
+            );
+        }
+    }
+}
+
+/// Whoever follows the water behind the blades gets just what the boat felt.
+#[test]
+fn the_race_gets_all_that_the_blades_felt() {
+    let mut world = lake(4.);
+    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+    run(&mut world, &mut boat, 3., AHEAD, |_| {});
+    let (mut taken, mut thrust) = (DVec3::ZERO, 0.);
+    let mut turn = boat.blades().map(|b| b.turn);
+    run(&mut world, &mut boat, 1., AHEAD, |b| {
+        for (b, turn) in b.blades().iter().zip(&mut turn) {
+            thrust += b.sections.iter().map(|s| s.load[0] * s.dr).sum::<f64>() * b.count as f64;
+            assert!((b.turn - b.spin * TICK - *turn).abs() < 1e-9);
+            *turn = b.turn;
+        }
+    });
+    boat.controls = AHEAD;
+    for _ in 0..60 {
+        let at = boat.pose().at;
+        world.step_among(TICK, Pedals::default(), Some(at), &mut [&mut boat]);
+        taken += boat.take_race().iter().map(|r| r.1).sum::<DVec3>();
+    }
+    let push = 2. * boat.vessel.drives[0].thrust;
+    println!(
+        "{thrust} N s of thrust in a second, {taken} N s on the water in the next, {push} N now"
+    );
+    // The legs drag some of it along.
+    assert!(
+        (thrust / push - 1.).abs() < 0.15,
+        "{thrust} N s, but the shafts push {push} N"
+    );
+    assert!(-taken.z > 0.75 * push && -taken.z < push, "{taken}");
+}
+
+/// Mean layers of foam in the first four metres behind the transom at 4 m/s, and then at
+/// full throttle, for a boat whose race somebody else follows.
+fn foam_at_the_stern(rate: f64) -> [f64; 2] {
+    let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+    [0.35, 1.].map(|throttle| {
+        for _ in 0..(10. * rate) as usize {
+            boat.controls = Controls { throttle, ..IDLE };
+            let at = boat.pose().at;
+            world.step_among(1. / rate, Pedals::default(), Some(at), &mut [&mut boat]);
+            boat.take_race();
+        }
+        let hub = boat.blades()[0].hub;
+        let look =
+            |i: u32| hub.translated([f64::from(i % 32) / 8. - 1.45, 0., -f64::from(i / 32) / 8.]);
+        let layers = (0..32 * 32)
+            .map(|i| f64::from(world.foam().at(look(i))[0]))
+            .sum::<f64>()
+            / 1024.;
+        println!(
+            "{rate} ticks a second, {:.1} m/s: {layers:.3} layers",
+            boat.gauges().speed
+        );
+        layers
+    })
+}
+/// Slow, or in short ticks, no line across the hull tears much in one of them. And at full
+/// speed the water from below the hull comes out behind it all white.
+#[test]
+fn the_stern_leaves_foam_at_any_speed_and_rate() {
+    let all = [30., 60., 240.].map(foam_at_the_stern);
+    for [slow, fast] in all {
+        assert!(
+            (0.05..0.2).contains(&slow) && fast > 0.5,
+            "{slow} and {fast} layers"
+        );
+        let [a, b] = all[1];
+        assert!(
+            (slow / a - 1.).abs() < 0.1 && (fast / b - 1.).abs() < 0.1,
+            "{all:.3?}"
+        );
+    }
+}
+
+/// What the hull throws comes from the lake and goes back to it, over deep
+/// water, over the shallows and onto the beach.
+#[test]
+fn spray_takes_no_water_and_adds_none() {
+    let mut world = Domain::new_empty(|[_, z]: [f64; 2]| sand((z / 14. - 9.).clamp(-5., 2.)));
+    let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+    run(&mut world, &mut boat, 1., IDLE, |_| {});
+    let before = world.inventory().water_equivalent_m3();
+    let (mut aloft, mut off) = (0f64, 0f64);
+    for _ in 0..24 {
+        run(&mut world, &mut boat, 0.5, AHEAD, |_| {});
+        let i = world.inventory();
+        aloft = aloft.max(world.particles().iter().filter(|p| p.water).count() as f64);
+        off = off.max((i.water_equivalent_m3() - before).abs());
+    }
+    say("beached", &boat);
+    println!("{aloft} drops at once, {off:.2e} m3 astray");
+    assert!(aloft > 300., "{aloft} drops at most");
+    assert!(off < 1e-9, "{off} m3 of water astray");
+}

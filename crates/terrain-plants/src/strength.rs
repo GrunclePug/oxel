@@ -1,0 +1,82 @@
+//! What a standing tree bears, worked out by pulling it over slowly.
+use crate::{beam::Chain, math::*, roots::*, soil::Ground, species::Tree};
+
+/// Largest stress of the stem over what breaks it, at one moment of a pull at a
+/// height, or under a wind on the whole crown that acts at that height.
+pub fn strained(tree: &Tree, m: &Moment, rope: f64, wind: bool) -> f64 {
+    let winch = (m.holds - m.leans) / rope;
+    let (long, top) = (tree.crown_length(), if wind { tree.height } else { rope });
+    let low = 1.3f64.min(0.5 * top);
+    (0..20)
+        .map(|i| low + (top - low) * i as f64 / 20.)
+        .map(|z| {
+            let load = if wind && tree.height - z < long {
+                // The part of a triangular crown above this height.
+                winch * (tree.height - z).powi(3) / (3. * long * long)
+            } else {
+                winch * (rope - z)
+            };
+            let above = tree.mass_between(z, tree.height) * G;
+            let arm = tree.centre_above(z) - z;
+            (load + above * arm * m.angle.sin()) / tree.breaks_at(z)
+        })
+        .fold(0., f64::max)
+}
+/// Moment that holds at a rotation.
+pub fn at(curve: &[Moment], angle: f64) -> f64 {
+    let i = curve
+        .partition_point(|m| m.angle < angle)
+        .clamp(1, curve.len() - 1);
+    let (a, b) = (curve[i - 1], curve[i]);
+    a.holds + (b.holds - a.holds) * (angle - a.angle) / (b.angle - a.angle)
+}
+/// Stiffness of the ground at a small sway, N m/rad.
+pub fn rocks(tree: &Tree, ground: &Ground) -> f64 {
+    let angle = 0.25f64.to_radians();
+    let p = ground.strata();
+    let mut roots = Roots::grow(tree, ground, |_| p, &LAW);
+    at(
+        &pull_over(tree, &mut roots, 0.35 * tree.height, 0.02),
+        angle,
+    ) / angle
+}
+/// How strong a tree stands against the wind.
+#[derive(Clone, Copy, Debug)]
+pub struct Stands {
+    /// Steady force at the height where the wind acts that fells it, N, with
+    /// the weight of the leaning and bent tree taken off.
+    pub force: f64,
+    /// Whether its stem breaks before its roots give way.
+    pub breaks: bool,
+}
+pub fn stands(tree: &Tree, ground: &Ground) -> Stands {
+    let arm = tree.wind(20., AIR)[1];
+    let p = ground.strata();
+    let curve = pull_over(tree, &mut Roots::grow(tree, ground, |_| p, &LAW), arm, 0.7);
+    // The bent stem hangs over: what gravity adds to a deflection.
+    let stiff = Chain::new(tree, 40, 1e15);
+    let more = (stiff.period(G) / stiff.period(0.)).powi(2);
+    let winch = |m: &Moment| (m.holds - m.leans) / arm;
+    let most = curve
+        .iter()
+        .max_by(|a, b| winch(a).total_cmp(&winch(b)))
+        .expect("a curve");
+    let used = strained(tree, most, arm, true);
+    Stands {
+        force: (winch(most) / more / used.max(1.)).max(0.),
+        breaks: used > 1.,
+    }
+}
+/// Steady wind that puts a force on the crown, m/s.
+pub fn blows(tree: &Tree, force: f64) -> f64 {
+    let (mut low, mut high) = (0., 200.);
+    for _ in 0..50 {
+        let mid = 0.5 * (low + high);
+        if tree.wind(mid, AIR)[0] < force {
+            low = mid
+        } else {
+            high = mid
+        }
+    }
+    low
+}

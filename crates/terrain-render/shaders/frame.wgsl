@@ -1,0 +1,134 @@
+const CASCADES = 4;
+// All positions used for shading share the high precision mesh anchor.
+struct Blocker {
+    center: vec4f, // hub or body centre and reciprocal metric scale
+    inverse: vec4f,
+}
+struct Frame {
+    view_proj: mat4x4f,
+    inv_view_proj: mat4x4f,
+    prev_view_proj: mat4x4f,
+    prev_info: vec4f,  // 1 if previous frame is valid, previous time (s), 1 if planet was drawn last frame, 1 if
+                       // rays find how much light of the sky gets to each place, see shelter.wgsl
+    prev_planet: vec4f,
+    light: array<mat4x4f,CASCADES>,
+    eye: vec4f,
+    sun: vec4f,        // direction, unit multiplier (direct irradiance in insolation.rgb)
+    phase: vec4f,      // wrapped xz, anchor height, near plane
+    viewport: vec4f,   // width, height, reciprocal width, reciprocal height
+    insolation: vec4f, // linear colour of direct light past all clouds, exposure
+    ambient: vec4f,    // sky irradiance, share of the sky without clouds and of the land in the sun
+    settings: vec4f,   // diagnostic view, detail level, time (s), shadow texel
+    fine: vec4f,       // mesh anchor modulo 9 m on each axis, 1 if haze can cast a shadow, 2 with haze in view
+    focus: vec4f,      // centre of the finest mesh level
+    imprint: vec4f,    // reach of prints from the focus or zero without any, reach of distant marks, blur by snow
+    brush: vec4f,      // hit xyz, radius or zero
+    track: vec4f,      // snapped truck XZ, reciprocal cell size, texture width
+    extinction: vec4f, // near-surface extinction by channel, 1/m, scale of the light under clouds in sky_integral
+    cloud: vec4f,      // diffuse irradiance of overcast sky, share of the sun's disc behind clouds
+    blockers: array<Blocker,5>,
+    wakes: array<vec4f,4>,  // corner xz, cells per metre or 0 without one
+    churns: array<vec4f,4>, // two for each block: corner xz, cells per metre or 0 without one, rim in metres,
+                       // below zero if it goes on beyond the one before. Then cells along its side
+    sheets: array<vec4f,2>, // where the anchor lies in the first map of foam in cells, cells per metre, maps
+                       // or 0 without foam. Then xz of the eye, and how far the first one reaches from there
+    swells: array<vec4f,3>, // where the anchor lies in the fine and the wide map of waves in cells, cells per
+                       // metre or 0 without any, share of the way from their last beat to the next. Then xz
+                       // of the eye, and how far the fine one reaches from there
+    lens: vec4f,       // the glass in front of the eye: its distance in metres, count of its dives, 1 with a net
+                       // of sunlight below ripples or 0, how far from the eye rays find
+                       // the shadows of the sun, m, or 0
+    film: array<vec4f,4>,   // seconds since water covered it at 16 heights, 12.5 mm apart around the eye's
+    pools: array<vec4f,2>,  // corner xz of a chart of the water near the lens, 1/width, height from which it counts
+    globe: vec4f,      // radius of the planet, height of the eye over its sea, 0, share of the light high up
+    planet: vec4f,     // turns axes of the planet into those here
+    stars: vec4f,      // turns axes here into those of the stars
+    hole: vec4f,       // middle xz and half the width of the ground mesh, share of the planet over it
+    solar: vec4f,      // where the sun stands, also when it has set, while sun is where shadows come from.
+                       // Sine of the height in the sky that near haze has its light from after sunset
+    falls: array<vec4f,12>, // three sizes of drops and three of flakes: how far they came from the eye in m, and
+                       // their fall in m/s. Then the air as it goes past the eye in m/s, and the width of a
+                       // pixel a metre away. How many of each drop are in a m3, and of each flake, and the
+                       // wind along x and z. Then the way ahead, and how many of a size there is room for in a box.
+                       // How the eye turns, rad/s. Last how wide flakes are over those of dense snowfall, and the
+                       // rain in mm/h
+    roofs: array<vec4f,6>,  // boxes that keep them off: middle from the eye and 1 if it is there, half its
+                       // sides, and the turn from axes here into its own
+    deck: array<vec4f,8>,   // two sets of three maps of the clouds: where the eye is on each, 1/width or 0
+                       // without one, share of the set. Then the base over the eye as the sky draws it, sine
+                       // and cosine of the way north from +Z towards +X, and the mean cover. Last how much
+                       // the eye is under clouds or 0 without any, the share of the sunlight that they let
+                       // through to it, and the base over it
+    weather: array<vec4f,15>, // places in the table of the moments before and after the one that shows, and
+                       // how far it is between, 0 without weather, 1 for damp ground alone. Height of the lowest
+                       // stations, rows per metre, rows less one, count of moments. Then the clock that
+                       // shows, the damp of all land under weather by hand, the share of things that is wet with
+                       // rain, and of land under single drops, and in the end the clock and the place of two moments each, see weathered.wgsl
+    tuning: array<vec4f,8>, // free parameters of the active style
+}
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var shadow_map: texture_depth_2d_array;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
+// The active style's own periodic texture layers.
+@group(0) @binding(3) var packs: texture_2d_array<f32>;
+@group(0) @binding(4) var pack_sampler: sampler;
+@group(0) @binding(5) var rough_reflectance: texture_2d<f32>;
+@group(0) @binding(6) var optical_sampler: sampler;
+@group(0) @binding(8) var clear_sky: texture_2d_array<f32>;
+@group(0) @binding(9) var aperture: texture_3d<f32>;
+@group(0) @binding(10) var sky_integral: texture_2d_array<f32>;
+@group(0) @binding(11) var noise_volume: texture_3d<f32>;
+@group(0) @binding(12) var<uniform> cascade_index: vec4u;
+@group(0) @binding(13) var imprints: texture_2d<f32>;
+// Haze along the sun's rays: optical depth, and its first two moments of the
+// height towards the sun in radii of the cascade.
+@group(0) @binding(14) var haze_shade: texture_2d_array<f32>;
+// Fine water of boats and wheels: height, share under foam, and how far the
+// foam has come along x and z.
+@group(0) @binding(20) var churn_tops: texture_2d_array<f32>;
+// Foam that lies on the water of the world, in maps each twice as wide as the one
+// before: share under foam, how far it has come along x and z, and how milky
+// bubbles make the water. Two more hold the share under foam that was churned just
+// now, in the cells of the first two.
+@group(0) @binding(23) var foam_maps: texture_2d_array<f32>;
+// Waves that run on over the water of the world: height at their last beat and at
+// the next one.
+@group(0) @binding(24) var swell_maps: texture_2d_array<f32>;
+// Clouds over the land: cover and thickness, see deck.wgsl.
+@group(0) @binding(21) var cloud_maps: texture_2d_array<f32>;
+// Bindings 18 and 19 are the chart of the water around the lens and the
+// sunlight below ripples, see pool.wgsl.
+// Waves of boats: height, its slope along x and z.
+@group(0) @binding(15) var wakes: texture_2d_array<f32>;
+// What lies on the prints, and how far they go below and above the ground. One
+// texel for each cell of the ground.
+@group(0) @binding(16) var veils: texture_2d_array<f32>;
+// How dark and rough tracks are from afar, above zero on the ground and below on snow.
+@group(0) @binding(17) var tracks: texture_2d<f32>;
+fn rotate_frame(v:vec3f, q:vec4f)->vec3f {
+    let t=2.*cross(q.xyz,v);
+    return v + q.w*t + cross(q.xyz,t);
+}
+/// Loose bodies and drops end this many metres ahead of the eye. One of them would
+/// fill the picture.
+const LOOSE_NEAR=0.09;
+fn inspect_material()->bool {return frame.settings.x==1. || frame.settings.x==2.;}
+
+// Projected area fractions, gravel through mud, shared by the loose
+// material on a tyre, an airborne clast and an ensemble of grains.
+fn mineral_albedo(area:vec4f, wet:f32)->vec3f {
+    let soil=area.x*vec3f(0.183,0.166,0.144)+area.y*vec3f(0.364,0.238,0.123)
+            +area.z*vec3f(0.157,0.078,0.036)+area.w*vec3f(0.088,0.043,0.022);
+    return soil*mix(vec3f(1.),vec3f(0.41,0.37,0.34),clamp(wet,0.,1.));
+}
+
+fn unproject(uv: vec2f, depth: f32) -> vec3f {
+    let h = frame.inv_view_proj * vec4f(uv * vec2f(2,-2) + vec2f(-1,1), depth, 1);
+    return h.xyz / h.w;
+}
+
+/// World coordinates that repeat every 2304 m. Use them for detail wider than
+/// 0.3 m. Any wavelength dividing 2304 m crosses every map seam unbroken.
+fn coarse(q:vec3f)->vec3f { return q+frame.phase.xzy; }
+/// World coordinates that repeat every 9 m, for detail finer than that.
+fn fine(q:vec3f)->vec3f { return q+frame.fine.xyz; }

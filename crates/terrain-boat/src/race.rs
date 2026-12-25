@@ -1,0 +1,148 @@
+//! The boat together with the water behind its propellers in three dimensions.
+use crate::{
+    foil::friction,
+    prop::{Inflow, Load, Propeller},
+    Blades, Boat,
+};
+use glam::DVec3;
+use std::f64::consts::PI;
+use terrain::{Ground, Guest, Location};
+use terrain_race::{world::RHO, Push, Screw, Section, Spinner, Stirred, Work};
+
+/// A boat that stirs the water.
+pub struct Racing {
+    pub boat: Boat,
+    pub water: Stirred,
+}
+impl Racing {
+    pub fn new(boat: Boat) -> Self {
+        Self {
+            boat,
+            water: Stirred::new(),
+        }
+    }
+    pub fn place(&mut self, at: Location, heading: f64) {
+        self.boat.place(at, heading);
+        self.water.clear();
+    }
+}
+
+/// Kinematic viscosity of water at 16 °C, m²/s.
+const NU: f64 = 1.1e-6;
+
+/// A ring of `count` blades that move at `speed` and give the water `load`, N
+/// for each metre of one blade. `open` is the share whose back is open to the
+/// air.
+fn ring(
+    [r, dr, chord, thick]: [f64; 4],
+    count: f64,
+    speed: f64,
+    load: [f64; 2],
+    open: f64,
+) -> Section {
+    let drag = 2. * friction((speed * chord / NU).max(1e3)) * (1. + 2. * thick);
+    let load = load.map(|l| l * dr * count);
+    Section {
+        r,
+        wide: dr,
+        force: load.map(|f| f / RHO),
+        lost: 0.5 * speed.powi(3) * chord * dr * drag * count,
+        wake: 0.5 * drag * chord,
+        // At a small angle a plate whose back is open to the air carries π/4 of
+        // its chord times the sine of that angle times the density and the speed
+        // squared (Kirchhoff 1869). So the hollow behind it is that wide where
+        // the water comes off. How fast air fills it nobody has measured.
+        air: open * 4. / PI * load[0].hypot(load[1]) / (RHO * speed.max(1.)),
+    }
+}
+/// A propeller in steady water, for a tank without a boat.
+pub fn settled(prop: &Propeller, spin: f64, inflow: &Inflow) -> (Spinner, Load) {
+    let (load, wake) = prop.settled(spin, inflow);
+    let section = |(s, ring_load): (&crate::prop::Station, &[f64; 2])| {
+        ring(
+            [s.r, s.dr, s.chord, s.thick],
+            prop.blades,
+            (spin * s.r).hypot(inflow.along),
+            ring_load.map(|l| l / (s.dr * prop.blades)),
+            wake.air,
+        )
+    };
+    let sections = prop.stations.iter().zip(&wake.rings).map(section).collect();
+    let blades = Spinner {
+        axis: [0., 0., 1.],
+        up: [0., 1., 0.],
+        spin,
+        count: prop.blades as usize,
+        sections,
+        ..Spinner::default()
+    };
+    (blades, load)
+}
+
+/// What a propeller did in a tick of `dt` seconds.
+fn screw(b: &Blades, dt: f64) -> Screw {
+    let along = b.velocity.dot(b.axis);
+    let section = |s: &crate::Section| {
+        ring(
+            [s.r, s.dr, s.chord, s.thick],
+            b.count as f64,
+            (b.spin * s.r).hypot(along),
+            s.load.map(|l| l / dt),
+            b.air,
+        )
+    };
+    Screw {
+        hub: b.hub.translated((-b.velocity * dt).to_array()),
+        blades: Spinner {
+            hub: [0.; 3],
+            velocity: b.velocity.to_array(),
+            axis: b.axis.to_array(),
+            up: b.up.to_array(),
+            turn: b.turn - b.spin * dt,
+            spin: b.spin,
+            count: b.count,
+            sections: b.sections.iter().map(section).collect(),
+        },
+        gas: b.exhaust,
+        opening: b.hub_radius,
+    }
+}
+/// Impulse that the blades themselves gave the water, N s.
+fn given(b: &Blades) -> DVec3 {
+    -b.axis * b.sections.iter().map(|s| s.load[0] * s.dr).sum::<f64>() * b.count as f64
+}
+
+impl Guest for Racing {
+    fn at(&self) -> Location {
+        self.boat.at()
+    }
+    fn meet(&mut self, ground: &mut dyn Ground, base: Location, dt: f64) {
+        self.boat.meet(ground, base, dt);
+        let taken = self.boat.take_race();
+        let mut work = Work::default();
+        if !taken.is_empty() {
+            let blades = self.boat.blades();
+            work.screws = blades.iter().map(|b| screw(b, dt)).collect();
+            // The legs did the rest, between the hub and the surface.
+            let each = (1. / blades.len() as f64)
+                * (taken.iter().map(|t| t.1).sum::<DVec3>()
+                    - blades.iter().map(given).sum::<DVec3>());
+            work.pushes = blades
+                .iter()
+                .map(|b| {
+                    let from = b.hub.translated((b.velocity * -dt).to_array());
+                    let to = from.translated((b.up * 1.5 * b.radius).to_array());
+                    Push {
+                        from,
+                        to,
+                        velocity: b.velocity.to_array(),
+                        impulse: each.to_array(),
+                    }
+                })
+                .collect();
+        }
+        let boat = &self.boat;
+        self.water
+            .follow(ground, base, dt, &|at| boat.wave(at), &work);
+    }
+}

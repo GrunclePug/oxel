@@ -1,0 +1,40 @@
+source,test,D_cm,axis_height_cm,d50_mm,rpm,V0_m_s,F0,time_s,depth_centreline_cm,depth_max_cm,hole_length_cm,mound_height_cm,Penna_formula_cm
+Penna2019,A1,8.2,8.200000000000001,0.69,270,0.39,3.65,432000,2.72,2.75,27.3,1.17,2.79
+Penna2019,A2,8.2,8.200000000000001,0.69,480,0.69,6.52,500400,5.39,5.58,54.0,6.27,6.07
+Penna2019,A3,8.2,8.200000000000001,0.69,700,1.01,9.54,432000,9.96,10.0,77.5,10.71,10.11
+Penna2019,B1,8.2,6.800000000000001,0.69,270,0.39,3.65,352800,3.46,3.46,32.5,2.64,2.79
+Penna2019,B2,8.2,6.800000000000001,0.69,480,0.69,6.52,518400,6.33,6.76,50.8,7.24,6.07
+Penna2019,B3,8.2,6.800000000000001,0.69,700,1.01,9.54,540000,10.48,10.56,71.0,13.02,10.11
+Penna2019,C1,8.2,9.6,0.69,270,0.39,3.65,396000,2.21,2.24,26.1,0.96,2.79
+Penna2019,C2,8.2,9.6,0.69,480,0.69,6.52,594000,5.76,5.81,50.5,4.95,6.07
+Penna2019,C3,8.2,9.6,0.69,700,1.01,9.54,583200,9.72,9.76,72.5,10.26,10.11
+Cui2019 (derived),single,5.5,5.5,0.2,500,0.463,8.135,60,0.71,,,,
+Cui2019 (derived),single,5.5,5.5,0.2,500,0.463,8.135,120,1.06,,,,
+Cui2019 (derived),single,5.5,5.5,0.2,500,0.463,8.135,300,1.66,,,,
+Cui2019 (derived),single,5.5,5.5,0.2,500,0.463,8.135,600,2.22,,,,
+Cui2019 (derived),single,5.5,5.5,0.2,500,0.463,8.135,1200,2.9,,,,
+Cui2019 (derived),single,5.5,5.5,0.2,500,0.463,8.135,1800,3.31,,,,
+Cui2019 digitised,twin counter-rotating spacing 1.5D,5.5,5.5,0.2,500,0.463,8.135,60,1.36,,,,
+Cui2019 digitised,twin counter-rotating spacing 1.5D,5.5,5.5,0.2,500,0.463,8.135,120,1.95,,,,
+Cui2019 digitised,twin counter-rotating spacing 1.5D,5.5,5.5,0.2,500,0.463,8.135,300,2.6,,,,
+Cui2019 digitised,twin counter-rotating spacing 1.5D,5.5,5.5,0.2,500,0.463,8.135,600,3.45,,,,
+Cui2019 digitised,twin counter-rotating spacing 1.5D,5.5,5.5,0.2,500,0.463,8.135,1200,3.97,,,,
+Cui2019 digitised,twin counter-rotating spacing 1.5D,5.5,5.5,0.2,500,0.463,8.135,1800,4.16,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.0D,5.5,5.5,0.2,500,0.463,8.135,60,1.17,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.0D,5.5,5.5,0.2,500,0.463,8.135,120,1.62,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.0D,5.5,5.5,0.2,500,0.463,8.135,300,2.01,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.0D,5.5,5.5,0.2,500,0.463,8.135,600,2.6,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.0D,5.5,5.5,0.2,500,0.463,8.135,1200,3.25,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.0D,5.5,5.5,0.2,500,0.463,8.135,1800,3.45,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.5D,5.5,5.5,0.2,500,0.463,8.135,60,0.85,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.5D,5.5,5.5,0.2,500,0.463,8.135,120,1.5,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.5D,5.5,5.5,0.2,500,0.463,8.135,300,1.82,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.5D,5.5,5.5,0.2,500,0.463,8.135,600,2.54,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.5D,5.5,5.5,0.2,500,0.463,8.135,1200,3.19,,,,
+Cui2019 digitised,twin counter-rotating spacing 2.5D,5.5,5.5,0.2,500,0.463,8.135,1800,3.38,,,,
+Cui2019 digitised,twin counter-rotating spacing 3.0D,5.5,5.5,0.2,500,0.463,8.135,60,0.71,,,,
+Cui2019 digitised,twin counter-rotating spacing 3.0D,5.5,5.5,0.2,500,0.463,8.135,120,1.43,,,,
+Cui2019 digitised,twin counter-rotating spacing 3.0D,5.5,5.5,0.2,500,0.463,8.135,300,1.89,,,,
+Cui2019 digitised,twin counter-rotating spacing 3.0D,5.5,5.5,0.2,500,0.463,8.135,600,2.34,,,,
+Cui2019 digitised,twin counter-rotating spacing 3.0D,5.5,5.5,0.2,500,0.463,8.135,1200,2.99,,,,
+Cui2019 digitised,twin counter-rotating spacing 3.0D,5.5,5.5,0.2,500,0.463,8.135,1800,3.32,,,,

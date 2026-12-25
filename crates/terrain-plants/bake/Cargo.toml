@@ -1,0 +1,17 @@
+# Grows the shapes of trees and writes them to ../shapes. Run fetch.sh first,
+# then `cargo run --release` here. The game never builds this.
+[package]
+name = "bake"
+version = "0.0.0"
+edition = "2024"
+
+[dependencies]
+telperion-core = { path = "telperion/crates/telperion-core" }
+
+[workspace]
+
+# The laws here use the maths of the standard library and time themselves against
+# the clock. Only the crates of the engine promise equal bits on every platform.
+[lints.clippy]
+disallowed_methods = "allow"
+disallowed_types = "allow"

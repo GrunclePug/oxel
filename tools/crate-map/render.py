@@ -34,7 +34,8 @@ def workspace(metadata, groups):
     root = Path(metadata["workspace_root"])
     with (root / "Cargo.toml").open("rb") as manifest:
         version = tomllib.load(manifest)["workspace"]["package"]["version"]
-    packages = {p["name"]: p for p in metadata["packages"]}
+    # The crates of `terrain` stand beside the engine, docs/crates.md lists them.
+    packages = {p["name"]: p for p in metadata["packages"] if not p["name"].startswith("terrain")}
     names = Counter(name for group in groups.values() for name in group)
     if set(groups) != {title for title, _, _ in SECTIONS}:
         sys.exit("crates.toml sections must match SECTIONS in render.py")

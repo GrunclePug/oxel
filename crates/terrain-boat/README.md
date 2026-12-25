@@ -1,0 +1,47 @@
+# terrain-boat
+
+Propeller-driven boat physics, wave generation, ground contact, and procedural geometry for a `terrain` world, with standalone hydrodynamic modules.
+
+## What it computes
+
+- **Propellers (`prop`, `foil`)**: blade-element rings with dynamic inflow (Pitt and Peters), Prandtl tip loss, four-quadrant stall, Kirchhoff–Rayleigh cavitation, surface ventilation (Kozlowska 2019), and Wageningen B-series geometry (`prop::wageningen`).
+- **Fins and rudders (`fin`)**: strip lift, drag, stall, and surface ventilation (Whicker and Fehlner 1958) inside the propeller jet.
+- **Hulls (`hull`, `shapes`, `tow`)**: strip buoyancy, added-mass momentum transport across stations (Zarnick, Wagner spray/pile-up, Zhao–Faltinsen deadrise softening, Garme dry-transom pressure drop), and ITTC 1957 friction.
+- **Own waves (`waves::Patch`)**: 2D FFT linear dispersive wave window around the hull that feeds wave slope back as wave resistance and shares waves with `terrain::swell::Swell`.
+- **Whole craft (`vessel`, `designs`, `limbs`, `look`, `craft`, `race`)**: piston outboards (`terrain::burn`), kick-up legs and closed contact skins for grounding, procedural meshes, and optional 3D propeller-wash coupling (`race::Racing`).
+
+`Boat` substeps its hull at 120 Hz. `waves::Patch` tests check matching waves from 15 to 240 steps/s; beaching and stern-foam tests check 30–120 Hz and 30–240 Hz.
+
+## Where to start
+
+- `Boat` (`Boat::landing_craft`, `Boat::pose`, `Boat::gauges`, `Boat::controls`) — a 9.6 m twin-outboard landing craft implementing `terrain::Guest`.
+- `Controls` — helm inputs (`throttle`, `wheel`, `tilt` in `-1..=1`).
+- `race::Racing` — wraps `Boat` with `terrain_race::Stirred` for 3D propeller wash.
+- `vessel::Vessel` and `designs::{first, warrior, predator, tanker}` — standalone vessels stepped against any `body::Water`.
+- `prop::Propeller` and `tow::Tank` — standalone propeller and towing-tank harnesses.
+- `look::{shapes, parts}` — procedural meshes and transforms from a `Pose`.
+
+## Example and tests
+
+```rust
+let mut world = terrain::Domain::new_empty(|_: [f64; 2]| terrain::Column {
+    height: -3., soil: [0., 0.6, 0., 0.], water_level: Some(0.), moisture: 0.3, ..terrain::Column::default()
+});
+let mut boat = terrain_boat::Boat::landing_craft(terrain::Location::ZERO, 0.);
+boat.controls = terrain_boat::Controls { throttle: 1., wheel: 0., tilt: 0. };
+let at = boat.pose().at;
+world.step_among(1. / 60., terrain::Controls::default(), Some(at), &mut [&mut boat]);
+```
+
+- Run tests: `cargo test -p terrain-boat` (`tests/lake.rs`, `tests/work.rs`, and unit tests; add `-- --ignored` for the `cost`, `waves_behind_it`, and `foam_behind_it` measurement tests).
+- Run the headless driving example: `cargo run --release -p terrain-boat --example drive -- depth=2 time=6 log=0.25`.
+
+## Dependencies and limits
+
+Uses `terrain` (world, `Ground`/`Guest`, `burn` piston engines, `swell`, `foam`, `systems::skin`), `terrain-race` (3D propeller wash), `glam`, and `rustfft` (`terrain-divide` in dev-dependencies for `tests/work.rs`).
+
+Limits stated in the code: gearcase oil drag, gear efficiency (0.97), and hub exhaust temperature are assumed constants; the 1–2.5 m depth blend for sharing propeller impulse with the 2D shallow-water current has no direct measurement behind it; `designs::warrior` and `designs::predator` assume unpublished chine/deadrise geometry; `waves::Patch` solves linear dispersive waves only.
+
+## Data and sources
+
+See [sources.md](sources.md) for literature citations, licences, and the provenance of every file in `data/` and `expected.json`.

@@ -1,0 +1,575 @@
+//! The player's side of the lab: camera, cursor, settings and what the
+//! instruments show. It sends commands to the [`Field`] and never touches the
+//! world, except for the events of a replay.
+use crate::{
+    craft::{Card, Shown, ship::Aloft},
+    drive::{Desk, chase},
+    field::{Command, Field, Footing, Orders, Report},
+    maps::Site,
+    options::{self, Options, WatchInput},
+    pilot::{Driver, Watch},
+    weather, woods,
+};
+use anyhow::Result;
+use std::iter::zip;
+use terrain::{
+    Diagnostics, Falling, Imprints, Location, Mesh, Particle, Tool, TruckPose,
+    foam::Shown as Foam,
+    sky::{Lately, outlook::Clouds},
+    swell::Picture as Swell,
+    systems::clock::{Frame, Simulation},
+};
+use terrain_render::{
+    Scene, Settings, Skylight,
+    camera::{Lens, Orbit},
+};
+
+pub struct Game {
+    pub desk: Desk,
+    pub anchor: Location,
+    pub probe: Option<Location>,
+    pub probes: Vec<Location>,
+    pub cursor: Option<Location>,
+    scripted: Option<Location>,
+    /// It only clicks there, and holds no button.
+    clicks: bool,
+    /// Who drives and who looks on in a film.
+    driver: Option<Driver>,
+    bystander: Option<Watch>,
+    /// The shown moment: the pickup in all its parts, and every craft.
+    pub pose: TruckPose,
+    pub crafts: Vec<Shown>,
+    pub helm: usize,
+    pub woods: Option<woods::Seen>,
+    pub footing: Option<Footing>,
+    /// The sky over the world, where weather passes.
+    sky: Option<weather::Seen>,
+    falling: Falling,
+    /// As of the newest tick.
+    clouds: Clouds,
+    /// What the weather did to the ground, as of the moment that shows.
+    pub lately: Lately,
+    /// The planet around a ship.
+    pub aloft: Aloft,
+    /// Whether the picture may wait for all of the planet that is in it.
+    pub patient: bool,
+    /// Which craft of which world the camera followed last, and how often that
+    /// one had been put somewhere.
+    seen: (u64, &'static Card, u64),
+    /// Where that was.
+    place: &'static Site,
+    /// Seconds left of the camera's way from one craft to the next.
+    glide: f64,
+    pub diagnostics: Diagnostics,
+    time: f64,
+    lag_s: f64,
+}
+impl Game {
+    pub fn new(args: &Options, site: &'static Site, field: &mut Field) -> Self {
+        let report = field.state();
+        let here = &report.crafts[report.helm];
+        let mut game = Self {
+            desk: Desk::new(args, site, here),
+            crafts: Vec::new(),
+            helm: 0,
+            woods: None,
+            footing: None,
+            sky: None,
+            falling: Falling::default(),
+            clouds: Clouds::default(),
+            lately: Lately::default(),
+            aloft: Aloft::default(),
+            patient: false,
+            seen: (report.epoch, here.card, here.placed),
+            place: site,
+            glide: 0.,
+            anchor: Location::ZERO,
+            probe: None,
+            probes: Vec::new(),
+            cursor: None,
+            scripted: None,
+            clicks: false,
+            driver: None,
+            bystander: None,
+            pose: TruckPose::default(),
+            diagnostics: Diagnostics::default(),
+            time: 0.,
+            lag_s: 0.,
+        };
+        game.watch(field, 0.);
+        game
+    }
+    /// The craft the player is in.
+    pub fn here(&self) -> &Shown {
+        &self.crafts[self.helm]
+    }
+    /// Show the world as it is now, `elapsed` seconds after the last time.
+    pub fn watch(&mut self, field: &mut Field, elapsed: f64) {
+        self.pose = field.world.pose();
+        self.diagnostics = field.world.diagnostics();
+        (self.time, self.lag_s) = (self.diagnostics.time, 0.);
+        self.lately = field.world.lately();
+        let report = field.state();
+        self.crafts = report.crafts.to_vec();
+        self.helm = report.helm;
+        self.woods = report.woods.clone();
+        self.follow(&report, elapsed);
+    }
+    /// Let the camera keep up with the craft the player is in.
+    fn follow(&mut self, report: &Report, elapsed: f64) {
+        self.footing = report.footing;
+        self.sky.clone_from(&report.sky);
+        self.falling = report.falling;
+        self.clouds.clone_from(&report.clouds);
+        if self.falling.roofs[0].is_some() {
+            // It is drawn between two ticks.
+            self.falling.roofs = self.pose.roofs();
+        }
+        self.desk.outside = report.sky.as_ref().map(weather::Seen::outside);
+        let epoch = report.epoch;
+        let here = &self.crafts[self.helm];
+        let d = &mut self.desk;
+        self.aloft.follow(
+            &self.crafts,
+            self.helm,
+            &mut d.camera,
+            report.map.place(report.site),
+        );
+        let now = (epoch, here.card, here.placed);
+        let last = std::mem::replace(&mut self.seen, now);
+        let place = std::mem::replace(&mut self.place, report.site);
+        if last.0 == epoch && last.1 != here.card {
+            // Keys that are still down were meant for the other craft.
+            d.release();
+            (d.craft, d.camera.following, self.glide) = (here.card, true, 0.6);
+            d.camera.align = here.card.camera.behind;
+        } else if last != now && here.exhibit.is_some() && place == report.site {
+            // The same experiment again, for the same eyes.
+            let way = here.subject().position.relative_to(d.camera.target);
+            if d.camera.following {
+                d.camera.target = d.camera.target.translated(way).translated([0., 0.38, 0.]);
+            }
+        } else if last != now {
+            d.craft = here.card;
+            d.camera = chase(here);
+            self.glide = 0.;
+        }
+        if self.glide > 0. && d.camera.following {
+            self.glide -= elapsed;
+            let share = 1. - (-7. * elapsed).exp();
+            let to = chase(here);
+            let way = to.target.relative_to(d.camera.target);
+            d.camera.target = d.camera.target.translated(way.map(|w| w * share));
+            d.camera.range += (to.range - d.camera.range) * share;
+        } else if elapsed > 0. {
+            // A ship is too fast for a camera that trails it.
+            d.camera.follow(
+                here.subject(),
+                if here.flight.is_some() {
+                    f64::INFINITY
+                } else {
+                    elapsed
+                },
+            );
+        }
+        self.aloft.settle(&d.camera);
+        if d.own_eyes()
+            && let Some(who) = &here.person
+        {
+            // Rigid, since a view that trails its own head makes people sick.
+            d.camera.target = who.eye();
+            let way = d.camera.eye().relative_to(d.camera.target);
+            d.camera.target = who.eye().translated(way.map(|w| -w));
+        }
+        let here = &self.crafts[self.helm];
+        // Whatever is nearest of those within reach of each other.
+        let others = self.crafts.iter().filter(|c| c.card != here.card).map(|c| {
+            let [x, _, z] = c.at.relative_to(here.at);
+            (c.card, x.hypot(z) - c.card.reach - here.card.reach)
+        });
+        let nearest = others
+            .filter(|o| o.1 < 0.)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        d.near = nearest.map(|o| o.0).filter(|_| !here.sealed());
+        d.sealed = here.sealed();
+    }
+    /// Show a moment between two ticks, and let the camera keep up with it.
+    pub fn show(&mut self, frame: &Frame<'_, Field>) {
+        self.pose = frame.picture.pose(frame.blend);
+        self.diagnostics = frame.picture.diagnostics;
+        (self.time, self.lag_s) = (frame.time, frame.lag_s);
+        self.lately = frame.picture.lately(frame.blend);
+        let [before, after] = frame.states;
+        self.crafts = if before.epoch == after.epoch && before.crafts.len() == after.crafts.len() {
+            zip(&*before.crafts, &*after.crafts)
+                .map(|(a, b)| a.towards(b, frame.blend))
+                .collect()
+        } else {
+            after.crafts.to_vec()
+        };
+        self.woods = match (&before.woods, &after.woods) {
+            (Some(a), Some(b)) if before.epoch == after.epoch => Some(a.towards(b, frame.blend)),
+            _ => after.woods.clone(),
+        };
+        self.helm = after.helm;
+        self.follow(after, frame.elapsed);
+        let d = &mut self.desk;
+        d.debt = (frame.pace.late_s * frame.pace.ticks) as u32;
+        d.ran = frame.pace.ticks;
+        d.rate = frame.pace.rate as f32;
+        if !frame.passed.is_empty() {
+            // The clock itself is slower in slow motion.
+            let step_ms = frame.pace.step_ms / d.speed();
+            d.sim_ms += (step_ms as f32 - d.sim_ms) * 0.14;
+        }
+    }
+    /// What the player asked for since the last call. `height` is the
+    /// elevation of the ground under the cursor's ray.
+    pub fn commands(&mut self, size: [u32; 2], height: impl Fn(Location) -> f64) -> Vec<Command> {
+        let mut out = Vec::new();
+        let d = &mut self.desk;
+        if d.paused && !d.single_step {
+            d.clear_taps();
+        }
+        if let Some((map, site)) = d.reset.take() {
+            out.push(Command::Reset(map, site));
+            if d.map != map {
+                (d.temperature, d.wind) = (map.temperature, map.wind);
+                if let Some(passes) = &mut d.passes {
+                    passes.turn_to(map.climate.day, passes.hour);
+                }
+            }
+            (d.map, d.site) = (map, site);
+            d.camera.following = true;
+            d.release();
+        }
+        if let Some(card) = d.enter.take() {
+            out.push(Command::Enter(card));
+        }
+        if std::mem::take(&mut d.tree) {
+            let lens = d.pointer.map(|px| {
+                (
+                    px,
+                    d.camera
+                        .lens(d.camera.target, size, d.camera.floor(&height)),
+                )
+            });
+            out.push(Command::Tree(lens.map(|(px, lens)| {
+                let (from, way) = lens.ray(px);
+                (from, way.to_array())
+            })));
+        }
+        if std::mem::take(&mut d.rescue) {
+            out.push(Command::Rescue);
+            d.camera.following = true;
+            d.release();
+        }
+        if std::mem::take(&mut d.released) {
+            out.push(Command::Release);
+        }
+        self.cursor = if d.brush.tool == Tool::Drive {
+            None
+        } else if let Some(p) = self.scripted {
+            Some(p)
+        } else if let Some(px) = d.pointer.filter(|_| !self.aloft.away()) {
+            let floor = d.camera.floor(&height);
+            d.camera
+                .lens(d.camera.target, size, floor)
+                .intersect(px, &height)
+        } else {
+            None
+        };
+        let brush = d.brush;
+        let single = std::mem::take(&mut d.single_step);
+        // Preserve the original location and settings across render-only frames.
+        if std::mem::take(&mut d.begin_stroke)
+            && (!d.paused || single)
+            && let Some(at) = self.cursor
+        {
+            out.push(Command::Stroke(at, brush));
+        }
+        if let Some(tapped) = d.take_taps() {
+            out.push(Command::Tap(tapped));
+        }
+        let pressing = d.pressing || self.scripted.is_some() && !self.clicks;
+        out.push(Command::Orders(Orders {
+            observer: (!d.camera.following && !self.aloft.away()).then_some(d.camera.target),
+            rain: d.rain / 3_600_000.,
+            temperature: d.temperature,
+            wind: d.wind,
+            passes: d.passes,
+            tide: d.tide,
+            stroke: self.cursor.filter(|_| pressing).map(|at| (at, brush)),
+            helm: d.helm(),
+            paused: d.paused,
+            radius_m: (d.camera.range * 3.7).max(1800.),
+            detail: d.quality,
+        }));
+        if single {
+            out.push(Command::Step);
+        }
+        out
+    }
+    /// Everything that the camera may see. Out in space that is the ship alone.
+    pub fn in_sight(&self) -> &[Shown] {
+        if self.aloft.away() {
+            &self.crafts[self.helm..=self.helm]
+        } else {
+            &self.crafts
+        }
+    }
+    /// How low the eye may go over ground of this height.
+    pub fn floor(&self, camera: &Orbit, height: impl Fn(Location) -> f64) -> f64 {
+        if self.aloft.away() {
+            f64::MIN
+        } else {
+            camera.floor(height)
+        }
+    }
+    pub fn scene<'a>(
+        &'a self,
+        lens: &'a Lens,
+        mesh: &'a Mesh,
+        particles: &'a [Particle],
+        (foam, swell): (&'a [Foam], &'a Swell),
+        imprints: &'a Imprints,
+    ) -> Scene<'a> {
+        let scene = Scene {
+            mesh,
+            particles,
+            imprints: Some(imprints),
+            foam,
+            swell: Some(swell),
+            wakes: &[],
+            churns: &[],
+            flames: &[],
+            globe: None,
+            lens,
+            settings: self.settings(),
+        };
+        self.aloft.scene(&self.desk.camera, self.patient, scene)
+    }
+    /// Its clouds and its light at the camera.
+    pub fn light(&self) -> Skylight {
+        let eye = self.desk.camera.eye();
+        let mut light = match &self.sky {
+            Some(sky) => sky.light(eye, self.lag_s),
+            None => weather::by_hand(self.clouds.clone().ago(self.lag_s), eye, self.time),
+        };
+        if self.aloft.away() {
+            // The clouds are those of the map.
+            light.clouds.cover = 0.;
+        }
+        light
+    }
+    pub fn settings(&self) -> Settings {
+        let d = &self.desk;
+        Settings {
+            quality: d.quality,
+            rays: d.rays,
+            view: d.view,
+            brush: self.cursor.map(|p| (p, d.brush.radius as f32)),
+            // The weather is that of the map, and nothing falls out in space.
+            falling: if self.aloft.away() {
+                Falling::default()
+            } else {
+                self.falling
+            },
+            time: self.time,
+            lag_s: self.lag_s,
+            ..Settings::default()
+        }
+    }
+    /// Let the driver of a film do their part for the next tick.
+    pub fn pilot(&mut self, dt: f64) {
+        if let Some(driver) = &mut self.driver {
+            driver.steer(&self.crafts[self.helm], &mut self.desk, dt);
+        }
+    }
+    /// Look at it all with the eyes of the bystander, if there is one.
+    pub fn bystand(&mut self, world: &terrain::Domain) {
+        if let Some(watch) = self.bystander {
+            watch.look(&self.crafts[self.helm], &mut self.desk, world);
+        }
+    }
+    /// Apply one line of a replay script.
+    pub fn event(&mut self, field: &mut Field, e: &options::Event) -> Result<()> {
+        use options::{MEDIA, TOOLS, TYRES, find};
+        if let Some(origin) = &e.anchor {
+            self.anchor = options::chart(origin)?;
+        }
+        let at = |p| self.anchor.translated(p);
+        let base =
+            |cell: &Option<[String; 2]>| cell.as_ref().map_or(Ok(self.anchor), options::chart);
+        let d = &mut self.desk;
+        if let Some(p) = e.relocate {
+            field
+                .world
+                .relocate(base(&e.relocate_cell)?.translated(p), 0.);
+        }
+        if e.rescue == Some(true) && field.report.site.show.is_some() {
+            field.command(vec![Command::Rescue]);
+        } else if e.rescue == Some(true) {
+            field.world.rescue();
+        }
+        if e.relocate.is_some() || e.rescue == Some(true) {
+            // Now, so that the rest of this line can turn the camera.
+            let report = field.state();
+            let here = &report.crafts[report.helm];
+            d.camera = chase(here);
+            self.seen.2 = here.placed;
+        }
+        if let Some(key) = &e.craft {
+            field.command(vec![Command::Enter(options::craft(key)?)]);
+        }
+        if let Some(aim) = &e.tree {
+            field.command(vec![Command::Tree(aim.map(|[from, to]| {
+                let way = glam::DVec3::from_array(to) - glam::DVec3::from_array(from);
+                (at(from), way.normalize().to_array())
+            }))]);
+        }
+        if let Some(keys) = &e.keys {
+            d.hold(
+                keys.iter()
+                    .map(|name| options::key(name))
+                    .collect::<Result<Vec<_>>>()?,
+            );
+        }
+        for name in e.press.iter().flatten() {
+            d.key(options::key(name)?, false);
+        }
+        if let Some(place) = &e.place {
+            d.reset = Some(place.find()?);
+        }
+        if let Some(way) = &e.drive {
+            self.driver = way.as_ref().map(|w| Driver {
+                way: w.places().map(|([x, z], v)| (at([x, 0., z]), v)).collect(),
+                held: 0.,
+                begun: false,
+            });
+            if self.driver.is_none() {
+                (d.control.throttle, d.control.steer, d.control.brake) = (0., 0., false);
+            }
+        }
+        if let Some(watch) = &e.watch {
+            self.bystander = watch.as_ref().map(|w| match *w {
+                WatchInput::From {
+                    from: [x, z],
+                    height,
+                } => Watch::At(at([x, 0., z]), height),
+                WatchInput::Beside { beside } => Watch::Beside(beside),
+            });
+        }
+        if let Some(p) = e.target {
+            d.camera.target = base(&e.target_cell)?.translated(p);
+            d.camera.following = false;
+        }
+        if let Some(f) = e.follow {
+            d.camera.following = f;
+            if f {
+                let report = field.state();
+                d.camera.target = chase(&report.crafts[report.helm]).target;
+            }
+        }
+        if let Some(y) = e.yaw {
+            d.camera.yaw = y;
+            d.camera.align = false;
+        }
+        if let Some(x) = e.pitch {
+            d.camera.pitch = x;
+        }
+        if let Some(x) = e.range {
+            d.camera.range = x;
+        }
+        if let Some(level) = e.above_water {
+            d.above_water = level;
+        }
+        if let Some(x) = e.view {
+            d.view = x;
+        }
+        if let Some(x) = e.pause {
+            d.paused = x;
+        }
+        if let Some(x) = e.temperature {
+            d.temperature = x;
+        }
+        if let Some(x) = e.wind {
+            d.wind.speed = x;
+        }
+        if let Some(x) = e.wind_towards {
+            d.wind.towards = x;
+        }
+        if let Some(x) = e.rain {
+            d.rain = x;
+        }
+        if let Some(sky) = &e.sky {
+            let turn = d.passes.map_or(0, |p| p.turn + 1);
+            d.passes = sky.as_ref().map(|s| weather::Passes {
+                day: s.day.unwrap_or(d.map.climate.day),
+                hour: s.hour,
+                pace: s.pace,
+                turn,
+            });
+        }
+        if let Some(pace) = e.sky_pace {
+            d.passes = d.passes.map(|p| weather::Passes { pace, ..p });
+        }
+        if let Some(x) = e.tide {
+            d.tide = x;
+        }
+        if let Some(x) = e.throttle {
+            d.control.throttle = x;
+        }
+        if let Some(x) = e.brake {
+            d.control.brake = x;
+        }
+        if let Some(x) = e.steer {
+            d.control.steer = x;
+        }
+        if let Some(x) = e.low_gear {
+            d.control.low_gear = x;
+        }
+        if let Some(x) = e.diff_lock {
+            d.control.diff_lock = x;
+        }
+        if let Some(x) = e.four_wheel_drive {
+            d.control.four_wheel_drive = x;
+        }
+        if let Some(x) = &e.tyre {
+            d.control.tyre = find(TYRES, x)?;
+        }
+        if let Some(c) = &e.column {
+            field
+                .world
+                .release_column(at(c.point), c.radius, c.height, find(MEDIA, &c.material)?);
+        }
+        if let Some(probe) = &e.probe {
+            self.probe = probe.as_ref().map(|p| at(p.point));
+        }
+        if let Some(points) = &e.probes {
+            self.probes = points.iter().copied().map(at).collect();
+        }
+        if let Some(brush) = &e.brush {
+            self.scripted = brush.as_ref().map(|b| at(b.point));
+            d.brush.tool = Tool::Drive;
+            self.clicks = false;
+            if let Some(b) = brush {
+                (self.clicks, d.begin_stroke) = (b.click, b.click);
+                d.brush.tool = find(TOOLS, &b.tool)?;
+                if let Some(k) = &b.material {
+                    d.brush.material = find(MEDIA, k)?;
+                }
+                if let Some(r) = b.radius {
+                    d.brush.radius = r;
+                }
+                if let Some(s) = b.strength {
+                    d.brush.strength = s;
+                }
+                if let Some(w) = b.moisture {
+                    d.brush.moisture = w;
+                }
+            }
+        }
+        Ok(())
+    }
+}

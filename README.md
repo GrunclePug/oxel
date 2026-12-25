@@ -74,6 +74,7 @@ To render a frame and save the final state without a window, replay the bundled 
 | Generate a world and find routes | [Terrain](docs/terrain.md) · [Navigation](docs/nav.md) |
 | Add life skills | [Crafting](docs/crafting.md) · [Gathering](docs/gathering.md) · [Fishing](docs/fishing.md) |
 | Work on visuals | [Rendering, ray tracing and pixel stability](docs/rendering.md) |
+| Drive on ground that gives way | [Terrain lab](games/terrain-lab/README.md) · [Its crates](docs/crates.md#simulated-ground) |
 
 ## Development
 
@@ -108,6 +109,8 @@ Fork the repository and open a pull request.
 MIT. See [LICENSE](LICENSE). Parts of `oxel-nav` are adapted from Recast and Detour under the [Zlib license](crates/oxel-nav/NOTICE).
 
 The [demo character](games/demo/assets/body/SOURCES-woman.txt), [materials](games/demo/assets/material/SOURCES.txt), [terrain textures](games/demo/assets/material/SOURCES-terrain.txt) and [scanned samples](tools/look/materials/scanned/SOURCES.txt) use CC0 source assets.
+
+The `terrain` crates carry measured data and models under their own licenses. Each names them beside the files, for example the [pickup](games/terrain-lab/assets/ATTRIBUTION.md) and the [person](crates/terrain-walker/assets/ATTRIBUTION.md).
 
 ## Authors
 

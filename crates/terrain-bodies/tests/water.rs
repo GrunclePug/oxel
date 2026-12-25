@@ -1,0 +1,326 @@
+//! Bodies that swim, in a tank.
+use std::f64::consts::PI;
+use terrain::{
+    Column, Domain, Location,
+    swell::{CELLS, Gift, Pair},
+    systems::{Slot, TICK},
+};
+use terrain_bodies::{Bodies, Part, Pose, Shape, Solid};
+
+const DEEP: f64 = 0.8;
+
+/// Water between walls 5.6 m apart. Beside a bank its bed is above the water for x over 0.5 m.
+fn tank(bank: bool) -> Domain {
+    let ground = move |[x, _]: [f64; 2]| Column {
+        height: if bank && x > 0.5 { 1. } else { 0. },
+        hardness: 1.,
+        joints: 0.,
+        water_level: Some(DEEP),
+        ..Column::default()
+    };
+    Domain::new_box(ground, [[-2.8; 2], [2.8; 2]])
+}
+/// A drum of 58 cm with its weight at the bottom, and how deep it swims.
+fn drum(mass: f64) -> (Solid, f64) {
+    let (radius, half) = (0.29, 0.44);
+    let ballast = Part::new(Shape::cuboid([0.2, 0.01, 0.2]), 1000.)
+        .at([0., 0.02 - half, 0.])
+        .ballast();
+    let draft = mass / (1000. * PI * radius * radius);
+    (
+        Solid::of([Part::new(Shape::Cylinder { radius, half }, 1.), ballast]).weighing(mass),
+        draft - half,
+    )
+}
+fn height(bodies: &Bodies, pool: &Domain, body: Slot) -> f64 {
+    bodies
+        .pose(pool, body)
+        .unwrap()
+        .at
+        .relative_to(Location::ZERO)[1]
+}
+
+/// Whoever puts it there takes its water along, wherever the player is.
+#[test]
+fn what_is_put_into_a_lake_makes_no_wave() {
+    let lake = |_: [f64; 2]| Column {
+        height: 0.,
+        hardness: 1.,
+        joints: 0.,
+        water_level: Some(DEEP),
+        ..Column::default()
+    };
+    let mut pool = Domain::new_empty(lake);
+    let bodies = Bodies::join(&mut pool);
+    let (solid, draft) = drum(75.);
+    let one = bodies.add(
+        &mut pool,
+        solid,
+        Pose::at(Location::new(40., DEEP - draft, 0.)),
+    );
+    let mut off = [0_f64; 2];
+    for _ in 0..180 {
+        pool.step_empty(TICK, Location::ZERO);
+        let beside = pool.sample(Location::new(41., 0., 0.3));
+        off = [
+            off[0].max((height(&bodies, &pool, one) - DEEP + draft).abs()),
+            off[1].max((beside.height + beside.water - DEEP).abs()),
+        ];
+    }
+    assert!(
+        off[0] < 1e-3 && off[1] < 1e-4,
+        "the drum went {} m, the water beside it {} m",
+        off[0],
+        off[1]
+    );
+    let went = pool.diagnostics().edit_water_m3;
+    assert!((went + 0.075).abs() < 2e-3, "{went} m³ for a drum of 75 kg");
+}
+/// Waves run to and fro between the walls for a while.
+fn rests_in_time(bodies: &Bodies, pool: &mut Domain, body: Slot) -> bool {
+    (0..60 * 90).any(|_| {
+        pool.step_empty(TICK, Location::ZERO);
+        bodies.rests(pool, body)
+    })
+}
+
+/// Once the water has made room, an empty one and a heavy one get a blow, in open
+/// water and beside a bank.
+#[test]
+fn a_drum_loses_what_a_blow_gave_it() {
+    for (mass, bank) in [(10., false), (75., false), (75., true)] {
+        let mut pool = tank(bank);
+        let bodies = Bodies::join(&mut pool);
+        let (solid, draft) = drum(mass);
+        let one = bodies.add(
+            &mut pool,
+            solid,
+            Pose::at(Location::new(0., DEEP - draft, 0.)),
+        );
+        let run = |pool: &mut Domain, seconds: usize| {
+            (0..60 * seconds).for_each(|_| pool.step_empty(TICK, Location::ZERO))
+        };
+        assert!(
+            rests_in_time(&bodies, &mut pool, one),
+            "{mass} kg, bank {bank}: never rests"
+        );
+        let rest = height(&bodies, &pool, one);
+        let at = bodies.state(&pool, one).unwrap().at;
+        let speed = 0.4;
+        bodies.push(&mut pool, one, at, [0., -speed * mass, 0.]);
+        let mut fastest = 0_f64;
+        for _ in 0..60 {
+            pool.step_empty(TICK, Location::ZERO);
+            fastest = fastest.max(bodies.state(&pool, one).unwrap().twist[1].abs());
+        }
+        assert!(
+            fastest <= speed,
+            "{mass} kg, bank {bank}: {fastest} m/s after a blow of {speed}"
+        );
+        // Nothing stills the waves between these walls, so it still rides on them.
+        run(&mut pool, 24);
+        let off = height(&bodies, &pool, one) - rest;
+        let speed = bodies.state(&pool, one).unwrap().twist[1];
+        assert!(
+            off.abs() < 0.01 && speed.abs() < 0.03,
+            "{mass} kg, bank {bank}: {off} m off and {speed} m/s after 25 s"
+        );
+    }
+}
+/// It stands up again and does not begin to swing by itself.
+#[test]
+fn a_drum_that_leans_stands_up() {
+    let mut pool = tank(false);
+    let bodies = Bodies::join(&mut pool);
+    let (solid, draft) = drum(75.);
+    let one = bodies.add(
+        &mut pool,
+        solid,
+        Pose::at(Location::new(0., DEEP - draft, 0.)).turned([0., 0., 1.], 0.1),
+    );
+    let mut tilts = vec![];
+    for _ in 0..60 * 12 {
+        pool.step_empty(TICK, Location::ZERO);
+        let [_, _, z, w] = bodies.pose(&pool, one).unwrap().turn;
+        tilts.push(2. * z.atan2(w));
+    }
+    let most =
+        |range: std::ops::Range<usize>| tilts[range].iter().fold(0_f64, |m, t| m.max(t.abs()));
+    assert!(
+        most(120..360) < 0.1 && most(600..720) < 0.01,
+        "{} and {} rad",
+        most(120..360),
+        most(600..720)
+    );
+}
+/// Whoever is asleep on the water wakes when its level changes.
+#[test]
+fn a_sleeper_wakes_when_the_water_moves() {
+    let mut pool = tank(false);
+    let bodies = Bodies::join(&mut pool);
+    let (solid, draft) = drum(75.);
+    let one = bodies.add(
+        &mut pool,
+        solid.clone(),
+        Pose::at(Location::new(-1.5, DEEP - draft, 0.)),
+    );
+    assert!(rests_in_time(&bodies, &mut pool, one));
+    bodies.add(&mut pool, solid, Pose::at(Location::new(1.5, 1.8, 0.)));
+    let woke = (0..120).any(|_| {
+        pool.step_empty(TICK, Location::ZERO);
+        !bodies.rests(&pool, one)
+    });
+    assert!(woke, "a drum fell into the water beside it");
+}
+/// Long waves from far away carry a drum up and down and to and fro as they do with the
+/// water that it stands in for, also when it was asleep, and leave it about where it was.
+#[test]
+fn a_drum_rides_on_waves_that_come_through() {
+    let mut pool = tank(false);
+    let bodies = Bodies::join(&mut pool);
+    let (solid, draft) = drum(75.);
+    let one = bodies.add(
+        &mut pool,
+        solid,
+        Pose::at(Location::new(0., DEEP - draft, 0.)),
+    );
+    assert!(rests_in_time(&bodies, &mut pool, one));
+    let place = |pool: &Domain| {
+        bodies
+            .pose(pool, one)
+            .unwrap()
+            .at
+            .relative_to(Location::ZERO)
+    };
+    let start = place(&pool);
+    // A train of waves of 8 m, 20 cm from trough to crest, its middle 22 m away.
+    let (k, high, away) = (2. * PI / 8., 0.1, 22.);
+    let omega = (9.81 * k * (k * DEEP).tanh()).sqrt();
+    pool.step_with(TICK, Location::ZERO, |ground, _, _| {
+        let n = 160;
+        let corner = [-(away / CELLS[0]) as i128 - n as i128 / 2, -(n as i128) / 2];
+        let cells: Vec<Pair> = (0..n * n)
+            .map(|i| {
+                let [x, z] = [(i % n, 0), (i / n, 1)]
+                    .map(|(i, axis)| (corner[axis] as f64 + i as f64 + 0.5) * CELLS[0]);
+                let hill = high * (-((x + away).powi(2) + z * z) / 72.).exp();
+                [hill * (k * x).cos(), hill * (k * x).sin() * 9.81 / omega].map(|v| v as f32)
+            })
+            .collect();
+        ground.waves().unwrap().give(&Gift {
+            chart: 0,
+            corner,
+            size: [n; 2],
+            cells: &cells,
+        });
+    });
+    // How high each of them goes, and how fast to and fro.
+    let mut ways = [[0f64; 2]; 4];
+    for _ in 0..60 * 20 {
+        pool.step_empty(TICK, Location::ZERO);
+        let wave = pool.swell().at(Location::ZERO);
+        for (way, at) in ways.iter_mut().zip([
+            place(&pool)[1] - start[1],
+            wave.height,
+            bodies.state(&pool, one).unwrap().twist[0],
+            wave.velocity[0],
+        ]) {
+            *way = [way[0].min(at), way[1].max(at)];
+        }
+    }
+    let [up, waves, along, water] = ways.map(|[low, high]| high - low);
+    let off = place(&pool)[0] - start[0];
+    println!(
+        "{up} m up and down in waves of {waves} m, {along} m/s in water of {water} m/s, and it ends {off} m further on"
+    );
+    assert!(waves > 0.1, "the waves never came: {waves} m");
+    // It swings by itself in 1.2 s and the waves in 3 s, so it goes a fifth further than they.
+    assert!(
+        (up / waves - 1.2).abs() < 0.15,
+        "{up} m up and down in waves of {waves} m"
+    );
+    assert!(
+        (along / water - 0.9).abs() < 0.15,
+        "{along} m/s to and fro in water of {water} m/s"
+    );
+    // Water at the surface goes 0.2 m with them (Stokes 1847).
+    assert!((off - 0.25).abs() < 0.2, "they took it {off} m along");
+}
+
+/// A crate drifts against another one and a drum. Together they have what the push gave
+/// the first one, and lose it to the water. Nothing drives them on, whatever the last
+/// digit of the push and the rate of the steps.
+#[test]
+fn those_that_meet_in_the_water_do_not_drive_each_other() {
+    let lake = |_: [f64; 2]| Column {
+        height: 0.,
+        hardness: 1.,
+        joints: 0.,
+        water_level: Some(2.),
+        ..Column::default()
+    };
+    let raft = || Solid::new(Shape::cuboid([0.75, 0.55, 0.75]), 1.).weighing(350.);
+    let float = 2. + 0.55 - 0.35 / 2.25;
+    // The fastest of both from the push on, and after 15 s.
+    let meet = |with_drum: bool, push: f64, rate: u32| {
+        let (other, high, near) = if with_drum {
+            (drum(75.).0, 2. - drum(75.).1, 1.15)
+        } else {
+            (raft(), float, 1.6)
+        };
+        let mut pool = Domain::new_empty(lake);
+        let bodies = Bodies::join(&mut pool);
+        let at = |x: f64, y: f64| Pose::at(Location::new(x, y, 0.));
+        let one = bodies.add(&mut pool, raft(), at(0., float));
+        let two = bodies.add(
+            &mut pool,
+            other,
+            Pose {
+                at: Location::new(near, high, 0.3),
+                ..at(0., 0.)
+            },
+        );
+        let dt = 1. / f64::from(rate);
+        (0..rate / 2).for_each(|_| pool.step_empty(dt, Location::ZERO));
+        bodies.push(
+            &mut pool,
+            one,
+            Location::new(0., 2., 0.),
+            [350. * push, 0., 0.],
+        );
+        let mut most = [0_f64; 2];
+        for tick in 0..rate * 25 {
+            pool.step_empty(dt, Location::ZERO);
+            let fast = [one, two]
+                .map(|body| bodies.state(&pool, body).unwrap().twist)
+                .map(|v| v[0].hypot(v[2]));
+            let fast = fast[0].max(fast[1]);
+            most = [
+                most[0].max(fast),
+                if tick > rate * 15 {
+                    most[1].max(fast)
+                } else {
+                    most[1]
+                },
+            ];
+        }
+        most
+    };
+    for (name, with_drum) in [("crate", false), ("drum", true)] {
+        let runs = [
+            (0.3, 60),
+            (0.3 + 1e-6, 60),
+            (0.3 + 2e-6, 60),
+            (0.3, 15),
+            (0.3, 240),
+        ];
+        let most: Vec<[f64; 2]> = std::thread::scope(|s| {
+            let runs = runs.map(|(push, rate)| s.spawn(move || meet(with_drum, push, rate)));
+            runs.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        assert!(
+            most.iter().all(|m| m[0] < 0.35 && m[1] < 0.1),
+            "with a {name} they go at {most:.3?} m/s, at first and after 15 s"
+        );
+    }
+}

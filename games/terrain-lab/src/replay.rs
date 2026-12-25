@@ -1,0 +1,426 @@
+//! Timed native replays measure a completed GPU submission for each input tick.
+//! PNG and trace IO are outside the measured frame.
+use crate::{
+    display::Display,
+    drive::STEP,
+    field::Field,
+    film,
+    game::Game,
+    looks::LOOKS,
+    options::{Event, Options, load_script},
+    stage::{Picture, Stage},
+    trace,
+};
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufWriter, Write},
+    path::Path,
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
+    thread,
+    time::{Duration, Instant},
+};
+use terrain::{Mesh, systems::clock::Simulation};
+use terrain_render::{Meter, offscreen};
+
+fn output(path: &Path) -> Result<BufWriter<fs::File>> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    Ok(BufWriter::new(fs::File::create(path)?))
+}
+fn stats(mut x: Vec<f64>) -> Value {
+    if x.is_empty() {
+        return Value::Null;
+    }
+    x.sort_unstable_by(f64::total_cmp);
+    let pct = |n: usize| x[(x.len() * n).div_ceil(100) - 1];
+    json!({"samples":x.len(),"p50":pct(50),"p95":pct(95),"p99":pct(99),"max":x.last(),"mean":x.iter().sum::<f64>()/x.len() as f64})
+}
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.
+}
+
+/// Elevation of the water at a place, or of the land where it is dry.
+pub fn surface(world: &terrain::Domain, at: terrain::Location) -> f64 {
+    let here = world.sample(at);
+    here.height + here.water.max(0.)
+}
+
+/// Counts one when a tick begins and one when it ends.
+static TICKS: AtomicU32 = AtomicU32::new(0);
+
+/// Waits until one tick has run for that many looks, and says which. It counts looks and
+/// not the time, because a measurement next door may freeze this program for minutes.
+fn stuck(ticks: &AtomicU32, looks: u32, pause: Duration) -> u32 {
+    let (mut last, mut seen) = (0, 0);
+    while seen < looks {
+        thread::sleep(pause);
+        let now = ticks.load(Relaxed);
+        seen = if now == last && now % 2 == 1 {
+            seen + 1
+        } else {
+            0
+        };
+        last = now;
+    }
+    last / 2
+}
+/// A world that stands still fails the replay. Whoever waits for it would wait for ever.
+fn guard() {
+    const LONGEST_S: u32 = 20;
+    thread::spawn(|| {
+        let tick = stuck(&TICKS, LONGEST_S, Duration::from_secs(1));
+        eprintln!("The world stands still: tick {tick} has not ended in {LONGEST_S} s");
+        std::process::exit(1);
+    });
+}
+
+/// Let the hands of the script and the world do one tick, but for the first, which
+/// only puts everything in its place.
+fn advance(game: &mut Game, field: &mut Field, tick: u32, step: f64, size: [u32; 2]) {
+    TICKS.fetch_add(1, Relaxed);
+    game.pilot(if tick == 0 { 0. } else { step });
+    let asked = game.commands(size, |p| field.world.sample(p).height);
+    field.command(asked);
+    let mut elapsed = 0.;
+    if tick == 0 {
+        field.obey();
+    } else if field.step(step) {
+        elapsed = step;
+    }
+    game.watch(field, elapsed);
+    game.bystand(&field.world);
+    TICKS.fetch_add(1, Relaxed);
+}
+fn note(
+    file: &mut impl Write,
+    opts: &Options,
+    game: &Game,
+    field: &Field,
+    mesh: &Mesh,
+    tick: u32,
+) -> Result<()> {
+    let mut row = trace::row(game, &field.world, mesh, tick);
+    if opts
+        .inventory_every
+        .is_some_and(|n| tick.is_multiple_of(n) || tick + 1 == opts.frames)
+    {
+        row["inventory"] = trace::inventory(&field.world);
+    }
+    if let (Some(woods), Some(seen)) = (&field.woods, &field.report.woods) {
+        row["trees"] = trace::trees(woods, seen, &field.world);
+    }
+    ensure!(
+        trace::finite(&row),
+        "invalid physical telemetry at frame {tick}"
+    );
+    writeln!(file, "{row}")?;
+    Ok(())
+}
+/// What a tick took, and how much there was to do in it.
+fn effort(field: &Field, tick: u32, physics: f64) -> Value {
+    let d = field.world.diagnostics();
+    json!({"tick":tick,"step":d.tick,"physics_ms":physics,
+        "particles":d.particles,"active_cells":d.active_cells,
+        "active_tiles":d.active_tiles,"dynamic_tiles":d.dynamic_tiles,
+        "offscreen_tiles":d.offscreen_tiles,"soil_steps":d.soil_steps,"cut_steps":d.cut_steps,"snow_steps":d.snow_steps,
+        "substeps":d.substeps,"water_cells":d.water_cells,"systems_ms":field.took(),
+    })
+}
+/// The same drive without a picture, for a machine whose graphics card is missing
+/// or busy. So a script can be tried before anybody films it.
+fn blind(opts: &Options, events: &[Event]) -> Result<()> {
+    ensure!(
+        opts.trace.is_some() || opts.timings.is_some(),
+        "a blind replay needs a trace or timings to write"
+    );
+    let site = opts.site()?;
+    let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
+    let mut game = Game::new(opts, site, &mut field);
+    let mut log = opts.trace.as_deref().map(output).transpose()?;
+    let mut timings = opts.timings.as_deref().map(output).transpose()?;
+    let mesh = Mesh::default();
+    let step = opts.ticks.map_or(STEP, |n| 1. / n);
+    let mut events = events.iter().peekable();
+    for tick in 0..opts.frames {
+        let now = (f64::from(tick) + 0.5) * step;
+        while let Some(e) = events.next_if(|e| f64::from(e.tick) * STEP < now) {
+            game.event(&mut field, e)?;
+        }
+        let begin = Instant::now();
+        advance(&mut game, &mut field, tick, step, opts.size());
+        if let Some(file) = &mut timings {
+            writeln!(file, "{}", effort(&field, tick, ms(begin)))?;
+        }
+        if let Some(file) = &mut log {
+            note(file, opts, &game, &field, &mesh, tick)?;
+        }
+    }
+    for file in [&mut log, &mut timings].into_iter().flatten() {
+        file.flush()?;
+    }
+    Ok(())
+}
+
+pub fn run(opts: &Options) -> Result<()> {
+    let start = Instant::now();
+    guard();
+    let events = load_script(opts.script.as_deref())?;
+    if opts.blind {
+        return blind(opts, &events);
+    }
+    let size = opts.size();
+    let gpu = crate::memory::open(&wgpu::Instance::default(), None)?;
+    let target = offscreen(&gpu.device, size);
+    let target_view = target.create_view(&Default::default());
+    let mut display = (!opts.no_hud).then(|| Display::new(&gpu, target.format()));
+    let site = opts.site()?;
+    let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
+    let mut mesh = Mesh::default();
+    let mut game = Game::new(opts, site, &mut field);
+    game.desk.traces = gpu.rays;
+    let mut stage = Stage::new(&gpu, size, target.format(), &game.desk)?;
+    stage.patient = true;
+    if let Some(path) = &opts.capture {
+        fs::create_dir_all(path)?;
+    }
+    if opts.timings.is_some() {
+        stage.renderer.meter = Meter::start(&gpu)?;
+    }
+    let mut passes: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
+    let mut log = opts.trace.as_deref().map(output).transpose()?;
+    let mut timings = opts.timings.as_deref().map(output).transpose()?;
+    let init = ms(start);
+    let mut events = events.iter().peekable();
+    let mut costs = Vec::new();
+    let mut swell = terrain::swell::Picture::default();
+    let mut when = Instant::now();
+    let mut missed = 0u32;
+    let step = opts.ticks.map_or(STEP, |n| 1. / n);
+    for tick in 0..opts.frames {
+        let frame = Instant::now();
+        // A script counts sixtieths of a second, whatever the ticks are.
+        let now = (f64::from(tick) + 0.5) * step;
+        while let Some(e) = events.next_if(|e| f64::from(e.tick) * STEP < now) {
+            game.event(&mut field, e)?;
+            if let (Some(display), Some(panel)) = (&mut display, e.panel) {
+                display.hud.panel = panel;
+            }
+        }
+        advance(&mut game, &mut field, tick, step, size);
+        let saved = opts.capture.is_some()
+            && tick >= opts.from
+            && (tick % opts.every == 0 || tick + 1 == opts.frames);
+        if opts.sparse && !saved {
+            if let Some(file) = &mut log {
+                note(file, opts, &game, &field, &mesh, tick)?;
+            }
+            continue;
+        }
+        let physics = ms(frame);
+        // Smoke and shadows remember a few pictures.
+        if tick + 8 < opts.from && log.is_none() && timings.is_none() {
+            continue;
+        }
+        let camera = &game.desk.camera;
+        let view = field.view();
+        if !game.aloft.away() {
+            field
+                .world
+                .mesh(camera.target, view.radius_m, view.detail, &mut mesh);
+        }
+        let eye = match game.desk.above_water {
+            Some(level) => &camera.with_eye_at(surface(&field.world, camera.eye()) + level),
+            None => camera,
+        };
+        let ground = game.aloft.mesh(&mesh);
+        let lens = eye.lens(
+            ground.anchor,
+            size,
+            game.floor(eye, |p| field.world.sample(p).height),
+        );
+        let geometry = ms(frame) - physics;
+        let pose = game.pose;
+        ensure!(
+            pose.position
+                .local
+                .into_iter()
+                .chain(pose.orientation)
+                .chain(pose.velocity)
+                .chain(pose.angular_velocity)
+                .all(f64::is_finite),
+            "invalid body at tick {tick}"
+        );
+        game.patient = saved;
+        let mut commands = gpu.device.create_command_encoder(&Default::default());
+        let foam: Vec<_> = field.world.foam().shown().collect();
+        swell.take(field.world.swell());
+        let upload = stage.draw(
+            &gpu,
+            &mut commands,
+            &target_view,
+            &game.desk,
+            Picture {
+                report: &field.report,
+                crafts: game.in_sight(),
+                woods: game.woods.as_ref().filter(|_| !game.aloft.away()),
+                pose,
+                treads: std::array::from_fn(|i| field.world.tread(i)),
+                scene: game.scene(
+                    &lens,
+                    ground,
+                    field.world.particles(),
+                    (&foam, &swell),
+                    field.world.imprints(),
+                ),
+                sky: game.light(),
+                lately: &game.lately,
+            },
+        )?;
+        if let Some(display) = display.as_mut() {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(size[0] as f32, size[1] as f32),
+                )),
+                time: Some(f64::from(tick) * step),
+                ..Default::default()
+            };
+            let ui = display.ui(input, &mut game, None);
+            display.paint(&gpu, commands, &target_view, size, ui);
+        } else {
+            // Also those that nobody sees: smoke, rain and shadows remember a few
+            // pictures, and what is drawn once was drawn in one of them.
+            gpu.queue.submit([commands.finish()]);
+        }
+        gpu.wait()?;
+        let total = ms(frame);
+        ensure!(
+            terrain_render::valid_particles(field.world.particles()),
+            "invalid airborne parcel at tick {tick}"
+        );
+        let draw = total - physics - geometry;
+        costs.push([physics, geometry, draw, total]);
+        if tick >= opts.warmup && total > 1000. * step {
+            missed += 1;
+        }
+        if let Some(file) = &mut timings {
+            let gpu_ms: BTreeMap<_, _> = stage.renderer.meter.read(&gpu)?.into_iter().collect();
+            if tick >= opts.warmup {
+                for (pass, ms) in &gpu_ms {
+                    passes.entry(pass).or_default().push(*ms);
+                }
+            }
+            let mut row = effort(&field, tick, physics);
+            for (key, value) in [
+                ("gpu_ms", json!(gpu_ms)),
+                ("mesh_ms", json!(geometry)),
+                ("draw_ms", json!(draw)),
+                ("frame_ms", json!(total)),
+                ("vertices", json!(mesh.vertices.len())),
+                ("pieces", json!(mesh.pieces.len())),
+                ("vertex_upload", json!(upload.vertices)),
+                ("mesh_writes", json!(upload.writes)),
+            ] {
+                row[key] = value;
+            }
+            writeln!(file, "{row}")?;
+        }
+        if let Some(file) = &mut log {
+            note(file, opts, &game, &field, &mesh, tick)?;
+        }
+        if let Some(dir) = opts.capture.as_ref().filter(|_| saved) {
+            gpu.screenshot(&target)?
+                .save(dir.join(format!("frame-{tick:06}.png")))?;
+        }
+        if when.elapsed().as_secs() >= 30 {
+            for file in [&mut log, &mut timings].into_iter().flatten() {
+                file.flush()?;
+            }
+            eprintln!(
+                "frame {tick}/{} at {:.3} s",
+                opts.frames,
+                field.world.diagnostics().time
+            );
+            when = Instant::now();
+        }
+    }
+    for file in [&mut log, &mut timings].into_iter().flatten() {
+        file.flush()?;
+    }
+    let warm = |i: usize| {
+        stats(
+            costs
+                .iter()
+                .skip(opts.warmup as usize)
+                .map(|x| x[i])
+                .collect(),
+        )
+    };
+    let info = gpu.adapter.get_info();
+    let pose = field.world.pose();
+    let diag = field.world.diagnostics();
+    let metrics = json!({"map":opts.map.key,"look":LOOKS[opts.look],"scenario":site.key,
+        "seed":opts.seed,"size":size,"quality":opts.quality,"frames":opts.frames,"warmup":opts.warmup,
+        "renderer":info.name,"driver":info.driver_info,"backend":format!("{:?}",info.backend),
+        "init_ms":init,"first_ms":costs[0][3],"frame_ms":warm(3),"physics_ms":warm(0),"mesh_ms":warm(1),
+        "draw_ms":warm(2),"above_16_67_ms":missed,"time":diag.time,"speed":diag.speed,"position":pose.position.relative_to(game.anchor),
+        "orientation":pose.orientation,"active_tiles":diag.active_tiles,"offscreen_tiles":diag.offscreen_tiles,
+        "vertices":mesh.vertices.len(),"triangles":mesh.pieces.iter().map(|p|128*p.quarters.count_ones()).sum::<u32>(),"particles":diag.particles,
+        "dry_ns":diag.dry_ns,"wet_ns":diag.wet_ns,"tick":diag.tick});
+    let mut metrics = metrics;
+    metrics["gpu_ms"] = passes
+        .into_iter()
+        .map(|(pass, ms)| (pass.to_owned(), stats(ms)))
+        .collect();
+    metrics["inventory"] = trace::inventory(&field.world);
+    if let (Some(woods), Some(seen)) = (&field.woods, &field.report.woods) {
+        metrics["trees"] = trace::trees(woods, seen, &field.world);
+    }
+    ensure!(
+        trace::finite(&metrics["inventory"]),
+        "invalid end-of-run inventory"
+    );
+    if let Some(path) = &opts.metrics {
+        let mut file = output(path)?;
+        serde_json::to_writer_pretty(&mut file, &metrics)?;
+        file.flush()?;
+    }
+    println!("{metrics}");
+    if opts.film.film.is_some() {
+        film::at_the_end(&gpu, opts, &field, &game)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn warm_measurements_never_invent_samples() {
+        assert_eq!(stats(vec![]), Value::Null);
+        let report = stats((1..=100).rev().map(f64::from).collect());
+        assert_eq!(report["p95"], 95.);
+        assert_eq!(report["p99"], 99.);
+    }
+    #[test]
+    fn a_tick_that_never_ends_is_seen() {
+        let ticks = AtomicU32::new(0);
+        let found = thread::scope(|s| {
+            let guard = s.spawn(|| stuck(&ticks, 5, Duration::from_millis(20)));
+            // Three that end, with a rest after each that is longer than the guard waits.
+            for _ in 0..3 {
+                ticks.fetch_add(1, Relaxed);
+                ticks.fetch_add(1, Relaxed);
+                thread::sleep(Duration::from_millis(200));
+            }
+            assert!(!guard.is_finished());
+            ticks.fetch_add(1, Relaxed);
+            guard.join().unwrap()
+        });
+        assert_eq!(found, 3);
+    }
+}

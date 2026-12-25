@@ -1,0 +1,1167 @@
+//! The world and what acts on it each tick. The window runs it on its own
+//! thread, and a replay runs it in step with its frames.
+use crate::{
+    craft::{
+        Card, Craft, FLEET, Helm, Shown,
+        bumps::{Bumps, Moves},
+        exhibit::{self, Exhibit},
+        ship::{self, Move},
+    },
+    drive::STEP,
+    maps::{Map, Site},
+    weather::{self, Overhead, Passes},
+    woods::{self, Woods},
+};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    f64::consts::PI,
+    mem::replace,
+    sync::Arc,
+};
+use terrain::{
+    Brush, Domain, Falling, Guest, Location, Stream, View, Wind, sky::outlook::Clouds,
+    systems::clock::Simulation,
+};
+use terrain_bodies::Bodies;
+use terrain_drift::Drifts;
+
+/// What holds until the next orders.
+#[derive(Clone, Copy)]
+pub struct Orders {
+    /// Where a detached camera looks.
+    pub observer: Option<Location>,
+    /// Metres per second.
+    pub rain: f64,
+    pub temperature: f64,
+    pub wind: Wind,
+    /// Weather that passes, instead of the three above.
+    pub passes: Option<Passes>,
+    pub tide: bool,
+    /// The brush while its button is down.
+    pub stroke: Option<(Location, Brush)>,
+    pub helm: Helm,
+    pub paused: bool,
+    pub radius_m: f64,
+    pub detail: u8,
+}
+
+/// How long a press or a click lasts in the world that began and may have ended within
+/// one frame, s. Nobody knows more of it than that, and a tick is no measure: at 240 a
+/// second a tap would do a sixteenth of what it does at 15.
+const BRIEF_S: f64 = STEP;
+
+/// Presses or clicks in their order, each with the time in s that is left of it.
+struct Brief<T>(VecDeque<(T, f64)>);
+impl<T: Copy> Brief<T> {
+    fn push(&mut self, what: T) {
+        self.0.push_back((what, BRIEF_S));
+    }
+    /// The first one, with how much of `free` seconds it takes and whether it begins.
+    fn take(&mut self, free: f64) -> Option<(T, f64, bool)> {
+        let (what, left) = self.0.front_mut()?;
+        let (what, takes, begins) = (*what, left.min(free), *left == BRIEF_S);
+        *left -= takes;
+        if *left < 1e-9 {
+            self.0.pop_front();
+        }
+        Some((what, takes, begins))
+    }
+}
+
+/// Everything but `Orders` happens exactly once, however frames and ticks fall.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Orders is sent every frame; boxing adds a per-frame allocation"
+)]
+pub enum Command {
+    Orders(Orders),
+    /// Keys pressed since the last frame, even if they are up again. They last for
+    /// [`BRIEF_S`]. A pause forgets those that no tick has seen yet.
+    Tap(Helm),
+    /// Forget the taps that no tick has seen yet.
+    Release,
+    Stroke(Location, Brush),
+    /// One tick during a pause.
+    Step,
+    Rescue,
+    /// Get into this craft. One that is not in the world yet is put beside the
+    /// one the player leaves.
+    Enter(&'static Card),
+    Reset(&'static Map, &'static Site),
+    /// Tie a cable from the craft to the tree on this line of sight, or to the
+    /// nearest one, or let go of it. On foot, saw it through.
+    Tree(Option<(Location, [f64; 3])>),
+}
+
+/// What a frame needs to know of a tick besides the world.
+#[derive(Clone)]
+pub struct Report {
+    pub epoch: u64,
+    pub map: &'static Map,
+    pub site: &'static Site,
+    /// The driving input of this tick, unless it was paused.
+    pub applied: Option<Helm>,
+    pub crafts: Arc<[Shown]>,
+    /// Which of them the player is in.
+    pub helm: usize,
+    /// All of the pickup is there, and not only a wheel in a soil bin.
+    pub pickup: bool,
+    /// On a map with trees.
+    pub woods: Option<woods::Seen>,
+    pub footing: Option<Footing>,
+    /// Where weather passes.
+    pub sky: Option<weather::Seen>,
+    /// Rain and snow, and the clouds that they fall out of, whoever set the weather.
+    pub falling: Falling,
+    pub clouds: Clouds,
+    /// Snow on the pickup, kg/m2.
+    pub laden: f64,
+    /// Milliseconds of each system of this tick, where somebody [measures](Field::measured).
+    pub took: Arc<BTreeMap<String, f64>>,
+}
+/// The snow under the player, where the map names its places.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Footing {
+    pub name: &'static str,
+    /// Metres, kg/m³ and °C.
+    pub depth: f64,
+    pub density: f64,
+    pub celsius: f64,
+    /// Density of what the pickup's wheels stand on.
+    pub track: Option<f64>,
+}
+
+type Crafts = Vec<(&'static Card, Box<dyn Craft>)>;
+/// A map with everything on it, while the player is on other ground.
+struct Left {
+    world: Domain,
+    crafts: Crafts,
+    woods: Option<Woods>,
+    bumps: Bumps,
+    drifts: Option<Drifts>,
+    overhead: Overhead,
+    bodies: Option<Bodies>,
+}
+/// A new world and what is in it from the first moment, the pickup or an
+/// experiment.
+fn begin(map: &'static Map, site: &'static Site, seed: u32) -> (Domain, Crafts, Option<Woods>) {
+    if let Some(show) = site.show {
+        let scene = (show.begin)();
+        return (
+            scene.world,
+            vec![(&exhibit::CARD, Box::new(Exhibit(scene.play)))],
+            None,
+        );
+    }
+    if map.takes(&ship::LANDER) {
+        ship::prepare();
+    }
+    let mut world = map.world(site, seed);
+    let woods = map.woods.map(|plan| Woods::new(&mut world, plan));
+    (world, vec![(&FLEET[0], (FLEET[0].build)())], woods)
+}
+
+pub struct Field {
+    pub world: Domain,
+    pub report: Report,
+    crafts: Crafts,
+    helm: usize,
+    pub woods: Option<Woods>,
+    bumps: Bumps,
+    orders: Option<Orders>,
+    taps: Brief<Helm>,
+    strokes: Brief<(Location, Brush)>,
+    steps: u32,
+    seed: u32,
+    /// Snow and sand that the wind carries, but not in an experiment.
+    drifts: Option<Drifts>,
+    overhead: Overhead,
+    /// Wait for whatever is made beside the ticks, so that each run goes the same way.
+    pub patient: bool,
+    /// Say in each report what the systems of the tick took.
+    pub measured: bool,
+    /// The rigid bodies of this world. An experiment has its own.
+    bodies: Option<Bodies>,
+    /// The map, while a ship has the player elsewhere on the planet.
+    home: Option<Left>,
+    /// Where somebody last saw the ground.
+    seen: Location,
+}
+
+impl Field {
+    /// The player starts in `craft`, or in the pickup.
+    pub fn new(
+        map: &'static Map,
+        site: &'static Site,
+        seed: u32,
+        craft: Option<&'static Card>,
+    ) -> Self {
+        let (world, crafts, woods) = begin(map, site, seed);
+        let mut field = Self {
+            world,
+            report: Report {
+                epoch: 0,
+                map,
+                site,
+                applied: None,
+                crafts: Arc::new([]),
+                helm: 0,
+                pickup: false,
+                woods: None,
+                footing: None,
+                sky: None,
+                falling: Falling::default(),
+                clouds: Clouds::default(),
+                laden: 0.,
+                took: Arc::default(),
+            },
+            crafts,
+            helm: 0,
+            woods,
+            bumps: Bumps::default(),
+            orders: None,
+            taps: Brief(VecDeque::new()),
+            strokes: Brief(VecDeque::new()),
+            steps: 0,
+            seed,
+            drifts: None,
+            overhead: Overhead::default(),
+            patient: true,
+            measured: false,
+            bodies: None,
+            home: None,
+            seen: Location::ZERO,
+        };
+        field.settle(site, craft);
+        field
+    }
+    /// Start over somewhere.
+    fn reset(&mut self, map: &'static Map, site: &'static Site) {
+        // Stay in the same craft where the new place has one.
+        let craft = self.crafts[self.helm].0;
+        let craft = (craft.is_person() || site.crafts().any(|(c, ..)| c == craft)).then_some(craft);
+        (self.world, self.crafts, self.woods) = begin(map, site, self.seed);
+        self.overhead = Overhead::default();
+        self.bumps = Bumps::default();
+        self.home = None;
+        self.strokes.0.clear();
+        self.report.epoch += 1;
+        (self.report.map, self.report.site) = (map, site);
+        self.settle(site, craft);
+    }
+    /// Fill the berths of a new world.
+    fn settle(&mut self, site: &'static Site, craft: Option<&'static Card>) {
+        self.drifts = site.show.is_none().then(|| Drifts::join(&mut self.world));
+        self.bodies = site.show.is_none().then(|| Bodies::join(&mut self.world));
+        self.helm = 0;
+        for (card, at, heading) in site.crafts() {
+            self.put(card, at, heading);
+        }
+        // An experiment is for the eyes only.
+        if let Some(card) = craft.or(site.helm.and_then(Card::find))
+            && site.show.is_none()
+        {
+            self.enter(card);
+        }
+        self.look();
+    }
+    fn put(&mut self, card: &'static Card, at: Location, heading: f64) -> usize {
+        let i = self
+            .crafts
+            .iter()
+            .position(|(c, _)| *c == card)
+            .unwrap_or_else(|| {
+                let mut craft = (card.build)();
+                if let Some(bodies) = &self.bodies {
+                    craft.launch(&mut self.world, bodies);
+                }
+                self.crafts.push((card, craft));
+                self.crafts.len() - 1
+            });
+        self.crafts[i].1.place(&mut self.world, at, heading);
+        i
+    }
+    /// The ship that the player flies has come to other ground. What is on the map
+    /// waits there. What they leave elsewhere is gone.
+    fn travel(&mut self, to: Move) {
+        let on_map = self.home.is_none();
+        let mut ship = self.crafts.remove(self.helm);
+        let next = match to {
+            Move::Home => self.home.take().expect("they left the map"),
+            Move::To(mut world) => {
+                let bodies = Bodies::join(&mut world);
+                ship.1.launch(&mut world, &bodies);
+                let drifts = Some(Drifts::join(&mut world));
+                Left {
+                    world: *world,
+                    crafts: vec![],
+                    woods: None,
+                    bumps: Bumps::default(),
+                    drifts,
+                    overhead: Overhead::default(),
+                    bodies: Some(bodies),
+                }
+            }
+        };
+        let left = Left {
+            world: replace(&mut self.world, next.world),
+            crafts: replace(&mut self.crafts, next.crafts),
+            woods: replace(&mut self.woods, next.woods),
+            bumps: replace(&mut self.bumps, next.bumps),
+            drifts: replace(&mut self.drifts, next.drifts),
+            overhead: replace(&mut self.overhead, next.overhead),
+            bodies: replace(&mut self.bodies, next.bodies),
+        };
+        if on_map {
+            self.home = Some(left);
+        }
+        self.helm = self.crafts.len();
+        self.crafts.push(ship);
+        self.strokes.0.clear();
+        self.look();
+    }
+    fn enter(&mut self, card: &'static Card) {
+        // The yard for new ships is on the map, and so is the pickup.
+        if self.home.is_some()
+            && (card.only.is_some() || card.is_pickup())
+            && self.crafts.iter().all(|(c, _)| *c != card)
+        {
+            return;
+        }
+        if !self.report.map.takes(card) || self.crafts[self.helm].1.show(&self.world).sealed() {
+            return;
+        }
+        let known = self.crafts.iter().position(|(c, _)| *c == card);
+        self.helm = known.unwrap_or_else(|| {
+            let (from, craft) = &self.crafts[self.helm];
+            let here = craft.show(&self.world);
+            // Clear of it to its left, or wherever else someone on foot stays dry.
+            let away = 0.6 * (from.reach + card.reach);
+            let beside = |turn: f64| {
+                let (s, c) = (here.heading() + turn).sin_cos();
+                here.at.translated([away * c, 0., -away * s])
+            };
+            let dry = |at: &Location| self.world.sample(*at).water < 0.7;
+            let sides = [0., PI, 0.5 * PI, -0.5 * PI].map(beside);
+            let at = sides
+                .into_iter()
+                .find(|at| !card.is_person() || dry(at))
+                .unwrap_or(sides[0]);
+            self.put(card, at, here.heading())
+        });
+        // Nobody stays behind when the player gets in.
+        if !card.is_person()
+            && let Some(i) = self.crafts.iter().position(|(c, _)| c.is_person())
+        {
+            self.crafts.remove(i);
+            self.helm -= usize::from(self.helm > i);
+        }
+        self.taps.0.clear();
+    }
+    /// See what frames will see.
+    fn look(&mut self) {
+        self.report.crafts = self
+            .crafts
+            .iter()
+            .map(|(_, craft)| craft.show(&self.world))
+            .collect();
+        self.report.helm = self.helm;
+        self.report.pickup = self.world.has_pickup() && self.world.carriage().is_none();
+        self.report.woods = self.woods.as_mut().map(|w| w.see(&self.world));
+        self.report.footing = self.footing();
+        self.report.sky = self.overhead.see(&self.world);
+        (self.report.falling, self.report.clouds) = (self.world.falling(), self.world.clouds());
+        self.report.laden = self.world.laden();
+        if self.measured {
+            self.report.took = Arc::new(self.took());
+        }
+        // Nobody sees the ground from a ship that is far away.
+        if !self.here().away() {
+            self.seen = self.here().at;
+        }
+    }
+    /// What each system of the last tick took, in milliseconds. One that slept took nothing.
+    pub fn took(&self) -> BTreeMap<String, f64> {
+        let mut all = BTreeMap::new();
+        for s in self
+            .world
+            .graph()
+            .systems()
+            .into_iter()
+            .filter(|s| !s.asleep)
+        {
+            *all.entry(s.name).or_default() += s.last_us / 1000.;
+        }
+        all
+    }
+    fn footing(&self) -> Option<Footing> {
+        let here = self.here();
+        let name = self.report.map.name?(here.at);
+        let snow = self.world.snow_at(here.at);
+        let pose = here.card.is_pickup().then(|| self.world.pose());
+        let under = pose.map_or(vec![], |p| {
+            p.wheels
+                .iter()
+                .filter(|w| w.grounded)
+                .map(|w| w.position)
+                .collect()
+        });
+        let under: Vec<_> = under
+            .into_iter()
+            .map(|at| self.world.snow_at(at))
+            .filter(|s| s.swe > 0.)
+            .collect();
+        let [ice, depth] = under
+            .iter()
+            .fold([0., 0.], |[ice, depth], s| [ice + s.swe, depth + s.depth]);
+        Some(Footing {
+            name,
+            depth: snow.depth,
+            density: snow.density(),
+            celsius: snow.temperature,
+            track: (depth > 0.).then_some(1000. * ice / depth),
+        })
+    }
+    /// What the hands do in the mean of this tick. The keys that they hold count for as
+    /// long as no tap does.
+    fn hands(&mut self, holds: Helm, dt: f64) -> Helm {
+        let mut mean = Helm {
+            tapped: Default::default(),
+            ..holds
+        };
+        let mut free = dt;
+        while free > 1e-9 {
+            // Two presses of one key are two, so the second one waits for a tick.
+            let twice = |(tap, _): &(Helm, f64)| tap.tapped.shares(mean.tapped);
+            if self.taps.0.front().is_some_and(twice) {
+                break;
+            }
+            let Some((tap, time, begins)) = self.taps.take(free) else {
+                break;
+            };
+            free -= time;
+            let (share, now) = (time / dt, tap.controls);
+            let c = &mut mean.controls;
+            c.throttle += share * (now.throttle - holds.controls.throttle);
+            c.steer += share * (now.steer - holds.controls.steer);
+            c.brake |= now.brake;
+            mean.held = mean.held.with(tap.held);
+            if begins {
+                mean.tapped = mean.tapped.with(tap.tapped);
+            }
+        }
+        mean
+    }
+    /// The craft the player is in.
+    fn here(&self) -> &Shown {
+        &self.report.crafts[self.report.helm]
+    }
+    fn take(&mut self, command: Command) {
+        match command {
+            Command::Orders(orders) => self.orders = Some(orders),
+            Command::Tap(helm) => self.taps.push(helm),
+            Command::Release => self.taps.0.clear(),
+            Command::Stroke(at, brush) => self.strokes.push((at, brush)),
+            Command::Step => self.steps += 1,
+            Command::Rescue if self.report.site.show.is_some() => {
+                self.reset(self.report.map, self.report.site)
+            }
+            Command::Rescue => {
+                // A new ship stands where the first one stood.
+                if self.home.is_some() && self.here().flight.is_some() {
+                    self.travel(Move::Home);
+                }
+                let (_, craft) = &mut self.crafts[self.helm];
+                let here = craft.show(&self.world);
+                craft.recover(&mut self.world, here.at, here.heading());
+                self.strokes.0.clear();
+            }
+            Command::Enter(card) => {
+                if self.report.site.show.is_none() {
+                    self.enter(card);
+                }
+            }
+            Command::Reset(map, site) => self.reset(map, site),
+            Command::Tree(aim) => {
+                let card = self.crafts[self.helm].0;
+                if let (Some(woods), true) = (&self.woods, card.is_person()) {
+                    let here = &self.report.crafts[self.helm];
+                    return woods.saw(&mut self.world, here.at, here.heading(), aim);
+                }
+                let slot = if card.is_pickup() {
+                    Some(Domain::PICKUP)
+                } else {
+                    self.bumps.slot(card)
+                };
+                if let (Some(woods), Some(slot)) = (&mut self.woods, slot) {
+                    woods.cable(&mut self.world, slot, card.hooks, aim);
+                }
+            }
+        }
+    }
+    /// Pass the held orders on to the world.
+    pub fn obey(&mut self) {
+        let Some(orders) = &self.orders else { return };
+        // An experiment brings its own weather.
+        if self.report.site.show.is_some() {
+            return;
+        }
+        match orders.observer {
+            Some(target) => self.world.set_observer(target),
+            None => self.world.follow(),
+        }
+        // The weather is that of the map, wherever a ship takes the player.
+        let passes = orders.passes.filter(|_| self.home.is_none());
+        self.overhead.obey(
+            &mut self.world,
+            &self.report.map.climate,
+            passes,
+            self.patient,
+        );
+        // Under a sky only the tide listens.
+        self.world
+            .set_weather(orders.rain, orders.temperature, orders.tide);
+        self.world.set_wind(orders.wind);
+    }
+}
+
+impl Simulation for Field {
+    /// All that one frame asks for. No tick starts between two parts of it.
+    type Command = Vec<Command>;
+    type State = Report;
+    type Picture = Stream;
+
+    fn command(&mut self, frame: Vec<Command>) {
+        frame.into_iter().for_each(|c| self.take(c));
+    }
+
+    fn step(&mut self, dt: f64) -> bool {
+        self.obey();
+        self.report.applied = None;
+        let Some(orders) = self.orders else {
+            return false;
+        };
+        let single = self.steps > 0;
+        self.steps = self.steps.saturating_sub(1);
+        if orders.paused && !single {
+            self.taps.0.clear();
+            return false;
+        }
+        // Clicks first, and what is left of the tick for a button that is down.
+        let mut free = dt;
+        while free > 1e-9
+            && let Some(((at, brush), time)) = self
+                .strokes
+                .take(free)
+                .map(|(s, time, _)| (s, time))
+                .or(orders.stroke.map(|s| (s, free)))
+        {
+            free -= time;
+            self.world.brush(at, brush, time);
+            // Roots notice a hole that is dug beside them.
+            if let Some(woods) = &self.woods {
+                woods.forest.watch(&mut self.world, Some(at));
+            }
+        }
+        let helm = self.hands(orders.helm, dt);
+        for (i, (_, craft)) in self.crafts.iter_mut().enumerate() {
+            craft.steer((i == self.helm).then_some(&helm), dt);
+        }
+        let run = self
+            .crafts
+            .iter_mut()
+            .find_map(|(_, craft)| craft.run(&mut self.world, dt));
+        if let Some(goes_on) = run {
+            self.report.applied = goes_on.then_some(helm);
+            return goes_on;
+        }
+        if let Some(to) = self.crafts[self.helm].1.change() {
+            self.travel(to);
+        }
+        for (_, craft) in &mut self.crafts {
+            craft.act(&mut self.world, dt);
+        }
+        self.bumps.meet(&mut self.world, &mut self.crafts);
+        if let Some(woods) = &mut self.woods {
+            let held = |key| f64::from(self.helm == 0 && helm.held.has(key));
+            woods.wind(&mut self.world, held(egui::Key::Q) - held(egui::Key::Z));
+        }
+        let drive = self
+            .crafts
+            .iter()
+            .find_map(|(_, c)| c.drive())
+            .unwrap_or_default();
+        for (_, craft) in &mut self.crafts {
+            if let Moves::Away = craft.moves() {
+                craft.alone(dt);
+            }
+        }
+        let helmed = &mut self.crafts[self.helm].1;
+        let focus = match helmed.moves() {
+            Moves::Itself(craft) => Some(craft.at()),
+            Moves::World | Moves::Away => helmed.here(&self.world),
+        };
+        let mut met = self.bumps.guests(&mut self.crafts);
+        let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
+        self.world.step_among(dt, drive, focus, &mut guests);
+        if let Some(drifts) = &self.drifts {
+            let eye = orders
+                .observer
+                .or(focus)
+                .unwrap_or(if self.world.has_pickup() {
+                    self.world.pose().position
+                } else {
+                    self.seen
+                });
+            drifts.show(&mut self.world, eye);
+        }
+        self.report.applied = Some(helm);
+        true
+    }
+
+    fn state(&mut self) -> Report {
+        self.look();
+        self.report.clone()
+    }
+
+    fn view(&self) -> View<'_> {
+        let (world, here) = (&self.world, self.seen);
+        self.orders.map_or(
+            View {
+                world,
+                centre: here,
+                radius_m: 1800.,
+                detail: 2,
+            },
+            |o| View {
+                world,
+                centre: o.observer.unwrap_or(here),
+                radius_m: o.radius_m,
+                detail: o.detail,
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::craft::Keys;
+    use terrain::{Controls, Tool};
+    use terrain_plants::forest::Drawn;
+
+    const DT: f64 = 1. / 60.;
+
+    fn grounds() -> Field {
+        let map = crate::maps::find("grounds").unwrap();
+        Field::new(map, &map.sites[0], 42, None)
+    }
+
+    fn orders(paused: bool) -> Command {
+        Command::Orders(Orders {
+            observer: None,
+            rain: 0.,
+            temperature: 10.,
+            wind: Wind::default(),
+            passes: None,
+            tide: false,
+            stroke: None,
+            helm: Helm::default(),
+            paused,
+            radius_m: 300.,
+            detail: 1,
+        })
+    }
+    /// The usual day of a map, at full throttle.
+    fn driving(map: &'static Map) -> Command {
+        let Command::Orders(mut o) = orders(false) else {
+            unreachable!()
+        };
+        (o.wind, o.temperature) = (map.wind, map.temperature);
+        o.helm.controls.throttle = 1.;
+        Command::Orders(o)
+    }
+    fn tap() -> Command {
+        Command::Tap(Helm {
+            controls: Controls {
+                throttle: 1.,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+    /// Throttle in each tick, when these frames arrive before it.
+    fn throttle(ticks: Vec<Vec<Vec<Command>>>) -> Vec<Option<f64>> {
+        let mut field = grounds();
+        field.command(vec![orders(false)]);
+        field.step(DT);
+        ticks
+            .into_iter()
+            .map(|frames| {
+                frames.into_iter().for_each(|f| field.command(f));
+                field.step(DT);
+                field.report.applied.map(|h| h.controls.throttle)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_tap_lasts_one_tick_and_a_pause_forgets_it() {
+        let seen = throttle(vec![
+            vec![vec![tap(), orders(false)], vec![orders(false)]],
+            vec![],
+            vec![vec![tap(), orders(false)], vec![orders(true)]],
+            vec![vec![orders(false)]],
+        ]);
+        assert_eq!(seen, [Some(1.), Some(0.), None, Some(0.)]);
+    }
+
+    /// A tap gives the same push and a click the same hole at any number of ticks, and
+    /// a key that switches something does so once.
+    #[test]
+    fn taps_and_clicks_last_as_long_at_any_number_of_ticks() {
+        let brush = Brush {
+            tool: Tool::Excavate,
+            ..Default::default()
+        };
+        let done = [15., 60., 144., 240.].map(|rate: f64| {
+            let mut field = grounds();
+            let at = field.world.pose().position.translated([6., 0., 6.]);
+            let before = field.world.sample(at).height;
+            let key: Keys = [egui::Key::B].into_iter().collect();
+            let Command::Tap(helm) = tap() else {
+                unreachable!()
+            };
+            field.command(vec![
+                Command::Stroke(at, brush),
+                Command::Tap(Helm {
+                    tapped: key,
+                    ..helm
+                }),
+                orders(false),
+            ]);
+            let (mut push, mut switched) = (0., 0);
+            for _ in 0..(0.2 * rate) as u32 {
+                field.step(1. / rate);
+                let hands = field.report.applied.unwrap();
+                push += hands.controls.throttle / rate;
+                switched += u32::from(hands.tapped.has(egui::Key::B));
+            }
+            assert_eq!(switched, 1, "at {rate}");
+            [push, before - field.world.sample(at).height]
+        });
+        for [push, hole] in done {
+            assert!((push - BRIEF_S).abs() < 1e-9 && hole > 1e-4, "{done:?}");
+            assert!((hole / done[1][1] - 1.).abs() < 0.03, "{done:?}");
+        }
+    }
+
+    #[test]
+    fn a_single_step_sees_the_tap_of_its_own_frame() {
+        let seen = throttle(vec![
+            vec![vec![orders(true)]],
+            vec![vec![tap(), orders(true), Command::Step]],
+            vec![vec![orders(true)]],
+            vec![vec![orders(false)]],
+        ]);
+        assert_eq!(seen, [None, Some(1.), None, Some(0.)]);
+    }
+
+    #[test]
+    fn a_stroke_right_before_a_pause_digs_once_after_it() {
+        let mut field = grounds();
+        let at = field.world.pose().position.translated([6., 0., 6.]);
+        let height = |f: &Field| f.world.sample(at).height;
+        let start = height(&field);
+        let brush = Brush {
+            tool: Tool::Excavate,
+            ..Default::default()
+        };
+        field.command(vec![Command::Stroke(at, brush), orders(true)]);
+        field.step(DT);
+        assert_eq!(height(&field), start);
+        field.command(vec![orders(false)]);
+        field.step(DT);
+        assert!(height(&field) < start - 1e-4);
+    }
+
+    #[test]
+    fn an_experiment_runs_to_its_end_and_starts_again() {
+        let map = crate::maps::find("hall").unwrap();
+        let site = map.site(Some("dam-break-profile")).unwrap();
+        let mut field = Field::new(map, site, 42, Card::find("crate"));
+        field.command(vec![orders(false)]);
+        let seen = |f: &mut Field| f.state().crafts[0].exhibit.clone().unwrap();
+        let mut ticks = 0;
+        while field.step(DT) {
+            ticks += 1;
+        }
+        let end = seen(&mut field);
+        assert!((f64::from(ticks) * DT - end.lasts).abs() < DT && end.time >= end.lasts - DT);
+        let wet = |f: &Field| f.world.sample(Location::new(0., 0., 1.)).liquid;
+        assert!(wet(&field) > 0.08, "{} m", wet(&field));
+        field.command(vec![Command::Rescue]);
+        assert!(seen(&mut field).time == 0. && wet(&field) < 0.05 && field.report.epoch == 1);
+        // And from there to a map with a pickup.
+        let grounds = crate::maps::find("grounds").unwrap();
+        field.command(vec![Command::Reset(grounds, &grounds.sites[0])]);
+        assert!(field.world.has_pickup() && field.step(DT));
+    }
+
+    /// The world of a wheel in a soil bin is one with a pickup, of which only that
+    /// wheel is there.
+    #[test]
+    fn only_a_whole_pickup_shows_in_the_hall() {
+        let map = crate::maps::find("hall").unwrap();
+        let shows = |site| {
+            Field::new(map, map.site(Some(site)).unwrap(), 42, None)
+                .state()
+                .pickup
+        };
+        assert_eq!(
+            ["strapped-crate", "rut-in-loose-sand", "dam-break-profile"].map(shows),
+            [true, false, false]
+        );
+    }
+
+    #[test]
+    fn a_person_stands_beside_the_craft_walks_and_is_gone_inside_the_next() {
+        let map = crate::maps::find("lake").unwrap();
+        let mut field = Field::new(map, map.site(Some("slip")).unwrap(), 42, None);
+        let names = |f: &Field| f.crafts.iter().map(|c| c.0.key).collect::<Vec<_>>();
+        let all = names(&field);
+        field.command(vec![
+            orders(false),
+            Command::Enter(Card::find("person").unwrap()),
+        ]);
+        (0..60).for_each(|_| assert!(field.step(DT)));
+        let start = field.state();
+        let from = start.crafts[start.helm].at;
+        assert_eq!(
+            (names(&field).len(), start.crafts[start.helm].card.key),
+            (all.len() + 1, "person")
+        );
+        let apart = from.relative_to(start.crafts[0].at);
+        assert!(
+            (1.5..4.).contains(&apart[0].hypot(apart[2])),
+            "{apart:?} from the pickup"
+        );
+        // Two seconds straight ahead, along +Z.
+        let Command::Orders(mut walk) = orders(false) else {
+            unreachable!()
+        };
+        walk.helm.controls.throttle = 1.;
+        field.command(vec![Command::Orders(walk)]);
+        (0..120).for_each(|_| assert!(field.step(DT)));
+        let end = field.state();
+        let way = end.crafts[end.helm].at.relative_to(from);
+        assert!(
+            (1.5..5.).contains(&way[2]) && way[0].abs() < 0.3,
+            "walked {way:?}"
+        );
+        field.command(vec![Command::Enter(Card::find("boat").unwrap())]);
+        assert_eq!(names(&field), all);
+        assert_eq!(field.crafts[field.helm].0.key, "boat");
+    }
+
+    /// Pulled out by its roots, it still lies there after a trip that puts its
+    /// ground away. A new start has it back.
+    #[test]
+    fn a_tree_stays_down_until_the_map_starts_over() {
+        let map = crate::maps::find("lake").unwrap();
+        let site = map.site(Some("trees")).unwrap();
+        let mut field = Field::new(map, site, 42, None);
+        let Command::Orders(mut held) = orders(false) else {
+            unreachable!()
+        };
+        held.helm.controls.brake = true;
+        field.command(vec![Command::Orders(held)]);
+        (0..60).for_each(|_| assert!(field.step(DT)));
+        field.command(vec![Command::Tree(None)]);
+        let woods = |f: &mut Field| f.state().woods.expect("a map with trees");
+        (0..10).for_each(|_| assert!(field.step(DT)));
+        assert!(woods(&mut field).line.expect("a cable").pull < 1e3);
+        held.helm.held = Keys::from_iter([egui::Key::Q]);
+        field.command(vec![Command::Orders(held)]);
+        (0..600).for_each(|_| assert!(field.step(DT)));
+        let seen = woods(&mut field);
+        let line = seen.line.expect("a cable");
+        assert!(
+            (line.state.starts_with("Torn out") || line.state.starts_with("Tips by"))
+                && (2e3..20e3).contains(&line.most),
+            "{line:?}"
+        );
+        let root = |pieces: &[Drawn]| {
+            pieces[0]
+                .origin
+                .translated(pieces[0].links[0].at.to_array())
+        };
+        let here = root(&seen.pieces);
+        // The cable does not reach that far.
+        let start = field.world.pose().position;
+        for away in [2500., 0.] {
+            field.world.relocate(start.translated([away, 0., 30.]), 0.);
+            (0..60).for_each(|_| assert!(field.step(DT)));
+            assert!(woods(&mut field).line.is_none());
+        }
+        let moved = root(&woods(&mut field).pieces).relative_to(here);
+        assert!(moved.iter().all(|v| v.abs() < 1.), "it went {moved:?}");
+        field.command(vec![Command::Tree(None), Command::Reset(map, site)]);
+        assert!(field.step(DT));
+        let seen = woods(&mut field);
+        assert!(seen.pieces.is_empty() && seen.line.is_none());
+        let grounds = crate::maps::find("grounds").unwrap();
+        field.command(vec![Command::Reset(grounds, &grounds.sites[0])]);
+        assert!(field.step(DT) && field.state().woods.is_none());
+    }
+
+    /// Where the pickup and all that flies is.
+    fn places(f: &Field) -> (Location, [f64; 4], Vec<Location>) {
+        let pose = f.world.pose();
+        (
+            pose.position,
+            pose.orientation,
+            f.world.particles().iter().map(|p| p.position).collect(),
+        )
+    }
+    /// Ambient wind drift must not lift snow on a calm starting day.
+    #[test]
+    fn drifts_are_nothing_in_the_wind_that_a_map_starts_with() {
+        for key in ["divide", "grounds", "snow"] {
+            let map = crate::maps::find(key).unwrap();
+            let [mut with, mut without] = [0; 2].map(|_| Field::new(map, &map.sites[0], 42, None));
+            without.drifts = None;
+            for _ in 0..180 {
+                for f in [&mut with, &mut without] {
+                    f.command(vec![driving(map)]);
+                    f.step(DT);
+                }
+                assert!(places(&with) == places(&without), "{key}");
+            }
+            assert_eq!(with.world.inventory(), without.world.inventory(), "{key}");
+        }
+    }
+
+    /// Hands on whatever the player is in, for so many ticks of a usual day.
+    fn work(field: &mut Field, ticks: usize, throttle: f64, tapped: Option<egui::Key>) {
+        let Command::Orders(mut o) = driving(field.report.map) else {
+            unreachable!()
+        };
+        o.helm.controls.throttle = throttle;
+        field.command(vec![Command::Orders(o)]);
+        if let Some(key) = tapped {
+            field.command(vec![Command::Tap(Helm {
+                tapped: [key].into_iter().collect(),
+                ..o.helm
+            })]);
+        }
+        (0..ticks).for_each(|_| assert!(field.step(DT)));
+    }
+    #[test]
+    fn a_bench_in_the_hall_has_tools_that_tighten_a_nut_and_take_it_off() {
+        let map = crate::maps::find("hall").unwrap();
+        let mut field = Field::new(map, map.site(Some("wheel")).unwrap(), 42, None);
+        let seen = |f: &mut Field| {
+            let report = f.state();
+            report.crafts[report.helm].clone()
+        };
+        let pull = |f: &mut Field| {
+            seen(f).gauges[0]
+                .1
+                .trim_end_matches(" kN")
+                .parse::<f64>()
+                .unwrap()
+        };
+        assert_eq!(seen(&mut field).card.key, "wheel");
+        work(&mut field, 1, 0., Some(egui::Key::Q));
+        work(&mut field, 1, 0., Some(egui::Key::Q));
+        assert_eq!(seen(&mut field).title, Some("Impact driver"));
+        work(&mut field, 120, 1., None);
+        assert!(pull(&mut field) > 20., "{} kN", pull(&mut field));
+        work(&mut field, 240, -1., None);
+        assert_eq!(pull(&mut field), 0.);
+        // What fell off is a body of the world.
+        assert_eq!(field.bodies.as_ref().unwrap().poses(&field.world).len(), 2);
+    }
+    #[test]
+    fn the_bench_beside_the_parked_pickup_soon_sleeps() {
+        let map = crate::maps::find("divide").unwrap();
+        let mut field = Field::new(map, &map.sites[0], 42, None);
+        assert!(field.state().crafts[field.helm].card.is_pickup());
+        work(&mut field, 240, 0., None);
+        let bodies = field.bodies.as_ref().unwrap();
+        assert_eq!(
+            (bodies.poses(&field.world).len(), bodies.awake(&field.world)),
+            (1, 0)
+        );
+    }
+    /// A boat tears a thin birch away from the shore, and tows it over the lake.
+    #[test]
+    fn a_boat_tows_a_tree_that_floats() {
+        let map = crate::maps::find("lake").unwrap();
+        let mut field = Field::new(map, map.site(Some("slip")).unwrap(), 42, Card::find("boat"));
+        let Command::Orders(mut ahead) = orders(false) else {
+            unreachable!()
+        };
+        ahead.helm.controls.throttle = 0.5;
+        field.command(vec![Command::Orders(ahead)]);
+        (0..150).for_each(|_| assert!(field.step(DT)));
+        ahead.helm.controls.throttle = 1.;
+        field.command(vec![Command::Orders(ahead), Command::Tree(None)]);
+        (0..480).for_each(|_| assert!(field.step(DT)));
+        let seen = field.state().woods.unwrap();
+        let line = seen.line.expect("a cable");
+        assert!(line.state != "Holds" && line.most > 1e3, "{line:?}");
+        // Its stem breaks on the way. No piece lies on the bed, though a crown hangs
+        // below the surface by most of its width.
+        let mut wet = 0;
+        for piece in seen.pieces.iter() {
+            for link in &piece.links {
+                let at = piece.origin.translated(link.at.to_array());
+                let here = field.world.sample(at);
+                let above = at.local[1] - here.height - here.water;
+                wet += u32::from(here.water > 1.8);
+                assert!(
+                    here.water <= 1.8 || (-1.1..0.8).contains(&above),
+                    "{above} m above {} m of water",
+                    here.water
+                );
+            }
+        }
+        assert!(wet > 5, "{wet} links over deep water");
+    }
+    /// Sand that a blast throws at a boat and at a person ends at them. It used to fly
+    /// through all but the pickup.
+    #[test]
+    fn thrown_sand_stays_out_of_a_boat_and_a_person() {
+        use glam::DVec3;
+        use terrain::{Medium, systems::pieces::Shape};
+        let map = crate::maps::find("grounds").unwrap();
+        for (kind, away) in [("boat", 4.5), ("person", 2.)] {
+            let mut field = Field::new(map, map.site(Some("sand")).unwrap(), 42, Card::find(kind));
+            work(&mut field, 60, 0., None);
+            let ports = field.world.ports();
+            let at = field.state().crafts[field.helm].at;
+            let blast = Brush {
+                tool: Tool::Blast,
+                radius: 1.2,
+                strength: 3.,
+                ..Brush::default()
+            };
+            field.world.brush(at.translated([away, 0., 0.5]), blast, DT);
+            let (mut inside, mut beside) = (0, 0);
+            for _ in 0..90 {
+                assert!(field.step(DT));
+                let graph = field.world.graph();
+                let (bodies, solids) = (graph.look(&ports.bodies), graph.look(&ports.pieces));
+                for (slot, pieces) in solids.iter().filter(|s| s.0 != Domain::PICKUP) {
+                    let body = bodies.last(slot).unwrap()[0];
+                    let turn = |q: [f64; 4]| glam::DQuat::from_array(q).inverse();
+                    for grain in field
+                        .world
+                        .particles()
+                        .iter()
+                        .filter(|p| p.within == Medium::Air && !p.haze)
+                    {
+                        let own = turn(body.turn)
+                            * DVec3::from_array(grain.position.relative_to(body.at));
+                        for piece in pieces.iter().filter(|p| p.meets.grains) {
+                            let p =
+                                (turn(piece.turn) * (own - DVec3::from_array(piece.at))).to_array();
+                            let gap = match &piece.shape {
+                                Shape::Cuboid { half } => (0..3)
+                                    .map(|k| p[k].abs() - half[k])
+                                    .fold(f64::MIN, f64::max),
+                                Shape::Capsule { radius, half } => {
+                                    DVec3::new(p[0], p[1] - p[1].clamp(-half, *half), p[2]).length()
+                                        - radius
+                                }
+                                Shape::Ball { radius } => DVec3::from_array(p).length() - radius,
+                                Shape::Cylinder { radius, half } => {
+                                    (p[0].hypot(p[2]) - radius).max(p[1].abs() - half)
+                                }
+                                Shape::Hull { .. } => panic!("nothing here is a hull"),
+                            };
+                            inside += usize::from(gap < -2e-3);
+                            beside += usize::from((-2e-3..0.05).contains(&gap));
+                        }
+                    }
+                }
+            }
+            assert!(beside > 20, "only {beside} grains came to the {kind}");
+            assert_eq!(inside, 0, "grains in the {kind}, and {beside} beside it");
+        }
+    }
+    /// The first crate stands or floats in the way of the pickup and of the boat.
+    #[test]
+    fn the_pickup_and_the_boat_push_a_crate_along() {
+        let crates = Card::find("crate").unwrap();
+        for (map, site, craft, ahead) in [
+            ("grounds", "sand", "pickup", 5.),
+            ("lake", "slip", "boat", 11.),
+        ] {
+            let map = crate::maps::find(map).unwrap();
+            let mut field = Field::new(map, map.site(Some(site)).unwrap(), 42, Card::find(craft));
+            let crate_at = |f: &mut Field| {
+                f.state()
+                    .crafts
+                    .iter()
+                    .find(|c| c.card == crates)
+                    .unwrap()
+                    .at
+            };
+            let here = field.here().clone();
+            let (sin, cos) = here.heading().sin_cos();
+            field.put(
+                crates,
+                here.at.translated([ahead * sin, 0., ahead * cos]),
+                here.heading(),
+            );
+            // Nothing moves it before.
+            work(&mut field, 60, 0., None);
+            let from = crate_at(&mut field);
+            work(&mut field, 300, 1., None);
+            let [x, _, z] = crate_at(&mut field).relative_to(from);
+            assert!(x * sin + z * cos > 2., "{craft} moved it by {x} and {z} m");
+        }
+    }
+    /// The pickup and somebody on foot make for a ship from its left. It stands in
+    /// their way with its walls, and neither gets into them.
+    #[test]
+    fn nobody_gets_through_the_walls_of_a_ship() {
+        let map = crate::maps::find("lake").unwrap();
+        for (craft, from, front) in [("pickup", 20., 2.065), ("person", 10., 0.2)] {
+            let card = Card::find(craft).unwrap();
+            let mut field = Field::new(map, map.site(Some("meadow")).unwrap(), 42, Some(card));
+            let place = |f: &mut Field, key: &str| {
+                f.state()
+                    .crafts
+                    .iter()
+                    .find(|c| c.card.key == key)
+                    .unwrap()
+                    .clone()
+            };
+            let ship = place(&mut field, "lander");
+            let (sin, cos) = ship.heading().sin_cos();
+            let way = ship.heading() - 0.5 * PI;
+            field.put(card, ship.at.translated([from * cos, 0., -from * sin]), way);
+            let Command::Orders(mut o) = driving(map) else {
+                unreachable!()
+            };
+            o.helm.look = [way, 0.];
+            field.command(vec![Command::Orders(o)]);
+            let mut nearest = f64::INFINITY;
+            for _ in 0..600 {
+                assert!(field.step(DT));
+                let [x, _, z] = place(&mut field, craft)
+                    .at
+                    .relative_to(place(&mut field, "lander").at);
+                nearest = nearest.min(x * cos - z * sin - 3.9 - front);
+            }
+            assert!(
+                (-0.1..0.6).contains(&nearest),
+                "{craft} came to {nearest:.2} m from the walls"
+            );
+        }
+    }
+}

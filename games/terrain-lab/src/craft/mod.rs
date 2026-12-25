@@ -1,0 +1,429 @@
+//! What the player controls. A [`Craft`] steps with the world on the thread of
+//! the clock, and says after each tick what frames show of it. Its [`Card`]
+//! holds what never changes: its name, its keys, its camera and its shapes. A
+//! new craft is one more card in [`FLEET`]. The panel, the start option, the
+//! maps' berths and the replays read it from there.
+mod boat;
+mod bolts;
+pub mod bumps;
+mod cargo;
+pub mod exhibit;
+pub mod person;
+mod pickup;
+pub mod ship;
+
+use bumps::Moves;
+use egui::Key;
+use glam::{DQuat, DVec3};
+use std::{collections::BTreeSet, sync::Arc};
+use terrain::{Controls, Domain, Location, TruckPose};
+use terrain_boat::Wake;
+use terrain_bodies::Bodies;
+use terrain_render::{Flame, Part, SolidVertex};
+use terrain_scenes::scene::Seen;
+
+/// The first one is in every world.
+pub static FLEET: &[Card] = &[
+    pickup::CARD,
+    person::CARD,
+    cargo::CARD,
+    boat::CARD,
+    ship::LANDER,
+    ship::ROCKET,
+    ship::ORBITER,
+    bolts::WHEEL,
+    bolts::FLANGE,
+];
+
+pub struct Card {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// What W and S, A and D, and Space do in it.
+    pub stick: [&'static str; 3],
+    /// The keys it wants besides those. While the player is in it, the lab uses
+    /// them for nothing else.
+    pub keys: &'static [Key],
+    /// Lines for the panel of controls: what, and with which key.
+    pub help: &'static [(&'static str, &'static str)],
+    pub camera: Camera,
+    /// Metres from its middle within which one can get in.
+    pub reach: f64,
+    /// The only map that it can be on, if there is one.
+    pub only: Option<&'static str>,
+    pub build: fn() -> Box<dyn Craft>,
+    /// The coloured shapes that its parts name by their place in this list.
+    pub shapes: fn() -> Vec<Shape>,
+    /// Where a cable can hang on it, from its centre of mass.
+    pub hooks: &'static [[f64; 3]],
+}
+/// Where the camera stands behind it, in metres.
+pub struct Camera {
+    pub range: f64,
+    /// Of the point it looks at, above the middle of the craft.
+    pub lift: f64,
+    /// Whether it turns behind a craft that moves.
+    pub behind: bool,
+}
+/// Triangles in the craft's own axes: +Z ahead, +X to the left, +Y up.
+#[derive(Default)]
+pub struct Shape {
+    pub corners: Vec<SolidVertex>,
+    pub indices: Vec<u32>,
+    /// Unseen, but the water behind it is not drawn. For an open hull.
+    pub lid: bool,
+}
+impl Shape {
+    /// Adds a box, given by its middle and half its size.
+    pub fn block(&mut self, middle: DVec3, half: DVec3, colour: [f32; 3], rough: f32) {
+        for axis in 0..3 {
+            for side in [-1., 1.] {
+                let mut normal = DVec3::ZERO;
+                normal[axis] = side;
+                let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                let first = self.corners.len() as u32;
+                for (a, b) in [(-1., -1.), (side, -side), (1., 1.), (-side, side)] {
+                    let mut corner = normal;
+                    (corner[u], corner[v]) = (a, b);
+                    self.corners.push(SolidVertex {
+                        position: (middle + corner * half).as_vec3().to_array(),
+                        normal: normal.as_vec3().to_array(),
+                        colour,
+                        rough,
+                        ..Default::default()
+                    });
+                }
+                self.indices.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+            }
+        }
+    }
+}
+
+impl Card {
+    pub fn find(key: &str) -> Option<&'static Card> {
+        FLEET.iter().find(|c| c.key == key)
+    }
+    pub fn is_pickup(&self) -> bool {
+        self == &FLEET[0]
+    }
+    pub fn is_person(&self) -> bool {
+        self.key == person::CARD.key
+    }
+}
+impl PartialEq for Card {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+impl std::fmt::Debug for Card {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.key)
+    }
+}
+
+/// Something the player can get into. It lives on the thread of the world.
+pub trait Craft: Send {
+    /// Once in every world, before it is first there. For systems of its own in the
+    /// graph of the world, and for the rigid bodies there.
+    fn launch(&mut self, _world: &mut Domain, _bodies: &Bodies) {}
+    /// Put it at rest above, on or in whatever is there. `heading` runs from +Z
+    /// towards +X, in radians.
+    fn place(&mut self, world: &mut Domain, at: Location, heading: f64);
+    /// Set it upright where it is.
+    fn recover(&mut self, world: &mut Domain, at: Location, heading: f64) {
+        self.place(world, at, heading);
+    }
+    /// Before every tick of `dt` seconds. Nobody holds the helm of a craft the
+    /// player has left.
+    fn steer(&mut self, helm: Option<&Helm>, dt: f64);
+    /// Before every tick too: what its hands do to the world.
+    fn act(&mut self, _world: &mut Domain, _dt: f64) {}
+    /// Who moves it, and with that how all that is solid in the world runs into it.
+    /// Every craft has to say so, or people would walk through the next one.
+    fn moves(&mut self) -> Moves<'_>;
+    /// Where one is that is made of bodies of the world.
+    fn here(&self, _world: &Domain) -> Option<Location> {
+        None
+    }
+    /// Before the tick, for one that comes down where this world has no ground.
+    fn change(&mut self) -> Option<ship::Move> {
+        None
+    }
+    /// Instead of the tick, for one that is [`Moves::Away`].
+    fn alone(&mut self, _dt: f64) {}
+    /// Step the whole world by itself. Says whether time went on.
+    fn run(&mut self, _world: &mut Domain, _dt: f64) -> Option<bool> {
+        None
+    }
+    /// What the pickup is told to do.
+    fn drive(&self) -> Option<Controls> {
+        None
+    }
+    /// After the tick.
+    fn show(&self, world: &Domain) -> Shown;
+}
+
+/// What the player's hands do.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Helm {
+    /// Throttle, steering and brake mean the same in every craft: W and S, A
+    /// and D, Space. They are analog in a replay. The switches are the pickup's.
+    pub controls: Controls,
+    /// Where the player looks: yaw and pitch of the camera.
+    pub look: [f64; 2],
+    /// They look out of the eyes of the person they are.
+    pub own_eyes: bool,
+    /// Those keys of the card that are down.
+    pub held: Keys,
+    /// Those that went down since the last tick, also when they are up again.
+    pub tapped: Keys,
+}
+
+/// A set of keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Keys([u64; 3]);
+impl Keys {
+    pub fn has(&self, key: Key) -> bool {
+        self.0[key as usize / 64] >> (key as usize % 64) & 1 == 1
+    }
+    pub fn with(self, others: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] | others.0[i]))
+    }
+    pub fn shares(self, others: Self) -> bool {
+        (0..self.0.len()).any(|i| self.0[i] & others.0[i] != 0)
+    }
+}
+impl FromIterator<Key> for Keys {
+    fn from_iter<I: IntoIterator<Item = Key>>(keys: I) -> Self {
+        let mut set = Self::default();
+        for key in keys {
+            set.0[key as usize / 64] |= 1 << (key as usize % 64);
+        }
+        set
+    }
+}
+
+/// What frames see of a craft at a tick.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    pub card: &'static Card,
+    pub at: Location,
+    pub turn: [f64; 4],
+    pub velocity: [f64; 3],
+    /// Goes up whenever it is put somewhere and did not move there.
+    pub placed: u64,
+    /// Their `shape` counts through the shapes of the card.
+    pub parts: Vec<Part>,
+    /// What to call it there, if not by the name of its card.
+    pub title: Option<&'static str>,
+    /// Short facts for the dashboard, three at most.
+    pub gauges: Vec<(&'static str, String)>,
+    /// The experiment that this is.
+    pub exhibit: Option<Arc<Seen>>,
+    /// Waves it makes, finer than the water of the world can carry.
+    pub wake: Option<Wake>,
+    /// Water that it stirs, finer still.
+    pub churn: Option<terrain_race::Shown>,
+    /// The person that this is, to be blended whole.
+    pub person: Option<terrain_walker::Shown>,
+    /// What the panel of the ship that this is shows.
+    pub flight: Option<Arc<ship::Dials>>,
+    /// What burns behind its engines, and which of them each comes from.
+    pub flames: Vec<(usize, Flame)>,
+    /// The dry ground below them and its normal.
+    pub ground: Option<(Location, [f64; 3])>,
+}
+
+fn between(a: (Location, [f64; 4]), b: (Location, [f64; 4]), t: f64) -> (Location, [f64; 4]) {
+    let step = a.0.relative_to(b.0).map(|d| d * (1. - t));
+    let [p, q] = [a.1, b.1].map(DQuat::from_array);
+    (b.0.translated(step), p.slerp(q, t).to_array())
+}
+impl Shown {
+    /// Something without parts at rest.
+    pub fn new(card: &'static Card, at: Location) -> Self {
+        Self {
+            card,
+            at,
+            turn: [0., 0., 0., 1.],
+            velocity: [0.; 3],
+            placed: 0,
+            parts: vec![],
+            title: None,
+            gauges: vec![],
+            exhibit: None,
+            wake: None,
+            churn: None,
+            person: None,
+            flight: None,
+            flames: vec![],
+            ground: None,
+        }
+    }
+    /// Out of sight of the ground.
+    pub fn away(&self) -> bool {
+        self.flight.as_ref().is_some_and(|f| f.away)
+    }
+    /// Nobody gets out of a ship that does not stand.
+    pub fn sealed(&self) -> bool {
+        self.flight.as_ref().is_some_and(|f| !f.stands)
+    }
+    /// The moment at `t` from the tick `self` to the tick `next`.
+    pub fn towards(&self, next: &Self, t: f64) -> Self {
+        let mut out = next.clone();
+        let chart = |s: &Self| s.flight.as_ref().map(|f| f.chart);
+        if self.placed != next.placed || self.card != next.card || chart(self) != chart(next) {
+            return out;
+        }
+        (out.at, out.turn) = between((self.at, self.turn), (next.at, next.turn), t);
+        if let (Some(a), Some(b)) = (&self.person, &next.person) {
+            out.person = Some(a.blend(b, t));
+            return out;
+        }
+        for (part, was) in out.parts.iter_mut().zip(&self.parts) {
+            if part.shape == was.shape {
+                (part.at, part.turn) = between((was.at, was.turn), (part.at, part.turn), t);
+            }
+        }
+        out.flames = self.burns(next, (out.at, out.turn), t);
+        out
+    }
+    /// Its flames on the way to `next`, once it is there. Each stays at its nozzle, and
+    /// one that is out at one end lights up or goes out in between.
+    fn burns(&self, next: &Self, (at, turn): (Location, [f64; 4]), t: f64) -> Vec<(usize, Flame)> {
+        let engines: BTreeSet<usize> = self
+            .flames
+            .iter()
+            .chain(&next.flames)
+            .map(|f| f.0)
+            .collect();
+        let turn = DQuat::from_array(turn);
+        let one = |engine: usize| {
+            // Seen from the craft.
+            let lit = |s: &Self| {
+                let back = DQuat::from_array(s.turn).inverse();
+                let (_, f) = s.flames.iter().find(|f| f.0 == engine)?;
+                Some((
+                    back * DVec3::from_array(f.at.relative_to(s.at)),
+                    back * DVec3::from_array(f.way),
+                    *f,
+                ))
+            };
+            let (was, will) = (lit(self), lit(next));
+            let share = was.map_or(0., |_| 1. - t) + will.map_or(0., |_| t);
+            let ((p, u, a), (q, v, b)) = (was.or(will)?, will.or(was)?);
+            Some((
+                engine,
+                Flame {
+                    at: at.translated((turn * p.lerp(q, t)).to_array()),
+                    way: (turn * u.lerp(v, t)).normalize().to_array(),
+                    ..a.towards(&b, t as f32).dimmed(share as f32)
+                },
+            ))
+        };
+        engines.into_iter().filter_map(one).collect()
+    }
+    /// Radians from +Z towards +X.
+    pub fn heading(&self) -> f64 {
+        let front = DQuat::from_array(self.turn) * DVec3::Z;
+        front.x.atan2(front.z)
+    }
+    pub fn speed(&self) -> f64 {
+        DVec3::from_array(self.velocity).length()
+    }
+    /// What the camera follows. It looks a little above the place it is given.
+    pub fn subject(&self) -> TruckPose {
+        const EYE: f64 = 0.38;
+        TruckPose {
+            position: self.at.translated([0., self.card.camera.lift - EYE, 0.]),
+            orientation: self.turn,
+            velocity: self.velocity,
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_set_holds_the_keys_put_into_it_and_no_others() {
+        let some = [
+            Key::ArrowDown,
+            Key::Q,
+            Key::ShiftLeft,
+            *Key::ALL.last().unwrap(),
+        ];
+        let set: Keys = some.into_iter().collect();
+        for &key in Key::ALL {
+            assert_eq!(set.has(key), some.contains(&key), "{key:?}");
+        }
+        assert_ne!(set, Keys::default());
+    }
+
+    #[test]
+    fn a_craft_that_was_put_elsewhere_is_never_shown_on_the_way() {
+        let one = |x: f64, placed: u64| Shown {
+            turn: DQuat::from_rotation_y(x).to_array(),
+            velocity: [0.; 3],
+            placed,
+            parts: vec![Part {
+                key: 0,
+                shape: 0,
+                at: Location::new(x, 1., 0.),
+                turn: [0., 0., 0., 1.],
+            }],
+            ..Shown::new(&FLEET[2], Location::new(x, 0., 0.))
+        };
+        let half = one(0., 1).towards(&one(1., 1), 0.5);
+        assert!((half.at.relative_to(Location::ZERO)[0] - 0.5).abs() < 1e-12);
+        assert!((half.parts[0].at.relative_to(Location::ZERO)[0] - 0.5).abs() < 1e-12);
+        assert!((half.heading() - 0.5).abs() < 1e-9);
+        assert_eq!(one(0., 1).towards(&one(1., 2), 0.5).at, one(1., 2).at);
+    }
+
+    /// A ship at a kilometre per second goes 17 m in a tick. One of its engines burns all
+    /// the time, one starts and one stops.
+    #[test]
+    fn a_flame_stays_at_its_nozzle_in_every_frame() {
+        let one = |x: f64, lit: &[usize]| {
+            let turn = DQuat::from_rotation_z(0.1 * x);
+            let at = Location::new(x, 0., 0.);
+            let flame = |&k: &usize| {
+                let nozzle = at.translated((turn * DVec3::new(k as f64, -3., 0.)).to_array());
+                (
+                    k,
+                    Flame {
+                        at: nozzle,
+                        way: (turn * -DVec3::Y).to_array(),
+                        mouth: [1.; 3],
+                        length: 5.,
+                        ..Flame::default()
+                    },
+                )
+            };
+            Shown {
+                turn: turn.to_array(),
+                flames: lit.iter().map(flame).collect(),
+                ..Shown::new(&FLEET[2], at)
+            }
+        };
+        for t in [0., 0.25, 0.9] {
+            let shown = one(0., &[0, 1]).towards(&one(17., &[0, 2]), t);
+            assert_eq!(
+                shown.flames.iter().map(|f| f.0).collect::<Vec<_>>(),
+                [0, 1, 2]
+            );
+            let light = [1., 1. - t, t];
+            for (k, f) in &shown.flames {
+                let from = DQuat::from_array(shown.turn).inverse()
+                    * DVec3::from_array(f.at.relative_to(shown.at));
+                assert!(
+                    (from - DVec3::new(*k as f64, -3., 0.)).length() < 1e-9,
+                    "{from}"
+                );
+                assert!((f64::from(f.mouth[0]) - light[*k]).abs() < 1e-6 && f.length == 5.);
+            }
+        }
+    }
+}
