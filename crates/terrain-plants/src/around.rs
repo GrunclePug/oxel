@@ -3,6 +3,7 @@
 //! up once a tick at the places that the tree names.
 use crate::{math::*, moving::Moving};
 use terrain_soil::native::Plate;
+use terrain_systems::pieces::{Gives, Piece, Shape as Solid};
 
 /// The ground below one point, as a plane.
 #[derive(Clone, Copy, Debug)]
@@ -140,42 +141,40 @@ impl Form {
         at.length() + radius
     }
 }
-/// Wood under an edge of steel, N/m: 5 % of 119 kJ in 20 to 75 mm, Lundström 2009.
-const WOOD: f64 = 5e6;
 /// Rounding of the edges of a box, so that a stem that is pressed in still has
 /// a way out.
 const ROUND: f64 = 0.2;
 impl Shape {
-    /// The front of a pickup in crash tests takes about 1 MN/m, and cars leave a
-    /// fast impact with 0.1 to 0.2 of their speed. The friction of bark on it is
-    /// a guess.
-    pub fn sheet(low: DVec3, high: DVec3) -> Self {
-        Self {
-            form: Form::Box { low, high },
-            turn: DQuat::IDENTITY,
-            stiff: 1e6,
-            springs: 0.04,
-            grip: 0.4,
-        }
-    }
-    pub fn tyre(at: DVec3, radius: f64) -> Self {
-        Self {
-            form: Form::Ball { at, radius },
-            turn: DQuat::IDENTITY,
-            stiff: 2.5e5,
-            springs: 1.,
-            grip: 0.7,
-        }
-    }
-    /// Something that is harder than wood, with the friction of steel on green
-    /// wood that Lundström 2009 measured.
-    pub fn hard(form: Form) -> Self {
+    /// A piece of a body as a trunk finds it. A drum and a hull are boxes, and what is long
+    /// and round has round ends.
+    pub fn of(piece: &Piece) -> Self {
+        let turn = DQuat::from_array(piece.turn);
+        let at = turn.inverse() * DVec3::from_array(piece.at);
+        let tube = |half: f64, radius: f64| Form::Round {
+            low: at - half * DVec3::Y,
+            high: at + half * DVec3::Y,
+            radius,
+        };
+        let form = match piece.shape {
+            Solid::Ball { radius } => Form::Ball { at, radius },
+            Solid::Capsule { radius, half } => tube(half, radius),
+            Solid::Cylinder { radius, half } if half > radius => tube(half - radius, radius),
+            _ => {
+                let [low, high] = piece.shape.bounds().map(|end| at + DVec3::from_array(end));
+                Form::Box { low, high }
+            }
+        };
+        let Gives {
+            stiff,
+            springs,
+            grip,
+        } = piece.gives;
         Self {
             form,
-            turn: DQuat::IDENTITY,
-            stiff: WOOD,
-            springs: 0.2,
-            grip: 0.3,
+            turn,
+            stiff,
+            springs,
+            grip,
         }
     }
     /// Whether a stem from `a` to `b` can come closer than `reach` at all.

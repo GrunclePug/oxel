@@ -5,33 +5,12 @@ use terrain_hydro::Form;
 use terrain_systems::math::{
     IDENTITY, X, Z, add, compose, cross, inverse, norm, rotate, scale, sub, turn,
 };
-use terrain_systems::{Quat, Vec3, skin};
-
-/// A convex form around its own origin, in metres. Round ones stand along
-/// their y axis.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Shape {
-    Ball {
-        radius: f64,
-    },
-    /// Half of each side.
-    Cuboid {
-        half: Vec3,
-    },
-    Cylinder {
-        radius: f64,
-        half: f64,
-    },
-    /// A cylinder of twice `half` with a half ball on each end.
-    Capsule {
-        radius: f64,
-        half: f64,
-    },
-    /// The smallest convex form around these points.
-    Hull {
-        points: Vec<Vec3>,
-    },
-}
+pub use terrain_systems::pieces::Shape;
+use terrain_systems::{
+    Quat, Vec3,
+    pieces::{Piece, Pieces},
+    skin,
+};
 
 /// One form in a [`Solid`].
 #[derive(Clone, Debug, PartialEq)]
@@ -98,11 +77,9 @@ impl Solid {
         Self::of([Part::new(shape, density)])
     }
     pub fn of(parts: impl IntoIterator<Item = Part>) -> Self {
-        // Dry wood on wood or on stone lies between 0.25 and 0.6 (Bowden and
-        // Tabor 1950, The Friction and Lubrication of Solids).
         Self {
             parts: parts.into_iter().collect(),
-            friction: 0.45,
+            friction: Pieces::default().friction,
             bounce: 0.1,
         }
     }
@@ -128,6 +105,17 @@ impl Solid {
     /// In the axes of the solid.
     pub fn centre_of_mass(&self) -> Vec3 {
         self.weight().local_com.to_array()
+    }
+    /// What of it others run into, from its centre of mass: all but ballast.
+    pub fn pieces(&self) -> Pieces {
+        let com = self.centre_of_mass();
+        let parts = self.parts.iter().filter(|p| p.touches);
+        Pieces::new(parts.map(|p| {
+            Piece::new(p.shape.clone())
+                .at(sub(p.at, com))
+                .turned(p.turn)
+        }))
+        .rubbing(self.friction)
     }
     /// Its skin of small faces for ground, water and air, from its centre of mass
     /// and with no face longer than `pitch` m. Ballast has none.
@@ -168,14 +156,17 @@ impl Solid {
     }
 }
 
-impl Shape {
-    pub fn cuboid(half: Vec3) -> Self {
-        Self::Cuboid { half }
-    }
-    pub fn ball(radius: f64) -> Self {
-        Self::Ball { radius }
-    }
-    pub(crate) fn engine(&self) -> engine::SharedShape {
+/// What the engine, the water and the ground make of a shape.
+pub(crate) trait Forms {
+    fn engine(&self) -> engine::SharedShape;
+    /// The form whose drag it has, and how that lies in its axes.
+    fn form(&self) -> (Form, Quat);
+    fn skin(&self, pitch: f64) -> skin::Form;
+    /// Radius with which it rolls over the ground, 0 for what has edges.
+    fn roundness(&self) -> f64;
+}
+impl Forms for Shape {
+    fn engine(&self) -> engine::SharedShape {
         use engine::SharedShape as S;
         match self {
             Self::Ball { radius } => S::ball(*radius),
@@ -191,7 +182,6 @@ impl Shape {
             }
         }
     }
-    /// The form whose drag it has, and how that lies in its axes.
     fn form(&self) -> (Form, Quat) {
         // Along X there, along Y here.
         let upright = turn(Z, std::f64::consts::FRAC_PI_2);
@@ -269,18 +259,7 @@ impl Shape {
             }
         }
     }
-    /// How far it reaches from its own origin, m.
-    pub(crate) fn reach(&self) -> f64 {
-        match self {
-            Self::Ball { radius } => *radius,
-            Self::Cuboid { half } => norm(*half),
-            Self::Cylinder { radius, half } => radius.hypot(*half),
-            Self::Capsule { radius, half } => radius + half,
-            Self::Hull { points } => points.iter().map(|p| norm(*p)).fold(0., f64::max),
-        }
-    }
-    /// Radius with which it rolls over the ground, 0 for what has edges.
-    pub(crate) fn roundness(&self) -> f64 {
+    fn roundness(&self) -> f64 {
         match self {
             Self::Ball { radius }
             | Self::Cylinder { radius, .. }

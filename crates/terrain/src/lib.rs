@@ -40,6 +40,7 @@ mod dynamics;
 mod edit;
 mod hull;
 mod murk;
+mod others;
 mod solid;
 pub use edit::Clod;
 mod bench;

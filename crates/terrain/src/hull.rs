@@ -147,35 +147,47 @@ pub(crate) struct Crowd {
 /// Which panels may touch a box in the body's frame. Every axis is cut into slices, and
 /// for each of them a word says what begins before its end, another what ends after its
 /// start. A bit stands for a panel, so six words tell what is near.
-struct Near([[[u64; SLICES]; 2]; 3]);
+pub(crate) struct Near {
+    rows: [[[u64; SLICES]; 2]; 3],
+    /// Where the first slice begins, m, and how many there are in a metre.
+    from: [f64; 3],
+    per: [f64; 3],
+}
 const SLICES: usize = 64;
-static NEAR: Near = Near::new();
+/// The hull is 4.8 m long, and slices of a twelfth of a metre part its walls.
+static NEAR: Near = Near::new(HULL_BOXES, [-2.6; 3], [12.; 3]);
 impl Near {
-    const fn slice(at: f64) -> usize {
-        /// The hull is 4.8 m long, and slices of a twelfth of a metre part its walls.
-        const FROM_M: f64 = -2.6;
-        const PER_M: f64 = 12.;
-        let slice = ((at - FROM_M) * PER_M) as usize;
+    /// 64 boxes at most between two corners.
+    pub fn of(boxes: &[[Vec3; 2]], [low, high]: [Vec3; 2]) -> Self {
+        Self::new(
+            boxes,
+            low,
+            std::array::from_fn(|k| SLICES as f64 / (high[k] - low[k]).max(1e-3)),
+        )
+    }
+    #[inline]
+    const fn slice(from: f64, per: f64, at: f64) -> usize {
+        let slice = ((at - from) * per) as usize;
         if slice < SLICES {
             slice
         } else {
             SLICES - 1
         }
     }
-    const fn new() -> Self {
-        assert!(HULL_BOXES.len() <= u64::BITS as usize);
+    const fn new(boxes: &[[Vec3; 2]], from: [f64; 3], per: [f64; 3]) -> Self {
+        assert!(boxes.len() <= u64::BITS as usize);
         let mut rows = [[[0; SLICES]; 2]; 3];
         let mut k = 0;
         while k < 3 {
             let mut i = 0;
-            while i < HULL_BOXES.len() {
-                let [lo, hi] = HULL_BOXES[i];
+            while i < boxes.len() {
+                let [lo, hi] = boxes[i];
                 let mut slice = 0;
                 while slice < SLICES {
-                    if Self::slice(lo[k]) <= slice {
+                    if Self::slice(from[k], per[k], lo[k]) <= slice {
                         rows[k][0][slice] |= 1 << i
                     }
-                    if Self::slice(hi[k]) >= slice {
+                    if Self::slice(from[k], per[k], hi[k]) >= slice {
                         rows[k][1][slice] |= 1 << i
                     }
                     slice += 1;
@@ -184,14 +196,15 @@ impl Near {
             }
             k += 1;
         }
-        Self(rows)
+        Self { rows, from, per }
     }
     #[inline]
     fn along(&self, k: usize, lo: f64, hi: f64) -> u64 {
-        self.0[k][0][Self::slice(hi)] & self.0[k][1][Self::slice(lo)]
+        let slice = |at| Self::slice(self.from[k], self.per[k], at);
+        self.rows[k][0][slice(hi)] & self.rows[k][1][slice(lo)]
     }
     #[inline]
-    fn around(&self, lo: Vec3, hi: Vec3) -> u64 {
+    pub fn around(&self, lo: Vec3, hi: Vec3) -> u64 {
         self.along(0, lo[0], hi[0]) & self.along(1, lo[1], hi[1]) & self.along(2, lo[2], hi[2])
     }
 }
@@ -222,7 +235,7 @@ fn slab([lo, hi]: &[Vec3; 2], from: Vec3, way: Vec3, one: Vec3) -> (f64, f64, us
 }
 /// The panels of a set in their order.
 #[inline]
-fn each(mut set: u64) -> impl Iterator<Item = usize> {
+pub(crate) fn each(mut set: u64) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         let first = (set > 0).then(|| set.trailing_zeros() as usize);
         set &= set.wrapping_sub(1);

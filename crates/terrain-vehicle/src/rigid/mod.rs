@@ -10,7 +10,7 @@ mod dynamics;
 mod geometry;
 pub use geometry::{tyre_distance, tyre_support};
 mod hull;
-pub use hull::{HULL_BOXES, ROOFS};
+pub use hull::{pieces, HULL_BOXES, ROOFS};
 mod planing;
 pub use planing::{planing, SLIDE};
 mod power;

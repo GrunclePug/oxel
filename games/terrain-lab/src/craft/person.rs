@@ -3,17 +3,18 @@
 //! gets into the next.
 use super::{
     Camera, Card, Craft, Helm, Shown,
-    bumps::{Floor, Hull, Mover, Moves},
+    bumps::{Floor, Mover, Moves},
 };
 use egui::Key;
 use glam::DVec3;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use terrain::{
     Domain, Ground, Guest, Location,
-    systems::{Body, Push, Slot},
+    systems::{
+        Body, Push, Slot,
+        pieces::{Gives, Meets, Piece, Pieces, Shape},
+    },
 };
-use terrain_bodies::{Part as Block, Shape, Solid};
-use terrain_plants::around::Shape as Bark;
 use terrain_walker::{Intent, Person};
 
 pub const CARD: Card = Card {
@@ -49,24 +50,22 @@ pub const CARD: Card = Card {
 
 /// A block of so much to each side, so far over the hips. A chest gives way by a metre
 /// for each 26 kN, from memory of tests on the dead by Kroell.
-fn block(half: [f64; 3], above: f64) -> Hull {
-    let solid = Solid::of([Block::new(Shape::cuboid(half), 1.).at([0., above, 0.])]);
-    Hull::new(solid, |form| Bark {
-        stiff: 26e3,
-        springs: 0.3,
-        grip: 0.4,
-        ..Bark::hard(form)
-    })
+fn block(half: [f64; 3], above: f64) -> Piece {
+    Piece::new(Shape::cuboid(half))
+        .at([0., above, 0.])
+        .gives(Gives {
+            stiff: 26e3,
+            springs: 0.3,
+            grip: 0.4,
+        })
 }
 /// The hips are 0.95 m over the soles. What is lower than half a metre their feet step
 /// onto, so for bodies they begin there. Nobody can stand on a trunk.
-static UPRIGHT: LazyLock<Arc<Hull>> = LazyLock::new(|| {
-    Arc::new(Hull {
-        solid: block([0.2, 0.625, 0.2], 0.175).solid,
-        ..block([0.2, 0.825, 0.2], -0.025)
-    })
+static UPRIGHT: LazyLock<Pieces> = LazyLock::new(|| {
+    let whole = block([0.2, 0.825, 0.2], -0.025).meets(Meets::TRUNKS.and(Meets::GRAINS));
+    Pieces::new([block([0.2, 0.625, 0.2], 0.175).meets(Meets::BODIES), whole])
 });
-static LYING: LazyLock<Arc<Hull>> = LazyLock::new(|| Arc::new(block([0.3, 0.15, 0.3], 0.)));
+static LYING: LazyLock<Pieces> = LazyLock::new(|| Pieces::new([block([0.3, 0.15, 0.3], 0.)]));
 
 struct Walk {
     who: Person,
@@ -133,7 +132,7 @@ impl Guest for Walk {
     }
 }
 impl Mover for Walk {
-    fn pieces(&mut self) -> Vec<(Body, Arc<Hull>)> {
+    fn solid(&mut self) -> Vec<(Body, Pieces)> {
         let who = &self.who;
         let [x, y, z] = who.velocity();
         // Only their feet turn them.

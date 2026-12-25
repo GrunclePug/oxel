@@ -2,18 +2,19 @@
 //! Here it only gets a helm, a place on the water and gauges.
 use super::{
     Camera, Card, Craft, Helm, Shape, Shown,
-    bumps::{Hull, Mover, Moves},
+    bumps::{Mover, Moves},
 };
 use egui::Key;
 use glam::{DQuat, DVec3};
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use terrain::{
     Domain, Ground, Guest, Location,
-    systems::{Body, Push},
+    systems::{
+        Body, Push,
+        pieces::{Meets, Piece, Pieces, Shape as Form},
+    },
 };
 use terrain_boat::{Boat, Controls, look, race::Racing};
-use terrain_bodies::{Part as Block, Shape as Form, Solid};
-use terrain_plants::around::Shape as Bark;
 use terrain_render::{Part, SolidVertex};
 
 pub const CARD: Card = Card {
@@ -128,7 +129,7 @@ impl Guest for Launch {
     }
 }
 impl Mover for Launch {
-    fn pieces(&mut self) -> Vec<(Body, Arc<Hull>)> {
+    fn solid(&mut self) -> Vec<(Body, Pieces)> {
         let (pose, own) = (self.with.boat.pose(), self.with.boat.body());
         let body = Body {
             at: pose.at,
@@ -146,12 +147,10 @@ impl Mover for Launch {
 
 /// What `look` shows of it, between two corners each, from the keel at the transom: the
 /// open deck between its sides, the wheelhouse, and the bow with the ramp folded up.
-static HULL: LazyLock<Arc<Hull>> = LazyLock::new(|| {
+static HULL: LazyLock<Pieces> = LazyLock::new(|| {
     let centre = Boat::landing_craft(Location::ZERO, 0.).pose().centre;
-    let block = |[low, high]: [[f64; 3]; 2]| {
-        let (low, high) = (DVec3::from_array(low), DVec3::from_array(high));
-        Block::new(Form::cuboid((0.5 * (high - low)).to_array()), 1.)
-            .at((0.5 * (low + high) - centre).to_array())
+    let block = |ends: [[f64; 3]; 2]| {
+        Piece::block(ends.map(|end| (DVec3::from_array(end) - centre).to_array()))
     };
     let mut open = vec![
         [[-1.4, 0.1, 0.], [1.4, 0.46, 7.8]],
@@ -166,7 +165,7 @@ static HULL: LazyLock<Arc<Hull>> = LazyLock::new(|| {
         open.push([[near - way, 0.5, 7.8], [far - way, 1.15, 9.2]]);
     }
     // There the deck climbs with the bottom, from 0.46 to 0.88 m over two metres.
-    let climbs = Block::new(Form::cuboid([1.2, 0.15, 1.]), 1.)
+    let climbs = Piece::new(Form::cuboid([1.2, 0.15, 1.]))
         .at((DVec3::new(0., 0.523, 8.057) - centre).to_array())
         .turned(DQuat::from_rotation_x(-0.212).to_array());
     // A trunk stays outside of it all.
@@ -175,11 +174,12 @@ static HULL: LazyLock<Arc<Hull>> = LazyLock::new(|| {
         [[-1., 0.5, 7.8], [1., 1.35, 9.5]],
         [[-0.78, 1.15, 0.55], [0.78, 2.29, 1.95]],
     ];
-    let solid = Solid::of(open.into_iter().map(block).chain([climbs]));
-    Arc::new(Hull {
-        solid,
-        ..Hull::new(Solid::of(closed.map(block)), Bark::hard)
-    })
+    let open = open
+        .into_iter()
+        .map(block)
+        .chain([climbs])
+        .map(|p| p.meets(Meets::BODIES.and(Meets::GRAINS)));
+    Pieces::new(open.chain(closed.map(|ends| block(ends).meets(Meets::TRUNKS))))
 });
 fn shapes() -> Vec<Shape> {
     let vertex = |c: &look::Corner| SolidVertex {

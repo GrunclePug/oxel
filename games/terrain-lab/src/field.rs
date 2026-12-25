@@ -581,11 +581,7 @@ impl Simulation for Field {
         for (_, craft) in &mut self.crafts {
             craft.act(&mut self.world, dt);
         }
-        if let Some(bodies) = &self.bodies {
-            let forest = self.woods.as_ref().map(|w| &w.forest);
-            self.bumps
-                .meet(&mut self.world, bodies, forest, &mut self.crafts);
-        }
+        self.bumps.meet(&mut self.world, &mut self.crafts);
         if let Some(woods) = &mut self.woods {
             let held = |key| f64::from(self.helm == 0 && helm.held.has(key));
             woods.wind(&mut self.world, held(egui::Key::Q) - held(egui::Key::Z));
@@ -1033,6 +1029,68 @@ mod tests {
             }
         }
         assert!(wet > 5, "{wet} links over deep water");
+    }
+    /// Sand that a blast throws at a boat and at a person ends at them. It used to fly
+    /// through all but the pickup.
+    #[test]
+    fn thrown_sand_stays_out_of_a_boat_and_a_person() {
+        use glam::DVec3;
+        use terrain::{Medium, systems::pieces::Shape};
+        let map = crate::maps::find("grounds").unwrap();
+        for (kind, away) in [("boat", 4.5), ("person", 2.)] {
+            let mut field = Field::new(map, map.site(Some("sand")).unwrap(), 42, Card::find(kind));
+            work(&mut field, 60, 0., None);
+            let ports = field.world.ports();
+            let at = field.state().crafts[field.helm].at;
+            let blast = Brush {
+                tool: Tool::Blast,
+                radius: 1.2,
+                strength: 3.,
+                ..Brush::default()
+            };
+            field.world.brush(at.translated([away, 0., 0.5]), blast, DT);
+            let (mut inside, mut beside) = (0, 0);
+            for _ in 0..90 {
+                assert!(field.step(DT));
+                let graph = field.world.graph();
+                let (bodies, solids) = (graph.look(&ports.bodies), graph.look(&ports.pieces));
+                for (slot, pieces) in solids.iter().filter(|s| s.0 != Domain::PICKUP) {
+                    let body = bodies.last(slot).unwrap()[0];
+                    let turn = |q: [f64; 4]| glam::DQuat::from_array(q).inverse();
+                    for grain in field
+                        .world
+                        .particles()
+                        .iter()
+                        .filter(|p| p.within == Medium::Air && !p.haze)
+                    {
+                        let own = turn(body.turn)
+                            * DVec3::from_array(grain.position.relative_to(body.at));
+                        for piece in pieces.iter().filter(|p| p.meets.grains) {
+                            let p =
+                                (turn(piece.turn) * (own - DVec3::from_array(piece.at))).to_array();
+                            let gap = match &piece.shape {
+                                Shape::Cuboid { half } => (0..3)
+                                    .map(|k| p[k].abs() - half[k])
+                                    .fold(f64::MIN, f64::max),
+                                Shape::Capsule { radius, half } => {
+                                    DVec3::new(p[0], p[1] - p[1].clamp(-half, *half), p[2]).length()
+                                        - radius
+                                }
+                                Shape::Ball { radius } => DVec3::from_array(p).length() - radius,
+                                Shape::Cylinder { radius, half } => {
+                                    (p[0].hypot(p[2]) - radius).max(p[1].abs() - half)
+                                }
+                                Shape::Hull { .. } => panic!("nothing here is a hull"),
+                            };
+                            inside += usize::from(gap < -2e-3);
+                            beside += usize::from((-2e-3..0.05).contains(&gap));
+                        }
+                    }
+                }
+            }
+            assert!(beside > 20, "only {beside} grains came to the {kind}");
+            assert_eq!(inside, 0, "grains in the {kind}, and {beside} beside it");
+        }
     }
     /// The first crate stands or floats in the way of the pickup and of the boat.
     #[test]

@@ -73,7 +73,6 @@ pub use piece::Canopy;
 use woods::{Order, Outside, Woods};
 
 use crate::{
-    around::Shape,
     grove::{Cover, Grove, Name, Stem, Tile},
     math::*,
     species::Tree,
@@ -125,19 +124,15 @@ pub fn looks(seed: u64) -> u32 {
 }
 
 impl Forest {
-    /// Let a world have trees. Do it once. The pickup can hit them from the
-    /// start, other bodies once they have a [`shape`](Self::shape).
+    /// Let a world have trees. Do it once. All that has something solid in
+    /// [`Ports::pieces`] can hit them.
     ///
     /// # Panics
     /// If it has them already.
     pub fn join(world: &mut Domain) -> Self {
         let (ports, ground) = (world.ports(), world.ground());
-        let mut own = Woods::default();
-        if world.has_pickup() {
-            own.shape(Domain::PICKUP, woods::pickup());
-        }
         let graph = world.graph_mut();
-        let woods = graph.port("woods", "", own);
+        let woods = graph.port("woods", "", Woods::default());
         graph.add("trees", Step::new(0), |w| {
             // Before the bodies, which so get this in the same tick too.
             w.rank(Domain::TOUCH - 1);
@@ -146,12 +141,13 @@ impl Forest {
                 w.reads(&ports.air),
                 w.senses(&ports.bodies, |_| 0, |a, b| a != b),
             );
-            let pushes = w.gives(&ports.pushes);
+            let (pushes, solids) = (w.gives(&ports.pushes), w.reads(&ports.pieces));
             move |io: &Io, over: Span| {
                 io.write(&woods).tick(&mut Outside {
                     land: &mut io.write(&land),
                     air: &io.read(&air),
                     look: &io.read(&look),
+                    solids: &io.read(&solids),
                     pushes: &mut io.give(&pushes),
                     over,
                 });
@@ -176,11 +172,6 @@ impl Forest {
     /// Plant one tree. It stands on the ground whatever height is given.
     pub fn plant(&self, world: &mut Domain, tree: Tree, at: Location, yaw: f64) -> Name {
         world.graph_mut().edit(&self.woods).plant(tree, at, yaw)
-    }
-    /// Let a body hit trees with these shapes, in its own axes from its centre of
-    /// mass. None, and trees no longer notice it.
-    pub fn shape(&self, world: &mut Domain, body: Slot, shapes: Vec<Shape>) {
-        world.graph_mut().edit(&self.woods).shape(body, shapes);
     }
     /// Look after the trees around this place as well as those around the bodies:
     /// somebody digs there, or pours water. Not for a camera, or what falls would

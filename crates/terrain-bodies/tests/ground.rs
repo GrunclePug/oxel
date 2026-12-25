@@ -98,6 +98,39 @@ fn a_joint_holds_until_it_breaks() {
     assert!(!bodies.holds(&world, link));
 }
 
+/// One crate alone and two others 40 m away, which are worked out apart until a long bar
+/// ties them, whichever end one names first. That ended the game if the lonely one came first.
+#[test]
+fn a_joint_may_tie_one_crate_to_a_heap_far_away() {
+    for lonely_first in [true, false] {
+        let mut world = Domain::new_box(
+            |_: [f64; 2]| Column::default(),
+            [[-2.25, -2.25], [45., 2.25]],
+        );
+        let bodies = Bodies::join(&mut world);
+        let wood = || Solid::new(Shape::cuboid([0.4; 3]), 400.);
+        let [lonely, near, _] =
+            [0., 40., 41.5].map(|x| bodies.add(&mut world, wood(), at(x, 0.41, 0.)));
+        run(&mut world, 0.5);
+        let (a, b, side) = if lonely_first {
+            (lonely, near, 20.)
+        } else {
+            (near, lonely, -20.)
+        };
+        let link = bodies.link(
+            &mut world,
+            a,
+            b,
+            Joint::weld([side, 0., 0.], [-side, 0., 0.]),
+        );
+        run(&mut world, 1.);
+        assert!(bodies.holds(&world, link));
+        let [one, other] = [lonely, near].map(|slot| bodies.pose(&world, slot).unwrap().at);
+        let far = other.relative_to(one)[0];
+        assert!((far - 40.).abs() < 0.02, "{far} m apart");
+    }
+}
+
 /// A load ten times as heavy as the foot under it comes to rest, welded to it or on
 /// a strut, which sags as its spring says.
 #[test]

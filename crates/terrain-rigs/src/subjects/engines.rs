@@ -228,7 +228,11 @@ fn own(bench: &mut Bench) {
         Location::new(-1., 0.3, 0.),
         [6., 0., 0.],
     );
-    bodies.meet(&mut world, ball, Solid::new(Shape::ball(0.3), 1.));
+    let pieces = world.ports().pieces;
+    world
+        .graph_mut()
+        .edit(&pieces)
+        .set(ball, Solid::new(Shape::ball(0.3), 1.).pieces());
     let wood = Solid::new(Shape::cuboid([0.3; 3]), 100. / 0.216);
     let one = bodies.add(&mut world, wood, Pose::at(Location::new(0., 0.3, 0.)));
     let state = |world: &Domain| {

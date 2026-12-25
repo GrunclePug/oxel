@@ -225,6 +225,7 @@ pub struct Debris {
     reactions: Vec<Reactions>,
     /// Where the body of the truck stood at the end of the last tick, and how.
     stood: Option<(Location, [f64; 4])>,
+    pub(crate) others: crate::others::Others,
     pub particles: sight::Sight,
     /// All that went up so far.
     pub(crate) aloft: crate::Aloft,
@@ -524,7 +525,7 @@ impl Debris {
         let gusts = std::mem::take(&mut self.gusts);
         let (shell, sweep) = (
             Shell::new(truck, chart, dt).stood(self.stood),
-            Sweep::new(truck),
+            Sweep::among(truck, self.others.around(chart, dt)),
         );
         self.stood = Some((chart.translated(truck.position), truck.orientation));
         let mut reactions = Reactions::default();
@@ -557,7 +558,10 @@ impl Debris {
                 &mut tails,
                 &mut laid,
             );
-            self.fly_water(map, dt, &air, &shell, &sweep, truck, trace, &mut tails);
+            for (i, blow) in self.fly_water(map, dt, &air, &shell, &sweep, truck, trace, &mut tails)
+            {
+                reactions.give(i, blow);
+            }
             for cloud in &mut self.clouds {
                 cloud.fly(
                     map,
@@ -575,6 +579,7 @@ impl Debris {
             self.clouds.retain(|g| !g.grains.is_empty());
         }
         reactions.apply(truck, trace);
+        self.others.book(&sweep.others, reactions);
         self.particles.extend(
             tails
                 .iter()
@@ -829,7 +834,7 @@ impl Way<'_> {
         if !clear(&next) {
             return None;
         }
-        let before = *self.reactions;
+        let before = self.reactions.clone();
         if self.strike(&mut next, grain.position) && !clear(&next) {
             *self.reactions = before;
             self.struck = false;

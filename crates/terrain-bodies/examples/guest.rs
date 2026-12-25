@@ -263,7 +263,11 @@ fn main() {
         [4., 0., 0.],
     );
     // Now Rapier's crates know the ball, and it gets what they give.
-    bodies.meet(&mut world, ball, Solid::new(Shape::ball(0.3), 1.));
+    let pieces = world.ports().pieces;
+    world
+        .graph_mut()
+        .edit(&pieces)
+        .set(ball, Solid::new(Shape::ball(0.3), 1.).pieces());
     let wood = Solid::new(Shape::cuboid([0.3; 3]), 400.);
     let one = bodies.add(&mut world, wood, Pose::at(Location::new(2.5, 0.301, 0.05)));
     for tenth in 0..20 {

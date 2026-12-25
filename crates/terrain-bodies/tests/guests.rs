@@ -17,14 +17,7 @@ fn road() -> Domain {
 }
 /// A block over the road that nothing turns. It wants to go along Z at `walks` m/s
 /// if it wants anything, and takes its turn as a boat or a person does.
-fn block(
-    world: &mut Domain,
-    bodies: &Bodies,
-    half: Vec3,
-    mass: f64,
-    at: Location,
-    walks: Option<f64>,
-) -> Slot {
+fn block(world: &mut Domain, half: Vec3, mass: f64, at: Location, walks: Option<f64>) -> Slot {
     let ports = world.ports();
     let mut mobility = [[0.; 6]; 6];
     (0..3).for_each(|k| mobility[k][k] = 1. / mass);
@@ -58,7 +51,10 @@ fn block(
             Next::Again
         }
     });
-    bodies.meet(world, slot, Solid::new(Shape::cuboid(half), 1.));
+    world
+        .graph_mut()
+        .edit(&ports.pieces)
+        .set(slot, Solid::new(Shape::cuboid(half), 1.).pieces());
     slot
 }
 fn seen(world: &Domain, slot: Slot) -> Body {
@@ -97,7 +93,7 @@ fn a_blow_is_the_same_at_any_rate() {
             (0..60).for_each(|_| world.step(TICK, brake));
             let from = world.pose().position;
             let there = Location { local: [from.local[0], 1.4, from.local[2]], ..from }.translated([0., 0., 9.3]);
-            let one = block(&mut world, &bodies, HALF, mass, there, None);
+            let one = block(&mut world, HALF, mass, there, None);
             let own = 1. / seen(&world, Domain::PICKUP).mobility[0][0];
             bodies.push(&mut world, Domain::PICKUP, from, [0., 0., own * speed / 3.6]);
             let (mut deepest, mut before, mut after) = (f64::NEG_INFINITY, 0., 0.);
@@ -141,7 +137,6 @@ fn nobody_walks_through_anything() {
         let ways = [30., 60.].map(|x| {
             let who = block(
                 &mut world,
-                &bodies,
                 [0.2, 0.8, 0.2],
                 80. + x,
                 Location::new(x, 0.9, 0.),
@@ -151,7 +146,6 @@ fn nobody_walks_through_anything() {
         });
         let ship = block(
             &mut world,
-            &bodies,
             [4., 3., 4.],
             15e3,
             Location::new(ways[0].0, 3., 8.),
@@ -192,16 +186,9 @@ fn whoever_is_far_away_costs_nothing() {
             ..Column::default()
         })
     });
-    let bodies = Bodies::join(&mut with);
+    Bodies::join(&mut with);
     for (z, mass) in [(0., 900.), (2.001, 901.)] {
-        block(
-            &mut with,
-            &bodies,
-            [1.; 3],
-            mass,
-            Location::new(60., 1., z),
-            None,
-        );
+        block(&mut with, [1.; 3], mass, Location::new(60., 1., z), None);
     }
     let pushes = with.ports().pushes;
     for tick in 0..180 {

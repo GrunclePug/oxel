@@ -8,7 +8,7 @@ use crate::{
     joint::Joint,
     press::{self, Footing},
     seat::{self, Base},
-    solid::{self, Drag, Solid},
+    solid::{self, Drag, Forms, Solid},
     water::{Cuts, Swim},
 };
 use rapier3d_f64::prelude as engine;
@@ -20,7 +20,9 @@ use terrain::{Afloat, Land, Location};
 use terrain_systems::math::norm;
 use terrain_systems::{
     Body, Field, Io, Keep, Look, Next, Port, Ports, Push, Six, Slot, Span, Store, Tape, Vec3,
-    Wires, skin::Form,
+    Wires,
+    pieces::{Seen, Solids},
+    skin::Form,
 };
 
 /// One body, wherever the engine keeps it.
@@ -73,7 +75,7 @@ pub(crate) struct Yard {
     pub entries: Entries,
     pub ties: Store<Tie>,
     /// Bodies that others move and these run into.
-    pub guests: BTreeMap<Slot, Guest>,
+    pub guests: Seen<Guest>,
     bubbles: BTreeMap<u32, Bubble>,
     named: u32,
     /// Seconds since somebody looked whether a bubble has come apart.
@@ -216,14 +218,20 @@ impl Yard {
             self.named
         })
     }
-    /// Let these run into a body that somebody else moves, or tell them that its form
-    /// has changed.
-    pub fn host(&mut self, slot: Slot, solid: Solid) {
-        let Some(guest) = self.guests.get_mut(&slot) else {
-            self.guests.insert(slot, Guest::new(solid));
-            return;
-        };
-        for (bubble, body) in guest.reshape(solid) {
+    /// These run into every body that somebody else moves. One whose form has changed gets
+    /// new stand-ins.
+    fn host(&mut self, solids: &Solids) {
+        let mut old = Vec::new();
+        let gone = self.guests.look(solids, |slot, pieces, was| {
+            let new = Guest::new(pieces).filter(|_| self.entries.get(slot).is_none());
+            old.extend(was.iter().flat_map(Guest::stands));
+            Some(match &was {
+                Some(was) => new?.after(was),
+                None => new?,
+            })
+        });
+        old.extend(gone.iter().flat_map(|g| g.1.stands()));
+        for (bubble, body) in old {
             self.bubbles
                 .get_mut(&bubble)
                 .unwrap()
@@ -254,8 +262,8 @@ impl Yard {
         if home.members.is_empty() {
             self.bubbles.remove(&entry.bubble);
             self.guests
-                .values_mut()
-                .for_each(|g| g.forget(entry.bubble));
+                .iter_mut()
+                .for_each(|g| g.1.forget(entry.bubble));
         }
         true
     }
@@ -287,7 +295,9 @@ impl Yard {
         self.merge(first, second);
         let [(ha, ca), (hb, cb)] =
             [a, b].map(|s| self.entries.get(s).map(|e| (e.handle, e.com)).unwrap());
-        let world = &mut self.bubbles.get_mut(&first).unwrap().world;
+        // The smaller bubble has gone into the other one, and that may have been the first.
+        let home = self.entries.get(a).unwrap().bubble;
+        let world = &mut self.bubbles.get_mut(&home).unwrap().world;
         let handle = world.insert_impulse_joint(ha, hb, joint.about(ca, cb));
         for body in [ha, hb] {
             world.wake_up(body, true);
@@ -418,7 +428,7 @@ impl Yard {
                 .insert_impulse_joint(ha, hb, tie.joint.about(ca, cb));
         }
         if old.members.is_empty() {
-            self.guests.values_mut().for_each(|g| g.forget(from));
+            self.guests.iter_mut().for_each(|g| g.1.forget(from));
         } else {
             self.bubbles.insert(from, old);
         }
@@ -458,12 +468,10 @@ impl Yard {
     /// Those that others move need a bubble wherever they come close to each other,
     /// also where there is nothing else. While they do not, they cost this look.
     fn gather(&mut self, look: &Look<Body>, dt: f64) {
-        self.guests
-            .retain(|slot, guest| guest.is_here() || look.last(*slot).is_some());
         self.bubbles.values_mut().for_each(Bubble::clear);
         let all: Vec<(Location, f64, f64)> = (self.guests.iter())
             .filter_map(|(slot, guest)| {
-                let body = look.last(*slot)?[0];
+                let body = look.last(slot)?[0];
                 let [x, y, z, a, b, c] = body.twist;
                 Some((
                     body.at,
@@ -490,7 +498,7 @@ impl Yard {
             .collect();
         for name in idle {
             self.bubbles.remove(&name);
-            self.guests.values_mut().for_each(|g| g.forget(name));
+            self.guests.iter_mut().for_each(|g| g.1.forget(name));
         }
     }
     /// Move those out of a bubble that have come far from the others.
@@ -530,12 +538,14 @@ pub(crate) fn system(
         w.reads(&ports.air),
         w.writes(ground),
     );
+    let solids = w.reads(&ports.pieces);
     let mut known: Option<Field<Vec3>> = None;
     let mut holds = Vec::new();
     move |io, over| {
         let (mut yard, mut look, mut pushes) = (io.write(&yard), io.write(&look), io.take(&pushes));
         let (yard, gravity, air): (&mut Yard, _, _) = (&mut yard, io.read(&gravity), io.read(&air));
         let mut land = io.write(&land);
+        yard.host(&io.read(&solids));
         yard.meet(&look, over.dt());
         if known.as_ref() != Some(&*gravity) {
             if known.is_some() {
@@ -551,9 +561,9 @@ pub(crate) fn system(
                 .values_mut()
                 .for_each(|b| b.receive(&mut yard.entries, &mut pushes, over));
         }
-        for (slot, guest) in &mut yard.guests {
-            let state = look.last(*slot).map(|b| &b[0]);
-            guest.begin(pushes.due(*slot, 0, over.to).six, state, over.dt());
+        for (slot, guest) in yard.guests.iter_mut() {
+            let state = look.last(slot).map(|b| &b[0]);
+            guest.begin(pushes.due(slot, 0, over.to).six, state, over.dt());
         }
         drop(pushes);
         let waves = land.waves();
@@ -582,11 +592,11 @@ pub(crate) fn system(
             .iter()
             .filter(|(_, guest)| guest.gets() != [[0.; 6]; 2])
         {
-            let Some(axes) = look.last(*slot).map(|b| b[0].at.chart) else {
+            let Some(axes) = look.last(slot).map(|b| b[0].at.chart) else {
                 continue;
             };
             let [mean, all] = guest.gets().map(|six| Push { axes, six });
-            io.give(&gives).blow(*slot, 0, mean, all, over);
+            io.give(&gives).blow(slot, 0, mean, all, over);
         }
         if std::mem::take(&mut yard.stirred) {
             let mut all: BTreeMap<_, [f64; 2]> = BTreeMap::new();

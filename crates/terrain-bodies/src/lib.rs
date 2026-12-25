@@ -80,8 +80,14 @@ pub struct Bodies {
 }
 
 impl Bodies {
-    /// Let a world have bodies. Do it once. If it has the pickup, they run into it
-    /// and it into them.
+    /// Let a world have bodies. Do it once.
+    ///
+    /// They run into all that has [`Pieces`](terrain_systems::pieces::Pieces) under its slot
+    /// in [`Ports::pieces`], whoever moves it: the pickup, a boat, somebody on foot. And
+    /// those run into each other. Its mass is what [`Body::mobility`] says. What it gets is
+    /// in [`Ports::pushes`] when its owner has their turn in the same tick, for which they
+    /// need a rank after [`Domain::TOUCH`]. They take it at the start of that, or the body
+    /// ends up inside what it hit. Ground and water it has to meet by itself.
     ///
     /// # Panics
     /// If it has them already.
@@ -93,32 +99,7 @@ impl Bodies {
             w.rank(Domain::TOUCH);
             yard::system(w, &yard, &ports, &ground)
         });
-        let bodies = Self { yard, ports };
-        if world
-            .graph()
-            .look(&bodies.ports.bodies)
-            .last(Domain::PICKUP)
-            .is_some()
-        {
-            bodies.meet(world, Domain::PICKUP, Self::pickup());
-        }
-        bodies
-    }
-    /// What is solid of the reference pickup, about its centre of mass: its shell, and
-    /// its wheels where they are when it stands.
-    pub fn pickup() -> Solid {
-        guest::pickup()
-    }
-    /// Let these bodies run into one that another system moves under this slot of
-    /// [`Ports::bodies`]: a boat, somebody on foot. It runs into others of its kind
-    /// too, the pickup among them. The origin of the solid is the centre of mass
-    /// there. Its mass is what [`Body::mobility`] says. What it gets is in
-    /// [`Ports::pushes`] when its owner has their turn in the same tick, for which they
-    /// need a rank after [`Domain::TOUCH`]. They take it at the start of that, or the
-    /// body ends up inside what it hit. Ground and water it has to meet by itself. Call
-    /// it again when its form or its centre of mass has changed.
-    pub fn meet(&self, world: &mut Domain, body: Slot, solid: Solid) {
-        world.graph_mut().edit(&self.yard).host(body, solid);
+        Self { yard, ports }
     }
     /// Put a body at rest somewhere. It has the same slot in [`Ports::bodies`].
     pub fn add(&self, world: &mut Domain, solid: Solid, pose: Pose) -> Slot {
@@ -135,6 +116,7 @@ impl Bodies {
     ) -> Slot {
         let graph = world.graph_mut();
         let slot = graph.edit(&self.ports.bodies).enter(vec![Body::default()]);
+        graph.edit(&self.ports.pieces).set(slot, solid.pieces());
         let body = graph
             .edit(&self.yard)
             .add(slot, solid, pose, velocity, spin);
@@ -152,6 +134,7 @@ impl Bodies {
         graph.edit(&self.ports.bodies).leave(body);
         graph.edit(&self.ports.pushes).leave(body);
         graph.edit(&self.ports.skins).leave(body);
+        graph.edit(&self.ports.pieces).leave(body);
         true
     }
     /// Let the shape of a body decide what the ground does with it. It cuts in with

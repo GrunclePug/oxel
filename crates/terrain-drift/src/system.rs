@@ -10,10 +10,7 @@ use std::collections::BTreeMap;
 use terrain::{Cover, Covering, Domain, Land};
 use terrain_systems::{
     Air, Body, Field, Io, Keep, Location, Look, Next, Port, Quat, Slot, Span, Step, Tape, Time,
-    Writing,
-};
-use terrain_vehicle::rigid::{
-    HALF_TRACK, HALF_WHEELBASE, HULL_BOXES, RADIUS, STATIC_TRAVEL, WIDTH,
+    Writing, pieces::Solids,
 };
 
 /// Tiles that it works on for each second of the world. One takes some 0.2 ms.
@@ -97,26 +94,21 @@ impl Drifts {
     /// Only ground that something changed takes part: what nobody touched lies
     /// as the wind has left it long ago. In a closed box all of it takes part.
     ///
-    /// The pickup stands in the wind while it is parked. For other things see
-    /// [`stand`](Self::stand) and [`follow`](Self::follow).
+    /// Whatever has something solid in [`Ports::pieces`](terrain_systems::Ports::pieces)
+    /// stands in the wind while it does not move. For other things see
+    /// [`stand`](Self::stand).
     ///
     /// # Panics
     /// If it has it already.
     pub fn join(world: &mut Domain) -> Self {
         let (ports, ground) = (world.ports(), world.ground());
         let graph = world.graph_mut();
-        let mut state = State::default();
-        state.things.add(Thing {
-            blocks: pickup(),
-            body: Some(Domain::PICKUP),
-            ..Thing::default()
-        });
-        let state = graph.port("drift", "", state);
+        let state = graph.port("drift", "", State::default());
         let own = state.clone();
         graph.add("drift", Step::new(0), |w| {
             w.rank(Domain::MEET);
             let (state, air) = (w.writes(&own), w.reads(&ports.air));
-            let bodies = w.reads(&ports.bodies);
+            let (bodies, solids) = (w.reads(&ports.bodies), w.reads(&ports.pieces));
             let land = w.writes(&ground);
             move |io: &Io, over: Span| {
                 let state = &mut *io.write(&state);
@@ -128,7 +120,13 @@ impl Drifts {
                 };
                 if look < over.to {
                     state.blow(&mut land, Span { to: look, ..over });
-                    state.look(&io.read(&air), &io.read(&bodies), &land, look);
+                    state.look(
+                        &io.read(&air),
+                        &io.read(&bodies),
+                        &io.read(&solids),
+                        &land,
+                        look,
+                    );
                     state.blow(&mut land, Span { from: look, ..over });
                 } else {
                     state.blow(&mut land, over);
@@ -162,29 +160,13 @@ impl Drifts {
         at: terrain::Location,
         turn: Quat,
     ) -> Slot {
-        self.add(
-            world,
-            Thing {
-                blocks: blocks.into(),
-                body: None,
-                at,
-                turn,
-                stands: true,
-            },
-        )
-    }
-    /// The same for a body in [`Domain::ports`]. It counts while it stands still.
-    pub fn follow(&self, world: &mut Domain, body: Slot, blocks: impl Into<Vec<Block>>) -> Slot {
-        self.add(
-            world,
-            Thing {
-                blocks: blocks.into(),
-                body: Some(body),
-                ..Thing::default()
-            },
-        )
-    }
-    fn add(&self, world: &mut Domain, thing: Thing) -> Slot {
+        let thing = Thing {
+            blocks: blocks.into(),
+            body: None,
+            at,
+            turn,
+            stands: true,
+        };
         world.graph_mut().edit(&self.state).things.add(thing)
     }
     /// It no longer stands there. False if it had gone already.
@@ -213,23 +195,17 @@ pub(crate) fn windy(weather: &Weather) -> bool {
     0.4 * top / (10_f64 / 1e-4).ln() > CALM
 }
 
-/// Hull and wheels of the pickup, the wheels where they are when it stands.
-fn pickup() -> Vec<Block> {
-    let hull = HULL_BOXES.iter().map(|[low, high]| {
-        let half = std::array::from_fn(|k| 0.5 * (high[k] - low[k]));
-        Block::new(half).at(std::array::from_fn(|k| 0.5 * (high[k] + low[k])))
-    });
-    let wheels = [[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]].map(|[x, z]| {
-        let hub = [x * HALF_TRACK, -STATIC_TRAVEL, z * HALF_WHEELBASE];
-        Block::new([0.5 * WIDTH, RADIUS, 0.6 * RADIUS]).at(hub)
-    });
-    hull.chain(wheels).collect()
-}
-
 impl State {
     /// See what the wind does now and what else has changed the ground.
-    fn look(&mut self, air: &Field<Air>, bodies: &Look<Body>, land: &Land, now: Time) {
-        self.things.follow(bodies);
+    fn look(
+        &mut self,
+        air: &Field<Air>,
+        bodies: &Look<Body>,
+        solids: &Solids,
+        land: &Land,
+        now: Time,
+    ) {
+        self.things.follow(bodies, solids);
         // The gusts are chance, and only the mean over some looks says whether the
         // wind has changed.
         let weather = match (self.seems.take(), mean(air, now)) {
@@ -437,13 +413,18 @@ impl Ground for Place<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use terrain_vehicle::rigid::{HALF_TRACK, HALF_WHEELBASE, RADIUS, STATIC_TRAVEL, pieces};
 
     /// On level ground its wheels touch it, and wind goes through under its floor.
     #[test]
     fn the_pickup_stands_on_its_wheels() {
         let mut things = Things::default();
         things.add(Thing {
-            blocks: pickup(),
+            blocks: pieces()
+                .iter()
+                .filter(|p| p.meets.grains)
+                .map(Block::from)
+                .collect(),
             at: Location::default().translated([0., STATIC_TRAVEL + RADIUS, 0.]),
             turn: [0., 0., 0., 1.],
             stands: true,

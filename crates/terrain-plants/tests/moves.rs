@@ -2,6 +2,12 @@
 use terrain_plants::{
     around::*, beam::Chain, math::*, moving::*, roots::*, soil::Ground, species::*,
 };
+use terrain_systems::pieces::{Gives, Piece};
+
+/// The front of a car between two corners.
+fn sheet(low: DVec3, high: DVec3) -> Shape {
+    Shape::of(&Piece::block([low.to_array(), high.to_array()]).gives(Gives::SHEET))
+}
 
 const DT: f64 = 1. / 240.;
 fn loam() -> Ground {
@@ -177,7 +183,7 @@ fn block(at: DVec3, half: DVec3, speed: f64) -> Guest {
         mobility: std::array::from_fn(|i| {
             std::array::from_fn(|j| f64::from(i == j && i < 3) / 500.)
         }),
-        shapes: vec![Shape::sheet(-half, half)],
+        shapes: vec![sheet(-half, half)],
         size: half.length(),
         got: [DVec3::ZERO; 2],
     }
@@ -310,7 +316,7 @@ fn a_blow_breaks_it() {
         mobility: std::array::from_fn(|i| {
             std::array::from_fn(|j| if i == j && i == 0 { 1. / 2000. } else { 0. })
         }),
-        shapes: vec![Shape::sheet(dvec3(-2., -0.4, -0.9), dvec3(2., 0.4, 0.9))],
+        shapes: vec![sheet(dvec3(-2., -0.4, -0.9), dvec3(2., 0.4, 0.9))],
         size: 2.3,
         got: [DVec3::ZERO; 2],
     }];

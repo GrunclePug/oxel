@@ -1,5 +1,9 @@
 //! Drift in a box and in an open world.
 use std::f64::consts::FRAC_PI_2;
+use terrain::systems::{
+    Body,
+    pieces::{Piece, Pieces},
+};
 use terrain::{Brush, CELL, Column, Domain, Geology, Location, Tool, Wind};
 use terrain_drift::{Block, Drifts};
 
@@ -142,6 +146,42 @@ fn drifts_grow_at_a_wall() {
     wait(&mut world, 300, Location::ZERO);
     let hollow = grown(&world, [0.07, 0.]);
     assert!(hollow > 0.05, "{hollow} m where the wall was");
+}
+
+/// A boat that somebody left there. Nobody tells the wind of it: it stands in the ports of
+/// the world, as whatever moves does. As at a wall the snow heaps up before it first.
+#[test]
+fn a_boat_on_land_gets_a_drift() {
+    const DEEP: f64 = 0.2;
+    let mut world = Domain::new_box(Winter(|_| DEEP), [[-4.5, -4.5], [6.75, 4.5]]);
+    wind(&mut world, 15.);
+    Drifts::join(&mut world);
+    // Bow and stern to the north and south, and heeled by a twentieth.
+    let sides = [-1., 1.].map(|x| [[0.7 * x - 0.05, -0.4, -2.], [0.7 * x + 0.05, 0.6, 2.]]);
+    let hull = [[-0.75, -0.5, -2.], [0.75, -0.4, 2.]];
+    let boat = Pieces::new(sides.into_iter().chain([hull]).map(Piece::block));
+    let at = Location::new(0., DEEP + 0.5, 0.);
+    let turn = [0., 0., 0.025, (1_f64 - 0.025 * 0.025).sqrt()];
+    let (ports, graph) = (world.ports(), world.graph_mut());
+    let slot = graph.edit(&ports.bodies).enter(vec![Body {
+        at,
+        turn,
+        ..Body::default()
+    }]);
+    graph.edit(&ports.pieces).set(slot, boat);
+    let grown =
+        |world: &Domain, [x, z]: [f64; 2]| world.sample(Location::new(x, 0., z)).height - DEEP;
+    wait(&mut world, 600, Location::ZERO);
+    let before = grown(&world, [-1.1, 0.]);
+    assert!(before > 0.05, "{before} m before it");
+    // What flies has come down there. So nothing comes to the snow in its lee, and nothing
+    // goes from it.
+    for x in 8..40 {
+        let lee = grown(&world, [0.1 * f64::from(x), 0.]);
+        assert!(lee.abs() < 0.02, "{lee} m {x} tenths behind it");
+    }
+    let beside = grown(&world, [-1.1, 4.]);
+    assert!(beside.abs() < 0.02, "{beside} m beside it");
 }
 
 /// Dig a hole, and look at it or go away.

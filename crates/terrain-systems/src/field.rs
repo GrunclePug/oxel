@@ -2,7 +2,7 @@
 //! what pushes them.
 use crate::{
     ANY, Blend, Body, Graph, Inbox, Keep, Location, Look, Port, Push, Tape, Time, Vec3, keep,
-    shared::same, skin::Skins,
+    pieces::Solids, shared::same, skin::Skins,
 };
 use std::sync::Arc;
 
@@ -152,6 +152,8 @@ pub struct Ports {
     pub pushes: Port<Inbox<Push>>,
     /// The shapes of those that let the media push them, under the same slots.
     pub skins: Port<Skins>,
+    /// What of each body is solid, under the same slots. Written by whoever moves it.
+    pub pieces: Port<Solids>,
 }
 impl Ports {
     /// The ports of a place without a ground, with a still day on Earth.
@@ -162,6 +164,7 @@ impl Ports {
             bodies: place.port("bodies", "", Look::default()),
             pushes: place.port("pushes", "N s, N m s", Inbox::default()),
             skins: place.port("skins", "", Skins::default()),
+            pieces: place.port("pieces", "", Solids::default()),
         }
     }
 }

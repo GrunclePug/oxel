@@ -11,7 +11,7 @@
 //! speed per cell cannot tell. That part is the added mass and the drag here.
 use crate::{
     seat::Cell,
-    solid::{Drag, Part, Solid},
+    solid::{Drag, Forms, Part, Solid},
 };
 use rapier3d_f64::{parry::query::Ray, prelude as engine};
 use std::{

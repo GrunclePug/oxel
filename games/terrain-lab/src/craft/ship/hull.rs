@@ -1,9 +1,7 @@
 //! What of a ship is solid: whatever one sees of it from outside.
-use crate::craft::bumps::Hull;
 use glam::DVec3;
-use std::{f64::consts::TAU, sync::Arc};
-use terrain_bodies::{Part, Shape, Solid};
-use terrain_plants::around::Shape as Bark;
+use std::f64::consts::TAU;
+use terrain::systems::pieces::{Piece, Pieces, Shape};
 use terrain_space::{Form, Kind, Set, Ship, Shown};
 
 /// What its form follows from: the parts that it still has, and to a centimetre
@@ -31,21 +29,21 @@ impl Stance {
 
 /// The form of one ship, made anew only when it has changed.
 #[derive(Default)]
-pub struct Kept(Option<(Stance, Arc<Hull>)>);
+pub struct Kept(Option<(Stance, Pieces)>);
 impl Kept {
-    pub fn of(&mut self, ship: &Ship) -> Arc<Hull> {
+    pub fn of(&mut self, ship: &Ship) -> Pieces {
         let now = Stance::of(ship);
-        if let Some((_, hull)) = self.0.as_ref().filter(|(was, _)| *was == now) {
-            return hull.clone();
+        if let Some((_, pieces)) = self.0.as_ref().filter(|(was, _)| *was == now) {
+            return pieces.clone();
         }
-        let hull = Arc::new(Hull::new(solid(ship), Bark::hard));
-        self.0 = Some((now, hull.clone()));
-        hull
+        let pieces = solid(ship);
+        self.0 = Some((now, pieces.clone()));
+        pieces
     }
 }
 
 /// From its middle of mass.
-fn solid(ship: &Ship) -> Solid {
+fn solid(ship: &Ship) -> Pieces {
     let seen = ship.shown();
     let outside = |one: &&Shown| {
         // Nothing of note hangs on a thruster of the size of a fist.
@@ -61,12 +59,12 @@ fn solid(ship: &Ship) -> Solid {
         };
         !small && !seen.iter().any(behind)
     };
-    let part = |one: &Shown| {
-        Part::new(shape(one.form), 1.)
+    let piece = |one: &Shown| {
+        Piece::new(shape(one.form))
             .at((one.at - ship.weighed.centre).to_array())
             .turned(one.turn.to_array())
     };
-    Solid::of(seen.iter().filter(outside).map(part))
+    Pieces::new(seen.iter().filter(outside).map(piece))
 }
 
 fn shape(form: Form) -> Shape {
@@ -108,15 +106,15 @@ fn shape(form: Form) -> Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use terrain_space::Design;
 
     /// The walls hide what is on board, and once they have torn off it shows.
     #[test]
     fn what_one_sees_of_a_ship_is_solid() {
         let mut ship = Ship::new(Arc::new(Design::lander()));
-        let names = |ship: &Ship| -> Vec<Shape> {
-            solid(ship).parts.into_iter().map(|p| p.shape).collect()
-        };
+        let names =
+            |ship: &Ship| -> Vec<Shape> { solid(ship).iter().map(|p| p.shape.clone()).collect() };
         let whole = names(&ship);
         let tank = Shape::Cylinder {
             radius: 1.2,
@@ -126,7 +124,7 @@ mod tests {
         assert!(whole.len() == 20 && !whole.contains(&tank), "{whole:?}");
         let mut kept = Kept::default();
         let first = kept.of(&ship);
-        assert!(Arc::ptr_eq(&first, &kept.of(&ship)));
+        assert!(first == kept.of(&ship));
         let walls = ship
             .design
             .parts
@@ -135,6 +133,6 @@ mod tests {
             .unwrap();
         ship.cut(walls);
         assert!(names(&ship).contains(&tank));
-        assert!(!Arc::ptr_eq(&first, &kept.of(&ship)));
+        assert!(first != kept.of(&ship));
     }
 }

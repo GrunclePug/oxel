@@ -3,6 +3,7 @@
 //! air, spreads by turbulence, sinks, loses matter to the ground below it and,
 //! if wet, dries.
 use super::*;
+use crate::others::Flying;
 use terrain_soil::native::{throw_of_dice, BULK_DENSITY};
 use terrain_systems::math::{dot, norm, rotate, Vec3};
 
@@ -433,8 +434,27 @@ impl Puff {
         // The body stands where it does at the end of the tick.
         let since = scale(sky.truck.velocity, late);
         let (mass, jet) = (self.mass(), &mut self.jet);
+        let mut slow = |n: Vec3| *jet = sub(*jet, scale(n, dot(*jet, n).min(0.)));
+        if !sky.sweep.others.is_empty() {
+            let offset = self.origin.relative_to(sky.shell.origin);
+            let (velocity, dt) = (self.velocity, time);
+            let [start, to] = [from, self.at].map(|p| add(p, offset));
+            let mut flying = Flying {
+                from: start,
+                to,
+                velocity,
+                mass,
+                r: HALTS_M,
+                bounces: 0.,
+                dt,
+                late,
+            };
+            if sky.sweep.others.stop(&mut flying, out, &mut slow) {
+                (self.at, self.velocity) = (sub(flying.to, offset), flying.velocity);
+            }
+        }
         let mut at = add(self.at, since);
-        let hit = sky.sweep.constrain(
+        let hit = sky.sweep.at_truck(
             sky.shell,
             self.origin,
             add(from, since),
@@ -446,7 +466,7 @@ impl Puff {
             time,
             out,
             |_, n| {
-                *jet = sub(*jet, scale(n, dot(*jet, n).min(0.)));
+                slow(n);
                 false
             },
         );

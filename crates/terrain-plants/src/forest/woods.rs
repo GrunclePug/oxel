@@ -19,8 +19,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
 };
-use terrain::{CELL, Domain, Land, Location};
-use terrain_systems::{Air, Body, Field, Giving, Keep, Look, Push, Slot, Span, Store, Tape};
+use terrain::{CELL, Land, Location};
+use terrain_systems::{
+    Air, Body, Field, Giving, Keep, Look, Push, Slot, Span, Store, Tape,
+    pieces::{Pieces, Seen, Solids},
+};
 
 /// Something that moves looks at what lies around it as often as this, s.
 const TURN: f64 = 1. / 60.;
@@ -63,6 +66,7 @@ pub struct Outside<'a, 'p> {
     pub land: &'a mut Land,
     pub air: &'a Field<Air>,
     pub look: &'a Look<Body>,
+    pub solids: &'a Solids,
     pub pushes: &'a mut Giving<'p, Push>,
     pub over: Span,
 }
@@ -74,6 +78,14 @@ pub enum Order {
 pub struct Frame {
     shapes: Vec<Shape>,
     size: f64,
+}
+impl Frame {
+    fn of(pieces: &Pieces) -> Option<Self> {
+        let met = pieces.iter().filter(|p| p.meets.trunks);
+        let shapes: Vec<Shape> = met.map(Shape::of).collect();
+        let size = shapes.iter().map(|s| s.form.reach()).reduce(f64::max)?;
+        Some(Self { shapes, size })
+    }
 }
 pub struct Rope {
     on: Which,
@@ -167,7 +179,7 @@ pub struct Woods {
     pub awake: BTreeSet<Slot>,
     /// Sleepers by the tile of their middle.
     asleep: BTreeMap<Tile, BTreeSet<Slot>>,
-    frames: BTreeMap<Slot, Frame>,
+    frames: Seen<Frame>,
     ropes: Store<Rope>,
     pub borne: DVec3,
     pub orders: Vec<Order>,
@@ -193,44 +205,11 @@ impl Keep for Woods {
     }
 }
 
-/// The reference pickup, from the centre of its body: tub, cab and tyres.
-pub fn pickup() -> Vec<Shape> {
-    use terrain_vehicle::rigid::{HALF_TRACK, HALF_WHEELBASE, HULL_BOXES, RADIUS, STATIC_TRAVEL};
-    /// Where the windows begin, m.
-    const BELT: f64 = 0.58;
-    // One box around all parts below, one around those above. A stem that touches
-    // several parts would feel the stiffness of the front once for each.
-    let around = |above: bool| {
-        let parts = HULL_BOXES.iter().filter(|b| (b[0][1] >= BELT) == above);
-        let corners = parts.map(|b| b.map(DVec3::from_array));
-        let [low, high] = corners
-            .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
-            .expect("a shell");
-        Shape::sheet(low, high)
-    };
-    let wheels = [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)].map(|(x, z)| {
-        let at = dvec3(x * HALF_TRACK, -STATIC_TRAVEL, z * HALF_WHEELBASE);
-        Shape::tyre(at, RADIUS)
-    });
-    [around(false), around(true)]
-        .into_iter()
-        .chain(wheels)
-        .collect()
-}
-
 impl Woods {
     pub fn grow(&mut self, grove: Grove) {
         self.grove = Some(grove);
         self.stands.clear();
         self.changes.values_mut().for_each(|c| *c += 1);
-    }
-    pub fn shape(&mut self, body: Slot, shapes: Vec<Shape>) {
-        let size = shapes.iter().map(|s| s.form.reach()).fold(0., f64::max);
-        if shapes.is_empty() {
-            self.frames.remove(&body);
-        } else {
-            self.frames.insert(body, Frame { shapes, size });
-        }
     }
     pub fn plant(&mut self, tree: Tree, at: Location, yaw: f64) -> Name {
         let tile = tile_of(at);
@@ -319,12 +298,12 @@ impl Woods {
         let time = self.time;
         self.stands.retain(|_, s| s.used + FORGETS > time);
     }
-    /// Bodies with shapes, where they are at the start of the tick.
+    /// Bodies that trunks run into, where they are at the start of the tick.
     fn visitors(&mut self, out: &Outside) -> Vec<Visitor> {
         let look = out.look;
         self.frames
-            .retain(|slot, _| look.last(*slot).is_some() || *slot == Domain::PICKUP);
-        let one = |(&slot, frame): (&Slot, &Frame)| {
+            .look(out.solids, |_, pieces, _| Frame::of(pieces));
+        let one = |(slot, frame): (Slot, &Frame)| {
             let body = look.last(slot)?[0];
             let seen = look.at(slot, 0, out.over.from)?;
             // What others gave it and it does not show yet.

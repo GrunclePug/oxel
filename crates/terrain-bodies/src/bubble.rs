@@ -6,7 +6,7 @@ use crate::{
     guest::Guest,
     press::{self, Bed, Gone, Hold, Patch, Touch, alike},
     seat::{Cell, Held, Rect, Seat, middle, up},
-    solid,
+    solid::{self, Forms},
     water::{Basin, Cuts, Motion, Raft},
     yard::{Entries, Entry, place},
 };
@@ -14,7 +14,9 @@ use rapier3d_f64::prelude as engine;
 use std::{collections::BTreeMap, sync::Arc};
 use terrain::{Land, Location, Waves};
 use terrain_systems::math::*;
-use terrain_systems::{Air, Body, Field, Look, Push, Quat, Six, Slot, Span, Taking, Vec3, Writing};
+use terrain_systems::{
+    Air, Body, Field, Look, Push, Quat, Six, Slot, Span, Taking, Vec3, Writing, pieces::Seen,
+};
 
 /// How close bubbles come before they are one, and how far a new body may be
 /// from the others, in m.
@@ -321,21 +323,21 @@ impl Bubble {
         &mut self,
         name: u32,
         entries: &mut Entries,
-        guests: &mut BTreeMap<Slot, Guest>,
+        guests: &mut Seen<Guest>,
         out: &mut Outside,
         holds: &mut [Hold],
     ) {
         let dt = out.over.dt();
         let mut visits: Vec<Slot> = Vec::new();
-        for (slot, guest) in &mut *guests {
+        for (slot, guest) in guests.iter_mut() {
             let far = CLOSE.max(guest.size + ENDS);
             let state = out
                 .look
-                .last(*slot)
+                .last(slot)
                 .map(|b| &b[0])
                 .filter(|b| self.is_near(b.at, far));
             if guest.enter(name, &mut self.world, self.origin, state, dt) {
-                visits.push(*slot);
+                visits.push(slot);
             }
         }
         for slot in std::mem::take(&mut self.strangers) {
@@ -463,7 +465,7 @@ impl Bubble {
             self.feel(entries, &awake);
         }
         for slot in visits {
-            guests.get_mut(&slot).unwrap().feel(name, &self.world, dt);
+            guests.get_mut(slot).unwrap().feel(name, &self.world, dt);
         }
         for act in &mut acts {
             let entry = entries.get_mut(act.slot).unwrap();

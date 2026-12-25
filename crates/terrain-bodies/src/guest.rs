@@ -6,13 +6,12 @@
 //! goes to the owner, who takes its turn after this one: how far they moved it off
 //! its way at once, and what is left of the blow when the next tick begins. So the
 //! owner ends the tick where its stand-in does.
-use crate::solid::{self, Part, Shape, Solid};
+use crate::solid::{self, Forms};
 use rapier3d_f64::prelude as engine;
 use std::collections::BTreeMap;
 use terrain::Location;
 use terrain_systems::math::*;
-use terrain_systems::{Body, Six};
-use terrain_vehicle::rigid;
+use terrain_systems::{Body, Six, pieces::Pieces};
 
 /// Which bodies meet which: these and stand-ins meet all of both. The ground meets
 /// these alone, because the owners of the stand-ins have it by themselves.
@@ -28,8 +27,8 @@ pub(crate) const GROUND: engine::InteractionGroups = engine::InteractionGroups::
 const AHEAD: f64 = 1.;
 
 pub(crate) struct Guest {
-    /// Its origin is where the owner has the body.
-    solid: Solid,
+    /// The solid parts of its body.
+    pieces: Pieces,
     /// No part of it is farther from there, m.
     pub size: f64,
     /// The stand-in in each bubble that the body is close to.
@@ -54,40 +53,36 @@ struct Stand {
     goes: Six,
 }
 impl Guest {
-    pub fn new(solid: Solid) -> Self {
-        let size = solid
-            .parts
+    /// None if nothing of it runs into bodies.
+    pub fn new(pieces: &Pieces) -> Option<Self> {
+        let far = pieces
             .iter()
-            .filter(|p| p.touches)
-            .map(|p| norm(p.at) + p.shape.reach())
-            .fold(0., f64::max);
-        Self {
-            solid,
+            .filter(|p| p.meets.bodies)
+            .map(|p| norm(p.at) + p.shape.reach());
+        let size = far.reduce(f64::max)?;
+        Some(Self {
+            pieces: pieces.clone(),
             size,
             here: BTreeMap::new(),
             gets: [[0.; 6]; 2],
             lasts: [0.; 6],
             due: [0.; 6],
             went: None,
+        })
+    }
+    /// Goes on bearing what it bore in another form, such as that of a ship that folds its
+    /// legs.
+    pub fn after(self, old: &Self) -> Self {
+        Self {
+            lasts: old.lasts,
+            ..self
         }
     }
-    /// The same body with another form, such as a ship that folds its legs.
-    pub fn reshape(
-        &mut self,
-        solid: Solid,
-    ) -> impl Iterator<Item = (u32, engine::RigidBodyHandle)> + use<> {
-        let new = Self {
-            lasts: self.lasts,
-            ..Self::new(solid)
-        };
-        std::mem::replace(self, new)
-            .here
-            .into_iter()
-            .map(|(bubble, stand)| (bubble, stand.body))
-    }
-    /// Whether it has a stand-in anywhere.
-    pub fn is_here(&self) -> bool {
-        !self.here.is_empty()
+    /// Its stand-ins, each with its bubble.
+    pub fn stands(&self) -> impl Iterator<Item = (u32, engine::RigidBodyHandle)> {
+        self.here
+            .iter()
+            .map(|(bubble, stand)| (*bubble, stand.body))
     }
     /// A new tick, at the start of which its owner shows `state` and has not got `due`
     /// yet.
@@ -141,11 +136,11 @@ impl Guest {
                 .soft_ccd_prediction(AHEAD)
                 .build();
             let handle = world.insert_body(body);
-            for part in self.solid.parts.iter().filter(|p| p.touches) {
-                let collider = engine::ColliderBuilder::new(part.shape.engine())
-                    .position(part.pose())
+            for piece in self.pieces.iter().filter(|p| p.meets.bodies) {
+                let collider = engine::ColliderBuilder::new(piece.shape.engine())
+                    .position(solid::pose(piece.at, piece.turn))
                     .density(0.)
-                    .friction(self.solid.friction)
+                    .friction(self.pieces.friction)
                     .collision_groups(engine::InteractionGroups::new(
                         THEIRS,
                         OURS | THEIRS,
@@ -266,31 +261,4 @@ fn weight(state: &Body) -> engine::MassProperties {
         return engine::MassProperties::new(engine::Vector::ZERO, mass, engine::Vector::ZERO);
     }
     engine::MassProperties::with_inertia_matrix(engine::Vector::ZERO, mass, ease.inverse())
-}
-/// The pickup as these bodies meet it: its shell, and its wheels where they are
-/// when it stands.
-pub(crate) fn pickup() -> Solid {
-    let shell = rigid::HULL_BOXES.iter().map(|[a, b]| {
-        let half = scale(sub(*b, *a), 0.5);
-        Part::new(Shape::cuboid(half), 1.).at(add(*a, half))
-    });
-    let wheel = Shape::Cylinder {
-        radius: rigid::RADIUS,
-        half: 0.5 * rigid::WIDTH,
-    };
-    let wheels = [-1., 1.].into_iter().flat_map(|x| {
-        [-1., 1.].map(|z| {
-            [
-                x * rigid::HALF_TRACK,
-                -rigid::STATIC_TRAVEL,
-                z * rigid::HALF_WHEELBASE,
-            ]
-        })
-    });
-    let wheels = wheels.map(|at| {
-        Part::new(wheel.clone(), 1.)
-            .at(at)
-            .turned(turn(Z, std::f64::consts::FRAC_PI_2))
-    });
-    Solid::of(shell.chain(wheels).collect::<Vec<_>>())
 }

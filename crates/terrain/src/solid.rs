@@ -1,7 +1,12 @@
 //! Swept parcels in the local truck chart. Rigid poses are frozen together
 //! at the end of the frame. A signed impulse is accumulated separately for
 //! each hub and the sprung body before enforcing the suspension constraints.
-use crate::{hull::Shell, panels::Face, Diagnostics, Location};
+use crate::{
+    hull::Shell,
+    others::{Around, Flying},
+    panels::Face,
+    Diagnostics, Location,
+};
 use std::sync::LazyLock;
 use terrain_hydro::SprayHit;
 use terrain_systems::math::*;
@@ -10,35 +15,52 @@ use terrain_vehicle::{
     Vehicle,
 };
 
-#[derive(Clone, Copy, Default)]
-struct Wrench {
-    linear: Vec3,
-    couple: Vec3,
-    hits: u64,
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Wrench {
+    pub linear: Vec3,
+    pub couple: Vec3,
+    pub hits: u64,
+}
+impl Wrench {
+    pub fn add(&mut self, more: Self) {
+        self.linear = add(self.linear, more.linear);
+        self.couple = add(self.couple, more.couple);
+        self.hits += more.hits;
+    }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Reactions {
     body: Wrench,
     tyres: [Wrench; 4],
+    /// The same for the other bodies that got something, by their place in [`Around`].
+    pub others: Vec<(u32, Wrench)>,
 }
 impl Reactions {
     pub fn merge(&mut self, other: Self) {
         let all = std::iter::once(&mut self.body).chain(&mut self.tyres);
         for (dest, src) in all.zip(std::iter::once(other.body).chain(other.tyres)) {
-            dest.linear = add(dest.linear, src.linear);
-            dest.couple = add(dest.couple, src.couple);
-            dest.hits += src.hits;
+            dest.add(src);
+        }
+        for (i, blow) in other.others {
+            self.give(i, blow);
+        }
+    }
+    /// A blow for one of the others.
+    pub fn give(&mut self, i: u32, blow: Wrench) {
+        match self.others.iter_mut().find(|o| o.0 == i) {
+            Some((_, sum)) => sum.add(blow),
+            None => self.others.push((i, blow)),
         }
     }
 
-    pub fn apply_spray(self, v: &mut Vehicle, d: &mut Diagnostics) {
+    pub fn apply_spray(&self, v: &mut Vehicle, d: &mut Diagnostics) {
         if self.body.hits > 0 {
             v.apply_wrench(self.body.linear, self.body.couple);
         }
         d.spray_hits += self.body.hits;
         d.spray_impulse_ns = add(d.spray_impulse_ns, self.body.linear);
-        for (i, w) in self.tyres.into_iter().enumerate() {
+        for (i, w) in self.tyres.iter().enumerate() {
             if w.hits > 0 {
                 v.apply_wheel_wrench(i, w.linear, w.couple);
                 d.spray_hits += w.hits;
@@ -46,13 +68,13 @@ impl Reactions {
             }
         }
     }
-    pub fn apply(self, v: &mut Vehicle, d: &mut Diagnostics) {
+    pub fn apply(&self, v: &mut Vehicle, d: &mut Diagnostics) {
         if self.body.hits > 0 {
             v.apply_wrench(self.body.linear, self.body.couple);
             d.solid_hits += self.body.hits;
             d.solid_impulse_ns = add(d.solid_impulse_ns, self.body.linear);
         }
-        for (i, w) in self.tyres.into_iter().enumerate() {
+        for (i, w) in self.tyres.iter().enumerate() {
             if w.hits > 0 {
                 v.apply_wheel_wrench(i, w.linear, w.couple);
                 d.solid_hits += w.hits;
@@ -81,7 +103,8 @@ struct Tyre {
 /// What water has met.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Met {
-    Tyre,
+    /// A tyre, or a body beside the pickup. It slides off.
+    Side,
     Panel(Face),
 }
 
@@ -307,6 +330,7 @@ impl Tyre {
 pub(crate) struct Sweep {
     tyres: [Tyre; 4],
     centre: Vec3,
+    pub others: Around,
 }
 impl Sweep {
     #[cfg(test)]
@@ -323,10 +347,16 @@ impl Sweep {
             .fold(0.1, f64::min)
     }
 
+    #[cfg(test)]
     pub fn new(v: &Vehicle) -> Self {
+        Self::among(v, Around::default())
+    }
+    /// The tyres, and all bodies beside the pickup.
+    pub fn among(v: &Vehicle, others: Around) -> Self {
         Self {
             tyres: std::array::from_fn(|i| Tyre::new(v, i)),
             centre: v.position,
+            others,
         }
     }
     fn first(&self, shell: &Shell, start: Vec3, end: Vec3, r: f64, dt: f64) -> Option<Strike> {
@@ -429,12 +459,12 @@ impl Sweep {
             0.,
             dt,
             out,
-            |wheel, n| {
+            |on_panel, n| {
                 s.constrain_spread(n);
-                if wheel.is_none() {
+                if on_panel {
                     panel = Some(n)
                 }
-                wheel.is_none()
+                on_panel
             },
         );
         if !changed {
@@ -442,15 +472,15 @@ impl Sweep {
         }
         s.position = position;
         s.velocity = velocity;
-        Some(panel.map_or(Met::Tyre, |n| {
+        Some(panel.map_or(Met::Side, |n| {
             let at = shell.inside(add(position, origin.relative_to(shell.origin)));
             Met::Panel(Face::under(at, shell.along(n)))
         }))
     }
 
-    /// Stop something at the body and the tyres on its way from `previous`. `on_hit` hears
-    /// of every contact: which wheel, or none for a panel, and the normal. If it says so,
-    /// the way ends there.
+    /// Stop something at whatever is solid on its way from `previous`. `on_hit` hears
+    /// of every contact: whether it is a panel of the pickup, and the normal. If it says
+    /// so there, the way ends.
     #[allow(clippy::too_many_arguments)]
     pub fn constrain(
         &self,
@@ -464,16 +494,88 @@ impl Sweep {
         restitution: f64,
         dt: f64,
         out: &mut Reactions,
-        mut on_hit: impl FnMut(Option<usize>, Vec3) -> bool,
+        mut on_hit: impl FnMut(bool, Vec3) -> bool,
+    ) -> bool {
+        let truck =
+            |position: &mut Vec3, velocity: &mut Vec3, out: &mut Reactions, on_hit: &mut _| {
+                self.at_truck(
+                    shell,
+                    origin,
+                    previous,
+                    position,
+                    velocity,
+                    mass,
+                    r,
+                    restitution,
+                    dt,
+                    out,
+                    on_hit,
+                )
+            };
+        if self.others.is_empty() {
+            return truck(position, velocity, out, &mut on_hit);
+        }
+        let offset = origin.relative_to(shell.origin);
+        let (from, to) = (add(previous, offset), add(*position, offset));
+        let mut flying = Flying {
+            from,
+            to,
+            velocity: *velocity,
+            mass,
+            r,
+            bounces: restitution,
+            dt,
+            late: 0.,
+        };
+        let Some((share, _)) = self.others.first(&flying, &[]) else {
+            return truck(position, velocity, out, &mut on_hit);
+        };
+        // Whoever is in front of the other gets it.
+        let truck_first = self.near(shell, from, to, r, dt)
+            && self
+                .first(shell, from, to, r, dt)
+                .is_some_and(|c| c.hit.fraction < share);
+        let mut hit = truck_first && truck(position, velocity, out, &mut on_hit);
+        (flying.to, flying.velocity) = (add(*position, offset), *velocity);
+        if self.others.stop(&mut flying, out, |n| {
+            on_hit(false, n);
+        }) {
+            (*position, *velocity) = (sub(flying.to, offset), flying.velocity);
+            hit = true;
+        }
+        if !truck_first {
+            hit |= truck(position, velocity, out, &mut on_hit);
+        }
+        hit
+    }
+    /// Whether something can meet the pickup at all.
+    fn near(&self, shell: &Shell, start: Vec3, end: Vec3, r: f64, dt: f64) -> bool {
+        let broad = 3.5 + r + norm(sub(end, start)) + dt * shell.speed();
+        let delta = sub(end, self.centre);
+        dot(delta, delta) <= broad * broad
+    }
+    /// The same for the pickup alone.
+    #[allow(clippy::too_many_arguments)]
+    pub fn at_truck(
+        &self,
+        shell: &Shell,
+        origin: Location,
+        previous: Vec3,
+        position: &mut Vec3,
+        velocity: &mut Vec3,
+        mass: f64,
+        r: f64,
+        restitution: f64,
+        dt: f64,
+        out: &mut Reactions,
+        mut on_hit: impl FnMut(bool, Vec3) -> bool,
     ) -> bool {
         let offset = origin.relative_to(shell.origin);
         let mut end = add(*position, offset);
         let mut start = add(previous, offset);
         // Keep remote clouds in their own chart. In particular never round
         // trip their offsets through a remote f64 chart on a miss.
-        let broad = 3.5 + r + norm(sub(end, start)) + dt * shell.speed();
-        let delta = sub(end, self.centre);
-        if dot(delta, delta) > broad * broad {
+        if !self.near(shell, start, end, r, dt) {
             return false;
         }
         let mut duration = dt;
@@ -483,7 +585,7 @@ impl Sweep {
                 break;
             };
             changed = true;
-            let stays = on_hit(c.wheel, c.normal_end);
+            let stays = on_hit(c.wheel.is_none(), c.normal_end);
             let remaining = (1. - c.hit.fraction) * duration;
             let rebound = self.react(c.wheel, c.hit, velocity, mass, restitution, out);
             if stays {
@@ -510,7 +612,7 @@ impl Sweep {
             }
         }
         if let Some((free, wheel, h)) = self.out_of(shell, end, r) {
-            let stays = on_hit(wheel, h.normal);
+            let stays = on_hit(wheel.is_none(), h.normal);
             self.react(wheel, h, velocity, mass, 0., out);
             end = free;
             changed = true;
@@ -520,7 +622,7 @@ impl Sweep {
             }
         }
         if let Some((free, from, h)) = shell.bars(add(previous, offset), end, dt) {
-            let stays = on_hit(None, h.normal);
+            let stays = on_hit(true, h.normal);
             self.react(None, h, velocity, mass, 0., out);
             end = free;
             changed = true;
@@ -541,11 +643,11 @@ impl Sweep {
                 let (far, h) = w.exit(end, dir, thin, norm(back));
                 if far < norm(back) {
                     end = add(end, scale(dir, far));
-                    on_hit(Some(i), h.normal);
+                    on_hit(false, h.normal);
                     self.react(Some(i), h, velocity, mass, 0., out);
                 } else if let Some((free, wheel, h)) = self.out_of(shell, end, r) {
                     end = free;
-                    on_hit(wheel, h.normal);
+                    on_hit(wheel.is_none(), h.normal);
                     self.react(wheel, h, velocity, mass, 0., out);
                 }
             }

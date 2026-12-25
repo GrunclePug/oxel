@@ -7,7 +7,7 @@
 //! gets a plane of its own, its seat. It goes down with the ground under it as
 //! a whole, and leans with it.
 use crate::press::{Bed, Footing, Patch, Touch, outline};
-use crate::solid::{Shape, Solid};
+use crate::solid::{Forms, Shape, Solid};
 use terrain::{CELL, Land, Location};
 use terrain_systems::math::*;
 use terrain_systems::{Quat, Slot, Vec3};

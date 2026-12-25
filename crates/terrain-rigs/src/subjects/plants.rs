@@ -3,7 +3,7 @@
 //! `crates/terrain-plants/expected.json`.
 use crate::{Bench, Rig, Targets, tick, ticks};
 use std::sync::LazyLock;
-use terrain::{Column, Domain, Location, Wind};
+use terrain::{Column, Domain, Location, Wind, systems::pieces::Piece};
 use terrain_plants::{
     around::*,
     beam::Chain,
@@ -884,10 +884,10 @@ fn trolley(tree: &Tree, row: &[f64; 8], energy: f64, rate: f64) -> Took {
                 }
             })
         }),
-        shapes: vec![Shape::hard(Form::Box {
-            low: dvec3(-0.6, -0.15, -0.3),
-            high: dvec3(0., 0.15, 0.3),
-        })],
+        shapes: vec![Shape::of(&Piece::block([
+            [-0.6, -0.15, -0.3],
+            [0., 0.15, 0.3],
+        ]))],
         size: 0.7,
         got: [DVec3::ZERO; 2],
     }];

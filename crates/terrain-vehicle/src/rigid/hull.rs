@@ -3,6 +3,12 @@
 //! Paint_Sand_Satin). Volumes may overlap: use the first intersection of
 //! their union, never a separate reaction for every part.
 
+use super::{HALF_TRACK, HALF_WHEELBASE, RADIUS, STATIC_TRAVEL, WIDTH};
+use terrain_systems::{
+    math::*,
+    pieces::{Gives, Meets, Piece, Pieces, Shape},
+};
+
 /// [minimum, maximum] bounds for swept parcel contact. Origin is the sprung
 /// body reference, Y up, Z forward. The front and rear arches leave the
 /// rotating tyres exposed. Glass is closed, the top of the bed is open.
@@ -46,6 +52,56 @@ pub const HULL_BOXES: &[[[f64; 3]; 2]] = &[
     [[-0.982, -0.22, -2.278], [0.982, 0.56, -2.19]],
     [[-0.95, -0.17, -2.49], [0.95, 0.035, -2.278]],
 ];
+/// What of it is solid, from the reference of its body: the shell, and the wheels where they
+/// are when it stands. A trunk finds one box around all below the windows and one around all
+/// above, as one that touches several parts would feel the stiffness of the front once for
+/// each. And a tyre is a ball for it.
+pub fn pieces() -> Pieces {
+    const BELT: f64 = 0.58;
+    let around = |above: bool| {
+        let parts = HULL_BOXES
+            .iter()
+            .filter(|b| (b[0][1] >= BELT) == above)
+            .copied();
+        let ends = |a: [Vec3; 2], b: [Vec3; 2]| {
+            [
+                std::array::from_fn(|k| a[0][k].min(b[0][k])),
+                std::array::from_fn(|k| a[1][k].max(b[1][k])),
+            ]
+        };
+        Piece::block(parts.reduce(ends).expect("a shell"))
+            .gives(Gives::SHEET)
+            .meets(Meets::TRUNKS)
+    };
+    let hub = |x: f64, z: f64| [x * HALF_TRACK, -STATIC_TRAVEL, z * HALF_WHEELBASE];
+    let shell = HULL_BOXES.iter().map(|b| {
+        Piece::block(*b)
+            .gives(Gives::SHEET)
+            .meets(Meets::BODIES.and(Meets::GRAINS))
+    });
+    let wheel = Piece::new(Shape::Cylinder {
+        radius: RADIUS,
+        half: 0.5 * WIDTH,
+    })
+    .turned(turn(Z, std::f64::consts::FRAC_PI_2));
+    let wheel = wheel
+        .gives(Gives::TYRE)
+        .meets(Meets::BODIES.and(Meets::GRAINS));
+    let wheels =
+        [[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]].map(|[x, z]| wheel.clone().at(hub(x, z)));
+    let balls = [[-1., -1.], [1., -1.], [-1., 1.], [1., 1.]].map(|[x, z]| {
+        Piece::new(Shape::ball(RADIUS))
+            .at(hub(x, z))
+            .gives(Gives::TYRE)
+            .meets(Meets::TRUNKS)
+    });
+    Pieces::new(
+        shell
+            .chain(wheels)
+            .chain([around(false), around(true)])
+            .chain(balls),
+    )
+}
 /// The same in two boxes for whoever asks what the pickup keeps the rain off: its
 /// body from the sills up to its doors, and its cab above that.
 pub const ROOFS: [[[f64; 3]; 2]; 2] = [

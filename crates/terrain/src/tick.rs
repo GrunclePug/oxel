@@ -207,6 +207,11 @@ impl Tick {
             bodies.leave(PICKUP);
         }
         drop(bodies);
+        if pickup {
+            graph
+                .edit(&ports.pieces)
+                .set(PICKUP, terrain_vehicle::rigid::pieces());
+        }
         let mut count = 0;
         let pass =
             |graph: &mut Graph, count: &mut i32, name: &str, build: &dyn Fn(&mut Wires) -> Pass| {
@@ -291,16 +296,24 @@ impl Tick {
         });
         pass(&mut graph, &mut count, "thrown", &|w| {
             let (orders, ground, truck) = (w.reads(&orders), w.writes(&ground), w.writes(&truck));
-            Box::new(move |io, _| {
-                let (mut land, mut truck) = (io.write(&ground), io.write(&truck));
+            let (bodies, solids, pushes) = (
+                w.reads(&ports.bodies),
+                w.reads(&ports.pieces),
+                w.gives(&ports.pushes),
+            );
+            Box::new(move |io, over| {
+                let (mut land, mut truck, dt) =
+                    (io.write(&ground), io.write(&truck), io.read(&orders).dt);
                 let b = &mut land.0;
-                b.debris.step(
-                    &mut b.map,
-                    io.read(&orders).dt,
-                    b.origin,
-                    &mut truck,
-                    &mut b.trace,
-                );
+                b.debris
+                    .others
+                    .look(&io.read(&solids), &io.read(&bodies), PICKUP, (over.to, dt));
+                b.debris
+                    .step(&mut b.map, dt, b.origin, &mut truck, &mut b.trace);
+                let mut pushes = io.give(&pushes);
+                for (slot, blow) in b.debris.others.blows.drain(..) {
+                    pushes.give(slot, 0, blow, over);
+                }
                 Next::Again
             })
         });

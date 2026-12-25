@@ -1,55 +1,126 @@
 //! What stands in the wind besides the ground: walls, rocks, trees, trucks.
 use crate::{CELL, CELLS, Key, SIDE, Stands};
 use std::collections::{BTreeMap, BTreeSet};
-use terrain_systems::{Body, Keep, Location, Look, Quat, Slot, Store, Tape, Vec3, keep, turned};
+use terrain_systems::{
+    Body, Keep, Location, Look, Quat, Slot, Store, Tape, Vec3, keep,
+    pieces::{Piece, Shape, Solids},
+    turned,
+};
 
 /// It touches the ground when it is as close as this, m.
 const TOUCHES: f64 = 0.03;
 /// It has moved when it went so far in a second, m and share of a turn.
 const MOVED: f64 = 0.02;
 
-/// A box that the wind has to go around, in the axes of the thing that it
+/// Something that the wind has to go around, in the axes of the thing that it
 /// belongs to. One that is thinner than a cell counts as wide as a cell.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Block {
-    pub middle: Vec3,
-    /// Half of each edge, m.
-    pub half: Vec3,
-    /// Share of its face that lets the wind through: 0 for a wall, about half for
-    /// a fence of slats.
-    pub open: f64,
+    shape: Shape,
+    middle: Vec3,
+    turn: Quat,
+    open: f64,
+}
+impl Default for Block {
+    fn default() -> Self {
+        Self::from(&Piece::default())
+    }
+}
+/// The wind makes no difference between a hull and the box around it, nor between a
+/// capsule and a drum of its length.
+impl From<&Piece> for Block {
+    fn from(piece: &Piece) -> Self {
+        let [low, high] = piece.shape.bounds();
+        let half = std::array::from_fn(|k| 0.5 * (high[k] - low[k]));
+        let shape = match piece.shape {
+            Shape::Capsule { radius, .. } => Shape::Cylinder {
+                radius,
+                half: half[1],
+            },
+            Shape::Hull { .. } => Shape::cuboid(half),
+            ref other => other.clone(),
+        };
+        let middle = piece.place(std::array::from_fn(|k| 0.5 * (high[k] + low[k])));
+        Self {
+            shape,
+            middle,
+            turn: piece.turn,
+            open: 0.,
+        }
+    }
+}
+/// The way on a line within `far` of a middle that it passes in steps of `up`, from `at`.
+fn slab(at: f64, up: f64, far: f64, [from, to]: [f64; 2]) -> Option<[f64; 2]> {
+    if up.abs() < 1e-9 {
+        return (at.abs() <= far).then_some([from, to]);
+    }
+    let ends = [-far, far].map(|end| (end - at) / up);
+    Some([from.max(ends[0].min(ends[1])), to.min(ends[0].max(ends[1]))])
+}
+/// The same for a round one, by the squares of what the line and its place have across.
+fn round([far, turns, up]: [f64; 3], radius: f64, [from, to]: [f64; 2]) -> Option<[f64; 2]> {
+    let out = far - radius * radius;
+    if up < 1e-18 {
+        return (out <= 0.).then_some([from, to]);
+    }
+    let root = turns * turns - up * out;
+    (root >= 0.).then(|| {
+        let root = root.sqrt();
+        [from.max((-turns - root) / up), to.min((-turns + root) / up)]
+    })
 }
 impl Block {
+    /// A box of so much to each side of its middle, m.
     pub fn new(half: Vec3) -> Self {
-        Self {
-            half,
-            ..Self::default()
-        }
+        Self::from(&Piece::new(Shape::cuboid(half)))
     }
     pub fn at(self, middle: Vec3) -> Self {
         Self { middle, ..self }
     }
+    /// Share of its face that lets the wind through: 0 for a wall, about half for
+    /// a fence of slats.
     pub fn open(self, open: f64) -> Self {
         Self { open, ..self }
     }
     /// The way in it on a line up through a point, in the axes of the thing.
     fn cuts(&self, from: Vec3, up: Vec3) -> Option<[f64; 2]> {
-        let mut way = [f64::NEG_INFINITY, f64::INFINITY];
-        for k in 0..3 {
-            let (at, half) = (from[k] - self.middle[k], self.half[k].max(0.5 * CELL));
-            if up[k].abs() < 1e-9 {
-                if at.abs() > half {
-                    return None;
-                }
-                continue;
+        let [x, y, z, w] = self.turn;
+        let own = |v: Vec3| turned([-x, -y, -z, w], v);
+        let (at, up) = (
+            own(std::array::from_fn(|k| from[k] - self.middle[k])),
+            own(up),
+        );
+        let (all, wide) = ([f64::NEG_INFINITY, f64::INFINITY], |half: f64| {
+            half.max(0.5 * CELL)
+        });
+        // Across these axes.
+        let across = |axes: &[usize]| {
+            let sum = |a: Vec3, b: Vec3| axes.iter().map(|&k| a[k] * b[k]).sum::<f64>();
+            [sum(at, at), sum(at, up), sum(up, up)]
+        };
+        let way = match self.shape {
+            Shape::Cuboid { half } => {
+                (0..3).try_fold(all, |way, k| slab(at[k], up[k], wide(half[k]), way))
             }
-            let ends = [-half, half].map(|end| (end - at) / up[k]);
-            way = [
-                way[0].max(ends[0].min(ends[1])),
-                way[1].min(ends[0].max(ends[1])),
-            ];
-        }
+            Shape::Ball { radius } => round(across(&[0, 1, 2]), wide(radius), all),
+            Shape::Cylinder { radius, half } => slab(at[1], up[1], wide(half), all)
+                .and_then(|way| round(across(&[0, 2]), wide(radius), way)),
+            Shape::Capsule { .. } | Shape::Hull { .. } => {
+                unreachable!("one of the others stands for it")
+            }
+        }?;
         (way[0] < way[1]).then_some(way)
+    }
+    /// Its corners in the axes of the thing.
+    fn corners(&self) -> impl Iterator<Item = Vec3> {
+        let ends = self
+            .shape
+            .bounds()
+            .map(|end| end.map(|v| v.abs().max(0.5 * CELL).copysign(v)));
+        (0..8).map(move |i: usize| {
+            let arm = turned(self.turn, std::array::from_fn(|k| ends[i >> k & 1][k]));
+            std::array::from_fn(|k| self.middle[k] + arm[k])
+        })
     }
 }
 
@@ -62,7 +133,12 @@ pub(crate) struct Thing {
     pub turn: Quat,
     pub stands: bool,
 }
-keep!(Block { middle, half, open });
+keep!(Block {
+    shape,
+    middle,
+    turn,
+    open
+});
 keep!(Thing {
     blocks,
     body,
@@ -76,11 +152,7 @@ impl Thing {
     fn tiles(&self) -> BTreeSet<Key> {
         let mut tiles = BTreeSet::new();
         for block in &self.blocks {
-            let corners = (0..8).map(|i: usize| {
-                let own = std::array::from_fn(|k| {
-                    let half = block.half[k].max(0.5 * CELL);
-                    block.middle[k] + if i >> k & 1 == 1 { half } else { -half }
-                });
+            let corners = block.corners().map(|own| {
                 self.at
                     .translated(turned(self.turn, own))
                     .cell
@@ -116,11 +188,14 @@ pub(crate) struct Things {
     near: BTreeMap<Key, Vec<Slot>>,
     /// Tiles where something came or went.
     news: BTreeSet<Key>,
+    /// What it knows of the pieces of bodies.
+    changes: Option<u64>,
 }
 impl Keep for Things {
     fn keep(&mut self, tape: &mut Tape) {
         self.all.keep(tape);
         if tape.plays() {
+            self.changes = None;
             self.near.clear();
             let all: Vec<Slot> = self.all.iter().map(|(slot, _)| slot).collect();
             all.into_iter().for_each(|slot| self.place(slot, true));
@@ -152,8 +227,46 @@ impl Things {
             }
         }
     }
+    /// All that has something solid for the wind stands in it.
+    fn know(&mut self, solids: &Solids) {
+        if self.changes.replace(solids.changes()) == Some(solids.changes()) {
+            return;
+        }
+        let known = self
+            .all
+            .iter()
+            .filter_map(|(slot, thing)| Some((thing.body?, slot)));
+        let mut known: BTreeMap<Slot, Slot> = known.collect();
+        for (body, pieces) in solids.iter() {
+            let blocks: Vec<Block> = pieces
+                .iter()
+                .filter(|p| p.meets.grains)
+                .map(Block::from)
+                .collect();
+            if blocks.is_empty() {
+                continue;
+            }
+            let Some(slot) = known.remove(&body) else {
+                self.add(Thing {
+                    blocks,
+                    body: Some(body),
+                    ..Thing::default()
+                });
+                continue;
+            };
+            if self.all.get(slot).is_some_and(|t| t.blocks != blocks) {
+                self.place(slot, false);
+                self.all.get_mut(slot).expect("it is there").blocks = blocks;
+                self.place(slot, true);
+            }
+        }
+        known.into_values().for_each(|slot| {
+            self.remove(slot);
+        });
+    }
     /// See which bodies stand still, once a second.
-    pub fn follow(&mut self, bodies: &Look<Body>) {
+    pub fn follow(&mut self, bodies: &Look<Body>, solids: &Solids) {
+        self.know(solids);
         let slots: Vec<Slot> = self.all.iter().map(|(slot, _)| slot).collect();
         for slot in slots {
             let Some(thing) = self.all.get(slot) else {

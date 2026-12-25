@@ -193,6 +193,13 @@ impl<A: Blend> Look<A> {
                 .blend(&seen.after[place], seen.over.share(t)),
         )
     }
+    /// How far its owner has moved it. None if somebody only set it where it is.
+    pub fn until(&self, slot: Slot) -> Option<Time> {
+        self.seen
+            .get(slot.index as usize)
+            .filter(|s| s.born == slot.born && s.over != Span::default())
+            .map(|s| s.over.to)
+    }
     /// The newest state, all places. This is the level to settle with.
     pub fn last(&self, slot: Slot) -> Option<&[A]> {
         self.seen

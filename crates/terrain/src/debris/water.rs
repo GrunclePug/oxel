@@ -7,6 +7,7 @@ use crate::{
     dynamics::STRIKES,
     jet::{Loan, LENDS},
     panels::Face,
+    solid::Wrench,
 };
 use terrain_systems::math::Vec3;
 
@@ -705,9 +706,9 @@ impl Debris {
         truck: &mut terrain_vehicle::Vehicle,
         trace: &mut crate::Diagnostics,
         tails: &mut Vec<Tail>,
-    ) {
+    ) -> Vec<(u32, Wrench)> {
         if self.drops.is_empty() && self.falls.is_empty() && self.film.is_empty() {
-            return;
+            return vec![];
         }
         const BATCH: usize = 128;
         let n = self.drops.len();
@@ -729,7 +730,7 @@ impl Debris {
             out
         });
         let mut recoil = Reactions::default();
-        for &r in &self.reactions {
+        for r in self.reactions.drain(..) {
             recoil.merge(r);
         }
         recoil.apply_spray(truck, trace);
@@ -825,5 +826,6 @@ impl Debris {
                 }
             }
         });
+        recoil.others
     }
 }

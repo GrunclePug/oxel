@@ -113,6 +113,90 @@ fn thrown_mud_falls_like_a_thrown_stone() {
     );
 }
 
+/// Mud and water that fly at somebody who stands there, and at a boat that comes the other
+/// way at 40 m/s. None of it is behind them afterwards, and what it lost they got.
+#[test]
+fn a_person_and_a_boat_stop_what_is_thrown_at_them() {
+    use terrain_systems::{
+        pieces::{Piece, Pieces, Shape},
+        Body, Io, Linear, Next, Push, Span, Step,
+    };
+    let person = Pieces::new([Piece::new(Shape::Capsule {
+        radius: 0.25,
+        half: 0.7,
+    })]);
+    let boat = Pieces::new([Piece::block([[-1., -0.9, -2.], [1., 0.9, 2.]])]);
+    for (pieces, speed, dt) in [
+        (&person, 0., DT),
+        (&boat, -40., DT),
+        (&boat, -40., 1. / 15.),
+        (&boat, 0., 1. / 240.),
+    ] {
+        let level = |_: [f64; 2]| crate::Column {
+            soil: [0., 0.5, 0., 0.],
+            ..Default::default()
+        };
+        let mut w = Domain::new_box(level, [[-4.5, -2.25], [4.5, 11.25]]);
+        let at = Location::ZERO;
+        let ports = w.ports();
+        let there = |t: f64| Body {
+            at: at.translated([0., 1., 6. + speed * t]),
+            twist: [0., 0., speed, 0., 0., 0.],
+            ..Body::default()
+        };
+        let slot = w.graph_mut().edit(&ports.bodies).enter(vec![there(0.)]);
+        w.graph_mut().edit(&ports.pieces).set(slot, pieces.clone());
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Push::default()));
+        let sum = got.clone();
+        w.graph_mut().add("takes", Step::new(0), |g| {
+            let pushes = g.takes(&ports.pushes);
+            move |io: &Io, over: Span| {
+                io.take(&pushes).take(slot, over, |_, more| {
+                    let mut sum = sum.lock().unwrap();
+                    *sum = sum.plus(more);
+                });
+                Next::Again
+            }
+        });
+        // Dry stones, which do not come apart, side by side within what stands there.
+        let v = [0., 1., 25.];
+        let mut kg = 0.;
+        for i in 0..40 {
+            let from = [
+                0.01 * f64::from(i % 5 - 2),
+                0.75 + 0.05 * f64::from(i / 5),
+                0.,
+            ];
+            let stone = Grain::new(from, v, [0., 4e-6, 0., 0.]);
+            kg += stone.mass();
+            w.bed.debris.throw_at(at, stone, 0.);
+        }
+        let mut t = 0.;
+        let mut behind = 0;
+        while t < 0.4 {
+            w.graph_mut().edit(&ports.bodies).set(slot, vec![there(t)]);
+            w.step_empty(dt, at);
+            t += dt;
+            let z = there(t).at.local[2] + (there(t).at.cell[1] - at.cell[1]) as f64 * crate::CELL
+                - at.local[2];
+            for c in &w.bed.debris.clouds {
+                for g in &c.grains {
+                    let p = c.origin.translated(g.position).relative_to(at);
+                    behind += usize::from(p[2] > z + 1e-3 && p[1] < 1.9);
+                }
+            }
+        }
+        let got = got.lock().unwrap().six[2];
+        assert_eq!(behind, 0, "at {speed} m/s in ticks of {dt} s");
+        // They come back with up to half of their speed.
+        let share = got / (kg * (v[2] - speed));
+        assert!(
+            share > 1. && share < 1.6,
+            "{share} of what they had at {speed} m/s"
+        );
+    }
+}
+
 #[test]
 fn what_has_landed_is_ground_and_no_longer_in_the_air() {
     // Clouds of crumbs used to slide and roll on as sprites.

@@ -9,7 +9,7 @@ mod look;
 
 use super::{
     Camera, Card, Craft, Helm, Shape, Shown,
-    bumps::{Hull, Mover, Moves},
+    bumps::{Mover, Moves},
 };
 pub use aloft::Aloft;
 use egui::Key;
@@ -26,7 +26,7 @@ use std::{
 use terrain::{
     Domain, Ground, Guest, Location,
     burn::blast::Blast,
-    systems::{Body, Look, Port, Push, Slot, Time},
+    systems::{Body, Look, Port, Push, Slot, Time, pieces::Pieces},
 };
 use terrain_bodies::Bodies;
 use terrain_render::{Flame, Part, SolidVertex};
@@ -725,7 +725,7 @@ impl Guest for Vessel {
     }
 }
 impl Mover for Vessel {
-    fn pieces(&mut self) -> Vec<(Body, Arc<Hull>)> {
+    fn solid(&mut self) -> Vec<(Body, Pieces)> {
         let Some(f) = &self.flight else { return vec![] };
         self.hulls.resize_with(f.pieces().count(), Default::default);
         let one = |(ship, hull): (&Ship, &mut hull::Kept)| {
@@ -741,9 +741,9 @@ impl Mover for Vessel {
         };
         f.pieces().zip(&mut self.hulls).map(one).collect()
     }
-    fn shove(&mut self, piece: usize, push: Push) {
+    fn shove(&mut self, which: usize, push: Push) {
         if let Some(f) = &mut self.flight {
-            f.shove(piece, push.six);
+            f.shove(which, push.six);
         }
     }
 }
