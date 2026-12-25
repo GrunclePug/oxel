@@ -377,7 +377,7 @@ fn restrict<C: Borrow<GroundCell>>(c: &[C; 4], dx: f64) -> GroundCell {
         }
     }
     q.env.displacement_level_m =
-        (measured_displacement > 0.).then(|| moment / measured_displacement);
+        (measured_displacement > 0.).then_some(moment / measured_displacement);
     if capacity > 0. {
         q.layer.compaction = (q.layer.compaction / capacity).clamp(0., 1.);
     }

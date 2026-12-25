@@ -172,6 +172,36 @@ fn crowd_place_at(a:CrowdIn, gaps:bool, time:f32, prev:bool)->CrowdPlace {
 fn crowd_place(a:CrowdIn, gaps:bool)->CrowdPlace {
     return crowd_place_at(a,gaps,frame.settings.z,false);
 }
+// One copy that hangs on joints, bent for rays. `corners` are its first corner and their count.
+struct Bent {
+    turn:vec4f,
+    offset:vec4f,
+    show:vec4f,
+    sway:vec4f,
+    more:vec4f,
+    corners:vec4u,
+}
+@group(2) @binding(0) var<storage,read> bent_corners:array<array<u32,11>>;
+@group(2) @binding(1) var<storage,read_write> bent_places:array<vec4f>;
+@group(2) @binding(2) var<uniform> bent:Bent;
+@compute @workgroup_size(64) fn crowd_bent_cs(@builtin(global_invocation_id) id:vec3u) {
+    if id.x>=bent.corners.y { return; }
+    let raw=bent_corners[bent.corners.x+id.x];
+    var a:CrowdIn;
+    a.position=bitcast<vec3f>(vec3u(raw[0],raw[1],raw[2]));
+    a.arm=vec4f(unpack2x16float(raw[3]),unpack2x16float(raw[4]));
+    a.normal=unpack4x8snorm(raw[5]);
+    a.uv=bitcast<vec2f>(vec2u(raw[6],raw[7]));
+    a.hangs=bitcast<f32>(raw[8]);
+    a.dice=unpack4x8unorm(raw[9]);
+    a.kind=raw[10];
+    a.turn=bent.turn;
+    a.offset=bent.offset;
+    a.show=bent.show;
+    a.sway=bent.sway;
+    a.more=bent.more;
+    bent_places[id.x]=vec4f(crowd_place_at(a,false,0.,false).p,1.);
+}
 @vertex fn crowd_shadow(a:CrowdIn)->@builtin(position) vec4f {
     return shadow_clip(crowd_place(a,false).p);
 }
@@ -478,6 +508,7 @@ fn crowd_material(s:CrowdOut, cut:vec4f)->Material {
     }
     var m=material(albedo,coat.finish.x,0.,n);
     m.owner=OCCLUDERS;
+    m.kind=SURFACE_TREE;
     m.open=env;
     m.wet=rain_on(n.y);
     if coat.finish.z>0. {

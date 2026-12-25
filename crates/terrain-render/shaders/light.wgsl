@@ -4,8 +4,11 @@ const SURFACE_GROUND: u32 = 1u;
 const SURFACE_CROWN: u32 = 2u;
 const SURFACE_SKIN: u32 = 3u;
 const SURFACE_GLOBE: u32 = 4u;
+const SURFACE_TREE: u32 = 5u;    // and whatever else a crowd is of
 
 /// Opaque matter at a point, before light meets it. Roughness is perceptual.
+/// Metres between two vertices of the ground there.
+fn spacing_at(p:vec3f)->f32 { return max(0.140625,distance(p.xz,frame.focus.xz)*(1./60.)); }
 struct Material {
     albedo: vec3f,
     roughness: f32,
@@ -103,8 +106,10 @@ fn sky_irradiance(p:vec3f,n:vec3f,outer:vec3f,owner:u32)->vec3f {
     // Light bouncing between the panels never leaves a cavity fully dark.
     return whole*mix(0.16,1.,access);
 }
+/// Half the width of the sun, rad.
+const SUN_WIDE=0.00465045;
 fn solar_disc(ray:vec3f) -> vec3f {
-    let theta=0.00465045;
+    let theta=SUN_WIDE;
     let width=min(theta,0.4452287*frame.viewport.w);
     let delta=length(ray-frame.solar.xyz);
     let area=3.14159265*(theta*theta+0.2*width*width);
@@ -167,7 +172,11 @@ fn haze_reach(i:i32, power:vec3f)->vec3f {
 /// one, as ripples gather and spread the light.
 fn visibility_at(p:vec3f, n:vec3f) -> f32 {
     let over = water_down(p);
-    return sunlit_under(p,n,over)*exp(-0.55*haze_towards_sun(water_unbent(p,over)).x)*water_focus(p,n,over);
+    return sunlit_under(p,n,over)*sun_dimmed(p,n,over);
+}
+/// What haze and ripples `over` metres above a point leave of the sun there.
+fn sun_dimmed(p:vec3f, n:vec3f, over:f32) -> f32 {
+    return exp(-0.55*haze_towards_sun(water_unbent(p,over)).x)*water_focus(p,n,over);
 }
 /// The same without the haze and the ripples, on land and under water.
 fn sunlit_at(p:vec3f, n:vec3f) -> f32 { return sunlit_under(p,n,water_down(p)); }

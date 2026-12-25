@@ -327,8 +327,12 @@ fn chart_fit(a:vec3f, b:vec3f, dx:vec3f, dy:vec3f, axis:vec3f, facing:f32)->f32 
     let large=max(1e-6,0.5*trace+sqrt(max(0.,0.25*trace*trace-det)));
     return smoothstep(0.1,0.5,signed_area)*smoothstep(0.08,0.4,det/large)*(1.-smoothstep(2.5,8.,large));
 }
-/// Metres between two vertices of the ground there.
-fn spacing_at(p:vec3f)->f32 { return max(0.140625,distance(p.xz,frame.focus.xz)*(1./60.)); }
+/// What the style makes of the ground, told from all else by its kind.
+fn ground_material(g:Ground)->Material {
+    var m=style_ground(g);
+    m.kind=SURFACE_GROUND;
+    return m;
+}
 /// All of the ground at a point but what depends on its neighbours in the
 /// picture: `dx`, `dy`, `pixel`, `label_fit` and `snow_fit`.
 fn ground_of(s:Land)->Ground {
@@ -410,14 +414,14 @@ fn land_colour(s:Land)->vec4f {
     let g=ground_at(s);
     let brush=brush_at(g.p);
     if inspect_material() { return vec4f(inspect_ground(g),brush); }
-    return vec4f(shade_material(style_ground(g),g.p),brush);
+    return vec4f(shade_material(ground_material(g),g.p),brush);
 }
 @fragment fn land_fs(s:Land) -> @location(0) vec4f { return land_colour(s); }
 // Ground that sank since the last picture counts as standing still.
 @fragment fn land_gbuf_fs(s:Land) -> GbufferOut {
     let g=ground_at(s);
     let brush=brush_at(g.p);
-    return gbuffer_out(style_ground(g),g.p,g.p,s.clip.xy,true,brush);
+    return gbuffer_out(ground_material(g),g.p,g.p,s.clip.xy,true,brush);
 }
 struct Printed {
     @location(0) colour:vec4f,
@@ -446,7 +450,7 @@ struct PrintedGbuf {
 @fragment fn land_printed_gbuf_fs(s:Land) -> PrintedGbuf {
     let g=ground_at(s);
     let brush=brush_at(g.p);
-    let m=style_ground(g);
+    let m=ground_material(g);
     var depth=s.clip.z;
     var shown_p=g.p;
     if ground_beyond>0. {
@@ -503,7 +507,7 @@ fn bed_at(p:vec3f)->vec3f {
     g.pixel=max(1e-5,sqrt(length(cross(g.dx,g.dy))));
     g.label_fit=s.cover.w;
     g.snow_fit=1.;
-    return light_material(style_ground(g),p);
+    return light_material(ground_material(g),p);
 }
 /// One map of the foam that lies on the water, at a place in cells of the first.
 /// `smoothly` takes a cubic spline through its cells.

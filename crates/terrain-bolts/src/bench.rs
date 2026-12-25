@@ -476,7 +476,7 @@ impl Works {
             let fresh = fresh.filter(move |l| l.nut.is_none() == plate);
             lie.chain(fresh.map(|l| seen((bench.thing(l), l.part.at, l.part.turn))))
         };
-        let tool = bench.tool_at().map(&seen);
+        let tool = bench.tool_at().map(seen);
         for (shape, at, turn) in off(true).chain(on).chain(off(false)).chain(tool) {
             put(shape, at, turn);
         }

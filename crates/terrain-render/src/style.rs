@@ -95,14 +95,20 @@ impl Style {
     }
 
     /// Everything an app-drawn object needs to be lit like the terrain.
-    pub(crate) fn prelude(&self) -> String {
+    pub(crate) fn prelude(&self, rays: bool) -> String {
         [
+            if rays { "enable wgpu_ray_query;" } else { "" },
             include_str!("../shaders/frame.wgsl"),
             include_str!("../shaders/light.wgsl"),
             include_str!("../shaders/deck.wgsl"),
             include_str!("../shaders/globe.wgsl"),
             include_str!("../shaders/pool.wgsl"),
             include_str!("../shaders/drops.wgsl"),
+            if rays {
+                include_str!("../shaders/rays.wgsl")
+            } else {
+                include_str!("../shaders/no_rays.wgsl")
+            },
             &self.air,
             &self.sky,
             &self.light,
@@ -111,9 +117,9 @@ impl Style {
         .join("\n")
     }
 
-    pub(crate) fn source(&self) -> String {
+    pub(crate) fn source(&self, rays: bool) -> String {
         [
-            self.prelude().as_str(),
+            self.prelude(rays).as_str(),
             &self.clouds,
             include_str!("../shaders/ground.wgsl"),
             include_str!("../shaders/surface.wgsl"),
@@ -222,6 +228,7 @@ mod tests {
             "sunlit_at(",
             "sunlit_under(",
             "unblocked_at(",
+            "sun_seen(",
             "sky_irradiance(",
             "style_sky(",
             "style_air(",

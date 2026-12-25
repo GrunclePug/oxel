@@ -105,6 +105,9 @@ pub struct Options {
     pub ticks: Option<f64>,
     #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u8).range(0..=3))]
     pub quality: u8,
+    /// Let rays find the shadows of the sun, where the graphics card can.
+    #[arg(long)]
+    pub rays: bool,
     #[arg(long,default_value_t=1440,value_parser=clap::value_parser!(u32).range(160..=7680))]
     pub width: u32,
     #[arg(long,default_value_t=900,value_parser=clap::value_parser!(u32).range(120..=4320))]

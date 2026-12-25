@@ -26,6 +26,9 @@ struct FigureIn {
     @location(6) weights_a:vec4f,
     @location(7) weights_b:vec4f,
 }
+// The same corners for the pass that bends them for rays, see `figure_skin_cs`.
+@group(2) @binding(0) var<storage,read> skin_points:array<array<u32,12>>;
+@group(2) @binding(1) var<storage,read_write> skin_places:array<vec4f>;
 struct FigureOut {
     @builtin(position) clip:vec4f,
     @location(0) p:vec3f,
@@ -80,6 +83,20 @@ fn figure_to_sun(a:FigureIn, who:u32)->vec4f {
 }
 @vertex fn figure_shadow(a:FigureIn,@builtin(instance_index) who:u32)->@builtin(position) vec4f {
     return figure_to_sun(a,who);
+}
+/// Where every point of an outfit is on each person, one person after the other.
+@compute @workgroup_size(64) fn figure_skin_cs(@builtin(global_invocation_id) id:vec3u) {
+    let count=arrayLength(&skin_points);
+    if id.x>=count { return; }
+    let raw=skin_points[id.x];
+    var a:FigureIn;
+    a.position=bitcast<vec3f>(vec3u(raw[0],raw[1],raw[2]));
+    a.tangent=vec4f(0.,0.,unpack2x16snorm(raw[6]));
+    a.joints_a=unpack4xU8(raw[8]);
+    a.joints_b=unpack4xU8(raw[9]);
+    a.weights_a=unpack4x8unorm(raw[10]);
+    a.weights_b=unpack4x8unorm(raw[11]);
+    skin_places[id.y*count+id.x]=vec4f(figure_place(a,id.y,figure_bend(a,id.y))+people[id.y].place.xyz,1.);
 }
 struct ShadowOut {
     @builtin(position) clip:vec4f,

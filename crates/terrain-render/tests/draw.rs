@@ -16,6 +16,8 @@ struct Stage {
     mesh: Mesh,
     /// Seconds of the world.
     time: f64,
+    /// Shadows of the sun by rays.
+    rays: bool,
 }
 impl Stage {
     fn new() -> Option<Self> {
@@ -29,7 +31,16 @@ impl Stage {
             world: open(Scenario::ProvingGround, 42),
             mesh: Mesh::default(),
             time: 0.,
+            rays: false,
         })
+    }
+    /// With shadow maps, and with rays where the card can.
+    fn ways(&self) -> Vec<bool> {
+        if self.gpu.rays {
+            vec![false, true]
+        } else {
+            vec![false]
+        }
     }
     fn image(&mut self) -> image::RgbaImage {
         self.sized(SIZE).unwrap()
@@ -79,6 +90,7 @@ impl Stage {
                 lens: &lens,
                 settings: Settings {
                     time: self.time,
+                    rays: self.rays,
                     ..Settings::default()
                 },
             },
@@ -869,18 +881,21 @@ fn a_shadow_bends_where_it_meets_the_water() {
     let x = at.relative_to(stage.mesh.anchor)[0];
     stage.renderer.tuning()[0] = [x, high, half, 0.].map(|v| v as f32);
     stage.renderer.tuning()[1] = [slants[0] as f32, slants[1] as f32, 0., 0.];
-    let image = stage.among(&camera, SIZE, &[], &mut solids).unwrap();
-    let count = |colour: [u8; 3]| image.pixels().filter(|p| p.0[..3] == colour).count();
-    let [under, over] = [count([0, 255, 0]), count([255, 255, 0])];
-    let wrong = [count([255, 0, 0]), count([0, 0, 255])];
-    assert!(
-        under > 2000 && over > 500,
-        "{under} pixels of shade under water and {over} on the beach"
-    );
-    assert!(
-        wrong.iter().all(|n| n * 100 < under),
-        "{wrong:?} pixels of shade and of light in the wrong place"
-    );
+    for rays in stage.ways() {
+        stage.rays = rays;
+        let image = stage.among(&camera, SIZE, &[], &mut solids).unwrap();
+        let count = |colour: [u8; 3]| image.pixels().filter(|p| p.0[..3] == colour).count();
+        let [under, over] = [count([0, 255, 0]), count([255, 255, 0])];
+        let wrong = [count([255, 0, 0]), count([0, 0, 255])];
+        assert!(
+            under > 2000 && over > 500,
+            "{under} pixels of shade under water and {over} on the beach, rays {rays}"
+        );
+        assert!(
+            wrong.iter().all(|n| n * 100 < under),
+            "{wrong:?} pixels of shade and of light in the wrong place, rays {rays}"
+        );
+    }
 }
 
 /// A slope that leans away from a sun of 20 degrees by 25 is dark on land. Under
@@ -936,13 +951,91 @@ fn a_bank_that_leans_away_from_the_sun_is_lit_under_water() {
         align: false,
         glance: 0.,
     };
-    let image = stage.seen(&camera, SIZE, &[]).unwrap();
-    let [wrong, lit, dark] = [[255, 0, 0], [0, 255, 0], [0, 0, 255]]
-        .map(|c: [u8; 3]| image.pixels().filter(|p| p.0[..3] == c).count());
-    assert!(
-        lit > 10_000 && dark > 10_000 && wrong < 300,
-        "{lit} pixels lit, {dark} dark, {wrong} the wrong way round"
+    for rays in stage.ways() {
+        stage.rays = rays;
+        let image = stage.seen(&camera, SIZE, &[]).unwrap();
+        let [wrong, lit, dark] = [[255, 0, 0], [0, 255, 0], [0, 0, 255]]
+            .map(|c: [u8; 3]| image.pixels().filter(|p| p.0[..3] == c).count());
+        assert!(
+            lit > 10_000 && dark > 10_000 && wrong < 300,
+            "{lit} pixels lit, {dark} dark, {wrong} the wrong way round, rays {rays}"
+        );
+    }
+}
+
+/// Hills that are a formula, and a low sun. Each pixel of the ground follows its own way to
+/// the sun over them in small steps, and says where a shadow is wrong.
+#[test]
+fn shadows_of_hills_lie_where_the_sun_puts_them() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: 1.5 * (0.35 * x).sin() * (0.27 * z).cos() + 6. * (0.03 * x).sin(),
+        soil: [0., 0.5, 0., 0.],
+        ..Column::default()
+    });
+    // Red is shade and blue is light in a wrong place. What lies closer to an edge than
+    // the last number of `frame.tuning[0]` as the slope of a way over it is black.
+    let style = Style {
+        name: "Shade of hills".into(),
+        light: "fn hill(q:vec2f)->f32 { return 1.5*sin(0.35*q.x)*cos(0.27*q.y)+6.*sin(0.03*q.x); }
+        fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            let at=p-frame.tuning[0].xyz;
+            let way=frame.sun.xyz;
+            var over=1.;
+            for(var t=0.5;t<90.;t*=1.04) { over=min(over,(at.y+t*way.y-hill(at.xz+t*way.xz))/t); }
+            if abs(over)<frame.tuning[0].w { return vec3f(0.); }
+            let lit=sun>0.5;
+            if lit==(over>0.) { return select(vec3f(0.,1.,0.),vec3f(1.,1.,0.),lit); }
+            return select(vec3f(1.,0.,0.),vec3f(0.,0.,1.),lit);
+        }"
+        .into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut ())
+        .unwrap();
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 70.,
+            elevation: 12.,
+        },
     );
+    for range in [14., 60.] {
+        let camera = Orbit {
+            target: Location::new(0., 1., 0.),
+            yaw: 0.6,
+            pitch: 0.7,
+            range,
+            following: false,
+            align: false,
+            glance: 0.,
+        };
+        stage.world.mesh(camera.target, 1800., 2, &mut stage.mesh);
+        let [x, y, z] = Location::ZERO
+            .relative_to(stage.mesh.anchor)
+            .map(|v| v as f32);
+        stage.renderer.tuning()[0] = [x, y, z, 0.02];
+        for rays in stage.ways() {
+            stage.rays = rays;
+            let image = stage.seen(&camera, SIZE, &[]).unwrap();
+            let count = |colour: [u8; 3]| image.pixels().filter(|p| p.0[..3] == colour).count();
+            let [shade, light, dark, bright] =
+                [[0, 255, 0], [255, 255, 0], [255, 0, 0], [0, 0, 255]].map(count);
+            let all = format!(
+                "{shade} pixels in the shade, {light} in the light, {dark} wrongly dark, {bright} wrongly bright, range {range}, rays {rays}"
+            );
+            assert!(shade > 50_000 && light > 5_000, "{all}");
+            // The maps lift the ground out of its own shade, the farther off the more.
+            let share = if rays { 60 } else { 8 };
+            assert!((dark + bright) * share < shade + light, "{all}");
+        }
+    }
 }
 
 #[test]

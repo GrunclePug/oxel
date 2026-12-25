@@ -135,6 +135,18 @@ fn crumb_corner_of(p:Parcel, vertex:u32, cluster:vec2u)->Corner {
 fn crumb_corner(vertex:u32, cluster:vec2u)->Corner {
     return crumb_corner_of(parcels[cluster.x],vertex,cluster);
 }
+// The corners of all bodies that have a shape, for rays.
+@group(1) @binding(1) var<storage,read> shaped_clusters:array<vec2u>;
+@group(1) @binding(2) var<storage,read_write> shaped_places:array<vec4f>;
+/// The first cluster, their count, corners of each and where its first one goes.
+@group(1) @binding(3) var<uniform> shaped_kinds:array<vec4u,2>;
+@compute @workgroup_size(64) fn crumb_places_cs(@builtin(global_invocation_id) id:vec3u) {
+    let kind=shaped_kinds[id.z];
+    if id.x>=kind.z || id.y>=kind.y { return; }
+    let c=crumb_corner(id.x,shaped_clusters[kind.x+id.y]);
+    // What does not show lies in one point.
+    shaped_places[kind.w+id.y*kind.z+id.x]=vec4f(select(parcels[c.parcel].place.xyz,c.p,c.shown),1.);
+}
 fn crumb_albedo(parcel:u32)->vec3f {
     if parcels[parcel].tag.z==2u { return SNOW; }
     return mineral_albedo(parcels[parcel].medium,parcels[parcel].fan.w);

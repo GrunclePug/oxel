@@ -24,6 +24,9 @@ pub struct Settings {
     pub view: u8,
     /// Write motion, depth, normal and base colour + roughness targets for this frame.
     pub targets: bool,
+    /// Let rays find the shadows of the sun on all that is solid, where the graphics card can.
+    /// Everything else still asks the shadow maps.
+    pub rays: bool,
     /// Signal a camera jump so motion vectors read as unknown on this frame.
     pub cut: bool,
     pub brush: Option<(Location, f32)>,
@@ -44,6 +47,7 @@ impl Default for Settings {
             quality: 2,
             view: 0,
             targets: false,
+            rays: false,
             cut: false,
             brush: None,
             falling: Falling::default(),

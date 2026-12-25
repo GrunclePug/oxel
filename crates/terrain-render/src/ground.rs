@@ -126,9 +126,20 @@ impl View {
         ])
     }
     /// Whether some of a piece may show, if that lies `beside` metres farther to a side.
-    fn shows(&self, p: &Piece, beside: f32) -> bool {
-        // Since the mesh was made snow may have fallen, and waves ride on its water [m].
-        const MORE: f32 = 3.;
+    pub fn shows(&self, p: &Piece, beside: f32) -> bool {
+        self.meets(p, beside, Vec3::ZERO)
+    }
+    /// Whether some of a piece may show or lies on the way of the light to something that does,
+    /// which goes `down`, not under a height of `low`.
+    pub fn shaded_by(&self, p: &Piece, down: Vec3, low: f32) -> bool {
+        self.meets(
+            p,
+            bent(p),
+            (p.reach[1] + MORE - low).max(0.) / (-down.y).max(1e-3) * down,
+        )
+    }
+    /// The same for all that a piece passes when it moves that `way`.
+    fn meets(&self, p: &Piece, beside: f32, way: Vec3) -> bool {
         let half = 0.5 * QUADS as f32 * p.step;
         let middle = Vec3::new(
             p.corner[0] + half,
@@ -141,21 +152,51 @@ impl View {
             half + beside,
         );
         self.0.iter().all(|plane| {
-            plane.truncate().dot(middle) + plane.w + plane.truncate().abs().dot(wide) >= 0.
+            let across = plane.truncate();
+            across.dot(middle) + plane.w + across.abs().dot(wide) + across.dot(way).max(0.) >= 0.
         })
     }
 }
+/// Since the mesh was made snow may have fallen, and waves ride on its water [m].
+const MORE: f32 = 3.;
 /// How far from its place light finds a point under water that lies as deep as that, at
 /// most. It bends there, see `water_unbent` in `pool.wgsl`.
 const BENT: f32 = 8.;
+fn bent(p: &Piece) -> f32 {
+    if p.wet == 0 {
+        0.
+    } else {
+        BENT * (p.reach[1] - p.reach[0])
+    }
+}
 
 /// The pieces that a pass draws: those that show as a whole, and those of which a quarter
 /// does, for each of the four.
 #[derive(Clone)]
 pub(crate) struct Seen([Range<u32>; 5]);
 
-/// Which picture of which world the card holds.
-type Last = Option<(u64, u64, usize)>;
+/// Which picture of which world something holds.
+#[derive(Default)]
+pub(crate) struct Last(Option<(u64, u64, usize)>);
+/// What of the vertices is new since then.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Changes {
+    Nothing,
+    /// What the mesh says.
+    Some,
+    All,
+}
+impl Last {
+    pub fn step(&mut self, mesh: &Mesh) -> Changes {
+        let key = (mesh.owner(), mesh.revision, mesh.vertices.len());
+        match self.0.replace(key) {
+            Some(last) if last == key => Changes::Nothing,
+            // The revision goes up by one per update, so nothing was missed.
+            Some(last) if last == (key.0, key.1.wrapping_sub(1), key.2) => Changes::Some,
+            _ => Changes::All,
+        }
+    }
+}
 
 pub(crate) struct Ground {
     posts: Stream,
@@ -169,7 +210,8 @@ pub(crate) struct Ground {
 }
 
 impl Ground {
-    pub fn new(device: &Device, layout: &BindGroupLayout) -> Self {
+    pub fn new(gpu: &Gpu, layout: &BindGroupLayout) -> Self {
+        let device = &gpu.device;
         // Quarter by quarter. The diagonal of a square runs from its low to its high corner.
         let mut corners: Vec<u16> = Vec::with_capacity(4 * QUARTER as usize);
         for quarter in 0..4 {
@@ -189,32 +231,34 @@ impl Ground {
                 usage: BufferUsages::INDEX,
             },
         );
-        let posts = Stream::new(device, "Vertices of the ground", BufferUsages::STORAGE);
+        let posts = Stream::new(
+            device,
+            "Vertices of the ground",
+            BufferUsages::STORAGE | gpu.traced(),
+        );
         let group = group(device, layout, &[posts.buffer.as_entire_binding()]);
         Self {
             posts,
             placed: Stream::new(device, "Pieces of the ground", BufferUsages::VERTEX),
             corners,
             group,
-            previous: None,
+            previous: Last::default(),
             room: Vec::new(),
             picked: Vec::new(),
         }
     }
     /// Take all vertices again.
     pub fn reset(&mut self) {
-        self.previous = None;
+        self.previous = Last::default();
     }
     /// Bring the vertices up to date.
     pub fn upload(&mut self, gpu: &Gpu, layout: &BindGroupLayout, mesh: &Mesh) -> MeshUpload {
         let mut stats = MeshUpload::default();
-        let key = (mesh.owner(), mesh.revision, mesh.vertices.len());
-        let previous = self.previous.replace(key);
-        if previous == Some(key) {
+        let changes = self.previous.step(mesh);
+        if changes == Changes::Nothing {
             return stats;
         }
-        // The revision goes up by one per update, so nothing was missed.
-        if previous != Some((key.0, key.1.wrapping_sub(1), key.2)) {
+        if changes == Changes::All {
             if self
                 .posts
                 .reserve(&gpu.device, size_of_val(&mesh.vertices[..]))
@@ -246,6 +290,10 @@ impl Ground {
         }
         stats
     }
+    /// All vertices on the card.
+    pub fn posts(&self) -> &Buffer {
+        &self.posts.buffer
+    }
     /// Begin to tell which pieces the passes of a frame see.
     pub fn begin(&mut self) {
         self.room.clear();
@@ -258,16 +306,7 @@ impl Ground {
     /// Those that throw a shadow into a map of the sun.
     pub fn shade(&mut self, pieces: &[Piece], sun: &Mat4) -> Seen {
         let view = View::of(sun);
-        self.pick(pieces, |_, p| {
-            view.shows(
-                p,
-                if p.wet == 0 {
-                    0.
-                } else {
-                    BENT * (p.reach[1] - p.reach[0])
-                },
-            )
-        })
+        self.pick(pieces, |_, p| view.shows(p, bent(p)))
     }
     fn pick(&mut self, pieces: &[Piece], which: impl Fn(usize, &Piece) -> bool) -> Seen {
         self.picked.clear();

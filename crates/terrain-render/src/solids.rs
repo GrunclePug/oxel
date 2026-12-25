@@ -1,9 +1,12 @@
 //! Coloured rigid shapes: hulls, crates, props, and whatever else needs no
 //! texture. They stand in the light and the shadows of the active style.
-use crate::{Actors, DEPTH, GBUFFER, Gpu, HDR, Kit, MOTION, SAMPLES, Scene, camera::FAR, checked};
+use crate::{
+    Actors, Caster, Casters, Corners, DEPTH, GBUFFER, Gpu, HDR, Kit, MOTION, SAMPLES, Scene,
+    camera::FAR, checked,
+};
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
-use glam::Quat;
+use glam::{Affine3A, Quat, Vec3};
 use std::{collections::HashMap, ops::Range};
 use terrain::Location;
 use wgpu::{util::DeviceExt, *};
@@ -45,6 +48,9 @@ struct Shape {
     indices: Buffer,
     count: u32,
     lid: bool,
+    /// Its triangles until rays need them, and what they find then.
+    faces: Vec<u32>,
+    caster: Option<Caster>,
 }
 
 #[repr(C)]
@@ -77,6 +83,8 @@ pub struct Solids {
     shapes: Vec<Shape>,
     parts: Vec<Part>,
     prev_parts: HashMap<u64, (usize, Location, [f64; 4])>,
+    /// What of them is near enough, in the order of `draws`.
+    placed: Vec<Instance>,
     instances: Option<Buffer>,
     prev_instances: Option<Buffer>,
     /// Shapes in view and their instances.
@@ -188,7 +196,7 @@ fn upload(
         // An empty shape draws nothing, but a buffer has to hold something.
         vertices: make(
             "Solid corners",
-            BufferUsages::VERTEX,
+            BufferUsages::VERTEX | gpu.traced(),
             match vertices {
                 [] => &[0; size_of::<SolidVertex>()],
                 some => bytemuck::cast_slice(some),
@@ -209,6 +217,12 @@ fn upload(
         ),
         count: indices.len() as u32,
         lid,
+        faces: if gpu.rays && !lid {
+            indices.to_vec()
+        } else {
+            Vec::new()
+        },
+        caster: None,
     }
 }
 
@@ -411,7 +425,8 @@ impl Actors for Solids {
             }
         }
         let wants_targets = scene.settings.wants_targets();
-        let mut instances = Vec::with_capacity(self.parts.len());
+        let mut instances = std::mem::take(&mut self.placed);
+        instances.clear();
         let mut prev_out = if wants_targets {
             Vec::with_capacity(self.parts.len())
         } else {
@@ -477,6 +492,7 @@ impl Actors for Solids {
         if let Some(buffer) = &self.instances {
             gpu.queue.write_buffer(buffer, 0, bytes);
         }
+        self.placed = instances;
         if wants_targets {
             let pbytes: &[u8] = bytemuck::cast_slice(&prev_out);
             if self
@@ -493,6 +509,33 @@ impl Actors for Solids {
             }
             if let Some(buffer) = &self.prev_instances {
                 gpu.queue.write_buffer(buffer, 0, pbytes);
+            }
+        }
+    }
+
+    fn cast(&mut self, gpu: &Gpu, _: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
+        for (shape, range) in &self.draws {
+            let shape = &mut self.shapes[*shape];
+            if shape.lid || shape.count == 0 {
+                continue;
+            }
+            let caster = shape.caster.get_or_insert_with(|| {
+                let corners = Corners {
+                    buffer: &shape.vertices,
+                    stride: size_of::<SolidVertex>(),
+                    first: 0,
+                    count: shape.curr_positions.len() as u32,
+                };
+                casters.shape(gpu, "Solid", corners, &std::mem::take(&mut shape.faces))
+            });
+            for part in &self.placed[range.start as usize..range.end as usize] {
+                casters.place(
+                    caster,
+                    &Affine3A::from_rotation_translation(
+                        Quat::from_array(part.turn),
+                        Vec3::from(part.offset),
+                    ),
+                );
             }
         }
     }

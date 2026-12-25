@@ -181,6 +181,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
     let mut mesh = Mesh::default();
     let mut game = Game::new(opts, site, &mut field);
+    game.desk.traces = gpu.rays;
     let mut stage = Stage::new(&gpu, size, target.format(), &game.desk)?;
     stage.patient = true;
     if let Some(path) = &opts.capture {

@@ -309,7 +309,7 @@ impl Press {
     /// a little, unlike the place that is deepest.
     pub fn mean(&self) -> Option<[f64; 3]> {
         let share = self.deep * self.deep / self.squares;
-        (self.deep > 1e-9).then(|| [self.squares / self.deep, share, self.height / self.deep])
+        (self.deep > 1e-9).then_some([self.squares / self.deep, share, self.height / self.deep])
     }
 }
 

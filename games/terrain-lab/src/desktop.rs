@@ -199,7 +199,8 @@ impl Session {
         let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
         field.patient = false;
         field.measured = opts.session_log.is_some();
-        let game = Game::new(opts, site, &mut field);
+        let mut game = Game::new(opts, site, &mut field);
+        game.desk.traces = gpu.rays;
         let stage = Stage::new(
             &gpu,
             [config.width, config.height],

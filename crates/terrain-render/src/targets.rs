@@ -9,44 +9,57 @@ fn whole(texture: &Texture) -> TextureView {
 }
 
 /// The layout of group 0 in every pass that shades a surface.
-pub fn scene_layout(device: &Device) -> BindGroupLayout {
+pub fn scene_layout(gpu: &Gpu) -> BindGroupLayout {
     // Airborne matter is lit in compute passes by the same light.
     let everywhere = |entry| BindGroupLayoutEntry {
         visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
         ..entry
     };
-    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-        label: Some("Frame and lighting"),
-        entries: &[
-            everywhere(uniform_entry(0)),
-            everywhere(texture_entry(
-                1,
-                TextureSampleType::Depth,
-                TextureViewDimension::D2Array,
-            )),
-            everywhere(sampler_entry(2, SamplerBindingType::Comparison)),
-            texture_entry(3, FLOAT, TextureViewDimension::D2Array),
-            everywhere(sampler_entry(4, SamplerBindingType::Filtering)),
-            texture_entry(5, FLOAT, TextureViewDimension::D2),
-            everywhere(sampler_entry(6, SamplerBindingType::Filtering)),
-            everywhere(texture_entry(8, FLOAT, TextureViewDimension::D2Array)),
-            everywhere(texture_entry(9, FLOAT, TextureViewDimension::D3)),
-            everywhere(texture_entry(10, FLOAT, TextureViewDimension::D2Array)),
-            everywhere(texture_entry(11, FLOAT, TextureViewDimension::D3)),
-            texture_entry(13, FLOAT, TextureViewDimension::D2),
-            everywhere(texture_entry(14, FLOAT, TextureViewDimension::D2Array)),
-            everywhere(texture_entry(15, FLOAT, TextureViewDimension::D2Array)),
-            texture_entry(16, FLOAT, TextureViewDimension::D2Array),
-            texture_entry(17, FLOAT, TextureViewDimension::D2),
-            everywhere(texture_entry(18, FLOAT, TextureViewDimension::D2Array)),
-            everywhere(texture_entry(19, FLOAT, TextureViewDimension::D2Array)),
-            everywhere(texture_entry(20, FLOAT, TextureViewDimension::D2Array)),
-            everywhere(texture_entry(21, FLOAT, TextureViewDimension::D2Array)),
-            super::weathered::entry(22),
-            texture_entry(23, FLOAT, TextureViewDimension::D2Array),
-            everywhere(texture_entry(24, FLOAT, TextureViewDimension::D2Array)),
-        ],
-    })
+    let rays = BindGroupLayoutEntry {
+        binding: 25,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::AccelerationStructure {
+            vertex_return: false,
+        },
+        count: None,
+    };
+    let entries = [
+        everywhere(uniform_entry(0)),
+        everywhere(texture_entry(
+            1,
+            TextureSampleType::Depth,
+            TextureViewDimension::D2Array,
+        )),
+        everywhere(sampler_entry(2, SamplerBindingType::Comparison)),
+        texture_entry(3, FLOAT, TextureViewDimension::D2Array),
+        everywhere(sampler_entry(4, SamplerBindingType::Filtering)),
+        texture_entry(5, FLOAT, TextureViewDimension::D2),
+        everywhere(sampler_entry(6, SamplerBindingType::Filtering)),
+        everywhere(texture_entry(8, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(9, FLOAT, TextureViewDimension::D3)),
+        everywhere(texture_entry(10, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(11, FLOAT, TextureViewDimension::D3)),
+        texture_entry(13, FLOAT, TextureViewDimension::D2),
+        everywhere(texture_entry(14, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(15, FLOAT, TextureViewDimension::D2Array)),
+        texture_entry(16, FLOAT, TextureViewDimension::D2Array),
+        texture_entry(17, FLOAT, TextureViewDimension::D2),
+        everywhere(texture_entry(18, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(19, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(20, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(21, FLOAT, TextureViewDimension::D2Array)),
+        super::weathered::entry(22),
+        texture_entry(23, FLOAT, TextureViewDimension::D2Array),
+        everywhere(texture_entry(24, FLOAT, TextureViewDimension::D2Array)),
+        rays,
+    ];
+    // Only a card that follows rays knows of the last one.
+    let entries = &entries[..entries.len() - usize::from(!gpu.rays)];
+    gpu.device
+        .create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Frame and lighting"),
+            entries,
+        })
 }
 
 /// The layout of group 0 in the passes that only write heights or depths.
@@ -222,9 +235,15 @@ impl Tables {
         Ok((tables, Shadows { views, groups }))
     }
 
-    pub fn group(&self, device: &Device, layout: &BindGroupLayout) -> BindGroup {
+    /// `casters` is what rays may meet, on a card that has them.
+    pub fn group(
+        &self,
+        device: &Device,
+        layout: &BindGroupLayout,
+        casters: Option<&Tlas>,
+    ) -> BindGroup {
         let view = BindingResource::TextureView;
-        let entries = [
+        let mut entries = vec![
             (0, self.frame.as_entire_binding()),
             (1, view(&self.shadow)),
             (2, BindingResource::Sampler(&self.compare)),
@@ -248,8 +267,12 @@ impl Tables {
             (22, view(&self.weather)),
             (23, view(&self.sheets)),
             (24, view(&self.swells)),
-        ]
-        .map(|(binding, resource)| BindGroupEntry { binding, resource });
+        ];
+        entries.extend(casters.iter().map(|c| (25, c.as_binding())));
+        let entries: Vec<_> = entries
+            .into_iter()
+            .map(|(binding, resource)| BindGroupEntry { binding, resource })
+            .collect();
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("Frame and lighting"),
             layout,

@@ -16,8 +16,8 @@ use glam::{DVec3, Mat4};
 use terrain::{Location, Tread, TruckPose, sky::Lately};
 use terrain_race::churn::ACROSS;
 use terrain_render::{
-    Actors, Churn, Flame, Gpu, Kit, MeshUpload, OCCLUDERS, Occluder, Part, Renderer, Scene,
-    Skylight, Solids, Style, Wake,
+    Actors, Casters, Churn, Flame, Gpu, Kit, MeshUpload, OCCLUDERS, Occluder, Part, Renderer,
+    Scene, Skylight, Solids, Style, Wake,
 };
 use terrain_walker::draw::{Figure, Look};
 use wgpu::{CommandEncoder, RenderPass, TextureFormat, TextureView};
@@ -142,6 +142,18 @@ impl Actors for Cast {
     }
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
         self.grown.crowd.light(gpu, scene, maps);
+    }
+    fn cast(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        scene: &Scene<'_>,
+        casters: &mut Casters,
+    ) {
+        self.truck.cast(gpu, cmd, scene, casters);
+        self.people.cast(gpu, cmd, scene, casters);
+        self.solids.cast(gpu, cmd, scene, casters);
+        self.grown.crowd.cast(gpu, cmd, scene, casters);
     }
     fn occluders(&self) -> [Option<Occluder>; OCCLUDERS] {
         self.truck.occluders()

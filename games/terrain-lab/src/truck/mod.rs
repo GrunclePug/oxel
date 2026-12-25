@@ -5,12 +5,12 @@ mod tyre;
 
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
-use glam::{Quat, Vec3};
+use glam::{Affine3A, Quat, Vec3};
 use pickup::{Pickup, Point};
 use terrain::{Location, Tread, TruckPose};
 use terrain_render::{
-    Actors, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, OCCLUDERS, Occluder, SAMPLES, Scene,
-    camera::FAR, checked,
+    Actors, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, OCCLUDERS, Occluder,
+    SAMPLES, Scene, camera::FAR, checked,
 };
 use tread::Films;
 use wgpu::{util::DeviceExt, *};
@@ -106,6 +106,13 @@ pub struct Truck {
     tile: Sampler,
     around: Sampler,
     instances: Buffer,
+    /// The body and the four wheels in this frame.
+    placed: [InstanceData; 5],
+    /// Triangles of the body and of a wheel until rays need them, and what they find then.
+    /// A wheel is round there, and the arms that carry it stand still.
+    faces: [Vec<u32>; 2],
+    corners: u32,
+    casters: Option<[Caster; 2]>,
     prev_instances: Buffer,
     films: Films,
     coated: [bool; 4],
@@ -232,6 +239,16 @@ impl Truck {
                 map(gpu, img, normal)
             })
             .collect();
+        let faces = [false, true].map(|wheel| {
+            let parts = model
+                .pieces
+                .iter()
+                .filter(|p| gpu.rays && p.wheel == wheel && !p.clear);
+            parts
+                .flat_map(|p| &model.indices[p.original.start as usize..p.original.end as usize])
+                .copied()
+                .collect()
+        });
         let pure = |v| image::RgbaImage::from_pixel(1, 1, image::Rgba(v));
         Ok(Self {
             pose: TruckPose::default(),
@@ -242,7 +259,7 @@ impl Truck {
             whole: true,
             vertices: d.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Rigid parts"),
-                usage: BufferUsages::VERTEX,
+                usage: BufferUsages::VERTEX | gpu.traced(),
                 contents: bytemuck::cast_slice(&model.points),
             }),
             indices: d.create_buffer_init(&util::BufferInitDescriptor {
@@ -284,6 +301,10 @@ impl Truck {
                 usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            placed: [InstanceData::zeroed(); 5],
+            faces,
+            corners: model.points.len() as u32,
+            casters: None,
             prev_instances,
             layout,
             prev_layout,
@@ -650,11 +671,9 @@ impl Actors for Truck {
             u8::from(self.brake) as f32,
         );
         let [a, b, c, d] = [0, 1, 2, 3].map(|i| self.wheel_data(i, scene));
-        gpu.queue.write_buffer(
-            &self.instances,
-            0,
-            bytemuck::cast_slice(&[body, a, b, c, d]),
-        );
+        self.placed = [body, a, b, c, d];
+        gpu.queue
+            .write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.placed));
         if scene.settings.wants_targets() {
             let prev = if let Some((prev_pose, prev_whole)) = self.prev_pose {
                 let pb = Self::body_data(
@@ -674,6 +693,37 @@ impl Actors for Truck {
                 .write_buffer(&self.prev_instances, 0, bytemuck::cast_slice(&prev));
         }
         self.prev_pose = self.visible.then_some((self.pose, self.whole));
+    }
+
+    fn cast(&mut self, gpu: &Gpu, _: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
+        if !self.visible {
+            return;
+        }
+        let shapes = self.casters.get_or_insert_with(|| {
+            let corners = Corners {
+                buffer: &self.vertices,
+                stride: size_of::<Point>(),
+                first: 0,
+                count: self.corners,
+            };
+            [("Body", 0), ("Wheel", 1)].map(|(label, i)| {
+                casters.shape(gpu, label, corners, &std::mem::take(&mut self.faces[i]))
+            })
+        });
+        for (i, at) in self
+            .placed
+            .iter()
+            .enumerate()
+            .skip(usize::from(!self.whole))
+        {
+            let [x, y, z, scale] = at.offset;
+            let place = Affine3A::from_scale_rotation_translation(
+                Vec3::splat(scale),
+                Quat::from_array(at.q),
+                Vec3::new(x, y, z),
+            );
+            casters.place(&shapes[usize::from(i > 0)], &place);
+        }
     }
 
     fn occluders(&self) -> [Option<Occluder>; OCCLUDERS] {

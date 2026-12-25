@@ -445,7 +445,22 @@ impl Hud {
                         d.ticks = *ticks;
                     }
                 }
-                if chip(ui, row(10), "reset all", "Restart site    Shift R", false) {
+                // Only a card that follows rays has the switch.
+                let half = 0.5 * (w - 4.);
+                let mut last = row(10);
+                if d.traces {
+                    if chip(
+                        ui,
+                        Rect::from_min_size(last.min, vec2(half, last.height())),
+                        "rays",
+                        "Shadows by rays",
+                        d.rays,
+                    ) {
+                        d.rays = !d.rays;
+                    }
+                    last.min.x += half + 4.;
+                }
+                if chip(ui, last, "reset all", "Restart    Shift R", false) {
                     d.reset = Some((d.map, d.site));
                     self.panel = None;
                 }

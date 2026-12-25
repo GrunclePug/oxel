@@ -43,15 +43,40 @@ fn globe_light(m: Material, p: vec3f) -> vec3f {
     return light;
 }
 
+/// `visibility_at` for a solid surface, where rays may find the shadows.
+fn sun_on(m: Material, p: vec3f) -> f32 {
+    // The planet has its own light.
+    if m.kind == SURFACE_GLOBE { return 1.; }
+    // Trees bend in the wind, and for rays they do so only as a whole. They would lie in
+    // their own shade.
+    let maps = select(1., smoothstep(0.8, 1., distance(p, frame.eye.xyz) / frame.lens.w), frame.lens.w > 0.);
+    if !RAYS || maps >= 1. || m.kind == SURFACE_CROWN || m.kind == SURFACE_TREE { return visibility_at(p, m.outer); }
+    let over = water_down(p);
+    var open = 1. - cloud_shade(p);
+    // The ground has no other side for rays, so it hides the sun from itself here: as much of
+    // the disc as is below its own slope.
+    var seen = 1.;
+    if m.kind == SURFACE_GROUND { seen = smoothstep(-SUN_WIDE, SUN_WIDE, dot(m.outer, select(frame.sun.xyz, water_sun(), over > 0.))); }
+    if open <= 0. { return 0.; }
+    // Tyres give way under load, and rays do not know of that.
+    let lift = select(select(0.008, 0.03, m.owner > 0u && m.owner < 5u), 0., m.kind == SURFACE_GROUND);
+    if seen > 0. { seen *= sun_seen(p, m.outer, lift, over); }
+    if maps > 0. { seen = mix(seen, unblocked_at(p, m.outer, over), maps); }
+    return open * seen * sun_dimmed(p, m.outer, over);
+}
+
 /// Radiance leaving an opaque surface at `p`, before air haze.
 fn light_material(raw: Material, p: vec3f) -> vec3f {
+    return light_with(raw, p, sun_on(raw, p));
+}
+/// The same where `vis` of the sun arrives.
+fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
     if raw.kind == SURFACE_GLOBE {
         return globe_light(raw, p);
     }
     let m = surface_material(raw);
     let n = m.n;
     let outer = m.outer;
-    let vis = visibility_at(p, outer);
     let env = sky_irradiance(p, n, outer, m.owner) * m.open;
     let at = select(p, frame.eye.xyz - n, m.kind == SURFACE_CROWN);
     var light = style_light(m, at, n, vis * m.sun, env);
@@ -81,7 +106,12 @@ fn light_material(raw: Material, p: vec3f) -> vec3f {
 
 /// Radiance leaving an opaque surface at `p`, through the air between `p` and the eye.
 fn shade_material(m: Material, p: vec3f) -> vec3f {
-    return style_air(p, light_material(m, p));
+    if !RAYS || frame.lens.w == 0. { return style_air(p, light_material(m, p)); }
+    // Derivatives need all four pixels here, so this comes before any choice by the material.
+    let vis = sun_on(m, p);
+    let mean = ray_mean(vis, p);
+    let own = m.kind == SURFACE_CROWN || m.kind == SURFACE_TREE;
+    return style_air(p, light_with(m, p, select(mean, vis, own)));
 }
 
 /// Share of light left on a matte ground patch when the sky is narrowed to `open`.

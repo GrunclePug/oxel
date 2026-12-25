@@ -5,11 +5,12 @@
 use super::{
     gpu::*,
     meter::Meter,
+    rays::{Caster, Casters, Corners},
     shade::{Lump, Shade},
 };
 use crate::camera::{FAR, Lens, NEAR};
 use bytemuck::{Pod, Zeroable};
-use glam::{Quat, Vec3};
+use glam::{Affine3A, Quat, Vec3};
 use std::{collections::HashMap, f32::consts::PI};
 use terrain::{Location, Material, Medium, Particle};
 use wgpu::*;
@@ -478,7 +479,7 @@ fn shapes() -> Vec<[f32; 4]> {
 pub fn layout(device: &Device) -> BindGroupLayout {
     let storage = |binding| BindGroupLayoutEntry {
         binding,
-        visibility: ShaderStages::VERTEX,
+        visibility: ShaderStages::VERTEX | ShaderStages::COMPUTE,
         ty: BindingType::Buffer {
             ty: BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
@@ -505,6 +506,33 @@ pub fn layout(device: &Device) -> BindGroupLayout {
     })
 }
 
+/// Clusters, places for their corners and [`Portion`]s, for the pass that shapes them for rays.
+pub fn shaped_layout(device: &Device) -> BindGroupLayout {
+    let entry = |binding, ty| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::COMPUTE,
+        ty: BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("Bodies for rays"),
+        entries: &[
+            entry(1, BufferBindingType::Storage { read_only: true }),
+            entry(2, BufferBindingType::Storage { read_only: false }),
+            entry(3, BufferBindingType::Uniform),
+        ],
+    })
+}
+/// Corners at most that rays find of all bodies in the air, a third of it triangles.
+const TRACED: u32 = 3 << 17;
+/// Which clusters of a kind are shaped for rays: the first, their count, corners of each and
+/// where its first one goes.
+type Portion = [u32; 4];
+
 /// The parcels again, for the pass that finds how much sky each one sees.
 pub fn dark_layout(device: &Device) -> BindGroupLayout {
     device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -528,13 +556,15 @@ pub struct Pipelines {
     crumbs_gbuf: RenderPipeline,
     shadow: RenderPipeline,
     grains: RenderPipeline,
+    places: Option<ComputePipeline>,
 }
 
 impl Pipelines {
     pub fn new(
         device: &Device,
         module: &ShaderModule,
-        [scene, cascade, behind, air, dark]: [&BindGroupLayout; 5],
+        [scene, cascade, behind, air, dark, shaped]: [&BindGroupLayout; 6],
+        rays: bool,
     ) -> Self {
         let buffers = [Some(VertexBufferLayout {
             array_stride: size_of::<Cluster>() as u64,
@@ -561,8 +591,18 @@ impl Pipelines {
             "body_sky_cs",
             &[Some(scene), Some(dark)],
         );
+        let places = rays.then(|| {
+            compute(
+                device,
+                module,
+                "Bodies for rays",
+                "crumb_places_cs",
+                &[None, Some(shaped), Some(air)],
+            )
+        });
         Self {
             sky,
+            places,
             crumbs: Pipeline {
                 layouts: &[Some(scene), None, Some(air)],
                 ..spec
@@ -624,6 +664,8 @@ pub struct Bodies {
     /// Instances of single pieces, of crumbs with a shape and of those without
     /// one, which follow each other in one buffer.
     counts: [u32; 3],
+    /// What rays find of them, and room for its corners.
+    caster: Option<Caster>,
 }
 
 impl Bodies {
@@ -639,12 +681,17 @@ impl Bodies {
             ),
             parcels: Stream::new(device, "Airborne parcels", BufferUsages::STORAGE),
             prev_parcels: Stream::new(device, "Previous airborne parcels", BufferUsages::STORAGE),
-            clusters: Stream::new(device, "Airborne bodies", BufferUsages::VERTEX),
+            clusters: Stream::new(
+                device,
+                "Airborne bodies",
+                BufferUsages::VERTEX | BufferUsages::STORAGE,
+            ),
             layers: Stream::new(device, "Layers of bodies", BufferUsages::STORAGE),
             seen: Vec::new(),
             prev: HashMap::new(),
             shade: Shade::new(),
             counts: [0; 3],
+            caster: None,
         }
     }
     pub fn reset(&mut self) {
@@ -813,6 +860,91 @@ impl Bodies {
         if cascade < SHADOWED {
             self.solid(pass, &look.shadow, air);
         }
+    }
+    /// Shape the nearest of them for rays.
+    pub fn cast(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        look: &Pipelines,
+        layout: &BindGroupLayout,
+        air: &BindGroup,
+        casters: &mut Casters,
+    ) {
+        let Some(pipeline) = &look.places else { return };
+        let mut left = TRACED;
+        let [single, crowds, _] = self.counts;
+        // The nearest come last among those of a kind.
+        let mut portion = |first: u32, count: u32, corners: u32| {
+            let some = count.min(left / corners);
+            left -= some * corners;
+            [first + count - some, some, corners, left]
+        };
+        let portions: [Portion; 2] = [
+            portion(0, single, FINE),
+            portion(single, crowds, CROWD * ROUGH),
+        ];
+        if left == TRACED {
+            return;
+        }
+        // They fill it from its end.
+        let caster = self.caster.get_or_insert_with(|| {
+            let places = gpu.device.create_buffer(&BufferDescriptor {
+                label: Some("Bodies for rays"),
+                size: 16 * u64::from(TRACED),
+                usage: gpu.traced(),
+                mapped_at_creation: false,
+            });
+            Caster::loose(
+                gpu,
+                "Bodies in the air",
+                Corners {
+                    buffer: &places,
+                    stride: 16,
+                    first: 0,
+                    count: TRACED,
+                },
+            )
+        });
+        let table = util::DeviceExt::create_buffer_init(
+            &gpu.device,
+            &util::BufferInitDescriptor {
+                label: Some("Bodies for rays"),
+                contents: bytemuck::cast_slice(&portions),
+                usage: BufferUsages::UNIFORM,
+            },
+        );
+        let entries = [
+            (1, &self.clusters.buffer),
+            (2, caster.corners()),
+            (3, &table),
+        ]
+        .map(|(binding, b)| BindGroupEntry {
+            binding,
+            resource: b.as_entire_binding(),
+        });
+        let group = gpu.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Bodies for rays"),
+            layout,
+            entries: &entries,
+        });
+        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Bodies for rays"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(1, &group, &[]);
+        pass.set_bind_group(2, air, &[]);
+        // Both kinds at once. The shader leaves out what one of them has more than the other.
+        pass.dispatch_workgroups(
+            (CROWD * ROUGH).div_ceil(64),
+            portions[0][1].max(portions[1][1]),
+            2,
+        );
+        drop(pass);
+        caster.span(left..TRACED);
+        casters.again(caster);
+        casters.place(caster, &Affine3A::IDENTITY);
     }
     pub fn grains(&self, pass: &mut RenderPass<'_>, look: &Pipelines, air: &BindGroup) {
         if self.counts[2] > 0 {

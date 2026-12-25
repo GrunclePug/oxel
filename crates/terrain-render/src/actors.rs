@@ -1,6 +1,6 @@
 //! Objects drawn by the application inside the terrain's image: vehicles,
 //! characters, props. They share its light, shadows, water and haze.
-use super::{Scene, gpu::Gpu};
+use super::{Scene, gpu::Gpu, rays::Casters};
 use crate::targets::CASCADES;
 use anyhow::Result;
 use glam::{Mat4, Quat};
@@ -48,6 +48,17 @@ pub trait Actors {
     /// Comes after `prepare` with the way from the scene to each shadow map, for
     /// those with so many parts that they leave out what a map does not see.
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; CASCADES]) {}
+    /// Put everything that throws a shadow in the way of the light, if the card finds that by
+    /// rays. Comes after `light`, in frames with [`Settings::rays`](super::Settings::rays).
+    /// Passes in `cmd` come before the rays.
+    fn cast(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        scene: &Scene<'_>,
+        casters: &mut Casters,
+    ) {
+    }
     fn occluders(&self) -> [Option<Occluder>; OCCLUDERS] {
         [None; OCCLUDERS]
     }

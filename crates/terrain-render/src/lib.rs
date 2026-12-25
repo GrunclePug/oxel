@@ -27,6 +27,7 @@ mod murk;
 mod noise;
 mod pack;
 mod prints;
+mod rays;
 mod reflectance;
 mod relief;
 mod shade;
@@ -52,6 +53,7 @@ pub use gpu::{
     motion_known, texture,
 };
 pub use meter::Meter;
+pub use rays::{Caster, Casters, Corners};
 pub use skylight::{Day, Skylight};
 pub use solids::{Part, SolidVertex, Solids};
 pub use style::Style;
@@ -126,6 +128,7 @@ struct Layouts {
     debug: BindGroupLayout,
     air: BindGroupLayout,
     dark: BindGroupLayout,
+    shaped: BindGroupLayout,
     chart: BindGroupLayout,
     prints: BindGroupLayout,
     murk: [BindGroupLayout; 2],
@@ -157,7 +160,13 @@ struct Pipelines {
 }
 
 impl Pipelines {
-    fn new(device: &Device, module: &ShaderModule, at: &Layouts, format: TextureFormat) -> Self {
+    fn new(
+        device: &Device,
+        module: &ShaderModule,
+        at: &Layouts,
+        format: TextureFormat,
+        rays: bool,
+    ) -> Self {
         let vbo = Some(ground::placed_layout());
         let ground = Some(&at.ground);
         let hazy = [Some(&at.scene), Some(&at.behind), Some(&at.air)];
@@ -276,7 +285,15 @@ impl Pipelines {
             bodies: bodies::Pipelines::new(
                 device,
                 module,
-                [&at.scene, &at.cascade, &at.behind, &at.air, &at.dark],
+                [
+                    &at.scene,
+                    &at.cascade,
+                    &at.behind,
+                    &at.air,
+                    &at.dark,
+                    &at.shaped,
+                ],
+                rays,
             ),
             thrown: thrown::Pipelines::new(
                 device,
@@ -356,7 +373,10 @@ pub struct Renderer {
     layouts: Layouts,
     tables: Tables,
     shadows: Shadows,
+    /// All that light needs, with everything in the way of rays and with nothing. Each pass
+    /// that has the first takes time for each thing in it.
     lit: BindGroup,
+    plain: BindGroup,
     style: Style,
     prelude: String,
     survey: Survey,
@@ -373,6 +393,7 @@ pub struct Renderer {
     targets_ready: bool,
     track_view: TextureView,
     ground: ground::Ground,
+    rays: Option<rays::Rays>,
     bodies: bodies::Bodies,
     thrown: thrown::Thrown,
     haze: haze::Haze,
@@ -392,7 +413,7 @@ pub struct Renderer {
 
 /// Compile a style, returning its first WGSL error instead of panicking.
 fn compile(gpu: &Gpu, style: &Style, at: &Layouts, format: TextureFormat) -> Result<Pipelines> {
-    let mut source = style.source();
+    let mut source = style.source(gpu.rays);
     if gpu
         .device
         .features()
@@ -411,7 +432,7 @@ fn compile(gpu: &Gpu, style: &Style, at: &Layouts, format: TextureFormat) -> Res
         shader(&gpu.device, &style.name, &[&source])
     })?;
     checked(gpu, &style.name, || {
-        Pipelines::new(&gpu.device, &module, at, format)
+        Pipelines::new(&gpu.device, &module, at, format, gpu.rays)
     })
 }
 
@@ -445,7 +466,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let layouts = Layouts {
-            scene: scene_layout(device),
+            scene: scene_layout(gpu),
             cascade: cascade_layout(device),
             behind: device.create_bind_group_layout(&BindGroupLayoutDescriptor {
                 label: Some("Image and depth behind"),
@@ -464,6 +485,7 @@ impl Renderer {
             debug: Gbuffer::debug_layout(device),
             air: bodies::layout(device),
             dark: bodies::dark_layout(device),
+            shaped: bodies::shaped_layout(device),
             chart: depths::layout(device),
             prints: depths::prints_layout(device),
             murk: murk::layouts(device),
@@ -512,6 +534,7 @@ impl Renderer {
                 ]
             },
         )?;
+        let rays = rays::Rays::new(gpu);
         let reduce = shader(
             device,
             "Sample resolve",
@@ -564,9 +587,10 @@ impl Renderer {
         .create_view(&Default::default());
         Ok(Self {
             format,
-            lit: tables.group(device, &layouts.scene),
+            lit: tables.group(device, &layouts.scene, rays.as_ref().map(|r| r.tlas())),
+            plain: tables.group(device, &layouts.scene, rays.as_ref().map(|r| r.nothing())),
             pipelines: compile(gpu, &style, &layouts, format)?,
-            prelude: style.prelude(),
+            prelude: style.prelude(gpu.rays),
             screen: Screen::new(device, &layouts, size.map(|s| s.max(1))),
             uniform,
             tables,
@@ -580,7 +604,8 @@ impl Renderer {
             resolve,
             debug,
             murk: murk::Murk::new(device, &layouts.murk[1]),
-            ground: ground::Ground::new(device, &layouts.ground),
+            ground: ground::Ground::new(gpu, &layouts.ground),
+            rays,
             layouts,
             prev_camera: None,
             targets_ready: false,
@@ -613,14 +638,14 @@ impl Renderer {
     pub fn set_style(&mut self, gpu: &Gpu, style: Style, actors: &mut dyn Actors) -> Result<()> {
         let packs = pack::texture(gpu, &style.maps)?;
         let pipelines = compile(gpu, &style, &self.layouts, self.format)?;
-        let prelude = style.prelude();
+        let prelude = style.prelude(gpu.rays);
         actors.restyle(&Kit {
             prelude: &prelude,
             ..self.kit(gpu)
         })?;
         self.pipelines = pipelines;
         self.tables.packs = packs;
-        self.lit = self.tables.group(&gpu.device, &self.layouts.scene);
+        self.bind(gpu);
         self.prelude = prelude;
         self.style = style;
         Ok(())
@@ -632,10 +657,17 @@ impl Renderer {
             self.relight(gpu);
         }
     }
+    /// Hand changed tables to the shaders.
+    fn bind(&mut self, gpu: &Gpu) {
+        let rays = self.rays.as_ref();
+        let [lit, plain] = [rays.map(|r| r.tlas()), rays.map(|r| r.nothing())]
+            .map(|way| self.tables.group(&gpu.device, &self.layouts.scene, way));
+        (self.lit, self.plain) = (lit, plain);
+    }
     fn relight(&mut self, gpu: &Gpu) {
         self.tables.sky = daylight::table(gpu, &self.survey);
         self.tables.irradiance = irradiance::table(gpu, &self.survey);
-        self.lit = self.tables.group(&gpu.device, &self.layouts.scene);
+        self.bind(gpu);
     }
     /// Take the clouds over the land before each frame, and the light of a sun that
     /// moves on, or without a [`Day`] again that of the last [`Self::set_sun`]. It is
@@ -651,23 +683,26 @@ impl Renderer {
             self.deck = None;
             return;
         };
-        let deck = self.deck.get_or_insert_with(|| {
-            let deck = deck::Deck::new(gpu);
+        let mut new = self.deck.is_none();
+        let deck = self.deck.get_or_insert_with(|| deck::Deck::new(gpu));
+        if new {
             self.tables.clouds = deck.view();
-            self.lit = self.tables.group(&gpu.device, &self.layouts.scene);
-            deck
-        });
+        }
         let sun = day.map_or(self.survey.sun.as_dvec3().to_array(), |d| d.sun);
         deck.update(gpu, sky, sun, wait);
-        let Some(day) = day else { return };
-        let moving = self
-            .moving
-            .get_or_insert_with(|| skylight::Moving::new(gpu, &day));
-        let dark = moving.light.is_none();
-        moving.update(gpu, &day, deck.over, sky.time, wait);
-        if dark && moving.light.is_some() {
-            [self.tables.sky, self.tables.irradiance] = moving.views();
-            self.lit = self.tables.group(&gpu.device, &self.layouts.scene);
+        if let Some(day) = day {
+            let moving = self
+                .moving
+                .get_or_insert_with(|| skylight::Moving::new(gpu, &day));
+            let dark = moving.light.is_none();
+            moving.update(gpu, &day, deck.over, sky.time, wait);
+            if dark && moving.light.is_some() {
+                [self.tables.sky, self.tables.irradiance] = moving.views();
+                new = true;
+            }
+        }
+        if new {
+            self.bind(gpu);
         }
     }
     /// Bring the ground to the moment of its weather that the next frame shows, see
@@ -812,6 +847,8 @@ impl Renderer {
         self.port.see(&dip, s.settings.time);
         let dewy = dip.below || self.port.is_wet();
         depths::describe(&mut frame, lens, dip, &self.port);
+        let traced = s.settings.rays && self.rays.is_some();
+        frame.lens.w = if traced { rays::REACH } else { 0. };
         let hole = globe::Hole(s.mesh.covers());
         if let Some(globe) = &s.globe {
             globe.describe(&mut frame, hole);
@@ -845,6 +882,30 @@ impl Renderer {
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
         let upload = self.ground.upload(gpu, &self.layouts.ground, s.mesh);
+        if let Some(rays) = self.rays.as_mut().filter(|_| traced) {
+            rays.lay(
+                gpu,
+                self.ground.posts(),
+                s.mesh,
+                &ground::View::of(&lens.view_proj),
+                -sun,
+            );
+            let casters = rays.casters(&self.plain);
+            actors.cast(gpu, cmd, &s, casters);
+            self.bodies.cast(
+                gpu,
+                cmd,
+                &self.pipelines.bodies,
+                &self.layouts.shaped,
+                &air,
+                casters,
+            );
+            if rays.build(gpu, cmd) {
+                self.lit = self
+                    .tables
+                    .group(&gpu.device, &self.layouts.scene, Some(rays.tlas()));
+            }
+        }
         let deep = self.prints.deep_tiles(eye);
         let ground = &mut self.ground;
         ground.begin();
@@ -867,6 +928,8 @@ impl Renderer {
         ground.finish(gpu);
         let ground = &self.ground;
         let seen = |p: &mut RenderPass<'_>| [&printed, &plain].map(|seen| ground.draw(p, seen));
+        let plain_light = &self.plain;
+        let lit = if traced { &self.lit } else { plain_light };
         self.meter.begin_frame();
         let look = &self.pipelines;
         self.depths
@@ -907,11 +970,11 @@ impl Renderer {
             actors.shadow(&mut p, cascade);
         }
         self.bodies
-            .look_up(cmd, &mut self.meter, &look.bodies, &self.lit, &dark);
+            .look_up(cmd, &mut self.meter, &look.bodies, plain_light, &dark);
         self.thrown
-            .light(cmd, &mut self.meter, &look.thrown, &self.lit, &dim);
+            .light(cmd, &mut self.meter, &look.thrown, plain_light, &dim);
         self.haze
-            .gather(cmd, &mut self.meter, &look.haze, &self.lit);
+            .gather(cmd, &mut self.meter, &look.haze, plain_light);
         if dewy && self.screen.wet.is_none() {
             let [behind, prints] = [&self.layouts.behind, &self.layouts.prints];
             self.screen.wet = Some(depths::Wet::new(
@@ -937,7 +1000,7 @@ impl Renderer {
         let murky = screen.gathered.as_ref().filter(|_| !self.murk.is_empty());
         if dip.below {
             self.murk
-                .survey(cmd, &mut self.meter, &look.murk, &self.lit);
+                .survey(cmd, &mut self.meter, &look.murk, plain_light);
         }
         let wet = screen.wet.as_ref().filter(|_| dewy);
         if let Some(gbuf) = screen.gbuffer.as_ref().filter(|_| wants_targets) {
@@ -953,9 +1016,9 @@ impl Renderer {
                 ],
                 &screen.opaque.z,
             );
-            p.set_bind_group(0, &self.lit, &[]);
+            p.set_bind_group(0, lit, &[]);
             actors.opaque_gbuffer(&mut p);
-            p.set_bind_group(0, &self.lit, &[]);
+            p.set_bind_group(0, lit, &[]);
             p.set_pipeline(&look.printed_gbuf);
             ground.draw(&mut p, &printed);
             p.set_pipeline(&look.ground_gbuf);
@@ -974,10 +1037,10 @@ impl Renderer {
                     Some(&screen.covered.depth),
                     true,
                 );
-                p.set_bind_group(0, &self.lit, &[]);
+                p.set_bind_group(0, lit, &[]);
                 // Nearest first, so that hidden ground is never shaded.
                 actors.opaque(&mut p);
-                p.set_bind_group(0, &self.lit, &[]);
+                p.set_bind_group(0, lit, &[]);
                 p.set_pipeline(&look.printed);
                 ground.draw(&mut p, &printed);
                 p.set_pipeline(&look.ground);
@@ -1013,10 +1076,10 @@ impl Renderer {
                 Some(&screen.resolved.z),
                 false,
             );
-            p.set_bind_group(0, &self.lit, &[]);
+            p.set_bind_group(0, lit, &[]);
             actors.transparent(&mut p);
             drop(p);
-            let groups = [&self.lit, &screen.resolved.group];
+            let groups = [lit, &screen.resolved.group];
             self.depths
                 .draw(cmd, &mut self.meter, &look.depths, groups, &wet.sunk, |p| {
                     _ = seen(p)
@@ -1027,7 +1090,7 @@ impl Renderer {
                     cmd,
                     &mut self.meter,
                     &look.murk.below,
-                    groups,
+                    [plain_light, behind],
                     gathered,
                     &screen.clouds,
                 );
@@ -1039,7 +1102,7 @@ impl Renderer {
                     Some(&wet.sunk.z),
                     false,
                 );
-                p.set_bind_group(0, &self.lit, &[]);
+                p.set_bind_group(0, plain_light, &[]);
                 // Bubbles that hang in a cloud are hidden by it.
                 p.set_bind_group(1, behind, &[]);
                 self.murk.bubbles(&mut p, &look.murk.below);
@@ -1049,7 +1112,7 @@ impl Renderer {
         if dip.above {
             screen.opaque.copy_to(cmd, &screen.resolved);
             if let Some(gathered) = murky {
-                let groups = [&self.lit, &screen.resolved.group];
+                let groups = [plain_light, &screen.resolved.group];
                 self.murk.paint(
                     cmd,
                     &mut self.meter,
@@ -1066,7 +1129,7 @@ impl Renderer {
                     None,
                     false,
                 );
-                p.set_bind_group(0, &self.lit, &[]);
+                p.set_bind_group(0, plain_light, &[]);
                 p.set_bind_group(1, &screen.resolved.group, &[]);
                 self.murk.bubbles(&mut p, &look.murk.above);
             } else if wipe {
@@ -1087,12 +1150,13 @@ impl Renderer {
                 Some(&screen.resolved.z),
                 false,
             );
-            p.set_bind_group(0, &self.lit, &[]);
+            p.set_bind_group(0, plain_light, &[]);
             p.set_bind_group(1, &screen.opaque.group, &[]);
             p.set_bind_group(2, &air, &[]);
             // Haze ends at the solid surface behind it. Water that lies in
             // front of that covers it and brings its own.
             self.haze.draw(&mut p, &look.haze);
+            p.set_bind_group(0, lit, &[]);
             p.set_pipeline(&look.water);
             seen(&mut p);
             self.planet.over(&mut p, &look.globe);
@@ -1109,7 +1173,7 @@ impl Renderer {
                     None,
                     true,
                 );
-                p.set_bind_group(0, &self.lit, &[]);
+                p.set_bind_group(0, plain_light, &[]);
                 p.set_bind_group(1, &screen.resolved.group, &[]);
                 self.thrown.veils(&mut p, &look.thrown, &air);
                 drop(p);
@@ -1121,7 +1185,7 @@ impl Renderer {
                     None,
                     false,
                 );
-                p.set_bind_group(0, &self.lit, &[]);
+                p.set_bind_group(0, plain_light, &[]);
                 p.set_bind_group(1, &screen.veiled, &[]);
                 self.thrown.over(&mut p, &look.thrown);
                 drop(p);
@@ -1133,14 +1197,15 @@ impl Renderer {
                     Some(&screen.resolved.z),
                     false,
                 );
-                p.set_bind_group(0, &self.lit, &[]);
+                p.set_bind_group(0, plain_light, &[]);
                 p.set_bind_group(1, &screen.opaque.group, &[]);
                 self.thrown.draw(&mut p, &look.thrown, &air);
             }
             p.set_bind_group(2, &air, &[]);
             self.flames.draw(&mut p, &look.flames);
+            p.set_bind_group(0, lit, &[]);
             actors.transparent(&mut p);
-            p.set_bind_group(0, &self.lit, &[]);
+            p.set_bind_group(0, plain_light, &[]);
             self.falls.draw(&mut p, &look.falls);
         }
         if s.settings.view >= 3
@@ -1169,7 +1234,7 @@ impl Renderer {
                 cmd,
                 &mut self.meter,
                 &look.depths,
-                [&self.lit, &air],
+                [plain_light, &air],
                 pictures,
                 wet,
                 output,
@@ -1177,7 +1242,7 @@ impl Renderer {
         } else {
             let mut p = pass(cmd, &mut self.meter, "Output", Some(output), None, true);
             p.set_pipeline(&look.finish);
-            p.set_bind_group(0, &self.lit, &[]);
+            p.set_bind_group(0, plain_light, &[]);
             p.set_bind_group(1, &screen.resolved.group, &[]);
             p.set_bind_group(2, &air, &[]);
             p.draw(0..3, 0..1);

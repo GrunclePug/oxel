@@ -366,6 +366,7 @@ impl Game {
         let d = &self.desk;
         Settings {
             quality: d.quality,
+            rays: d.rays,
             view: d.view,
             brush: self.cursor.map(|p| (p, d.brush.radius as f32)),
             // The weather is that of the map, and nothing falls out in space.

@@ -35,7 +35,8 @@ struct Frame {
                        // metre or 0 without any, share of the way from their last beat to the next. Then xz
                        // of the eye, and how far the fine one reaches from there
     lens: vec4f,       // the glass in front of the eye: its distance in metres, count of its dives, 1 with a net
-                       // of sunlight below ripples or 0, 0
+                       // of sunlight below ripples or 0, how far from the eye rays find
+                       // the shadows of the sun, m, or 0
     film: array<vec4f,4>,   // seconds since water covered it at 16 heights, 12.5 mm apart around the eye's
     pools: array<vec4f,2>,  // corner xz of a chart of the water near the lens, 1/width, height from which it counts
     globe: vec4f,      // radius of the planet, height of the eye over its sea, 0, share of the light high up

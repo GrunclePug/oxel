@@ -4,15 +4,16 @@
 //! one and always in the same place, so nothing jumps and nothing swims when
 //! the camera moves. A copy may bend in the wind or hang on joints.
 use crate::{
-    Actors, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
+    Actors, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
     camera::{FAR, Lens},
     checked,
     gpu::Stream,
+    rays::REACH,
     targets::{CASCADES, SHADOW_SIZE},
 };
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Quat, Vec3, Vec4};
+use glam::{Affine3A, Mat3A, Mat4, Quat, Vec3, Vec4};
 use half::f16;
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use terrain::Location;
@@ -286,7 +287,7 @@ impl Page {
             corners: make(
                 "Corners of a crowd",
                 room[0] * size_of::<Packed>() as u64,
-                BufferUsages::VERTEX,
+                BufferUsages::VERTEX | gpu.traced(),
             ),
             indices: make("Triangles of a crowd", room[1] * 4, BufferUsages::INDEX),
             taken: [0; 2],
@@ -308,7 +309,33 @@ struct Layer {
     least: f32,
     /// Length of its longest sheet that is cut, m, or 0.
     sheet: f32,
+    /// How many corners it has, and its triangles for rays. Snow is not among them. Then
+    /// what those find.
+    corners: u32,
+    faces: Vec<u32>,
+    caster: Option<Caster>,
 }
+/// One copy as `crowd_bent_cs` has it.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
+struct BentCopy {
+    turn: [f32; 4],
+    offset: [f32; 4],
+    show: [f32; 4],
+    sway: [f32; 4],
+    more: [f32; 4],
+    corners: [u32; 4],
+}
+/// A copy on joints as rays find it: the shape and level that it is of, and how it hung when
+/// it was bent last.
+struct Bent {
+    of: [usize; 2],
+    copy: BentCopy,
+    joints: Vec<Held>,
+    caster: Caster,
+}
+/// No more of them than this are in the way of rays, the nearest ones.
+const BENT: usize = 96;
 struct Shape {
     levels: Vec<Layer>,
     /// Middle and radius of a ball around it, and its height.
@@ -326,6 +353,7 @@ struct Pipelines {
     opaque_gbuf: RenderPipeline,
     shadow: RenderPipeline,
     layout: BindGroupLayout,
+    bent: Option<(ComputePipeline, BindGroupLayout)>,
 }
 
 /// Give it shapes once and plots before each frame. As [`Actors`], or from
@@ -350,6 +378,9 @@ pub struct Crowd {
     /// Instances of one draw each while they are sorted, kept for their room.
     bins: Vec<Vec<Instance>>,
     prev_bins: Vec<Vec<PrevInstance>>,
+    /// The way the light goes.
+    down: Vec3,
+    bent: Vec<Bent>,
 }
 
 fn smooth(low: f32, high: f32, x: f32) -> f32 {
@@ -402,6 +433,31 @@ impl Shape {
 fn nearest(to: Vec3, [a, b]: [Vec3; 2]) -> Vec3 {
     let way = b - a;
     a + way * ((to - a).dot(way) / way.length_squared().max(1e-9)).clamp(0., 1.)
+}
+/// Way from the foot of a shadow's owner to where it ends: at the ground, or farther off
+/// where the land falls away. Nothing hides the whole sun beyond `UMBRA`.
+fn falls(down: Vec3, radius: f32) -> Vec3 {
+    6. * radius / (-down.y).max(6. / UMBRA) * down
+}
+/// Whether neither a ball nor its shadow shows between these sides.
+fn unseen(sides: &[Vec4; 4], down: Vec3, middle: Vec3, radius: f32) -> bool {
+    let end = middle + falls(down, radius);
+    sides.iter().any(|p| {
+        [middle, end]
+            .iter()
+            .all(|v| p.truncate().dot(*v) + p.w < -radius)
+    })
+}
+/// Where a copy with its foot there stands. Its trunk leans instead of bending.
+fn whole(copy: &Copy, foot: Vec3, high: f32) -> Affine3A {
+    let [across, up] = copy.size;
+    let size = Mat3A::from_diagonal(Vec3::new(across, up, across));
+    let [x, z] = copy.bend.map(|b| b / (high * up));
+    let lean = Mat3A::from_cols(Vec3::X.into(), Vec3::new(x, 1., z).into(), Vec3::Z.into());
+    Affine3A {
+        matrix3: lean * Mat3A::from_quat(Quat::from_array(copy.turn)) * size,
+        translation: foot.into(),
+    }
 }
 /// What bounds the view, with their normals inwards. Its far side is open.
 fn sides(lens: &Lens) -> [Vec4; 4] {
@@ -529,6 +585,96 @@ impl Crowd {
                 corners as i32,
                 range.clone(),
             );
+        }
+    }
+    /// Put copies that hang on joints in the way of rays, each in its true shape.
+    fn bend(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        casters: &mut Casters,
+        mut hanging: Vec<(f32, [usize; 2], BentCopy, Range<usize>)>,
+    ) {
+        let Some(((pipeline, layout), group)) = self
+            .look
+            .as_ref()
+            .and_then(|l| l.bent.as_ref())
+            .zip(self.group.as_ref())
+        else {
+            return;
+        };
+        hanging.sort_by(|a, b| a.0.total_cmp(&b.0));
+        hanging.truncate(BENT);
+        // They keep their order as long as nobody passes another, and with it their shapes.
+        hanging.sort_by_key(|h| h.3.start);
+        self.bent.truncate(hanging.len());
+        for (i, (_, of, copy, held)) in hanging.into_iter().enumerate() {
+            let layer = &mut self.shapes[of[0]].levels[of[1]];
+            let page = &self.pages[layer.page].corners;
+            let held = &self.joints[held];
+            let known = self.bent.get(i).filter(|b| b.of == of);
+            let still = known.is_some_and(|b| {
+                b.copy == copy
+                    && bytemuck::cast_slice::<_, u8>(&b.joints)
+                        == bytemuck::cast_slice::<_, u8>(held)
+            });
+            if known.is_none() {
+                let places = gpu.device.create_buffer(&BufferDescriptor {
+                    label: Some("Bent copy"),
+                    size: 16 * u64::from(layer.corners),
+                    usage: gpu.traced(),
+                    mapped_at_creation: false,
+                });
+                let corners = Corners {
+                    buffer: &places,
+                    stride: 16,
+                    first: 0,
+                    count: layer.corners,
+                };
+                let new = Bent {
+                    of,
+                    copy,
+                    joints: Vec::new(),
+                    caster: Casters::moving(gpu, "Bent copy", corners, &layer.faces),
+                };
+                if i < self.bent.len() {
+                    self.bent[i] = new
+                } else {
+                    self.bent.push(new)
+                }
+            }
+            let bent = &mut self.bent[i];
+            if !still {
+                bent.copy = copy;
+                bent.joints.clear();
+                bent.joints.extend_from_slice(held);
+                let table = gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+                    label: Some("Bent copy"),
+                    contents: bytemuck::bytes_of(&copy),
+                    usage: BufferUsages::UNIFORM,
+                });
+                let own = crate::gpu::group(
+                    &gpu.device,
+                    layout,
+                    &[
+                        page.as_entire_binding(),
+                        bent.caster.corners().as_entire_binding(),
+                        table.as_entire_binding(),
+                    ],
+                );
+                let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
+                    label: Some("Bent copies for rays"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, casters.scene(), &[]);
+                pass.set_bind_group(1, group, &[]);
+                pass.set_bind_group(2, &own, &[]);
+                pass.dispatch_workgroups(layer.corners.div_ceil(64), 1, 1);
+                drop(pass);
+                casters.again(&bent.caster);
+            }
+            casters.place(&bent.caster, &Affine3A::IDENTITY);
         }
     }
     /// Forget previous-frame transforms after a world reset.
@@ -788,6 +934,18 @@ fn layer(gpu: &Gpu, pages: &mut Vec<Page>, level: &Level) -> Layer {
             .filter_map(|c| c.sheet)
             .map(|s| s.size[0])
             .fold(0., f32::max),
+        corners: corners.len() as u32,
+        faces: if gpu.rays {
+            faces
+                .iter()
+                .filter(|f| !level.corners[f[0] as usize].lies)
+                .flatten()
+                .copied()
+                .collect()
+        } else {
+            Vec::new()
+        },
+        caster: None,
     }
 }
 
@@ -807,7 +965,7 @@ impl Actors for Crowd {
         })?;
         let table = |binding| BindGroupLayoutEntry {
             binding,
-            visibility: ShaderStages::VERTEX_FRAGMENT,
+            visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
@@ -933,6 +1091,36 @@ impl Actors for Crowd {
                 false,
             ),
             layout: layout.clone(),
+            bent: kit.gpu.rays.then(|| {
+                let entry = |binding, ty| BindGroupLayoutEntry {
+                    binding,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                };
+                let own = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                    label: Some("Bent copy"),
+                    entries: &[
+                        entry(0, BufferBindingType::Storage { read_only: true }),
+                        entry(1, BufferBindingType::Storage { read_only: false }),
+                        entry(2, BufferBindingType::Uniform),
+                    ],
+                });
+                (
+                    crate::gpu::compute(
+                        device,
+                        &module,
+                        "Bent copies for rays",
+                        "crowd_bent_cs",
+                        &[Some(kit.scene), Some(&layout), Some(&own)],
+                    ),
+                    own,
+                )
+            }),
         })?);
         self.group = None;
         Ok(())
@@ -1013,10 +1201,8 @@ impl Actors for Crowd {
 
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; CASCADES]) {
         let sides = sides(scene.lens);
-        // The way the light goes. A shadow ends at the ground, or farther off
-        // where the land falls away, and nothing hides the whole sun beyond `UMBRA`.
         let down = maps[0].row(2).truncate().normalize();
-        let falls = |radius: f32| 6. * radius / (-down.y).max(6. / UMBRA) * down;
+        self.down = down;
         for (i, map) in maps.iter().enumerate() {
             // Texels in one metre. A shadow close by shows larger than they are, so
             // its shapes have to be finer, and a far one may be coarser.
@@ -1024,13 +1210,7 @@ impl Actors for Crowd {
             let texel = [0.6, 1., 2., 2.][i] * 2. / (scale * SHADOW_SIZE as f32);
             let deep = map.row(2).truncate().length();
             self.gather(i + 1, scene.lens.anchor, false, |middle, radius, _| {
-                let end = middle + falls(radius);
-                let beside = |p: &Vec4| {
-                    [middle, end]
-                        .iter()
-                        .all(|v| p.truncate().dot(*v) + p.w < -radius)
-                };
-                if sides.iter().any(beside) {
+                if unseen(&sides, down, middle, radius) {
                     return None;
                 }
                 let at = map.transform_point3(middle);
@@ -1044,6 +1224,105 @@ impl Actors for Crowd {
             Stream::new(&gpu.device, "Places of a crowd", BufferUsages::VERTEX)
         });
         ready.write(gpu, bytemuck::cast_slice(&self.ready));
+    }
+
+    fn cast(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        scene: &Scene<'_>,
+        casters: &mut Casters,
+    ) {
+        let (lens, down) = (scene.lens, self.down);
+        let mut hanging: Vec<(f32, [usize; 2], BentCopy, Range<usize>)> = Vec::new();
+        let mut first_joint = 0;
+        let sides = sides(lens);
+        let reach = self
+            .shapes
+            .iter()
+            .map(|s| s.radius + s.middle + s.high)
+            .fold(0., f32::max);
+        for plot in &self.plots {
+            let joints = first_joint;
+            first_joint += plot.joints.len();
+            let from = plot.at.relative_to(lens.anchor);
+            if !from.iter().all(|v| v.abs() < FAR) {
+                continue;
+            }
+            let from = Vec3::from(from.map(|v| v as f32));
+            if unseen(
+                &sides,
+                down,
+                from + plot.feet.0,
+                plot.feet.1 + reach * plot.size,
+            ) {
+                continue;
+            }
+            for copy in &plot.copies {
+                let shape = &mut self.shapes[copy.shape];
+                let size = copy.size[0].max(copy.size[1]);
+                let foot = from + Vec3::from(copy.at);
+                // It may have fallen any way.
+                let radius =
+                    (shape.middle + shape.radius) * size + copy.bend[0].hypot(copy.bend[1]);
+                let end = foot + falls(down, radius);
+                if unseen(&sides, down, foot, radius)
+                    || nearest(lens.eye, [foot, end]).distance(lens.eye) > REACH + radius
+                {
+                    continue;
+                }
+                let pixel = lens.pixel_at(foot.distance(lens.eye).max(0.1)) / size;
+                // Less than a pixel.
+                if shape.radius < pixel {
+                    continue;
+                }
+                let last = shape.levels.len() - 1;
+                let level = shape
+                    .levels
+                    .iter()
+                    .position(|l| pixel < l.until)
+                    .unwrap_or(last);
+                let Layer {
+                    page,
+                    first,
+                    corners,
+                    faces,
+                    caster,
+                    ..
+                } = &mut shape.levels[level];
+                if !copy.joints.is_empty() {
+                    let held =
+                        joints + copy.joints.start as usize..joints + copy.joints.end as usize;
+                    let [across, up] = copy.size;
+                    let bent = BentCopy {
+                        turn: copy.turn,
+                        offset: foot.extend(up).to_array(),
+                        show: [across, 1., 1., copy.laden],
+                        sway: [copy.bend[0], copy.bend[1], 1. / (shape.high * up), 0.],
+                        more: [held.start as f32, held.len() as f32, copy.tint, copy.sky],
+                        corners: [first[0], *corners, 0, 0],
+                    };
+                    hanging.push((
+                        foot.distance_squared(lens.eye),
+                        [copy.shape, level],
+                        bent,
+                        held,
+                    ));
+                    continue;
+                }
+                let caster = caster.get_or_insert_with(|| {
+                    let corners = Corners {
+                        buffer: &self.pages[*page].corners,
+                        stride: size_of::<Packed>(),
+                        first: first[0],
+                        count: *corners,
+                    };
+                    casters.shape(gpu, "Level of a crowd", corners, faces)
+                });
+                casters.place(caster, &whole(copy, foot, shape.high));
+            }
+        }
+        self.bend(gpu, cmd, casters, hanging);
     }
 
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {

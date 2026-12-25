@@ -47,6 +47,8 @@ pub struct Gpu {
     pub device: Device,
     pub queue: Queue,
     pub adapter: Adapter,
+    /// Whether the card follows rays through the scene by itself.
+    pub rays: bool,
 }
 
 impl Gpu {
@@ -62,24 +64,58 @@ impl Gpu {
             "{} · {:?} · {} {}",
             info.name, info.backend, info.driver, info.driver_info
         );
-        let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
-            label: Some("Terrain"),
-            // Measurements use the first, and deep prints are cheaper with the second.
-            // Both only where they exist.
-            required_features: adapter.features()
-                & (Features::TIMESTAMP_QUERY | Features::SHADER_EARLY_DEPTH_TEST),
-            // WebGPU promises 16. Vulkan, Metal and Direct3D 12 have at least 31.
-            required_limits: Limits {
-                max_sampled_textures_per_shader_stage: 24,
-                ..Default::default()
-            },
+        let limits = Limits {
+            max_sampled_textures_per_shader_stage: 24,
             ..Default::default()
-        }))?;
+        };
+        let open = |rays: bool| {
+            let mut wanted = Features::TIMESTAMP_QUERY | Features::SHADER_EARLY_DEPTH_TEST;
+            wanted.set(Features::EXPERIMENTAL_RAY_QUERY, rays);
+            pollster::block_on(adapter.request_device(&DeviceDescriptor {
+                label: Some("Terrain"),
+                // Measurements use the first, and deep prints are cheaper with the second.
+                // All only where they exist.
+                required_features: adapter.features() & wanted,
+                // WebGPU promises 16. Vulkan, Metal and Direct3D 12 have at least 31.
+                required_limits: if rays {
+                    limits
+                        .clone()
+                        .using_minimum_supported_acceleration_structure_values()
+                } else {
+                    limits.clone()
+                },
+                // SAFETY: wgpu says that its ray queries may still have faults of their own, and
+                // asks for this word that we know. Nothing else here is experimental.
+                experimental_features: if rays {
+                    unsafe { ExperimentalFeatures::enabled() }
+                } else {
+                    ExperimentalFeatures::disabled()
+                },
+                ..Default::default()
+            }))
+        };
+        let traced = adapter
+            .features()
+            .contains(Features::EXPERIMENTAL_RAY_QUERY)
+            .then(|| open(true).ok())
+            .flatten();
+        let rays = traced.is_some();
+        let (device, queue) = traced.map_or_else(|| open(false), Ok)?;
         Ok(Self {
             device,
             queue,
             adapter,
+            rays,
         })
+    }
+    /// What a buffer with corners needs among its usages so that rays can find them, see
+    /// [`Casters`](crate::Casters). Nothing on a card without them.
+    pub fn traced(&self) -> BufferUsages {
+        if self.rays {
+            BufferUsages::BLAS_INPUT | BufferUsages::STORAGE
+        } else {
+            BufferUsages::empty()
+        }
     }
     pub fn wait(&self) -> Result<()> {
         self.device.poll(PollType::wait_indefinitely())?;

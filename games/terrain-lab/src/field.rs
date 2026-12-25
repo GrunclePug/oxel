@@ -419,7 +419,7 @@ impl Field {
             depth: snow.depth,
             density: snow.density(),
             celsius: snow.temperature,
-            track: (depth > 0.).then(|| 1000. * ice / depth),
+            track: (depth > 0.).then_some(1000. * ice / depth),
         })
     }
     /// What the hands do in the mean of this tick. The keys that they hold count for as

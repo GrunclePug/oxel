@@ -228,7 +228,7 @@ impl Seat {
                 load += patch.push();
             }
         }
-        (load > 0.).then(|| sunk / load)
+        (load > 0.).then_some(sunk / load)
     }
     /// It went down by this much, and the ground is as it is now.
     pub fn sink(&mut self, by: f64, origin: Location, land: &Land, feet: &[Rect]) {

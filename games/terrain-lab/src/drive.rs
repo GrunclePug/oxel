@@ -52,6 +52,9 @@ pub struct Desk {
     pub brush: Brush,
     pub view: u8,
     pub quality: u8,
+    /// Shadows of the sun by rays, and whether the graphics card has them.
+    pub rays: bool,
+    pub traces: bool,
     pub hud: bool,
     pub paused: bool,
     pub rain: f64,
@@ -139,6 +142,8 @@ impl Desk {
             brush: Default::default(),
             view: 0,
             quality: opts.quality,
+            rays: opts.rays,
+            traces: false,
             hud: !opts.no_hud,
             paused: false,
             rain: 0.,

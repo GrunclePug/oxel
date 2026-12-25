@@ -17,12 +17,13 @@ use crate::skeleton::{JOINTS, PERSON, Placed, Pose};
 use anyhow::Result;
 use asset::{Asset, Kind, Mesh, Point};
 use bytemuck::{Pod, Zeroable};
-use glam::{DVec3, Vec3, Vec4, Vec4Swizzles};
+use glam::{Affine3A, DVec3, Vec3, Vec4, Vec4Swizzles};
 use skin::{HELD, PALETTE, Screw};
 use std::collections::HashMap;
 use terrain::Location;
 use terrain_render::{
-    Actors, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene, camera::FAR, checked,
+    Actors, Caster, Casters, Corners, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene,
+    camera::FAR, checked,
 };
 use wgpu::{util::DeviceExt, *};
 
@@ -106,6 +107,15 @@ struct Pipelines {
     shade: RenderPipeline,
     solid_shadow: RenderPipeline,
     hair_shadow: RenderPipeline,
+    skin: Option<(ComputePipeline, BindGroupLayout)>,
+}
+
+/// What rays find of the people in one outfit.
+struct Skin {
+    group: BindGroup,
+    places: Buffer,
+    /// For each person of the frame, far or near and with a shovel or not.
+    casters: Vec<Option<([bool; 2], Caster)>>,
 }
 
 /// One outfit on the graphics card.
@@ -116,6 +126,10 @@ struct Wardrobe {
     shovel: Mesh,
     points: Buffer,
     indices: Buffer,
+    /// Its triangles again if the card follows rays, and how many points they have.
+    faces: Vec<u32>,
+    count: u32,
+    skin: Option<Skin>,
     coats: [TextureView; 2],
     bound: BindGroup,
 }
@@ -194,14 +208,17 @@ impl Wardrobe {
         Ok(Self {
             points: d.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Points of a person"),
-                usage: BufferUsages::VERTEX,
+                usage: BufferUsages::VERTEX | gpu.traced(),
                 contents: bytemuck::cast_slice(&asset.points),
             }),
+            count: asset.points.len() as u32,
+            skin: None,
             indices: d.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some("Triangles of a person"),
                 usage: BufferUsages::INDEX,
                 contents: bytemuck::cast_slice(&asset.indices),
             }),
+            faces: if gpu.rays { asset.indices } else { vec![] },
             bound: bind(d, layout, people, prev_people, &coats, sampler),
             heads: asset.heads,
             near: asset.near,
@@ -237,7 +254,7 @@ impl Figure {
             entries: &[
                 BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: ShaderStages::VERTEX_FRAGMENT,
+                    visibility: ShaderStages::VERTEX_FRAGMENT | ShaderStages::COMPUTE,
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -255,7 +272,7 @@ impl Figure {
                 },
                 BindGroupLayoutEntry {
                     binding: 4,
-                    visibility: ShaderStages::VERTEX,
+                    visibility: ShaderStages::VERTEX | ShaderStages::COMPUTE,
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
@@ -507,6 +524,35 @@ impl Actors for Figure {
                 None,
                 false,
             ),
+            skin: kit.gpu.rays.then(|| {
+                let buffer = |binding, read_only| BindGroupLayoutEntry {
+                    binding,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                };
+                let layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                    label: Some("Skin"),
+                    entries: &[buffer(0, true), buffer(1, false)],
+                });
+                let pipeline = d.create_compute_pipeline(&ComputePipelineDescriptor {
+                    label: Some("Skin for rays"),
+                    layout: Some(&d.create_pipeline_layout(&PipelineLayoutDescriptor {
+                        label: Some("Skin for rays"),
+                        bind_group_layouts: &[None, Some(&self.layout), Some(&layout)],
+                        immediate_size: 0,
+                    })),
+                    module: &module,
+                    entry_point: Some("figure_skin_cs"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+                (pipeline, layout)
+            }),
         })?);
         Ok(())
     }
@@ -595,6 +641,7 @@ impl Actors for Figure {
             self.people = buffer(&gpu.device, self.room);
             self.prev_people = buffer(&gpu.device, self.room);
             for wear in &mut self.outfits {
+                wear.skin = None;
                 wear.bound = bind(
                     &gpu.device,
                     &self.layout,
@@ -610,6 +657,80 @@ impl Actors for Figure {
         if wants_targets {
             gpu.queue
                 .write_buffer(&self.prev_people, 0, bytemuck::cast_slice(&prev_out));
+        }
+    }
+
+    fn cast(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder, _: &Scene<'_>, casters: &mut Casters) {
+        let Some((pipeline, layout)) = self.look.as_ref().and_then(|look| look.skin.as_ref())
+        else {
+            return;
+        };
+        for (outfit, wear) in self.outfits.iter_mut().enumerate() {
+            if self.shown.iter().all(|s| s.outfit != outfit) {
+                continue;
+            }
+            let skin = wear.skin.get_or_insert_with(|| {
+                let places = gpu.device.create_buffer(&BufferDescriptor {
+                    label: Some("Skin for rays"),
+                    size: 16 * u64::from(wear.count) * self.room as u64,
+                    usage: gpu.traced(),
+                    mapped_at_creation: false,
+                });
+                let entries = [&wear.points, &places].map(|b| b.as_entire_binding());
+                let entries: Vec<_> = (0..)
+                    .zip(entries)
+                    .map(|(binding, resource)| BindGroupEntry { binding, resource })
+                    .collect();
+                let group = gpu.device.create_bind_group(&BindGroupDescriptor {
+                    label: Some("Skin"),
+                    layout,
+                    entries: &entries,
+                });
+                Skin {
+                    group,
+                    places,
+                    casters: (0..self.room).map(|_| None).collect(),
+                }
+            });
+            let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
+                label: Some("Skin for rays"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(1, &wear.bound, &[]);
+            pass.set_bind_group(2, &skin.group, &[]);
+            pass.dispatch_workgroups(wear.count.div_ceil(64), self.shown.len() as u32, 1);
+            drop(pass);
+            for (who, s) in self
+                .shown
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.outfit == outfit)
+            {
+                let kind = [s.far, s.shovel];
+                if skin.casters[who].as_ref().is_none_or(|c| c.0 != kind) {
+                    let held = s.shovel.then_some(&wear.shovel);
+                    let parts = std::iter::once(if s.far { &wear.far } else { &wear.near })
+                        .chain(held)
+                        .flat_map(|m| &m.parts);
+                    let faces: Vec<u32> = parts
+                        .flat_map(|p| &wear.faces[p.indices.start as usize..p.indices.end as usize])
+                        .copied()
+                        .collect();
+                    let corners = Corners {
+                        buffer: &skin.places,
+                        stride: 16,
+                        first: who as u32 * wear.count,
+                        count: wear.count,
+                    };
+                    skin.casters[who] =
+                        Some((kind, Casters::moving(gpu, "Person", corners, &faces)));
+                }
+                if let Some((_, caster)) = &skin.casters[who] {
+                    casters.again(caster);
+                    casters.place(caster, &Affine3A::IDENTITY);
+                }
+            }
         }
     }
 
