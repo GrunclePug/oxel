@@ -5,7 +5,7 @@
 //! moved a little. So each pixel of a frame is followed to where the next frame
 //! shows the same place, and the two are compared there.
 use glam::{DVec3, DVec4};
-use std::{ops::Range, thread};
+use std::{collections::VecDeque, thread};
 use terrain_render::camera::{Lens, NEAR};
 
 /// What one effect adds to one frame.
@@ -146,54 +146,102 @@ pub struct Flicker {
     /// What is different from the mean of the frames before and after. Even
     /// motion does not count, so this is the one for a world that goes on.
     pub jitter: f64,
+    /// Pixels that are more than [`LEAP`] levels different in the next frame, where
+    /// there are most of them. A shadow that is another one all at once is
+    /// lost in a mean over the film.
+    pub leap: usize,
+    /// The frame before that, from 0.
+    pub at: usize,
 }
+/// Levels, from 0 to 255, that nobody misses in one frame.
+const LEAP: f32 = 12.;
 
-/// The mean over a run of neighbouring frames, and what each differs by from
-/// the next.
-pub fn flicker(frames: &[Layer]) -> (Flicker, Vec<Vec<f32>>) {
-    let compare = |from: Range<usize>, to: fn(usize) -> usize| -> Vec<_> {
-        thread::scope(|threads| {
-            let all: Vec<_> = from
-                .map(|i| threads.spawn(move || residual(&frames[i], &frames[to(i)])))
-                .collect();
-            all.into_iter()
-                .map(|t| t.join().expect("a comparison of two frames"))
-                .collect()
-        })
-    };
-    let inner = 1..frames.len().max(2) - 1;
-    let next = compare(0..frames.len().max(1) - 1, |i| i + 1);
-    let last = compare(inner.clone(), |i| i - 1);
-    // Only where there is something to see of it.
-    let share = |frame: &Layer, difference: &dyn Fn(usize) -> f32| {
-        let (mut sum, mut whole) = (0., 0.);
-        for (k, &weight) in frame.weight.iter().enumerate() {
-            let d = difference(k);
-            if d.is_finite() && weight > 0. {
-                sum += f64::from(d.abs());
-                whole += f64::from(weight);
+/// So many frames stay in memory, enough for a sheet.
+pub const KEPT: usize = 7;
+
+/// Measures a film while it comes in, frame by frame.
+#[derive(Default)]
+pub struct Judge {
+    /// The last ones and what each differs by from the next, the newest first.
+    pub frames: VecDeque<Layer>,
+    pub next: VecDeque<Vec<f32>>,
+    /// How many pixels leapt in each step and how much of the effect it changed, for those
+    /// that are kept.
+    steps: VecDeque<(usize, f64)>,
+    /// Most of that in the middle of what was kept, so far.
+    worst: Option<(usize, f64)>,
+    /// Sums of the difference and of the whole effect.
+    change: [f64; 2],
+    jitter: [f64; 2],
+    leap: usize,
+    at: usize,
+    /// Steps so far.
+    count: usize,
+}
+impl Judge {
+    /// Tells whether the middle of what is kept now is the worst place so far.
+    pub fn add(&mut self, new: Layer) -> bool {
+        if let Some(last) = self.frames.front() {
+            let (next, back) = thread::scope(|threads| {
+                let back = self
+                    .frames
+                    .get(1)
+                    .map(|before| threads.spawn(|| residual(last, before)));
+                (
+                    residual(last, &new),
+                    back.map(|b| b.join().expect("a comparison of two frames")),
+                )
+            });
+            // Only where there is something to see of it.
+            let share = |difference: &dyn Fn(usize) -> f32| {
+                let (mut sum, mut whole) = (0., 0.);
+                for (k, &weight) in last.weight.iter().enumerate() {
+                    let d = difference(k);
+                    if d.is_finite() && weight > 0. {
+                        sum += f64::from(d.abs());
+                        whole += f64::from(weight);
+                    }
+                }
+                [sum, whole]
+            };
+            let add = |to: &mut [f64; 2], step: [f64; 2]| *to = [to[0] + step[0], to[1] + step[1]];
+            let step = share(&|k| next[k]);
+            add(&mut self.change, step);
+            if let Some(back) = back {
+                add(&mut self.jitter, share(&|k| 0.5 * (back[k] + next[k])));
             }
+            let leap = next.iter().filter(|d| d.abs() > LEAP).count();
+            if leap > self.leap {
+                (self.leap, self.at) = (leap, self.count);
+            }
+            self.count += 1;
+            self.steps.truncate(KEPT - 2);
+            self.steps.push_front((leap, step[0]));
+            self.next.truncate(KEPT - 2);
+            self.next.push_front(next);
         }
-        (sum, whole)
-    };
-    let mean = |all: Vec<(f64, f64)>| {
-        let (sum, whole) = all
-            .into_iter()
-            .fold((0., 0.), |t, s| (t.0 + s.0, t.1 + s.1));
-        if whole > 0. { sum / whole } else { 0. }
-    };
-    let change = mean(
-        next.iter()
-            .zip(frames)
-            .map(|(d, f)| share(f, &|k| d[k]))
-            .collect(),
-    );
-    let jitter = mean(
-        (inner.zip(&last))
-            .map(|(i, before)| share(&frames[i], &|k| 0.5 * (before[k] + next[i][k])))
-            .collect(),
-    );
-    (Flicker { change, jitter }, next)
+        self.frames.truncate(KEPT - 1);
+        self.frames.push_front(new);
+        let middle = self
+            .steps
+            .get(KEPT / 2 - 1)
+            .copied()
+            .filter(|_| self.frames.len() == KEPT);
+        let worse = middle.is_some_and(|step| self.worst.is_none_or(|worst| step > worst));
+        if worse {
+            self.worst = middle;
+        }
+        worse
+    }
+    pub fn flicker(&self) -> Flicker {
+        let mean = |[sum, whole]: [f64; 2]| if whole > 0. { sum / whole } else { 0. };
+        Flicker {
+            change: mean(self.change),
+            jitter: mean(self.jitter),
+            leap: self.leap,
+            at: self.at,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -206,41 +254,69 @@ mod tests {
 
     /// A wall of soft stripes 8 m away, seen by a camera that glides past.
     /// `pattern` gives its paint from the place on the wall and the frame.
+    /// Tells also before which frame most of it changed.
+    fn long(length: usize, pattern: impl Fn(f64, f64, usize) -> f64) -> (Flicker, usize) {
+        let mut judge = Judge::default();
+        let mut worst = 0;
+        for frame in 0..length {
+            let camera = Orbit {
+                target: Location::new(0.05 * frame as f64, 0., 0.),
+                yaw: 0.,
+                pitch: 0.,
+                range: 8.,
+                following: false,
+                align: false,
+                glance: 0.,
+            };
+            let lens = camera.lens(Location::ZERO, SIZE.map(|s| s as u32), -9.);
+            let value: Vec<f32> = (0..SIZE[0] * SIZE[1])
+                .map(|k| {
+                    let [x, y] = [
+                        2. * ((k % SIZE[0]) as f64 + 0.5) / SIZE[0] as f64 - 1.,
+                        1. - 2. * ((k / SIZE[0]) as f64 + 0.5) / SIZE[1] as f64,
+                    ];
+                    let p = lens.inverse.project_point3(DVec3::new(x, y, NEAR / 8.));
+                    pattern(p.x, p.y, frame) as f32
+                })
+                .collect();
+            let weight = value.iter().map(|v| v.abs()).collect();
+            if judge.add(Layer {
+                size: SIZE,
+                value,
+                depth: vec![8.; SIZE[0] * SIZE[1]],
+                weight,
+                lens,
+                surface: false,
+            }) {
+                worst = frame + 1 - KEPT / 2;
+            }
+            assert!(judge.frames.len() <= KEPT && judge.next.len() < KEPT);
+        }
+        (judge.flicker(), worst)
+    }
     fn film(pattern: impl Fn(f64, f64, usize) -> f64) -> Flicker {
-        let frames: Vec<_> = (0..8)
-            .map(|frame| {
-                let camera = Orbit {
-                    target: Location::new(0.05 * frame as f64, 0., 0.),
-                    yaw: 0.,
-                    pitch: 0.,
-                    range: 8.,
-                    following: false,
-                    align: false,
-                    glance: 0.,
-                };
-                let lens = camera.lens(Location::ZERO, SIZE.map(|s| s as u32), -9.);
-                let value: Vec<f32> = (0..SIZE[0] * SIZE[1])
-                    .map(|k| {
-                        let [x, y] = [
-                            2. * ((k % SIZE[0]) as f64 + 0.5) / SIZE[0] as f64 - 1.,
-                            1. - 2. * ((k / SIZE[0]) as f64 + 0.5) / SIZE[1] as f64,
-                        ];
-                        let p = lens.inverse.project_point3(DVec3::new(x, y, NEAR / 8.));
-                        pattern(p.x, p.y, frame) as f32
-                    })
-                    .collect();
-                let weight = value.iter().map(|v| v.abs()).collect();
-                Layer {
-                    size: SIZE,
-                    value,
-                    depth: vec![8.; SIZE[0] * SIZE[1]],
-                    weight,
-                    lens,
-                    surface: false,
-                }
-            })
-            .collect();
-        flicker(&frames).0
+        long(8, pattern).0
+    }
+
+    #[test]
+    fn a_leap_in_a_long_film_is_found_and_shown() {
+        // A shade two metres wide that lies elsewhere from one frame to the next.
+        let shade = |x: f64, from: f64| {
+            if (from..from + 2.).contains(&x) {
+                -60.
+            } else {
+                0.
+            }
+        };
+        let (leaps, at) = long(40, |x, _, frame| {
+            60. + shade(x, if frame < 23 { 0. } else { 0.5 })
+        });
+        let (stays, _) = long(40, |x, _, _| 60. + shade(x, 0.));
+        assert!(
+            leaps.change < 0.02 && at == 23 && leaps.at == 22,
+            "{leaps:?} at {at}"
+        );
+        assert!(leaps.leap > 1_000 + stays.leap, "{leaps:?}, {stays:?}");
     }
 
     #[test]

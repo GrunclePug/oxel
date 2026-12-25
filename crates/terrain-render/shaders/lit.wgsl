@@ -43,26 +43,83 @@ fn globe_light(m: Material, p: vec3f) -> vec3f {
     return light;
 }
 
-/// `visibility_at` for a solid surface, where rays may find the shadows.
+/// What rays towards the sun need to know of a solid surface.
+struct Sunny {
+    share: f32, // of the sun that gets there if no solid stands in the way
+    maps: f32,  // how much the shadow maps say instead of rays
+    over: f32,  // metres of water above
+    lift: f32,  // rays start so far above the surface
+    apart: f32, // metres between two vertices of the ground, or 0 for a thing
+}
+fn sunny(m: Material, p: vec3f) -> Sunny {
+    // Trees bend in the wind, and for rays they do so only as a whole. They would lie in
+    // their own shade.
+    var maps = 1.;
+    if RAYS && frame.lens.w > 0. && m.kind != SURFACE_CROWN && m.kind != SURFACE_TREE {
+        maps = smoothstep(0.8, 1., distance(p, frame.eye.xyz) / frame.lens.w);
+    }
+    if maps >= 1. { return Sunny(1., 1., 0., 0., 0.); }
+    let over = water_down(p);
+    var share = 1. - cloud_shade(p);
+    // What rays from the ground meet at once is no shade, so it hides the sun from itself
+    // here: as much of the disc as is below its own slope.
+    if m.kind == SURFACE_GROUND { share *= smoothstep(-SUN_WIDE, SUN_WIDE, dot(m.outer, select(frame.sun.xyz, water_sun(), over > 0.))); }
+    if share > 0. { share *= sun_dimmed(p, m.outer, over); }
+    // Tyres give way under load, and rays do not know of that.
+    if m.kind == SURFACE_GROUND { return Sunny(share, maps, over, 0., spacing_at(p)); }
+    return Sunny(share, maps, over, select(0.008, 0.03, m.owner > 0u && m.owner < 5u), 0.);
+}
+
+/// `visibility_at` for a solid surface, where rays may find the shadows. It knows nothing of
+/// the pixels beside this one.
 fn sun_on(m: Material, p: vec3f) -> f32 {
     // The planet has its own light.
     if m.kind == SURFACE_GLOBE { return 1.; }
-    // Trees bend in the wind, and for rays they do so only as a whole. They would lie in
-    // their own shade.
-    let maps = select(1., smoothstep(0.8, 1., distance(p, frame.eye.xyz) / frame.lens.w), frame.lens.w > 0.);
-    if !RAYS || maps >= 1. || m.kind == SURFACE_CROWN || m.kind == SURFACE_TREE { return visibility_at(p, m.outer); }
-    let over = water_down(p);
-    var open = 1. - cloud_shade(p);
-    // The ground has no other side for rays, so it hides the sun from itself here: as much of
-    // the disc as is below its own slope.
-    var seen = 1.;
-    if m.kind == SURFACE_GROUND { seen = smoothstep(-SUN_WIDE, SUN_WIDE, dot(m.outer, select(frame.sun.xyz, water_sun(), over > 0.))); }
-    if open <= 0. { return 0.; }
-    // Tyres give way under load, and rays do not know of that.
-    let lift = select(select(0.008, 0.03, m.owner > 0u && m.owner < 5u), 0., m.kind == SURFACE_GROUND);
-    if seen > 0. { seen *= sun_seen(p, m.outer, lift, over); }
-    if maps > 0. { seen = mix(seen, unblocked_at(p, m.outer, over), maps); }
-    return open * seen * sun_dimmed(p, m.outer, over);
+    let s = sunny(m, p);
+    if s.maps >= 1. { return visibility_at(p, m.outer); }
+    if s.share <= 0. { return 0.; }
+    let seen_first = sun_rays(p, m.outer, s.lift, s.over, s.apart, 0, false);
+    var seen = (seen_first + sun_rays(p, m.outer, s.lift, s.over, s.apart, 0, true)) / f32(SUN_RAYS);
+    if s.maps > 0. { seen = mix(seen, unblocked_at(p, m.outer, s.over), s.maps); }
+    return s.share * seen;
+}
+
+/// Reciprocal of the rays that each pixel sends first.
+const SUN_EACH = 4. / f32(SUN_FIRST);
+/// The same for the triangle that is drawn here, over all of the pixel. Four pixels see
+/// together with the first few rays whether all is in light or all in shade.
+fn sun_across(m: Material, p: vec3f) -> f32 {
+    // Derivatives need all four pixels, so they come before any choice.
+    let far = distance(p, frame.eye.xyz);
+    var wide = array<vec3f, 2>(dpdxFine(p), dpdyFine(p));
+    let flat = 1e6 * cross(wide[0], wide[1]);
+    for (var k = 0; k < 2; k++) {
+        // A surface seen from its edge goes on for ever.
+        wide[k] *= min(1., 0.06 * far * inverseSqrt(max(dot(wide[k], wide[k]), 1e-12)));
+    }
+
+    if m.kind == SURFACE_GLOBE { return 1.; }
+    let s = sunny(m, p);
+    // On the ground rays start from two centimetres around, in the plane of the triangle, or
+    // the sharp shadow of a thing would show each corner of a rut.
+    ray_wide = wide;
+    if s.apart > 0. {
+        let level = ray_sides(select(m.outer, normalize(flat), dot(flat, flat) > 0.));
+        ray_wide = array<vec3f, 2>(wide[0] + 0.02 * level[0], wide[1] + 0.02 * level[1]);
+    }
+    let asks = s.maps < 1. && s.share > 0.;
+    let corner = ray_corner(p);
+    let first = i32(corner.x + 2. * corner.y);
+    var seen = 0.;
+    if asks { seen = sun_rays(p, m.outer, s.lift, s.over, s.apart, first, false) * SUN_EACH; }
+    let mean = ray_mean(seen, p);
+    if s.maps >= 1. { return visibility_at(p, m.outer); }
+    if !asks { return 0.; }
+    if mean > 0.01 && mean < 0.99 {
+        seen = (seen / SUN_EACH + sun_rays(p, m.outer, s.lift, s.over, s.apart, first, true)) / f32(SUN_RAYS);
+    }
+    if s.maps > 0. { seen = mix(seen, unblocked_at(p, m.outer, s.over), s.maps); }
+    return s.share * seen;
 }
 
 /// Radiance leaving an opaque surface at `p`, before air haze.
@@ -107,11 +164,7 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
 /// Radiance leaving an opaque surface at `p`, through the air between `p` and the eye.
 fn shade_material(m: Material, p: vec3f) -> vec3f {
     if !RAYS || frame.lens.w == 0. { return style_air(p, light_material(m, p)); }
-    // Derivatives need all four pixels here, so this comes before any choice by the material.
-    let vis = sun_on(m, p);
-    let mean = ray_mean(vis, p);
-    let own = m.kind == SURFACE_CROWN || m.kind == SURFACE_TREE;
-    return style_air(p, light_with(m, p, select(mean, vis, own)));
+    return style_air(p, light_with(m, p, sun_across(m, p)));
 }
 
 /// Share of light left on a matte ground patch when the sky is narrowed to `open`.

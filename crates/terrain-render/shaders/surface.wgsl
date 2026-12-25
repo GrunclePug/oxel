@@ -466,6 +466,21 @@ struct PrintedGbuf {
     return shadow_clip(weathered(post_of(c)).point.xyz);
 }
 
+/// Pieces of the ground that rays need anew, as the vertex buffer has them, and with them where
+/// they go in `laid_places`.
+struct LaidPiece { place:vec4f, away:vec4f, ids:vec4u }
+@group(1) @binding(4) var<storage,read> laid_pieces:array<LaidPiece>;
+/// Where each vertex of each piece shows. Those of a piece that lies in its own place are from
+/// its corner, all others from the anchor.
+@group(1) @binding(5) var<storage,read_write> laid_places:array<vec4f>;
+@compute @workgroup_size(17) fn laid_cs(@builtin(global_invocation_id) id:vec3u) {
+    let c=laid_pieces[id.y];
+    let goes=u32(c.place.w);
+    let p=weathered(post_of(PostCorner(id.x,c.place,c.away,c.ids))).point.xyz;
+    let corner=select(vec3f(0.),vec3f(c.place.x,0.,c.place.y),goes==c.ids.x);
+    laid_places[goes*289u+id.x]=vec4f(p-corner,1.);
+}
+
 struct Wet {
     @builtin(position) clip:vec4f,
     @location(0) p:vec4f,        // position, depth

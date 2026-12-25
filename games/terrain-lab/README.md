@@ -53,7 +53,7 @@ Craft-specific controls:
 
 - Window and world: `--map <MAP>`, `--site` / `--scenario <SITE>`, `--craft <CRAFT>`, `--look <natural|cel|survey>`, `--seed <U32>` (default 42), `--ticks <15..=240>` (fixed step rate; default auto in window, 60 in replay), `--quality <0..=3>` (default 2), `--width <160..=7680>` (1440), `--height <120..=4320>` (900), `--no-hud`, `--session-log <FILE>`, `--credits`
 - Headless replay: `--headless`, `--script <FILE>`, `--frames <N>` (default 1), `--warmup <N>` (default 30), `--capture <DIR>`, `--every <N>` (default 1), `--from <N>` (default 0), `--metrics <FILE>`, `--trace <FILE>`, `--timings <FILE>`, `--inventory-every <N>`, `--blind` (no GPU; needs `--trace` or `--timings`), `--sparse` (render saved frames only)
-- Motion-flicker film: `--film <DIR>`, `--effect <LIST>`, `--moves <LIST>`, `--pace <LIST>`, `--rate <24..=1000>` (default 60), `--whole`, `--above-water <M>`, `--alive`
+- Motion-flicker film: `--film <DIR>`, `--effect <LIST>`, `--moves <LIST>`, `--pace <LIST>`, `--rate <24..=1000>` (default 60), `--length <7..=3600>` (frames, default 8), `--whole`, `--above-water <M>`, `--alive`
 
 ## Headless replays
 

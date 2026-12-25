@@ -22,7 +22,7 @@ pub(crate) const BLOCK: usize = 3 + MOMENTS / 2;
 
 pub(crate) fn entry(binding: u32) -> BindGroupLayoutEntry {
     BindGroupLayoutEntry {
-        visibility: ShaderStages::VERTEX,
+        visibility: ShaderStages::VERTEX | ShaderStages::COMPUTE,
         ..texture_entry(binding, FLOAT, TextureViewDimension::D3)
     }
 }
@@ -62,6 +62,11 @@ impl Weathered {
     }
     pub fn block(&self) -> [Vec4; BLOCK] {
         self.block
+    }
+    /// The moment of the sky that the picture shows, where that moves the ground on from what
+    /// its vertices say.
+    pub fn ahead(&self) -> Option<f64> {
+        (self.block[0].w > 1.).then(|| f64::from(self.block[2].x))
     }
     pub fn follow(&mut self, gpu: &Gpu, lately: &Lately) {
         let mut block = [Vec4::ZERO; BLOCK];

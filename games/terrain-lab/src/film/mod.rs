@@ -17,10 +17,10 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use image::RgbaImage;
-use measure::{Flicker, Layer, blur, flicker};
+use measure::{Flicker, Judge, KEPT, Layer, blur};
 use scenes::{EFFECTS, IN_A_REPLAY, Part, Scene};
 use serde_json::{Map, Value, json};
-use std::{fs, path::PathBuf};
+use std::{collections::VecDeque, fs, path::PathBuf};
 use terrain::{Domain, Location, Mesh, Particle};
 use terrain_render::{
     Actors, Churn, Gpu, Renderer, Settings, Style, Wake,
@@ -48,7 +48,11 @@ pub struct Film {
     /// Frames per second.
     #[arg(long, requires = "film", default_value_t = 60, value_parser = clap::value_parser!(u32).range(24..=1000))]
     rate: u32,
-    /// Save every frame whole, too.
+    /// Neighbouring frames of each movement. In a longer film the ground and the trees have
+    /// time to change their level of detail.
+    #[arg(long, requires = "film", default_value_t = 8, value_parser = clap::value_parser!(u32).range(KEPT as i64..=3600))]
+    length: u32,
+    /// Save every frame whole as it comes, too.
     #[arg(long, requires = "film")]
     whole: bool,
     /// Height of the eye over the water in the middle of the film, in metres,
@@ -115,9 +119,6 @@ impl Move {
         to
     }
 }
-
-/// Neighbouring frames of one movement.
-const FRAMES: usize = 8;
 
 /// A renderer and what it puts into the world besides the ground.
 pub struct Eye<'a> {
@@ -472,48 +473,52 @@ impl<'a> Studio<'a> {
         (movement, pace): (Move, Pace),
         parts: &[Part],
     ) -> Result<Vec<Take>> {
-        let mut pictures = Vec::new();
-        let mut films: Vec<_> = parts.iter().map(|_| Vec::new()).collect();
-        for i in 0..FRAMES {
-            let t = i as f64 / f64::from(opts.film.rate);
-            let settings = Settings {
-                quality: opts.quality,
-                ..place.pass(t)
-            };
-            let middle = 0.5 * (FRAMES - 1) as f64 / f64::from(opts.film.rate);
-            let camera = movement.camera(from, pace, t - middle);
-            let (picture, layers) = self.frame(eyes, place, settings, &camera, parts)?;
-            pictures.push(picture);
-            films
-                .iter_mut()
-                .zip(layers)
-                .for_each(|(film, layer)| film.push(layer));
-        }
+        let film = &opts.film;
         let name = match movement {
             Move::Still => "still".into(),
             _ => format!("{movement:?} {pace:?}").to_lowercase(),
         };
-        if opts.film.whole {
-            let directory = opts
-                .film
-                .film
-                .as_ref()
-                .expect("checked at the start")
-                .join(format!("{} {name}", self.name).replace(' ', "-"));
-            fs::create_dir_all(&directory)?;
-            for (i, picture) in pictures.iter().enumerate() {
+        let whole = film
+            .film
+            .as_ref()
+            .filter(|_| film.whole)
+            .map(|f| f.join(format!("{} {name}", self.name).replace(' ', "-")));
+        if let Some(directory) = &whole {
+            fs::create_dir_all(directory)?;
+        }
+        // A long film has no room in memory, so only the last frames of it stay there.
+        let mut pictures = VecDeque::new();
+        let mut parts_of_it: Vec<_> = parts
+            .iter()
+            .map(|_| (Judge::default(), RgbaImage::default()))
+            .collect();
+        for i in 0..film.length {
+            let t = f64::from(i) / f64::from(film.rate);
+            let settings = Settings {
+                quality: opts.quality,
+                rays: opts.rays && self.gpu.rays,
+                ..place.pass(t)
+            };
+            let middle = 0.5 * f64::from(film.length - 1) / f64::from(film.rate);
+            let camera = movement.camera(from, pace, t - middle);
+            let (picture, layers) = self.frame(eyes, place, settings, &camera, parts)?;
+            if let Some(directory) = &whole {
                 picture.save(directory.join(format!("{i}.png")))?;
             }
-        }
-        Ok(films
-            .iter()
-            .map(|layers| {
-                let (flicker, next) = flicker(layers);
-                Take {
-                    name: name.clone(),
-                    flicker,
-                    strips: sheet::strips(&pictures, layers, &next),
+            pictures.truncate(KEPT - 1);
+            pictures.push_front(picture);
+            for ((judge, strips), layer) in parts_of_it.iter_mut().zip(layers) {
+                if judge.add(layer) {
+                    *strips = sheet::strips(&pictures, judge);
                 }
+            }
+        }
+        Ok(parts_of_it
+            .into_iter()
+            .map(|(judge, strips)| Take {
+                name: name.clone(),
+                flicker: judge.flicker(),
+                strips,
             })
             .collect())
     }
@@ -560,6 +565,8 @@ impl Film {
 struct Report<'a> {
     opts: &'a Options,
     sheet: sheet::Sheet<'a>,
+    /// Whether the shadows are by rays.
+    rays: bool,
     rows: Map<String, Value>,
 }
 impl<'a> Report<'a> {
@@ -570,10 +577,14 @@ impl<'a> Report<'a> {
                 .as_ref()
                 .context("a film needs a directory")?,
         )?;
-        println!("{:<12} {:<16} {:>8} {:>8}", "", "", "change", "jitter");
+        println!(
+            "{:<12} {:<16} {:>8} {:>8} {:>9}",
+            "", "", "change", "jitter", "leap"
+        );
         Ok(Self {
             opts,
             sheet: sheet::Sheet::new(gpu),
+            rays: opts.rays && gpu.rays,
             rows: Map::new(),
         })
     }
@@ -583,9 +594,14 @@ impl<'a> Report<'a> {
         let mut worst = Flicker::default();
         let mut moves = Map::new();
         for take in takes {
-            let Flicker { change, jitter } = take.flicker;
+            let Flicker {
+                change,
+                jitter,
+                leap,
+                at,
+            } = take.flicker;
             println!(
-                "{name:<12} {:<16} {:>7.1}% {:>7.1}%",
+                "{name:<12} {:<16} {:>7.1}% {:>7.1}% {leap:>6} px after frame {at}",
                 take.name,
                 100. * change,
                 100. * jitter
@@ -593,11 +609,10 @@ impl<'a> Report<'a> {
             worst = Flicker {
                 change: worst.change.max(change),
                 jitter: worst.jitter.max(jitter),
+                leap: worst.leap.max(leap),
+                at: 0,
             };
-            moves.insert(
-                take.name.clone(),
-                json!({"change": percent(change), "jitter": percent(jitter)}),
-            );
+            moves.insert(take.name.clone(), json!({"change": percent(change), "jitter": percent(jitter), "leap": leap, "after": at}));
         }
         // In a world that goes on, even motion is no fault.
         let flicker = if film.alive {
@@ -608,7 +623,7 @@ impl<'a> Report<'a> {
         println!("{name:<12} {:<16} {:>7.1}%\n", "flicker", 100. * flicker);
         self.rows.insert(
             name.into(),
-            json!({"flicker": percent(flicker), "moves": moves}),
+            json!({"flicker": percent(flicker), "leap": worst.leap, "moves": moves}),
         );
         let state = if film.alive {
             "world alive"
@@ -629,7 +644,7 @@ impl<'a> Report<'a> {
     }
     fn finish(self) -> Result<()> {
         let film = &self.opts.film;
-        let out = json!({"rate": film.rate, "alive": film.alive, "size": self.opts.size(), "effects": self.rows});
+        let out = json!({"rate": film.rate, "alive": film.alive, "length": film.length, "rays": self.rays, "size": self.opts.size(), "effects": self.rows});
         let file = film
             .film
             .as_ref()

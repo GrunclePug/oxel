@@ -1,4 +1,6 @@
 //! Draws real frames offscreen. Skips quietly on a machine without a GPU.
+mod film;
+
 use std::f64::consts::PI;
 use terrain::{Column, Controls, Domain, Location, Mesh, Particle};
 use terrain_divide::{Scenario, open};
@@ -18,6 +20,8 @@ struct Stage {
     time: f64,
     /// Shadows of the sun by rays.
     rays: bool,
+    /// Where the ground is finest, or else where the camera looks.
+    observer: Option<Location>,
 }
 impl Stage {
     fn new() -> Option<Self> {
@@ -32,6 +36,7 @@ impl Stage {
             mesh: Mesh::default(),
             time: 0.,
             rays: false,
+            observer: None,
         })
     }
     /// With shadow maps, and with rays where the card can.
@@ -68,9 +73,17 @@ impl Stage {
         particles: &[Particle],
         actors: &mut dyn Actors,
     ) -> Option<image::RgbaImage> {
-        self.world.mesh(camera.target, 1800., 2, &mut self.mesh);
+        self.world.mesh(
+            self.observer.unwrap_or(camera.target),
+            1800.,
+            2,
+            &mut self.mesh,
+        );
         let floor = self.world.sample(camera.eye()).height;
-        let lens = camera.lens(self.mesh.anchor, size, floor);
+        let mut lens = camera.lens(self.mesh.anchor, size, floor);
+        if let Some(observer) = self.observer {
+            lens.focus = glam::DVec3::from_array(observer.relative_to(self.mesh.anchor)).as_vec3();
+        }
         let target = offscreen(&self.gpu.device, SIZE);
         let mut commands = self.gpu.device.create_command_encoder(&Default::default());
         let upload = self.renderer.draw(
@@ -985,7 +998,9 @@ fn shadows_of_hills_lie_where_the_sun_puts_them() {
             let way=frame.sun.xyz;
             var over=1.;
             for(var t=0.5;t<90.;t*=1.04) { over=min(over,(at.y+t*way.y-hill(at.xz+t*way.xz))/t); }
-            if abs(over)<frame.tuning[0].w { return vec3f(0.); }
+            // Farther off rays hand over to the maps.
+            let far=frame.lens.w>0. && distance(p,frame.eye.xyz)>0.8*frame.lens.w;
+            if far || abs(over)<frame.tuning[0].w { return vec3f(0.); }
             let lit=sun>0.5;
             if lit==(over>0.) { return select(vec3f(0.,1.,0.),vec3f(1.,1.,0.),lit); }
             return select(vec3f(1.,0.,0.),vec3f(0.,0.,1.),lit);
@@ -1030,12 +1045,100 @@ fn shadows_of_hills_lie_where_the_sun_puts_them() {
             let all = format!(
                 "{shade} pixels in the shade, {light} in the light, {dark} wrongly dark, {bright} wrongly bright, range {range}, rays {rays}"
             );
+            println!("{all}");
             assert!(shade > 50_000 && light > 5_000, "{all}");
             // The maps lift the ground out of its own shade, the farther off the more.
             let share = if rays { 60 } else { 8 };
             assert!((dark + bright) * share < shade + light, "{all}");
         }
     }
+}
+
+/// The ground gets coarser while the observer drives away from what a camera that stands
+/// still looks at. The shadows on it must turn as slowly as the ground does.
+#[test]
+fn no_shadow_leaps_as_the_ground_gets_coarser() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let [false, true] = stage.ways()[..] else {
+        return;
+    };
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: 0.5 * (2.1 * x).sin() * (1.7 * z).cos() + 1.5 * (0.35 * x).sin() * (0.27 * z).cos(),
+        soil: [0., 0.5, 0., 0.],
+        ..Column::default()
+    });
+    let shade = Style {
+        name: "Shade".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return vec3f(0.5*sun*max(dot(n,frame.sun.xyz),0.)/frame.sun.y); }".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, shade, &mut ())
+        .unwrap();
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 70.,
+            elevation: 14.,
+        },
+    );
+    let camera = Orbit {
+        target: Location::new(0., 1., 0.),
+        yaw: 0.6,
+        pitch: 0.5,
+        range: 16.,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    let [maps, rays] = [false, true].map(|rays| {
+        stage.rays = rays;
+        // 15 m/s at 60 frames a second. On the way the mesh gets another anchor, and once the
+        // maps have to stand in for some frames.
+        let film = (0..240).map(|frame| {
+            stage.observer = Some(Location::new(20. + 0.25 * f64::from(frame), 1., 0.));
+            if (100..104).contains(&frame) {
+                stage.rays = false;
+                stage.seen(&camera, SIZE, &[]).unwrap();
+                stage.rays = rays;
+            }
+            stage.seen(&camera, SIZE, &[]).unwrap()
+        });
+        film.collect::<Vec<_>>()
+    });
+    film::as_steady([&maps, &rays], 500);
+}
+
+/// A card that follows no rays has shaders of its own, and draws the same picture as another
+/// one with the switch off.
+#[test]
+fn a_card_without_rays_draws_the_same() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    let image = stage.image();
+    stage.gpu.rays = false;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    stage.renderer = Renderer::new(
+        &stage.gpu,
+        SIZE,
+        format,
+        Style::natural(),
+        Sun::default(),
+        None,
+    )
+    .unwrap();
+    let without = stage.image();
+    assert!(
+        image == without,
+        "{:.3} levels between them",
+        differ(&image, &without)
+    );
 }
 
 #[test]

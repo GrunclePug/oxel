@@ -1,4 +1,6 @@
 //! Draws crowds offscreen. Skips quietly on a machine without a GPU.
+mod film;
+
 use std::sync::Arc;
 use terrain::{Column, Domain, Location, Mesh};
 use terrain_render::{
@@ -112,6 +114,8 @@ struct Stage {
     mesh: Mesh,
     crowd: Crowd,
     coat: u8,
+    /// Shadows of the sun by rays.
+    rays: bool,
 }
 impl Stage {
     fn new() -> Option<Self> {
@@ -151,6 +155,7 @@ impl Stage {
             mesh: Mesh::default(),
             crowd,
             coat,
+            rays: false,
         })
     }
     /// Square metres that show, and the way from the eye to where it looks.
@@ -213,13 +218,15 @@ impl Stage {
         })
     }
     fn picture(&mut self, range: f64, aside: f64) -> (image::RgbaImage, [f64; 3]) {
-        let camera = Orbit {
+        self.seen(Orbit {
             target: Location::new(aside, 1.7, 0.),
             yaw: 0.,
             pitch: 0.05,
             range,
             ..Orbit::chase(self.world.pose())
-        };
+        })
+    }
+    fn seen(&mut self, camera: Orbit) -> (image::RgbaImage, [f64; 3]) {
         self.world.mesh(camera.target, 1800., 2, &mut self.mesh);
         let lens = camera.lens(self.mesh.anchor, SIZE, f64::MIN);
         let target = offscreen(&self.gpu.device, SIZE);
@@ -235,7 +242,10 @@ impl Stage {
             wakes: &[],
             churns: &[],
             lens: &lens,
-            settings: Settings::default(),
+            settings: Settings {
+                rays: self.rays,
+                ..Settings::default()
+            },
         };
         self.renderer.draw(
             &self.gpu,
@@ -285,6 +295,72 @@ fn levels_of_detail_change_without_a_jump() {
         "{:.0} % of it is left somewhere",
         100. * least / most
     );
+}
+
+/// The shadow of a bush, as the eye goes away from it and one level turns into the next, is
+/// never replaced all at once.
+#[test]
+fn no_shadow_leaps_as_a_level_ends() {
+    let Some(mut stage) = Stage::new() else {
+        return;
+    };
+    if !stage.gpu.rays {
+        return;
+    }
+    // As light and as dark as the grass below a tree in the picture.
+    let style = Style {
+        name: "Shade".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { return select(m.albedo,vec3f(0.03+0.28*sun),m.albedo.g<0.5); }".into(),
+        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.),1.,0.,g.n); }".into(),
+        sky: "fn style_sky(ray:vec3f)->vec3f { return vec3f(0.); }".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, style, &mut stage.crowd)
+        .unwrap();
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 80.,
+            elevation: 30.,
+        },
+    );
+    let levels = [
+        bush(stage.coat, 400, 0.18, 0.03),
+        bush(stage.coat, 100, 0.36, f32::INFINITY),
+    ];
+    let shape = stage.crowd.shape(&stage.gpu, &levels);
+    stage.crowd.plots = vec![Arc::new(Plot::new(
+        Location::ZERO,
+        vec![Copy {
+            shape,
+            ..Copy::default()
+        }],
+        vec![],
+    ))];
+    let [maps, rays] = [false, true].map(|rays| {
+        stage.rays = rays;
+        // From the first sheet of the second level to the last of the first.
+        let film = (0..160).map(|frame| {
+            let range = 8. * 1.01_f64.powi(frame);
+            stage
+                .seen(Orbit {
+                    target: Location::new(0., 0., 0.),
+                    yaw: 0.3,
+                    pitch: 1.,
+                    range,
+                    following: false,
+                    align: false,
+                    glance: 0.,
+                })
+                .0
+        });
+        film.collect::<Vec<_>>()
+    });
+    film::as_steady([&maps, &rays], 500);
 }
 
 /// What sheets stand for, and how long they are and half as wide, m: oak- and

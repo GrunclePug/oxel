@@ -68,20 +68,22 @@ Distances are metres, Y is up and the truck starts facing +Z.
 
 ## Films
 
-A still picture hides an effect that changes its shape with every movement of the camera. `--film` shows it. It draws eight neighbouring frames of each effect while the camera glides, turns, orbits and comes nearer, at the pace of someone who walks (1.4 m/s, 40° a second) and of someone who drives (15 m/s, 120° a second).
+A still picture hides an effect that changes its shape with every movement of the camera. `--film` shows it. It draws eight neighbouring frames of each effect, or as many as `--length` says, while the camera glides, turns, orbits and comes nearer, at the pace of someone who walks (1.4 m/s, 40° a second) and of someone who drives (15 m/s, 120° a second).
 
 ```sh
 target/release/terrain-lab --film captures/film
 target/release/terrain-lab --film captures/film --effect dust,mist --moves turn,orbit --pace walk --rate 240
 target/release/terrain-lab --film captures/film --alive
+target/release/terrain-lab --film captures/film --effect ground --moves glide --length 240 --rays
 target/release/terrain-lab --film captures/film --headless --script drive.json --frames 300
 ```
 
-Each effect has a place of its own: dust, mist and powder are trails behind two tyres, drops and stones thin curtains in the air, and ground, snow-cover and water are places on the maps. waterline and under-water stand in the harbour of the lake with the eye at the surface and 0.8 m below it, and add a movement, dive, straight down through it. `--above-water -0.3` puts the eye of any film at that height over the water, and `--whole` saves every frame whole besides the sheets. These clouds are made by hand, so the number says how they are drawn, whatever the tyres throw. With `--headless` the film is of whatever is in view where the replay ends, and nothing moves in it but the camera.
+Each effect has a place of its own: dust, mist and powder are trails behind two tyres, drops and stones thin curtains in the air, and ground, snow-cover and water are places on the maps. waterline and under-water stand in the harbour of the lake with the eye at the surface and 0.8 m below it, and add a movement, dive, straight down through it. `--above-water -0.3` puts the eye of any film at that height over the water, and `--whole` saves every frame whole besides the sheets, as it comes. These clouds are made by hand, so the number says how they are drawn, whatever the tyres throw. With `--headless` the film is of whatever is in view where the replay ends, and nothing moves in it but the camera.
 
-A sheet has three rows for each movement, cut out where most is wrong: the picture, what the effect adds to it, and what is left over between one frame and the next once the movement of the camera is taken out, four times as strong. Two shares of the effect stand beside them and in `flicker.json`:
+A sheet has three rows for each movement, cut out where most is wrong: the picture, what the effect adds to it, and what is left over between one frame and the next once the movement of the camera is taken out, four times as strong. A long film shows the six frames around its worst step, the one with most pixels that leap. Two shares of the effect stand beside them, and in `flicker.json` with a third number:
 
 - **changes** is what differs from the next frame. The world stands still unless `--alive` is given, so all of it is wrong, but for the depth inside a cloud, which moves its near side past its far side, and for reflections, which do depend on the eye.
 - **jitters** is what differs from the mean of the frames before and after. Even motion does not count. Use it with `--alive`.
+- **leap** is how many pixels are more than 12 of 255 levels lighter or darker in the next frame, where there are most, and **after** is the frame before that. A shadow that turns into another all at once is lost in the shares, and shows here. Compare two films, for example with and without `--rays`.
 
 The flicker of an effect is the worst of its movements, by the first in a still world and by the second in one that goes on. `still` must be exactly zero without `--alive`.

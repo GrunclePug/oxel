@@ -134,6 +134,7 @@ struct Layouts {
     murk: [BindGroupLayout; 2],
     haze: haze::Layouts,
     ground: BindGroupLayout,
+    laid: BindGroupLayout,
 }
 
 /// Every pipeline that contains the style's code.
@@ -157,6 +158,8 @@ struct Pipelines {
     falls: RenderPipeline,
     globe: globe::Pipelines,
     murk: murk::Pipelines,
+    /// The ground for rays.
+    laid: Option<ComputePipeline>,
 }
 
 impl Pipelines {
@@ -317,6 +320,15 @@ impl Pipelines {
                 module,
                 [&at.scene, &at.behind, &at.murk[0], &at.murk[1]],
             ),
+            laid: rays.then(|| {
+                compute(
+                    device,
+                    module,
+                    "Ground for rays",
+                    "laid_cs",
+                    &[Some(&at.scene), Some(&at.laid), None, ground],
+                )
+            }),
         }
     }
 }
@@ -491,6 +503,7 @@ impl Renderer {
             murk: murk::layouts(device),
             haze: haze::Layouts::new(device),
             ground: ground::layout(device),
+            laid: rays::laid_layout(device),
         };
         let survey = Survey::new(sun);
         let prints = prints::Prints::new(device);
@@ -882,11 +895,26 @@ impl Renderer {
         gpu.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&frame));
         let upload = self.ground.upload(gpu, &self.layouts.ground, s.mesh);
-        if let Some(rays) = self.rays.as_mut().filter(|_| traced) {
+        self.meter.begin_frame();
+        if let Some((rays, pipeline)) = self
+            .rays
+            .as_mut()
+            .zip(self.pipelines.laid.as_ref())
+            .filter(|_| traced)
+        {
+            let layer = rays::Layer {
+                pipeline,
+                layout: &self.layouts.laid,
+                scene: &self.plain,
+                ground: self.ground.group(),
+                mesh: s.mesh,
+                clock: self.weathered.ahead(),
+            };
             rays.lay(
                 gpu,
-                self.ground.posts(),
-                s.mesh,
+                cmd,
+                &mut self.meter,
+                &layer,
                 &ground::View::of(&lens.view_proj),
                 -sun,
             );
@@ -930,7 +958,6 @@ impl Renderer {
         let seen = |p: &mut RenderPass<'_>| [&printed, &plain].map(|seen| ground.draw(p, seen));
         let plain_light = &self.plain;
         let lit = if traced { &self.lit } else { plain_light };
-        self.meter.begin_frame();
         let look = &self.pipelines;
         self.depths
             .survey(cmd, &mut self.meter, &look.depths, &dip, |p, k| {

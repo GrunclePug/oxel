@@ -2,15 +2,17 @@
 //! each frame where it stands. Only a card that follows rays by itself has this.
 use super::{
     gpu::*,
-    ground::{Changes, Last, View},
+    ground::{Changes, Last, Placed, View},
+    meter::Meter,
 };
 use glam::{Affine3A, Mat4, Vec3};
-use terrain::{Mesh, POSTS, QUADS, Vertex};
+use terrain::{Mesh, POSTS, Piece, QUADS};
 use wgpu::*;
 
 /// Rays find the shadows up to so many metres from the eye. Farther off a texel of the shadow
-/// maps is no wider than a pixel, and a forest up to the horizon would cost more than it shows.
-pub(crate) const REACH: f32 = 250.;
+/// maps is hardly wider than a pixel, and a forest up to the horizon would cost more than it
+/// shows.
+pub(crate) const REACH: f32 = 125.;
 
 /// Corners of a shape in a buffer that has [`Gpu::traced`] among its usages.
 #[derive(Clone, Copy)]
@@ -126,8 +128,8 @@ impl Casters {
             AccelerationStructureFlags::PREFER_FAST_BUILD,
         )
     }
-    /// Rays pass through the back of a triangle, see `rays.wgsl`. Things may be sheets, or
-    /// wound either way, so they have each of theirs twice.
+    /// Rays from things pass through the back of a triangle, see `sun_rays.wgsl`. Things may be
+    /// sheets, or wound either way, so they have each of theirs twice.
     fn sheet(
         gpu: &Gpu,
         label: &str,
@@ -167,7 +169,12 @@ impl Casters {
     }
     /// A shape throws a shadow in this frame, `at` from its own axes to those of the scene.
     pub fn place(&mut self, shape: &Caster, at: &Affine3A) {
-        self.put(shape, at, THINGS);
+        self.share(shape, at, 0..GROUPS);
+    }
+    /// The same for so many of all rays as `groups` has of [`GROUPS`]. While one shape turns
+    /// into another, each has its share.
+    pub(crate) fn share(&mut self, shape: &Caster, at: &Affine3A, groups: std::ops::Range<u32>) {
+        self.put(shape, at, groups.map(|group| 2 << group).sum());
     }
     fn put(&mut self, shape: &Caster, at: &Affine3A, mask: u8) {
         let [x, y, z] = [0, 1, 2].map(|k| Mat4::from(*at).row(k).to_array());
@@ -179,14 +186,125 @@ impl Casters {
 
 /// What a ray may ask for, as in `rays.wgsl`.
 const GROUND: u8 = 1;
-const THINGS: u8 = 2;
+/// Rays share themselves out over so many groups, and a thing is in the way of some of them or
+/// of all.
+pub(crate) const GROUPS: u32 = 7;
 /// Corners of the triangles of a piece.
 const FACES: usize = 6 * QUADS * QUADS;
 
-/// A piece of the ground, and which of its quarters rays find.
+/// All that says how a piece of the ground shows.
+#[derive(Clone, Copy, PartialEq)]
+struct Shown {
+    /// Its number.
+    slot: u32,
+    quarters: u32,
+    sides: u32,
+    rim: [[u32; 2]; 2],
+    /// How often its vertices have changed, and those of the piece that it turns into, where
+    /// some of it has begun to.
+    age: u32,
+    parent: Option<(u32, [u32; 2], u32)>,
+    /// How far it is from the observer, where that says how far it has turned, in steps too
+    /// small to see.
+    away: Option<[i32; 2]>,
+    /// Which bit of the weather it has got, while land takes that in turns and the picture is
+    /// ahead of them.
+    weather: Option<i64>,
+}
+/// Seconds of the sky in such a bit. The most snow that falls, 10 cm in an hour, is
+/// 2 mm in one.
+const BIT: f64 = 60.;
+impl Shown {
+    fn of(p: &Piece, ages: &[u32], clock: Option<f64>) -> Self {
+        let long = QUADS as f32;
+        let nearest = p
+            .away
+            .iter()
+            .map(|a| a.max(-a - long).max(0.))
+            .fold(0., f32::max);
+        let farthest = p
+            .away
+            .iter()
+            .map(|a| a.abs().max((a + long).abs()))
+            .fold(0., f32::max);
+        let [start, band] = p.turns;
+        let begun = farthest > start;
+        Self {
+            slot: p.slot,
+            quarters: p.quarters,
+            sides: p.sides,
+            rim: p.rim,
+            age: ages[p.slot as usize],
+            parent: p
+                .parent
+                .filter(|_| begun || p.sides != 0)
+                .map(|(slot, at)| (slot, at, ages[slot as usize])),
+            away: (begun && nearest < start + band)
+                .then(|| p.away.map(|a| (32. * a / band).round() as i32)),
+            // Each piece at another moment, or all would take a new shape in one frame.
+            weather: clock.map(|t| (t / BIT + 0.618 * f64::from(p.slot)).floor() as i64),
+        }
+    }
+}
+
+/// So many pieces that turn have a shape together, as many as 16 bits have numbers
+/// for all their vertices. More of them have their own.
+const TURNING: usize = 226;
+/// The corners of the triangles of a piece by the numbers of its vertices.
+fn squares(quarters: usize) -> impl Iterator<Item = usize> {
+    (0..QUADS * QUADS).flat_map(move |i| {
+        let (x, z) = (i % QUADS, i / QUADS);
+        let quarter = x / (QUADS / 2) + 2 * (z / (QUADS / 2));
+        let shows = quarters >> quarter & 1;
+        [[0, 0], [0, 1], [1, 1], [0, 0], [1, 1], [1, 0]]
+            .map(|[i, j]| shows * ((z + j) * (QUADS + 1) + x + i))
+    })
+}
+
+/// Pieces that turn into coarser ones. They take another shape as the eye moves on. They are one
+/// shape together, since each one takes the processor its time. A shape for each level would be
+/// a ring, and rays inside would have to look into all of them.
+struct Turning {
+    caster: Caster,
+    pieces: Vec<([f32; 2], Shown)>,
+    /// Those of the last frame.
+    had: Vec<([f32; 2], Shown)>,
+}
+
+/// A piece of the ground, and how rays find it.
 struct Laid {
     caster: Caster,
-    quarters: Option<u32>,
+    shown: Option<Shown>,
+}
+
+/// What [`Rays::lay`] needs to have the card put the ground where it shows.
+pub(crate) struct Layer<'a> {
+    pub pipeline: &'a ComputePipeline,
+    pub layout: &'a BindGroupLayout,
+    /// Group 0 without any shapes for rays.
+    pub scene: &'a BindGroup,
+    /// Group 3, the vertices of all pieces.
+    pub ground: &'a BindGroup,
+    pub mesh: &'a Mesh,
+    /// See [`Weathered::ahead`](crate::weathered::Weathered::ahead).
+    pub clock: Option<f64>,
+}
+/// The pieces to lay, and where their vertices go.
+pub(crate) fn laid_layout(device: &Device) -> BindGroupLayout {
+    let entry = |binding, read_only| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::COMPUTE,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some("Ground for rays"),
+        entries: &[entry(4, true), entry(5, false)],
+    })
 }
 
 /// All shapes of the ground and of the actors.
@@ -198,8 +316,17 @@ pub(crate) struct Rays {
     filled: usize,
     ground: Vec<Laid>,
     faces: Buffer,
-    /// Which ground it has.
+    /// Where each vertex of the ground shows, from the corner of its piece.
+    places: Option<Buffer>,
+    turning: Option<Turning>,
+    /// Triangles of so many pieces in a row as those have room for.
+    many: Buffer,
+    /// The pieces that take another shape.
+    anew: Vec<Placed>,
+    pieces: Stream,
+    /// Which ground it has, and how often the vertices of each piece have changed.
     last: Last,
+    ages: Vec<u32>,
 }
 
 impl Rays {
@@ -209,29 +336,21 @@ impl Rays {
             return None;
         }
         // The triangles of a piece for each choice of quarters. What does not show is in one point.
-        let mut faces: Vec<u16> = Vec::with_capacity(16 * FACES);
-        for quarters in 0..16 {
-            for (x, z) in (0..QUADS).flat_map(|z| (0..QUADS).map(move |x| (x, z))) {
-                let quarter = x / (QUADS / 2) + 2 * (z / (QUADS / 2));
-                let shows = quarters >> quarter & 1 != 0;
-                let at = |i: usize, j: usize| {
-                    if shows {
-                        ((z + j) * (QUADS + 1) + x + i) as u16
-                    } else {
-                        0
-                    }
-                };
-                faces.extend([at(0, 0), at(0, 1), at(1, 1), at(0, 0), at(1, 1), at(1, 0)]);
-            }
-        }
-        let faces = util::DeviceExt::create_buffer_init(
-            &gpu.device,
-            &util::BufferInitDescriptor {
-                label: Some("Triangles of a piece for rays"),
-                contents: bytemuck::cast_slice(&faces),
-                usage: BufferUsages::BLAS_INPUT,
-            },
-        );
+        let faces: Vec<u16> = (0..16).flat_map(squares).map(|at| at as u16).collect();
+        let many: Vec<u16> = (0..TURNING)
+            .flat_map(|k| squares(0b1111).map(move |at| (k * POSTS + at) as u16))
+            .collect();
+        let triangles = |label, corners: &[u16]| {
+            let contents = bytemuck::cast_slice(corners);
+            util::DeviceExt::create_buffer_init(
+                &gpu.device,
+                &util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage: BufferUsages::BLAS_INPUT,
+                },
+            )
+        };
         let mut rays = Self {
             casters: Casters {
                 scene: None,
@@ -242,8 +361,14 @@ impl Rays {
             nothing: room(&gpu.device, 1),
             filled: 0,
             ground: Vec::new(),
-            faces,
+            faces: triangles("Triangles of a piece for rays", &faces),
+            places: None,
+            turning: None,
+            many: triangles("Triangles of turning pieces for rays", &many),
+            anew: Vec::new(),
+            pieces: Stream::new(&gpu.device, "Pieces for rays", BufferUsages::STORAGE),
             last: Last::default(),
+            ages: Vec::new(),
         };
         // A shader may not even look at one that was never built.
         let mut cmd = gpu.device.create_command_encoder(&Default::default());
@@ -265,22 +390,33 @@ impl Rays {
     pub fn nothing(&self) -> &Tlas {
         &self.nothing
     }
-    /// The ground as it is drawn, but that no piece turns into a coarser one here. Only what
-    /// shows or throws a shadow on something that does, when the light goes `down`.
-    pub fn lay(&mut self, gpu: &Gpu, posts: &Buffer, mesh: &Mesh, eyes: &View, down: Vec3) {
+    /// The ground as it is drawn, also where a piece turns into a coarser one: a shape that
+    /// goes over to the next at once would throw another shadow from one frame to the next.
+    /// Only what shows or throws a shadow on something that does, when the light goes `down`.
+    pub fn lay(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        meter: &mut Meter,
+        layer: &Layer<'_>,
+        eyes: &View,
+        down: Vec3,
+    ) {
+        let mesh = layer.mesh;
         let count = mesh.vertices.len() / POSTS;
         let changes = self.last.step(mesh);
-        if self.ground.len() != count
-            || self
-                .ground
-                .first()
-                .is_some_and(|laid| laid.caster.corners != *posts)
-        {
+        if self.ground.len() != count {
+            let places = gpu.device.create_buffer(&BufferDescriptor {
+                label: Some("Ground for rays"),
+                size: 16 * ((count + TURNING) * POSTS) as u64,
+                usage: gpu.traced(),
+                mapped_at_creation: false,
+            });
             self.ground.clear();
             self.ground.extend((0..count).map(|slot| {
                 let corners = Corners {
-                    buffer: posts,
-                    stride: size_of::<Vertex>(),
+                    buffer: &places,
+                    stride: 16,
                     first: (slot * POSTS) as u32,
                     count: POSTS as u32,
                 };
@@ -293,17 +429,47 @@ impl Rays {
                         faces,
                         AccelerationStructureFlags::PREFER_FAST_BUILD,
                     ),
-                    quarters: None,
+                    shown: None,
                 }
             }));
+            let corners = Corners {
+                buffer: &places,
+                stride: 16,
+                first: (count * POSTS) as u32,
+                count: (TURNING * POSTS) as u32,
+            };
+            let faces = Some((
+                self.many.clone(),
+                IndexFormat::Uint16,
+                (TURNING * FACES) as u32,
+            ));
+            let caster = Caster::new(
+                &gpu.device,
+                "Turning pieces of the ground",
+                corners,
+                faces,
+                AccelerationStructureFlags::PREFER_FAST_BUILD,
+            );
+            self.turning = Some(Turning {
+                caster,
+                pieces: Vec::new(),
+                had: Vec::new(),
+            });
+            self.places = Some(places);
+            self.ages = vec![0; count];
         }
+        let ages = &mut self.ages;
         match changes {
             Changes::Nothing => {}
             Changes::Some => mesh
                 .renewed()
-                .for_each(|slot| self.ground[slot as usize].quarters = None),
-            Changes::All => self.ground.iter_mut().for_each(|laid| laid.quarters = None),
+                .for_each(|slot| ages[slot as usize] = ages[slot as usize].wrapping_add(1)),
+            Changes::All => ages.iter_mut().for_each(|age| *age = age.wrapping_add(1)),
         }
+        self.anew.clear();
+        let turning = self.turning.as_mut().expect("made beside the ground");
+        std::mem::swap(&mut turning.pieces, &mut turning.had);
+        turning.pieces.clear();
         let low = mesh
             .pieces
             .iter()
@@ -315,9 +481,17 @@ impl Rays {
             .iter()
             .filter(|p| p.quarters != 0 && eyes.shaded_by(p, down, low))
         {
+            let shown = Shown::of(piece, &self.ages, layer.clock);
+            if shown.away.is_some() && shown.quarters == 0b1111 && turning.pieces.len() < TURNING {
+                self.anew
+                    .push(Placed::to(piece, count + turning.pieces.len()));
+                turning.pieces.push((piece.corner, shown));
+                continue;
+            }
             let laid = &mut self.ground[piece.slot as usize];
-            if laid.quarters != Some(piece.quarters) {
-                laid.quarters = Some(piece.quarters);
+            if laid.shown != Some(shown) {
+                laid.shown = Some(shown);
+                self.anew.push(Placed::to(piece, piece.slot as usize));
                 self.casters
                     .builds
                     .push((laid.caster.clone(), piece.quarters * FACES as u32));
@@ -329,6 +503,49 @@ impl Rays {
                 GROUND,
             );
         }
+        let Turning {
+            caster,
+            pieces,
+            had,
+        } = turning;
+        if !pieces.is_empty() {
+            if pieces == had {
+                self.anew.retain(|p| p.goes() < count);
+            } else {
+                caster.size.vertex_count = (pieces.len() * POSTS) as u32;
+                caster.size.index_count = Some((pieces.len() * FACES) as u32);
+                self.casters.builds.push((caster.clone(), 0));
+            }
+            self.casters.put(caster, &Affine3A::IDENTITY, GROUND);
+        }
+        let Some(places) = self.places.as_ref().filter(|_| !self.anew.is_empty()) else {
+            return;
+        };
+        self.pieces.write(gpu, bytemuck::cast_slice(&self.anew));
+        let own = gpu.device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Ground for rays"),
+            layout: layer.layout,
+            entries: &[
+                BindGroupEntry {
+                    binding: 4,
+                    resource: self.pieces.buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 5,
+                    resource: places.as_entire_binding(),
+                },
+            ],
+        });
+        const LABEL: &str = "Ground for rays";
+        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
+            label: Some(LABEL),
+            timestamp_writes: meter.compute(LABEL),
+        });
+        pass.set_pipeline(layer.pipeline);
+        pass.set_bind_group(0, layer.scene, &[]);
+        pass.set_bind_group(1, &own, &[]);
+        pass.set_bind_group(3, layer.ground, &[]);
+        pass.dispatch_workgroups(17, self.anew.len() as u32, 1);
     }
     /// Build what is new and put all in its place. Tells whether the shaders need another group.
     pub fn build(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder) -> bool {

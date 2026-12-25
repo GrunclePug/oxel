@@ -109,6 +109,7 @@ impl Style {
             } else {
                 include_str!("../shaders/no_rays.wgsl")
             },
+            include_str!("../shaders/sun_rays.wgsl"),
             &self.air,
             &self.sky,
             &self.light,
@@ -228,7 +229,7 @@ mod tests {
             "sunlit_at(",
             "sunlit_under(",
             "unblocked_at(",
-            "sun_seen(",
+            "sun_rays(",
             "sky_irradiance(",
             "style_sky(",
             "style_air(",

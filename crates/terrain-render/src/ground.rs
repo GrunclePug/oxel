@@ -59,12 +59,21 @@ fn vertex_bytes(v: &[Vertex]) -> &[u8] {
 /// A piece as `PostCorner` in `ground.wgsl` has it.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Placed {
+pub(crate) struct Placed {
     place: [f32; 4],
     away: [f32; 4],
     ids: [u32; 4],
 }
 impl Placed {
+    /// The same with where it goes in `laid_places`.
+    pub fn to(p: &Piece, place: usize) -> Self {
+        let mut own = Self::of(p);
+        own.place[3] = place as f32;
+        own
+    }
+    pub fn goes(&self) -> usize {
+        self.place[3] as usize
+    }
     fn of(p: &Piece) -> Self {
         let (parent, [x, z]) = p.parent.unwrap_or_default();
         let [[x0, x1], [z0, z1]] = p.rim;
@@ -95,7 +104,7 @@ pub(crate) fn layout(device: &Device) -> BindGroupLayout {
         label: Some("Vertices of the ground"),
         entries: &[BindGroupLayoutEntry {
             binding: 0,
-            visibility: ShaderStages::VERTEX,
+            visibility: ShaderStages::VERTEX | ShaderStages::COMPUTE,
             ty: BindingType::Buffer {
                 ty: BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
@@ -231,11 +240,7 @@ impl Ground {
                 usage: BufferUsages::INDEX,
             },
         );
-        let posts = Stream::new(
-            device,
-            "Vertices of the ground",
-            BufferUsages::STORAGE | gpu.traced(),
-        );
+        let posts = Stream::new(device, "Vertices of the ground", BufferUsages::STORAGE);
         let group = group(device, layout, &[posts.buffer.as_entire_binding()]);
         Self {
             posts,
@@ -290,9 +295,9 @@ impl Ground {
         }
         stats
     }
-    /// All vertices on the card.
-    pub fn posts(&self) -> &Buffer {
-        &self.posts.buffer
+    /// Group 3, all vertices on the card.
+    pub fn group(&self) -> &BindGroup {
+        &self.group
     }
     /// Begin to tell which pieces the passes of a frame see.
     pub fn begin(&mut self) {

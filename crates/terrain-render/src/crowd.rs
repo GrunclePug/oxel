@@ -8,7 +8,7 @@ use crate::{
     camera::{FAR, Lens},
     checked,
     gpu::Stream,
-    rays::REACH,
+    rays::{GROUPS, REACH},
     targets::{CASCADES, SHADOW_SIZE},
 };
 use anyhow::Result;
@@ -334,6 +334,16 @@ struct Bent {
     joints: Vec<Held>,
     caster: Caster,
 }
+/// One that shall hang there in this frame.
+struct Hanging {
+    /// Square of how far it is from the eye.
+    far: f32,
+    of: [usize; 2],
+    copy: BentCopy,
+    held: Range<usize>,
+    /// Rays that it is in the way of, see [`Casters::share`].
+    groups: Range<u32>,
+}
 /// No more of them than this are in the way of rays, the nearest ones.
 const BENT: usize = 96;
 struct Shape {
@@ -388,30 +398,37 @@ fn smooth(low: f32, high: f32, x: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 impl Shape {
-    /// For each level that shows where a pixel covers so many metres: its place,
-    /// the share of its pieces that is kept and how much they grow.
-    fn levels(&self, pixel: f32) -> impl Iterator<Item = (usize, f32, f32)> + '_ {
+    /// For each level that shows where a pixel covers so many metres: its place, its share of
+    /// the whole, and where that ends. It begins where that of the one before it does.
+    fn shares(&self, pixel: f32) -> impl Iterator<Item = (usize, f32, f32)> + use<> {
+        let last = self.levels.len() - 1;
+        let until: [f32; LEVELS] =
+            std::array::from_fn(|i| self.levels.get(i).map_or(0., |l| l.until));
         let mut left = 1.;
-        self.levels
-            .iter()
-            .enumerate()
-            .filter_map(move |(i, level)| {
-                let goes = if i + 1 == self.levels.len() {
-                    0.
-                } else {
-                    match pixel / level.until {
-                        r if r >= BAND => 1.,
-                        r if r * BAND <= 1. => 0.,
-                        r => smooth(-1., 1., r.ln() / BAND.ln()),
-                    }
-                };
-                let share = left * (1. - goes);
-                left *= goes;
-                let kept = (level.whole / pixel.max(1e-6))
-                    .powi(2)
-                    .clamp(level.least, 1.);
-                (share > 0.).then_some((i, kept * share, 1. / kept.sqrt()))
-            })
+        (0..=last).filter_map(move |i| {
+            let goes = if i == last {
+                0.
+            } else {
+                match pixel / until[i] {
+                    r if r >= BAND => 1.,
+                    r if r * BAND <= 1. => 0.,
+                    r => smooth(-1., 1., r.ln() / BAND.ln()),
+                }
+            };
+            let share = left * (1. - goes);
+            left *= goes;
+            (share > 0.).then_some((i, share, 1. - left))
+        })
+    }
+    /// The same with the share of its pieces that is kept and how much they grow.
+    fn levels(&self, pixel: f32) -> impl Iterator<Item = (usize, f32, f32)> + '_ {
+        self.shares(pixel).map(move |(i, share, _)| {
+            let level = &self.levels[i];
+            let kept = (level.whole / pixel.max(1e-6))
+                .powi(2)
+                .clamp(level.least, 1.);
+            (i, kept * share, 1. / kept.sqrt())
+        })
     }
     /// How much of the outlines of its leaves a level shows. Sheets are whole again
     /// before a level comes in that has no leaves, or one would see where.
@@ -593,7 +610,7 @@ impl Crowd {
         gpu: &Gpu,
         cmd: &mut CommandEncoder,
         casters: &mut Casters,
-        mut hanging: Vec<(f32, [usize; 2], BentCopy, Range<usize>)>,
+        mut hanging: Vec<Hanging>,
     ) {
         let Some(((pipeline, layout), group)) = self
             .look
@@ -603,22 +620,40 @@ impl Crowd {
         else {
             return;
         };
-        hanging.sort_by(|a, b| a.0.total_cmp(&b.0));
+        hanging.sort_by(|a, b| a.far.total_cmp(&b.far));
         hanging.truncate(BENT);
-        // They keep their order as long as nobody passes another, and with it their shapes.
-        hanging.sort_by_key(|h| h.3.start);
-        self.bent.truncate(hanging.len());
-        for (i, (_, of, copy, held)) in hanging.into_iter().enumerate() {
+        // Those that stand still keep their shapes, and the others take what is left.
+        let mut had = std::mem::take(&mut self.bent);
+        let joints = &self.joints;
+        let mut same =
+            |one: &dyn Fn(&Bent) -> bool| had.iter().position(one).map(|i| had.swap_remove(i));
+        let still: Vec<_> = hanging
+            .iter()
+            .map(|h| {
+                same(&|b| {
+                    b.of == h.of
+                        && b.copy == h.copy
+                        && bytemuck::cast_slice::<_, u8>(&b.joints)
+                            == bytemuck::cast_slice::<_, u8>(&joints[h.held.clone()])
+                })
+            })
+            .collect();
+        for (
+            Hanging {
+                of,
+                copy,
+                held,
+                groups,
+                ..
+            },
+            still,
+        ) in hanging.into_iter().zip(still)
+        {
             let layer = &mut self.shapes[of[0]].levels[of[1]];
             let page = &self.pages[layer.page].corners;
             let held = &self.joints[held];
-            let known = self.bent.get(i).filter(|b| b.of == of);
-            let still = known.is_some_and(|b| {
-                b.copy == copy
-                    && bytemuck::cast_slice::<_, u8>(&b.joints)
-                        == bytemuck::cast_slice::<_, u8>(held)
-            });
-            if known.is_none() {
+            let moves = still.is_none();
+            let mut bent = still.or_else(|| same(&|b| b.of == of)).unwrap_or_else(|| {
                 let places = gpu.device.create_buffer(&BufferDescriptor {
                     label: Some("Bent copy"),
                     size: 16 * u64::from(layer.corners),
@@ -631,20 +666,14 @@ impl Crowd {
                     first: 0,
                     count: layer.corners,
                 };
-                let new = Bent {
+                Bent {
                     of,
                     copy,
                     joints: Vec::new(),
                     caster: Casters::moving(gpu, "Bent copy", corners, &layer.faces),
-                };
-                if i < self.bent.len() {
-                    self.bent[i] = new
-                } else {
-                    self.bent.push(new)
                 }
-            }
-            let bent = &mut self.bent[i];
-            if !still {
+            });
+            if moves {
                 bent.copy = copy;
                 bent.joints.clear();
                 bent.joints.extend_from_slice(held);
@@ -674,7 +703,8 @@ impl Crowd {
                 drop(pass);
                 casters.again(&bent.caster);
             }
-            casters.place(&bent.caster, &Affine3A::IDENTITY);
+            casters.share(&bent.caster, &Affine3A::IDENTITY, groups);
+            self.bent.push(bent);
         }
     }
     /// Forget previous-frame transforms after a world reset.
@@ -1234,7 +1264,7 @@ impl Actors for Crowd {
         casters: &mut Casters,
     ) {
         let (lens, down) = (scene.lens, self.down);
-        let mut hanging: Vec<(f32, [usize; 2], BentCopy, Range<usize>)> = Vec::new();
+        let mut hanging = Vec::new();
         let mut first_joint = 0;
         let sides = sides(lens);
         let reach = self
@@ -1250,12 +1280,11 @@ impl Actors for Crowd {
                 continue;
             }
             let from = Vec3::from(from.map(|v| v as f32));
-            if unseen(
-                &sides,
-                down,
-                from + plot.feet.0,
-                plot.feet.1 + reach * plot.size,
-            ) {
+            let (middle, around) = (from + plot.feet.0, plot.feet.1 + reach * plot.size);
+            let ends = middle + falls(down, around);
+            if unseen(&sides, down, middle, around)
+                || nearest(lens.eye, [middle, ends]).distance(lens.eye) > REACH + around
+            {
                 continue;
             }
             for copy in &plot.copies {
@@ -1276,50 +1305,55 @@ impl Actors for Crowd {
                 if shape.radius < pixel {
                     continue;
                 }
-                let last = shape.levels.len() - 1;
-                let level = shape
-                    .levels
-                    .iter()
-                    .position(|l| pixel < l.until)
-                    .unwrap_or(last);
-                let Layer {
-                    page,
-                    first,
-                    corners,
-                    faces,
-                    caster,
-                    ..
-                } = &mut shape.levels[level];
-                if !copy.joints.is_empty() {
-                    let held =
-                        joints + copy.joints.start as usize..joints + copy.joints.end as usize;
-                    let [across, up] = copy.size;
-                    let bent = BentCopy {
-                        turn: copy.turn,
-                        offset: foot.extend(up).to_array(),
-                        show: [across, 1., 1., copy.laden],
-                        sway: [copy.bend[0], copy.bend[1], 1. / (shape.high * up), 0.],
-                        more: [held.start as f32, held.len() as f32, copy.tint, copy.sky],
-                        corners: [first[0], *corners, 0, 0],
-                    };
-                    hanging.push((
-                        foot.distance_squared(lens.eye),
-                        [copy.shape, level],
-                        bent,
-                        held,
-                    ));
-                    continue;
+                let at = whole(copy, foot, shape.high);
+                let mut begun = 0;
+                for (level, _, ends) in shape.shares(pixel) {
+                    let ends = (ends * GROUPS as f32).round() as u32;
+                    if ends == begun {
+                        continue;
+                    }
+                    let groups = begun..ends;
+                    begun = ends;
+                    let Layer {
+                        page,
+                        first,
+                        corners,
+                        faces,
+                        caster,
+                        ..
+                    } = &mut shape.levels[level];
+                    if !copy.joints.is_empty() {
+                        let held =
+                            joints + copy.joints.start as usize..joints + copy.joints.end as usize;
+                        let [across, up] = copy.size;
+                        let bent = BentCopy {
+                            turn: copy.turn,
+                            offset: foot.extend(up).to_array(),
+                            show: [across, 1., 1., copy.laden],
+                            sway: [copy.bend[0], copy.bend[1], 1. / (shape.high * up), 0.],
+                            more: [held.start as f32, held.len() as f32, copy.tint, copy.sky],
+                            corners: [first[0], *corners, 0, 0],
+                        };
+                        hanging.push(Hanging {
+                            far: foot.distance_squared(lens.eye),
+                            of: [copy.shape, level],
+                            copy: bent,
+                            held,
+                            groups,
+                        });
+                        continue;
+                    }
+                    let caster = caster.get_or_insert_with(|| {
+                        let corners = Corners {
+                            buffer: &self.pages[*page].corners,
+                            stride: size_of::<Packed>(),
+                            first: first[0],
+                            count: *corners,
+                        };
+                        casters.shape(gpu, "Level of a crowd", corners, faces)
+                    });
+                    casters.share(caster, &at, groups);
                 }
-                let caster = caster.get_or_insert_with(|| {
-                    let corners = Corners {
-                        buffer: &self.pages[*page].corners,
-                        stride: size_of::<Packed>(),
-                        first: first[0],
-                        count: *corners,
-                    };
-                    casters.shape(gpu, "Level of a crowd", corners, faces)
-                });
-                casters.place(caster, &whole(copy, foot, shape.high));
             }
         }
         self.bend(gpu, cmd, casters, hanging);
