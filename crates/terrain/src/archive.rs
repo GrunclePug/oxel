@@ -1522,6 +1522,12 @@ mod tests {
                 go(&mut w, Location::at_cell(k[0] * 16, k[1] * 16));
                 assert!(w.bed.map.ids.contains_key(k));
                 assert_eq!(look(&w, *k), was);
+                // What a tile gained or lost is only as exact as the last digit of all that lies in it.
+                let mut held = Inventory::default();
+                for t in w.bed.map.patches.iter().filter(|t| t.altered) {
+                    held.offset_bed(&Inventory::from_cells(&t.data, t.area()), 1.);
+                }
+                let held = books(&mut held).map(|n| *n);
                 go(&mut w, Location::at_cell(1 << 60, -(1 << 61)));
                 let same = a.stamp == w.bed.map.dormant.get(k).unwrap().stamp;
                 // Only snow that has cooled meanwhile is another ground.
@@ -1535,10 +1541,10 @@ mod tests {
                     assert_eq!(look(&w, *k), was);
                 }
                 let after = books(&mut w.inventory()).map(|n| *n);
-                for (a, b) in before.into_iter().zip(after) {
+                for ((a, b), held) in before.into_iter().zip(after).zip(held) {
                     assert!(
-                        (a - b).abs() <= 1e-12 * a.abs().max(1e-3),
-                        "{a:e} m3 became {b:e}"
+                        (a - b).abs() <= 1e-12 * a.abs().max(1e-3) + f64::EPSILON * held,
+                        "{a:e} m3 became {b:e} of {held:e}"
                     );
                 }
             }
