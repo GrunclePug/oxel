@@ -88,7 +88,7 @@ fn clouds(lens: &Lens, particles: &[Particle], lag_s: f64, out: &mut Vec<Cloud>)
 
 /// What the clouds hold on each line of sight, half as fine as the picture.
 pub struct Gathered {
-    views: [TextureView; 2],
+    views: [TextureView; 3],
     group: BindGroup,
 }
 
@@ -136,7 +136,7 @@ impl Murk {
         .create_view(&Default::default())
     }
     pub fn gathered(&self, device: &Device, layout: &BindGroupLayout, size: [u32; 2]) -> Gathered {
-        let views = [(); 2].map(|()| Self::picture(device, size));
+        let views = [(); 3].map(|()| Self::picture(device, size));
         let group = group(
             device,
             layout,
@@ -257,7 +257,7 @@ pub struct Pipelines {
     lay: RenderPipeline,
     chart: RenderPipeline,
 }
-/// What the light on the clouds is made from: the two pictures that gather them, and all
+/// What the light on the clouds is made from: the three pictures that gather them, and all
 /// clouds from above.
 pub fn layouts(device: &Device) -> [BindGroupLayout; 2] {
     let make = |entries: &[BindGroupLayoutEntry]| {
@@ -271,7 +271,7 @@ pub fn layouts(device: &Device) -> [BindGroupLayout; 2] {
         visibility: ShaderStages::VERTEX_FRAGMENT,
         ..entry(0)
     };
-    [make(&[entry(0), entry(1)]), make(&[over])]
+    [make(&[entry(0), entry(1), entry(2)]), make(&[over])]
 }
 impl Pipelines {
     /// The layouts are those of the light, of the picture behind and [`layouts`].
@@ -334,7 +334,7 @@ impl Pipelines {
                     "murk_pool_fs",
                     &[lit, behind, over_all],
                     None,
-                    &[mix(sum, sum), mix(over, over)],
+                    &[mix(sum, sum), mix(over, over), mix(sum, sum)],
                 )
             }),
             corners,
@@ -343,7 +343,7 @@ impl Pipelines {
                 gathers,
                 &[lit, behind, over_all],
                 None,
-                &[mix(sum, sum), mix(over, over)],
+                &[mix(sum, sum), mix(over, over), mix(sum, sum)],
             ),
             light: make("full_vs", light, &[lit, gathered], None, &[None]),
             shafts: (corners > 6).then(|| {

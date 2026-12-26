@@ -23,11 +23,11 @@ const GRAINS_PALE=vec3f(0.90,0.80,0.70);
 /// The bands come from daylight on a bed of brown sand, seen through 1 to 8 m
 /// of water with the eye's three curves. Pure water after Pope and Fry 1997
 /// then takes 0.268, 0.049 and 0.002 per metre of red, green and blue, and
-/// sends back what Morel 1974 measured, 0.0016 at 450 nm with the power 4.3.
-/// The rest is a lake in dry country at rest. Its dissolved matter takes 0.14
-/// per metre at 440 nm, between Crater Lake (0.03, Boss and others 2007) and the
-/// clearest of the Pomeranian lakes (0.20, Ocean Science 12, 1013, 2016), and
-/// falls by 0.017 per nm. A third of a gram of dust hangs in each cubic metre.
+/// sends back half of what it scatters, 0.0045 at 450 nm with the power 4.3 (Morel 1974).
+/// The rest is a clear lake over sand at rest. Its dissolved matter takes 0.05
+/// per metre at 440 nm, a little more than Crater Lake (0.03, Boss and others 2007) and a
+/// quarter of the clearest of the Pomeranian lakes (0.20, Ocean Science 12, 1013, 2016),
+/// and falls by 0.017 per nm. A third of a gram of dust hangs in each cubic metre.
 /// Dust scatters 0.5 m² per gram, 6.6 of its cross sections (Babin and others
 /// 2003), and takes 0.02 m² per gram at 443 nm, falling by 0.0123 per nm: half
 /// of what Babin, Stramski and others 2003 found along coasts, because this
@@ -45,13 +45,13 @@ fn water_medium(silt:f32, pale:f32, air:f32)->Medium {
     var m:Medium;
     // The dust that never settles is as pale as the hills.
     let dust=0.02;
-    m.absorb=vec3f(0.268,0.049,0.002)+vec3f(0.0003,0.020,0.117)+dust*vec3f(0.010,0.077,0.28)
+    m.absorb=vec3f(0.268,0.049,0.002)+vec3f(0.0001,0.007,0.042)+dust*vec3f(0.010,0.077,0.28)
         +silt*5.*(1.-pale)*vec3f(0.165,0.291,0.684);
-    let clear=vec3f(0.0021,0.0025,0.0034);
+    let clear=vec3f(0.0005,0.0010,0.0021);
     // Four thirds of what goes back of a straight ray, so that a thin cloud agrees
     // with Kirk's equation below.
     m.turn=1.33*0.12*silt+0.232*air;
-    // A third of what turns back leaves the water again (Kirk 1984, equation 3).
+    // Share of the light in the water that goes up again (Kirk 1984, equation 3).
     m.shine=0.33*(dust*0.8*0.12+clear)/(m.absorb+0.33*(clear+0.12*dust));
     let scatter=0.02+6.6*(silt+dust);
     m.veil=0.33*6.6*silt+0.93*air;
@@ -69,7 +69,8 @@ struct Cloud {
 }
 fn water_cloud(turn:f32, absorb:vec3f)->Cloud {
     let s=max(turn,1e-5);
-    let a=1.+2.*absorb/s;
+    // Without any loss all of this would be 0/0.
+    let a=1.+2.*max(absorb/s,vec3f(1e-4));
     let b=sqrt(a*a-1.);
     let e=exp(-2.*b*s);
     let whole=1./(a+b-e/(a+b));
@@ -79,6 +80,15 @@ fn water_cloud(turn:f32, absorb:vec3f)->Cloud {
 /// goes up below the surface. The surface mirrors 0.48 of light from all sides
 /// back down, and what gets out spreads over 1.777 times the angle.
 fn water_out(sent:vec3f)->vec3f { return 0.52*sent/(1.-0.48*sent); }
+/// Light in water that goes on in all directions, along a line of sight that rises by
+/// `rise`, per light that comes down. `sent` of that goes back up. Far from its surface
+/// light spreads around the vertical like an ellipse, 1/(1 - k cos), which holds for
+/// matter that scatters to all sides alike (Preisendorfer 1957, SIO 58-42, equation 28).
+/// From the side this is within a quarter of that ellipse for any `sent`.
+fn water_around(sent:vec3f, rise:f32)->vec3f {
+    let up=max(sent,vec3f(1e-6));
+    return 2.*up/((1.+up)-(1.-up)*rise);
+}
 /// Direction to the sun as a fish sees it.
 fn water_sun()->vec3f {
     let flat=frame.sun.xz*(1./1.333);
@@ -162,6 +172,9 @@ fn pool_lit(m:Medium, pool:vec4f, over:f32)->Lit {
 /// Light finds its way into the shade of a cloud from the parts beside it. Share of
 /// the sun that is left in full shade, by assumption.
 const CLOUD_SHADE=0.3;
+/// Share of the daylight that is left in the middle of a thick one, most of it from the
+/// sides, by assumption.
+const CLOUD_DARK=0.2;
 /// Metres of water over a point, below zero in the air.
 fn water_over(p:vec3f)->f32 { return pool_at(p.xz).x-(p.y-frame.eye.y); }
 /// How much the chart says about a place: all within it, and nothing at its rim or without one.
@@ -214,7 +227,8 @@ fn water_focus(p:vec3f, n:vec3f, over:f32)->f32 {
     // Light bends by a quarter of the slope it meets.
     let k=0.25*over;
     let e=0.2;
-    let h=pool_at(q).x;
+    let pool=pool_at(q);
+    let h=pool.x;
     let x=vec2f(pool_at(q-vec2f(e,0.)).x,pool_at(q+vec2f(e,0.)).x)-h;
     let z=vec2f(pool_at(q-vec2f(0.,e)).x,pool_at(q+vec2f(0.,e)).x)-h;
     let gather=clamp((1.+k*(x.x+x.y)/(e*e))*(1.+k*(z.x+z.y)/(e*e)),0.4,2.5);
@@ -223,6 +237,8 @@ fn water_focus(p:vec3f, n:vec3f, over:f32)->f32 {
     let way=frame.eye.xyz-p;
     let range=length(way);
     let pixel=range*frame.focus.w*frame.viewport.w/max(abs(dot(n,way))/max(range,1e-4),0.08);
-    let net=mix(net_at(q,over),1.,smoothstep(0.012,0.06,pixel));
-    return net/gather;
+    // Silt turns the light by more than the ripples do.
+    let murk=exp(-2.*max(pool.y,0.)*over);
+    let net=mix(1.,net_at(q,over),murk*(1.-smoothstep(0.012,0.06,pixel)));
+    return net/mix(1.,gather,murk);
 }

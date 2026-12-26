@@ -26,13 +26,15 @@ struct Murk {
 }
 /// What the clouds on one line of sight hold together.
 struct MurkSums {
-    @location(0) load:vec4f,  // `Murk.load` over its metres, those behind something solid in it included: one that
-                              // stands in a thick cloud does not change its colour
+    @location(0) load:vec4f,  // `Murk.load` over its metres in front of anything solid
     @location(1) front:vec4f, // where one sees them: metres from the eye, or below the surface for an eye above
-                              // it; their depth in metres; 0; the share that they hide. Times that share.
+                              // it; their depth in metres; share of the daylight that the clouds over them
+                              // leave; the share that they hide. Times that share.
+    @location(2) order:vec4f, // which of the two lies in front: what silt hides, that times its place, and both of air
 }
 @group(1) @binding(0) var murk_loads: texture_2d<f32>;
 @group(1) @binding(1) var murk_fronts: texture_2d<f32>;
+@group(1) @binding(2) var murk_orders: texture_2d<f32>;
 // All clouds from above, beside each other as near and as wide as `pool_chart` has the
 // water: silt and air in a column, and height over the eye and its square, both times
 // what the column turns back.
@@ -41,7 +43,7 @@ struct MurkSums {
 /// Light that a place in water sends along a ray that rises by `up`, as in open
 /// water far from everything (see `depths_even`).
 fn murk_light(m:Medium, over:f32, up:f32)->vec3f {
-    return water_daylight()*exp(-water_medium(0.,0.,0.).fade*max(over,0.))*0.31831*pow(m.shine,vec3f(0.5-0.5*up));
+    return water_daylight()*exp(-water_medium(0.,0.,0.).fade*max(over,0.))*0.31831*water_around(m.shine,up);
 }
 /// What an eye in the water gets from light that sets out at `p`.
 fn murk_seen(p:vec3f, light:vec3f)->vec3f { return style_depths(depths_even(p,light,1.)); }
@@ -107,6 +109,28 @@ fn murk_body(load:vec4f)->MurkBody {
     let clear=water_medium(0.,0.,0.);
     let body=water_medium(load.x,pale,load.z);
     return MurkBody(max(body.absorb-clear.absorb,vec3f(0.)),body.turn,body.veil,clamp(load.w/max(body.veil,1e-6),0.,1.));
+}
+
+/// What they send back of the light on them. Silt behind white water is hidden by it, and
+/// does not darken it as silt within it does. So the part of the one that lies apart from
+/// the other makes a layer of its own behind it, and light goes to and fro between both.
+fn murk_sends(load:vec4f, order:vec4f, clear:vec3f, depth:f32)->vec3f {
+    let places=order.yw/max(order.xz,vec2f(1e-6));
+    var behind=0.;
+    // A trace of the other makes no layer.
+    let both=smoothstep(0.,0.1,min(order.x,order.z));
+    if both>0. { behind=both*smoothstep(0.2,1.,abs(places.x-places.y)/max(depth,0.1)); }
+    let silt=places.x>places.y;
+    let back=behind*select(vec4f(0.,0.,load.z,0.),vec4f(load.xy,0.,0.),silt);
+    let far=0.5*behind*depth;
+    let a=murk_body(load-back);
+    let b=murk_body(back);
+    let taken=array(a.absorb+clear*(depth-far),b.absorb+clear*far);
+    let first=water_cloud(a.turn,taken[0]);
+    if behind<=0. { return first.sent; }
+    let sent=water_cloud(b.turn,taken[1]).sent;
+    let through=first.left*exp(-2.*taken[0]);
+    return first.sent+through*through*sent/(1.-first.sent*sent);
 }
 
 /// All clouds in the column over and under a place, as `murk_chart` has them: silt and
@@ -194,17 +218,16 @@ fn murk_left(column:vec4f, pale:f32, height:f32)->f32 {
     return out;
 }
 /// Metres of the middle of a cloud on the ray from `origin` that ends after `end`
-/// metres, where on it one sees the cloud, and its metres without that end. `pixel` is
-/// the width of one.
-fn murk_through(s:Murk, origin:vec3f, ray:vec3f, start:f32, end:f32, pixel:f32)->vec3f {
+/// metres, and where on it one sees the cloud. `pixel` is the width of one.
+fn murk_through(s:Murk, origin:vec3f, ray:vec3f, start:f32, end:f32, pixel:f32)->vec2f {
     let way=s.at.xyz-origin;
     let along=dot(way,ray);
     let sigma=s.at.w;
     let wide=length(way-ray*along)/sigma;
-    if wide>s.take.w { return vec3f(0.); }
+    if wide>s.take.w { return vec2f(0.); }
     let from_m=murk_share((start-along)/sigma);
     let depth=MURK_THICK*sigma*max(murk_share((end-along)/sigma)-from_m,0.);
-    if (s.take.x+s.take.y)*depth*exp(-0.5*pow(max(wide-0.5,0.),2.))<0.004 { return vec3f(0.); }
+    if (s.take.x+s.take.y)*depth*exp(-0.5*pow(max(wide-0.5,0.),2.))<0.004 { return vec2f(0.); }
     // Eddies fold its edge and stretch its inside. They travel with its water.
     let k=clamp(log2(sigma/CELL)-1.,-3.,1.);
     let l=floor(k);
@@ -218,15 +241,18 @@ fn murk_through(s:Murk, origin:vec3f, ray:vec3f, start:f32, end:f32, pixel:f32)-
     let dense=exp(-0.5*fold*fold+0.6*rough*torn-0.18*rough)*(1.-smoothstep(0.8*s.take.w,s.take.w,wide));
     // One sees its near side. A place that went by how dense it is would jump with
     // every eddy, and its light with it.
-    return vec3f(depth*dense,clamp(along-sigma,start,end),MURK_THICK*sigma*(1.-from_m)*dense);
+    return vec2f(depth*dense,clamp(along-sigma,start,end));
 }
 /// Share of a line of sight that goes on below the surface where it meets that from
 /// there. Within Snell's window one sees out, and beside it everything twice.
 fn murk_mirrors(up:f32)->f32 { return 1.-smoothstep(0.62,0.70,up); }
-fn murk_gathered(s:Murk, t:vec3f, seen_at:f32, left:f32)->MurkSums {
-    let share=murk_cover(s.take.xy,t.x);
-    // One that lies behind the solid is no part of what is seen.
-    return MurkSums(s.load*vec4f(1.,1.,1.,left)*min(t.z,3.*t.x),vec4f(seen_at,MURK_THICK*s.at.w,0.,1.)*share);
+/// `middle` is the place of its middle, in the terms of `seen_at`.
+fn murk_gathered(s:Murk, metres:f32, seen_at:f32, middle:f32, left:f32)->MurkSums {
+    let share=murk_cover(s.take.xy,metres);
+    // A cloud holds either silt or air.
+    let air=select(0.,1.,s.load.z>s.load.x);
+    return MurkSums(s.load*metres,vec4f(seen_at,MURK_THICK*s.at.w,left,1.)*share,
+        share*vec4f(vec2f(1.,middle)*(1.-air),vec2f(1.,middle)*air));
 }
 /// The pixel of the picture that a texel of the clouds stands for.
 fn murk_pixel(clip:vec2f)->vec2f { return (floor(clip)*2.+0.5)*frame.viewport.zw; }
@@ -253,11 +279,11 @@ fn murk_pixel(clip:vec2f)->vec2f { return (floor(clip)*2.+0.5)*frame.viewport.zw
     if end<=start { discard; }
     var t=murk_through(s,frame.eye.xyz,ray,start,end,dot(s.at.xyz-frame.eye.xyz,ray)*2.*frame.focus.w*frame.viewport.w);
     if t.x<=0. { discard; }
-    t*=vec3f(mirrors,1.,mirrors);
+    t.x*=mirrors;
     let height=mix(ray.y*t.y,2.*rise-ray.y*t.y,s.way.w);
     // What hangs over it takes light from it. Each brings its own into the sum: that of
     // one place for all would jump where the nearest of them ends.
-    return murk_gathered(s,t,t.y,murk_left(s.column,s.load.y/max(s.load.x,1e-6),height));
+    return murk_gathered(s,t.x,t.y,t.y+s.at.w,murk_left(s.column,s.load.y/max(s.load.x,1e-6),height));
 }
 const POOL_STEPS=16;
 /// Silt and bubbles of the pool itself, which is as murky from the bed to its surface,
@@ -283,6 +309,8 @@ const POOL_STEPS=16;
     var load=vec3f(0.);
     var thick=0.;
     var seen=vec4f(0.); // light, distance, metres of it, and their weight
+    var open=0.;        // sun past solids, with the same weight
+    var order=vec4f(0.);
     for(var i=1;i<=POOL_STEPS && from_m<end && thick<6.;i++) {
         // They lie closer where they are near, and at places of its own for each pixel.
         // Silt so thick that one step hides all behind it would show as a dome.
@@ -312,18 +340,21 @@ const POOL_STEPS=16;
                 let k=pool_medium(pool,over.x);
                 let left=pool_lit(k,pool,over.x).left*exp((clear.fade-k.fade)*over.x);
                 let p=vec3f(q.x,frame.eye.y+pool.x-over.x,q.z);
-                let sunlit=unblocked_at(p,frame.sun.xyz,water_down(p))*murk_left(murk_column(q),pale,pool.x-over.x);
-                seen+=share*vec4f(dot(left,MURK_WEIGHTS)*sunlit,at,long,1.);
+                open+=share*unblocked_at(p,frame.sun.xyz,water_down(p));
+                seen+=share*vec4f(dot(left,MURK_WEIGHTS)*murk_left(murk_column(q),pale,pool.x-over.x),at,long,1.);
                 load+=here*long;
+                let air=1.-murk_body(vec4f(here.xy,0.,0.)).veil/max(body.veil,1e-6);
+                order+=share*vec4f(vec2f(1.,at)*(1.-air),vec2f(1.,at)*air);
                 thick+=hides;
             }
         }
         from_m=to_m;
     }
     if seen.w<1e-3 { discard; }
+    open/=seen.w;
     seen/=seen.w;
     let veil=water_medium(load.x,load.y/max(load.x,1e-6),load.z).veil;
-    return MurkSums(vec4f(load,veil*seen.x),vec4f(seen.yz,0.,1.)*(1.-exp(-thick)));
+    return MurkSums(vec4f(load,veil*open),vec4f(seen.yz,seen.x,1.)*(1.-exp(-thick)),order);
 }
 @fragment fn murk_above_fs(s:Murk)->MurkSums {
     if inspect_material() { discard; }
@@ -359,7 +390,8 @@ const POOL_STEPS=16;
     }
     let t=murk_through(s,s.p,ray,0.,end,far*2.*frame.focus.w*frame.viewport.w);
     if t.x<=0. { discard; }
-    return murk_gathered(s,t,s.take.z-s.p.y-ray.y*t.y,1.);
+    let deep=s.take.z-s.p.y-ray.y*t.y;
+    return murk_gathered(s,t.x,deep,deep-ray.y*s.at.w,1.);
 }
 
 struct MurkLid {
@@ -396,27 +428,31 @@ struct MurkLid {
 @fragment fn murk_lit_below_fs(f:Fullscreen)->@location(0) vec4f {
     let front=textureLoad(murk_fronts,vec2i(f.clip.xy),0);
     if front.a<1e-3 { return vec4f(0.); }
-    let body=murk_body(textureLoad(murk_loads,vec2i(f.clip.xy),0));
+    let load=textureLoad(murk_loads,vec2i(f.clip.xy),0);
+    let body=murk_body(load);
     let ray=normalize(unproject(murk_pixel(f.clip.xy),0.5)-frame.eye.xyz);
     let p=frame.eye.xyz+ray*(front.x/front.a);
     let clear=water_medium(0.,0.,0.);
-    let cloud=water_cloud(body.turn,body.absorb+clear.absorb*(front.y/front.a));
-    let sent=cloud.sent+clear.shine*(1.-cloud.sent);
-    // What comes from the sides is there below the clouds and out of the sun alike.
-    let day=water_shaded(1.)*exp(-clear.fade*abs(water_over(p)))*mix(CLOUD_SHADE,1.,body.sunlit);
-    let light=day*0.31831*pow(sent,vec3f(0.5-0.5*ray.y));
+    let cloud=murk_sends(load,textureLoad(murk_orders,vec2i(f.clip.xy),0),clear.absorb,front.y/front.a);
+    let sent=cloud+clear.shine*(1.-cloud);
+    // Into the shade of a thing light comes from its sides. Under a cloud that comes
+    // through as much of the same cloud, so there it gets dark.
+    let day=water_shaded(mix(CLOUD_SHADE,1.,body.sunlit))*exp(-clear.fade*abs(water_over(p)))
+        *mix(CLOUD_DARK,1.,saturate(front.z/front.a));
+    let light=day*0.31831*water_around(sent,ray.y);
     return vec4f(murk_seen(p,light),1.)*front.a;
 }
 @fragment fn murk_lit_above_fs(f:Fullscreen)->@location(0) vec4f {
     let front=textureLoad(murk_fronts,vec2i(f.clip.xy),0);
     if front.a<1e-3 { return vec4f(0.,0.,0.,1.); }
-    let body=murk_body(textureLoad(murk_loads,vec2i(f.clip.xy),0));
+    let load=textureLoad(murk_loads,vec2i(f.clip.xy),0);
+    let body=murk_body(load);
     let dry=normalize(unproject(f.uv,0.5)-frame.eye.xyz);
     let down=sqrt(1.-(1.-dry.y*dry.y)/1.777);
     let clear=water_medium(0.,0.,0.);
-    let cloud=water_cloud(body.turn,body.absorb+clear.absorb*(front.y/front.a));
+    let cloud=murk_sends(load,textureLoad(murk_orders,vec2i(f.clip.xy),0),clear.absorb,front.y/front.a);
     let light=water_shaded(mix(CLOUD_SHADE,1.,body.sunlit))*exp(-(clear.fade+clear.absorb/down)*max(front.x/front.a,0.))
-        *0.31831*water_out(cloud.sent);
+        *0.31831*water_out(cloud);
     // What is not hidden shows itself, so the light is that of the share in front.
     return vec4f(light/max(murk_cover(vec2f(2.*dot(body.absorb,MURK_WEIGHTS),body.turn),1.),1e-4)*front.a,1.-front.a);
 }

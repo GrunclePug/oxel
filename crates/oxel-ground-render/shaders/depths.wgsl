@@ -76,10 +76,8 @@ fn depths_even(p:vec3f, seen:vec3f, solid:f32)->Depths {
     d.over=max(here.x,0.);
     d.solid=solid;
     d.seen=seen;
-    // Far from everything the light no longer depends on the distance. It falls
-    // from what comes straight down to `shine` of it that comes straight up,
-    // evenly in its logarithm, as Tyler measured it in Lake Pend Oreille (1960).
-    let even=water_daylight()*exp(-m.fade*d.over)*0.31831*pow(m.shine,vec3f(0.5-0.5*ray.y));
+    // Far from everything the light no longer depends on the distance.
+    let even=water_daylight()*exp(-m.fade*d.over)*0.31831*water_around(m.shine,ray.y);
     d.glow=even*(1.-exp(-max(m.lost-m.fade*ray.y,0.15*m.lost)*far));
     d.through=exp(-m.lost*far);
     return d;
@@ -141,7 +139,7 @@ fn depths_lobe(mu:f32)->f32 {
     let m=pool_medium(pool,over);
     // What stands in silt gets light from the sides as the silt before it does.
     let clear=water_medium(0.,0.,0.);
-    let left=mix(vec3f(CLOUD_SHADE),vec3f(1.),exp((clear.fade-m.fade)*over)*pool_lit(m,pool,over).left);
+    let left=mix(vec3f(CLOUD_DARK),vec3f(1.),exp((clear.fade-m.fade)*over)*pool_lit(m,pool,over).left);
     let d=depths_even(p,here.rgb*exp(-clear.fade*over)*left,1.);
     // See `behind_shows`. The brush is above that.
     return vec4f(style_depths(d),select(here.a*dot(d.through,MURK_WEIGHTS),here.a,here.a>1.));

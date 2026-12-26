@@ -75,7 +75,7 @@ fn depths_mirror(w:Water, ray:vec3f, spread:f32)->vec3f {
         start=end;
         end+=0.05+0.28*end;
     }
-    let even=day*0.31831*pow(m.shine,vec3f(0.5-0.5*ray.y));
+    let even=day*0.31831*water_around(m.shine,ray.y);
     let gain=m.lost-m.fade*ray.y;
     return color*exp(-m.lost*far)+even*(1.-exp(-gain*far));
 }

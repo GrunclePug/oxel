@@ -1329,6 +1329,117 @@ fn ripples_do_not_pulse_on_still_water() {
     assert!(high < 1.2 * low, "ripples pulse, {steep:.1?}");
 }
 
+/// From within, a thick cloud of stirred silt shone brighter than the wet ground it came
+/// from, and things in it looked dark on white.
+#[test]
+fn a_thick_cloud_of_silt_is_darker_than_its_ground() {
+    let mut pond = Pond::new();
+    let style = Style {
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            return 2.*behind_at(uv)/(water_daylight()*0.318309886);
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    pond.stage
+        .renderer
+        .set_style(&pond.stage.gpu, style, &mut ())
+        .unwrap();
+    // A third of a litre of silt right before the eye, or the water between would dye it.
+    let cloud = Particle {
+        position: Location::new(0., -0.7, 0.9),
+        radius: 0.043,
+        scatter: 0.4,
+        drop_diameter: 2e-5,
+        suspension: [0., 1e-4, 1e-4],
+        haze: true,
+        id: 7,
+        within: oxel_ground::Medium::Water {
+            over: 0.7,
+            dips: 0.,
+        },
+        ..Default::default()
+    };
+    let image = pond.at(-0.7, 0., &[cloud]);
+    let mut sum = [0.; 3];
+    for (x, y) in (200..280).flat_map(|x| (100..170).map(move |y| (x, y))) {
+        (0..3).for_each(|k| sum[k] += 0.5 * linear(image.get_pixel(x, y)[k]) / 5600.);
+    }
+    println!("{sum:.3?} of the daylight");
+    let [red, green, blue] = sum;
+    // The water before it swallows some of the red.
+    assert!(
+        red > 0.8 * green && green > 1.2 * blue,
+        "it is not brown, {sum:.3?}"
+    );
+    // Wet mud sends back 0.09 of red, see `mineral_albedo`, and the water above it and
+    // before it leaves two thirds of that.
+    assert!((0.01..0.06).contains(&red), "{sum:.3?} of the daylight");
+}
+
+/// Silt far behind white water used to darken it, but a truck there did not. So the truck
+/// showed pale on mud, like in a negative.
+#[test]
+fn silt_far_behind_white_water_does_not_darken_it() {
+    let mut pond = Pond::new();
+    let style = Style {
+        finish: "fn style_finish(uv:vec2f)->vec3f {
+            return behind_at(uv)/(water_daylight()*0.318309886);
+        }"
+        .into(),
+        ..Style::natural()
+    };
+    pond.stage
+        .renderer
+        .set_style(&pond.stage.gpu, style, &mut ())
+        .unwrap();
+    let at = |away: f64| Particle {
+        position: Location::new(0., -0.7, away),
+        scatter: 0.4,
+        haze: true,
+        id: 7,
+        within: oxel_ground::Medium::Water {
+            over: 0.7,
+            dips: 0.,
+        },
+        ..Default::default()
+    };
+    // Thirty litres of air, and a litre of silt.
+    let air = Particle {
+        water: true,
+        radius: 0.193,
+        drop_diameter: 0.0025,
+        ..at(1.6)
+    };
+    let silt = |away: f64| Particle {
+        radius: 0.062,
+        drop_diameter: 2e-5,
+        suspension: [0., 3e-4, 3e-4],
+        ..at(away)
+    };
+    let mut green = |particles: &[Particle]| {
+        let image = pond.at(-0.7, 0., particles);
+        let spots = (200..280).flat_map(|x| (100..170).map(move |y| (x, y)));
+        let light = spots.map(|(x, y)| linear(image.get_pixel(x, y)[1]));
+        light.sum::<f64>() / 5600.
+    };
+    let [white, behind, within] = [
+        green(&[air]),
+        green(&[silt(5.6), air]),
+        green(&[silt(1.6), air]),
+    ];
+    println!("{white:.3}, silt behind it {behind:.3}, in it {within:.3}");
+    assert!(white > 0.1, "the water is not white, {white:.3}");
+    assert!(
+        behind > 0.85 * white,
+        "silt 4 m behind it darkens white water of {white:.3} to {behind:.3}"
+    );
+    assert!(
+        within < 0.7 * white,
+        "silt in it leaves white water of {white:.3} at {within:.3}"
+    );
+}
+
 /// A slope that leans away from a sun of 20 degrees by 25 is dark on land. Under
 /// water the light comes down at 45 degrees and reaches it.
 #[test]
