@@ -411,6 +411,25 @@ mod tests {
         assert!(foam > 1., "{foam} m² of foam");
     }
 
+    /// Water that breaks in the last step of a tick is let go before foam takes it over.
+    #[test]
+    fn broken_water_does_not_get_into_the_foam() {
+        let mut race = Race::new(0.07);
+        run(&mut race, 0., 0..30, |_| {});
+        race.water.wake(0., 0., 0.6);
+        race.advance(TICK, &[[0., 0.]], |b, _, to| {
+            if to > 1. - 1e-9 {
+                b.push(&[([0., -0.05, 0.], [f64::NAN, 0., 0.])]);
+            }
+        });
+        assert_eq!(race.water.books.faults, 1);
+        // It goes on without it.
+        run(&mut race, 0., 0..30, |_| {});
+        assert_eq!(race.water.books.faults, 1);
+        let foam = race.take_over().iter().map(|o| o.foam).sum::<f64>();
+        assert!(foam.is_finite() && race.water.books.surfaced.is_finite());
+    }
+
     /// Deep down, where the surface heaves, and on a beach that takes its share.
     #[test]
     fn every_push_is_in_the_water_or_handed_on() {

@@ -796,6 +796,11 @@ impl Block {
             self.step(share * dt, |b| stir(b, done, done + share));
             done += share;
         }
+        // The last step may have broken it as well, and foam would carry that on.
+        if !self.timed(0, |b| b.sound()) {
+            self.give_way();
+            return;
+        }
         self.timed(6, |b| b.drift(dt));
     }
     /// Counts the time that a part takes.
@@ -804,6 +809,19 @@ impl Block {
         let out = job(self);
         self.spent[part] += begin.elapsed().as_secs_f64();
         out
+    }
+    /// Whether all that foam and thrown water take from it are numbers.
+    fn sound(&self) -> bool {
+        let speeds = &self.q;
+        self.map.live.par_iter().with_min_len(least(500)).all(|&p| {
+            let all = first(p)..first(p) + ROOM;
+            let own = first(p)..first(p) + AREA;
+            let sum = speeds[..3].iter().flat_map(|q| &q[all.clone()]);
+            let sum = sum.map(|c| c[TALL - 1]).sum::<f32>()
+                + self.height[own.clone()].iter().sum::<f32>()
+                + self.surfaced[own].iter().flatten().sum::<f32>();
+            sum.is_finite()
+        })
     }
     /// Lets go of all water. Its fault stays in the books, and the pool goes on
     /// without it.
