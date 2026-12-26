@@ -44,11 +44,14 @@ const BOOT: [[f64; 4]; 17] = [
 ];
 fn half(left: bool, toes: bool) -> Underside {
     const ENDS: [f64; 3] = [BOOT[0][0], -0.02, BOOT[BOOT.len() - 1][0]];
+    // A print has soft edges. The halves lap over each other, or ground would stay
+    // between them.
+    const LAP: f64 = 0.006;
     let from = if toes { HALVES } else { -HALVES };
     let [back, front] = if toes {
-        [ENDS[1], ENDS[2]]
+        [ENDS[1] - LAP, ENDS[2]]
     } else {
-        [ENDS[0], ENDS[1]]
+        [ENDS[0], ENDS[1] + LAP]
     };
     let shape = move |ahead: f64, aside: f64| {
         let z = ahead + from;
@@ -202,4 +205,29 @@ pub fn grip(ground: &dyn Ground, x: f64, z: f64, load: f64, sink: f64) -> f64 {
     // The sole also leans against the wall of its own hole. That wall yields at
     // the pressure under the sole at its foot, and at nothing at its top.
     surface + 0.5 * load * (sink / SOLE[0]).min(1.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A print has edges as soft as its texels are wide. Where both halves only met, a
+    /// thin ridge of ground stood between them.
+    #[test]
+    fn heel_and_toes_leave_nothing_between_them() {
+        for left in [false, true] {
+            for ahead in (-60..=20).map(|k| 0.001 * f64::from(k)) {
+                let deepest = [(false, -HALVES), (true, HALVES)]
+                    .map(|(toes, from)| {
+                        sole(left, toes).at(ahead - from, 0.).map_or(1., |u| u.away)
+                    })
+                    .into_iter()
+                    .fold(1., f32::min);
+                assert!(
+                    deepest < -0.0055,
+                    "{ahead} m ahead of the middle lies {deepest} m from the edge"
+                );
+            }
+        }
+    }
 }
