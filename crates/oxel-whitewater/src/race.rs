@@ -104,7 +104,7 @@ impl Race {
         let water = &mut self.water;
         water.advance(dt, stir);
         let begin = Instant::now();
-        self.thrown.extend(water.throw());
+        self.thrown.extend(water.throw(dt));
         water.lose_spill();
         let (width, edge) = (water.width(), self.edge.min(1.));
         water.tend(dt, &|tile, since| {

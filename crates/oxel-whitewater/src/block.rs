@@ -129,6 +129,8 @@ pub struct Block {
     /// Those that have not taken over the speeds at the rims of their neighbours.
     bare: Vec<u32>,
     turn: bool,
+    /// Throws that may still leave, see [`crate::leap::Leaping`].
+    pub(crate) allowed: f64,
     /// Gas that came in this step: cell and share.
     gas: Vec<(u32, u8, f32)>,
     pub books: Books,
@@ -214,6 +216,7 @@ impl Block {
             moved: vec![],
             bare: vec![],
             turn: false,
+            allowed: 0.,
             gas: vec![],
             books: Books::default(),
             steps: 0,
@@ -775,6 +778,11 @@ impl Block {
     /// piles up in cells.
     pub fn advance(&mut self, dt: f64, mut stir: impl FnMut(&mut Self, f64, f64)) {
         self.take_rims();
+        if self.changed {
+            // Nothing moves into a body or a bed that has come since the last step.
+            self.timed(1, Self::shape);
+            self.timed(4, |b| b.lift_air(0.));
+        }
         let mut done = 0.;
         while done < 1. - 1e-9 {
             let left = (1. - done) * dt;

@@ -301,7 +301,9 @@ impl Block {
                                 let more = more.min(a);
                                 // Two of them have to meet, so few last long.
                                 let all = b + more;
-                                let met = meets * all * dt32;
+                                // The table ends at 1/16 W/kg, and water at rest at 0.
+                                let calm = (16. * power).min(1.).cbrt();
+                                let met = calm * meets * all * dt32;
                                 let more = more - all * met / (1. + met);
                                 coarse[i][y] -= more;
                                 fine[i][y] += more;

@@ -12,15 +12,15 @@ pub struct Leaping {
     /// Water flies off that would rise higher than this, m, as much as comes up faster
     /// than it takes for that. Slower water only heaves.
     pub rise: f64,
-    /// Volume of a throw, m³, and how many leave in a tick at most. What finds no
-    /// place waits for the next one and leaves in larger throws.
+    /// Volume of a throw, m³, and how many leave in a second at most. What finds no
+    /// place waits and leaves in larger throws.
     pub least: f64,
-    pub most: usize,
+    pub most: f64,
 }
 pub const LEAPING: Leaping = Leaping {
     rise: 0.15,
     least: 4e-4,
-    most: 8,
+    most: 480.,
 };
 
 /// Squares along the side of a tile over which water gathers for a throw, and columns
@@ -66,8 +66,8 @@ impl Block {
                 if up <= slowest || usize::from(self.roof[own]) < TALL {
                     continue;
                 }
-                // Never more than a fifth of the highest cell.
-                let gone = ((up - slowest) * dt as f32).min(0.2 * cell);
+                // Out of a cell that empties, so never more than it holds.
+                let gone = cell * (1. - (-(up - slowest) * dt as f32 / cell).exp());
                 let high = f64::from(self.height[own]);
                 self.height[own] -= gone;
                 let mut moves = [0., f64::from(up), 0.];
@@ -91,8 +91,8 @@ impl Block {
             }
         }
     }
-    /// The largest throws of a tick. The rest waits.
-    pub(crate) fn throw(&mut self) -> Vec<Thrown> {
+    /// The largest throws of `dt` seconds. The rest waits.
+    pub(crate) fn throw(&mut self, dt: f64) -> Vec<Thrown> {
         let Leaping { least, most, .. } = LEAPING;
         let mut ready: Vec<(f64, u32, usize)> = vec![];
         for &place in &self.map.live {
@@ -104,7 +104,9 @@ impl Block {
         }
         // Equal ones go in the order of their tiles.
         ready.sort_by(|a, b| b.0.total_cmp(&a.0));
-        ready.truncate(most);
+        // Nothing is saved up beyond one throw.
+        self.allowed = self.allowed.fract() + most * dt;
+        ready.truncate(self.allowed as usize);
         let wide = COLUMNS as f64 * self.cell;
         let thrown = ready.into_iter().map(|(volume, place, n)| {
             let from = std::mem::take(&mut self.leaps[place as usize][n]);
@@ -136,19 +138,20 @@ mod tests {
     /// Pushes water aft and up for a second, with so many kN over density along each
     /// axis. Gives the litres that flew off, how fast they went up at most, and the
     /// impulse that nobody has.
-    fn run(push: [f64; 3]) -> (f64, f64, f64) {
+    fn run(push: [f64; 3], rate: usize) -> (f64, f64, f64) {
+        let dt = 1. / rate as f64;
         let mut race = Race::new(0.07);
         let (mut litres, mut fast) = (0., 0f64);
         let (mut pushed, mut left) = (0., 0.);
-        for _ in 0..60 {
+        for _ in 0..rate {
             race.water.wake(0., 0., 0.5);
             race.water.dig(&|_, _| 4.);
-            race.advance(1. / 60., &[[0., 0.]], |b, from, to| {
+            race.advance(dt, &[[0., 0.]], |b, from, to| {
                 let all: Vec<_> = (0..40)
                     .map(|i| {
                         let i = f64::from(i);
                         let at = [0.15 * i.sin(), -0.3 + 0.1 * i.cos(), 0.1 * (2.3 * i).sin()];
-                        (at, push.map(|p| p / 40. * (to - from) / 60.))
+                        (at, push.map(|p| p / 40. * (to - from) * dt))
                     })
                     .collect();
                 pushed += b.push(&all)[2];
@@ -168,15 +171,22 @@ mod tests {
 
     #[test]
     fn a_race_that_shoots_up_throws_water_and_a_gentle_one_does_not() {
-        let (calm, ..) = run([0., 0.05, -0.2]);
+        let (calm, ..) = run([0., 0.05, -0.2], 60);
         assert_eq!(calm, 0.);
-        let (some, fast, lost) = run([0., 3., -3.]);
+        let (some, fast, lost) = run([0., 3., -3.], 60);
         assert!(some > 3. && fast > 1.7, "{some:.1} l, {fast:.1} m/s up");
         assert!(lost.abs() < 0.005, "{lost:.4} of the push is lost");
-        let (more, faster, _) = run([0., 9., -9.]);
+        let (more, faster, _) = run([0., 9., -9.], 60);
         assert!(
             more > 2. * some && faster > fast,
             "{more:.1} l at {faster:.1} m/s, before {some:.1} l at {fast:.1} m/s"
         );
+    }
+    #[test]
+    fn as_much_leaves_at_every_rate() {
+        let all = [30, 60, 240].map(|rate| run([0., 9., -9.], rate).0);
+        for litres in all {
+            assert!((litres / all[1] - 1.).abs() < 0.25, "{all:.0?} l");
+        }
     }
 }

@@ -273,14 +273,19 @@ impl Stirred {
         base: Location,
         wave: &dyn Fn(Location) -> f64,
     ) {
-        /// Thickness of such a sheet, m, by eye.
+        /// Thickness of such a sheet, and its length at most, m, by eye.
         const THICK: f64 = 0.012;
+        const LONG: f64 = 0.5;
         for t in all {
             let at = self.origin.translated([t.at[0], 0., t.at[1]]);
             let [x, _, z] = at.relative_to(base);
             let s = ground.sample(x, z);
             let runs = ground.wave(x, z).height;
-            let place = [x, s.height + s.water_depth + runs + wave(at) + t.high, z];
+            let place = [
+                x,
+                s.height + s.water_depth + runs + wave(at) + t.high.max(0.),
+                z,
+            ];
             let [u, up, w] = t.velocity;
             let (ahead, fast) = (u.hypot(w), u.hypot(w).hypot(up));
             // Its edge lies across the way it goes.
@@ -289,22 +294,24 @@ impl Stirred {
             } else {
                 [t.wide, 0., 0.]
             };
+            let thick = THICK.max(t.volume / (t.wide * LONG));
             self.throws = self.throws.wrapping_add(1);
             let taken = ground.peel(&Jet {
                 at: place,
                 edge,
                 velocity: t.velocity,
                 volume: t.volume,
-                thick: THICK,
+                thick,
                 from: place,
                 // As long as so much water needs to leave that edge.
-                dt: t.volume / (t.wide * THICK * fast),
+                dt: t.volume / (t.wide * thick * fast),
                 seed: self.throws,
                 ..Jet::default()
             });
             // It gives its momentum back where it lands. The deep has it meanwhile.
-            for (deep, (v, taken)) in self.deep.iter_mut().zip(t.velocity.iter().zip(taken)) {
-                *deep += v * t.volume * RHO - taken;
+            // Its way up came from the pressure, which nobody counts.
+            for k in [0, 2] {
+                self.deep[k] += t.velocity[k] * t.volume * RHO - taken[k];
             }
         }
     }

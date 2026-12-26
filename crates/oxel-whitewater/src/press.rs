@@ -394,6 +394,10 @@ pub struct Press {
 impl Press {
     /// For columns whose cells begin with `low`.
     pub fn new(low: usize) -> Self {
+        assert!(
+            [0, 16, 24].contains(&low),
+            "vectors of any width have to fit into a column"
+        );
         let levels = [32, 16, 8, 4]
             .map(|tall| Level::new(tall, low * tall / TALL))
             .into();

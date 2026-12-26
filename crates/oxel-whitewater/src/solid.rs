@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 /// The underside of a body: its lowest point below each place of its own plane
 /// of x and z, on a grid.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Bottom {
     corner: [f64; 2],
     cell: f64,
@@ -13,6 +13,8 @@ pub struct Bottom {
     count: [usize; 2],
     /// Heights in axes of the body, m, along x first. Infinite where it is not.
     low: Vec<f32>,
+    /// The lowest of all.
+    deepest: f64,
 }
 impl Bottom {
     /// Between two corners, with cells about this wide. `low` gives the height of
@@ -21,7 +23,7 @@ impl Bottom {
         let [corner, end] = ends;
         let count = [0, 1].map(|k| ((end[k] - corner[k]) / cell).ceil().max(1.) as usize);
         let at = |k: usize, i: usize| corner[k] + (i as f64 + 0.5) * cell;
-        let low = (0..count[0] * count[1])
+        let low: Vec<f32> = (0..count[0] * count[1])
             .map(|i| [at(0, i % count[0]), at(1, i / count[0])])
             .map(|at| low(at).map_or(f32::INFINITY, |y| y as f32))
             .collect();
@@ -29,13 +31,14 @@ impl Bottom {
             corner,
             cell,
             count,
+            deepest: low.iter().copied().fold(0f32, f32::min).into(),
             low,
         }
     }
     fn at(&self, at: [f64; 2]) -> Option<f64> {
         let [x, z] = [0, 1].map(|k| ((at[k] - self.corner[k]) / self.cell).floor());
         let [wide, long] = self.count;
-        if x < 0. || z < 0. || x >= wide as f64 || z >= long as f64 {
+        if !(0. ..wide as f64).contains(&x) || !(0. ..long as f64).contains(&z) {
             return None;
         }
         let low = self.low[z as usize * wide + x as usize];
@@ -77,11 +80,12 @@ impl<'a> Placed<'a> {
     pub fn near(&self, [x, z]: [f64; 2], half: f64) -> bool {
         (x - self.at[0]).abs().max((z - self.at[2]).abs()) < self.reach + half
     }
-    /// Height of its lowest point at a place. A body that lies on its side has none.
+    /// Height of its lowest point at a place. A body that lies on its side or upside down
+    /// has none.
     pub fn low(&self, [x, z]: [f64; 2]) -> Option<f64> {
         let [a, up, b] = self.solid.axes;
         let whole = a[0] * b[2] - b[0] * a[2];
-        if whole.abs() < 0.3 {
+        if whole < 0.3 || up[1] < 0.3 {
             return None;
         }
         // Which point of the bottom lies below the place depends on how deep it is
@@ -91,7 +95,9 @@ impl<'a> Placed<'a> {
             let (x, z) = (x - y * up[0], z - y * up[2]);
             [(x * b[2] - z * b[0]) / whole, (z * a[0] - x * a[2]) / whole]
         };
-        let first = self.solid.bottom.at(own(0.)).unwrap_or(0.);
+        // Beside its outline a body that leans may still stick out below.
+        let bottom = &self.solid.bottom;
+        let first = bottom.at(own(0.)).unwrap_or(bottom.deepest);
         let at = own(first);
         let y = self.solid.bottom.at(at)?;
         Some(self.at[1] + at[0] * a[1] + y * up[1] + at[1] * b[1])
@@ -138,5 +144,15 @@ mod tests {
                 "{low} at {z}, not {true_low}"
             );
         }
+    }
+    #[test]
+    fn a_body_that_leans_sticks_out_below_and_one_upside_down_is_none() {
+        let (sin, cos) = 0.5f64.sin_cos();
+        let leans = tub([[cos, sin, 0.], [-sin, cos, 0.], [0., 0., 1.]]);
+        let here = Placed::new([0.; 3], &leans);
+        // The lower edge lies at 0.5 sin + cos along x, beyond the 0.88 m of its axes.
+        assert!(here.low([1.05, 0.]).is_some());
+        let over = tub([[-1., 0., 0.], [0., -1., 0.], [0., 0., 1.]]);
+        assert_eq!(Placed::new([0.; 3], &over).low([0., 0.]), None);
     }
 }
