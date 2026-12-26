@@ -78,7 +78,13 @@ pub const FRESH: usize = 8;
 const SWIRL: usize = 9;
 /// What eddies too small for that have of it, along each axis, times itself, m²/s².
 const EDDIES: usize = 11;
+/// So many lanes go with the water. Those that follow tell a picture how the foam goes on
+/// until its next step: how far the water carries it along x and z in a beat, in m, and
+/// by how much its layers change in one.
 const LANES: usize = 12;
+pub const GOES_ON: usize = LANES;
+pub const CHANGE: usize = LANES + 2;
+const KEPT: usize = LANES + 3;
 /// Seconds until all but 1/e of that has drawn together into a net. By assumption.
 const SETTLES: f64 = 3.;
 
@@ -219,10 +225,16 @@ pub struct Shown {
     pub corner: Location,
     /// Changes with whatever is in it.
     pub stamp: u64,
+    /// The beat up to which the water has carried it, the one up to which it has aged,
+    /// and the one it is now, with the part of the next one that is over.
+    pub carried: u64,
+    pub aged: u64,
+    pub now: f64,
     lanes: Arc<Sheet>,
 }
 impl Shown {
-    /// One of [`FOAM`], [`CAME`], [`AIR`] and [`FRESH`], or of those that follow them.
+    /// One of [`FOAM`], [`CAME`], [`AIR`], [`FRESH`], [`GOES_ON`] and [`CHANGE`], or of
+    /// those that follow them.
     pub fn lane(&self, lane: usize) -> &[f32] {
         &self.lanes[lane * AREA..][..AREA]
     }
@@ -268,6 +280,9 @@ impl Foam {
                 local: [0.; 3],
             },
             stamp: t.stamp,
+            carried: t.carried,
+            aged: t.beat,
+            now: self.beat as f64 + self.time / BEAT,
             lanes: t.sheet.clone(),
         })
     }
@@ -391,7 +406,7 @@ impl Foam {
         // What was here already stands on an older beat.
         let late = (beat - tile.beat) as f64 * BEAT;
         if late > 0. {
-            age(sheet, late);
+            age(&mut sheet[..LANES * AREA], late);
         }
         (tile.stamp, tile.every, tile.beat, tile.pace) = (stamp, 1, beat, f32::MAX);
         for (lane, &v) in lanes.iter().enumerate().filter(|(_, v)| **v != 0.) {
@@ -488,10 +503,7 @@ fn near((chart, x, z): Key) -> [Key; 9] {
 /// A sheet that nobody uses, with anything in it.
 fn used(spare: &mut Vec<Arc<Sheet>>) -> Arc<Sheet> {
     let free = spare.iter().position(|s| Arc::strong_count(s) == 1);
-    free.map_or_else(
-        || Arc::new(vec![0.; LANES * AREA]),
-        |i| spare.swap_remove(i),
-    )
+    free.map_or_else(|| Arc::new(vec![0.; KEPT * AREA]), |i| spare.swap_remove(i))
 }
 /// An empty sheet.
 fn fresh(spare: &mut Vec<Arc<Sheet>>) -> Arc<Sheet> {
@@ -631,7 +643,13 @@ fn step(
     } else {
         out.copy_from_slice(&tile.sheet);
     }
-    age(out, (beat - tile.beat) as f64 * BEAT);
+    let (lanes, change) = out.split_at_mut(CHANGE * AREA);
+    change.copy_from_slice(&lanes[..AREA]);
+    age(&mut lanes[..LANES * AREA], (beat - tile.beat) as f64 * BEAT);
+    let per = 1. / (beat - tile.beat).max(1) as f32;
+    for (by, now) in change.iter_mut().zip(&lanes[..AREA]) {
+        *by = (now - *by) * per;
+    }
     let mut changed = 0f32;
     for (now, before) in out[..AREA].iter().zip(&tile.sheet[..AREA]) {
         changed = changed.max((now - before).abs() * left(now.min(*before)));
@@ -778,6 +796,14 @@ fn carry(
                 .zip(&field[lane * PLANE + from..])
                 .zip(&wet[from..])
                 .for_each(|((to, v), wet)| *to = v * wet);
+        }
+        // In cells for all of this time.
+        let per = (CELL * BEAT / dt) as f32;
+        for axis in 0..2 {
+            let to = &mut out[(GOES_ON + axis) * AREA + z * SIDE..][..SIDE];
+            to.iter_mut()
+                .zip(&speed[axis * PLANE + from..])
+                .for_each(|(to, v)| *to = v * per);
         }
     }
     fast / dt as f32
@@ -1156,7 +1182,7 @@ mod tests {
             foam.tiles
                 .values()
                 .for_each(|t| *every.entry(t.every).or_default() += 1);
-            let (mut work, mut out) = (vec![], vec![0.; LANES * AREA]);
+            let (mut work, mut out) = (vec![], vec![0.; KEPT * AREA]);
             let mut best = [f64::MAX; 2];
             for key in foam.tiles.keys() {
                 for _ in 0..20 {
@@ -1172,7 +1198,7 @@ mod tests {
                     );
                     best[0] = best[0].min(from.elapsed().as_secs_f64());
                     let from = std::time::Instant::now();
-                    age(&mut out, BEAT);
+                    age(&mut out[..LANES * AREA], BEAT);
                     best[1] = best[1].min(from.elapsed().as_secs_f64());
                 }
             }
@@ -1181,6 +1207,51 @@ mod tests {
                 best[0] * 1e6,
                 best[1] * 1e6
             );
+        }
+    }
+    /// A picture between two steps carries the foam on by itself. Where the next step puts
+    /// it nothing may leap, however long that one waits.
+    #[test]
+    fn a_picture_goes_on_as_the_next_step_will() {
+        for speed in [0.1, 0.4, 1.5] {
+            let mut foam = Foam::default();
+            let at = Location::default().translated([4.5, 0., 4.5]);
+            foam.add(at, at, 1.5, wash(0.1));
+            // As the last step left it, and as a picture has it: middle and sum, by tick.
+            let mut seen: [Vec<[f64; 2]>; 2] = Default::default();
+            for _ in 0..240 {
+                foam.follow(1. / 60., &|_| [speed, 0., 2.]);
+                for (goes_on, seen) in [0., 1.].into_iter().zip(&mut seen) {
+                    let (mut all, mut sum) = (0., 0.);
+                    for tile in foam.shown() {
+                        let corner = tile.corner.relative_to(at);
+                        let [on, age] =
+                            [tile.carried, tile.aged].map(|b| goes_on * (tile.now - b as f64));
+                        for i in 0..AREA {
+                            let [foam, change, goes] =
+                                [FOAM, CHANGE, GOES_ON].map(|l| f64::from(tile.lane(l)[i]));
+                            let foam = foam + age * change;
+                            let x = corner[0] + ((i % SIDE) as f64 + 0.5) * CELL + on * goes;
+                            (all, sum) = (all + foam, sum + foam * x);
+                        }
+                    }
+                    seen.push([sum / all, all.ln()]);
+                }
+            }
+            // How much faster or slower it goes from one tick to the next at most. The first
+            // step has nothing to go on from.
+            let leap = |seen: &[[f64; 2]], k: usize| {
+                let by = |w: &[[f64; 2]]| (w[2][k] - 2. * w[1][k] + w[0][k]).abs();
+                seen[12..].windows(3).map(by).fold(0., f64::max)
+            };
+            for (k, what) in ["way", "amount"].into_iter().enumerate() {
+                let [stands, goes_on] = seen.each_ref().map(|s| leap(s, k));
+                println!("{speed} m/s, {what}: leaps of {stands:.5}, going on {goes_on:.5}");
+                assert!(
+                    goes_on < 0.3 * stands,
+                    "{what} at {speed} m/s leaps by {goes_on}, and by {stands} standing still"
+                );
+            }
         }
     }
     /// A second boat through the same water leaves twice the foam, and nobody the first.
