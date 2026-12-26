@@ -73,6 +73,8 @@ const TONGUE_M: f64 = 0.05;
 /// assumption. Water piles up and leaves before the tread reaches the bed, so spray
 /// from clear water over sand is white.
 const SOILED: f64 = 0.1;
+/// Width in m of the parts of that wave that go their own way, by assumption.
+const TORN_M: f64 = 0.3;
 /// Longest patch in m that leaves in one piece. The foot of a wave that runs far
 /// out lies along metres of water.
 const PATCH_M: f64 = 0.16;
@@ -489,9 +491,11 @@ impl Half {
                 if pieces > 1. {
                     // Torn out of the water beside the tyre, it is less even than what the
                     // tyre itself has pushed.
-                    let own = [0, 1, 2].map(|n| 2. * dice(seed ^ (0x1357_9bdf << n)) - 1.);
+                    // Neighbours still go nearly the same way.
+                    let down = k as f64 + (i as f64 + 0.5) / pieces;
+                    let own = wander(wave.edge ^ 0x1357_9bdf, row.road / TORN_M, down);
                     kick = add(kick, mul(sheet.grow[1], (i as f64 + 0.5) / pieces - 0.5));
-                    kick = add(kick, mul(own, sheet.unrest));
+                    kick = add(kick, mul(own, 0.5 * sheet.unrest));
                     sheet.grow[1] = mul(sheet.grow[1], 1. / pieces);
                 }
                 sheet.seam.place = hangs;
@@ -531,8 +535,9 @@ struct Wave {
     bow: Part,
     /// Water that leaves over the usual amount.
     surge: f64,
-    /// A number that belongs to this half and row.
+    /// Numbers that belong to this half and row, and to all rows of this half.
     seed: u32,
+    edge: u32,
 }
 impl Wave {
     fn new(half: &Half, q: &Immersion, row: &Row) -> Self {
@@ -557,6 +562,9 @@ impl Wave {
         let unrest = UNREST * crest[0].hypot(crest[1]) * speed;
         // A long row holds several small eddies and tongues, which even out.
         let calm = (ROW_M / row.long).sqrt();
+        // A patch goes the way its water goes on average. Eddies smaller than it stir it
+        // but do not move it, or neighbours would crumple the sheet between them.
+        let moves = (small / ROW_M).min(1.);
         let surge =
             |x: f64| half.surge * wander(seed ^ 0x5a5a, x / SURGE_M, 0.)[0].clamp(-1.5, 1.5);
         // Launch speed at a place on the road, `s` of the way to the foot.
@@ -566,7 +574,10 @@ impl Wave {
             let usual = speed * (1. + SURGE[1] * surge(x));
             let [side, up] = [0, 1].map(|k| (crest[k] + (FOOT[k] - crest[k]) * s) * usual);
             let mean = add(mul(outward, side), [0., up, 0.]);
-            add(mean, mul(add(mul(a, 0.6 * calm), mul(b, 0.8)), unrest))
+            add(
+                mean,
+                mul(add(mul(a, 0.6 * calm * moves), mul(b, 0.5)), unrest),
+            )
         };
         let change = |a: V, b: V| add(a, mul(b, -1.));
         // A long row stretches like short ones do.
@@ -634,6 +645,7 @@ impl Wave {
             },
         };
         Self {
+            edge: seed,
             seed: seed ^ (row.number as u32).wrapping_mul(0x9e37_79b9),
             parts,
             bow,
