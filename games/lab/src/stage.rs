@@ -10,14 +10,14 @@ use crate::{
     making::{Making, Step, Steps},
     maps::{Map, Pole},
     truck::{self, Truck},
-    woods::{self, Grown, Moment},
+    woods::{self, Carpet, Grown, Moment},
 };
 use anyhow::Result;
 use glam::{DVec3, Mat4};
 use oxel_ground::{Location, Tread, TruckPose, sky::Lately};
 use oxel_ground_render::{
     Actors, Casters, Churn, Flame, Gpu, Kit, MeshUpload, OCCLUDERS, Occluder, Part, Renderer,
-    Scene, Settings, Skylight, Solids, Style, Sun, Wake,
+    Scene, Settings, Skylight, Solids, Style, Sun, Wake, crowd_floor::Growth,
 };
 use oxel_walker::draw::{Figure, Look};
 use oxel_whitewater::churn::ACROSS;
@@ -45,6 +45,7 @@ struct Cast {
     fitted: [u64; FLEET.len()],
     hall: hall::Hall,
     grown: Grown,
+    carpet: Carpet,
     /// One shape for all poles of a map, and where the first of them stands if
     /// this map has some.
     poles: Option<usize>,
@@ -71,6 +72,7 @@ impl Cast {
             fitted: [0; FLEET.len()],
             hall: Default::default(),
             grown: Default::default(),
+            carpet: Default::default(),
             poles: None,
             first_pole: None,
         }
@@ -176,10 +178,11 @@ impl Cast {
 impl Actors for Cast {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
         // Each compiles shaders of its own.
-        let all: [&mut (dyn Actors + Send); 4] = [
+        let all: [&mut (dyn Actors + Send); 5] = [
             &mut self.truck,
             &mut self.people,
             &mut self.solids,
+            &mut self.carpet.floor,
             &mut self.grown.crowd,
         ];
         let done = thread::scope(|s| all.map(|one| s.spawn(move || one.restyle(kit))).map(joined));
@@ -205,6 +208,30 @@ impl Actors for Cast {
         self.people.cast(gpu, cmd, scene, casters);
         self.solids.cast(gpu, cmd, scene, casters);
         self.grown.crowd.cast(gpu, cmd, scene, casters);
+        if self.floored() {
+            casters.crowned();
+        }
+    }
+    fn floored(&self) -> bool {
+        self.carpet.floor.floored()
+    }
+    fn touch(&self, pass: &mut RenderPass<'_>, far: bool) {
+        self.truck.shadow(pass, 0);
+        self.people.shadow(pass, 0);
+        self.solids.shadow(pass, 0);
+        // Those that fell press where they lie, and it is enough to see that near by.
+        if !far {
+            self.grown.crowd.shadow(pass, 0);
+        }
+    }
+    fn grow(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        scene: &Scene<'_>,
+        on: &mut Growth<'_>,
+    ) {
+        self.carpet.floor.grow(gpu, cmd, scene, on);
     }
     fn occluders(&self) -> [Option<Occluder>; OCCLUDERS] {
         self.truck.occluders()
@@ -217,21 +244,25 @@ impl Actors for Cast {
         self.people.shadow(pass, cascade);
         self.solids.shadow(pass, cascade);
         self.grown.crowd.shadow(pass, cascade);
+        self.carpet.floor.shadow(pass, cascade);
     }
     fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
         self.grown.crowd.crowns(pass, cascade);
+        self.carpet.floor.crowns(pass, cascade);
     }
     fn opaque(&self, pass: &mut RenderPass<'_>) {
         self.truck.opaque(pass);
         self.people.opaque(pass);
         self.solids.opaque(pass);
         self.grown.crowd.opaque(pass);
+        self.carpet.floor.opaque(pass);
     }
     fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
         self.truck.opaque_gbuffer(pass);
         self.people.opaque_gbuffer(pass);
         self.solids.opaque_gbuffer(pass);
         self.grown.crowd.opaque_gbuffer(pass);
+        self.carpet.floor.opaque_gbuffer(pass);
     }
     fn transparent(&self, pass: &mut RenderPass<'_>) {
         self.truck.transparent(pass);
@@ -473,8 +504,10 @@ impl Stage {
                 wait: self.patient,
             };
             self.cast.grown.show(gpu, seen, &moment);
+            self.cast.carpet.show(gpu, seen, &moment);
         } else {
             self.cast.grown.clear();
+            self.cast.carpet.clear();
         }
         self.cast.truck.update(
             gpu,

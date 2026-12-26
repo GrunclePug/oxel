@@ -5,16 +5,21 @@ use super::{
 };
 use crate::woods::{Plan, between_cells};
 use oxel_ground::Location;
-use oxel_plants::{Species, grove::Cover, species::*};
+use oxel_plants::{Species, floor::Site, grove::Cover, species::*};
 
 pub const PLAN: Plan = Plan {
     cover,
     single: Vec::new,
     ground,
+    site,
 };
 
 fn ground(at: Location) -> f64 {
     between_cells(at, |at| column(at).height)
+}
+fn site(place: Location) -> Site {
+    let [x, _, z] = place.relative_to(Location::ZERO);
+    Site::of(&column([x, z]))
 }
 fn cover(place: Location) -> Option<Cover> {
     let [x, _, z] = place.relative_to(Location::ZERO);

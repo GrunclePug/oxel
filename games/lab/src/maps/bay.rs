@@ -4,7 +4,7 @@ use super::noise::hills;
 use crate::woods::{Plan, between_cells};
 use oxel_ground::{CELL, Geology, Location};
 use oxel_planet::places::{PLACES, planet};
-use oxel_plants::{Species, grove::Cover, species::*};
+use oxel_plants::{Species, floor::Site, grove::Cover, species::*};
 use oxel_space::{ChartGround, Relief};
 use std::sync::LazyLock;
 
@@ -12,6 +12,7 @@ pub const PLAN: Plan = Plan {
     cover,
     single: Vec::new,
     ground,
+    site,
 };
 /// Nothing stands so near to the start, m.
 const CLEAR: f64 = 14.;
@@ -43,6 +44,9 @@ fn ground(at: Location) -> f64 {
             .column(at.map(|m| (m / CELL).floor() as i128))
             .height
     })
+}
+fn site(place: Location) -> Site {
+    Site::of(&HERE.ground.column(place.cell))
 }
 /// Shares of the kinds in a wood, by the warmth of the year in °C and by how high it is
 /// over the sea, m.

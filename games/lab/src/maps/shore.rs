@@ -8,12 +8,13 @@ use super::{
 };
 use crate::woods::{Plan, between_cells};
 use oxel_ground::{Column, Location};
-use oxel_plants::{Species, Tree, grove::Cover, species::*};
+use oxel_plants::{Species, Tree, floor::Site, grove::Cover, species::*};
 
 pub const PLAN: Plan = Plan {
     cover,
     single,
     ground,
+    site,
 };
 
 /// Middle of the first plot, metres from one to the next along the road, and
@@ -54,6 +55,17 @@ fn metres(at: Location) -> [f64; 2] {
 }
 fn ground(at: Location) -> f64 {
     between_cells(at, |at| column(at).height)
+}
+fn site(place: Location) -> Site {
+    let at = metres(place);
+    let land = column(at);
+    // The yard and the plots are kept clear by whoever works there.
+    let [x, z] = at;
+    let kept = smooth(26., 18., x.abs()) * smooth(-30., -22., z) * smooth(16., 6., z);
+    Site {
+        trodden: kept,
+        ..Site::of(&land)
+    }
 }
 
 fn cover(place: Location) -> Option<Cover> {

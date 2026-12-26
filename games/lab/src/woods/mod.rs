@@ -1,9 +1,11 @@
 //! Trees in the lab: what grows on a map, what a frame has to know of it, and
 //! how it is drawn. Roots, wood and wind are in `oxel-plants`.
 mod class;
+mod floor;
 mod show;
 mod winch;
 
+pub use floor::Carpet;
 pub use show::{Grown, Moment};
 pub use winch::Line;
 use winch::Winch;
@@ -14,6 +16,7 @@ use oxel_ground::{
 };
 use oxel_plants::{
     Tree,
+    floor::Site,
     forest::{Drawn, Forest, Found},
     grove::{Cover, Stem, Tile},
     math::DVec3,
@@ -29,6 +32,8 @@ pub struct Plan {
     pub single: fn() -> Vec<(Tree, Location, f64)>,
     /// Elevation of the soil before anybody touched it.
     pub ground: fn(Location) -> f64,
+    /// What the ground is like for plants that grow on it.
+    pub site: fn(Location) -> Site,
 }
 const SEED: u64 = 11;
 /// A height as the world samples it, between the middles of four cells.
