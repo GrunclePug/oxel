@@ -7,6 +7,7 @@ mod basin;
 mod beach;
 mod books;
 mod far;
+mod foam;
 mod join;
 mod lips;
 mod tank;
@@ -61,7 +62,7 @@ const MISSES: &[(&str, &str)] = &[
     ("join.phase", CRESTS),
     (
         "beach.back",
-        "a beach of 1 in 10 sends back a wrong share, reason unknown",
+        "wet/dry slope zeroing and upwinding above H/h = 0.15 skew 1:10 reflection (digitised 0.09 vs Battjes 0.20)",
     ),
     (
         "bar.37.04",
@@ -89,12 +90,18 @@ fn read(bench: &mut Bench, rows: Rows) {
     }
 }
 
+const FOAM: Rig = Rig::new(
+    "sea/foam-lifetime",
+    "Monahan and Zietlow 1969, J. Geophys. Res. 74, 6961; Callaghan et al. 2013, J. Phys. Oceanogr. 43, 1114",
+    foam::lifetime,
+);
+
 macro_rules! rigs {
     ($($name:ident $slow:ident $rig:literal $source:literal $rows:expr;)*) => {
         $(const $name: Rig = rigs!($slow Rig::new($rig, $source, |bench| read(bench, $rows)));)*
         const BEACH: Rig = Rig::new("sea/waves-on-a-beach", "Ting and Kirby 1994", beach::waves)
             .slow();
-        pub const RIGS: &[Rig] = &[BEACH, $($name),*];
+        pub const RIGS: &[Rig] = &[BEACH, FOAM, $($name),*];
     };
     (quick $rig:expr) => { $rig };
     (slow $rig:expr) => { $rig.slow() };

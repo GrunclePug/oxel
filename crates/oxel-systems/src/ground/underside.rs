@@ -72,9 +72,9 @@ impl Underside {
             };
             all[*i].is_some() && beside.iter().any(open)
         };
-        let outline: Vec<usize> = (0..all.len()).filter(edge).collect();
+        let nearest = nearest(size, |i| edge(&i));
         assert!(
-            !outline.is_empty(),
+            !nearest.is_empty(),
             "a shape has to cover some of its spans"
         );
         let far = |i: usize, j: usize| {
@@ -82,11 +82,7 @@ impl Underside {
             (a[0] - b[0]).hypot(a[1] - b[1])
         };
         let points = (0..all.len()).map(|i| {
-            let near = outline
-                .iter()
-                .copied()
-                .min_by(|&a, &b| far(i, a).total_cmp(&far(i, b)));
-            let near = near.expect("the outline has points");
+            let near = nearest[i];
             // The outline runs half a step beyond its points.
             let [away, from] = if all[i].is_some() {
                 [-far(i, near), i as f64]
@@ -165,6 +161,44 @@ impl Underside {
     }
 }
 
+/// The nearest point of a set for each point of a grid, or nothing if it is empty. First along
+/// each row, then across the rows, so that it does not go through the whole set for each. Of
+/// several that are equally near it is the first.
+fn nearest([rows, along]: [usize; 2], in_set: impl Fn(usize) -> bool) -> Vec<usize> {
+    const NONE: usize = usize::MAX;
+    let mut row = vec![NONE; rows * along];
+    for (r, row) in row.chunks_mut(along).enumerate() {
+        let mut last = NONE;
+        for (b, near) in row.iter_mut().enumerate() {
+            if in_set(r * along + b) {
+                last = b;
+            }
+            *near = last;
+        }
+        let mut next = NONE;
+        for (b, near) in row.iter_mut().enumerate().rev() {
+            if *near == b {
+                next = b;
+            } else if next != NONE && (*near == NONE || next - b < b - *near) {
+                *near = next;
+            }
+        }
+    }
+    let any: Vec<usize> = (0..rows).filter(|r| row[r * along] != NONE).collect();
+    if any.is_empty() {
+        return vec![];
+    }
+    let point = |i: usize| {
+        let (a, b) = (i / along, i % along);
+        let from = |&r: &usize| {
+            let at = row[r * along + b];
+            (a.abs_diff(r).pow(2) + b.abs_diff(at).pow(2), r * along + at)
+        };
+        any.iter().map(from).min().expect("some row has one").1
+    };
+    (0..rows * along).map(point).collect()
+}
+
 impl PartialEq for Underside {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
@@ -179,6 +213,43 @@ impl PartialEq for Underside {
 mod tests {
     use super::*;
 
+    /// Beside looking at every point of the set.
+    #[test]
+    fn the_nearest_point_is_the_nearest() {
+        for (size, every) in [([23, 31], 7), ([40, 9], 53), ([1, 12], 5), ([16, 16], 255)] {
+            let all = size[0] * size[1];
+            let set: Vec<usize> = (0..all).filter(|i| (i * i + 3) % every == 0).collect();
+            let far = |i: usize, j: usize| {
+                let [a, b] = [i, j].map(|i| [i / size[1], i % size[1]]);
+                a[0].abs_diff(b[0]).pow(2) + a[1].abs_diff(b[1]).pow(2)
+            };
+            let found = nearest(size, |i| set.contains(&i));
+            assert_eq!(found.is_empty(), set.is_empty());
+            for (i, near) in found.into_iter().enumerate() {
+                let best = set.iter().map(|&j| far(i, j)).min();
+                assert!(
+                    set.contains(&near) && Some(far(i, near)) == best,
+                    "{i} in {size:?}"
+                );
+            }
+        }
+    }
+    /// The sole of a boot comes into the world within a frame.
+    #[test]
+    fn a_sole_takes_no_time_that_anybody_sees() {
+        let sole = |a: f64, b: f64| {
+            let wide = 0.05 - 0.4 * (a - 0.05).powi(2);
+            (b.abs() < wide).then(|| [0.01 * (40. * a).sin().abs(), 0.004])
+        };
+        let once = || {
+            let begin = std::time::Instant::now();
+            Underside::new([[-0.12, 0.2], [-0.07, 0.07]], sole);
+            begin.elapsed().as_secs_f64()
+        };
+        let best = (0..20).map(|_| once()).fold(f64::INFINITY, f64::min);
+        println!("{:.2} ms", 1e3 * best);
+        assert!(best < 0.01, "{best} s");
+    }
     #[test]
     fn a_sampled_box_is_the_same_as_a_block() {
         let half = [0.15, 0.05];

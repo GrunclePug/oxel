@@ -53,7 +53,7 @@ use schedule::{Playhead, Schedule};
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         mpsc::{Receiver, Sender, SyncSender, TryRecvError, channel, sync_channel},
     },
     thread::{self, JoinHandle},
@@ -213,24 +213,45 @@ pub struct Frame<'a, S: Simulation> {
 }
 
 /// Seconds since the start, as fast as somebody wants them to pass.
-struct Watch(Mutex<(Instant, f64, f64)>);
+struct Watch {
+    /// What it said when it was set to its speed.
+    set: Mutex<(Instant, f64, f64)>,
+    turned: Condvar,
+}
 impl Watch {
     fn start() -> Self {
-        Self(Mutex::new((Instant::now(), 0., 1.)))
+        Self {
+            set: Mutex::new((Instant::now(), 0., 1.)),
+            turned: Condvar::new(),
+        }
     }
     fn read(&self) -> (f64, f64) {
-        let (then, seconds, speed) = *self.0.lock().expect("nobody panics with it");
+        Self::says(&self.set.lock().expect("nobody panics with it"))
+    }
+    fn says(&(then, seconds, speed): &(Instant, f64, f64)) -> (f64, f64) {
         (seconds + speed * then.elapsed().as_secs_f64(), speed)
     }
     fn now(&self) -> f64 {
         self.read().0
     }
     fn set_speed(&self, speed: f64) {
-        let now = self.now();
-        *self.0.lock().expect("nobody panics with it") = (Instant::now(), now, speed);
+        let mut set = self.set.lock().expect("nobody panics with it");
+        *set = (Instant::now(), Self::says(&set).0, speed);
+        self.turned.notify_all();
     }
+    /// Until so many of its seconds have passed, also if its speed changes meanwhile.
     fn sleep(&self, seconds: f64) {
-        thread::sleep(Duration::from_secs_f64(seconds / self.read().1));
+        let mut set = self.set.lock().expect("nobody panics with it");
+        let end = Self::says(&set).0 + seconds;
+        loop {
+            let (now, speed) = Self::says(&set);
+            if now >= end {
+                return;
+            }
+            let left = Duration::from_secs_f64((end - now) / speed);
+            let woken = self.turned.wait_timeout(set, left);
+            set = woken.expect("nobody panics with it").0;
+        }
     }
 }
 
@@ -422,6 +443,8 @@ impl<S: Simulation> Live<S> {
     /// # Panics
     /// If the simulation panicked.
     pub fn frame(&mut self) -> Frame<'_, S> {
+        let (now, speed) = self.watch.read();
+        self.playhead.set_speed(speed, now);
         self.receive();
         let now = self.watch.now();
         self.show(now)
@@ -561,6 +584,7 @@ fn run<S: Simulation>(
         }
         let (rate, frame) = wanted();
         schedule.set_rate(rate, frame);
+        schedule.set_speed(watch.read().1);
         let wait = schedule.wait(clock());
         if arriving > 0 {
             schedule.restart();

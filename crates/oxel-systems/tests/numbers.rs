@@ -3,8 +3,9 @@
 //! line. This counts the numbers in the sources that are not, and compares them with the
 //! list in `data/numbers.txt`, which may only get shorter.
 //!
-//! What `params!` gives a name does not count, and neither do whole numbers, those of tests and
-//! those that say nothing by themselves: 0, 1, 2, a half, a quarter and powers of ten.
+//! What `params!` gives a name does not count, and neither do whole numbers, those of tests,
+//! the step of a law in `Step::within` and those that say nothing by themselves: 0, 1, 2, a
+//! half, a quarter and powers of ten.
 //!
 //! A file with fewer numbers than listed is fine. This writes the shorter list:
 //! ```sh
@@ -100,6 +101,11 @@ fn numbers(source: TokenStream, found: &mut Vec<(usize, String)>) {
                 i = rest.map_or(all.len(), |n| i + 3 + n);
                 continue;
             }
+        }
+        // `Step::within(1. / 240.)`: up to where a law holds is for its author to say.
+        if word(i, "Step") && word(i + 3, "within") {
+            i += 5;
+            continue;
         }
         match &all[i] {
             TokenTree::Group(g) => numbers(g.stream(), found),
@@ -214,7 +220,7 @@ fn it_finds_the_ones_that_count() {
             pub b: f64 = 5.5, "b" [1.5..=9.5]; /// .
             pub c: f64 = 5.6; } }
         fn f(x: f64) -> f64 { 0.5 * x.clamp(0., 1e-9) + 3_f64 * x + 0.07e2 + 1. / 0x3f as f64 }
-        const N: [usize; 2] = [12, 7];
+        const N: [usize; 2] = [12, 7]; const S: Step = Step::within(1. / 240.);
         #[cfg(test)] mod tests { const C: f64 = 6.6; }
         #[test] fn g() { assert!(7.7 > 1.) }
         const LAST: &str = "8.8"; const END: f64 = 9.9;

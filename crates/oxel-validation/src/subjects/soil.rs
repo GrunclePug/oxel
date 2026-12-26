@@ -3,9 +3,11 @@ use crate::{
     Bench, Rig,
     plate::{self, DIRT, SAND},
     tick, ticks,
+    wheel::{self, Wheel},
 };
-use oxel_ground::{Brush, Column, Domain, Location, Material, Tool};
+use oxel_ground::{Brush, Column, Domain, Location, Material, Tool, TyreKind};
 use oxel_soil::{Layer, Load, Profile, plough::Grip};
+use oxel_vehicle::rigid::adhesion::pull_off_pa;
 
 pub const RIGS: &[Rig] = &[
     Rig::new(
@@ -37,6 +39,11 @@ pub const RIGS: &[Rig] = &[
         "soil/ripping-tine",
         "Ndisya, Gitau, Mbuge and Hiuhu 2016, Agric. Eng. Int. 18(4), 52, figure 15, https://cigrjournal.org/index.php/Ejounral/article/view/3865",
         ripping_tine,
+    ),
+    Rig::new(
+        "soil/adhesion",
+        "Yuan et al. 2025, tables 1-2 and fig. 6 (normal pull-off stress of rubber on four cohesive soils)",
+        adhesion,
     ),
 ];
 
@@ -335,4 +342,75 @@ fn ripping_tine(bench: &mut Bench) {
             )
             .gap("our loam is weaker than their sandy clay, while the tine law holds");
     }
+}
+
+/// Rubber pulled off four soils, and what of them a wheel of the pickup takes along.
+/// The four pull-off points are the calibration knots of `pull_off_pa` itself, checked
+/// to keep the table and lookup honest.
+fn adhesion(bench: &mut Bench) {
+    // Share of clay, plastic and liquid limit, and the wetness at which most of it
+    // sticks, all over the dry mass. Then that greatest stress in kPa.
+    for (clay, plastic, liquid, water, kpa) in [
+        (0.1587, 0.1961, 0.2904, 0.3005, 18.24),
+        (0.3181, 0.2521, 0.3537, 0.3524, 23.49),
+        (0.3679, 0.2433, 0.3695, 0.3756, 26.41),
+        (0.4952, 0.2258, 0.4148, 0.4069, 34.49),
+    ] {
+        let soil = format!("soil with {:.0} % of clay", 100. * clay);
+        bench
+            .within(
+                &format!("pull-off from dry {soil}"),
+                "Pa",
+                pull_off_pa(clay, plastic, liquid, 0.),
+                0. ..=0.,
+            )
+            .must();
+        bench
+            .near(
+                &format!("greatest pull-off from {soil}"),
+                "kPa",
+                pull_off_pa(clay, plastic, liquid, water) / 1e3,
+                kpa,
+                0.1 * kpa,
+            )
+            .fitted();
+    }
+    // A hundredth more water halves it.
+    bench
+        .near(
+            "pull-off from the last soil, too wet",
+            "kPa",
+            pull_off_pa(0.4952, 0.2258, 0.4148, 0.4178) / 1e3,
+            17.8,
+            0.15 * 17.8,
+        )
+        .fitted();
+
+    // Dry soil in kg on the tyre after 3 m at 2 m/s, and after 4.5 m more at 15 m/s.
+    let coats = |soil: [f64; 4], moisture: f64| {
+        let bed = wheel::bed(0.3, soil, 0., moisture);
+        let mut wheel = Wheel::new(bed, 8., TyreKind::default(), 4500.);
+        [(1.5, 2.), (0.3, 15.)].map(|(seconds, speed)| {
+            wheel.drive(seconds, speed, speed);
+            let cells = &wheel.world.tread(0).cells;
+            cells.iter().flat_map(|c| c.mineral_kg).sum::<f64>()
+        })
+    };
+    let [mud, spun] = coats([0., 0., 0.25, 0.75], 0.55);
+    let [sand, _] = coats([0., 1., 0., 0.], 0.01);
+    // Nobody weighed these. The ranges say what anybody sees on a tyre.
+    bench
+        .within(
+            "damp mud on a tyre after 3 m",
+            "kg",
+            mud,
+            0.05..=f64::INFINITY,
+        )
+        .assumed();
+    bench
+        .within("dry sand on it over mud", "1", sand / mud, 0. ..=0.2)
+        .assumed();
+    bench
+        .within("mud left on it at 15 m/s", "1", spun / mud, 0. ..=0.8)
+        .assumed();
 }

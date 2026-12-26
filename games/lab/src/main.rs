@@ -9,6 +9,7 @@ mod hud;
 mod looks;
 mod maps;
 mod memory;
+mod moved;
 mod options;
 mod pilot;
 mod replay;
@@ -16,6 +17,7 @@ mod stage;
 mod stamp;
 mod trace;
 mod truck;
+mod tuning;
 mod weather;
 mod woods;
 

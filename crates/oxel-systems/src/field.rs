@@ -85,8 +85,11 @@ impl Air {
             viscosity,
         }
     }
-    /// kg/m³.
+    /// kg/m³. None in space, whatever its temperature.
     pub fn density(&self) -> f64 {
+        if self.pressure == 0. {
+            return 0.;
+        }
         self.pressure / (self.temperature * (self.gas + self.humidity * (VAPOUR - self.gas)))
     }
     /// Speed of sound in m/s.
@@ -104,6 +107,9 @@ impl Air {
     }
     /// Mean free path, m. Infinite in space.
     pub fn free(&self) -> f64 {
+        if self.pressure == 0. {
+            return f64::INFINITY;
+        }
         self.viscosity / self.pressure
             * (std::f64::consts::FRAC_PI_2 * self.gas * self.temperature).sqrt()
     }
@@ -190,10 +196,14 @@ mod tests {
         near(high.density(), 0.36391, 1e-3);
         near(high.sound(), 295.07, 1e-3);
         near(high.viscosity, 1.4216e-5, 1e-3);
-        let space = Air {
-            pressure: 0.,
-            ..day
-        };
-        assert_eq!(space.density(), 0.);
+        for space in [
+            Air {
+                pressure: 0.,
+                ..day
+            },
+            Air::earth(0., 0., 0.),
+        ] {
+            assert_eq!((space.density(), space.free()), (0., f64::INFINITY));
+        }
     }
 }

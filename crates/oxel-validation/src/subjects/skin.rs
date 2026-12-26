@@ -335,7 +335,7 @@ fn turning_legs(bench: &mut Bench) {
                 ];
                 if side == "x" && strong.contains(&(shape, name)) {
                     reading.gap(
-                        "1.4 to 1.7 times too much thrust, while the lift is right, reason unknown",
+                        "oxel-soil/plough.rs applies whole-leg depth ratio uniformly to shallow upper faces",
                     );
                 }
             }
@@ -551,7 +551,7 @@ fn level_rods(bench: &mut Bench) {
             0.25 * force,
         );
         if name == "half round" {
-            reading.gap("a third too little drag on a half round rod, reason unknown");
+            reading.gap("oxel-soil/plough.rs blends vertical pullout from upward face normal even in horizontal drag");
         }
         for (depth, lift) in [0.041, 0.103].into_iter().zip(lifts) {
             // The ground carries the undersides too well.
@@ -790,7 +790,7 @@ fn wide_sweeps(bench: &mut Bench) {
             // The formula of McKyes and Ali falls short of this one too, by a fifth.
             if name == "57 cm" {
                 reading
-                    .gap("a fifth to a third too light, like a published formula, reason unknown");
+                    .gap("oxel-soil/plough.rs blends vertical pullout from upward face normal and rig zeros adhesion");
             }
         }
     }

@@ -390,7 +390,7 @@ fn pull_and_tow_on_clay(bench: &mut Bench) {
                 read.sinkage / DIAMETER,
                 sinkage,
             )
-            .gap("sinks half as deep as in measured clay, reason unknown");
+            .gap("moisture 0.44 runs drained Bangkok clay instead of saturated fat clay and clamps 20 mm cone to 50 mm plate");
         let mut rig = Wheel::new(ground(), 1.4, TyreKind::Highway, load);
         rig.tow(0.8, 1.);
         let read = rig.tow(OVER, 1.);
@@ -402,7 +402,7 @@ fn pull_and_tow_on_clay(bench: &mut Bench) {
                 0.01 + 0.2 / (number - 1.5),
                 0.02,
             )
-            .gap("clay holds a free wheel back half as much as measured, reason unknown");
+            .gap("moisture 0.44 runs drained Bangkok clay instead of saturated fat clay, halving rolling drag");
     }
 }
 
@@ -451,7 +451,7 @@ fn ruts_of_an_eight_wheeler(bench: &mut Bench) {
         )
         .fitted()
         // Cells of 0.14 m gave 2.04, those of 70 mm give 1.99.
-        .gap("the rut stops growing after four trucks, reason unknown");
+        .gap("soaked moisture 0.9 triggers rubble backfill across reversing passes after four trucks");
     bench.curve("rut", ["trucks", "rut over diameter"], ruts);
     bench.curve("section", ["across m", "height m"], rig.across(0.4, 0.9));
 }

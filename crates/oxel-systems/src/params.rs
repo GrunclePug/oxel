@@ -9,7 +9,7 @@
 //!
 //! params! {
 //!     /// An engine.
-//!     #[derive(Clone, Debug)]
+//!     #[derive(Clone, Debug, PartialEq)]
 //!     pub struct Engine {
 //!         /// At the crank, with the throttle wide open.
 //!         pub power: f64 = 110e3, "power" [5e3..=2e6, unit::KILOWATT];
@@ -28,7 +28,7 @@
 //!     pub enum Fuel { Petrol = "petrol", Diesel = "diesel" }
 //! }
 //! params! {
-//!     #[derive(Clone, Debug)]
+//!     #[derive(Clone, Debug, PartialEq)]
 //!     pub struct Boat {
 //!         /// Both are alike.
 //!         pub engine: Engine = Engine::default(), "engine";
@@ -92,10 +92,38 @@
 //! ```
 //!
 //! Parameters in a port of a [`Graph`](crate::Graph) are led to by
-//! [`Graph::params`](crate::Graph::params), so that nobody wakes up because a menu looks.
+//! [`Graph::params`](crate::Graph::params), so that nobody wakes up because a menu looks:
 //!
-//! Names are for good: configurations and replays hold them. They are in lower case, and a
-//! menu uses them as labels too. Values are in SI everywhere but on the screen.
+//! ```
+//! # use oxel_systems::{Graph, Port, Time, params, params::*};
+//! # params! {
+//! #     #[derive(Clone, Debug, PartialEq)]
+//! #     pub struct Kite { /// Of cloth.
+//! #         pub area: f64 = 8., "area" [1.0..=30., "m²"]; }
+//! # }
+//! struct Sky { place: Graph, kite: Port<Tuned<Kite>> }
+//! impl Params for Sky {
+//!     fn params(&mut self, to: &mut Walk<'_>) {
+//!         to.group("kite", |to| self.place.params(&self.kite, to));
+//!     }
+//! }
+//! let mut place = Graph::new(Time(0));
+//! // Its name, its unit and what is in it. `PartialEq` tells its readers what is new.
+//! let kite = place.port("kite", "", Tuned::new(Kite::default()));
+//! let mut sky = Sky { place, kite };
+//! assert!(Order::Set("kite/area".into(), Value::Number(12.)).obey(&mut sky).is_empty());
+//! ```
+//!
+//! A save of the graph holds the parameters. What is plain data beside them, and what they
+//! were made with, has to be there already when it loads.
+//!
+//! A shader reads them by the same names, see [`shader`].
+//!
+//! Names are for good: configurations and replays hold them. A game that has to change one
+//! says so in a list for [`moved`], and old files go on working. Names are in
+//! lower case, and a menu uses them as labels too. Values are in SI everywhere but on the
+//! screen.
+pub mod shader;
 use crate::{Keep, Tape};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
@@ -142,6 +170,21 @@ impl<'de> Deserialize<'de> for Value<String> {
 pub struct Unit {
     pub sign: &'static str,
     pub one: f64,
+}
+impl Unit {
+    /// What people type who search for it.
+    fn words(self) -> &'static str {
+        match self.sign {
+            "rev/min" => "rpm",
+            "°" => "degrees",
+            "°/s" => "degrees per second",
+            "%" => "percent",
+            "km/h" => "kmh kph",
+            "m²" => "m2 square metres",
+            "m³" => "m3 cubic metres",
+            _ => "",
+        }
+    }
 }
 /// Units that differ from SI. One of SI is given by its sign alone, `"kg"`.
 pub mod unit {
@@ -202,6 +245,11 @@ impl Spec {
     pub fn help(&self) -> &'static str {
         self.help.trim_start()
     }
+    /// Whether a number lies in the range. The end of it, as an `f32` has it, does.
+    fn holds(&self, x: f64) -> bool {
+        let hair = f64::from(f32::EPSILON) * x.abs();
+        (self.range[0] - hair..=self.range[1] + hair).contains(&x)
+    }
     /// The range covers so much that a slider should go by factors.
     pub fn wide(&self) -> bool {
         self.range[0] > 0. && self.range[1] >= 100. * self.range[0]
@@ -254,11 +302,11 @@ impl<P> Row<P> {
         let Value::Number(made) = self.made else {
             return 1.;
         };
+        if self.kind == Kind::Whole {
+            return self.spec.step.round().max(1.);
+        }
         if self.spec.step > 0. {
             return self.spec.step;
-        }
-        if self.kind == Kind::Whole {
-            return 1.;
         }
         let [low, high] = self.spec.range;
         let size = if made == 0. { high - low } else { made };
@@ -273,7 +321,13 @@ impl<P> Row<P> {
     /// Digits behind the point that its step needs, in the unit it is shown in.
     pub fn decimals(&self) -> usize {
         let step = self.step() / self.spec.unit.one;
-        (-(step.log10() + 1e-9).floor()).clamp(0., 12.) as usize
+        let first = (-(step.log10() + 1e-9).floor()).clamp(0., 12.) as usize;
+        let whole = |digits: &usize| {
+            let n = step * 10f64.powi(*digits as i32);
+            (n - n.round()).abs() < 1e-6 * n
+        };
+        // A step of 0.25 needs two.
+        (first..first + 3).find(whole).unwrap_or(first)
     }
     /// The value, if it can hold it, whatever its range.
     fn fits(&self, to: &Value<String>) -> Option<Value> {
@@ -581,13 +635,16 @@ fn turn(
         };
         let [low, high] = row.spec.range;
         let (new, why) = match row.fits(value) {
-            Some(Value::Number(x)) if !(low..=high).contains(&x) => {
-                (Some(Value::Number(x.clamp(low, high))), Some(Why::Beyond))
+            Some(Value::Number(x)) => {
+                let beyond = (!row.spec.holds(x)).then_some(Why::Beyond);
+                (Some(Value::Number(x.clamp(low, high))), beyond)
             }
             Some(new) => (Some(new), None),
             None => (others.then_some(row.made), Some(Why::Unfit)),
         };
-        met.insert(path, why);
+        // Two of the same path may differ in what they can hold.
+        let fault = met.entry(path).or_insert(None);
+        *fault = fault.or(why);
         new
     });
     let fault = |path: &String| {
@@ -603,6 +660,27 @@ fn turn(
     to.keys().filter_map(fault).collect()
 }
 
+/// Where a path from an older version leads now. Each pair is an old path and the new one, with
+/// all that lies below, in the order in which they changed. `""` as the new one is for what is
+/// gone for good, and then there is none.
+///
+/// Files do not say from which version they are, so an old path must never get another
+/// meaning: what is written under it today would move as well.
+///
+/// ```
+/// # use oxel_systems::params::moved;
+/// let paths = [("ship", "boat"), ("boat/horn", "")];
+/// assert_eq!(moved("ship/engine/power", &paths).as_deref(), Some("boat/engine/power"));
+/// assert_eq!(moved("ship/horn", &paths), None);
+/// ```
+pub fn moved(path: &str, paths: &[(&str, &str)]) -> Option<String> {
+    paths.iter().try_fold(path.to_owned(), |path, (old, new)| {
+        if old.is_empty() || !below(&path, old) {
+            return Some(path);
+        }
+        (!new.is_empty()).then(|| format!("{new}{}", &path[old.len()..]))
+    })
+}
 /// A name for the values that differ from how things were made, by path.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Configuration {
@@ -632,6 +710,23 @@ impl Configuration {
             Order::Reset(top) => self.values.retain(|path, _| !below(path, top)),
             Order::Load(all) => self.clone_from(all),
         }
+    }
+    /// The same after some paths have got others, see [`moved`]. A value that is there under
+    /// the new path already goes first.
+    #[must_use]
+    pub fn moved(mut self, paths: &[(&str, &str)]) -> Self {
+        let mut led = vec![];
+        for (path, value) in std::mem::take(&mut self.values) {
+            match moved(&path, paths) {
+                Some(new) if new == path => drop(self.values.insert(path, value)),
+                Some(new) => led.push((new, value)),
+                None => {}
+            }
+        }
+        for (path, value) in led {
+            self.values.entry(path).or_insert(value);
+        }
+        self
     }
     /// The text of its file.
     pub fn json(&self) -> String {
@@ -677,7 +772,7 @@ impl Board {
     /// Those that were made with a number beyond their range. A test of each crate wants none.
     pub fn astray(&self) -> impl Iterator<Item = &Row> {
         self.rows.iter().filter(|row| match row.made {
-            Value::Number(x) => !(row.spec.range[0]..=row.spec.range[1]).contains(&x),
+            Value::Number(x) => !row.spec.holds(x),
             _ => false,
         })
     }
@@ -686,7 +781,8 @@ impl Board {
     pub fn search<'a>(&'a self, words: &str) -> impl Iterator<Item = &'a Row> {
         let by_path = |row: &Row, word: &str| holds(&row.path, word);
         let by_all = move |row: &Row, word: &str| {
-            let more = [row.spec.help(), row.spec.unit.sign];
+            let unit = row.spec.unit;
+            let more = [row.spec.help(), unit.sign, unit.words()];
             by_path(row, word)
                 || more
                     .iter()

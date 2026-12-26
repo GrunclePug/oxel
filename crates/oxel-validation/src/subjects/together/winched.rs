@@ -21,7 +21,7 @@ pub fn into_a_pond(bench: &mut Bench) {
             0.6,
             0.15,
         )
-        .gap("soaked soil lets go almost as late as dry, reason unknown");
+        .gap("dry moisture 0.075 sits below residual saturation in oxel-soil/pores.rs, reversing suction");
 }
 /// The largest moment until it goes.
 fn thrown(moisture: f64) -> f64 {

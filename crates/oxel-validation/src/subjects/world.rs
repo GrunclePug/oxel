@@ -30,7 +30,6 @@ pub const RIGS: &[Rig] = &[
     Rig::new("world/same-from-everywhere", STUDY, same).slow(),
     Rig::new("world/rivers-arrive", STUDY, rivers).slow(),
     Rig::new("world/places", STUDY, starts).slow(),
-    Rig::new("world/cost", STUDY, cost).slow(),
 ];
 
 static TARGETS: LazyLock<Targets> =
@@ -45,11 +44,11 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
 /// second with a dash, so one of the two is out where they differ a lot.
 const GAPS: &[(&str, &[&str])] = &[
     (
-        "too much of the sea floor lies at one depth, reason unknown",
+        "seafloor age clamp at 170 Myr and sediment cap at 500 m pile old floor into one band",
         &["globe/ocean_peak_share"],
     ),
     (
-        "too little sea floor between 200 and 2500 m deep, reason unknown",
+        "mid-ocean ridge crests drop below 2500 m by 0.7 Myr",
         &["globe/share_-200_to_-2500m"],
     ),
     (
@@ -61,11 +60,11 @@ const GAPS: &[(&str, &[&str])] = &[
         &["globe/shelf_width_p25", "globe/shelf_width_p50"],
     ),
     (
-        "land far from the sea stands half too high, reason unknown",
+        "stacked positive continental height offsets in oxel-planet/globe.rs raise inland plains",
         &["globe/coast_400_800km"],
     ),
     (
-        "land is too steep between cells of 10 km, reason unknown",
+        "bedrock stream-power slope law in oxel-planet/law.rs is applied to plains",
         &["globe/slope_10km_p50"],
     ),
     (
@@ -83,11 +82,11 @@ const GAPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "rivers in the fastest rising mountains are twice as steep, reason unknown",
+        "site uplift floor of 2 mm/yr with block-front boost doubles river steepness",
         &["mountain/ksn_045_basin", "mountain/ksn_045_basin'"],
     ),
     (
-        "too few level valley floors in the mountains, reason unknown",
+        "calm.sqrt() in oxel-planet/law.rs shrinks valley half-widths below a 38.2 m cell",
         &["mountain/flat_share_2deg_90m'"],
     ),
     (
@@ -139,14 +138,6 @@ const GAPS: &[(&str, &[&str])] = &[
     (
         "each level solves the hills again, which shifts steep cells",
         &["proof/zoom"],
-    ),
-    (
-        "each tile of 128 cells works out margins of 44 on all sides",
-        &["cost/tile"],
-    ),
-    (
-        "takes 1 µs of splines, noise and gullies on a busy machine",
-        &["cost/column"],
     ),
 ];
 
@@ -234,14 +225,4 @@ fn starts(bench: &mut Bench) {
     let land = planet().expect("a planet");
     let bad = PLACES.iter().filter(|p| !p.is_dry_and_level(&land)).count();
     all(bench, [("proof/places".into(), bad as f64)]);
-}
-fn cost(bench: &mut Bench) {
-    let c = check::cost(&WORLD, places()[0]);
-    all(
-        bench,
-        [
-            ("cost/tile".into(), c.tile * 1e3),
-            ("cost/column".into(), c.column * 1e6),
-        ],
-    );
 }

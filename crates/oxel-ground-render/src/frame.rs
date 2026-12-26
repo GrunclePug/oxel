@@ -5,7 +5,10 @@ use super::{
     targets::{CASCADES, SHADOW_SIZE},
     wakes::WAKES,
 };
-use crate::camera::{FAR, Lens, NEAR};
+use crate::{
+    camera::{FAR, Lens, NEAR},
+    picture::Picture,
+};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 use oxel_ground::{CELL, Falling, Location};
@@ -40,6 +43,8 @@ pub struct Settings {
     /// from zero to one tick. Everything that moves is drawn where it was
     /// then: a particle at `position - pace * lag_s`.
     pub lag_s: f64,
+    /// What a player may turn of it.
+    pub picture: Picture,
 }
 
 impl Default for Settings {
@@ -54,6 +59,7 @@ impl Default for Settings {
             falling: Falling::default(),
             time: 0.,
             lag_s: 0.,
+            picture: Picture::default(),
         }
     }
 }
@@ -224,7 +230,9 @@ impl Frame {
                 NEAR as f32,
             ),
             viewport: Vec4::new(w, h, 1. / w, 1. / h),
-            insolation: light.direct.extend(3.1 * light.used),
+            insolation: light
+                .direct
+                .extend(settings.picture.finish.exposure as f32 * light.used),
             ambient: light.diffuse.extend(light.clear),
             extinction: light.extinction.extend(light.dulls),
             cloud: light.cloud.extend(1. - light.disc),

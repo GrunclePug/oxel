@@ -114,8 +114,9 @@ fn stone(name: &'static str, soil: [f64; 4], fall: f64) -> (Lines, f64) {
             0.15,
         )
         .must()
-        .gap = (name == "stone on mud from 3 m")
-            .then_some("the ring runs a hair too slowly, reason unknown");
+        .gap = (name == "stone on mud from 3 m").then_some(
+            "radial spreading slows the ring crest below the 1D planar simple-wave speed",
+        );
         b.near(
             &say("weight that bed and water bear"),
             "1",
@@ -214,6 +215,6 @@ fn in_any_order() -> Lines {
         bench
             .near("both at once: what their order changes", "m", off, 0., 1e-6)
             .must()
-            .gap("their order changes some micrometres since cells are finer, reason unknown");
+            .gap("oxel-bodies/bubble.rs updates basin, land and dig sequentially in slot order");
     })]
 }

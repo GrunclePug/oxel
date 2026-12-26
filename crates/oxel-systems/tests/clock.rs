@@ -283,3 +283,62 @@ fn in_slow_motion_the_same_ticks_come_later() {
     // A fifth of a second, less what it takes to begin.
     assert!((0.08..0.23).contains(&shown), "{shown} s");
 }
+
+/// The controls answer in the player's time, whatever the clock did before.
+#[test]
+fn soon_after_the_change_to_slow_motion_an_order_shows_at_once() {
+    // Others may use the machine as well, so the best of a few counts.
+    let late = [(); 4].map(|()| late_in_slow_motion());
+    let best = late.into_iter().fold(f64::MAX, f64::min);
+    assert!(best < 0.15, "{late:.3?} s");
+}
+fn late_in_slow_motion() -> f64 {
+    let mut live = Live::start(Count::new(), || {});
+    live.set_rate(Rate::Real {
+        shortest: 1. / 250.,
+        longest: 1. / 30.,
+    });
+    let frames = |live: &mut Live<Count>, most: f64| {
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs_f64() < most && !live.frame().jumped {
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        start.elapsed().as_secs_f64()
+    };
+    frames(&mut live, 0.7);
+    live.set_speed(0.0625);
+    frames(&mut live, 1.);
+    live.send(1000);
+    frames(&mut live, 2.)
+}
+
+/// The longest time without anything new in the picture.
+fn stands_still(live: &mut Live<Count>, seconds: f64) -> f64 {
+    let start = std::time::Instant::now();
+    let (mut shown, mut moved, mut longest) = (live.frame().time, start, 0f64);
+    while start.elapsed().as_secs_f64() < seconds {
+        std::thread::sleep(Duration::from_millis(4));
+        let time = live.frame().time;
+        if time > shown {
+            (shown, moved) = (time, std::time::Instant::now());
+        }
+        longest = longest.max(moved.elapsed().as_secs_f64());
+    }
+    longest
+}
+/// The thread of the simulation may just be waiting for the next tick of slow motion, a
+/// quarter of a second away.
+#[test]
+fn back_at_full_speed_the_world_goes_on_at_once() {
+    // At four moments of such a wait. Others may use the machine as well, so one may fail.
+    let mut still = [0., 0.067, 0.133, 0.2].map(|more| {
+        let mut live = Live::start(Count::new(), || {});
+        stands_still(&mut live, 0.2);
+        live.set_speed(0.0625);
+        stands_still(&mut live, 0.6 + more);
+        live.set_speed(1.);
+        stands_still(&mut live, 0.4)
+    });
+    still.sort_by(f64::total_cmp);
+    assert!(still[2] < 0.08, "it stood still for {still:.3?} s");
+}

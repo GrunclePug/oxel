@@ -14,6 +14,7 @@
 - `Gpu`: requests a high-performance `wgpu` adapter/device and reads back textures (`Gpu::new`, `Gpu::screenshot`, `Gpu::read_pixels`).
 - `Renderer`: owns pipelines, shadow maps, and targets (`Renderer::new`, `Renderer::draw`, `Renderer::set_style`, `Renderer::set_sun`, `Renderer::follow`, `Renderer::targets`).
 - `Scene` and `Settings`: per-frame inputs (mesh, particles, imprints, foam, swell, wakes, churns, flames, globe, lens, quality, debug views, and G-buffer toggle).
+- `Picture`: numbers of the picture that a player can turn, in `Settings`. Shaders read them by name as `frame.picture.finish_contrast`.
 - `Style`: ten replaceable WGSL shader hooks, optional square power-of-two texture layers, and `tuning` parameters; start from `Style::natural()`.
 - `Actors`: trait for custom scene objects sharing the same light and shadows, with built-in `Solids` and `Crowd`.
 - `camera::Orbit` and `camera::Lens`: local-frame camera, reversed-Z projection, and terrain ray intersection.

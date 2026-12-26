@@ -66,6 +66,7 @@ struct Frame {
                        // shows, the damp of all land under weather by hand, the share of things that is wet with
                        // rain, and of land under single drops, and in the end the clock and the place of two moments each, see weathered.wgsl
     tuning: array<vec4f,8>, // free parameters of the active style
+    picture: Picture,       // numbers that a player can turn, by name, see picture.rs
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d_array;

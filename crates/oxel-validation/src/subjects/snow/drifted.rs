@@ -80,7 +80,7 @@ pub fn ruts_in_wind(bench: &mut Bench) {
     let starts = starts.unwrap_or(f64::INFINITY);
     bench
         .within("wind that drifts it", "m/s", starts, 0. ..=6.)
-        .gap("snow begins to drift a tenth too late, reason unknown");
+        .gap("hardcoded tunnel roughness 0.1 mm and 0.37 mm grain raise threshold from 6.0 to 6.6 m/s");
 
     let ruts = [20..24, 33..37];
     let mut sheet = field(4, |x| {

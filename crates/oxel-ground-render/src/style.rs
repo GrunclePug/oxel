@@ -99,6 +99,7 @@ impl Style {
     pub(crate) fn prelude(&self, rays: bool) -> String {
         [
             if rays { "enable wgpu_ray_query;" } else { "" },
+            &crate::picture::wgsl(),
             include_str!("../shaders/frame.wgsl"),
             include_str!("../shaders/light.wgsl"),
             include_str!("../shaders/deck.wgsl"),

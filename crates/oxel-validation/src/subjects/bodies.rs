@@ -344,7 +344,7 @@ fn roll_of_a_box(bench: &mut Bench) {
         // Real waves of this pace are short and take little away. The long ones
         // of the world take more, and all of it at small tilts.
         let why = if tilt > 20. {
-            "swings on too far from a large tilt, reason unknown"
+            "no bilge-vortex eddy damping in oxel-bodies/water.rs at large roll"
         } else {
             LONG_WAVES
         };
@@ -607,7 +607,9 @@ fn slope_and_stack(bench: &mut Bench) {
         let [_, y, z] = lab.speed(block);
         let speed = y.hypot(z);
         if moves {
-            let law = 9.81 * (steep.sin() - friction * steep.cos()) * 1.5;
+            // A whole number of steps, which need not add up to 1.5 s.
+            let elapsed = f64::from(ticks(1.5)) * tick();
+            let law = 9.81 * (steep.sin() - friction * steep.cos()) * elapsed;
             bench
                 .near(
                     "speed after 1.5 s on 25 degrees, friction 0.2",
@@ -726,7 +728,7 @@ fn car_in_a_flood(bench: &mut Bench) {
     let dry = carried(0.);
     let mut curve = vec![[0., 1.]];
     let mut floats = f64::INFINITY;
-    for deep in [0.97, 1.05, 1.15, 1.25] {
+    for deep in [0.40, 0.56, 0.75, 0.90, 0.97, 1.05, 1.15, 1.25] {
         let share = carried(deep) / dry;
         curve.push([deep, share]);
         if share < 0.02 {

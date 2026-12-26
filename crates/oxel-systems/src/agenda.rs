@@ -91,8 +91,10 @@ impl<K: Copy + Ord> Agenda<K> {
     }
     /// Take the steps of this ladder, [`Io::ladder`](crate::Io::ladder). Do it first
     /// in each step of the system. When the tick has changed, whoever is awake and
-    /// would be done in the middle of the coming one ends its step before it. Longer
-    /// steps go on, so ticks of any lengths cost those nothing.
+    /// would be done in the middle of the coming one ends its step before it: they are
+    /// due at `over.from`, so call [`turn`](Self::turn) for that first, or their step
+    /// becomes longer than they asked for. Longer steps go on, so ticks of any lengths
+    /// cost those nothing.
     pub fn follow(&mut self, ladder: Ladder) {
         if self.ladder == ladder {
             return;
@@ -151,9 +153,10 @@ impl<K: Copy + Ord> Agenda<K> {
     /// Something touches it at `at`. That ends its step or its sleep, and it is
     /// due at the next turn from then on.
     ///
-    /// If you do this for a neighbour while you work out a turn, call
-    /// [`turn`](Self::turn) again for the same moment, and change the states only
-    /// after that. Then each part goes to this moment as it was.
+    /// If you do this for a neighbour while you work out a turn, first ask for all
+    /// the borders of those that are due, then call [`turn`](Self::turn) again for the
+    /// same moment, and change the states only after that. Then each part goes to this
+    /// moment as it was, and no border is booked twice or not at all.
     pub fn wake(&mut self, slot: Slot, at: Time) {
         let Some(part) = self.part_mut(slot) else {
             return;

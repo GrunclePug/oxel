@@ -20,7 +20,7 @@ static TARGETS: LazyLock<Targets> =
 /// Numbers that the model misses, by the reason.
 const GAPS: &[(&str, &[&str])] = &[
     (
-        "1.3 to 1.6 times as many folds as measured, reason unknown",
+        "oxel-cloth/weave.rs clamps bias twist stiffness to zero on these fabrics",
         &["nodes.W2", "nodes.W4", "nodes.K1"],
     ),
     (
@@ -28,11 +28,11 @@ const GAPS: &[(&str, &[&str])] = &[
         &["drape.K2"],
     ),
     (
-        "firm cloth hangs too softly, reason unknown",
+        "buckling stiffness in oxel-cloth/weave.rs scales as 1/rest^2 per unit width",
         &["drape.elastane", "drape.cotton", "drape.heavy"],
     ),
     (
-        "finer cells still change the drape by 5 %, reason unknown",
+        "buckling stiffness in oxel-cloth/weave.rs quadruples per unit width when halving cell size",
         &["drape.mesh"],
     ),
     (
@@ -40,11 +40,11 @@ const GAPS: &[(&str, &[&str])] = &[
         &["twist.wide", "twist.touch", "twist.long"],
     ),
     (
-        "silicone flutters at half to two thirds of the wind, reason unknown",
+        "added-mass scaling in oxel-cloth/air.rs lowers silicone flutter onset",
         &["wind.flutter.thin", "wind.flutter.thick"],
     ),
     (
-        "the flag flaps slower and catches less wind than measured, reason unknown",
+        "clamping one of eight cells shortens the free flag by 12.5 % alongside air.rs edge mass",
         &["flag.pitch", "flag.drag"],
     ),
 ];

@@ -85,7 +85,7 @@
    9 crates/oxel-ground-render/src/depths.rs
   34 crates/oxel-ground-render/src/falls.rs
    3 crates/oxel-ground-render/src/flames.rs
-  10 crates/oxel-ground-render/src/frame.rs
+   9 crates/oxel-ground-render/src/frame.rs
   11 crates/oxel-ground-render/src/globe.rs
    4 crates/oxel-ground-render/src/globe/patch.rs
    1 crates/oxel-ground-render/src/gpu.rs
@@ -237,7 +237,7 @@
    6 crates/oxel-sea/src/surf.rs
   20 crates/oxel-sea/src/swell.rs
   39 crates/oxel-sea/src/wind.rs
-   4 crates/oxel-sky/src/above.rs
+   3 crates/oxel-sky/src/above.rs
   14 crates/oxel-sky/src/air.rs
   56 crates/oxel-sky/src/body.rs
   17 crates/oxel-sky/src/cover.rs
@@ -363,18 +363,19 @@
   29 games/lab/src/craft/ship/mod.rs
    1 games/lab/src/desktop.rs
   13 games/lab/src/drive.rs
-   3 games/lab/src/field.rs
+   4 games/lab/src/field.rs
    5 games/lab/src/film/measure.rs
   19 games/lab/src/film/mod.rs
   87 games/lab/src/film/scenes.rs
   18 games/lab/src/film/sheet.rs
-   7 games/lab/src/game.rs
+   5 games/lab/src/game.rs
   50 games/lab/src/hud/board.rs
   19 games/lab/src/hud/cable.rs
   99 games/lab/src/hud/flight.rs
- 277 games/lab/src/hud/icons.rs
- 198 games/lab/src/hud/mod.rs
- 132 games/lab/src/hud/panels.rs
+ 323 games/lab/src/hud/icons.rs
+ 214 games/lab/src/hud/mod.rs
+ 144 games/lab/src/hud/panels.rs
+ 128 games/lab/src/hud/parameters.rs
   23 games/lab/src/maps/firs.rs
   33 games/lab/src/maps/grounds.rs
  210 games/lab/src/maps/lake.rs

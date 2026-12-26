@@ -502,7 +502,7 @@ fn snow(bench: &mut Bench) {
         let hole = 100. * deep * (1. - density / 1186.);
         bench
             .near(&format!("prints in {what}"), "cm", z, hole, 0.18 * hole)
-            .gap("prints go three fifths as deep as measured, reason unknown");
+            .gap("1D snow compaction lacks lateral shear and oxel-walker/footing.rs uses tyre width 0.34 m instead of boot width");
         // Two groups, and the spread of a pace that people choose, 0.12 m/s.
         let paces = if z < 37. {
             [ramaswamy(z), heinonen(z)]
@@ -830,7 +830,7 @@ fn swim(bench: &mut Bench) {
 
     // The hands were fitted to the force on a hand, and no pace was fitted.
     const CLOTHES: f64 = 1.56;
-    const SLOW: &str = "swims a fifth too slowly, reason unknown";
+    const SLOW: &str = "oxel-walker/swim.rs double-counts whole-body swimsuit drag GLIDE on top of limb cross-flow drag";
     let [easy, hard] = [false, true].map(|run| laps(run, 1.));
     bench
         .near("easy crawl in a swimsuit", "m/s", easy[0], 0.75, 0.08)

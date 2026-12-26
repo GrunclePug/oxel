@@ -4,15 +4,15 @@ use clap::Parser;
 use egui::{Event, Modifiers, PointerButton, RawInput};
 use oxel_ground::{Controls, systems::clock::Simulation};
 
-struct Driver {
-    ctx: Context,
-    hud: Hud,
-    game: Game,
-    field: Field,
+pub(super) struct Driver {
+    pub ctx: Context,
+    pub hud: Hud,
+    pub game: Game,
+    pub field: Field,
     time: f64,
 }
-const SIZE: [u32; 2] = [1440, 900];
-fn key(logical: Key, physical: Key, pressed: bool, modifiers: Modifiers) -> Event {
+pub(super) const SIZE: [u32; 2] = [1440, 900];
+pub(super) fn key(logical: Key, physical: Key, pressed: bool, modifiers: Modifiers) -> Event {
     Event::Key {
         key: logical,
         physical_key: Some(physical),
@@ -21,7 +21,7 @@ fn key(logical: Key, physical: Key, pressed: bool, modifiers: Modifiers) -> Even
         modifiers,
     }
 }
-fn tap(k: Key) -> Vec<Event> {
+pub(super) fn tap(k: Key) -> Vec<Event> {
     [true, false]
         .map(|pressed| key(k, k, pressed, Modifiers::default()))
         .to_vec()
@@ -38,7 +38,7 @@ impl Driver {
     fn new() -> Self {
         Self::on("divide")
     }
-    fn on(map: &str) -> Self {
+    pub fn on(map: &str) -> Self {
         let ctx = Context::default();
         let hud = Hud::new(&ctx);
         let opts = Options::parse_from(["test", "--map", map]);
@@ -55,7 +55,7 @@ impl Driver {
         test.input(vec![Event::PointerMoved(pos2(1080., 550.))]);
         test
     }
-    fn input(&mut self, events: Vec<Event>) {
+    pub fn input(&mut self, events: Vec<Event>) {
         self.at(events, SIZE);
     }
     fn at(&mut self, events: Vec<Event>, size: [u32; 2]) {
@@ -102,12 +102,12 @@ impl Driver {
         all
     }
     /// One tick, with the driving input it saw.
-    fn advance(&mut self) -> Option<Controls> {
+    pub fn advance(&mut self) -> Option<Controls> {
         self.field.step(STEP);
         self.field.report.applied.map(|h| h.controls)
     }
     /// Let the panels see the last tick.
-    fn show(&mut self) {
+    pub fn show(&mut self) {
         self.game.watch(&mut self.field, STEP);
     }
     fn volume(&self) -> f64 {
@@ -363,7 +363,7 @@ fn a_tap_between_steps_is_retained_exactly_once() {
 #[test]
 fn slow_motion_is_announced_only_while_it_lasts() {
     let mut d = Driver::new();
-    let mut announced = |rate: f32, paused: bool| {
+    let mut after = |seconds: f64, rate: f32, paused: bool| {
         (d.game.desk.rate, d.game.desk.paused) = (rate, paused);
         let raw = RawInput {
             screen_rect: Some(bounds(0., 0., 1440., 900.)),
@@ -372,18 +372,21 @@ fn slow_motion_is_announced_only_while_it_lasts() {
         };
         let out = d
             .ctx
-            .run_ui(raw, |ui| d.hud.draw(ui, &mut d.game, Some(1. / 120.)));
+            .run_ui(raw, |ui| d.hud.draw(ui, &mut d.game, Some(seconds)));
         let found = out.shapes.iter().any(|s| match &s.shape {
-            egui::Shape::Text(text) => text.galley.text().contains("Slow motion 70 %"),
+            egui::Shape::Text(text) => text.galley.text().contains("Runs at 70 %"),
             _ => false,
         });
         out.drop_without_applying_deltas();
         found
     };
-    assert!(!announced(1., false));
-    assert!(announced(0.7, false));
-    assert!(!announced(0.7, true));
-    assert!(!announced(0.99, false));
+    assert!(!after(2., 1., false));
+    // A craft that comes into the world takes a tenth of a second.
+    assert!(!after(0.1, 0.7, false));
+    assert!(!after(0.1, 1., false));
+    assert!(after(1., 0.7, false));
+    assert!(!after(1., 0.7, true));
+    assert!(!after(1., 0.99, false));
 }
 #[test]
 fn the_wind_slider_reaches_the_world() {
@@ -561,10 +564,13 @@ fn every_place_and_craft_can_be_reached_in_a_window_of_any_height() {
                 .chain(places)
                 .chain(crafts)
                 .collect();
-            let mut seen = d.reads(
-                vec![Event::PointerMoved(pos2(180., 0.6 * height as f32))],
-                size,
+            // A low window is a wide one, where the panels stand further in.
+            let spread = d.game.desk.comfort.interface.spread as f32 * height as f32;
+            let over = pos2(
+                180. + 0.5 * (size[0] as f32 - spread).max(0.),
+                0.6 * height as f32,
             );
+            let mut seen = d.reads(vec![Event::PointerMoved(over)], size);
             let missing = |seen: &[String]| {
                 wanted
                     .iter()
@@ -630,4 +636,21 @@ fn a_player_sees_from_the_start_how_to_get_out_and_what_they_play() {
         seen.contains(&format!("Get into the {}", near.label.to_lowercase())),
         "{seen:?}"
     );
+}
+/// Where the sun rises is east, and at noon it stands in the south.
+#[test]
+fn the_compass_agrees_with_the_sun() {
+    let site = oxel_ground::sky::Site::default();
+    for (way, wanted) in [
+        ([0., 0., 1.], 0.),
+        ([1., 0., 0.], 90.),
+        ([0., 0., -1.], 180.),
+        ([-1., 0., 0.], 270.),
+    ] {
+        // East, up and north, as the sky counts.
+        let [x, _, z] = site.axes(way);
+        let seen = bearing(x.atan2(z));
+        let off = (seen - wanted + 180.).rem_euclid(360.) - 180.;
+        assert!(off.abs() < 1e-6, "{way:?} reads {seen}");
+    }
 }

@@ -191,7 +191,7 @@ fn land(bench: &mut Bench) {
     bench.target(&TARGETS, "s-touch-real", touch[1]);
     bench
         .within(
-            "the same, apart at 30, 60 and 144 steps a second",
+            "touchdown speed, apart at 30, 60 and 144 steps a second",
             "m/s",
             spread(&touch),
             0.0..=0.15,
@@ -206,7 +206,7 @@ fn land(bench: &mut Bench) {
     );
     bench
         .within(
-            "the same, apart at 30, 60 and 144 steps a second",
+            "delta-v, apart at 30, 60 and 144 steps a second",
             "m/s",
             spread(&took),
             0.0..=60.,

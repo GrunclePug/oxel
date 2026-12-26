@@ -11,7 +11,8 @@ const DEPTH: Option<&str> =
     Some("a deeper bed packed denser under the same tyre, here depth does not count");
 const ASIDE: Option<&str> =
     Some("the first axle already squeezes aside what took a real truck two");
-const DENSE: Option<&str> = Some("a quarter too dense under this truck, reason unknown");
+const DENSE: Option<&str> =
+    Some("monotonic KNEADS in oxel-soil/snow/press.rs extrapolates Abele and Gow too densely");
 const CELLS: Option<&str> = Some("ruts come out deeper with cells of 70 mm than of 140");
 const TOP: Option<&str> = Some("all snow that breaks packs as hard as that right under the plate");
 const WARM: Option<&str> =
@@ -20,7 +21,9 @@ const WORK: Option<&str> =
     Some("a wheel pays for pressing snow as in a cylinder, real ones paid less");
 const SOFT: Option<&str> =
     Some("a soft tyre gets neither wider nor longer, so it meets no more snow");
-const GRIP: Option<&str> = Some("a fifth too little grip on packed snow, reason unknown");
+const GRIP: Option<&str> = Some(
+    "oxel-vehicle/rigid/contact.rs adds fixed 0.04 snow rolling drag on top of compaction work",
+);
 
 /// Fresh snow from the sky, shaved level in a cylinder and pressed by a testing
 /// machine at 0.027 to 27 cm/s, 0 to -40 °C. How dense a pressure makes it

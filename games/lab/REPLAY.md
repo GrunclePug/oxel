@@ -52,7 +52,7 @@ A script is a list of changes. Each applies before its `tick` and holds until ch
 | `place` | go to another place, as with a click in the panel of places: `{"map":"lake","site":"slip"}` |
 | `drive` | steer through places at a speed in m/s and brake at the last: `{"to":[[0,20],[12,30]],"speed":8}`. A place may name the speed on the way to it, backwards when negative: `[12,30,-2]`. On foot, walk there. `null` lets go. A drive with a fixed `throttle` and `steer` ends elsewhere after each change to the ground, this one does not |
 | `watch` | look at the craft from outside: `{"from":[20,4],"height":1.7}` stands at a place, `{"beside":[12,3,0]}` keeps to its left, above and ahead. `null` goes back behind it. The world does the same as without |
-| `set` | turn parameters, by their path and in SI: `{"boat/engine/power":1000000}`. `null` puts one back, or all below a path. An unknown path ends the replay |
+| `set` | turn parameters, by their path and in SI: `{"boat/engine/power":1000000}`. `null` puts one back, or all below a path. `picture/finish/exposure`, `contrast` and `colour` are those of the picture. An unknown path ends the replay |
 | `brake`, `fourWheelDrive`, `diffLock`, `lowGear` | true or false |
 | `tyre` | highway, allTerrain, offRoad, mud, chains |
 | `yaw`, `pitch`, `range` | camera angles in radians and distance in metres |
@@ -67,7 +67,9 @@ A script is a list of changes. Each applies before its `tick` and holds until ch
 | `skyPace` | another pace, without a new day |
 | `relocate`, `rescue` | place the truck, or put it back on its wheels |
 | `view` | 0 image, 1 materials, 2 moisture |
-| `panel` | open sites, setup, help, telemetry or tyres, or null to close it |
+| `configuration` | turn every parameter as a saved configuration has it, by its name or from a file |
+| `panel` | open sites, setup, help, telemetry, tyres or parameters, or null to close it |
+| `search` | what stands in the search of the panel of parameters |
 | `probe`, `probes` | points to include in the trace |
 | `anchor`, `targetCell`, `relocateCell` | signed cell addresses, for places too far away for metres |
 

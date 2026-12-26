@@ -56,6 +56,10 @@ fn dial(
     held.is_some()
 }
 
+/// Without the sign of a zero.
+fn whole(x: f64) -> f64 {
+    if x.abs() < 0.05 { 0. } else { x }
+}
 fn row(ui: &Ui, r: Rect, name: &str, caption: impl ToString) {
     text(
         ui.painter(),
@@ -74,8 +78,20 @@ fn row(ui: &Ui, r: Rect, name: &str, caption: impl ToString) {
         PAPER,
     );
 }
+/// Room for a list that scrolls, with a bar in the look of the panels.
+pub(super) fn list(ui: &mut Ui, view: Rect, name: &str) -> Ui {
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(view).id_salt(name));
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    ui.spacing_mut().scroll = ScrollStyle {
+        bar_width: 5.,
+        bar_inner_margin: 3.,
+        ..ScrollStyle::solid()
+    };
+    ui
+}
 /// What each key does, those of the craft first.
-fn controls(craft: &Card) -> Vec<(&'static str, &'static str)> {
+fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
+    let craft = d.craft;
     let [throttle, steer, brake] = craft.stick;
     let mut all = vec![(throttle, "W S"), (steer, "A D"), (brake, "Space")];
     all.extend(craft.help);
@@ -83,16 +99,26 @@ fn controls(craft: &Card) -> Vec<(&'static str, &'static str)> {
         ("Get out, get in", "E"),
         ("Orbit, pan, zoom", "Right drag, middle drag, scroll"),
         ("Free flight", "I J K ;     U / O     Shift"),
-        ("Follow, chase, orbit", "C"),
+        if craft.camera.behind {
+            ("Follow, chase, orbit", "C")
+        } else {
+            ("Follow", "C")
+        },
         ("Tools, apply, radius", "1 – 6    Left drag    [  ]"),
         ("Recover, restart", "R    Shift R"),
         ("View, telemetry, HUD", "V    Tab    H"),
+        ("Parameters, search them", "F2    Ctrl F"),
         ("Pause, one tick, slow motion", "P    .    M"),
         ("Close panel, drive", "Esc"),
         ("Fullscreen, exit", "F11    Ctrl Q"),
     ]);
     // Nobody gets into an experiment.
-    all.retain(|line| !line.0.is_empty() && (line.1 != "E" || Card::find(craft.key).is_some()));
+    let out = Card::find(craft.key).is_some() && !d.sealed;
+    all.retain(|line| !line.0.is_empty() && (line.1 != "E" || out));
+    // Nor is there a cable or a saw for a tree where none grows.
+    if d.map.woods.is_none() {
+        all.retain(|line| !line.0.to_lowercase().contains("tree") && !line.0.contains("cable"));
+    }
     all
 }
 /// Where the rows of the panel of places begin, as many as this map needs. A low
@@ -109,16 +135,16 @@ impl Places {
     const CHIP: f32 = 33.;
     /// The title above them and the line below.
     const FRAME: f32 = 44. + 32.;
-    fn new(screen: f32, d: &Desk) -> Self {
+    fn new(screen: f32, d: &Desk, map: &'static Map) -> Self {
         let (columns, pitch) = if screen < 500. { (2, 29.) } else { (1, 32.) };
         let rows = |n: usize, columns: usize| n.div_ceil(columns) as f32;
-        // Nobody drives through an experiment.
+        // Nobody drives through an experiment, and a craft is for the map one is on.
         let fleet: Vec<_> = FLEET
             .iter()
-            .filter(|card| d.site.show.is_none() && d.map.takes(card))
+            .filter(|_| d.site.show.is_none() && map == d.map)
             .collect();
         let sites = rows(MAPS.len(), 3) * Self::CHIP + 7.;
-        let mut end = sites + rows(d.map.sites.len(), columns) * pitch;
+        let mut end = sites + rows(map.sites.len(), columns) * pitch;
         let crafts = end + 7.;
         if !fleet.is_empty() {
             end = crafts + rows(fleet.len(), 3) * Self::CHIP;
@@ -133,18 +159,27 @@ impl Places {
         }
     }
 }
+/// The first place where a craft stands that is not on every map.
+fn home(card: &Card) -> Option<(&'static Map, &'static Site)> {
+    MAPS.iter()
+        .filter(|map| map.takes(card))
+        .flat_map(|map| map.sites.iter().map(move |site| (map, site)))
+        .find(|(_, site)| site.crafts().any(|(c, ..)| c == card))
+}
 impl Hud {
+    /// The map whose places are in the panel. It begins with the one the player is on.
+    fn browsed(&self, d: &Desk) -> &'static Map {
+        self.browsed
+            .filter(|_| self.shown == Some(Panel::Sites))
+            .unwrap_or(d.map)
+    }
     /// The maps, the places on this one and what to get into there, `wide` points
     /// across. The bar beside them shows when there is more than fits.
     fn places(&mut self, ui: &mut Ui, d: &mut Desk, view: Rect, wide: f32) {
-        let rows = Places::new(ui.max_rect().height(), d);
+        let map = self.browsed(d);
+        let rows = Places::new(ui.max_rect().height(), d, map);
         let opened = self.shown != Some(Panel::Sites);
-        let mut ui = ui.new_child(UiBuilder::new().max_rect(view).id_salt("places"));
-        ui.spacing_mut().scroll = ScrollStyle {
-            bar_width: 5.,
-            bar_inner_margin: 3.,
-            ..ScrollStyle::solid()
-        };
+        let mut ui = list(ui, view, "places");
         ScrollArea::vertical()
             .auto_shrink(false)
             .animated(false)
@@ -160,18 +195,16 @@ impl Hud {
                         pitch - 4.,
                     )
                 };
-                for (i, map) in MAPS.iter().enumerate() {
+                for (i, one) in MAPS.iter().enumerate() {
                     let b = cell(i, 3, 0., Places::CHIP);
-                    if chip(ui, b, ("map", i), map.label, map == d.map) && map != d.map {
-                        // The same kind of place, where the new map has it.
-                        let site = map.site(Some(d.site.key)).unwrap_or(&map.sites[0]);
-                        d.reset = Some((map, site));
-                        self.panel = None;
+                    // Only to look what is there. The ground stays until a place is chosen.
+                    if chip(ui, b, ("map", i), one.label, one == map) {
+                        self.browsed = Some(one);
                     }
                 }
-                for (i, site) in d.map.sites.iter().enumerate() {
+                for (i, site) in map.sites.iter().enumerate() {
                     let b = cell(i, rows.columns, rows.sites, rows.pitch);
-                    let here = site == d.site;
+                    let here = map == d.map && site == d.site;
                     let res = action(ui, b, ("site", i));
                     if res.hovered() || here {
                         ui.painter().rect_filled(b, 5, MUTED);
@@ -185,7 +218,7 @@ impl Hud {
                         if here { AMBER } else { PAPER },
                     );
                     if res.clicked() {
-                        d.reset = Some((d.map, site));
+                        d.reset = Some((map, site));
                         self.panel = None;
                     }
                     if here && opened && !view.contains_rect(b) {
@@ -194,14 +227,28 @@ impl Hud {
                 }
                 for (i, card) in rows.fleet.iter().enumerate() {
                     let b = cell(i, 3, rows.crafts, Places::CHIP);
-                    if chip(ui, b, ("craft", i), card.label, *card == d.craft) && *card != d.craft {
+                    let res = button(ui, b, ("craft", i), card.label, *card == d.craft);
+                    let elsewhere = (!d.map.takes(card)).then(|| home(card)).flatten();
+                    if let Some((map, _)) = elsewhere {
+                        icon(
+                            ui.painter(),
+                            Icon::Ridge,
+                            b.left_center() + vec2(11., 0.),
+                            12.,
+                            DIM,
+                        );
+                        res.clone()
+                            .on_hover_text(format!("Goes to {}, on fresh terrain", map.label));
+                    }
+                    if res.clicked() && *card != d.craft {
+                        d.reset = elsewhere.or(d.reset);
                         d.enter = Some(card);
                         self.panel = None;
                     }
                 }
             });
     }
-    pub(super) fn brush(ui: &Ui, d: &mut Desk, tools: Rect, margin: f32) {
+    pub(super) fn brush(ui: &Ui, d: &mut Desk, tools: Rect, [left, margin]: [f32; 2]) {
         let soil = d.brush.tool == Tool::PourSoil;
         let side = ui.max_rect().height() < 760. || ui.max_rect().width() < 1240.;
         let h = if soil && side {
@@ -212,7 +259,7 @@ impl Hud {
             74.
         };
         let r = if side {
-            bounds(margin, margin + 64., 225., h)
+            bounds(left, margin + 64., 225., h)
         } else {
             bounds(tools.left(), tools.top() - h - 6., tools.width(), h)
         };
@@ -264,12 +311,12 @@ impl Hud {
         d: &mut Desk,
         diag: Diagnostics,
         pose: TruckPose,
-        margin: f32,
+        [side, margin]: [f32; 2],
     ) {
         let screen = ui.max_rect();
         // Lines of the controls move together on a low screen.
-        let pitch = ((screen.height() - 2. * margin - 66.) / controls(d.craft).len() as f32)
-            .clamp(17., 23.);
+        let pitch =
+            ((screen.height() - 2. * margin - 66.) / controls(d).len() as f32).clamp(17., 23.);
         let rows = ((screen.height() - 2. * margin - 48.) / 9.).clamp(27., 32.);
         let (title, h) = match tab {
             // Below the name of the place, and over it on a low screen. What does not
@@ -279,19 +326,39 @@ impl Hud {
                 let room = screen.height() - 2. * margin - above;
                 (
                     "Map, place and craft",
-                    (Places::FRAME + Places::new(screen.height(), d).end).min(room),
+                    (Places::FRAME + Places::new(screen.height(), d, self.browsed(d)).end)
+                        .min(room),
                 )
             }
-            Panel::Help => ("Controls", 66. + pitch * controls(d.craft).len() as f32),
+            Panel::Help => ("Controls", 66. + pitch * controls(d).len() as f32),
             Panel::Setup => ("Conditions and look", 48. + 10. * rows),
-            Panel::Telemetry => ("Telemetry", 340.),
+            Panel::Telemetry if d.craft.is_pickup() => ("Telemetry", 340.),
+            Panel::Telemetry => ("Telemetry", 218.),
             Panel::Tyres => ("Tyre selection", 221.),
+            Panel::Parameters => {
+                // Down to the view, which stays in sight.
+                let below = if screen.height() < 510. || screen.width() < 955. {
+                    0.
+                } else {
+                    81.
+                };
+                let above = if d.paused { 93. } else { 54. };
+                let above = if screen.height() < 485. { 0. } else { above };
+                (
+                    "Parameters",
+                    (screen.height() - 2. * margin - above - below).min(980.),
+                )
+            }
         };
-        let width = if tab == Panel::Telemetry { 373. } else { 338. };
+        let width = match tab {
+            Panel::Telemetry => 373.,
+            Panel::Parameters => 500_f32.min(screen.width() - 2. * side),
+            _ => 338.,
+        };
         let left = if matches!(tab, Panel::Sites | Panel::Tyres) {
-            margin
+            side
         } else {
-            screen.right() - margin - width
+            screen.right() - side - width
         };
         let y = if tab == Panel::Tyres {
             screen.bottom() - margin - 107. - h
@@ -324,11 +391,12 @@ impl Hud {
         }
         let line = |y: f32| bounds(x, top + 21. + y, w, 24.);
         match tab {
+            Panel::Parameters => self.parameters(ui, r, d),
             Panel::Sites => {
                 let list =
                     Rect::from_min_max(pos2(x, top + 21.), pos2(r.right() - 4., r.bottom() - 32.));
                 self.places(ui, d, list, w);
-                let note = "Another map or place starts on fresh terrain.";
+                let note = "A click on a place goes there, on fresh terrain.";
                 text(
                     p,
                     r.left_bottom() + vec2(15., -15.),
@@ -365,7 +433,8 @@ impl Hud {
                         now.map_or((passes.day, passes.hour), |o| (o.day, o.hour));
                     let other = dial(ui, row(1), "Season", &mut day, [0., 364.], weather::date);
                     if dial(ui, row(2), "Hour", &mut hour, [0., 23.99], weather::clock) || other {
-                        passes.turn_to(day.round(), hour);
+                        // As the date above it reads.
+                        passes.turn_to(day.floor(), hour);
                     }
                     text(p, row(3).left_center(), A::LEFT_CENTER, "Time", 12., DIM);
                     for (k, (pace, name)) in PACES.into_iter().enumerate() {
@@ -379,9 +448,8 @@ impl Hud {
                             passes.pace = pace;
                         }
                     }
-                    let says = d
-                        .outside
-                        .map_or("Working out the weather…".to_owned(), |o| o.to_string());
+                    let says =
+                        now.map_or("Working out the weather…".to_owned(), |o| o.to_string());
                     text(p, row(4).right_center(), A::RIGHT_CENTER, says, 12., PAPER);
                 } else {
                     slider(ui, row(1), "Rain", &mut d.rain, 0., 90., "mm/h");
@@ -455,7 +523,7 @@ impl Hud {
                 }
             }
             Panel::Help => {
-                for (i, (name, k)) in controls(d.craft).iter().enumerate() {
+                for (i, (name, k)) in controls(d).iter().enumerate() {
                     row(ui, line(i as f32 * pitch), name, k);
                 }
             }
@@ -490,7 +558,7 @@ impl Hud {
                         "{:.0} fps    {:.1} ms sim    {:.0} % speed",
                         d.fps,
                         d.sim_ms,
-                        100. * d.rate
+                        100. * f64::from(d.rate) * d.speed()
                     )
                 } else {
                     "Fixed steps".to_owned()
@@ -523,6 +591,19 @@ impl Hud {
                     "Snow water / particles",
                     format!("{:.2} m³  /  {}", diag.snow_swe_m3, diag.particles),
                 );
+                let target = d.camera.target;
+                text(
+                    &p.with_clip_rect(r.shrink(6.)),
+                    r.left_bottom() + vec2(15., -18.),
+                    A::LEFT_CENTER,
+                    format!("Observer cell    {}    {}", target.cell[0], target.cell[1]),
+                    11.,
+                    DIM,
+                );
+                // Only the pickup has these wheels.
+                if !d.craft.is_pickup() {
+                    return;
+                }
                 let head = top + 181.;
                 for (dx, title) in [
                     (0., "Wheel"),
@@ -539,7 +620,7 @@ impl Hud {
                     for (dx, item) in [
                         (0., label.to_owned()),
                         (59., format!("{:.0} N", wheel.load)),
-                        (128., format!("{:.1}%", wheel.slip * 100.)),
+                        (128., format!("{:.1}%", whole(wheel.slip * 100.))),
                         (192., format!("{:.0} mm", wheel.sinkage * 1000.)),
                         (266., format!("{:.1}%", wheel.coating * 100.)),
                     ] {
@@ -553,15 +634,6 @@ impl Hud {
                         );
                     }
                 }
-                let target = d.camera.target;
-                text(
-                    &p.with_clip_rect(r.shrink(6.)),
-                    r.left_bottom() + vec2(15., -18.),
-                    A::LEFT_CENTER,
-                    format!("Observer cell    {}    {}", target.cell[0], target.cell[1]),
-                    11.,
-                    DIM,
-                );
             }
         }
     }

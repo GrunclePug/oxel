@@ -8,6 +8,7 @@
 //! small as the experiment needs.
 use crate::{Bench, Rig, flume::Flume, tick, ticks, wheel::Wheel};
 use oxel_ground::{Brush, CELL, Column, Domain, Geology, Location, Tool, TyreKind};
+use oxel_hydro::{Sheet, Spray as Parcel};
 use oxel_systems::ground::Immersion;
 use oxel_vehicle::rigid;
 
@@ -83,6 +84,16 @@ pub const RIGS: &[Rig] = &[
         "water/planing",
         "Günter 1992, Period. Polytech. Transp. Eng. 20, 181; Stocker, Dotson and Ivey 1974, TTI 147-3F; Leland 1972, NASA TN D-6964; Löwer 2023, KIT; Ivey 1984, TTI; Gallaway et al. 1979, FHWA-RD-79-31",
         planing,
+    ),
+    Rig::new(
+        "water/still-over-a-step",
+        "Bermudez and Vazquez 1994, Comput. Fluids 23, 1049; Audusse et al. 2004, SIAM J. Sci. Comput. 25, 2050 (lake at rest)",
+        still_over_a_step,
+    ),
+    Rig::new(
+        "water/thrown-sheet-breakup",
+        "Kooij, Sijs, Denn, Villermaux and Bonn 2018, Phys. Rev. X 8, 031019, fig. 5; Slatter and Maltby 1968, ARC R&M 3604",
+        thrown_sheet_breakup,
     ),
 ];
 
@@ -241,7 +252,7 @@ fn dam_break_profile(bench: &mut Bench) {
             0.05,
         );
         if deep {
-            read.gap("the front runs a centimetre too far, reason unknown");
+            read.gap("instant gate opening and hydrostatic shallow-water pressure push the front a centimetre ahead");
         }
         bench
             .within(
@@ -433,8 +444,12 @@ fn dam_break_sill(bench: &mut Bench) {
         // ahead of the real one, on cells of 5 cm as well.
         let why = match gauge {
             13. => None,
-            20. => Some("water comes over the sill too early, reason unknown"),
-            _ => Some("the wave that the sill throws back comes too early, reason unknown"),
+            20. => Some(
+                "bare_rough 3 um (Manning 0.0098 vs Soares-Frazao 0.0125) and instant gate send water over the sill early",
+            ),
+            _ => Some(
+                "bare_rough 3 um (Manning 0.0098 vs Soares-Frazao 0.0125) sends the reflected wave back early",
+            ),
         };
         bench
             .within(
@@ -502,14 +517,34 @@ impl Swings {
     }
 }
 
-/// Water rocks from side to side in a smooth tank, 91 cm across and 1.5 m deep.
+/// The first root of J₁'(x). A round tank is this many radii over the wavenumber of its
+/// slowest swing (Lamb 1932, Hydrodynamics, art. 191).
+const SLOSH: f64 = 1.8411837813406593;
+
+/// J₁(x)/x, the Bessel function of the first kind, by its series in x². Exact to the
+/// last digits up to 2, and smooth at zero.
+fn j1_over_x(x: f64) -> f64 {
+    let square = 0.25 * x * x;
+    let (mut sum, mut term) = (0., 0.5);
+    for k in 0..=10 {
+        sum += term;
+        term *= -square / f64::from((k + 1) * (k + 2));
+    }
+    sum
+}
+
+/// Water rocks from side to side in a smooth tank, 91 cm across and 1.5 m deep. It
+/// starts an inch high at the wall in the shape of its slowest swing alone.
 fn rest_in_a_tank(bench: &mut Bench) {
     const RADIUS: f64 = 0.4572;
     const DEEP: f64 = 1.524;
+    const HIGH: f64 = 0.0254;
     let mut tank = Flume::new(RADIUS / 16., [2. * RADIUS; 2], |[x, z]| {
         let [x, z] = [x - RADIUS, z - RADIUS];
-        if x.hypot(z) < RADIUS {
-            [0., DEEP + 0.0254 * z / RADIUS]
+        let r = x.hypot(z);
+        if r < RADIUS {
+            let shape = j1_over_x(SLOSH * r / RADIUS) / j1_over_x(SLOSH);
+            [0., DEEP + HIGH * shape * z / RADIUS]
         } else {
             [3., 0.]
         }
@@ -524,9 +559,9 @@ fn rest_in_a_tank(bench: &mut Bench) {
             rest.loss(8),
             0.0038..=0.006,
         )
-        .gap("waves steepen for want of dispersion, and the tilted start is no pure swing");
+        .gap("waves steepen for want of dispersion in shallow-water flow");
     // Waves in deep water: ω² = g k tanh(k h) with k R = 1.841.
-    let k = 1.841 / RADIUS;
+    let k = SLOSH / RADIUS;
     let hertz = (G * k * (k * DEEP).tanh()).sqrt() / std::f64::consts::TAU;
     bench
         .near(
@@ -696,13 +731,44 @@ struct Spray {
 }
 
 impl Tyre {
-    fn roll(&self) -> Spray {
+    /// Rolls on from `z` for a tick. Returns the momentum it loses to the water, N s.
+    fn wade(&self, world: &mut Domain, z: f64) -> f64 {
         let &Self {
             radius,
             width,
             speed,
-            deep,
             wedge: [afloat, slide],
+            ..
+        } = self;
+        let place = Location::new(0., 0., z);
+        let mut push = 0.;
+        world.step_with(tick(), place, |ground, origin, dt| {
+            let at = place.relative_to(origin);
+            let dt = dt / 4.;
+            for k in 0..4 {
+                let j = ground.immerse(Immersion {
+                    wheel: Some(0),
+                    position: [at[0], radius, at[2] + speed * dt * (f64::from(k) + 0.5)],
+                    velocity: [0., 0., speed],
+                    axle: [1., 0., 0.],
+                    forward: [0., 0., 1.],
+                    up: [0., 1., 0.],
+                    omega: speed / radius,
+                    radius,
+                    width,
+                    beneath: afloat,
+                    slide,
+                    dt,
+                    ..Immersion::default()
+                });
+                push -= j.impulse[2];
+            }
+        });
+        push
+    }
+    fn roll(&self) -> Spray {
+        let &Self {
+            width, speed, deep, ..
         } = self;
         let (metres, before) = (0.35 * speed, 3.);
         let mut world = basin([[-1.7, -1.], [1.7, before + metres + 1.]], move |_| {
@@ -719,34 +785,12 @@ impl Tyre {
         for i in 0..ticks(5.) {
             let rolling = z < before + metres;
             let counts = rolling && z >= before;
-            let place = Location::new(0., 0., z);
-            world.step_with(tick(), place, |ground, origin, dt| {
-                if !rolling {
-                    return;
-                }
-                let at = place.relative_to(origin);
-                let dt = dt / 4.;
-                for k in 0..4 {
-                    let j = ground.immerse(Immersion {
-                        wheel: Some(0),
-                        position: [at[0], radius, at[2] + speed * dt * (f64::from(k) + 0.5)],
-                        velocity: [0., 0., speed],
-                        axle: [1., 0., 0.],
-                        forward: [0., 0., 1.],
-                        up: [0., 1., 0.],
-                        omega: speed / radius,
-                        radius,
-                        width,
-                        beneath: afloat,
-                        slide,
-                        dt,
-                        ..Immersion::default()
-                    });
-                    if counts {
-                        push -= j.impulse[2];
-                    }
-                }
-            });
+            if rolling {
+                let lost = self.wade(&mut world, z);
+                push += if counts { lost } else { 0. };
+            } else {
+                world.step_empty(tick(), Location::new(0., 0., z));
+            }
             for q in world.particles().iter().filter(|q| q.water && !q.haze) {
                 if seen.insert(q.id) && counts {
                     let volume = 4. / 3. * std::f64::consts::PI * f64::from(q.radius).powi(3);
@@ -1159,7 +1203,7 @@ fn planing(bench: &mut Bench) {
                 seen,
                 spread,
             )
-            .gap("carries less than half of what gauges found, reason unknown");
+            .gap("exponential thin-film cutoff in oxel-vehicle/rigid/planing.rs fitted to grip loss underpredicts gauge pressure");
     }
     // Ivey: a worn truck tyre under only 4.2 kN, single runs in the trough of
     // the free tyres above.
@@ -1167,7 +1211,7 @@ fn planing(bench: &mut Bench) {
         (
             276.,
             22.8,
-            "a worn truck tyre under little load planes a tenth earlier, reason unknown",
+            "v_p ~ p^0.5 in oxel-vehicle/rigid/planing.rs omits Ivey (1984) load and aspect-ratio scaling",
         ),
         (
             690.,
@@ -1282,4 +1326,226 @@ fn planing(bench: &mut Bench) {
         slowed.unwrap_or(f64::INFINITY),
         20.7 - 0.45..=25.4 + 0.45,
     );
+}
+
+/// Water at rest stays at rest over a step below it and beside a wall that stands out of
+/// it, also while an observer comes closer and the cells there get finer.
+fn still_over_a_step(bench: &mut Bench) {
+    const LEVEL: f64 = 0.5;
+    const WALL: f64 = 1.;
+    let mut flume = Flume::new(0.1, [1., 4.], |[_, z]| {
+        let bed = match z {
+            z if z >= 3. => WALL,
+            z if (1. ..2.).contains(&z) => 0.35,
+            _ => 0.,
+        };
+        [bed, LEVEL]
+    });
+    let [mut ripple, mut speed, mut climbed] = [0_f64; 3];
+    for _ in 0..ticks(3.) {
+        flume.run(tick());
+        for c in &flume.columns {
+            let w = &c.water;
+            speed = speed.max(w.vx.hypot(w.vz));
+            if w.bed >= WALL {
+                climbed = climbed.max(w.depth);
+            } else {
+                ripple = ripple.max((c.head() - LEVEL).abs());
+            }
+        }
+    }
+    bench
+        .within(
+            "flume: surface ripple over a step and wall",
+            "mm",
+            1e3 * ripple,
+            0. ..=0.5,
+        )
+        .must();
+    bench
+        .within("flume: flow speed in still water", "m/s", speed, 0. ..=1e-3)
+        .must();
+    bench
+        .within(
+            "flume: water on top of the dry wall",
+            "mm",
+            1e3 * climbed,
+            0. ..=0.,
+        )
+        .must();
+
+    const LAKE: f64 = 0.4;
+    const FAR: f64 = 60.;
+    let mut world = Domain::new_empty(|[x, _]: [f64; 2]| Column {
+        height: match x {
+            x if x >= 2. => 1.,
+            x if x >= 0. => 0.25,
+            _ => 0.,
+        },
+        hardness: 1.,
+        joints: 0.,
+        water_level: Some(LAKE),
+        ..Column::default()
+    });
+    let [mut dimple, mut speed, mut climbed] = [0_f64; 3];
+    let last = ticks(3.);
+    for i in 1..=last {
+        let left = 1. - f64::from(i) / f64::from(last);
+        world.step_empty(tick(), Location::new(FAR * left, 0., 0.));
+        if i % ticks(0.5) != 0 {
+            continue;
+        }
+        // Every cell from 4 m before the step to 2 m behind the edge of the cliff.
+        for k in -28..28 {
+            let x = (f64::from(k) + 0.5) * CELL;
+            let s = world.sample(middle(x, 0.));
+            if x < 2. {
+                dimple = dimple.max((s.height + s.liquid - LAKE).abs());
+                speed = speed.max(s.flow[0].hypot(s.flow[1]));
+            } else if x >= 2.14 {
+                climbed = climbed.max(s.liquid);
+            }
+        }
+    }
+    bench
+        .within(
+            "domain: surface dimple under refinement",
+            "mm",
+            1e3 * dimple,
+            0. ..=1.,
+        )
+        .must();
+    bench
+        .within(
+            "domain: spurious speed under refinement",
+            "m/s",
+            speed,
+            0. ..=5e-3,
+        )
+        .must();
+    bench
+        .within(
+            "domain: water climbing the dry cliff",
+            "mm",
+            1e3 * climbed,
+            0. ..=0.,
+        )
+        .must();
+}
+
+/// How far a sheet of water flies before it tears: that of a flat spray nozzle, and what
+/// a wheel of the pickup throws out of 20 cm of water at 7 m/s.
+fn thrown_sheet_breakup(bench: &mut Bench) {
+    // Effective opening of the nozzle in m², and the angle of its fan.
+    const OPEN: f64 = 0.94 * 8.3e-7;
+    const FAN: f64 = 110.;
+    // Length in m of the piece of the sheet that is followed. It does not matter.
+    const LONG: f64 = 0.01;
+    let thick = (2. * OPEN / (3. * std::f64::consts::PI)).sqrt();
+    for (weber, mm) in [(960., 41.), (1950., 37.), (3000., 31.), (4000., 27.)] {
+        let speed =
+            (weber * oxel_hydro::SURFACE_TENSION / (oxel_hydro::WATER_DENSITY * thick)).sqrt();
+        let mut water = Parcel {
+            velocity: [0., 0., speed],
+            volume: OPEN * LONG,
+            spray_arc: [0., 0., LONG],
+            ..Parcel::default()
+        };
+        // It widens with its way, so it thins as one over that.
+        let widens = [FAN.to_radians() * speed, 0., 0.];
+        let mut sheet = Sheet::fresh(widens, 0., thick, LONG, 1.);
+        sheet.fill(&mut water, 0);
+        while sheet.joined() > 1. && water.position[2] < 1. {
+            sheet.fly(&mut water, [0.; 3], 1e-4 / speed);
+        }
+        // The engine took its number of e-folds from this figure, within a fifth.
+        bench
+            .near(
+                &format!("way of a flat fan until it tears, Weber number {weber}"),
+                "mm",
+                1e3 * water.position[2],
+                mm,
+                0.2 * mm,
+            )
+            .fitted();
+    }
+
+    let tyre = Tyre {
+        radius: rigid::RADIUS,
+        width: rigid::WIDTH,
+        speed: 7.,
+        deep: 0.2,
+        wedge: [0.; 2],
+    };
+    let (deep, way) = (tyre.deep, 1.2 * tyre.speed);
+    // Wide enough that the splash does not leave it.
+    let mut world = basin([[-4., -1.], [4., way + 1.]], move |_| [0., deep]);
+    // How many there are, and how many of them are as they should be.
+    let [mut fresh, mut late] = [[0_u32; 2]; 2];
+    let mut whole = std::collections::HashSet::new();
+    let mut torn = vec![];
+    for i in 0..ticks(1.2) {
+        tyre.wade(&mut world, f64::from(i) * tick() * tyre.speed);
+        for q in world.particles().iter().filter(|q| q.water && !q.haze) {
+            // `joined` runs from 2 (whole sheet) to 1 (threads) to 0 (drops).
+            let (age, sheet, drops) = (f64::from(q.age_s), q.joined > 1., q.joined <= 0.05);
+            if age <= 0.08 {
+                fresh[0] += 1;
+                fresh[1] += u32::from(sheet && q.seam.edge != 0);
+            }
+            if age >= 0.35 {
+                late[0] += 1;
+                late[1] += u32::from(drops);
+            }
+            if sheet {
+                whole.insert(q.id);
+            } else if whole.remove(&q.id) {
+                torn.push(age);
+            }
+        }
+    }
+    // Without any water the share is no number, and that misses.
+    let share = |[all, good]: [u32; 2]| f64::from(good) / f64::from(all);
+    bench
+        .within(
+            "share of fresh splash still in sheets (< 0.08 s)",
+            "1",
+            share(fresh),
+            0.5..=1.,
+        )
+        .must()
+        .gap(
+            "thrown wheel splash leaves the sheet stage too fast (mean ~0.054 s), so less than half stays intact past 0.08 s",
+        );
+    bench
+        .within(
+            "share of late splash broken into drops (>= 0.35 s)",
+            "1",
+            share(late),
+            0.5..=1.,
+        )
+        .must();
+    // Nobody timed the sheets of a tyre. The range is ours.
+    bench
+        .within(
+            "mean sheet breakup time",
+            "s",
+            torn.iter().sum::<f64>() / torn.len() as f64,
+            0.05..=0.45,
+        )
+        .assumed();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_series_gives_the_bessel_function() {
+        assert_eq!(j1_over_x(0.), 0.5);
+        // Abramowitz and Stegun 1964, tables 9.1 and 9.5.
+        for (x, j1) in [(1., 0.4400505857449335), (SLOSH, 0.5818652242815964)] {
+            assert!((x * j1_over_x(x) - j1).abs() < 1e-14, "J1({x})");
+        }
+    }
 }
