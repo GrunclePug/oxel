@@ -5,6 +5,7 @@ use crate::{Bench, Rig};
 mod cargo;
 mod dam;
 mod joint;
+mod moon;
 mod sail;
 mod shore;
 mod splash;
@@ -51,6 +52,11 @@ pub const RIGS: &[Rig] = &[
         "together/days-of-thaw",
         "Ismail 2023, degree-day factors; VTI meddelande 911A, tyres on snow",
         thaw::days_of_thaw,
+    ),
+    Rig::new(
+        "together/moon",
+        "Similarity under gravity: 1.62 against 9.81 m/s² through the shared gravity port",
+        moon::moon_in_the_lake,
     ),
 ];
 
