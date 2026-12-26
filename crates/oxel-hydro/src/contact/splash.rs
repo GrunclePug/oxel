@@ -471,7 +471,8 @@ impl Half {
         }
         // The tyre pushes the water sideways, and this what lies further out. The
         // bed carries the reaction to its rise, which the wedge of water passes on
-        // as pressure.
+        // as pressure. Counted from the crest, each patch hangs on the one before it.
+        let mut hangs = 0;
         for (k, part) in wave.parts.iter().enumerate() {
             let ds = 1. / LAYERS as f64;
             let ends = [k as f64 * ds, (k + 1) as f64 * ds];
@@ -486,13 +487,15 @@ impl Half {
                 let mut kick = part.kick;
                 let mut sheet = part.sheet;
                 if pieces > 1. {
-                    // Torn out of the water beside the tyre, it never was a sheet.
+                    // Torn out of the water beside the tyre, it is less even than what the
+                    // tyre itself has pushed.
                     let own = [0, 1, 2].map(|n| 2. * dice(seed ^ (0x1357_9bdf << n)) - 1.);
                     kick = add(kick, mul(sheet.grow[1], (i as f64 + 0.5) / pieces - 0.5));
                     kick = add(kick, mul(own, sheet.unrest));
                     sheet.grow[1] = mul(sheet.grow[1], 1. / pieces);
-                    (sheet.worn, sheet.seam) = (1., Seam::default());
                 }
+                sheet.seam.place = hangs;
+                hangs += 1;
                 for (end, s) in sheet.seam.weave.iter_mut().zip(ends) {
                     let out = from(s);
                     end[0] -= (reach * s + out / CREST[0]) as f32;
@@ -863,6 +866,28 @@ mod tests {
             pairs += 1;
         }
         assert!(pairs > 20, "{pairs}");
+    }
+
+    /// The foot of a wave can lie along metres of water. It is one sheet with the crest all
+    /// the same.
+    #[test]
+    fn a_wide_wave_is_one_sheet_from_crest_to_foot() {
+        let mut p = Pool::new(0.05);
+        launch(&mut p, 18., 3., 3000.);
+        let side: Vec<&Sheet> = p.sheets.iter().filter(|s| s.seam.edge > 0).collect();
+        let last = side.iter().map(|s| s.seam.place).max().unwrap();
+        assert!(
+            last as usize >= LAYERS,
+            "no row of more than {last} patches"
+        );
+        assert!(side.iter().all(|s| !s.torn()));
+        let loose = p.sheets.len() - side.len();
+        // Only the bow wave has no neighbours.
+        assert!(
+            3 * loose < side.len(),
+            "{loose} of {} alone",
+            p.sheets.len()
+        );
     }
 
     #[test]

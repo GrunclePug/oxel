@@ -16,6 +16,10 @@ use oxel_systems::GRAVITY as G;
 /// E-folds of flapping that break a sheet. From the flat fan of Kooij 2018,
 /// figure 5(c), with a thickness that falls as one over the distance.
 const FLAPS: f64 = 5.;
+/// Turns of its largest eddies in which they pull a sheet open. In one turn they only fold
+/// it. No film of a tyre shows how many it takes, so this is by eye: the wing beside a
+/// pickup that wades hangs together for about half a metre.
+const TURNS: f64 = 4.;
 /// Growth of the waves on a thread until they pinch it. What the holes leave
 /// is uneven from the start.
 const PINCH: f64 = 1.5;
@@ -32,10 +36,10 @@ fn flap(thick: f64, wind: f64) -> (f64, f64) {
     (long, rate)
 }
 /// Share of its life that a sheet loses per second. `unrest` and `eddy` are
-/// the speed and size of the largest eddies in it, which pull it apart in one
-/// turn, as the tongues of water in a film of a car tyre at road speed.
+/// the speed and size of the largest eddies in it, which pull it apart in a few
+/// turns.
 fn wear(thick: f64, wind: f64, unrest: f64, eddy: f64) -> f64 {
-    flap(thick, wind).1 / FLAPS + unrest / eddy.max(1e-6)
+    flap(thick, wind).1 / FLAPS + unrest / (TURNS * eddy.max(1e-6))
 }
 /// Speed at which the edge of a hole runs back (Taylor 1959, Culick 1960).
 pub(super) fn rim_speed(thick: f64) -> f64 {
@@ -146,7 +150,7 @@ impl Sheet {
             .min((s.volume / norm(s.spray_strip).max(1e-9)).sqrt())
             .min(self.eddy)
     }
-    fn torn(&self) -> bool {
+    pub(super) fn torn(&self) -> bool {
         self.worn >= 1.
     }
     /// How well it still hangs together: 2 when it leaves, 1 when it is worn
@@ -352,6 +356,19 @@ mod tests {
         assert!((1..30).contains(&ticks), "{ticks} ticks");
         assert!(s.velocity[0] < 6. && s.volume == 5e-5);
         assert!((3e-4..3e-3).contains(&size), "{size} m");
+    }
+
+    /// Water torn out with eddies a tenth as fast as itself does not fall apart where it
+    /// leaves. In one turn of theirs it came 0.2 m far.
+    #[test]
+    fn a_sheet_from_a_tyre_hangs_together_for_half_a_metre() {
+        let (mut s, mut sheet) = patch(1.);
+        let from = s.position[0];
+        while !sheet.torn() {
+            sheet.fly(&mut s, [0.; 3], 1. / 240.);
+        }
+        let way = s.position[0] - from;
+        assert!((0.4..1.).contains(&way), "{way} m");
     }
 
     #[test]

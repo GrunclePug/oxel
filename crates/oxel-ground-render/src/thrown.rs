@@ -127,10 +127,10 @@ fn below(u: f32) -> [f32; 2] {
     let [two, four] = [two, four].map(|sum| 1. - (-x).exp() * sum);
     [two, 3. * PI * four / (two * FALLS * FALLS)]
 }
-/// Share of a parcel that shows as drops. A clear sheet stops
-/// little light, and what tears off it early is fine.
+/// Share of a parcel that shows as drops: none before the sheet has worn through and only
+/// threads are left, and then more and more as they pinch.
 fn loose(joined: f32) -> f32 {
-    let t = (1. - joined / 1.6).clamp(0., 1.);
+    let t = (1. - joined).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
 
@@ -852,6 +852,7 @@ mod tests {
     #[test]
     fn a_whole_sheet_has_no_drops_yet_and_drops_are_no_sheet() {
         assert_eq!(loose(2.), 0.);
+        assert_eq!(loose(1.), 0.);
         assert_eq!(loose(0.), 1.);
         assert!(
             sheets(&[Particle {
