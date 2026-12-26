@@ -53,14 +53,16 @@ fn solid_eval(a:SolidIn)->SolidOut {
     let prev_p=rotate_frame(prev_position,prev_turn)+prev_offset.xyz;
     return SolidGbufOut(base.clip,base.p,base.normal,base.colour,base.finish,base.at,prev_p,prev_offset.w);
 }
-// How the skin of dried paint waves, as slopes: orange peel, some millimetres from crest to
-// crest. It ends where a pixel is as wide as that.
+// How the skin of dried paint waves, as slopes: orange peel, 10 and 5 mm from crest to crest.
+// Each ends before a pixel is an eighth of that wide, or it would cut the sun into dots.
 fn peel(at:vec3f, wide:f32)->vec3f {
-    let shown=1.-smoothstep(0.0015,0.004,wide);
-    if shown<=0. {return vec3f(0.);}
+    let shown=1.-smoothstep(vec2f(0.0006,0.0003),vec2f(0.0013,0.0007),vec2f(wide));
+    if shown.x<=0. {return vec3f(0.);}
     let a=at*vec3f(610.,730.,670.);
     let b=at.zxy*vec3f(1130.,970.,1270.);
-    return shown*0.007*(sin(a+2.*sin(a.yzx*0.61))+0.6*sin(b+2.*sin(b.yzx*0.47)));
+    let large=sin(a+2.*sin(a.yzx*0.61));
+    let small=sin(b+2.*sin(b.yzx*0.47));
+    return 0.0035*(shown.x*large+0.6*shown.y*small);
 }
 fn solid_normal(s:SolidOut, front:bool)->vec3f {
     let n=normalize(s.normal);
