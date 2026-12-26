@@ -80,11 +80,14 @@ fn channel(f: &Flow) -> (f32, f32, f32) {
     )
 }
 
+/// Rain in m a year below which the wind can move sand.
+const BLOWS: f32 = 0.21;
+
 /// Share of ground that blown sand would cover, were it flat.
 pub fn blown(seed: u64, p: V3, rain: f32) -> f64 {
     let much =
         noise::fbm(hash(seed, 70), p, 9e4, 4, 0.55) + noise::at(hash(seed, 71), p, 1.4e3) * 0.25;
-    ramp(0.05, 0.4, much) * ramp(0.21, 0.13, rain as f64)
+    ramp(0.05, 0.4, much) * ramp(BLOWS.into(), 0.13, rain.into())
 }
 
 /// Mean depth of the dunes there, m, see `Patch::spot`.
@@ -226,11 +229,11 @@ impl World {
             open.iter_mut().enumerate().for_each(|(k, o)| *o = cells[k]);
         }
         let (mut sand, mut phase) = (vec![0f32; n], vec![[0f64; 3]; n]);
-        if ground.iter().any(|g| g.rain < 0.2 && g.rain > 0.) {
+        if ground.iter().any(|g| g.rain < BLOWS && g.rain > 0.) {
             for k in 0..n {
                 let gr = &ground[k];
                 let Some(p) = mid(k) else { continue };
-                if gr.rain > 0.22 || mean[k] < 0. {
+                if gr.rain >= BLOWS || mean[k] < 0. {
                     continue;
                 }
                 sand[k] = blown(g.seed, p, gr.rain) as f32;
@@ -1178,4 +1181,70 @@ pub fn colour(s: &Spot) -> [f64; 3] {
         ground = mix(ground, [34., 78., 104.], deep / 14.);
     }
     ground
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store;
+
+    /// Two sheets know the same nodes along their border, and say the same about the sand
+    /// there, also when only one of them reaches into the desert proper.
+    #[test]
+    fn dunes_do_not_end_at_the_border_of_a_sheet() {
+        let globe = Arc::new(Globe::open(7, 8, &store::folder()).expect("a globe"));
+        let world = World::new(globe.clone());
+        let s = &globe.sphere;
+        let side = SIDE as i32;
+        // The driest node of a sheet. Rain changes over tens of km.
+        let driest = |face: u8, x: i32, y: i32| {
+            let far = |at: i32, k: i32| f64::from(at * side + 64 + (k - 2) * 57);
+            (0..25)
+                .map(|k| s.at(LAST, face, far(x, k % 5), far(y, k / 5)))
+                .map(|p| globe.sample(s.locate(p, globe.level)).rain)
+                .fold(f32::MAX, f32::min)
+        };
+        let flat = |k: usize| {
+            let id = id_of(globe.level, k);
+            let near = (0..8).filter_map(|d| s.neighbour(id, d));
+            near.map(|m| (globe.mean(index(m)) - globe.mean(k)).abs())
+                .fold(0., f32::max)
+                < 120.
+        };
+        let mut seen = 0;
+        for k in (0..globe.len()).map(|k| (hash(5, k as u64) % globe.len() as u64) as usize) {
+            if globe.mean(k) < 100. || !(0.17..0.2).contains(&globe.cause(k).rain) || !flat(k) {
+                continue;
+            }
+            // Along a row of sheets until the first that knows no rain below 0.2.
+            let at = s.cell(s.centre(id_of(globe.level, k)), LAST);
+            let y = at.j / side;
+            let Some(x) = (at.i / side + 1..((at.i / side) + 16).min((1 << LAST) / side))
+                .find(|&x| driest(at.face, x, y) > 0.2002)
+                .filter(|&x| driest(at.face, x - 1, y) < 0.1998)
+            else {
+                continue;
+            };
+            let p = s.at(LAST, at.face, f64::from(x * side), f64::from(y * side + 64));
+            if blown(globe.seed, p, 0.13) < 0.8 {
+                continue;
+            }
+            for part in PARTS {
+                let tiles = [x - 1, x].map(|x| world.parts(part, at.face, x, y));
+                world.ready(tiles.into_iter().flatten(), 6);
+            }
+            let [a, b] = [x - 1, x].map(|x| world.sheet(at.face, x, y));
+            // The outermost nodes lack a part of their mean.
+            for (i, j) in (20..WIDE - SIDE - 20).flat_map(|i| (20..WIDE - 20).map(move |j| (i, j)))
+            {
+                let (p, q) = (a.sand[j * WIDE + i + SIDE], b.sand[j * WIDE + i]);
+                assert!((p - q).abs() < 1e-4, "{p} and {q} of sand at one node");
+                seen += usize::from(p > 0.01);
+            }
+            if seen > 0 {
+                return;
+            }
+        }
+        panic!("no desert with a border");
+    }
 }
