@@ -1711,6 +1711,8 @@ impl Atlas {
             q.snow += e.snow_depth * w;
             q.snow_swe += e.snow_swe * w;
             q.asphalt += s.asphalt * w;
+            (0..4).for_each(|k| q.turf[k] += w * s.turf[k]);
+            q.crowns += w * s.crowns;
             for (dst, property) in q.substrate.iter_mut().zip(s.substrate) {
                 *dst += w * property;
             }

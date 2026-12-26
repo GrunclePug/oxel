@@ -122,6 +122,8 @@ fn rough(at: Location) -> TerrainSample {
         soil: [noise(key, 5), noise(key, 6), 0., 0.1],
         material: [0.25; 4],
         moisture: noise(key, 7),
+        turf: [9, 10, 11, 12].map(|k| 0.25 * noise(key, k)),
+        crowns: noise(key, 13),
         label_normal: [0.1, 1., noise(key, 8)],
         ..Default::default()
     }
@@ -321,6 +323,17 @@ fn the_first_metres_show_the_ground_as_it_is() {
                 assert_eq!(v.position[1], truth.height as f32);
                 assert_eq!(v.asphalt, truth.asphalt as f32);
                 assert!(truth.water == 0. || v.water == truth.water as f32);
+                let [a, b, c, d] = truth.turf;
+                for (shown, share) in
+                    unpack_plants(v.plants)
+                        .into_iter()
+                        .zip([a, b, c, d, truth.crowns])
+                {
+                    assert!(
+                        (shown - share as f32).abs() < 0.51 / 63.,
+                        "{shown} and {share}"
+                    );
+                }
             }
         }
         assert!(near > 2000, "{near}");
@@ -722,21 +735,6 @@ fn water_and_ground_go_to_the_next_level_together() {
     }
     let dry = between(&at(1., 0.), [&at(2., 0.), &at(1.5, 0.)], 0.5);
     assert_eq!(dry.water.to_bits(), 0);
-}
-
-/// A place counts as `snow` where `at` says so.
-#[test]
-fn snow_keeps_its_mass_without_a_density() {
-    let mut s = TerrainSample {
-        snow: 0.2,
-        snow_swe: 0.06,
-        ..Default::default()
-    };
-    assert_eq!(sample_snow_density(&s), 300.);
-    s.snow_density = 250.;
-    assert_eq!(sample_snow_density(&s), 250.);
-    (s.snow_density, s.snow) = (f64::NAN, 0.);
-    assert_eq!(sample_snow_density(&s), 0.);
 }
 
 /// The square under a car reads no lower than any triangle over it.

@@ -46,6 +46,13 @@ pub struct Column {
     /// Paved share of the surface, 0 or 1 away from an edge. The soil under
     /// a road is a firm part of it.
     pub asphalt: f64,
+    /// Share of the area under low plants and what they drop: green grass and herbs, dry
+    /// grass, moss, and litter of leaves and needles. Whatever digs or buries the ground
+    /// takes them away, and nothing grows back.
+    pub turf: [f64; 4],
+    /// Share under the crowns of trees. The ground shows them only so far away that
+    /// nobody draws trees.
+    pub crowns: f64,
     /// Strength of the bedrock, 0 friable to 1 solid.
     pub hardness: f64,
     /// Fractured share of the bedrock. Without any, water finds it as smooth
@@ -72,6 +79,8 @@ impl Default for Column {
             snow_grain_mm: 0.3,
             snow_water: 0.,
             asphalt: 0.,
+            turf: [0.; 4],
+            crowns: 0.,
             hardness: 0.7,
             joints: 0.2,
             steepest: f64::INFINITY,
@@ -93,6 +102,8 @@ impl Column {
             snow_grain_mm,
             snow_water,
             asphalt,
+            turf,
+            crowns,
             hardness,
             joints,
             steepest,
@@ -109,9 +120,11 @@ impl Column {
             asphalt,
             hardness,
             joints,
+            crowns,
         ]
         .into_iter()
         .chain(soil)
+        .chain(turf)
         .chain(water_level)
         .all(|v| v.is_finite())
             && !steepest.is_nan()
@@ -130,6 +143,8 @@ impl Column {
         let mut cell = GroundCell {
             layer,
             asphalt: paved,
+            turf: self.turf.map(|t| t.clamp(0., 1.) * (1. - paved)),
+            crowns: self.crowns.clamp(0., 1.),
             substrate: [
                 hardness + (1. - hardness) * paved,
                 self.joints.clamp(0., 1.) * (1. - paved),

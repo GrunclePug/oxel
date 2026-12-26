@@ -318,6 +318,43 @@ fn nat_grain(q:vec3f, pixel:f32)->vec4f {
     }
     return n;
 }
+/// Snow of 550 kg/m³. Fresh snow has 150.
+const NAT_OLD_SNOW=vec3f(0.60,0.68,0.735);
+// Low plants and crowns from above. `oxel_planet::cover` has the same, so that ground has
+// one colour near by and from an orbit.
+const NAT_GREEN=vec3f(0.060,0.088,0.027);
+const NAT_STRAW=vec3f(0.215,0.165,0.085);
+const NAT_MOSS=vec3f(0.050,0.066,0.018);
+const NAT_LITTER=vec3f(0.095,0.060,0.034);
+const NAT_CROWNS=vec3f(0.040,0.062,0.026);
+/// A mat of low plants: tufts, with the soil's own lumps gone below them.
+fn nat_turf(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
+    let patchy=noise_at(label,4,vec3f(6.,2.,19.)).w;
+    let broad=noise_at(label,7,vec3f(15.,3.,8.)).w;
+    // Each kind stands in groups between the others.
+    let seen=1.-smoothstep(0.,1.,g.pixel*0.5);
+    var share=g.turf*exp(seen*vec4f(0.9*patchy,0.8*broad,-0.9*patchy+0.5*broad,-0.8*broad));
+    share/=max(dot(share,vec4f(1.)),1e-5);
+    var tuft=vec4f(0.);
+    for(var k=-5;k<=0;k++) {
+        let near=smoothstep(0.6,1.8,CELL*exp2(f32(k))/g.pixel);
+        if near>0. { tuft+=near*exp2(0.25*f32(k))*0.75*noise_at(label,k,vec3f(27.,5.,2.)); }
+    }
+    let open=clamp(1.+0.3*tuft.w,0.35,1.);
+    let color=mat4x3f(NAT_GREEN,NAT_STRAW,NAT_MOSS,NAT_LITTER)*share*(1.+0.10*patchy+0.12*broad)*clamp(1.+0.28*tuft.w,0.3,2.);
+    return NatLayer(color,0.92,(0.34-0.18*(share.z+share.w))*tuft.xyz+0.05*d.slope,open,1.,0.);
+}
+/// Crowns of a wood that is too far away for trees. They show by their shade: a slope would
+/// mirror the sun behind them, which leaves do not.
+fn nat_crowns(g:Ground)->NatLayer {
+    var n=vec4f(0.);
+    for(var k=4;k<=6;k++) {
+        let seen=smoothstep(0.6,1.8,CELL*exp2(f32(k))/g.pixel);
+        if seen>0. { n+=0.6*seen*noise_at(g.p,k,vec3f(3.,8.,11.)); }
+    }
+    let broad=noise_at(g.p,9,vec3f(4.)).w;
+    return NatLayer(NAT_CROWNS*clamp(1.+0.4*n.w+0.15*broad,0.3,2.),0.95,0.12*n.xyz,clamp(1.+0.3*n.w,0.4,1.),1.,0.);
+}
 /// A wheel track in snow where the mesh is too coarse to have one: how much of a point is
 /// its floor, how much of that its wall shades, and the slope of the wall.
 struct NatRut { floor: f32, shade: f32, slope: vec3f }
@@ -352,7 +389,7 @@ fn nat_snow(g:Ground, d:NatDetail, label:vec3f)->NatLayer {
     let even=max(pressed,0.75*(1.-smoothstep(100.,170.,density)));
     let ice=smoothstep(550.,860.,g.snow_density);
     let grain=nat_grain(label,g.pixel);
-    let white=mix(FRESH_SNOW,vec3f(0.60,0.68,0.735),settled);
+    let white=mix(FRESH_SNOW,NAT_OLD_SNOW,settled);
     var color=mix(white,vec3f(0.19,0.30,0.37),ice)*(1.+0.025*grain.w);
     // Drifts line up with the wind.
     let world=coarse(label);
@@ -461,6 +498,19 @@ fn style_ground(g:Ground)->Material {
     }
     // Water fills the pores before it stands on the surface.
     layer.color*=mix(vec3f(1.),NAT_WET,g.wet);
+    var mat=0.;
+    let grown=dot(g.turf,vec4f(1.));
+    if grown>0.004 && snow<0.999 {
+        // They grow where the soil is, in the hollows. Tyres and boots press them flat and
+        // bare the soil under many.
+        let at=print_under(print_in_ground(print_veil(g.p.xz)),g.p.xz,g.dx.xz,g.dy.xz).y
+            +print_afar(g.p.xz,g.dx.xz,g.dy.xz,false).x;
+        let left=(1.-0.7*saturate(at))*(1.-smoothstep(0.02,0.08,abs(g.rut)))*(1.-smoothstep(0.02,0.15,g.water));
+        mat=nat_cover(min(grown,1.)*left,low);
+        let beyond=layer.beyond;
+        layer=nat_mix(layer,nat_turf(under,below,mix(g.p,under.label,step(0.5,g.label_fit))),mat);
+        layer.beyond=beyond*(1.-mat);
+    }
     // Wet grains shine by the film on them. Pores that are not full draw it in, and under
     // water there is none. The wide pores of sand and gravel do so where the water stands
     // a finger below, unless mud fills them, and a bank is dark and dull there. Far away,
@@ -469,7 +519,7 @@ fn style_ground(g:Ground)->Material {
     let wide=max(coarse,smoothstep(0.4,1.2,g.spacing));
     let open=1.-smoothstep(0.002,0.012,g.water);
     // Drops beat it rough, see below.
-    var film=0.85*smoothstep(mix(0.85,0.985,wide),1.,g.wet)*open*(1.-g.rained);
+    var film=0.85*smoothstep(mix(0.85,0.985,wide),1.,g.wet)*open*(1.-g.rained)*(1.-mat);
     layer.rough=mix(layer.rough,0.27,film);
     if g.rained>0. {
         // What rain has filled to the top shines, near and far. The film goes up and down
@@ -492,6 +542,10 @@ fn style_ground(g:Ground)->Material {
             let edge=bare.rises*(g.snow_depth*hides*(1.-hides)*1.702*patchy*inverseSqrt(max(0.012,1.-patchy*patchy*bare.known)));
             layer.slope+=edge*min(1.,0.7/max(1e-4,length(edge)));
         } else { layer=white; }
+    }
+    if g.crowns>0.004 {
+        // They stand over the snow, and some of it lies on them.
+        layer=nat_mix(layer,nat_crowns(g),g.crowns*(1.-0.4*snow));
     }
     ground_beyond=layer.beyond;
     let bend=layer.slope-g.n*dot(g.n,layer.slope);

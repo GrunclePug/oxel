@@ -1,5 +1,5 @@
 //! The pieces of the ground that a picture shows, and what their vertices hold.
-use super::{Cache, HALF_CELL, Level, asks::Bits, pack_coverage, unit};
+use super::{Cache, HALF_CELL, Level, asks::Bits, pack_coverage, pack_plants, unit, unpack_plants};
 use crate::{CELL, Location, Mesh, Vertex};
 use std::ops::Range;
 
@@ -129,7 +129,7 @@ impl Level {
             transport: [a[10], a[11], a[12]],
             overburden: a[13],
             snow: a[14],
-            snow_density: a[15],
+            plants: pack_plants([a[15], a[25], a[26], a[27], a[28]]),
             snow_swe: a[16],
             moisture: square.wet,
             flow: water.flow,
@@ -447,7 +447,10 @@ pub(super) fn blend(a: &Vertex, [p, q]: [&Vertex; 2], w: f32, delta: [f32; 2]) -
         transport: all!(transport),
         overburden: one(a.overburden, p.overburden, q.overburden),
         snow: one(a.snow, p.snow, q.snow),
-        snow_density: one(a.snow_density, p.snow_density, q.snow_density),
+        plants: {
+            let [a, p, q] = [a, p, q].map(|v| unpack_plants(v.plants));
+            pack_plants(std::array::from_fn(|k| one(a[k], p[k], q[k])))
+        },
         snow_swe: one(a.snow_swe, p.snow_swe, q.snow_swe),
         moisture: one(a.moisture, p.moisture, q.moisture),
         flow: all!(flow),

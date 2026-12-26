@@ -19,6 +19,8 @@ const SAND: Column = Column {
     snow_grain_mm: 0.3,
     snow_water: 0.,
     asphalt: 0.,
+    turf: [0.; 4],
+    crowns: 0.,
     hardness: 0.7,
     joints: 0.2,
     steepest: f64::INFINITY,

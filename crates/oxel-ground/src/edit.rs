@@ -274,6 +274,7 @@ fn place(s: &mut GroundCell, material: Material, height: f64, moisture: f64, now
             s.dry_out();
             clear_snow(s);
             s.asphalt = 1.;
+            (s.turf, s.crowns) = ([0.; 4], 0.);
             s.substrate = [1., 0.];
         }
         m => {
@@ -283,6 +284,7 @@ fn place(s: &mut GroundCell, material: Material, height: f64, moisture: f64, now
             s.layer
                 .deposit_moist(v, 1., [0.; 2], s.layer.travel, moisture);
             s.asphalt = 0.;
+            s.tear(height);
         }
     }
 }
@@ -510,6 +512,7 @@ impl Coupling {
                     let h = s.layer.depth();
                     let cut_soil = h.min(rem);
                     s.cut(dh);
+                    s.tear(rem);
                     let stripped = rem > h && s.asphalt != 0.;
                     if stripped {
                         s.asphalt = 0.;
@@ -549,6 +552,7 @@ impl Coupling {
                     ];
                     let p = [0., s.env.water.bed + radius, 0.];
                     if let Some(g) = s.layer.detach(v, area, p, velocity) {
+                        s.tear(v / area);
                         // The blast fades outward over the crater, which
                         // turns and stretches each lump at that rate.
                         let tread = TreadRelease {
@@ -673,6 +677,7 @@ impl Coupling {
             for (bin, v) in pool.iter_mut().zip(removed) {
                 *bin += v;
             }
+            s.tear(cut);
             expel_excess_pores(s, &mut tile.wet);
             tile.touch_cell(serial, i);
             tile.disturb(i);
@@ -717,6 +722,7 @@ impl Coupling {
                 s.layer
                     .deposit_moist(amt, 1., vel_pool, s.layer.travel, moisture);
                 s.asphalt = 0.;
+                s.tear(amt.iter().sum());
             }
             if dpore > 0. {
                 s.env.pore_water += dpore;

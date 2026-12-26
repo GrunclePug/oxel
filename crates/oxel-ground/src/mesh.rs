@@ -46,7 +46,6 @@ const HALF_CELL: f64 = 0.5 * CELL; // 9/128 m, exact in binary
 const MAX_COORD_CELL: i128 = 1_i128 << 120;
 /// The first level shows the ground as it is for more than 3 m around the observer.
 const MIN_UNMORPHED_CELLS: f64 = 21.5;
-const WATER_DENSITY: f64 = 1000.0;
 const MIN_RADIUS_M: f64 = 1.0;
 const MAX_RADIUS_M: f64 = 100_000.0;
 /// How far the grid of a level may lie off the observer, in its steps, see [`snap`].
@@ -174,7 +173,7 @@ struct PackedSample {
     snow_swe: f64,
     normal: [f32; 3],
     packed_label: u32,
-    attrs: [f32; 25],
+    attrs: [f32; 29],
 }
 
 impl PackedSample {
@@ -204,7 +203,6 @@ impl PackedSample {
     fn from_sample(s: &TerrainSample) -> Self {
         let snow = clamp_nonneg(s.snow);
         let snow_swe = clamp_nonneg(s.snow_swe);
-        let snow_density = sample_snow_density(s);
         Self {
             height: finite_or_zero(s.height),
             snow_swe,
@@ -226,7 +224,7 @@ impl PackedSample {
                 finite_or_zero(s.transport[2]) as f32,
                 finite_or_zero(s.overburden) as f32,
                 snow as f32,
-                snow_density as f32,
+                finite_or_zero(s.turf[0]) as f32,
                 snow_swe as f32,
                 finite_or_zero(s.moisture) as f32,
                 finite_or_zero(s.compaction) as f32,
@@ -236,6 +234,10 @@ impl PackedSample {
                 finite_or_zero(s.snow_transport[0]) as f32,
                 finite_or_zero(s.snow_transport[1]) as f32,
                 finite_or_zero(s.weather) as f32,
+                finite_or_zero(s.turf[1]) as f32,
+                finite_or_zero(s.turf[2]) as f32,
+                finite_or_zero(s.turf[3]) as f32,
+                finite_or_zero(s.crowns) as f32,
             ],
         }
     }
@@ -810,16 +812,13 @@ fn normalize_or_up(v: [f64; 3]) -> [f32; 3] {
 }
 
 #[inline]
-fn sample_snow_density(s: &TerrainSample) -> f64 {
-    let snow = clamp_nonneg(s.snow);
-    let snow_swe = clamp_nonneg(s.snow_swe);
-    if s.snow_density.is_finite() && s.snow_density > 0.0 {
-        s.snow_density.clamp(0.0, WATER_DENSITY)
-    } else if snow > 1e-9 && snow_swe > 0.0 {
-        (snow_swe / snow * WATER_DENSITY).clamp(0.0, WATER_DENSITY)
-    } else {
-        0.0
-    }
+fn pack_plants(shares: [f32; 5]) -> u32 {
+    shares.iter().rev().fold(0, |all, s| {
+        all << 6 | (s.clamp(0.0, 1.0) * 63.0).round() as u32
+    })
+}
+fn unpack_plants(v: u32) -> [f32; 5] {
+    std::array::from_fn(|k| (v >> (6 * k) & 63) as f32 / 63.)
 }
 
 #[inline]

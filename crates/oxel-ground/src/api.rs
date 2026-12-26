@@ -380,7 +380,7 @@ impl Diagnostics {
     }
 }
 
-/// Ten vec4s, Uint32, Unorm16x2 and Float32x2. Along X and Z it stands relative to the corner of
+/// Ten vec4s with a Uint32 in the eighth, Uint32, Unorm16x2 and Float32x2. Along X and Z it stands relative to the corner of
 /// its [`Piece`](crate::Piece), and along Y to the anchor of the mesh.
 /// Water is the vertical head above the solid surface including snow.
 /// A dry bank adjacent to water carries the nonpositive inundation margin.
@@ -404,7 +404,8 @@ pub struct Vertex {
     pub transport: [f32; 3],
     pub overburden: f32,
     pub snow: f32,
-    pub snow_density: f32,
+    /// Shares under grass, dry grass, moss, litter and crowns, 6 bits each from the lowest.
+    pub plants: u32,
     pub snow_swe: f32,
     pub moisture: f32,
     pub flow: [f32; 2],
@@ -427,6 +428,7 @@ pub struct Vertex {
 }
 const _: () = assert!(size_of::<Vertex>() == 176);
 const _: () = assert!(std::mem::offset_of!(Vertex, weather) == 172);
+const _: () = assert!(std::mem::offset_of!(Vertex, plants) == 116);
 const _: () = assert!(std::mem::offset_of!(Vertex, liquid) == 168);
 const _: () = assert!(std::mem::offset_of!(Vertex, coverage) == 164);
 const _: () = assert!(std::mem::offset_of!(Vertex, label_normal) == 160);
@@ -438,6 +440,9 @@ pub struct TerrainSample {
     pub water: f64,
     pub normal: [f64; 3],
     pub asphalt: f64,
+    /// Shares of the area under grass, dry grass, moss and litter, and under crowns of trees.
+    pub turf: [f64; 4],
+    pub crowns: f64,
     pub water_normal: [f64; 3],
     pub bedrock: f64,
     /// Normalized loose mineral composition at the physical sample.

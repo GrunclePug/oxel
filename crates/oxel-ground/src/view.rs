@@ -435,15 +435,16 @@ impl Place<'_> {
             }
         }
     }
-    /// Asphalt, and rock and joints. They never move.
+    /// Asphalt, rock and joints, and plants. They never move.
     #[inline]
-    fn fixed(self) -> (f64, [f64; 2]) {
+    fn fixed(self) -> (f64, [f64; 2], [f64; 5]) {
         let c = match self {
             Place::Tile(t, i) if t.level == 0 => &t.data[i],
             Place::Tile(t, i) => &t.kept()[0].pixels[i],
             Place::Stored(c) | Place::Finer(c, _) => c,
         };
-        (c.asphalt, c.substrate)
+        let [a, b, d, e] = c.turf;
+        (c.asphalt, c.substrate, [a, b, d, e, c.crowns])
     }
 }
 
@@ -590,9 +591,10 @@ struct Grounds {
     soil: f64,
     lanes: [f64; LANES],
 }
-const LANES: usize = 20;
+const LANES: usize = 24;
 /// Bedrock, asphalt, depth of the soil, snow and the water in it, moisture, compaction and
-/// rut. Then the soil by kind, its travel, rock and joints, and the way of the snow.
+/// rut. Then the soil by kind, its travel, rock and joints, the way of the
+/// snow, and the plants.
 fn shown(lanes: &[f64; LANES]) -> TerrainSample {
     let &[
         bedrock,
@@ -614,7 +616,11 @@ fn shown(lanes: &[f64; LANES]) -> TerrainSample {
         joints,
         u,
         w,
-        _,
+        green,
+        dry,
+        moss,
+        litter,
+        crowns,
     ] = lanes;
     TerrainSample {
         bedrock,
@@ -629,6 +635,8 @@ fn shown(lanes: &[f64; LANES]) -> TerrainSample {
         transport: [x, y, z],
         substrate: [rock, joints],
         snow_transport: [u, w],
+        turf: [green, dry, moss, litter],
+        crowns,
         ..TerrainSample::default()
     }
 }
@@ -645,7 +653,7 @@ impl Waters {
 }
 impl Grounds {
     fn of(place: Place) -> Self {
-        let (asphalt, [rock, joints]) = place.fixed();
+        let (asphalt, [rock, joints], [green, dry, moss, litter, crowns]) = place.fixed();
         let Solid {
             layer: l,
             snow,
@@ -674,7 +682,11 @@ impl Grounds {
             joints,
             u,
             w,
-            0.,
+            green,
+            dry,
+            moss,
+            litter,
+            crowns,
         ];
         Self {
             top: soil + snow,
@@ -1436,6 +1448,8 @@ mod tests {
                             ]
                         ) && near(&a.soil, &b.soil)
                             && near(&a.substrate, &b.substrate)
+                            && near(&a.turf, &b.turf)
+                            && near(&[a.crowns], &[b.crowns])
                             && within(&a.normal, &b.normal, steep),
                         "{p:?}: {a:?} and {b:?}"
                     );
