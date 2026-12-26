@@ -12,7 +12,10 @@ use crate::{
     film::Eye,
     looks,
     making::{Making, Step, Steps},
-    maps::Map,
+    maps::{
+        Map, Site,
+        things::{self, Props},
+    },
     truck::{self, Truck},
     woods::{self, Ahead, Carpet, Grown, Moment, Nursery, Seen},
 };
@@ -59,9 +62,10 @@ struct Cast {
     /// Its shape for each cut that is still in use, and the layer of each coat.
     cuts: Vec<(Weak<Cut>, usize)>,
     layers: Vec<(Arc<Coated>, usize)>,
+    props: Props,
 }
 /// Those among them that have shaders of their own.
-const COMPILE: usize = 6;
+const COMPILE: usize = 7;
 impl Cast {
     fn new(gpu: &Gpu) -> Result<Self> {
         let (truck, people) = thread::scope(|s| {
@@ -89,6 +93,7 @@ impl Cast {
             coats: Default::default(),
             cuts: vec![],
             layers: vec![],
+            props: Default::default(),
         }
     }
     /// The first shape of a craft of the fleet. Only what is in the world gets to the card.
@@ -224,6 +229,7 @@ impl Actors for Cast {
             &mut self.solids,
             &mut self.carpet.floor,
             &mut self.coats,
+            &mut self.props,
             &mut self.grown.crowd,
         ];
         let done = thread::scope(|s| {
@@ -237,9 +243,11 @@ impl Actors for Cast {
         self.people.prepare(gpu, scene);
         self.solids.prepare(gpu, scene);
         self.coats.prepare(gpu, scene);
+        self.props.prepare(gpu, scene);
         self.grown.crowd.prepare(gpu, scene);
     }
     fn light(&mut self, gpu: &Gpu, scene: &Scene<'_>, maps: &[Mat4; 4]) {
+        self.props.light(gpu, scene, maps);
         self.grown.crowd.light(gpu, scene, maps);
     }
     fn lights(&self, out: &mut Vec<Light>) {
@@ -256,6 +264,7 @@ impl Actors for Cast {
         self.truck.cast(gpu, cmd, scene, casters);
         self.people.cast(gpu, cmd, scene, casters);
         self.solids.cast(gpu, cmd, scene, casters);
+        self.props.cast(gpu, cmd, scene, casters);
         self.grown.crowd.cast(gpu, cmd, scene, casters);
         if self.floored() {
             casters.crowned();
@@ -292,6 +301,7 @@ impl Actors for Cast {
         self.truck.shadow(pass, cascade);
         self.people.shadow(pass, cascade);
         self.solids.shadow(pass, cascade);
+        self.props.shadow(pass, cascade);
         self.grown.crowd.shadow(pass, cascade);
         self.carpet.floor.shadow(pass, cascade);
     }
@@ -304,6 +314,7 @@ impl Actors for Cast {
         self.people.opaque(pass);
         self.solids.opaque(pass);
         self.coats.opaque(pass);
+        self.props.opaque(pass);
         self.grown.crowd.opaque(pass);
         self.carpet.floor.opaque(pass);
     }
@@ -311,6 +322,7 @@ impl Actors for Cast {
         self.truck.opaque_gbuffer(pass);
         self.people.opaque_gbuffer(pass);
         self.solids.opaque_gbuffer(pass);
+        self.props.opaque_gbuffer(pass);
         self.grown.crowd.opaque_gbuffer(pass);
         self.carpet.floor.opaque_gbuffer(pass);
     }
@@ -329,7 +341,8 @@ pub struct Stage {
     format: TextureFormat,
     /// What the driver compiles or has compiled beside the frames: looks, with and without rays.
     learnt: BTreeMap<(usize, bool), Making<()>>,
-    place: &'static Map,
+    /// Whose land and marks it shows, no site before the first frame.
+    place: (&'static Map, Option<&'static Site>),
     epoch: u64,
     /// Wait for whatever is made beside the frames, so that each run gives the
     /// same pictures.
@@ -398,6 +411,7 @@ pub struct Picture<'a> {
     pub report: &'a Report,
     pub crafts: &'a [Shown],
     pub woods: Option<&'a woods::Seen>,
+    pub things: Option<&'a things::Seen>,
     pub pose: TruckPose,
     pub treads: [&'a Tread; 4],
     pub scene: Scene<'a>,
@@ -474,7 +488,7 @@ impl Stage {
             look,
             format,
             learnt: BTreeMap::new(),
-            place: map,
+            place: (map, None),
             epoch: 0,
             patient: false,
         })
@@ -491,6 +505,7 @@ impl Stage {
             report,
             crafts,
             woods,
+            things,
             pose,
             treads,
             scene,
@@ -505,7 +520,7 @@ impl Stage {
         }
         let rays = scene.settings.rays
             && (!gpu.rays || self.renderer.follows_rays() || self.knows(gpu, self.look, true));
-        self.dress(gpu, desk, report, (crafts, woods), pose, treads);
+        self.dress(gpu, desk, report, (crafts, woods, things), pose, treads);
         if scene.mesh.pieces.is_empty() {
             // Trees are made for whoever comes down, and stand there once their ground does.
             self.cast.grown.crowd.plots.clear();
@@ -564,7 +579,7 @@ impl Stage {
         gpu: &Gpu,
         desk: &Desk,
         report: &Report,
-        (crafts, woods): (&[Shown], Option<&woods::Seen>),
+        (crafts, woods, things): (&[Shown], Option<&woods::Seen>, Option<&things::Seen>),
         pose: TruckPose,
         treads: [&Tread; 4],
     ) {
@@ -575,15 +590,22 @@ impl Stage {
             self.cast.people.reset();
             self.cast.solids.reset();
             self.cast.grown.crowd.reset();
+            self.cast.props.reset();
         }
         // The old world stays in view, in its own light, until the new one is ready.
-        if self.place != report.map {
-            self.place = report.map;
-            self.renderer.set_sun(gpu, report.map.sun);
-            self.cast.poles.clear();
+        let site = Some(report.site);
+        if self.place != (report.map, site) {
+            if self.place.0 != report.map {
+                self.renderer.set_sun(gpu, report.map.sun);
+                self.cast.poles.clear();
+            }
+            self.place = (report.map, site);
+            self.renderer.mark(gpu, &(report.map.marks)(report.site));
         }
         self.cast.show(gpu, crafts, &report.poles, desk);
         self.cast.coat(gpu, crafts, self.patient);
+        let snow = if winter(report.map) { 0.8 } else { 0. };
+        self.cast.props.show(gpu, things, snow, self.patient);
         if let Some(seen) = woods {
             self.cast.hall.clear_meadow(&mut self.cast.carpet.floor);
             let cold = winter(report.map);

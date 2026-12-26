@@ -2577,6 +2577,7 @@ dependencies = [
  "egui-winit",
  "gilrs",
  "glam 0.33.12",
+ "gltf",
  "image",
  "oxel-boat",
  "oxel-bodies",

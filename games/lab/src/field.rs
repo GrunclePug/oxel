@@ -10,7 +10,10 @@ use crate::{
         ship::{self, Move},
     },
     drive::STEP,
-    maps::{Map, Site},
+    maps::{
+        Map, Site,
+        things::{self, Things},
+    },
     sight::Obstacle,
     weather::{self, Overhead, Passes},
     woods::{self, Woods},
@@ -178,6 +181,7 @@ pub struct Report {
     pub pickup: bool,
     /// On a map with trees.
     pub woods: Option<woods::Seen>,
+    pub things: things::Seen,
     pub footing: Option<Footing>,
     /// Where weather passes.
     pub sky: Option<weather::Seen>,
@@ -226,6 +230,7 @@ struct Left {
     overhead: Overhead,
     bodies: Option<Bodies>,
     poles: Poles,
+    things: Things,
 }
 /// The craft that somebody in this one starts in elsewhere, if that place has it.
 pub fn stays(craft: &'static Card, site: &Site) -> Option<&'static Card> {
@@ -280,6 +285,7 @@ pub struct Field {
     /// The rigid bodies of this world. An experiment has its own.
     bodies: Option<Bodies>,
     poles: Poles,
+    things: Things,
     /// The map, while a ship has the player elsewhere on the planet.
     home: Option<Left>,
     /// Where somebody last saw the ground.
@@ -342,6 +348,7 @@ impl Field {
                 helm: 0,
                 pickup: false,
                 woods: None,
+                things: Things::default().seen(),
                 footing: None,
                 sky: None,
                 falling: Falling::default(),
@@ -370,6 +377,7 @@ impl Field {
             sees: (1800., 2),
             bodies: None,
             poles: Poles::default(),
+            things: Things::default(),
             home: None,
             seen: Location::ZERO,
             tuned,
@@ -420,6 +428,10 @@ impl Field {
         self.bodies = site.show.is_none().then(|| Bodies::join(&mut self.world));
         self.poles = (self.bodies.as_ref()).map_or_else(Poles::default, |bodies| {
             Poles::plant(&mut self.world, bodies, &(self.report.map.poles)())
+        });
+        let all = (self.report.map.things)();
+        self.things = (self.bodies.as_ref()).map_or_else(Things::default, |bodies| {
+            Things::lay(&self.world, bodies, &all)
         });
         self.helm = 0;
         for (card, at, heading) in site.crafts() {
@@ -562,6 +574,7 @@ impl Field {
                     overhead: Overhead::default(),
                     bodies: Some(bodies),
                     poles: Poles::default(),
+                    things: Things::default(),
                 }
             }
         };
@@ -575,6 +588,7 @@ impl Field {
             overhead: replace(&mut self.overhead, next.overhead),
             bodies: replace(&mut self.bodies, next.bodies),
             poles: replace(&mut self.poles, next.poles),
+            things: replace(&mut self.things, next.things),
         };
         if on_map {
             self.home = Some(left);
@@ -666,6 +680,7 @@ impl Field {
         self.report.helm = self.helm;
         self.report.pickup = self.world.has_pickup() && self.world.carriage().is_none();
         self.report.woods = self.woods.as_mut().map(|w| w.see(&self.world));
+        self.report.things = self.things.seen();
         self.report.footing = self.footing();
         self.report.sky = self.overhead.see(&self.world);
         (self.report.falling, self.report.clouds) = (self.world.falling(), self.world.clouds());
@@ -912,6 +927,7 @@ impl Params for Field {
         to.group("planet", |to| self.planet.params(to));
         to.group("world", |to| self.nature.params(to));
         to.group("dirt", |to| self.wardrobe.habits.params(to));
+        to.group("things", |to| self.things.rules.params(to));
     }
 }
 
@@ -1002,9 +1018,11 @@ impl Simulation for Field {
             Moves::Itself(craft) => Some(craft.at()),
             Moves::World | Moves::Away => helmed.here(&self.world),
         };
+        self.things.gather(&mut self.world);
         let mut met = self.bumps.guests(&mut self.crafts);
         let mut guests: Vec<&mut (dyn Guest + Send)> = met.iter_mut().map(|m| m as _).collect();
         self.world.step_among(dt, drive, focus, &mut guests);
+        self.things.follow(&mut self.world);
         if let Some(drifts) = &self.drifts {
             let eye = orders
                 .observer

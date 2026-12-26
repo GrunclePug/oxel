@@ -9,6 +9,7 @@ use crate::{
     lookout::{Lookout, Mount},
     making::Place,
     maps::Site,
+    maps::things,
     moved::MOVED,
     options::{self, Options, WatchInput},
     pilot::{Driver, Watch},
@@ -50,6 +51,7 @@ pub struct Game {
     pub crafts: Vec<Shown>,
     pub helm: usize,
     pub woods: Option<woods::Seen>,
+    pub things: Option<things::Seen>,
     pub footing: Option<Footing>,
     /// The sky over the world, where weather passes.
     sky: Option<weather::Seen>,
@@ -97,6 +99,7 @@ impl Game {
             crafts: Vec::new(),
             helm: 0,
             woods: None,
+            things: None,
             footing: None,
             sky: None,
             falling: Falling::default(),
@@ -157,6 +160,7 @@ impl Game {
         self.crafts = report.crafts.to_vec();
         self.helm = report.helm;
         self.woods = report.woods.clone();
+        self.things = Some(report.things.clone());
         self.follow(&report, elapsed);
     }
     /// Let the camera keep up with the craft the player is in.
@@ -354,6 +358,7 @@ impl Game {
             (Some(a), Some(b)) if before.epoch == after.epoch => Some(a.towards(b, frame.blend)),
             _ => after.woods.clone(),
         };
+        self.things = Some(before.things.towards(&after.things, frame.blend));
         self.helm = after.helm;
         self.follow(after, seconds.min(0.1));
         let d = &mut self.desk;

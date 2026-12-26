@@ -800,7 +800,7 @@ pub fn at_the_end(gpu: &Gpu, opts: &Options, field: &Field, game: &Game) -> Resu
             gpu,
             &game.desk,
             &field.report,
-            (&game.crafts, game.woods.as_ref()),
+            (&game.crafts, game.woods.as_ref(), game.things.as_ref()),
             game.pose,
             treads,
         );

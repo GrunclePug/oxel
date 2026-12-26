@@ -5,10 +5,13 @@ mod bay;
 mod firs;
 mod grounds;
 pub mod lake;
+mod lakeside;
 mod noise;
+mod road;
 mod shore;
 mod snow;
 mod strips;
+pub mod things;
 
 pub use crate::craft::poles::Pole;
 use crate::{craft::Card, woods::Plan};
@@ -16,7 +19,7 @@ use anyhow::{Result, bail};
 use egui::Color32;
 use oxel_divide::{Scenario, open};
 use oxel_ground::{CELL, Column, Domain, Geology, Location, Wind};
-use oxel_ground_render::Sun;
+use oxel_ground_render::{Mark, Sun};
 use oxel_planet::places::{PLACES, Place, planet};
 use oxel_validation_scenes::{Show, scene::Stand};
 use std::{f64::consts::FRAC_PI_2, sync::LazyLock};
@@ -40,6 +43,10 @@ pub struct Map {
     /// Whether places have names to show, such as the kind of their snow.
     pub name: Option<fn(Location) -> &'static str>,
     pub poles: fn() -> Vec<Pole>,
+    /// What is painted on its asphalt.
+    pub marks: fn(&Site) -> Vec<Mark>,
+    /// Rocks, signs, benches, and whatever else stands there.
+    pub things: fn() -> Vec<things::Thing>,
 }
 /// A place on Earth with weather like that by hand on a map, in the season that fits.
 #[derive(Clone, Copy, Debug)]
@@ -121,14 +128,10 @@ macro_rules! by_key {
 by_key!(Map, Site);
 
 const DIVIDE: [Site; 6] = [
-    // On level ground behind the pickup. On a slope a bench never sleeps.
     site(
         "route",
         "Field route",
-        &[
-            berth("wheel", [0., -8.5], -FRAC_PI_2),
-            berth("crate", [-6.5, 4.], FRAC_PI_2),
-        ],
+        &[berth("crate", [-6.5, 4.], FRAC_PI_2)],
     ),
     survey("bog", "Mud bog", Scenario::MudBog),
     survey("coast", "Sandcastle coast", Scenario::SandcastleCoast),
@@ -217,7 +220,7 @@ const LAKE: [Site; 8] = [
         "Boat at the quay",
         &[
             berth("pickup", [-3.4, -2.7], 0.),
-            berth("boat", [5.4, 8.], 0.),
+            berth("boat", [3.15, 8.], 0.),
             berth("crate", [-11., 21.], 0.5),
         ],
     ),
@@ -225,7 +228,7 @@ const LAKE: [Site; 8] = [
     site(
         "trees",
         "Trees on three soils",
-        &[berth("pickup", [0., -54.5], 1.57)],
+        &[berth("pickup", [2., -54.5], 1.57)],
     ),
     site(
         "bar",
@@ -245,7 +248,7 @@ const LAKE: [Site; 8] = [
         "meadow",
         "Ship on a meadow",
         &[
-            berth("pickup", [-108., -52.], 0.6),
+            berth("pickup", [-108., -52.], -2.49),
             berth("lander", lake::MEADOW, 0.),
         ],
     ),
@@ -253,7 +256,7 @@ const LAKE: [Site; 8] = [
         "pad",
         "Rocket on its pad",
         &[
-            berth("pickup", [96., -64.], 0.9),
+            berth("pickup", [102., -68.], 1.94),
             berth("rocket", lake::PAD, 0.),
         ],
     ),
@@ -315,6 +318,8 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             woods: None,
             name: None,
             poles: Vec::new,
+            marks: road::to_the_ramp,
+            things: Vec::new,
         },
         Map {
             key: "lake",
@@ -330,6 +335,8 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             woods: Some(&shore::PLAN),
             name: None,
             poles: Vec::new,
+            marks: lake::marks,
+            things: lakeside::things,
         },
         Map {
             key: "grounds",
@@ -345,6 +352,8 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             woods: None,
             name: Some(grounds::name),
             poles: grounds::poles,
+            marks: |_| Vec::new(),
+            things: Vec::new,
         },
         Map {
             key: "snow",
@@ -360,6 +369,8 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             woods: Some(&firs::PLAN),
             name: Some(snow::name),
             poles: snow::poles,
+            marks: |_| Vec::new(),
+            things: Vec::new,
         },
         Map {
             key: "planet",
@@ -379,6 +390,8 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             woods: Some(&bay::PLAN),
             name: None,
             poles: Vec::new,
+            marks: |_| Vec::new(),
+            things: Vec::new,
         },
         Map {
             key: "hall",
@@ -407,6 +420,8 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             woods: None,
             name: None,
             poles: Vec::new,
+            marks: |_| Vec::new(),
+            things: Vec::new,
         },
     ]
 });

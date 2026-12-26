@@ -3,6 +3,7 @@
 //! so itself, what of it is solid. From there on all are the same: no two of them
 //! have a line of their own here.
 use super::{Card, Craft};
+use crate::maps::things::{Side, sides};
 use glam::{DQuat, DVec3};
 use oxel_ground::{
     Domain, Ground, Guest, Location, Road,
@@ -13,6 +14,7 @@ use oxel_ground::{
 };
 use oxel_walker::Deck;
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
@@ -63,7 +65,10 @@ pub struct Bumps {
     /// What each got in this tick, until its turn comes.
     given: Given,
     collects: bool,
+    /// The sides of the hulls that somebody walked on, one list for each piece.
+    hulls: RefCell<BTreeMap<Slot, Hulls>>,
 }
+type Hulls = (Pieces, Vec<Vec<Side>>);
 struct Known {
     card: &'static Card,
     which: usize,
@@ -150,9 +155,56 @@ impl Bumps {
                 p.meets.bodies && (away + arm).length() < p.shape.reach() + REACH
             };
             let near = pieces.iter().enumerate().filter(|(_, p)| near(p));
-            all.extend(near.filter_map(|(i, piece)| floor((slot, i), &body, piece)));
+            for (i, piece) in near {
+                if let Shape::Hull { .. } = piece.shape {
+                    self.slopes((slot, i), &body, pieces, &mut all);
+                } else {
+                    all.extend(floor((slot, i), &body, piece));
+                }
+            }
         }
         all
+    }
+    /// All sides of a hull that somebody can stand on.
+    fn slopes(&self, (slot, i): (Slot, usize), body: &Body, pieces: &Pieces, all: &mut Vec<Floor>) {
+        let mut hulls = self.hulls.borrow_mut();
+        // It is cheap to make them again, and few are ever near.
+        if hulls.len() > 64 {
+            hulls.clear();
+        }
+        let known = hulls.get(&slot).is_some_and(|h| h.0 == *pieces);
+        if !known {
+            let of = |p: &Piece| match &p.shape {
+                Shape::Hull { points } => sides(points),
+                _ => vec![],
+            };
+            hulls.insert(slot, (pieces.clone(), pieces.iter().map(of).collect()));
+        }
+        let piece = pieces.iter().nth(i).expect("the caller has it from there");
+        let ([x, y, z, a, b, c], turn) = (body.twist, DQuat::from_array(body.turn));
+        let lies = turn * DQuat::from_array(piece.turn);
+        for (k, side) in hulls[&slot].1[i].iter().enumerate() {
+            let tips = lies * side.turn;
+            // Boots slide off what is steeper.
+            if (tips * DVec3::Y).y < 0.6 {
+                continue;
+            }
+            let arm = turn * DVec3::from_array(piece.at) + lies * side.at;
+            let spin = DVec3::new(a, b, c);
+            all.push(Floor {
+                on: (slot, i, k),
+                arm,
+                deck: Deck {
+                    at: body.at.translated(arm.to_array()),
+                    turn: tips.to_array(),
+                    velocity: (DVec3::new(x, y, z) + spin.cross(arm)).to_array(),
+                    spin: spin.to_array(),
+                    boxes: side.boxes.clone(),
+                    sides: false,
+                    ..Deck::default()
+                },
+            });
+        }
     }
     fn show(
         &mut self,

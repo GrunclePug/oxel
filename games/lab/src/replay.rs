@@ -298,6 +298,7 @@ pub fn run(opts: &Options) -> Result<()> {
                 report: &field.report,
                 crafts: game.in_sight(),
                 woods: game.woods.as_ref().filter(|_| !game.aloft.abroad()),
+                things: game.things.as_ref().filter(|_| !game.aloft.abroad()),
                 pose,
                 treads: std::array::from_fn(|i| field.world.tread(i)),
                 scene: game.scene(

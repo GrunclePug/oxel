@@ -5,12 +5,17 @@
 //! behind a sandbar lies in the west, an island in the middle, and a river comes
 //! in from the north, first as a still arm of the lake with a ford, then as
 //! pools behind bars of gravel.
-use super::noise::{bumps, hills, mix, smooth};
+use super::{
+    noise::{bumps, hills, mix, smooth},
+    road::{Paint, Spot},
+};
 use oxel_ground::{CELL, Column, Domain, Geology, Location};
+use oxel_ground_render::Mark;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 /// Middle of the lake.
 const MIDDLE: [f64; 2] = [10., 150.];
-const ISLAND: [f64; 2] = [62., 196.];
+pub const ISLAND: [f64; 2] = [62., 196.];
 const BAY: [f64; 2] = [-185., 112.];
 /// Where the river leaves the lake, and how far the water of the lake reaches up.
 const MOUTH: f64 = 286.;
@@ -25,8 +30,37 @@ const SILL: f64 = 0.12;
 pub const MEADOW: [f64; 2] = [-128., -78.];
 pub const PAD: [f64; 2] = [128., -78.];
 const LEVEL: [f64; 2] = [9., 9.];
+/// So far over the shore the yard has run down to the beach.
+const SHORE: f64 = 5.;
 /// Top of the quay and of the slip, over the water.
-const QUAY: f64 = 1.25;
+pub const QUAY: f64 = 1.25;
+
+/// Half the width of the road, for two lanes.
+pub const ROAD: f64 = 3.2;
+/// The paved yard behind the quay: half its width, and its far end.
+pub const YARD: [f64; 2] = [14.6, -24.];
+/// How far the asphalt of the landing pad reaches.
+const APRON: f64 = 13.;
+/// Where the asphalt ends in the hills, on a round place to turn, and its radius.
+pub const END: f64 = -660.;
+pub const TURN: f64 = 9.;
+/// Where the middle of the road is at a `z`, and how far it goes along +X for each metre.
+/// It is straight where it comes to the yard.
+fn bends(z: f64) -> [f64; 2] {
+    let past = (z + 20.).min(0.);
+    let slow = past.hypot(15.);
+    let u = (15. - slow) / 74.;
+    [26. * u.sin(), 26. / 74. * u.cos() * -past / slow]
+}
+/// Where the middle of the road is at a `z`.
+pub fn way(z: f64) -> f64 {
+    bends(z)[0]
+}
+/// Metres from the middle of the road, straight across it.
+pub fn beside([x, z]: [f64; 2]) -> f64 {
+    let [middle, turn] = bends(z);
+    (x - middle).abs() / turn.hypot(1.)
+}
 
 pub struct Lake;
 impl Geology for Lake {
@@ -40,8 +74,51 @@ impl Geology for Lake {
         Location::new(-3.4, 0., -2.7)
     }
 }
+pub fn from(middle: [f64; 2], at: [f64; 2]) -> f64 {
+    (at[0] - middle[0]).hypot(at[1] - middle[1])
+}
 pub fn world(_: &super::Site, _: u32) -> Domain {
     Domain::new_with_pickup(Lake)
+}
+
+/// A hollow in the wood where water stands below the moss, and level ground without trees.
+/// Their middles, the height of the bottom and of the meadow, and their radii, m.
+pub const HOLLOW: [f64; 2] = [52., -26.];
+const BOTTOM: f64 = 1.85;
+pub const DAMP: f64 = 6.;
+pub const CLEARING: [f64; 2] = [-54., -37.];
+const GLADE: f64 = 1.8;
+pub const OPEN: f64 = 9.;
+/// Where people walk: from the yard past the hollow to the pad, and to the clearing.
+const PATHS: [&[[f64; 2]]; 2] = [
+    &[
+        [14.6, -22.7],
+        [24., -23.],
+        [35., -31.],
+        [44., -38.],
+        [57., -40.],
+        [70., -50.],
+        [84., -58.],
+        [100., -66.],
+        [116., -74.],
+    ],
+    &[[-14.6, -21.8], [-24., -24.], [-33., -31.], [-46., -35.]],
+];
+/// Half as wide as a path is trodden, m.
+const TRODDEN: f64 = 0.6;
+/// Metres from the middle of the nearest path.
+pub fn path(at: [f64; 2]) -> f64 {
+    // Nobody walks straight.
+    let at = [0, 1].map(|k| at[k] + 0.9 * bumps(at, 9., 55 + k as u64));
+    let legs = PATHS.iter().flat_map(|p| p.windows(2));
+    legs.map(|leg| {
+        let [a, b] = [leg[0], leg[1]];
+        let (way, from) = ([b[0] - a[0], b[1] - a[1]], [at[0] - a[0], at[1] - a[1]]);
+        let along = (from[0] * way[0] + from[1] * way[1]) / (way[0].powi(2) + way[1].powi(2));
+        let along = along.clamp(0., 1.);
+        (from[0] - along * way[0]).hypot(from[1] - along * way[1])
+    })
+    .fold(f64::INFINITY, f64::min)
 }
 
 /// Metres to the shore, positive on the water.
@@ -67,12 +144,16 @@ pub fn shore([x, z]: [f64; 2]) -> f64 {
 pub struct River {
     /// Metres from the middle of the stream, and along it from the lake.
     pub side: f64,
-    along: f64,
+    pub along: f64,
+    /// Of the water, and of the foot of its banks.
     level: f64,
-    /// Depth of the bed below the level in the middle.
+    rim: f64,
+    /// That of the flood plain, which falls evenly with the valley.
+    plain: f64,
+    /// Depth of the bed below the foot of the banks, in the middle.
     depth: f64,
 }
-const HALF: f64 = 6.5;
+pub const HALF: f64 = 6.5;
 pub fn river([x, z]: [f64; 2]) -> Option<River> {
     let along = z - MOUTH;
     if along < -45. {
@@ -82,23 +163,144 @@ pub fn river([x, z]: [f64; 2]) -> Option<River> {
     let turn = 30. / 51. * (along / 51.).cos() + 7. / 21. * (along / 21.).cos();
     let side = (x - bend(along)) / turn.hypot(1.);
     let pool = ((along - ARM) / POOL).floor();
-    let (level, depth) = if pool < 0. {
+    // The bed rises over cobbles to the crest of the next bar, in the last metres of a
+    // pool, and the banks with it.
+    let rises = |long: f64, here: f64| smooth(long - 11., long - 1., here);
+    let (level, rim, depth) = if pool < 0. {
         // The ford is knee deep and lies 60 m up the arm.
-        (0., 1.5 - 1.15 * (1. - smooth(3., 11., (along - 60.).abs())))
+        let ford = 1.5 - 1.15 * (1. - smooth(3., 11., (along - 60.).abs()));
+        let up = rises(ARM, along);
+        (0., STEP * up, mix(ford, -SILL, up))
     } else {
-        // Each pool ends in a dry bar on its lower side.
         let here = along - ARM - pool * POOL;
+        let up = rises(POOL, here);
+        let level = STEP * (pool + 1.);
         (
-            STEP * (pool + 1.),
-            mix(-SILL, 0.75, smooth(3., 9., here)) * (1. - smooth(POOL - 5., POOL, here) * 0.6),
+            level,
+            level + STEP * up,
+            mix(mix(-SILL, 0.75, smooth(1., 11., here)), -SILL, up),
         )
     };
+    let plain = STEP * ((along - ARM) / POOL + 1.).max(0.);
     Some(River {
         side,
         along,
         level,
+        rim,
+        plain: plain.max(rim),
         depth,
     })
+}
+
+/// The share of a cell that is paved, by how far inside the edge its middle lies.
+fn paved(inside: f64) -> f64 {
+    (0.5 + inside / CELL).clamp(0., 1.)
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bay {
+    Car,
+    /// For who has a permit.
+    Permit,
+    /// Between two of those, to get out into a wheelchair.
+    Aisle,
+    /// For a car with a trailer behind it.
+    Long,
+}
+pub struct Space {
+    pub kind: Bay,
+    /// The middle of its back, and the way in.
+    pub spot: Spot,
+    /// Width and length.
+    pub size: [f64; 2],
+}
+/// The car park. Those who need the short way are beside the quay.
+pub fn bays() -> Vec<Space> {
+    const LONG: f64 = 5.;
+    let back = YARD[0] - 0.4;
+    let row = |side: f64, start: f64, kinds: &[Bay]| {
+        let mut z = start;
+        let mut all = vec![];
+        for &kind in kinds {
+            let wide = match kind {
+                Bay::Car => 2.5,
+                Bay::Permit => 2.44,
+                Bay::Aisle => 1.52,
+                Bay::Long => 3.2,
+            };
+            all.push(Space {
+                kind,
+                spot: Spot::new([side * back, z - 0.5 * wide], side * FRAC_PI_2),
+                size: [wide, LONG],
+            });
+            z -= wide;
+        }
+        all
+    };
+    use Bay::{Aisle, Car, Permit};
+    let mut all = row(1., -2.4, &[Permit, Aisle, Permit, Car, Car, Car, Car, Car]);
+    all.extend(row(-1., -4.6, &[Car, Car]));
+    // Straight ahead for who comes in, with room before the slip to back a trailer down.
+    all.extend([-12.6, -9.4].map(|x| Space {
+        kind: Bay::Long,
+        spot: Spot::new([x, -11.], 0.),
+        size: [3.2, 12.2],
+    }));
+    all
+}
+/// What is painted on the road, on the yard and on the pad.
+pub fn marks(_: &super::Site) -> Vec<Mark> {
+    let mut paint = Paint::default();
+    // On the road, so far to the left of its middle, looking down to the lake.
+    let lane = |z: f64, left: f64| {
+        let [middle, turn] = bends(z);
+        Spot::new([middle + left * turn.hypot(1.), z], turn.atan())
+    };
+
+    // Frost has broken the road here and there, and somebody filled the holes.
+    for (z, side, size) in [
+        (-42., 1.7, [1.3, 2.2]),
+        (-61., -1.9, [2.1, 5.5]),
+        (-104., 1.5, [1.6, 1.4]),
+        (-158., -1.4, [2.6, 9.]),
+        (-243., 1.8, [1.2, 3.1]),
+        (-331., -1.6, [2.4, 4.]),
+    ] {
+        paint.patch(lane(z, side), size, 0.9);
+    }
+    paint.patch(Spot::new([4.4, -15.3], 0.04), [2.8, 1.9], 0.75);
+
+    let end = YARD[1] - 4.;
+    paint.line(|z| [way(z), z], [END + TURN, end], [3., 9.], 0.8);
+    for side in [-1., 1.] {
+        // With a hand's breadth of asphalt left outside of it.
+        let edge = side * (ROAD - 0.35);
+        paint.line(|z| lane(z, edge).at, [END + TURN, end], [1., 2.], 0.7);
+    }
+    // In on the right and out on the other side, and down to the water.
+    paint.arrow(lane(-34., -1.6), 0.75);
+    let out = lane(-34., 1.6);
+    paint.arrow(Spot::new(out.at, out.ahead + PI), 0.75);
+    paint.arrow(Spot::new([-3.45, -9.5], 0.), 0.62);
+    paint.stop([[-6.2, -0.75], [-0.7, -0.75]], 0.72);
+
+    for bay in bays() {
+        let left = 0.8 + 0.12 * bumps(bay.spot.at, 3., 92) as f32;
+        match bay.kind {
+            Bay::Car | Bay::Long => {
+                paint.space(bay.spot, bay.size, left);
+                paint.oil(bay.spot.on([0.15, -1.6]), 0.5, 0.5 + left - 0.8);
+            }
+            Bay::Permit => paint.accessible(bay.spot, bay.size, 0.88),
+            Bay::Aisle => paint.hatched(
+                Spot::new(bay.spot.on([0., -0.5 * bay.size[1]]), bay.spot.ahead),
+                bay.size,
+                0.85,
+            ),
+        }
+    }
+    paint.oil([-3.2, -4.4], 0.7, 0.4);
+    paint.landing(PAD, APRON - 1.5, 0.7);
+    paint.done()
 }
 
 pub fn column(at: [f64; 2]) -> Column {
@@ -112,6 +314,10 @@ pub fn column(at: [f64; 2]) -> Column {
     let rise = smooth(45., 460., t);
     let relief = 0.22 * bumps(at, 9., 1) * smooth(14., 40., t)
         + 1.1 * (0.6 + hills(at, 46., 2)) * smooth(20., 70., t);
+    // Trees that fell long ago left a pit and beside it the soil of their roots, 0.3 to 1 m
+    // high and some metres wide.
+    let fallen = 0.38 * bumps(at, 5., 51) + 0.3 * bumps(at, 11., 52);
+    let relief = relief + fallen * smooth(62., 80., t) * smooth(-104., -122., z);
     let mountains = rise * (30. + 62. * hills(at, 260., 5)).max(2.) + 0.012 * (t - 460.).max(0.);
     let land = beach + relief + mountains;
 
@@ -153,11 +359,11 @@ pub fn column(at: [f64; 2]) -> Column {
         let d = river.side.abs();
         let inland = smooth(-40., 4., river.along);
         // The flood plain follows the river up its valley.
-        let floor = river.level + 0.75 + 0.02 * (d - HALF).max(0.);
+        let floor = river.plain + 0.75 + 0.02 * (d - HALF).max(0.);
         let valley = (1. - smooth(16., 95., d)) * smooth(2., 26., t);
         height = mix(height, floor.min(height), valley).max(mix(-9., floor, valley));
-        let bank = river.level - river.depth * (1. - (d / HALF).powi(2)).max(0.)
-            + 0.42 * (d - HALF).max(0.);
+        let bank =
+            river.rim - river.depth * (1. - (d / HALF).powi(2)).max(0.) + 0.42 * (d - HALF).max(0.);
         let channel = height.min(bank);
         height = mix(height, channel, inland);
         if d < HALF + 1.5 {
@@ -169,44 +375,75 @@ pub fn column(at: [f64; 2]) -> Column {
         }
     }
 
-    let mut asphalt = 0.;
+    let mut asphalt: f64 = 0.;
     // The road comes down from the hills to a yard on the shore.
-    let bend = 26. * ((z + 20.).min(0.) / 74.).sin();
-    if z < 2. && z > -700. {
-        let side = (x - bend).abs();
-        let yard = (1. - smooth(13., 15., x.abs())) * (1. - smooth(14., 17., (z + 8.).abs()));
-        // It climbs evenly, by at most 1 in 15.
-        let grade = QUAY + (-(z + 16.)).max(0.) * 0.052;
-        let half = 3.2;
-        let cut = 1. - smooth(half + 1.5, half + 26., side);
-        let on = cut.max(yard * f64::from(u8::from(z < 0.)));
-        let ramp = smooth(0., 1., on);
-        height = mix(
-            height,
-            if yard > 0. && z > -25. { QUAY } else { grade },
-            ramp,
-        );
-        asphalt = f64::from(u8::from((side < half || yard > 0.5) && z < 0.));
-        sand *= 1. - ramp;
-        gravel = gravel.max(ramp * (1. - smooth(half, half + 2.5, side)));
+    if z < 6. && z > END - 80. {
+        let side = beside(at);
+        // Behind the yard it begins to climb, evenly after the first 10 m, by 1 in 19, and
+        // where the asphalt ends it runs out into the hill.
+        let past = (-(z.max(END) + 26.)).max(0.);
+        let climbs = if past < 10. {
+            0.05 * past * past
+        } else {
+            past - 5.
+        };
+        // Rain runs off to both sides, into ditches.
+        let open = smooth(-30., -42., z);
+        let crown = 0.025 * side.min(ROAD + 0.6) * open;
+        let ditch = 0.32 * open * (1. - smooth(0.2, 1.3, (side - ROAD - 2.1).abs()));
+        let grade = QUAY + 0.052 * climbs - crown - ditch;
+        // Down to the beach beside the harbour, no steeper than sand lies.
+        let shore = 1. - smooth(0.2, SHORE, z);
+        let yard = (1. - smooth(15.2, 17.6, x.abs())) * (1. - smooth(16.6, 19.6, -z - 8.)) * shore;
+        let turning = 1. - smooth(TURN + 1., TURN + 22., from([way(END), END], at));
+        let cut = (1. - smooth(ROAD + 3.5, ROAD + 26., side))
+            * shore
+            * (1. - smooth(-END, 45. - END, -z));
+        let ramp = smooth(0., 1., cut.max(yard).max(turning));
+        height = mix(height, grade, ramp);
+        if z < 0. {
+            let lane = (ROAD - side).min(z - END);
+            let circle = TURN - from([way(END), END], at);
+            asphalt = paved(lane.max(circle).max((YARD[0] - x.abs()).min(z - YARD[1])));
+        }
+        sand *= 1. - ramp * (1. - smooth(-1., 3., z));
+        gravel =
+            gravel.max(ramp * (1. - smooth(ROAD + 0.5, ROAD + 2.5, side)) * smooth(1., -1., z));
     }
     for (k, middle) in [MEADOW, PAD].into_iter().enumerate() {
         let r = (x - middle[0]).hypot(z - middle[1]);
         height = mix(LEVEL[k], height, smooth(14., 34., r));
-        if k == 1 && r < 13. {
-            asphalt = 1.;
+        if k == 1 {
+            asphalt = asphalt.max(paved(APRON - r));
         }
     }
-    // The harbour: a ramp of 1 in 8 for the truck, a quay, and a berth for the boat.
-    if (0. ..34.).contains(&z) && (-9. ..22.).contains(&x) {
-        if (-6.4..-0.5).contains(&x) && z < 27. {
-            (height, asphalt) = (QUAY - z / 8., 1.);
-        } else if (-0.5..1.3).contains(&x) && z < 17.5 {
-            (height, asphalt) = (QUAY - 0.2, 1.);
-        } else if x >= 1.3 {
+    let wet = 1. - smooth(0.35 * DAMP, DAMP, from(HOLLOW, at));
+    height = mix(height, BOTTOM, wet);
+    height = mix(
+        height,
+        GLADE + 0.12 * bumps(at, 6., 53),
+        1. - smooth(OPEN, 1.8 * OPEN, from(CLEARING, at)),
+    );
+    let trodden = 1. - smooth(0.6 * TRODDEN, 1.7 * TRODDEN, path(at));
+    height -= 0.05 * trodden;
+
+    // The harbour: a ramp of 1 in 8 for the truck, a quay, and a berth for the boat. The
+    // walls are the concrete of `lakeside`, and here is what they stand on.
+    if (-0.4..34.).contains(&z) && (-9. ..22.).contains(&x) {
+        if (-6.4..-0.4).contains(&x) && z < 27. {
+            // It is cut into the end of the yard, and ends where it meets the bed.
+            let ramp = QUAY - z / 8.;
+            if z >= 0. && (z < SHORE || ramp > height) {
+                (height, asphalt) = (ramp, 1.);
+            }
+        } else if (-0.4..1.).contains(&x) && z < 17.3 {
+            (height, asphalt, rock) = (QUAY - 0.6, 0., 1.);
+        } else if x >= 1. {
+            asphalt = 0.;
             // Dredged, with a slope of blocks towards the beach.
             let side = -2.1 + (x - 9.8).max(0.) * 0.62;
-            let pit = mix(side, height, smooth(24., 34., z));
+            let beyond = (1. - smooth(1., 6., x)) * smooth(17.3, 19., z);
+            let pit = mix(side, height, smooth(24., 34., z).max(beyond));
             if pit < height {
                 height = pit;
                 rock = f64::from(u8::from(x > 9.8));
@@ -231,11 +468,13 @@ pub fn column(at: [f64; 2]) -> Column {
     ];
     let total: f64 = loose.iter().sum();
     let damp = 1. - smooth(0.05, 0.9, height - level);
+    // Sand draws water up by a hand's breadth and is dark there (Turner and Nielsen 1997).
+    let drawn = 1. - smooth(0.05, 0.15, height - level);
     let mut land = Column {
         height,
         soil: loose.map(|m| cover * m / total),
         compaction: 0.18 + 0.4 * grown + 0.3 * gravel,
-        moisture: 0.05 + 0.22 * grown + 0.6 * damp,
+        moisture: (0.05 + 0.22 * grown + 0.6 * damp).max(drawn),
         water_level: (height < level + 3.
             && (s > -90. || river(at).is_some_and(|r| r.side.abs() < 60.)))
         .then_some(level),
@@ -244,6 +483,17 @@ pub fn column(at: [f64; 2]) -> Column {
         joints: 0.25,
         ..Column::default()
     };
+    if trodden > 0. && asphalt == 0. {
+        // Feet have worn off what grew there, and pressed the rest.
+        for (own, new) in land.soil.iter_mut().zip([0.12, 0.2, 0.68, 0.]) {
+            *own = mix(*own, new * cover, trodden);
+        }
+        land.compaction = mix(land.compaction, 0.85, trodden);
+    }
+    if wet > 0. {
+        land.moisture = mix(land.moisture, 0.92, wet);
+        land.water_level = Some(BOTTOM - 0.1);
+    }
     super::shore::turn_over(at, &mut land);
     land
 }
@@ -266,11 +516,15 @@ mod tests {
             "{} m in the bay",
             depth(BAY)
         );
-        assert!(depth([5.4, 9.]) > 1.8, "{} m at the quay", depth([5.4, 9.]));
+        assert!(
+            depth([3.15, 9.]) > 1.8,
+            "{} m at the quay",
+            depth([3.15, 9.])
+        );
         assert!(column(ISLAND).height > 3.);
         // From the berth straight out to deep water.
         for z in 2..80 {
-            let d = depth([5.4, f64::from(z)]);
+            let d = depth([3.15, f64::from(z)]);
             assert!(d > 1., "{d} m at {z} m");
         }
         // And past the bar into the bay.
@@ -278,6 +532,34 @@ mod tests {
             .map(|x| depth([f64::from(x), 122.]))
             .fold(f64::MAX, f64::min);
         assert!(gap > 0.7, "{gap} m in the gap of the bar");
+    }
+
+    /// Along both lanes from the hills to the water nothing is steeper than the slip, and
+    /// all of it is paved.
+    #[test]
+    fn the_road_has_no_step_and_no_hole() {
+        for lane in [-1.6, 1.6] {
+            let mut before = None;
+            for i in 0..4500 {
+                let z = END + 0.15 * f64::from(i);
+                let lane = if z > YARD[1] + 0.5 {
+                    -3.4
+                } else {
+                    way(z) + lane
+                };
+                let land = column([lane, z]);
+                assert!(
+                    land.asphalt == 1. || z > 10.,
+                    "{:?} at {lane} {z}",
+                    land.asphalt
+                );
+                if let Some(before) = before.replace(land.height) {
+                    let slope = (land.height - before) / 0.15;
+                    // The two lanes run together at the yard, which is level.
+                    assert!(slope.abs() < 0.13, "1 in {:.1} at z {z}", 1. / slope);
+                }
+            }
+        }
     }
 
     #[test]

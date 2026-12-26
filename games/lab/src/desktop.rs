@@ -617,6 +617,11 @@ impl Play {
                 .woods
                 .as_ref()
                 .filter(|_| !self.game.aloft.abroad()),
+            things: self
+                .game
+                .things
+                .as_ref()
+                .filter(|_| !self.game.aloft.abroad()),
             pose: self.game.pose,
             treads: shown.treads.each_ref().map(|t| &**t),
             scene: self.game.scene(

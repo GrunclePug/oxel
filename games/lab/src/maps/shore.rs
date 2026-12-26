@@ -3,7 +3,7 @@
 //! road have the same trees on dry sand, on wet clay and on thin soil over
 //! rock, to try what holds them, and behind them stand three pines to run into.
 use super::{
-    lake::{MEADOW, PAD, column, river, shore},
+    lake::{MEADOW, PAD, beside, column, river, shore},
     noise::{bumps, hills, smooth},
 };
 use crate::woods::{Plan, between_cells};
@@ -36,6 +36,9 @@ fn plot([x, z]: [f64; 2]) -> Option<(usize, f64)> {
         let inside = (HALF[0] - dx.abs()).min(HALF[1] - dz.abs());
         (inside > 0.).then(|| (i, smooth(0., 1.5, inside)))
     })
+}
+pub fn plotted(at: [f64; 2]) -> bool {
+    plot(at).is_some()
 }
 /// The soil of the plots, the same level as the land around them.
 pub fn turn_over(at: [f64; 2], land: &mut Column) {
@@ -96,11 +99,11 @@ fn cover(place: Location) -> Option<Cover> {
         return None;
     }
     // Clear of the road, the yard and the way to the plots.
-    let bend = 26. * ((z + 20.).min(0.) / 74.).sin();
-    let beside = (x - bend).abs();
+    let beside = beside(at);
     if z < 16.
         && (beside < 10.
             || (x.abs() < 24. && z > -31.)
+            || z < -640. && x.abs() < 40.
             || ((-4. ..40.).contains(&x) && (-116. ..-36.).contains(&z)))
     {
         return None;
