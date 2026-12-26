@@ -103,7 +103,7 @@ fn style_roof(w:Water)->vec3f {
         let ray=normalize(along+n*max(ct,0.02));
         let k=2.*ripples.hidden*1.2+0.00012;
         let shine=exp((dot(ray,frame.sun.xyz)-1.)/k)/(6.2831853*k);
-        light+=open*(water_reflect(w.p,n,normalize(vec3f(ray.x,max(ray.y,0.004),ray.z)),NOISE_STEEP*ripples.hidden)
+        light+=open*(water_reflect(w.p,n,normalize(vec3f(ray.x,max(ray.y,0.004),ray.z)),ripples.spreads)
             +frame.insolation.rgb*(frame.sun.w*w.sun*min(shine,900.)));
     }
     let foam=water_foam(w).x;

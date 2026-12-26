@@ -43,7 +43,9 @@ fn water_reflect(p:vec3f,n:vec3f,ray:vec3f,hidden:f32) -> vec3f {
     // excluding the submerged bed and the below-ground sky.
     let above=vec3f(ray.x,max(ray.y,0.),ray.z);
     let environment=above/max(length(above),1e-6);
-    let far_color=sky_on_water(p,environment,hidden,water_gusts(p));
+    var gusts=1.;
+    if hidden>0. { gusts=water_gusts(p); }
+    let far_color=sky_on_water(p,environment,hidden,gusts);
     if frame.settings.y<=1.5 || ray.y<=0. {return far_color;}
     // March close to the surface in small intervals. The near field
     // includes thin silhouettes whose apparent elevation can be much
@@ -120,7 +122,8 @@ fn water_fresnel(c:f32) -> f32 {
 
 struct Ripples {
     slope:vec2f,
-    hidden:f32, // slope variance finer than a pixel
+    hidden:f32,  // variance of what is finer than a pixel, as a share of the width of a ripple
+    spreads:f32, // and of its slope along one axis
 }
 /// Height of the ripples of octave `k` on water of this speed, as a share of
 /// their width, CELL*2^k.
@@ -146,7 +149,7 @@ const RIPPLE_PERIOD=1.6;
 fn water_ripples(w:Water)->Ripples {
     let speed=min(length(w.flow),4.);
     let calm=smoothstep(0.004,0.05,w.depth);
-    var out=Ripples(vec2f(0.),0.);
+    var out=Ripples(vec2f(0.),0.,0.);
     for(var half=0;half<2;half++) {
         let phase=fract(frame.settings.z*(1./RIPPLE_PERIOD)+0.5*f32(half));
         let weight=ripple_weight(half);
@@ -161,7 +164,7 @@ fn water_ripples(w:Water)->Ripples {
         }
     }
     let rings=drops_ring(w.p,w.depth,w.pixel);
-    return Ripples(out.slope+rings.slope,out.hidden+rings.hidden);
+    return Ripples(out.slope+rings.slope,out.hidden+rings.hidden,NOISE_STEEP*out.hidden+rings.spreads);
 }
 /// Rain leaves less water on the ground than its crumbs are high, by this much as on
 /// fields that nobody tills (Zobeck and Onstad 1987).
@@ -197,7 +200,7 @@ const RING_STEEP=0.35;
 /// Rings in the rain on water of some depth, and the variance of slopes along one axis
 /// of those too fine to see.
 fn drops_ring(p:vec3f, depth:f32, pixel:f32)->Ripples {
-    var out=Ripples(vec2f(0.),0.);
+    var out=Ripples(vec2f(0.),0.,0.);
     let rate=drops_land();
     if rate<=0. || fall_misses(p-frame.eye.xyz,frame.falls[2].w) { return out; }
     // A film as thin as the drops has no waves.
@@ -224,6 +227,7 @@ fn drops_ring(p:vec3f, depth:f32, pixel:f32)->Ripples {
     // The mean square of the slopes above, over all places and all ages, for a drop per
     // m2 and s: 1.2e-5, half of it along each axis.
     out.hidden=0.6e-5*rate*free*(1.-seen*seen*min(1.,1./odds));
+    out.spreads=out.hidden;
     return out;
 }
 /// The border nearest to a place between two cells of a net, as holes leave it

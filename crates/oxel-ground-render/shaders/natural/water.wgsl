@@ -134,7 +134,7 @@ fn style_water(w:Water) -> vec3f {
     let diffuse=sky+sun*max(frame.sun.y,0.)+local_w.diffuse;
     let clouds=water_clouds(w,n);
     let through=(under+(body.shine*(1.-trans)*(1.-cloud.sent)+water_out(cloud.sent))*diffuse*0.31831)*clouds.a+clouds.rgb;
-    let reflected=water_reflect(w.p,n,reflect(-v,n),NOISE_STEEP*ripples.hidden);
+    let reflected=water_reflect(w.p,n,reflect(-v,n),ripples.spreads);
     let coverage=smoothstep(1e-5,1e-5+max(1e-5,w.edge*0.75),d)*water_stands(w.p,d,w.pixel);
     let whole=mix(through,reflected,water_fresnel(nv))+water_glint(w,n,2.*ripples.hidden)+local_w.glint;
     // Light meets some 4 mm of the water in its films before it comes back, by

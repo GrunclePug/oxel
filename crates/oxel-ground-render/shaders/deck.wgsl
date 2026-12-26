@@ -73,20 +73,18 @@ fn deck_span(here:f32, ray:vec3f)->vec2f {
 fn deck_turn(c:f32, g:f32)->f32 {
     return 0.0795775*(1.-g*g)/pow(max(1.+g*g-2.*g*c,1e-4),1.5);
 }
-/// Sunlight from behind so much cloud that a drop sends to the eye. Light that turned
-/// more often is spread wider and gets deeper (Wrenninge and others 2013). In the end
-/// it only leaks through (two streams, as in Stephens 1978).
-fn deck_sunlit(c:f32, depth:f32)->f32 {
-    var sum=0.;
-    var left=1.;
-    var g=deck_forward();
-    for(var i=0;i<3;i++) {
-        let turns=mix(deck_turn(c,g),deck_turn(c,-0.35*g),deck_back());
-        sum+=pow(0.88,f32(i))*turns*exp(-depth*left);
-        left*=0.4;
-        g*=0.55;
-    }
-    return sum+deck_leaks()/(1.+deck_deepens()*depth);
+/// Shares of sunlight that drops send to an eye which sees them at an angle of cosine `c` to
+/// the sun, after one turn and after more. Those spread it wider (Wrenninge and others 2013).
+fn deck_turns(c:f32)->vec3f {
+    let g=deck_forward()*vec3f(1.,0.55,0.55*0.55);
+    let on=vec3f(deck_turn(c,g.x),deck_turn(c,g.y),deck_turn(c,g.z));
+    let back=vec3f(deck_turn(c,-0.35*g.x),deck_turn(c,-0.35*g.y),deck_turn(c,-0.35*g.z));
+    return vec3f(1.,0.88,0.88*0.88)*mix(on,back,deck_back());
+}
+/// What of that is left behind so much cloud. Light that turned more often gets deeper, and
+/// in the end it only leaks through (two streams, as in Stephens 1978).
+fn deck_sunlit(turns:vec3f, depth:f32)->f32 {
+    return dot(turns,exp(-depth*vec3f(1.,0.4,0.16)))+deck_leaks()/(1.+deck_deepens()*depth);
 }
 
 /// Share of light that haze lets through on the way to a cloud. It thins out over 1500 m.
@@ -133,7 +131,7 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
     if span.x>=end { return clear; }
     // Between clouds, and near them. Each cell knows of a cloud that is two cells away.
     let wide=max(260.,(end-span.x)/40.);
-    let c=dot(ray,frame.solar.xyz);
+    let turns=deck_turns(dot(ray,frame.solar.xyz));
     var light=vec3f(0.);
     var through=1.;
     var far=0.;
@@ -157,7 +155,7 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
             }
             step=0.;
         }
-        let shines=frame.deck[4].rgb*deck_sunlit(c,cell.g)
+        let shines=frame.deck[4].rgb*deck_sunlit(turns,cell.g)
             +frame.deck[5].rgb*(0.318309886*deck_sky()/(1.+0.3*cell.b))
             +frame.deck[6].rgb*0.08;
         let weight=through*(1.-exp(-0.5*(was+takes)*step));
@@ -177,6 +175,10 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
     return style_clouds(ray,clear,vec4f(light*haze+clear*((1.-haze)*(1.-through)),through));
 }
 const DECK_SMEAR_STEPS=10;
+/// The walk begins with steps as if it had come this far already, m.
+const DECK_SMEAR_FROM=50.;
+/// The last of the copies, `COPIES` in `deck.rs`.
+const DECK_COPY=4.;
 /// How wide the lumps of a cloud are, m. Light gets through between them.
 const DECK_LUMPS=40.;
 /// The same for a mirror that spreads each ray by `wide` radians to all sides: a walk through
@@ -190,29 +192,30 @@ fn sky_smeared(p:vec3f, ray:vec3f, wide:f32)->vec3f {
     let span=deck_span(here,ray);
     let end=min(min(span.y,span.x+1.5e4),4e4);
     if span.x>=end { return clear; }
-    let c=dot(ray,frame.solar.xyz);
+    let turns=deck_turns(dot(ray,frame.solar.xyz));
     let cell=1./(frame.deck[0].z*f32(textureDimensions(cloud_air).x));
-    let begin=max(span.x,50.);
     // Each step is longer than the last one, as the cells are.
-    let grows=pow(max(end/begin,1.),1./f32(DECK_SMEAR_STEPS));
+    let grows=pow((end+DECK_SMEAR_FROM)/(span.x+DECK_SMEAR_FROM),1./f32(DECK_SMEAR_STEPS));
     var light=vec3f(0.);
     var through=1.;
     var far=0.;
-    var t=begin;
+    var t=span.x;
     for(var i=0;i<DECK_SMEAR_STEPS && through>DECK_MIRROR_LEFT;i++) {
-        let step=t*(grows-1.);
+        let step=(t+DECK_SMEAR_FROM)*(grows-1.);
         let middle=t+0.5*step;
         t+=step;
-        let copy=clamp(log2(1.3*wide*middle/cell),1.,4.);
+        // Cells that are as wide as what the ray spreads to, and that no step leaps over.
+        let copy=clamp(log2(max(max(1.3*wide*middle,0.3*step)/cell,1.)),1.,DECK_COPY);
         var place=deck_place(off.xz+ray.xz*middle,deck_height(here,ray,middle));
-        let rim=0.5*exp2(ceil(copy))/frame.deck[2].z;
+        // The volume repeats upwards, too, but the sky does not.
+        let rim=0.5*exp2(copy)/frame.deck[2].z;
         place.z=clamp(place.z,rim,1.-rim);
         let some=textureSampleLevel(cloud_air,pack_sampler,place,copy).rgb;
         if some.r<1e-4 { continue; }
         let takes=deck_dense()*some.r/(1.+DECK_LUMPS*deck_dense()*(1.-some.r));
         let depths=some.gb/some.r;
         let weight=through*(1.-exp(-takes*step));
-        light+=weight*(frame.deck[4].rgb*deck_sunlit(c,depths.x)
+        light+=weight*(frame.deck[4].rgb*deck_sunlit(turns,depths.x)
             +frame.deck[5].rgb*(0.318309886*deck_sky()/(1.+0.3*depths.y))
             +frame.deck[6].rgb*0.08);
         far+=weight*middle;
@@ -228,15 +231,20 @@ const DECK_RIPPLES=array<vec4f,3>(vec4f(0.45,-0.9,1.3,0.),vec4f(1.05,0.9,-0.65,1
 /// The sky as water shows it along `ray`, when the slopes of ripples finer than a pixel vary
 /// by `hidden` along each axis, and `gusts` times as much here. Each of them mirrors another
 /// part of the sky. Together they smear it, over flat water mostly upwards. As long as the
-/// longest of them still show, those break up the picture by themselves.
+/// longest of them still show, those break up the picture by themselves. Glass and puddles
+/// have none.
 fn sky_on_water(p:vec3f, ray:vec3f, hidden:f32, gusts:f32)->vec3f {
     // A slope turns what it mirrors by twice as much.
     let wide=2.*sqrt(hidden*gusts);
     let smears=smoothstep(1e-3,3e-3,hidden);
+    let glass=1.-smoothstep(0.,1e-4,hidden);
     var light=vec3f(0.);
-    if smears<1. { light=(1.-smears)*sky_smeared(p,ray,0.55*wide); }
+    if glass>0. { light=glass*sky_mirrored(p,ray); }
+    if glass>=1. { return light; }
+    if smears<1. { light+=(1.-smears-glass)*sky_smeared(p,ray,0.55*wide); }
     if smears<=0. { return light; }
-    let along=ray.xz/max(length(ray.xz),1e-3);
+    let flat=length(ray.xz);
+    let along=select(vec2f(1.,0.),ray.xz/max(flat,1e-4),flat>1e-4);
     let high=asin(clamp(ray.y,0.,1.));
     let steep=smoothstep(0.1,0.5,ray.y);
     for(var i=0;i<3;i++) {

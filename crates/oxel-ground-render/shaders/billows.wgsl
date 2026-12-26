@@ -58,7 +58,7 @@ fn billows_on(ray:vec3f, end:f32, dice:f32)->Billows {
     span.y=min(span.y,min(end,billows_end()));
     if span.x>=span.y { return out; }
     let sun=frame.solar.xyz;
-    let c=dot(ray,sun);
+    let turns=deck_turns(dot(ray,sun));
     // Light on a cloud from all sides, for each unit of what it takes.
     let above=frame.deck[5].rgb*(0.318309886*deck_sky());
     let below=frame.deck[6].rgb*0.318309886;
@@ -113,7 +113,7 @@ fn billows_on(ray:vec3f, end:f32, dice:f32)->Billows {
             // Creases between the bulges see less of the sky.
             let open=1./((1.+0.3*cell.b)*(1.+deck_creases()*saturate(cell.r*deck_full())));
             let deep=max(high-frame.deck[3].x,0.);
-            let sent=frame.deck[4].rgb*deck_sunlit(c,depth)
+            let sent=frame.deck[4].rgb*deck_sunlit(turns,depth)
                 +above*open+below*(0.55*exp(-deep/350.)+0.08);
             let passes=exp(-takes);
             let weight=out.through*(1.-passes);
