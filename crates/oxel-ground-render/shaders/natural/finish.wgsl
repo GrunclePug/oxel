@@ -27,22 +27,27 @@ fn nat_tonemap(c:vec3f)->vec3f {
     y=vec3f(luma)+frame.picture.finish_colour*(y-luma);
     return pow(max(back*y,vec3f(0.)),vec3f(2.2));
 }
-fn nat_exposed(uv:vec2f)->vec3f { return nat_tonemap(behind_at(uv)*frame.gains.rgb); }
+/// `clouds` as `dodge_clouds` has it.
+fn nat_exposed(uv:vec2f, clouds:f32)->vec3f {
+    return nat_tonemap(dodged(uv,behind_at(uv)*frame.gains.rgb,clouds,
+        frame.picture.finish_bright_clouds_from,frame.picture.finish_holds_back_bright_clouds,
+        frame.picture.finish_folds_in_bright_clouds));
+}
 fn nat_bright(rgb:vec3f)->f32 { return sqrt(dot(rgb,vec3f(0.2126,0.7152,0.0722))); }
 // Soften only the edges multisampling cannot see: water, glass and dust.
-fn nat_antialias(uv:vec2f, c:vec3f)->vec3f {
+fn nat_antialias(uv:vec2f, c:vec3f, clouds:f32)->vec3f {
     let d=frame.viewport.zw;
-    let a=nat_bright(nat_exposed(uv+vec2f(-d.x,-d.y)));
-    let b=nat_bright(nat_exposed(uv+vec2f( d.x,-d.y)));
-    let e=nat_bright(nat_exposed(uv+vec2f(-d.x, d.y)));
-    let f=nat_bright(nat_exposed(uv+vec2f( d.x, d.y)));
+    let a=nat_bright(nat_exposed(uv+vec2f(-d.x,-d.y),clouds));
+    let b=nat_bright(nat_exposed(uv+vec2f( d.x,-d.y),clouds));
+    let e=nat_bright(nat_exposed(uv+vec2f(-d.x, d.y),clouds));
+    let f=nat_bright(nat_exposed(uv+vec2f( d.x, d.y),clouds));
     let m=nat_bright(c);
     let lo=min(m,min(min(a,b),min(e,f)));
     let hi=max(m,max(max(a,b),max(e,f)));
     if hi-lo<max(0.05,hi*0.25) {return c;}
     let grad=vec2f(e+f-a-b,a+e-b-f);
     let step=clamp(grad/(min(abs(grad.x),abs(grad.y))+max((a+b+e+f)*0.035,0.006)),vec2f(-5.),vec2f(5.))*d;
-    let pair=(nat_exposed(uv-step/6.)+nat_exposed(uv+step/6.))*0.5;
+    let pair=(nat_exposed(uv-step/6.,clouds)+nat_exposed(uv+step/6.,clouds))*0.5;
     return mix(c,pair,0.6);
 }
 fn nat_occlusion(uv:vec2f, p:vec3f, n:vec3f)->f32 {
@@ -67,9 +72,10 @@ fn style_finish(uv:vec2f)->vec3f {
     let depth=behind_depth(uv);
     let p=unproject(uv,max(1.e-7,depth));
     let grad=cross(dpdy(p),dpdx(p));
-    var color=nat_exposed(uv);
+    let clouds=dodge_clouds(uv);
+    var color=nat_exposed(uv,clouds);
     if inspect_material() { return color; }
-    if frame.settings.y>0.5 { color=nat_antialias(uv,color); }
+    if frame.settings.y>0.5 { color=nat_antialias(uv,color,clouds); }
     let range=distance(p,frame.eye.xyz);
     if depth>0. && frame.settings.y>1.5 && range<75. {
         let normal=grad*inverseSqrt(max(1.e-16,dot(grad,grad)));

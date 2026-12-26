@@ -1692,6 +1692,75 @@ fn snow_is_white_on_the_screen_and_soil_is_not() {
     println!("in the shade: snow {shade}");
     assert!((185..=222).contains(&shade), "snow at {shade} in the shade");
 }
+/// Clouds in the sun were white patches once the eye was used to the shade. They are held back
+/// and show their folds, and the snow stays as it was right up to the horizon.
+#[test]
+fn bright_clouds_show_their_folds_and_snow_stays_as_bright() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        soil: [0., 0.5, 0., 0.],
+        snow_depth: 0.3,
+        snow_density: 150.,
+        snow_grain_mm: 0.3,
+        ..Default::default()
+    });
+    stage.world.set_weather(0., 15., false);
+    let clouds = stage.world.clouds();
+    let usual = stage.picture.finish;
+    // As for an eye in the shade.
+    stage.picture.finish.exposure = 2. * usual.exposure;
+    let mut shown = |yaw: f64, share: f64| {
+        stage.picture.finish.holds = share * usual.holds;
+        stage.picture.finish.folds = share * usual.folds;
+        let camera = Orbit {
+            target: Location::new(0., 3., 0.),
+            yaw,
+            pitch: -0.1,
+            range: 8.,
+            following: false,
+            align: false,
+            ..Orbit::default()
+        };
+        let sky = Skylight {
+            day: None,
+            clouds: clouds.clone(),
+            pace: 1.,
+            blows: vec![],
+            habit: Default::default(),
+            look: Default::default(),
+            eye: camera.eye(),
+            time: 0.,
+        };
+        stage.renderer.follow(&stage.gpu, Some(&sky), true);
+        stage.seen(&camera, SIZE, &[]).expect("a picture")
+    };
+    let green = |image: &image::RgbaImage, x: u32, y: u32| i32::from(image.get_pixel(x, y)[1]);
+    let (mut folds, mut pairs) = ([0.; 2], 0);
+    for yaw in [0.4, 2.5, 4.6] {
+        let [plain, held] = [0., 1.].map(|share| shown(yaw, share));
+        for (x, y) in (0..SIZE[0]).flat_map(|x| (SIZE[1] * 13 / 20..SIZE[1]).map(move |y| (x, y))) {
+            let [before, after] = [&plain, &held].map(|image| green(image, x, y));
+            assert!(before > 150, "no snow at {x}, {y}: {before}");
+            assert!(
+                (before - after).abs() <= 1,
+                "{x}, {y}: {before} and {after}"
+            );
+        }
+        // Places of clouds a hand apart, that is in one cloud.
+        for (x, y) in (0..SIZE[0] - 8).flat_map(|x| (0..SIZE[1] / 2).map(move |y| (x, y))) {
+            let step = |image| green(image, x + 8, y) - green(image, x, y);
+            if green(&plain, x, y).min(green(&plain, x + 8, y)) > 215 {
+                pairs += 1;
+                folds[0] += f64::from(step(&plain).pow(2));
+                folds[1] += f64::from(step(&held).pow(2));
+            }
+        }
+    }
+    let [before, after] = folds.map(|sum| (sum / f64::from(pairs)).sqrt());
+    println!("folds {before:.1} and {after:.1} when held back, {pairs} pairs");
+    assert!(pairs > 10_000, "only {pairs} pairs on clouds");
+    assert!(after > 1.4 * before, "{before} and {after}");
+}
 /// Half as deep as wide, and long.
 fn trench() -> Domain {
     Domain::new_empty(|[x, _]: [f64; 2]| Column {

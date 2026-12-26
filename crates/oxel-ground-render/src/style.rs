@@ -159,6 +159,7 @@ impl Style {
             wgsl!("laid.wgsl"),
             wgsl!("weathered.wgsl"),
             wgsl!("water.wgsl"),
+            wgsl!("dodge.wgsl"),
             Cow::Borrowed(&*self.grain),
             Cow::Borrowed(&*self.spray),
             Cow::Borrowed(&*self.ground),

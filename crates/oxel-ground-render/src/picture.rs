@@ -81,6 +81,13 @@ params! {
         pub balance: f64 = 0.3, "gets used to colour" [0.0..=1., unit::PERCENT, 0.05];
         /// How much light is white on the screen. Middle grey is 0.18.
         pub white: f64 = 10., "white at" [1.0..=64., "", 0.5];
+        /// Clouds in the sun brighter than this are held back, as a photographer does by hand.
+        /// Else they would be white patches while the eye is used to the shade.
+        pub from: f64 = 1.2, "bright clouds from" [0.5..=16., "", 0.1];
+        /// How far they are.
+        pub holds: f64 = 0.8, "holds back bright clouds" [0.0..=1., unit::PERCENT, 0.05];
+        /// How much more their folds stand out.
+        pub folds: f64 = 0.6, "folds in bright clouds" [0.0..=2., unit::PERCENT, 0.05];
         /// Darker shade beside brighter light. 1 is what the film curve gives.
         pub contrast: f64 = 1.2, "contrast" [0.4..=3., "×", 0.01];
         /// How strong colours are. 0 is black and white.

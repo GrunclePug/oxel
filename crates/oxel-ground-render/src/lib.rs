@@ -15,6 +15,7 @@ pub mod crowd_floor;
 mod daylight;
 mod deck;
 mod depths;
+mod dodge;
 mod exposure;
 mod falls;
 mod flames;
@@ -167,6 +168,7 @@ struct Pipelines {
     shadow: RenderPipeline,
     water: RenderPipeline,
     finish: RenderPipeline,
+    dodge: dodge::Pipelines,
     bodies: bodies::Pipelines,
     thrown: thrown::Pipelines,
     haze: haze::Pipelines,
@@ -365,6 +367,7 @@ impl Pipelines {
                     ..spec
                 }
                 .create(device),
+                dodge: dodge::Pipelines::new(device, module, [&at.scene, &at.behind]),
                 bodies: bodies::Pipelines::new(
                     device,
                     module,
@@ -436,6 +439,8 @@ struct Screen {
     /// The clouds in the sky, and what reads them together with the depths before them.
     billows: TextureView,
     billowed: BindGroup,
+    /// How bright its areas are, with the clouds in them.
+    dodge: dodge::Dodge,
     /// From the first dive on.
     wet: Option<depths::Wet>,
     /// From the first cloud in the water on.
@@ -456,6 +461,7 @@ impl Screen {
         let billows = deck::picture(device, size);
         Self {
             billowed: Layer::seen(device, &at.behind, [&billows, &resolved.z, &no_clouds]),
+            dodge: dodge::Dodge::new(device, &at.behind, size, &resolved, &billows),
             billows,
             size,
             covered: Coverage::new(device, &at.covered, size),
@@ -1581,6 +1587,16 @@ impl Renderer {
             p.set_bind_group(0, plain_light, &[]);
             self.falls.draw(&mut p, &look.falls);
         }
+        // Without the map the picture is shown as it is.
+        let finish = &s.settings.picture.finish;
+        let holds = finish.holds.max(finish.folds) > 0. && s.settings.view == 0;
+        let whole = if holds && billows.is_some() && dip.above {
+            let map = &screen.dodge;
+            map.survey(cmd, &mut self.meter, &look.dodge, plain_light);
+            &map.shown
+        } else {
+            &screen.resolved.group
+        };
         if s.settings.view >= 3
             && let Some(gbuf) = &screen.gbuffer
         {
@@ -1600,7 +1616,7 @@ impl Renderer {
             p.draw(0..3, 0..1);
         } else if let Some(wet) = wet {
             let pictures = [
-                dip.above.then_some(&screen.resolved.group),
+                dip.above.then_some(whole),
                 dip.below.then_some(&wet.sunk.group),
             ];
             self.depths.finish(
@@ -1616,7 +1632,7 @@ impl Renderer {
             let mut p = pass(cmd, &mut self.meter, "Output", Some(output), None, true);
             p.set_pipeline(&look.finish);
             p.set_bind_group(0, plain_light, &[]);
-            p.set_bind_group(1, &screen.resolved.group, &[]);
+            p.set_bind_group(1, whole, &[]);
             p.set_bind_group(2, &air, &[]);
             p.draw(0..3, 0..1);
         }
