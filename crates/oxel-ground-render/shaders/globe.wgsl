@@ -128,7 +128,7 @@ fn globe_air(ray:vec3f, far:f32)->GlobeAir {
     if share>0. && globe_below.w>0. {
         let at=normalize(vec3f(ray.x*far,r+ray.y*far,ray.z*far));
         let down=-dot(ray,at);
-        share*=smoothstep(0.,0.35,down);
+        share*=smoothstep(0.,0.25,down);
         out.light=max(out.light-share*globe_veil(dot(at,frame.sun.xyz),down,c),vec3f(0.));
     }
     return out;
