@@ -240,7 +240,7 @@ fn every_kind_is_turned_reset_saved_and_loaded() {
     let what = folder.shelf().all[0].what.clone();
     assert_eq!(what.values.len(), 4);
     let mut d = open(&folder);
-    d.hud.menu.load(&mut d.game.desk, &what);
+    d.hud.menu.load(&mut d.game.desk, &what, false);
     assert!(d.hud.menu.said.as_ref().unwrap().good);
     run(&mut d, vec![]);
     run(&mut d, vec![]);
@@ -311,7 +311,7 @@ fn no_empty_world_is_saved_over_a_configuration() {
     d.hud.menu.save();
     assert!(!d.hud.menu.said.as_ref().unwrap().good);
     let what = folder.shelf().all[0].what.clone();
-    d.hud.menu.load(&mut d.game.desk, &what);
+    d.hud.menu.load(&mut d.game.desk, &what, false);
     assert!(d.game.desk.turns.is_empty());
     assert_eq!(what.values.len(), 1);
 }
@@ -479,5 +479,156 @@ fn a_picture_of_the_menu() {
         let dark = menu().filter(|(_, p)| near(p, INK)).count();
         assert!(amber > 200 && dark > 100_000, "{name}: {amber} and {dark}");
         keep(&format!("parameters-{name}"), pixels);
+    }
+}
+
+/// It rains by hand under any sky, on other maps too, and a configuration holds it.
+#[test]
+fn the_weather_is_found_turned_saved_and_added() {
+    let folder = Folder::new("weather");
+    let mut d = open(&folder);
+    d.hud.menu.search("rain");
+    run(&mut d, vec![]);
+    assert!(shows(&mut d, "Rain") && shows(&mut d, "mm/h"));
+    d.hud.menu.search("slow motion");
+    run(&mut d, vec![]);
+    assert!(shows(&mut d, "Slow motion"));
+    let Value::Number(cold) = value(&d, "weather/air temperature") else {
+        panic!("a temperature is a number")
+    };
+    assert!((cold - 273.15 - d.game.desk.map.temperature).abs() < 1e-9);
+    let boat = Order::Set(POWER.into(), Value::Number(4e5));
+    ask(&mut d, boat);
+    let desk = &mut d.game.desk;
+    // Whoever turns the clock wants to see it, and the same hour later is another sky.
+    let noon = Value::Number(12. * 3600.);
+    desk.set("weather/time of day", noon.clone());
+    let first = desk.passes().expect("a sky of its own");
+    assert_eq!((first.day, first.hour), (desk.map.climate.day, 12.));
+    desk.set("weather/speed of time", Value::Number(60.));
+    let faster = desk.passes().unwrap();
+    assert_eq!((faster.turn, faster.pace), (first.turn, 60.));
+    desk.set("weather/time of day", noon);
+    assert!(desk.passes().unwrap().turn > first.turn);
+    let storm = 40. / 3.6e6;
+    desk.set("weather/rain", Value::Number(storm));
+    assert!(desk.passes().is_none(), "a sky of its own takes no orders");
+    run(&mut d, vec![]);
+    run(&mut d, vec![]);
+    // Over the divide it falls as snow.
+    assert_eq!(value(&d, "weather/passes"), Value::Switch(false));
+    assert_eq!(value(&d, "weather/rain"), Value::Number(storm));
+    let falls = d.field.world.falling();
+    assert!(
+        (falls.rain + falls.snow - 1000. * storm).abs() < 1e-9,
+        "{falls:?}"
+    );
+
+    // Only the storm, on top of what else was turned, and it ends the sky that passes.
+    d.game.desk.set("weather/passes", Value::Switch(true));
+    d.game.desk.set("weather/tide", Value::Switch(true));
+    assert!(d.game.desk.passes().is_some());
+    run(&mut d, vec![]);
+    run(&mut d, vec![]);
+    assert_eq!(value(&d, "weather/passes"), Value::Switch(true));
+    let one = |path: &str, x| [(path.to_owned(), Value::Number(x))].into();
+    let what = Configuration {
+        name: "Gale".into(),
+        values: one("weather/wind speed", 30.),
+    };
+    d.hud.menu.load(&mut d.game.desk, &what, true);
+    run(&mut d, vec![]);
+    run(&mut d, vec![]);
+    let weather = &d.game.desk.weather;
+    assert_eq!((weather.wind, weather.rain), (30., storm));
+    assert!(!weather.passes && weather.tide);
+    assert_eq!(value(&d, "weather/wind speed"), Value::Number(30.));
+    assert_eq!(d.field.world.wind().speed, 30.);
+    assert_eq!(truth(&mut d, POWER), Value::Number(4e5));
+    // Another map has its own air, and the storm goes along.
+    let lake = crate::maps::find("lake").unwrap();
+    d.game.arrive((lake, &lake.sites[0]));
+    let desk = &d.game.desk;
+    assert_eq!(desk.celsius(), lake.temperature);
+    assert_eq!((desk.weather.wind, desk.weather.rain), (30., storm));
+    // Loaded for good it leaves nothing else.
+    d.hud.menu.load(&mut d.game.desk, &what, false);
+    run(&mut d, vec![]);
+    run(&mut d, vec![]);
+    let weather = &d.game.desk.weather;
+    assert_eq!((weather.wind, weather.rain), (30., 0.));
+    assert_ne!(truth(&mut d, POWER), Value::Number(4e5));
+}
+
+#[test]
+fn a_temperature_goes_in_whole_degrees() {
+    let folder = Folder::new("degrees");
+    let mut d = open(&folder);
+    let desk = &mut d.game.desk;
+    desk.set("weather/air temperature", Value::Number(273.15 + 20.4));
+    run(&mut d, vec![]);
+    let row = |d: &Driver| {
+        let rows = &d.hud.menu.board.rows;
+        rows.iter()
+            .position(|r| r.path == "weather/air temperature")
+            .unwrap()
+    };
+    let i = row(&d);
+    d.hud.menu.step(&mut d.game.desk, i, 1.);
+    assert_eq!(d.game.desk.celsius(), 21.);
+}
+/// The clock goes on, and the line does not.
+#[test]
+fn the_same_hour_typed_again_begins_the_day_again() {
+    let folder = Folder::new("hour");
+    let mut d = open(&folder);
+    let path = "weather/time of day";
+    d.game.desk.set(path, Value::Number(14. * 3600.));
+    run(&mut d, vec![]);
+    let before = d.game.desk.passes().unwrap().turn;
+    d.hud.menu.typing = Some(Typing {
+        path: path.into(),
+        words: "14.0".into(),
+        was: "14".into(),
+    });
+    d.hud.menu.finish(&mut d.game.desk);
+    assert!(d.game.desk.passes().unwrap().turn > before);
+}
+/// A script may say what the weather by hand is while another one passes.
+#[test]
+fn scripts_and_configurations_have_the_last_word_about_the_sky() {
+    let mut d = Driver::on("divide");
+    let event = |d: &mut Driver, json: serde_json::Value| {
+        let event = serde_json::from_value(json).unwrap();
+        d.game.event(&mut d.field, &event).unwrap();
+    };
+    event(
+        &mut d,
+        serde_json::json!({"tick": 0, "sky": {"hour": 6.0, "pace": 60.0}}),
+    );
+    let sky = d.game.desk.passes().expect("a sky that passes");
+    event(
+        &mut d,
+        serde_json::json!({"tick": 1, "wind": 10.0, "windTowards": 7.0, "rain": 5.0}),
+    );
+    assert_eq!(d.game.desk.passes(), Some(sky));
+    event(&mut d, serde_json::json!({"tick": 2, "skyPace": 2.0}));
+    assert_eq!(d.game.desk.passes().unwrap().pace, 2.);
+    event(&mut d, serde_json::json!({"tick": 3, "sky": null}));
+    let wind = d.game.desk.wind();
+    assert!(d.game.desk.passes().is_none() && wind.speed == 10.);
+    assert!((wind.towards - (7. - std::f64::consts::TAU)).abs() < 1e-9);
+    let what = Configuration {
+        name: "Both".into(),
+        values: [
+            ("weather/passes".to_owned(), Value::Switch(true)),
+            ("weather/rain".to_owned(), Value::Number(1e-6)),
+        ]
+        .into(),
+    };
+    for order in [Order::Add(what.clone()), Order::Load(what)] {
+        d.game.desk.set("weather/passes", Value::Switch(false));
+        assert_eq!(d.game.desk.turn(order), []);
+        assert!(d.game.desk.passes().is_some());
     }
 }

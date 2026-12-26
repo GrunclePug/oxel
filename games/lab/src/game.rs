@@ -23,14 +23,14 @@ use oxel_ground::{
     swell::Picture as Swell,
     systems::{
         clock::{Frame, Simulation},
-        params::{Fault, Order, moved},
+        params::{Fault, Order, Value, moved, unit},
     },
 };
 use oxel_ground_render::{
     Scene, Settings, Skylight,
     camera::{Lens, Orbit},
 };
-use std::iter::zip;
+use std::{f64::consts::TAU, iter::zip};
 
 pub struct Game {
     pub desk: Desk,
@@ -310,10 +310,7 @@ impl Game {
     pub fn arrive(&mut self, (map, site): Place) {
         let d = &mut self.desk;
         if d.map != map {
-            (d.temperature, d.wind) = (map.temperature, map.wind);
-            if let Some(passes) = &mut d.passes {
-                passes.turn_to(map.climate.day, passes.hour);
-            }
+            d.move_to(map);
         }
         (d.map, d.site, d.leaves) = (map, site, None);
         d.camera.following = true;
@@ -379,11 +376,11 @@ impl Game {
         let pressing = d.pressing || self.scripted.is_some() && !self.clicks;
         out.push(Command::Orders(Orders {
             observer: (!d.camera.following && !self.aloft.away()).then_some(d.camera.target),
-            rain: d.rain / 3_600_000.,
-            temperature: d.temperature,
-            wind: d.wind,
-            passes: d.passes,
-            tide: d.tide,
+            rain: d.weather.rain,
+            temperature: d.celsius(),
+            wind: d.wind(),
+            passes: d.passes(),
+            tide: d.weather.tide,
             stroke: self.cursor.filter(|_| pressing).map(|at| (at, brush)),
             helm: d.helm(),
             paused: d.paused,
@@ -610,31 +607,35 @@ impl Game {
             d.paused = x;
         }
         if let Some(x) = e.temperature {
-            d.temperature = x;
+            d.wait_with("air temperature", Value::Number(unit::celsius(x)));
         }
         if let Some(x) = e.wind {
-            d.wind.speed = x;
+            d.wait_with("wind speed", Value::Number(x));
         }
         if let Some(x) = e.wind_towards {
-            d.wind.towards = x;
+            // Any number of turns, but no parameter goes round for ever.
+            d.wait_with("wind direction", Value::Number(x % TAU));
         }
         if let Some(x) = e.rain {
-            d.rain = x;
+            d.wait_with("rain", Value::Number(x / 3_600_000.));
         }
         if let Some(sky) = &e.sky {
-            let turn = d.passes.map_or(0, |p| p.turn + 1);
-            d.passes = sky.as_ref().map(|s| weather::Passes {
-                day: s.day.unwrap_or(d.map.climate.day),
-                hour: s.hour,
-                pace: s.pace,
-                turn,
-            });
+            if let Some(s) = sky {
+                let day = s.day.unwrap_or(d.map.climate.day);
+                d.set("weather/day of the year", Value::Number(day));
+                d.set(
+                    "weather/time of day",
+                    Value::Number(s.hour * tuning::HOUR.one),
+                );
+                d.set("weather/speed of time", Value::Number(s.pace));
+            }
+            d.set("weather/passes", Value::Switch(sky.is_some()));
         }
-        if let Some(pace) = e.sky_pace {
-            d.passes = d.passes.map(|p| weather::Passes { pace, ..p });
+        if let Some(pace) = e.sky_pace.filter(|_| d.weather.passes) {
+            d.set("weather/speed of time", Value::Number(pace));
         }
         if let Some(x) = e.tide {
-            d.tide = x;
+            d.set("weather/tide", Value::Switch(x));
         }
         if let Some(x) = e.throttle {
             d.control.throttle = x;
