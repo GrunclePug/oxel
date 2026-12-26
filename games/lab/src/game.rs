@@ -6,6 +6,7 @@ use crate::{
     craft::{Card, Shown, ship::Aloft},
     drive::{Desk, chase},
     field::{Command, Field, Footing, Orders, Report},
+    making::Place,
     maps::Site,
     moved::MOVED,
     options::{self, Options, WatchInput},
@@ -29,7 +30,7 @@ use oxel_ground_render::{
     Scene, Settings, Skylight,
     camera::{Lens, Orbit},
 };
-use std::{iter::zip, time::Instant};
+use std::iter::zip;
 
 pub struct Game {
     pub desk: Desk,
@@ -174,9 +175,6 @@ impl Game {
             &mut d.camera,
             report.map.place(report.site),
         );
-        if epoch != self.seen.0 {
-            d.leaves = None;
-        }
         let now = (epoch, here.card, here.placed);
         let last = std::mem::replace(&mut self.seen, now);
         let place = std::mem::replace(&mut self.place, report.site);
@@ -307,6 +305,19 @@ impl Game {
             d.sim_ms += (step_ms as f32 - d.sim_ms) * 0.14;
         }
     }
+    /// The hands and the weather by hand change over to another place.
+    pub fn arrive(&mut self, (map, site): Place) {
+        let d = &mut self.desk;
+        if d.map != map {
+            (d.temperature, d.wind) = (map.temperature, map.wind);
+            if let Some(passes) = &mut d.passes {
+                passes.turn_to(map.climate.day, passes.hour);
+            }
+        }
+        (d.map, d.site, d.leaves) = (map, site, None);
+        d.camera.following = true;
+        d.release();
+    }
     /// What the player asked for since the last call. `height` is the
     /// elevation of the ground under the cursor's ray.
     pub fn commands(&mut self, size: [u32; 2], height: impl Fn(Location) -> f64) -> Vec<Command> {
@@ -318,17 +329,9 @@ impl Game {
         }
         if let Some((map, site)) = d.reset.take() {
             out.push(Command::Reset(map, site));
-            if d.map != map {
-                (d.temperature, d.wind) = (map.temperature, map.wind);
-                if let Some(passes) = &mut d.passes {
-                    passes.turn_to(map.climate.day, passes.hour);
-                }
-            }
-            (d.map, d.site) = (map, site);
-            d.leaves = Some(Instant::now());
-            d.camera.following = true;
-            d.release();
+            self.arrive((map, site));
         }
+        let d = &mut self.desk;
         out.extend(d.turns.drain(..).map(Command::Tune));
         if let Some(card) = d.enter.take() {
             out.push(Command::Enter(card));

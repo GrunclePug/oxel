@@ -423,15 +423,12 @@ impl Hud {
                     Self::footing(ui, under, pos2(r.center().x, y));
                     y += 35.;
                 }
-                if d.leaves.is_some_and(|t| t.elapsed().as_secs_f32() > 0.3) {
+                if let Some((since, (map, _))) = d.leaves
+                    && since.elapsed().as_secs_f32() > 0.3
+                {
                     let note = bounds(r.center().x - 190., y, 380., 29.);
                     panel(ui, note, "on the way");
-                    let first = if d.map.key == "planet" {
-                        ". The first visit takes minutes"
-                    } else {
-                        ""
-                    };
-                    let caption = format!("Making the ground of {}{first}", d.map.label);
+                    let caption = opening::ground(map);
                     bold(p, note.center(), A::CENTER_CENTER, caption, 12., AMBER);
                 } else if (late || slowed) && !d.paused {
                     let note = bounds(r.center().x - 160., y, 320., 29.);

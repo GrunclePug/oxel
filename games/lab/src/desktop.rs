@@ -4,7 +4,7 @@ use crate::{
     display::Display,
     field::{Command, Field},
     game::Game,
-    making::{Making, Place, Step, Steps},
+    making::{Making, Place, Step, Steps, Travels},
     options::Options,
     stage::{Picture, Stage},
     tuning::Habits,
@@ -229,6 +229,7 @@ struct Play {
     game: Game,
     live: Live<Field>,
     orders: Sender<Vec<Command>>,
+    travels: Travels,
     rate_start: Instant,
     frames: u32,
     log: Option<File>,
@@ -377,6 +378,7 @@ impl Session {
         let says = std::mem::take(&mut overlay.platform_output);
         self.input.handle_platform_output(&self.window, says);
         let asked = Instant::now();
+        play.travel();
         play.frames += 1;
         let window = now.duration_since(play.rate_start).as_secs_f32();
         if window >= 0.45 {
@@ -439,6 +441,7 @@ impl Play {
             game,
             orders: live.sender(),
             live,
+            travels: Travels::new(options.seed, options.session_log.is_some()),
             rate_start: Instant::now(),
             frames: 0,
             log: options.session_log.as_ref().map(File::create).transpose()?,
@@ -474,6 +477,20 @@ impl Play {
         field.sees = (game.desk.sees(), game.desk.quality);
         Ok((game, Live::start(field, cores::near_the_cache)))
     }
+    /// Sets out for where the player wants to go, and changes over to the new world in one
+    /// frame when it is there. Until then the old one goes on.
+    fn travel(&mut self) {
+        self.travels.set_out(&mut self.game.desk, &self.orders);
+        let Some(new) = self.travels.arrive(&mut self.game.desk) else {
+            return;
+        };
+        self.orders = new.live.sender();
+        let old = replace(&mut self.live, new.live);
+        // Its last tick may take a while.
+        drop(Making::start("lab-farewell", move || drop(old)));
+        let _ = self.orders.send(new.news);
+        self.game.arrive(new.place);
+    }
     /// Draws the moment that is due now, `elapsed` seconds after the last one. Nobody sees or
     /// steers the first picture, which has none before it.
     fn paint(
@@ -493,6 +510,7 @@ impl Play {
         let height = |p| shown.mesh.height_at(p).unwrap_or(f64::NEG_INFINITY);
         if elapsed.is_some() {
             let asked = self.game.commands(size, height);
+            self.travels.note(&asked);
             // A simulation that ended reports why in the next frame.
             let _ = self.orders.send(asked);
         }

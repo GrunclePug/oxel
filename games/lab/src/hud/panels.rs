@@ -518,7 +518,7 @@ impl Hud {
                     last.min.x += half + 4.;
                 }
                 if chip(ui, last, "reset all", "Restart    Shift R", false) {
-                    d.reset = Some((d.map, d.site));
+                    d.reset = Some(d.bound());
                     self.panel = None;
                 }
             }

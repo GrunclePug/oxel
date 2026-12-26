@@ -75,8 +75,8 @@ pub struct Desk {
     pub outside: Option<Outside>,
     pub tide: bool,
     pub reset: Option<(&'static Map, &'static Site)>,
-    /// On the way there since this time of the player, while the new ground is made.
-    pub leaves: Option<Instant>,
+    /// On the way to another place since this time of the player, while its ground is made.
+    pub leaves: Option<(Instant, (&'static Map, &'static Site))>,
     pub rescue: bool,
     pub single_step: bool,
     pub pointer: Option<[f64; 2]>,
@@ -262,14 +262,24 @@ impl Desk {
     pub fn beat(&self) -> Rate {
         self.ticks.map_or(REAL, Rate::Fixed)
     }
+    /// Sets out for another place.
+    pub fn leave(&mut self, place: (&'static Map, &'static Site)) {
+        self.leaves = Some((Instant::now(), place));
+    }
+    /// Where the player is or already goes to, so that two steps in a row lead two places on.
+    pub fn bound(&self) -> (&'static Map, &'static Site) {
+        self.leaves
+            .map_or((self.map, self.site), |(_, place)| place)
+    }
     /// The experiment before or after this one in the hall.
     pub fn step_aside(&mut self, step: isize) {
         // The benches are in the hall too, but nobody comes back from there by key.
-        let mut site = self.site.beside(self.map, step);
-        while site.show.is_none() && site != self.site {
-            site = site.beside(self.map, step);
+        let (map, from) = self.bound();
+        let mut site = from.beside(map, step);
+        while site.show.is_none() && site != from {
+            site = site.beside(map, step);
         }
-        self.reset = Some((self.map, site));
+        self.reset = Some((map, site));
     }
     /// Whether the player looks out of the eyes of the person they are.
     pub fn own_eyes(&self) -> bool {
@@ -388,7 +398,7 @@ impl Desk {
             }
             Key::R => {
                 if shift {
-                    self.reset = Some((self.map, self.site));
+                    self.reset = Some(self.bound());
                 } else {
                     self.rescue = true;
                 }

@@ -31,7 +31,7 @@ use std::{
     collections::{BTreeMap, HashSet, VecDeque},
     f64::consts::PI,
     mem::replace,
-    sync::Arc,
+    sync::{Arc, mpsc::Sender},
 };
 
 params! {
@@ -154,6 +154,8 @@ pub enum Command {
     Tree(Option<(Location, [f64; 3])>),
     /// Turn a parameter of something in the world.
     Tune(Order),
+    /// Tell all that was tuned so far, for somebody who makes the next world.
+    Pack(Sender<Configuration>),
 }
 
 /// What a frame needs to know of a tick besides the world.
@@ -216,6 +218,10 @@ struct Left {
     drifts: Option<Drifts>,
     overhead: Overhead,
     bodies: Option<Bodies>,
+}
+/// The craft that somebody in this one starts in elsewhere, if that place has it.
+pub fn stays(craft: &'static Card, site: &Site) -> Option<&'static Card> {
+    (craft.is_person() || site.crafts().any(|(c, ..)| c == craft)).then_some(craft)
 }
 /// A new world and what is in it from the first moment, the pickup or an
 /// experiment.
@@ -290,6 +296,16 @@ impl Field {
         seed: u32,
         craft: Option<&'static Card>,
     ) -> Self {
+        Self::tuned(map, site, seed, craft, Configuration::default())
+    }
+    /// The same, with parameters that were tuned before.
+    pub fn tuned(
+        map: &'static Map,
+        site: &'static Site,
+        seed: u32,
+        craft: Option<&'static Card>,
+        tuned: Configuration,
+    ) -> Self {
         let (world, crafts, woods) = begin(map, site, seed);
         let mut field = Self {
             pull: pull(&world),
@@ -330,7 +346,7 @@ impl Field {
             bodies: None,
             home: None,
             seen: Location::ZERO,
-            tuned: Configuration::default(),
+            tuned,
             yard: vec![],
             stale: true,
             exit: Tuned::default(),
@@ -343,9 +359,7 @@ impl Field {
     }
     /// Start over somewhere.
     fn reset(&mut self, map: &'static Map, site: &'static Site) {
-        // Stay in the same craft where the new place has one.
-        let craft = self.crafts[self.helm].0;
-        let craft = (craft.is_person() || site.crafts().any(|(c, ..)| c == craft)).then_some(craft);
+        let craft = stays(self.crafts[self.helm].0, site);
         (self.world, self.crafts, self.woods) = begin(map, site, self.seed);
         (self.pull, self.weighed) = (pull(&self.world), 0);
         self.overhead = Overhead::default();
@@ -728,6 +742,8 @@ impl Field {
             }
             Command::Reset(map, site) => self.reset(map, site),
             Command::Tune(order) => return self.tune(&order),
+            // Perhaps they want to go somewhere else by now.
+            Command::Pack(to) => drop(to.send(self.tuned.clone())),
             Command::Tree(aim) => {
                 let card = self.crafts[self.helm].0;
                 if let (Some(woods), true) = (&self.woods, card.is_person()) {
