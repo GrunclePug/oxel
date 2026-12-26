@@ -261,7 +261,7 @@ fn an_eyelet_tears_and_the_others_follow_or_hold() {
 fn a_torn_cord_stays_where_it_is_tied() {
     // Beside the corner, which falls into it with a blow. And below it, too short.
     let cases = [
-        ([-1.4, 0.87, -1.4], 0.03, 5., -4.),
+        ([-1.4, 0.87, -1.4], 0.06, 5., -5.),
         ([-1., 0., -1.], -0.02, 1., 0.),
     ];
     for (foot, slack, strength, blow) in cases {
@@ -311,6 +311,7 @@ fn a_torn_cord_stays_where_it_is_tied() {
                 }
             }
             assert!(torn(&y), "{strength} N hold a sheet");
+            let was = y.see(sheet, |c| c.pins[pin].scrap.unwrap().speed.as_dvec3());
             let links = y
                 .clothes
                 .hang(&mut y.world, &y.bodies, sheet, pin, &mut peg);
@@ -327,7 +328,6 @@ fn a_torn_cord_stays_where_it_is_tied() {
             // Its end goes on as the corner did, but for what the cord does not allow.
             let (at, speed) = tip(&y);
             let way = DVec3::from_array(at.relative_to(from)).normalize();
-            let was = y.see(sheet, |c| c.pins[pin].scrap.unwrap().speed.as_dvec3());
             assert!(speed.distance(was - way * way.dot(was)) < 1e-3, "{speed}");
             let mut low = f64::INFINITY;
             for _ in 0..(6. * rate) as usize {

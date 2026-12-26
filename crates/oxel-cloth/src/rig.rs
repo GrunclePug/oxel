@@ -1,6 +1,7 @@
 //! Bodies on joints that something else moves, such as a person, an animal or a crane.
 //! Each bone is a form on one of the frames of its owner. Each tick the frames come in,
 //! and the solids of the bones go from where they were to where the frames are now.
+use crate::params::StrandParams;
 use crate::touch::{Form, Solid};
 use glam::{DQuat, DVec3, Quat, Vec3A};
 
@@ -100,7 +101,7 @@ impl Rig {
             bones,
             solids,
             snapped: false,
-            max_speed: 50.,
+            max_speed: StrandParams::default().rig_max_speed,
         }
     }
     /// Puts all bones where `frames` say, at rest. For a start, or when the owner was

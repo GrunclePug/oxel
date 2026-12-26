@@ -13,11 +13,12 @@ Real-time simulation of woven cloth and sheets (tarpaulins, flags, canvas, rubbe
 
 ## Starting points
 
-- `Fabric` and `Sheet` (`src/sheet.rs`): material parameters (`Fabric::canvas`, `cotton`, `nylon`, `woven`, `rubber`) and flat mesh patterns (`Sheet::rectangle`, `disc`, `cut`).
+- `Fabric` and `Sheet` (`src/sheet.rs`): material parameters (`Fabric::canvas`, `cotton`, `nylon`, `shell`, `knit`, `sailcloth`, `woven`, `rubber`) and flat or tubular mesh patterns (`Sheet::rectangle`, `disc`, `tube`, `cut`).
 - `Weave` (`src/weave.rs`): thread and cell solver state built from a `Sheet` and `Fabric`.
-- `Cloth` (`src/cloth.rs`): standalone solver (`Cloth::new`, `tick`, `pins`, `rests`, `wake`) interacting with `Solid` / `Form`.
-- `Clothes` (`src/place.rs`): `oxel_ground::Domain` system (`Clothes::join`, `add`, `lie_on`, `meet`, `tie`, `hang`, `lay`).
-- `Net` (`src/mesh.rs`): smooth render mesh (`Net::new`, `lay`).
+- `Cloth` (`src/cloth.rs`): standalone solver (`Cloth::new`, `tick`, `pins`, `Pin::fixed`, `rests`, `wake`, `revision`) interacting with `Solid` / `Form`.
+- `Rig` and `Strands` (`src/rig.rs`, `src/strand.rs`): articulated body collider rigs and lightweight 1D strand chains for straps and laces.
+- `Clothes` (`src/place.rs`): `oxel_ground::Domain` system (`Clothes::join`, `params`, `add`, `lie_on`, `meet`, `tie`, `untie`, `hang`, `lay`).
+- `Net` (`src/mesh.rs`): smooth render mesh (`Net::new`, `lay`, `lay_with_tangents`, `uvs`, `hem_edges`).
 
 ## Dependencies
 
@@ -25,8 +26,7 @@ Standalone simulation (`Cloth`, `Weave`, `Sheet`, `Fabric`, `Net`, `Solid`) depe
 
 ## Limits
 
-- Saving `Clothes` state inside a `Domain` is not implemented yet (`Keep::keep` panics).
-- The smooth `Net` surface can still dip 1 to 2 mm deeper than solver triangles on curved bodies; a 25 cm ball can show 6 to 8 mm through 10 cm cells.
+- Saving `Clothes` state inside a `Domain` is not implemented yet (`Keep::keep` refuses cleanly with an error).
 - Wet-cloth water absorption is not modelled yet.
 - `examples/pace.rs` reads Linux `/proc/thread-self/schedstat`.
 

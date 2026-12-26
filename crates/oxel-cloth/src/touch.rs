@@ -420,6 +420,18 @@ pub fn solve_with(
     h: f32,
     gives: &mut Vec<f32>,
 ) {
+    solve_with_rounds(touches, go, light, solids, h, ROUNDS, gives);
+}
+/// The same with a configurable sweep count.
+pub fn solve_with_rounds(
+    touches: &mut [Touch],
+    go: &mut Trio,
+    light: &[f32],
+    solids: &mut [Solid],
+    h: f32,
+    rounds: usize,
+    gives: &mut Vec<f32>,
+) {
     let hh = h * h;
     for t in &mut *touches {
         (t.load, t.rub) = (t.load * hh, t.rub * hh);
@@ -427,7 +439,7 @@ pub fn solve_with(
     }
     gives.clear();
     gives.extend(touches.iter().map(|t| t.gives(light, solids)));
-    for _ in 0..ROUNDS {
+    for _ in 0..rounds.max(1) {
         for (t, give) in touches.iter_mut().zip(&*gives) {
             if *give <= 0. {
                 continue;

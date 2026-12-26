@@ -214,6 +214,8 @@ impl Pairs {
 #[derive(Clone, Debug)]
 pub struct Near {
     wide: usize,
+    /// Number of columns if wrapped along warp, or 0 for open sheets.
+    wrap_u: usize,
     cells: Vec<Cell>,
     /// Corners of the cells once more, by corner.
     corners: [Vec<u32>; 4],
@@ -717,29 +719,80 @@ impl Near {
             cells[to(k) as usize].has |= (*m > 0.) as u8;
         }
         let mut area = 0.;
-        for t in sheet.triangles() {
-            let [a, b, c] = t.map(|k| sheet.flat[k].expect("a triangle has all of its corners"));
-            area += 0.5 * (b - a).perp_dot(c - a).abs();
-            let i = t.iter().map(|k| k % nu).min().expect("three corners");
-            let j = t.iter().map(|k| k / nu).min().expect("three corners");
-            let corner = |k: usize| [0, 1, 3, 2][k % nu - i + 2 * (k / nu - j)];
-            let has = t.map(corner);
-            let cell = &mut cells[j * wide + i];
-            for (k, c) in t.iter().zip(has) {
-                cell.at[c] = to(*k);
-            }
-            // The corner that this triangle lacks says which one it is.
-            let lacks = 6 - has.iter().sum::<usize>();
-            cell.other = lacks % 2 == 0;
-            cell.has |= if lacks > 1 { 2 } else { 4 } | 32;
-            for (p, q) in [(0, 1), (1, 2), (2, 0)] {
-                let (p, q) = (t[p].min(t[q]), t[p].max(t[q]));
-                if q == p + 1 {
-                    cells[to(p) as usize].has |= 8;
-                    cells[to(p) as usize].at[1] = to(q);
-                } else if q == p + nu {
-                    cells[to(p) as usize].has |= 16;
-                    cells[to(p) as usize].at[3] = to(q);
+        let [cu, cv] = sheet.cell_count();
+        let mut cell_size = vec![0.; n + N];
+        for j in 0..cv {
+            for i in 0..cu {
+                let (rises, halves) = sheet.halves(i, j);
+                let ids = sheet.corners(i, j);
+                let local = [
+                    (i as isize, j as isize),
+                    (i as isize + 1, j as isize),
+                    (i as isize + 1, j as isize + 1),
+                    (i as isize, j as isize + 1),
+                ];
+                let pts = local.map(|(a, b)| sheet.flat_at(a, b));
+                let ci = j * wide + i;
+                for (half_idx, half) in halves.into_iter().enumerate() {
+                    let Some(t) = half else { continue };
+                    let slots: [usize; 3] = match (rises, half_idx) {
+                        (true, 0) => [0, 1, 2],
+                        (true, _) => [0, 2, 3],
+                        (false, 0) => [0, 1, 3],
+                        (false, _) => [1, 2, 3],
+                    };
+                    let [pa, pb, pc] =
+                        slots.map(|s| pts[s].expect("a triangle has all of its corners"));
+                    area += 0.5 * (pb - pa).perp_dot(pc - pa).abs();
+                    let cell = &mut cells[ci];
+                    for (k, c) in t.iter().zip(slots) {
+                        cell.at[c] = to(*k);
+                    }
+                    let lacks = 6 - slots.iter().sum::<usize>();
+                    cell.other = lacks % 2 == 0;
+                    cell.has |= if lacks > 1 { 2 } else { 4 } | 32;
+                    for (p, q) in [(0, 1), (1, 2), (2, 0)] {
+                        let (sa, sb) = (slots[p].min(slots[q]), slots[p].max(slots[q]));
+                        let (ka, kb) = (to(t[p]), to(t[q]));
+                        let (ka, kb) = if slots[p] < slots[q] {
+                            (ka, kb)
+                        } else {
+                            (kb, ka)
+                        };
+                        match (sa, sb) {
+                            (0, 1) => {
+                                cells[ci].has |= 8;
+                                cells[ci].at[1] = kb;
+                            }
+                            (0, 3) => {
+                                cells[ci].has |= 16;
+                                cells[ci].at[3] = kb;
+                            }
+                            (1, 2) => {
+                                let ni = if sheet.wrap[0] { (i + 1) % nu } else { i + 1 };
+                                let next = j * wide + ni;
+                                cells[next].has |= 16;
+                                cells[next].at[0] = ka;
+                                cells[next].at[3] = kb;
+                            }
+                            (2, 3) => {
+                                let nj = if sheet.wrap[1] {
+                                    (j + 1) % sheet.size[1]
+                                } else {
+                                    j + 1
+                                };
+                                let next = nj * wide + i;
+                                cells[next].has |= 8;
+                                cells[next].at[0] = kb;
+                                cells[next].at[1] = ka;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if ids.iter().all(Option::is_some) {
+                    let [a, b, c, d] = pts.map(|p| p.expect("a whole cell has all of its corners"));
+                    cell_size[ci] = (c - a).perp_dot(d - b).powi(2) as f32;
                 }
             }
         }
@@ -770,17 +823,17 @@ impl Near {
             .map(|c| if count(c) == 2 { 1. } else { 0. })
             .collect();
         whole.resize(n + N, 0.);
-        let mut size = vec![0.; n + N];
-        for (size, c) in size.iter_mut().zip(&cells).filter(|(_, c)| count(c) == 2) {
-            let [a, b, c, d] = c.at.map(|k| {
-                sheet.flat[k as usize / wide * nu + k as usize % wide]
-                    .expect("a whole cell has all of its corners")
-            });
-            *size = (c - a).perp_dot(d - b).powi(2) as f32;
-        }
+        let size = cell_size;
+        let cell_len = if sheet.count() > 0 && area > 0. {
+            (area / sheet.count() as f64).sqrt() as f32
+        } else {
+            1.
+        };
+        let wrap_u = if sheet.wrap[0] { nu } else { 0 };
         Self {
             wide,
-            cell: (area / sheet.count() as f64).sqrt() as f32,
+            wrap_u,
+            cell: cell_len,
             thick,
             grip,
             two: Default::default(),
@@ -867,6 +920,21 @@ impl Near {
             }
         }
     }
+    /// Clears cached broad-phase state and warm-start loads after a rigid teleport.
+    pub fn reset(&mut self) {
+        self.from.x.fill(1e9);
+        self.room.fill(0.);
+        self.shift = Vec3A::ZERO;
+        self.loads = Loads::default();
+        self.pairs[0].cut(0);
+        self.pairs[1].cut(0);
+        self.two[0].clear();
+        self.two[1].clear();
+        self.clear.clear();
+        self.left.clear();
+        self.valid.clear();
+        self.seen.clear();
+    }
     /// Places are now told from somewhere else.
     pub fn moved(&mut self, by: glam::DVec3) {
         self.shift -= by.as_vec3a();
@@ -877,7 +945,7 @@ impl Near {
         let all = self.will.iter().zip(&self.was);
         all.map(|(a, b)| Vec3A::from_slice(a) - Vec3A::from_slice(b))
             .sum::<Vec3A>()
-            / self.count
+            / self.count.max(1.)
     }
     /// Before the contacts of a step are solved: finds all pairs that come near on
     /// their way from `from` to `place`.
@@ -1104,12 +1172,26 @@ impl Near {
     #[inline(always)]
     fn valid(&self, a: usize, b: usize) -> u16 {
         let column = |k: usize| (k % self.wide) as isize;
-        let (over, down) = (column(b) - column(a) + 2, b / self.wide - a / self.wide);
+        let raw_diff = column(b) - column(a);
+        let mut diff = raw_diff;
+        if self.wrap_u > 0 {
+            let w = self.wrap_u as isize;
+            if diff > w / 2 {
+                diff -= w;
+            } else if diff < -w / 2 {
+                diff += w;
+            }
+        }
+        let (over, down) = (diff + 2, b / self.wide - a / self.wide);
         if !(0..=4).contains(&over) || down > 2 {
             return self.has[a].0 & self.has[b].1;
         }
         if self.folded[a] || self.folded[b] {
-            self.local[a * 15 + down * 5 + over as usize]
+            if diff == raw_diff {
+                self.local[a * 15 + down * 5 + over as usize]
+            } else {
+                valid(&self.cells[a], &self.cells[b])
+            }
         } else {
             0
         }

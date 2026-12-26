@@ -11,6 +11,7 @@
 //!
 //! Strands weigh too little to move what they touch, and they do not meet each other.
 //! After [`Strands::new`] and [`Strands::pin`] nothing here asks for memory.
+use crate::params::StrandParams;
 use crate::touch::{Form, Solid};
 use glam::{DMat3, DQuat, DVec3, Quat, Vec3A};
 use std::f32::consts::PI;
@@ -35,8 +36,6 @@ const NEAR: f32 = 0.01;
 const HARD: f64 = 1.;
 /// How far a node slides before friction holds with all it has, m.
 const STICKS: f64 = 1e-5;
-/// Longest step when none is asked for, s.
-const MOST: f32 = 1. / 240.;
 
 /// What one strand is made of and how it is cut.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,22 +65,24 @@ impl StrandSpec {
     /// Nylon webbing of 25 mm, `length` m long. Stiffness and radius by assumption:
     /// a radius between half its thickness and half its width.
     pub fn strap(nodes: usize, length: f32) -> Self {
+        let p = StrandParams::default();
         Self {
             nodes,
             rest_len: length / nodes.saturating_sub(1).max(1) as f32,
-            mass_per_m: 0.03,
-            stretch: 6e4,
-            bend: 2e-4,
-            radius: 0.004,
-            drag: 1.2,
-            grip: 0.35,
-            loss: [0.005, 0.01],
+            mass_per_m: p.strap_mass_per_m,
+            stretch: p.strap_stretch,
+            bend: p.strap_bend,
+            radius: p.strap_radius,
+            drag: p.strand_drag,
+            grip: p.strand_grip,
+            loss: [p.strand_stretch_loss, 0.01],
             closed: false,
         }
     }
     /// Braided boot lace of 4 mm, cotton or polyester, `length` m long, all around for
     /// a closed one. Stiffness by assumption.
     pub fn lace(nodes: usize, length: f32, closed: bool) -> Self {
+        let p = StrandParams::default();
         let links = if closed {
             nodes
         } else {
@@ -89,10 +90,10 @@ impl StrandSpec {
         };
         Self {
             rest_len: length / links.max(1) as f32,
-            mass_per_m: 0.008,
-            stretch: 4e3,
-            bend: 2e-5,
-            radius: 0.002,
+            mass_per_m: p.lace_mass_per_m,
+            stretch: p.lace_stretch,
+            bend: p.lace_bend,
+            radius: p.lace_radius,
             closed,
             ..Self::strap(nodes, length)
         }
@@ -293,9 +294,14 @@ impl Strands {
         if !(dt > 0. && dt.is_finite()) {
             return;
         }
-        let most = if most > 0. { most } else { MOST };
+        let params = StrandParams::default();
+        let most = if most > 0. {
+            most
+        } else {
+            params.strand_max_step
+        };
         // What is longer by a rounding is not longer.
-        let steps = (dt / most * 0.9999).ceil().max(1.) as usize;
+        let steps = (dt / most * params.step_slack).ceil().max(1.) as usize;
         let h = dt / steps as f32;
         for s in solids.iter_mut() {
             (s.gone, s.turned) = (Vec3A::ZERO, Quat::IDENTITY);
@@ -416,7 +422,7 @@ impl Strands {
             // Before, at and after the node in the middle.
             let [a, b, c] = [0, 1, 2].map(|o| nodes.start + (i + o) % n);
             let [wa, wb, wc] = [a, b, c].map(|k| self.light[k]);
-            let give = wa + 4. * wb + wc;
+            let give = wa + 2. * (2. * wb) + wc;
             if give == 0. {
                 continue;
             }
@@ -491,7 +497,8 @@ impl Strands {
                 for i in 0..n {
                     self.x[first + i] = self.system.old[i] + self.system.right[i] * part;
                 }
-                if part < 0.02 || self.energy(nodes.clone(), &link, hard) <= before {
+                let backtrack_min = StrandParams::default().strand_backtrack_min;
+                if part < backtrack_min || self.energy(nodes.clone(), &link, hard) <= before {
                     break;
                 }
                 part *= 0.5;
@@ -910,6 +917,7 @@ mod tests {
     use super::*;
     use crate::rig::{Bone, Frame, Rig};
 
+    const MOST: f32 = 1. / 240.;
     const G: Vec3A = Vec3A::new(0., -9.81, 0.);
     const AIR: f32 = 1.2;
 

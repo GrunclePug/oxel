@@ -1,6 +1,7 @@
 use crate::air::{Air, Blow};
 use crate::near::Near;
-use crate::touch::{Form, NONE, Solid, Touch, solve};
+use crate::params::{Physics, Solver};
+use crate::touch::{Form, NONE, Solid, Touch, solve_with_rounds};
 use crate::weave::{Tie, Weave, scale, without};
 use crate::wide::{Job, N, Trio, Way, Wide, with};
 use glam::{DQuat, DVec3, Quat, Vec3A};
@@ -13,6 +14,10 @@ pub struct Cloth {
     pub x: Vec<DVec3>,
     pub near: Near,
     pub air: Air,
+    /// Tunable physical parameters (aerodynamics, tearing, mesh bulge).
+    pub physics: Physics,
+    /// Tunable solver parameters (substepping, contacts, settling, sleeping).
+    pub solver: Solver,
     /// Points that something else leads, and where they go in this tick.
     pub held: Vec<(usize, Vec3A)>,
     /// Points that are tied to a body.
@@ -33,6 +38,21 @@ pub struct Cloth {
     touches: Vec<Touch>,
     /// What of the cloth leans on a body, or is about to.
     leans: Vec<Lean>,
+    /// Per-vertex original inverse mass saved while a fixed pin locks the vertex.
+    fixed_locked: Vec<bool>,
+    fixed_light: Vec<f32>,
+    /// Reusable per-step scratch buffers to keep steady-state ticks allocation-free.
+    ends: Vec<(Vec3A, Quat)>,
+    count: Vec<f32>,
+    ties: Vec<Tie>,
+    lean: Vec<usize>,
+    poses: Vec<(Vec3A, Quat)>,
+    gives: Vec<f32>,
+    quickest: Vec<f32>,
+    far: Vec<f32>,
+    old_rests: Vec<Rest>,
+    contact_mask: Vec<f32>,
+    contact_vel: Trio,
     first: bool,
     odd: bool,
     /// Into how many its steps are split for a load that comes quickly, and how long
@@ -43,6 +63,8 @@ pub struct Cloth {
     calm: f32,
     /// Seconds of the last tick.
     pub last: f32,
+    /// Incremented whenever vertex positions change (not while sleeping).
+    revision: u64,
     rest: Rests,
 }
 /// What holds a point of a cloth to a body: a hook in an eyelet, or a cord from it.
@@ -65,6 +87,8 @@ pub struct Pin {
     pub torn: bool,
     /// What of the cloth is on the end of the cord since then.
     pub scrap: Option<Scrap>,
+    /// Locked kinematically to the exact substep arc of `solid` (zero lag).
+    pub fixed: bool,
 }
 /// Cloth around an eyelet that tore out, at the moment when it did.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,8 +99,6 @@ pub struct Scrap {
     pub at: Vec3A,
     pub speed: Vec3A,
 }
-/// How much of what its point weighs goes with an eyelet. By assumption: a few cm².
-const SCRAP: f32 = 0.25;
 impl Pin {
     pub fn new(point: usize, solid: usize, arm: Vec3A) -> Self {
         Self {
@@ -88,7 +110,15 @@ impl Pin {
             load: Vec3A::ZERO,
             torn: false,
             scrap: None,
-            firm: 2e5,
+            firm: Physics::default().eyelet_firm,
+            fixed: false,
+        }
+    }
+    /// Locks a point rigidly to a solid, tracking its exact substep arc with zero lag.
+    pub fn fixed(point: usize, solid: usize, arm: Vec3A) -> Self {
+        Self {
+            fixed: true,
+            ..Self::new(point, solid, arm)
         }
     }
     /// On a cord of so many metres instead of a hook.
@@ -105,17 +135,8 @@ impl Pin {
 fn firm(most: f32, s: &Solid, arm: Vec3A, h: f32, count: f32) -> f32 {
     1. / (1. / most.min(s.firm / count) + s.gives(arm) * h * h * count)
 }
-/// How often a cloth looks what of it can meet a body, s. A point that stands may be
-/// 10 cm away after 1/15 s.
-const MEET: f32 = 1. / 120.;
-/// No step gets shorter than this for a load that comes quickly, s.
-const SHORTEST: f32 = 1.5 / 960.;
 /// Instead of a number in a list, for a point that a hook or a cord holds.
 const TIED: usize = NONE - 1;
-/// How long the cord is that stands for the side of a body, m.
-const FAR: f32 = 1.;
-/// Seconds over which a load has to last to tear something.
-const TEARS: f32 = 0.02;
 
 /// How long nothing has moved, and what it was like when it fell asleep.
 #[derive(Clone, Debug, Default)]
@@ -132,9 +153,6 @@ struct Rests {
     gave: Vec<(Vec3A, Vec3A)>,
     wind: Vec3A,
 }
-/// Seconds between two looks at whether it moved, and looks until it sleeps.
-const LOOK: f32 = 0.5;
-const LOOKS: usize = 2;
 
 /// What of the cloth is near a body.
 #[derive(Clone, Copy, Debug)]
@@ -250,28 +268,49 @@ impl Job for Relax<'_> {
         self.0.relax::<W>(self.1, self.2);
     }
 }
-struct Settle<'a>(&'a mut Weave, f32, bool);
+/// Per-vertex velocity update with contact-only settling relative to the contacted solid.
+/// `mask` holds `1.` for vertices in solid/self contact and a smaller settling weight
+/// (with a tighter speed cap `settling`) during genuine sleep settling.
+struct Settle<'a>(&'a mut Weave, &'a [f32], &'a Trio, f32, f32, f32, bool);
 impl Job for Settle<'_> {
     type Out = ();
     #[inline(always)]
     fn run<W: Wide>(self) {
-        let Self(w, h, calm) = self;
+        let Self(w, mask, body_vel, h, calm_speed, calm_time, settling) = self;
         let (zero, one, over) = (W::all(0.), W::all(1.), W::all(1. / h));
-        let calm = W::all(if calm { h / 0.1 } else { 0. });
-        let slow = W::all(1. / (0.1 * 0.1));
+        let calm = W::all(h / calm_time.max(1e-6));
+        let slow_speed = calm_speed.max(1e-6);
+        let slow = W::all(1. / (slow_speed * slow_speed));
+        // During genuine sleep settling (`looks > 0`), gently damp only sub-threshold
+        // micro-tremble (< 0.1 * calm_speed) so we never apply upward air-syrup drag
+        // to slowly settling hanging hems during the sleep weight-averaging window.
+        let micro_speed = (0.1 * slow_speed).max(1e-6);
+        let micro = W::all(1. / (micro_speed * micro_speed));
+        let settle_mask = W::all(if settling { 1. } else { 0. });
         for at in (0..w.len()).step_by(N) {
             let moved = Way::<W>::read(&w.go, at) - Way::read(&w.gone, at);
             let speed = moved * over;
-            let calm = calm * (one - speed.dot(speed) * slow).max(zero);
-            (speed * (one / (one + calm))).write(&mut w.speed, at);
+            let bv = Way::<W>::read(body_vel, at);
+            // On fast-moving bodies, damp relative to the body velocity; on nearly-still bodies
+            // (e.g. a chest slowly settling in a sheet), blend target toward world rest.
+            let carry = (bv.dot(bv) * slow).min(one);
+            let target = bv * carry;
+            let rel = speed - target;
+            let m = W::read(mask, at);
+            let contact_damp = calm * m * (one - rel.dot(rel) * slow).max(zero);
+            let sleep_damp =
+                calm * settle_mask * (one - m) * (one - speed.dot(speed) * micro).max(zero);
+            let damp = contact_damp + sleep_damp;
+            let base = target * m;
+            (base + (speed - base) * (one / (one + damp))).write(&mut w.speed, at);
         }
     }
 }
 struct End<'a>(&'a mut Weave, f32);
 impl Job for End<'_> {
-    type Out = f32;
+    type Out = (f32, f32);
     #[inline(always)]
-    fn run<W: Wide>(self) -> f32 {
+    fn run<W: Wide>(self) -> (f32, f32) {
         self.0.end::<W>(self.1)
     }
 }
@@ -286,7 +325,9 @@ impl Job for Turn<'_> {
 
 impl Cloth {
     pub fn new(weave: Weave, at: impl Fn(glam::DVec2) -> DVec3) -> Self {
-        let x = (0..weave.len())
+        let physics = Physics::default();
+        let solver = Solver::default();
+        let x: Vec<DVec3> = (0..weave.len())
             .map(|k| weave.flat(k).map_or(DVec3::ZERO, &at))
             .collect();
         let thick = weave.fabric.thick as f32;
@@ -298,7 +339,9 @@ impl Cloth {
             weave.fabric.grip[0] as f32,
         );
         let n = weave.go.len();
-        let air = Air::new(&weave.sheet, weave.wide, weave.rows, &weave.area);
+        let x_len = x.len();
+        let mut air = Air::new(&weave.sheet, weave.wide, weave.rows, &weave.area);
+        air.density = physics.air_density;
         let nu = weave.sheet.size[0];
         let sides = weave.sheet.triangles();
         let sides: Vec<_> = sides
@@ -318,6 +361,8 @@ impl Cloth {
             x,
             near,
             air,
+            physics,
+            solver,
             start: Trio::new(n),
             place: Trio::new(n),
             from: Trio::new(n),
@@ -326,10 +371,24 @@ impl Cloth {
             rests: vec![],
             touches: vec![],
             leans: vec![],
+            fixed_locked: vec![false; x_len],
+            fixed_light: vec![0.; x_len],
+            ends: vec![],
+            count: vec![],
+            ties: vec![],
+            lean: vec![NONE; x_len],
+            poses: vec![],
+            gives: vec![],
+            quickest: vec![0.; x_len],
+            far: vec![0.; x_len],
+            old_rests: vec![],
+            contact_mask: vec![0.; n],
+            contact_vel: Trio::new(n),
             held: vec![],
             pins: vec![],
             first: true,
             last: 0.,
+            revision: 0,
             rest: Rests::default(),
             odd: false,
             split: 1,
@@ -337,17 +396,80 @@ impl Cloth {
             calm: 0.,
         }
     }
+    /// Monotonic counter incremented whenever vertex positions change (unchanged while asleep).
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    /// Enables or disables cloth self-collision.
+    pub fn set_self_collide(&mut self, on: bool) {
+        self.near.enabled = on;
+        self.solver.self_collide = on;
+    }
+    /// Pure floating-origin shift of coordinates without waking sleeping cloth.
+    pub fn rebase(&mut self, by: DVec3) {
+        self.x.iter_mut().for_each(|x| *x += by);
+        self.mid += by;
+        self.rest.mark.iter_mut().for_each(|x| *x += by);
+        self.rest.poses.iter_mut().for_each(|(at, _)| *at += by);
+        self.revision = self.revision.wrapping_add(1);
+    }
+    /// Rigidly rotates by `delta_rot` around `pivot` and translates by `delta_pos`,
+    /// clearing velocities while rotating warm-start caches so relocations never spike strain.
+    pub fn transform(&mut self, delta_pos: DVec3, delta_rot: DQuat, pivot: DVec3) {
+        for x in &mut self.x {
+            *x = pivot + delta_rot * (*x - pivot) + delta_pos;
+        }
+        self.mid = pivot + delta_rot * (self.mid - pivot) + delta_pos;
+        let q = delta_rot.as_quat();
+        for k in 0..self.pushed.len() {
+            self.pushed.set(k, q * self.pushed.get(k));
+        }
+        for r in &mut self.rests {
+            r.normal = q * r.normal;
+            r.rub = q * r.rub;
+            r.beside = None;
+        }
+        self.weave.rotate_caches(q);
+        self.near.reset();
+        self.touches.clear();
+        self.leans.clear();
+        self.calm = 0.;
+        self.wake();
+        self.revision = self.revision.wrapping_add(1);
+    }
+    /// Zeros velocities and all warm-start caches, resets adaptive substepping, and wakes cloth.
+    pub fn reset_motion(&mut self) {
+        self.weave.reset_caches();
+        self.air.reset();
+        self.near.reset();
+        self.pushed.fill(0.);
+        self.rests.clear();
+        self.touches.clear();
+        self.leans.clear();
+        self.calm = 0.;
+        self.step = 0.;
+        self.first = true;
+        self.wake();
+    }
     /// The mean place of all points.
     pub fn middle(&self) -> DVec3 {
+        let count = self.weave.sheet.count();
+        if count == 0 {
+            return self.mid;
+        }
         let there = (0..self.x.len()).filter(|k| self.weave.area[*k] > 0.);
-        there.map(|k| self.x[k]).sum::<DVec3>() / self.weave.sheet.count() as f64
+        there.map(|k| self.x[k]).sum::<DVec3>() / count as f64
     }
     /// `dt` seconds in steps of at most `most`, with gravity `g`, among `solids`.
     ///
     /// Cloth that rests costs nothing until a body near it, a hand or the wind
     /// moves, or [`Cloth::wake`] is called. The bodies feel it all the same.
     pub fn tick(&mut self, dt: f32, most: f32, g: Vec3A, solids: &mut [Solid]) {
+        if !(dt > 0. && dt.is_finite()) {
+            return;
+        }
         self.last = dt;
+        self.near.enabled = self.solver.self_collide;
         if self.rest.asleep {
             if !self.disturbed(dt, solids) {
                 for (s, (push, twist)) in solids.iter_mut().zip(&self.rest.gave) {
@@ -366,15 +488,17 @@ impl Cloth {
         self.x.iter_mut().for_each(|x| *x += by);
         self.mid += by;
         self.wake();
+        self.revision = self.revision.wrapping_add(1);
     }
     /// The bodies come in another order from now on: `to` tells for each of the last tick
     /// which it is.
+    #[cfg(test)]
     pub(crate) fn renumber(&mut self, to: &[Option<usize>]) {
         if self.rest.asleep {
             self.wake();
         }
         self.rests.retain_mut(|r| {
-            let now = to[r.body as usize];
+            let now = to.get(r.body as usize).copied().flatten();
             now.inspect(|k| r.body = *k as u32).is_some()
         });
         let old = std::mem::take(&mut self.rest.gave);
@@ -382,6 +506,82 @@ impl Cloth {
             let all = &mut self.rest.gave;
             all.resize(all.len().max(k + 1), Default::default());
             all[k] = gave;
+        }
+    }
+    /// Like [`Cloth::renumber`], keeping a sleeping cloth asleep when all bodies it was
+    /// touching or pinned to remain and no newly listed body is close enough to touch it.
+    pub(crate) fn renumber_for(&mut self, to: &[Option<usize>], solids: &[Solid]) {
+        let was_asleep = self.rest.asleep;
+        if was_asleep {
+            let lost_active = to.iter().enumerate().any(|(old_b, mapped)| {
+                if mapped.is_some() {
+                    return false;
+                }
+                let touched = self
+                    .rests
+                    .iter()
+                    .any(|r| r.body as usize == old_b && r.load + r.firm > 0.);
+                let pushed = self
+                    .rest
+                    .gave
+                    .get(old_b)
+                    .is_some_and(|g| g.0 != Vec3A::ZERO || g.1 != Vec3A::ZERO);
+                let pinned = self.pins.iter().any(|p| !p.torn && p.solid == old_b);
+                touched || pushed || pinned
+            });
+            if lost_active {
+                self.wake();
+            }
+        }
+        self.rests.retain_mut(|r| {
+            let now = to.get(r.body as usize).copied().flatten();
+            now.inspect(|k| r.body = *k as u32).is_some()
+        });
+        let old_gave = std::mem::take(&mut self.rest.gave);
+        self.rest.gave.resize(solids.len(), Default::default());
+        for (gave, k) in old_gave
+            .iter()
+            .zip(to)
+            .filter_map(|(g, k)| Some((*g, (*k)?)))
+        {
+            if k < self.rest.gave.len() {
+                self.rest.gave[k] = gave;
+            }
+        }
+        if self.rest.asleep {
+            let old_poses = std::mem::take(&mut self.rest.poses);
+            let mut new_poses: Vec<Option<(DVec3, DQuat)>> = vec![None; solids.len()];
+            for (pose, k) in old_poses
+                .iter()
+                .zip(to)
+                .filter_map(|(p, k)| Some((*p, (*k)?)))
+            {
+                if k < new_poses.len() {
+                    new_poses[k] = Some(pose);
+                }
+            }
+            let (mid, wide) = (
+                self.mid,
+                self.weave.sheet.size.iter().sum::<usize>() as f32 * self.near.cell,
+            );
+            let mut new_close = false;
+            self.rest.poses = new_poses
+                .into_iter()
+                .zip(solids)
+                .map(|(old, s)| match old {
+                    Some(pose) => pose,
+                    None => {
+                        let away = (s.at - mid).length() as f32 - s.form.reach() - 0.5 * wide;
+                        if away < 0. {
+                            new_close = true;
+                        }
+                        (s.at, s.turn)
+                    }
+                })
+                .collect();
+            if new_close {
+                self.wake();
+            }
         }
     }
     /// How far some points could go against a direction before they touch a body or
@@ -406,10 +606,14 @@ impl Cloth {
     }
     /// Mean wind over the cloth, m/s.
     fn gust(&self) -> Vec3A {
+        let total_area: f32 = self.weave.area.iter().sum();
+        if total_area <= 0. {
+            return Vec3A::ZERO;
+        }
         (0..self.x.len())
             .map(|k| self.air.wind.get(k) * self.weave.area[k])
             .sum::<Vec3A>()
-            / self.weave.area.iter().sum::<f32>()
+            / total_area
     }
     fn disturbed(&self, dt: f32, solids: &[Solid]) -> bool {
         let thick = self.weave.fabric.thick;
@@ -430,16 +634,25 @@ impl Cloth {
             self.mid,
             self.weave.sheet.size.iter().sum::<usize>() as f32 * self.near.cell,
         );
-        solids.iter().zip(&self.rest.poses).any(|(s, (at, turn))| {
-            let round = s.form.reach().min(wide);
-            let away =
-                (s.at - mid).length() as f32 - s.form.reach() - 0.5 * wide - s.speed.length() * dt;
-            let moved = s.at.distance(*at) + s.turn.angle_between(*turn) * round as f64;
-            away < 0. && moved > 0.25 * thick
-        })
+        solids
+            .iter()
+            .zip(&self.rest.poses)
+            .enumerate()
+            .any(|(b, (s, (at, turn)))| {
+                let pinned = self.pins.iter().any(|p| !p.torn && p.solid == b);
+                let round = s.form.reach().min(wide);
+                let away = (s.at - mid).length() as f32
+                    - s.form.reach()
+                    - 0.5 * wide
+                    - s.speed.length() * dt;
+                let moved = s.at.distance(*at) + s.turn.angle_between(*turn) * round as f64;
+                (pinned || away < 0.) && moved > 0.25 * thick
+            })
     }
     /// Looks from time to time whether anything moved.
     fn settle(&mut self, dt: f32, solids: &[Solid]) {
+        let period = self.solver.sleep_period.max(1e-3);
+        let looks_needed = self.solver.sleep_looks.max(1);
         let r = &mut self.rest;
         r.since += dt;
         r.gave.resize(solids.len(), Default::default());
@@ -447,7 +660,7 @@ impl Cloth {
             let back = s.turn.as_quat().inverse();
             *gave = (gave.0 + back * s.push, gave.1 + back * s.twist);
         }
-        if r.since < LOOK * 0.999 {
+        if r.since < period * (1. - 1e-3) {
             return;
         }
         // Less than what anybody sees in the time between two looks, but for a few
@@ -461,12 +674,13 @@ impl Cloth {
                 .count()
         };
         let count = self.weave.sheet.count();
-        let still =
-            r.mark.len() == self.x.len() && went(10.) * 100 <= count && went(2.) * 5 < count;
+        let still = count == 0
+            || (r.mark.len() == self.x.len() && went(10.) * 100 <= count && went(2.) * 5 < count);
         r.looks = if still { r.looks + 1 } else { 0 };
-        if r.looks >= LOOKS {
+        if r.looks >= looks_needed {
             r.asleep = true;
-            r.poses = solids.iter().map(|s| (s.at, s.turn)).collect();
+            r.poses.clear();
+            r.poses.extend(solids.iter().map(|s| (s.at, s.turn)));
             r.gave
                 .iter_mut()
                 .for_each(|g| *g = (g.0 / r.since, g.1 / r.since));
@@ -479,14 +693,62 @@ impl Cloth {
         r.since = 0.;
         r.gave.fill(Default::default());
     }
+    /// Synchronizes vertex inverse-mass locks for `Pin::fixed` pins, restoring original
+    /// mass whenever a fixed pin is removed or torn.
+    fn sync_fixed_pins(&mut self) {
+        for (k, locked) in self.fixed_locked.iter_mut().enumerate() {
+            if *locked && !self.pins.iter().any(|p| p.point == k && p.fixed && !p.torn) {
+                self.weave.weigh(k, self.fixed_light[k]);
+                *locked = false;
+            }
+        }
+        for p in &self.pins {
+            if p.fixed && !p.torn && !self.fixed_locked[p.point] {
+                self.fixed_light[p.point] = self.weave.light[p.point];
+                self.fixed_locked[p.point] = true;
+                self.weave.weigh(p.point, 0.);
+            }
+        }
+    }
     fn run(&mut self, dt: f32, most: f32, g: Vec3A, solids: &mut [Solid]) {
+        if self.weave.sheet.count() == 0 {
+            return;
+        }
+        self.sync_fixed_pins();
+        for t in [&mut self.weave.warp, &mut self.weave.weft] {
+            t.buckle_strain = self.physics.buckle_strain;
+            t.crush_cubic = self.physics.crush_cubic;
+        }
+        let (min_step, max_step) = self.solver.step_bounds();
+        let most = if most > 0. && most.is_finite() {
+            most
+        } else {
+            max_step
+        };
         let most = most.min(self.weave.longest());
+        let max_split = self.solver.max_substeps.max(1);
+        self.split = self.split.clamp(1, max_split);
         // What is longer by a rounding is not longer.
-        let steps = (dt / most * 0.9999).ceil().max(1.) as usize * self.split;
+        let base = (dt / most * (1. - 1e-4)).ceil().max(1.) as usize;
+        // Cap adaptive subdivision without violating the required base timestep.
+        let cap =
+            base.max(max_split.saturating_mul((dt / (max_step * 2. * 2.)).ceil().max(1.) as usize));
+        let steps = base.saturating_mul(self.split).clamp(base, cap);
         let h = dt / steps as f32;
         if self.step > 0. && self.step != h {
-            self.weave.stretch_time(h / self.step);
-            scale(&mut self.pushed, (h / self.step).powi(2));
+            let ratio = h / self.step;
+            let max_jump = self.solver.max_step_jump.max(1.);
+            if ratio > max_jump || ratio < 1. / max_jump {
+                // Extreme step jump: discard warm-start displacements and air history instead
+                // of amplifying residuals across orders of magnitude.
+                self.weave.stretch_time(0.);
+                self.air.reset();
+                self.pushed.fill(0.);
+            } else {
+                // Modest step changes scale warm-start displacements exactly by ratio².
+                self.weave.stretch_time(ratio);
+                scale(&mut self.pushed, ratio * ratio);
+            }
         }
         self.step = h;
         self.weave.begin(&self.x, std::mem::take(&mut self.first));
@@ -507,7 +769,8 @@ impl Cloth {
             (s.push, s.twist) = (Vec3A::ZERO, Vec3A::ZERO);
             (s.gone, s.turned) = (Vec3A::ZERO, Quat::IDENTITY);
         }
-        let often = ((MEET / h).round() as usize).max(1);
+        let meet_period = self.solver.meet_period;
+        let often = ((meet_period / h).round() as usize).max(1);
         for s in 0..steps {
             if s % often == 0 {
                 self.meet(solids, mid, h * often.min(steps - s) as f32);
@@ -515,9 +778,10 @@ impl Cloth {
             with(Predict(&mut self.weave, &self.pushed, h, g));
             if self.air.density > 0. {
                 let w = &mut self.weave;
-                let (air, place) = (&mut self.air, &self.from);
+                let (air, physics, place) = (&mut self.air, &self.physics, &self.from);
                 with(Blow {
                     air,
+                    physics,
                     place,
                     speed: &w.speed,
                     light: &w.light,
@@ -528,6 +792,14 @@ impl Cloth {
             }
             for &(k, to) in &self.held {
                 self.weave.go.set(k, to * ((s + 1) as f32 / steps as f32));
+            }
+            for p in &self.pins {
+                if !p.torn && p.fixed {
+                    let (at, turn) = solids[p.solid].pose_after(mid, h);
+                    self.weave
+                        .go
+                        .set(p.point, at + turn * p.arm - self.start.get(p.point));
+                }
             }
             self.odd = !self.odd;
             solids.iter_mut().for_each(|s| s.speed += s.fall * h);
@@ -547,51 +819,152 @@ impl Cloth {
                 &self.from,
             );
             self.from.clone_from(&self.place);
-            // Contacts keep a cloth that lies trembling, and so it would creep for
-            // ever. What is slower than 0.1 m/s dies away in as many seconds.
-            let lies = self.touches.iter().any(|t| t.body != NONE && t.load > 0.)
-                || self.rests.iter().any(|r| r.firm > 0.);
-            with(Settle(&mut self.weave, h, lies || self.rest.looks > 0));
+            // Damp only vertices touching or leaning on a solid (relative to that solid's
+            // velocity), or layers resting in self-contact (relative to the opposing layer),
+            // plus micro-tremble during genuine sleep settling.
+            let settling = self.rest.looks > 0;
+            self.contact_mask.fill(0.);
+            self.contact_vel.fill(0.);
+            for t in &self.touches[count..] {
+                if t.load <= 0. {
+                    continue;
+                }
+                let (mut v_pos, mut w_pos, mut v_neg, mut w_neg) =
+                    (Vec3A::ZERO, 0f32, Vec3A::ZERO, 0f32);
+                for i in 0..4 {
+                    let k = t.at[i];
+                    let v = (self.weave.go.get(k) - self.weave.gone.get(k)) / h;
+                    if t.by[i] > 0. {
+                        v_pos += v * t.by[i];
+                        w_pos += t.by[i];
+                    } else if t.by[i] < 0. {
+                        v_neg += v * -t.by[i];
+                        w_neg += -t.by[i];
+                    }
+                }
+                let other_for_pos = if w_neg > 0. {
+                    v_neg / w_neg
+                } else {
+                    Vec3A::ZERO
+                };
+                let other_for_neg = if w_pos > 0. {
+                    v_pos / w_pos
+                } else {
+                    Vec3A::ZERO
+                };
+                for i in 0..4 {
+                    if t.by[i] != 0. {
+                        let k = t.at[i];
+                        self.contact_mask[k] = 1.;
+                        self.contact_vel.set(
+                            k,
+                            if t.by[i] > 0. {
+                                other_for_pos
+                            } else {
+                                other_for_neg
+                            },
+                        );
+                    }
+                }
+            }
+            for t in &self.touches[..count] {
+                if t.body == NONE || t.load <= 0. {
+                    continue;
+                }
+                let solid = &solids[t.body];
+                let bv = solid.speed + solid.spin.cross(t.arm);
+                for i in 0..3 {
+                    if t.by[i] > 0. {
+                        let k = t.at[i];
+                        self.contact_mask[k] = 1.;
+                        self.contact_vel.set(k, bv);
+                    }
+                }
+            }
+            for l in &self.leans {
+                if self.rests[l.from as usize].firm <= 0. {
+                    continue;
+                }
+                let k = self.rests[l.from as usize].at[0] as usize;
+                let solid = &solids[l.body];
+                let bv = solid.speed + solid.spin.cross(l.arm);
+                self.contact_mask[k] = 1.;
+                self.contact_vel.set(k, bv);
+            }
+            // Spread contact settling across a small local neighborhood (3 edges) around
+            // active contacts so loaded cloth patches (e.g. a hammock around a resting body)
+            // settle without damping distant free-hanging cloth tails.
+            for _ in 0..3 {
+                for &[a, c] in &self.edges {
+                    let (a, c) = (a as usize, c as usize);
+                    let (ma, mc) = (self.contact_mask[a], self.contact_mask[c]);
+                    if ma * 0.5 > mc {
+                        self.contact_mask[c] = ma * 0.5;
+                        self.contact_vel.set(c, self.contact_vel.get(a));
+                    } else if mc * 0.5 > ma {
+                        self.contact_mask[a] = mc * 0.5;
+                        self.contact_vel.set(a, self.contact_vel.get(c));
+                    }
+                }
+            }
+            with(Settle(
+                &mut self.weave,
+                &self.contact_mask,
+                &self.contact_vel,
+                h,
+                self.solver.calm_speed,
+                self.solver.calm_time,
+                settling,
+            ));
         }
-        // A load that comes too quickly for these steps stretches more than threads
-        // do. They answer it too late then, and that feeds a swing. With 4 % allowed a
-        // chest of 11 kg in a sheet went up and down by 10 cm for ever, with 1 % a sheet
-        // on a crate waved its corners for a minute.
-        let over = with(End(&mut self.weave, h * self.split as f32));
-        // Every change disturbs what lies, and so it goes back late.
-        self.calm = if over < 0.0015 { self.calm + dt } else { 0. };
-        if over > 0.003 && h > SHORTEST {
-            self.split *= 2;
-        } else if self.calm > 0.5 && self.split > 1 {
+        // Evaluate excess link strain against the base substep `dt / base` so adaptive
+        // splitting does not blind the loaded-link filter when `h` halves, while decaying
+        // calm time smoothly so momentary spikes step back down promptly.
+        let h_base = dt / base as f32;
+        let (over_now, over_coarse) = with(End(&mut self.weave, h_base));
+        let (calm_strain, split_strain) = self.solver.strain_bounds();
+        if over_coarse < calm_strain {
+            self.calm += dt;
+        } else {
+            self.calm = (self.calm - 2. * dt).max(0.);
+        }
+        if over_now > split_strain && h > min_step && self.split < max_split {
+            self.split = (self.split * 2).min(max_split);
+            self.calm = 0.;
+        } else if self.calm > self.solver.calm_hold && self.split > 1 {
             (self.split, self.calm) = (self.split / 2, 0.);
         }
         for k in 0..self.x.len() {
             self.x[k] += self.weave.go.get(k).as_dvec3();
         }
+        self.revision = self.revision.wrapping_add(1);
     }
     /// Finds what of the cloth can meet a body within `dt` seconds.
     fn meet(&mut self, solids: &[Solid], mid: DVec3, dt: f32) {
-        let mut old = std::mem::take(&mut self.rests);
-        old.retain(|r| r.load + r.firm > 0.);
+        std::mem::swap(&mut self.old_rests, &mut self.rests);
+        self.rests.clear();
+        self.old_rests.retain(|r| r.load + r.firm > 0.);
         let key = |r: &Rest| (r.body, r.part, r.at);
-        old.sort_unstable_by_key(key);
+        self.old_rests.sort_unstable_by_key(key);
         let thick = self.weave.fabric.thick as f32;
+        let body_near = self.solver.body_near;
         // A thread that snaps tight makes what stood as quick as what is around it, within
         // a step.
-        let mut quickest: Vec<f32> = (0..self.x.len())
-            .map(|k| self.weave.speed.get(k).length())
-            .collect();
+        self.quickest.clear();
+        self.quickest
+            .extend((0..self.x.len()).map(|k| self.weave.speed.get(k).length()));
         for _ in 0..3 {
             for [a, c] in self.edges.iter().map(|e| e.map(|k| k as usize)) {
-                let most = quickest[a].max(quickest[c]);
-                (quickest[a], quickest[c]) = (most, most);
+                let most = self.quickest[a].max(self.quickest[c]);
+                (self.quickest[a], self.quickest[c]) = (most, most);
             }
         }
+        let quickest = &self.quickest;
         let quick =
             |k: usize, s: &Solid, arm: Vec3A| quickest[k] + (s.speed + s.spin.cross(arm)).length();
-        let mut far = vec![0f32; self.x.len()];
+        self.far.resize(self.x.len(), 0.);
         // As long as a side across a cell. Its ends are as far as that from what it meets.
-        let side = 1.5 * self.near.cell;
+        let side = (1. + 0.5) * self.near.cell;
         for (b, s) in solids.iter().enumerate() {
             let (at, turn) = s.pose(mid);
             let back = turn.inverse();
@@ -601,9 +974,9 @@ impl Cloth {
             let tied = |k: usize| {
                 self.pins
                     .iter()
-                    .any(|p| p.point == k && p.solid == b && p.cord <= 0. && !p.torn)
+                    .any(|p| p.point == k && p.solid == b && (p.cord <= 0. || p.fixed) && !p.torn)
             };
-            for (k, far) in far.iter_mut().enumerate() {
+            for (k, far) in self.far.iter_mut().enumerate() {
                 *far = f32::INFINITY;
                 if self.weave.area[k] == 0. {
                     continue;
@@ -611,8 +984,8 @@ impl Cloth {
                 let arm = self.from.get(k) - at;
                 // How far it may come nearer, with room for what speeds it up, and
                 // whatever beside something that leans may lean as well.
-                let room = thick + (quick(k, s, arm) * 1.5 + 10. * dt) * dt;
-                let room = room.max(2. * thick + NEAR * self.near.cell);
+                let room = thick + (quick(k, s, arm) * (1. + 0.5) + 10. * dt) * dt;
+                let room = room.max(2. * thick + body_near * self.near.cell);
                 if arm.length() > reach + room + side {
                     continue;
                 }
@@ -622,11 +995,15 @@ impl Cloth {
                     self.rests.push(Rest::new(b, Part::Point, [k as u32; 3]));
                 }
             }
-            // Cloth hangs over edges and corners that none of its points meets.
-            if !matches!(
-                s.form,
-                Form::None | Form::Floor | Form::Relief(_) | Form::Ball(_)
-            ) {
+            // Cloth hangs over edges and corners (including small balls whose radius is
+            // comparable to a cell) that none of its points meets.
+            let over_edges = match s.form {
+                Form::None | Form::Floor | Form::Relief(_) => false,
+                Form::Ball(r) => r < 2. * self.near.cell,
+                _ => true,
+            };
+            if over_edges {
+                let far = &self.far;
                 let near = |k: &u32| far[*k as usize] < side;
                 for &[a, c] in self.edges.iter().filter(|e| e.iter().all(near)) {
                     self.rests.push(Rest::new(b, Part::Edge, [a, c, c]));
@@ -638,7 +1015,7 @@ impl Cloth {
                         off.length()
                             < 2. * self.near.cell
                                 + thick
-                                + quick(*k as usize, s, corner - at) * 1.5 * dt
+                                + quick(*k as usize, s, corner - at) * (1. + 0.5) * dt
                     };
                     for t in self
                         .sides
@@ -650,26 +1027,24 @@ impl Cloth {
                 }
             }
             for r in &mut self.rests[first..] {
-                if let Ok(k) = old.binary_search_by_key(&key(r), key) {
-                    *r = old[k];
+                if let Ok(k) = self.old_rests.binary_search_by_key(&key(r), key) {
+                    *r = self.old_rests[k];
                 }
             }
         }
     }
     /// Where all that is tied is held in a step.
     fn tie(&mut self, solids: &[Solid], mid: DVec3, h: f32) {
-        let ends = solids.iter().map(|s| {
-            let mut s = s.clone();
-            s.go(h);
-            s.pose(mid)
-        });
-        let ends: Vec<_> = ends.collect();
-        let tie = |p: &Pin| {
-            let (at, turn) = ends[p.solid];
+        self.ends.clear();
+        self.ends
+            .extend(solids.iter().map(|s| s.pose_after(mid, h)));
+        self.ties.clear();
+        for p in self.pins.iter().filter(|p| !p.torn && !p.fixed) {
+            let (at, turn) = self.ends[p.solid];
             let arm = turn * p.arm;
             let firm = firm(p.firm, &solids[p.solid], arm, h, 1.);
             let to = at + arm - self.start.get(p.point);
-            Tie {
+            self.ties.push(Tie {
                 at: p.point,
                 to,
                 cord: p.cord,
@@ -677,47 +1052,61 @@ impl Cloth {
                 rub: 0.,
                 from: Vec3A::ZERO,
                 pull: Vec3A::ZERO,
-            }
-        };
-        let mut ties: Vec<Tie> = self.pins.iter().filter(|p| !p.torn).map(tie).collect();
+            });
+        }
         // Something heavy in the cloth pushes its threads as firmly as they pull. The
         // side of a body is a cord from far outside.
-        let mut count = vec![0f32; solids.len()];
-        self.leans.iter().for_each(|l| count[l.body] += 1.);
-        ties.extend(self.leans.iter().map(|l| {
-            let (s, thick) = (&solids[l.body], self.weave.fabric.thick as f32);
+        self.count.clear();
+        self.count.resize(solids.len(), 0.);
+        self.leans.iter().for_each(|l| self.count[l.body] += 1.);
+        let ease = self.solver.body_ease;
+        let lean_far = self.solver.lean_far;
+        let eyelet_firm = self.physics.eyelet_firm;
+        let max_push = self.solver.max_push_speed;
+        let fabric_grip = self.weave.fabric.grip[1] as f32;
+        let thick = self.weave.fabric.thick as f32;
+        for l in &self.leans {
+            let s = &solids[l.body];
             // How far it may still go. What leans already stays where it is and comes
             // out slowly, and so does what is too deep, at a walk.
             let deep = if l.held > 0. {
-                (l.over - thick).max((l.over - thick) * EASE)
+                (l.over - thick).max((l.over - thick) * ease)
             } else {
                 l.over - 0.5 * thick
             };
-            let deep = deep.max(-h);
+            let deep = deep.max(-max_push * h);
             let rest = &self.rests[l.from as usize];
-            Tie {
+            let grip = (fabric_grip * s.grip).max(0.).sqrt();
+            self.ties.push(Tie {
                 at: rest.at[0] as usize,
-                to: l.was + l.normal * (FAR - deep),
-                cord: FAR,
-                firm: firm(2e5, s, l.arm, h, count[l.body]),
-                rub: s.grip * l.held,
+                to: l.was + l.normal * (lean_far - deep),
+                cord: lean_far,
+                firm: firm(eyelet_firm, s, l.arm, h, self.count[l.body]),
+                rub: grip * l.held,
                 from: l.was,
                 pull: Vec3A::ZERO,
-            }
-        }));
-        self.weave.tie(ties, h);
+            });
+        }
+        self.weave.tie_buf(&mut self.ties, h);
     }
     /// What the ties pulled at the bodies, and which of them tear.
     fn pull(&mut self, solids: &mut [Solid], h: f32) {
         let w = &mut self.weave;
-        for (i, p) in self.pins.iter_mut().filter(|p| !p.torn).enumerate() {
+        let tear_window = self.physics.tear_window;
+        let scrap_share = self.physics.scrap_share;
+        for (i, p) in self
+            .pins
+            .iter_mut()
+            .filter(|p| !p.torn && !p.fixed)
+            .enumerate()
+        {
             let tie = w.ties[i];
-            p.load += (tie.pull - p.load) * (h / (h + TEARS));
+            p.load += (tie.pull - p.load) * (h / (h + tear_window));
             p.torn = p.load.length() > p.strength;
             if p.torn && p.cord > 0. {
                 let (k, go) = (p.point, w.go.get(p.point));
                 // It leaves with the speed of its point, and that keeps its own.
-                let mass = w.tear(k, SCRAP);
+                let mass = w.tear(k, scrap_share);
                 let speed = (go - w.gone.get(k)) / h;
                 let at = go - tie.to;
                 p.scrap = Some(Scrap { mass, at, speed });
@@ -744,16 +1133,23 @@ impl Cloth {
     fn reach(&mut self, solids: &[Solid], mid: DVec3, h: f32) -> usize {
         let w = &mut self.weave;
         let thick = w.fabric.thick as f32;
-        let near = NEAR * self.near.cell;
+        let fabric_grip = w.fabric.grip[1] as f32;
+        let near = self.solver.body_near * self.near.cell;
+        let ease = self.solver.body_ease;
+        let body_light = self.solver.body_light;
+        let kept = self.solver.body_kept;
+        let max_push = self.solver.max_push_speed;
         self.touches.clear();
         self.leans.clear();
         // Which of these each point has. Something holds a point in one way only: what
         // is tied leans on nothing, and what is between two bodies on one of them.
-        let mut lean = vec![NONE; self.x.len()];
+        self.lean.clear();
+        self.lean.resize(self.x.len(), NONE);
         for p in self.pins.iter().filter(|p| !p.torn) {
-            lean[p.point] = TIED;
+            self.lean[p.point] = TIED;
         }
-        let poses: Vec<_> = solids.iter().map(|s| s.pose(mid)).collect();
+        self.poses.clear();
+        self.poses.extend(solids.iter().map(|s| s.pose(mid)));
         // Threads count on what contacts pushed in the last step. One that ends pushes
         // no more, and what holds the point from now on has to find that load at once.
         let ends = |r: &Rest, w: &mut Weave, pushed: &mut Trio| {
@@ -766,7 +1162,7 @@ impl Cloth {
             }
         };
         for (i, r) in self.rests.iter_mut().enumerate() {
-            let (s, (at, turn)) = (&solids[r.body as usize], poses[r.body as usize]);
+            let (s, (at, turn)) = (&solids[r.body as usize], self.poses[r.body as usize]);
             let ks = r.at.map(|k| k as usize);
             let from = |k: usize| self.start.get(k) + w.gone.get(k);
             let back = turn.inverse();
@@ -809,13 +1205,13 @@ impl Cloth {
             // What is light enough for that is better off with contacts that know of
             // each other than with ties that only threads know of.
             let mut held = std::mem::take(&mut r.firm);
-            if held * w.light[ks[0]] * h * h < LIGHT * thick {
+            if held * w.light[ks[0]] * h * h < body_light * thick {
                 r.load += std::mem::take(&mut held);
             }
             let body = r.body as usize;
             let close = held > 0. || gap + normal.dot(go - was) < 2. * thick + near;
-            if r.part == Part::Point && close && lean[ks[0]] == NONE {
-                lean[ks[0]] = self.leans.len();
+            if r.part == Part::Point && close && self.lean[ks[0]] == NONE {
+                self.lean[ks[0]] = self.leans.len();
                 let from = i as u32;
                 self.leans.push(Lean {
                     from,
@@ -835,9 +1231,9 @@ impl Cloth {
                 // Where it only bridges a round body its points ride higher by as much
                 // as it sinks in between them, and need no other push.
                 let ends = [ks[0], ks[1]].map(|k| {
-                    let l = self.leans.get(lean[k])?;
+                    let l = self.leans.get(self.lean[k])?;
                     let lies = l.body == body && l.gap < 2. * thick + 0.5 * near;
-                    (lies && l.normal.dot(normal) > 0.8).then_some(lean[k])
+                    (lies && l.normal.dot(normal) > 0.8).then_some(self.lean[k])
                 });
                 if let [Some(a), Some(c)] = ends {
                     let sinks = self.leans[a].gap * by.x + self.leans[c].gap * by.y - gap;
@@ -858,12 +1254,13 @@ impl Cloth {
             }
             (r.by, r.normal) = (by, normal);
             // What is too deep comes out slowly, and at a walk at most.
-            let base = base - ((thick - gap).max(0.) * EASE).min(h);
-            let load = std::mem::take(&mut r.load) * KEPT;
+            let base = base - ((thick - gap).max(0.) * ease).min(max_push * h);
+            let load = std::mem::take(&mut r.load) * kept;
             let off = base + normal.dot(go);
             if load == 0. && off > thick {
                 continue;
             }
+            let grip = (fabric_grip * s.grip).max(0.).sqrt();
             let rub = r.rub - normal * normal.dot(r.rub);
             self.touches.push(Touch {
                 at: [ks[0], ks[1], ks[2], ks[0]],
@@ -871,11 +1268,11 @@ impl Cloth {
                 normal,
                 base,
                 was,
-                grip: s.grip,
+                grip,
                 body: r.body as usize,
                 arm,
                 load,
-                rub: (rub * KEPT).clamp_length_max(s.grip * load),
+                rub: (rub * kept).clamp_length_max(grip * load),
                 from: i as u32,
             });
         }
@@ -903,7 +1300,15 @@ impl Cloth {
         for s in solids.iter_mut() {
             (s.slide, s.roll) = (Vec3A::ZERO, Vec3A::ZERO);
         }
-        solve(&mut self.touches, &mut w.go, &w.light, solids, h);
+        solve_with_rounds(
+            &mut self.touches,
+            &mut w.go,
+            &w.light,
+            solids,
+            h,
+            self.solver.contact_rounds,
+            &mut self.gives,
+        );
         with(Without(&w.go, &mut self.pushed));
         self.near.keep(&self.touches[bodies..]);
         for t in &self.touches[..bodies] {
@@ -920,16 +1325,6 @@ impl Cloth {
         }
     }
 }
-/// How far from a body a point may be and still lean on it soon, by the length of a
-/// cell.
-const NEAR: f32 = 0.2;
-/// How much of what it lacks in distance a layer gets back in a step.
-const EASE: f32 = 0.2;
-/// How far a load moves a point in a step at most, by the thickness of the cloth, for
-/// contacts to carry it.
-const LIGHT: f32 = 0.2;
-/// How much of a push is a good guess of the next one.
-const KEPT: f32 = 0.5;
 
 #[cfg(test)]
 mod tests {
