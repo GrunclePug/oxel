@@ -1063,15 +1063,10 @@ impl Course {
 pub(crate) const LOW: f32 = 5.;
 /// Beach that waves build and keep free of plants, m inland from the water.
 const STRAND: [f32; 2] = [70., 190.];
-/// What the sea leaves of its `open`ness on land: all of it at the water, and nothing
-/// beyond the dunes, however low the land is. `mean` are heights of nodes `h` apart, in
-/// rows of `wide`.
-pub(crate) fn strand(mean: &[f32], pool: impl Fn(usize) -> f32, wide: usize, h: f32) -> Vec<f32> {
-    let mut far: Vec<f32> = (0..mean.len())
-        .map(|k| if mean[k] < pool(k) { 0. } else { f32::MAX })
-        .collect();
-    // Two sweeps with the eight neighbours, exact to 8 %.
-    let n = far.len();
+/// Metres from each node to the closest that `is` one of a kind. Nodes lie `h` apart in rows
+/// of `wide`. Two sweeps with the eight neighbours, exact to 8 %.
+fn distance(n: usize, is: impl Fn(usize) -> bool, wide: usize, h: f32) -> Vec<f32> {
+    let mut far: Vec<f32> = (0..n).map(|k| if is(k) { 0. } else { f32::MAX }).collect();
     let step = [
         (1, h),
         (wide - 1, 1.41 * h),
@@ -1092,10 +1087,29 @@ pub(crate) fn strand(mean: &[f32], pool: impl Fn(usize) -> f32, wide: usize, h: 
             }
         }
     }
+    far
+}
+
+/// Metres to the line of the water, from the land and from the water alike, and no more
+/// than waves can matter. `mean` are heights of nodes `h` apart, in rows of `wide`.
+pub(crate) fn coast(mean: &[f32], pool: impl Fn(usize) -> f32, wide: usize, h: f32) -> Vec<f32> {
+    let wet = |k: usize| mean[k] < pool(k);
+    let land = distance(mean.len(), wet, wide, h);
+    let sea = distance(mean.len(), |k| !wet(k), wide, h);
+    // The line lies half a node before the first of the other kind.
+    let line = |(a, b): (f32, f32)| (a.max(b) - 0.5 * h).min(STRAND[1]);
+    land.into_iter().zip(sea).map(line).collect()
+}
+
+/// What the sea leaves of its `open`ness on land: all of it at the water, and nothing
+/// beyond the dunes, however low the land is. `mean` are heights of nodes `h` apart, in
+/// rows of `wide`.
+pub(crate) fn strand(mean: &[f32], pool: impl Fn(usize) -> f32, wide: usize, h: f32) -> Vec<f32> {
     // The line of the water lies half a node before the first dry one. A node wider than
     // the beach has a part of it.
     let part = (0.5 * (STRAND[0] + STRAND[1]) / h).min(1.);
-    far.iter()
+    distance(mean.len(), |k| mean[k] < pool(k), wide, h)
+        .iter()
         .map(|&d| match d {
             0. => 1.,
             d if h < STRAND[0] => 1. - smooth(STRAND[0], STRAND[1], d - 0.5 * h),

@@ -30,6 +30,8 @@ pub struct Sheet {
     ground: Vec<Ground>,
     /// Open to the waves of the sea, 0 to 1.
     open: Vec<f32>,
+    /// Metres to the line of the water, see [`rivers::coast`].
+    coast: Vec<f32>,
     /// Share of blown sand, the phases of its large and small dunes, and the
     /// size of the small ones.
     sand: Vec<f32>,
@@ -178,10 +180,12 @@ impl World {
         let mid = |k: usize| key[k].map(|id| s.centre(id));
 
         // Waves reach a place with water some metres deep within a kilometre.
-        let mut open = vec![0f32; n];
+        let (mut open, mut coast) = (vec![0f32; n], vec![0f32; n]);
         if mean.iter().any(|&z| z.abs() < 60.) {
             let cells: Vec<f32> = self.wide(face, from);
-            let strand = rivers::strand(&mean, |k| flow[k].pool, WIDE, pitch(LAST) as f32);
+            let pool = |k: usize| flow[k].pool;
+            let strand = rivers::strand(&mean, pool, WIDE, h);
+            coast = rivers::coast(&mean, pool, WIDE, h);
             (open.iter_mut().zip(cells).zip(strand)).for_each(|((o, wide), near)| *o = wide * near);
         }
         let (mut sand, mut phase) = (vec![0f32; n], vec![[0f64; 3]; n]);
@@ -251,6 +255,7 @@ impl World {
             pool,
             ground,
             open,
+            coast,
             sand,
             phase,
             web,
@@ -648,7 +653,8 @@ impl Patch {
         };
         let mut strand = Strand::default();
         if open > 0. {
-            strand = shore(z, slope, open, g, [n[0], n[1], n[3]]);
+            let far = s.blend(&s.coast, q[0], q[1]);
+            strand = shore(z, slope, far, open, g, [n[0], n[1], n[3]]);
             z = strand.z;
         }
         // Rivers bring sand to their mouths.
@@ -858,22 +864,25 @@ const BEACH: [f32; 2] = [0.02, 0.143];
 /// up a steep beach farther.
 const BERM: [f32; 2] = [1.5, 2.6];
 
+/// Metres from the water within which nodes of 19 m do not say how far it is.
+const LINE: f32 = 14.;
+
 /// A beach up to its berm, cut into a steeper coast, with a cliff above it and a platform
 /// below. Waves take the sand from a steep coast and leave the stones that fall from it, and
-/// a flat one is all sand. `n` are the noises of 9.5, 4.8 and 1.2 m.
-fn shore(z: f32, slope: f32, open: f32, g: &Ground, n: [f32; 3]) -> Strand {
-    let s = slope.max(0.004);
+/// a flat one is all sand. The water is `far` metres away: height over slope does not say
+/// it on a crest, nor on a ledge of the bed. `n` are the noises of 9.5, 4.8 and 1.2 m.
+fn shore(z: f32, slope: f32, far: f32, open: f32, g: &Ground, n: [f32; 3]) -> Strand {
+    let x = far.max(LINE);
+    let mean = z.abs() / x;
+    let s = slope.max(mean).max(0.004);
     let stones = smooth(0.12, 0.7, s * g.rock.clamp(0.5, 1.5)) * open;
     let of = |[sand, pebbles]: [f32; 2]| sand + stones * (pebbles - sand);
     let (beach, berm) = (of(BEACH), of(BERM));
-    let cut = smooth(1., 1.5, s / beach) * open;
-    // Metres from the line of the water, were the slope the same all the way.
-    let x = z / s;
+    let cut = smooth(1., 1.5, mean / beach) * open;
     if z < 0. {
-        let platform = (beach * x).max(z.max(-6.)).min(0.);
-        let far = 1. - smooth(40., 100., -x);
+        let platform = (-beach * x).max(z);
         return Strand {
-            z: z + cut * far * (platform - z),
+            z: z + cut * (1. - smooth(40., 100., x)) * (platform - z),
             stones,
         };
     }
@@ -1053,5 +1062,27 @@ mod tests {
             }
         }
         panic!("no desert with a border");
+    }
+
+    /// A crest of 12 m close to the water is as flat as a plain and yet no plain, and a ledge
+    /// of the bed is as steep as a coast and yet no coast.
+    #[test]
+    fn waves_leave_no_needle_on_a_beach_and_no_reef_on_a_ledge() {
+        // A tongue of land three nodes wide between two seas.
+        const WIDE: usize = 40;
+        let mean: Vec<f32> = (0..WIDE * WIDE)
+            .map(|k| match (k % WIDE).abs_diff(20) {
+                0 => 12.,
+                1 => 6.,
+                _ => -5.5,
+            })
+            .collect();
+        let far = rivers::coast(&mean, |_| 0., WIDE, 19.);
+        let at = |x: usize| far[20 * WIDE + x];
+        let worked = |z, slope, x| shore(z, slope, at(x), 1., &Ground::default(), [0.; 3]).z;
+        let crest = worked(12., 0., 20);
+        assert!((0.0..3.).contains(&crest), "{crest} m on the beach");
+        let ledge = worked(-5.5, 0.2, 28);
+        assert!((ledge + 5.5).abs() < 0.01, "{ledge} m on the bed");
     }
 }
