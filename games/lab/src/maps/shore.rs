@@ -1,7 +1,7 @@
 //! What grows around the lake: birch and hazel along the water, oak and pine
-//! behind them, spruce on the hills, palms at the edge of the water. Three plots beside the
-//! road have the same trees on dry sand, on wet clay and on thin soil over
-//! rock, to try what holds them, and behind them stand three pines to run into.
+//! behind them, spruce on the hills. Three plots beside the road have the same
+//! trees on dry sand, on wet clay and on thin soil over rock, to try what holds
+//! them, and behind them stand three pines to run into.
 use super::{
     LAKE,
     lake::{MEADOW, PAD, beside, column, river, shore},
@@ -256,14 +256,14 @@ fn single() -> Vec<(Tree, Location, f64)> {
         put(Tree::thick(&BIRCH, thick), x, beach(x, 5.));
     }
     // Along the beach, where no other tree grows.
-    for (x, far, years) in [
-        (52., 7., 14.),
-        (57., 9., 22.),
-        (71., 6., 9.),
-        (78., 9., 26.),
-        (91., 7., 17.),
+    for (kind, x, far, years) in [
+        (&BIRCH, 52., 7., 30.),
+        (&PINE, 57., 9., 45.),
+        (&BIRCH, 71., 6., 13.),
+        (&BIRCH, 78., 9., 42.),
+        (&PINE, 91., 7., 24.),
     ] {
-        put(Tree::aged(&PALM, years), x, beach(x, far));
+        put(Tree::aged(kind, years), x, beach(x, far));
     }
     all
 }
@@ -290,13 +290,14 @@ mod tests {
             assert!((column(at).height - column([at[0], at[1] + 9.]).height).abs() < 1.5);
         }
     }
+    /// Palms stood there once, between birch and spruce.
     #[test]
-    fn palms_stand_at_the_water_and_not_in_the_wood() {
+    fn some_stand_at_the_water_and_all_belong_there() {
         let all = single();
-        let palms = all.iter().filter(|(t, ..)| t.kind.palm > 0.);
-        let inland: Vec<f64> = palms.map(|(_, at, _)| -shore(metres(*at))).collect();
-        assert_eq!(inland.len(), 5);
-        assert!(inland.iter().all(|d| (3. ..13.).contains(d)), "{inland:?}");
+        assert!(all.iter().all(|(t, ..)| t.kind.palm == 0.));
+        let inland = all.iter().map(|(_, at, _)| -shore(metres(*at)));
+        let near = inland.filter(|d| (3. ..13.).contains(d)).count();
+        assert!(near >= 8, "{near}");
     }
     /// A wood that one wants to walk through has trees of all sizes.
     #[test]
