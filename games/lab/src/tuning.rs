@@ -327,7 +327,7 @@ impl Habits {
         desk.rays |= self.rays;
         if let Ok(comfort) = Configuration::read(&self.comfort) {
             // One from an older game may have others.
-            let _ = Order::Load(comfort.moved(MOVED)).obey(desk);
+            let _ = Order::Load(comfort.moved(MOVED).0).obey(desk);
         }
     }
     pub fn save(&self) -> Result<()> {
@@ -343,6 +343,8 @@ impl Habits {
 pub struct Saved {
     pub file: PathBuf,
     pub what: Configuration,
+    /// Paths in the file that this game has no parameter for any more.
+    pub gone: Vec<String>,
 }
 
 /// The folder of configurations, with one file for each.
@@ -389,7 +391,7 @@ impl Shelf {
                 continue;
             }
             match open(&file) {
-                Ok(what) => self.all.push(Saved { file, what }),
+                Ok((what, gone)) => self.all.push(Saved { file, what, gone }),
                 Err(_) => self.broken.push(label(&file)),
             }
         }
@@ -479,22 +481,31 @@ fn replace(file: &Path, text: &str) -> Result<()> {
     fs::rename(&part, file)?;
     Ok(())
 }
-pub fn open(file: &Path) -> Result<Configuration> {
+/// What is in a file, with the paths of today, and the old ones that lead nowhere.
+pub fn open(file: &Path) -> Result<(Configuration, Vec<String>)> {
     let json = fs::read_to_string(file).with_context(|| format!("{}", file.display()))?;
     let what = Configuration::read(&json)
         .with_context(|| format!("{} is no configuration", file.display()))?;
     Ok(what.moved(MOVED))
+}
+/// Says on the terminal what of it is no longer there.
+fn told(name: &str, (what, gone): (Configuration, Vec<String>)) -> Configuration {
+    for path in gone {
+        eprintln!("Configuration {name:?}: {path}: there is no such parameter any more");
+    }
+    what
 }
 /// By its name on the shelf, or from a file.
 pub fn named(name: &str) -> Result<Configuration> {
     let mut shelf = Shelf::home();
     shelf.read();
     if let Some(i) = shelf.find(name) {
-        return Ok(shelf.all.swap_remove(i).what);
+        let saved = shelf.all.swap_remove(i);
+        return Ok(told(name, (saved.what, saved.gone)));
     }
     let file = Path::new(name);
     if file.is_file() {
-        return open(file);
+        return Ok(told(name, open(file)?));
     }
     let known: Vec<_> = shelf.all.iter().map(|s| s.what.name.as_str()).collect();
     bail!(

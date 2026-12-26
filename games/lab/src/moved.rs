@@ -3,18 +3,20 @@
 //! follows. Configurations go through this list, `Configuration::read(text)?.moved(MOVED)`,
 //! and so does `set` in a replay.
 
-/// Old paths of parameters with the new ones, the oldest first. `""` in the place of the new
-/// one is for what is gone for good, and nobody is told. An old path never comes back with
-/// another meaning.
-pub const MOVED: &[(&str, &str)] = &[
-    // It was that of one engine. "total power" is that of all.
-    ("boat/engine/power", ""),
+use oxel_ground::systems::params::Move;
+
+/// Old paths of parameters with the new ones, and how many times the old number stands there
+/// now, the oldest first. `""` in the place of the new one is for what is gone for good, and
+/// the menu says so to whoever loads it. An old path never comes back with another meaning.
+pub const MOVED: &[Move] = &[
+    // It was that of one engine of the two that the boat is made with.
+    ("boat/engine/power", "boat/engine/total power", 2.),
     // These were those of the whole boat, and are now those of the hull without engines.
-    ("boat/hull/mass", ""),
-    ("boat/hull/centre of mass, height", ""),
-    ("boat/hull/centre of mass, ahead", ""),
-    ("boat/hull/gyration, pitch", ""),
-    ("boat/hull/gyration, roll", ""),
+    ("boat/hull/mass", "", 1.),
+    ("boat/hull/centre of mass, height", "", 1.),
+    ("boat/hull/centre of mass, ahead", "", 1.),
+    ("boat/hull/gyration, pitch", "", 1.),
+    ("boat/hull/gyration, roll", "", 1.),
 ];
 
 #[cfg(test)]
@@ -92,7 +94,7 @@ mod tests {
         for file in files {
             let saved = Configuration::read(&fs::read_to_string(&file).unwrap()).unwrap();
             assert!(!saved.values.is_empty(), "{} is empty", file.display());
-            let saved = saved.moved(MOVED);
+            let (saved, _) = saved.moved(MOVED);
             let faults = Order::Load(saved.clone()).obey(&mut all);
             let faults: String = faults.iter().map(|f| format!("\n  {f}")).collect();
             assert!(
@@ -115,11 +117,23 @@ mod tests {
             }
         }
     }
+    /// Two engines of 582.5 kW are a boat of 1165 kW, and it does not fall back to 220.
+    #[test]
+    fn a_strong_boat_stays_strong() {
+        let file = include_str!("../data/saved/2026-12-26.json");
+        let (saved, gone) = Configuration::read(file).unwrap().moved(MOVED);
+        assert_eq!(gone, [""; 0]);
+        assert_eq!(
+            saved.values.get("boat/engine/total power"),
+            Some(&Value::Number(1.165e6))
+        );
+        assert!(!saved.values.contains_key("boat/engine/power"));
+    }
     /// What is saved under it today would move as well.
     #[test]
     fn no_path_of_today_is_an_old_one() {
         for Row { path, .. } in Everything::new().rows() {
-            assert_eq!(moved(&path, MOVED).as_ref(), Some(&path));
+            assert_eq!(moved(&path, MOVED), Some((path.clone(), 1.)));
         }
     }
     /// A value that is not its own.

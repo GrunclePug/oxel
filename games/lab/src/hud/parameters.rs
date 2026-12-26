@@ -141,6 +141,15 @@ fn crumbs(path: &str) -> String {
         .collect::<Vec<_>>()
         .join("  /  ")
 }
+/// The names of some parameters in few words: `mass; gyration; and 3 more`.
+fn shortly(paths: &[String]) -> String {
+    let name = |path: &String| path.rsplit('/').next().unwrap_or_default().to_owned();
+    let mut names: Vec<_> = paths.iter().take(2).map(name).collect();
+    if paths.len() > names.len() {
+        names.push(format!("and {} more", paths.len() - names.len()));
+    }
+    names.join("; ")
+}
 /// A value without its unit.
 fn figure<P>(row: &Row<P>, value: &Value) -> String {
     match value {
@@ -510,7 +519,8 @@ impl Menu {
         self.stale = true;
     }
     /// With `add` whatever it does not name stays as it is.
-    fn load(&mut self, d: &mut Desk, what: &Configuration, add: bool) {
+    /// `gone` are paths of an older version that lead nowhere now.
+    fn load(&mut self, d: &mut Desk, what: &Configuration, gone: &[String], add: bool) {
         let before = match self.back_here() {
             Ok(before) => before,
             Err(why) => return self.say(Err(why)),
@@ -541,6 +551,9 @@ impl Menu {
             };
             text += &format!(" This game has no {first}{more}.");
         }
+        if !gone.is_empty() {
+            text += &format!(" No longer there: {}.", shortly(gone));
+        }
         if cut > 0 {
             text += &format!(" {cut} went to the end of their range.");
         }
@@ -552,7 +565,7 @@ impl Menu {
         }
         self.said = Some(Said {
             text,
-            good: unknown.is_empty() && cut == 0,
+            good: unknown.is_empty() && gone.is_empty() && cut == 0,
             before: Some(before),
         });
         self.stale = true;
@@ -625,8 +638,8 @@ impl Menu {
             }
             Some(Line::Saved(i)) if pressed(Key::Enter) => {
                 if let Some(s) = self.shelf.as_ref().and_then(|s| s.all.get(i)) {
-                    let what = s.what.clone();
-                    self.load(d, &what, false);
+                    let (what, gone) = (s.what.clone(), s.gone.clone());
+                    self.load(d, &what, &gone, false);
                 }
             }
             _ => {}
@@ -1274,7 +1287,7 @@ impl Menu {
             self.name.clone_from(&saved.what.name);
         }
         if load || add {
-            self.load(d, &saved.what, add);
+            self.load(d, &saved.what, &saved.gone, add);
         }
         if compare {
             self.compared = (!compared).then(|| saved.file.clone());

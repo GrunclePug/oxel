@@ -240,7 +240,7 @@ fn every_kind_is_turned_reset_saved_and_loaded() {
     let what = folder.shelf().all[0].what.clone();
     assert_eq!(what.values.len(), 4);
     let mut d = open(&folder);
-    d.hud.menu.load(&mut d.game.desk, &what, false);
+    d.hud.menu.load(&mut d.game.desk, &what, &[], false);
     assert!(d.hud.menu.said.as_ref().unwrap().good);
     run(&mut d, vec![]);
     run(&mut d, vec![]);
@@ -311,7 +311,7 @@ fn no_empty_world_is_saved_over_a_configuration() {
     d.hud.menu.save();
     assert!(!d.hud.menu.said.as_ref().unwrap().good);
     let what = folder.shelf().all[0].what.clone();
-    d.hud.menu.load(&mut d.game.desk, &what, false);
+    d.hud.menu.load(&mut d.game.desk, &what, &[], false);
     assert!(d.game.desk.turns.is_empty());
     assert_eq!(what.values.len(), 1);
 }
@@ -366,7 +366,8 @@ fn what_the_player_likes_is_shown_as_it_is() {
 #[test]
 fn a_configuration_of_another_game_says_what_is_missing() {
     let folder = Folder::new("missing");
-    let json = r#"{"name":"last summer","values":{"boat/sail/area":12.0,"boat/engine/total power":1e9}}"#;
+    let json =
+        r#"{"name":"last summer","values":{"boat/sail/area":12.0,"boat/engine/total power":1e9}}"#;
     std::fs::create_dir_all(&folder.0).unwrap();
     std::fs::write(folder.0.join("last summer.json"), json).unwrap();
     let mut d = open(&folder);
@@ -380,6 +381,27 @@ fn a_configuration_of_another_game_says_what_is_missing() {
     let row = d.hud.menu.board.rows.iter().find(|r| r.path == POWER);
     let most = row.unwrap().spec.range[1];
     assert_eq!(truth(&mut d, POWER), Value::Number(most));
+}
+
+/// The power of one engine becomes that of both, and the menu names what is gone for good.
+#[test]
+fn a_configuration_of_an_older_version_says_what_is_gone() {
+    let folder = Folder::new("older");
+    let json = r#"{"name":"last summer","values":{"boat/engine/power":582500,"boat/hull/mass":5000,
+        "boat/hull/gyration, roll":1.5,"boat/hull/gyration, pitch":3}}"#;
+    std::fs::create_dir_all(&folder.0).unwrap();
+    std::fs::write(folder.0.join("last summer.json"), json).unwrap();
+    let mut d = open(&folder);
+    words(&mut d, "last summer");
+    press(&mut d, "Load");
+    let said = d.hud.menu.said.as_ref().expect("a message");
+    assert_eq!(
+        said.text,
+        "“last summer” is loaded. No longer there: gyration, pitch; gyration, roll; and 1 more."
+    );
+    assert!(!said.good);
+    run(&mut d, vec![]);
+    assert_eq!(truth(&mut d, POWER), Value::Number(1.165e6));
 }
 
 /// Nothing in the menu lies on anything else or sticks out, in any of its states.
@@ -549,7 +571,7 @@ fn the_weather_is_found_turned_saved_and_added() {
         name: "Gale".into(),
         values: one("weather/wind speed", 30.),
     };
-    d.hud.menu.load(&mut d.game.desk, &what, true);
+    d.hud.menu.load(&mut d.game.desk, &what, &[], true);
     run(&mut d, vec![]);
     run(&mut d, vec![]);
     let weather = &d.game.desk.weather;
@@ -565,7 +587,7 @@ fn the_weather_is_found_turned_saved_and_added() {
     assert_eq!(desk.celsius(), lake.temperature);
     assert_eq!((desk.weather.wind, desk.weather.rain), (30., storm));
     // Loaded for good it leaves nothing else.
-    d.hud.menu.load(&mut d.game.desk, &what, false);
+    d.hud.menu.load(&mut d.game.desk, &what, &[], false);
     run(&mut d, vec![]);
     run(&mut d, vec![]);
     let weather = &d.game.desk.weather;

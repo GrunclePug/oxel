@@ -575,11 +575,11 @@ impl Game {
             Self::insist(name, &mut self.desk, field)?;
         }
         for (path, value) in e.set.iter().flatten() {
-            let Some(path) = moved(path, MOVED) else {
+            let Some((path, times)) = moved(path, MOVED) else {
                 continue;
             };
             let order = match value {
-                Some(value) => Order::Set(path, value.clone()),
+                Some(value) => Order::Set(path, value.clone().times(times)),
                 None => Order::Reset(path),
             };
             let faults = turn(order, &mut self.desk, field);

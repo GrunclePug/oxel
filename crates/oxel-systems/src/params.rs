@@ -150,6 +150,16 @@ impl Value {
         }
     }
 }
+impl<S> Value<S> {
+    /// A number so many times as large. Nothing else can be.
+    #[must_use]
+    pub fn times(self, by: f64) -> Self {
+        match self {
+            Self::Number(x) => Self::Number(x * by),
+            other => other,
+        }
+    }
+}
 
 /// From JSON, and with all bits of a number, which `serde_json` rounds twice by itself. What
 /// is none of the three becomes a choice that fits nowhere, so that the rest of a file holds.
@@ -697,26 +707,33 @@ fn turn(
     to.keys().filter_map(fault).collect()
 }
 
-/// Where a path from an older version leads now. Each pair is an old path and the new one, with
-/// all that lies below, in the order in which they changed. `""` as the new one is for what is
-/// gone for good, and then there is none.
+/// An old path, the new one, and how many times the old number stands under it now.
+pub type Move = (&'static str, &'static str, f64);
+
+/// Where a path from an older version leads now, and by what a number there is multiplied. Each
+/// [`Move`] takes all that lies below along, in the order in which they changed. `""` as the
+/// new path is for what is gone for good, and then there is none.
 ///
 /// Files do not say from which version they are, so an old path must never get another
 /// meaning: what is written under it today would move as well.
 ///
 /// ```
 /// # use oxel_systems::params::moved;
-/// let paths = [("ship", "boat"), ("boat/horn", "")];
-/// assert_eq!(moved("ship/engine/power", &paths).as_deref(), Some("boat/engine/power"));
+/// let paths = [("ship", "boat", 1.), ("boat/horn", "", 1.), ("boat/screw", "boat/screws", 2.)];
+/// assert_eq!(moved("ship/mass", &paths), Some(("boat/mass".into(), 1.)));
+/// assert_eq!(moved("ship/screw/thrust", &paths), Some(("boat/screws/thrust".into(), 2.)));
 /// assert_eq!(moved("ship/horn", &paths), None);
 /// ```
-pub fn moved(path: &str, paths: &[(&str, &str)]) -> Option<String> {
-    paths.iter().try_fold(path.to_owned(), |path, (old, new)| {
-        if old.is_empty() || !below(&path, old) {
-            return Some(path);
-        }
-        (!new.is_empty()).then(|| format!("{new}{}", &path[old.len()..]))
-    })
+pub fn moved(path: &str, paths: &[Move]) -> Option<(String, f64)> {
+    let start = (path.to_owned(), 1.);
+    paths
+        .iter()
+        .try_fold(start, |(path, times), (old, new, more)| {
+            if old.is_empty() || !below(&path, old) {
+                return Some((path, times));
+            }
+            (!new.is_empty()).then(|| (format!("{new}{}", &path[old.len()..]), times * more))
+        })
 }
 /// A name for the values that differ from how things were made, by path.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -749,22 +766,22 @@ impl Configuration {
             Order::Add(some) => self.values.extend(some.values.clone()),
         }
     }
-    /// The same after some paths have got others, see [`moved`]. A value that is there under
-    /// the new path already goes first.
+    /// The same after some paths have got others, see [`moved`], and the paths of what is gone
+    /// for good. A value that is there under the new path already goes first.
     #[must_use]
-    pub fn moved(mut self, paths: &[(&str, &str)]) -> Self {
-        let mut led = vec![];
+    pub fn moved(mut self, paths: &[Move]) -> (Self, Vec<String>) {
+        let (mut led, mut gone) = (vec![], vec![]);
         for (path, value) in std::mem::take(&mut self.values) {
             match moved(&path, paths) {
-                Some(new) if new == path => drop(self.values.insert(path, value)),
-                Some(new) => led.push((new, value)),
-                None => {}
+                Some((new, _)) if new == path => drop(self.values.insert(path, value)),
+                Some((new, times)) => led.push((new, value.times(times))),
+                None => gone.push(path),
             }
         }
         for (path, value) in led {
             self.values.entry(path).or_insert(value);
         }
-        self
+        (self, gone)
     }
     /// The text of its file.
     pub fn json(&self) -> String {

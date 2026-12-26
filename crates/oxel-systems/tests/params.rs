@@ -307,15 +307,17 @@ fn an_old_file_keeps_what_still_fits() {
 #[test]
 fn a_file_follows_what_has_moved() {
     let old = r#"{"name":"old","values":{"ship/lights":true,"ship/lights left":true,
-        "ship/weight":4000,"ship/anchor":3,"ship/motor/1/idle speed":100}}"#;
-    let moved = Configuration::read(old).unwrap().moved(&[
-        ("ship/motor", "ship/engine"),
-        ("ship/lights left", ""),
-        ("ship/anchor", ""),
-        ("ship", "boat"),
-        ("boat/lights", "boat/lamps"),
-        ("boat/weight", "boat/mass"),
+        "ship/weight":4,"ship/anchor":3,"ship/motor/1/idle speed":100}}"#;
+    let (moved, gone) = Configuration::read(old).unwrap().moved(&[
+        ("ship/motor", "ship/engine", 1.),
+        ("ship/lights left", "", 1.),
+        ("ship/anchor", "", 1.),
+        ("ship", "boat", 1.),
+        ("boat/lights", "boat/lamps", 1.),
+        // Once in tons.
+        ("boat/weight", "boat/mass", 1000.),
     ]);
+    assert_eq!(gone, ["ship/anchor", "ship/lights left"]);
     let mut fleet = fleet();
     obeyed(&Order::Load(moved), &mut fleet);
     let boat = &fleet.boat;
