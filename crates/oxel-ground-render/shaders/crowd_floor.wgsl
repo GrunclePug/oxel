@@ -29,8 +29,8 @@ const FLOOR_KIND=63u;
 /// ask the maps.
 const FLOOR_FREE=64u;
 const FLOOR_EVEN=128u;
-const FLOOR_BINS=256u; // for each view: kinds times four cuts
-const FLOOR_VIEW=128u;
+const FLOOR_BINS=512u; // for each view: kinds times four cuts
+const FLOOR_VIEW=256u;
 const FLOOR_ROOM=262144u;
 struct FloorCounts {
     all: atomic<u32>,

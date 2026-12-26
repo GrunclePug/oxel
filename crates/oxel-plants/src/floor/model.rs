@@ -68,6 +68,7 @@ kinds! {
     LeavesBirch "leaves-birch", LeavesOak "leaves-oak", Cone "cone",
     Stump "stump", Log "log", StoneA "stone-a", StoneB "stone-b", StoneC "stone-c",
     BranchA "branch-a", BranchB "branch-b", BranchC "branch-c", BarkA "bark-a", BarkB "bark-b",
+    Wrack "wrack", Marram "marram", DriftA "drift-a", DriftB "drift-b",
 }
 
 /// Reads one value after another.

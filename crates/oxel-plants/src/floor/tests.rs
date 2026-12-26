@@ -15,6 +15,8 @@ const LOAM: Site = Site {
     trodden: 0.,
     grown: None,
     warm: 5.,
+    strand: 0.,
+    storm: None,
 };
 const SHADY: Crowns = Crowns {
     shade: 0.6,
@@ -342,4 +344,76 @@ fn every_kind_has_a_model_of_few_triangles() {
             );
         }
     }
+}
+/// Planet says how far waves come up. Weed lies where the last high water turned.
+#[test]
+fn weed_marks_the_last_high_water() {
+    let line = |strand| {
+        let land = Column {
+            strand,
+            ..Column::default()
+        };
+        Site::of(&land, 20.).strand
+    };
+    assert_eq!([0., 1., 2.].map(line), [0., 1., 0.]);
+    assert!(line(0.5) > 0.4 && line(1.05) > 0.4 && line(1.3) < 0.02);
+}
+/// On a beach that rises 1 m on 16 m towards one side, with the line of the last high water.
+#[test]
+fn a_beach_has_its_line_of_weed_and_its_grass() {
+    let away = [0.6, 0.8];
+    let up = |at: Location| {
+        let [x, _, z] = at.relative_to(Location::ZERO);
+        0.062 * (x * away[0] + z * away[1])
+    };
+    let beach = |at: Location| Site {
+        height: up(at),
+        soil: [0., 2., 0., 0.],
+        moisture: 0.05,
+        warm: 20.,
+        // The land says that nothing covers it.
+        grown: Some([0.; 4]),
+        strand: (-((up(at) - 0.7) / 0.035).powi(2)).exp(),
+        storm: Some(up(at) - 1.3),
+        ..LOAM
+    };
+    let mut lines = 0;
+    let mut tufts = 0;
+    for tile in [-1, 0, 1, 2, 3, 4].map(|x| [x, 1]) {
+        let plants = lay(
+            tile,
+            &Lay {
+                seed: 7,
+                site: &beach,
+                stems: &[],
+                season: Season::Summer,
+                keep: &|_| 1.,
+            },
+        );
+        for plant in plants {
+            let at = plant
+                .at
+                .map(|v| f64::from(v) / 65536. * SIDE as f64 * oxel_ground::CELL);
+            let high = up(tile_corner(tile).translated([at[0], 0., at[1]]));
+            let kind = Kind::ALL[usize::from(plant.looks[0])];
+            match kind {
+                Kind::Wrack | Kind::DriftA | Kind::DriftB => {
+                    lines += 1;
+                    within("height of the line", high, 0.55..=0.85);
+                    let (s, c) = (f64::from(plant.looks[1]) / 256. * 2. * PI).sin_cos();
+                    within(
+                        "across the shore",
+                        (c * away[0] + s * away[1]).abs(),
+                        0. ..=0.75,
+                    );
+                }
+                Kind::Marram => {
+                    tufts += 1;
+                    assert!(high > 1.25, "marram at {high} m");
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(lines > 15 && tufts > 20, "{lines} and {tufts}");
 }

@@ -40,6 +40,10 @@ pub struct Site {
     pub grown: Option<[f64; 4]>,
     /// Mean temperature of the year, °C.
     pub warm: f64,
+    /// 1 where the last high water of a sea left its line, and 0 on dry land.
+    pub strand: f64,
+    /// How high it lies over the line of the last storm, near a sea, m.
+    pub storm: Option<f64>,
 }
 impl Site {
     pub fn of(land: &Column, warm: f64) -> Self {
@@ -55,7 +59,19 @@ impl Site {
             trodden: 0.,
             grown: None,
             warm,
+            strand: high_water(land.strand),
+            storm: None,
         }
+    }
+}
+/// How near the line of the last high water is, from how far waves come up, as
+/// [`Column::strand`] has it. That falls off within a metre above the line, but takes 20 m of
+/// flat sand to the next wave below it, where the ebb leaves little.
+fn high_water(waves: f64) -> f64 {
+    if waves <= 1. {
+        waves.max(0.)
+    } else {
+        (2. - waves).max(0.).powi(12)
     }
 }
 
@@ -151,6 +167,11 @@ pub struct Floor {
     pub stumps: f64,
     pub cones: f64,
     pub bark: f64,
+    /// Weed that the sea left, and stems of wood on a square metre.
+    pub wrack: f64,
+    pub drift: f64,
+    /// Marram, the first grass above a beach.
+    pub marram: f64,
 }
 
 /// Seconds of the year do not count yet. Green trees mean summer, and bare ones winter.
@@ -199,6 +220,8 @@ impl Warmth {
 
 /// What a place offers to plants, each from 0 to 1.
 struct Chances {
+    /// Whether anything stays where it lies, also on bare land.
+    lies: f64,
     /// Whether anything finds a hold.
     holds: f64,
     gravel: f64,
@@ -216,12 +239,12 @@ impl Chances {
         let depth: f64 = site.soil.iter().sum();
         let part = |k: usize| site.soil[k] / depth.max(1e-6);
         // Nothing takes root on rock, on roads, under water and where the waves of a lake wash.
-        let holds = smooth(0.01, 0.08, depth)
+        let lies = smooth(0.01, 0.08, depth)
             * (1. - site.paved).clamp(0., 1.)
             * smooth(0.0, 0.25, site.above)
-            * (1. - smooth(0.7, 1.1, site.slope))
-            // No herb stands alone where the land has nothing at all, as on a beach.
-            * site.grown.map_or(1., |g| smooth(0.05, 0.6, g.iter().sum()));
+            * (1. - smooth(0.7, 1.1, site.slope));
+        // No herb stands alone where the land has nothing at all, as on a beach.
+        let holds = lies * site.grown.map_or(1., |g| smooth(0.05, 0.6, g.iter().sum()));
         let gravel = part(0);
         let coarse = gravel + part(1);
         // From a dry ridge to a wet hollow. Loam holds water that runs out of sand.
@@ -230,6 +253,7 @@ impl Chances {
         let wet = (wet + 0.13 * Field::new(at, 11., 1, detail).value()).clamp(0., 1.);
         let rich = (1. - coarse) * smooth(0.02, 0.25, depth);
         Self {
+            lies,
             holds,
             gravel,
             coarse,
@@ -241,6 +265,28 @@ impl Chances {
                 * (1. - 0.95 * site.trodden)
                 * (1. - 0.55 * gravel)
                 * mix(0.35, 1., rich.max(wet)),
+        }
+    }
+    /// What the sea leaves on its beach, and the first grass above it.
+    fn shore(&self, at: Location, site: &Site, crowns: &Crowns, turf: f64, detail: f64) -> Floor {
+        let lies = self.lies * (1. - site.trodden);
+        let above = site
+            .storm
+            .map_or(0., |up| smooth(0.03, 0.35, up) * (1. - smooth(5., 10., up)));
+        // It holds the sand that the wind blows together behind the line of storms, in tufts with
+        // bare sand between them, and other grass follows once that lies still (Huiskes 1979).
+        let marram = lies
+            * 0.2
+            * above
+            * smooth(0.5, 0.9, self.coarse * (1. - self.gravel))
+            * (1. - crowns.shade)
+            * (1. - smooth(0.2, 0.7, turf))
+            * smooth(0., 7., site.warm);
+        Floor {
+            wrack: lies * Field::new(at, 2.9, 15, detail).share(0.8 * site.strand),
+            drift: lies * 0.16 * site.strand,
+            marram: Field::new(at, 3.3, 16, detail).share(marram),
+            ..Floor::default()
         }
     }
     /// Shares under green grass, dry grass, moss and litter.
@@ -326,6 +372,7 @@ pub fn turf(at: Location, site: &Site, crowns: &Crowns, season: Season, detail: 
 pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail: f64) -> Floor {
     let chances = Chances::new(at, site, crowns, detail);
     let Chances {
+        lies: _,
         holds,
         gravel,
         coarse,
@@ -339,7 +386,7 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
         let stony = site.soil[0] / site.soil.iter().sum::<f64>().max(1e-6);
         return Floor {
             stones: 0.8 * stony * (1. - site.paved) * smooth(-0.1, 0.1, site.above),
-            ..Floor::default()
+            ..chances.shore(at, site, crowns, 0., detail)
         };
     }
     let field = |size, salt| Field::new(at, size, salt, detail);
@@ -353,6 +400,7 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
         Season::Winter => [0., 0.15],
     };
     let [green, dry, moss, litter] = chances.turf(at, site, crowns, season, detail);
+    let shore = chances.shore(at, site, crowns, green + dry + moss + litter, detail);
     let pointed = field(2.3, 6).share(conifers.clamp(0.02, 0.98));
 
     let field_layer = grows * (1. - 0.85 * dark);
@@ -431,6 +479,7 @@ pub fn cover(at: Location, site: &Site, crowns: &Crowns, season: Season, detail:
         stumps: holds * (1. - worn) * 0.006 * smooth(0.1, 0.5, crowns.shade),
         cones: holds * 1.3 * crowns.shade * (0.9 * spruce + 0.4 * pine),
         bark: holds * 0.10 * crowns.shade * (0.3 + pine),
+        ..shore
     }
 }
 
@@ -453,6 +502,8 @@ impl Floor {
         // From the top down.
         for (share, kind) in [
             (self.fern, Kind::Fern),
+            (self.marram, Kind::Marram),
+            (self.wrack, Kind::Wrack),
             (self.nettle, Kind::Nettle),
             (self.bilberry, Kind::Bilberry),
             (self.heather, Kind::Heather),

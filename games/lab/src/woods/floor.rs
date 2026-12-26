@@ -31,19 +31,19 @@ const EARLY: f64 = 12.;
 fn reach(kind: Kind) -> ([f32; 2], [f32; 2]) {
     use Kind::*;
     match kind {
-        GrassTall | GrassDry => ([34., 205.], [30., 65.]),
+        GrassTall | GrassDry | Marram => ([34., 205.], [30., 65.]),
         GrassShort => ([30., 150.], [30., 60.]),
         Fern | FernSmall => ([45., 205.], [30., 70.]),
         Bilberry | Heather => ([32., 205.], [30., 60.]),
         Nettle | Fir | Birchling | Oakling => ([45., 170.], [30., 90.]),
         // They are the colour of the ground, and go last.
-        MossA | MossB | Needles | LitterBirch | LitterOak => ([36., 205.], [30., 60.]),
+        MossA | MossB | Needles | LitterBirch | LitterOak | Wrack => ([36., 205.], [30., 60.]),
         Sorrel | Celandine | Dandelion => ([30., 110.], [30., 70.]),
         LeavesBirch | LeavesOak => ([30., 70.], [30., 60.]),
         Cone | BarkA | BarkB => ([30., 60.], [1., 2.]),
         StoneA | StoneB | StoneC => ([30., 120.], [1., 2.]),
         BranchA | BranchB | BranchC => ([34., 110.], [1., 2.]),
-        Stump | Log => ([150., 210.], [1., 2.]),
+        Stump | Log | DriftA | DriftB => ([150., 210.], [1., 2.]),
     }
 }
 /// The share of a kind that a tile needs which is so far away, as the shader has it.
@@ -65,7 +65,7 @@ fn looks(winter: bool) -> Vec<Look> {
         let leafy = match kind {
             GrassTall | GrassShort => 0.9,
             Fern | FernSmall => 0.65,
-            GrassDry => 0.6,
+            GrassDry | Marram => 0.6,
             Bilberry | Nettle | Birchling | Oakling | Sorrel | Celandine => 0.7,
             Dandelion | Heather | Fir => 0.3,
             _ => 0.,

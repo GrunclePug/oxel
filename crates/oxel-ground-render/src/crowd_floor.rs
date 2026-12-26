@@ -452,7 +452,7 @@ struct Sight {
 }
 
 /// Kinds, cuts of each, and draws of both views, as in the shader.
-const KINDS: usize = 32;
+const KINDS: usize = 64;
 const CUTS: usize = 4;
 const BINS: usize = 2 * KINDS * CUTS;
 /// Plants that a frame shows, at most, and what the card needs for one of them.

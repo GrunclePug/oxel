@@ -201,6 +201,21 @@ static SPREADS: &[Spread] = &[
         size: [0.35, 1.2],
         count: |f, _| f.branches,
     },
+    Spread {
+        kinds: &[Kind::Wrack],
+        size: [0.45, 1.1],
+        count: |f, h| h.count(f.wrack, Kind::Wrack, [0.45, 1.1]),
+    },
+    Spread {
+        kinds: &[Kind::DriftA, Kind::DriftB, Kind::DriftB],
+        size: [0.3, 1.1],
+        count: |f, _| f.drift,
+    },
+    Spread {
+        kinds: &[Kind::Marram],
+        size: TALL,
+        count: |f, h| h.count(f.marram, Kind::Marram, TALL),
+    },
     // As sieves find them: many small ones and few large.
     Spread {
         kinds: &[Kind::StoneA, Kind::StoneB, Kind::StoneC],
@@ -323,6 +338,18 @@ pub fn lay(tile: Tile, ask: &Lay<'_>) -> Vec<Plant> {
             {
                 continue;
             }
+            // Water lays weed and wood along its edge, which is as high everywhere.
+            let turn = match kind {
+                Kind::Wrack | Kind::DriftA | Kind::DriftB => {
+                    let post = (j + v.round() as usize) * POSTS + i + u.round() as usize;
+                    let [x, z] = [rise(post, 1, post % POSTS), rise(post, POSTS, post / POSTS)];
+                    let loose = if kind == Kind::Wrack { 0.1 } else { 0.25 };
+                    let side = 0.5 * f64::from(turn > 0.5);
+                    let along = x.atan2(-z) / (2. * PI);
+                    (along + side + loose * ((2. * turn).fract() - 0.5)).rem_euclid(1.)
+                }
+                _ => turn,
+            };
             let shade = mean(&|k| posts[k].1);
             let part = |v: f64| (v.clamp(0., 1.) * 255.).round() as u8;
             all.push(Plant {
