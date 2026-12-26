@@ -1,16 +1,22 @@
 # oxel-vehicle
 
-Rigid-body dynamics of an off-road pickup (and single-wheel soil-bin carriage) with tyres, suspension, driveline, petrol engine, gearbox, tread cargo, and water interaction, in SI units (right-handed, +X right, +Y up, +Z forward).
+Vehicles with one to eight wheels as data, and the dynamics that drive them: tyres, suspension, steering, brakes, driveline, petrol engine, gearbox, what sticks to a tread, water, and a rider who balances what has two wheels. SI units, right-handed axes with +X to the left, +Y up and +Z ahead.
+
+Ready to drive in `fleet`: an off-road pickup, a motorcycle that leans, countersteers and falls over, a buggy, a six-wheeler and a rally car. A bench drives a single wheel through a soil bin.
 
 ## What it computes
 
-- **Articulated chassis and suspension:** Eliminates the four prismatic wheel guides analytically into a 14-coordinate system (chassis 6-DOF, four guide speeds, four wheel spins) integrated with midpoint drift-kick-drift, subdivided to at most `rigid::MAX_STEP` (`1/240` s; tested at 60 to 240 Hz).
+- **Vehicles as data:** `build::Build` holds every number: body, wheels with their springs, tyres and brakes, axles, anti-roll bars and bogie beams, steering, driver aids, engine, gears and rider. `Vehicle::rebuild` changes them while it drives. `Build::check` finds what cannot be.
+- **Articulated chassis and suspension:** Eliminates the wheel guides analytically into the six coordinates of the chassis and two for each wheel (guide speed and spin), integrated with midpoint drift-kick-drift, subdivided to at most `rigid::MAX_STEP` (`1/240` s; tested at 60 to 240 Hz).
 - **Tyres and soft ground:** Dual-ellipsoid rubber and alloy contact (`rigid::tyre_distance`), Bekker / Janosi-Hanamoto / Wong-Reece soft-bed traction and sinkage (`rigid::bed::Track`), and lug-resolved footprint scattering with carried mineral and snow stock (`Tread`, `rigid::adhesion`).
-- **Powertrain, fluids, and drag:** 4.3 L V6 engine and 6-speed gearbox via `oxel-burn`, 4WD/diff-lock/traction control/ABS, hydroplaning (`rigid::planing`), immersion queries for wheels and seven hull nodes, and aerodynamic drag fitted to EPA pickup coast-down data.
+- **Powertrain, fluids, and drag:** engine with clutch or converter and gearbox via `oxel-burn`, 4WD/diff-lock/traction control/ABS, an engine that dies when it draws water, hydroplaning (`rigid::planing`), immersion queries for wheels and the closed parts of the body, and aerodynamic drag (the pickup's fitted to EPA coast-down data).
+- **A rider:** balances with the handlebar alone, so the wheel first turns the other way and the machine then leans into the bend. Near a stand a foot holds it, as far as a leg can.
 
 ## Starting points
 
-- `Vehicle` — full pickup (`spawn`, `step`, `wade`, `rescue`, `relocate`, `tread`) or single-wheel bench (`on_carriage`).
+- `fleet` — the vehicles, one file each with the sources of its numbers. `Vehicle::new(fleet::motorcycle())` makes one.
+- `Vehicle` — one that drives (`new`, `put`, `spawn` for the pickup, `step`, `wade`, `rescue`, `relocate`, `tread`) or single-wheel bench (`on_carriage`).
+- `tuning::Tuning` — what a player can turn on a vehicle while it drives, for a menu: engine, gearbox, body, each axle, steering, grip, driver aids and rider (`oxel_systems::params`).
 - `Road` — what tyres need of a ground on top of `oxel_systems::ground::Ground` (`Surface`, `Strength`, `Contact`, `Immersion`), which the caller supplies: treads, `Cargo` exchange, `bed::Bed`. All of it has defaults.
 - `Controls` and `TyreKind` — driver inputs (`throttle`, `steer`, `brake`, 4WD, diff lock, low gear, tread).
 - `Rolling` and `Tread` — what a wheel adds to a `Contact`, and its lugs.
@@ -39,10 +45,14 @@ assert!(v.velocity[2] > 5.);
 cargo test -p oxel-vehicle
 ```
 
-The integration tests are one program, `pickup`, with the parts `banks`, `bed`, `body`, `cargo`, `driveline`, `envelope`, `flight`, `grip`, `patch`, `power`, `road`, `rut`, `sand`, `tread`.
+The integration tests are two programs: `fleet`, what all vehicles have to do and what only a motorcycle does, and `pickup` with the parts `banks`, `bed`, `body`, `cargo`, `driveline`, `envelope`, `flight`, `grip`, `patch`, `power`, `road`, `rut`, `sand`, `tread`.
+
+## Models
+
+`assets/*.glb` are the drawn vehicles, cut into the parts that move by `tools/vehicles/convert.py`, which also says in each part how it moves. This crate does not read them; the lab does. See [assets/ATTRIBUTION.md](assets/ATTRIBUTION.md).
 
 ## Dependencies, data, and limits
 
 - **Dependencies:** `oxel-burn` (engine and gearbox), `oxel-systems` (the contract with the ground, `Air`, `Body`, `Push`, `Skin`).
 - **Data:** `data/tyre/relief_um.bin` lug-height map; see [data/tyre/ATTRIBUTION.md](data/tyre/ATTRIBUTION.md).
-- **Limits:** Relative grip across `TyreKind` is phenomenological (`contact.rs`); side and top air drag use box approximations without crosswind yaw moment (`drag.rs`); hydroplaning caps water depth beneath the tyre at 25.4 mm, omits load sensitivity (2–4%), and is unmeasured on soft ground (`planing.rs`); fine mineral Atterberg limits use two calibration proxies (`adhesion.rs`); snow-to-tread capillary bonding is a provisional estimate (`tread/stock.rs`).
+- **Limits:** Wheels move along straight guides, so camber and track do not change with the travel; there is no diesel and no turbo yet; the handlebar of a motorcycle follows the hands of its rider at once, without the forces of the road and the spinning wheel on it; relative grip across `TyreKind` is phenomenological (`contact.rs`); side and top air drag use box approximations without crosswind yaw moment (`drag.rs`); hydroplaning caps water depth beneath the tyre at 25.4 mm, omits load sensitivity (2–4%), and is unmeasured on soft ground (`planing.rs`); fine mineral Atterberg limits use two calibration proxies (`adhesion.rs`); snow-to-tread capillary bonding is a provisional estimate (`tread/stock.rs`).

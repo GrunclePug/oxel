@@ -2,7 +2,10 @@
 //! wheels does.
 use oxel_systems::ground::{Contact, Ground, Surface};
 use oxel_systems::math::*;
-use oxel_vehicle::{Build, Controls, Road, Vehicle, build::Bar, fleet, rigid::GRAVITY};
+use oxel_systems::params::{Board, Configuration, Kind, Order, Params, Tuned, Value};
+use oxel_vehicle::{
+    Build, Controls, Road, Vehicle, build::Bar, fleet, rigid::GRAVITY, tuning::Tuning,
+};
 use std::sync::Arc;
 
 /// A level plain of one material, which sums up what stands on it.
@@ -517,4 +520,88 @@ fn a_rider_bears_ground_that_holds_nothing() {
     };
     let mut v = stands(&build, &g);
     drive(&mut v, &mut g, TICK, 5., go(1., 1.));
+}
+
+/// Whatever somebody turns to whichever end of its range, it goes on driving, and comes back
+/// to how it was made.
+#[test]
+fn no_parameter_breaks_it() {
+    std::thread::scope(|all| {
+        for build in fleet::all() {
+            all.spawn(move || turns_each_to_its_ends(&build));
+        }
+    });
+}
+fn turns_each_to_its_ends(build: &Arc<Build>) {
+    let name = build.name;
+    let mut tuned = Tuned::new(Tuning::of(build));
+    assert_eq!(tuned.build().body, build.body, "{name}: as it was made");
+    assert_eq!(tuned.build().mounts, build.mounts, "{name}: as it was made");
+    let mut board = Board::default();
+    board.read(&mut tuned);
+    assert!(
+        board.rows.len() > 60,
+        "{name}: {} numbers",
+        board.rows.len()
+    );
+    let astray: Vec<_> = board.astray().map(|row| &row.path).collect();
+    assert!(astray.is_empty(), "{name}: {astray:?}");
+    let mut v = Vehicle::new(build.clone()).put(0., 0., 0., &Rough);
+    let mut run = |tuned: &mut Tuned<Tuning>, order: Order| {
+        let faults = order.obey(tuned);
+        assert!(faults.is_empty(), "{name}: {faults:?}");
+        v.rebuild(tuned.build());
+        for i in 0..15 {
+            v.step(TICK, go(1., if i < 8 { 0.4 } else { -0.4 }), &mut Rough);
+            assert!(v.is_sound(), "{name} is lost after {order:?}");
+        }
+        let high = v.position[1];
+        assert!(
+            v.speed() < 90. && (-3.0..15.).contains(&high),
+            "{name} after {order:?}: {} m/s, {high} m up",
+            v.speed()
+        );
+    };
+    for row in &board.rows {
+        let ends: Vec<Value<String>> = match (row.now, row.kind) {
+            (_, Kind::Choice(names)) => {
+                names.iter().map(|n| Value::Choice(n.to_string())).collect()
+            }
+            (Value::Switch(on), _) => vec![Value::Switch(!on)],
+            _ => row.spec.range.map(Value::Number).into(),
+        };
+        for end in ends {
+            run(&mut tuned, Order::Set(row.path.clone(), end));
+        }
+        run(&mut tuned, Order::Reset(row.path.clone()));
+    }
+    assert!(
+        Configuration::of("", &mut tuned as &mut dyn Params)
+            .values
+            .is_empty()
+    );
+}
+
+/// What the menu says is what the road feels.
+#[test]
+fn a_stronger_engine_pulls_harder_and_less_grip_brakes_later() {
+    let on = |path: &str, value: f64| {
+        let build = fleet::pickup();
+        let mut tuned = Tuned::new(Tuning::of(&build));
+        let faults = Order::Set(path.into(), Value::Number(value)).obey(&mut tuned);
+        assert!(faults.is_empty(), "{faults:?}");
+        let mut g = Plain::default();
+        let mut v = stands(&tuned.build(), &g);
+        drive(&mut v, &mut g, TICK, 6., go(1., 0.));
+        let (fast, from) = (ahead(&v), v.position);
+        drive(&mut v, &mut g, TICK, 10., brake());
+        // What it takes to stop goes with the square of the speed.
+        [fast, norm(sub(v.position, from)) / (fast * fast)]
+    };
+    let [made, stops] = on("engine/power", 1.);
+    let [strong, _] = on("engine/power", 2.);
+    // The tyres hold no more than that in the first gears.
+    assert!(strong > 1.1 * made, "{strong} m/s beside {made}");
+    let [_, slides] = on("grip/road", 0.45);
+    assert!(slides > 1.6 * stops, "{slides} beside {stops}");
 }
