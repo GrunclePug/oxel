@@ -27,6 +27,8 @@ struct Stage {
     flames: Vec<Flame>,
     /// A planet below, and how high the eye is over it, m.
     above: Option<(std::sync::Arc<dyn Skin>, f64)>,
+    /// Whether every patch of it has to be there.
+    whole: bool,
 }
 /// A planet without any land.
 struct Ball;
@@ -63,6 +65,7 @@ impl Stage {
             observer: None,
             flames: vec![],
             above: None,
+            whole: false,
         }
     }
     /// With shadow maps, and with rays where the card can.
@@ -121,7 +124,7 @@ impl Stage {
             over: *over,
             sun: None,
             stars: glam::DQuat::IDENTITY,
-            wait: false,
+            wait: self.whole,
             now: self.time,
         });
         let upload = self.renderer.draw(
@@ -4060,4 +4063,73 @@ fn the_air_is_a_number_wherever_somebody_looks_from() {
         println!("{over:10} m: {good} good, {none} no number, {dark} below zero, {more} beyond 1");
         assert_eq!(good, image.pixels().len(), "from {over} m");
     }
+}
+
+/// Woods with inlets over pale sand that are too narrow for the coarser patches.
+struct Inlets;
+impl Skin for Inlets {
+    fn radius(&self) -> f64 {
+        6.4e6
+    }
+    fn point(&self, up: glam::DVec3, height: f64) -> glam::DVec3 {
+        up * (self.radius() + height)
+    }
+    fn look(&self, up: glam::DVec3, detail: f64) -> Look {
+        let across = (up.x * self.radius() / 700.).rem_euclid(1.);
+        let wet = detail < 90. && across < 0.3;
+        Look {
+            height: 0.,
+            colour: if wet {
+                [0.17, 0.13, 0.09]
+            } else {
+                [0.05, 0.08, 0.03]
+            },
+            depth: if wet { 0.5 } else { -1. },
+        }
+    }
+}
+/// Beside such an inlet land had the colour of an orange: a fixed teal was taken out of what
+/// lay between two patches, and that water never had it.
+#[test]
+fn land_beside_a_narrow_inlet_keeps_its_colour() {
+    let mut stage = Stage::new();
+    let style = Style {
+        name: "No air".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    let gpu = stage.gpu.clone();
+    stage.renderer.set_style(&gpu, style, &mut ()).unwrap();
+    let over = 6000.;
+    stage.above = Some((std::sync::Arc::new(Inlets), over));
+    stage.whole = true;
+    let camera = Orbit {
+        target: Location {
+            local: [0., over, 0.],
+            ..Location::ZERO
+        },
+        yaw: 0.,
+        pitch: 0.7,
+        range: 1.,
+        following: false,
+        align: false,
+        ..Orbit::default()
+    };
+    let image = stage.seen(&camera, SIZE, &[]).unwrap();
+    let linear = |c: u8| ((f64::from(c) / 255. + 0.055) / 1.055).powf(2.4);
+    let mut most = 0f64;
+    let mut seen = 0;
+    for p in image.pixels() {
+        let [r, _, b] = [0, 1, 2].map(|k| linear(p.0[k]));
+        if r > 0.02 {
+            seen += 1;
+            most = most.max(r / b);
+        }
+    }
+    println!("{seen} pixels, red at most {most:.1} times blue");
+    assert!(
+        seen > 20_000 && most < 4.,
+        "{seen} pixels, red {most} times blue"
+    );
 }

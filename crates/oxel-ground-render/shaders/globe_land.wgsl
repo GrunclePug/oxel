@@ -15,12 +15,11 @@ struct GlobeOut {
     @builtin(position) clip:vec4f,
     @location(0) p:vec4f,        // and the height over the sea
     @location(1) n:vec4f,        // and the depth of water over the width of a piece
-    @location(2) colour:vec4f,   // and the share under the mesh, or how much it covers of that
+    @location(2) colour:vec4f,   // of the corners under water, each times its share, and the share
+                                 // under the mesh, or how much it covers of that
     @location(3) sea:f32,        // share of the corners around that lie under water
+    @location(4) land:vec3f,     // the same as `colour` of the dry corners
 }
-/// Square roots of the colour of shallow sea, `oxel_planet::cover::sea(0.)`, in the steps
-/// that a corner has, so that nothing is left of it on land.
-const GLOBE_SHALLOWS=vec3f(36.,77.,88.)/255.;
 fn globe_up(p:vec3f)->vec3f { return normalize(vec3f(p.x,p.y+frame.globe.x+frame.phase.z,p.z)); }
 /// How far from the middle of the mesh, 1 at its rim.
 fn globe_off(p:vec3f)->f32 {
@@ -42,8 +41,11 @@ fn globe_post(a:GlobePost, sinks:f32)->GlobeOut {
     let own=a.normal.w+a.colour.w/127.;
     let next=a.coarse.w+a.dim.w/127.;
     let water=mix(own,next,far);
+    // Land and water between two corners keep their own colours, up to the line between them.
+    let wet=vec2f(1.-far,far)*vec2f(step(1e-6,own),step(1e-6,next));
+    let dry=vec2f(1.-far,far)-wet;
     return GlobeOut(frame.view_proj*vec4f(p,1.),vec4f(p,height),vec4f(rotate_frame(n.xyz,frame.planet),water),
-        vec4f(mix(a.colour.rgb,a.dim.rgb,far),under),mix(step(1e-6,own),step(1e-6,next),far));
+        vec4f(wet.x*a.colour.rgb+wet.y*a.dim.rgb,under),wet.x+wet.y,dry.x*a.colour.rgb+dry.y*a.dim.rgb);
 }
 @vertex fn globe_vs(a:GlobePost)->GlobeOut { return globe_post(a,60.); }
 /// Over the mesh, to take its place on the way up. It lies where it will lie without the
@@ -64,8 +66,9 @@ struct GlobeGbufOut {
     @location(1) n:vec4f,
     @location(2) colour:vec4f,
     @location(3) sea:f32,
-    @location(4) prev_p:vec3f,
-    @location(5) @interpolate(flat) has_prev:f32,
+    @location(4) land:vec3f,
+    @location(5) prev_p:vec3f,
+    @location(6) @interpolate(flat) has_prev:f32,
 }
 @vertex fn globe_gbuf_vs(a:GlobePost, @location(6) prev_patch_at:vec4f, @location(8) prev_fade:vec3f)->GlobeGbufOut {
     let o=globe_post(a,60.);
@@ -77,7 +80,7 @@ struct GlobeGbufOut {
         let up=globe_up(prev_p);
         prev_p+=up*(a.at.w*far)-up*(60.*o.colour.w);
     }
-    return GlobeGbufOut(o.clip,o.p,o.n,o.colour,o.sea,prev_p,has_prev);
+    return GlobeGbufOut(o.clip,o.p,o.n,o.colour,o.sea,o.land,prev_p,has_prev);
 }
 
 fn globe_material(f:GlobeOut)->Material {
@@ -85,11 +88,11 @@ fn globe_material(f:GlobeOut)->Material {
     let soft=max(fwidth(f.n.w),1e-5);
     let wet=smoothstep(-0.7*soft,0.7*soft,f.n.w);
     let n=normalize(mix(normalize(f.n.xyz),up,wet));
-    // Beside the coast the corners of a piece have the colours of land and of shallow sea,
-    // see `SHALLOWS` in `patch.rs`. Take the sea out of what is dry.
+    // The mean of the corners that are dry, and of those under water. Where there is none of
+    // a kind, the other has to do.
     let sea=saturate(f.sea);
-    let land=clamp((f.colour.rgb-sea*GLOBE_SHALLOWS)/max(1.-sea,1e-3),vec3f(0.05),vec3f(1.));
-    let bright=mix(select(land,f.colour.rgb,sea<=0.),select(GLOBE_SHALLOWS,f.colour.rgb,sea>=0.999),wet);
+    let share=clamp(wet,select(0.,1.,sea>0.999),select(1.,0.,sea<0.001));
+    let bright=mix(f.land/max(1.-sea,1e-3),f.colour.rgb/max(sea,1e-3),share);
     var m=material(bright*bright,mix(0.95,0.15,wet),0.,n);
     m.outer=up;
     m.ink=wet;
@@ -103,7 +106,7 @@ fn globe_cut(p:vec3f) {
 }
 @fragment fn globe_fs(f:GlobeOut)->@location(0) vec4f { return vec4f(shade_material(globe_material(f),f.p.xyz),1.); }
 fn globe_gbuf(f:GlobeGbufOut)->GbufferOut {
-    let base=GlobeOut(f.clip,f.p,f.n,f.colour,f.sea);
+    let base=GlobeOut(f.clip,f.p,f.n,f.colour,f.sea,f.land);
     return gbuffer_out(globe_material(base),f.p.xyz,f.prev_p,f.clip.xy,f.has_prev>0.5,1.);
 }
 @fragment fn globe_gbuf_fs(f:GlobeGbufOut)->GbufferOut { return globe_gbuf(f); }
