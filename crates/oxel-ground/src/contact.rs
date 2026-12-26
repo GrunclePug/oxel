@@ -104,7 +104,9 @@ impl Marks {
     /// hill of a flat piece of metal under a press (Siebel 1925), averaged over the width and
     /// counted from the thickness at which it begins.
     fn squeezes(&self, layer: &Layer, width: f64) -> f64 {
-        let h = layer.depth();
+        // As thick as it was before the load came. Pressed thinner it would hold the load
+        // sooner, and short ticks would see more of that than long ones.
+        let h = layer.depth() + layer.rut;
         if h <= 0. || h >= self.thin * width {
             return 1.;
         }
@@ -739,10 +741,9 @@ impl Coupling {
         let near = -(-4. * pace * c.dt / c.length.max(CELL)).exp_m1();
         // It takes a sheet of it along and no faster than that falls out of the way
         // behind the wheel.
-        let sheet = self.marks.sheet
-            * c.slip_speed.abs().min((GRAVITY * wheel.size.radius).sqrt())
-            * c.dt
-            / c.length.max(CELL);
+        let sheet =
+            self.marks.sheet * c.slip_speed.abs().min((GRAVITY * wheel.size.radius).sqrt()) * c.dt
+                / c.length.max(CELL);
         let footprint = std::mem::take(&mut self.footprint);
         let mut spoils = std::mem::take(&mut self.spoils);
         spoils.clear();
@@ -986,7 +987,7 @@ impl Coupling {
         let reach = if left.part {
             0.
         } else {
-            (spread * left.half).max(step)
+            (spread * left.half).min(shoulder).max(step)
         };
         // The first cell off the edge begins half a step from it.
         let swell = |out: f64| 1. - ((out - 0.5 * step) / reach).powi(2);
@@ -1610,7 +1611,7 @@ impl Road for Coupling {
                 point,
                 middle: edge,
                 half,
-                away: axle.map(|v| v * side.signum()),
+                away: axle.map(|v| if side > 0. { v } else { -v }),
                 slope,
                 part: c.wheel.is_none() && c.width <= CELL,
                 home: Spot { sheet: t, cell: i },

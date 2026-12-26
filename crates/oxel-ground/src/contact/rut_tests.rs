@@ -292,6 +292,19 @@ fn a_rut_is_as_deep_at_any_tick() {
         let [low, high] = [f64::min, f64::max].map(|f| ruts.into_iter().reduce(f).unwrap());
         assert!(high < 1.1 * low, "{name}: {ruts:?}");
     }
+    // A thin layer of soil on rock is held between the two while it gives way.
+    for (name, soil) in [
+        ("gravel", [0.88, 0.1, 0.02, 0.]),
+        ("dirt", [0.06, 0.1, 0.84, 0.]),
+    ] {
+        let bed = trough(soil.map(|v| 0.05 * v), 0.12, 0.4);
+        let prints = [15., 60., 240.].map(|hz| step(bed, 1. / hz).depth());
+        let [low, high] = [f64::min, f64::max].map(|f| prints.into_iter().reduce(f).unwrap());
+        assert!(
+            low > 5e-4 && high < 1.1 * low,
+            "a boot on thin {name}: {prints:?}"
+        );
+    }
 }
 #[test]
 fn a_wheel_leaves_the_same_backwards_as_forwards() {
