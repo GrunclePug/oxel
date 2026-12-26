@@ -39,6 +39,8 @@ params! {
         pub shoulder: f64 = 0.9, "shoulder" [0.3..=2., "m"];
         /// How much deeper the wheels have gone where nobody grades the track.
         pub wild: f64 = 1.4, "wheel tracks in the land" [1.0..=4., ""];
+        /// Share of the soil beside it that wheels have dragged onto it.
+        pub soiled: f64 = 0.3, "soil on the track" [0.0..=1., ""];
         /// Behind the edge the land has its own shape again.
         pub reach: f64 = 11., "reach" [6.0..=20., "m"];
         /// Metres from the ford along the valley up to which it is graded.

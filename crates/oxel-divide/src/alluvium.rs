@@ -283,7 +283,7 @@ fn loose_sand(sort: f64) -> [f64; 4] {
 
 /// Screened aggregate at the shoulders, a sand-rich wheel path, and wet fines at the
 /// bottom of the ditches. Snow stays off what is driven on, and lies in the ditches.
-fn road(y: f64, d: Drift, w: &Way, under: Deposit, wet: f64) -> (Deposit, f64) {
+fn road(track: &Track, y: f64, d: Drift, w: &Way, under: Deposit, wet: f64) -> (Deposit, f64) {
     let coarse = (0.53 + 0.37 * d.lens + 0.18 * d.bar - 0.37 * w.wheels).clamp(0., 1.);
     let (form, sort) = forms(d, coarse);
     let gravel = grading::road(0.5 + 0.42 * d.bar + 0.24 * d.lens, w.shoulder);
@@ -294,7 +294,11 @@ fn road(y: f64, d: Drift, w: &Way, under: Deposit, wet: f64) -> (Deposit, f64) {
     let laid = Deposit {
         y: y + 0.6 * form,
         depth: 0.48 + 0.15 * d.bar + 0.07 * d.lens,
-        mix: blend(blend(gravel, loose_sand(sort), sand), alluvial(sort), ditch),
+        mix: blend(
+            blend(blend(gravel, loose_sand(sort), sand), alluvial(sort), ditch),
+            under.mix,
+            track.soiled,
+        ),
         pack: (0.27 + 0.19 * w.wheels + 0.11 * sort + 0.06 * d.fines)
             * (1. - 0.6 * ditch)
             * (1. - 0.52 * wet),
@@ -442,7 +446,7 @@ pub(crate) fn field(key: [i128; 2], seed: u32, track: &Track) -> (GroundCell, f6
         land.blend(&mut c, 1.);
     }
     if let Some(w) = &way {
-        let (laid, share) = road(land.y, d, w, land, wet);
+        let (laid, share) = road(track, land.y, d, w, land, wet);
         laid.blend(&mut c, share);
     }
     // A broad permeable gravel berm at the spill crest closes the
