@@ -342,3 +342,56 @@ fn a_plate_that_ploughs_rests_in_uneven_ticks() {
         }
     }
 }
+
+/// Firm ground with a pit 3 m deep where `pit` says.
+fn pitted(pit: fn(f64) -> bool) -> Domain {
+    Domain::new_box(
+        move |[x, _]: [f64; 2]| Column {
+            height: if pit(x) { -3. } else { 0. },
+            hardness: 1.,
+            joints: 0.,
+            ..Column::default()
+        },
+        [[-3., -2.], [7., 2.]],
+    )
+}
+/// What slides over the edge of a pit falls in, however short the ticks are. The plane it
+/// stood on went on under it at the same height.
+#[test]
+fn a_crate_pushed_over_a_pit_falls_in() {
+    for rate in [15., 60., 240.] {
+        let mut world = pitted(|x| x > 1.5 && x < 5.5);
+        let bodies = Bodies::join(&mut world);
+        let wood = Solid::new(Shape::cuboid([0.75, 0.55, 0.75]), 1.).weighing(350.);
+        let one = bodies.add(&mut world, wood, at(-1.5, 0.551, 0.));
+        run(&mut world, 1.);
+        let state = |world: &Domain| bodies.state(world, one).expect("the body is there");
+        for _ in 0..(3. * rate) as usize {
+            let now = state(&world);
+            if now.at.relative_to(Location::ZERO)[0] < 3. {
+                let push = 350. * (2.5 - now.twist[0]).max(0.);
+                bodies.push(&mut world, one, now.at, [push, 0., 0.]);
+            }
+            world.step_empty(1. / rate, Location::ZERO);
+        }
+        let [x, y, _] = state(&world).at.relative_to(Location::ZERO);
+        assert!(y < -1.8, "at {rate} ticks/s it is at x {x} m, y {y} m");
+    }
+}
+/// It stands on the edge with its middle over firm ground, so it stays as it is.
+#[test]
+fn a_crate_on_the_edge_of_a_pit_stays_level() {
+    let mut world = pitted(|x| x > 0.4);
+    let bodies = Bodies::join(&mut world);
+    let wood = Solid::new(Shape::cuboid([0.75, 0.55, 0.75]), 1.).weighing(350.);
+    let one = bodies.add(&mut world, wood, at(0., 0.551, 0.));
+    run(&mut world, 4.);
+    let now = bodies.state(&world, one).expect("the body is there");
+    let up = rotate(now.turn, [0., 1., 0.]);
+    let [x, y, _] = now.at.relative_to(Location::ZERO);
+    assert!(
+        up[1] > 0.9998 && (y - 0.55).abs() < 0.01 && x.abs() < 0.02,
+        "x {x} m, y {y} m, up {up:?}"
+    );
+    assert!(bodies.rests(&world, one));
+}

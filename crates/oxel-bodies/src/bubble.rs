@@ -907,8 +907,8 @@ fn stand(
     if let Some(seat) = &mut entry.foot.seat {
         let feet =
             entry.bases[seat.base].feet(body.rotation().to_array(), body.translation().to_array());
-        seat.follow(origin, land, &feet);
-        if dot(feet[0].out, up(seat.slope)) < -0.95 {
+        let even = seat.follow(origin, land, &feet);
+        if even && dot(feet[0].out, up(seat.slope)) < -0.95 {
             let held = Held::new(seat, &feet, dt * body.linvel().length());
             let boxes = body
                 .colliders()
