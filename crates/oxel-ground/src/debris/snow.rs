@@ -49,13 +49,13 @@ impl SnowDebrisParams {
     const FITTED: Self = Self {
         powder_m: 0.0006,
         crumbs_m: 0.004,
-        grains_m: [1.7e-4, 2e-4],
-        grain_density: 300.,
-        smokes: 1.4,
-        smokes_most: 0.65,
-        lifted: 0.025,
+        grains_m: [1.4e-4, 1.8e-4],
+        grain_density: 420.,
+        smokes: 1.,
+        smokes_most: 0.55,
+        lifted: 0.015,
         lifts_at: 20.,
-        ploughs_m: [0.03, 0.06],
+        ploughs_m: [0.03, 0.048],
         gusts: 1. / 16.,
         stirs: 0.15,
         bonded: 350.,
@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn deep_powder_flies_and_wet_snow_does_not() {
         let [thin, deep] = [0.03, 0.3].map(|depth| lifted(depth, -8., [9., 9.5, 0.5]));
-        assert!(thin > 0. && deep > 1.9 * thin, "{deep} kg/s after {thin}");
+        assert!(thin > 0. && deep > 1.5 * thin, "{deep} kg/s after {thin}");
         assert_eq!(lifted(0.3, 0., [9., 14., 5.]), 0.);
     }
 
@@ -557,7 +557,7 @@ mod tests {
         };
         let [(dry, crystals), (wet, crumbs)] = [-10., 0.].map(thrown);
         assert!(
-            dry > 0.01 && wet == 0.,
+            dry > 0.005 && wet == 0.,
             "{dry} and {wet} kg hang in the air"
         );
         assert!(

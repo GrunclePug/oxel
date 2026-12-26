@@ -66,6 +66,9 @@ pub struct SeenParams {
     /// A veil that takes less than this from a ray does not show, 1/m. One sees for
     /// more than a kilometre through it. It comes in from half of that on.
     pub thin: f64,
+    /// Soft ceiling on veil extinction, 1/m, so extreme winds stay readable in gust
+    /// bands rather than turning into a flat opaque wall.
+    pub veil_cap: f64,
     /// Width of the dust in the veil over sand.
     pub dust: f64,
     /// Time in which the wind of the picture follows that at the eye.
@@ -122,6 +125,7 @@ impl SeenParams {
         eye: 1.5,
         shear: 1. / 7.,
         thin: 3e-3,
+        veil_cap: 0.11,
         dust: 4e-5,
         follows: 1.2,
         gusts: 1.2,
@@ -752,9 +756,12 @@ impl Scene<'_> {
 
     /// Haze that hangs in the air, thinner and slower to change the higher it is.
     fn veils(&self, come: &mut Come, known: &mut Known, seen: &mut Vec<Particle>) {
-        // In 1/m at the eye, over open loose ground.
-        let hazes = [haze_of_snow(self.speed), haze_of_sand(self.speed)]
-            .map(|haze| haze * smooth(2. * haze / P.thin - 1.));
+        // In 1/m at the eye, over open loose ground. Softly capped so extreme
+        // blizzards keep nearby ground and craft readable between gust bands.
+        let hazes = [haze_of_snow(self.speed), haze_of_sand(self.speed)].map(|haze| {
+            let shown = haze * smooth(2. * haze / P.thin - 1.);
+            shown / (1. + shown / P.veil_cap)
+        });
         // What the balls of each part take in their middles, so that both together
         // take that at the eye.
         let bell = |part: usize| {
@@ -782,8 +789,12 @@ impl Scene<'_> {
                     continue;
                 }
                 let top = self.top(known, square.middle);
+                // Gust bands open clearer gaps between denser sheets of blowing snow.
+                let band = (self.gust(square.middle) / self.speed.max(1.))
+                    .powi(2)
+                    .clamp(0.35, 1.85);
                 for (which, fly) in flies.into_iter().enumerate() {
-                    let area = middles[which][part] * fly * square.shows * field;
+                    let area = middles[which][part] * band * fly * square.shows * field;
                     if area <= 0. || fly * square.shows < P.faint {
                         continue;
                     }
