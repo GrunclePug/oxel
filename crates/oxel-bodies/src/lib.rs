@@ -29,6 +29,7 @@
 mod bubble;
 mod dig;
 mod floor;
+mod grip;
 mod guest;
 mod inertia;
 mod joint;
@@ -39,6 +40,7 @@ mod snap;
 mod solid;
 mod water;
 mod yard;
+pub use grip::Grip;
 pub use joint::Joint;
 pub use rapier3d_f64 as rapier;
 pub use rod::{Rod, Section, Stuff};
@@ -271,6 +273,17 @@ impl Bodies {
     pub fn lead(&self, world: &mut Domain, body: Slot, twist: Option<[Vec3; 2]>) -> bool {
         let twist = twist.map(|[[x, y, z], [a, b, c]]| [x, y, z, a, b, c]);
         world.graph_mut().edit(&self.yard).lead(body, twist)
+    }
+    /// Let somebody that others move, who has [`Pieces`](oxel_systems::pieces::Pieces) under
+    /// this slot, hold a body with their hands, or let go of what they hold. Say anew in every
+    /// tick where the hands are. What it takes comes to them as every push does. False if
+    /// the body had left.
+    pub fn grip(&self, world: &mut Domain, who: Slot, grip: Option<Grip>) -> bool {
+        world.graph_mut().edit(&self.yard).grip(who, grip)
+    }
+    /// What somebody holds. None once it has left the world.
+    pub fn gripped(&self, world: &Domain, who: Slot) -> Option<Grip> {
+        world.graph().look(&self.yard).gripped(who)
     }
     /// Where the origin of the solid is, and its axes.
     pub fn pose(&self, world: &Domain, body: Slot) -> Option<Pose> {

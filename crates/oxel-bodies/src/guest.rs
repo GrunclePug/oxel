@@ -119,13 +119,13 @@ impl Guest {
         self.gets
     }
     /// Put it where it is now into a bubble, or take it out when there is none for
-    /// it. False if it is not there or sleeps.
+    /// it. False if it is not there or sleeps. Whoever `holds` something stays awake.
     pub fn enter(
         &mut self,
         bubble: u32,
         world: &mut engine::PhysicsWorld,
         origin: Location,
-        state: Option<&Body>,
+        (state, holds): (Option<&Body>, bool),
         dt: f64,
     ) -> bool {
         let Some(state) = state else {
@@ -176,7 +176,7 @@ impl Guest {
         let off = pose.translation - body.translation();
         let askew = (pose.rotation * body.rotation().inverse()).to_scaled_axis();
         let still = twist.iter().all(|v| v.abs() < 0.01) && off.length() + askew.length() < 5e-3;
-        if body.is_sleeping() && still {
+        if body.is_sleeping() && still && !holds {
             // It bears what it bore.
             if self.gets == [[0.; 6]; 2] {
                 self.gets = [self.lasts.map(|f| f * dt); 2];

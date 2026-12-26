@@ -3,6 +3,7 @@
 use crate::{
     dig::{Dig, Pit},
     floor::{self, Floor, Key, Plate},
+    grip::Hands,
     guest::Guest,
     press::{self, Bed, Gone, Hold, Patch, Touch, alike},
     seat::{Cell, Held, Rect, Seat, middle, up},
@@ -349,7 +350,7 @@ impl Bubble {
         &mut self,
         name: u32,
         entries: &mut Entries,
-        (guests, ties): (&mut Seen<Guest>, &mut Store<Tie>),
+        (guests, ties, grips): (&mut Seen<Guest>, &mut Store<Tie>, &mut Grips),
         out: &mut Outside,
         holds: &mut [Hold],
     ) {
@@ -362,8 +363,18 @@ impl Bubble {
                 .last(slot)
                 .map(|b| &b[0])
                 .filter(|b| self.is_near(b.at, far));
+            let state = (state, grips.contains_key(&slot));
             if guest.enter(name, &mut self.world, self.origin, state, dt) {
                 visits.push(slot);
+            }
+        }
+        for (holder, held) in grips.iter_mut() {
+            let entry = entries.get(held.grip.body).filter(|e| e.bubble == name);
+            let stand = guests.get(*holder).and_then(|g| g.stand(name));
+            if let Some(ends) = stand.zip(entry) {
+                held.close(name, &mut self.world, ends);
+            } else if held.home() == Some(name) {
+                held.open(&mut self.world);
             }
         }
         for slot in std::mem::take(&mut self.strangers) {
@@ -1061,6 +1072,8 @@ pub(crate) fn touches(
         }
     }
 }
+/// What each of those that others move holds.
+pub(crate) type Grips = BTreeMap<Slot, Hands>;
 /// What acts on a body in this tick.
 struct Act {
     slot: Slot,

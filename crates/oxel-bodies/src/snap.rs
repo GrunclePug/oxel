@@ -2,6 +2,7 @@
 //! of it when it breaks.
 use crate::{
     bubble::Bubble,
+    grip,
     joint::Joint,
     press::{FRESH, Hold},
     rod::{self, Crease, Frail, Load},
@@ -213,6 +214,11 @@ pub(crate) fn breaks(
             });
         },
     );
+    // Hands that pull at it touch nothing as far as the engine knows.
+    loads.extend(grip::pulls(world, entry.handle).map(|(at, force)| Load {
+        at: add(at, com),
+        force: inverse(now.turn, force),
+    }));
     if loads.is_empty() && frail.root.is_none() && !frail.is_bent() {
         return None;
     }
@@ -252,6 +258,8 @@ impl Bubble {
         let (whole, foot) = (entry.handle, frail.root.as_ref().map(|r| r.joint));
         let held: Vec<_> = (self.world.impulse_joints.attached_joints(whole))
             .filter(|(_, _, joint, _)| Some(*joint) != foot)
+            // Hands take hold of the part anew in the next tick.
+            .filter(|(_, _, _, joint)| !grip::is_grip(joint))
             .map(|(_, _, old, joint)| (old, joint.data, [joint.body1(), joint.body2()]))
             .collect();
         self.strip(entry);

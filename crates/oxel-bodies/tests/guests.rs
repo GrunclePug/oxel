@@ -1,6 +1,6 @@
 //! What others move, in one another's way: the pickup, a ship, somebody on foot.
 //! Nobody here is a body of `oxel-bodies` itself, but for one crate.
-use oxel_bodies::{Bodies, Pose, Shape, Solid};
+use oxel_bodies::{Bodies, Grip, Pose, Rod, Section, Shape, Solid, Stuff};
 use oxel_ground::{
     Column, Controls, Domain, Location,
     systems::{Body, Io, Linear, Next, Push, Slot, Span, Step, TICK},
@@ -209,6 +209,111 @@ fn whoever_is_far_away_costs_nothing() {
         assert!(
             tick < 120 || !with.graph().look(&pushes).waits(),
             "they push each other at rest"
+        );
+    }
+}
+
+/// Somebody of 80 kg lifts a crate of 20 kg off the road and walks away with it. They feel
+/// its weight, it follows their hands, and it falls once they let go. One of 200 kg stays
+/// where it is.
+#[test]
+fn hands_lift_carry_and_let_go() {
+    for rate in [15., 60., 240.] {
+        let mut world = road();
+        let bodies = Bodies::join(&mut world);
+        let who = block(
+            &mut world,
+            [0.2, 0.6, 0.2],
+            80.,
+            Location::new(30., 1.1, 0.),
+            Some(1.),
+        );
+        let wood = |mass: f64| Solid::new(Shape::cuboid([0.25, 0.15, 0.2]), 1.).weighing(mass);
+        let put = |world: &mut Domain, mass: f64| {
+            let at = Location::new(30., 0.151, 0.5);
+            bodies.add(world, wood(mass), Pose::at(at))
+        };
+        let light = put(&mut world, 20.);
+        let grip = Grip {
+            body: light,
+            at: [0.; 3],
+            to: [0., 0.1, 0.5],
+            turn: Some(IDENTITY),
+            lift: 500.,
+            push: 400.,
+            twist: 60.,
+            meets: false,
+        };
+        let go = |world: &mut Domain, seconds: f64| {
+            for _ in 0..(seconds * rate).round() as usize {
+                world.step(1. / rate, Controls::default());
+            }
+        };
+        assert!(bodies.grip(&mut world, who, Some(grip)));
+        go(&mut world, 2.);
+        let (one, own) = (seen(&world, light), seen(&world, who));
+        let off = sub(one.at.relative_to(own.at), grip.to);
+        // It hangs in the arms by what its weight pulls them down.
+        assert!(
+            norm(off) < 0.05 && one.at.local[1] > 1.1,
+            "{off:?} m off the hands at {rate} ticks a second"
+        );
+        assert!((one.twist[2] - 1.).abs() < 0.05, "{:?}", one.twist);
+        assert!(bodies.grip(&mut world, who, None) && bodies.gripped(&world, who).is_none());
+        go(&mut world, 3.);
+        assert!(bodies.rests(&world, light), "{:?}", seen(&world, light));
+        // Too heavy.
+        let heavy = put(&mut world, 200.);
+        let start = seen(&world, heavy).at;
+        let other = block(
+            &mut world,
+            [0.2, 0.6, 0.2],
+            81.,
+            Location::new(30., 1.1, 0.),
+            Some(0.),
+        );
+        let grip = Grip {
+            body: heavy,
+            ..grip
+        };
+        assert!(bodies.grip(&mut world, other, Some(grip)));
+        go(&mut world, 1.);
+        let went = seen(&world, heavy).at.relative_to(start);
+        assert!(norm(went) < 0.05, "{went:?} at {rate}");
+        bodies.remove(&mut world, heavy);
+        go(&mut world, 0.2);
+        assert!(bodies.gripped(&world, other).is_none());
+    }
+}
+
+/// Who pulls at a thin pole until it breaks has its upper part in their hands.
+#[test]
+fn hands_keep_the_part_that_broke_off() {
+    for rate in [15., 60., 240.] {
+        let mut world = road();
+        let bodies = Bodies::join(&mut world);
+        let start = Location::new(30., 1.1, 0.);
+        let who = block(&mut world, [0.2, 0.6, 0.2], 80., start, Some(-0.5));
+        let rod = Rod::new(Stuff::WOOD, Section::round(0.014), 2.);
+        let foot = Location::new(30., 0., 0.5);
+        let pole = bodies.plant(&mut world, rod, foot, 0.4, IDENTITY);
+        let grip = Grip {
+            body: pole,
+            at: [0., 1.7, 0.],
+            to: [0., 0.2, 0.5],
+            turn: None,
+            lift: 500.,
+            push: 400.,
+            twist: 60.,
+            meets: true,
+        };
+        assert!(bodies.grip(&mut world, who, Some(grip)));
+        (0..(4. * rate) as usize).for_each(|_| world.step(1. / rate, Controls::default()));
+        let held = bodies.gripped(&world, who).expect("they still hold it");
+        let far = seen(&world, held.body).at.relative_to(seen(&world, who).at);
+        assert!(
+            held.body != pole && norm(far) < 1.5,
+            "they hold {held:?} at {far:?} at {rate} ticks a second"
         );
     }
 }

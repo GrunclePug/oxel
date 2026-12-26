@@ -1,9 +1,10 @@
 //! All bodies of a world and their turn in its ticks.
 use crate::{
     Link, Pose,
-    bubble::{Bubble, NEAR, Outside},
+    bubble::{Bubble, Grips, NEAR, Outside},
     dig::{Dig, Pit},
     floor::Plate,
+    grip::{Grip, Hands},
     guest::Guest,
     joint::Joint,
     press::{self, Footing},
@@ -143,6 +144,7 @@ pub(crate) struct Yard {
     pub ties: Store<Tie>,
     /// Bodies that others move and these run into.
     pub guests: Seen<Guest>,
+    grips: Grips,
     bubbles: BTreeMap<u32, Bubble>,
     named: u32,
     /// Seconds since somebody looked whether a bubble has come apart.
@@ -461,6 +463,30 @@ impl Yard {
         }
         true
     }
+    /// Let somebody that others move hold a body, or let go of it.
+    pub fn grip(&mut self, who: Slot, grip: Option<Grip>) -> bool {
+        let there = grip.is_none_or(|g| self.entries.get(g.body).is_some());
+        let grip = grip.filter(|_| there);
+        let same = |held: &Hands| grip.is_some_and(|g| g.body == held.grip.body);
+        match (self.grips.get_mut(&who), grip) {
+            (Some(held), Some(grip)) if same(held) => held.grip = grip,
+            (held, grip) => {
+                if let Some(held) = held
+                    && let Some(home) = held.home().and_then(|h| self.bubbles.get_mut(&h))
+                {
+                    held.open(&mut home.world);
+                }
+                match grip {
+                    Some(grip) => _ = self.grips.insert(who, Hands::new(grip)),
+                    None => _ = self.grips.remove(&who),
+                }
+            }
+        }
+        there
+    }
+    pub fn gripped(&self, who: Slot) -> Option<Grip> {
+        self.grips.get(&who).map(|held| held.grip)
+    }
     pub fn holds(&self, link: Link) -> bool {
         self.ties.get(link.0).is_some()
     }
@@ -681,6 +707,10 @@ pub(crate) fn system(
         let mut land = io.write(&land);
         let mut solids = io.write(&solids);
         yard.host(&solids);
+        let (entries, guests) = (&yard.entries, &yard.guests);
+        (yard.grips).retain(|who, held| {
+            guests.get(*who).is_some() && entries.get(held.grip.body).is_some()
+        });
         yard.meet(&look, over.dt());
         if known.as_ref() != Some(&*gravity) {
             if known.is_some() {
@@ -714,7 +744,7 @@ pub(crate) fn system(
             bubble.step(
                 *name,
                 &mut yard.entries,
-                (&mut yard.guests, &mut yard.ties),
+                (&mut yard.guests, &mut yard.ties, &mut yard.grips),
                 &mut outside,
                 &mut holds,
             );
@@ -800,6 +830,13 @@ impl Yard {
                         }
                     }
                     tied.extend(tie.ends);
+                }
+                // So does whoever has it in their hands.
+                for held in self.grips.values_mut() {
+                    if held.grip.body == from && held.grip.at[1] > cut {
+                        held.open(&mut home.world);
+                        held.grip.body = slot;
+                    }
                 }
                 if let Some((handle, joint, crease)) = hangs {
                     self.ties.add(Tie {
