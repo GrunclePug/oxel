@@ -68,7 +68,7 @@ pub(crate) struct State {
     own: BTreeMap<Key, u64>,
     bare: BTreeMap<Key, [f64; CELLS]>,
     laid: [f64; 2],
-    things: Things,
+    pub(crate) things: Things,
     /// Share of the land that was wet with rain when it last looked.
     pub wet: f64,
 }

@@ -215,6 +215,16 @@ fn closed(slices: &[Slice], bare: f64) -> f64 {
         .sum()
 }
 
+/// Bounds projected along and across the wind, including the turn of each
+/// piece. A pickup has one pair of flanks, even where several pieces overlap.
+pub(crate) struct Obstacle {
+    pub at: Location,
+    pub along: f64,
+    pub across: f64,
+    pub half_height: f64,
+    pub closed: f64,
+}
+
 /// All of them, and where they stand.
 #[derive(Default)]
 pub(crate) struct Things {
@@ -327,6 +337,81 @@ impl Things {
             self.place(slot, true);
         }
     }
+    /// The picture needs the current pose, even between looks and while a
+    /// body is moving. Only the ground solver waits for it to stand still.
+    pub(crate) fn nearby(
+        &self,
+        bodies: &Look<Body>,
+        eye: Location,
+        reach: f64,
+        [u, v]: [f64; 2],
+    ) -> Vec<Obstacle> {
+        let mut nearby = Vec::new();
+        for (_, thing) in self.all.iter() {
+            let (at, turn) = if let Some(slot) = thing.body {
+                let Some(body) = bodies.last(slot).and_then(|b| b.first()) else {
+                    continue;
+                };
+                (body.at, body.turn)
+            } else {
+                (thing.at, thing.turn)
+            };
+            if at.chart != eye.chart {
+                continue;
+            }
+            // Cull distant bodies before projecting all eight corners of
+            // each piece. A long wall can reach us from well outside the disc.
+            let [x, _, z] = at.relative_to(eye);
+            let beyond = x.abs().max(z.abs()) - reach;
+            if beyond > 0.
+                && thing.blocks.iter().all(|block| {
+                    let [x, y, z] = block.middle;
+                    x.abs() + y.abs() + z.abs() + block.shape.reach() + CELL < beyond
+                })
+            {
+                continue;
+            }
+            let mut project = |blocks: &[Block]| {
+                let mut low = [f64::INFINITY; 3];
+                let mut high = [f64::NEG_INFINITY; 3];
+                let mut closed = 0_f64;
+                for block in blocks {
+                    closed = closed.max(1. - block.open);
+                    for corner in block.corners() {
+                        let [x, y, z] = turned(turn, corner);
+                        let point = [u * x + v * z, y, u * z - v * x];
+                        for k in 0..3 {
+                            low[k] = low[k].min(point[k]);
+                            high[k] = high[k].max(point[k]);
+                        }
+                    }
+                }
+                if closed <= 0. {
+                    return;
+                }
+                let [a, y, b] = [0, 1, 2].map(|k| 0.5 * (high[k] + low[k]));
+                let [along, half_height, across] = [0, 1, 2].map(|k| 0.5 * (high[k] - low[k]));
+                let at = at.translated([u * a - v * b, y, v * a + u * b]);
+                let [x, _, z] = at.relative_to(eye);
+                if x.hypot(z) <= reach + along.hypot(across) {
+                    nearby.push(Obstacle {
+                        at,
+                        along,
+                        across,
+                        half_height,
+                        closed,
+                    });
+                }
+            };
+            if thing.body.is_some() {
+                project(&thing.blocks);
+            } else {
+                thing.blocks.chunks(1).for_each(project);
+            }
+        }
+        nearby
+    }
+
     /// Where the bodies are that have something solid, and what else stands there.
     pub fn places(&self, bodies: &Look<Body>, solids: &Solids) -> Vec<Location> {
         let bodies = solids
@@ -411,6 +496,29 @@ mod tests {
         });
         things
     }
+    #[test]
+    fn the_picture_follows_the_pickup_between_looks() {
+        let mut things = Things::default();
+        let mut bodies = Look::default();
+        let mut solids = Solids::default();
+        let truck = bodies.enter(vec![Body::default()]);
+        solids.set(truck, oxel_vehicle::rigid::pieces());
+        things.follow(&bodies, &solids);
+        let eye = Location::new(100., 1., 0.);
+        assert!(things.nearby(&bodies, eye, 20., [1., 0.]).is_empty());
+        bodies.set(
+            truck,
+            vec![Body {
+                at: eye,
+                ..Body::default()
+            }],
+        );
+        let now = things.nearby(&bodies, eye, 20., [1., 0.]);
+        assert_eq!(now.len(), 1);
+        assert!(now[0].across > 2. && now[0].along > 0.8);
+        assert!(things.nearby(&bodies, eye.on(1), 20., [1., 0.]).is_empty());
+    }
+
     /// A thin wall of 2 m has no holes, and stands up to its height out of snow.
     #[test]
     fn a_wall_stands_on_its_cells() {

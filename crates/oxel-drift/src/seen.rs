@@ -8,8 +8,9 @@
 use crate::law::{Grain, Lifts, Snow, Surface, aloft_with, haze_of_sand_with, haze_of_snow};
 use crate::sweep::SAND;
 use crate::system::{State, lies};
+use crate::things::Obstacle;
 use crate::{CELL, Drifts, Lies, SIDE, Weather};
-use oxel_ground::{Covering, Domain, Location, Material, Particle};
+use oxel_ground::{Covering, Domain, Location, Material, Medium, Particle};
 use oxel_systems::{Air, Field, Time, params};
 use std::collections::HashMap;
 use std::f64::consts::{PI, TAU};
@@ -30,7 +31,7 @@ params! {
         /// Time over which the visible wind catches up with the air.
         pub follows: f64 = 1.2, "wind follows in" [0.1..=10., "s", 0.1];
         /// Limit on storm haze thickness so nearby craft stay readable in a blizzard.
-        pub veil_cap: f64 = 0.07, "thickest haze" [0.01..=0.5, "1/m", 0.005];
+        pub veil_cap: f64 = 0.24, "thickest haze" [0.02..=0.6, "1/m", 0.005];
     }
 }
 
@@ -50,7 +51,7 @@ pub struct LayerParams {
 pub struct SeenParams {
     /// Snakes of sand are 0.2 m wide and a metre apart in any wind (Baas and Sherman
     /// 2005, https://doi.org/10.1029/2004JF000270), and those of snow 0.1 to 0.2 m
-    /// wide. Here one is 4 to 8 m long, and so there is one to 11 m². Real ones
+    /// wide. Here one is 4 to 8 m long, and so there is one to 16 m². Real ones
     /// reach further, but here they overlap.
     pub snakes: LayerParams,
     /// Least and greatest deviation of a ball in a snake. In between it goes with the
@@ -115,11 +116,11 @@ pub struct SeenParams {
 impl SeenParams {
     pub const CALIBRATED: Self = Self {
         snakes: LayerParams {
-            square: 24,
+            square: 28,
             far: 23.,
             lasts: 4.,
         },
-        beads: [0.11, 0.24],
+        beads: [0.09, 0.20],
         apart: 2.,
         tapers: 0.7,
         trails: 1.4,
@@ -129,22 +130,22 @@ impl SeenParams {
         low: 0.4,
         veils: [
             LayerParams {
-                square: 40,
+                square: 23,
                 far: 50.,
                 lasts: 15.,
             },
             LayerParams {
-                square: 80,
+                square: 72,
                 far: 60.,
                 lasts: 15.,
             },
         ],
         heights: [0., 6.],
-        balls: [1.7, 4.5],
+        balls: [1.1, 4.5],
         eye: 1.5,
         shear: 1. / 7.,
         thin: 3e-3,
-        veil_cap: 0.07,
+        veil_cap: 0.24,
         dust: 4e-5,
         follows: 1.2,
         gusts: 1.2,
@@ -166,7 +167,7 @@ impl Default for SeenParams {
 const P: SeenParams = SeenParams::CALIBRATED;
 
 /// Balls in a snake, and places along it where it looks at the ground.
-const BEADS: usize = 16;
+const BEADS: usize = 20;
 const NODES: usize = 5;
 /// Colder than this in °C snow sticks no less.
 const COLDEST: f64 = -27.;
@@ -193,7 +194,8 @@ pub(crate) struct Come {
     at: Option<Time>,
     /// 10 m up, m/s.
     wind: Option<[f64; 2]>,
-    streams: Option<[Stream; 2]>,
+    /// Along and across the wind at the last eye, relative to the fronts.
+    front: [f64; 2],
     low: [f64; 2],
     veils: [[f64; 2]; 2],
 }
@@ -298,6 +300,8 @@ impl<const N: usize> Grid<N> {
 /// to nothing.
 pub(crate) struct Known {
     chart: u32,
+    /// Actual paths, including bends around moving bodies, for interpolation.
+    previous: HashMap<u32, Location, BuildHasherDefault<Mix>>,
     /// Shares of the ground that give snow and sand in this wind, and of water. The
     /// second one is coarser.
     gives: [Grid<3>; 2],
@@ -313,6 +317,7 @@ impl Default for Known {
     fn default() -> Self {
         Self {
             chart: 0,
+            previous: HashMap::default(),
             gives: [Grid::new(SIDE, 0.), Grid::new(4 * SIDE, 0.)],
             // The same squares as the tiles of the drift.
             flies: Grid::new(SIDE, P.eases[0]),
@@ -552,7 +557,6 @@ impl Drifts {
         let share = nearer(dt, picture.follows);
         let wind = [0, 1].map(|k| old[k] + share * (blows[k] - old[k]));
         come.wind = Some(wind);
-        let before = come.streams.take();
 
         // Most of the time the wind is too weak for the loosest ground there is, and
         // then nobody has to look at what lies around.
@@ -562,9 +566,25 @@ impl Drifts {
         let snow = |celsius: f64| Snow::of(0., celsius, false).surface_with(thick, &lifts);
         let keeps = |s: Surface| s.friction(speed * picture.gusts, 10.) >= s.keep;
         if speed <= 0. || !keeps(snow(COLDEST)) && !keeps(sand) {
+            known.previous.clear();
             return;
         }
         let celsius = here.temperature - 273.15;
+        let way = wind.map(|k| k / speed);
+        // Keep phase local even on distant charts, and turn about the eye when
+        // the wind veers. A stationary camera sees a crest every 68 m of travel.
+        let [x, _, z] = state
+            .eye
+            .filter(|old| old.chart == eye.chart)
+            .map_or([0.; 3], |old| eye.relative_to(old));
+        come.front[0] += way[0] * x + way[1] * z - FRONT_SPEED * speed * dt;
+        come.front[1] += way[0] * z - way[1] * x;
+        let obstacles = state.things.nearby(
+            &world.graph().look(&world.ports().bodies),
+            eye,
+            picture.far + 15.,
+            way,
+        );
         let scene = Scene {
             world,
             state: &state,
@@ -575,8 +595,10 @@ impl Drifts {
             now,
             dt,
             speed,
-            way: wind.map(|k| k / speed),
-            before,
+            way,
+            front: come.front,
+            obstacles,
+            snowfall: smooth(world.falling().snow / (0.5 / 3600.)),
             fresh: speed - blows[0].hypot(blows[1]),
             thick,
             warm: smooth(celsius + 0.5),
@@ -586,8 +608,35 @@ impl Drifts {
         };
         scene.snakes(come, known, seen);
         scene.veils(come, known, seen);
+        // Mixed ground can supply both kinds to one square. In that rare
+        // overflow, leave room for spray from the tyres by dropping the
+        // faintest puffs first (projected grain area per puff area).
+        const PUFFS: usize = 3400;
+        if seen.len() > PUFFS {
+            let opacity = |p: &Particle| p.radius.powi(3) / (p.drop_diameter * p.scatter.powi(2));
+            seen.select_nth_unstable_by(PUFFS, |a, b| opacity(b).total_cmp(&opacity(a)));
+            seen.truncate(PUFFS);
+        }
+        scene.grains(come, known, seen);
+        if dt > 0. {
+            for p in seen.iter_mut().filter(|p| p.scatter < 1.) {
+                if let Some(&last) = known.previous.get(&p.id) {
+                    p.velocity = p.position.relative_to(last).map(|m| m / dt);
+                    p.pace = p.velocity.map(|v| v as f32);
+                }
+            }
+        }
+        known.previous.clear();
+        known.previous.extend(
+            seen.iter()
+                .filter(|p| p.scatter < 1.)
+                .map(|p| (p.id, p.position)),
+        );
     }
 }
+
+/// Speed of a front over wind speed at 10 m.
+const FRONT_SPEED: f64 = 0.75;
 
 /// What the picture of one tick goes by.
 struct Scene<'a> {
@@ -603,8 +652,10 @@ struct Scene<'a> {
     /// The wind 10 m up that the picture goes by: speed in m/s and where it blows to.
     speed: f64,
     way: [f64; 2],
-    /// Snakes in the last picture.
-    before: Option<[Stream; 2]>,
+    front: [f64; 2],
+    obstacles: Vec<Obstacle>,
+    /// Full upper snow veil from 0.5 mm of water per hour on.
+    snowfall: f64,
     /// How much that wind is ahead of the one that blows at the eye, m/s.
     fresh: f64,
     /// Density of the air, kg/m³.
@@ -705,6 +756,57 @@ impl Scene<'_> {
         (there[0].hypot(there[2]) + self.fresh).max(0.)
     }
 
+    /// A crest about 18 m deep, torn into lobes that move with it. The
+    /// velocity field varies gently on top of the travelling pattern.
+    fn front(&self, at: Location) -> f64 {
+        let [x, _, z] = at.relative_to(self.eye);
+        let [u, v] = self.way;
+        let across = self.front[1] + u * z - v * x;
+        let lobe = TAU * across / 26.;
+        let along = self.front[0] + u * x + v * z + 4. * lobe.sin() + 1.4 * (2.3 * lobe).sin();
+        let wave = -(TAU * along / 68.).cos();
+        let crest = smooth((wave - 0.36) / 0.62);
+        let air = (self.gust(at) / self.speed).clamp(0.8, 1.2);
+        let torn = 0.86 + 0.14 * (lobe + 0.6).cos();
+        0.04 + 0.96 * crest * (torn * air).min(1.)
+    }
+
+    /// Bend one streamline around the projected hull. Pick its side from the
+    /// undulating stream's centre line so adjacent beads take the same flank.
+    /// Compress the flow along the sides and leave a quiet patch in the lee.
+    fn bend(&self, mut at: Location, lane: Location) -> (Location, f64) {
+        let [u, v] = self.way;
+        let mut light = 1.;
+        for obstacle in &self.obstacles {
+            let [x, y, z] = at.relative_to(obstacle.at);
+            let along = u * x + v * z;
+            let across = u * z - v * x;
+            let width = obstacle.across + 0.25;
+            let reach = 1. + 2. * width;
+            let past = along.abs() - obstacle.along;
+            if past > 2. * reach || across.abs() > 3. * width + 1. {
+                continue;
+            }
+            let closed = obstacle.closed * smooth((obstacle.half_height + 0.5 - y.abs()) / 0.5);
+            let [lx, _, lz] = lane.relative_to(obstacle.at);
+            let side = u * lz - v * lx;
+            let near = 1. - smooth((across.abs() - width) / (2. * width + 1.));
+            let turn = closed * near * (1. - smooth(past / reach));
+            let shift = turn * (across.hypot(width).copysign(side) - across);
+            let flank = turn * (1. - smooth((across.abs() - width) / width));
+            let ahead = 0.35 * flank * along / (1. + (along / width).powi(2));
+            at = at.translated([u * ahead - v * shift, 0., v * ahead + u * shift]);
+            let wake = smooth((along - obstacle.along) / reach)
+                * (1. - smooth(past / (2. * reach)))
+                * (1. - smooth(across.abs() / width));
+            // At the stagnation line a streamline fades as a moving
+            // obstacle carries it from one side to the other.
+            let part = 1. - smooth(8. * turn) * (1. - smooth(side.abs() / 0.35));
+            light *= part * (1. + 0.65 * flank) * (1. - 0.85 * closed * wake);
+        }
+        (at, light.min(2.))
+    }
+
     fn snakes(&self, come: &mut Come, known: &mut Known, seen: &mut Vec<Particle>) {
         let low = P.low * self.speed;
         let breeze = self.way.map(|k| k * low);
@@ -720,7 +822,7 @@ impl Scene<'_> {
             low,
             apart: P.apart * wide,
         });
-        come.streams = Some(streams);
+
         // Along a snake from its tail, 0 to 1.
         let part = |k: usize| (k as f64 + 0.5) / BEADS as f64;
         let along = |part: f64| (part - 0.5) * BEADS as f64;
@@ -728,9 +830,11 @@ impl Scene<'_> {
             std::array::from_fn(|k| (PI * part(k).powf(P.trails)).sin().powi(2));
         let whole: f64 = bulge.iter().sum();
         let layer = LayerParams {
+            // Keep roughly the same number of snakes at greater draw distances.
+            square: (P.snakes.square as f64 * (self.picture.far / P.snakes.far).max(1.)).ceil()
+                as i128,
             far: self.picture.far,
             lasts: self.picture.lasts,
-            ..P.snakes
         };
         let field = (layer.square as f64 * CELL).powi(2);
         for square in squares(self.eye, layer, come.low, self.now.seconds()) {
@@ -751,7 +855,20 @@ impl Scene<'_> {
                 if flies.iter().all(|&share| share <= 0.) {
                     continue;
                 }
-                let tops = nodes.map(|at| self.top(known, at));
+                // Follow the contour of a bank instead of crossing it head
+                // on. Sample the smoothed terrain only at the five nodes.
+                let [u, v] = self.way;
+                let banks = nodes.map(|at| {
+                    let left = self.top(known, at.translated([v, 0., -u]));
+                    let right = self.top(known, at.translated([-v, 0., u]));
+                    (0.5 * (left - right)).clamp(-0.55, 0.55)
+                });
+                let over = |at: Location, bank: f64| at.translated([-v * bank, 0., u * bank]);
+                let tops = std::array::from_fn(|n| {
+                    let at = over(nodes[n], banks[n]);
+                    let (at, _) = self.bend(raised(at, self.top(known, at) + 0.15), square.middle);
+                    self.top(known, at)
+                });
                 // m² of grains, which is what stops light.
                 let kg = load / low * field * square.shows;
                 let area = 1.5 * kg / (on.grain.density() * on.grain.diameter());
@@ -760,25 +877,19 @@ impl Scene<'_> {
                     if fly * square.shows * bulge < P.faint {
                         continue;
                     }
-                    let at = place(along(part(k)));
-                    let now = square.bead(stream, along(part(k)), square.age, &self.picture);
-                    let then = self.before.filter(|_| self.dt > 0.).map(|streams| {
-                        square.bead(
-                            &streams[which],
-                            along(part(k)),
-                            square.age - self.dt,
-                            &self.picture,
-                        )
-                    });
-                    let moved =
-                        then.map_or([0.; 2], |then| [0, 1].map(|k| (now[k] - then[k]) / self.dt));
+                    let at = over(place(along(part(k))), between(&banks, part(k)));
+                    let top = between(&tops, part(k));
+                    let (at, light) = self.bend(raised(at, top + 0.15), square.middle);
+                    if light * fly * square.shows * bulge < P.faint {
+                        continue;
+                    }
                     let ball = Ball {
-                        at: raised(at, between(&tops, part(k))),
-                        pace: [0, 1].map(|k| breeze[k] + moved[k]),
+                        at: raised(at, top),
+                        pace: breeze,
                         breeze,
                         come: come.low,
                         wide: wides[which] * (P.tapers + (1. - P.tapers) * bulge),
-                        area: 2. * area * fly * bulge / whole,
+                        area: 2. * area * fly * bulge * light / whole,
                         grain: on.grain,
                         size: if which == 0 { FLAKE } else { SAND },
                         id: square.name(which * BEADS + k),
@@ -792,38 +903,44 @@ impl Scene<'_> {
 
     /// Haze that hangs in the air, thinner and slower to change the higher it is.
     fn veils(&self, come: &mut Come, known: &mut Known, seen: &mut Vec<Particle>) {
-        // In 1/m at the eye, over open loose ground. The peak gust band is 1.25x the
-        // mean, so capping the mean at 0.8 * veil_cap bounds the final extinction at
-        // veil_cap and keeps nearby craft readable through gusts.
-        let mean_cap = 0.8 * self.picture.veil_cap;
+        // Concentrate the wind's load in short fronts. Limit only the peak
+        // over open ground, before tapering to a small fraction in the gaps.
         let hazes = [
             haze_of_snow(self.speed),
             haze_of_sand_with(self.speed, &self.lifts),
         ]
         .map(|haze| {
             let shown = haze * smooth(2. * haze / P.thin - 1.);
-            shown / (1. + shown / mean_cap)
+            let cap = self.picture.veil_cap;
+            cap * (5. * shown / cap).tanh()
         });
-        // What the balls of each part take in their middles, so that both together
-        // take that at the eye.
-        let bell = |part: usize| {
-            let off: f64 = (P.eye - P.heights[part]) / P.balls[part];
-            (-0.5 * off * off).exp()
-        };
+        let heights = [P.heights, [0.2, 3.8]];
+        let widths = [P.balls, [1.4, 3.2]];
+        // What the balls of each part take in their middles, so that both
+        // together take the prescribed amount at the eye.
         let middles: [[f64; 2]; 2] = std::array::from_fn(|which| {
+            let bell = |part: usize| {
+                let off = (P.eye - heights[which][part]) / widths[which][part];
+                (-0.5 * off * off).exp()
+            };
             let on = &self.kinds[which].on;
             let friction = on.friction(self.speed, 10.);
-            let high = aloft_with(on.grain, friction, [P.eye, P.heights[1]], &self.lifts);
+            let high = aloft_with(on.grain, friction, [P.eye, heights[which][1]], &self.lifts)
+                * if which == 0 { self.snowfall } else { 1. };
             [(1. - high * bell(1)) / bell(0), high].map(|share| share * hazes[which])
         });
         for (part, layer) in P.veils.into_iter().enumerate() {
-            let speed = self.speed * (P.heights[part].max(P.eye) / 10.).powf(P.shear);
+            let speed = if part == 0 {
+                self.speed * FRONT_SPEED
+            } else {
+                self.speed * (P.heights[part] / 10.).powf(P.shear)
+            };
             let breeze = self.way.map(|k| k * speed);
             (0..2).for_each(|k| come.veils[part][k] += breeze[k] * self.dt);
-            if hazes.iter().all(|&haze| haze <= 0.) {
+            if middles.iter().all(|m| m[part] <= 0.) {
                 continue;
             }
-            let (wide, come) = (P.balls[part], come.veils[part]);
+            let come = come.veils[part];
             let field = (layer.square as f64 * CELL).powi(2);
             for square in squares(self.eye, layer, come, self.now.seconds()) {
                 let flies = square.kinds(self.flies(known, square.middle)[1]);
@@ -831,17 +948,15 @@ impl Scene<'_> {
                     continue;
                 }
                 let top = self.top(known, square.middle);
-                // Gust bands open clearer gaps between denser sheets of blowing snow.
-                let band = (self.gust(square.middle) / self.speed.max(1.))
-                    .powi(2)
-                    .clamp(0.55, 1.25);
+                let band = self.front(square.middle);
                 for (which, fly) in flies.into_iter().enumerate() {
                     let area = middles[which][part] * band * fly * square.shows * field;
                     if area <= 0. || fly * square.shows < P.faint {
                         continue;
                     }
+                    let wide = widths[which][part];
                     let ball = Ball {
-                        at: raised(square.middle, top + P.heights[part]),
+                        at: raised(square.middle, top + heights[which][part]),
                         pace: breeze,
                         breeze,
                         come,
@@ -854,6 +969,63 @@ impl Scene<'_> {
                     };
                     seen.push(ball.picture());
                 }
+            }
+        }
+    }
+
+    /// Solid bodies only close enough to resolve. Ride the lower veil's wind
+    /// on a separate lattice so the GPU never spends haze slots on grains.
+    fn grains(&self, come: &Come, known: &mut Known, seen: &mut Vec<Particle>) {
+        let strength = smooth((self.speed - 9.) / 12.);
+        if strength <= 0. {
+            return;
+        }
+        let layer = LayerParams {
+            square: 29,
+            far: 14.,
+            lasts: 5.,
+        };
+        let [u, v] = self.way;
+        let speed = FRONT_SPEED * self.speed;
+        for square in squares(self.eye, layer, come.veils[0], self.now.seconds()) {
+            let supply = square.kinds(self.flies(known, square.middle)[0]);
+            let top = self.top(known, square.middle);
+            let band = self.front(square.middle);
+            for (which, fly) in supply.into_iter().enumerate() {
+                let snow = which == 0;
+                let lift = if snow { 1.3 + self.snowfall } else { 1.7 };
+                let height = 0.45 + lift * square.dice(6);
+                let (position, light) =
+                    self.bend(raised(square.middle, top + height), square.middle);
+                let [x, y, z] = position.relative_to(self.eye);
+                let distance = x.hypot(z).hypot(y);
+                let edge = smooth((distance - 1.5) / 1.5) * smooth((layer.far - distance) / 2.);
+                let count = strength * fly * light * edge * square.shows * (14. + 180. * band);
+                if count < 1. {
+                    continue;
+                }
+                let velocity = [u * speed, 0., v * speed];
+                let solid_radius = if snow { 0.0022 } else { 0.0007 };
+                seen.push(Particle {
+                    position,
+                    velocity,
+                    pace: velocity.map(|v| v as f32),
+                    within: Medium::Air,
+                    water: false,
+                    haze: false,
+                    solid_count: count as f32,
+                    solid_radius,
+                    radius: solid_radius * count.cbrt() as f32,
+                    strip: [-v as f32 * 2., 0., u as f32 * 2.],
+                    arc: [u as f32 * 3.5, 0., v as f32 * 3.5],
+                    fan: [0., 0.8, 0.],
+                    material: if snow { Material::Snow } else { Material::Sand },
+                    mineral_area: if snow { [0.; 4] } else { [0., 1., 0., 0.] },
+                    orientation: [0., 0., 0., 1.],
+                    id: square.name(2 * (BEADS + 2) + which),
+                    age_s: square.age as f32,
+                    ..Particle::default()
+                });
             }
         }
     }

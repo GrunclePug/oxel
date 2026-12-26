@@ -1,6 +1,8 @@
 //! What shows of drifting snow is as much as flies.
-use oxel_drift::Drifts;
-use oxel_ground::{Brush, CELL, Column, Domain, Geology, Location, Material, Particle, Tool, Wind};
+use oxel_drift::{Block, Drifts};
+use oxel_ground::{
+    Brush, CELL, Column, Domain, Geology, Location, Material, Medium, Particle, Tool, Wind,
+};
 use std::collections::BTreeMap;
 use std::f64::consts::FRAC_PI_2;
 
@@ -45,7 +47,7 @@ fn a_picture_shows_what_flies_and_stands_still_with_the_clock() {
         let seen = world.particles().to_vec();
         let near = |p: &&Particle| {
             let [x, _, z] = p.position.relative_to(Location::ZERO);
-            x.hypot(z) < 20.
+            p.haze && x.hypot(z) < 20.
         };
         let (low, high): (Vec<_>, Vec<_>) = seen.iter().filter(near).partition(|p| p.scatter < 1.);
         let sum = |all: &[&Particle]| all.iter().map(|p| area(p)).sum::<f64>();
@@ -245,6 +247,9 @@ fn a_storm_hangs_high_and_stays_within_what_can_be_drawn() {
         } else {
             blown(Beach, speed)
         };
+        if snow {
+            world.set_weather(1. / 3_600_000., -12., false);
+        }
         for _ in 0..20 {
             let all = picture(&mut world, &drifts, 0.7, Location::ZERO);
             let count = all.len();
@@ -253,7 +258,8 @@ fn a_storm_hangs_high_and_stays_within_what_can_be_drawn() {
                 "{count} balls at {speed} m/s"
             );
             let ground = world.cover([0, 0]).top;
-            let high = all.iter().filter(|p| p.position.local[1] > ground + 5.);
+            let roof = if snow { 5. } else { 3.5 };
+            let high = all.iter().filter(|p| p.position.local[1] > ground + roof);
             assert!(high.count() > 30, "nothing above the roof of a truck");
         }
     }
@@ -300,5 +306,149 @@ fn snakes_run_on_over_ground_that_was_just_touched() {
     for tick in 0..90 {
         let now = near(&mut world);
         assert!(now > 0.4 * before, "{now} m² of {before} in tick {tick}");
+    }
+}
+
+#[test]
+fn streamers_part_around_a_block() {
+    let (mut open, free) = blown(Winter, 26.);
+    let before = picture(&mut open, &free, 1., Location::ZERO);
+    // Put the same incoming stream on either side of the dividing line.
+    // At a fixed origin the random lattice can leave one side empty.
+    let bead = before
+        .iter()
+        .filter(|p| p.scatter < 1.)
+        .max_by(|a, b| a.radius.total_cmp(&b.radius))
+        .expect("a streamer");
+    let top = bead.position.local[1];
+    for side in [-1., 1.] {
+        let (mut blocked, drift) = blown(Winter, 26.);
+        // Insert it between the step and the picture, before the ground
+        // solver can change the supply in its shadow.
+        blocked.step_empty(1., Location::ZERO);
+        let centre = bead.position.translated([0., 1., -side * 0.6]);
+        drift.stand(
+            &mut blocked,
+            [Block::new([2., 1., 1.2])],
+            centre,
+            [0., 0., 0., 1.],
+        );
+        drift.show(&mut blocked, Location::ZERO);
+        let after = blocked.particles();
+        let bent = after
+            .iter()
+            .find(|p| p.id == bead.id)
+            .expect("the same bead");
+        let [x, y, z] = bent.position.relative_to(centre);
+        assert!(x.abs() < 1. && side * z > 1.2, "bead at {x}, {y}, {z}");
+        assert!((bent.position.local[1] - top).abs() < 0.1);
+        assert!(area(bent) > area(bead), "flank failed to brighten");
+        for p in after.iter().filter(|p| p.haze && p.scatter < 1.) {
+            let [x, _, z] = p.position.relative_to(centre);
+            assert!(
+                x.abs() >= 2. || z.abs() >= 1.2,
+                "bead inside block at {x}, {z}"
+            );
+        }
+    }
+}
+
+/// Extinction at driver height, averaged across a patch of road. The integral
+/// of each Gaussian over the horizontal plane leaves its vertical profile.
+fn extinction(all: &[Particle], eye: Location) -> f64 {
+    let mut total = 0.;
+    for p in all.iter().filter(|p| p.scatter >= 1.) {
+        let [x, y, z] = p.position.relative_to(eye);
+        if x.abs() < 5. && z.abs() < 9. {
+            let width = f64::from(p.scatter);
+            total += area(p) * (-0.5 * (y / width).powi(2)).exp()
+                / (std::f64::consts::TAU.sqrt() * width);
+        }
+    }
+    total / 180.
+}
+
+#[test]
+fn fronts_sweep_downwind_leaving_clear_gaps() {
+    for (mut world, drift) in [blown(Winter, 26.), blown(Beach, 26.)] {
+        let eye = Location::new(0., world.cover([0, 0]).top + 1.5, 0.);
+        let ahead = eye.translated([19.5, 0., 0.]);
+        let mut road = Vec::new();
+        for _ in 0..=40 {
+            let all = picture(&mut world, &drift, 0.1, eye);
+            assert!(all.len() < 3500, "{} puffs", all.len());
+            road.push([extinction(&all, eye), extinction(&all, ahead)]);
+        }
+        let crest = road.iter().position(|v| v[0] > 0.12).expect("dense front");
+        assert!(
+            road[..crest].iter().any(|v| v[0] < 0.01) && road[crest..].iter().any(|v| v[0] < 0.01),
+            "{road:?}"
+        );
+        assert!(
+            road.windows(11)
+                .any(|w| w[0][0] > 0.12 && w[0][1] < 0.03 && w[10][1] > 0.1 && w[10][0] < 0.03),
+            "{road:?}"
+        );
+    }
+}
+
+#[test]
+fn only_falling_snow_lifts_the_upper_veil() {
+    let (mut world, drift) = blown(Winter, 26.);
+    let ground = world.cover([0, 0]).top;
+    let dry = picture(&mut world, &drift, TICK, Location::ZERO);
+    assert!(dry.iter().any(|p| p.scatter >= 1.));
+    assert!(
+        dry.iter()
+            .all(|p| p.position.local[1] < ground + 0.5 && p.scatter <= 1.1)
+    );
+    world.set_weather(0.5 / 3_600_000., -12., false);
+    let snow = picture(&mut world, &drift, TICK, Location::ZERO);
+    assert!(
+        snow.iter()
+            .any(|p| p.position.local[1] > ground + 5. && p.scatter > 3.)
+    );
+}
+
+#[test]
+fn near_the_eye_real_crystals_and_grains_fly_with_the_wind() {
+    for ((mut world, drift), material, radius) in [
+        (blown(Winter, 26.), Material::Snow, 0.0022),
+        (blown(Beach, 26.), Material::Sand, 0.0007),
+    ] {
+        let eye = Location::new(0., world.cover([0, 0]).top + 1.5, 0.);
+        let mut counts = Vec::new();
+        for _ in 0..20 {
+            picture(&mut world, &drift, 0.2, eye);
+            let mut count = 0.;
+            let mut parcels = 0;
+            for p in world.particles().iter().filter(|p| !p.haze) {
+                let [x, y, z] = p.position.relative_to(eye);
+                assert!((1.5..=14.).contains(&x.hypot(y).hypot(z)));
+                assert_eq!(p.within, Medium::Air);
+                assert!(!p.water && p.solid_count >= 1. && p.solid_radius == radius);
+                assert_eq!(p.material, material);
+                if material == Material::Sand {
+                    assert_eq!(p.mineral_area, [0., 1., 0., 0.]);
+                }
+                let [u, _, v] = world.wind_at(eye, 10.);
+                let [x, _, z] = p.velocity;
+                let alignment = (x * u + z * v) / (x.hypot(z) * u.hypot(v));
+                assert!(
+                    x > 10. && alignment > 0.95,
+                    "velocity {:?} in wind {u}, {v}",
+                    p.velocity
+                );
+                assert!(p.strip != [0.; 3] && p.arc != [0.; 3] && p.fan != [0.; 3]);
+                count += p.solid_count;
+                parcels += 1;
+            }
+            assert!((20..=48).contains(&parcels), "{parcels} parcels");
+            counts.push(count);
+        }
+        assert!(
+            counts.iter().copied().fold(0., f32::max)
+                > 2. * counts.iter().copied().fold(f32::INFINITY, f32::min)
+        );
     }
 }
