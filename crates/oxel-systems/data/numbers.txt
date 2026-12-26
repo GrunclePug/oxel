@@ -356,7 +356,8 @@
    2 crates/oxel-whitewater/src/shares.rs
    5 crates/oxel-whitewater/src/spinner.rs
    5 crates/oxel-whitewater/src/world.rs
-  18 games/lab/src/craft/boat.rs
+   5 games/lab/src/chase.rs
+  20 games/lab/src/craft/boat.rs
    4 games/lab/src/craft/bolts.rs
   52 games/lab/src/craft/cargo.rs
    2 games/lab/src/craft/exhibit.rs
@@ -370,18 +371,20 @@
  813 games/lab/src/craft/ship/look.rs
   32 games/lab/src/craft/ship/mod.rs
    1 games/lab/src/desktop.rs
-  13 games/lab/src/drive.rs
-   3 games/lab/src/field.rs
+  14 games/lab/src/drive.rs
+   4 games/lab/src/field.rs
    5 games/lab/src/film/measure.rs
   19 games/lab/src/film/mod.rs
   87 games/lab/src/film/scenes.rs
   18 games/lab/src/film/sheet.rs
-   5 games/lab/src/game.rs
+   4 games/lab/src/game.rs
   50 games/lab/src/hud/board.rs
   19 games/lab/src/hud/cable.rs
+  99 games/lab/src/hud/dash.rs
  121 games/lab/src/hud/flight.rs
  323 games/lab/src/hud/icons.rs
- 214 games/lab/src/hud/mod.rs
+ 152 games/lab/src/hud/mod.rs
+  14 games/lab/src/hud/opening.rs
  144 games/lab/src/hud/panels.rs
  128 games/lab/src/hud/parameters.rs
   34 games/lab/src/maps/bay.rs
@@ -396,6 +399,7 @@
   20 games/lab/src/options.rs
   10 games/lab/src/pilot.rs
    2 games/lab/src/replay.rs
+   2 games/lab/src/sight.rs
   10 games/lab/src/stage.rs
   12 games/lab/src/stage/hall.rs
    5 games/lab/src/truck/mod.rs
