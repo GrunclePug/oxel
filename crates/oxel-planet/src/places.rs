@@ -35,8 +35,8 @@ pub struct Place {
 pub const PLACES: [Place; 1] = [Place {
     key: "bay",
     label: "River bay",
-    at: [27.46221, 140.40544],
-    heading: 25.,
+    at: [27.462115, 140.40567],
+    heading: 12.,
     why: "A river of 60 m³/s leaves its valley between green mountains and runs over a beach into a deep bay.",
 }];
 

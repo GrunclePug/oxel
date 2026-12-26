@@ -701,6 +701,15 @@ impl Patch {
             silt = silt.max(part);
             washed = washed.max(part * mouth.waves);
         }
+        // Wind heaps dry sand of a beach or a spit around the first grass.
+        let (mut hill, mut loose) = (0., 0.);
+        let sandy = strand.dunes.max(silt.min(washed));
+        if sandy > 0. && z > 0. {
+            let line = comes(strand.beach, washed)[1];
+            loose = sandy * smooth(line, line + 0.2, z) * (1. - smooth(3.5, 5., z));
+            hill = heap([n[0], n[1], n[2]]) * loose;
+            z += HEAPS * hill;
+        }
 
         // Dunes of blown sand on flat dry land.
         let mut sand = 0.;
@@ -887,7 +896,9 @@ impl Patch {
                 sand,
                 open: washed,
                 strand: waves,
-                stones: strand.stones,
+                stones: strand.stones.max(shells(waves, n[1])),
+                loose,
+                dune: hill,
                 silt,
                 bed,
                 near,
@@ -918,6 +929,8 @@ struct Strand {
     stones: f32,
     /// Rise over run of the beach.
     beach: f32,
+    /// How far this is land where the wind heaps up sand of the beach, 0 to 1.
+    dunes: f32,
 }
 /// Slope of a beach of fine sand, and of one of pebbles (Bascom 1951).
 const BEACH: [f32; 2] = [0.02, 0.143];
@@ -929,14 +942,31 @@ const BERM: [f32; 2] = [1.5, 2.6];
 /// next, and how much higher the last high water stood.
 const SWELL: [f32; 3] = [1., 100., 0.4];
 
-/// How far waves come up a beach at a height over the sea, see [`Column::strand`]. One wave
-/// in fifty runs higher than this (Stockdon and others 2006).
-fn reached(z: f32, beach: f32, open: f32) -> f32 {
+/// The first dunes behind a beach are half a metre to two metres high (Hesp 2002), m.
+const HEAPS: f32 = 1.1;
+/// Height of one of them over [`HEAPS`]. Each lies some 5 to 10 m from the next, with flat
+/// sand between them. `n` are the noises of 9.5, 4.8 and 2.4 m.
+fn heap(n: [f32; 3]) -> f32 {
+    smooth(0.05, 1.1, 0.8 * n[0] + 0.5 * n[1] + 0.2 * n[2])
+}
+/// Share of shells and pebbles on sand where the waves that came farthest have left them,
+/// by [`Column::strand`]. They lie in heaps that `n` tells apart.
+fn shells(strand: f32, n: f32) -> f32 {
+    0.4 * smooth(0.4, 1., strand) * smooth(1.35, 1.05, strand) * smooth(-0.3, 0.6, n)
+}
+
+/// Heights over the sea that waves reach now, and that they reached at the last high water,
+/// m. One wave in fifty runs higher than this (Stockdon and others 2006).
+fn comes(beach: f32, open: f32) -> [f32; 2] {
     let [high, long, tide] = SWELL;
     let steep = 0.35 * beach * (high * long).sqrt();
     let swash = 0.5 * (high * long * (0.563 * beach * beach + 0.004)).sqrt();
     let now = open * 1.1 * (steep + swash);
-    let last = now + open * tide;
+    [now, now + open * tide]
+}
+/// How far waves come up a beach at a height over the sea, see [`Column::strand`].
+fn reached(z: f32, beach: f32, open: f32) -> f32 {
+    let [now, last] = comes(beach, open);
     let up = if z > last {
         (1. - (z - last) / beach).max(0.)
     } else {
@@ -970,6 +1000,7 @@ fn shore(z: f32, slope: f32, far: f32, open: f32, g: &Ground, n: [f32; 3]) -> St
             z: z + cut * (1. - smooth(40., 100., x)) * (platform - z),
             stones,
             beach,
+            dunes: 0.,
         };
     }
     let crest = berm / beach;
@@ -992,10 +1023,13 @@ fn shore(z: f32, slope: f32, far: f32, open: f32, g: &Ground, n: [f32; 3]) -> St
         * (1. - smooth(0.05, 0.12, s))
         * smooth(1.2, 2.4, z)
         * (1. - smooth(2.4, 4.5, z));
+    // Farther in no new sand arrives.
+    let dunes = open * (1. - smooth(0.1, 0.4, stones)) * (1. - smooth(3. * crest, 4. * crest, x));
     Strand {
         z: z + cut * (1. - smooth(end, 1.6 * end, x)) * (flat - z) + fallen + ridge,
         stones: stones.max(foot * open),
         beach,
+        dunes,
     }
 }
 
@@ -1111,6 +1145,23 @@ mod tests {
         assert!(reached(0., 0.05, 1e-3) < 0.01 && reached(0., 0.05, 1e-40) == 0.);
         // Pebbles are steep, and waves run up farther.
         assert!(reached(1., BEACH[1], 1.) > reached(1., BEACH[0], 1.));
+    }
+
+    /// Low hills with flat sand between them, and none where waves come.
+    #[test]
+    fn the_first_dunes_lie_behind_the_berm() {
+        let part = |x: f32| shore(3., 0.02, x, 1., &Ground::default(), [0.; 3]).dunes;
+        assert!(part(120.) > 0.9 && part(400.) == 0.);
+        // Noise is as often below zero as above.
+        let all: Vec<f32> = (0..1000)
+            .map(|k| [0, 1, 2].map(|c| 2. * unit(hash(k, c)) as f32 - 1.))
+            .map(heap)
+            .collect();
+        let flat = all.iter().filter(|h| **h < 0.05).count();
+        let high = all.iter().filter(|h| **h > 0.5).count();
+        assert!((400..700).contains(&flat) && high > 80, "{flat} and {high}");
+        // Shells lie along one line.
+        assert!(shells(1., 1.) > 0.3 && shells(0.2, 1.) == 0. && shells(1.6, 1.) == 0.);
     }
 
     /// Deserts looked like salt and pepper from orbit: each square was all sand or none.

@@ -30,6 +30,10 @@ pub(crate) struct Lie {
     /// Share of pebbles on a beach, and of the sand that a river has brought to its mouth.
     pub stones: f32,
     pub silt: f32,
+    /// Share of beach sand that wind has laid down, out of reach of the waves.
+    pub loose: f32,
+    /// How high the sand lies that wind has heaped up behind a beach, 0 to 1.
+    pub dune: f32,
     pub bed: Option<Bed>,
     /// 1 in a river, 0 where it shapes the land no more.
     pub near: f32,
@@ -215,6 +219,8 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         strand,
         stones,
         silt,
+        loose,
+        dune,
         bed,
         near,
         level,
@@ -271,6 +277,8 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         rock *= grown;
     }
     let shore = z - pool;
+    // Share of clean sand from the sea.
+    let mut clean = 0.;
     if shore < 5. && z > -200. && level.is_some() {
         let sandy = open * (1. - smooth(3., 5., shore)) * (1. - smooth(0.35, 0.6, slope));
         let calm = (1. - open) * (1. - smooth(0.4, 1.4, shore + 0.3 * n[1]));
@@ -293,6 +301,7 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
             soil[i] = soil[i] * (1. - k) + add[i];
         }
         rock *= 1. - k;
+        clean = sandy;
     }
     // Ground water draws up into the soil. That of a river ends where its bed does not
     // reach the land any more, and not with a step in the middle of a plain.
@@ -310,10 +319,14 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         .map_or(0., |l| draws(l) * smooth(0., 0.4, near))
         .max(sea)
         * holds;
-    let moisture = (0.04 + 0.45 * (g.runoff / 0.6).min(1.) + 0.12 * smooth(0.1, 0.6, g.rain))
+    // Rain runs through sand within hours, and its top dries.
+    let rains = 0.45 * (g.runoff / 0.6).min(1.) + 0.12 * smooth(0.1, 0.6, g.rain);
+    let moisture = (0.04 + rains * (1. - 0.9 * clean))
         .max(damp)
-        // Waves have wet it, and the line of the last high water is still damp.
-        .max(0.95 * smooth(0.5, 1.8, strand))
+        // Water that waves leave stands in the sand up to its top near the edge of the sea.
+        .max(smooth(0.4, 0.15, shore) * smooth(0.1, 0.5, open))
+        // Waves have wet it. Up at the line of the last high water it has dried again.
+        .max(0.95 * smooth(1.1, 2., strand))
         .min(1.);
     // Snow that lasts through the summer, longest in gullies, thinner on steep ground.
     let cold = Year {
@@ -350,11 +363,19 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
     // Floods take the trees beside it, and grass comes where they would drop leaves.
     let stays = 1. - smooth(0.6, 0.97, near);
     let turf = [grass + litter * (1. - stays), straw, moss, litter * stays];
+    // The first grass of a beach stands in tufts on the sand that it holds, where other
+    // plants could grow too (Huiskes 1979). Much of it is dry.
+    let tufts = dune * (2. * turf.iter().sum::<f32>()).min(1.) * grown;
+    let turf = std::array::from_fn(|i| {
+        let own = turf[i] * clear;
+        own + tufts * [0.22, 0.38, 0., 0.][i] * (1. - clear)
+    });
     (
         Column {
             height: z.into(),
             soil: soil.map(f64::from),
-            compaction: (0.25 + 0.35 * dry * plain).into(),
+            // What wind has laid down is loose, and waves pack the rest.
+            compaction: (0.25 + 0.35 * dry * plain - 0.13 * loose).into(),
             moisture: moisture.into(),
             water_level: level.map(f64::from),
             snow_depth: snow.into(),
@@ -364,7 +385,7 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
             snow_grain_mm: 0.7,
             snow_water: 0.,
             asphalt: 0.,
-            turf: turf.map(|t| (t * clear).into()),
+            turf: turf.map(f64::from),
             crowns: (crowns * clear * stays).into(),
             strand: strand.into(),
             steepest: f64::INFINITY,
@@ -517,6 +538,8 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
             slope,
             bare: bare(&g, slope, 0., [n, -n], 0.),
             open,
+            // As much as the first dunes of a beach cover in the mean.
+            dune: 0.3 * open * smooth(1.2, 2.4, z) * (1. - smooth(3.5, 5., z)),
             level: (z < 5. && !dry).then_some(0.),
             sand,
             n: [n, -n, 0.],
@@ -607,6 +630,46 @@ mod tests {
         let most = off.iter().copied().fold(0., f32::max);
         println!("off by {mean} m in the mean, {most} m at most");
         assert!(mean < 450. && most < 900.);
+    }
+
+    /// Whoever began at the bay stood on a brown plain without a detail. Rain of the woods
+    /// behind it had wet the sand, and nothing grew before the first trees.
+    #[test]
+    fn a_beach_is_wet_at_the_water_and_grass_stands_on_its_dunes() {
+        let g = Ground {
+            rain: 2.,
+            runoff: 1.,
+            warm: 24.,
+            rock: 1.,
+            ..Ground::default()
+        };
+        let at = |z: f32, dune: f32, g: &Ground| {
+            let lie = Lie {
+                z,
+                slope: 0.02,
+                open: 1.,
+                loose: dune,
+                dune,
+                level: Some(0.),
+                ..Lie::default()
+            };
+            lay(g, &lie).0
+        };
+        let (edge, sand, dune) = (at(0.1, 0., &g), at(1.4, 0., &g), at(2., 1., &g));
+        let grown = |c: &Column| c.turf.iter().sum::<f64>();
+        assert!(edge.moisture > 0.95 && sand.moisture < 0.15);
+        let [wet, dry] = [&edge, &sand].map(|c| colour(c, 0.02));
+        assert!(dry[1] > 1.6 * wet[1], "{dry:?} beside {wet:?}");
+        assert!(grown(&edge) == 0. && grown(&sand) < 0.01, "{sand:?}");
+        assert!((0.3..0.8).contains(&grown(&dune)), "{dune:?}");
+        assert!(dune.crowns < 0.1 && dune.compaction < sand.compaction);
+        // Where nothing else grows, no grass does.
+        let desert = Ground {
+            rain: 0.02,
+            runoff: 0.,
+            ..g
+        };
+        assert!(grown(&at(2., 1., &desert)) < 0.05);
     }
 
     /// Near by the bed of a river shows through its water, and so it does from afar. A
