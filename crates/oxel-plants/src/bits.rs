@@ -322,7 +322,15 @@ impl Bits {
     }
 
     /// All of them go on by `dt` in a wind, m/s. `under` is asked where they come down.
-    pub fn step(&mut self, dt: f64, wind: DVec3, law: &Flies, under: impl Fn(Location) -> Under) {
+    /// `gravity` pulls them down, m/s².
+    pub fn step(
+        &mut self,
+        dt: f64,
+        wind: DVec3,
+        gravity: f64,
+        law: &Flies,
+        under: impl Fn(Location) -> Under,
+    ) {
         let steps = (dt / STEP).ceil().clamp(1., 16.);
         let part = dt / steps;
         self.turn = (self.turn + 1) % LOOKS;
@@ -344,8 +352,9 @@ impl Bits {
                 bit.age += part;
                 let past = wind - bit.speed;
                 // Drag by the square of the speed, implicit, so that no step is too long.
-                let drag = G * past.length() / (falls * falls);
-                let mut pull = -G * DVec3::Y;
+                // They were seen to fall on Earth, and the air holds them as well anywhere.
+                let drag = STANDARD_GRAVITY * past.length() / (falls * falls);
+                let mut pull = -gravity * DVec3::Y;
                 if matches!(bit.kind, Kind::Leaf) {
                     // It rocks from side to side, with the beat of its own.
                     let beat = (7. + 4. * bit.tone) * bit.age + 40. * bit.tone;
@@ -445,7 +454,13 @@ mod tests {
                 bits.add(bit(kind));
                 let mut time = 0.;
                 while !bits.all[0].is_at_rest() {
-                    bits.step(dt, dvec3(2., 0., 0.), &Flies::default(), |_| FLAT);
+                    bits.step(
+                        dt,
+                        dvec3(2., 0., 0.),
+                        STANDARD_GRAVITY,
+                        &Flies::default(),
+                        |_| FLAT,
+                    );
                     time += dt;
                     assert!(time < 30. && bits.all[0].at.is_finite(), "{kind:?}");
                 }
@@ -476,11 +491,11 @@ mod tests {
             ..Flies::default()
         };
         for _ in 0..60 * 5 {
-            bits.step(1. / 60., DVec3::ZERO, &law, |_| FLAT);
+            bits.step(1. / 60., DVec3::ZERO, STANDARD_GRAVITY, &law, |_| FLAT);
         }
         assert_eq!(bits.all.len(), 5);
         for _ in 0..60 * 4 {
-            bits.step(1. / 60., DVec3::ZERO, &law, |_| FLAT);
+            bits.step(1. / 60., DVec3::ZERO, STANDARD_GRAVITY, &law, |_| FLAT);
         }
         assert!(bits.is_empty() && bits.all.capacity() == room);
         // So do as many as there may be, of which some took the place of others.
@@ -488,7 +503,7 @@ mod tests {
             bits.add(bit(Kind::Crumb));
         }
         for _ in 0..60 * 9 {
-            bits.step(1. / 60., DVec3::ZERO, &law, |_| FLAT);
+            bits.step(1. / 60., DVec3::ZERO, STANDARD_GRAVITY, &law, |_| FLAT);
         }
         assert!(bits.is_empty(), "{} are left", bits.all.len());
         bits.add(bit(Kind::Crumb));
@@ -500,12 +515,12 @@ mod tests {
         let mut bits = Bits::default();
         bits.add(bit(Kind::Chip));
         let law = Flies::default();
-        (0..600).for_each(|_| bits.step(1. / 60., DVec3::ZERO, &law, |_| FLAT));
+        (0..600).for_each(|_| bits.step(1. / 60., DVec3::ZERO, STANDARD_GRAVITY, &law, |_| FLAT));
         let deep = Under {
             height: -1.,
             ..FLAT
         };
-        (0..120).for_each(|_| bits.step(1. / 60., DVec3::ZERO, &law, |_| deep));
+        (0..120).for_each(|_| bits.step(1. / 60., DVec3::ZERO, STANDARD_GRAVITY, &law, |_| deep));
         assert!((bits.all[0].at.y + 1.).abs() < 0.02, "{}", bits.all[0].at);
     }
 }

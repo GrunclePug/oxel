@@ -118,6 +118,8 @@ pub struct Roots {
     pub mass: f64,
     pub wood: f64,
     pub volume: f64,
+    /// How strongly the place pulls down, m/s².
+    pub gravity: f64,
     /// Lift of the ground water on it, N.
     pub floats: f64,
     /// Pressure at rest on the pads, Pa.
@@ -298,7 +300,8 @@ impl Roots {
         let wood = ROOT_MASS * tree.mass();
         let mass = soil + wood;
         let under = (1. - ground.table().max(0.) / depth).clamp(0., 1.);
-        let floats = WATER * G * volume * under * under;
+        let gravity = ground.gravity;
+        let floats = WATER * gravity * volume * under * under;
         let strong = ROOT_WOOD * tree.kind.rupture;
         // Rot takes the thin ends first, so both ways to fail lose alike.
         let section = law.section * PI / 4. * d * d * tree.sound();
@@ -321,7 +324,7 @@ impl Roots {
             let wide = 2. * PI * (1. + 0.5 * BEYOND) * radius / AROUND as f64;
             let near = place.at(-at.y);
             let lies = (2. * near.cohesion + near.stress * near.friction) * from
-                + near.density * G * wide * from.min(0.3 * depth);
+                + near.density * gravity * wide * from.min(0.3 * depth);
             strands.push(Strand {
                 at,
                 out,
@@ -412,7 +415,7 @@ impl Roots {
             * depth
             * 2.
             * radius;
-        let rest = ((mass + tree.mass()) * G - floats) / carried.max(0.01 * radius * radius);
+        let rest = ((mass + tree.mass()) * gravity - floats) / carried.max(0.01 * radius * radius);
         let bearing = ground.bearing(radius);
         Self {
             strands,
@@ -422,6 +425,7 @@ impl Roots {
             mass,
             wood,
             volume,
+            gravity,
             floats,
             rest,
             first: bearing.depth(rest),
@@ -442,7 +446,7 @@ impl Roots {
             .map(|i| self.radius * (i as f64 / 400.).powi(2))
             .map(|up| {
                 let held = self.answer(up * DVec3::Y, &DMat3::IDENTITY).force.y;
-                self.mass * G - self.floats - held
+                self.mass * self.gravity - self.floats - held
             })
             .fold(0., f64::max)
     }
@@ -562,6 +566,15 @@ impl Roots {
         });
         sum.map(|v| v / all.max(1e-9))
     }
+    /// Something else pulls at it from now on, m/s². What the soil then holds takes roots that
+    /// [grow](Self::grow) in it, and [`replace`](Self::replace).
+    pub(crate) fn feel(&mut self, gravity: f64) {
+        let more = gravity / self.gravity;
+        self.gravity = gravity;
+        self.floats *= more;
+        self.rest *= more;
+        self.first = self.bearing.depth(self.rest);
+    }
     /// The same roots in other soil. They keep the worst that happened.
     pub(crate) fn replace(&mut self, mut now: Self) {
         for (new, old) in now.strands.iter_mut().zip(&self.strands) {
@@ -617,6 +630,8 @@ pub struct Moment {
     pub answer: Answer,
     /// Of the plate's weight about the line it turns on.
     pub plate: f64,
+    /// How strongly the place pulls down, m/s².
+    pub gravity: f64,
 }
 
 /// A tree that a rope at a height pulls over towards +X, so slowly that the plate
@@ -634,8 +649,8 @@ struct Pull {
 impl Pull {
     fn new(tree: &Tree, roots: &Roots, rope: f64) -> Self {
         Self {
-            weight: tree.mass() * G,
-            plate: roots.mass * G - roots.floats,
+            weight: tree.mass() * roots.gravity,
+            plate: roots.mass * roots.gravity - roots.floats,
             centre: tree.centre(),
             rope,
             at: [0.; 2],
@@ -699,6 +714,7 @@ impl Pull {
             moved,
             answer,
             plate: plate * answer.hinge,
+            gravity: roots.gravity,
         }
     }
 }

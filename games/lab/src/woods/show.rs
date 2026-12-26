@@ -15,7 +15,7 @@ use oxel_ground_render::{
 use oxel_plants::{
     forest::{Bow, Canopy, Drawn, Held, looks},
     grove::{Lush, Name, SIDE, Stem, Tile, corner, tile_of},
-    math::{DQuat, DVec3, dvec3},
+    math::{DQuat, DVec3, STANDARD_GRAVITY, dvec3},
     sway::{Gusts, Sway, Swing},
 };
 use std::{
@@ -513,6 +513,8 @@ fn patch(
     }
 }
 
+/// Nobody sees trees sway otherwise where gravity differs by less than this share.
+const ALIKE: f64 = 0.01;
 #[derive(Clone, Copy)]
 struct Shape {
     number: usize,
@@ -554,6 +556,8 @@ pub struct Grown {
     ends: HashMap<torn::End, usize>,
     bits: Bits,
     cable: Option<usize>,
+    /// How strongly the place pulls down for which the shapes sway, m/s².
+    gravity: f64,
 }
 /// What a frame says about its moment.
 pub struct Moment {
@@ -637,6 +641,13 @@ impl Grown {
     }
     /// What the next frame shows.
     pub fn show(&mut self, gpu: &Gpu, seen: &Seen, moment: &Moment) {
+        if (seen.gravity - self.gravity).abs() > ALIKE * self.gravity {
+            self.gravity = seen.gravity;
+            let sways = |(class, shape): (&Class, &mut Shape)| {
+                shape.sway = Sway::of(&class.tree(), seen.gravity);
+            };
+            self.shapes.iter_mut().for_each(sways);
+        }
         let now = Some((moment.epoch, moment.winter, seen.lush));
         if self.now != now {
             let same = self.plan.is_some_and(|plan| std::ptr::eq(plan, seen.plan))
@@ -829,6 +840,12 @@ impl Grown {
                         matches!(levels, Levels::Most | Levels::Afar),
                         "a shape begins with what shows from afar"
                     );
+                    let off = (self.gravity - STANDARD_GRAVITY).abs();
+                    let sway = if off <= ALIKE * STANDARD_GRAVITY {
+                        sway
+                    } else {
+                        Sway::of(&class.tree(), self.gravity)
+                    };
                     let shape = Shape {
                         number: self.crowd.add(gpu, model, &coats),
                         most: levels == Levels::Most,
@@ -1196,6 +1213,7 @@ mod tests {
             ahead: 0.,
             line: None,
             air: world.graph().look(&world.ports().air).clone(),
+            gravity: STANDARD_GRAVITY,
             time: world.graph().now(),
         }
     }

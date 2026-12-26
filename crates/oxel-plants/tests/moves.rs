@@ -73,7 +73,7 @@ fn it_sways_with_its_own_period() {
     let period = (ups[ups.len() - 1] - ups[0]) as f64 / (ups.len() - 1) as f64 * DT;
     // Roots that hardly move are stiffer than a slow pull finds them.
     let [low, high] = [1e15, oxel_plants::strength::rocks(&tree, &loam())]
-        .map(|ground| Chain::new(&tree, 40, ground).period(G));
+        .map(|ground| Chain::new(&tree, 40, ground).period(STANDARD_GRAVITY));
     assert!(
         (0.98 * low..1.02 * high).contains(&period),
         "{period} s, {low} to {high}"
@@ -423,4 +423,47 @@ fn the_tightest_moment_is_the_top_of_a_slow_pull() {
             );
         }
     }
+}
+
+/// On the moon, m/s².
+const MOON: f64 = 1.62;
+/// A trunk without limbs falls from 4 m in √(2h/g), and its books say what pulled at it.
+#[test]
+fn it_falls_as_the_place_pulls() {
+    for gravity in [STANDARD_GRAVITY, MOON] {
+        let tree = Tree::new(&SPRUCE, 0.3, 25.4);
+        let mut t = Moving::trunk(&tree, 4. * DVec3::Y, DQuat::IDENTITY);
+        for link in &mut t.links {
+            link.limbs.reach = Default::default();
+        }
+        let mut time = 0.;
+        while t.at.y > 0. {
+            let around = nowhere(&t).under(gravity);
+            t.step(1. / 960., &around, &mut [], &mut []);
+            time += 1. / 960.;
+        }
+        let want = (8. / gravity).sqrt();
+        assert!((time / want - 1.).abs() < 0.01, "{time} s, not {want}");
+        let pulled = t.books.weight.y / (-t.mass() * gravity * time);
+        assert!((pulled - 1.).abs() < 1e-9, "{pulled}");
+    }
+}
+/// A stem that weighs less sways a little faster, and less soil and plate hold a tree down.
+#[test]
+fn weight_slows_a_sway_and_holds_a_plate() {
+    let oak = Tree::new(&OAK, 0.3, 18.);
+    let period = |g| oxel_plants::sway::Sway::of(&oak, g).period;
+    assert!(period(MOON) < 0.999 * period(STANDARD_GRAVITY));
+    let lifts = |g| {
+        let ground = loam().under(g);
+        let roots = Roots::grow(&oak, &ground, |_| ground.strata(), &LAW);
+        [roots.lifts(), roots.mass * g]
+    };
+    let ([earth, heavy], [moon, light]) = (lifts(STANDARD_GRAVITY), lifts(MOON));
+    let less = earth - moon;
+    // Friction in the soil goes with its weight as well, but wood and suction hold as before.
+    assert!(
+        less > 0.99 * (heavy - light) && moon > 0.3 * earth,
+        "{moon:.0} N instead of {earth:.0}, of which {heavy:.0} is weight"
+    );
 }

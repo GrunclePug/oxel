@@ -8,7 +8,7 @@ use oxel_ground_render::{
 use oxel_plants::{
     Species, Tree,
     forest::{Bow, PLAIN},
-    math::AIR,
+    math::{AIR, STANDARD_GRAVITY},
     shape::{
         Detail, Dress, Material, Part, ROOT, SECOND, Surface, Vertex, mesh,
         pictures::{BARK, LEAVES, Page},
@@ -141,7 +141,7 @@ impl Class {
         Drawing {
             levels,
             coats,
-            sway: Sway::of(&tree),
+            sway: Sway::of(&tree, STANDARD_GRAVITY),
             bow,
             middle: tree.wind(10., AIR)[1],
         }
@@ -161,6 +161,7 @@ pub enum Levels {
 pub struct Drawing {
     pub levels: Vec<Level>,
     pub coats: Vec<Coat>,
+    /// On Earth.
     pub sway: Sway,
     pub bow: Bow,
     /// Height of the middle of the crown, m.

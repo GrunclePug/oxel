@@ -48,7 +48,7 @@
 //!     let [x, _, z] = stem.at.relative_to(eye);
 //!     // Kept for each stem from frame to frame, or its top would jump with each
 //!     // change of the wind. In a shader: a share of `swing.at` for each vertex.
-//!     let (sway, wind) = (Sway::of(&stem.tree), DVec3::new(6., 0., 0.));
+//!     let (sway, wind) = (Sway::of(&stem.tree, 9.81), DVec3::new(6., 0., 0.));
 //!     let mut swing = Swing::new(&sway, wind, [x, z]);
 //!     swing.go_on(&sway, wind, &Gusts::new(seconds, wind.length()), 1. / 60.);
 //!     for v in parts.iter().flat_map(|p| &p.vertices) {
@@ -147,15 +147,14 @@ impl Forest {
             // Before the bodies, which so get this in the same tick too.
             w.rank(Domain::TOUCH - 1);
             let (woods, land) = (w.writes(&woods), w.writes(&ground));
-            let (air, look) = (
-                w.reads(&ports.air),
-                w.senses(&ports.bodies, |_| 0, |a, b| a != b),
-            );
+            let (air, gravity) = (w.reads(&ports.air), w.reads(&ports.gravity));
+            let look = w.senses(&ports.bodies, |_| 0, |a, b| a != b);
             let (pushes, solids) = (w.gives(&ports.pushes), w.reads(&ports.pieces));
             move |io: &Io, over: Span| {
                 io.write(&woods).tick(&mut Outside {
                     land: &mut io.write(&land),
                     air: &io.read(&air),
+                    gravity: &io.read(&gravity),
                     look: &io.read(&look),
                     solids: &io.read(&solids),
                     pushes: &mut io.give(&pushes),

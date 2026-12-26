@@ -173,6 +173,8 @@ pub struct Moving {
     pub at: DVec3,
     pub speed: DVec3,
     pub plate: Option<Plate>,
+    /// How strongly the place pulls down, m/s².
+    gravity: f64,
     /// Damping over stiffness of the wood, and the time of a slow sway, s.
     lag: f64,
     slow: f64,
@@ -428,7 +430,7 @@ impl Moving {
     }
     /// The same with other links, to compare.
     pub fn of(chain: Chain, tree: &Tree, at: DVec3, roots: Roots) -> Self {
-        let mut moving = Self::loose(chain, tree, at, DQuat::IDENTITY);
+        let mut moving = Self::loose(chain, tree, at, DQuat::IDENTITY, roots.gravity);
         moving.root(Plate {
             home: at,
             radius: roots.radius,
@@ -444,7 +446,7 @@ impl Moving {
     /// A trunk that nothing holds, its thick end at a place. `turn` takes the
     /// vertical to where it points.
     pub fn trunk(tree: &Tree, at: DVec3, turn: DQuat) -> Self {
-        Self::loose(Chain::few(tree, 1e15), tree, at, turn)
+        Self::loose(Chain::few(tree, 1e15), tree, at, turn, STANDARD_GRAVITY)
     }
     /// Put roots and their soil on the thick end.
     pub fn root(&mut self, plate: Plate) {
@@ -452,8 +454,8 @@ impl Moving {
         self.links[0].joined(m, c, i);
         self.plate = Some(plate);
     }
-    fn loose(chain: Chain, tree: &Tree, at: DVec3, turn: DQuat) -> Self {
-        let slow = chain.period(G).min(10.);
+    fn loose(chain: Chain, tree: &Tree, at: DVec3, turn: DQuat, gravity: f64) -> Self {
+        let slow = chain.period(gravity).min(10.);
         let links = chain
             .joints
             .windows(2)
@@ -469,6 +471,7 @@ impl Moving {
             at,
             speed: DVec3::ZERO,
             plate: None,
+            gravity,
             lag: DAMPING * slow / PI,
             slow,
             stands: DVec3::ZERO,
@@ -567,16 +570,25 @@ impl Moving {
         let p = self.pose(&self.unknowns(), 0.);
         let mut e = [0.; 3];
         for (i, l) in self.links.iter().enumerate() {
-            let (at, v) = p.point(i, l.centre * l.axis());
-            e[0] += 0.5 * l.mass * v.length_squared()
-                + 0.5 * l.spin.dot(self.inertia(i, l.turn) * l.spin);
-            e[1] += l.mass * G * at.y;
+            let (at, _) = p.point(i, l.centre * l.axis());
+            e[0] += self.goes(&p, i);
+            e[1] += l.mass * self.gravity * at.y;
             if i > 0 {
                 let turn = self.bend(i) - self.links[i - 1].turn * l.set;
                 e[2] += 0.5 * l.spring * turn.length_squared();
             }
         }
         e
+    }
+    /// Energy of motion of the plate and the stub on it, J.
+    pub fn foot_goes(&self) -> f64 {
+        self.goes(&self.pose(&self.unknowns(), 0.), 0)
+    }
+    /// The same of a link.
+    fn goes(&self, p: &Pose, i: usize) -> f64 {
+        let l = &self.links[i];
+        let (_, v) = p.point(i, l.centre * l.axis());
+        0.5 * l.mass * v.length_squared() + 0.5 * l.spin.dot(self.inertia(i, l.turn) * l.spin)
     }
     fn inertia(&self, i: usize, turn: DQuat) -> DMat3 {
         let [across, along] = self.links[i].inertia;
@@ -688,8 +700,21 @@ impl Moving {
         let springs = [1e15].into_iter();
         let springs = springs.chain(self.links[1..].iter().map(|l| l.spring));
         let chain = Chain::with(&self.tree, joints.collect(), springs.collect());
-        self.slow = chain.period(G).clamp(0.02, 10.);
+        self.slow = chain.period(self.gravity).clamp(0.02, 10.);
         self.calm(1.);
+    }
+    pub fn gravity(&self) -> f64 {
+        self.gravity
+    }
+    /// Something else pulls at it from now on, m/s². A step does this by itself.
+    pub fn feel(&mut self, gravity: f64) {
+        let calm = self.lag * PI / (DAMPING * self.slow);
+        self.gravity = gravity;
+        self.pace();
+        self.calm(calm);
+        if let Some(roots) = self.plate.as_mut().and_then(|p| p.roots.as_mut()) {
+            roots.feel(gravity);
+        }
     }
     /// The joint whose last fibres have parted.
     fn parted(&self) -> Option<usize> {
@@ -883,14 +908,16 @@ impl Moving {
         const MOVES: f64 = 1. / 60.;
         // Of the time of its slowest sway.
         const SWAYS: f64 = 1. / 55.;
+        // Where everything falls faster, steps are shorter.
+        let falls = (STANDARD_GRAVITY / self.gravity).sqrt().min(1.);
         // Faster than 1 m/s as a whole: it falls, or whips back from a blow.
         let fast = self.energy()[0] > 0.5 * self.mass();
         let stands = self.is_rooted() && self.lean() < 0.3;
         let long = match (hit || self.whips > 0., stands, fast) {
             (true, ..) => HIT,
-            (_, true, false) => (SWAYS * self.slow).clamp(MOVES, 0.05),
-            (_, false, true) => LANDS,
-            _ => MOVES,
+            (_, true, false) => (SWAYS * self.slow).clamp(falls * MOVES, 0.05),
+            (_, false, true) => falls * LANDS,
+            _ => falls * MOVES,
         };
         // A splinter that whirls about turns by no more than this in a step, rad.
         let spin = self
@@ -919,6 +946,9 @@ impl Moving {
     /// guests where they are, for others to meet them, and the caller lets them
     /// [drift](Guest::drift) on.
     pub fn once(&mut self, dt: f64, around: &Around, guests: &mut [Guest], cables: &mut [Cable]) {
+        if around.gravity != self.gravity {
+            self.feel(around.gravity);
+        }
         self.comb(guests);
         let start = self.unknowns();
         let n = self.links.len();
@@ -976,7 +1006,7 @@ impl Moving {
         }
         // Accelerations at the joints that come from turning alone, and gravity.
         let mut acc = [DVec3::ZERO; MOST];
-        let mut now = dvec3(0., G, 0.);
+        let mut now = dvec3(0., self.gravity, 0.);
         for i in 0..n {
             acc[i] = now;
             now += p.spin[i].cross(p.spin[i].cross(p.reach[i]));
@@ -1366,8 +1396,8 @@ impl Moving {
                 Force {
                     link: i,
                     arm: mid,
-                    f: WATER * G * volume * under * DVec3::Y,
-                    falls: dt * WATER * G * volume * 0.5 / half * outer(DVec3::Y),
+                    f: WATER * self.gravity * volume * under * DVec3::Y,
+                    falls: dt * WATER * self.gravity * volume * 0.5 / half * outer(DVec3::Y),
                 },
                 From::Water(i),
             );
@@ -1392,9 +1422,9 @@ impl Moving {
                 Force {
                     link: 0,
                     arm,
-                    f: WATER * G * volume * deep * DVec3::Y + drag * past,
+                    f: WATER * self.gravity * volume * deep * DVec3::Y + drag * past,
                     falls: 2. * drag * DMat3::IDENTITY
-                        + dt * WATER * G * volume / plate.radius * outer(DVec3::Y),
+                        + dt * WATER * self.gravity * volume / plate.radius * outer(DVec3::Y),
                 },
                 From::Water(0),
             );
@@ -1441,8 +1471,8 @@ impl Moving {
             Force {
                 link,
                 arm,
-                f: WATER * G * volume * DVec3::Y + drag * past,
-                falls: dt * WATER * G * wide * outer(DVec3::Y)
+                f: WATER * self.gravity * volume * DVec3::Y + drag * past,
+                falls: dt * WATER * self.gravity * wide * outer(DVec3::Y)
                     + 2. * drag * across
                     + 0.2 * drag * outer(along),
             },
@@ -1769,7 +1799,7 @@ impl Moving {
         cables: &mut [Cable],
     ) {
         let mut books = self.books;
-        books.weight -= self.mass() * G * dt * DVec3::Y;
+        books.weight -= self.mass() * self.gravity * dt * DVec3::Y;
         for i in 1..self.links.len() {
             let (.., over) = self.joint(p, dt, i);
             let below = p.turn[i - 1].conjugate();
@@ -1948,7 +1978,7 @@ impl Moving {
         let all = self.links.iter().enumerate().skip(joint).map(|(k, l)| {
             let now = p.point(k, p.turn[k] * dvec3(0., l.centre, 0.)).1;
             let was = self.speed_before(k, l.centre * l.axis());
-            l.mass * (now - was + dt * G * DVec3::Y) - pushed[k]
+            l.mass * (now - was + dt * self.gravity * DVec3::Y) - pushed[k]
         });
         all.sum::<DVec3>().length() / dt
     }

@@ -33,7 +33,7 @@ pub fn strained(tree: &Tree, m: &Moment, rope: f64, wind: bool) -> f64 {
                 winch * (rope - z)
             };
             let (_, arm) = take(z, z + step, 6);
-            (load + arm * G * m.angle.sin()) / tree.breaks_at(z)
+            (load + arm * m.gravity * m.angle.sin()) / tree.breaks_at(z)
         })
         .fold(0., f64::max)
 }
@@ -70,7 +70,7 @@ pub fn stands(tree: &Tree, ground: &Ground) -> Stands {
     let most = tightest(tree, Roots::grow(tree, ground, |_| p, &LAW), arm);
     // The bent stem hangs over: what gravity adds to a deflection.
     let stiff = Chain::new(tree, 40, 1e15);
-    let more = (stiff.period(G) / stiff.period(0.)).powi(2);
+    let more = (stiff.period(ground.gravity) / stiff.period(0.)).powi(2);
     let winch = (most.holds - most.leans) / arm;
     let used = strained(tree, &most, arm, true);
     Stands {

@@ -1,6 +1,7 @@
 //! Trees in the ground of a world, among everything else that lives there.
 use oxel_ground::{Brush, Column, Controls, Domain, Location, Tool, Wind};
 use oxel_plants::{Tree, forest::*, grove::*, math::*, shape, species::*};
+use oxel_systems::Field;
 use std::sync::{Arc, Mutex};
 
 const TICK: f64 = 1. / 60.;
@@ -624,6 +625,39 @@ fn a_pit_opens_only_once() {
             opened < 2,
             "{} of {thick} m: opened {opened} times",
             kind.name
+        );
+    }
+}
+
+/// Whatever sleeps has to look again when the place pulls otherwise, and it comes to rest
+/// again: nothing is thrown about, and nothing goes on with the weight that it had.
+#[test]
+fn gravity_that_changes_wakes_all_and_throws_nobody() {
+    let mut world = Domain::new_empty(loam);
+    let forest = Forest::join(&mut world);
+    let here = at(4., 4.);
+    let tree = forest.plant(&mut world, Tree::new(&SPRUCE, 0.2, 17.), here, 0.);
+    forest.saw(&mut world, tree, 0.4, [1., 0., 0.]);
+    let go = |world: &mut Domain, s: usize| {
+        (0..60 * s).for_each(|_| world.step_empty(TICK, here));
+    };
+    go(&mut world, 25);
+    let ends = |world: &Domain| forest.moved(world).iter().map(top).collect::<Vec<_>>();
+    let lay = ends(&world);
+    assert_eq!(forest.awake(&world), 0);
+    let port = world.ports().gravity;
+    for (gravity, long) in [(1.62, 25), (9.81, 20), (0.05 * 9.81, 60), (5. * 9.81, 20)] {
+        *world.graph_mut().edit(&port) = Field::new(move |_, _, _| [0., -gravity, 0.]);
+        go(&mut world, 1);
+        let up = forest.awake(&world);
+        go(&mut world, long);
+        let now = ends(&world);
+        let far = lay.iter().zip(&now).map(|(a, b)| a.distance(*b));
+        let far = far.fold(0., f64::max);
+        assert!(
+            up > 0 && forest.awake(&world) == 0 && far < 1.,
+            "{gravity} m/s²: {up} woke, {} are up still, one went {far:.2} m",
+            forest.awake(&world)
         );
     }
 }

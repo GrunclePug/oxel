@@ -1,6 +1,8 @@
 //! Shorthands. SI units, Y up.
 pub use glam::{DAffine3, DMat3, DQuat, DVec3, dvec3};
-pub const G: f64 = 9.80665;
+/// One g by definition, for what grew or was measured on Earth. Nothing falls by it: that
+/// comes from the place, by `Around::gravity` and `Ground::gravity`.
+pub use oxel_systems::STANDARD_GRAVITY;
 pub const PI: f64 = std::f64::consts::PI;
 /// Mass of water, kg/m³.
 pub const WATER: f64 = 1000.;

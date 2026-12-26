@@ -556,7 +556,18 @@ impl Piece {
         let at = self.place(home);
         if land.stamp(at.cell.map(|c| c >> 4)) > self.stamp {
             self.stamp = land.serial();
-            self.body.regrow(site::roots(land, &self.body.tree, at));
+            let gravity = self.body.gravity();
+            self.body
+                .regrow(site::roots(land, &self.body.tree, at, gravity));
+        }
+    }
+    /// Something else pulls at it from now on, m/s².
+    pub fn weighs(&mut self, land: &Land, gravity: f64) {
+        (self.next, self.stood) = (None, 0.);
+        self.body.feel(gravity);
+        if let Some(plate) = self.body.plate.as_ref().filter(|p| p.roots.is_some()) {
+            let roots = site::roots(land, &self.body.tree, self.place(plate.home), gravity);
+            self.body.regrow(roots);
         }
     }
 
@@ -577,7 +588,10 @@ impl Piece {
     pub fn rest(&mut self, dt: f64, held: bool) -> bool {
         // One that lies has nothing that could bring it down any more.
         let lies = !self.stands() && self.body.lean() > 1.;
+        // Where little pulls at it, it stops for longer before it goes on.
+        let slower = (STANDARD_GRAVITY / self.body.gravity()).sqrt().max(1.);
         let (slow, long) = if lies { (LIES[0], LIES[1]) } else { (0.01, 1.) };
+        let long = slower * long;
         self.still = match (self.body.slower(slow) && !held, lies) {
             (true, _) => self.still + dt,
             (_, true) if !held => (self.still - JOLTS * dt).max(0.),
@@ -603,7 +617,7 @@ impl Piece {
         } else {
             *stays += dt;
         }
-        let trembles = lies && *stays > DRIFTS[1];
+        let trembles = lies && *stays > slower * DRIFTS[1];
         trembles || (self.still > long && (!self.stands() || self.gust == 0.))
     }
     /// From now on only what changes around it wakes it.

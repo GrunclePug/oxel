@@ -49,6 +49,8 @@ const WAKES: f64 = 0.8;
 const SOLVES: [usize; 2] = [1, 2];
 /// Stems that are told apart by class in that time.
 const TELLS: usize = 48;
+/// No wind below this fells a tree on Earth, m/s.
+const CALM: f64 = 8.;
 /// A wind that breaks twigs, m/s (Beaufort 8).
 const STORMS: f64 = 17.;
 /// Contacts that press the ground in one sixtieth of a second, unless they have waited too long.
@@ -77,6 +79,7 @@ const PLANTED: u32 = 1 << 20;
 pub struct Outside<'a, 'p> {
     pub land: &'a mut Land,
     pub air: &'a Field<Air>,
+    pub gravity: &'a Field<[f64; 3]>,
     pub look: &'a Look<Body>,
     pub solids: &'a Solids,
     pub pushes: &'a mut Giving<'p, Push>,
@@ -201,6 +204,8 @@ pub struct Woods {
     presses: usize,
     /// The sleeper that looked last.
     stirred: Option<Slot>,
+    /// How strongly the place pulled down when all this was worked out, m/s².
+    gravity: f64,
     /// Time that has passed, and the part of it that the round has yet to use, s.
     time: f64,
     owes: f64,
@@ -304,6 +309,7 @@ impl Woods {
         let dt = out.over.dt();
         self.time += dt;
         let mut visitors = self.visitors(out);
+        self.weigh(&visitors, out);
         if self.anew > 0. {
             self.anew -= dt;
             self.give_way(&visitors);
@@ -335,6 +341,41 @@ impl Woods {
         }
         let time = self.time;
         self.stands.retain(|_, s| s.used + FORGETS > time);
+    }
+    /// Ask the place for its gravity. Where it has changed nothing holds any more of what
+    /// was worked out before, and whoever sleeps may lie or stand otherwise now.
+    fn weigh(&mut self, visitors: &[Visitor], out: &Outside) {
+        /// Less than this share is not worth the work: a plane climbs 3 km for it.
+        const NOTHING: f64 = 1e-3;
+        let here = visitors.first().map(|v| v.origin).or(self.watched);
+        let now = out
+            .gravity
+            .down(here.unwrap_or(Location::ZERO), out.over.from);
+        if (now - self.gravity).abs() < NOTHING * self.gravity {
+            return;
+        }
+        let first = self.gravity == 0.;
+        self.gravity = now;
+        if first {
+            return;
+        }
+        (self.round, self.through) = (vec![], 0);
+        self.falls.clear();
+        self.stood.clear();
+        self.due.clear();
+        for stand in self.stands.values_mut() {
+            stand.known = false;
+            stand.kept.iter_mut().for_each(|k| k.falls = f64::NAN);
+        }
+        let sleepers = std::mem::take(&mut self.asleep);
+        sleepers.into_values().flatten().for_each(|slot| {
+            self.pieces.get_mut(slot).expect("a sleeper").wake();
+            self.awake.insert(slot);
+        });
+        for &slot in &self.awake {
+            let piece = self.pieces.get_mut(slot).expect("it is up");
+            piece.weighs(out.land, now);
+        }
     }
     /// Bodies that trunks run into, where they are at the start of the tick.
     fn visitors(&mut self, out: &Outside) -> Vec<Visitor> {
@@ -384,7 +425,7 @@ impl Woods {
         // A corner of the fine grid, so that no digits are lost.
         let origin = Location::at_cell(at.cell[0] & !63, at.cell[1] & !63);
         let from = DVec3::from_array(at.relative_to(origin));
-        let roots = site::roots(land, &stem.tree, at);
+        let roots = site::roots(land, &stem.tree, at, self.gravity);
         let mut body = match hit {
             Some(height) => Moving::struck(&stem.tree, from, roots, height),
             None => Moving::whole(&stem.tree, from, roots),
@@ -475,7 +516,9 @@ impl Woods {
             )
         });
         let piece = self.pieces.get_mut(slot).expect("it is up");
-        piece.look(out.land, out.air, out.over.from, perch)
+        piece
+            .look(out.land, out.air, out.over.from, perch)
+            .under(self.gravity)
     }
 
     /// Wake what a body is about to touch.
@@ -606,6 +649,8 @@ impl Woods {
         // Gusts are larger than a tile, so only trees that this could move by a
         // good margin ask for the wind in their own place.
         let most = 1.4 * wind(Canopy::default(), middle, stand.canopy.top().max(10.));
+        // Where trees weigh more, less wind does it.
+        let calm = CALM * (STANDARD_GRAVITY / self.gravity).sqrt().min(1.);
         let start = std::mem::take(&mut self.through);
         for (i, kept) in stand.kept.iter_mut().enumerate().skip(start) {
             let name = kept.stem.name;
@@ -623,7 +668,7 @@ impl Woods {
             }
             if dug {
                 up.push(name);
-            } else if most > 8. && kept.falls.is_finite() {
+            } else if most > calm && kept.falls.is_finite() {
                 let tries = self.stood.get(&name).copied().unwrap_or(0.);
                 let wakes = (WAKES * kept.falls).max(1.02 * tries);
                 let above = kept.stem.tree.height - 0.5 * kept.stem.tree.crown_length();
@@ -666,7 +711,7 @@ impl Woods {
                 let above = tree.height - 0.5 * tree.crown_length();
                 let at = piece.place(piece.body.at);
                 if most > piece.stood
-                    && wind(piece.canopy, at, above) > (1.02 * piece.stood).max(8.)
+                    && wind(piece.canopy, at, above) > (1.02 * piece.stood).max(calm)
                 {
                     self.wake(slot);
                     room -= 1;
@@ -709,7 +754,10 @@ impl Woods {
                 Some(falls) => *falls,
                 None if solved < most => {
                     solved += 1;
-                    *self.falls.entry(class).or_insert(class.falls(kind))
+                    *self
+                        .falls
+                        .entry(class)
+                        .or_insert(class.falls(kind, self.gravity))
                 }
                 None => return,
             };
@@ -1022,7 +1070,9 @@ impl Kept {
     }
     fn table(&mut self, land: &Land) -> f64 {
         if self.table.is_nan() {
-            self.table = site::home(land, self.stem.at).table().clamp(0., DRY);
+            self.table = site::home(land, self.stem.at, STANDARD_GRAVITY)
+                .table()
+                .clamp(0., DRY);
         }
         self.table
     }
@@ -1037,7 +1087,9 @@ impl Kept {
             soil(&land.virgin(at)) - soil(&land.glance(at))
         });
         let most = gone.into_iter().fold(0., f64::max);
-        let table = site::now(land, self.stem.at).table().clamp(0., DRY);
+        let table = site::now(land, self.stem.at, STANDARD_GRAVITY)
+            .table()
+            .clamp(0., DRY);
         let was = self.table(land);
         let news = most > self.gone + DUG || table < was - RISES;
         if news || most < self.gone - DUG || table > was + RISES {
@@ -1049,7 +1101,7 @@ impl Kept {
         let table = self.table(land);
         let step = |v: f64, by: f64| (v.max(1e-6).ln() / by).floor() as i32;
         let tree = &self.stem.tree;
-        let home = site::home(land, self.stem.at);
+        let home = site::home(land, self.stem.at, STANDARD_GRAVITY);
         let is = land.soil_at(self.stem.at);
         let parts = home.now.layer.fractions();
         let quarter = |v: f64| (4. * v).round() as i32;
@@ -1078,7 +1130,7 @@ impl Kept {
 }
 impl Class {
     /// Wind that fells a tree of this class, of the thinnest that belong to it.
-    fn falls(&self, kind: &'static Species) -> f64 {
+    fn falls(&self, kind: &'static Species, gravity: f64) -> f64 {
         let [dbh, slim, deep] = self.size.map(f64::from);
         let dbh = (0.1 * dbh).exp();
         let mut tree = Tree::new(kind, dbh, dbh * (0.1 * slim).exp());
@@ -1092,7 +1144,9 @@ impl Class {
         let sum = (a + b + c + d).max(1.);
         let depth = (0.25 * deep).exp();
         let parts = [a, b, c, d].map(|v| v / sum);
-        let mut ground = Ground::new(parts, depth, 0.25 * moist).without(0.1 * gone);
+        let mut ground = Ground::new(parts, depth, 0.25 * moist)
+            .under(gravity)
+            .without(0.1 * gone);
         if table < 4. * DRY {
             ground = ground.wet_below(0.25 * table);
         }

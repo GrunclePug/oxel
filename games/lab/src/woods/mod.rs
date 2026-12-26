@@ -116,9 +116,16 @@ pub struct Seen {
     /// The cable, while it is tied to one.
     pub line: Option<Line>,
     pub air: Everywhere<Air>,
+    /// How strongly the place pulls down, m/s².
+    pub gravity: f64,
     pub time: Time,
 }
 
+/// How strongly a place pulls down now, m/s².
+fn pulls(world: &Domain, at: Location) -> f64 {
+    let now = world.graph().now();
+    world.graph().look(&world.ports().gravity).down(at, now)
+}
 impl Seen {
     /// The moment at `t` from the tick `self` to the tick `next`.
     pub fn towards(&self, next: &Self, t: f64) -> Self {
@@ -273,7 +280,8 @@ impl Woods {
         let air = world.ports().air.clone();
         let air = world.graph().look(&air);
         let wind = DVec3::from_array(air.at(self.bits.origin, 2., now).wind);
-        self.bits.step(dt, wind, &self.flies, |at| {
+        let gravity = pulls(world, self.bits.origin);
+        self.bits.step(dt, wind, gravity, &self.flies, |at| {
             let s = world.sample(at);
             Under {
                 height: s.height + s.water.max(0.),
@@ -328,6 +336,7 @@ impl Woods {
             places: self.places.clone(),
             line,
             air: world.graph().look(&world.ports().air).clone(),
+            gravity: pulls(world, self.bits.origin),
             time: world.graph().now(),
         }
     }

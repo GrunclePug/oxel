@@ -45,11 +45,13 @@ pub struct Flow {
 }
 
 /// What lies around a tree during a tick, spot by spot.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Around {
     beds: Vec<Bed>,
     water: Vec<Option<Flow>>,
     wind: Vec<DVec3>,
+    /// How strongly the place pulls down, m/s².
+    pub gravity: f64,
 }
 impl Around {
     /// Look up everything for a tree where it is now.
@@ -64,11 +66,21 @@ impl Around {
             beds: spots.into_iter().map(bed).collect(),
             water: mids.iter().copied().map(water).collect(),
             wind: mids.into_iter().map(wind).collect(),
+            gravity: STANDARD_GRAVITY,
         }
     }
     /// The same from answers to [`Moving::spots`].
     pub fn from(beds: Vec<Bed>, water: Vec<Option<Flow>>, wind: Vec<DVec3>) -> Self {
-        Self { beds, water, wind }
+        Self {
+            beds,
+            water,
+            wind,
+            gravity: STANDARD_GRAVITY,
+        }
+    }
+    /// The same where something else pulls at it, m/s².
+    pub fn under(self, gravity: f64) -> Self {
+        Self { gravity, ..self }
     }
     pub fn bed(&self, spot: usize) -> &Bed {
         &self.beds[spot]

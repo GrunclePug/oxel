@@ -20,18 +20,19 @@ pub fn soil(s: &TerrainSample) -> f64 {
     s.height - s.snow
 }
 /// Soil in which a tree grew.
-pub fn home(land: &Land, at: Location) -> Ground {
+pub fn home(land: &Land, at: Location, gravity: f64) -> Ground {
     let now = land.virgin_soil(at);
     let rootable = now.layer.depth().max(0.05);
     Ground {
         now,
         rootable,
         gone: 0.,
+        gravity,
     }
     .damp()
 }
 /// What is there now. The depths count from where the surface was.
-pub fn now(land: &Land, at: Location) -> Ground {
+pub fn now(land: &Land, at: Location, gravity: f64) -> Ground {
     let gone = soil(&land.virgin(at)) - soil(&land.glance(at));
     let now = land.soil_at(at);
     let rootable = (now.layer.depth() + gone).max(0.05);
@@ -39,11 +40,12 @@ pub fn now(land: &Land, at: Location) -> Ground {
         now,
         rootable,
         gone,
+        gravity,
     }
     .damp()
 }
 /// Roots of a tree that stands at a place, in the soil that is there now.
-pub fn roots(land: &Land, tree: &Tree, at: Location) -> Roots {
+pub fn roots(land: &Land, tree: &Tree, at: Location, gravity: f64) -> Roots {
     // Many roots leave through one patch of ground.
     const PATCH: f64 = 2. * CELL;
     let known = RefCell::new(BTreeMap::new());
@@ -52,10 +54,10 @@ pub fn roots(land: &Land, tree: &Tree, at: Location) -> Roots {
         let mut known = known.borrow_mut();
         *known.entry(key).or_insert_with(|| {
             let [x, z] = key.map(|k| f64::from(k) * PATCH);
-            now(land, at.translated([x, 0., z])).strata()
+            now(land, at.translated([x, 0., z]), gravity).strata()
         })
     };
-    Roots::grow(tree, &home(land, at), here, &LAW)
+    Roots::grow(tree, &home(land, at, gravity), here, &LAW)
 }
 
 /// The bed below a point, and the water that stands there.

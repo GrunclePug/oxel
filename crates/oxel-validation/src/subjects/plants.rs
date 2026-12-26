@@ -364,7 +364,7 @@ fn damage(bench: &mut Bench) {
         }
         let angle = 1f64.to_radians();
         let c = pull_over(&oak, &mut roots, ROPE * oak.height, 0.1);
-        at(&c, angle) - oak.mass() * G * oak.centre() * angle.sin()
+        at(&c, angle) - oak.mass() * STANDARD_GRAVITY * oak.centre() * angle.sin()
     };
     let whole = tilts(None);
     for (id, far) in [
@@ -396,7 +396,7 @@ const DAVOS: [[f64; 3]; 24] = include!("../../../oxel-plants/data/davos.in");
 fn sway(bench: &mut Bench) {
     let period = |kind, d, h| {
         let tree = Tree::new(kind, d, h);
-        Chain::new(&tree, 40, rocks(&tree, &free(1.2))).period(G)
+        Chain::new(&tree, 40, rocks(&tree, &free(1.2))).period(STANDARD_GRAVITY)
     };
     for (id, kind, d, h) in [
         ("sway.norway_22", &SPRUCE, 0.22, 20.7),
@@ -521,7 +521,7 @@ fn sways(bench: &mut Bench) {
     judge(
         bench,
         "sway.engine",
-        period / Chain::new(&tree, 40, ground).period(G),
+        period / Chain::new(&tree, 40, ground).period(STANDARD_GRAVITY),
     );
 }
 
@@ -656,7 +656,7 @@ fn steps(bench: &mut Bench) {
             let around = Around::of(&t, |_| Bed::flat(0.), |_| None, |_| dvec3(10., 0., 0.));
             t.step(1. / 20., &around, &mut [], &mut []);
         }
-        Sway::of(&tree).top / t.point(tree.height)[0].x
+        Sway::of(&tree, STANDARD_GRAVITY).top / t.point(tree.height)[0].x
     });
     judge(bench, "sway.drawn", drawn.iter().sum::<f64>() / 6.);
 }
@@ -768,7 +768,7 @@ fn dowel(d: f64, long: f64) -> Moving {
 }
 /// Mean speed of shallow water over gravel, from the law of the wall.
 fn over_gravel(depth: f64, slope: f64, grain: f64) -> f64 {
-    2.5 * (G * depth * slope).sqrt() * (11. * depth / (2. * grain)).max(1.).ln()
+    2.5 * (STANDARD_GRAVITY * depth * slope).sqrt() * (11. * depth / (2. * grain)).max(1.).ln()
 }
 /// The flume of Braudrick, twelve times larger: slope 1 %, dowels of 0.0254 by
 /// 0.3 m, roots of 0.0381 m, grains of 8 mm.
@@ -1023,12 +1023,12 @@ fn rammed(tree: &Tree, ground: Ground, speed: f64, pushed: bool) -> Yields {
         let truck = &mut truck[0];
         for (x, z) in [(-1.3, -0.84), (-1.3, 0.84), (1.3, -0.84), (1.3, 0.84)] {
             let arm = truck.turn * dvec3(x, 0., z);
-            let down = HIGH + 0.25 * MASS * G / SPRING - (truck.at + arm).y;
+            let down = HIGH + 0.25 * MASS * STANDARD_GRAVITY / SPRING - (truck.at + arm).y;
             let push = SPRING * down - 4e3 * truck.speed(truck.at + arm).y;
             let push = push.max(0.) * dt * DVec3::Y;
             truck.take([push, arm.cross(push)]);
         }
-        truck.take([-MASS * G * dt * DVec3::Y, DVec3::ZERO]);
+        truck.take([-MASS * STANDARD_GRAVITY * dt * DVec3::Y, DVec3::ZERO]);
         if pushed {
             truck.speed.x = speed;
         }

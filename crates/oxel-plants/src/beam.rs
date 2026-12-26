@@ -112,12 +112,13 @@ impl Chain {
             // give back its period. On rigid ground, so that they stay the
             // same whatever holds the tree.
             chain.spring[0] = 1e15;
-            let want = Chain::new(tree, FINE, 1e15).period(G);
+            // Its wood is as stiff wherever it stands, so this is the gravity in which it grew.
+            let want = Chain::new(tree, FINE, 1e15).period(STANDARD_GRAVITY);
             let soft = chain.spring.clone();
             let mut harden = |by: f64| {
                 let springs = chain.spring[1..].iter_mut().zip(&soft[1..]);
                 springs.for_each(|(k, soft)| *k = by * soft);
-                chain.period(G)
+                chain.period(STANDARD_GRAVITY)
             };
             // Halving finds it also where a crown is close to bending over under
             // its own weight.
@@ -294,9 +295,9 @@ mod tests {
     fn few_segments_sway_like_many() {
         use crate::species::{OAK, SPRUCE};
         for t in [Tree::new(&SPRUCE, 0.22, 20.7), Tree::thick(&OAK, 0.3)] {
-            let fine = Chain::new(&t, FINE, 1.2e6).period(G);
+            let fine = Chain::new(&t, FINE, 1.2e6).period(STANDARD_GRAVITY);
             for chain in [Chain::few(&t, 1.2e6), Chain::struck(&t, 1.2e6, 0.7)] {
-                let few = chain.period(G);
+                let few = chain.period(STANDARD_GRAVITY);
                 assert!((few / fine - 1.).abs() < 0.05, "{few} s and {fine} s");
             }
         }

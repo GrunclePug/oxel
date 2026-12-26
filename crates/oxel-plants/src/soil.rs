@@ -15,6 +15,8 @@ pub struct Ground {
     /// Soil that a flood or a shovel took from the top since. Negative where
     /// more came to lie on it.
     pub gone: f64,
+    /// How strongly the place pulls down, m/s².
+    pub gravity: f64,
 }
 
 impl Ground {
@@ -34,7 +36,13 @@ impl Ground {
             now: Profile::new(layer),
             rootable,
             gone: 0.,
+            gravity: STANDARD_GRAVITY,
         }
+    }
+    /// The same soil where something else pulls at it, m/s².
+    pub fn under(mut self, gravity: f64) -> Self {
+        self.gravity = gravity;
+        self
     }
     pub fn wet_below(mut self, table: f64) -> Self {
         self.now.table = table - self.gone;
@@ -133,7 +141,13 @@ impl Below {
         if deep <= 0. || last <= 0. {
             return Soil::default();
         }
-        self.strata.at(deep.min(last))
+        let soil = self.strata.at(deep.min(last));
+        // Its own weight presses the grains together. What holds clay and damp sand does not
+        // come from a weight.
+        Soil {
+            stress: soil.stress * self.ground.gravity / STANDARD_GRAVITY,
+            ..soil
+        }
     }
 }
 

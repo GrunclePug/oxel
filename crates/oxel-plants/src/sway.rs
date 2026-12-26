@@ -38,9 +38,10 @@ pub struct Sway {
     pub most: f64,
 }
 impl Sway {
-    pub fn of(tree: &Tree) -> Self {
+    /// Under a gravity, m/s².
+    pub fn of(tree: &Tree, gravity: f64) -> Self {
         let chain = Chain::few(tree, ROOTS * tree.dbh.powf(2.5));
-        let period = chain.period(G).min(10.);
+        let period = chain.period(gravity).min(10.);
         // The weight of a bent tree bends it further.
         let more = (period / chain.period(0.)).powi(2);
         let (high, long) = (tree.height, tree.crown_length());
@@ -309,7 +310,7 @@ mod tests {
         let grows = |t: f64| 4. + (6. * t).min(45.) * 30. / 45.;
         let steps = |t: f64| grows((6. * t + 1e-9).floor() / 6.);
         for tree in trees() {
-            let sway = Sway::of(&tree);
+            let sway = Sway::of(&tree, STANDARD_GRAVITY);
             let [even, is] = [
                 kink(&film(&sway, [0.; 2], 30., 8., grows)),
                 kink(&film(&sway, [0.; 2], 30., 8., steps)),
@@ -324,7 +325,7 @@ mod tests {
     #[test]
     fn it_swings_the_same_at_any_rate() {
         for tree in trees() {
-            let sway = Sway::of(&tree);
+            let sway = Sway::of(&tree, STANDARD_GRAVITY);
             let [slow, fast] = [15usize, 240].map(|rate| {
                 let film = film(&sway, [3., 8.], rate as f64, 20., |t| {
                     14. + 4. * (0.7 * t).sin()
@@ -343,7 +344,7 @@ mod tests {
     #[test]
     fn neighbours_go_together_and_come_to_rest() {
         for tree in trees() {
-            let sway = Sway::of(&tree);
+            let sway = Sway::of(&tree, STANDARD_GRAVITY);
             let films = [[0., 0.], [3., 3.]].map(|place| film(&sway, place, 30., 300., |_| 12.));
             let mean = films
                 .each_ref()
@@ -375,7 +376,7 @@ mod tests {
     #[test]
     fn a_hurricane_bends_no_stem_to_the_ground() {
         for tree in trees() {
-            let sway = Sway::of(&tree);
+            let sway = Sway::of(&tree, STANDARD_GRAVITY);
             let films = [[0., 0.], [4., 0.]].map(|place| film(&sway, place, 30., 60., |_| 45.));
             let name = tree.kind.name;
             assert!(
@@ -396,7 +397,7 @@ mod tests {
     #[test]
     fn a_storm_does_not_hold_it_still() {
         for tree in [Tree::aged(&BIRCH, 15.), Tree::aged(&OAK, 45.)] {
-            let sway = Sway::of(&tree);
+            let sway = Sway::of(&tree, STANDARD_GRAVITY);
             // Its own wind swings by a sixth at this speed.
             let gusts = |t: f64| 32. + 7.5 * (2. * PI * t / 7.).sin();
             let film = film(&sway, [0.; 2], 60., 60., gusts);
@@ -418,7 +419,7 @@ mod tests {
     /// A gust folds a crown up, and later it stands as if there had been none.
     #[test]
     fn a_crown_opens_again_after_a_gust() {
-        let sway = Sway::of(&Tree::aged(&OAK, 45.));
+        let sway = Sway::of(&Tree::aged(&OAK, 45.), STANDARD_GRAVITY);
         let [gust, none] = [40., 20.].map(|most| {
             film(
                 &sway,
@@ -439,7 +440,7 @@ mod tests {
     /// part is in the wind of a world and not here.
     #[test]
     fn gusts_swing_it_as_far_as_measured() {
-        let sway = Sway::of(&Tree::aged(&BIRCH, 34.));
+        let sway = Sway::of(&Tree::aged(&BIRCH, 34.), STANDARD_GRAVITY);
         let film = film(&sway, [0.; 2], 30., 600., |_| WIND);
         let mean = film.iter().sum::<f64>() / film.len() as f64;
         let swings = (film.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / film.len() as f64)

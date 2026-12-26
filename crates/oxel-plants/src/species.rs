@@ -401,7 +401,10 @@ impl Tree {
         }
         let long = self.crown_length();
         // Greenhill 1881 for a uniform rod.
-        let least = 1.274 * (self.kind.green * G / self.kind.stiffness).sqrt() * long.powf(1.5);
+        // It grew on Earth, and stays as it grew.
+        let least = 1.274
+            * (self.kind.green * STANDARD_GRAVITY / self.kind.stiffness).sqrt()
+            * long.powf(1.5);
         let thick = self.kind.limb * least;
         (self.diameter(self.height - long) / thick).powi(2).max(1.)
     }
