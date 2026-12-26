@@ -5,6 +5,7 @@
 use crate::body::*;
 use crate::foil::{G, NU, RHO, friction};
 use glam::DVec3;
+use oxel_ground::systems::params;
 use std::f64::consts::PI;
 
 /// Half of a section from the keel to the sheer, on the port side.
@@ -31,25 +32,29 @@ struct Station {
     half: f64,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Law {
-    /// Length over which the pressure falls to nothing at a dry transom, over
-    /// beam and speed coefficient (Garme 2005).
-    pub transom: f64,
-    /// Squared Froude number of the transom's draught at which most of it is dry.
-    pub leave: f64,
-    /// Drag of a facet that pushes and of one that pulls.
-    pub cross: [f64; 2],
-    /// How much further than the chine the water has to reach, over the width
-    /// of the bottom, until the flow there has settled.
-    pub settle: f64,
+params! {
+    /// Constants of the method. All others are geometry.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Law {
+        /// Length over which the pressure falls to nothing at a dry transom, over
+        /// beam and speed coefficient (Garme 2005).
+        pub transom: f64 = 0.34, "pressure at the transom" [0.0..=3., "", 0.01];
+        /// Squared Froude number of the transom's draught at which most of it is dry.
+        pub leave: f64 = 2., "transom runs dry" [0.1..=20., "", 0.1];
+        /// Drag of the transom when it goes astern, over its area under water.
+        pub astern: f64 = 1.1, "drag of the transom astern" [0.0..=3., "", 0.05];
+        /// Drag of a side or bottom that pushes the water.
+        pub pushes: f64 = 1., "drag of what pushes" [0.0..=5., "", 0.05];
+        /// Drag of a side or bottom that pulls away from the water.
+        pub pulls: f64 = 0.5, "drag of what pulls" [0.0..=5., "", 0.05];
+        /// How much further than the chine the water has to reach, over the width
+        /// of the bottom, until the flow there has settled.
+        pub settle: f64 = 0.4, "flow past the chine" [0.05..=3., "", 0.05];
+        /// How much less hard a steep bottom throws the water, for each radian. Set by drop
+        /// tests of a 20 degree hull (CSS/TR-97/25, 1997).
+        pub soft: f64 = 0.78, "softened by deadrise" [0.0..=1.5, "", 0.01];
+    }
 }
-pub const LAW: Law = Law {
-    transom: 0.34,
-    leave: 2.0,
-    cross: [1.0, 0.5],
-    settle: 0.4,
-};
 /// Place of the pressure on a wet width: near the edge while the water still
 /// climbs (Wagner), then as on a plate that speeds up.
 const LEVER: [f64; 2] = [2. / PI, 4. / (3. * PI)];
@@ -240,7 +245,7 @@ impl Hull {
             stations,
             dz,
             transom,
-            law: LAW,
+            law: Law::default(),
             sharp: 1.,
             held: vec![],
             reach,
@@ -319,6 +324,10 @@ impl Hull {
             facet.normal = facet.normal.normalize_or_zero();
         }
         self
+    }
+    /// How many stations it has.
+    pub fn count(&self) -> usize {
+        self.stations.len()
     }
     /// Length of one station.
     pub fn spacing(&self) -> f64 {
@@ -508,9 +517,8 @@ impl Hull {
                         }
                     }
                     // A steep bottom throws the water less hard, until it has
-                    // run past the chine (Zhao and Faltinsen 1993). 0.78 is set
-                    // by drop tests of a 20 degree hull (CSS/TR-97/25, 1997).
-                    let soft = 0.78 * (along.y.abs().min(1.)).asin();
+                    // run past the chine (Zhao and Faltinsen 1993).
+                    let soft = self.law.soft * (along.y.abs().min(1.)).asin();
                     mass = 0.25 * PI * RHO * wide * wide * (1. - soft * (1. - apart));
                     spot = place((LEVER[0] + (LEVER[1] - LEVER[0]) * apart) * wide);
                 } else {
@@ -538,7 +546,11 @@ impl Hull {
                 }
                 // Drag of water that parts at the edges.
                 let u = seen(spot);
-                let cross = self.law.cross[usize::from(u < 0.)] * self.sharp;
+                let cross = if u < 0. {
+                    self.law.pulls
+                } else {
+                    self.law.pushes
+                } * self.sharp;
                 apart *= cross;
                 let part = 0.5 * RHO * apart * wide * u.abs() * self.dz * h * ease;
                 for k in 0..6 {
@@ -577,6 +589,11 @@ impl Hull {
             // Where the speed in it grows with the distance from the bottom to the power
             // of 1/7, a seventh of the work of the friction is still on its way.
             out.bared = dry * out.rubbed.length() * speed / 7.;
+        }
+        // Astern it pushes the water ahead of it, as a flat plate does.
+        if self.transom && area > 0. && speed < 0. {
+            let drag = ahead * (0.5 * RHO * self.law.astern * area * speed * speed);
+            add(&mut b, h, &wrench(arm(DVec3::new(c[0], c[1], 0.)), drag));
         }
         // Momentum that each facet gave the water, and that the water brings
         // along from the station before. It keeps what is no longer pushed.

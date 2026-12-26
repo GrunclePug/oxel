@@ -31,6 +31,8 @@ struct Cast {
     people: Figure,
     /// The first shape of each craft of the fleet.
     first: Vec<usize>,
+    /// Which shapes of its own each of them has on.
+    fitted: Vec<u64>,
     hall: hall::Hall,
     grown: Grown,
     /// One shape for all poles of a map, and where the first of them stands if
@@ -58,6 +60,7 @@ impl Cast {
             truck: Truck::new(gpu)?,
             people: Figure::new(gpu)?,
             solids,
+            fitted: vec![0; FLEET.len()],
             first,
             hall: Default::default(),
             grown: Default::default(),
@@ -100,6 +103,15 @@ impl Cast {
         }));
         for (ci, craft) in crafts.iter().enumerate() {
             if let Some(i) = FLEET.iter().position(|card| card == craft.card) {
+                if let Some((stamp, own)) = &craft.fitted
+                    && self.fitted[i] != *stamp
+                {
+                    self.fitted[i] = *stamp;
+                    for (k, s) in own.iter().enumerate() {
+                        self.solids
+                            .reshape(gpu, self.first[i] + k, &s.corners, &s.indices);
+                    }
+                }
                 parts.extend(craft.parts.iter().enumerate().map(|(pi, part)| Part {
                     key: ((craft.placed.wrapping_add(1)) << 32)
                         | ((ci as u64 + 1) << 16)

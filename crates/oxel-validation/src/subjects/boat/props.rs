@@ -84,7 +84,9 @@ pub fn open_water() -> Rows {
     let mut out = vec![];
     let mut put = |id: &str, v: f64| out.push((id.to_string(), v));
     let worst = |all: Vec<[f64; 2]>, k: usize| all.iter().map(|e| e[k]).fold(0., f64::max);
-    let fit: Vec<_> = [0.8, 1.0, 1.2].map(|p| series(LAW, 4, 0.7, p)).to_vec();
+    let fit: Vec<_> = [0.8, 1.0, 1.2]
+        .map(|p| series(Law::default(), 4, 0.7, p))
+        .to_vec();
     let mean = |k: usize| rms(fit.iter().map(|e| e[k]));
     put("prop.fit.kt", mean(0));
     put("prop.fit.kq", mean(1));
@@ -97,7 +99,10 @@ pub fn open_water() -> Rows {
         (4, 0.7, 1.4),
         (3, 0.5, 1.),
     ];
-    let held: Vec<_> = rest.iter().map(|&(z, a, p)| series(LAW, z, a, p)).collect();
+    let held: Vec<_> = rest
+        .iter()
+        .map(|&(z, a, p)| series(Law::default(), z, a, p))
+        .collect();
     put("prop.series.kt", worst(held.clone(), 0));
     put("prop.series.kq", worst(held, 1));
     let b575 = wageningen(1., 5, 0.75, 1.);
@@ -111,11 +116,11 @@ pub fn open_water() -> Rows {
     let work = open(&sva, 0.93, 15.);
     put("prop.pptc.kt", work[0]);
     put("prop.pptc.kq", 10. * work[1]);
-    let fit = four(LAW, 4, 0.7, 1.);
+    let fit = four(Law::default(), 4, 0.7, 1.);
     put("prop.quad.fit", fit[0]);
     let held: Vec<_> = [(4, 0.7, 0.6), (4, 0.7, 1.4), (3, 0.65, 1.), (5, 0.75, 1.)]
         .iter()
-        .map(|&(z, a, p)| four(LAW, z, a, p))
+        .map(|&(z, a, p)| four(Law::default(), z, a, p))
         .collect();
     put("prop.quad.kt", worst(held.clone(), 0));
     put("prop.quad.kq", worst(held, 1));

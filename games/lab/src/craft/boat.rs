@@ -6,7 +6,7 @@ use super::{
 };
 use egui::Key;
 use glam::{DQuat, DVec3};
-use oxel_boat::{Boat, Controls, look, race::Racing};
+use oxel_boat::{Boat, Controls, look, race::Racing, vessel::Vessel};
 use oxel_ground::{
     Domain, Ground, Guest, Location,
     systems::{
@@ -16,7 +16,7 @@ use oxel_ground::{
     },
 };
 use oxel_ground_render::{Part, SolidVertex};
-use std::sync::LazyLock;
+use std::{f64::consts::TAU, sync::Arc};
 
 pub const CARD: Card = Card {
     key: "boat",
@@ -35,19 +35,42 @@ pub const CARD: Card = Card {
     },
     reach: 9.,
     only: None,
-    build: || {
-        Box::new(Launch {
-            with: Racing::new(Boat::landing_craft(Location::ZERO, 0.)),
-            placed: 0,
-        })
-    },
+    build: || Box::new(Launch::new()),
     shapes,
-    hooks: &[[0., 0.65, -3.6]],
+    // On the transom, seen from the centre of mass as the boat is made.
+    hooks: &[[0., 0.65, -3.1]],
 };
 
 struct Launch {
     with: Racing,
     placed: u64,
+    /// What it looks like with the engines and propellers it has now.
+    fitted: (u64, Arc<Vec<Shape>>),
+    /// What others run into.
+    solid: Pieces,
+}
+impl Launch {
+    fn new() -> Self {
+        let boat = Boat::landing_craft(Location::ZERO, 0.);
+        Self {
+            fitted: (boat.fit(), Arc::new(shapes())),
+            solid: solid(&boat.vessel),
+            with: Racing::new(boat),
+            placed: 0,
+        }
+    }
+    /// After a tick in which somebody may have put other parts on it.
+    fn refit(&mut self) {
+        let boat = &self.with.boat;
+        if self.fitted.0 != boat.fit() {
+            let shapes = look::shapes_of(&boat.vessel);
+            self.fitted = (
+                boat.fit(),
+                Arc::new(shapes.into_iter().map(shown).collect()),
+            );
+            self.solid = solid(&boat.vessel);
+        }
+    }
 }
 impl Craft for Launch {
     fn place(&mut self, world: &mut Domain, mut at: Location, heading: f64) {
@@ -55,7 +78,28 @@ impl Craft for Launch {
         // On land it stands on its keel.
         at.local[1] = bed.height + bed.water.max(0.35);
         self.with.place(at, heading);
+        self.refit();
         self.placed += 1;
+    }
+    /// Upright, and afloat if there is water near by.
+    fn recover(&mut self, world: &mut Domain, at: Location, heading: f64) {
+        /// The propellers hang three quarters of a metre deep.
+        const DEEP: f64 = 1.;
+        let afloat = |p: Location| {
+            // Under the bow, the middle and the stern.
+            [-5., 0., 5.].iter().all(|z| {
+                let along = [z * heading.sin(), 0., z * heading.cos()];
+                world.sample(p.translated(along)).water > DEEP
+            })
+        };
+        let rings = (0..40).flat_map(|r| {
+            (0..12).map(move |k| {
+                let (s, c) = (f64::from(k) * TAU / 12.).sin_cos();
+                at.translated([f64::from(r) * s, 0., f64::from(r) * c])
+            })
+        });
+        let found = rings.into_iter().find(|p| afloat(*p)).unwrap_or(at);
+        self.place(world, found, heading);
     }
     fn steer(&mut self, helm: Option<&Helm>, dt: f64) {
         let way = self.with.boat.gauges().speed;
@@ -92,6 +136,14 @@ impl Craft for Launch {
         } else {
             format!("{:.1} m", g.clearance.max(0.))
         };
+        // What the helm wants to know most just now.
+        let lies = if g.aboard > 0.05 {
+            ("On deck", format!("{:.1} t water", g.aboard))
+        } else if g.tilt > 1. {
+            ("Engines up", format!("{:.0}\u{b0}", g.tilt))
+        } else {
+            ("Trim", format!("{:.1}\u{b0}", g.trim))
+        };
         Shown {
             turn: pose.turn.to_array(),
             velocity: pose.velocity.to_array(),
@@ -105,17 +157,19 @@ impl Craft for Launch {
                     turn: p.turn.to_array(),
                 })
                 .collect(),
+            fitted: Some(self.fitted.clone()),
             gauges: vec![
                 (
-                    "Rpm",
+                    "RPM",
                     if g.stalled {
                         "stalled".into()
                     } else {
-                        format!("{:.0}", 0.5 * (g.rpm[0] + g.rpm[1]))
+                        let gear = ["R", "N", "F"][(g.gear + 1.) as usize];
+                        format!("{gear} {:.0}", g.rpm)
                     },
                 ),
-                ("Trim", format!("{:.1}\u{b0}", g.trim)),
-                ("Under keel", below),
+                lies,
+                ("Water below", below),
             ],
             churn: self.with.water.shown().cloned(),
             wake: self.with.boat.wake().cloned(),
@@ -130,6 +184,7 @@ impl Guest for Launch {
     }
     fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
         self.with.meet(ground, origin, dt);
+        self.refit();
     }
 }
 impl Mover for Launch {
@@ -142,7 +197,7 @@ impl Mover for Launch {
             mobility: own.mobility(),
             free: [0.; 6],
         };
-        vec![(body, HULL.clone())]
+        vec![(body, self.solid.clone())]
     }
     fn shove(&mut self, _: usize, push: Push) {
         self.with.boat.shove(&push.six);
@@ -151,41 +206,58 @@ impl Mover for Launch {
 
 /// What `look` shows of it, between two corners each, from the keel at the transom: the
 /// open deck between its sides, the wheelhouse, and the bow with the ramp folded up.
-static HULL: LazyLock<Pieces> = LazyLock::new(|| {
-    let centre = Boat::landing_craft(Location::ZERO, 0.).pose().centre;
-    let block = |ends: [[f64; 3]; 2]| {
-        Piece::block(ends.map(|end| (DVec3::from_array(end) - centre).to_array()))
-    };
-    let mut open = vec![
-        [[-1.4, 0.1, 0.], [1.4, 0.46, 7.8]],
-        [[-1.4, 0.46, 0.], [1.4, 1.15, 0.09]],
-        [[-0.78, 0.46, 0.55], [0.78, 2.29, 1.95]],
-        [[-1.1, 0.5, 8.98], [1.1, 1.5, 9.5]],
-    ];
-    for [near, far] in [[1.41_f64, 1.52], [-1.52, -1.41]] {
-        open.push([[near, 0.3, 0.], [far, 1.15, 7.8]]);
-        // They come closer towards the bow.
-        let way = 0.13 * near.signum();
-        open.push([[near - way, 0.5, 7.8], [far - way, 1.15, 9.2]]);
+fn solid(boat: &Vessel) -> Pieces {
+    let centre = boat.centre;
+    let place = |cm: [i32; 3]| 0.01 * DVec3::from(cm.map(f64::from)) - centre;
+    let block = |ends: [DVec3; 2]| Piece::block(ends.map(|end| end.to_array()));
+    // In whole centimetres.
+    let mut open: Vec<_> = [
+        [[-140, 10, 0], [140, 46, 780]],
+        [[-140, 46, 0], [140, 115, 9]],
+        [[-78, 46, 55], [78, 229, 195]],
+        [[-110, 50, 898], [110, 150, 950]],
+        // The bottom under the bow, so that nothing gets stuck there.
+        [[-110, 30, 780], [110, 50, 898]],
+        // The sides, which come closer towards the bow.
+        [[141, 30, 0], [152, 115, 780]],
+        [[-152, 30, 0], [-141, 115, 780]],
+        [[128, 50, 780], [139, 115, 920]],
+        [[-139, 50, 780], [-128, 115, 920]],
+    ]
+    .map(|ends| ends.map(place))
+    .into();
+    // The engines, with the bracket that carries them.
+    for d in &boat.drives {
+        let pin = d.pivot - centre;
+        let (low, high) = (place([-24, 5, -55]), place([24, 80, 0]));
+        open.push([low, high].map(|end| pin + (end + centre) * look::size(d)));
+        let mut arm = [place([-30, 16, 0]), place([30, 66, 0])];
+        arm.iter_mut().for_each(|end| end.x += d.pivot.x);
+        arm[0].z = pin.z;
+        open.push(arm);
     }
-    // There the deck climbs with the bottom, from 0.46 to 0.88 m over two metres.
+    // There the deck climbs with the bottom, from 46 to 88 cm over two metres.
     let climbs = Piece::new(Form::cuboid([1.2, 0.15, 1.]))
         .at((DVec3::new(0., 0.523, 8.057) - centre).to_array())
         .turned(DQuat::from_rotation_x(-0.212).to_array());
     // A trunk stays outside of it all.
     let closed = [
-        [[-1.4, 0.1, 0.], [1.4, 1.15, 7.8]],
-        [[-1., 0.5, 7.8], [1., 1.35, 9.5]],
-        [[-0.78, 1.15, 0.55], [0.78, 2.29, 1.95]],
+        [[-140, 10, 0], [140, 115, 780]],
+        [[-100, 50, 780], [100, 135, 950]],
+        [[-78, 115, 55], [78, 229, 195]],
     ];
     let open = open
         .into_iter()
         .map(block)
         .chain([climbs])
         .map(|p| p.meets(Meets::BODIES.and(Meets::GRAINS)));
-    Pieces::new(open.chain(closed.map(|ends| block(ends).meets(Meets::TRUNKS))))
-});
+    let closed = closed.map(|ends| block(ends.map(place)).meets(Meets::TRUNKS));
+    Pieces::new(open.chain(closed))
+}
 fn shapes() -> Vec<Shape> {
+    look::shapes().into_iter().map(shown).collect()
+}
+fn shown(shape: look::Shape) -> Shape {
     let vertex = |c: &look::Corner| SolidVertex {
         position: c.position,
         normal: c.normal,
@@ -194,17 +266,17 @@ fn shapes() -> Vec<Shape> {
         metal: c.metal,
         glow: c.glow,
     };
-    let shape = |s: look::Shape| Shape {
-        corners: s.corners.iter().map(vertex).collect(),
-        indices: s.triangles,
-        lid: s.lid,
-    };
-    look::shapes().into_iter().map(shape).collect()
+    Shape {
+        corners: shape.corners.iter().map(vertex).collect(),
+        indices: shape.triangles,
+        lid: shape.lid,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxel_ground::Column;
 
     #[test]
     fn the_engines_come_up_in_three_seconds_at_any_step() {
@@ -213,10 +285,7 @@ mod tests {
             ..Helm::default()
         };
         for ticks in [30, 60, 144] {
-            let mut craft = Launch {
-                with: Racing::new(Boat::landing_craft(Location::ZERO, 0.)),
-                placed: 0,
-            };
+            let mut craft = Launch::new();
             craft.with.boat.controls.tilt = 0.;
             (0..3 * ticks / 2).for_each(|_| craft.steer(Some(&helm), 1. / f64::from(ticks)));
             let tilt = craft.with.boat.controls.tilt;
@@ -224,6 +293,25 @@ mod tests {
                 (tilt - 0.5).abs() < 1e-9,
                 "{tilt} after half of the time at {ticks} ticks a second"
             );
+        }
+    }
+
+    /// Whoever asks for rescue on the beach gets the boat back on water that carries it.
+    #[test]
+    fn rescue_puts_it_afloat() {
+        let mut world = Domain::new_empty(|[_, z]: [f64; 2]| Column {
+            height: (0.12 * z).clamp(-4., 2.),
+            soil: [0., 0.6, 0., 0.],
+            water_level: Some(0.),
+            moisture: 0.3,
+            ..Column::default()
+        });
+        let mut craft = Launch::new();
+        craft.recover(&mut world, Location::ZERO.translated([0., 0., 6.]), 0.);
+        let at = craft.at();
+        for z in [-4.8, 0., 4.8] {
+            let deep = world.sample(at.translated([0., 0., z])).water;
+            assert!(deep > 1., "{deep} m of water {z} m from its middle");
         }
     }
 }

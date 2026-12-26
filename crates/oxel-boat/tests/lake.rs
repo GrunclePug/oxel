@@ -45,7 +45,7 @@ fn say(what: &str, boat: &Boat) {
         g.heel,
         g.draught,
         g.clearance,
-        g.rpm[0],
+        g.rpm,
         g.air,
         if g.aground { "aground" } else { "" }
     );
@@ -98,64 +98,76 @@ fn it_rocks_and_calms_down() {
     );
 }
 
-/// Somebody turns the power up under way. The boat goes on from where it is and gets
-/// faster.
+fn tune(boat: &mut Boat, path: &str, value: f64) {
+    let order = Order::Set(path.into(), Value::Number(value));
+    assert!(order.obey(boat).is_empty());
+}
+
+/// Somebody turns the power up under way. The boat goes on from where it is, and the
+/// more power it has, the harder it pulls and the faster it gets.
 #[test]
 fn more_power_makes_it_faster_from_where_it_is() {
-    let speeds = [110e3, 440e3].map(|power| {
+    let speeds = [110e3, 220e3, 440e3].map(|power| {
         let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
-        run(&mut world, &mut boat, 2.5, AHEAD, |_| {});
+        run(&mut world, &mut boat, 3., AHEAD, |_| {});
         let before = (boat.pose(), boat.gauges());
-        let order = Order::Set("engine/power".into(), Value::Number(power));
-        assert!(order.obey(&mut boat).is_empty());
+        tune(&mut boat, "engine/power", power);
         run(&mut world, &mut boat, TICK, AHEAD, |_| {});
         let jump = boat.pose().at.relative_to(before.0.at);
-        let way = DVec3::from(jump).length() - before.0.velocity.length() * TICK;
+        let way = DVec3::from(jump).length() - before.1.speed * TICK;
         assert!(way.abs() < 0.02, "it jumps by {way} m at {power} W");
-        assert!(boat.gauges().rpm[0] > 0.6 * before.1.rpm[0]);
-        run(&mut world, &mut boat, 2.5, AHEAD, |_| {});
+        assert!(boat.gauges().rpm > 0.6 * before.1.rpm);
+        run(&mut world, &mut boat, 5., AHEAD, |_| {});
         say(&format!("{:.0} kW", power / 1e3), &boat);
         boat.gauges().speed
     });
-    assert!(speeds[1] > 1.3 * speeds[0], "{speeds:?}");
+    assert!(
+        speeds[1] > 1.15 * speeds[0] && speeds[2] > 1.15 * speeds[1],
+        "{speeds:?}"
+    );
 }
 
-/// Whatever somebody turns to either end of its range and back under way, the boat stays
-/// a boat.
+/// Whatever somebody turns to either end of its range and back, the boat stays a boat.
 #[test]
 fn no_parameter_breaks_it() {
-    let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
     let mut board = Board::default();
-    board.read(&mut boat);
+    board.read(&mut Boat::landing_craft(Location::ZERO, 0.));
     assert!(board.rows.len() > 10 && board.astray().next().is_none());
-    let hard = Controls {
-        wheel: 0.3,
-        ..AHEAD
-    };
-    run(&mut world, &mut boat, 1.5, hard, |_| {});
+    let mut ends = vec![];
     for row in &board.rows {
-        let ends: Vec<Value<String>> = match (row.now, row.kind) {
+        let values: Vec<Value<String>> = match (row.now, row.kind) {
             (_, Kind::Choice(names)) => {
                 names.iter().map(|n| Value::Choice(n.to_string())).collect()
             }
             (Value::Switch(on), _) => vec![Value::Switch(!on)],
             _ => row.spec.range.map(Value::Number).into(),
         };
-        let orders = ends
-            .into_iter()
-            .map(|end| Order::Set(row.path.clone(), end))
-            .chain([Order::Reset(row.path.clone())]);
-        for order in orders {
+        ends.extend(values.into_iter().map(|end| (row.path.clone(), end)));
+    }
+    let try_one = |(path, end): &(String, Value<String>)| {
+        let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+        let hard = Controls {
+            wheel: 0.5,
+            ..AHEAD
+        };
+        let set = Order::Set(path.clone(), end.clone());
+        for (order, seconds) in [(set, 3.), (Order::Reset(path.clone()), 0.5)] {
             assert!(order.obey(&mut boat).is_empty());
-            run(&mut world, &mut boat, 0.25, hard, |_| {});
+            run(&mut world, &mut boat, seconds, hard, |_| {});
             let (p, g) = (boat.pose(), boat.gauges());
             assert!(
-                p.velocity.length() < 40. && p.at.local[1].abs() < 2. && g.fuel.is_finite(),
+                p.velocity.length() < 60. && p.at.local[1].abs() < 5. && g.fuel.is_finite(),
                 "after {order:?}: {p:?}"
             );
         }
-    }
-    say("after all", &boat);
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        while let Some(end) = ends.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            try_one(end);
+        }
+    };
+    std::thread::scope(|s| (0..4).for_each(|_| drop(s.spawn(work))));
 }
 
 #[test]
@@ -205,6 +217,90 @@ fn it_planes_leans_into_a_turn_and_backs() {
         "{:?}",
         boat.gauges()
     );
+}
+
+/// Somebody at full speed pulls the lever all the way back. However long the ticks are,
+/// the engines take hold astern and stop it within a few lengths.
+#[test]
+fn full_astern_stops_it_at_any_rate() {
+    let ways = [15., 60., 240.].map(|rate| {
+        let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+        run(&mut world, &mut boat, 10., AHEAD, |_| {});
+        let from = boat.pose().at;
+        boat.controls.throttle = -1.;
+        let mut seconds = 0.;
+        while boat.gauges().speed > 0. && seconds < 20. {
+            let at = boat.pose().at;
+            world.step_among(1. / rate, Pedals::default(), Some(at), &mut [&mut boat]);
+            assert!(!boat.gauges().stalled, "stalled after {seconds} s");
+            seconds += 1. / rate;
+        }
+        let way = DVec3::from(boat.pose().at.relative_to(from)).length();
+        println!("{rate} ticks a second: stops in {seconds:.1} s and {way:.0} m");
+        way
+    });
+    assert!(ways.iter().all(|w| (15. ..60.).contains(w)), "{ways:?} m");
+    assert!((ways[0] / ways[2] - 1.).abs() < 0.15, "{ways:?} m");
+}
+
+/// Out of gear for a moment at full speed, the engines take the boat ahead again at once.
+#[test]
+fn it_goes_on_ahead_at_any_speed() {
+    let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+    run(&mut world, &mut boat, 14., AHEAD, |_| {});
+    run(&mut world, &mut boat, 0.5, IDLE, |_| {});
+    let before = boat.gauges();
+    run(&mut world, &mut boat, 2., AHEAD, |_| {});
+    let g = boat.gauges();
+    assert!(before.gear == 0. && g.gear == 1. && !g.stalled, "{g:?}");
+    assert!(g.speed > before.speed, "{before:?}, then {g:?}");
+}
+
+/// Its centre of mass moves in a turn, and no other point of it jumps.
+#[test]
+fn a_shifted_load_jolts_nothing() {
+    let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+    let hard = Controls { wheel: 1., ..AHEAD };
+    run(&mut world, &mut boat, 8., hard, |_| {});
+    let stern = |b: &Boat| {
+        let p = b.pose();
+        p.velocity + p.spin.cross(p.turn * -p.centre)
+    };
+    let (before, spin) = (stern(&boat), boat.pose().spin.length());
+    tune(&mut boat, "hull/centre of mass, ahead", 5.);
+    run(&mut world, &mut boat, TICK, hard, |_| {});
+    let jump = (stern(&boat) - before).length();
+    assert!(spin > 0.3 && jump < 0.3, "{jump} m/s at {spin} rad/s");
+}
+
+/// Out of gear the blades only drag along, at any speed.
+#[test]
+fn blades_that_turn_freely_push_nothing() {
+    let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+    run(&mut world, &mut boat, 10., AHEAD, |_| {});
+    run(&mut world, &mut boat, 0.5, IDLE, |_| {});
+    run(&mut world, &mut boat, 6., IDLE, |b| {
+        for d in &b.vessel.drives {
+            let push = d.thrust;
+            assert!(push < 50., "{push} N out of gear: {:?}", b.gauges());
+        }
+    });
+}
+
+/// Water on the deck runs out through the holes at the stern, most of all under way with
+/// the bow up.
+#[test]
+fn the_deck_drains() {
+    let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+    boat.vessel.wells[0].volume = 0.3;
+    run(&mut world, &mut boat, 20., IDLE, |_| {});
+    say("drains", &boat);
+    let still = boat.vessel.wells[0].volume;
+    run(&mut world, &mut boat, 15., AHEAD, |_| {});
+    say("planes", &boat);
+    let left = boat.vessel.wells[0].volume;
+    println!("{still} m3 on deck at rest, {left} under way");
+    assert!(still < 0.28 && left < 0.02, "{still}, {left} m3 on deck");
 }
 
 /// In open water nobody has to think about the engines, whatever they do with the
@@ -402,7 +498,7 @@ fn blades_do_not_turn_in_sand() {
         );
         say(&throttle.to_string(), &boat);
         let g = boat.gauges();
-        assert!(g.stalled && g.rpm.iter().all(|r| *r < 1.), "{g:?}");
+        assert!(g.stalled && g.rpm < 1., "{g:?}");
         run(&mut world, &mut boat, 2., IDLE, |_| {});
         assert!(!boat.gauges().stalled, "{:?}", boat.gauges());
     }
@@ -588,7 +684,7 @@ fn the_race_gets_all_that_the_blades_felt() {
     let mut boat = Boat::landing_craft(Location::ZERO, 0.);
     run(&mut world, &mut boat, 3., AHEAD, |_| {});
     let (mut taken, mut thrust) = (DVec3::ZERO, 0.);
-    let mut turn = boat.blades().map(|b| b.turn);
+    let mut turn: Vec<f64> = boat.blades().iter().map(|b| b.turn).collect();
     run(&mut world, &mut boat, 1., AHEAD, |b| {
         for (b, turn) in b.blades().iter().zip(&mut turn) {
             thrust += b.sections.iter().map(|s| s.load[0] * s.dr).sum::<f64>() * b.count as f64;
@@ -676,4 +772,27 @@ fn spray_takes_no_water_and_adds_none() {
     println!("{aloft} drops at once, {off:.2e} m3 astray");
     assert!(aloft > 300., "{aloft} drops at most");
     assert!(off < 1e-9, "{off} m3 of water astray");
+}
+
+/// The hull throws as much water however long the ticks are.
+#[test]
+fn spray_is_the_same_at_any_rate() {
+    let litres = [30., 60., 240.].map(|rate| {
+        let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+        boat.controls = AHEAD;
+        let (mut sum, ticks) = (0., (8. * rate) as usize);
+        for n in 0..ticks {
+            let at = boat.pose().at;
+            world.step_among(1. / rate, Pedals::default(), Some(at), &mut [&mut boat]);
+            if n >= ticks / 2 {
+                let water = world.particles().iter().filter(|p| p.water && !p.haze);
+                sum += water.map(|p| f64::from(p.radius).powi(3)).sum::<f64>();
+            }
+        }
+        4e3 / 3. * std::f64::consts::PI * sum / (ticks - ticks / 2) as f64
+    });
+    assert!(
+        litres.iter().all(|d| (d / litres[1] - 1.).abs() < 0.2),
+        "{litres:.1?} litres aloft"
+    );
 }

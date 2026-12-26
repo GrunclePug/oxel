@@ -2,6 +2,7 @@
 //! speed, so nothing is iterated and every direction of flow and turn works.
 use crate::foil::*;
 use glam::DVec3;
+use oxel_ground::systems::params;
 use std::f64::consts::PI;
 
 #[derive(Clone, Copy, Debug)]
@@ -15,37 +16,36 @@ pub struct Station {
     pub thick: f64,
 }
 
-/// Constants of the method. All others are geometry.
-#[derive(Clone, Copy, Debug)]
-pub struct Law {
-    /// Lift slope of a section over 2 pi, at no chord.
-    pub slope: f64,
-    /// Loss of slope with the share of the ring that blades cover.
-    pub crowd: f64,
-    /// Effect of camber over that of a thin section, at no chord.
-    pub bend: f64,
-    /// Loss of that effect with chord over radius.
-    pub curve: f64,
-    pub stall: [f64; 2],
-    pub plate: f64,
-    /// Mixing that keeps water moving through a disc whose own wake returns.
-    pub mix: f64,
-    /// Steepest flow, as a sine, for which blades shed one common wake.
-    pub steep: f64,
-    /// How readily air comes: at rest, less with headway, less with depth.
-    pub air: [f64; 3],
+params! {
+    /// Constants of the method. All others are geometry.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Law {
+        /// Lift slope of a section over 2 pi, at no chord.
+        pub slope: f64 = 0.485, "lift" [0.1..=1.5, "", 0.01];
+        /// Loss of slope with the share of the ring that blades cover.
+        pub crowd: f64 = 0., "loss between the blades" [0.0..=5., "", 0.05];
+        /// Effect of camber over that of a thin section, at no chord.
+        pub bend: f64 = 0.819, "camber" [0.0..=2., "", 0.01];
+        /// Loss of that effect with chord over radius.
+        pub curve: f64 = 0., "loss of camber" [0.0..=5., "", 0.05];
+        /// Sine of the angle at which a blade that turns ahead stalls.
+        pub stall: f64 = 0.122, "stall ahead" [0.02..=0.9, "", 0.01];
+        /// Sine of the angle at which a blade stalls that turns with its tail first.
+        pub astern: f64 = 0.272, "stall astern" [0.02..=0.9, "", 0.01];
+        /// Push on a stalled blade that stands square to the water.
+        pub plate: f64 = 4.11, "stalled blade" [0.5..=10., "", 0.05];
+        /// Mixing that keeps water moving through a disc whose own wake returns.
+        pub mix: f64 = 0.202, "mixing" [0.0..=2., "", 0.01];
+        /// Steepest flow, as a sine, for which blades shed one common wake.
+        pub steep: f64 = 0.241, "steepest wake" [0.06..=1., "", 0.01];
+        /// How readily air comes down from the surface to a propeller at rest.
+        pub air: f64 = 14.2, "air at rest" [0.0..=60., "", 0.2];
+        /// How much headway keeps the air away.
+        pub headway: f64 = 17.4, "air with headway" [0.0..=60., "", 0.2];
+        /// How much depth keeps the air away.
+        pub deep: f64 = 4.47, "air with depth" [0.0..=30., "", 0.05];
+    }
 }
-pub const LAW: Law = Law {
-    slope: 0.485,
-    crowd: 0.,
-    bend: 0.819,
-    curve: 0.,
-    stall: [0.122, 0.272],
-    plate: 4.11,
-    mix: 0.202,
-    steep: 0.241,
-    air: [14.2, 17.4, 4.47],
-};
 
 #[derive(Clone, Debug)]
 pub struct Propeller {
@@ -76,6 +76,8 @@ pub struct Load {
     pub thrust: f64,
     /// Resists the turning.
     pub torque: f64,
+    /// How much more it resists for each rad/s more, N m s.
+    pub stiff: f64,
     pub side: [f64; 2],
     /// Moment about the two cross axes.
     pub bend: [f64; 2],
@@ -144,7 +146,7 @@ impl Propeller {
             blades,
             hand: 1.,
             stations,
-            law: LAW,
+            law: Law::default(),
         }
     }
     /// How far the middle of a section lies behind the line of its blade, m.
@@ -176,7 +178,7 @@ impl Propeller {
         Foil {
             slope: 2. * PI * l.slope / (1. + l.crowd * crowd),
             camber: 2. * s.camber * l.bend / (1. + l.curve * s.chord / s.r),
-            stall: l.stall,
+            stall: [l.stall, l.astern],
             soft: 0.03,
             plate: l.plate,
             skin: 2. * friction(speed * s.chord / NU) * (1. + 2. * s.thick + 60. * s.thick.powi(4)),
@@ -266,11 +268,14 @@ impl Propeller {
             wake.rings[i] = ring;
             load.thrust += ring[0];
             load.torque += ring[1] * s.r;
+            load.stiff += ease[1] * s.r * s.r;
             wake.given[0] += (mass * change[0] + away * wake.aft[i]) * dt;
             wake.given[1] += (mass * change[1] + away * wake.swirl[i]) * dt * s.r;
             jet[0] += area * aft;
             jet[1] += area;
         }
+        // Drag goes with the square of the speed.
+        load.stiff += 2. * load.torque.abs() / spin.abs().max(1.);
         self.breathe(
             wake,
             spin,
@@ -288,7 +293,12 @@ impl Propeller {
         let ahead = (w.along / (w.along + 2. * aft).abs().max(1e-3))
             .abs()
             .clamp(0., 1.);
-        let [ready, headway, deep] = self.law.air;
+        let Law {
+            air: ready,
+            headway,
+            deep,
+            ..
+        } = self.law;
         let goal = logistic(ready - headway * ahead - deep * h) * logistic((1.5 - h) / 0.1);
         let turns = if goal > wake.air {
             ((h - 1.2) * 6.2).exp().clamp(0.5, 200.)

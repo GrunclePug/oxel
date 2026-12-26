@@ -64,18 +64,6 @@ const GAPS: &[(&str, &[&str])] = &[
         &["boat.rpm.3000"],
     ),
     (
-        "just too slow since hulls have the friction of paint",
-        &["boat.rpm.5900"],
-    ),
-    (
-        "just too slow since hulls have the friction of paint, its propeller is unpublished",
-        &["boat.power.35.1438"],
-    ),
-    (
-        "the gear waits for the shaft to slow down before it goes astern",
-        &["first.stop"],
-    ),
-    (
         "oxel-boat/hull.rs puts Clarke sway damping into sway added mass (1.76x too high)",
         &["turn.advance", "turn.tactical"],
     ),

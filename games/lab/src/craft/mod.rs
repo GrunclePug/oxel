@@ -67,7 +67,7 @@ pub struct Camera {
     pub behind: bool,
 }
 /// Triangles in the craft's own axes: +Z ahead, +X to the left, +Y up.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Shape {
     pub corners: Vec<SolidVertex>,
     pub indices: Vec<u32>,
@@ -219,6 +219,9 @@ pub struct Shown {
     pub placed: u64,
     /// Their `shape` counts through the shapes of the card.
     pub parts: Vec<Part>,
+    /// Its own shapes in place of those of the card, as many as those, and a number that
+    /// changes with them.
+    pub fitted: Option<(u64, Arc<Vec<Shape>>)>,
     /// What to call it there, if not by the name of its card.
     pub title: Option<&'static str>,
     /// Short facts for the dashboard, three at most.
@@ -256,6 +259,7 @@ impl Shown {
             velocity: [0.; 3],
             placed: 0,
             parts: vec![],
+            fitted: None,
             title: None,
             gauges: vec![],
             exhibit: None,

@@ -15,7 +15,7 @@ Propeller-driven boat physics, wave generation, ground contact, and procedural g
 ## Where to start
 
 - `Boat` (`Boat::landing_craft`, `Boat::pose`, `Boat::gauges`, `Boat::controls`) — a 9.6 m twin-outboard landing craft implementing `oxel_ground::Guest`.
-- `tuning::Tuning` — what can be turned while it runs: engine power, speeds and gear ratio, propeller, steering. Send `Order::Set("engine/power".into(), Value::Number(1e6))` of `oxel_ground::systems::params` to a `Boat`.
+- `tuning::Tuning` — all that can be turned while it runs: number, power and speeds of the engines, propeller, mount, hull, helm and steps. Send `Order::Set("engine/power".into(), Value::Number(1e6))` of `oxel_ground::systems::params` to a `Boat`. Propellers grow with the power unless `propeller/grows with the power` is off. `Boat::fit` changes when `look::shapes_of` gives other shapes.
 - `Controls` — helm inputs (`throttle`, `wheel`, `tilt` in `-1..=1`).
 - `race::Racing` — wraps `Boat` with `oxel_whitewater::Stirred` for 3D propeller wash.
 - `vessel::Vessel` and `designs::{first, warrior, predator, tanker}` — standalone vessels stepped against any `body::Water`.
@@ -35,6 +35,7 @@ world.step_among(1. / 60., oxel_ground::Controls::default(), Some(at), &mut [&mu
 ```
 
 - Run tests: `cargo test -p oxel-boat` (`tests/lake.rs`, `tests/work.rs`, and unit tests; add `-- --ignored` for the `cost`, `waves_behind_it`, and `foam_behind_it` measurement tests).
+- Sea trials on still water, at any step rate and with any parameter: `cargo run --release -p oxel-boat --example trial -- engine/power=1.1e6 rate=240`.
 - Run the headless driving example: `cargo run --release -p oxel-boat --example drive -- depth=2 time=6 log=0.25`.
 
 ## Dependencies and limits
