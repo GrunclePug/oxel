@@ -1,6 +1,6 @@
 //! Bodies on the ground, on each other and with the pickup.
 use oxel_bodies::{Bodies, Joint, Part, Pose, Shape, Solid};
-use oxel_ground::{Column, Controls, Domain, Location, systems::TICK};
+use oxel_ground::{Column, Controls, Domain, Location, Material, systems::TICK};
 use oxel_systems::math::rotate;
 
 fn soil(depth: [f64; 4]) -> Domain {
@@ -519,4 +519,60 @@ fn a_football_goes_into_sand_and_rolls_on_rock() {
             assert!(hops < 0.05, "it hops {hops} m on {soil:?} at {rate} Hz");
         }
     }
+}
+/// What was laid on a slope with bumps lies there as before when something wakes it.
+#[test]
+fn what_has_lain_for_long_does_not_sink() {
+    let mut world = Domain::new_box(
+        |[x, z]: [f64; 2]| Column {
+            height: 0.2 * x + 0.03 * (4.1 * x).sin() * (3.7 * z).cos(),
+            soil: [0.2, 0.5, 0.2, 0.],
+            compaction: 0.8,
+            ..Column::default()
+        },
+        [[-4.; 2], [4.; 2]],
+    );
+    let bodies = Bodies::join(&mut world);
+    // Its foot is as high as the highest bump.
+    let lean = 0.2_f64.atan();
+    let pose = Pose {
+        at: Location::new(-0.3 * lean.sin(), 0.03 + 0.3 * lean.cos(), 0.),
+        turn: [0., 0., (0.5 * lean).sin(), (0.5 * lean).cos()],
+    };
+    let stone = Solid::new(Shape::cuboid([0.6, 0.3, 0.5]), 2650.);
+    let one = bodies.lay(&mut world, stone, pose, false);
+    run(&mut world, 1.);
+    assert!(bodies.rests(&world, one));
+    let state = bodies.state(&world, one).expect("it is there");
+    bodies.push(&mut world, one, state.at, [0., 20., 0.]);
+    run(&mut world, 3.);
+    let [x, y, z] = bodies
+        .state(&world, one)
+        .expect("it is there")
+        .at
+        .relative_to(state.at);
+    assert!(x.hypot(y).hypot(z) < 0.01, "it went {x} {y} {z} m");
+    assert!(bodies.rests(&world, one));
+}
+/// Water that moved the mud at the foot of a quay by 1 mm woke its walls. They woke the
+/// stones that lay against them, and a whole bank slid while nobody was there.
+#[test]
+fn ground_that_moves_wakes_what_it_bears_and_no_wall() {
+    let mut world = soil([0., 0.5, 0., 0.]);
+    let bodies = Bodies::join(&mut world);
+    let block = || Solid::new(Shape::cuboid([0.4, 0.3, 0.4]), 2400.);
+    let [wall, stone] = [(-1., true), (1., false)]
+        .map(|(x, fixed)| bodies.lay(&mut world, block(), at(x, 0.3, 0.), fixed));
+    run(&mut world, 0.5);
+    assert!([wall, stone].iter().all(|b| bodies.rests(&world, *b)));
+    for x in [-1., 1.] {
+        world.release_column(Location::new(x, 0., 0.), 0.8, 0.02, Material::Sand);
+    }
+    let mut woke = vec![];
+    for _ in 0..30 {
+        run(&mut world, TICK);
+        bodies.moved(&world, &mut woke);
+    }
+    assert!(woke.contains(&stone), "the ground did not move enough");
+    assert!(!woke.contains(&wall));
 }

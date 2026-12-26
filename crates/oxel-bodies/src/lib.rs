@@ -212,6 +212,18 @@ impl Bodies {
     pub fn stands(&self, world: &Domain, body: Slot) -> bool {
         world.graph().look(&self.yard).stands(body)
     }
+    /// Put a body where it has lain for long, such as a rock. It sleeps until something
+    /// moves it, and the ground under it has the form of the side that faces down. So
+    /// hundreds of them do not have to settle first. With `fixed` nothing ever moves it, as
+    /// if somebody [led](Self::lead) it nowhere: the wall of a quay.
+    pub fn lay(&self, world: &mut Domain, solid: Solid, pose: Pose, fixed: bool) -> Slot {
+        let graph = world.graph_mut();
+        let slot = graph.edit(&self.ports.bodies).enter(vec![Body::default()]);
+        graph.edit(&self.ports.pieces).set(slot, solid.pieces());
+        let body = graph.edit(&self.yard).lay(slot, solid, pose, fixed);
+        graph.edit(&self.ports.bodies).set(slot, vec![body]);
+        slot
+    }
     /// Take it out of the world, with its joints. False if it had left.
     pub fn remove(&self, world: &mut Domain, body: Slot) -> bool {
         let graph = world.graph_mut();
@@ -326,6 +338,10 @@ impl Bodies {
     /// How many are awake.
     pub fn awake(&self, world: &Domain) -> usize {
         world.graph().look(&self.yard).awake()
+    }
+    /// Add those to a list that were awake in the last tick. Nobody looks at the others.
+    pub fn moved(&self, world: &Domain, into: &mut Vec<Slot>) {
+        into.extend(world.graph().look(&self.yard).moved());
     }
     /// Join two bodies. The frames of the joint are in the axes of their solids.
     ///

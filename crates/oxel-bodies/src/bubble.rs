@@ -342,6 +342,10 @@ impl Bubble {
                 .filter_map(|b| Some(b.water?.0.map(|c| c >> 4))),
         );
     }
+    /// Those that were awake in the last tick.
+    pub fn moved(&self) -> impl Iterator<Item = Slot> {
+        self.awake.iter().copied()
+    }
     fn awake_bodies(&self) -> impl Iterator<Item = &engine::RigidBody> {
         self.world.active_bodies().map(|(_, body)| body)
     }
@@ -378,6 +382,24 @@ impl Bubble {
             }
         }
         for slot in std::mem::take(&mut self.strangers) {
+            if let Some(entry) = entries.get_mut(slot).filter(|e| e.lain)
+                && let Some(body) = self.world.bodies.get(entry.handle)
+            {
+                entry.lain = false;
+                let now = Motion::of(body);
+                let fall = out
+                    .gravity
+                    .at(place(now.at, self.origin), 0., out.over.from);
+                let weight = entry.weight.mass() * norm(fall);
+                entry.foot.seat = Seat::old(
+                    &entry.bases,
+                    weight,
+                    self.origin,
+                    out.land,
+                    now.turn,
+                    now.at,
+                );
+            }
             if let Some(entry) = entries.get(slot).filter(|e| {
                 self.world
                     .bodies
@@ -878,6 +900,11 @@ impl Bubble {
     }
     /// Remember the ground under a body that falls asleep.
     fn watch(&mut self, slot: Slot, entry: &Entry, land: &mut Land) {
+        // The ground does not bear what is led. A wall in a lake would wake with all that
+        // leans on it whenever the water moves the mud at its foot.
+        if entry.led.is_some() {
+            return;
+        }
         let body = &self.world.bodies[entry.handle];
         let boxes = body
             .colliders()

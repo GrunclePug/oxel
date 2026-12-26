@@ -64,6 +64,8 @@ pub(crate) struct Entry {
     pub ploughs: bool,
     /// Bends and breaks.
     pub frail: Option<Box<Frail>>,
+    /// Whether it was laid down where it is, and the ground has not been asked about it.
+    pub lain: bool,
 }
 impl Entry {
     pub fn new(solid: Solid) -> Self {
@@ -92,6 +94,7 @@ impl Entry {
             over: 0.,
             ploughs: false,
             frail: None,
+            lain: false,
         }
     }
     /// How it stands in the ground, if it does.
@@ -215,6 +218,23 @@ impl Yard {
         spin: Vec3,
         pull: f64,
     ) -> Body {
+        self.put(slot, (solid, frail), pose, [velocity, spin], pull, None)
+    }
+    /// One that sleeps, and that nothing ever moves if it is `fixed`.
+    pub fn lay(&mut self, slot: Slot, solid: Solid, pose: Pose, fixed: bool) -> Body {
+        self.put(slot, (solid, None), pose, [[0.; 3]; 2], 0., Some(fixed))
+    }
+    /// `laid` is what `lay` got: whether nothing ever moves it.
+    fn put(
+        &mut self,
+        slot: Slot,
+        (solid, frail): (Solid, Option<Frail>),
+        pose: Pose,
+        [velocity, spin]: [Vec3; 2],
+        pull: f64,
+        laid: Option<bool>,
+    ) -> Body {
+        let (asleep, fixed) = (laid.is_some(), laid == Some(true));
         let sound = pose
             .at
             .local
@@ -230,6 +250,8 @@ impl Yard {
         self.stirs += u64::from(frail.is_some());
         let mut entry = Entry::new(solid);
         entry.frail = frail.map(Box::new);
+        entry.led = fixed.then_some([0.; 6]);
+        entry.lain = asleep && !fixed;
         let com = entry.com;
         self.entries.put(slot, entry);
         let at = pose.at.translated(solid::centre([0.; 3], pose.turn, com));
@@ -260,7 +282,7 @@ impl Yard {
             let [x, _, z] = rotate(pose.turn, sub(com, [0., low, 0.]));
             entry.weight.mass() * pull * x.hypot(z) < 0.5 * root.most
         });
-        home.take_in(slot, entry, &state, holds);
+        home.take_in(slot, entry, &state, asleep || holds);
         home.show(entry, 0.)
     }
     /// The bubble that one of these places is close to, or else a new one.
@@ -513,6 +535,9 @@ impl Yard {
             .iter()
             .filter(|(slot, _)| !self.rests(*slot))
             .count()
+    }
+    pub fn moved(&self) -> impl Iterator<Item = Slot> {
+        self.bubbles.values().flat_map(|b| b.moved())
     }
     /// Make two bubbles one. The one with fewer bodies moves.
     fn merge(&mut self, a: u32, b: u32) {

@@ -168,6 +168,8 @@ pub(crate) struct Seat {
     pub sunk: f64,
     /// Seconds since it bore something.
     pub idle: f64,
+    /// Pressure that the ground here has borne for so long that it gives way only to more, Pa.
+    borne: f64,
 }
 impl Seat {
     /// The plane in which these feet lie now.
@@ -181,7 +183,39 @@ impl Seat {
             rise: [0.; 3],
             sunk: 0.,
             idle: 0.,
+            borne: 0.,
         }
+    }
+    /// Of a body that has lain here for long: on the side that faces the ground, which has
+    /// taken its form and has borne its weight in N. None if the ground is not there, and it
+    /// lies on something else.
+    pub fn old(
+        bases: &[Base],
+        weight: f64,
+        origin: Location,
+        land: &Land,
+        turn: Quat,
+        at: Vec3,
+    ) -> Option<Self> {
+        let faces = |b: &Base| {
+            let down = -rotate(turn, b.feet[0].out)[1];
+            down * b.feet.iter().map(|f| f.half[0] * f.half[1]).sum::<f64>()
+        };
+        let base =
+            (0..bases.len()).max_by(|a, b| faces(&bases[*a]).total_cmp(&faces(&bases[*b])))?;
+        let feet = bases[base].feet(turn, at);
+        if feet[0].out[1] > -0.5 {
+            return None;
+        }
+        let mut seat = Self::new(base, &feet);
+        seat.sink(0., origin, land, &feet);
+        // Frost, floods and whoever climbed on it have tried it with more than its weight.
+        let area: f64 = feet
+            .iter()
+            .map(|f| (2. * f.half[0]) * (2. * f.half[1]))
+            .sum();
+        seat.borne = 2. * weight / area;
+        (seat.rise[0].abs() < 0.5 * long(&feet, seat.spot)).then_some(seat)
     }
     pub fn shift(&mut self, by: Vec3) {
         self.spot = add(self.spot, by);
@@ -193,13 +227,10 @@ impl Seat {
     pub fn follow(&mut self, origin: Location, land: &Land, feet: &[Rect]) -> bool {
         let spot = middle(feet);
         let slid = (spot[0] - self.spot[0]).hypot(spot[2] - self.spot[2]);
-        let long = feet
-            .iter()
-            .map(|f| norm(sub(f.middle, spot)) + f.half[0].max(f.half[1]))
-            .fold(0., f64::max);
-        let keep = (1. - 0.5 * slid / long).max(0.);
+        let keep = (1. - 0.5 * slid / long(feet, spot)).max(0.);
         self.spot = spot;
         self.rise = self.rise.map(|v| v * keep);
+        self.borne *= keep;
         let (ground, off) = fit(origin, land, feet, spot);
         self.slope = [0, 1, 2].map(|i| ground[i] + self.rise[i]);
         off < STEP + self.sunk
@@ -226,7 +257,7 @@ impl Seat {
         for part in touches.chunk_by(|a, b| near(a) == near(b)) {
             let points: Vec<Touch> = part.iter().map(|t| t.1).collect();
             if let Some(patch) = Patch::new(&points, normal, dt) {
-                sunk += patch.push() * bed.flat(&patch, &feet[near(&part[0])], foot);
+                sunk += patch.push() * bed.flat(&patch, &feet[near(&part[0])], self.borne, foot);
                 load += patch.push();
             }
         }
@@ -244,6 +275,12 @@ impl Seat {
         let (ground, _) = fit(origin, land, feet, spot);
         self.rise = [0, 1, 2].map(|i| self.slope[i] - ground[i]);
     }
+}
+/// How far they reach from their middle, m.
+fn long(feet: &[Rect], spot: Vec3) -> f64 {
+    feet.iter()
+        .map(|f| norm(sub(f.middle, spot)) + f.half[0].max(f.half[1]))
+        .fold(0., f64::max)
 }
 /// Ground that is off the plane through it by more than this is a step and no seat, m.
 const STEP: f64 = 0.1;

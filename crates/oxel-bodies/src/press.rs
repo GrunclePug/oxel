@@ -143,7 +143,9 @@ impl<'a> Patch<'a> {
         // otherwise three times the distance from the load to the nearer side.
         let [(a, length), (b, width)] = spans.map(|[low, high]| {
             let (middle, half) = (0.5 * (low + high), 0.5 * (high - low).max(edge));
-            let (low, high) = (middle - half, middle + half);
+            // The rectangle stands for a form that may have corners beyond it. A load on one
+            // of those stands on the rim and not outside, where the width would be below 0.
+            let (low, high) = ((middle - half).min(0.), (middle + half).max(0.));
             let (low, high) = (
                 low.max(-2. * high.max(edge / 6.)),
                 high.min(2. * (-low).max(edge / 6.)),
@@ -199,11 +201,19 @@ impl Bed<'_> {
             }
         }
         foot.sunk = foot.sunk.min(self.most.max(1e-4));
-        self.give(patch.sharp(foot, round), foot);
+        self.give(patch.sharp(foot, round), 0., foot);
     }
     /// How far the ground under a flat side goes down as a whole, in m.
-    pub fn flat(&mut self, patch: &Patch, side: &Rect, foot: &mut Footing) -> f64 {
+    /// `borne` is the pressure that it has long given way to, Pa. What lies in a bed that
+    /// old cannot dig itself in with an edge: the ground beside it holds it upright. So all
+    /// of the side counts and not only what bears.
+    pub fn flat(&mut self, patch: &Patch, side: &Rect, borne: f64, foot: &mut Footing) -> f64 {
         let contact = patch.flat(side);
+        let area = (2. * side.half[0]) * (2. * side.half[1]);
+        if self.felt * contact.normal_load <= borne * area {
+            (_, foot.grip, foot.roll) = self.strength(&contact);
+            return 0.;
+        }
         let bears = Rect {
             middle: contact.point,
             half: [0.5 * contact.length, 0.5 * contact.width],
@@ -212,7 +222,7 @@ impl Bed<'_> {
         };
         let cells = cover(self.origin, &bears, 0.);
         let before: Vec<f64> = cells.iter().map(|c| self.land.bed(c.0)).collect();
-        self.give(contact, foot);
+        self.give(contact, borne, foot);
         // A cell goes down by its covered share of what the whole does.
         let [fell, all] =
             cells
@@ -239,10 +249,21 @@ impl Bed<'_> {
                 })
             })
     }
-    fn give(&mut self, contact: Contact, foot: &mut Footing) {
+    /// `borne` as in `flat`. Whatever that made the ground go down is behind it.
+    fn give(&mut self, contact: Contact, borne: f64, foot: &mut Footing) {
         let (sinkage, grip, roll) = self.strength(&contact);
         (foot.grip, foot.roll) = (grip, roll);
-        let sinkage = sinkage.min(self.most);
+        let already = if borne > 0. {
+            let pressure = borne / self.felt;
+            self.strength(&Contact {
+                pressure,
+                ..contact
+            })
+            .0
+        } else {
+            0.
+        };
+        let sinkage = (sinkage - already).clamp(0., self.most);
         // What slides on comes to ground that has not given way yet.
         let stays =
             (1. - contact.hub_speed * contact.dt / contact.length.max(contact.width)).max(0.);
@@ -433,6 +454,39 @@ impl engine::PhysicsHooks for Holds<'_> {
 mod tests {
     use super::*;
 
+    /// A stone with many corners once stood on one beyond the rectangle of its foot. The
+    /// ground bore it with a pressure below 0, so it had less than no friction and flew off.
+    #[test]
+    fn a_load_beyond_its_foot_has_a_pressure() {
+        let side = Rect {
+            middle: [0.; 3],
+            out: [0., -1., 0.],
+            along: X,
+            half: [0.2, 0.1],
+        };
+        for at in [
+            [0.3, 0., 0.],
+            [0., 0., -0.15],
+            [-0.25, 0., 0.13],
+            [0.1, 0., 0.],
+        ] {
+            let touch = Touch {
+                normal: Y,
+                at,
+                impulse: [0., 2., 0.],
+                velocity: [0.; 3],
+            };
+            let touches = [touch];
+            let patch = Patch::new(&touches, Y, 0.01).expect("it bears");
+            let bears = patch.flat(&side);
+            assert!(
+                bears.length > 0. && bears.width > 0. && bears.pressure > 0.,
+                "{} by {} m at {at:?}",
+                bears.length,
+                bears.width
+            );
+        }
+    }
     /// All touches of a body are gone through plane by plane until none is left.
     #[test]
     fn every_touch_finds_a_plane() {
