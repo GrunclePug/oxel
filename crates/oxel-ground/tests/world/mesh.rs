@@ -1,5 +1,5 @@
 use oxel_divide::{Divide, Scenario, open};
-use oxel_ground::{Location, Mesh};
+use oxel_ground::{Brush, CELL, Controls, Location, Material, Mesh, Tool};
 #[test]
 fn host_can_reuse_mesh_on_a_scenario_change() {
     let mut world = open(Scenario::ProvingGround, 42);
@@ -20,7 +20,6 @@ fn host_can_reuse_mesh_on_a_scenario_change() {
 
 #[test]
 fn symmetric_crest_has_no_rendered_cross_slope_at_a_patch_edge() {
-    use oxel_ground::{CELL, Material};
     let mut world = open(Scenario::ProvingGround, 42);
     let p = Location::at_cell(-1, 0).translated([0.5 * CELL, 0., 0.5 * CELL]);
     // The first grains split the cells there and leave the ground as it is.
@@ -40,7 +39,20 @@ fn symmetric_crest_has_no_rendered_cross_slope_at_a_patch_edge() {
 #[test]
 fn infiltration_changes_live_terrain_wetness_without_creating_water() {
     let mut world = open(Scenario::ProvingGround, 42);
-    let p = Location::new(0., 0., 16.2);
+    // Dry ground beside the track. The bed of the ford is soaked and takes nothing in.
+    let p = Location::new(3.5, 0., -3.);
+    assert_eq!(world.sample(p).water, 0.);
+    world.brush(
+        p,
+        Brush {
+            tool: Tool::PourWater,
+            radius: 0.7,
+            strength: 3.,
+            ..Default::default()
+        },
+        1. / 60.,
+    );
+    let start = world.inventory();
     let a = world.sample(p);
     assert!(a.water > 0. && a.moisture < 1.);
     for _ in 0..12 {
@@ -48,12 +60,12 @@ fn infiltration_changes_live_terrain_wetness_without_creating_water() {
     }
     let inv = world.inventory();
     let b = world.sample(p);
-    assert!(inv.pore_m3 > 0.);
-    assert!(inv.water_equivalent_m3().abs() < 1e-9);
+    let soaked = inv.pore_m3 - start.pore_m3;
+    assert!(soaked > 0.);
+    assert!((inv.water_equivalent_m3() - start.water_equivalent_m3()).abs() < 1e-9);
     assert!(
         b.moisture > a.moisture,
-        "pore gain {} m³ had no effect on sampled wetness {}",
-        inv.pore_m3,
+        "pore gain {soaked} m³ had no effect on sampled wetness {}",
         b.moisture
     );
 }
@@ -72,7 +84,6 @@ fn support(n: [f64; 3]) -> f64 {
 }
 #[test]
 fn settled_ejecta_keep_their_material_orientation_through_a_millimetre_camera_snap() {
-    use oxel_ground::{Brush, CELL, Controls, Material, Tool};
     let mut w = open(Scenario::QuarryDig, 42);
     let q = Location::new(2., 0., 6.);
     w.set_observer(q);
