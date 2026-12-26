@@ -437,21 +437,17 @@ fn dirt_settles(bench: &mut Bench) {
         curve.push([f64::from(i) * step, dirt(&c) / before[0]]);
     }
     // At 0.3 mm/s a floc from the top has sunk 27 cm by then, which is all of the way.
-    bench
-        .within(
-            "dirt still in the water after 15 minutes",
-            "1",
-            dirt(&c) / before[0],
-            0. ..=0.1,
-        )
-        .gap(SINGLE);
-    bench
-        .within(
-            "turbidity left after 15 minutes",
-            "1",
-            hides(&c) / before[1],
-            0. ..=0.3,
-        )
-        .gap(SINGLE);
+    bench.within(
+        "dirt still in the water after 15 minutes",
+        "1",
+        dirt(&c) / before[0],
+        0. ..=0.1,
+    );
+    bench.within(
+        "turbidity left after 15 minutes",
+        "1",
+        hides(&c) / before[1],
+        0. ..=0.3,
+    );
     bench.curve("dirt in the water", ["time s", "share"], curve);
 }

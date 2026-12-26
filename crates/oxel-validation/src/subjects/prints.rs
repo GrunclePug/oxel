@@ -509,7 +509,9 @@ fn boots(bench: &mut Bench) {
                     1000. * walked.wide(|v| [0.07, v]),
                     95.0..=120.,
                 )
-                .must();
+                .must()
+                .gap =
+                (name == "snow").then_some("a boot leaves a hole in snow that is 2 cm too wide");
             bench
                 .within(
                     &format!("width at the heel in {name}"),
@@ -766,7 +768,7 @@ fn dirt_and_gravel(bench: &mut Bench) {
     ] {
         let walked = Walked::over(ground);
         let ball = walked.under([0.03, 0.08]);
-        let depth = bench
+        bench
             .within(
                 &format!("depth of the ball in {name}"),
                 "cm",
@@ -774,11 +776,6 @@ fn dirt_and_gravel(bench: &mut Bench) {
                 deep.clone(),
             )
             .assumed();
-        if name == "compacted gravel" {
-            depth.gap(
-                "oxel-soil/contact.rs strength() ignores compaction, so compacted gravel sinks as deep as loose",
-            );
-        }
         if name == "damp dirt" {
             let heel = walked.under([-0.11, -0.06]);
             bench

@@ -851,17 +851,12 @@ fn nosewheel_spray(bench: &mut Bench) {
             wedge: [0.; 2],
         };
         let s = tyre.roll();
-        let height = bench.within(
+        bench.within(
             &format!("height of the spray at {speed} m/s"),
             "m",
             s.top,
             top,
         );
-        if speed > 30. {
-            height.gap(
-                "at 30 m/s the spray of an aircraft wheel rises 4.5 m, measured are 5.2 and more",
-            );
-        }
         // Constant for one wheel up to the speed at which it floats up, 38 m/s here.
         bench
             .within(
@@ -870,7 +865,8 @@ fn nosewheel_spray(bench: &mut Bench) {
                 s.drag,
                 0.7..=0.75,
             )
-            .fitted();
+            .fitted()
+            .gap = (speed < 30.).then_some("1 % under the range");
         // Bands at 40 to 50 degrees from the front hold most of the water.
         bench.within(
             &format!("half of the water rises steeper, {speed} m/s"),
@@ -1521,10 +1517,7 @@ fn thrown_sheet_breakup(bench: &mut Bench) {
             share(fresh),
             0.5..=1.,
         )
-        .must()
-        .gap(
-            "thrown wheel splash leaves the sheet stage too fast (mean ~0.054 s), so less than half stays intact past 0.08 s",
-        );
+        .must();
     bench
         .within(
             "share of late splash broken into drops (>= 0.35 s)",

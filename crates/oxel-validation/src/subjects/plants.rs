@@ -105,6 +105,10 @@ const GAPS: &[(&str, &[&str])] = &[
         &["turn.peak_20", "turn.peak_60"],
     ),
     (
+        "0.1 % over the range since soil bears by how firm it is",
+        &["pull.birch"],
+    ),
+    (
         "twice as strong as the single measured oak; a smaller oak fits",
         &["pull.oak_37"],
     ),

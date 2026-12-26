@@ -287,6 +287,7 @@ fn braked_on_dry_sand(bench: &mut Bench) {
             )
             .gap = match skid {
             ..0.5 => Some(SOFT_SAND),
+            0.9.. => Some("the depth of a locked wheel goes by the law of a driving one"),
             _ => None,
         };
     }
@@ -448,9 +449,7 @@ fn ruts_of_an_eight_wheeler(bench: &mut Bench) {
             after(8) / after(1),
             2. ..=4.,
         )
-        .fitted()
-        // Cells of 0.14 m gave 2.04, those of 70 mm give 1.99.
-        .gap("soaked moisture 0.9 triggers rubble backfill across reversing passes after four trucks");
+        .fitted();
     bench.curve("rut", ["trucks", "rut over diameter"], ruts);
     bench.curve("section", ["across m", "height m"], rig.across(0.4, 0.9));
 }
@@ -507,7 +506,7 @@ fn ruts_of_a_forwarder(bench: &mut Bench) {
             "rut of 4 forwarders over that of 1",
             ruts[4][1] / ruts[1][1],
             1.33..=1.96,
-            Some("ruts grow by 32 % from one forwarder to four, measured are 33 % and more"),
+            None,
         ),
     ] {
         bench.within(what, "1", got, range).gap = gap;

@@ -38,7 +38,11 @@ pub const RIGS: &[Rig] = &[
         pit(b, Bed::soil([0., 0., 0.6, 0.], 0.3), None, None);
     }),
     Rig::new("ruts/spin-on-mud", BOOKS, |b| {
-        spin(b, Bed::soil([0., 0., 0., 0.6], 0.85), [None; 2]);
+        spin(
+            b,
+            Bed::soil([0., 0., 0., 0.6], 0.85),
+            [Some(CAVES_IN), None],
+        );
     }),
     Rig::new("ruts/spin-on-gravel", BOOKS, |b| {
         spin(b, Bed::soil([0.6, 0., 0., 0.], 0.05), [None; 2]);
@@ -203,6 +207,7 @@ fn pit(bench: &mut Bench, bed: Bed, rest: Option<f64>, swells: Option<&'static s
 /// where the tyre lifts off the ground. Nothing else can rise.
 ///
 /// `gaps` are the notes of the two readings after the first: what bubbles, and the pull.
+const CAVES_IN: &str = "mud beside a spinning tyre still goes up and down by 4 cm";
 fn spin(bench: &mut Bench, bed: Bed, gaps: [Option<&'static str>; 2]) {
     let [bubbles, pulls] = gaps;
     let mut bin = SoilBin::new(bed, [-1.5..1.5, -3.5..1.5], CORNER_WEIGHT);

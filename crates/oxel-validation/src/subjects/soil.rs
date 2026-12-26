@@ -75,8 +75,8 @@ fn plate_on_tilled_loam(bench: &mut Bench) {
             kpa,
             0.16 * kpa,
         );
-        // It is a fifth to a quarter too soft, just inside the spread here.
-        if depth != 0.029 {
+        // A fifth too soft far down.
+        if depth > 0.05 {
             reading.gap("plates read one table of another loam, whatever the density");
         }
     }
