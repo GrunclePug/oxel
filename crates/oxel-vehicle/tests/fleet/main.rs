@@ -1,0 +1,520 @@
+//! What every vehicle has to do that somebody can get into, and what only one on two
+//! wheels does.
+use oxel_systems::ground::{Contact, Ground, Surface};
+use oxel_systems::math::*;
+use oxel_vehicle::{Build, Controls, Road, Vehicle, build::Bar, fleet, rigid::GRAVITY};
+use std::sync::Arc;
+
+/// A level plain of one material, which sums up what stands on it.
+#[derive(Default)]
+struct Plain {
+    material: u32,
+    moisture: f64,
+    borne: Vec3,
+}
+impl Ground for Plain {
+    fn sample(&self, _: f64, _: f64) -> Surface {
+        Surface {
+            material: self.material,
+            moisture: self.moisture,
+            ..Surface::default()
+        }
+    }
+    fn apply(&mut self, contact: Contact) {
+        self.borne = add(self.borne, contact.impulse);
+    }
+}
+impl Road for Plain {}
+
+const TICK: f64 = 1. / 60.;
+fn stands(build: &Arc<Build>, ground: &Plain) -> Vehicle {
+    Vehicle::new(build.clone()).put(0., 0., 0., ground)
+}
+fn go(throttle: f64, steer: f64) -> Controls {
+    Controls {
+        throttle,
+        steer,
+        four_wheel_drive: false,
+        ..Controls::default()
+    }
+}
+fn brake() -> Controls {
+    Controls {
+        brake: true,
+        ..go(0., 0.)
+    }
+}
+fn drive(v: &mut Vehicle, g: &mut Plain, dt: f64, seconds: f64, controls: Controls) {
+    for _ in 0..(seconds / dt).round() as usize {
+        v.step(dt, controls, g);
+        assert!(v.is_sound(), "{} is lost", v.build.name);
+    }
+}
+fn ahead(v: &Vehicle) -> f64 {
+    dot(v.velocity, v.forward())
+}
+
+#[test]
+fn each_stands_where_its_numbers_say_and_the_ground_bears_its_weight() {
+    for build in fleet::all() {
+        let mut g = Plain::default();
+        let mut v = stands(&build, &g);
+        drive(&mut v, &mut g, TICK, 5., brake());
+        g.borne = [0.; 3];
+        drive(&mut v, &mut g, TICK, 1., brake());
+        let name = build.name;
+        assert!(
+            v.speed() < 0.01,
+            "{name} still moves with {} m/s",
+            v.speed()
+        );
+        let off = v.position[1] - build.height();
+        assert!(off.abs() < 0.01, "{name} stands {off} m off");
+        let nose = v.forward()[1].asin().to_degrees();
+        assert!(nose.abs() < 1., "{name} looks up by {nose} degrees");
+        for (i, (w, m)) in v.wheels.iter().zip(&build.mounts).enumerate() {
+            let off = w.travel - m.spring.stands;
+            assert!(off.abs() < 0.01, "{name}: spring {i} is {off} m off");
+        }
+        let weight = -v.mass() * GRAVITY;
+        assert!(
+            (g.borne[1] / weight - 1.).abs() < 0.01,
+            "{name}: {:?}",
+            g.borne
+        );
+    }
+}
+
+/// Seconds to 60 km/h and metres from there to a stand, as wide as testers find them for
+/// such vehicles.
+#[test]
+fn each_pulls_away_and_stops_like_its_kind() {
+    let known = [
+        ("Pickup", [2.5, 6.], [14., 24.]),
+        ("Motorcycle", [1.8, 4.5], [12., 24.]),
+        ("Buggy", [2., 6.], [13., 26.]),
+        ("Six-wheeler", [3.5, 9.], [14., 26.]),
+        ("Rally car", [2., 5.], [13., 24.]),
+    ];
+    for (build, (name, seconds, metres)) in fleet::all().iter().zip(known) {
+        assert_eq!(build.name, name);
+        let mut g = Plain::default();
+        let mut v = stands(build, &g);
+        let mut took = 0.;
+        while ahead(&v) < 60. / 3.6 {
+            drive(&mut v, &mut g, TICK, TICK, go(1., 0.));
+            took += TICK;
+            assert!(took < 60., "{name} never gets to 60 km/h");
+        }
+        assert!(
+            (seconds[0]..seconds[1]).contains(&took),
+            "{name} takes {took:.1} s to 60 km/h"
+        );
+        let from = v.position;
+        for _ in 0..1200 {
+            v.step(TICK, brake(), &mut g);
+        }
+        let way = norm(sub(v.position, from));
+        assert!(v.speed() < 0.05, "{name} does not stop");
+        assert!(
+            (metres[0]..metres[1]).contains(&way),
+            "{name} takes {way:.1} m from 60 km/h"
+        );
+        assert!(v.up()[1] > 0.98, "{name} fell over");
+    }
+}
+
+#[test]
+fn each_turns_to_the_side_it_is_steered_to_at_any_length_of_a_step() {
+    for build in fleet::all() {
+        let mut turned = vec![];
+        for dt in [1. / 240., 1. / 60., 1. / 15.] {
+            let mut g = Plain::default();
+            let mut v = stands(&build, &g);
+            drive(&mut v, &mut g, dt, 5., go(0.4, 0.));
+            drive(&mut v, &mut g, dt, 4., go(0.2, 0.5));
+            assert!(
+                v.up()[1] > 0.6,
+                "{} fell over at a step of {dt}",
+                build.name
+            );
+            turned.push(v.yaw());
+            // To the left, which is +X.
+            assert!(
+                v.position[0] > 1.,
+                "{} at {dt}: {:?}",
+                build.name,
+                v.position
+            );
+        }
+        let most = turned.iter().fold(f64::MIN, |a, b| a.max(*b));
+        let least = turned.iter().fold(f64::MAX, |a, b| a.min(*b));
+        assert!(
+            most - least < 0.15 * most.abs(),
+            "{}: {turned:?}",
+            build.name
+        );
+    }
+}
+
+#[test]
+fn a_motorcycle_steers_the_other_way_first_and_then_leans_into_the_bend() {
+    let mut g = Plain::default();
+    let mut v = stands(&fleet::motorcycle(), &g);
+    drive(&mut v, &mut g, TICK, 6., go(0.35, 0.));
+    assert!(ahead(&v) > 10.);
+    let mut right = 0.;
+    for _ in 0..30 {
+        v.step(TICK, go(0.2, 1.), &mut g);
+        right = v.wheels[0].steer.min(right);
+    }
+    assert!(
+        right < -0.002,
+        "no push at the bar to the other side: {right}"
+    );
+    drive(&mut v, &mut g, TICK, 2., go(0.2, 1.));
+    let ([lean, _], turn) = (v.lean(), v.angular_velocity[1]);
+    // What holds it up in the bend is the lean.
+    let needs = (ahead(&v) * turn / GRAVITY).atan();
+    assert!(lean > 0.4, "{lean}");
+    assert!(
+        (lean / needs - 1.).abs() < 0.25,
+        "leans {lean} where {needs} balances"
+    );
+    assert!(!v.fallen);
+    drive(&mut v, &mut g, TICK, 3., go(0.2, 0.));
+    assert!(v.lean()[0].abs() < 0.03, "comes up again: {:?}", v.lean());
+}
+
+#[test]
+fn a_push_does_not_throw_a_rider_who_is_on_the_move() {
+    let mut g = Plain::default();
+    let mut v = stands(&fleet::motorcycle(), &g);
+    drive(&mut v, &mut g, TICK, 6., go(0.35, 0.));
+    let blow = 0.5 * v.mass();
+    v.apply_impulse_at_point([blow, 0., 0.], v.center_of_mass());
+    drive(&mut v, &mut g, TICK, 3., go(0.2, 0.));
+    assert!(!v.fallen && v.lean()[0].abs() < 0.05, "{:?}", v.lean());
+}
+
+/// A gravel road as they usually are (ISO 8608, class D).
+struct Rough;
+impl Ground for Rough {
+    fn sample(&self, x: f64, z: f64) -> Surface {
+        let mut s = Surface {
+            material: 1,
+            ..Surface::default()
+        };
+        let (mut dx, mut dz) = (0., 0.);
+        for (high, k, way) in [
+            (0.03, 0.3, 0.9),
+            (0.004, 1.9, 0.3),
+            (0.0025, 3.7, 1.4),
+            (0.001, 9., 2.2),
+        ] {
+            let (sin, cos) = f64::sin_cos(way);
+            let at = k * (x * sin + z * cos);
+            s.height += high * at.sin();
+            dx += high * k * sin * at.cos();
+            dz += high * k * cos * at.cos();
+        }
+        s.normal = unit_or([-dx, 1., -dz], Y);
+        s
+    }
+}
+impl Road for Rough {}
+
+/// Gravel lets the rear wheel spin, and one that spins slides away to the side.
+#[test]
+fn a_rider_stays_up_on_rough_gravel_with_much_throttle() {
+    for dt in [1. / 240., 1. / 60., 1. / 20.] {
+        let mut v = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &Rough);
+        let mut widest = 0_f64;
+        for i in 0..(12. / dt) as usize {
+            let steer = if i as f64 * dt > 6. { 0.8 } else { 0. };
+            v.step(dt, go(0.6, steer), &mut Rough);
+            if steer == 0. {
+                widest = widest.max(v.yaw().abs());
+            }
+        }
+        assert!(!v.fallen, "fell over at a step of {dt}");
+        assert!(widest < 0.35, "{widest} rad off its way at a step of {dt}");
+        assert!(ahead(&v) > 8., "{} m/s at a step of {dt}", ahead(&v));
+    }
+}
+
+#[test]
+fn at_a_stand_the_bars_point_ahead_and_backwards_it_walks() {
+    let mut g = Plain::default();
+    let mut v = stands(&fleet::motorcycle(), &g);
+    drive(&mut v, &mut g, TICK, 3., go(0., 0.));
+    assert!(v.wheels[0].steer.abs() < 0.03, "{}", v.wheels[0].steer);
+    drive(&mut v, &mut g, TICK, 5., go(-1., 0.2));
+    assert!((-1.2..-0.4).contains(&ahead(&v)), "{} m/s", ahead(&v));
+    assert!(!v.fallen && v.lean()[0].abs() < 0.2, "{:?}", v.lean());
+}
+
+/// A foot holds what a leg can bear. What is more than that goes over, and stays down.
+#[test]
+fn at_a_stand_it_takes_a_nudge_and_falls_over_from_a_blow() {
+    for (blow, falls) in [(0.15, false), (1.8, true)] {
+        let mut g = Plain::default();
+        let mut v = stands(&fleet::motorcycle(), &g);
+        drive(&mut v, &mut g, TICK, 2., go(0., 0.));
+        assert!(!v.fallen && v.lean()[0].abs() < 0.1, "{:?}", v.lean());
+        let j = blow * v.mass();
+        v.apply_impulse_at_point([j, 0., 0.], add(v.center_of_mass(), [0., 0.2, 0.]));
+        drive(&mut v, &mut g, TICK, 5., go(0., 0.));
+        assert_eq!(v.fallen, falls, "{blow}: {:?}", v.lean());
+        if falls {
+            assert!(v.lean()[0].abs() > 1., "{:?}", v.lean());
+            drive(&mut v, &mut g, TICK, 2., go(1., 1.));
+            assert!(v.fallen && v.speed() < 0.5, "it drives on its side");
+            v.rescue(&g);
+            drive(&mut v, &mut g, TICK, 2., go(0., 0.));
+            assert!(!v.fallen && v.lean()[0].abs() < 0.1);
+        }
+    }
+}
+
+#[test]
+fn both_axles_of_a_bogie_carry_the_same_over_a_bump() {
+    struct Bump;
+    impl Ground for Bump {
+        fn sample(&self, _: f64, z: f64) -> Surface {
+            // Below the second axle and not below the third.
+            let near = ((z + 0.37) / 0.4).clamp(-1., 1.);
+            Surface {
+                height: 0.1 * (1. - near * near).powi(2),
+                material: 0,
+                ..Surface::default()
+            }
+        }
+    }
+    impl Road for Bump {}
+    let mut loads = vec![];
+    for joined in [true, false] {
+        let mut build = Build::clone(&fleet::sixwheeler());
+        if joined {
+            // A beam on each side that rests on both axles and turns about its middle.
+            let rate = -0.4 * build.mounts[2].spring.rate;
+            let beam = |i| Bar {
+                wheels: [i, i + 2],
+                rate,
+            };
+            build.bars.extend([2, 3].map(beam));
+        }
+        let mut v = Vehicle::new(Arc::new(build)).put(0., 0., 0., &Bump);
+        for _ in 0..600 {
+            v.step(TICK, brake(), &mut Bump);
+        }
+        let of = |i: usize| v.wheels[i].normal_load;
+        loads.push((of(2) - of(4)) / (of(2) + of(4)));
+    }
+    let [joined, alone] = loads[..] else {
+        unreachable!("two of them")
+    };
+    assert!(alone > 0.1, "the bump does not press: {alone}");
+    assert!(
+        joined < 0.45 * alone,
+        "{joined} with a beam, {alone} without"
+    );
+}
+
+/// Each wheel of an axle that steers runs on a circle of its own, around one centre.
+#[test]
+fn steered_wheels_roll_around_one_centre() {
+    let build = fleet::buggy();
+    let mut g = Plain::default();
+    let mut v = stands(&build, &g);
+    drive(&mut v, &mut g, TICK, 2., go(0., 1.));
+    let [right, left] = [0, 1].map(|i| v.wheels[i].steer);
+    assert!(left > right && right > 0.3, "{left} {right}");
+    let centre = |i: usize| {
+        let m = &build.mounts[i];
+        (m.at[2] - build.steering.about) / v.wheels[i].steer.tan() + m.at[0]
+    };
+    assert!((centre(0) - centre(1)).abs() < 1e-6);
+}
+
+/// A lake over a bed that falls to the side: a metre and a half of water on this side of
+/// `shore`, and none beyond.
+struct Lake {
+    deep: f64,
+    shore: f64,
+}
+impl Ground for Lake {
+    fn sample(&self, x: f64, _: f64) -> Surface {
+        Surface {
+            material: 0,
+            water_depth: if x < self.shore { self.deep } else { 0. },
+            ..Surface::default()
+        }
+    }
+}
+impl Road for Lake {}
+
+#[test]
+fn an_engine_dies_under_water_and_runs_again_once_it_has_dried() {
+    for build in fleet::all() {
+        let mut lake = Lake {
+            deep: 0.,
+            shore: 1e3,
+        };
+        let mut v = Vehicle::new(build.clone()).put(0., 0., 0., &lake);
+        let mut run = |deep: f64, seconds: f64| {
+            lake.deep = deep;
+            for _ in 0..(seconds / TICK) as usize {
+                v.step(TICK, brake(), &mut lake);
+            }
+            v.power.drive.crank
+        };
+        let (name, runs) = (build.name, 0.8 * build.engine.idle);
+        assert!(run(0., 1.) > runs, "{name} idles");
+        // Up to its hubs it goes on.
+        assert!(run(build.mounts[0].tyre.radius, 2.) > runs, "{name} wades");
+        let under = run(4., 5.);
+        assert!(under < 0.3 * runs, "{name} runs under water");
+        assert!(run(0., 1.) <= under, "{name} runs while it is wet");
+        assert!(run(0., 3.) > runs, "{name} stays dead");
+    }
+}
+
+#[test]
+fn a_rescue_sets_it_on_dry_ground_beside_the_lake() {
+    for build in fleet::all() {
+        let lake = Lake {
+            deep: 1.5,
+            shore: 20.,
+        };
+        let mut v = Vehicle::new(build.clone());
+        v.rescue(&lake);
+        for w in &v.wheels {
+            assert!(w.position[0] >= lake.shore, "{}", build.name);
+        }
+        assert!(v.position[0] < lake.shore + 15., "{}", build.name);
+        // Where it is dry it stays where it is.
+        let at = v.position;
+        v.rescue(&lake);
+        assert_eq!(v.position, at);
+    }
+}
+
+#[test]
+fn a_mound_between_the_wheels_lifts_it_when_it_is_set_down() {
+    struct Mound;
+    impl Ground for Mound {
+        fn sample(&self, x: f64, z: f64) -> Surface {
+            Surface {
+                height: 0.8 * (1. - (x * x + z * z) / 0.5).max(0.),
+                ..Surface::default()
+            }
+        }
+    }
+    impl Road for Mound {}
+    for build in fleet::all() {
+        let v = Vehicle::new(build.clone()).put(0., 0., 0., &Mound);
+        for p in &build.body.points {
+            let [x, y, z] = add(v.position, *p);
+            assert!(y > Mound.sample(x, z).height - 1e-9, "{}", build.name);
+        }
+        assert!(v.position[1] > build.height() + 0.05, "{}", build.name);
+    }
+}
+
+#[test]
+fn the_low_range_goes_in_at_a_stand_and_not_on_the_move() {
+    let mut g = Plain::default();
+    let mut v = stands(&fleet::pickup(), &g);
+    let low = |throttle| Controls {
+        low_gear: true,
+        ..go(throttle, 0.)
+    };
+    drive(&mut v, &mut g, TICK, 5., go(1., 0.));
+    let before = v.power.drive.crank;
+    drive(&mut v, &mut g, TICK, 0.5, low(1.));
+    assert!(!v.power.is_low());
+    assert!(v.power.drive.crank < 1.5 * before);
+    drive(&mut v, &mut g, TICK, 8., brake());
+    drive(&mut v, &mut g, TICK, 1., low(0.5));
+    assert!(v.power.is_low());
+}
+
+#[test]
+fn the_other_pedal_brakes_before_it_backs_up() {
+    for build in fleet::all() {
+        let mut g = Plain::default();
+        let mut v = stands(&build, &g);
+        drive(&mut v, &mut g, TICK, 6., go(1., 0.));
+        let mut last = ahead(&v);
+        assert!(last > 8., "{}", build.name);
+        for _ in 0..1800 {
+            v.step(TICK, go(-1., 0.), &mut g);
+            if last > 2. {
+                let slowest = v.wheels.iter().map(|w| w.omega).fold(f64::MAX, f64::min);
+                assert!(slowest > -0.5, "{} spins its wheels back", build.name);
+            }
+            last = ahead(&v);
+        }
+        assert!(last < -0.5, "{} does not back up: {last}", build.name);
+        assert!(v.up()[1] > 0.95, "{} fell over", build.name);
+    }
+}
+
+/// Beyond 24 degrees a foot that leans with the machine would stand on the wrong side of it
+/// and push it down.
+#[test]
+fn a_strong_leg_lifts_a_machine_that_tips_over() {
+    for side in [1., -1.] {
+        let mut build = fleet::motorcycle();
+        let rider = Arc::make_mut(&mut build).rider.as_mut();
+        rider.expect("somebody rides it").leg = 1e4;
+        let mut g = Plain::default();
+        let mut v = stands(&build, &g);
+        drive(&mut v, &mut g, TICK, 1., go(0.1, 0.));
+        assert!(v.speed() < 4., "{} m/s", v.speed());
+        let half = -0.5 * side * 35_f64.to_radians();
+        v.orientation = [0., 0., half.sin(), half.cos()];
+        v.position[1] = v.build.height() * 35_f64.to_radians().cos();
+        v.angular_velocity = [0.; 3];
+        drive(&mut v, &mut g, TICK, 0.5, go(0., 0.));
+        let lean = v.lean()[0].to_degrees();
+        assert!(!v.fallen && side * lean < 25., "leans by {lean} degrees");
+    }
+}
+/// A plain that falls to the left by so much for each metre.
+struct Slope(f64);
+impl Ground for Slope {
+    fn sample(&self, x: f64, _: f64) -> Surface {
+        Surface {
+            height: -self.0 * x,
+            normal: unit_or([self.0, 1., 0.], Y),
+            ..Surface::default()
+        }
+    }
+}
+impl Road for Slope {}
+/// Where a slope takes all the grip they once sat there with the clutch pulled, for ever.
+#[test]
+fn a_rider_tries_to_get_going_on_any_slope() {
+    let mut g = Slope(1.2);
+    let mut v = Vehicle::new(fleet::motorcycle()).put(0., 0., 0., &g);
+    let mut turns = 0_f64;
+    for i in 0..120 {
+        v.step(TICK, go(if i < 20 { 0. } else { 0.6 }, 0.), &mut g);
+        turns = turns.max(v.wheels[1].omega);
+    }
+    assert!(turns > 1., "its wheel turns with {turns} rad/s at most");
+}
+#[test]
+fn a_rider_bears_ground_that_holds_nothing() {
+    let mut build = fleet::motorcycle();
+    let grips = &mut Arc::make_mut(&mut build).grips;
+    (grips.road, grips.wet) = (0.02, 0.5);
+    let mut g = Plain {
+        moisture: 1.,
+        ..Plain::default()
+    };
+    let mut v = stands(&build, &g);
+    drive(&mut v, &mut g, TICK, 5., go(1., 1.));
+}

@@ -8,6 +8,7 @@ mod driving;
 mod edit;
 mod frame;
 mod graph;
+mod guests;
 mod mesh;
 mod observer;
 mod picture;
