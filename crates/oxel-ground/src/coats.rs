@@ -8,7 +8,7 @@ use oxel_hydro::{GRAIN_KG_M3, Spray};
 use oxel_sky::ground::saturated;
 use oxel_soil::{BULK_DENSITY, Grain, pores::WATER_DENSITY};
 use oxel_systems::STANDARD_GRAVITY;
-use oxel_systems::math::{Quat, add, compose, norm, scale, sub};
+use oxel_systems::math::{Quat, add, compose, dot, norm, scale, sub};
 use oxel_vehicle::Cargo;
 
 type Vec3 = [f64; 3];
@@ -21,15 +21,29 @@ const FILM: f64 = 1e-3;
 const JOINS: f64 = 0.25;
 /// Crumbs lighter than this fly together, kg.
 const CRUMB: f64 = 1e-4;
+/// So do all that leave from a box with these sides, m.
+const CROWD: f64 = 0.25;
+/// Deviation of places that lie all over a side, as a share of it: nearly the root of 1/12.
+const EVEN: f64 = 0.25;
 /// Friction speed of the air along a body, as a share of its speed: the root of half the
 /// usual skin friction.
 const FRICTION: f64 = 0.5 * 0.1;
+/// Kinematic viscosity of air, m²/s.
+const VISCOUS: f64 = 1.5e-5;
 /// The solid shape of a body lies within so many m of what one sees of it.
 const PANELS: f64 = 0.25;
 /// Ground down to here takes in the water that wet things leave on it, m.
 const SOAKS: f64 = 0.01;
 /// A knock is felt over this long, s. A step can be shorter than two bodies take to part.
 const KNOCK: f64 = 0.01;
+
+/// How fast eddies bring grains to a wall, m/s, by the friction speed of the air and how
+/// fast it takes a grain along, 1/s. Heavy ones shoot through the calm air at the wall and
+/// all arrive, fine ones turn back with the eddy (Liu and Agarwal 1974).
+fn eddies(friction: f64, drag: f64) -> f64 {
+    let lags = friction * friction / (drag * VISCOUS);
+    friction * (6e-4 * lags * lags).min(0.14)
+}
 
 /// A coat on something of which one knows no more than where it is, step by step.
 #[derive(Clone, Debug)]
@@ -165,7 +179,7 @@ impl Domain {
         } else {
             crate::workers::inside(|| coat.step(motion, &air, dt, &mut gone));
         }
-        self.bed.scatter(origin, &gone);
+        self.bed.scatter(origin, &mut gone);
         gone.clear();
         self.bed.shed = gone;
     }
@@ -229,8 +243,7 @@ impl Coupling {
             (std::array::from_fn(share), share(SNOW))
         });
     }
-    /// Dust, mist and powder in the air around a thing settle on it. Eddies bring them there
-    /// by a tenth of the friction speed squared (Zhang and others 2014).
+    /// Dust, mist and powder in the air around a thing settle on it.
     fn settle(
         &mut self,
         coat: &mut Coat,
@@ -251,81 +264,142 @@ impl Coupling {
                 sigma: cloud.sigma,
                 kg: [gravel, sand, dirt, mud, snow, 0., water],
             };
-            let deep = [0.1 * friction * friction, gravity / cloud.drag].map(|v| v * time);
+            let deep = [eddies(friction, cloud.drag), gravity / cloud.drag].map(|v| v * time);
             let [gravel, sand, dirt, mud, snow, _, water] = settle(coat, motion, &puff, deep);
             [gravel, sand, dirt, mud, water, snow]
         });
     }
-    /// Send on its way what has left a thing.
-    fn scatter(&mut self, origin: Location, pieces: &[Piece]) {
-        let mut crumbs = Piece::default();
-        for piece in pieces {
-            let kg = piece.kg();
-            let [solid, snow] = [
-                piece.steps[..4].iter().any(|s| *s > 0),
-                piece.steps[SNOW] + piece.steps[ICE] > 0,
-            ];
-            if !solid && !snow {
-                self.debris.emission_offset = piece.when;
-                self.debris.splash(
-                    origin,
-                    Spray {
-                        position: piece.at,
-                        velocity: piece.velocity,
-                        volume: kg / WATER_DENSITY,
-                        diameter: f64::from(piece.wide),
-                        ..Spray::default()
-                    },
-                );
+    /// Send on its way what has left a thing. Pieces that leave from one place fly together: a
+    /// wheel lets go of hundreds in a step.
+    fn scatter(&mut self, origin: Location, pieces: &mut [Piece]) {
+        let solid = |p: &Piece| p.steps[..=ICE].iter().any(|s| *s > 0);
+        let cell = |p: &Piece| p.at.map(|v| (v / CROWD).floor() as i64);
+        let whole = |p: &Piece| p.at.map(f64::to_bits);
+        pieces.sort_unstable_by_key(|p| (solid(p), cell(p), whole(p)));
+        let mut crowd = Crowd::default();
+        for run in pieces.chunk_by(|a, b| solid(a) == solid(b) && cell(a) == cell(b)) {
+            if solid(&run[0]) {
+                // Dust would be a thousand things in the air, so it goes along with the next
+                // crumbs that leave.
+                run.iter().for_each(|piece| crowd.join(piece));
+                if crowd.kg >= CRUMB {
+                    self.loose(origin, &std::mem::take(&mut crowd));
+                }
                 continue;
             }
-            // Dust would be a thousand things in the air, so it goes along with the next
-            // crumbs that leave.
-            let old = crumbs.kg();
-            if old <= 0. {
-                crumbs = *piece;
-            } else {
-                let share = kg / (old + kg);
-                let mix =
-                    |a: Vec3, b: Vec3| std::array::from_fn(|k: usize| a[k] + share * (b[k] - a[k]));
-                if kg > old {
-                    (crumbs.at, crumbs.when) = (piece.at, piece.when);
-                }
-                crumbs.velocity = mix(crumbs.velocity, piece.velocity);
-                for (sum, steps) in crumbs.steps.iter_mut().zip(piece.steps) {
-                    *sum += steps;
-                }
-            }
-            if crumbs.kg() >= CRUMB {
-                self.loose(origin, &std::mem::take(&mut crumbs));
-            }
+            let mut drops = Crowd::default();
+            run.iter().for_each(|piece| drops.join(piece));
+            self.debris.emission_offset = drops.when;
+            self.debris.splash(
+                origin,
+                Spray {
+                    position: drops.at(),
+                    velocity: drops.velocity(),
+                    volume: drops.kg / WATER_DENSITY,
+                    diameter: drops.wide(),
+                    spray_spread: drops.sides().map(|side| EVEN * side),
+                    scatter_mps: drops.scatter(),
+                    ..Spray::default()
+                },
+            );
         }
-        if crumbs.kg() > 0. {
-            self.loose(origin, &crumbs);
+        if crowd.kg > 0. {
+            self.loose(origin, &crowd);
         }
         self.debris.emission_offset = 0.;
     }
-    fn loose(&mut self, origin: Location, piece: &Piece) {
-        self.debris.emission_offset = piece.when;
-        let kg = piece.steps.map(|s| f64::from(s) * piece.unit);
+    fn loose(&mut self, origin: Location, crowd: &Crowd) {
+        self.debris.emission_offset = crowd.when;
+        let kg = crowd.by_stuff;
         let volumes: [f64; 4] = std::array::from_fn(|n| kg[n] / BULK_DENSITY[n]);
         let soil: f64 = kg[..4].iter().sum();
         let pores = volumes.iter().sum::<f64>() - soil / GRAIN_KG_M3;
         if soil > 0. {
-            let mut grain = Grain::new(piece.at, piece.velocity, volumes);
+            let mut grain = Grain::new(crowd.at(), crowd.velocity(), volumes);
             grain.moisture = (kg[WATER] / WATER_DENSITY / pores.max(1e-12)).min(1.);
+            let bulk = grain.mass() / grain.volume();
+            let one = bulk * std::f64::consts::FRAC_PI_6 * crowd.wide().powi(3);
+            if soil > 2. * one {
+                grain.crumble(crowd.wide(), bulk);
+                let [x, y, z] = crowd.sides();
+                // The patch that it comes from has two sides.
+                let (strip, arc) = if y > x.min(z) {
+                    (if x > z { [x, 0., 0.] } else { [0., 0., z] }, [0., y, 0.])
+                } else {
+                    ([x, 0., 0.], [0., 0., z])
+                };
+                grain = grain.over(strip, arc, crowd.scatter());
+            }
             self.debris.throw(origin, grain);
         }
         if kg[SNOW] + kg[ICE] > 0. {
             let snow = Cargo {
-                point: piece.at,
-                velocity: piece.velocity,
+                point: crowd.at(),
+                velocity: crowd.velocity(),
                 snow_kg: kg[SNOW] + kg[ICE],
                 snow_density: BANK,
                 ..Cargo::default()
             };
             self.debris.shed_snow(origin, snow);
         }
+    }
+}
+
+/// Pieces that leave from one place at once.
+#[derive(Clone, Copy, Default)]
+struct Crowd {
+    kg: f64,
+    by_stuff: [f64; STUFFS],
+    /// Sums by kg: of places, velocities, their squares and widths.
+    places: Vec3,
+    moves: Vec3,
+    squares: f64,
+    widths: f64,
+    /// The box around the places, none before the first.
+    ends: Option<[Vec3; 2]>,
+    /// When the first one left, s.
+    when: f64,
+}
+impl Crowd {
+    fn join(&mut self, piece: &Piece) {
+        let kg = piece.kg();
+        for (sum, steps) in self.by_stuff.iter_mut().zip(piece.steps) {
+            *sum += f64::from(steps) * piece.unit;
+        }
+        if self.ends.is_none() {
+            self.when = piece.when;
+        }
+        let [low, high] = self.ends.unwrap_or([piece.at; 2]);
+        self.ends = Some([
+            std::array::from_fn(|k| low[k].min(piece.at[k])),
+            std::array::from_fn(|k| high[k].max(piece.at[k])),
+        ]);
+        self.kg += kg;
+        self.places = add(self.places, scale(piece.at, kg));
+        self.moves = add(self.moves, scale(piece.velocity, kg));
+        self.squares += kg * dot(piece.velocity, piece.velocity);
+        self.widths += kg * f64::from(piece.wide);
+    }
+    fn mean(&self, sum: Vec3) -> Vec3 {
+        scale(sum, 1. / self.kg.max(1e-300))
+    }
+    fn at(&self) -> Vec3 {
+        self.mean(self.places)
+    }
+    fn velocity(&self) -> Vec3 {
+        self.mean(self.moves)
+    }
+    fn wide(&self) -> f64 {
+        self.widths / self.kg.max(1e-300)
+    }
+    fn sides(&self) -> Vec3 {
+        self.ends.map_or([0.; 3], |[low, high]| sub(high, low))
+    }
+    /// Deviation of the velocities in each direction, m/s.
+    fn scatter(&self) -> f64 {
+        let mean = self.velocity();
+        let all = self.squares / self.kg.max(1e-300) - dot(mean, mean);
+        (all.max(0.) / 3.).sqrt()
     }
 }
 
