@@ -130,6 +130,8 @@ impl Default for Bits {
 }
 /// No step of the law is longer, s.
 const STEP: f64 = 1. / 60.;
+/// Leaves hold on in what is gentler, m/s². No gust and no fall is as rough.
+const SHAKES: f64 = 48.;
 /// One that lies looks for the ground below it once in so many steps.
 const LOOKS: usize = 32;
 
@@ -221,9 +223,9 @@ impl Bits {
                 continue;
             };
             // Shaken off by a jolt, or stripped by something that goes through the crown.
-            let jolt = ((speed - before).length() - 0.8).max(0.) * 9.;
+            let jolt = ((speed - before).length() - SHAKES * dt).max(0.) * 9.;
             let strips = (press - pressed).abs() * 9. + 1.2 * dt * press * speed.length();
-            let count = law.many * (jolt + strips).min(26.) * link.widest.min(2.5);
+            let count = law.many * (jolt + strips).min(1600. * dt) * link.widest.min(2.5);
             for _ in 0..self.whole(count) {
                 let kind = if self.draw.next() < 0.12 {
                     Some(Kind::Twig)
@@ -375,8 +377,12 @@ impl Bits {
                 bit.lies = Some(0.);
             }
         }
-        if self.all.len() < Self::MOST {
-            self.all.retain(|b| b.left(law.lasts) > 0.);
+        let is_left = |b: &Bit| b.left(law.lasts) > 0.;
+        if !self.all.iter().all(is_left) {
+            // From the oldest on, as they are while there is room.
+            self.all.rotate_left(self.oldest);
+            self.oldest = 0;
+            self.all.retain(is_left);
         }
     }
     /// Whether nothing is left to show.
@@ -477,6 +483,16 @@ mod tests {
             bits.step(1. / 60., DVec3::ZERO, &law, |_| FLAT);
         }
         assert!(bits.is_empty() && bits.all.capacity() == room);
+        // So do as many as there may be, of which some took the place of others.
+        for _ in 0..Bits::MOST + 7 {
+            bits.add(bit(Kind::Crumb));
+        }
+        for _ in 0..60 * 9 {
+            bits.step(1. / 60., DVec3::ZERO, &law, |_| FLAT);
+        }
+        assert!(bits.is_empty(), "{} are left", bits.all.len());
+        bits.add(bit(Kind::Crumb));
+        assert_eq!((bits.all.len(), bits.oldest), (1, 0));
     }
     /// The ground may be dug away below one that lies.
     #[test]
