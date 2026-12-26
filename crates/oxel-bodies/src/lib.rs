@@ -132,9 +132,10 @@ impl Bodies {
         let graph = world.graph_mut();
         let slot = graph.edit(&self.ports.bodies).enter(vec![Body::default()]);
         graph.edit(&self.ports.pieces).set(slot, solid.pieces());
+        let pull = graph.look(&self.ports.gravity).down(pose.at, graph.now());
         let body = graph
             .edit(&self.yard)
-            .add(slot, (solid, frail), pose, velocity, spin);
+            .add(slot, (solid, frail), pose, velocity, spin, pull);
         graph.edit(&self.ports.bodies).set(slot, vec![body]);
         // Its first step already meets the ground and the water there.
         world.hold(body.at);

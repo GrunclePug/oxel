@@ -16,8 +16,8 @@ use crate::{
 use oxel_ground::{Afloat, Land, Location};
 use oxel_systems::math::*;
 use oxel_systems::{
-    Body, Field, GRAVITY, Io, Keep, Look, Next, Port, Ports, Push, Six, Slot, Span, Store, Tape,
-    Vec3, Wires,
+    Body, Field, Io, Keep, Look, Next, Port, Ports, Push, Six, Slot, Span, Store, Tape, Vec3,
+    Wires,
     pieces::{Seen, Solids},
     skin::Form,
 };
@@ -211,6 +211,7 @@ impl Yard {
         pose: Pose,
         velocity: Vec3,
         spin: Vec3,
+        pull: f64,
     ) -> Body {
         let sound = pose
             .at
@@ -255,7 +256,7 @@ impl Yard {
         let holds = entry.root().is_some_and(|root| {
             let low = entry.frail.as_ref().map_or(0., |f| f.rod.span[0]);
             let [x, _, z] = rotate(pose.turn, sub(com, [0., low, 0.]));
-            entry.weight.mass() * GRAVITY * x.hypot(z) < 0.5 * root.most
+            entry.weight.mass() * pull * x.hypot(z) < 0.5 * root.most
         });
         home.take_in(slot, entry, &state, holds);
         home.show(entry, 0.)

@@ -351,3 +351,55 @@ fn those_that_meet_in_the_water_do_not_drive_each_other() {
         );
     }
 }
+
+/// Where the ground pulls with a sixth, a drum floats as deep and swings slower by the root of
+/// that. It does not jump when that changes while it floats, and wakes.
+#[test]
+fn a_drum_floats_as_deep_on_the_moon() {
+    let mut pool = tank(false);
+    let bodies = Bodies::join(&mut pool);
+    let (solid, draft) = drum(75.);
+    let one = bodies.add(
+        &mut pool,
+        solid,
+        Pose::at(Location::new(0., DEEP - draft, 0.)),
+    );
+    assert!(rests_in_time(&bodies, &mut pool, one));
+    let still = height(&bodies, &pool, one);
+    let port = pool.ports().gravity;
+    let earth = pool.graph().look(&port).clone();
+    let mut swings = |share: f64| {
+        assert!(rests_in_time(&bodies, &mut pool, one));
+        *pool.graph_mut().edit(&port) = earth.times(share);
+        let mut far = 0_f64;
+        for _ in 0..180 {
+            pool.step_empty(TICK, Location::ZERO);
+            far = far.max((height(&bodies, &pool, one) - still).abs());
+        }
+        assert!(far < 0.01, "it jumped by {far} m at {share} of the pull");
+        let at = bodies.pose(&pool, one).unwrap().at;
+        bodies.push(&mut pool, one, at, [0., -75. * 0.4 * share.sqrt(), 0.]);
+        // From the first time that it comes up through its rest to the second.
+        let (mut last, mut ups) = (0., vec![]);
+        for tick in 0..60 * 20 {
+            pool.step_empty(TICK, Location::ZERO);
+            let now = height(&bodies, &pool, one) - still;
+            if last < 0. && now >= 0. {
+                ups.push(f64::from(tick) * TICK);
+            }
+            last = now;
+            if ups.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(ups.len(), 2, "it does not swing at {share}");
+        ups[1] - ups[0]
+    };
+    let (here, there) = (swings(1.), swings(1.62 / 9.81));
+    let law = (9.81_f64 / 1.62).sqrt();
+    println!("{here} s and {there} s");
+    assert!(
+        (there / here / law - 1.).abs() < 0.12,
+        "{here} s and {there} s"
+    );
+}

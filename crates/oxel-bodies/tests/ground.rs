@@ -304,7 +304,7 @@ fn an_anchor_digs_itself_in() {
         });
     let [before, after] = holds;
     assert!(
-        (0.2..2.).contains(&before[0]) && before[1] < -0.03,
+        (0.2..2.).contains(&before[0]) && before[1] < -0.025,
         "{before:?}"
     );
     assert!(

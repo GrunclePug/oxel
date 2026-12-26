@@ -487,16 +487,14 @@ fn live_switch() -> Lines {
             1e3 * crate_moon_err,
             0. ..=50.,
         )
-        .must()
-        .gap("oxel-bodies: buoyancy in oxel-bodies/water.rs uses constant 9.81 while weight uses ports.gravity");
+        .must();
         b.within(
             "switch 9.81 -> 1.62 -> 9.81: fastest vertical jump",
             "m/s",
             max_vy,
             0. ..=0.8,
         )
-        .must()
-        .gap("oxel-bodies: mismatched 9.81 buoyancy launches the floating crate when gravity drops to 1.62");
+        .must();
         b.within(
             "switch back to 9.81: height off from before",
             "mm",

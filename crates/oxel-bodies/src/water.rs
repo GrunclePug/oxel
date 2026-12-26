@@ -14,7 +14,7 @@ use crate::{
     solid::{Drag, Forms, Part, Solid},
 };
 use oxel_ground::{CELL, Land, Location, Pool, Waves, swell::Wave};
-use oxel_systems::{GRAVITY as G, Quat, Six, Vec3, math::*};
+use oxel_systems::{Quat, Six, Vec3, math::*};
 use rapier3d_f64::{parry::query::Ray, prelude as engine};
 use std::{
     collections::BTreeMap,
@@ -186,6 +186,8 @@ const SIDE: i128 = 16;
 /// tile by tile. Heights are from the origin of the bubble.
 #[derive(Default)]
 pub(crate) struct Basin {
+    /// How strongly the place pulls down, m/s².
+    pub pull: f64,
     step: u64,
     spots: Vec<Spot>,
     tiles: BTreeMap<Cell, u32>,
@@ -471,7 +473,7 @@ impl Basin {
                     .iter()
                     .map(|s| (s.pool.depth - s.passes.height).max(0.))
                     .sum::<f64>();
-            let press = DENSE * G * free * CELL;
+            let press = DENSE * self.pull * free * CELL;
             let theirs = left[axis] * (step.abs() / steps[axis]) - step;
             let f = wave[axis] * step.abs() / steps[axis] / dt + press * theirs;
             let arm = |k: usize, i: usize| {
@@ -724,6 +726,7 @@ impl Raft {
         rest: Six,
     ) -> Six {
         let places = self.places(now);
+        let pull = basin.pull;
         let spots = &mut basin.spots[..];
         let over = self.hold(spots, now, &places);
         self.plan = places.iter().map(|s| s.area).sum();
@@ -759,9 +762,9 @@ impl Raft {
                 let arm = slice.at(0.5 * wet);
                 // The water that it stands in for would slide down the wave. The slope of the
                 // cells' own water comes with what they push on its faces.
-                let push = |along: f64| DENSE * G * slice.area * along;
+                let push = |along: f64| DENSE * pull * slice.area * along;
                 act(&mut sum, arm, [-push(slope[0]), push(wet), -push(slope[1])]);
-                slides = [0, 1].map(|k| slides[k] - G * slope[k] * slice.area);
+                slides = [0, 1].map(|k| slides[k] - pull * slope[k] * slice.area);
                 let free: f64 = gives.iter().map(|g| g.1).sum();
                 let part = if free > 0. { 1. / free } else { 0. };
                 let gives = gives.map(|(spot, long)| (spot, long * part));

@@ -14,7 +14,8 @@ use crate::{
 use oxel_ground::{Land, Location, Waves};
 use oxel_systems::math::*;
 use oxel_systems::{
-    Air, Body, Field, Look, Push, Quat, Six, Slot, Span, Store, Taking, Vec3, Writing, pieces::Seen,
+    Air, Body, Field, GRAVITY, Look, Push, Quat, Six, Slot, Span, Store, Taking, Vec3, Writing,
+    pieces::Seen,
 };
 use rapier3d_f64::prelude as engine;
 use std::{collections::BTreeMap, sync::Arc};
@@ -437,6 +438,8 @@ impl Bubble {
             let weight = scale(entry.fall, entry.weight.mass() * late);
             (0..3).for_each(|k| force[k] += weight[k]);
             let swims = !entry.swim.holds.is_empty();
+            let pull = out.gravity.down(place(now.at, self.origin), out.over.from);
+            self.basin.pull = pull;
             let raft = self.basin.enter(
                 out.land,
                 self.origin,
@@ -447,7 +450,12 @@ impl Bubble {
                 dt,
             );
             self.stirred |= swims || raft.is_some();
-            let [mut slow, long] = if raft.is_some() { CALM } else { STILL };
+            let [mut slow, mut long] = if raft.is_some() { CALM } else { STILL };
+            if raft.is_some() {
+                // Where it pulls less all swings take longer.
+                let longer = (GRAVITY / pull).sqrt();
+                (slow, long) = (slow / longer, long * longer);
+            }
             // The engine takes every turn for one across the longest way. A pole that rolls
             // by a hair would never sleep.
             if let Some(frail) = &entry.frail {
