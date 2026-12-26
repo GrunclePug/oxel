@@ -63,6 +63,8 @@ const BEYOND: f64 = 2.;
 /// all roots are 0.2 to 0.3).
 const ROOT_MASS: f64 = 0.2;
 const AROUND: usize = 16;
+/// Pads below a plate. Frozen ground has more, along the cut through its crust.
+const PADS: usize = 4 * AROUND;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Path {
@@ -76,6 +78,8 @@ pub struct Strand {
     /// Where the root goes from there.
     pub out: DVec3,
     pub path: Path,
+    /// Of one root with the section of all that this stands for, m.
+    pub thick: f64,
     /// Largest force along the root, N.
     pub holds: f64,
     /// Lifted by `w`, it leaves the plate at a slope of `peel √w`: it hangs like
@@ -89,6 +93,8 @@ pub struct Strand {
     pub reach: f64,
     /// Largest stretch and largest lift off its bed so far, m.
     pub worst: [f64; 2],
+    /// Its pull at that stretch, N.
+    most: f64,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Pad {
@@ -186,27 +192,33 @@ fn strand_curve(x: f64, slides: f64, slide: f64) -> [f64; 2] {
         (1. - slides) * whole * (0.5 - 0.5 * power) / x - slides * left / slide,
     ]
 }
-/// A curve that was once loaded to `worst` and let go.
-fn relaxed(u: f64, worst: f64, on: impl Fn(f64) -> [f64; 2]) -> [f64; 2] {
-    if u >= worst {
-        return on(u);
-    }
-    let (most, way) = (on(worst)[0], SPRING * worst);
-    let left = 1. - (worst - u) / way;
-    if left > 0. {
-        [most * left, most / way]
-    } else {
-        [0.; 2]
-    }
-}
 impl Strand {
+    /// Share of it that has parted: the roots that broke, as those that slide only come out.
+    pub fn torn(&self) -> f64 {
+        let x = self.worst[0] / self.reach;
+        if x <= 1. {
+            return 0.;
+        }
+        1. - ((1. - x.powf(SPREAD)) / (2. * SPREAD)).exp()
+    }
     fn curve(&self, u: f64, law: &Law) -> [f64; 2] {
         let [f, slope] = strand_curve(u / self.reach, self.slides, law.slide / law.reach);
         [self.holds * f, self.holds * slope / self.reach]
     }
     /// Tension at a stretch, and its slope.
     fn pull(&self, stretch: f64, law: &Law) -> [f64; 2] {
-        relaxed(stretch, self.worst[0], |u| self.curve(u, law))
+        // It was once loaded to its worst and let go.
+        let worst = self.worst[0];
+        if stretch >= worst {
+            return self.curve(stretch, law);
+        }
+        let way = SPRING * worst;
+        let left = 1. - (worst - stretch) / way;
+        if left > 0. {
+            [self.most * left, self.most / way]
+        } else {
+            [0.; 2]
+        }
     }
     /// How steeply a root leaves the plate that lifted off it by `w`.
     fn steep(&self, w: f64) -> f64 {
@@ -314,6 +326,7 @@ impl Roots {
                 at,
                 out,
                 path,
+                thick: (4. * share * section / PI).sqrt(),
                 holds,
                 peel: (2. * lies.max(1.) / holds).sqrt(),
                 long: BEYOND * radius,
@@ -324,6 +337,7 @@ impl Roots {
                     law.reach
                 },
                 worst: [0.; 2],
+                most: 0.,
             });
         };
         let around = |k: usize| {
@@ -552,6 +566,7 @@ impl Roots {
     pub(crate) fn replace(&mut self, mut now: Self) {
         for (new, old) in now.strands.iter_mut().zip(&self.strands) {
             new.worst = old.worst;
+            new.most = new.curve(new.worst[0], &now.law)[0];
         }
         for (new, old) in now.pads.iter_mut().zip(&self.pads) {
             (new.lifted, new.sunk) = (old.lifted, old.sunk);
@@ -569,6 +584,9 @@ impl Roots {
                 let off = (u + along * s.out).length();
                 (s.stretch(along, off), off)
             };
+            if stretch > s.worst[0] {
+                s.most = s.curve(stretch, &self.law)[0];
+            }
             s.worst = [s.worst[0].max(stretch), s.worst[1].max(off)];
         }
         for i in 0..self.pads.len() {
@@ -601,17 +619,39 @@ pub struct Moment {
     pub plate: f64,
 }
 
-/// Pull a tree over towards +X, slowly, by a rope at a height. The plate settles
-/// where all forces balance.
-pub fn pull_over(tree: &Tree, roots: &mut Roots, rope: f64, until: f64) -> Vec<Moment> {
-    let weight = tree.mass() * G;
-    let centre = tree.centre();
-    let plate = roots.mass * G - roots.floats;
-    let mut out = vec![];
-    let mut at = [0.; 2];
-    let mut angle: f64 = 0.;
-    while angle < until {
-        angle += (0.04 * angle).clamp(2e-5, 0.5f64.to_radians());
+/// A tree that a rope at a height pulls over towards +X, so slowly that the plate
+/// settles where all forces balance.
+struct Pull {
+    /// Weight of the tree and of its plate in the water, N.
+    weight: f64,
+    plate: f64,
+    /// Height of its centre and of the rope, m.
+    centre: f64,
+    rope: f64,
+    /// How far the plate has moved sideways and up, m.
+    at: [f64; 2],
+}
+impl Pull {
+    fn new(tree: &Tree, roots: &Roots, rope: f64) -> Self {
+        Self {
+            weight: tree.mass() * G,
+            plate: roots.mass * G - roots.floats,
+            centre: tree.centre(),
+            rope,
+            at: [0.; 2],
+        }
+    }
+    /// Let it lean by an angle and find its balance, but for this share of the weight.
+    fn lean(&mut self, roots: &Roots, angle: f64, close: f64) -> Moment {
+        let Self {
+            weight,
+            plate,
+            centre,
+            rope,
+            at,
+        } = self;
+        let (weight, plate, rope) = (*weight, *plate, *rope);
+        let leans = weight * *centre * angle.sin();
         let turn = lean(angle);
         // Leaning towards +X turns about -Z, so what holds is positive about Z.
         // Soil and roots stiffen at once where they were loaded before, so the
@@ -621,9 +661,9 @@ pub fn pull_over(tree: &Tree, roots: &mut Roots, rope: f64, until: f64) -> Vec<M
         for _ in 0..300 {
             let (a, k) = roots.answer_and_slope(dvec3(at[0], at[1], 0.), &turn);
             let holds = a.moment.z + plate * roots.depth / 3. * angle.sin();
-            let winch = (holds - weight * centre * angle.sin()) / rope;
+            let winch = (holds - leans) / rope;
             let off = [a.force.x + winch, a.force.y - weight - plate];
-            if off[0].abs().max(off[1].abs()) < 1e-5 * (weight + plate) {
+            if off[0].abs().max(off[1].abs()) < close * (weight + plate) {
                 break;
             }
             let k = k.matrix();
@@ -647,22 +687,90 @@ pub fn pull_over(tree: &Tree, roots: &mut Roots, rope: f64, until: f64) -> Vec<M
             ];
             let far = step[0].hypot(step[1]);
             let share = (0.02 / far).min(1.);
-            at = [at[0] + share * step[0], at[1] + share * step[1]];
+            *at = [at[0] + share * step[0], at[1] + share * step[1]];
         }
         let moved = dvec3(at[0], at[1], 0.);
         let answer = roots.answer(moved, &turn);
-        roots.keep(moved, &turn);
-        out.push(Moment {
+        Moment {
             angle,
             holds: answer.moment.z + plate * roots.depth / 3. * angle.sin(),
-            leans: weight * centre * angle.sin(),
+            leans,
             lift: at[1] + roots.radius * angle.sin(),
             moved,
             answer,
             plate: plate * answer.hinge,
-        });
+        }
+    }
+}
+
+/// Pull a tree over towards +X, slowly, by a rope at a height.
+pub fn pull_over(tree: &Tree, roots: &mut Roots, rope: f64, until: f64) -> Vec<Moment> {
+    let mut pull = Pull::new(tree, roots, rope);
+    let mut out = vec![];
+    let mut angle: f64 = 0.;
+    while angle < until {
+        angle += (0.04 * angle).clamp(2e-5, 0.5f64.to_radians());
+        let moment = pull.lean(roots, angle, 1e-5);
+        roots.keep(moment.moved, &lean(angle));
+        out.push(moment);
     }
     out
+}
+/// The moment of that pull at which the rope is tightest, in a hundredth of the time.
+///
+/// A pull that never lets go loads each root and pad only once, so any lean can be
+/// solved by itself. Soil that is the same all round makes both halves of the plate
+/// alike, and one is enough.
+///
+/// Frozen ground remembers the way on which its crust broke, so there this may find up to half
+/// less than a slow pull does.
+pub fn tightest(tree: &Tree, mut roots: Roots, rope: f64) -> Moment {
+    const WIDER: f64 = 1.35;
+    roots.strands.retain(|s| s.at.z >= 0.);
+    roots.pads.retain(|p| p.at.z >= 0.);
+    let beside = roots.strands.iter_mut().filter(|s| s.at.z > 0.);
+    beside.for_each(|s| s.holds *= 2.);
+    roots.pads.iter_mut().for_each(|p| p.area *= 2.);
+    let frozen = roots.pads.len() > PADS / 2;
+    let mut pull = Pull::new(tree, &roots, rope);
+    let tight = |m: &Moment| m.holds - m.leans;
+    // Steps of a third up to the top. Frozen ground has two of them, its crust and then its
+    // roots. Then the top of a parabola through the best and its neighbours.
+    const STEPS: usize = 15;
+    let mut all = [None; STEPS];
+    let mut last = f64::NEG_INFINITY;
+    for (i, one) in all.iter_mut().enumerate() {
+        let m = pull.lean(&roots, 0.01 * WIDER.powi(i as i32), 1e-3);
+        *one = Some((m, pull.at));
+        if !frozen && tight(&m) < last {
+            break;
+        }
+        last = tight(&m);
+    }
+    let of = |i: usize| all.get(i).copied().flatten();
+    let first = |a: usize, b: usize| {
+        let far = |i| of(i).map_or(f64::NEG_INFINITY, |(m, _)| tight(&m));
+        if far(b) > far(a) { b } else { a }
+    };
+    let best = (0..STEPS).fold(0, first);
+    let (top, at) = of(best).expect("it was solved");
+    let (Some((low, _)), Some((high, _))) = (best.checked_sub(1).and_then(of), of(best + 1)) else {
+        return top;
+    };
+    let [a, b, c] = [&low, &top, &high].map(tight);
+    let bends = a - 2. * b + c;
+    let off = if bends < 0. {
+        0.5 * (a - c) / bends
+    } else {
+        0.
+    };
+    pull.at = at;
+    let peak = pull.lean(&roots, top.angle * WIDER.powf(off.clamp(-1., 1.)), 1e-3);
+    if tight(&peak) > tight(&top) {
+        peak
+    } else {
+        top
+    }
 }
 /// Rotation at which a curve first reaches a share of its maximum.
 pub fn reaches(curve: &[Moment], share: f64) -> f64 {

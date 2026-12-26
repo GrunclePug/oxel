@@ -182,7 +182,7 @@ pub struct Cable {
 
 impl Link {
     fn new(tree: &Tree, from: f64, long: f64, spring: f64) -> Self {
-        let (mass, crown, centre, inertia) = part(tree, from, from + long);
+        let (mass, crown, centre, inertia) = part(tree, from, from + long, 24);
         Self {
             from,
             long,

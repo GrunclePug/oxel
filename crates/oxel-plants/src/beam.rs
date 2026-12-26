@@ -53,7 +53,8 @@ impl Chain {
                 high = mid
             }
         }
-        let mut joints = vec![0., 0.3f64.min(0.5 * hit), hit];
+        // The first one is where a stem breaks at the ground.
+        let mut joints = vec![0., 0.12f64.min(0.5 * hit), hit];
         let mut long = first;
         for _ in 1..ABOVE {
             joints.push(joints[joints.len() - 1] + long);
@@ -70,8 +71,10 @@ impl Chain {
         // moment of a sway, which falls with the square of the distance to
         // the top. So eight segments sway like forty.
         let moment = |z: f64| ((tree.height - z) / tree.height).powi(2);
+        // Short segments need fewer slices.
+        let slices = (400 / n).clamp(4, 40);
         let bends = |low: f64, high: f64, hinge: f64| -> f64 {
-            let n = 40;
+            let n = slices;
             let dz = (high - low) / n as f64;
             (0..n)
                 .map(|i| low + (i as f64 + 0.5) * dz)
@@ -142,8 +145,9 @@ impl Chain {
             spring,
             joints,
         };
+        let slices = (240 / chain.joints.len()).clamp(4, 24);
         for w in chain.joints.windows(2) {
-            let (mass, crown, centre, inertia) = part(tree, w[0], w[1]);
+            let (mass, crown, centre, inertia) = part(tree, w[0], w[1], slices);
             chain.mass.push(mass);
             chain.crown.push(crown);
             chain.centre.push(centre);
@@ -158,62 +162,77 @@ impl Chain {
     /// The same with its shape: the turn of every spring, the largest is 1.
     pub fn slowest(&self, gravity: f64) -> (f64, Vec<f64>) {
         let n = self.mass.len();
-        let long = |i: usize| self.joints[i + 1] - self.joints[i];
-        // Centre of a segment above a joint.
-        let at = |s: usize, i: usize| self.joints[s] + self.centre[s] - self.joints[i];
-        let (mut m, mut k) = (vec![vec![0.; n]; n], vec![vec![0.; n]; n]);
-        for i in 0..n {
-            for j in 0..n {
-                let top = i.max(j);
-                for s in top..n {
-                    m[i][j] += self.mass[s] * at(s, i) * at(s, j) + self.inertia[s][0];
-                    // A segment that leans lowers what stands on it.
-                    let above: f64 = self.mass[s + 1..].iter().sum();
-                    k[i][j] -= gravity * (above * long(s) + self.mass[s] * self.centre[s]);
-                }
-            }
-            k[i][i] += self.spring[i];
+        // Sums over a segment and all above it: mass, first and second moment about the
+        // ground, and what gravity takes from a spring below when all of them lean.
+        let mut sums = vec![[0.; 4]; n + 1];
+        for s in (0..n).rev() {
+            let [mass, first, second, falls] = sums[s + 1];
+            let (own, high) = (self.mass[s], self.joints[s] + self.centre[s]);
+            let long = self.joints[s + 1] - self.joints[s];
+            sums[s] = [
+                mass + own,
+                first + own * high,
+                second + own * high * high + self.inertia[s][0],
+                falls + gravity * (mass * long + own * self.centre[s]),
+            ];
         }
+        // Two springs share the inertia of what is above both.
+        let inert = |i: usize, j: usize| {
+            let [mass, first, second, _] = sums[i.max(j)];
+            let [a, b] = [self.joints[i], self.joints[j]];
+            second - (a + b) * first + a * b * mass
+        };
         // Cholesky, then inverse iteration.
-        let mut l = vec![vec![0.; n]; n];
+        let mut l = vec![0.; n * n];
         for i in 0..n {
             for j in 0..=i {
-                let s: f64 = k[i][j] - (0..j).map(|q| l[i][q] * l[j][q]).sum::<f64>();
+                let (low, own) = l.split_at_mut(i * n);
+                let other = if j < i {
+                    &low[j * n..j * n + j]
+                } else {
+                    &[][..]
+                };
+                let k = if i == j { self.spring[i] } else { 0. } - sums[i][3];
                 if i == j {
+                    let s = k - own[..i].iter().map(|v| v * v).sum::<f64>();
                     if s <= 0. {
                         return (f64::INFINITY, vec![]);
                     }
-                    l[i][i] = s.sqrt();
+                    own[i] = s.sqrt();
                 } else {
-                    l[i][j] = s / l[j][j];
+                    let s: f64 = own[..j].iter().zip(other).map(|(a, b)| a * b).sum();
+                    own[j] = (k - s) / low[j * n + j];
                 }
             }
         }
         let mut x = vec![1.; n];
-        let mut slow = 1.;
+        let (mut y, mut slow) = (vec![0.; n], 0f64);
         for _ in 0..60 {
-            let mut y: Vec<f64> = (0..n)
-                .map(|i| (0..n).map(|j| m[i][j] * x[j]).sum())
-                .collect();
             for i in 0..n {
-                y[i] = (y[i] - (0..i).map(|j| l[i][j] * y[j]).sum::<f64>()) / l[i][i];
+                let force: f64 = (0..n).map(|j| inert(i, j) * x[j]).sum();
+                let held: f64 = (0..i).map(|j| l[i * n + j] * y[j]).sum();
+                y[i] = (force - held) / l[i * n + i];
             }
             for i in (0..n).rev() {
-                y[i] = (y[i] - (i + 1..n).map(|j| l[j][i] * y[j]).sum::<f64>()) / l[i][i];
+                let held: f64 = (i + 1..n).map(|j| l[j * n + i] * y[j]).sum();
+                y[i] = (y[i] - held) / l[i * n + i];
             }
+            let was = slow;
             slow = y.iter().fold(0f64, |a, b| a.max(b.abs()));
-            x = y.iter().map(|v| v / slow).collect();
+            x.iter_mut().zip(&y).for_each(|(x, y)| *x = y / slow);
+            if (slow - was).abs() < 1e-9 * slow {
+                break;
+            }
         }
         (2. * PI * slow.sqrt(), x)
     }
 }
 
 /// Mass, mass of the crown, centre above `low` and inertia of a stretch of the tree.
-pub(crate) fn part(tree: &Tree, low: f64, high: f64) -> (f64, f64, f64, [f64; 2]) {
-    const N: usize = 24;
-    let dz = (high - low) / N as f64;
+pub(crate) fn part(tree: &Tree, low: f64, high: f64, slices: usize) -> (f64, f64, f64, [f64; 2]) {
+    let dz = (high - low) / slices as f64;
     let (mut mass, mut crown, mut first, mut second, mut along) = (0., 0., 0., 0., 0.);
-    for i in 0..N {
+    for i in 0..slices {
         let z = low + i as f64 * dz;
         let m = tree.mass_between(z, z + dz);
         let c = tree.crown_between(z, z + dz);

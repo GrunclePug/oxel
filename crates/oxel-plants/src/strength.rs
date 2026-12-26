@@ -4,11 +4,27 @@ use crate::{beam::Chain, math::*, roots::*, soil::Ground, species::Tree};
 /// Largest stress of the stem over what breaks it, at one moment of a pull at a
 /// height, or under a wind on the whole crown that acts at that height.
 pub fn strained(tree: &Tree, m: &Moment, rope: f64, wind: bool) -> f64 {
+    const PARTS: usize = 20;
     let winch = (m.holds - m.leans) / rope;
     let (long, top) = (tree.crown_length(), if wind { tree.height } else { rope });
     let low = 1.3f64.min(0.5 * top);
-    (0..20)
-        .map(|i| low + (top - low) * i as f64 / 20.)
+    let step = (top - low) / PARTS as f64;
+    // From the top down: what stands above, kg, and its moment about that height, kg m.
+    let (mut above, mut arm) = (0., 0.);
+    let mut take = |from: f64, to: f64, parts: usize| {
+        let dz = (to - from) / parts as f64;
+        for k in (0..parts).rev() {
+            let z = from + k as f64 * dz;
+            let own = tree.mass_between(z, z + dz);
+            arm += (above + 0.5 * own) * dz;
+            above += own;
+        }
+        (above, arm)
+    };
+    take(top, tree.height, 20);
+    (0..PARTS)
+        .rev()
+        .map(|i| low + step * i as f64)
         .map(|z| {
             let load = if wind && tree.height - z < long {
                 // The part of a triangular crown above this height.
@@ -16,9 +32,8 @@ pub fn strained(tree: &Tree, m: &Moment, rope: f64, wind: bool) -> f64 {
             } else {
                 winch * (rope - z)
             };
-            let above = tree.mass_between(z, tree.height) * G;
-            let arm = tree.centre_above(z) - z;
-            (load + above * arm * m.angle.sin()) / tree.breaks_at(z)
+            let (_, arm) = take(z, z + step, 6);
+            (load + arm * G * m.angle.sin()) / tree.breaks_at(z)
         })
         .fold(0., f64::max)
 }
@@ -52,18 +67,14 @@ pub struct Stands {
 pub fn stands(tree: &Tree, ground: &Ground) -> Stands {
     let arm = tree.wind(20., AIR)[1];
     let p = ground.strata();
-    let curve = pull_over(tree, &mut Roots::grow(tree, ground, |_| p, &LAW), arm, 0.7);
+    let most = tightest(tree, Roots::grow(tree, ground, |_| p, &LAW), arm);
     // The bent stem hangs over: what gravity adds to a deflection.
     let stiff = Chain::new(tree, 40, 1e15);
     let more = (stiff.period(G) / stiff.period(0.)).powi(2);
-    let winch = |m: &Moment| (m.holds - m.leans) / arm;
-    let most = curve
-        .iter()
-        .max_by(|a, b| winch(a).total_cmp(&winch(b)))
-        .expect("a curve");
-    let used = strained(tree, most, arm, true);
+    let winch = (most.holds - most.leans) / arm;
+    let used = strained(tree, &most, arm, true);
     Stands {
-        force: (winch(most) / more / used.max(1.)).max(0.),
+        force: (winch / more / used.max(1.)).max(0.),
         breaks: used > 1.,
     }
 }
