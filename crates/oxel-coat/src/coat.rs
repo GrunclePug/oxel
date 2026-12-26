@@ -42,7 +42,7 @@ const ALONG: f32 = 0.05;
 /// its own waves on three times as fast as it runs, so half is much.
 const MOST: f32 = 0.5;
 /// Share that stays of what a surface could just hold after something tore off.
-const DEEPER: f32 = 0.8;
+pub(crate) const DEEPER: f32 = 0.8;
 const AIR: f32 = 1.2;
 
 fn dot3(a: V3, b: V3) -> f32 {
@@ -68,6 +68,12 @@ pub struct Motion {
     pub pull: Vec3,
     /// How the spin changes, rad/s².
     pub twist: Vec3,
+}
+impl Motion {
+    /// Where it is so many seconds later.
+    pub fn after(&self, seconds: f64) -> Self {
+        crate::touch::later(self, seconds)
+    }
 }
 impl Default for Motion {
     fn default() -> Self {
@@ -253,6 +259,8 @@ struct Tile {
     still: Option<Still>,
     /// The texels that got something since it fell asleep, one bit each.
     doubts: u64,
+    /// The texels whose layer has hardly any hold on them, one bit each.
+    loose: u64,
     load: Load,
     /// The texels where what follows from the weights is out of date, one bit each, and
     /// whether what follows from the warmth is.
@@ -291,6 +299,7 @@ impl Tile {
             sunk: 0.,
             still: None,
             doubts: 0,
+            loose: 0,
             load: Load::default(),
             stale: 0,
             warmer: false,
@@ -472,6 +481,8 @@ pub struct Coat {
     pub(crate) dipped: Vec<bool>,
     /// What groups of tiles have saved up from the air. Empty before anything came.
     pub(crate) doses: Vec<Dose>,
+    /// Which of them look next.
+    pub(crate) lays: usize,
     /// Seconds that it has rested since it last looked where it lies.
     rests: f64,
     /// Counts steps, for the dice.
@@ -505,6 +516,7 @@ impl Coat {
             dips: vec![],
             floor: Floor::default(),
             dipped: vec![],
+            lays: 0,
             doses: vec![],
             rests: 0.,
             tick: 0,
@@ -636,6 +648,21 @@ impl Coat {
                 tile.still = None;
                 tile.take(i, stuff as usize, steps)
             }
+        }
+    }
+    /// Say whether the layer on a texel has got a new hold on it, or hardly any. Then it
+    /// leaves as soon as something pulls it off.
+    pub(crate) fn hold(&mut self, spot: u32, firm: bool) {
+        let (place, bit) = (spot as usize / TEXELS, 1 << (spot as usize % TEXELS));
+        if self.of[place] == NONE {
+            return;
+        }
+        let tile = &mut self.tiles[self.of[place] as usize];
+        if firm {
+            tile.loose &= !bit;
+        } else {
+            tile.loose |= bit;
+            tile.still = None;
         }
     }
     /// The same, with the share of its room that it filled.
@@ -1403,7 +1430,10 @@ impl Coat {
                 0,
             );
         }
-        let (keeps, takes) = if slips {
+        let loose = !slips && self.tiles[t].loose >> i & 1 == 1;
+        let (keeps, takes) = if loose {
+            (0., (2. * state.deep / out).sqrt())
+        } else if slips {
             ((1. - state.moves(slope / firm, press)) * state.mass, 0.)
         } else {
             let keeps = state.keeps(out / firm, slope / firm);
@@ -1417,6 +1447,7 @@ impl Coat {
             let takes = takes.max(1e-3);
             if self.dice(spot as u32, 22, 0) < 1. - (-dt / takes).exp() {
                 let share = off / state.mass;
+                self.tiles[t].loose &= !(1 << i);
                 let stock = self.tiles[t].stock(i, per);
                 for k in 0..STUFFS {
                     let all = if k == 6 {
@@ -1460,6 +1491,9 @@ impl Coat {
             return None;
         }
         let tile = &self.tiles[go.tile as usize];
+        if tile.loose != 0 {
+            return None;
+        }
         let pull = felt.at(surface.balls[tile.place as usize].0);
         let [holds, tears, lifts] = self.slack(surface, felt, tile, u64::MAX);
         let (slack, rests) = if holds > 0. {

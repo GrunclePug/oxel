@@ -1,8 +1,8 @@
 //! The ground, its snow and its water as something that coated things dip into.
 use crate::{Domain, Location, contact::Coupling, ground::GroundCell, skin::BANK};
 use oxel_coat::{
-    Air, Bed, Cloud, Coat, Lump, Motion, Piece, Puff, STUFFS, Stock, Stuff, Under, dip, settle,
-    splash,
+    Air, Bed, Cloud, Coat, Lump, Motion, Piece, Puff, STUFFS, Stock, Stuff, Under, dip, pass,
+    settle, splash,
 };
 use oxel_hydro::{GRAIN_KG_M3, Spray};
 use oxel_sky::ground::saturated;
@@ -134,15 +134,17 @@ impl Domain {
     /// zero. Call it once a step for each thing, whatever it is.
     pub fn act_on(&mut self, coat: &mut Coat, motion: &Motion, origin: Location, dt: f64) {
         dip(coat, motion, &mut self.bed(origin), dt);
-        self.bed.stick(coat, motion, origin);
+        // The world has moved already.
+        let now = motion.after(dt);
+        self.bed.stick(coat, &now, origin, dt);
         let at = origin.translated(motion.at);
         let gravity = {
             let law = self.graph().look(&self.tick.ports.gravity);
             law.down(at, self.graph().now())
         };
-        self.bed.settle(coat, motion, origin, gravity, dt);
-        let falls = self.falling();
         let wind = self.wind_at(at, 1.);
+        self.bed.settle(coat, &now, origin, (gravity, wind), dt);
+        let falls = self.falling();
         // Flakes fall with a metre in a second on Earth.
         let floats = (gravity / STANDARD_GRAVITY).sqrt();
         let clouds = [
@@ -215,14 +217,14 @@ impl Domain {
 }
 
 impl Coupling {
-    /// Keep of the soil and snow that has flown against a thing in the last step what holds
-    /// on to it.
-    fn stick(&mut self, coat: &mut Coat, motion: &Motion, origin: Location) {
+    /// Keep of the soil and snow that has flown against a thing in the last `dt` seconds what
+    /// holds on to it. Places are those of now.
+    fn stick(&mut self, coat: &mut Coat, motion: &Motion, origin: Location, dt: f64) {
         let reach = coat.surface().reach + PANELS;
-        self.debris.stopped(|piece| {
+        self.debris.thrown(|piece| {
             let mut at = piece.at.relative_to(origin);
             at[1] = piece.at.local[1];
-            if norm(sub(at, motion.at)) > reach {
+            if norm(sub(at, motion.at)) > reach + piece.wide {
                 return ([1.; 4], 1.);
             }
             let soil: f64 = piece.mineral_kg.iter().sum();
@@ -238,7 +240,11 @@ impl Coupling {
                 piece: piece.piece,
                 kg,
             };
-            let rest = splash(coat, motion, &lump, PANELS);
+            let rest = if piece.flies {
+                pass(coat, motion, &lump, dt)
+            } else {
+                splash(coat, motion, &lump, PANELS)
+            };
             let share = |k: usize| if kg[k] > 0. { rest[k] / kg[k] } else { 0. };
             (std::array::from_fn(share), share(SNOW))
         });
@@ -249,19 +255,20 @@ impl Coupling {
         coat: &mut Coat,
         motion: &Motion,
         origin: Location,
-        gravity: f64,
+        (gravity, wind): (f64, Vec3),
         dt: f64,
     ) {
         let settles = f64::from(coat.habits().settles);
+        let friction = FRICTION * norm(sub(wind, motion.velocity));
         self.debris.floating(dt, |cloud| {
             let mut at = cloud.at.relative_to(origin);
             at[1] = cloud.at.local[1];
-            let friction = FRICTION * norm(sub(cloud.velocity, motion.velocity));
             let time = settles * cloud.seconds;
             let [gravel, sand, dirt, mud, water, snow] = cloud.kg;
             let puff = Puff {
                 at,
                 sigma: cloud.sigma,
+                wind,
                 kg: [gravel, sand, dirt, mud, snow, 0., water],
             };
             let deep = [eddies(friction, cloud.drag), gravity / cloud.drag].map(|v| v * time);

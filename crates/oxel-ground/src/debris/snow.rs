@@ -372,9 +372,9 @@ impl Flakes {
         self.pose = [r[0] / n, r[1] / n, r[2] / n, t / n];
     }
 
-    /// What of it lies on a body for now.
-    pub(super) fn lies(&self) -> Option<stuck::Stopped> {
-        (self.tag.rides.0 > 0.).then(|| stuck::Stopped {
+    /// What a coat could take of it.
+    pub(super) fn offers(&self) -> stuck::Thrown {
+        stuck::Thrown {
             at: self.origin.translated(self.cargo.point),
             velocity: self.cargo.velocity,
             wide: stuck::wide([self.strip, self.arc], self.scatter[1]),
@@ -382,7 +382,8 @@ impl Flakes {
             mineral_kg: [0.; 4],
             moisture: 0.,
             snow_kg: self.cargo.snow_kg,
-        })
+            flies: self.tag.rides.0 <= 0.,
+        }
     }
 
     pub(super) fn picture(&self, position: Location) -> Particle {

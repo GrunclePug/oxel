@@ -772,6 +772,9 @@ impl Passage {
 
 impl Vehicle {
     pub(in crate::rigid) fn exchange_stock<const W: usize>(&mut self, g: &mut impl Road, h: f64) {
+        if self.coated {
+            return;
+        }
         // The ground gives and takes for one wheel after the other. Then each tread
         // puts its own in order.
         let gone: [_; W] = std::array::from_fn(|i| self.trade(i, g, h));

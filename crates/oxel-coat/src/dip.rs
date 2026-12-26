@@ -1,11 +1,11 @@
 //! What a thing takes along from where it dips in, and what it leaves there.
 use crate::{
-    coat::{Coat, DRAG, Motion},
+    coat::{Coat, DEEPER, DRAG, Motion},
     surface::{Surface, TEXELS, chance},
     touch::{joined, keeps, later, velocity},
 };
 use oxel_matter::coating::{ALL, Base, POWDER, STUFFS, Stock, Stuff, film};
-use oxel_systems::math::{Vec3, add, norm, rotate, sub};
+use oxel_systems::math::{Vec3, add, cross, dot, norm, rotate, scale, sub};
 
 /// A thing turns by no more than this between two looks, so that no part of it gets
 /// through the ground unseen, rad.
@@ -296,7 +296,12 @@ impl Hand<'_> {
         let packs = packing(&ground);
         let alone = ground.state(self.coat.base(), self.coat.habits(), celsius);
         let gravity = norm(self.motion.pull) as f32;
-        let holds = alone.stays / (alone.mass / alone.deep.max(1e-6) * gravity).max(1.);
+        // Once it is off the ground, what turns pulls at all that it took.
+        let (spin, arm) = (self.motion.spin, sub(at, self.motion.at));
+        let swirl = cross(cross(spin, arm), spin);
+        let pulls = add(self.motion.pull, swirl);
+        let pull = norm(pulls) as f32;
+        let holds = alone.stays / (alone.mass / alone.deep.max(1e-6) * pull).max(1.);
         let layer = (CARRIES * holds).clamp(BITES[1], bites);
         // Steps that each texel wants, and gives where it is below zero.
         let mut wants = [[0i64; STUFFS]; 16];
@@ -339,9 +344,26 @@ impl Hand<'_> {
             } else {
                 share * (layer / thick.max(1e-9)).min(1.)
             };
+            // Nor does more come along than holds once it hangs there.
+            let out = rotate(
+                self.motion.turn,
+                self.surface.spots[spot].out.map(f64::from),
+            );
+            let away = dot(pulls, out);
+            let along = norm(sub(pulls, scale(out, away)));
+            let rubs = f64::from(here.rubs) * (-away).max(0.);
+            let hangs = away.max(0.).hypot((along - rubs).max(0.)) as f32;
+            let bears = here.sticks.min(here.stays) * uneven / (hangs * here.mass).max(1e-9);
+            let share = share.min(bears);
+            // The two touch in some spots only, more of them or fewer each time, so what bears
+            // on the mean fails here and there. It goes off in lumps of two by two.
+            let block = spot as u32 & !0b1001;
+            let touches = chance([self.tick, block, 53, 0]);
+            self.coat.hold(spot as u32, touches * bears >= share);
             // Dust and powder hold on by themselves where nothing else does.
             let fines = both.kg[Stuff::Dirt as usize] + both.kg[Stuff::Mud as usize];
-            let dust = (here.clings(10.) / fines.max(1e-9)).min(1.);
+            let dust = DEEPER * here.clings(pull / uneven.max(0.1));
+            let dust = (dust / fines.max(1e-9)).min(1.);
             let powder = self.coat.habits().snow * POWDER / both.kg[Stuff::Snow as usize].max(1e-9);
             for (k, want) in want.iter_mut().enumerate() {
                 let share = match ALL[k] {

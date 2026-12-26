@@ -22,6 +22,8 @@ const EVEN: u8 = 12;
 const LAST: u8 = 50;
 /// What comes in lower than this (sine) skids no further.
 const LOW: f64 = 0.25;
+/// A crowd that flies past is followed on so many ways.
+const WAYS: u32 = 4;
 /// More pieces than this come down as larger ones.
 const SPLATS: usize = 32;
 
@@ -64,7 +66,7 @@ pub fn splash(coat: &mut Coat, motion: &Motion, lump: &Lump, within: f64) -> [f6
         let steps = (2. * within / pitch).ceil().max(1.) as usize;
         let hit = (0..=steps).find_map(|k| {
             let at = add(own, scale(from, within - k as f64 * pitch));
-            let near = surface.near(at, pitch)?;
+            let near = surface.crowds(at).then(|| surface.near(at, pitch))??;
             looks(&surface, near, from, bit).then_some(near)
         });
         (from, bit, hit)
@@ -152,6 +154,41 @@ pub fn splash(coat: &mut Coat, motion: &Motion, lump: &Lump, within: f64) -> [f6
         if rest.abs() < 1e-9 * unit { 0. } else { rest }
     })
 }
+/// Let a crowd of pieces fly past a thing. `motion` and the places are those of now, and the
+/// pieces have been on their way for `dt` seconds. Those that meet its surface on that hit it
+/// there, whatever they come from. Returns the kg that fly on, by [`Stuff`].
+pub fn pass(coat: &mut Coat, motion: &Motion, lump: &Lump, dt: f64) -> [f64; STUFFS] {
+    let surface = coat.surface().clone();
+    let own = inverse(motion.turn, sub(lump.at, motion.at));
+    let comes = sub(velocity(motion, lump.at), lump.velocity);
+    let way = norm(comes) * dt;
+    let far = lump.wide + way;
+    let near = |k: usize| {
+        let [low, high] = [surface.low[k], surface.high[k]].map(f64::from);
+        (low - far..high + far).contains(&own[k])
+    };
+    if way <= 0. || !(0..3).all(near) {
+        return lump.kg;
+    }
+    let (tick, salt) = (coat.count(), lump.at[0].to_bits() as u32);
+    let count = if lump.wide > surface.pitch { WAYS } else { 1 };
+    let part = 1. / f64::from(count);
+    let mut rest = [0.; STUFFS];
+    for i in 0..count {
+        let dice = chances([tick, i, salt, 63]);
+        let off = [0, 1, 2].map(|k| lump.wide * (f64::from(dice[k]) - 0.5));
+        let one = Lump {
+            // Halfway, so that the way reaches as far to both sides.
+            at: add(add(lump.at, off), scale(comes, 0.5 * dt)),
+            wide: 0.5 * lump.wide,
+            kg: lump.kg.map(|kg| part * kg),
+            ..*lump
+        };
+        let left = splash(coat, motion, &one, 0.5 * way);
+        rest = std::array::from_fn(|k| rest[k] + left[k]);
+    }
+    rest
+}
 /// Whether a texel looks to where something comes from and nothing is in the way.
 fn looks(surface: &Surface, spot: u32, from: Vec3, bit: u32) -> bool {
     let i = spot as usize;
@@ -191,18 +228,10 @@ fn splat(
         (across / sine.sqrt()).hypot(along * sine.sqrt())
     };
     let reach = reach.max(0.5 * surface.pitch);
-    // Some texels get more of many pieces than others, or none.
-    let round_area = std::f64::consts::PI * reach * reach;
-    let grains = |spot: u32, area: f64| {
-        let here = many * area / round_area;
-        let dice = f64::from(chance([tick, spot, salt, 62]));
-        if many <= 1. {
-            1.
-        } else if here < 1. {
-            if dice < here { 1. / here } else { 0. }
-        } else {
-            1. - (1. + dice.max(1e-6).ln()) / here.sqrt()
-        }
+    // Some texels get more of many pieces than others.
+    let spreads = |spot: u32| {
+        let dice = f64::from(chance([tick, spot, salt, 62])).max(1e-3);
+        if many > 1. { 0.5 - 0.5 * dice.ln() } else { 1. }
     };
     let mut patch: Vec<(u32, f64)> = surface
         .within(middle, reach / sine.sqrt())
@@ -211,9 +240,8 @@ fn splat(
             let here = surface.spots[spot as usize];
             let off = round(sub(here.at.map(f64::from), middle)) / reach;
             let area = f64::from(here.area);
-            (off <= 1.).then(|| (spot, area * (1. - off * off + 0.1) * grains(spot, area)))
+            (off <= 1.).then(|| (spot, area * (1. - off * off + 0.1) * spreads(spot)))
         })
-        .filter(|(_, weight)| *weight > 0.)
         .collect();
     if patch.is_empty() {
         patch.push((near, 1.));

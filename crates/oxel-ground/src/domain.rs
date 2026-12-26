@@ -395,6 +395,12 @@ impl Domain {
     pub fn rebuild(&mut self, build: std::sync::Arc<rig::Build>) {
         self.truck.rebuild(build);
     }
+    /// The wheels of the pickup wear coats, see [`rig::Vehicle::wears`].
+    pub fn wheel_wears(&mut self, wheel: usize, kg: f64, full: f64) {
+        if let Some(held) = self.truck.wears(wheel, kg, full) {
+            self.bed.cargo(held);
+        }
+    }
     /// Relocation places the tyres on the current bed. It is never called by
     /// ordinary driving, collision response or chart changes.
     pub fn relocate(&mut self, at: Location, yaw: f64) {

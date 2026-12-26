@@ -69,6 +69,8 @@ pub struct Group {
     /// Middle and radius of what they cover, m, and how much that is, m².
     pub ball: ([f32; 3], f32),
     pub area: f32,
+    /// How much of that looks along each axis and against it, as seen from there, m².
+    pub looks: [f32; 6],
     /// Its tiles in [`Surface::order`].
     pub tiles: std::ops::Range<usize>,
 }
@@ -95,6 +97,8 @@ pub struct Surface {
     /// All tiles that cover something, group by group.
     pub groups: Vec<Group>,
     pub order: Vec<u32>,
+    /// [`Group::looks`] of all of them.
+    pub looks: [f32; 6],
     /// The box around it, and how far it goes from the origin of the shape, m.
     pub low: [f32; 3],
     pub high: [f32; 3],
@@ -105,6 +109,11 @@ pub struct Surface {
     /// For the three corners of each triangle, their place in the picture in texels.
     pub places: Vec<[[f32; 2]; 3]>,
     grid: HashMap<[i32; 3], Vec<u32>>,
+    /// Which cells of that hold a texel or lie beside one that does, one bit each, from the
+    /// lowest corner on, and how many there are along each axis.
+    crowded: Vec<u64>,
+    corner: [i32; 3],
+    count: [i32; 3],
     /// How firmly each texel holds, against others: no surface is the same all over.
     /// The square root of a chance with a mean of one, in lumps of a few texels.
     pub uneven: Vec<f32>,
@@ -325,6 +334,7 @@ impl Surface {
             open: vec![],
             beside: vec![],
             groups: vec![],
+            looks: [0.; 6],
             order: vec![],
             low: [f32::INFINITY; 3],
             high: [f32::NEG_INFINITY; 3],
@@ -332,6 +342,9 @@ impl Surface {
             aliases: vec![],
             places: vec![[[0.; 2]; 3]; triangles.len()],
             grid: HashMap::new(),
+            crowded: vec![],
+            corner: [0; 3],
+            count: [0; 3],
             uneven: vec![],
         };
         // Who owns each cell: slivers belong to the largest beside them.
@@ -491,6 +504,7 @@ impl Surface {
         for (i, spot) in self.spots.iter().enumerate().filter(|(_, s)| s.area > 0.) {
             self.grid.entry(cell(spot.at)).or_default().push(i as u32);
         }
+        self.crowd();
         // What shows just outside of a chart: the surface beyond, or the rim again.
         for (c, chart) in charts.iter().enumerate() {
             for v in chart.low[1] - 1..=chart.high[1] + 1 {
@@ -612,7 +626,21 @@ impl Surface {
                 let off: f32 = (0..3).map(|k| (at[k] - middle[k]).powi(2)).sum();
                 off.sqrt() + reach
             };
+            let mut looks = [0.; 6];
+            for front in tiles.iter().map(|t| &self.fronts[*t as usize]) {
+                for (side, sum) in looks.iter_mut().enumerate() {
+                    let mut out = [0.; 3];
+                    out[side / 2] = [1., -1.][side % 2];
+                    if front.open & way(out) != 0 {
+                        *sum += (front.sum[side / 2] * out[side / 2]).max(0.);
+                    }
+                }
+            }
+            for (sum, own) in self.looks.iter_mut().zip(looks) {
+                *sum += own;
+            }
             self.groups.push(Group {
+                looks,
                 ball: (middle, tiles.iter().map(off).fold(0., f32::max)),
                 area: tiles.iter().map(|t| self.fronts[*t as usize].area).sum(),
                 tiles: start..start + tiles.len(),
@@ -638,6 +666,48 @@ impl Surface {
     /// m².
     pub fn area(&self) -> f64 {
         self.spots.iter().map(|s| f64::from(s.area)).sum()
+    }
+    /// Which cells to look into at all.
+    fn crowd(&mut self) {
+        let ends = |pick: fn(i32, i32) -> i32, from: i32| {
+            let cells = self.grid.keys();
+            cells.fold([from; 3], |a, c| std::array::from_fn(|k| pick(a[k], c[k])))
+        };
+        if self.grid.is_empty() {
+            return;
+        }
+        let [low, high] = [ends(i32::min, i32::MAX), ends(i32::max, i32::MIN)];
+        self.corner = low.map(|v| v - 1);
+        self.count = std::array::from_fn(|k| high[k] - low[k] + 3);
+        let all = self.count.iter().map(|n| *n as usize).product::<usize>();
+        let mut crowded = vec![0; all.div_ceil(64)];
+        for cell in self.grid.keys() {
+            for n in 0..27 {
+                let beside = [
+                    cell[0] + n % 3 - 1,
+                    cell[1] + n / 3 % 3 - 1,
+                    cell[2] + n / 9 - 1,
+                ];
+                if let Some(bit) = self.bit(beside) {
+                    crowded[bit / 64] |= 1u64 << (bit % 64);
+                }
+            }
+        }
+        self.crowded = crowded;
+    }
+    fn bit(&self, cell: [i32; 3]) -> Option<usize> {
+        let at: [i32; 3] = std::array::from_fn(|k| cell[k] - self.corner[k]);
+        let inside = (0..3).all(|k| (0..self.count[k]).contains(&at[k]));
+        let [x, y, z] = at.map(|v| v as usize);
+        let [wide, high, _] = self.count.map(|n| n as usize);
+        inside.then(|| x + wide * (y + high * z))
+    }
+    /// Whether a texel can lie within four times [`Self::pitch`] of a place. Costs next to
+    /// nothing.
+    pub fn crowds(&self, at: Vec3) -> bool {
+        let cell = at.map(|v| (v / (4. * self.pitch)).floor() as i32);
+        let bit = self.bit(cell);
+        bit.is_some_and(|bit| self.crowded[bit / 64] >> (bit % 64) & 1 == 1)
     }
     /// All texels whose middle is no farther than `reach` from a point, m.
     pub fn within(&self, at: Vec3, reach: f64) -> impl Iterator<Item = u32> + '_ {

@@ -191,6 +191,7 @@ fn dust_settles_on_all_sides() {
         at: [0.2, 0., 0.],
         sigma: 1.,
         kg,
+        ..Puff::default()
     };
     let still = Motion::default();
     let had = settle(&mut coat, &still, &puff, [0.01, 0.]);
@@ -238,4 +239,92 @@ fn dust_settles_on_all_sides() {
     gone.clear();
     (0..60).for_each(|_| coat.step(&still, &Air::default(), 1. / 60., &mut gone));
     assert!(gone.iter().map(Piece::kg).sum::<f64>() < 0.1 * layer * area);
+}
+
+/// How much of the paint one no longer sees, as a share of an area.
+fn hidden(coat: &Coat, there: impl Fn(&Spot) -> bool) -> f32 {
+    let mut sums = [0f32; 2];
+    for (i, spot) in coat.surface().spots.iter().enumerate() {
+        if spot.area > 0. && there(spot) {
+            let depth: f32 = coat.stock(i as u32).hides().iter().sum();
+            sums[0] += spot.area * (1. - (-depth).exp());
+            sums[1] += spot.area;
+        }
+    }
+    sums[0] / sums[1]
+}
+
+/// Each gram of dust on a m² of glass takes 4.1 % of the light (Boyle, Flinchpaugh and
+/// Hannigan 2015).
+#[test]
+fn a_little_dust_shows() {
+    for (grams, takes) in [(1., 0.04), (10., 0.33)] {
+        let mut coat = door();
+        coat.spread(Stuff::Dirt, 1e-3 * grams, 0.5, |_| true);
+        let seen = hidden(&coat, |_| true);
+        println!("{grams} g/m² hide {:.1} %", 100. * seen);
+        assert!(
+            (seen - takes).abs() < 0.1 * takes,
+            "{seen} for {grams} g/m²"
+        );
+    }
+}
+
+/// The same mud covers more if it comes as many small clods than as one large one.
+#[test]
+fn many_small_clods_cover_more_than_one() {
+    let covers = |piece: f64| {
+        let mut coat = door();
+        let one = Lump {
+            wide: 0.5,
+            piece,
+            at: [0.02, 0., 0.],
+            velocity: [-8., 0., 0.],
+            ..lump(Stuff::Mud, 0.45)
+        };
+        splash(&mut coat, &Motion::default(), &one, 0.1);
+        hidden(&coat, |s| s.out[0] > 0.9)
+    };
+    let [one, many] = [0.03, 0.003].map(covers);
+    println!("one hides {:.1} % and many {:.1}", 100. * one, 100. * many);
+    assert!(many > 3. * one, "{many} against {one}");
+}
+
+/// Air goes round and round behind what drives. Dust that wheels raise low down comes to
+/// all of the back, and hardly to the front.
+#[test]
+fn dust_from_below_comes_to_all_of_the_back() {
+    let mesh = Mesh::block([1.8, 1.2, 4.], 0.4);
+    let surface = Surface::new(&mesh.corners, &mesh.triangles, 0.04);
+    let mut coat = Coat::new(Arc::new(surface), Base::PAINT);
+    let drives = Motion {
+        velocity: [0., 0., 13.],
+        ..Motion::default()
+    };
+    let mut kg = [0.; STUFFS];
+    kg[Stuff::Dirt as usize] = 0.02;
+    let mut gone = vec![];
+    for i in 0..1200 {
+        let puff = Puff {
+            at: [if i % 2 == 0 { 0.7 } else { -0.7 }, -0.8, -2.6],
+            sigma: 0.25,
+            kg,
+            wind: [0.; 3],
+        };
+        settle(&mut coat, &drives, &puff, [0.002, 0.]);
+        coat.step(&drives, &Air::default(), 1. / 60., &mut gone);
+    }
+    let on = |z: f32, y: [f32; 2]| {
+        hidden(&coat, |s| {
+            s.out[2] * z > 0.9 && (y[0]..y[1]).contains(&s.at[1])
+        })
+    };
+    let [low, high, front] = [
+        on(-1., [-0.6, -0.2]),
+        on(-1., [0.2, 0.6]),
+        on(1., [-0.6, 0.6]),
+    ];
+    println!("low {low:.3}, high {high:.3}, in front {front:.3}");
+    assert!(high > 0.02 && high > 0.5 * low, "{high} above {low}");
+    assert!(front < 0.1 * high, "{front} in front of {high}");
 }

@@ -274,6 +274,8 @@ pub struct Vehicle {
     pub treads: Vec<Option<Box<Tread>>>,
     /// The shapes of its tyres, one for each wheel, from the build.
     pub moulds: Vec<Arc<Mould>>,
+    /// Its wheels wear coats, see [`Self::wears`].
+    pub coated: bool,
     pub chassis_grounded: bool,
     /// How far its brakes have taken hold, 0 to 1.
     pub braking: f64,
@@ -315,6 +317,7 @@ impl Vehicle {
             wheels: build.mounts.iter().copied().map(Wheel::on).collect(),
             treads: build.mounts.iter().map(|_| None).collect(),
             moulds: build.mounts.iter().map(|m| Mould::of(&m.tyre)).collect(),
+            coated: false,
             chassis_grounded: false,
             braking: 0.,
             feels: Feels::default(),
@@ -415,6 +418,21 @@ impl Vehicle {
             .find(|&at| fits(at))
             .unwrap_or(here)
     }
+    /// Somebody else keeps what sticks to a wheel: so many kg, which fill this share of the
+    /// voids of its tread. From then on its own treads take nothing and give nothing.
+    /// Returns what this one held until now, if anything.
+    pub fn wears(&mut self, wheel: usize, kg: f64, full: f64) -> Option<Cargo> {
+        self.coated = true;
+        let w = &mut self.wheels[wheel];
+        (w.coating_kg, w.coverage) = (kg, full.clamp(0., 1.));
+        self.treads[wheel].take()?;
+        let held = std::mem::take(&mut w.cargo);
+        Some(Cargo {
+            point: w.point,
+            contact: true,
+            ..held
+        })
+    }
     /// Explicit tow or rescue. Stop translation and angular velocity, but
     /// preserve tyre construction, material phase and all attached inventory.
     pub fn relocate(&mut self, x: f64, z: f64, yaw: f64, ground: &impl Road) {
@@ -425,6 +443,7 @@ impl Vehicle {
         v.first = self.first;
         v.tyre = self.tyre;
         v.treads = std::mem::take(&mut self.treads);
+        v.coated = self.coated;
         v.power = self.power.clone();
         v.power.stands();
         v.air = self.air;

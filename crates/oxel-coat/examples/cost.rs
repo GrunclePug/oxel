@@ -163,6 +163,7 @@ fn drive(surface: &Arc<Surface>, name: &str, speed: f64, dust: f64, rain: f64) {
                 ],
                 sigma: 0.4 + 1.2 * (3. * f).fract(),
                 kg,
+                ..Puff::default()
             };
             settle(&mut coat, &motion, &puff, [0.01, 0.002]);
         }

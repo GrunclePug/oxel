@@ -17,6 +17,14 @@ const LAYS: f64 = 0.25;
 const ENOUGH: [u8; 2] = [200, 10];
 /// One that is full of dust looks so many times less often.
 const RARELY: u8 = 16;
+/// The air behind a body goes round and round with it, as far as so many of its widths
+/// (Grandemange, Gohlke and Cadot 2013, behind a box like a car). What gets in there comes
+/// to all of its back.
+const LEE: f64 = 1.4;
+/// Variance of places all over a length, as a share of its square.
+const EVEN: f64 = 1. / 12.;
+/// Slower air than this has no back side, m/s.
+const CALM: f64 = 0.5;
 /// Beyond so many deviations nothing is left of a cloud to speak of.
 const ENDS: u8 = 3;
 
@@ -27,6 +35,8 @@ pub struct Puff {
     pub at: Vec3,
     /// How far from there it has thinned to 0.61 of that, m.
     pub sigma: f64,
+    /// Of the air around the thing, m/s.
+    pub wind: Vec3,
     /// All that is in it, by [`Stuff`].
     pub kg: [f64; STUFFS],
 }
@@ -41,6 +51,8 @@ pub(crate) struct Dose {
     sides: f64,
     above: f64,
     leans: Vec3,
+    /// The same for what the air behind the thing brought, to the sides that look that way.
+    lee: Vec3,
     /// How many steps of dust the group could still hold when it last looked, and which
     /// share of it no more dust clings to.
     room: Option<f64>,
@@ -49,9 +61,41 @@ pub(crate) struct Dose {
     skips: u8,
 }
 
+/// For each axis the side in the lee, as [`crate::Group::looks`] counts them, and which share
+/// of a cloud a m³ of the air there holds. A thing that goes askew has more than one.
+fn lees(surface: &Surface, own: Vec3, sigma: f64, flow: Vec3) -> [(usize, f64); 3] {
+    let speed = norm(flow);
+    let wide: Vec3 = std::array::from_fn(|k| f64::from(surface.high[k] - surface.low[k]));
+    let middle: Vec3 = std::array::from_fn(|k| 0.5 * f64::from(surface.high[k] + surface.low[k]));
+    std::array::from_fn(|k| {
+        let side = 2 * k + usize::from(flow[k] < 0.);
+        if speed < CALM {
+            return (side, 0.);
+        }
+        // Mirrors and racks do not make it wider.
+        let box_area = wide[(k + 1) % 3] * wide[(k + 2) % 3];
+        let slim = (f64::from(surface.looks[side]) / box_area.max(1e-9))
+            .min(1.)
+            .sqrt();
+        let long = LEE * slim * wide[(k + 1) % 3].min(wide[(k + 2) % 3]);
+        let mut dense = (flow[k] / speed).powi(2);
+        for n in 0..3 {
+            let (length, shift) = if n == k {
+                (long, 0.5 * (wide[k] + long) * flow[k].signum())
+            } else {
+                (slim * wide[n], 0.)
+            };
+            let spread = sigma * sigma + EVEN * length * length;
+            let off = own[n] - middle[n] - shift;
+            dense *= (-0.5 * off * off / spread).exp() / (std::f64::consts::TAU * spread).sqrt();
+        }
+        (side, dense)
+    })
+}
+
 /// Let a cloud leave some of itself on all of a thing that it touches: what floats in the
 /// nearest `beside` m of its air on every side, since grains so fine follow the air around,
-/// and in the nearest `above` m over it. Dry dust adds up until no more clings. Returns the
+/// and in the nearest `above` m over it. Behind the thing the air mixes it. Dry dust adds up until no more clings. Returns the
 /// kg that stay, by [`Stuff`]. They show after the next steps of the coat.
 pub fn settle(
     coat: &mut Coat,
@@ -63,7 +107,15 @@ pub fn settle(
     let surface = coat.surface().clone();
     let own = inverse(motion.turn, sub(puff.at, motion.at));
     let far = f64::from(ENDS) * puff.sigma;
-    if puff.sigma <= 0. || beside + above <= 0. || norm(own) > far + surface.reach {
+    if puff.sigma <= 0. || beside + above <= 0. || norm(own) > far + (1. + 2. * LEE) * surface.reach
+    {
+        return stays;
+    }
+    let flow = inverse(motion.turn, sub(puff.wind, motion.velocity));
+    let lees = lees(&surface, own, puff.sigma, flow);
+    let around = norm(own) <= far + surface.reach;
+    // Less than a share in a million settles, all in all.
+    if !around && lees.iter().all(|(_, dense)| dense * beside < 1e-6) {
         return stays;
     }
     let unit = surface.unit();
@@ -79,7 +131,13 @@ pub fn settle(
         let (at, reach) = group.ball;
         let away = sub(own, at.map(f64::from));
         let off = norm(away);
-        if off > far + f64::from(reach) {
+        let close = around && off <= far + f64::from(reach);
+        let lee = |dense: f64| -> f64 {
+            let each = lees.iter();
+            each.map(|(side, there)| f64::from(group.looks[*side]) * (there - dense).max(0.))
+                .sum()
+        };
+        if !close && lee(0.) <= 0. {
             continue;
         }
         // A wide cloud is about as dense all over the group. A small one is not.
@@ -87,7 +145,8 @@ pub fn settle(
         let wide = (puff.sigma > 2. * f64::from(reach)).then(|| thins(off));
         // Air that touches it, m³, and what of the cloud is in there.
         let (mut air, mut room) = (0., 0.);
-        for tile in &surface.order[group.tiles.clone()] {
+        let tiles = if close { group.tiles.clone() } else { 0..0 };
+        for tile in &surface.order[tiles] {
             let front = &surface.fronts[*tile as usize];
             let tops = dot(front.sum.map(f64::from), up).max(0.);
             let own_air = beside * f64::from(front.area) + above * tops;
@@ -97,6 +156,8 @@ pub fn settle(
             room += own_air * dense;
         }
         let dense = room / air.max(1e-300);
+        let lee = beside * lee(dense);
+        room += lee;
         let dose = &mut coat.doses[g];
         let clings = dose.room.unwrap_or(most * f64::from(group.area));
         let soil = |dose: &Dose| dose.steps[..4].iter().map(|s| f64::from(*s)).sum::<f64>();
@@ -116,6 +177,10 @@ pub fn settle(
             stays[k] += f64::from(steps) * unit;
         }
         dose.sides += all * dense * beside;
+        for (side, there) in lees {
+            let sign = [1., -1.][side % 2];
+            dose.lee[side / 2] += sign * all * beside * (there - dense).max(0.);
+        }
         dose.above += all * dense * above;
         let leans = all * dense * (beside + above) / puff.sigma.powi(2);
         dose.leans = add(dose.leans, scale(away, leans));
@@ -138,7 +203,9 @@ impl Coat {
         let every = (LAYS / dt).round().max(1.) as usize;
         let most = clean(self, motion).max(STEP / surface.unit());
         let tick = self.count();
-        for g in (tick as usize % every..self.doses.len()).step_by(every) {
+        // The other one also counts all that comes, and would pass over some of them forever.
+        self.lays = (self.lays + 1) % every;
+        for g in (self.lays..self.doses.len()).step_by(every) {
             let dose = &mut self.doses[g];
             let steps: f64 = dose.steps.iter().map(|s| f64::from(*s)).sum();
             let clean = most * f64::from(surface.groups[g].area);
@@ -167,12 +234,13 @@ impl Coat {
         let group = &surface.groups[g];
         let tiles = &surface.order[group.tiles.clone()];
         let narrow = |v: Vec3| v.map(|x| x as f32);
-        let whole = dose.sides + dose.above;
-        let (up, leans) = (
-            narrow(up),
-            narrow(scale(dose.leans, 1. / whole.max(1e-300))),
-        );
-        let above = (dose.above / whole.max(1e-300)) as f32;
+        let near = dose.sides + dose.above;
+        // Only what they are against each other counts.
+        let whole = (near + norm(dose.lee)).max(1e-300);
+        let lee = narrow(scale(dose.lee, 1. / whole));
+        let (up, leans) = (narrow(up), narrow(scale(dose.leans, 1. / near.max(1e-300))));
+        let above = (dose.above / near.max(1e-300)) as f32;
+        let near = (near / whole) as f32;
         // What comes to each texel, and how many steps of dust it can still hold.
         let mut shares = [[0f32; TEXELS]; GROUP];
         let mut rooms = [[0u32; TEXELS]; GROUP];
@@ -186,7 +254,9 @@ impl Coat {
                 let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
                 let off = std::array::from_fn(|k| here.at[k] - group.ball.0[k]);
                 let comes = 1. - above + above * dot(here.out, up).max(0.);
-                shares[i] = here.area * comes * (1. + dot(leans, off)).max(0.);
+                let comes = comes * (1. + dot(leans, off)).max(0.);
+                let lee: f32 = (0..3).map(|k| (here.out[k] * lee[k]).max(0.)).sum();
+                shares[i] = here.area * (near * comes + lee);
                 sums[0] += f64::from(shares[i]);
                 let (soil, wet) = self.grime((first + i) as u32);
                 rooms[i] = if wet {
@@ -248,6 +318,7 @@ impl Coat {
             sides: rest * dose.sides,
             above: rest * dose.above,
             leans: scale(dose.leans, rest),
+            lee: scale(dose.lee, rest),
             room: Some(room),
             full: 1. - holds / sums[0].max(1e-300),
             skips: if rest > 0.5 { RARELY } else { 0 },

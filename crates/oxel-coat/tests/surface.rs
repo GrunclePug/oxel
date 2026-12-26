@@ -276,3 +276,20 @@ fn a_tile_covers_one_place() {
     let again = lay(&mesh, 0.02);
     assert!(again.spots == s.spots && again.places == s.places && again.aliases == s.aliases);
 }
+
+/// The cheap look never misses a texel, and spares most of the room around a thing.
+#[test]
+fn nobody_looks_where_nothing_can_be() {
+    let mesh = Mesh::block([1.8, 1.2, 4.], 0.4);
+    let surface = Surface::new(&mesh.corners, &mesh.triangles, 0.04);
+    let mut spared = 0;
+    for i in 0..20_000u32 {
+        let part = |k: u32| f64::from(i.wrapping_mul(k) % 9973) / 9973. - 0.5;
+        let at = [2.4 * part(7919), 1.8 * part(104_729), 4.6 * part(1_299_709)];
+        let near = surface.near(at, 4. * surface.pitch).is_some();
+        assert!(surface.crowds(at) || !near, "{at:?}");
+        spared += u32::from(!surface.crowds(at));
+    }
+    println!("{:.0} % spared", f64::from(spared) / 200.);
+    assert!(spared > 5000);
+}

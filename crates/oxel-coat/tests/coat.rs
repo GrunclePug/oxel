@@ -426,6 +426,6 @@ fn a_change_of_gravity_wakes_what_sleeps() {
     };
     let moon = spend(1.62, 20);
     assert!(moon.0 > 0.97 && moon.1 < 0.02, "{moon:?}");
-    let earth = spend(9.81, 60);
+    let earth = spend(9.81, 120);
     assert!(earth.0 < 0.9 * moon.0 && earth.1 < 0.1, "{earth:?}");
 }

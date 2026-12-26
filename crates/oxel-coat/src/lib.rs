@@ -50,6 +50,6 @@ pub use coat::{Air, Cloud, Coat, Load, Motion, Piece, Stats};
 pub use dip::{Bed, Dipped, Under, dip};
 pub use dust::{Puff, settle};
 pub use oxel_matter::coating::{Base, Habits, STUFFS, Stock, Stuff};
-pub use splash::{Lump, splash};
+pub use splash::{Lump, pass, splash};
 pub use surface::{Group, Link, STEP, Spot, Surface, TEXELS, TILE, pitch_near, way};
 pub use touch::{Patch, touch};
