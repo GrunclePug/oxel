@@ -539,7 +539,7 @@ impl Piece {
             && back(plate.radius)
             && let Some(clod) = self.clod.take()
         {
-            land.lay(clod, self.place(plate.home), plate.radius);
+            land.lay_back(clod, self.place(plate.home), plate.radius);
             (self.pit.1, self.dug) = (f64::INFINITY, 0.);
         }
     }
@@ -664,10 +664,12 @@ impl Felt {
 fn joined(a: Clod, b: Clod) -> Clod {
     let volume = |c: &Clod| c.soil.iter().sum::<f64>();
     let (own, more) = (volume(&a), volume(&b));
+    let mean = |x: f64, y: f64| (own * x + more * y) / (own + more).max(1e-12);
     Clod {
         soil: std::array::from_fn(|k| a.soil[k] + b.soil[k]),
         water: a.water + b.water,
-        moisture: (own * a.moisture + more * b.moisture) / (own + more).max(1e-12),
+        moisture: mean(a.moisture, b.moisture),
+        turf: std::array::from_fn(|k| mean(a.turf[k], b.turf[k])),
     }
 }
 fn state(land: &Land, at: Location) -> [f64; 4] {

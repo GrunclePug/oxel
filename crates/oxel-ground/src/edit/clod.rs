@@ -15,6 +15,8 @@ pub struct Clod {
     pub water: f64,
     /// Moisture of the soil itself, 0 to 1.
     pub moisture: f64,
+    /// Shares of its top that grass, straw, moss and litter covered.
+    pub turf: [f64; 4],
 }
 impl Clod {
     /// kg.
@@ -64,7 +66,7 @@ impl Land {
         holds: impl Fn(f64, f64) -> bool,
     ) -> Clod {
         let mut out = Clod::default();
-        let mut moist = 0.;
+        let (mut moist, mut top) = (0., 0.);
         self.reshape(at, radius, |cell, area, share, [x, z]| {
             if !holds(x, z) {
                 return false;
@@ -77,6 +79,10 @@ impl Land {
             }
             let part = cut / whole;
             // What grew there went along.
+            top += area * share;
+            for (v, t) in out.turf.iter_mut().zip(cell.turf) {
+                *v += t * area * share;
+            }
             cell.tear(cut);
             for (v, s) in out.soil.iter_mut().zip(cell.layer.soil) {
                 *v += s * part * area;
@@ -102,22 +108,47 @@ impl Land {
         } else {
             0.
         };
+        out.turf = out.turf.map(|t| if top > 0. { t / top } else { 0. });
         out
     }
-    /// Lay it on the ground, evenly within `radius`.
+    /// Lay it on the ground, evenly within `radius`. It buries what grows there.
     pub fn lay(&mut self, clod: Clod, at: Location, radius: f64) {
+        self.lay_as(clod, at, radius, |_| 1., false);
+    }
+    /// Lay it into the pit that [`Land::lift`] left there, with what grew on it on top.
+    pub fn lay_back(&mut self, clod: Clod, at: Location, radius: f64) {
+        self.lay_as(clod, at, radius, |far| (1. - far * far).max(0.), true);
+    }
+    /// `high` says how thick it lies at a share of the radius, over what it is in the middle.
+    fn lay_as(
+        &mut self,
+        clod: Clod,
+        at: Location,
+        radius: f64,
+        high: impl Fn(f64) -> f64,
+        grows: bool,
+    ) {
+        let part = |share: f64, [x, z]: [f64; 2]| share * high(x.hypot(z) / radius);
         let mut all = 0.;
-        self.reshape(at, radius, |_, area, share, _| {
-            all += area * share;
+        self.reshape(at, radius, |_, area, share, way| {
+            all += area * part(share, way);
             false
         });
         if all <= 0. || all.is_nan() {
             return;
         }
         let volume: f64 = clod.soil.iter().sum();
-        self.reshape(at, radius, |cell, _, share, _| {
+        self.reshape(at, radius, |cell, _, share, way| {
             let travel = cell.layer.travel;
-            cell.tear(volume * share / all);
+            let whole = share;
+            let share = part(share, way);
+            if grows {
+                for (own, new) in cell.turf.iter_mut().zip(clod.turf) {
+                    *own = own.max(new * whole);
+                }
+            } else {
+                cell.tear(volume * share / all);
+            }
             cell.layer.deposit_moist(
                 clod.soil.map(|v| v * share / all),
                 1.,
@@ -238,5 +269,49 @@ mod tests {
         assert!(clod.lock().unwrap().mass() == 0.);
         let rest = world.inventory().minerals_m3;
         assert!(near(rest, [0.; 4]), "{rest:?}");
+    }
+    /// A plate that rocks back into its pit leaves the ground as it was, with its moss.
+    #[test]
+    fn a_clod_goes_back_with_what_grows_on_it() {
+        let soil = |_: [f64; 2]| Column {
+            soil: [0.1, 0.5, 0.3, 0.1],
+            turf: [0., 0., 0.6, 0.],
+            ..Column::default()
+        };
+        let mut world = Domain::new_empty(soil);
+        let (at, port) = (Location::new(4., 0., 4.), world.ground());
+        let look = |world: &Domain, x: f64| {
+            let s = world.sample(Location::new(x, 0., 4.));
+            [s.height, s.turf[2]]
+        };
+        let places = [4., 4.3, 4.7, 5., 5.5];
+        let was = places.map(|x| look(&world, x));
+        let mut clod = Clod::default();
+        let mut tick = 0;
+        world.graph_mut().add("spade", Step::new(0), |w| {
+            w.rank(Domain::MEET);
+            let land = w.writes(&port);
+            move |io: &Io, _: Span| {
+                let mut land = io.write(&land);
+                match tick {
+                    0 => clod = land.lift(at, 1.2, 0.6),
+                    2 => land.lay_back(std::mem::take(&mut clod), at, 1.2),
+                    _ => (),
+                }
+                tick += 1;
+                Next::Again
+            }
+        });
+        world.step_empty(1. / 60., at);
+        let [low, bare] = look(&world, 4.);
+        assert!(low < was[0][0] - 0.4 && bare < 0.01, "{low} {bare}");
+        (0..3).for_each(|_| world.step_empty(1. / 60., at));
+        for (x, [height, moss]) in places.into_iter().zip(was) {
+            let [now, green] = look(&world, x);
+            assert!(
+                (now - height).abs() < 0.03 && (green - moss).abs() < 0.05,
+                "at {x} m: {now} for {height}, moss {green} for {moss}"
+            );
+        }
     }
 }
