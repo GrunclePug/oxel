@@ -29,7 +29,7 @@ params! {
     }
 }
 params! {
-    /// How the ground shows its lumps and stones.
+    /// How the ground shows its lumps and stones, and what is left of whoever was there.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Relief {
         /// Up to here lumps and stones have real depth and throw shade on each other. From
@@ -39,6 +39,17 @@ params! {
         pub flat: f64 = 70., "depth ends at" [1.0..=600., "m", 1.];
         /// How high lumps and stones are, beside the ground that was scanned.
         pub rough: f64 = 1., "height of lumps" [0.0..=2.5, "×", 0.05];
+        /// Prints of boots, tyres and whatever else pressed on it.
+        pub prints: Prints = Prints::default(), "prints";
+    }
+}
+params! {
+    /// Tracks and footprints, as they are drawn.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Prints {
+        /// So far from the middle of the view, footprints and tracks of tyres keep their
+        /// shape. Beyond, they fade into dark bands. More than 30 m the card does not hold.
+        pub distance: f64 = 30., "distance" [2.0..=30., "m", 1.];
     }
 }
 params! {

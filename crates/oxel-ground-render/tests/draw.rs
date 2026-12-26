@@ -740,13 +740,19 @@ fn a_print_keeps_its_relief_for_thirty_metres() {
         align: false,
         glance: 0.,
     };
-    let mut seen = |away: f64| {
+    let mut shaped = |distance: f64, away: f64| {
+        stage.picture.ground.prints.distance = distance;
         stage.observer = Some(Location::new(0.6 * away, 0., 0.8 * away));
         // Prints come to the card a few at a time.
         stage.seen(&camera, SIZE, &[]);
         let image = stage.seen(&camera, SIZE, &[]).unwrap();
         image.pixels().map(|p| linear(p[1])).sum::<f64>()
     };
+    let usual = oxel_ground_render::Picture::default()
+        .ground
+        .prints
+        .distance;
+    let mut seen = |away: f64| shaped(usual, away);
     // The display adds some noise to black.
     let black = seen(60.);
     let near = seen(0.) - black;
@@ -766,6 +772,14 @@ fn a_print_keeps_its_relief_for_thirty_metres() {
         assert!(
             b > a + 1 || (after - before).abs() < 0.45,
             "it jumps from {before:.2} to {after:.2} at {b} m"
+        );
+    }
+    // A player can have it shorter. This is as short as it gets, and something between.
+    for (distance, whole, gone) in [(2., 1.9, 2.5), (20., 19.5, 24.)] {
+        let [whole, gone] = [whole, gone].map(|m| (shaped(distance, m) - black) / near);
+        assert!(
+            (0.9..1.1).contains(&whole) && gone < 0.01,
+            "{whole:.2} and {gone:.2} of a print around {distance} m"
         );
     }
 }

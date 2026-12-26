@@ -90,11 +90,13 @@ struct Veil {
     span: vec2f, // how far they go below and above the smooth surface, metres
     fine: f32,   // share of the finer of their two maps, which lies around the focus
 }
-/// Share of the prints with a shape, whole for 30 m. Further out only their dark band goes on.
+/// Share of the prints with a shape. Further out only their dark band goes on.
 fn print_near(p:vec2f)->f32 {
     let reach=frame.imprint.x;
     if reach==0. { return 0.; }
-    return 1.-smoothstep(0.865*reach,0.985*reach,distance(p,frame.focus.xz));
+    // At most 30 m, whose fade ends just before the map does.
+    let whole=frame.picture.ground_prints_distance;
+    return 1.-smoothstep(whole,1.145*whole,distance(p,frame.focus.xz));
 }
 /// What a coarse look at the prints tells: their darker face beyond those with a
 /// shape, and everywhere the deviation of their height in metres. Both on the
