@@ -67,7 +67,7 @@ fn clay_that_dries(bench: &mut Bench) {
             30.3,
             9.,
         )
-        .gap("known gap");
+        .gap("clay with full pores keeps one strength, however dense it is");
     bench.within(
         "strength at the liquid limit",
         "kPa",
@@ -123,10 +123,10 @@ fn debris_flow(bench: &mut Bench) {
             .iter()
             .find(|p| p[1] >= metres)
             .map_or(f64::INFINITY, |p| p[0]);
-        // The real front was dry and slowed down before the end of the flume.
         bench
             .near(&format!("front reaches {metres} m"), "s", got, seconds, 0.8)
-            .gap = (metres > 60.).then_some("known gap");
+            .gap =
+            (metres > 60.).then_some("the flow has no dry front that slows it before the end");
     }
     bench.curve("front", ["time s", "way m"], front);
 }

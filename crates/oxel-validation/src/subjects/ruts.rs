@@ -6,6 +6,7 @@ use oxel_ground::{CELL, Column, Location};
 use oxel_vehicle::rigid::{CORNER_WEIGHT, Carriage, GRAVITY, RADIUS, WIDTH};
 
 const BOOKS: &str = "no measurement: what a tyre does to the ground stays at the tyre";
+const OWN_HEAP: &str = "the tyre pushes off from its own heap as from a wall";
 
 pub const RIGS: &[Rig] = &[
     Rig::new("ruts/spin-on-snow", BOOKS, |b| {
@@ -16,16 +17,24 @@ pub const RIGS: &[Rig] = &[
         pit(b, settled(), None, None)
     }),
     Rig::new("ruts/spin-on-sand", BOOKS, |b| {
-        spin(b, sand(), [Some("known gap"); 2]);
-        // Beside a pickup that spins its wheels the ground past there rises by 27 to 41 mm.
-        pit(b, sand(), Some(33.), Some("known gap"));
-    }),
-    Rig::new("ruts/spin-on-dirt", BOOKS, |b| {
         spin(
             b,
-            Bed::soil([0., 0., 0.6, 0.], 0.3),
-            [None, Some("known gap")],
+            sand(),
+            [
+                Some("ground beside the tyre rises and falls by 8 cm, reason unknown"),
+                Some(OWN_HEAP),
+            ],
         );
+        // Beside a pickup that spins its wheels the ground past there rises by 27 to 41 mm.
+        pit(
+            b,
+            sand(),
+            Some(33.),
+            Some("sand pressed out is heaped beside the tyre, not taken along behind it"),
+        );
+    }),
+    Rig::new("ruts/spin-on-dirt", BOOKS, |b| {
+        spin(b, Bed::soil([0., 0., 0.6, 0.], 0.3), [None, Some(OWN_HEAP)]);
         pit(b, Bed::soil([0., 0., 0.6, 0.], 0.3), None, None);
     }),
     Rig::new("ruts/spin-on-mud", BOOKS, |b| {
@@ -71,7 +80,7 @@ fn settled() -> Bed {
 /// Four seconds on the spot dig a pit under the tyre, and what is missing there lies
 /// behind it. The ground beside the tyre stays as it was, and once the wheel has gone
 /// the ground stands no steeper than its angle of `rest` in degrees, if it is dry.
-/// `swells` notes the known gap of ground that rises beside the tyre.
+/// `swells` says why the ground beside the tyre rises, where it does.
 fn pit(bench: &mut Bench, bed: Bed, rest: Option<f64>, swells: Option<&'static str>) {
     let snow = bed.0.snow_depth;
     let mut bin = SoilBin::new(bed, [-1.5..1.5, -3.5..1.5], CORNER_WEIGHT);
@@ -240,8 +249,7 @@ fn spin(bench: &mut Bench, bed: Bed, gaps: [Option<&'static str>; 2]) {
         )
         .must()
         .gap = bubbles;
-    // Rubber on dry rock holds 0.9 of its load. Loose ground cannot do better. On sand
-    // the spoil behind the tyre bears it like a wall that it pushes itself off from.
+    // Rubber on dry rock holds 0.9 of its load. Loose ground cannot do better.
     bench
         .within("pull over load", "1", pull / CORNER_WEIGHT, 0.0..=0.9)
         .must()
@@ -268,7 +276,7 @@ fn half_a_turn(bench: &mut Bench) {
                 depth / 0.13,
                 0.003 / 0.13,
             )
-            .gap("known gap");
+            .gap("what the lugs drag out slides back under the tyre");
     }
 }
 
@@ -286,6 +294,7 @@ fn rut_in_sand(bench: &mut Bench) {
         (0.5, 0.048, 1.16, Some(0.068)),
         (0.6, 0.039, 0.99, None),
     ];
+    const FIXED_SHARE: &str = "a fixed third of what slip digs goes aside at any slip";
     let mut ridges = vec![];
     for (slip, depth, berm, height) in ruts {
         let mut bin = SoilBin::new(sand(), [-1.1..1.1, -1.0..4.0], load);
@@ -306,7 +315,7 @@ fn rut_in_sand(bench: &mut Bench) {
         if slip <= 0.5 {
             reading.fitted();
         } else {
-            reading.gap("known gap");
+            reading.gap(FIXED_SHARE);
         }
         if let Some(height) = height {
             bench
@@ -317,7 +326,7 @@ fn rut_in_sand(bench: &mut Bench) {
                     height / 0.785,
                     0.01 / 0.785,
                 )
-                .gap("known gap");
+                .gap("ridges stand as steep as sand can lie, real ones are low and wide");
         }
         let [heap, hole] = bin.moved(middle);
         ridges.push(heap);
@@ -329,7 +338,7 @@ fn rut_in_sand(bench: &mut Bench) {
             0.15,
         );
         if slip <= 0.5 {
-            reading.gap("known gap");
+            reading.gap("sand pushed aside only packs, real sand loosens");
         }
     }
     // 1070 of 1600 cm³. From 20 to 50 % they stayed within 5 %.
@@ -341,7 +350,7 @@ fn rut_in_sand(bench: &mut Bench) {
             0.67,
             0.1,
         )
-        .gap("known gap");
+        .gap(FIXED_SHARE);
 }
 
 /// Columns of chalk in the snow show what moves beside a rolling tyre of

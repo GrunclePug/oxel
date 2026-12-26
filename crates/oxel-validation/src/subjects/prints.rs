@@ -440,7 +440,7 @@ fn boots(bench: &mut Bench) {
             "dry sand" => {
                 bench
                     .near("depth of the heel in dry sand", "cm", 100. * heel, 2.7, 1.0)
-                    .gap("known gap");
+                    .gap("both halves of the sole press alike, real toes dig deeper than the heel");
                 bench.near(
                     "depth of the toes in dry sand",
                     "cm",
@@ -459,7 +459,7 @@ fn boots(bench: &mut Bench) {
                         hole,
                         0.18 * hole,
                     )
-                    .gap("known gap");
+                    .gap("prints go two fifths deep and not four fifths, reason unknown");
             }
             _ => {}
         }

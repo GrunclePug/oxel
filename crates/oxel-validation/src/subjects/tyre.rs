@@ -103,7 +103,7 @@ fn slip_on_sandy_loam(bench: &mut Bench) {
                 0.03,
             )
             .fitted()
-            .gap("known gap");
+            .gap("all dirt has a friction of 29 degrees, this loam had 17");
         let measured = mean(sunk) * 0.0254 / THEIRS[1];
         bench
             .near(
@@ -113,7 +113,7 @@ fn slip_on_sandy_loam(bench: &mut Bench) {
                 measured,
                 0.2 * measured,
             )
-            .gap("known gap");
+            .gap("dirt is as firm tilled as trodden, so the wheel hardly sinks");
     }
     bench.curve("pull", ["slip", "pull over load"], pulls);
     bench.curve("sinkage", ["slip", "sinkage over diameter"], depths);
@@ -167,14 +167,13 @@ fn pull_and_tow_on_dry_sand(bench: &mut Bench) {
                 "torque over load and radius",
                 read.torque / (load * arm),
                 0.33..=0.45,
-                Some("known gap"),
+                Some("a guess for road tyres takes 12 % off, and sand is too soft"),
             ),
             (
                 "sinkage over diameter",
                 read.sinkage / DIAMETER,
                 0.05..=0.13,
-                // Cells of 70 mm give 0.049 for the light one.
-                (load < 1e4).then_some("known gap"),
+                (load < 1e4).then_some("cells of 70 mm let the light tyre sink 1 mm too little"),
             ),
         ] {
             let what = format!("{what}, slip 0.2, {kn} kN");
@@ -182,6 +181,8 @@ fn pull_and_tow_on_dry_sand(bench: &mut Bench) {
         }
     }
 }
+
+const SOFT_SAND: &str = "all dry sand is as soft as the loosest, whatever its density";
 
 /// The rows of one large tyre, 11.00-20, 1.05 m across and 0.29 m wide, that lie
 /// closest to ours: soft tyre, deflection 35 % of the sidewall, a cone index of
@@ -206,7 +207,7 @@ fn truck_tyre_on_dry_sand(bench: &mut Bench) {
                 pull,
                 0.05,
             )
-            .gap("known gap");
+            .gap(SOFT_SAND);
         bench
             .near(
                 &format!("sinkage over diameter, slip 0.2, {kn} kN"),
@@ -215,7 +216,7 @@ fn truck_tyre_on_dry_sand(bench: &mut Bench) {
                 sinkage,
                 0.2 * sinkage,
             )
-            .gap = (load < 19e3).then_some("known gap");
+            .gap = (load < 19e3).then_some(SOFT_SAND);
         let Some((resistance, sinkage)) = towed else {
             continue;
         };
@@ -230,7 +231,7 @@ fn truck_tyre_on_dry_sand(bench: &mut Bench) {
                 resistance,
                 0.03,
             )
-            .gap("known gap");
+            .gap(SOFT_SAND);
         bench
             .near(
                 &format!("towed, sinkage over diameter, {kn} kN"),
@@ -239,7 +240,7 @@ fn truck_tyre_on_dry_sand(bench: &mut Bench) {
                 sinkage,
                 0.2 * sinkage,
             )
-            .gap("known gap");
+            .gap(SOFT_SAND);
     }
 }
 
@@ -250,7 +251,6 @@ fn truck_tyre_on_dry_sand(bench: &mut Bench) {
 fn braked_on_dry_sand(bench: &mut Bench) {
     const THEIRS: [f64; 2] = [0.21, 0.719];
     let load = 3300. * (WIDTH * DIAMETER / (THEIRS[0] * THEIRS[1])).powf(1.5);
-    // Ours holds half its load at little skid already, for it lies too deep then.
     let (mut drags, mut depths) = (vec![], vec![]);
     for (skid, drag, depth) in [
         (0.2, 0.344, 0.0064),
@@ -274,7 +274,8 @@ fn braked_on_dry_sand(bench: &mut Bench) {
                 drag,
                 0.1,
             )
-            .gap = (skid < 0.25).then_some("known gap");
+            .gap = (skid < 0.25)
+            .then_some("the wheel lies too deep at little skid and ploughs sand ahead");
         // Another run at 0.78 sank a tenth more than this one.
         bench
             .near(
@@ -284,7 +285,11 @@ fn braked_on_dry_sand(bench: &mut Bench) {
                 depth,
                 0.005 + 0.1 * depth,
             )
-            .gap = (skid != 0.71).then_some("known gap");
+            .gap = match skid {
+            ..0.5 => Some(SOFT_SAND),
+            0.9.. => Some("digging follows the speed of the tread, and a locked one hardly turns"),
+            _ => None,
+        };
     }
     bench.curve("drag", ["skid", "drag over load"], drags);
     bench.curve("sinkage", ["skid", "sinkage over diameter"], depths);
@@ -318,24 +323,25 @@ fn passes_on_dry_sand(bench: &mut Bench) {
         rig.tow(ASIDE, way);
         -way * read.drawbar
     });
+    const FRESH: &str = "in its own rut a wheel keeps the grip of fresh sand";
     for (what, got, range, gap) in [
         (
             "pull over load lost by pass 2",
             pulls[0] - pulls[1],
             0.024..=0.1,
-            Some("known gap"),
+            Some(FRESH),
         ),
         (
             "pull over load lost by pass 3",
             pulls[0] - pulls[2],
             0.008..=0.092,
-            Some("known gap"),
+            Some(FRESH),
         ),
         (
             "towed, force of pass 2 over pass 1",
             tows[1] / tows[0],
             0.6..=0.86,
-            Some("known gap"),
+            Some("cells of 70 mm let the second pass roll a hair too easily"),
         ),
         (
             "towed, force of pass 3 over pass 1",
@@ -384,7 +390,7 @@ fn pull_and_tow_on_clay(bench: &mut Bench) {
                 read.sinkage / DIAMETER,
                 sinkage,
             )
-            .gap("known gap");
+            .gap("sinks half as deep as in measured clay, reason unknown");
         let mut rig = Wheel::new(ground(), 1.4, TyreKind::Highway, load);
         rig.tow(0.8, 1.);
         let read = rig.tow(OVER, 1.);
@@ -396,7 +402,7 @@ fn pull_and_tow_on_clay(bench: &mut Bench) {
                 0.01 + 0.2 / (number - 1.5),
                 0.02,
             )
-            .gap("known gap");
+            .gap("clay holds a free wheel back half as much as measured, reason unknown");
     }
 }
 
@@ -425,15 +431,16 @@ fn ruts_of_an_eight_wheeler(bench: &mut Bench) {
         }
     }
     let after = |trucks: usize| ruts[trucks - 1][1];
+    const FLOODED: &str = "flooded sand takes the plate values of a clay, whatever its density";
     bench
         .within("rut over diameter, 1 truck", "1", after(1), 0.035..=0.049)
-        .gap("known gap");
+        .gap(FLOODED);
     bench
         .within("rut over diameter, 4 trucks", "1", after(4), 0.053..=0.097)
-        .gap("known gap");
+        .gap(FLOODED);
     bench
         .within("rut over diameter, 8 trucks", "1", after(8), 0.04..=0.159)
-        .gap("known gap");
+        .gap(FLOODED);
     // The means of the places. A place alone lies within a factor of two of it.
     bench
         .within(
@@ -444,7 +451,7 @@ fn ruts_of_an_eight_wheeler(bench: &mut Bench) {
         )
         .fitted()
         // Cells of 0.14 m gave 2.04, those of 70 mm give 1.99.
-        .gap("known gap");
+        .gap("the rut stops growing after four trucks, reason unknown");
     bench.curve("rut", ["trucks", "rut over diameter"], ruts);
     bench.curve("section", ["across m", "height m"], rig.across(0.4, 0.9));
 }
@@ -477,30 +484,31 @@ fn ruts_of_a_forwarder(bench: &mut Bench) {
         }
         ruts.push([f64::from(forwarder), rut(&rig)]);
     }
+    const FIRM: &str = "soil has one stiffness for every density, this till was firm";
     for (what, got, range, gap) in [
         (
             "rut over diameter, harvester",
             harvester,
             0.022..=0.023,
-            Some("known gap"),
+            Some(FIRM),
         ),
         (
             "rut over diameter, and 1 forwarder",
             ruts[1][1],
             0.031..=0.036,
-            Some("known gap"),
+            Some(FIRM),
         ),
         (
             "rut over diameter, and 4 forwarders",
             ruts[4][1],
             0.041..=0.064,
-            Some("known gap"),
+            Some(FIRM),
         ),
         (
             "rut of 4 forwarders over that of 1",
             ruts[4][1] / ruts[1][1],
             1.33..=1.96,
-            // Cells of 0.14 m gave 1.54, those of 70 mm give 1.35.
+            // It misses with 1.32, see `MISSED` in `tests/rigs.rs`.
             None,
         ),
     ] {
@@ -552,7 +560,6 @@ fn pickup_up_a_slope(bench: &mut Bench) {
     const SLOPES: [f64; 4] = [5., 10., 15., 20.];
     let up: Vec<_> = SLOPES.into_par_iter().map(climbs).collect();
     let steepest = SLOPES.iter().zip(up).take_while(|(_, up)| *up).last();
-    // Our rear wheels gain pull in the ruts of the front ones, where real ones lose some.
     bench
         .within(
             "steepest of 5, 10, 15 and 20 % that it climbs",
@@ -560,5 +567,5 @@ fn pickup_up_a_slope(bench: &mut Bench) {
             steepest.map_or(0., |(slope, _)| *slope),
             3. ..=19.,
         )
-        .gap("known gap");
+        .gap("rear wheels gain pull in the ruts of the front ones, real ones lose");
 }

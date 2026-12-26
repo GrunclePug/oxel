@@ -19,7 +19,7 @@ impl Targets {
     /// `tolerance`, or `min`, `max` or both.
     ///
     /// # Panics
-    /// Where one has no bounds, or two share an id.
+    /// Where one has no bounds or an unknown `use`, or two share an id.
     pub fn read(json: &str) -> Self {
         let whole: Value = serde_json::from_str(json).expect("targets are JSON");
         let list = whole
@@ -45,7 +45,10 @@ impl Targets {
             let use_ = match text("use") {
                 "fit" => Use::Fit,
                 "held out" => Use::HeldOut,
-                _ => Use::Must,
+                "seen while building" => Use::Seen,
+                "table" => Use::Table,
+                "requirement" => Use::Must,
+                other => panic!("{id} has an unknown use: {other:?}"),
             };
             let what = format!("{id}: {}, {}", text("quantity"), text("conditions"));
             let unit = Box::leak(text("unit").to_owned().into_boxed_str());
@@ -98,5 +101,11 @@ mod tests {
     #[should_panic(expected = "a has no bounds")]
     fn a_target_without_bounds_is_refused() {
         Targets::read(r#"[{"id": "a", "value": 2}]"#);
+    }
+
+    #[test]
+    #[should_panic(expected = "a has an unknown use: \"finished\"")]
+    fn a_word_that_nobody_knows_is_refused() {
+        Targets::read(r#"[{"id": "a", "max": 2, "use": "finished"}]"#);
     }
 }

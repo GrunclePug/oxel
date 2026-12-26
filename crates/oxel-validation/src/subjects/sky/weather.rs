@@ -40,10 +40,9 @@ pub const EARTH: Rig = Rig::new(
         let end = weather.books();
         for (id, value) in year.numbers() {
             let reading = b.target(&TARGETS, id, value);
-            // 5.2 to 5.3 K/km in nine years against 5.42 at least: dry summer air
-            // over deserts mixes higher than these layers let it.
+            // 5.2 to 5.3 K/km in nine years against 5.42 at least.
             if id == "c-lapse-30n-jul" {
-                reading.gap("known gap");
+                reading.gap("dry summer air over deserts mixes higher than the layers here let it");
             }
         }
         let [air, water, _] = off(start, end, 0., 365.);

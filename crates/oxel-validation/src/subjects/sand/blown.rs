@@ -60,7 +60,7 @@ pub fn wind_over_a_hill(bench: &mut Bench) {
     let row = wind(TILES, false, |x| 2. / (1. + ((x - middle) / 5.).powi(2)));
     let at = |x: f64| row[((middle + x) / CELL) as usize];
     let crest = bench.within("speed at the crest", "", at(0.), 1.6..=1.77);
-    crest.gap("known gap");
+    crest.gap("an eighth too slow over the crest, reason unknown");
     bench.near("in the lee, 2.8 lengths on", "", at(14.), 0.46, 0.1);
 }
 
@@ -70,7 +70,9 @@ pub fn wind_over_a_hill(bench: &mut Bench) {
 pub fn flux_comes_up(bench: &mut Bench) {
     let way = |microns: f64| Grain::Sand(1e-6 * microns).pick(1.2);
     let reading = bench.near("120 µm in a tunnel", "m", way(120.), 0.7, 0.07);
-    reading.fitted().gap("known gap");
+    reading
+        .fitted()
+        .gap("one factor stands for nine sands, and this one needs more way");
     bench
         .near("185 µm in the field", "m", way(185.), 1., 0.2)
         .fitted();
@@ -122,14 +124,15 @@ pub fn dunes_grow(bench: &mut Bench) {
         [0., f64::NEG_INFINITY],
         |a, &b| if b[1] > a[1] { b } else { a },
     );
+    let waves = "the theory of low hills itself gives waves longer than the plot grew";
     let (long, spread) = (15. * scale, 4. * scale);
     let fastest = bench.near("length that grows fastest", "m", best[0], long, spread);
-    fastest.gap("known gap");
+    fastest.gap(waves);
     let short = rates.iter().take_while(|r| r[1] < 0.).last();
     let fades = short.map_or(0., |r| r[0]);
     let (long, spread) = (8.5 * scale, 2. * scale);
     let longest = bench.near("longest that fades", "m", fades, long, spread);
-    longest.gap("known gap");
+    longest.gap(waves);
 }
 
 /// A dune 30 m wide and 1.9 m high creeps along a desert floor. Dunes in the

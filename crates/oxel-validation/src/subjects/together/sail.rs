@@ -125,7 +125,7 @@ pub fn raft_under_sail(bench: &mut Bench) {
             pull / shadow,
             1.1..=1.5,
         )
-        .gap("known gap");
+        .gap("each point drags by its own slope, so a deep belly catches too little");
     // A block six times as long as it is thick, with its image in the surface.
     let push = pull + hull / FIRST * (1. - goes / it.blows).powi(2);
     bench
@@ -136,7 +136,7 @@ pub fn raft_under_sail(bench: &mut Bench) {
             0.95,
             0.3,
         )
-        .gap("known gap");
+        .gap("the drag law gives 1.2 and the push of the cells comes on top");
     // Its long water line rights it.
     let rights = MASS * G * ((2. * RAFT[2]).powi(2) / (12. * DRAUGHT) - 0.5 * DRAUGHT);
     bench

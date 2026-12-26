@@ -66,8 +66,11 @@ pub fn kinds_of_snow(bench: &mut Bench) {
         };
         let got = snow.surface(air(celsius)).start;
         let reading = bench.near(kind, "m/s", got, measured, spread).fitted();
-        // Nothing in the law says why this one holds so well.
-        known(reading, (mm == 0.46).then_some("known gap"));
+        known(
+            reading,
+            (mm == 0.46)
+                .then_some("broken new snow holds better than its grains explain, reason unknown"),
+        );
     }
 }
 
@@ -92,8 +95,10 @@ pub fn drift_in_wind(bench: &mut Bench) {
         let what = format!("Takeuchi, {speed} m/s at 1 m carries");
         let got = carried(speed, celsius);
         let reading = bench.near(&what, "g/m/s", got, measured, measured / 4.);
-        // By a tenth of a gram.
-        known(reading, (speed == 6.9).then_some("known gap"));
+        known(
+            reading,
+            (speed == 6.9).then_some("a tenth of a gram over, the law was fitted in a tunnel"),
+        );
     }
     for speed in [5_f64, 8., 11.] {
         let measured = 0.03 * speed.powi(3);

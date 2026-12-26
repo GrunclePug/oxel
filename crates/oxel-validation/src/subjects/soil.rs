@@ -70,7 +70,7 @@ fn plate_on_tilled_loam(bench: &mut Bench) {
         );
         // It is a fifth to a quarter too soft, just inside the spread here.
         if depth != 0.029 {
-            reading.gap("known gap");
+            reading.gap("plates read one table of another loam, whatever the density");
         }
     }
     bench.curve("plate", ["sinkage m", "pressure kPa"], curve);
@@ -81,9 +81,21 @@ fn plate_on_tilled_loam(bench: &mut Bench) {
 /// highest pair of cohesion and friction give the range.
 fn shear_of_silty_sand(bench: &mut Bench) {
     const NORMAL: f64 = 33.4;
-    for (name, moisture, low, high) in [
-        ("a quarter full", 0.25, (5.96, 30.5_f64), (8.14, 33.6_f64)),
-        ("flooded", 1., (1.84, 34.9), (3.38, 35.6)),
+    for (name, moisture, low, high, why) in [
+        (
+            "a quarter full",
+            0.25,
+            (5.96, 30.5_f64),
+            (8.14, 33.6_f64),
+            "the table holds dry sand of 28 degrees, and silt adds no cohesion",
+        ),
+        (
+            "flooded",
+            1.,
+            (1.84, 34.9),
+            (3.38, 35.6),
+            "flooded sand takes the plate values of a wet clay",
+        ),
     ] {
         let bed = plate::bed(SAND, 0., moisture);
         let line = |(c, phi): (f64, f64)| c + NORMAL * phi.to_radians().tan();
@@ -94,7 +106,7 @@ fn shear_of_silty_sand(bench: &mut Bench) {
                 plate::shear(&bed, 1000. * NORMAL, 0.06) / 1000.,
                 line(low)..=line(high),
             )
-            .gap("known gap");
+            .gap(why);
     }
 }
 
@@ -113,6 +125,7 @@ fn pressed_in_a_ring(bench: &mut Bench) {
     };
     bed.press(load, 1.);
     let dense = bed.density();
+    let packing = "loam has one loose and one packed density, both without humus";
     bench
         .near(
             "shortening of the loosest bed",
@@ -121,10 +134,10 @@ fn pressed_in_a_ring(bench: &mut Bench) {
             0.255,
             0.02,
         )
-        .gap("known gap");
+        .gap(packing);
     bench
         .within("density after 800 kPa", "kg/m³", dense, 1380. ..=1480.)
-        .gap("known gap");
+        .gap(packing);
 }
 
 /// Dry grains poured from a fixed funnel. Most heaps of angular gravel stood at
@@ -170,11 +183,11 @@ fn poured_heaps(bench: &mut Bench) {
             slope.atan().to_degrees(),
             range,
         );
-        // Our sand is the one of Lube and others, whose heaps stood at 30°.
-        // Loess stands at 38.05° with cells of 70 mm.
+        // Our sand is the one of Lube and others.
         reading.gap(match material {
-            Material::Dirt => "known gap",
-            _ => "known gap",
+            Material::Gravel => "dry gravel rests at one slope of 38 degrees, whatever its stones",
+            Material::Sand => "our sand is another one, whose heaps stood at 30 degrees",
+            _ => "0.05 degrees too steep, and the size of cells and ticks moves it more",
         });
         bench.curve(name, ["radius m", "height m"], flank);
     }
@@ -278,7 +291,7 @@ fn wet_slope(bench: &mut Bench) {
             speed,
             1. ..=4.,
         )
-        .gap("known gap");
+        .gap("the slope slides as a skin of centimetres and not as a whole");
     bench.curve(
         "rain until it slides",
         ["minutes", "speed m/s"],
@@ -320,6 +333,6 @@ fn ripping_tine(bench: &mut Bench) {
                 force,
                 0.15,
             )
-            .gap("known gap");
+            .gap("our loam is weaker than their sandy clay, while the tine law holds");
     }
 }

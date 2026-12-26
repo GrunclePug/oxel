@@ -1,5 +1,5 @@
 //! Snow that a machine or a foot throws, and what stays in the air.
-use super::{CLOUDS, FRESH, Snow, known, rest};
+use super::{FRESH, Snow, known, rest};
 use crate::{Bench, hand::drive_with, tick, ticks};
 use oxel_ground::{Domain, Location};
 use oxel_vehicle::Cargo;
@@ -147,7 +147,8 @@ pub fn flakes_fall(bench: &mut Bench) {
         let speeds: Vec<f64> = bits.map(|p| -p.velocity[1]).collect();
         speeds.iter().sum::<f64>() / speeds.len() as f64
     };
-    for (size, gap) in [(0.1, None), (0.2, CLOUDS), (2., CLOUDS)] {
+    let balls = Some("flakes are balls here, and real crystals catch more air");
+    for (size, gap) in [(0.1, None), (0.2, balls), (2., balls)] {
         let measured = 0.44 * f64::powf(size, 0.19);
         let what = format!("{size} mm falls");
         known(bench.near(&what, "m/s", falls(size), measured, 0.12), gap);

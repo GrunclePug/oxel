@@ -17,37 +17,79 @@ type Rows = Vec<(String, f64)>;
 static TARGETS: LazyLock<Targets> =
     LazyLock::new(|| Targets::read(include_str!("../../../oxel-boat/data/expected.json")));
 
-/// Numbers that the model misses.
-const GAPS: &[&str] = &[
-    "prop.pptc.kt0",
-    "prop.cav.3",
-    "prop.cav.kca2",
-    "prop.cav.kca1",
-    "prop.depth.j0.4h1.0",
-    "prop.depth.j0.2h1.0",
-    "prop.depth.other0",
-    "prop.depth.hyst",
-    "prop.oblique.kt",
-    "jet.scour",
-    "rudder.max.2",
-    "rudder.astern.1",
-    "rudder.astern.2",
-    "roll.inertia",
-    "boat.rpm.3000",
-    "boat.rpm.5900",
-    "boat.power.35.1438",
-    "first.stop",
-    "turn.advance",
-    "turn.tactical",
-    "wake.near",
-    "wake.far",
+/// What the model misses, by the reason.
+const GAPS: &[(&str, &[&str])] = &[
+    (
+        "the stall is fitted to flatter blades, so a steep one stalls too early",
+        &["prop.pptc.kt0"],
+    ),
+    (
+        "cavitation starts from the mean pressure on the back, not from the lowest",
+        &["prop.cav.3"],
+    ),
+    (
+        "a cavitating back should pull down to vapour pressure, ours pulls less",
+        &["prop.cav.kca2", "prop.cav.kca1"],
+    ),
+    (
+        "one curve says how air reaches the blades at every headway",
+        &["prop.depth.j0.4h1.0", "prop.depth.j0.2h1.0"],
+    ),
+    (
+        "how air reaches the blades is fitted to one propeller alone",
+        &["prop.depth.other0"],
+    ),
+    (
+        "once drawn in, air leaves the blades only below 1.5 radii",
+        &["prop.depth.hyst"],
+    ),
+    (
+        "each ring of water has one speed all the way round, also when askew",
+        &["prop.oblique.kt"],
+    ),
+    (
+        "one threshold speed for the bed does not fit slow jets",
+        &["jet.scour"],
+    ),
+    (
+        "one stall law serves rudders of every shape",
+        &["rudder.max.2", "rudder.astern.1", "rudder.astern.2"],
+    ),
+    (
+        "the water that rolls along is that of flat facets, too much",
+        &["roll.inertia"],
+    ),
+    (
+        "speed at 3000 turns a minute is off, reason unknown",
+        &["boat.rpm.3000"],
+    ),
+    (
+        "just too slow since hulls have the friction of paint",
+        &["boat.rpm.5900"],
+    ),
+    (
+        "just too slow since hulls have the friction of paint, its propeller is unpublished",
+        &["boat.power.35.1438"],
+    ),
+    (
+        "the gear waits for the shaft to slow down before it goes astern",
+        &["first.stop"],
+    ),
+    (
+        "the tanker turns too wide, 5.1 lengths for 3.1, reason unknown",
+        &["turn.advance", "turn.tactical"],
+    ),
+    (
+        "the wake is 40 to 50 % too low, reason unknown",
+        &["wake.near", "wake.far"],
+    ),
 ];
 
 fn judge(bench: &mut Bench, rows: Rows) {
     for (id, got) in rows {
         let reading = bench.target(&TARGETS, &id, got);
-        if GAPS.contains(&id.as_str()) {
-            reading.gap("known gap");
+        if let Some((why, _)) = GAPS.iter().find(|(_, ids)| ids.contains(&id.as_str())) {
+            reading.gap(why);
         }
     }
 }

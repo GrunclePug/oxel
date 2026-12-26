@@ -182,17 +182,10 @@ pub const RIGS: &[Rig] = &[
     ),
 ];
 
-/// Snow as a material, tyres on fresh snow, and clouds.
-const MATERIAL: Option<&str> = Some("known gap");
-const TYRES: Option<&str> = Some("known gap");
-const CLOUDS: Option<&str> = Some("known gap");
-/// Its rut comes out deeper with cells of 70 mm than with those of 0.14 m.
-const CELLS: Option<&str> = Some("known gap");
-
 /// Note a gap that some rows of a table have and others do not.
 fn known(reading: &mut Reading, gap: Option<&'static str>) {
-    if let Some(issue) = gap {
-        reading.gap(issue);
+    if let Some(why) = gap {
+        reading.gap(why);
     }
 }
 

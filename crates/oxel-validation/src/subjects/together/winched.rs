@@ -21,7 +21,7 @@ pub fn into_a_pond(bench: &mut Bench) {
             0.6,
             0.15,
         )
-        .gap("known gap");
+        .gap("soaked soil lets go almost as late as dry, reason unknown");
 }
 /// The largest moment until it goes.
 fn thrown(moisture: f64) -> f64 {
@@ -150,7 +150,7 @@ fn dragged() -> Lines {
         .must();
         b.near("pond: the same while it sleeps", "1", asleep, 1., 0.05)
             .must()
-            .gap("known gap");
+            .gap("a sleeping tree hands none of its weight to the ground");
         b.within(
             "pond: highest end of the stem over the bed",
             "m",

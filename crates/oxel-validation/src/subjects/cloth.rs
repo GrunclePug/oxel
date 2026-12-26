@@ -17,26 +17,36 @@ type Rows = Vec<(String, f64)>;
 static TARGETS: LazyLock<Targets> =
     LazyLock::new(|| Targets::read(include_str!("../../../oxel-cloth/data/expected.json")));
 
-/// Numbers that the model misses. Of drape: too many folds, a knit that
-/// hangs too stiffly and firm cloth that hangs too softly. Of twist: a ribbon buckles
-/// too early, for nothing narrows it when it is stretched. Of wind: too low a pitch, too
-/// little drag, and silicone flutters too early.
-const GAPS: &[&str] = &[
-    "nodes.W2",
-    "nodes.W4",
-    "nodes.K1",
-    "drape.K2",
-    "drape.elastane",
-    "drape.cotton",
-    "drape.heavy",
-    "drape.mesh",
-    "twist.wide",
-    "twist.touch",
-    "twist.long",
-    "wind.flutter.thin",
-    "wind.flutter.thick",
-    "flag.pitch",
-    "flag.drag",
+/// Numbers that the model misses, by the reason.
+const GAPS: &[(&str, &[&str])] = &[
+    (
+        "1.3 to 1.6 times as many folds as measured, reason unknown",
+        &["nodes.W2", "nodes.W4", "nodes.K1"],
+    ),
+    (
+        "a knit is taken for a weave, and hangs too stiffly",
+        &["drape.K2"],
+    ),
+    (
+        "firm cloth hangs too softly, reason unknown",
+        &["drape.elastane", "drape.cotton", "drape.heavy"],
+    ),
+    (
+        "finer cells still change the drape by 5 %, reason unknown",
+        &["drape.mesh"],
+    ),
+    (
+        "a stretched sheet does not narrow here, which is the likely cause",
+        &["twist.wide", "twist.touch", "twist.long"],
+    ),
+    (
+        "silicone flutters at half to two thirds of the wind, reason unknown",
+        &["wind.flutter.thin", "wind.flutter.thick"],
+    ),
+    (
+        "the flag flaps slower and catches less wind than measured, reason unknown",
+        &["flag.pitch", "flag.drag"],
+    ),
 ];
 
 const DOWN: Vec3A = Vec3A::new(0., -9.81, 0.);
@@ -44,8 +54,8 @@ const DOWN: Vec3A = Vec3A::new(0., -9.81, 0.);
 fn judge(bench: &mut Bench, rows: Rows) {
     for (id, got) in rows {
         let reading = bench.target(&TARGETS, &id, got);
-        if GAPS.contains(&id.as_str()) {
-            reading.gap("known gap");
+        if let Some((why, _)) = GAPS.iter().find(|(_, ids)| ids.contains(&id.as_str())) {
+            reading.gap(why);
         }
     }
 }

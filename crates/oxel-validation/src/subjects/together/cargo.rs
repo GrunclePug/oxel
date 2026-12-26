@@ -110,7 +110,7 @@ pub fn strapped_crate(bench: &mut Bench) {
     bench
         .near("parked: way of the pickup in 5 s", "mm", creeps, 0., 1.)
         .must()
-        .gap("known gap");
+        .gap("the steady push of the load keeps the pickup from parking, so it creeps");
     bench
         .near("parked: bodies awake after 6 s", "1", awake, 0., 0.)
         .must();

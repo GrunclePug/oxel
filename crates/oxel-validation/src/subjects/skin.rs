@@ -227,9 +227,10 @@ fn plates_at_every_tilt(bench: &mut Bench) {
             level,
             0.25 * level,
         );
-        // How tight the grains lie counts for more than their friction says.
         if ["poppyLP", "gs0.3CP"].contains(&name) {
-            reading.gap("known gap");
+            reading.gap(
+                "strength follows from friction and weight, but how tight grains lie counts more",
+            );
         }
         for (axis, side) in ["z", "x"].into_iter().enumerate() {
             let rows = li("plate", name).filter(|r| r.0 == [side]);
@@ -333,7 +334,9 @@ fn turning_legs(bench: &mut Bench) {
                     ("reversed", "gs3CP"),
                 ];
                 if side == "x" && strong.contains(&(shape, name)) {
-                    reading.gap("known gap");
+                    reading.gap(
+                        "1.4 to 1.7 times too much thrust, while the lift is right, reason unknown",
+                    );
                 }
             }
         }
@@ -548,7 +551,7 @@ fn level_rods(bench: &mut Bench) {
             0.25 * force,
         );
         if name == "half round" {
-            reading.gap("known gap");
+            reading.gap("a third too little drag on a half round rod, reason unknown");
         }
         for (depth, lift) in [0.041, 0.103].into_iter().zip(lifts) {
             // The ground carries the undersides too well.
@@ -560,7 +563,7 @@ fn level_rods(bench: &mut Bench) {
                     lift,
                     0.6,
                 )
-                .gap("known gap");
+                .gap("each face answers alone, though a rod probably shields its own underside");
         }
     }
 }
@@ -697,9 +700,9 @@ fn lugged_wheel(bench: &mut Bench) {
     ] {
         let [v, deep] = run(rpm);
         let fast = bench.near(&format!("speed at {rpm} rpm"), "m/s", v, speed, 0.1 * speed);
-        // From here on it throws the seeds out behind and digs. This ground stays.
+        let stays = "the wheel throws no grains out behind, so it does not dig";
         if rpm >= 40. {
-            fast.gap("known gap");
+            fast.gap(stays);
         }
         let reading = bench.near(
             &format!("sinkage at {rpm} rpm"),
@@ -709,7 +712,7 @@ fn lugged_wheel(bench: &mut Bench) {
             0.2 * sinks,
         );
         if rpm >= 60. {
-            reading.gap("known gap");
+            reading.gap(stays);
         }
     }
 }
@@ -786,7 +789,8 @@ fn wide_sweeps(bench: &mut Bench) {
             );
             // The formula of McKyes and Ali falls short of this one too, by a fifth.
             if name == "57 cm" {
-                reading.gap("known gap");
+                reading
+                    .gap("a fifth to a third too light, like a published formula, reason unknown");
             }
         }
     }

@@ -159,9 +159,8 @@ fn behind(bench: &mut Bench) {
             push,
             0.9..=1.1,
         )
-        .gap("known gap");
-    // A cell is a third of the radius, so the readings blur over a fifth of the
-    // race near its edge.
+        .gap("the blade law is fitted to flatter blades, these push 14 % too hard");
+    let blurs = "a cell of a third of the radius blurs the edge of the race";
     for (i, (aft, round)) in [
         (0.193, 0.159),
         (0.237, 0.148),
@@ -172,7 +171,6 @@ fn behind(bench: &mut Bench) {
     .enumerate()
     {
         let r = radii[i];
-        let blurs = "known gap";
         let reading = bench.near(
             &format!("speed added aft at {r} R over the headway"),
             "",
@@ -233,10 +231,8 @@ fn jet(bench: &mut Bench) {
     });
     let coefficient = load.thrust / (1000. * tank.rate.powi(2) * tank.diameter.powi(4));
     bench.near("thrust number of the blades", "", coefficient, 0.402, 0.05);
-    // The blades are blurred over three cells, which is more than their radius. The
-    // vortices from their tips are thinner still, and where they break
-    // up they would tear the jet apart, so here it holds together for too long.
-    let thin = "known gap";
+    let wide = "the blades are blurred over three cells, more than their radius";
+    let calm = "vortices of the tips are too blurred to tear the jet apart";
     bench
         .within(
             "fastest water behind the disc over n D sqrt(CT)",
@@ -244,10 +240,10 @@ fn jet(bench: &mut Bench) {
             got[0] / unit,
             1.57..=1.72,
         )
-        .gap(thin);
+        .gap(wide);
     bench
         .within("its radius", "R", got[1], 0.59..=0.68)
-        .gap(thin);
+        .gap(wide);
     bench
         .within(
             "fastest swirl over the fastest speed aft",
@@ -255,16 +251,16 @@ fn jet(bench: &mut Bench) {
             got[2] / got[0],
             0.57..=1.,
         )
-        .gap(thin);
+        .gap(wide);
     bench
         .within("speed left after 1 D", "", got[3] / got[0], 0.83..=0.88)
-        .gap(thin);
+        .gap(calm);
     bench
         .within("speed left after 2 D", "", got[4] / got[0], 0.65..=0.8)
-        .gap(thin);
+        .gap(calm);
     bench
         .within("speed left after 3 D", "", got[5] / got[0], 0.46..=0.53)
-        .gap(thin);
+        .gap(calm);
     bench.curve(
         "fastest water",
         ["x/D", "m/s"],

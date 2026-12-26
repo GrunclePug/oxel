@@ -1,10 +1,26 @@
 //! Plates, rollers and tyres on snow.
-use super::{CELLS, FRESH, MATERIAL, Plate, Snow, TYRES, known, taken};
+use super::{FRESH, Plate, Snow, known, taken};
 use crate::{Bench, tick, ticks};
 use oxel_ground::Location;
 use oxel_soil::snow::{broken, grown};
 use oxel_systems::ground::{Ground, Surface};
 use oxel_vehicle::{Controls, Road, Vehicle};
+
+/// Why rows of a table miss.
+const DEPTH: Option<&str> =
+    Some("a deeper bed packed denser under the same tyre, here depth does not count");
+const ASIDE: Option<&str> =
+    Some("the first axle already squeezes aside what took a real truck two");
+const DENSE: Option<&str> = Some("a quarter too dense under this truck, reason unknown");
+const CELLS: Option<&str> = Some("ruts come out deeper with cells of 70 mm than of 140");
+const TOP: Option<&str> = Some("all snow that breaks packs as hard as that right under the plate");
+const WARM: Option<&str> =
+    Some("packing knows no temperature, so warm snow packs no better than cold");
+const WORK: Option<&str> =
+    Some("a wheel pays for pressing snow as in a cylinder, real ones paid less");
+const SOFT: Option<&str> =
+    Some("a soft tyre gets neither wider nor longer, so it meets no more snow");
+const GRIP: Option<&str> = Some("a fifth too little grip on packed snow, reason unknown");
 
 /// Fresh snow from the sky, shaved level in a cylinder and pressed by a testing
 /// machine at 0.027 to 27 cm/s, 0 to -40 °C. How dense a pressure makes it
@@ -81,8 +97,8 @@ pub fn ruts_of_trucks(bench: &mut Bench) {
             0.235,
             200.,
             &[
-                (101.8, [0.191, 535.], [MATERIAL; 2]),
-                (123.3, [0.21, NOT_CUT], [MATERIAL; 2]),
+                (101.8, [0.191, 535.], [DEPTH; 2]),
+                (123.3, [0.21, NOT_CUT], [DEPTH; 2]),
             ],
         ),
         (
@@ -99,16 +115,11 @@ pub fn ruts_of_trucks(bench: &mut Bench) {
             0.2,
             250.,
             &[
-                (233., [0.124, 490.], [MATERIAL, None]),
-                (230., [0.169, 440.], [None, MATERIAL]),
+                (233., [0.124, 490.], [ASIDE, None]),
+                (230., [0.169, 440.], [None, DENSE]),
             ],
         ),
-        (
-            "HEMTT",
-            0.12,
-            120.,
-            &[(177., [0.105, 300.], [None, MATERIAL])],
-        ),
+        ("HEMTT", 0.12, 120., &[(177., [0.105, 300.], [None, DENSE])]),
     ];
     for &(truck, depth, density, axles) in ROWS {
         let mut world = Snow {
@@ -256,7 +267,7 @@ pub fn packed_zone(bench: &mut Bench) {
     let [shallow, deep] = [sinks(0.6), sinks(1.5)];
     known(
         bench.near("18 cm plate on 1.5 m of snow", "m", deep, 0.045, 0.015),
-        MATERIAL,
+        TOP,
     );
     bench.near("sinks in 1.5 m over 0.6 m", "", deep / shallow, 1., 0.12);
 }
@@ -297,7 +308,7 @@ pub fn passes_of_a_roller(bench: &mut Bench) {
 /// to reach 430. The pressure is unknown again and fitted to the first pass in
 /// the cold. Values from the text and the figure.
 pub fn warmth_and_packing(bench: &mut Bench) {
-    for (celsius, first, tenth, gap) in [(-15., 350., 435., None), (-3.5, 430., 585., MATERIAL)] {
+    for (celsius, first, tenth, gap) in [(-15., 350., 435., None), (-3.5, 430., 585., WARM)] {
         let mut track = Snow {
             depth: 0.3,
             density: 200.,
@@ -335,12 +346,12 @@ pub fn rolling_resistance(bench: &mut Bench) {
     const WIDTH: f64 = 0.27;
     let mut softer = 0.;
     for (density, depth, celsius, measured, gaps) in [
-        (60., 0.035, -5., [0.014, 0.023], [TYRES, None]),
-        (160., 0.07, -5., [0.005, 0.019], [TYRES; 2]),
-        (75., 0.12, -5., [0.019, 0.028], [TYRES; 2]),
-        (250., 0.22, -7., [0.116, 0.129], [TYRES, None]),
-        (230., 0.22, -16., [0.115, 0.161], [TYRES; 2]),
-        (220., 0.31, -8., [0.164, 0.192], [TYRES, None]),
+        (60., 0.035, -5., [0.014, 0.023], [WORK, None]),
+        (160., 0.07, -5., [0.005, 0.019], [WORK; 2]),
+        (75., 0.12, -5., [0.019, 0.028], [WORK; 2]),
+        (250., 0.22, -7., [0.116, 0.129], [WORK, None]),
+        (230., 0.22, -16., [0.115, 0.161], [WORK, SOFT]),
+        (220., 0.31, -8., [0.164, 0.192], [WORK, None]),
     ] {
         let snow = Snow {
             depth,
@@ -365,7 +376,7 @@ pub fn rolling_resistance(bench: &mut Bench) {
         }
     }
     let what = "103 over 170 kPa in deep snow";
-    known(bench.near(what, "", softer, 1.23, 0.15), TYRES);
+    known(bench.near(what, "", softer, 1.23, 0.15), SOFT);
 }
 
 /// A level field that gives way under a tyre like the snow of the engine.
@@ -401,7 +412,7 @@ impl Road for Level {
 )]
 pub fn pull_of_a_tyre(bench: &mut Bench) {
     for (density, depth, celsius, measured, gap) in [
-        (550., 0.05, -2., 0.419, TYRES),
+        (550., 0.05, -2., 0.419, GRIP),
         (160., 0.07, -5., 0.363, None),
         (75., 0.12, -5., 0.318, None),
         (220., 0.31, -8., 0.212, None),

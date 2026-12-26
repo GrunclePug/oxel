@@ -270,7 +270,7 @@ fn steps(bench: &mut Bench) {
     // At 1 and 3 m/s the peak is 1.0 and 1.5 times the weight.
     bench
         .within("highest force at 1.41 m/s", "weights", s.peak, 1.0..=1.3)
-        .gap("known gap");
+        .gap("the hips follow a plain cosine, which asks for 1.36 weights at their lowest");
     for (v, cm, sd) in [(0.7, 2.74, 0.52), (1.6, 4.83, 0.92)] {
         let s = walk(v, 1.);
         bench
@@ -502,7 +502,7 @@ fn snow(bench: &mut Bench) {
         let hole = 100. * deep * (1. - density / 1186.);
         bench
             .near(&format!("prints in {what}"), "cm", z, hole, 0.18 * hole)
-            .gap("known gap");
+            .gap("prints go three fifths as deep as measured, reason unknown");
         // Two groups, and the spread of a pace that people choose, 0.12 m/s.
         let paces = if z < 37. {
             [ramaswamy(z), heinonen(z)]
@@ -558,7 +558,7 @@ fn sand(bench: &mut Bench) {
             (power - rest) / (on_floor - rest),
             2.1..=2.7,
         )
-        .gap("known gap");
+        .gap("muscles keep the efficiency of a firm floor, which falls on sand");
 }
 
 fn ice(bench: &mut Bench) {
@@ -830,16 +830,17 @@ fn swim(bench: &mut Bench) {
 
     // The hands were fitted to the force on a hand, and no pace was fitted.
     const CLOTHES: f64 = 1.56;
+    const SLOW: &str = "swims a fifth too slowly, reason unknown";
     let [easy, hard] = [false, true].map(|run| laps(run, 1.));
     bench
         .near("easy crawl in a swimsuit", "m/s", easy[0], 0.75, 0.08)
-        .gap("known gap");
+        .gap(SLOW);
     bench
         .near("strokes in a minute at that", "", easy[2], 30.6, 3.6)
         .fitted();
     bench
         .near("hardest crawl in a swimsuit", "m/s", hard[0], 1.21, 0.06)
-        .gap("known gap");
+        .gap(SLOW);
     bench
         .near("strokes in a minute, hardest", "", hard[2], 45.9, 6.1)
         .fitted();

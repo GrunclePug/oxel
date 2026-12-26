@@ -34,7 +34,6 @@ pub fn into_shallow_water(bench: &mut Bench) {
         .chain(wood)
         .chain(order);
     lines.for_each(|line| line(bench));
-    // It rolls on: a bed does not hold a ball back that sank into it.
     bench
         .near(
             "fastest of the three stones after 8 s",
@@ -44,7 +43,7 @@ pub fn into_shallow_water(bench: &mut Bench) {
             0.1,
         )
         .must()
-        .gap("known gap");
+        .gap("a bed does not hold back a ball that sank into it");
 }
 /// What the scoreboard says about it, and how fast it still goes at the end, mm/s.
 fn stone(name: &'static str, soil: [f64; 4], fall: f64) -> (Lines, f64) {
@@ -115,9 +114,8 @@ fn stone(name: &'static str, soil: [f64; 4], fall: f64) -> (Lines, f64) {
             0.15,
         )
         .must()
-        .gap = (name == "stone on mud from 3 m").then_some("known gap");
-        // The mud beside the stone stands as the wall of a pit. So there is water
-        // where this takes it for buried, and the bed bears less than that.
+        .gap = (name == "stone on mud from 3 m")
+            .then_some("the ring runs a hair too slowly, reason unknown");
         b.near(
             &say("weight that bed and water bear"),
             "1",
@@ -126,7 +124,9 @@ fn stone(name: &'static str, soil: [f64; 4], fall: f64) -> (Lines, f64) {
             0.03,
         )
         .must()
-        .gap = name.starts_with("stone on mud").then_some("known gap");
+        .gap = name
+            .starts_with("stone on mud")
+            .then_some("mud stands as the wall of a pit, so water reaches the buried part");
         b.near(
             &say("rise of the pond beyond what is in the water"),
             "mm",
@@ -136,7 +136,6 @@ fn stone(name: &'static str, soil: [f64; 4], fall: f64) -> (Lines, f64) {
         )
         .must();
         b.within(&say("depth in the bed"), "m", sunk, 0.05..=0.45);
-        // Nothing moves the mud aside, so the stone stands in it.
         b.near(
             &say("bed that is still where the stone is"),
             "m",
@@ -145,7 +144,7 @@ fn stone(name: &'static str, soil: [f64; 4], fall: f64) -> (Lines, f64) {
             0.03,
         )
         .must()
-        .gap("known gap");
+        .gap("nothing moves the bed aside, so the stone stands in it");
         b.near(
             &say("water and soil lost"),
             "m³",
@@ -215,6 +214,6 @@ fn in_any_order() -> Lines {
         bench
             .near("both at once: what their order changes", "m", off, 0., 1e-6)
             .must()
-            .gap("known gap");
+            .gap("their order changes some micrometres since cells are finer, reason unknown");
     })]
 }

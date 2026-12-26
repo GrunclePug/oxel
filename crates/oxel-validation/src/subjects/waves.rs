@@ -74,7 +74,7 @@ fn lone_wave(bench: &mut Bench) {
                 end,
                 0.1 * end,
             )
-            .gap("known gap");
+            .gap("dispersion is off, so the wave steepens into a bore and fades");
         // Theory was up to 2.5 % above what they timed, in 6 to 12 cm of water.
         if deep > 0.06 {
             let measured = (1. + 0.5 * (start + crests[1][1] / deep)).sqrt();
@@ -86,7 +86,7 @@ fn lone_wave(bench: &mut Bench) {
                     measured,
                     0.025 * measured,
                 )
-                .gap("known gap");
+                .gap("dispersion is off, so the crest runs ahead and makes a front");
         }
         bench.curve(&format!("{cm:.1} cm"), ["time s", "height m"], seen.0);
     }
@@ -130,7 +130,7 @@ fn run_up(bench: &mut Bench) {
         }
         bench
             .near(&format!("run-up of a wave of {high}"), "1", top, up, spread)
-            .gap("known gap");
+            .gap("wide cells and drag on the thin tongue eat part of the climb");
     }
 }
 
@@ -180,7 +180,7 @@ fn island(bench: &mut Bench) {
             0.1 * up,
         );
         if name != "side" {
-            read.gap("known gap");
+            read.gap("cells of 10 cm are too wide for a cone of 1 in 4");
         }
     }
 }
@@ -324,7 +324,7 @@ fn far_waves(bench: &mut Bench) {
                         left,
                         0.7..=1.01,
                     )
-                    .gap("known gap");
+                    .gap("wide cells eat waves this short");
                 let speed = bench.near(
                     &format!("speed over the real one, {name}"),
                     "1",
@@ -334,7 +334,11 @@ fn far_waves(bench: &mut Bench) {
                 );
                 // Fine cells hold a wave of several cells well enough.
                 if !matches!((waves, level, length), (true, 1, 6.) | (true, 2, 3.)) {
-                    speed.gap("known gap");
+                    speed.gap(if waves {
+                        "too few cells to a wave for its own speed"
+                    } else {
+                        "waves run at one speed whatever their length, for dispersion is off"
+                    });
                 }
                 bench.curve(&name, ["way m", "height left"], curve);
             }

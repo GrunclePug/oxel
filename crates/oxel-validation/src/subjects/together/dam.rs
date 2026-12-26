@@ -160,6 +160,7 @@ pub fn breached_dam(bench: &mut Bench) {
         )
         .must();
     bench.near("sand lost", "m³", sand, 0., 1e-9).must();
+    const SETTLES: &str = "a stream takes up sand only as fast as grains settle, without bed load";
     // Equation 5.19 for the highest pool, whose fit left out a tenth.
     let highest = 1.05 * CRITICAL + 0.97 * HIGH;
     bench
@@ -170,7 +171,7 @@ pub fn breached_dam(bench: &mut Bench) {
             highest / HIGH,
             0.1,
         )
-        .gap("known gap");
+        .gap(SETTLES);
     for (what, got, t) in [("10 s", at_ten, 10.), ("20 s", at_twenty, 20.)] {
         // Sand of a fifth of a millimetre goes sooner than his of 2 mm. How much
         // sooner is our guess.
@@ -182,7 +183,7 @@ pub fn breached_dam(bench: &mut Bench) {
                 got / HIGH,
                 0.4 * real..=real + 0.05,
             )
-            .gap("known gap");
+            .gap(SETTLES);
     }
     bench.curve("crest", ["s", "m"], curve);
     bench.curve("pool", ["s", "m"], pools);

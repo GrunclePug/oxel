@@ -249,14 +249,15 @@ fn thrust(b: &mut Bench) {
     let raptor = |outside| by_flow(&METHALOX, [710., 300e5, 3.6, 34.], outside);
     // The maker's figure for a vacuum most likely belongs to another nozzle.
     // From geometry alone the ratio is 0.94.
+    let mixed = "the maker's two figures most likely belong to two different nozzles";
     b.target(&TARGETS, "n-raptor-sl", impulse(raptor(SEA)))
-        .gap("known gap");
+        .gap(mixed);
     b.target(
         &TARGETS,
         "n-raptor-ratio",
         raptor(SEA).thrust / raptor(0.).thrust,
     )
-    .gap("known gap");
+    .gap(mixed);
     b.target(&TARGETS, "n-separate-mach-3", leaves(3.));
     b.target(&TARGETS, "n-separate-mach-4", leaves(4.));
 }
@@ -359,9 +360,8 @@ fn start_and_stop(b: &mut Bench) {
     b.target(&TARGETS, "l-lm-stop", lm.until(0., full, 0.1));
     lm.run(0.265, 6., |_, _| ());
     let set = lm.engine.jet.thrust;
-    // What is left in the pipes boils out slowly, which the model does not know.
     b.target(&TARGETS, "l-lm-stop-low", lm.until(0., set, 0.1))
-        .gap("known gap");
+        .gap("fuel left in the pipes boils out slowly, which the model leaves out");
 
     let mut rl10 = pumped([73.4e3, 32.7e5, 5., 61.], 0.);
     b.target(&TARGETS, "l-rl10-start", rl10.until(1., 73.4e3, 0.9));
@@ -519,8 +519,7 @@ fn separation(b: &mut Bench) {
         mean_error(pairs),
         0.0..=20.,
     )
-    // They scatter by 14 % around their own mean.
-    .gap("known gap");
+    .gap("one wall factor serves every bell, and nozzles scatter by 14 % themselves");
 }
 
 /// Air of a laboratory.
@@ -590,9 +589,8 @@ fn jet_on_plate(b: &mut Bench) {
         let what = format!("mean error of heat into a plate, {speed} m/s, {away} widths away");
         let off = mean_error((0..4).map(|i| [got[i], measured[i]]));
         let r = b.within(&what, "%", off, 0.0..=20.).fitted();
-        // The middle gets a third too little so far away.
         if away > 20. {
-            r.gap("known gap");
+            r.gap("a third too little heat reaches the middle so far away, reason unknown");
         }
     }
 
@@ -694,7 +692,7 @@ fn sand_crater(b: &mut Bench) {
         let r = b.within(&what, "%", got, 0.0..=30.);
         r.fitted();
         if name.starts_with("sand") {
-            r.gap("known gap");
+            r.gap("one speed per grain is fitted for all sizes, and coarse sand leaves slower");
         }
     }
 
@@ -749,7 +747,7 @@ fn sand_crater(b: &mut Bench) {
         );
         // So close by, the jet drills a hole as narrow as itself.
         if name.contains("closer") {
-            r.gap("known gap");
+            r.gap("close by our jet drills a narrow hole three times too deep, reason unknown");
         }
     }
     b.within(
@@ -773,10 +771,11 @@ fn sand_crater(b: &mut Bench) {
     let what = "mean error of volume, five craters of 20 to 130 l in a second";
     b.within(what, "%", volume, 0.0..=30.).fitted();
     // Walls stand steeper than `STANDS` while the jet blows on them.
+    let steep = "steep walls that turn the gas upwards are missing, so craters spread";
     b.within("mean error of their depth", "%", deep, 0.0..=25.)
-        .gap("known gap");
+        .gap(steep);
     b.within("mean error of their radius", "%", radius, 0.0..=25.)
-        .gap("known gap");
+        .gap(steep);
 }
 
 /// A closed box of ground with a jet over its middle that blows straight down.
@@ -937,7 +936,6 @@ fn ground_sand(b: &mut Bench) {
         }
     }
     let [volume, small_deep, small_wide, deep, wide] = pairs.map(mean_error);
-    // The small ones are as wide as four cells of the ground.
     for (what, got, small) in [
         (
             "volume, five craters of 20 to 130 l in a second",
@@ -951,7 +949,7 @@ fn ground_sand(b: &mut Bench) {
     ] {
         let r = b.within(&format!("mean error of {what}"), "%", got, 0.0..=25.);
         if small {
-            r.gap("known gap");
+            r.gap("the crater is only four cells of the ground wide");
         }
     }
     let least = felt.iter().copied().fold(1., f64::min);
@@ -1301,8 +1299,9 @@ fn moon_landing(b: &mut Bench) {
             .expect("the way down ends at 1.5 m")[1]
             / gone
     };
-    b.target(&TARGETS, "p-share-20", by(20.)).gap("known gap");
-    b.target(&TARGETS, "p-share-11", by(11.2)).gap("known gap");
+    let late = "too little soil leaves while the lander is high, reason unknown";
+    b.target(&TARGETS, "p-share-20", by(20.)).gap(late);
+    b.target(&TARGETS, "p-share-11", by(11.2)).gap(late);
     b.target(&TARGETS, "p-depth", deepest(&k) * 100.);
     let last = k
         .depth
@@ -1355,7 +1354,7 @@ fn moon_landing(b: &mut Bench) {
     };
     let f = strong.below(5., &SPACE, MOON.grain);
     b.target(&TARGETS, "p-speed", fling(&f, 30e-6, 3000., 1.6, 10.))
-        .gap("known gap");
+        .gap("grains fly at a third of the speed that simulations give, reason unknown");
 }
 
 fn water_hollow(b: &mut Bench) {
@@ -1382,9 +1381,8 @@ fn water_hollow(b: &mut Bench) {
             mm,
             spread,
         );
-        // Once it sprays, the hollow is deeper than any law that knows no spray.
         if speed > 90. {
-            r.gap("known gap");
+            r.gap("the law knows no spray, and a spraying hollow goes deeper");
         }
     }
     // The speed at which drops fly.
@@ -1404,7 +1402,7 @@ fn water_hollow(b: &mut Bench) {
         // Open water and this small pipe disagree on where one law gives way to
         // the other.
         if h > 0.15 {
-            r.gap("known gap");
+            r.gap("the limit of 100 Pa from open water is too high for this pipe");
         } else {
             r.fitted();
         }
@@ -1498,9 +1496,8 @@ fn petrol_stand(b: &mut Bench) {
             .expect("the stand ran near this speed");
         let got = big.burning(t.fuel, t.ratio, t.p, t.speed).exhaust;
         let r = b.target(&TARGETS, id, got);
-        // A full load gets late sparks, and what burns late warms the exhaust.
         if id.ends_with("full") {
-            r.gap("known gap");
+            r.gap("late sparks at full load, which warm the exhaust, are left out");
         }
     }
     let boat = Make::outboard(&GAS);
@@ -1512,9 +1509,8 @@ fn petrol_stand(b: &mut Bench) {
             &format!("c-boat-{n}"),
             holds(&boat, torque, ratio, n),
         );
-        // Before it planes, a hull needs more than the cube of speed says.
         if n < 5500. {
-            r.gap("known gap");
+            r.gap("before it planes a hull needs more than the cube of speed says");
         }
     }
     let curve = (4..30).map(|i| {
@@ -1604,8 +1600,7 @@ fn petrol_running(b: &mut Bench) {
         0.24,
         0.04,
     )
-    // The pumps and the generator on its belt are missing.
-    .gap("known gap");
+    .gap("the pumps and the generator on the belt are left out");
     // Gas in the seat, 25 N m of the converter.
     go(&mut k, &mut w, on, 25., 10.);
     b.near(
@@ -1714,7 +1709,7 @@ fn hot_walls(b: &mut Bench) {
         54.,
         11.,
     )
-    .gap("known gap");
+    .gap("the heat law knows round throats only, and this one is a ring");
     let far = [
         (50., 1.984),
         (100., 1.101),
@@ -2156,8 +2151,8 @@ fn cost(b: &mut Bench) {
         let sum: f64 = cells.iter().map(load).sum();
         std::hint::black_box(sum);
     });
-    // Around 0.12 ms on a contended CPU, 0.03 ms of it once per jet.
-    b.target(&TARGETS, "cost-ground", ground).gap("known gap");
+    b.target(&TARGETS, "cost-ground", ground)
+        .gap("took 0.12 ms on a busy machine, 0.03 of it once per jet");
 
     let make = Make::v6(&GAS);
     let mut motor = Motor::running(day);

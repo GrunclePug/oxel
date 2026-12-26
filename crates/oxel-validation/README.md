@@ -7,7 +7,7 @@ Validation harness that rebuilds published physical experiments in small isolate
 Each `Rig` (under `src/subjects/`, covering 35 subjects across boats, rigid bodies, bolts, rocket and piston engines, adaptive chunks, cloth, dust, external physics engines, granular and soil mechanics, snow, water, waves, sea, sky, space, plants, vehicles, walkers, and coupled scenes) runs one experiment without a renderer or full map and records readings on a `Bench`.
 
 - `Flume` (`src/flume.rs`) runs `oxel-hydro` directly on cells of any size; world-level rigs run on `oxel_ground::Domain` (14 cm base cells).
-- Readings are tagged as `Use::HeldOut`, `Use::Fit`, `Use::Must`, or `Use::Assumed`. Known model discrepancies are marked with `Reading::gap`, which passes while missing and fails once the gap closes so stale notes are removed.
+- Readings are tagged as `Use::HeldOut`, `Use::Seen`, `Use::Fit`, `Use::Table`, `Use::Must`, or `Use::Assumed`. Known model discrepancies are marked with `Reading::gap`, which passes while missing and fails once the gap closes so stale notes are removed.
 - Step-rate checks (`steps::RATES`, `--steps`) run rigs across `1/240`, `1/144`, `1/120`, `1/60`, `1/30`, and `1/15` s ticks and flag readings that drift from the `1/60` s reference.
 
 ## Where to Start
@@ -29,7 +29,7 @@ Each `Rig` (under `src/subjects/`, covering 35 subjects across boats, rigid bodi
 
 Depends on `oxel-ground`, `oxel-validation-scenes` (re-exporting `pace`, `plate`, `scaled`, `scene`, `soil_bin`, `tick`, `ticks`, `wheel`), and the simulation crates under test (`oxel-boat`, `oxel-bodies`, `oxel-bolts`, `oxel-burn`, `oxel-cloth`, `oxel-drift`, `oxel-hydro`, `oxel-matter`, `oxel-plants`, `oxel-whitewater`, `oxel-sea`, `oxel-sky`, `oxel-soil`, `oxel-space`, `oxel-systems`, `oxel-vehicle`, `oxel-walker`, `oxel-planet`), plus `glam`, `rayon`, `rapier2d-f64`, `rustfft`, `num-complex`, `serde_json`, and `libtest-mimic`.
 
-Bundled measurement files in `data/` are documented in [data/SOURCES.md](data/SOURCES.md). Several subjects also embed `expected.json` and measured tables from sibling crates (`crates/oxel-boat/`, `crates/oxel-bolts/data/`, `crates/oxel-burn/data/`, `crates/oxel-cloth/`, etc.) via `include_str!`.
+Bundled measurement files in `data/` are documented in [data/SOURCES.md](data/SOURCES.md). Several subjects also embed `expected.json` and measured tables from sibling crates (`crates/oxel-boat/data/`, `crates/oxel-bolts/data/` and so on) via `include_str!`.
 
 ## Known Limits
 

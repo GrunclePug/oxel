@@ -41,67 +41,113 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
     ))
 });
 
-/// What the model misses today. A window counts against two real ones, the
+/// What the model misses today, by the reason. A window counts against two real ones, the
 /// second with a dash, so one of the two is out where they differ a lot.
-const GAPS: &[&str] = &[
-    "globe/ocean_peak_share",
-    "globe/share_-200_to_-2500m",
-    "globe/closed_basin_share",
-    "globe/shelf_width_p25",
-    "globe/shelf_width_p50",
-    "globe/coast_400_800km",
-    "globe/slope_10km_p50",
-    "mountain/drainage_density_0.1km2'",
-    "mountain/theta_slope_area",
-    "mountain/theta_slope_area'",
-    "mountain/hack_exponent",
-    "mountain/hack_exponent'",
-    "mountain/hack_coefficient",
-    "mountain/ksn_045_basin",
-    "mountain/ksn_045_basin'",
-    "mountain/hypsometric_integral'",
-    "mountain/flat_share_2deg_90m'",
-    "mountain/hurst_1_4km",
-    "mountain/hurst_1_4km'",
-    "mountain/hurst_1_8m",
-    "mountain/hurst_1_8m'",
-    "mountain/hurst_8_64m",
-    "desert/ksn_045_basin'",
-    "desert/slope_median_30m",
-    "desert/slope_median_30m'",
-    "desert/flat_share_2deg_90m",
-    "desert/flat_share_2deg_90m'",
-    "desert/relief_5km_median",
-    "desert/relief_5km_median'",
-    "desert/rms_dz_L480m",
-    "desert/rms_dz_L480m'",
-    "desert/rms_dz_L1920m'",
-    "desert/slope_median_L1m",
-    "desert/slope_median_L1m'",
-    "desert/slope_median_L128m",
-    "desert/slope_median_L128m'",
-    "desert/rms_dz_L16m",
-    "desert/rms_dz_L128m",
-    "desert/curvature_spread_L16m",
-    "mouth/ksn_045_basin",
-    "mouth/relief_5km_median",
-    "mouth/rms_dz_L1920m",
-    "mouth/rms_dz_L1920m'",
-    "mouth/slope_median_L1m",
-    "mouth/slope_median_L1m'",
-    "mouth/slope_median_L128m",
-    "mouth/slope_median_L128m'",
-    "mouth/rms_dz_L1m",
-    "mouth/rms_dz_L1m'",
-    "mouth/rms_dz_L16m",
-    "mouth/rms_dz_L16m'",
-    "mouth/rms_dz_L128m",
-    "mouth/rms_dz_L128m'",
-    "mouth/curvature_spread_L16m",
-    "mouth/curvature_spread_L16m'",
-    "proof/zoom",
-    "cost/tile",
-    "cost/column",
+const GAPS: &[(&str, &[&str])] = &[
+    (
+        "too much of the sea floor lies at one depth, reason unknown",
+        &["globe/ocean_peak_share"],
+    ),
+    (
+        "too little sea floor between 200 and 2500 m deep, reason unknown",
+        &["globe/share_-200_to_-2500m"],
+    ),
+    (
+        "a basin stays closed only in dry country, and that gives too few",
+        &["globe/closed_basin_share"],
+    ),
+    (
+        "causes are averaged twice over 20 km, which widens narrow shelves",
+        &["globe/shelf_width_p25", "globe/shelf_width_p50"],
+    ),
+    (
+        "land far from the sea stands half too high, reason unknown",
+        &["globe/coast_400_800km"],
+    ),
+    (
+        "land is too steep between cells of 10 km, reason unknown",
+        &["globe/slope_10km_p50"],
+    ),
+    (
+        "rivers and heights fitted before mountain belts became rows of tilted blocks",
+        &[
+            "mountain/drainage_density_0.1km2'",
+            "mountain/theta_slope_area",
+            "mountain/theta_slope_area'",
+            "mountain/hack_exponent",
+            "mountain/hack_exponent'",
+            "mountain/hack_coefficient",
+            "mountain/hypsometric_integral'",
+            "mountain/hurst_1_4km",
+            "mountain/hurst_1_4km'",
+        ],
+    ),
+    (
+        "rivers in the fastest rising mountains are twice as steep, reason unknown",
+        &["mountain/ksn_045_basin", "mountain/ksn_045_basin'"],
+    ),
+    (
+        "too few level valley floors in the mountains, reason unknown",
+        &["mountain/flat_share_2deg_90m'"],
+    ),
+    (
+        "ground between 1 and 64 m is shaped by eye and too smooth",
+        &[
+            "mountain/hurst_1_8m",
+            "mountain/hurst_1_8m'",
+            "mountain/hurst_8_64m",
+        ],
+    ),
+    (
+        "the generated window is a steeper kind of land than the real one",
+        &[
+            "desert/ksn_045_basin'",
+            "desert/slope_median_30m",
+            "desert/slope_median_30m'",
+            "desert/flat_share_2deg_90m",
+            "desert/flat_share_2deg_90m'",
+            "desert/relief_5km_median",
+            "desert/relief_5km_median'",
+            "desert/rms_dz_L480m",
+            "desert/rms_dz_L480m'",
+            "desert/rms_dz_L1920m'",
+            "desert/slope_median_L1m",
+            "desert/slope_median_L1m'",
+            "desert/slope_median_L128m",
+            "desert/slope_median_L128m'",
+            "desert/rms_dz_L16m",
+            "desert/rms_dz_L128m",
+            "desert/curvature_spread_L16m",
+            "mouth/ksn_045_basin",
+            "mouth/relief_5km_median",
+            "mouth/rms_dz_L1920m",
+            "mouth/rms_dz_L1920m'",
+            "mouth/slope_median_L1m",
+            "mouth/slope_median_L1m'",
+            "mouth/slope_median_L128m",
+            "mouth/slope_median_L128m'",
+            "mouth/rms_dz_L1m",
+            "mouth/rms_dz_L1m'",
+            "mouth/rms_dz_L16m",
+            "mouth/rms_dz_L16m'",
+            "mouth/rms_dz_L128m",
+            "mouth/rms_dz_L128m'",
+            "mouth/curvature_spread_L16m",
+            "mouth/curvature_spread_L16m'",
+        ],
+    ),
+    (
+        "each level solves the hills again, which shifts steep cells",
+        &["proof/zoom"],
+    ),
+    (
+        "each tile of 128 cells works out margins of 44 on all sides",
+        &["cost/tile"],
+    ),
+    (
+        "takes 1 µs of splines, noise and gullies on a busy machine",
+        &["cost/column"],
+    ),
 ];
 
 fn all(bench: &mut Bench, rows: impl IntoIterator<Item = (String, f64)>) {
@@ -109,8 +155,8 @@ fn all(bench: &mut Bench, rows: impl IntoIterator<Item = (String, f64)>) {
         for id in [id.clone(), id + "'"] {
             if TARGETS.ids().any(|t| t == id) {
                 let r = bench.target(&TARGETS, &id, got);
-                if GAPS.contains(&&*id) {
-                    r.gap("known gap");
+                if let Some((why, _)) = GAPS.iter().find(|(_, ids)| ids.contains(&&*id)) {
+                    r.gap(why);
                 }
             }
         }

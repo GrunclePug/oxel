@@ -107,6 +107,7 @@ pub fn days_of_thaw(bench: &mut Bench) {
             0.02..=0.2,
         )
         .must();
+    const CLAY: &str = "soaked loam takes the plate values of a clay that carries far more";
     // A plate goes 1 cm into sandy loam with 15 % of water under 60 kPa and falls
     // through it at 22 %, which fills about seven tenths of its pores.
     bench
@@ -116,7 +117,7 @@ pub fn days_of_thaw(bench: &mut Bench) {
             deep / shallow,
             3. ..=f64::INFINITY,
         )
-        .gap("known gap");
+        .gap(CLAY);
     bench
         .within(
             "wheel on the loam: pull after the thaw over that before the snow",
@@ -124,5 +125,5 @@ pub fn days_of_thaw(bench: &mut Bench) {
             mud / firm,
             -1. ..=0.5,
         )
-        .gap("known gap");
+        .gap(CLAY);
 }

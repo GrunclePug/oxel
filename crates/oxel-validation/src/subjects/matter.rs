@@ -158,7 +158,7 @@ fn rubber_blocks(bench: &mut Bench) {
         if room.0 > 1. {
             // They say that the plates of this one gave way too. That would make
             // the block stiffer still.
-            reading.gap("known gap");
+            reading.gap("a flat block presses back a quarter too softly, reason unknown");
         }
     }
 }

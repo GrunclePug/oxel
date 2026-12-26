@@ -375,7 +375,7 @@ fn start(bench: &mut Bench) {
     bench
         .target(&t, "start.catch", f64::from(caught) / 24.)
         // Two stand on the end of the tooth, 2 degrees askew. Half a turn back frees both.
-        .gap("known gap");
+        .gap("some nuts stand askew on the end of a tooth until turned back");
 
     // Backwards with a light push. A fall counts from a twentieth of the pitch
     // in 20 ms, and falls within a quarter of a turn are one click.
@@ -408,8 +408,7 @@ fn start(bench: &mut Bench) {
     bench.target(&t, "start.clicks", f64::from(clicks) / 5.);
     bench
         .target(&t, "start.click_height", fallen / 5. / j.size.pitch)
-        // The chamfer lets the nut slide off early.
-        .gap("known gap");
+        .gap("the chamfer lets the nut slide off early, so it falls half as far");
 }
 
 /// A nut that a robot turns on askew.
@@ -431,8 +430,7 @@ fn jam(bench: &mut Bench) {
     }
     bench
         .target(&t, "start.jam", 0.5 * (low + high))
-        // The paper's own theory gives 0.8 degrees too.
-        .gap("known gap");
+        .gap("it jams at 0.8 degrees, as the paper's own theory says");
     let tilts = [1.5, 1.75, 1.9, 2.05, 2.4];
     let depth: f64 = tilts.iter().flat_map(|t| eight(*t)).map(|r| r.depth).sum();
     bench.target(&t, "start.jam_depth", depth / 40.);
@@ -445,8 +443,7 @@ fn jam(bench: &mut Bench) {
             "start.jam_share",
             middle(lean.iter().map(|r| r.share).collect()),
         )
-        // 0.21 where the thread had caught well.
-        .gap("known gap");
+        .gap("0.21 where the thread catches well, but the middle of eight angles catches badly");
     bench.target(
         &t,
         "start.straight",
@@ -657,9 +654,7 @@ fn break_it(bench: &mut Bench) {
             2.,
         );
         if degrees == 100. {
-            // The outer fibre yields first and the rest follows. Here the whole
-            // section flows at once, a little later.
-            reading.gap("known gap");
+            reading.gap("the whole section yields at once, while the outer fibre should go first");
         }
         bench.near(
             &format!("torque {degrees} degrees after 30 kN"),
@@ -705,8 +700,7 @@ fn stretch(bench: &mut Bench) {
         let turns = (s.turned - turned).abs() / TAU;
         let reading = bench.target(&t, id, (s.tension() - from) * 1e-3 / turns);
         if size.d == 0.024 {
-            // In the same tests a thinner M20 is stiffer than the M24.
-            reading.gap("known gap");
+            reading.gap("the table contradicts itself, its thinner M20 is stiffer than the M24");
         }
     }
 }
@@ -737,8 +731,7 @@ fn strip(bench: &mut Bench) {
     for (id, size, height, nut, proof) in cases {
         let reading = bench.target(&t, id, pull_off(size, height, nut) / proof);
         if ["strip.m24", "strip.thin"].contains(&id) {
-            // One share for all teeth.
-            reading.gap("known gap");
+            reading.gap("one factor serves all teeth, fitted to a single M10 nut");
         }
     }
 }
@@ -810,14 +803,14 @@ fn shake(bench: &mut Bench) {
         s.cycle(15e-6);
     });
     bench.target(&t, "shake.small", 1. - s.tension() / start);
-    // Both loosen too fast at the end, the fine one much too fast. Real
-    // friction grows while the parts rub, and here it stays.
+    // Both loosen too fast at the end, the fine one much too fast.
+    let rubs = "friction stays the same, while real friction grows as parts rub";
     bench
         .target(&t, "shake.coarse", half(kasei(1.5), 80e-6))
-        .gap("known gap");
+        .gap(rubs);
     bench
         .target(&t, "shake.fine", half(kasei(1.25), 80e-6))
-        .gap("known gap");
+        .gap(rubs);
 
     let m8 = |rub: [f64; 2], grip: f64| Joint {
         flats: 0.013,
@@ -840,7 +833,7 @@ fn shake(bench: &mut Bench) {
         .target(&t, "shake.ince", (start - s.tension()) / 400.)
         // Theirs loosens evenly for 850 cycles. Their friction under the nut
         // grew from 0.12 to 0.20 in seven tightenings.
-        .gap("known gap");
+        .gap(rubs);
 
     for (id, pull) in [("shake.torque_5", 5e3), ("shake.torque_15", 15e3)] {
         let mut s = Stand::tight(&m8([0.15; 2], 0.03), pull);
@@ -850,9 +843,7 @@ fn shake(bench: &mut Bench) {
         });
         let reading = bench.target(&t, id, s.cycle(0.65e-3).torque);
         if pull > 1e4 {
-            // Grip and friction are not published. With these the bolt bends
-            // and nothing slips.
-            reading.gap("known gap");
+            reading.gap("grip and friction are not published, and with ours nothing slips");
         }
     }
 
@@ -1034,7 +1025,9 @@ fn wheel_on(bench: &mut Bench) {
     bench.target(&t, "wheel.centred", centred);
     // A cone of 60 degrees slides at a friction of 0.15, so each nut pulls its
     // own hole to the middle, also the first one at full torque.
-    bench.target(&t, "wheel.crooked", crooked).gap("known gap");
+    bench
+        .target(&t, "wheel.crooked", crooked)
+        .gap("a cone slides at this friction, so each nut centres its own hole");
     bench.target(&t, "wheel.again", again);
 }
 
@@ -1127,15 +1120,13 @@ fn driver(bench: &mut Bench) {
         if name == "soft" {
             bench
                 .target(&t, "driver.soft_1", at(1.))
-                // The maker does not say how soft his joint is.
-                .gap("known gap");
+                .gap("the maker does not say how soft his joint is");
             let mut late = single(d, pitch, grip);
             let early = hammer(&mut late, rate, 1.).1.len();
             bench
                 .target(&t, "driver.rate", (blows.len() - early) as f64 / 4.)
-                // It read 26.5 while a step cost the flying hammer speed. The
-                // blows of a real one slow down more under load than these.
-                .gap("known gap");
+                // It read 26.5 while a step cost the flying hammer speed.
+                .gap("its blows slow down less under load than those of a real one");
             let more = hammer(&mut all, rate, 2.).0;
             let more = more[more.len() - 1] / pulls[pulls.len() - 1];
             bench.target(&t, "driver.again", more);

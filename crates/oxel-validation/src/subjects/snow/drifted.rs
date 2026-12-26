@@ -80,7 +80,7 @@ pub fn ruts_in_wind(bench: &mut Bench) {
     let starts = starts.unwrap_or(f64::INFINITY);
     bench
         .within("wind that drifts it", "m/s", starts, 0. ..=6.)
-        .gap("known gap");
+        .gap("snow begins to drift a tenth too late, reason unknown");
 
     let ruts = [20..24, 33..37];
     let mut sheet = field(4, |x| {
@@ -173,8 +173,10 @@ pub fn calm_behind_a_block(bench: &mut Bench) {
         let what = format!("calm behind a block {wide} heights wide");
         let got = calm as f64 / 7.;
         let reading = bench.near(&what, "heights", got, measured, 0.3 * measured);
-        // By a cell or two.
-        known(reading, (wide == 1).then_some("known gap"));
+        known(
+            reading,
+            (wide == 1).then_some("a few cells too long, and seven cells make the whole height"),
+        );
     }
 }
 
@@ -210,13 +212,20 @@ pub fn drifts_at_a_fence(bench: &mut Bench) {
     for (heights, measured) in [(1, 0.64), (3, 0.36), (5, 0.19)] {
         let what = format!("depth {heights} heights before it");
         let reading = bench.near(&what, "heights", solid[FENCE - 4 * heights], measured, 0.15);
-        // The law slows the wind too little right before a wall.
-        known(reading, (heights == 1).then_some("known gap"));
+        known(
+            reading,
+            (heights == 1).then_some("the wind slows too little right before a wall"),
+        );
     }
     for (heights, measured) in [(2, 0.75), (5, 0.32), (8, 0.1), (11, 0.05)] {
         let what = format!("depth {heights} heights behind it");
         let reading = bench.near(&what, "heights", solid[FENCE + 4 * heights], measured, 0.15);
-        known(reading, (heights > 2).then_some("known gap"));
+        known(
+            reading,
+            (heights > 2).then_some(
+                "behind an edge wind returns along a slope of 0.04, so drifts never end",
+            ),
+        );
     }
     let behind = run(0.5, 9)[FENCE + 1..]
         .iter()
@@ -225,5 +234,5 @@ pub fn drifts_at_a_fence(bench: &mut Bench) {
     let what = "area behind one that is half open";
     bench
         .near(what, "heights²", behind, 19.3, 2.)
-        .gap("known gap");
+        .gap("the law makes little difference between a solid fence and a half open one");
 }

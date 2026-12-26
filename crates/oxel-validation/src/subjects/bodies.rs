@@ -135,6 +135,9 @@ impl Lab {
     }
 }
 
+/// Why what swings or sails in the water loses too much or too little to its waves.
+const LONG_WAVES: &str = "water in one layer makes long waves only, and these are short";
+
 /// Where a series turns, as time and value. `tick` is the time between two points.
 fn turns(series: &[f64], tick: f64) -> Vec<[f64; 2]> {
     let turned = |w: &[f64]| (w[1] - w[0]) * (w[1] - w[2]) > 0.;
@@ -189,8 +192,6 @@ fn floating_sphere(bench: &mut Bench) {
         let mm = 1e3 * start;
         // The first turn is a trough.
         let crest = turn(&turns(&heights, tick()), 3);
-        // The water that goes along is that of fast swings, however small the ball
-        // makes its waves.
         bench
             .near(
                 &format!("time of two swings, let go {mm:.0} mm high"),
@@ -199,8 +200,7 @@ fn floating_sphere(bench: &mut Bench) {
                 time,
                 0.02,
             )
-            .gap("known gap");
-        // Around a body the flow is of first order, which takes a little of a swing.
+            .gap("the water that swings along is that of fast swings at every pace");
         bench
             .near(
                 &format!("height left after two swings, let go {mm:.0} mm high"),
@@ -209,7 +209,7 @@ fn floating_sphere(bench: &mut Bench) {
                 second / start,
                 0.02,
             )
-            .gap("known gap");
+            .gap("the flow beside a body is of first order and eats the swing");
         let points = heights
             .iter()
             .enumerate()
@@ -273,7 +273,7 @@ fn heave_of_a_cylinder(bench: &mut Bench) {
         // pace and take a third of what is left with each swing, not 0.4.
         let late = bench.near(&format!("time of turn {}", n + 1), "s", at, time, 0.02);
         if n < 3 {
-            late.gap("known gap");
+            late.gap(LONG_WAVES);
         }
         bench
             .near(
@@ -283,7 +283,7 @@ fn heave_of_a_cylinder(bench: &mut Bench) {
                 left,
                 0.03,
             )
-            .gap("known gap");
+            .gap(LONG_WAVES);
     }
     let points = heights
         .iter()
@@ -343,6 +343,11 @@ fn roll_of_a_box(bench: &mut Bench) {
         );
         // Real waves of this pace are short and take little away. The long ones
         // of the world take more, and all of it at small tilts.
+        let why = if tilt > 20. {
+            "swings on too far from a large tilt, reason unknown"
+        } else {
+            LONG_WAVES
+        };
         bench
             .near(
                 &name("tilt after one swing"),
@@ -351,7 +356,7 @@ fn roll_of_a_box(bench: &mut Bench) {
                 one,
                 0.3,
             )
-            .gap("known gap");
+            .gap(why);
         bench
             .near(
                 &name("tilt after two swings"),
@@ -360,7 +365,7 @@ fn roll_of_a_box(bench: &mut Bench) {
                 two,
                 0.3,
             )
-            .gap("known gap");
+            .gap(why);
         let points = tilts
             .iter()
             .enumerate()
@@ -533,7 +538,7 @@ fn ship_wake(bench: &mut Bench) {
             real.count() as f64 / arms.len() as f64,
             0.9..=1.,
         )
-        .gap("known gap");
+        .gap(LONG_WAVES);
     bench.curve(
         "highest water",
         ["behind the bow m", "off the track deg"],
@@ -564,8 +569,8 @@ fn drop_into_sand(bench: &mut Bench) {
             curve.push([f64::from(i) * tick(), 0.45 - lab.at(ball)[1]]);
         }
         let got = curve.last().expect("the ball falls for at least a tick")[1];
-        // The sand of the world has the plates of one dense sand. The same ball
-        // went 0.15 to 0.23 m into a dense one.
+        // One table of plates stands for sand of any density. The same ball went
+        // 0.15 to 0.23 m into a dense one.
         let pit = bench.near(
             &format!("depth after a fall of {height} m"),
             "m",
@@ -574,7 +579,7 @@ fn drop_into_sand(bench: &mut Bench) {
             0.05,
         );
         if height > 5. {
-            pit.gap("known gap");
+            pit.gap("one table of plates stands for sand of any density, loose or dense");
         }
         bench.curve(&format!("{height} m"), ["time s", "depth m"], curve);
     }

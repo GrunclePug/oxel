@@ -49,7 +49,7 @@ fn crushed_stone(bench: &mut Bench) {
             loose.rest_slope().atan().to_degrees(),
             28. ..=30.8,
         )
-        .gap("known gap");
+        .gap("dry gravel rests at one slope of 38 degrees, whatever its stones");
     let normal = 100e3;
     bench
         .within(
@@ -60,7 +60,7 @@ fn crushed_stone(bench: &mut Bench) {
                 .to_degrees(),
             44.8..=56.4,
         )
-        .gap("known gap");
+        .gap("friction is set by tyres sliding on loose stones, not by the stones");
 }
 
 /// Roads that end in a deep bed of loose stones to stop trucks. The design table
@@ -83,7 +83,7 @@ fn arrester_bed(bench: &mut Bench) {
     );
     bench
         .near("resistance in an arrester bed", "1", resistance, 0.516, 0.1)
-        .gap("known gap");
+        .gap("deep loose gravel is as stiff as the top of a gravel road");
 }
 
 /// A small aircraft tyre, 13 inches across, rolls at 11 to 18 m/s over angular

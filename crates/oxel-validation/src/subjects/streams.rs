@@ -57,17 +57,25 @@ fn run_down(mut c: water::Column, slope: f64, radius: f64, minutes: i32) -> wate
 /// Water over fine sand in a laboratory flume: how fast it runs at a depth and a
 /// slope, and how much sand it takes along.
 fn sand_flume(bench: &mut Bench) {
+    const TWICE: &str = "carries up to twice the sand of the flume, reason unknown";
     // Width in m, discharge in m³/s, bed slope in %, depth in m, sand in g/s.
     // Depths by gauge and by profile differ by up to 15 %. A flow grows with
     // depth to the power 1.5, so that is 22 % of it. What came out was within
     // 20 % of the sand fed in, and it grows with the flow.
-    for (wide, flow, slope, deep, load, hits) in [
-        (0.201, 0.00263, 1.22, 0.0198, 24., true),
-        (0.201, 0.01543, 0.55, 0.0829, 58., true),
-        (0.305, 0.02078, 0.44, 0.0805, 51., false),
-        (0.402, 0.00515, 0.63, 0.0277, 12., true),
-        (0.402, 0.01028, 0.27, 0.0582, 8.9, false),
-        (0.402, 0.02078, 0.48, 0.0625, 84., false),
+    for (wide, flow, slope, deep, load, why) in [
+        (0.201, 0.00263, 1.22, 0.0198, 24., None),
+        (0.201, 0.01543, 0.55, 0.0829, 58., None),
+        (0.305, 0.02078, 0.44, 0.0805, 51., Some(TWICE)),
+        (0.402, 0.00515, 0.63, 0.0277, 12., None),
+        (
+            0.402,
+            0.01028,
+            0.27,
+            0.0582,
+            8.9,
+            Some("carries half the sand of the flume, reason unknown"),
+        ),
+        (0.402, 0.02078, 0.48, 0.0625, 84., Some(TWICE)),
     ] {
         let mut c = water::Column {
             soil: [0., 0.3, 0., 0.],
@@ -88,16 +96,15 @@ fn sand_flume(bench: &mut Bench) {
         let sand: f64 = c.water.cargo[4 + 3..4 + 6].iter().sum();
         let carried = sand * water::BULK_KG_M3[1] * c.water.vz;
         let measured = load / 1e3 / wide;
-        let read = bench.near(
-            &format!("sand carried, {name}"),
-            "kg/m/s",
-            carried,
-            measured,
-            0.42 * measured,
-        );
-        if !hits {
-            read.gap("known gap");
-        }
+        bench
+            .near(
+                &format!("sand carried, {name}"),
+                "kg/m/s",
+                carried,
+                measured,
+                0.42 * measured,
+            )
+            .gap = why;
     }
 }
 
@@ -160,23 +167,24 @@ fn rivers(bench: &mut Bench) {
         ..water::Column::default()
     };
     let gravel = soil([1., 0., 0., 0.]);
-    for (name, speed, slope, radius, bed, hits) in [
+    const STONES: &str = "one law for all stones, too slow by up to 27 % here";
+    for (name, speed, slope, radius, bed, why) in [
         (
             "sand, gravel and boulders",
             2.61,
             0.00125,
             3.80,
             stones(0.325),
-            false,
+            Some(STONES),
         ),
-        ("coarse gravel", 2.66, 0.0034, 1.65, gravel, false),
+        ("coarse gravel", 2.66, 0.0034, 1.65, gravel, Some(STONES)),
         (
             "gravel, boulders and rock",
             2.69,
             0.00079,
             5.98,
             gravel,
-            true,
+            None,
         ),
         (
             "boulders of 16 cm",
@@ -184,7 +192,7 @@ fn rivers(bench: &mut Bench) {
             0.00236,
             3.20,
             stones(0.32),
-            false,
+            Some(STONES),
         ),
         (
             "boulders of 14 cm",
@@ -192,7 +200,7 @@ fn rivers(bench: &mut Bench) {
             0.00358,
             2.62,
             stones(0.285),
-            true,
+            None,
         ),
         (
             "sand and silt between bushes",
@@ -200,7 +208,7 @@ fn rivers(bench: &mut Bench) {
             0.00124,
             2.12,
             soil([0., 0.5, 0.5, 0.]),
-            false,
+            Some("the ground knows no bushes, so they brake nothing"),
         ),
         (
             "rock and boulders",
@@ -208,37 +216,37 @@ fn rivers(bench: &mut Bench) {
             0.00495,
             1.67,
             stones(0.46),
-            false,
+            Some(STONES),
         ),
     ] {
         let mut c = bed;
         c.water.depth = radius;
         c.pore_water = c.pore_capacity();
         let c = run_down(c, slope, radius, 10);
-        let read = bench.near(
-            &format!("speed over {name}"),
-            "m/s",
-            c.water.vz,
-            speed,
-            0.1 * speed,
-        );
-        if !hits {
-            read.gap("known gap");
-        }
+        bench
+            .near(
+                &format!("speed over {name}"),
+                "m/s",
+                c.water.vz,
+                speed,
+                0.1 * speed,
+            )
+            .gap = why;
     }
 }
 
 /// Water a few millimetres deep runs down a board with grains glued to it, as rain
 /// runs off a road.
 fn sheet_on_grains(bench: &mut Bench) {
+    const SPREAD: &str = "the law of drag meets 384 such sheets only to 18 %";
     // Width that 84 % of the grains stay below, read from the figure of the sieves, the
     // flow in m²/s, and the depths of all runs within 15 % of that flow, on 2 %.
-    for (size, flow, low, high, hits) in [
-        (1.67, 0.0005, 3.5, 4.3, true),
-        (1.67, 0.001, 3.9, 5.8, true),
-        (1.67, 0.002, 5.7, 7.6, false),
-        (4.05, 0.001, 8.5, 10.1, false),
-        (4.05, 0.003, 11.4, 13.2, true),
+    for (size, flow, low, high, why) in [
+        (1.67, 0.0005, 3.5, 4.3, None),
+        (1.67, 0.001, 3.9, 5.8, None),
+        (1.67, 0.002, 5.7, 7.6, Some(SPREAD)),
+        (4.05, 0.001, 8.5, 10.1, Some(SPREAD)),
+        (4.05, 0.003, 11.4, 13.2, None),
     ] {
         let mut c = water::Column {
             bare_rough: water::STONE_ROUGH * size / 1e3,
@@ -251,15 +259,14 @@ fn sheet_on_grains(bench: &mut Bench) {
             // The same flow all the time, as deep as its speed leaves it.
             c.water.depth += 0.1 * (flow / c.water.vz - c.water.depth).clamp(-1e-3, 1e-3);
         }
-        let read = bench.within(
-            &format!("depth of {:.1} l/s/m over grains of {size} mm", 1e3 * flow),
-            "mm",
-            1e3 * c.water.depth,
-            low..=high,
-        );
-        if !hits {
-            read.gap("known gap");
-        }
+        bench
+            .within(
+                &format!("depth of {:.1} l/s/m over grains of {size} mm", 1e3 * flow),
+                "mm",
+                1e3 * c.water.depth,
+                low..=high,
+            )
+            .gap = why;
     }
 }
 
@@ -324,7 +331,7 @@ fn brink(bench: &mut Bench) {
                 flume.columns[ends[0]].water.depth / critical,
                 0.70..=0.73,
             )
-            .gap("known gap");
+            .gap("pressure is that of resting water, so nothing thins it before it falls");
     }
 }
 
@@ -382,10 +389,10 @@ fn dam_break_bend(bench: &mut Bench) {
     // "at 14 s nearly at the reservoir". So the spreads are what those words allow.
     bench
         .near("water comes to the bend", "s", turn, 3., 0.4)
-        .gap("known gap");
+        .gap("the front comes to the bend almost a second early, reason unknown");
     bench.near("water comes to the open end", "s", end, 5.2, 0.5);
     bench
         .near("the step is back at the tank", "s", back, 14., 1.)
-        .gap("known gap");
+        .gap("the step is back at the tank 1.5 s late, reason unknown");
     bench.curve("one metre from the tank", ["time s", "depth m"], curve);
 }

@@ -203,10 +203,9 @@ pub const MAST: Rig = Rig::new(
             towards: 0.,
             roughness: 0.01,
         };
-        // Low by 0.06 at 2 m: the roughness that the mast sees up high is not
-        // that of the grass at its foot.
+        // Low by 0.06 at 2 m.
         b.target(&TARGETS, "n-mast-2", wind.share(2.))
-            .gap("known gap");
+            .gap("one roughness holds for all heights, but the grass below has its own");
         b.target(&TARGETS, "n-mast-80", wind.share(80.));
         let seen = table!("mast.csv");
         let rows = seen

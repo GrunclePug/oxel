@@ -539,9 +539,8 @@ fn nothing_flies_from_below(bench: &mut Bench) {
                 0. ..=1e-6,
             )
             .must();
-        // In so small a box they keep their height, and the water sinks by 2 cm.
         if travel == 0. {
-            read.gap("known gap");
+            read.gap("in so small a box waves do not fade and bare the wheel");
         }
     }
     let mut last = 0.;

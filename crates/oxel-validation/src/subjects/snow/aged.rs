@@ -1,11 +1,16 @@
 //! What time, warmth and water do to snow that nobody touches.
 //!
 //! A column of snow takes steps of an hour, so days cost nothing here.
-use super::{FRESH, MATERIAL, Sample, Snow, known};
+use super::{FRESH, Sample, Snow, known};
 use crate::Bench;
 use oxel_hydro::{Forcing, advance_column};
 
 const HOUR: f64 = 3600.;
+
+/// Why rows of a table miss.
+const PACE: Option<&str> = Some("bonds set at one pace here, while denser snow sets faster");
+const START: Option<&str> =
+    Some("our start is snow just broken, theirs was drawn back from later days");
 
 /// Still air of some temperature for some hours.
 fn wait(snow: &mut Sample, hours: f64, celsius: f64) {
@@ -36,8 +41,8 @@ pub fn sieved_snow_bonds(bench: &mut Bench) {
     for (density, power, spread, gap) in [
         (104., 0.07, 0.03, None),
         (201., 0.15, 0.06, None),
-        (340., 0.18, 0.02, MATERIAL),
-        (357., 0.22, 0.03, MATERIAL),
+        (340., 0.18, 0.02, PACE),
+        (357., 0.22, 0.03, PACE),
     ] {
         let mut snow = Snow {
             depth: 0.09,
@@ -62,9 +67,9 @@ pub fn sieved_snow_bonds(bench: &mut Bench) {
 /// weaker than that, as the next rig shows, so the warm rows end too high here.
 pub fn pressed_snow_sets(bench: &mut Bench) {
     for (celsius, days, measured, spread, gap) in [
-        (-3., 16., 1.37, 0.08, MATERIAL),
-        (-10., 16., 1.81, 0.2, MATERIAL),
-        (-19., 9., 1.87, 0.17, MATERIAL),
+        (-3., 16., 1.37, 0.08, START),
+        (-10., 16., 1.81, 0.2, START),
+        (-19., 9., 1.87, 0.17, START),
         (-38., 4., 1.35, 0.3, None),
     ] {
         let mut snow = Snow {
@@ -115,7 +120,7 @@ pub fn pressed_snow_hardens(bench: &mut Bench) {
 ///
 /// The track of the morning carries what would sink in the evening before.
 pub fn track_sets(bench: &mut Bench) {
-    for (passes, measured, gap) in [(2, 2.7, None), (5, 5.5, MATERIAL), (10, 14., MATERIAL)] {
+    for (passes, measured, gap) in [(2, 2.7, None), (5, 5.5, PACE), (10, 14., PACE)] {
         let mut track = Snow {
             depth: 0.3,
             density: 210.,

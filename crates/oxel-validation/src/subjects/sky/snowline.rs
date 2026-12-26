@@ -197,10 +197,9 @@ pub const SNOWLINE: Rig = Rig::new(
             .collect();
         for ((id, ..), line) in known.iter().zip(lines) {
             let reading = b.target(&TARGETS, id, line);
-            // Weather data in cells of 2.5 degrees know neither the snowy side
-            // of the New Zealand Alps.
             if id == "s-brewster" {
-                reading.gap("known gap");
+                reading
+                    .gap("weather in cells of 2.5 degrees misses the snowy side of the mountains");
             }
         }
     },

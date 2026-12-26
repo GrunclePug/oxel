@@ -202,12 +202,14 @@ fn wall_collapse(bench: &mut Bench) {
             0.25 * law,
         );
         if slender == 2. {
-            // It still runs 30 % too far.
-            reading.gap("known gap");
+            reading.gap("runs 30 % too far between glass plates, reason unknown");
         }
         bench.curve(&format!("{slender}"), ["length m", "height m"], end);
     }
 }
+
+/// Why plates and cones find the sand too soft.
+const ONE_SAND: &str = "one table of plates stands for sand at any density and dampness";
 
 /// The cone of the WES, 20 mm across, pushed into air-dry dune sand at 3 cm/s.
 /// The cone index is force over base area, as a mean over the upper 15 cm. Read
@@ -230,7 +232,7 @@ fn cone_and_density(bench: &mut Bench) {
                 index * PSI,
                 7. * PSI,
             )
-            .gap("known gap");
+            .gap(ONE_SAND);
     }
 }
 
@@ -257,7 +259,7 @@ fn plate_loose_to_dense(bench: &mut Bench) {
                     // Two ways to make the same loose bed agreed within a tenth.
                     15. + 0.1 * kpa,
                 )
-                .gap("known gap");
+                .gap(ONE_SAND);
         }
     }
 }
@@ -288,7 +290,7 @@ fn plate_and_ring(bench: &mut Bench) {
                 peak,
                 0.1 * peak,
             )
-            .gap("known gap");
+            .gap("the table's sand slips at 28 degrees, this looser one at 23");
     }
     bench.within(
         "displacement to 63 % of the shear stress",
@@ -317,7 +319,7 @@ fn footing_wet_to_dry(bench: &mut Bench) {
             damp / carries(1.),
             3.4..=12.,
         )
-        .gap("known gap");
+        .gap("flooded sand takes the plate values of a clay, which carry more");
     // 73/172, 92/203, 118/268 and 115/385.
     bench
         .within(
@@ -326,7 +328,7 @@ fn footing_wet_to_dry(bench: &mut Bench) {
             carries(0.15) / damp,
             0.25..=0.55,
         )
-        .gap("known gap");
+        .gap("suction does not stiffen sand under a plate, so draining changes little");
 }
 
 /// Beach sand with about 1 % of water by volume, tamped into a pipe of 14 cm and
@@ -372,5 +374,5 @@ fn castle(bench: &mut Bench) {
             0.98,
             0.1,
         )
-        .gap("known gap");
+        .gap("damp sand sticks with 0.6 kPa here, and such a tower needs 3.5");
 }

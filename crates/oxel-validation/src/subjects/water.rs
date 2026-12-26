@@ -11,6 +11,8 @@ use oxel_ground::{Brush, CELL, Column, Domain, Geology, Location, Tool, TyreKind
 use oxel_systems::ground::Immersion;
 use oxel_vehicle::rigid;
 
+const ONE_SPEED: &str = "waves run at one speed whatever their length, for dispersion is off";
+
 pub const RIGS: &[Rig] = &[
     Rig::new(
         "water/column-collapse",
@@ -225,7 +227,7 @@ fn dam_break_profile(bench: &mut Bench) {
                 1e3 * level(&real),
                 5.,
             )
-            .gap("known gap");
+            .gap("pressure is that of resting water, so crests do not stand up");
         // One row of points is 2 cm. The gate took 0.1 s to open, and that
         // holds the real front back by a few centimetres.
         let read = bench.near(
@@ -236,9 +238,8 @@ fn dam_break_profile(bench: &mut Bench) {
             0.05,
         );
         if still < 0.02 {
-            read.gap("known gap");
+            read.gap("the front is a centimetre short where long steps end with every tick");
         }
-        // One depth for each place has no curling crest.
         bench
             .within(
                 &format!("error of the surface, {mm} mm in the flume"),
@@ -246,7 +247,7 @@ fn dam_break_profile(bench: &mut Bench) {
                 1e3 * f64::sqrt(square / count),
                 0. ..=5.,
             )
-            .gap("known gap");
+            .gap("one depth for each place has no curling crest");
         bench.curve(
             &format!("measured {mm}"),
             ["beyond gate m", "surface m"],
@@ -293,7 +294,7 @@ fn column_collapse(bench: &mut Bench) {
                     0.05,
                 );
                 if rows[k].0 > 5. {
-                    read.gap("known gap");
+                    read.gap("drag holds the thin front back too much");
                 }
             }
             curve.push([time - start, front]);
@@ -346,7 +347,6 @@ fn dam_break_box(bench: &mut Bench) {
         0.150,
         2. / 60.,
     );
-    // Real water jumps over the box and leaves a hole behind it.
     bench
         .near(
             "water comes behind the box, after gauge 1",
@@ -355,7 +355,7 @@ fn dam_break_box(bench: &mut Bench) {
             0.702,
             2. / 60.,
         )
-        .gap("known gap");
+        .gap("no water can leave the bed, so none jumps over the box");
     for (i, name) in [
         "in front",
         "before the box",
@@ -428,15 +428,19 @@ fn dam_break_sill(bench: &mut Bench) {
         // Others read these curves off a figure, to about 1 cm and 0.2 s, and the
         // goal of 4 cm is ours. The wave that the sill throws back runs 1.2 s
         // ahead of the real one, on cells of 5 cm as well.
-        let read = bench.within(
-            &format!("error of the depth {gauge} m beyond the gate"),
-            "mm",
-            1e3 * (square / real.len() as f64).sqrt(),
-            0. ..=40.,
-        );
-        if gauge != 13. {
-            read.gap("known gap");
-        }
+        let why = match gauge {
+            13. => None,
+            20. => Some("water comes over the sill too early, reason unknown"),
+            _ => Some("the wave that the sill throws back comes too early, reason unknown"),
+        };
+        bench
+            .within(
+                &format!("error of the depth {gauge} m beyond the gate"),
+                "mm",
+                1e3 * (square / real.len() as f64).sqrt(),
+                0. ..=40.,
+            )
+            .gap = why;
         bench.curve(
             &format!("ours {gauge}"),
             ["time s", "depth m"],
@@ -517,7 +521,7 @@ fn rest_in_a_tank(bench: &mut Bench) {
             rest.loss(8),
             0.0038..=0.006,
         )
-        .gap("known gap");
+        .gap("waves steepen for want of dispersion, and the tilted start is no pure swing");
     // Waves in deep water: ω² = g k tanh(k h) with k R = 1.841.
     let k = 1.841 / RADIUS;
     let hertz = (G * k * (k * DEEP).tanh()).sqrt() / std::f64::consts::TAU;
@@ -530,7 +534,7 @@ fn rest_in_a_tank(bench: &mut Bench) {
             0.02 * hertz,
         )
         .must()
-        .gap("known gap");
+        .gap(ONE_SPEED);
     bench.curve("height at the wall", ["time s", "height m"], rest.0);
 }
 
@@ -540,10 +544,20 @@ fn rest_in_a_dish(bench: &mut Bench) {
     // Depth, damping ratio and frequency. The ratios are read off fig. 11 to
     // 0.0001. No spread is given. A tank of 50 cm scattered by 23 % (Bäuerlein and
     // Avila 2021, J. Fluid Mech. 925, A22: 0.065 ± 0.015 per second).
-    for (deep, ratio, hertz) in [
-        (0.04, 0.0073, 0.76),
-        (0.08, 0.0035, 1.04),
-        (0.12, 0.0028, 1.19),
+    for (deep, ratio, hertz, why) in [
+        (
+            0.04,
+            0.0073,
+            0.76,
+            Some("wave drag is that of a turbulent bed, in this dish it is viscous"),
+        ),
+        (0.08, 0.0035, 1.04, None),
+        (
+            0.12,
+            0.0028,
+            1.19,
+            Some("dispersion is off, so a swing steepens into a bore and fades"),
+        ),
     ] {
         const LONG: f64 = 0.4;
         let mut dish = Flume::new(0.01, [0.01, LONG], |[_, z]| {
@@ -555,16 +569,15 @@ fn rest_in_a_dish(bench: &mut Bench) {
         let rest = Swings::watch(&mut dish, [0., 0.], deep, 12., 0.01);
         let cm = 100. * deep;
         // A swing loses 2 pi times the damping ratio.
-        let read = bench.near(
-            &format!("loss of height in a swing, {cm} cm deep"),
-            "1",
-            rest.loss(5),
-            std::f64::consts::TAU * ratio,
-            std::f64::consts::TAU * ratio * 0.23,
-        );
-        if deep != 0.08 {
-            read.gap("known gap");
-        }
+        bench
+            .near(
+                &format!("loss of height in a swing, {cm} cm deep"),
+                "1",
+                rest.loss(5),
+                std::f64::consts::TAU * ratio,
+                std::f64::consts::TAU * ratio * 0.23,
+            )
+            .gap = why;
         bench
             .near(
                 &format!("swings in a second, {cm} cm deep"),
@@ -573,7 +586,7 @@ fn rest_in_a_dish(bench: &mut Bench) {
                 hertz,
                 0.03,
             )
-            .gap("known gap");
+            .gap(ONE_SPEED);
         bench.curve(&format!("{cm} cm"), ["time s", "height m"], rest.0);
     }
 }
@@ -606,7 +619,7 @@ fn rest_of_a_pond(bench: &mut Bench) {
     bench
         .within("loss of height in a swing", "1", rest.loss(3), 0. ..=0.046)
         .must()
-        .gap("known gap");
+        .gap("the third crest overshoots by 5 % where its front has steepened");
     bench.curve("pool", ["time s", "height m"], rest.0);
 
     const HALF: f64 = 10. * CELL;
@@ -971,11 +984,10 @@ fn spring_in_a_long_pool(bench: &mut Bench) {
             apart = apart.max((levels[0] - levels[1]).abs());
         }
     }
-    // It flows at 7 mm/s, and needs no height for that. But a tile sleeps until its
-    // level is off by 2 mm, so the pool fills in steps of that.
+    // It flows at 7 mm/s, and needs no height for that.
     bench
         .within("one end over the other, at most", "mm", apart, 0. ..=1.)
-        .gap("known gap");
+        .gap("water below 2 mm of wave rests, so the pool fills in steps");
     let [near, far] = curves;
     bench.curve("near end", ["time s", "rise mm"], near);
     bench.curve("far end", ["time s", "rise mm"], far);
@@ -1055,9 +1067,8 @@ fn splash_from_afar(bench: &mut Bench) {
             1e3 * b[1],
             0.25 * 1e3 * b[1],
         );
-        // Cells of 0.6 and 1.1 m, far from anybody, smear waves of 8 m away.
         if wide < 5. {
-            read.gap("known gap");
+            read.gap("cells of 0.6 and 1.1 m, far from anybody, smear waves of 8 m");
         }
         bench.curve(&format!("theory {wide}"), ["time s", "height m"], real);
         bench.curve(&format!("ours {wide}"), ["time s", "height m"], ours);
@@ -1090,6 +1101,7 @@ fn planing(bench: &mut Bench) {
         high
     };
 
+    const ONE_LAW: &str = "one law for all laboratories, which differ by 18 % in speed";
     // Günter: the peak grip over that in 0.2 mm, braking and to the side. The tread
     // is not given and counts as 8 mm.
     for (water, speed, lost) in [(2., 33.3, [0.36, 0.43]), (3., 27.8, [0.54, 0.60])] {
@@ -1097,7 +1109,7 @@ fn planing(bench: &mut Bench) {
         let read = bench.within(&what, "1", share(speed, water, 8., 190.), lost[0]..=lost[1]);
         read.fitted();
         if water == 3. {
-            read.gap("known gap");
+            read.gap(ONE_LAW);
         }
     }
     // Stocker, Dotson and Ivey: 10 mm of water and 207 kPa, over tyres and roads. The
@@ -1113,25 +1125,25 @@ fn planing(bench: &mut Bench) {
             .fitted();
     }
 
+    const GROOVES: &str = "its share of grooves is unknown and counts as that of our road tyre";
     // Leland: side force at a yaw of 4.5° on rough concrete over that on dry, 10 mm of
     // water. The dry force scatters by 7 %.
-    for (what, tread, speed, lost, hits) in [
-        ("smooth", 0., 11.7, 0.30, true),
-        ("smooth", 0., 18.0, 0.67, false),
-        ("smooth", 0., 23.3, 0.99, true),
-        ("grooved", 6.3, 18.3, 0.32, false),
-        ("grooved", 6.3, 23.7, 0.72, false),
+    for (what, tread, speed, lost, why) in [
+        ("smooth", 0., 11.7, 0.30, None),
+        ("smooth", 0., 18.0, 0.67, Some(ONE_LAW)),
+        ("smooth", 0., 23.3, 0.99, None),
+        ("grooved", 6.3, 18.3, 0.32, Some(GROOVES)),
+        ("grooved", 6.3, 23.7, 0.72, Some(GROOVES)),
     ] {
-        let read = bench.near(
-            &format!("grip that a {what} tyre lost at {speed} m/s"),
-            "1",
-            share(speed, 10., tread, 186.),
-            lost,
-            0.07,
-        );
-        if !hits {
-            read.gap("known gap");
-        }
+        bench
+            .near(
+                &format!("grip that a {what} tyre lost at {speed} m/s"),
+                "1",
+                share(speed, 10., tread, 186.),
+                lost,
+                0.07,
+            )
+            .gap = why;
     }
     // Löwer: pressure of the water under a free tyre over that in the tyre, means of 40
     // passes and their deviation.
@@ -1144,11 +1156,22 @@ fn planing(bench: &mut Bench) {
                 seen,
                 spread,
             )
-            .gap("known gap");
+            .gap("carries less than half of what gauges found, reason unknown");
     }
     // Ivey: a worn truck tyre under only 4.2 kN, single runs in the trough of
     // the free tyres above.
-    for (pressure, seen) in [(276., 22.8), (690., 27.7)] {
+    for (pressure, seen, why) in [
+        (
+            276.,
+            22.8,
+            "a worn truck tyre under little load planes a tenth earlier, reason unknown",
+        ),
+        (
+            690.,
+            27.7,
+            "speed grows with the root of the pressure, measured far less",
+        ),
+    ] {
         bench
             .near(
                 &format!("speed that slows a truck tyre of {pressure} kPa"),
@@ -1157,7 +1180,7 @@ fn planing(bench: &mut Bench) {
                 seen,
                 0.45,
             )
-            .gap("known gap");
+            .gap(why);
     }
 
     // Gallaway et al.: 9.5 mm of water add 311 ± 81 N to the drag of a free tyre under
@@ -1185,7 +1208,20 @@ fn planing(bench: &mut Bench) {
     // Horne and Dreher: a gear with a load of 99.2 kN in 25 mm of water and slush, its
     // force read to 0.2 kN. What it ploughs follows from the slowest run, 1.8 kN at
     // 10.3 m/s.
-    for (speed, pressure, seen) in [(39.1, 517., 17.2), (47.3, 345., 7.5)] {
+    for (speed, pressure, seen, why) in [
+        (
+            39.1,
+            517.,
+            17.2,
+            "fully afloat by the law, while measured it still ploughs half the water",
+        ),
+        (
+            47.3,
+            345.,
+            7.5,
+            "afloat it drags by 0.064 of the load, here it was 0.076",
+        ),
+    ] {
         let afloat = share(speed, 25.4, 0., pressure);
         let plough = 1.8 * (speed / 10.3f64).powi(2);
         bench
@@ -1196,7 +1232,7 @@ fn planing(bench: &mut Bench) {
                 seen,
                 0.2,
             )
-            .gap("known gap");
+            .gap(why);
     }
 
     // The wheel of the pickup on a flooded road. Locked it pulls by its grip and the

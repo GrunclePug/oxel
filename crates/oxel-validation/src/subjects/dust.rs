@@ -1,7 +1,7 @@
 //! Dust that wheels and wind raise, how it hangs in the air and what light it
 //! takes. What a wheel raises is a law of the road and the speed, so those rigs
 //! ask the law, as do those of sand in wind. The others let go of a cloud.
-use crate::{Bench, Reading, Rig, tick, ticks};
+use crate::{Bench, Rig, tick, ticks};
 use oxel_drift::law::Surface;
 use oxel_ground::{Column, Domain, Geology, Location, ROAD_DUST, Wind, road_dust};
 use std::f64::consts::PI;
@@ -56,16 +56,8 @@ pub const RIGS: &[Rig] = &[
 
 /// Air in kg/m³ on a warm day.
 const AIR: f64 = 1.2;
-/// Clouds.
-const CLOUDS: Option<&str> = Some("known gap");
 /// Share of the dust below 30 µm that is below 10 µm (AP-42, table 13.2.2-2).
 const BELOW_10: f64 = 0.31;
-
-fn known(reading: &mut Reading, gap: Option<&'static str>) {
-    if let Some(issue) = gap {
-        reading.gap(issue);
-    }
-}
 
 /// PM10 in g for each km at a speed in km/h under a weight in kg, on a road with
 /// this much silt and water by mass.
@@ -89,7 +81,9 @@ fn speed_on_roads(bench: &mut Bench) {
         bench.within(&what, "g/km", car(kmh), range);
     }
     let got = car(89.) / car(56.);
-    known(bench.near("89 over 56 km/h", "", got, 2.3, 0.4), CLOUDS);
+    bench
+        .near("89 over 56 km/h", "", got, 2.3, 0.4)
+        .gap("dust grows with speed to the power 1.13, on this road it was 1.8");
 }
 
 /// Nine vehicles from a small car to a truck of 18 t drove the same road with 4
@@ -216,16 +210,16 @@ fn puff_in_wind(bench: &mut Bench) {
 /// A trail in wind lives as long as this lets it.
 fn dust_lands(bench: &mut Bench) {
     const HEAVIER: f64 = 2650. / 2200.;
-    for (microns, friction, measured, gap) in [
-        (7.5, 0.14, 0.0067, None),
-        (7.5, 0.32, 0.02, None),
-        (7.5, 0.49, 0.026, None),
-        (17.5, 0.14, 0.023, None),
-        (17.5, 0.32, 0.028, None),
-        (17.5, 0.49, 0.05, None),
-        (40., 0.32, 0.125 * HEAVIER, None),
-        (65., 0.32, 0.27 * HEAVIER, None),
-        (92., 0.32, 0.55 * HEAVIER, None),
+    for (microns, friction, measured) in [
+        (7.5, 0.14, 0.0067),
+        (7.5, 0.32, 0.02),
+        (7.5, 0.49, 0.026),
+        (17.5, 0.14, 0.023),
+        (17.5, 0.32, 0.028),
+        (17.5, 0.49, 0.05),
+        (40., 0.32, 0.125 * HEAVIER),
+        (65., 0.32, 0.27 * HEAVIER),
+        (92., 0.32, 0.55 * HEAVIER),
     ] {
         let mut world = Domain::new_box(Floor(1, 0.), [[-1., -1.], [1., 12.]]);
         world.set_wind(wind(friction, 1.4e-4));
@@ -246,7 +240,7 @@ fn dust_lands(bench: &mut Bench) {
         }
         let what = format!("{microns} um at {friction} m/s of friction");
         let range = measured / 1.5..=measured * 1.5;
-        known(bench.within(&what, "m/s", lost / held, range), gap);
+        bench.within(&what, "m/s", lost / held, range);
     }
 }
 

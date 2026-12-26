@@ -223,10 +223,8 @@ pub const YUMA_JULY: Rig = Rig::new("sky/desert-in-july", STATIONS, |b| {
             ("g-yuma-jul-ground-lag", latest(&h, |h| h.surface)),
         ],
     );
-    // Ours is warmest too early. Real air is warmed until evening by wind from
-    // hotter ground elsewhere.
     b.target(&TARGETS, "g-yuma-jul-air-lag", latest(&h, |h| h.air))
-        .gap("known gap");
+        .gap("no wind brings air from hotter ground elsewhere, which warms real air until evening");
     // Clocks are off from the sun by 0.709 hours.
     let sun = |hour: f64| (hour - 0.709 + 24.) % 24.;
     let mut seen: Vec<_> = rows.iter().map(|r| (sun(r.need("hour_mid")), r)).collect();
@@ -266,9 +264,8 @@ pub const MERCURY: Rig = Rig::new("sky/high-desert", STATIONS, |b| {
     );
     let h = day(station("mercury", 1, "clear").1, 25);
     b.target(&TARGETS, "g-mercury-jan-sun", most(&h, |h| h.sun));
-    // One desert ground for all stations. The soil at Mercury conducts better.
     b.target(&TARGETS, "g-mercury-jan-deep", range(&h, |h| h.deep))
-        .gap("known gap");
+        .gap("one desert soil stands for all stations, and the one there conducts better");
 });
 
 /// Moist grass, and air that left the sea 700 m ago.
@@ -301,9 +298,8 @@ pub const BODEGA: Rig = Rig::new("sky/coast", STATIONS, |b| {
     let cold = rows.iter().filter_map(|r| r.number("t_air_K"));
     place.t = cold.fold(f64::MAX, f64::min) + 0.5;
     let h = day(place, 15);
-    // Air from the sea changes from day to day. Ours is the same each day.
     b.target(&TARGETS, "g-bodega-jul-air", range(&h, |h| h.air))
-        .gap("known gap");
+        .gap("air from the sea is the same each day, the real one changes");
 });
 
 /// Loose dust, inertia 55 J/(m2 K s^0.5), no air at all.
@@ -368,10 +364,9 @@ pub const MARS: Rig = Rig::new("sky/ground-of-mars", "Curiosity REMS, public fee
     };
     let h = gale(0.8);
     b.target(&TARGETS, "g-mars-ground", range(&h, |h| h.surface));
-    // CO2 next to the ground is warmed by its glow, which is missing here, and
-    // the rover warms its own sensor.
     let cooler = most(&h, |h| h.surface) - most(&h, |h| h.air);
-    b.target(&TARGETS, "g-mars-air", cooler).gap("known gap");
+    b.target(&TARGETS, "g-mars-air", cooler)
+        .gap("the ground's glow does not warm the air, and a rover warms its sensor");
     b.target(&TARGETS, "g-mars-storm", range(&gale(5.), |h| h.surface));
 });
 
@@ -393,13 +388,12 @@ pub const CALM: Rig = Rig::new(
         let night = |f: fn(&Hour) -> f64| (19..29).map(|i| f(&h[i % 24])).sum::<f64>() / 10.;
         let noon = |f: fn(&Hour) -> f64| (10..15).map(|i| f(&h[i])).sum::<f64>();
         b.target(&TARGETS, "n-calm-night-dt", night(|h| h.warmer));
-        // Real calm nights are never steady. Weak waves and breezes stir them.
         b.target(
             &TARGETS,
             "n-calm-night-wind",
             night(|h| h.high) / night(|h| h.low),
         )
-        .gap("known gap");
+        .gap("our calm nights are steady, real ones are stirred by weak waves and breezes");
         b.target(
             &TARGETS,
             "n-calm-day-wind",
@@ -424,9 +418,8 @@ pub const LEIPZIG: Rig = Rig::new("sky/leipzig-wind", "Lettau 1950", |b| {
     }
     let ln = (1. + air.z[0] / air.rough.wind).ln();
     let friction = 0.4 * air.speed(0) / ln / 17.51;
-    // Turn and top of the same profile are right.
     b.target(&TARGETS, "n-leipzig-friction", friction)
-        .gap("known gap");
+        .gap("friction a fifth too strong, though turn and height are right, reason unknown");
     let turn = (air.u[0][1] / air.u[0][0]).atan().to_degrees();
     b.target(&TARGETS, "n-leipzig-turn", turn);
     let top = (0..z.len()).max_by(|&a, &b| air.speed(a).total_cmp(&air.speed(b)));

@@ -78,11 +78,9 @@ pub const BALL: Rig = Rig::new(
         let ball = ball();
         let drag = |m: f64| meets([1., 0., 0.], m).loads(&ball, [0.; 3]).0[0] / PI;
         b.target(&TARGETS, "b-sph-cd-m0.3", drag(0.3));
-        // Suction at the shoulder ends a little early. One blend serves all shapes.
-        b.target(&TARGETS, "b-sph-cd-m0.9", drag(0.9))
-            .gap("known gap");
-        b.target(&TARGETS, "b-sph-cd-m1.0", drag(1.))
-            .gap("known gap");
+        let blend = "suction at the shoulder ends too early, one blend serves all shapes";
+        b.target(&TARGETS, "b-sph-cd-m0.9", drag(0.9)).gap(blend);
+        b.target(&TARGETS, "b-sph-cd-m1.0", drag(1.)).gap(blend);
         b.target(&TARGETS, "b-sph-cd-m2", drag(2.));
         b.target(&TARGETS, "b-sph-cd-m4", drag(4.));
         b.target(&TARGETS, "b-sph-cd-hyp", drag(20.));

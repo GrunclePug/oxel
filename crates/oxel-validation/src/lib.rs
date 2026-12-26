@@ -143,6 +143,10 @@ pub enum Use {
     Fit,
     /// It was kept aside.
     HeldOut,
+    /// It was measured, and looked at while the model was built.
+    Seen,
+    /// It comes from a published table or formula, and not from a measurement.
+    Table,
     /// It follows from a law, a design or bookkeeping.
     Must,
     /// Nobody measured it. It says what we take for right.
@@ -253,6 +257,8 @@ impl std::fmt::Display for Report {
             let used = match r.use_ {
                 Use::Fit => ", fitted",
                 Use::HeldOut => "",
+                Use::Seen => ", seen before",
+                Use::Table => ", table",
                 Use::Must => ", law",
                 Use::Assumed => ", assumed",
             };

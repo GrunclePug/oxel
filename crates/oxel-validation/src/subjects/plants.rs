@@ -96,31 +96,65 @@ pub const RIGS: &[Rig] = &[
 static TARGETS: LazyLock<Targets> =
     LazyLock::new(|| Targets::read(include_str!("../../../oxel-plants/data/expected.json")));
 
-/// Misses that nobody has closed. They are known, and each is compared all the same.
-const GAPS: &[&str] = &[
-    "pull.scots",
-    "turn.peak_20",
-    "turn.peak_60",
-    "pull.oak_37",
-    "pull.gravel",
-    "share.roots",
-    "wet.ratio",
-    "wet.plateau",
-    "cut.trench_1",
-    "cut.trench_0",
-    "lift.stump_30",
-    "lift.stump_45",
-    "sway.norway_48",
-    "sway.pine_31",
-    "sway.birch_28",
-    "float.start_rootwad",
-    "hit.below",
-    "hit.breaks",
+/// Misses that nobody has closed, by the reason. Each is compared all the same.
+const GAPS: &[(&str, &[&str])] = &[
+    (
+        "1 % over the range with a root law fitted to spruces alone",
+        &["pull.scots"],
+    ),
+    (
+        "the angle hardly falls with the size of the tree, reason unknown",
+        &["turn.peak_20", "turn.peak_60"],
+    ),
+    (
+        "twice as strong as the one tree pulled, reason unknown, a smaller oak fits",
+        &["pull.oak_37"],
+    ),
+    (
+        "a sixth over the range, heart roots have little data, reason unknown",
+        &["pull.gravel"],
+    ),
+    (
+        "the plate is too light without the peat and litter of wet ground",
+        &["share.roots"],
+    ),
+    (
+        "wet soil holds a tree as well as dry, reason unknown",
+        &["wet.ratio"],
+    ),
+    (
+        "soaked ground lets go after the peak, the measured one holds, reason unknown",
+        &["wet.plateau"],
+    ),
+    (
+        "a trench close to the stem costs a little too much, reason unknown",
+        &["cut.trench_1", "cut.trench_0"],
+    ),
+    (
+        "five times too strong, though old stumps were partly rotten, reason unknown",
+        &["lift.stump_30", "lift.stump_45"],
+    ),
+    (
+        "single trees scatter, and the mean of 24 is right",
+        &["sway.norway_48"],
+    ),
+    (
+        "trees that are thick for their height come out too stiff",
+        &["sway.pine_31", "sway.birch_28"],
+    ),
+    (
+        "the paper does not give shape and weight of the root disk",
+        &["float.start_rootwad"],
+    ),
+    (
+        "every stem breaks before its roots give way, reason unknown",
+        &["hit.below", "hit.breaks"],
+    ),
 ];
 fn judge(bench: &mut Bench, id: &str, got: f64) {
     let reading = bench.target(&TARGETS, id, got);
-    if GAPS.contains(&id) {
-        reading.gap("known gap");
+    if let Some((why, _)) = GAPS.iter().find(|(_, ids)| ids.contains(&id)) {
+        reading.gap(why);
     }
 }
 

@@ -18,6 +18,10 @@ static TARGETS: LazyLock<Targets> =
 /// Readings by the id of their target.
 type Rows = Vec<(String, f64)>;
 
+const CELLS: &str = "probably the cells, in each the bed rises as much as this wave";
+const CRESTS: &str = "high crests break in the cells and run ahead of a sum of waves";
+const BREEZE: &str = "two numbers of the wind law are fitted at 10 m/s only";
+
 /// What is known to miss, and why. "Probably" marks a reason that nobody tested.
 const MISSES: &[(&str, &str)] = &[
     // The plunging wave of Ting and Kirby has its greatest height, 0.19 m, 1.5 m too
@@ -36,20 +40,14 @@ const MISSES: &[(&str, &str)] = &[
         "plunge.11",
         "probably air and splash, which take energy after a plunge and are missing",
     ),
-    (
-        "random.10",
-        "probably the highest waves break too early, as above",
-    ),
+    ("random.10", "probably the highest waves break too early"),
     (
         "shoal.peak",
         "still grows with finer cells: 1.64 at 6 cm, 1.93 at 4 cm",
     ),
-    (
-        "island.a.lee",
-        "probably the cells: the bed rises 1.25 cm in each, as much as this wave",
-    ),
-    ("island.b.side", "the same"),
-    ("island.b.lee", "the same"),
+    ("island.a.lee", CELLS),
+    ("island.b.side", CELLS),
+    ("island.b.lee", CELLS),
     (
         "along.smooth.place",
         "the current winds and sheds eddies, probably for want of mixing by breakers",
@@ -57,39 +55,36 @@ const MISSES: &[(&str, &str)] = &[
     ("join.back.45", "the band is short for waves of 15 and 20 s"),
     (
         "join.through",
-        "the highest crests break in the cells, more than in the law of the far sea",
+        "the highest crests break more in the cells than in the far sea",
     ),
+    ("join.dip", CRESTS),
+    ("join.phase", CRESTS),
     (
-        "join.dip",
-        "the same, and high crests run ahead of a sum of waves",
+        "beach.back",
+        "a beach of 1 in 10 sends back a wrong share, reason unknown",
     ),
-    ("join.phase", "the same"),
-    ("beach.back", "cause not known"),
     (
         "bar.37.04",
-        "third harmonics, 0.95 s in 0.8 m of water, have fourteen cells",
+        "third harmonics, 0.95 s in 0.8 m of water, have only fourteen cells",
     ),
     (
         "far.surf.1B.27.75",
-        "0.1 m of water, where the game has cells",
+        "the far sea law fails in 0.1 m of water, where cells belong",
     ),
-    (
-        "wind.20.20.height",
-        "UMWM's laws with two numbers fitted at 10 m/s",
-    ),
-    ("wind.20.20.period", "the same"),
-    ("wind.time", "the same"),
+    ("wind.20.20.height", BREEZE),
+    ("wind.20.20.period", BREEZE),
+    ("wind.time", BREEZE),
     (
         "book.wake.energy",
-        "probably the cells: 0.5 m wide in 5 m of water",
+        "probably the cells, 0.5 m wide in 5 m of water",
     ),
 ];
 
 fn read(bench: &mut Bench, rows: Rows) {
     for (id, got) in rows {
         let reading = bench.target(&TARGETS, &id, got);
-        if MISSES.iter().any(|(miss, _)| id == *miss) {
-            reading.gap("known gap");
+        if let Some((_, why)) = MISSES.iter().find(|(miss, _)| id == *miss) {
+            reading.gap(why);
         }
     }
 }

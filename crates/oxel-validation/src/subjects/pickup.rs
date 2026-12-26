@@ -76,6 +76,7 @@ fn plot(bench: &mut Bench, name: &str, way: &[[f64; 4]]) {
 
 /// As far off as a tyre is wide, on 40 to 60 m, is still straight to whoever drives.
 const WIDE: f64 = 0.25;
+const DRIFTS: &str = "a hair at the start grows to a metre in six seconds";
 
 fn straight(bench: &mut Bench) {
     for rate in RATES {
@@ -89,7 +90,7 @@ fn straight(bench: &mut Bench) {
                 -WIDE..=WIDE,
             )
             .must()
-            .gap("known gap");
+            .gap(DRIFTS);
         let heading = bench
             .within(
                 &format!("heading then, {rate} steps a second"),
@@ -99,7 +100,7 @@ fn straight(bench: &mut Bench) {
             )
             .must();
         if rate < 240 {
-            heading.gap("known gap");
+            heading.gap(DRIFTS);
         }
         plot(bench, &format!("level, {rate}"), &way);
     }
@@ -117,7 +118,7 @@ fn mirrored(bench: &mut Bench) {
                 .must();
             // Small steps mirror the way, but at no step does the heading follow.
             if k == 3 || rate == 15 {
-                both.gap("known gap");
+                both.gap("wheels that reach the water pull to the right, reason unknown");
             }
         }
         plot(bench, &format!("beach falls to the left, {rate}"), &left);

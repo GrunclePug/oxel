@@ -23,7 +23,7 @@ pub fn line(report: &Report) -> String {
                 r.got,
                 low,
                 high,
-                r.use_ == Use::Must,
+                matches!(r.use_, Use::Must | Use::Table),
                 r.verdict() == Verdict::Miss
             ])
         })
