@@ -753,14 +753,14 @@ impl Vessel {
         let chart = pose.place.chart;
         let fixed_p = f.fixed().0;
         let local_r = fixed_p.length() - i.altitude;
-        // Match the top compass strip's chart-axis bearing (+Z north, -X east).
+        // Match the top compass strip's chart-axis bearing (-Z north, +X east).
         let front = pose.turn * DVec3::Z;
         let aim = if front.x.hypot(front.z) > 0.2 {
             front
         } else {
             pose.turn * DVec3::Y
         };
-        let heading = (-aim.x).atan2(aim.z).rem_euclid(std::f64::consts::TAU);
+        let heading = aim.x.atan2(-aim.z).rem_euclid(std::f64::consts::TAU);
         let throttle =
             (self.auto.is_none() && (!self.assisted || booster)).then_some(self.throttle);
         Dials {
@@ -1428,7 +1428,17 @@ mod tests {
     #[test]
     fn heading_matches_compass_strip() {
         let place = Location::ZERO.on(home::home().chart.id);
-        for (yaw, want_deg) in [(0.0_f64, 0.0_f64), (-std::f64::consts::FRAC_PI_2, 90.0)] {
+        for (yaw, want_deg) in [
+            (0.0_f64, 180.0_f64),
+            (std::f64::consts::FRAC_PI_2, 90.0),
+            (std::f64::consts::PI, 0.0),
+            (-std::f64::consts::FRAC_PI_2, 270.0),
+        ] {
+            let strip_deg = (180. - yaw.to_degrees()).rem_euclid(360.);
+            assert!(
+                ((strip_deg - want_deg + 180.).rem_euclid(360.) - 180.).abs() < 1e-6,
+                "yaw {yaw}: strip {strip_deg} vs want {want_deg}"
+            );
             let v = Vessel::new(&LANDER_MADE);
             let f = Flight::standing(
                 home::home().sky.clone(),
@@ -1438,7 +1448,8 @@ mod tests {
                 yaw,
             );
             let deg = v.dials(&f).heading.to_degrees();
-            assert!((deg - want_deg).abs() < 1e-6, "yaw {yaw} -> {deg} deg");
+            let err = ((deg - strip_deg + 180.).rem_euclid(360.) - 180.).abs();
+            assert!(err < 1e-6, "yaw {yaw} -> {deg} deg, want {strip_deg} deg");
         }
     }
 

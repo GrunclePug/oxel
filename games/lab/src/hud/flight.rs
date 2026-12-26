@@ -171,6 +171,28 @@ fn held(limit: Limit) -> &'static str {
     }
 }
 
+/// Unit directions of N/E/S/W on the local horizon, in ship axes (+Z ahead, +X left).
+fn cardinal_dirs(up: DVec3, heading: f64) -> [(&'static str, DVec3); 4] {
+    let ref_axis = if (DVec3::Z - up * up.z).length_squared() > 0.04 {
+        DVec3::Z
+    } else {
+        DVec3::Y
+    };
+    let ahead_h = (ref_axis - up * ref_axis.dot(up)).normalize_or(DVec3::Z);
+    let right_h = ahead_h.cross(up).normalize_or(DVec3::NEG_X);
+    [("N", 0.0_f64), ("E", 0.5 * PI), ("S", PI), ("W", 1.5 * PI)].map(|(label, bearing)| {
+        let rel = bearing - heading;
+        (label, ahead_h * rel.cos() + right_h * rel.sin())
+    })
+}
+
+fn format_heading(heading: f64) -> String {
+    format!(
+        "HDG {:03}°",
+        heading.to_degrees().rem_euclid(360.).round() as u32 % 360
+    )
+}
+
 /// The half of all directions that the nose points into, from behind it. The
 /// distance from the middle is the angle to the nose, and left is left.
 fn ball(p: &Painter, d: &Dials, middle: Pos2, radius: f32) {
@@ -231,16 +253,8 @@ fn ball(p: &Painter, d: &Dials, middle: Pos2, radius: f32) {
         }
     }
     // Cardinal markers on the horizon ring.
-    let ref_axis = if (DVec3::Z - up * up.z).length_squared() > 0.04 {
-        DVec3::Z
-    } else {
-        DVec3::Y
-    };
-    let ahead_h = (ref_axis - up * ref_axis.dot(up)).normalize_or(DVec3::Z);
-    let right_h = ahead_h.cross(up).normalize_or(DVec3::NEG_X);
-    for (label, bearing) in [("N", 0.0_f64), ("E", 0.5 * PI), ("S", PI), ("W", 1.5 * PI)] {
-        let rel = bearing - d.heading;
-        let (off, pt) = onto(ahead_h * rel.cos() + right_h * rel.sin());
+    for (label, dir) in cardinal_dirs(up, d.heading) {
+        let (off, pt) = onto(dir);
         if off <= 0.505 * PI {
             let delta = pt - middle;
             let limit = radius - 7.5;
@@ -384,10 +398,7 @@ pub fn dials(ui: &Ui, d: &Dials, x: f32, bottom: f32, compact: bool) {
         p,
         pos2(ball_cx, r.top() + 155.),
         A::CENTER_CENTER,
-        format!(
-            "HDG {:03.0}°",
-            d.heading.to_degrees().rem_euclid(360.) % 360.
-        ),
+        format_heading(d.heading),
         10.,
         DIM,
     );
@@ -646,5 +657,28 @@ mod tests {
         assert!(aero.iter().any(|s| s.contains("Skin 85%")), "{aero:?}");
         assert!(aero.iter().any(|s| s.contains("Mach 7.2")), "{aero:?}");
         assert!(nav.iter().any(|s| s.starts_with("Orbit ")), "{nav:?}");
+    }
+
+    #[test]
+    fn navball_cardinals_match_compass_on_spawn() {
+        // Spawning facing +Z (HDG 180°, South): S ahead (+Z), N behind (-Z),
+        // E left (+X), W right (-X).
+        let dirs = cardinal_dirs(DVec3::Y, PI);
+        let expect = [
+            ("N", DVec3::NEG_Z),
+            ("E", DVec3::X),
+            ("S", DVec3::Z),
+            ("W", DVec3::NEG_X),
+        ];
+        for ((got_l, got_d), (want_l, want_d)) in dirs.iter().zip(&expect) {
+            assert_eq!(got_l, want_l);
+            assert!(
+                (*got_d - *want_d).length() < 1e-9,
+                "{got_l}: got {got_d}, want {want_d}"
+            );
+        }
+        assert_eq!(format_heading(PI), "HDG 180°");
+        assert_eq!(format_heading(0.0), "HDG 000°");
+        assert_eq!(format_heading(2. * PI - 1e-4), "HDG 000°");
     }
 }

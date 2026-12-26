@@ -2,8 +2,9 @@
 //! design and goes where that part goes: when a leg gives way, a stage drops or
 //! a tank tears off, the picture follows by itself. Metres from the middle on
 //! the ground below it, Y up through the nose, Z ahead, X left.
-use glam::{DQuat, DVec3, dvec3};
+use glam::{DQuat, DVec3, Vec3, dvec3};
 use oxel_boat::look::{Corner, Paint, Shape};
+use oxel_ground::burn::flame::glow;
 use oxel_space::{Design, Form, Kind, Motor, Set, Ship};
 use std::f64::consts::{PI, TAU};
 
@@ -16,12 +17,6 @@ const DARK: Paint = Paint([0.16, 0.16, 0.17], 0.5, 0.8);
 const BELL: Paint = Paint([0.24, 0.20, 0.17], 0.32, 0.9);
 const GLASS: Paint = Paint([0.012, 0.018, 0.024], 0.06, 0.);
 const ORANGE: Paint = Paint([0.75, 0.16, 0.02], 0.45, 0.);
-/// Black tiles against the heat, no two of quite the same age.
-const TILES: [Paint; 3] = [
-    Paint([0.030, 0.031, 0.034], 0.8, 0.),
-    Paint([0.042, 0.043, 0.046], 0.75, 0.),
-    Paint([0.024, 0.025, 0.028], 0.85, 0.),
-];
 const LAMP: Paint = Paint([1., 0.93, 0.80], 0.3, 0.);
 const AMBER: Paint = Paint([1., 0.45, 0.08], 0.4, 0.);
 const CYAN: Paint = Paint([0.15, 0.75, 0.95], 0.4, 0.);
@@ -48,10 +43,37 @@ enum Moves {
         by: f64,
     },
 }
+/// Temperature bands for radiative nozzle skirts: `(temperature_k, peak_hdr_glow)`.
+/// Band 0 is cool metal (< 900 K); bands 1..=4 glow via Planck black-body chromaticity.
+const SKIRT_BANDS: [(f64, f32); 5] = [
+    (0., 0.),
+    (1150., 0.35),
+    (1400., 1.1),
+    (1650., 2.8),
+    (1900., 6.0),
+];
+
+/// Map a radiative nozzle skirt temperature (K) to its static shape band `0..5`.
+fn skirt_band(temp_k: f64) -> usize {
+    if temp_k < 900. {
+        0
+    } else if temp_k < 1275. {
+        1
+    } else if temp_k < 1525. {
+        2
+    } else if temp_k < 1775. {
+        3
+    } else {
+        4
+    }
+}
+
 /// One rigid piece of the picture, in the axes of the ship.
 pub struct Piece {
     part: usize,
     moves: Moves,
+    /// For radiative engine bells: `(motor_index, band_index)` selected in `places`.
+    glow: Option<(usize, usize)>,
     pub shape: Shape,
 }
 
@@ -63,6 +85,7 @@ pub fn pieces(d: &Design) -> Vec<Piece> {
     for (part, p) in d.parts.iter().enumerate() {
         let mut s = Shape::default();
         let mut moves = Moves::Not;
+        let mut glow_band = None;
         let mut more = vec![];
         match (p.name, p.kind) {
             ("frame", _) => frame(&mut s),
@@ -88,6 +111,7 @@ pub fn pieces(d: &Design) -> Vec<Piece> {
                 more.push(Piece {
                     part,
                     moves: Moves::Foot(leg),
+                    glow: None,
                     shape: foot,
                 });
                 leg += 1;
@@ -122,6 +146,7 @@ pub fn pieces(d: &Design) -> Vec<Piece> {
                 more.push(Piece {
                     part,
                     moves: Moves::Foot(leg),
+                    glow: None,
                     shape: foot,
                 });
                 leg += 1;
@@ -129,7 +154,36 @@ pub fn pieces(d: &Design) -> Vec<Piece> {
             (_, Kind::Tank { store, .. }) => tank(&mut s, p.form, p.at, p.turn, store, booster),
             (_, Kind::Motor(m)) => {
                 moves = Moves::Swings(motor);
-                bell(&mut s, p.form, p.at, &m);
+                if m.set == Set::Booster {
+                    bell_shell(&mut s, p.form, p.at, &m, 0);
+                    bell_mount(&mut s, p.form, p.at, &m);
+                } else if m.set == Set::Jets {
+                    bell_shell(&mut s, p.form, p.at, &m, 0);
+                    glow_band = Some((motor, 0));
+                    for band in 1..SKIRT_BANDS.len() {
+                        let mut hot = Shape::default();
+                        bell_shell(&mut hot, p.form, p.at, &m, band);
+                        more.push(Piece {
+                            part,
+                            moves,
+                            glow: Some((motor, band)),
+                            shape: hot,
+                        });
+                    }
+                } else {
+                    // Keep non-glowing chamber/mounts once and register 5 bell bands.
+                    bell_mount(&mut s, p.form, p.at, &m);
+                    for band in 0..SKIRT_BANDS.len() {
+                        let mut hot = Shape::default();
+                        bell_shell(&mut hot, p.form, p.at, &m, band);
+                        more.push(Piece {
+                            part,
+                            moves,
+                            glow: Some((motor, band)),
+                            shape: hot,
+                        });
+                    }
+                }
                 motor += 1;
             }
             // The rest is inside.
@@ -138,6 +192,7 @@ pub fn pieces(d: &Design) -> Vec<Piece> {
         all.push(Piece {
             part,
             moves,
+            glow: glow_band,
             shape: s,
         });
         all.extend(more);
@@ -153,7 +208,11 @@ pub fn places<'a>(
     pieces
         .iter()
         .enumerate()
-        .filter(|(_, p)| ship.has[p.part])
+        .filter(|(_, p)| {
+            ship.has[p.part]
+                && p.glow
+                    .is_none_or(|(m, band)| skirt_band(ship.motors[m].engine.skirt) == band)
+        })
         .map(|(i, p)| {
             let about = |middle: DVec3, turn: DQuat| (middle - turn * middle, turn);
             let (at, turn) = match p.moves {
@@ -303,17 +362,55 @@ fn rib(s: &mut Shape, angle: f64, wall: &[[f64; 2]], half: f64, proud: f64, pain
     s.plate(&[a - side, a + side, b + side, b - side], paint);
     s.plate(&[d - side, d + side, c + side, c - side], paint);
 }
-/// Tiles below a plate that carries them, between two corners in X and Z.
+/// Deterministic ceramic TPS tile shade and roughness so neighbours vary subtly.
+fn tile_paint(x_mid: f64, z_mid: f64) -> Paint {
+    let a = (x_mid * 100.).round() as i64 as u64;
+    let b = (z_mid * 100.).round() as i64 as u64;
+    let mut h = a.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ b.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^= h >> 31;
+    let u0 = (h & 0xff) as f32 / 255.;
+    let u1 = ((h >> 8) & 0xff) as f32 / 255.;
+    let u2 = ((h >> 16) & 0xff) as f32 / 255.;
+    let base = 0.020 + 0.026 * u0;
+    let warm = (u1 - 0.5) * 0.006;
+    let rough = 0.72 + 0.18 * u2;
+    Paint(
+        [
+            (base + warm).max(0.015),
+            base,
+            (base + 0.003 - warm * 0.5).max(0.015),
+        ],
+        rough,
+        0.,
+    )
+}
+/// Staggered TPS tiles below a plate that carries them, between two corners in X and Z.
 fn tiles(s: &mut Shape, y: f64, [x0, z0]: [f64; 2], [x1, z1]: [f64; 2], size: f64) {
     const GAP: f64 = 0.012;
     s.boxed(dvec3(x0, y + 0.01, z0), dvec3(x1, y + 0.1, z1), 0.02, BLACK);
     let count = |long: f64| (long / size).round().max(1.) as usize;
     let (n, m) = (count(x1 - x0), count(z1 - z0));
-    let x = |i: usize| x0 + (x1 - x0) * i as f64 / n as f64;
-    let z = |k: usize| z0 + (z1 - z0) * k as f64 / m as f64;
-    for i in 0..n {
-        for k in 0..m {
-            let (a, b, c, d) = (x(i) + GAP, x(i + 1) - GAP, z(k) + GAP, z(k + 1) - GAP);
+    let dx = (x1 - x0) / n as f64;
+    let dz = (z1 - z0) / m as f64;
+    for k in 0..m {
+        let (c, d) = (z0 + k as f64 * dz + GAP, z0 + (k + 1) as f64 * dz - GAP);
+        if d - c <= 0.01 {
+            continue;
+        }
+        // Offset odd rows by half a tile (running bond) so joints do not line up.
+        let shift = if k % 2 == 1 { 0.5 * dx } else { 0. };
+        let cols = if k % 2 == 1 { n + 1 } else { n };
+        for i in 0..cols {
+            let left = (x0 + i as f64 * dx - shift).max(x0);
+            let right = (x0 + (i + 1) as f64 * dx - shift).min(x1);
+            let (a, b) = (left + GAP, right - GAP);
+            if b - a <= 0.01 {
+                continue;
+            }
             s.plate(
                 &[
                     dvec3(a, y, c),
@@ -321,7 +418,7 @@ fn tiles(s: &mut Shape, y: f64, [x0, z0]: [f64; 2], [x1, z1]: [f64; 2], size: f6
                     dvec3(b, y, d),
                     dvec3(a, y, d),
                 ],
-                TILES[(5 * i + 7 * k + i * k) % 3],
+                tile_paint(0.5 * (a + b), 0.5 * (c + d)),
             );
         }
     }
@@ -954,24 +1051,58 @@ fn barrel(s: &mut Shape, at: DVec3, r: f64, half: f64, store: usize) {
         }
     }
 }
-/// A bell with cooling pipes at its throat, and what carries it.
-fn bell(s: &mut Shape, form: Form, at: DVec3, m: &Motor) {
+struct BellDims {
+    start: DVec3,
+    way: DVec3,
+    throat: f64,
+    exit: f64,
+    long: f64,
+    rows: usize,
+    sides: usize,
+}
+/// Geometry parameters for a nozzle bell.
+fn bell_dims(form: Form, at: DVec3, m: &Motor) -> Option<BellDims> {
     let Form::Round {
         below: exit,
         above: throat,
         half,
     } = form
     else {
-        return;
+        return None;
     };
     let way = -m.way;
     // The main engines of a lander are short: all of them hangs below the deck.
     let (long, rows, sides) = match m.set {
         Set::Main => (0.38, 6, 24),
-        Set::Jets => (2. * half, 3, 12),
+        Set::Jets => (2. * half, 3, 14),
         Set::Landing | Set::Booster => (2. * half, 6, 24),
     };
     let start = at + way * (half - long);
+    Some(BellDims {
+        start,
+        way,
+        throat,
+        exit,
+        long,
+        rows,
+        sides,
+    })
+}
+/// The nozzle bell itself, shaded for temperature band `band` in [`SKIRT_BANDS`].
+fn bell_shell(s: &mut Shape, form: Form, at: DVec3, m: &Motor, band: usize) {
+    let Some(BellDims {
+        start,
+        way,
+        throat,
+        exit,
+        long,
+        rows,
+        sides,
+    }) = bell_dims(form, at, m)
+    else {
+        return;
+    };
+    let since = s.corners.len();
     let row = |i: usize| {
         let t = i as f64 / rows as f64;
         [t * long, throat + (exit - throat) * (1.9 * t - 0.9 * t * t)]
@@ -989,22 +1120,53 @@ fn bell(s: &mut Shape, form: Form, at: DVec3, m: &Motor) {
     spin(s, sides, start, way, &inside, BLACK);
     let rim = [[long, exit], [long, exit - thick]];
     spin(s, sides, start, way, &rim, STEEL);
-    if m.set == Set::Jets {
-        return;
+    if m.set != Set::Jets {
+        spin(
+            s,
+            sides,
+            start,
+            way,
+            &[
+                [long - 0.035, exit - 0.005],
+                [long - 0.03, exit + 0.02],
+                [long, exit + 0.02],
+                [long, exit],
+            ],
+            STEEL,
+        );
     }
-    spin(
-        s,
-        sides,
-        start,
-        way,
-        &[
-            [long - 0.035, exit - 0.005],
-            [long - 0.03, exit + 0.02],
-            [long, exit + 0.02],
-            [long, exit],
-        ],
-        STEEL,
-    );
+    let (temp_k, hdr) = SKIRT_BANDS[band];
+    if hdr > 0. {
+        let rgb = glow(temp_k);
+        let peak = rgb[0].max(rgb[1]).max(rgb[2]).max(1e-30);
+        let hot = [
+            (rgb[0] / peak) as f32,
+            (rgb[1] / peak) as f32,
+            (rgb[2] / peak) as f32,
+        ];
+        for c in &mut s.corners[since..] {
+            let y = (Vec3::from(c.position).as_dvec3() - start).dot(way);
+            // Stay cool near the throat/chamber and ramp smoothly along the radiative skirt.
+            let u = ((y / long - 0.15) / 0.85).clamp(0., 1.);
+            let factor = (u * u * (3. - 2. * u)) as f32;
+            if factor > 0. {
+                let blend = factor.sqrt();
+                for k in 0..3 {
+                    c.colour[k] += (hot[k] - c.colour[k]) * blend;
+                }
+                c.glow = hdr * factor;
+            }
+        }
+    }
+}
+/// The chamber, pumps and mounting hardware behind a nozzle bell.
+fn bell_mount(s: &mut Shape, form: Form, at: DVec3, m: &Motor) {
+    let Some(BellDims {
+        start, way, throat, ..
+    }) = bell_dims(form, at, m)
+    else {
+        return;
+    };
     match m.set {
         Set::Jets => {}
         Set::Landing => {
@@ -1113,24 +1275,20 @@ fn cover(y: f64, angle: f64) -> f64 {
         let turn = (1. - 2. * share).clamp(-1., 1.).acos();
         wide * ((turn - 0.5 * (2. * turn).sin()) / PI).sqrt()
     };
-    // The sides swell from the edges of the roof to the chest.
+    // Smoothly morph the cross-section from a rounded square (p = 16) at the roof
+    // collar to a circle (p = 2) at the chest so the four corners taper in
+    // monotonically instead of bulging out at the shoulder.
     let (narrow, wide) = (4.12, 4.6);
-    let side = if y >= CHEST {
-        curve(CHEST, wide)
-    } else {
-        let t = ((y - COLLAR) / (CHEST - COLLAR)).clamp(0., 1.);
-        narrow + (wide - narrow) * (PI / 2. * t).sin()
-    };
-    // How far a square with round corners reaches beyond its sides, at its corners and here.
-    let reach = |angle: f64| {
-        let share = |v: f64| v.abs().powf(16.);
-        (share(angle.sin()) + share(angle.cos())).powf(-1. / 16.) - 1.
-    };
-    let most = reach(PI / 4.);
-    let corner = curve(COLLAR, narrow * (1. + most));
-    // Both are nearly one near the tip, and quite one at the ball.
-    let fades = ((below - MEETS) / 3.).min(1.);
-    side + (corner - side) * fades * reach(angle) / most
+    if y >= CHEST {
+        return curve(CHEST, wide);
+    }
+    let t = ((y - COLLAR) / (CHEST - COLLAR)).clamp(0., 1.);
+    let blend = t * t * (3. - 2. * t);
+    let side = narrow + (wide - narrow) * blend;
+    let inv_p = (1. / 16.) * (1. - blend) + 0.5 * blend;
+    let p = 1. / inv_p;
+    let norm = (angle.sin().abs().powf(p) + angle.cos().abs().powf(p)).powf(-inv_p);
+    side * norm
 }
 /// One of its corners at a height, so far out from its skin.
 fn rind(y: f64, k: usize, proud: f64) -> DVec3 {
@@ -1156,11 +1314,22 @@ fn drape(s: &mut Shape, heights: &[f64], proud: f64, paint: Paint) {
             point(s, rind(*y, k, proud), normal, paint);
         }
     }
+    const POINT: f64 = 2e-3;
     let wide = AROUND as u32 + 1;
-    for i in 0..n as u32 - 1 {
-        for k in 0..wide - 1 {
-            let [a, b] = [first + i * wide + k, first + (i + 1) * wide + k];
-            s.triangles.extend([a, a + 1, b + 1, a, b + 1, b]);
+    for i in 0..n - 1 {
+        let r0 = cover(heights[i], 0.) + proud;
+        let r1 = cover(heights[i + 1], 0.) + proud;
+        for k in 0..AROUND as u32 {
+            let [a, b] = [
+                first + i as u32 * wide + k,
+                first + (i as u32 + 1) * wide + k,
+            ];
+            if r0 > POINT {
+                s.triangles.extend([a, a + 1, b + 1]);
+            }
+            if r1 > POINT {
+                s.triangles.extend([a, b + 1, b]);
+            }
         }
     }
 }
@@ -1479,7 +1648,6 @@ fn tail(s: &mut Shape) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::Vec3;
     use std::collections::BTreeMap;
 
     #[test]
@@ -1601,6 +1769,148 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Raising `motor.engine.skirt` switches the placed bell to a glowing red-orange shape.
+    #[test]
+    fn hot_skirt_switches_bell_to_glowing_shape() {
+        let d = Design::lander();
+        let all = pieces(&d);
+        let mut ship = Ship::new(d.into());
+        for set in [Set::Main, Set::Landing, Set::Jets] {
+            let motor_idx = ship
+                .motors
+                .iter()
+                .position(|m| m.set == set)
+                .expect("lander has motor");
+            let part = ship.motors[motor_idx].part;
+            let bell_shape = |ship: &Ship| -> usize {
+                let mut found = places(&all, ship)
+                    .filter(|(i, ..)| all[*i].part == part && all[*i].glow.is_some())
+                    .map(|(i, ..)| i);
+                let shape = found.next().expect("placed bell shape");
+                assert!(found.next().is_none(), "expected one active bell band");
+                shape
+            };
+
+            ship.motors[motor_idx].engine.skirt = 300.;
+            let cool = bell_shape(&ship);
+            assert!(
+                all[cool].shape.corners.iter().all(|c| c.glow == 0.),
+                "cool {set:?} bell should not glow"
+            );
+
+            ship.motors[motor_idx].engine.skirt = 1500.;
+            let hot = bell_shape(&ship);
+            assert_ne!(hot, cool, "{set:?} bell shape did not switch at 1500 K");
+            let glowing: Vec<_> = all[hot]
+                .shape
+                .corners
+                .iter()
+                .filter(|c| c.glow > 0.)
+                .collect();
+            assert!(
+                !glowing.is_empty(),
+                "{set:?} hot bell has no glowing vertices"
+            );
+            assert!(
+                glowing.iter().all(|c| c.colour[0] > c.colour[2]),
+                "{set:?} hot bell should glow warm red-orange"
+            );
+
+            ship.motors[motor_idx].engine.skirt = 1900.;
+            let hottest = bell_shape(&ship);
+            assert_ne!(hottest, hot, "{set:?} bell shape did not advance at 1900 K");
+            let peak_hot = glowing.iter().map(|c| c.glow).fold(0.0_f32, f32::max);
+            let peak_hottest = all[hottest]
+                .shape
+                .corners
+                .iter()
+                .map(|c| c.glow)
+                .fold(0.0_f32, f32::max);
+            assert!(peak_hottest > peak_hot, "{peak_hottest} <= {peak_hot}");
+        }
+    }
+
+    /// Every non-lid ship shape has finite vertices, non-degenerate triangles, and
+    /// consistent outward winding so `oxel_coat::Surface::new` works cleanly on every part.
+    #[test]
+    fn every_ship_shape_is_clean_for_coat() {
+        // Fairing corners taper monotonically from collar to chest and are round above chest.
+        let mut prev_corner = cover(COLLAR, PI / 4.);
+        for i in 1..=20 {
+            let y = COLLAR + (CHEST - COLLAR) * f64::from(i) / 20.;
+            let corner = cover(y, PI / 4.);
+            assert!(
+                corner <= prev_corner + 1e-12,
+                "fairing corner bulges at y={y}: {corner} > {prev_corner}"
+            );
+            prev_corner = corner;
+        }
+        assert!(
+            (cover(CHEST, 0.) - cover(CHEST, PI / 4.)).abs() < 1e-12,
+            "fairing should be circular at chest"
+        );
+
+        for (d, max_drawn) in [(Design::lander(), 45_000), (Design::on_booster(), 70_000)] {
+            let all = pieces(&d);
+            let ship = Ship::new(d.clone().into());
+            let drawn_tris: usize = places(&all, &ship)
+                .map(|(i, ..)| all[i].shape.triangles.len() / 3)
+                .sum();
+            let static_tris: usize = all.iter().map(|p| p.shape.triangles.len() / 3).sum();
+            println!(
+                "{}: {drawn_tris} drawn triangles ({static_tris} static across {} shapes)",
+                d.name,
+                all.len()
+            );
+            for (idx, p) in all.iter().enumerate() {
+                if p.shape.lid {
+                    continue;
+                }
+                assert!(
+                    p.shape.triangles.len().is_multiple_of(3) && !p.shape.triangles.is_empty(),
+                    "{} piece {idx} ({}) bad index count",
+                    d.name,
+                    d.parts[p.part].name
+                );
+                for c in &p.shape.corners {
+                    assert!(
+                        c.position.iter().all(|v| v.is_finite())
+                            && c.normal.iter().all(|v| v.is_finite())
+                            && Vec3::from(c.normal).is_normalized(),
+                        "{} piece {idx} ({}) non-finite or unnormalized corner",
+                        d.name,
+                        d.parts[p.part].name
+                    );
+                }
+                for t in p.shape.triangles.as_chunks::<3>().0 {
+                    let [a, b, c] = t.map(|i| Vec3::from(p.shape.corners[i as usize].position));
+                    let face = (b - a).cross(c - a);
+                    let area = 0.5 * face.length();
+                    assert!(
+                        area > 1e-9,
+                        "{} piece {idx} ({}) degenerate triangle area {area:e} at {a}",
+                        d.name,
+                        d.parts[p.part].name
+                    );
+                    for i in t {
+                        let normal = Vec3::from(p.shape.corners[*i as usize].normal);
+                        assert!(
+                            face.dot(normal) > 0.,
+                            "{} piece {idx} ({}) inverted winding at {a}",
+                            d.name,
+                            d.parts[p.part].name
+                        );
+                    }
+                }
+            }
+            assert!(
+                drawn_tris < max_drawn,
+                "{} draws {drawn_tris} triangles (>= {max_drawn})",
+                d.name
+            );
         }
     }
 }
