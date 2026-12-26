@@ -23,11 +23,13 @@ struct Post {
     soil:vec4f,
     sediment:vec4f,
     travel:vec4f,
-    snow:vec4f,
+    snow:vec4f, // its depth, nothing, its water, and what is in the pores of the ground
     flow:vec4f,
     substrate_snow:vec4f,
     label:vec3f,
     coverage:vec2f,
+    turf:vec4f, // shares under grass, dry grass, moss and litter
+    crowns:f32, // and under trees
     last:vec2f, // liquid, until when it knows the weather
 }
 // A short vector means the transported faces partly cancel. Preserve
@@ -41,9 +43,10 @@ fn post_row(i:u32)->vec4f { return bitcast<vec4f>(posts[i]); }
 fn post_at(piece:u32, at:vec2u)->Post {
     let i=(piece*289u+at.y*17u+at.x)*11u;
     let last=posts[i+10u];
+    let snow=posts[i+7u];
     return Post(post_row(i),post_row(i+1u),post_row(i+2u),post_row(i+3u),post_row(i+4u),
-        post_row(i+5u),post_row(i+6u),post_row(i+7u),post_row(i+8u),post_row(i+9u),
-        label_direction(last.x),unpack2x16unorm(last.y),bitcast<vec2f>(last.zw));
+        post_row(i+5u),post_row(i+6u),bitcast<vec4f>(vec4u(snow.x,0u,snow.zw)),post_row(i+8u),post_row(i+9u),
+        label_direction(last.x),unpack2x16unorm(last.y),vec4f((vec4u(snow.y)>>vec4u(0u,6u,12u,18u))&vec4u(63u))/63.,f32((snow.y>>24u)&63u)/63.,bitcast<vec2f>(last.zw));
 }
 fn post_upright(v:vec3f)->vec3f {
     let long=dot(v,v);
@@ -100,6 +103,8 @@ fn blended(a:Post, p:Post, q:Post, w:f32, delta:vec2f)->Post {
     b.substrate_snow=a.substrate_snow*own+(p.substrate_snow+q.substrate_snow)*half;
     b.label=a.label*own+(p.label+q.label)*half;
     b.coverage=a.coverage*own+(p.coverage+q.coverage)*half;
+    b.turf=a.turf*own+(p.turf+q.turf)*half;
+    b.crowns=a.crowns*own+(p.crowns+q.crowns)*half;
     b.last=vec2f(liquid,a.last.y*own+(p.last.y+q.last.y)*half);
     return b;
 }

@@ -38,7 +38,7 @@ fn vertex_bytes(v: &[Vertex]) -> &[u8] {
                 && offset_of!(Vertex, transport) == 96
                 && offset_of!(Vertex, overburden) == 108
         );
-        assert!(offset_of!(Vertex, snow) == 112 && offset_of!(Vertex, snow_density) == 116);
+        assert!(offset_of!(Vertex, snow) == 112 && offset_of!(Vertex, plants) == 116);
         assert!(offset_of!(Vertex, snow_swe) == 120 && offset_of!(Vertex, moisture) == 124);
         assert!(
             offset_of!(Vertex, flow) == 128

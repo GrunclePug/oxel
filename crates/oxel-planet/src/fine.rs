@@ -1,6 +1,7 @@
 //! From the last solved level, 19 m, to single cells: channels, gullies,
 //! rock, dunes, beaches, soil and water. All of it is a function of the place
 //! and of the nodes close to it, so there is nothing to store and no order.
+use crate::cover::{self, Lie};
 use crate::globe::*;
 use crate::law::{Ground, exp2, log2};
 use crate::noise::{self, floor, floor32, hash, ramp, unit};
@@ -125,7 +126,7 @@ fn spline(t: f32) -> ([f32; 4], [f32; 4]) {
         [-0.5 * s * s, 1.5 * u - 2. * t, -1.5 * u + t + 0.5, 0.5 * u],
     )
 }
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
+pub(crate) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
@@ -739,7 +740,8 @@ const LATTICES: [(u64, u8); OCTAVES + 2] = [
 pub struct Spot {
     pub column: Column,
     pub rock: f32,
-    pub green: f32,
+    /// Rise over run without gullies and small relief.
+    pub slope: f32,
 }
 
 impl Patch {
@@ -831,24 +833,7 @@ impl Patch {
             }
         }
 
-        // Bare rock shows in patches from 30 degrees on, sooner on hard beds
-        // and where the crust rises faster than soil forms.
-        let p0 = if g.rain < 0.25 {
-            0.03
-        } else {
-            0.1 + 0.5 * g.runoff.min(1.)
-        };
-        let wear = g.lift.max(0.002);
-        let bare = smooth(
-            0.58,
-            1.05,
-            slope
-                + 0.12 * rib
-                + 0.07 * n[0]
-                + 0.05 * n[1]
-                + 0.12 * (log2(wear / p0) * 0.3).clamp(-1., 1.)
-                + 0.10 * (g.bed(base) - 1.).max(0.),
-        );
+        let bare = cover::bare(g, slope, rib, [n[0], n[1]], (g.bed(base) - 1.).max(0.));
         let mut z = base + comb * (0.4 + 0.6 * bare);
 
         // Waves cut a beach and leave a cliff behind it.
@@ -998,142 +983,30 @@ impl Patch {
         }
         let under = level.map_or(0., |l| (l - z).max(0.));
         let bed = (bed[0] > 0.).then(|| (bed[1] / bed[0], bed[2] / bed[0]));
-        let mut spot = self.cover(
-            z, slope, bare, rib, sand, open, bed, near, level, under, pool, &n,
+        let (mut column, rock) = cover::lay(
+            g,
+            &Lie {
+                z,
+                slope,
+                bare,
+                rib,
+                sand,
+                open,
+                bed,
+                near,
+                level,
+                under,
+                pool,
+                n: [n[0], n[1], n[2]],
+            },
         );
         if near == 0. {
-            spot.column.steepest = f64::from(steepest);
+            column.steepest = f64::from(steepest);
         }
-        spot
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each one is a different part of the world, and they are lent apart"
-    )]
-    fn cover(
-        &self,
-        z: f32,
-        slope: f32,
-        bare: f32,
-        rib: f32,
-        sand: f32,
-        open: f32,
-        bed: Option<(f32, f32)>,
-        near: f32,
-        level: Option<f32>,
-        under: f32,
-        pool: f32,
-        n: &[f32; OCTAVES],
-    ) -> Spot {
-        let g = &self.ground;
-        let warm = g.warm - 0.0065 * z.max(0.);
-        let dry = 1. - smooth(0.15, 0.5, g.rain);
-        // Soil forms at p0 e^(-h/0.5) and leaves at the rate of uplift.
-        let p0 = 0.02
-            + 0.08 * smooth(0.1, 0.4, g.rain)
-            + 0.6 * g.runoff.min(1.2) * smooth(-2., 15., warm);
-        let wear = g.lift.max(0.002) * (1. + 6. * slope);
-        let plain = 1. - smooth(0.02, 0.09, slope);
-        let thick =
-            (0.5 * (log2(p0 / wear) * 0.693)).clamp(0.2, 3.) * (1. + 0.25 * n[1]) + 4. * plain;
-        let thick = (thick * (1. - smooth(0.25, 0.8, bare + 0.12 * n[2]))).max(0.);
-        // What rock turns into: by hardness, and by water and warmth.
-        let ripe = (g.runoff * 1.5).min(1.) * smooth(0., 22., warm);
-        let hard = (0.55 + 0.4 * (g.rock - 1.)).clamp(0.2, 0.95);
-        let mut mix = [
-            0.25 + 0.25 * hard + 0.25 * dry - 0.2 * ripe,
-            0.35 - 0.1 * ripe,
-            0.25 + 0.2 * ripe,
-            0.08 + 0.12 * ripe - 0.05 * dry,
-        ];
-        let steep = smooth(0.35, 0.65, slope);
-        mix[0] += 0.5 * steep;
-        // Plains get finer away from their rivers.
-        mix[0] *= 1. - 0.75 * plain * (1. - near);
-        mix[2] += 0.25 * plain;
-        let sum: f32 = mix.iter().map(|v| v.max(0.)).sum();
-        let mut soil = mix.map(|v| v.max(0.) / sum * thick);
-        let mut rock = 1. - smooth(0., 0.18, thick);
-        if sand > 0. {
-            soil[1] += sand;
-            rock *= 1. - smooth(0.05, 0.3, sand);
-        }
-        if let Some((gravel, deep)) = bed {
-            let t = 0.4 + 1.5 * deep;
-            soil = [
-                0.75 * t * gravel,
-                t * (1. - 0.75 * gravel),
-                0.,
-                0.15 * t * near * (1. - gravel),
-            ];
-            rock = 0.;
-        }
-        let shore = z - pool;
-        if shore < 5. && z > -200. && level.is_some() {
-            let sandy = open * (1. - smooth(3., 5., shore)) * (1. - smooth(0.35, 0.6, slope));
-            let calm = (1. - open) * (1. - smooth(0.4, 1.4, shore + 0.3 * n[1]));
-            let deep = smooth(-15., -60., shore);
-            let t = 1.5 + 2. * open;
-            let add = [
-                0.,
-                t * sandy * (1. - 0.6 * deep),
-                0.,
-                t * (calm + 0.6 * deep * open),
-            ];
-            let k = (sandy + calm).min(1.);
-            for i in 0..4 {
-                soil[i] = soil[i] * (1. - k) + add[i];
-            }
-            rock *= 1. - k;
-        }
-        // Ground water draws up into the soil. That of a river ends where its bed does not
-        // reach the land any more, and not with a step in the middle of a plain.
-        let draws = |l: f32| 1. - smooth(0., 1.5, z - l);
-        let sea = if z < pool + 2. && g.top > -1e4 {
-            draws(pool)
-        } else {
-            0.
-        };
-        let damp = level
-            .map_or(0., |l| draws(l) * smooth(0., 0.4, near))
-            .max(sea);
-        let moisture = (0.04 + 0.45 * (g.runoff / 0.6).min(1.) + 0.12 * smooth(0.1, 0.6, g.rain))
-            .max(damp)
-            .min(1.);
-        // Snow that lasts most of the year, longest in gullies, thinner on
-        // steep ground.
-        let snow = smooth(0., -9., warm + 0.3 * n[0] + 0.8 * rib)
-            * 2.5
-            * (1. - smooth(0.7, 1.1, slope))
-            * smooth(0.02, 0.4, g.rain)
-            * (1. - smooth(0., 0.05, under));
-        let green = smooth(0.12, 0.7, g.rain)
-            * smooth(-4., 6., warm)
-            * (1. - rock)
-            * (1. - smooth(0.05, 0.4, sand))
-            * (1. - smooth(0.1, 0.4, open) * (1. - smooth(0.8, 1.8, shore + 0.2 * n[0])))
-            * if bed.is_some() || under > 0. { 0. } else { 1. };
         Spot {
-            column: Column {
-                height: z as f64,
-                soil: soil.map(|v| v as f64),
-                compaction: (0.25 + 0.35 * dry * plain) as f64,
-                moisture: moisture as f64,
-                water_level: level.map(|l| l as f64),
-                snow_depth: snow as f64,
-                snow_density: 330.,
-                // It settled and set for months.
-                snow_bond: 0.7,
-                snow_grain_mm: 0.7,
-                snow_water: 0.,
-                asphalt: 0.,
-                steepest: f64::INFINITY,
-                hardness: hard as f64,
-                joints: (0.2 + 0.3 * smooth(0.02, 0.5, g.lift)) as f64,
-            },
+            column,
             rock,
-            green,
+            slope,
         }
     }
 }
@@ -1247,8 +1120,11 @@ pub fn colour(s: &Spot) -> [f64; 3] {
     ];
     let mut ground: [f64; 3] =
         std::array::from_fn(|k| (0..4).map(|m| kinds[m][k] * c.soil[m] / sum).sum());
-    ground = mix(ground, [96., 118., 62.], 0.85 * s.green as f64);
     ground = mix(ground, [142., 132., 122.], s.rock as f64);
+    let [green, dry, moss, litter] = c.turf;
+    ground = mix(ground, [96., 118., 62.], green + moss);
+    ground = mix(ground, [170., 152., 104.], dry + 0.5 * litter);
+    ground = mix(ground, [62., 84., 48.], c.crowns);
     ground = ground.map(|v| v * (1.08 - 0.35 * c.moisture));
     ground = mix(ground, [244., 246., 250.], c.snow_depth / 0.8);
     let deep = c.water_level.map_or(0., |l| (l - c.height).max(0.));

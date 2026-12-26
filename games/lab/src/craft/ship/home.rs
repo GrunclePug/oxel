@@ -5,6 +5,7 @@ use glam::DVec3;
 use oxel_ground::{CELL, Geology, systems::Time};
 use oxel_ground_render::{Look, Skin};
 use oxel_planet::{
+    cover,
     land::{GLOBE, Land},
     places::{Place, SEED, SHAPE, planet},
     store,
@@ -31,6 +32,8 @@ pub struct Home {
     /// When the sun stands over the lake as it does on the map.
     pub morning: Time,
     pub skin: Arc<dyn Skin>,
+    /// The planet, once it is made.
+    pub land: Option<Arc<Land>>,
     /// The planet was not made yet, and this is a stand-in for it.
     pub rough: bool,
 }
@@ -95,7 +98,7 @@ pub static HOME: LazyLock<Home> = LazyLock::new(|| {
     let chart = planet.globe.chart(id);
     let skin = Arc::new(Face {
         relief: planet.relief.clone().expect("it has land"),
-        made,
+        made: made.clone(),
         shape: planet.shape(),
         map: Some(chart),
     });
@@ -104,6 +107,7 @@ pub static HOME: LazyLock<Home> = LazyLock::new(|| {
         chart,
         morning,
         skin,
+        land: made,
         rough,
     }
 });
@@ -144,8 +148,9 @@ impl Around {
     }
 }
 
-/// Finer land than this takes the planet too long to make for a picture, m.
-const FINE: f64 = 20.;
+/// Finer land than this takes the planet too long to make for a picture, m. It is one
+/// whole level of the planet, so that nobody makes two and mixes them.
+const FINE: f64 = oxel_planet::sphere::pitch(oxel_planet::fine::LAST);
 
 /// The planet as the renderer asks for it.
 struct Face {
@@ -175,19 +180,22 @@ impl Skin for Face {
         } else {
             (2. * detail).max(FINE)
         };
-        let (height, sea) = (
-            self.relief.height(up, detail),
-            self.relief.sea().unwrap_or(f64::MIN),
-        );
-        let mut colour = self
+        let sea = self.relief.sea().unwrap_or(f64::MIN);
+        let far = self
             .made
             .as_ref()
-            .map_or_else(|| self.relief.colour(up), |land| land.tint(up, height));
+            .map(|land| land.far(up, detail.max(FINE)));
+        // The land of the map is in the relief alone.
+        let height = far
+            .filter(|_| map.is_none())
+            .map_or_else(|| self.relief.height(up, detail), |f| f.height);
+        let mut colour = far.map_or_else(|| self.relief.colour(up), |f| f.colour);
         if let Some(map) = map {
             let at = map.find(up);
             let share = ((REACH - at.length()) / (REACH / 3.)).clamp(0., 1.) as f32;
             if share > 0. && height >= sea {
-                let own = shade(&Lake.column((at / CELL).floor().to_array().map(|c| c as i128)));
+                let cell = (at / CELL).floor().to_array().map(|c| c as i128);
+                let own = cover::colour(&Lake.column(cell), 0.);
                 colour = std::array::from_fn(|i| colour[i] + share * (own[i] - colour[i]));
             }
         }
@@ -197,23 +205,6 @@ impl Skin for Face {
             depth: sea - height,
         }
     }
-}
-/// The mean colour of the ground, with the colours of `natural/ground.wgsl`.
-fn shade(c: &oxel_ground::Column) -> [f32; 3] {
-    const SOIL: [[f64; 3]; 4] = [
-        [0.183, 0.166, 0.144],
-        [0.364, 0.238, 0.123],
-        [0.157, 0.086, 0.045],
-        [0.088, 0.050, 0.029],
-    ];
-    let all: f64 = c.soil.iter().sum();
-    let bare = if all > 0.02 { 0. } else { 1. };
-    let wet = 1. - 0.5 * ((c.moisture - 0.2) / 0.5).clamp(0., 1.);
-    std::array::from_fn(|i| {
-        let soil: f64 = SOIL.iter().zip(c.soil).map(|(s, m)| s[i] * m).sum::<f64>() / all.max(1e-6);
-        let ground = soil * wet * (1. - bare) + 0.15 * bare;
-        (ground + (0.05 - ground) * c.asphalt.clamp(0., 1.)) as f32
-    })
 }
 
 #[cfg(test)]

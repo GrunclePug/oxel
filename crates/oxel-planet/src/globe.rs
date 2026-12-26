@@ -422,6 +422,41 @@ pub fn blend<const N: usize>(
     sum.map(|v| v / total)
 }
 
+/// The same for one value, and how much it rises for each cell along both axes.
+pub fn slant(s: &Sphere, level: u8, p: (u8, f64, f64), get: impl Fn(usize) -> f32) -> [f32; 3] {
+    let (face, x, y) = p;
+    let top = (1 << level) - 1;
+    let [i, j] = [x, y].map(|v| (v.floor() as i32).clamp(0, top));
+    let (x, y) = (x - f64::from(i), y - f64::from(j));
+    let own = Id { level, face, i, j };
+    let zero = get(index(own));
+    // Behind a corner of the cube is nothing. It counts like the middle there.
+    let near: [[f64; 3]; 3] = std::array::from_fn(|b| {
+        std::array::from_fn(|a| {
+            let at = Id {
+                i: i + a as i32 - 1,
+                j: j + b as i32 - 1,
+                ..own
+            };
+            s.resolve(at)
+                .map_or(0., |(m, _)| f64::from(get(index(m)) - zero))
+        })
+    });
+    let w = |t: f64| [0.5 * (1. - t) * (1. - t), 0.5 + t * (1. - t), 0.5 * t * t];
+    let d = |t: f64| [t - 1., 1. - 2. * t, t];
+    let sum = |u: [f64; 3], v: [f64; 3]| {
+        near.iter()
+            .zip(v)
+            .map(|(row, v)| v * row.iter().zip(u).map(|(z, u)| z * u).sum::<f64>())
+            .sum::<f64>()
+    };
+    [
+        zero + sum(w(x), w(y)) as f32,
+        sum(d(x), w(y)) as f32,
+        sum(w(x), d(y)) as f32,
+    ]
+}
+
 /// Land without erosion above this height can hold basins that drain nowhere.
 /// Fitted to the share of land that drains to no sea, `globe/closed_basin_share`.
 const HIGH: f32 = 2800.;

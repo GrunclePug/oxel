@@ -430,7 +430,7 @@ impl Planet {
                 continue;
             }
             let done = missing.is_empty();
-            {
+            let asks = {
                 let mut wishes = self.desk.0.lock().expect("no thread fails with the list");
                 // Those that a thread works on now stay asked for.
                 for key in wishes.keys.drain(..) {
@@ -442,8 +442,11 @@ impl Planet {
                     .rev()
                     .collect();
                 self.asked.extend(&wishes.keys);
+                !wishes.keys.is_empty()
+            };
+            if asks {
+                self.desk.1.notify_all();
             }
-            self.desk.1.notify_all();
             if done || !globe.wait {
                 break wanted;
             }

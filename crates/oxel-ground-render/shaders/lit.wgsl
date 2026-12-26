@@ -87,7 +87,13 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
 
 /// Radiance leaving an opaque surface at `p`, through the air between `p` and the eye.
 fn shade_material(m: Material, p: vec3f) -> vec3f {
-    return style_air(p, light_with(m, p, sun_across(m, p)));
+    let light = light_with(m, p, sun_across(m, p));
+    if m.kind == SURFACE_GLOBE {
+        // The sea mirrors some of the light as well.
+        let down = dot(normalize(frame.eye.xyz - p), m.outer);
+        globe_below = vec4f(m.albedo + 0.04 * m.ink, smoothstep(0., 0.3, down));
+    }
+    return style_air(p, light);
 }
 
 /// Share of light left on a matte ground patch when the sky is narrowed to `open`.

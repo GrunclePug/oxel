@@ -87,7 +87,7 @@
    3 crates/oxel-ground-render/src/flames.rs
    9 crates/oxel-ground-render/src/frame.rs
   11 crates/oxel-ground-render/src/globe.rs
-   4 crates/oxel-ground-render/src/globe/patch.rs
+  10 crates/oxel-ground-render/src/globe/patch.rs
    1 crates/oxel-ground-render/src/gpu.rs
    2 crates/oxel-ground-render/src/ground.rs
   24 crates/oxel-ground-render/src/haze.rs
@@ -110,7 +110,7 @@
   11 crates/oxel-ground-render/src/wakes.rs
    3 crates/oxel-ground-render/src/weathered.rs
    2 crates/oxel-ground/src/api.rs
-  23 crates/oxel-ground/src/archive.rs
+  28 crates/oxel-ground/src/archive.rs
    3 crates/oxel-ground/src/around.rs
    5 crates/oxel-ground/src/atlas.rs
    4 crates/oxel-ground/src/atlas/climate.rs
@@ -139,7 +139,7 @@
   11 crates/oxel-ground/src/falling.rs
    1 crates/oxel-ground/src/frame.rs
   14 crates/oxel-ground/src/geology.rs
-   7 crates/oxel-ground/src/ground.rs
+   8 crates/oxel-ground/src/ground.rs
    4 crates/oxel-ground/src/heaven.rs
    7 crates/oxel-ground/src/hull.rs
   61 crates/oxel-ground/src/imprint.rs
@@ -150,7 +150,7 @@
    6 crates/oxel-ground/src/imprint/way.rs
   12 crates/oxel-ground/src/jet.rs
   35 crates/oxel-ground/src/jets.rs
-  16 crates/oxel-ground/src/mesh.rs
+  18 crates/oxel-ground/src/mesh.rs
    1 crates/oxel-ground/src/mesh/anew.rs
    3 crates/oxel-ground/src/mesh/bank.rs
    7 crates/oxel-ground/src/mesh/pieces.rs
@@ -195,9 +195,10 @@
   43 crates/oxel-matter/src/soft.rs
   18 crates/oxel-planet/src/check.rs
   36 crates/oxel-planet/src/climate.rs
- 313 crates/oxel-planet/src/fine.rs
+ 203 crates/oxel-planet/src/cover.rs
+ 221 crates/oxel-planet/src/fine.rs
  297 crates/oxel-planet/src/globe.rs
-  36 crates/oxel-planet/src/land.rs
+   8 crates/oxel-planet/src/land.rs
  157 crates/oxel-planet/src/law.rs
   21 crates/oxel-planet/src/measure.rs
   34 crates/oxel-planet/src/moon.rs
@@ -213,7 +214,7 @@
   15 crates/oxel-plants/src/forest/piece.rs
    4 crates/oxel-plants/src/forest/site.rs
   27 crates/oxel-plants/src/forest/woods.rs
-   3 crates/oxel-plants/src/grove.rs
+   4 crates/oxel-plants/src/grove.rs
    7 crates/oxel-plants/src/limbs.rs
    2 crates/oxel-plants/src/math.rs
   42 crates/oxel-plants/src/moving.rs
@@ -356,14 +357,14 @@
   19 games/lab/src/craft/person.rs
    7 games/lab/src/craft/pickup.rs
    2 games/lab/src/craft/ship/aloft.rs
-   4 games/lab/src/craft/ship/ground.rs
-  24 games/lab/src/craft/ship/home.rs
+   5 games/lab/src/craft/ship/ground.rs
+   7 games/lab/src/craft/ship/home.rs
    4 games/lab/src/craft/ship/hull.rs
  446 games/lab/src/craft/ship/look.rs
   29 games/lab/src/craft/ship/mod.rs
    1 games/lab/src/desktop.rs
   13 games/lab/src/drive.rs
-   4 games/lab/src/field.rs
+   3 games/lab/src/field.rs
    5 games/lab/src/film/measure.rs
   19 games/lab/src/film/mod.rs
   87 games/lab/src/film/scenes.rs
@@ -376,6 +377,7 @@
  214 games/lab/src/hud/mod.rs
  144 games/lab/src/hud/panels.rs
  128 games/lab/src/hud/parameters.rs
+  34 games/lab/src/maps/bay.rs
   23 games/lab/src/maps/firs.rs
   33 games/lab/src/maps/grounds.rs
  210 games/lab/src/maps/lake.rs

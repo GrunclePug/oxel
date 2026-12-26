@@ -1,0 +1,94 @@
+//! What grows on the planet around the place where a game begins: whatever the planet
+//! says for its warmth and its rain, see `oxel_planet::cover`.
+use super::noise::hills;
+use crate::woods::{Plan, between_cells};
+use oxel_ground::{CELL, Geology, Location};
+use oxel_planet::places::{PLACES, planet};
+use oxel_plants::{Species, grove::Cover, species::*};
+use oxel_space::{ChartGround, Relief};
+use std::sync::LazyLock;
+
+pub const PLAN: Plan = Plan {
+    cover,
+    single: Vec::new,
+    ground,
+};
+/// Nothing stands so near to the start, m.
+const CLEAR: f64 = 14.;
+/// The steepest ground that a tree roots in, rise over run, and the cells
+/// over which that is measured, 1.4 m.
+const STEEP: f64 = 1.1;
+const REACH: i128 = 10;
+
+/// The planet around, and how warm the year would be there at the sea, °C. That hardly
+/// changes over the few km that anybody sees trees.
+struct Here {
+    ground: ChartGround,
+    sea_warm: f64,
+}
+/// °C that the air is colder for each metre up.
+const LAPSE: f64 = 0.0065;
+static HERE: LazyLock<Here> = LazyLock::new(|| {
+    let (land, place) = (planet().expect("the map has made it"), &PLACES[0]);
+    let height = land.column(place.up()).height.max(0.);
+    Here {
+        sea_warm: land.climate(place.up())[1] + LAPSE * height,
+        ground: place.ground(&land),
+    }
+});
+
+fn ground(at: Location) -> f64 {
+    between_cells(at, |at| {
+        HERE.ground
+            .column(at.map(|m| (m / CELL).floor() as i128))
+            .height
+    })
+}
+/// Shares of the kinds in a wood, by the warmth of the year in °C and by how high it is
+/// over the sea, m.
+fn kinds(warm: f64, height: f64, group: f64) -> Vec<(&'static Species, f64)> {
+    let ramp = |a: f64, b: f64| ((warm - a) / (b - a)).clamp(0., 1.);
+    let cold = 1. - ramp(3., 8.);
+    let mild = ramp(3., 8.) * (1. - ramp(20., 25.));
+    let palms = ramp(19., 23.) * (1. - (height / 25.).clamp(0., 1.));
+    vec![
+        (&SPRUCE, cold * (1. + group)),
+        (
+            &PINE,
+            0.35 * cold + (0.35 + 0.3 * ramp(14., 20.)) * (1. - 0.8 * group),
+        ),
+        (&BIRCH, 0.4 * cold + 0.35 * mild * (1. - ramp(14., 18.))),
+        (&OAK, (mild + ramp(20., 25.)) * (1. + group)),
+        (&HAZEL, 0.35 * mild),
+        (&PALM, 0.6 * palms),
+    ]
+    .into_iter()
+    .filter(|k| k.1 > 0.01)
+    .collect()
+}
+fn cover(place: Location) -> Option<Cover> {
+    let [x, _, z] = place.relative_to(Location::ZERO);
+    if x.hypot(z) < CLEAR {
+        return None;
+    }
+    let Here { ground, sea_warm } = &*HERE;
+    let here = ground.column(place.cell);
+    // A crown reaches over ground that has none, so no tree stands on the rim of a wood.
+    if here.crowns < 0.08 {
+        return None;
+    }
+    // Nor does any on a cliff.
+    let [x, z] = place.cell;
+    let rise = |cell| (ground.column(cell).height - here.height) / (REACH as f64 * CELL);
+    if rise([x + REACH, z]).hypot(rise([x, z + REACH])) > STEEP {
+        return None;
+    }
+    let warm = sea_warm - LAPSE * here.height.max(0.);
+    let at = place.cell.map(|c| c as f64 * CELL);
+    Some(Cover {
+        mix: kinds(warm, here.height, hills(at, 120., 81)),
+        stems: 30. + 560. * here.crowns,
+        years: 45. + 25. * hills(at, 160., 82),
+        dead: 0.03,
+    })
+}

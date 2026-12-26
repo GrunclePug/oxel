@@ -73,7 +73,8 @@ pub struct Vertex {
     at: [f32; 3],
     /// Metres up to the coarser square.
     rise: f32,
-    /// The last one is the share of water.
+    /// The last one is the depth of the water over the width of a piece, below zero on
+    /// land, see [`shore`]. The last ones of the colours are the rest of it.
     normal: [i8; 4],
     coarse: [i8; 4],
     colour: [u8; 4],
@@ -103,10 +104,22 @@ impl Post {
     }
 }
 
-/// 0 for land and 1 for water. In between it grows evenly with the depth, so that
-/// the coast runs through a square and not along its sides.
+/// Depth of water over the width of a piece, -1 to 1. The coast is where it goes through
+/// zero, so it runs through a piece wherever the land does and not along its sides.
 fn shore(depth: f64, square: f64) -> f32 {
-    (0.5 + depth / (0.06 * square)).clamp(0., 1.) as f32
+    (depth / square).clamp(-1., 1.) as f32
+}
+/// Of shallow sea. Every corner under water has it that lies beside dry land, so that the
+/// shader can tell the two colours of a piece apart. `GLOBE_SHALLOWS` is the root of it.
+const SHALLOWS: Vec3 = Vec3::new(0.02, 0.09, 0.12);
+/// Steps of 1/127, and what is left of it in steps of 1/255 of one. Each can be
+/// interpolated alone, and together they are 0.03 mm on a metre. The least water is one
+/// step, because a corner of the sea must not turn into one of the land.
+fn split(water: f32) -> (i8, u8) {
+    let whole = (water * 127.).floor().clamp(-127., 126.);
+    let rest = ((water * 127. - whole) * 255.).round() as u8;
+    let wet = water > 0. && whole == 0.;
+    (whole as i8, rest.max(u8::from(wet)))
 }
 
 impl Patch {
@@ -126,6 +139,20 @@ impl Patch {
                 }
             })
             .collect();
+        // The corner of a square whose corners are `step` apart.
+        let corner = |x: usize, y: usize, step: usize| {
+            let own = posts[y * WIDE + x];
+            let near = |v: usize| [v - step, v, v + step];
+            let coast = own.water > 0.
+                && near(y)
+                    .into_iter()
+                    .flat_map(|j| near(x).map(|i| posts[j * WIDE + i]))
+                    .any(|p| p.water <= 0.);
+            Post {
+                colour: if coast { SHALLOWS } else { own.colour },
+                ..own
+            }
+        };
         let slope = |i: usize, j: usize, step: usize| {
             let at = |i: usize, j: usize| posts[j * WIDE + i].at;
             (at(i + step, j) - at(i - step, j))
@@ -135,27 +162,30 @@ impl Patch {
         let middle = posts[WIDE * WIDE / 2].at;
         let small = |v: DVec3, water: f32| {
             let [x, y, z] = v.to_array().map(|c| (c * 127.).round() as i8);
-            [x, y, z, (water * 127.) as i8]
+            [x, y, z, split(water).0]
         };
-        let paint = |c: Vec3| {
+        let paint = |c: Vec3, water: f32| {
             let [r, g, b] = c
                 .to_array()
                 .map(|c| (c.clamp(0., 1.).sqrt() * 255.).round() as u8);
-            [r, g, b, 255]
+            [r, g, b, split(water).1]
         };
         let mut vertices = Vec::with_capacity(VERTICES);
         for j in 0..=SIDE {
             for i in 0..=SIDE {
                 let (x, y) = (i + RIM, j + RIM);
-                let own = posts[y * WIDE + x];
+                let own = corner(x, y, 1);
                 // The coarser square has every other corner, and cuts its pieces from
                 // their first corner to the last.
                 let (dx, dy) = (i % 2, j % 2);
                 let ends = [[x - dx, y - dy], [x + dx, y + dy]];
-                let coarse = Post::between(
-                    posts[ends[0][1] * WIDE + ends[0][0]],
-                    posts[ends[1][1] * WIDE + ends[1][0]],
-                );
+                let [a, b] = ends.map(|[x, y]| corner(x, y, 2));
+                let mut coarse = Post::between(a, b);
+                if (a.water > 0.) != (b.water > 0.) {
+                    // Between land and sea it is one of the two.
+                    let [sea, land] = if a.water > 0. { [a, b] } else { [b, a] };
+                    coarse.colour = if coarse.water > 0. { sea } else { land }.colour;
+                }
                 let normal = (slope(ends[0][0], ends[0][1], 2) + slope(ends[1][0], ends[1][1], 2))
                     .normalize();
                 vertices.push(Vertex {
@@ -163,8 +193,8 @@ impl Patch {
                     rise: (coarse.at - own.at).dot(ups[y * WIDE + x]) as f32,
                     normal: small(slope(x, y, 1), own.water),
                     coarse: small(normal, coarse.water),
-                    colour: paint(own.colour),
-                    dim: paint(coarse.colour),
+                    colour: paint(own.colour, own.water),
+                    dim: paint(coarse.colour, coarse.water),
                 });
             }
         }
@@ -245,6 +275,87 @@ mod tests {
                 colour: [0.2; 3],
                 depth: -1.,
             }
+        }
+    }
+
+    /// A steep coast that runs askew through the pieces, with deep sea right beside it.
+    struct Cliffs;
+    const LAND: [f32; 3] = [0.3, 0.2, 0.1];
+    impl Skin for Cliffs {
+        fn radius(&self) -> f64 {
+            1e6
+        }
+        fn point(&self, up: DVec3, height: f64) -> DVec3 {
+            up * (1e6 + height)
+        }
+        fn look(&self, up: DVec3, _: f64) -> Look {
+            let depth = 3e4 * (up.y + 0.37 * up.z + 0.1);
+            Look {
+                height: (-depth).max(0.),
+                colour: if depth > 0. {
+                    [0.004, 0.017, 0.05]
+                } else {
+                    LAND
+                },
+                depth,
+            }
+        }
+    }
+    /// What the shader makes of two corners must be land where it is dry, and shallow sea
+    /// where it is wet, however deep the sea is behind.
+    #[test]
+    fn a_coast_has_two_colours_and_no_third() {
+        let root = |c: [f32; 3]| c.map(f32::sqrt);
+        let shallow = root(SHALLOWS.to_array());
+        let key = Key::faces()[0].children()[0].children()[3].children()[3];
+        let patch = Patch::new(&Cliffs, key);
+        let (mut coasts, row) = (0, SIDE + 1);
+        for (which, step) in [(0, 1), (1, 2)] {
+            let corner = |i: usize, j: usize| {
+                let v = &patch.vertices[j * row + i];
+                let (n, c) = if which == 0 {
+                    (v.normal, v.colour)
+                } else {
+                    (v.coarse, v.dim)
+                };
+                let water = f32::from(n[3]) + f32::from(c[3]) / 255.;
+                (water, [0, 1, 2].map(|k| f32::from(c[k]) / 255.))
+            };
+            for j in (0..SIDE).step_by(step) {
+                for i in (0..SIDE).step_by(step) {
+                    let (a, b) = (corner(i, j), corner(i + step, j));
+                    if (a.0 > 0.) == (b.0 > 0.) {
+                        continue;
+                    }
+                    coasts += 1;
+                    let (sea, land) = if a.0 > 0. { (a.1, b.1) } else { (b.1, a.1) };
+                    for k in 0..3 {
+                        assert!((sea[k] - shallow[k]).abs() < 0.01, "{sea:?} at {i} {j}");
+                        assert!(
+                            (land[k] - root(LAND)[k]).abs() < 0.01,
+                            "{land:?} at {i} {j}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(coasts > 20, "{coasts}");
+    }
+
+    /// The shader takes this colour out of the land beside the sea, so it needs the very
+    /// steps that a corner has, and it must know each corner that has it.
+    #[test]
+    fn the_shader_knows_shallow_sea_to_the_last_bit() {
+        let shader = include_str!("../../shaders/globe_land.wgsl");
+        let steps = SHALLOWS.to_array().map(|v| (v.sqrt() * 255.).round() as u8);
+        let [r, g, b] = steps;
+        let line = format!("const GLOBE_SHALLOWS=vec3f({r}.,{g}.,{b}.)/255.;");
+        assert!(shader.contains(&line), "{line}");
+        for water in [1e-9_f32, 1e-6, 1e-5, 1e-3, 0.3, 1.] {
+            let (whole, rest) = split(water);
+            assert!(f32::from(whole) / 127. + f32::from(rest) / 255. / 127. > 1e-6);
+            let (whole, rest) = split(-water);
+            assert!(f32::from(whole) / 127. + f32::from(rest) / 255. / 127. < 1e-6);
         }
     }
 

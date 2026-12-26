@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 const CELLS: usize = crate::atlas::SIDE * crate::atlas::SIDE;
 const STOCKS: usize = 20;
-const LABELS: usize = 24;
+const LABELS: usize = 29;
 const REST: usize = 17;
 
 /// Steps of the stocks as depths in m, in the order of [`lanes`]. A restored
@@ -104,6 +104,12 @@ const LABEL: [(f64, f64, f64); LABELS] = {
         (1. / 2048., 0., INF),
         // Share of the pores that was wet before, like moisture.
         (1. / 512., 0., 1.),
+        // Grass, dry grass, moss, litter and crowns: one step of an 8 bit colour.
+        (1. / 256., 0., 1.),
+        (1. / 256., 0., 1.),
+        (1. / 256., 0., 1.),
+        (1. / 256., 0., 1.),
+        (1. / 256., 0., 1.),
     ]
 };
 #[cfg(test)]
@@ -152,6 +158,11 @@ const NAME: [&str; STOCKS + LABELS] = [
     "soak",
     "front",
     "damp",
+    "grass",
+    "dry grass",
+    "moss",
+    "litter",
+    "crowns",
 ];
 /// Fresh snow on ground that had none, as a share of the density of water.
 const FRESH: f64 = 0.15;
@@ -173,6 +184,8 @@ fn lanes(c: &mut GroundCell) -> Lanes<'_> {
         layer,
         env,
         asphalt,
+        turf: [green, dry, moss, litter],
+        crowns,
         snow_drift: [dx, dz],
         substrate: [rock, joint],
     } = c;
@@ -283,6 +296,11 @@ fn lanes(c: &mut GroundCell) -> Lanes<'_> {
             soak,
             front,
             damp,
+            green,
+            dry,
+            moss,
+            litter,
+            crowns,
         ],
         // One time holds for all snow of a tile. Bubbles have risen after half
         // a second.
@@ -1135,7 +1153,7 @@ mod tests {
                         SWE => 0.02 * r,
                         0..STOCKS => 0.2 * r * r,
                         _ => match k - STOCKS {
-                            1 | 2 | PAVING..18 | 23 => r,
+                            1 | 2 | PAVING..18 | 23..=28 => r,
                             3 => 9. * r,
                             PRESSED => 0.1 * r,
                             SNOW_DEPTH => 0.03 + 0.2 * r,

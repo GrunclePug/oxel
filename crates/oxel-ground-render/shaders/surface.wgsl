@@ -34,6 +34,8 @@ struct Ground {
     water: f32,         // depth of standing water, negative beside it
     packed: f32,        // compaction by traffic
     rut: f32,           // height moved by traffic, below zero in a rut
+    turf: vec4f,        // shares under grass, dry grass, moss and litter, torn where soil has moved
+    crowns: f32,        // share under trees that nobody draws at this distance
 }
 /// What a style knows about one visible point of a water surface.
 struct Water {
@@ -297,6 +299,8 @@ struct Land {
     @location(5) snow:vec4f,       // label x and z, density, height
     @location(6) state:vec4f,      // hardness, joints, compaction, rut
     @location(7) snow_cover:f32,
+    @location(8) turf:vec4f,       // as in `Ground`
+    @location(9) crowns:f32,
 }
 @vertex fn land_vs(c:PostCorner) -> Land { return land_of(weathered(post_of(c))); }
 fn land_of(a:Post) -> Land {
@@ -311,7 +315,9 @@ fn land_of(a:Post) -> Land {
         vec4f(a.label,a.point.w),
         vec4f(p.xz-a.substrate_snow.zw,density,a.snow.x),
         vec4f(a.substrate_snow.xy,a.flow.zw),
-        a.coverage.y);
+        a.coverage.y,
+        a.turf*(1.-smoothstep(0.05,0.3,length(a.travel.xyz))),
+        a.crowns);
 }
 // How closely a transported chart still follows the surface it is drawn on.
 // A mirrored, collapsed or stretched chart has no usable texture left.
@@ -333,6 +339,9 @@ fn ground_material(g:Ground)->Material {
     m.kind=SURFACE_GROUND;
     return m;
 }
+/// Metres from the eye between which the crowns of trees turn from things that somebody
+/// draws into a colour of the ground.
+const TREES_END=vec2f(900.,1100.);
 /// All of the ground at a point but what depends on its neighbours in the
 /// picture: `dx`, `dy`, `pixel`, `label_fit` and `snow_fit`.
 fn ground_of(s:Land)->Ground {
@@ -363,6 +372,8 @@ fn ground_of(s:Land)->Ground {
     g.wet=clamp(mix(s.label.w,1.,smoothstep(0.,max(0.006,0.02*g.spacing),s.rest.w)),0.,1.);
     g.packed=clamp(s.state.z,0.,1.);
     g.rut=s.state.w;
+    g.turf=saturate(s.turf);
+    g.crowns=saturate(s.crowns)*smoothstep(TREES_END.x,TREES_END.y,g.range);
     return g;
 }
 /// Share of the soil's own texture that is left at a point.
@@ -501,12 +512,12 @@ var<private> wet_here:Wet;
 var<private> wet_steps:array<vec3f,2>;
 /// Light that leaves the bed at a point near the one below this pixel, also
 /// where the picture does not reach. What the ground is made of comes from
-/// straight below, the patterns on it from the point itself.
+/// straight below, the patterns on it from the point itself. No plants stand in water.
 fn bed_at(p:vec3f)->vec3f {
     let s=wet_here;
     let shift=p-vec3f(s.p.x,s.p.y-s.p.w,s.p.z);
     var g=ground_of(Land(s.clip,vec4f(p,s.cover.x),vec4f(s.bed.xyz,s.cover.y),s.mineral,s.label+vec4f(shift,0.),
-        vec4f(0.,1.,0.,s.p.w),s.snow+vec4f(shift.xz,0.,0.),s.state,s.cover.z));
+        vec4f(0.,1.,0.,s.p.w),s.snow+vec4f(shift.xz,0.,0.),s.state,s.cover.z,vec4f(0.),0.));
     g.dx=wet_steps[0];
     g.dy=wet_steps[1];
     g.pixel=max(1e-5,sqrt(length(cross(g.dx,g.dy))));

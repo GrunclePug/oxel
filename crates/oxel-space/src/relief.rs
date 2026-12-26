@@ -177,6 +177,8 @@ impl Geology for ChartGround {
                 snow_grain_mm: mix(&|c| c.snow_grain_mm),
                 snow_water: mix(&|c| c.snow_water),
                 asphalt: mix(&|c| c.asphalt),
+                turf: std::array::from_fn(|i| mix(&|c| c.turf[i])),
+                crowns: mix(&|c| c.crowns),
                 hardness: mix(&|c| c.hardness),
                 joints: mix(&|c| c.joints),
                 steepest: inner.iter().map(|c| c.steepest).fold(0., f64::max),

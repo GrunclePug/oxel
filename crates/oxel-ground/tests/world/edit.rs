@@ -960,3 +960,90 @@ fn soil_that_lands_beyond_a_wall_stays_there() {
     }
     assert!(world.sample(beyond).height > before + 0.1);
 }
+
+/// Grass stands where nobody dug, is gone where somebody did, and lies under what is
+/// tipped on it, near by and in the picture of coarse cells.
+#[test]
+fn digging_and_tipping_take_the_grass_away() {
+    let turf = [0.5, 0.1, 0.2, 0.1];
+    let mut w = Domain::new_empty(move |_: [f64; 2]| Column {
+        soil: [0., 0., 0.6, 0.],
+        turf,
+        crowns: 0.4,
+        ..Column::default()
+    });
+    let far = Location::new(9., 0., 9.);
+    let [pit, heap] = [Location::ZERO, Location::new(4., 0., 0.)];
+    let grass = |w: &Domain, at: Location| w.sample(at).turf;
+    let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+    for _ in 0..30 {
+        for (tool, at) in [(Tool::Excavate, pit), (Tool::PourSoil, heap)] {
+            w.brush(
+                at,
+                Brush {
+                    tool,
+                    radius: 0.8,
+                    strength: 0.6,
+                    material: Material::Dirt,
+                    ..Default::default()
+                },
+                DT,
+            );
+        }
+        w.step_empty(DT, Location::ZERO);
+    }
+    assert!(near(grass(&w, far), turf), "{:?}", grass(&w, far));
+    assert!((w.sample(far).crowns - 0.4).abs() < 1e-9);
+    for at in [pit, heap] {
+        assert!(near(grass(&w, at), [0.; 4]), "{:?}", grass(&w, at));
+    }
+    // Between them it is whole again two metres away.
+    assert!(near(grass(&w, Location::new(2., 0., 2.5)), turf));
+}
+
+/// A blade that levels a slope leaves no grass on what it has cut, nor under what it has
+/// laid down, and a road leaves neither grass nor trees, also in the finer cells that a car
+/// has made of the ground.
+#[test]
+fn a_blade_and_a_road_take_the_plants_away() {
+    let turf = [0.6, 0., 0., 0.];
+    let start = |slope: f64| {
+        let mut w = Domain::new_with_pickup(move |[x, _]: [f64; 2]| Column {
+            height: slope * x,
+            soil: [0., 0., 0.1, 0.],
+            turf,
+            crowns: 0.7,
+            ..Column::default()
+        });
+        (0..30).for_each(|_| w.step(DT, Controls::default()));
+        w
+    };
+    let brush = |tool, radius| Brush {
+        tool,
+        radius,
+        strength: 5.,
+        material: Material::Asphalt,
+        ..Default::default()
+    };
+    let mut w = start(0.3);
+    let at = Location::new(6., 0., 6.);
+    (0..60).for_each(|_| w.brush(at, brush(Tool::Grade, 1.5), DT));
+    for x in [-0.8, 0.8] {
+        let there = w.sample(at.translated([x, 0., 0.]));
+        assert!(there.turf[0] < 0.1, "{x}: {:?}", there.turf);
+    }
+    let mut w = start(0.);
+    let under = Location::ZERO;
+    w.brush(under, brush(Tool::PourSoil, 3.), DT);
+    // What the wheels do afterwards goes from the finer cells to the coarse ones.
+    (0..30).for_each(|_| w.step(DT, Controls::default()));
+    for x in [-1.5, -0.7, 0., 0.7, 1.5] {
+        let there = w.sample(under.translated([x, 0., 0.3]));
+        assert!(
+            there.turf == [0.; 4] && there.crowns == 0.,
+            "{x}: {:?} {}",
+            there.turf,
+            there.crowns
+        );
+    }
+}

@@ -96,7 +96,7 @@ pub struct Sphere {
     edges: [[(u8, Turn); 4]; 6],
 }
 
-pub fn pitch(level: u8) -> f64 {
+pub const fn pitch(level: u8) -> f64 {
     RADIUS * std::f64::consts::FRAC_PI_2 / (1u64 << level) as f64
 }
 
@@ -292,7 +292,15 @@ impl Metric {
         }
     }
     pub fn at(x: &Self, i: usize, y: &Self, j: usize) -> [f64; 3] {
-        let (a, b) = (x.t[i], y.t[j]);
+        Self::of(x.t[i], y.t[j])
+    }
+    /// The same for one cell alone.
+    pub fn cell(level: u8, i: i32, j: i32) -> [f64; 3] {
+        let n = (1u64 << level) as f64;
+        let t = |k: i32| tan(std::f64::consts::FRAC_PI_4 * (2. * (f64::from(k) + 0.5) / n - 1.));
+        Self::of(t(i), t(j))
+    }
+    fn of(a: f64, b: f64) -> [f64; 3] {
         let (p, q) = (1. + a * a, 1. + b * b);
         let d = p + b * b;
         let k = p * q / (d * d);

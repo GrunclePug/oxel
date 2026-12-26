@@ -13,9 +13,24 @@ pub struct GroundCell {
     pub layer: Layer,
     pub env: Column,
     pub asphalt: f64,
+    /// As in [`Column`](crate::Column), and the next one too.
+    pub turf: [f64; 4],
+    pub crowns: f64,
     pub snow_drift: [f64; 2],
 }
+/// Metres of soil taken or laid on that leave a third of the plants.
+const SWARD: f64 = 0.03;
 impl GroundCell {
+    /// What becomes of the plants when so many metres of soil go or come. Many thin
+    /// layers do the same as a thick one.
+    pub(crate) fn tear(&mut self, depth: f64) {
+        if self.turf != [0.; 4] && depth > 0. {
+            let left = (-depth / SWARD).exp();
+            self.turf = self
+                .turf
+                .map(|t| if t * left < 1e-3 { 0. } else { t * left });
+        }
+    }
     /// The reported surface layer uses a fixed 50 mm support, consistent
     /// with the depth convention in the SMAP Handbook, rather than the whole
     /// mobile column. This is a reporting scale, not a fitted capillary law.
@@ -215,6 +230,8 @@ impl GroundCell {
             water: (e.water.depth + e.displacement).max(0.),
             normal: [0., 1., 0.],
             asphalt: self.asphalt,
+            turf: self.turf,
+            crowns: self.crowns,
             water_normal: [0., 1., 0.],
             bedrock: l.bed,
             material,
@@ -310,6 +327,8 @@ fn restrict<C: Borrow<GroundCell>>(c: &[C; 4], dx: f64) -> GroundCell {
         for (dst, property) in q.substrate.iter_mut().zip(s.substrate) {
             *dst += 0.25 * property;
         }
+        (0..4).for_each(|k| q.turf[k] += 0.25 * s.turf[k]);
+        q.crowns += 0.25 * s.crowns;
         q.layer.bed += 0.25 * s.layer.bed;
         q.layer.moisture += 0.25 * s.layer.moisture;
         q.layer.rut += 0.25 * s.layer.rut;
@@ -721,9 +740,18 @@ fn cut<'a>(
     let rock = next.layer.bed - before.layer.bed;
     let paved = next.asphalt != before.asphalt || next.substrate != before.substrate;
     let mut before = *before;
-    if rock != 0. || paved {
+    let torn = next.turf != before.turf || next.crowns != before.crowns;
+    if rock != 0. || paved || torn {
+        // Each keeps the share of its own that the mean keeps.
+        let left = |now: f64, was: f64| if was > 0. { now / was } else { 0. };
+        let turf: [f64; 4] = std::array::from_fn(|k| left(next.turf[k], before.turf[k]));
+        let crowns = left(next.crowns, before.crowns);
         for v in cells {
             v.layer.bed += rock;
+            if torn {
+                (0..4).for_each(|k| v.turf[k] = (v.turf[k] * turf[k]).min(1.));
+                v.crowns = (v.crowns * crowns).min(1.);
+            }
             if paved {
                 v.asphalt = next.asphalt;
                 v.substrate = next.substrate;
@@ -732,6 +760,7 @@ fn cut<'a>(
         }
         before.layer.bed = next.layer.bed;
         (before.asphalt, before.substrate) = (next.asphalt, next.substrate);
+        (before.turf, before.crowns) = (next.turf, next.crowns);
         before.sync();
     }
     before
