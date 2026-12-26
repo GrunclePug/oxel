@@ -52,15 +52,31 @@ impl Underside {
         let first = spans.map(|s| s[0] - Self::AROUND);
         let size =
             spans.map(|s| ((s[1] - s[0] + 2. * Self::AROUND) / Self::PITCH).ceil() as usize + 1);
+        let at = |i: usize| [i / size[1], i % size[1]];
         let place = |i: usize| {
-            let at = [i / size[1], i % size[1]];
+            let at = at(i);
             [0, 1].map(|k| first[k] + at[k] as f64 * Self::PITCH)
         };
+        // A groove is about as narrow as a step, so a point has the mean around it.
+        const PARTS: usize = 4;
+        let around = |[a, b]: [f64; 2]| {
+            let part = |i: usize| ((i as f64 + 0.5) / PARTS as f64 - 0.5) * Self::PITCH;
+            let (mut sum, mut n) = ([0.; 2], 0.);
+            for i in 0..PARTS * PARTS {
+                if let Some(v) = shape(a + part(i / PARTS), b + part(i % PARTS)) {
+                    (sum, n) = ([sum[0] + v[0], sum[1] + v[1]], n + 1.);
+                }
+            }
+            sum.map(|v| v / f64::max(n, 1.))
+        };
         let all: Vec<_> = (0..size[0] * size[1])
-            .map(|i| shape(place(i)[0], place(i)[1]))
+            .map(|i| {
+                let at = place(i);
+                shape(at[0], at[1]).map(|_| around(at))
+            })
             .collect();
         let edge = |i: &usize| {
-            let [a, b] = [i / size[1], i % size[1]];
+            let [a, b] = at(*i);
             let beside = [
                 (a.wrapping_sub(1), b),
                 (a + 1, b),
@@ -77,20 +93,57 @@ impl Underside {
             !nearest.is_empty(),
             "a shape has to cover some of its spans"
         );
-        let far = |i: usize, j: usize| {
-            let (a, b) = (place(i), place(j));
-            (a[0] - b[0]).hypot(a[1] - b[1])
-        };
-        let points = (0..all.len()).map(|i| {
-            let near = nearest[i];
-            // The outline runs half a step beyond its points.
-            let [away, from] = if all[i].is_some() {
-                [-far(i, near), i as f64]
+        // Where the outline runs between two points, one of which lies inside.
+        let cross = |i: usize, j: usize| {
+            let (mut inside, mut beside) = if all[i].is_some() {
+                (place(i), place(j))
             } else {
-                [far(i, near), near as f64]
+                (place(j), place(i))
             };
-            let [rise, groove] = all[from as usize].expect("a point of the shape");
-            let away = away - 0.5 * Self::PITCH;
+            for _ in 0..8 {
+                let middle = [0, 1].map(|k| 0.5 * (inside[k] + beside[k]));
+                if shape(middle[0], middle[1]).is_some() {
+                    inside = middle;
+                } else {
+                    beside = middle;
+                }
+            }
+            [0, 1].map(|k| 0.5 * (inside[k] + beside[k]))
+        };
+        let mut outline = Vec::new();
+        // How many of its pieces come before each row of squares, and all in the end.
+        let mut rows = vec![0];
+        for i in 0..all.len() {
+            if at(i)[1] + 1 == size[1] {
+                rows.push(outline.len());
+            }
+            if at(i)[0] + 1 == size[0] || at(i)[1] + 1 == size[1] {
+                continue;
+            }
+            let corners = [i, i + 1, i + size[1] + 1, i + size[1]];
+            let mut ends = (0..4)
+                .map(|k| (corners[k], corners[(k + 1) % 4]))
+                .filter(|&(a, b)| all[a].is_some() != all[b].is_some())
+                .map(|(a, b)| cross(a, b));
+            while let (Some(a), Some(b)) = (ends.next(), ends.next()) {
+                outline.push(Piece::new(a, b));
+            }
+        }
+        let points = (0..all.len()).map(|i| {
+            let ([a, b], [c, d]) = (at(i), at(nearest[i]));
+            // It crosses a side at the nearest point inside, so none of a row further away is
+            // the nearest piece.
+            let far = (a.abs_diff(c) as f64).hypot(b.abs_diff(d) as f64) as usize + 3;
+            let near = rows[a.saturating_sub(far)]..rows[(a + far).min(size[0])];
+            let place = place(i);
+            let away = outline[near].iter().map(|p| p.off(place));
+            let away = away.fold(f64::INFINITY, f64::min).sqrt();
+            let (away, from) = if all[i].is_some() {
+                (-away, i)
+            } else {
+                (away, nearest[i])
+            };
+            let [rise, groove] = all[from].expect("a point of the shape");
             Under {
                 away: away as f32,
                 rise: rise as f32,
@@ -199,6 +252,24 @@ fn nearest([rows, along]: [usize; 2], in_set: impl Fn(usize) -> bool) -> Vec<usi
     (0..rows * along).map(point).collect()
 }
 
+/// A straight piece of an outline: where it begins, from there to its end, and one over the
+/// square of its length, or 0 if it has none.
+struct Piece([f64; 2], [f64; 2], f64);
+impl Piece {
+    fn new(a: [f64; 2], b: [f64; 2]) -> Self {
+        let to = [b[0] - a[0], b[1] - a[1]];
+        let long = to[0] * to[0] + to[1] * to[1];
+        Self(a, to, if long > 0. { 1. / long } else { 0. })
+    }
+    /// The square of the distance of a point.
+    fn off(&self, at: [f64; 2]) -> f64 {
+        let &Self(from, to, over) = self;
+        let [x, y] = [at[0] - from[0], at[1] - from[1]];
+        let share = ((x * to[0] + y * to[1]) * over).clamp(0., 1.);
+        (x - share * to[0]).powi(2) + (y - share * to[1]).powi(2)
+    }
+}
+
 impl PartialEq for Underside {
     fn eq(&self, other: &Self) -> bool {
         match (&self.0, &other.0) {
@@ -266,5 +337,40 @@ mod tests {
             }
         }
         assert!(sampled.at(0.4, 0.).is_none() && block.at(0.4, 0.).is_none());
+    }
+
+    /// Its points lie 5 mm apart, and once its outline ran along them in stairs.
+    #[test]
+    fn the_outline_of_a_sampled_shape_is_as_smooth_as_the_shape() {
+        let (sin, cos) = 0.06_f64.sin_cos();
+        let turned = |a: f64, b: f64| {
+            let [u, v] = [
+                (cos * a + sin * b).abs() - 0.1,
+                (cos * b - sin * a).abs() - 0.043,
+            ];
+            u.max(0.).hypot(v.max(0.)) + u.max(v).min(0.)
+        };
+        let round = |a: f64, b: f64| a.hypot(b) - 0.043;
+        type Away<'a> = &'a dyn Fn(f64, f64) -> f64;
+        let shapes: [(&str, Away<'_>); 2] = [("box", &turned), ("disc", &round)];
+        for (name, true_shape) in shapes {
+            let sampled = Underside::new([[-0.11, 0.11]; 2], |a, b| {
+                (true_shape(a, b) <= 0.).then_some([0.; 2])
+            });
+            let mut off = 0_f64;
+            for i in -120..=120 {
+                for j in -60..=60 {
+                    let [a, b] = [i, j].map(|v| f64::from(v) * 0.001);
+                    let away = true_shape(a, b);
+                    // Its corners are cut by less than a step.
+                    let corner = name == "box" && (cos * a + sin * b).abs() > 0.09;
+                    if away.abs() < 0.006 && !corner {
+                        let p = sampled.at(a, b).expect("it is near");
+                        off = off.max((f64::from(p.away) - away).abs());
+                    }
+                }
+            }
+            assert!(off < 3e-4, "{name}: the outline is {:.2} mm off", 1e3 * off);
+        }
     }
 }
