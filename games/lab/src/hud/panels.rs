@@ -79,7 +79,7 @@ fn row(ui: &Ui, r: Rect, name: &str, caption: impl ToString) {
     );
 }
 /// Room for a list that scrolls, with a bar in the look of the panels.
-fn list(ui: &mut Ui, view: Rect, name: &str) -> Ui {
+pub(super) fn list(ui: &mut Ui, view: Rect, name: &str) -> Ui {
     let mut ui = ui.new_child(UiBuilder::new().max_rect(view).id_salt(name));
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     ui.spacing_mut().scroll = ScrollStyle {
@@ -107,6 +107,7 @@ fn controls(d: &Desk) -> Vec<(&'static str, &'static str)> {
         ("Tools, apply, radius", "1 – 6    Left drag    [  ]"),
         ("Recover, restart", "R    Shift R"),
         ("View, telemetry, HUD", "V    Tab    H"),
+        ("Parameters, search them", "F2    Ctrl F"),
         ("Pause, one tick, slow motion", "P    .    M"),
         ("Close panel, drive", "Esc"),
         ("Fullscreen, exit", "F11    Ctrl Q"),
@@ -334,9 +335,24 @@ impl Hud {
             Panel::Telemetry if d.craft.is_pickup() => ("Telemetry", 340.),
             Panel::Telemetry => ("Telemetry", 218.),
             Panel::Tyres => ("Tyre selection", 221.),
+            Panel::Parameters => {
+                // Down to the view, which stays in sight.
+                let below = if screen.height() < 510. || screen.width() < 955. {
+                    0.
+                } else {
+                    81.
+                };
+                let above = if d.paused { 93. } else { 54. };
+                let above = if screen.height() < 485. { 0. } else { above };
+                (
+                    "Parameters",
+                    (screen.height() - 2. * margin - above - below).min(980.),
+                )
+            }
         };
         let width = match tab {
             Panel::Telemetry => 373.,
+            Panel::Parameters => 500_f32.min(screen.width() - 2. * side),
             _ => 338.,
         };
         let left = if matches!(tab, Panel::Sites | Panel::Tyres) {
@@ -375,6 +391,7 @@ impl Hud {
         }
         let line = |y: f32| bounds(x, top + 21. + y, w, 24.);
         match tab {
+            Panel::Parameters => self.parameters(ui, r, d),
             Panel::Sites => {
                 let list =
                     Rect::from_min_max(pos2(x, top + 21.), pos2(r.right() - 4., r.bottom() - 32.));

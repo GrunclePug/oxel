@@ -20,6 +20,12 @@ pub enum Icon {
     Close,
     Camera,
     Back,
+    /// A knob that somebody turned.
+    Knob,
+    Left,
+    Right,
+    Plus,
+    Minus,
 }
 
 pub fn icon(p: &Painter, which: Icon, center: Pos2, size: f32, color: Color32) {
@@ -211,6 +217,28 @@ pub fn icon(p: &Painter, which: Icon, center: Pos2, size: f32, color: Color32) {
             ]);
             dot(12., 17., 1.15);
         }
+        Icon::Knob => {
+            ring(12., 13.5, 6.);
+            line([12., 13.5], [15.4, 8.8]);
+            for [x, y] in [
+                [2.5, 19.],
+                [1.8, 11.],
+                [5.8, 4.3],
+                [12., 1.8],
+                [18.2, 4.3],
+                [22.2, 11.],
+                [21.5, 19.],
+            ] {
+                dot(x, y, 1.1);
+            }
+        }
+        Icon::Left => path(&[[15., 5.], [8., 12.], [15., 19.]]),
+        Icon::Right => path(&[[9., 5.], [16., 12.], [9., 19.]]),
+        Icon::Plus => {
+            line([12., 5.], [12., 19.]);
+            line([5., 12.], [19., 12.]);
+        }
+        Icon::Minus => line([5., 12.], [19., 12.]),
         Icon::Down => path(&[[5., 9.], [12., 16.], [19., 9.]]),
         Icon::Close => {
             line([5., 5.], [19., 19.]);

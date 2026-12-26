@@ -1,8 +1,10 @@
 //! User controls. Interactive and recorded inputs configure the same rig.
 use crate::{
     craft::{Card, Helm, Keys, Shown, person::CARD as PERSON},
+    field::Tunings,
     maps::{Map, Site},
     options::{Options, TOOLS, TYRES},
+    tuning::Comfort,
     weather::{Outside, Passes},
 };
 use egui::{Key, PointerButton};
@@ -10,11 +12,11 @@ use oxel_ground::{
     Brush, Controls, Tool, Wind,
     systems::{
         clock::Rate,
-        params::{Params, Tuned, Walk},
+        params::{Configuration, Fault, Order, Params, Tuned, Walk, Why},
     },
 };
 use oxel_ground_render::{Picture, camera::Orbit};
-use std::{collections::BTreeSet, time::Instant};
+use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 /// Seconds between two frames of a film, and in a tick of a replay that names no
 /// other.
@@ -101,7 +103,14 @@ pub struct Desk {
     /// how many there are.
     pub ticks: Option<f64>,
     pub ran: f64,
+    /// What the window has of the parameters: how the picture looks, and what the player likes.
     pub picture: Tuned<Picture>,
+    pub comfort: Tuned<Comfort>,
+    /// What the world is to turn before its next tick.
+    pub turns: Vec<Order>,
+    /// The menu of parameters is open, and those of the world as it shows them.
+    pub tuning: bool,
+    pub world: Option<Arc<Tunings>>,
 }
 /// Metres to the camera for someone's own eyes, and up to where it counts.
 const NEAREST: f64 = 0.16;
@@ -140,14 +149,44 @@ pub fn chase(craft: &Shown) -> Orbit {
 impl Params for Desk {
     fn params(&mut self, to: &mut Walk<'_>) {
         to.group("picture", |to| self.picture.params(to));
+        self.comfort.params(to);
     }
 }
 
 impl Desk {
+    /// Turns what the window has of it at once, and leaves the rest to the world. Whatever
+    /// the window cannot turn as asked is in the list.
+    pub fn turn(&mut self, order: Order) -> Vec<Fault> {
+        if let Order::Load(all) = order {
+            return self.load(all);
+        }
+        let everything = matches!(&order, Order::Reset(path) if path.is_empty());
+        let faults = order.obey(self);
+        if everything || faults.iter().any(|f| f.why == Why::Unknown) {
+            self.turns.push(order);
+            return vec![];
+        }
+        faults
+    }
+    fn load(&mut self, mut all: Configuration) -> Vec<Fault> {
+        // Camera and panels stay as the player likes them, unless it names them.
+        let mut own = all.clone();
+        for (path, value) in Configuration::of("", &mut self.comfort).values {
+            own.values.entry(path).or_insert(value);
+        }
+        let (world, faults): (Vec<_>, _) = Order::Load(own)
+            .obey(self)
+            .into_iter()
+            .partition(|f| f.why == Why::Unknown);
+        all.values
+            .retain(|path, _| world.iter().any(|f| f.path == *path));
+        self.turns.push(Order::Load(all));
+        faults
+    }
     pub fn new(opts: &Options, site: &'static Site, craft: &Shown) -> Self {
         Self {
             map: opts.map,
-            look: opts.look,
+            look: opts.look(),
             site,
             craft: craft.card,
             near: None,
@@ -159,7 +198,7 @@ impl Desk {
             above_water: None,
             brush: Default::default(),
             view: 0,
-            quality: opts.quality,
+            quality: opts.quality(),
             rays: opts.rays,
             traces: false,
             learns: false,
@@ -190,6 +229,10 @@ impl Desk {
             ticks: opts.ticks,
             ran: opts.ticks.unwrap_or(1. / STEP),
             picture: Tuned::default(),
+            comfort: Tuned::default(),
+            turns: vec![],
+            tuning: false,
+            world: None,
         }
     }
     pub fn lose_focus(&mut self) {
@@ -232,7 +275,7 @@ impl Desk {
     /// back goes into their head.
     pub fn zoom(&mut self, steps: f64) {
         let inside = self.own_eyes();
-        self.camera.zoom(steps);
+        self.camera.zoom(steps * self.comfort.camera.zooms);
         if self.craft.is_person() && self.camera.following {
             self.camera.range = match (inside, self.camera.range) {
                 (true, range) if range > NEAREST => 1.2,
@@ -351,7 +394,14 @@ impl Desk {
             _ => {}
         }
     }
-    pub fn keyboard(&mut self, i: &egui::InputState, elapsed: f64, mut shortcut: impl FnMut(Key)) {
+    /// `taken` says which keys belong to a panel now.
+    pub fn keyboard(
+        &mut self,
+        i: &egui::InputState,
+        elapsed: f64,
+        taken: impl Fn(Key, egui::Modifiers) -> bool,
+        mut shortcut: impl FnMut(Key),
+    ) {
         if !i.focused {
             self.lose_focus();
             return;
@@ -378,7 +428,11 @@ impl Desk {
                 if !pressed {
                     self.physical_down.remove(&code);
                     self.held.remove(&code);
-                } else if self.physical_down.insert(code) && !modifiers.command && !modifiers.alt {
+                } else if self.physical_down.insert(code)
+                    && !modifiers.command
+                    && !modifiers.alt
+                    && !taken(code, *modifiers)
+                {
                     self.held.insert(code);
                     let own = self.craft.keys.contains(&code);
                     if (!self.paused || self.single_step)
@@ -399,7 +453,7 @@ impl Desk {
                         self.unsampled.insert(code);
                     }
                     match code {
-                        Key::Escape | Key::F1 => shortcut(code),
+                        Key::Escape | Key::F1 | Key::F2 | Key::Backtick => shortcut(code),
                         Key::Tab if !modifiers.shift => shortcut(code),
                         // In a ship this key warps time, but not while it stands still.
                         Key::Period if self.paused => self.key(code, false),
@@ -415,8 +469,9 @@ impl Desk {
         let z = down(Key::I) - down(Key::K);
         let vertical = down(Key::U) - down(Key::O);
         if x != 0. || z != 0. || vertical != 0. {
-            let speed =
-                (self.camera.range * 1.3).clamp(2., 250.) * if i.modifiers.shift { 5. } else { 1. };
+            let speed = (self.camera.range * 1.3).clamp(2., 250.)
+                * self.comfort.camera.flies
+                * if i.modifiers.shift { 5. } else { 1. };
             let d = elapsed.min(0.1) * speed;
             self.camera.fly(x * d, z * d, vertical * d);
         }
@@ -456,7 +511,9 @@ impl Desk {
         } else if world.dragged_by(PointerButton::Secondary)
             || (self.brush.tool == Tool::Drive && world.dragged_by(PointerButton::Primary))
         {
-            self.camera.rotate(delta.x as f64, delta.y as f64);
+            let turns = self.comfort.camera.turns;
+            self.camera
+                .rotate(turns * delta.x as f64, turns * delta.y as f64);
         }
         if here {
             let scroll = ui.input(|i| i.smooth_scroll_delta().y as f64);

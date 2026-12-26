@@ -1,0 +1,453 @@
+//! Parameters outside the world: what the player likes, configurations on the disk, and
+//! numbers as people type them. The laws have theirs in the crates, see
+//! [`oxel_ground::systems::params`].
+use crate::{drive::Desk, looks::LOOKS, moved::MOVED, options::Options};
+use anyhow::{Context, Result, bail, ensure};
+use oxel_ground::systems::{
+    params,
+    params::{Configuration, Order, Row, Value},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+params! {
+    /// How the game feels in the hand.
+    #[derive(Clone, Debug)]
+    pub struct Comfort {
+        /// What the view does under the hand.
+        pub camera: Camera = Camera::default(), "camera";
+        /// The panels over the picture.
+        pub interface: Interface = Interface::default(), "interface";
+    }
+}
+params! {
+    #[derive(Clone, Debug)]
+    pub struct Camera {
+        /// How far the view turns for the same way of the mouse.
+        pub turns: f64 = 1., "mouse speed" [0.1..=5., "×", 0.05];
+        /// How much nearer one notch of the wheel goes.
+        pub zooms: f64 = 1., "zoom step" [0.1..=5., "×", 0.05];
+        /// Of the free camera. It goes faster from further away.
+        pub flies: f64 = 1., "flight speed" [0.1..=20., "×", 0.1];
+        /// How quickly the view goes over to another craft that you get into.
+        pub glides: f64 = 7., "change of craft" [0.5..=60., "1/s", 0.5];
+        /// Up to here the land has its shape. More of it takes more time per tick.
+        pub sees: f64 = 1800., "land in sight" [200.0..=6000., "m", 50.];
+    }
+}
+params! {
+    #[derive(Clone, Debug)]
+    pub struct Interface {
+        /// Of all panels and their text.
+        pub size: f64 = 1., "size" [0.6..=3., "×", 0.05];
+        /// Of the room that the panels take on a very wide screen, for one of its height.
+        pub spread: f64 = 2.4, "width" [1.2..=6., "×", 0.05];
+    }
+}
+
+/// Whether it is about the hand and the eyes of the player, whatever they play. Such a one
+/// stays as it is when a configuration does not name it.
+pub fn personal(path: &str) -> bool {
+    ["camera/", "interface/"]
+        .iter()
+        .any(|group| path.starts_with(group))
+}
+/// What differs from how it was made, and what was asked of things that are not there.
+pub fn changed(rows: &[Row], asked: &Configuration, name: &str) -> Configuration {
+    let mut values = asked.values.clone();
+    for row in rows {
+        if row.differs() {
+            values.insert(row.path.clone(), owned(row.now));
+        } else {
+            values.remove(&row.path);
+        }
+    }
+    Configuration {
+        name: name.to_owned(),
+        values,
+    }
+}
+pub fn owned(value: Value) -> Value<String> {
+    match value {
+        Value::Switch(on) => Value::Switch(on),
+        Value::Number(x) => Value::Number(x),
+        Value::Choice(name) => Value::Choice(name.to_owned()),
+    }
+}
+
+/// A number as somebody types it, in SI: `220`, `1.5e3`, `220k`, `3,5`, and `*10` or `x10`
+/// for ten times what it was made with. The unit may stand behind it.
+pub fn typed(text: &str, row: &Row) -> Option<f64> {
+    let (Value::Number(made), unit) = (row.made, row.spec.unit) else {
+        return None;
+    };
+    let text = text.trim();
+    let times = text.strip_prefix(['*', 'x', 'X', '×']);
+    let text = times.unwrap_or(text).trim();
+    let text = text.strip_suffix(unit.sign).unwrap_or(text).trim_end();
+    let (text, thousand) = match text.strip_suffix(['k', 'K']) {
+        Some(rest) => (rest.trim_end(), 1e3),
+        None => (text, 1.),
+    };
+    let mut digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    if !digits.contains('.') && digits.matches(',').count() == 1 {
+        digits = digits.replace(',', ".");
+    }
+    let x = digits.parse::<f64>().ok().filter(|x| x.is_finite())? * thousand;
+    Some(if times.is_some() {
+        x * made
+    } else {
+        x * unit.one
+    })
+}
+
+/// What the window remembers of its player from one time to the next.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Habits {
+    quality: u8,
+    look: String,
+    rays: bool,
+    /// The parameters of the [`Desk`] as a configuration, as it is written.
+    comfort: String,
+}
+impl Default for Habits {
+    fn default() -> Self {
+        Self {
+            quality: 2,
+            look: LOOKS[0].to_owned(),
+            rays: false,
+            comfort: String::new(),
+        }
+    }
+}
+impl Habits {
+    pub fn of(desk: &mut Desk) -> Self {
+        Self {
+            quality: desk.quality,
+            look: LOOKS[desk.look].to_owned(),
+            rays: desk.rays,
+            comfort: Configuration::of("comfort", desk).json(),
+        }
+    }
+    /// The same after some play. What only the command line asked for is no habit.
+    pub fn next(&self, desk: &mut Desk, options: &Options) -> Self {
+        let mut now = Self::of(desk);
+        if options.quality == Some(desk.quality) {
+            now.quality = self.quality;
+        }
+        if options.look == Some(desk.look) {
+            now.look.clone_from(&self.look);
+        }
+        if options.rays && desk.rays {
+            now.rays = self.rays;
+        }
+        now
+    }
+    fn file() -> Option<PathBuf> {
+        Some(config()?.join("habits.json"))
+    }
+    /// The last ones, or the usual ones if nobody can read them.
+    pub fn last() -> Self {
+        let file = Self::file().and_then(|f| fs::read_to_string(f).ok());
+        file.and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+    /// What the command line says goes first.
+    pub fn take_up(&self, desk: &mut Desk, options: &Options) {
+        if options.quality.is_none() {
+            desk.quality = self.quality.min(3);
+        }
+        if let (None, Some(look)) = (
+            options.look,
+            LOOKS.iter().position(|name| *name == self.look),
+        ) {
+            desk.look = look;
+        }
+        desk.rays |= self.rays;
+        if let Ok(comfort) = Configuration::read(&self.comfort) {
+            // One from an older game may have others.
+            let _ = Order::Load(comfort.moved(MOVED)).obey(desk);
+        }
+    }
+    pub fn save(&self) -> Result<()> {
+        let file = Self::file().context("there is no home folder")?;
+        let json = serde_json::to_string_pretty(self)?;
+        fs::create_dir_all(file.parent().expect("it lies in a folder"))?;
+        replace(&file, &json)
+    }
+}
+
+/// A configuration that somebody saved.
+#[derive(Clone, Debug)]
+pub struct Saved {
+    pub file: PathBuf,
+    pub what: Configuration,
+}
+
+/// The folder of configurations, with one file for each.
+#[derive(Clone, Debug)]
+pub struct Shelf {
+    dir: Option<PathBuf>,
+    pub all: Vec<Saved>,
+    /// Files that nobody can read, by name.
+    pub broken: Vec<String>,
+}
+fn absolute(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+/// Where the game keeps what is for this player alone.
+fn config() -> Option<PathBuf> {
+    absolute("XDG_CONFIG_HOME")
+        .or_else(|| absolute("HOME").map(|h| h.join(".config")))
+        .or_else(|| absolute("APPDATA"))
+        .map(|c| c.join("oxel-lab"))
+}
+impl Shelf {
+    /// The one of this player.
+    pub fn home() -> Self {
+        Self::at(config().map(|c| c.join("configurations")))
+    }
+    pub fn at(dir: Option<PathBuf>) -> Self {
+        Self {
+            dir,
+            all: vec![],
+            broken: vec![],
+        }
+    }
+    /// Looks at the folder again. A file that somebody put there counts too.
+    pub fn read(&mut self) {
+        self.all.clear();
+        self.broken.clear();
+        let Some(entries) = self.dir.as_ref().and_then(|d| fs::read_dir(d).ok()) else {
+            return;
+        };
+        for file in entries.filter_map(|e| Some(e.ok()?.path())) {
+            if file.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            match open(&file) {
+                Ok(what) => self.all.push(Saved { file, what }),
+                Err(_) => self.broken.push(label(&file)),
+            }
+        }
+        // A folder has no order of its own.
+        self.all
+            .sort_by_cached_key(|s| (s.what.name.to_lowercase(), s.file.clone()));
+        self.broken.sort();
+    }
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.all.iter().position(|s| s.what.name == name)
+    }
+    /// Writes it, over the one of the same name if there is one.
+    pub fn save(&mut self, what: &Configuration) -> Result<()> {
+        let dir = self.dir.clone().context("there is no home folder")?;
+        let file = match self.find(&what.name) {
+            Some(i) => self.all[i].file.clone(),
+            None => free(&dir, &what.name)?,
+        };
+        write(&file, what)?;
+        self.read();
+        Ok(())
+    }
+    /// A second one with the same values.
+    pub fn copy(&mut self, i: usize) -> Result<String> {
+        let mut what = self.all[i].what.clone();
+        let base = what.name.clone();
+        what.name = (1..)
+            .map(|n| match n {
+                1 => format!("{base} copy"),
+                n => format!("{base} copy {n}"),
+            })
+            .find(|name| self.find(name).is_none())
+            .expect("numbers go on");
+        self.save(&what)?;
+        Ok(what.name)
+    }
+    pub fn delete(&mut self, i: usize) -> Result<Configuration> {
+        fs::remove_file(&self.all[i].file)?;
+        let gone = self.all[i].what.clone();
+        self.read();
+        Ok(gone)
+    }
+    /// Puts a file where people look for files, never over another one.
+    pub fn export(&self, i: usize) -> Result<PathBuf> {
+        let home = absolute("HOME")
+            .or_else(|| absolute("USERPROFILE"))
+            .context("there is no home folder")?;
+        let downloads = absolute("XDG_DOWNLOAD_DIR").unwrap_or_else(|| home.join("Downloads"));
+        let dir = if downloads.is_dir() { downloads } else { home };
+        let what = &self.all[i].what;
+        let file = free(&dir, &what.name)?;
+        write(&file, what)?;
+        Ok(file)
+    }
+}
+fn label(file: &Path) -> String {
+    file.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+/// A file in this folder that is not there yet, called like the configuration.
+fn free(dir: &Path, name: &str) -> Result<PathBuf> {
+    ensure!(!name.trim().is_empty(), "it needs a name");
+    let plain: String = name
+        .trim()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .take(60)
+        .collect();
+    fs::create_dir_all(dir)?;
+    let names = (1..1000).map(|n| match n {
+        1 => format!("{plain}.json"),
+        n => format!("{plain}-{n}.json"),
+    });
+    names
+        .map(|name| dir.join(name))
+        .find(|file| !file.exists())
+        .context("there are too many of that name")
+}
+fn write(file: &Path, what: &Configuration) -> Result<()> {
+    replace(file, &what.json())
+}
+/// A crash in the middle leaves the old file.
+fn replace(file: &Path, text: &str) -> Result<()> {
+    let part = file.with_extension("part");
+    fs::write(&part, text)?;
+    fs::rename(&part, file)?;
+    Ok(())
+}
+pub fn open(file: &Path) -> Result<Configuration> {
+    let json = fs::read_to_string(file).with_context(|| format!("{}", file.display()))?;
+    let what = Configuration::read(&json)
+        .with_context(|| format!("{} is no configuration", file.display()))?;
+    Ok(what.moved(MOVED))
+}
+/// By its name on the shelf, or from a file.
+pub fn named(name: &str) -> Result<Configuration> {
+    let mut shelf = Shelf::home();
+    shelf.read();
+    if let Some(i) = shelf.find(name) {
+        return Ok(shelf.all.swap_remove(i).what);
+    }
+    let file = Path::new(name);
+    if file.is_file() {
+        return open(file);
+    }
+    let known: Vec<_> = shelf.all.iter().map(|s| s.what.name.as_str()).collect();
+    bail!(
+        "There is no configuration {name:?}. Saved are: {}",
+        known.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxel_ground::systems::params::{Board, Tuned};
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!("oxel-lab-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+    #[test]
+    fn a_number_is_read_as_people_type_it() {
+        let mut comfort = Tuned::new(Comfort::default());
+        let mut board = Board::default();
+        board.read(&mut comfort);
+        let row = |path: &str| board.rows.iter().find(|r| r.path == path).unwrap();
+        let sees = row("camera/land in sight");
+        for (text, wanted) in [
+            ("900", Some(900.)),
+            (" 1.5e3 m", Some(1500.)),
+            ("2k", Some(2000.)),
+            ("3,5", Some(3.5)),
+            ("*2", Some(3600.)),
+            ("x 0.5", Some(900.)),
+            ("1 200", Some(1200.)),
+            ("-4", Some(-4.)),
+            ("", None),
+            ("far", None),
+            ("inf", None),
+            ("1,2,3", None),
+        ] {
+            assert_eq!(typed(text, sees), wanted, "{text:?}");
+        }
+    }
+    #[test]
+    fn the_window_remembers_its_player_and_the_command_line_goes_first() {
+        use clap::Parser;
+        let desk = |arguments: &[&str]| {
+            let arguments = ["test"].iter().chain(arguments);
+            let options = Options::parse_from(arguments);
+            let site = options.site().unwrap();
+            let mut field = crate::field::Field::new(options.map, site, 1, None);
+            let game = crate::game::Game::new(&options, site, &mut field);
+            (game.desk, options)
+        };
+        let (mut first, _) = desk(&[]);
+        (first.quality, first.look, first.rays) = (3, 1, true);
+        for path in ["camera/zoom step", "picture/finish/contrast"] {
+            let set = Order::Set(path.into(), Value::Number(2.));
+            assert_eq!(first.turn(set), []);
+        }
+        let json = serde_json::to_string(&Habits::of(&mut first)).unwrap();
+        let habits: Habits = serde_json::from_str(&json).unwrap();
+        let (mut next, options) = desk(&["--quality", "1"]);
+        habits.take_up(&mut next, &options);
+        assert_eq!((next.quality, next.look, next.rays), (1, 1, true));
+        assert_eq!(next.comfort.camera.zooms, 2.);
+        assert_eq!(next.picture.finish.contrast, 2.);
+        // Once with less detail does not make it a habit, but a choice in the game does.
+        assert_eq!(habits.next(&mut next, &options), habits);
+        next.quality = 0;
+        assert_eq!(habits.next(&mut next, &options).quality, 0);
+        // An older game may have written less.
+        let bare: Habits = serde_json::from_str("{\"quality\":0}").unwrap();
+        assert_eq!(
+            bare,
+            Habits {
+                quality: 0,
+                ..Habits::default()
+            }
+        );
+    }
+    #[test]
+    fn configurations_survive_a_restart_and_never_run_over_each_other() {
+        let dir = folder("shelf");
+        let mut comfort = Tuned::new(Comfort::default());
+        let set = Order::Set("camera/zoom step".into(), Value::Number(2.));
+        assert_eq!(set.obey(&mut comfort), []);
+        let mut shelf = Shelf::at(Some(dir.clone()));
+        shelf.read();
+        assert!(shelf.all.is_empty());
+        // Both have the same name on a disk.
+        for name in ["far: away", "far? away"] {
+            shelf.save(&Configuration::of(name, &mut comfort)).unwrap();
+        }
+        shelf
+            .save(&Configuration::of("far: away", &mut comfort))
+            .unwrap();
+        assert_eq!(shelf.copy(0).unwrap(), "far: away copy");
+        fs::write(dir.join("other.json"), "[]").unwrap();
+
+        let mut again = Shelf::at(Some(dir.clone()));
+        again.read();
+        let names: Vec<_> = again.all.iter().map(|s| &*s.what.name).collect();
+        assert_eq!(names, ["far: away", "far: away copy", "far? away"]);
+        assert_eq!(again.broken, ["other.json"]);
+        let mut fresh = Tuned::new(Comfort::default());
+        assert_eq!(Order::Load(again.all[2].what.clone()).obey(&mut fresh), []);
+        assert_eq!(fresh.camera.zooms, 2.);
+        again.delete(1).unwrap();
+        assert_eq!(again.all.len(), 2);
+        assert!(again.save(&Configuration::default()).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

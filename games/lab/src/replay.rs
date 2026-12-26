@@ -149,6 +149,9 @@ fn blind(opts: &Options, events: &[Event]) -> Result<()> {
     let site = opts.site()?;
     let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
     let mut game = Game::new(opts, site, &mut field);
+    if let Some(name) = &opts.configuration {
+        Game::insist(name, &mut game.desk, &mut field)?;
+    }
     let mut log = opts.trace.as_deref().map(output).transpose()?;
     let mut timings = opts.timings.as_deref().map(output).transpose()?;
     let mesh = Mesh::default();
@@ -200,6 +203,9 @@ pub fn run(opts: &Options) -> Result<()> {
     let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
     let mut mesh = Mesh::default();
     let mut game = Game::new(opts, site, &mut field);
+    if let Some(name) = &opts.configuration {
+        Game::insist(name, &mut game.desk, &mut field)?;
+    }
     game.desk.traces = gpu.rays;
     let mut stage = Stage::new(&gpu, size, target.format(), &game.desk)?;
     stage.patient = !opts.impatient;
@@ -227,6 +233,9 @@ pub fn run(opts: &Options) -> Result<()> {
             game.event(&mut field, e)?;
             if let (Some(display), Some(panel)) = (&mut display, e.panel) {
                 display.hud.panel = panel;
+            }
+            if let (Some(display), Some(words)) = (&mut display, &e.search) {
+                display.hud.menu.search(words);
             }
         }
         advance(&mut game, &mut field, tick, step, size);

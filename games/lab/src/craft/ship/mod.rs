@@ -777,6 +777,7 @@ mod tests {
                 stroke: None,
                 helm: Helm::default(),
                 paused: false,
+                tuning: false,
                 radius_m: 300.,
                 detail: 1,
             };

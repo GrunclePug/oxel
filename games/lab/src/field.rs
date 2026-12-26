@@ -19,11 +19,11 @@ use oxel_ground::{
     sky::outlook::Clouds,
     systems::{
         clock::Simulation,
-        params::{Configuration, Fault, Order, Params, Walk, Why},
+        params::{Board, Configuration, Fault, Order, Params, Walk, Why},
     },
 };
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     f64::consts::PI,
     mem::replace,
     sync::Arc,
@@ -47,6 +47,8 @@ pub struct Orders {
     pub paused: bool,
     pub radius_m: f64,
     pub detail: u8,
+    /// Somebody looks at the parameters.
+    pub tuning: bool,
 }
 
 /// How long a press or a click lasts in the world that began and may have ended within
@@ -124,6 +126,14 @@ pub struct Report {
     pub laden: f64,
     /// Milliseconds of each system of this tick, where somebody [measures](Field::measured).
     pub took: Arc<BTreeMap<String, f64>>,
+    /// All parameters of the world, while somebody looks at them.
+    pub board: Option<Arc<Tunings>>,
+}
+/// Every parameter of the world, and what was asked of those that are not in it.
+#[derive(Default)]
+pub struct Tunings {
+    pub board: Board,
+    pub asked: Configuration,
 }
 /// The snow under the player, where the map names its places.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -194,6 +204,10 @@ pub struct Field {
     seen: Location,
     /// Everything that was tuned, for crafts that come later.
     tuned: Configuration,
+    /// Crafts that are not in the world yet, so that they can be tuned before.
+    yard: Crafts,
+    /// Something was turned, or came or went, since the last look at the parameters.
+    stale: bool,
 }
 
 impl Field {
@@ -222,6 +236,7 @@ impl Field {
                 clouds: Clouds::default(),
                 laden: 0.,
                 took: Arc::default(),
+                board: None,
             },
             crafts,
             helm: 0,
@@ -240,6 +255,8 @@ impl Field {
             home: None,
             seen: Location::ZERO,
             tuned: Configuration::default(),
+            yard: vec![],
+            stale: true,
         };
         field.settle(site, craft);
         field
@@ -275,13 +292,43 @@ impl Field {
         }
         self.look();
     }
+    /// One that is not in the world yet.
+    fn fetch(&mut self, card: &'static Card) -> Box<dyn Craft> {
+        let waits = self.yard.iter().position(|(c, _)| *c == card);
+        waits.map_or_else(|| (card.build)(), |i| self.yard.swap_remove(i).1)
+    }
+    /// Has one of each craft, if not in the world then beside it.
+    fn stock(&mut self) {
+        for card in FLEET {
+            let away = self.home.iter().flat_map(|h| &h.crafts);
+            let mut known = self.crafts.iter().chain(away).chain(&self.yard);
+            if !known.any(|(c, _)| *c == card) {
+                self.yard.push((card, (card.build)()));
+            }
+        }
+        self.retune();
+    }
+    /// Looks at all parameters, also at those of crafts that wait elsewhere.
+    fn tunings(&mut self) -> Tunings {
+        self.stock();
+        let mut board = Board::default();
+        board.read(self);
+        // One boat may wait on the map while the player sits in another one elsewhere. An
+        // order goes to both, so one line is enough.
+        let mut seen = HashSet::new();
+        board.rows.retain(|r| seen.insert(r.path.clone()));
+        Tunings {
+            board,
+            asked: self.tuned.clone(),
+        }
+    }
     fn put(&mut self, card: &'static Card, at: Location, heading: f64) -> usize {
         let i = self
             .crafts
             .iter()
             .position(|(c, _)| *c == card)
             .unwrap_or_else(|| {
-                let mut craft = (card.build)();
+                let mut craft = self.fetch(card);
                 if let Some(bodies) = &self.bodies {
                     craft.launch(&mut self.world, bodies);
                 }
@@ -293,13 +340,19 @@ impl Field {
         i
     }
     /// Turn parameters now, and on whatever comes into the world later.
-    fn tune(&mut self, order: &Order) -> Vec<Fault> {
-        let faults = order.obey(self);
+    pub fn tune(&mut self, order: &Order) -> Vec<Fault> {
+        let mut faults = order.obey(self);
+        if faults.iter().any(|f| f.why == Why::Unknown) {
+            // Perhaps it is for a craft that nobody has fetched yet.
+            self.stock();
+            faults = order.obey(self);
+        }
         // A value that it cannot hold leaves it as it was.
         let refused = |f: &Fault| f.why == Why::Unfit && matches!(order, Order::Set(..));
         if !faults.iter().any(refused) {
             self.tuned.note(order);
         }
+        self.stale = true;
         faults
     }
     /// Whatever has just come gets what was tuned before.
@@ -307,6 +360,7 @@ impl Field {
         let tuned = Order::Load(self.tuned.clone());
         // The rest is for things that are not here.
         let _ = tuned.obey(self);
+        self.stale = true;
     }
     /// The ship that the player flies has come to other ground. What is on the map
     /// waits there. What they leave elsewhere is gone.
@@ -390,6 +444,7 @@ impl Field {
             && let Some(i) = self.crafts.iter().position(|(c, _)| c.is_person())
         {
             self.crafts.remove(i);
+            self.stale = true;
             self.helm -= usize::from(self.helm > i);
         }
         self.taps.0.clear();
@@ -408,6 +463,12 @@ impl Field {
         self.report.sky = self.overhead.see(&self.world);
         (self.report.falling, self.report.clouds) = (self.world.falling(), self.world.clouds());
         self.report.laden = self.world.laden();
+        if !self.orders.is_some_and(|o| o.tuning) {
+            (self.report.board, self.stale) = (None, true);
+        } else if std::mem::take(&mut self.stale) {
+            self.report.board = Some(Arc::new(self.tunings()));
+            self.stale = false;
+        }
         if self.measured {
             self.report.took = Arc::new(self.took());
         }
@@ -566,12 +627,16 @@ impl Field {
     }
 }
 
-/// Each craft under the name of its card.
+/// Each craft under the name of its card, in the order of the fleet, wherever it is.
 impl Params for Field {
     fn params(&mut self, to: &mut Walk<'_>) {
-        for (card, craft) in &mut self.crafts {
-            if let Some(craft) = craft.params() {
-                to.group(card.key, |to| craft.params(to));
+        for card in FLEET {
+            let away = self.home.iter_mut().flat_map(|h| &mut h.crafts);
+            let here = self.crafts.iter_mut().chain(away).chain(&mut self.yard);
+            for (_, craft) in here.filter(|(c, _)| *c == card) {
+                if let Some(craft) = craft.params() {
+                    to.group(card.key, |to| craft.params(to));
+                }
             }
         }
     }
@@ -731,6 +796,7 @@ mod tests {
             paused,
             radius_m: 300.,
             detail: 1,
+            tuning: false,
         })
     }
     /// The usual day of a map, at full throttle.
@@ -826,8 +892,9 @@ mod tests {
             all.get("boat/engine/power").cloned()
         };
         let order = Order::Set("boat/engine/power".into(), Value::Number(4e5));
-        // There is no boat on land.
-        assert_eq!(field.tune(&order).len(), 1);
+        // There is no boat on land, but one waits in the yard.
+        assert_eq!(field.tune(&order), []);
+        assert_eq!(field.tune(&Order::Reset("bicycle".into())).len(), 1);
         let lake = crate::maps::find("lake").unwrap();
         field.command(vec![Command::Reset(lake, &lake.sites[0])]);
         field.command(vec![Command::Enter(Card::find("boat").unwrap())]);
@@ -841,6 +908,23 @@ mod tests {
         assert_eq!(power(&mut field), None);
     }
 
+    /// One of them waits on the map while the player sits in the other elsewhere.
+    #[test]
+    fn two_boats_share_their_lines_and_both_obey() {
+        let lake = crate::maps::find("lake").unwrap();
+        let mut field = Field::new(lake, lake.site(Some("slip")).unwrap(), 42, None);
+        let boat = Card::find("boat").unwrap();
+        field.yard.push((boat, (boat.build)()));
+        let path = "boat/engine/power";
+        assert_eq!(field.tune(&Order::Set(path.into(), Value::Number(3e5))), []);
+        let lines = field.tunings().board.rows;
+        assert_eq!(lines.iter().filter(|r| r.path == path).count(), 1);
+        let mut all = Board::default();
+        all.read(&mut field);
+        let powers: Vec<_> = all.rows.iter().filter(|r| r.path == path).collect();
+        assert_eq!(powers.len(), 2);
+        assert!(powers.iter().all(|r| r.now == Value::Number(3e5)));
+    }
     /// Both keys go down within one frame.
     #[test]
     fn who_gets_out_can_take_the_saw_at_once() {

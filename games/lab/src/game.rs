@@ -9,9 +9,9 @@ use crate::{
     moved::MOVED,
     options::{self, Options, WatchInput},
     pilot::{Driver, Watch},
-    weather, woods,
+    tuning, weather, woods,
 };
-use anyhow::Result;
+use anyhow::{Result, bail};
 use oxel_ground::{
     Diagnostics, Falling, Imprints, Location, Mesh, Particle, Tool, TruckPose,
     foam::Shown as Foam,
@@ -19,7 +19,7 @@ use oxel_ground::{
     swell::Picture as Swell,
     systems::{
         clock::{Frame, Simulation},
-        params::{Fault, Order, Why, moved},
+        params::{Fault, Order, moved},
     },
 };
 use oxel_ground_render::{
@@ -68,12 +68,11 @@ pub struct Game {
     time: f64,
     lag_s: f64,
 }
-/// Turns parameters now, those of the picture or those of the world.
+/// Turns parameters now, those of the window and those of the world.
 fn turn(order: Order, desk: &mut Desk, field: &mut Field) -> Vec<Fault> {
-    let everything = matches!(&order, Order::Reset(path) if path.is_empty());
-    let faults = order.obey(desk);
-    if everything || faults.iter().any(|f| f.why == Why::Unknown) {
-        return field.take(Command::Tune(order));
+    let mut faults = desk.turn(order);
+    for order in desk.turns.drain(..) {
+        faults.extend(field.tune(&order));
     }
     faults
 }
@@ -112,6 +111,17 @@ impl Game {
         game.watch(field, 0.);
         game
     }
+    /// Turns everything as this configuration has it. Whatever does not fit is in the list.
+    pub fn configure(name: &str, desk: &mut Desk, field: &mut Field) -> Result<Vec<Fault>> {
+        Ok(turn(Order::Load(tuning::named(name)?), desk, field))
+    }
+    /// The same for a replay, which would show something else if a part were missing.
+    pub fn insist(name: &str, desk: &mut Desk, field: &mut Field) -> Result<()> {
+        match Self::configure(name, desk, field)?.first() {
+            Some(fault) => bail!("configuration {name:?}: {fault}"),
+            None => Ok(()),
+        }
+    }
     /// The craft the player is in.
     pub fn here(&self) -> &Shown {
         &self.crafts[self.helm]
@@ -138,6 +148,7 @@ impl Game {
             // It is drawn between two ticks.
             self.falling.roofs = self.pose.roofs();
         }
+        self.desk.world.clone_from(&report.board);
         self.desk.outside = report.sky.as_ref().map(weather::Seen::outside);
         let epoch = report.epoch;
         let here = &self.crafts[self.helm];
@@ -179,7 +190,7 @@ impl Game {
         }
         if self.glide > 0. && d.camera.following {
             self.glide -= elapsed;
-            let share = 1. - (-7. * elapsed).exp();
+            let share = 1. - (-d.comfort.camera.glides * elapsed).exp();
             let to = chase(here);
             let way = to.target.relative_to(d.camera.target);
             d.camera.target = d.camera.target.translated(way.map(|w| w * share));
@@ -273,6 +284,7 @@ impl Game {
             d.camera.following = true;
             d.release();
         }
+        out.extend(d.turns.drain(..).map(Command::Tune));
         if let Some(card) = d.enter.take() {
             out.push(Command::Enter(card));
         }
@@ -332,8 +344,9 @@ impl Game {
             stroke: self.cursor.filter(|_| pressing).map(|at| (at, brush)),
             helm: d.helm(),
             paused: d.paused,
-            radius_m: (d.camera.range * 3.7).max(1800.),
+            radius_m: (d.camera.range * 3.7).max(d.comfort.camera.sees),
             detail: d.quality,
+            tuning: d.tuning,
         }));
         if single {
             out.push(Command::Step);
@@ -429,9 +442,9 @@ impl Game {
         if let Some(origin) = &e.anchor {
             self.anchor = options::chart(origin)?;
         }
-        let at = |p| self.anchor.translated(p);
-        let base =
-            |cell: &Option<[String; 2]>| cell.as_ref().map_or(Ok(self.anchor), options::chart);
+        let anchor = self.anchor;
+        let at = |p| anchor.translated(p);
+        let base = |cell: &Option<[String; 2]>| cell.as_ref().map_or(Ok(anchor), options::chart);
         let d = &mut self.desk;
         if let Some(p) = e.relocate {
             field
@@ -450,8 +463,8 @@ impl Game {
             d.camera = chase(here);
             self.seen.2 = here.placed;
         }
-        if let Some(key) = &e.craft {
-            field.command(vec![Command::Enter(options::craft(key)?)]);
+        if let Some(name) = &e.configuration {
+            Self::insist(name, &mut self.desk, field)?;
         }
         for (path, value) in e.set.iter().flatten() {
             let Some(path) = moved(path, MOVED) else {
@@ -461,10 +474,14 @@ impl Game {
                 Some(value) => Order::Set(path, value.clone()),
                 None => Order::Reset(path),
             };
-            let faults = turn(order, d, field);
+            let faults = turn(order, &mut self.desk, field);
             if let Some(fault) = faults.into_iter().next() {
                 return Err(fault.into());
             }
+        }
+        let d = &mut self.desk;
+        if let Some(key) = &e.craft {
+            field.command(vec![Command::Enter(options::craft(key)?)]);
         }
         if let Some(aim) = &e.tree {
             field.command(vec![Command::Tree(aim.map(|[from, to]| {

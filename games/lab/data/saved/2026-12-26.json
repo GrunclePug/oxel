@@ -15,6 +15,13 @@
     "boat/propeller/grows with the power": false,
     "boat/propeller/pitch": 0.82385,
     "boat/propeller/turning": "inwards",
+    "camera/change of craft": 20.25,
+    "camera/flight speed": 5.75,
+    "camera/land in sight": 2850.0,
+    "camera/mouse speed": 2.0,
+    "camera/zoom step": 2.0,
+    "interface/size": 1.5,
+    "interface/width": 3.3,
     "picture/finish/colour": 1.665,
     "picture/finish/contrast": 1.71,
     "picture/finish/exposure": 14.825

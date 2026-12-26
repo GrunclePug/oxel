@@ -6,9 +6,14 @@ use crate::{
     game::Game,
     options::Options,
     stage::{Picture, Stage},
+    tuning::Habits,
 };
 use anyhow::{Context, Result, bail};
-use oxel_ground::systems::{clock::Live, cores};
+use oxel_ground::systems::{
+    clock::Live,
+    cores,
+    params::{Order, Value},
+};
 use oxel_ground_render::Gpu;
 use std::{
     fs::File,
@@ -118,6 +123,11 @@ impl ApplicationHandler for Application {
             _ => {}
         }
     }
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(s) = &mut self.active {
+            s.note();
+        }
+    }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         let Some(s) = self.active.as_mut() else {
             return;
@@ -156,6 +166,11 @@ struct Session {
     ctrl: bool,
     retry: Option<Instant>,
     log: Option<File>,
+    /// Size of the panels in the last frame.
+    zoom: f32,
+    /// What is on the disk, and what the command line says instead.
+    habits: Habits,
+    options: Options,
 }
 impl Session {
     fn open(events: &ActiveEventLoop, opts: &Options) -> Result<Self> {
@@ -200,6 +215,14 @@ impl Session {
         field.patient = false;
         field.measured = opts.session_log.is_some();
         let mut game = Game::new(opts, site, &mut field);
+        let habits = Habits::last();
+        habits.take_up(&mut game.desk, opts);
+        if let Some(name) = &opts.configuration {
+            // An old one still starts the game, with all in it that still exists.
+            for fault in Game::configure(name, &mut game.desk, &mut field)? {
+                eprintln!("Configuration {name:?}: {fault}");
+            }
+        }
         game.desk.traces = gpu.rays;
         let stage = Stage::new(
             &gpu,
@@ -231,9 +254,41 @@ impl Session {
             ctrl: false,
             retry: None,
             log,
+            zoom: 1.,
+            habits,
+            options: opts.clone(),
         })
     }
 
+    /// Panels as large as the player likes them. The keys of egui, Ctrl with + and -,
+    /// count too. Nothing changes under the hand that drags the slider.
+    fn resize(&mut self) {
+        let (ctx, comfort) = (&self.display.ctx, &mut self.game.desk.comfort);
+        let shown = ctx.zoom_factor();
+        if (shown - self.zoom).abs() > 1e-4 {
+            let order = Value::Number(f64::from(shown));
+            // It has an end in both directions.
+            let _ = Order::Set("interface/size".into(), order).obey(comfort);
+        }
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.zoom = comfort.interface.size as f32;
+            ctx.set_zoom_factor(self.zoom);
+        }
+    }
+    /// Notes what the player likes, now and then, when the hand is off.
+    fn remember(&mut self) {
+        if !self.display.ctx.input(|i| i.pointer.any_down()) {
+            self.note();
+        }
+    }
+    fn note(&mut self) {
+        let now = self.habits.next(&mut self.game.desk, &self.options);
+        if now != self.habits {
+            // A disk that is full does not end a game.
+            let _ = now.save();
+            self.habits = now;
+        }
+    }
     fn draw(&mut self) -> Result<()> {
         let actual = self.window.inner_size();
         if self.hidden || actual.width == 0 || actual.height == 0 {
@@ -274,6 +329,10 @@ impl Session {
         let elapsed = now.duration_since(self.last).as_secs_f64();
         self.last = now;
         let raw = self.input.take_egui_input(&self.window);
+        self.resize();
+        if self.frames == 0 {
+            self.remember();
+        }
         let mut overlay = self.display.ui(raw, &mut self.game, Some(elapsed));
         self.input
             .handle_platform_output(&self.window, std::mem::take(&mut overlay.platform_output));

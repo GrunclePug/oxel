@@ -78,15 +78,16 @@ fn parse_ticks(value: &str) -> Result<f64> {
     Ok(ticks)
 }
 /// Drive a physical pickup, move the observer, and experiment with soil and water.
-#[derive(Parser, Debug)]
+#[derive(Clone, Parser, Debug)]
 #[command(version = stamp::VERSION, about)]
 pub struct Options {
     /// divide, lake, grounds, snow, planet, hall
     #[arg(long,default_value=maps::MAPS[0].key,value_parser=parse_map)]
     pub map: &'static Map,
     /// Visual style. Every one can also be picked while driving.
-    #[arg(long,default_value="natural",value_parser=parse_look)]
-    pub look: usize,
+    /// Natural, unless the window remembers another one.
+    #[arg(long,value_parser=parse_look)]
+    pub look: Option<usize>,
     /// Where to begin. The lake has slip, beach, trees, bar, island, ford, meadow
     /// and pad, snow a place for each kind of it, and the hall one for each
     /// experiment. Divide has route, bog, coast, quarry, rollover and dam, and grounds
@@ -100,6 +101,9 @@ pub struct Options {
     pub craft: Option<&'static Card>,
     #[arg(long, default_value_t = 42)]
     pub seed: u32,
+    /// Begin with this configuration of parameters, by its name or from a file.
+    #[arg(long)]
+    pub configuration: Option<String>,
     /// Fixed steps of the world in each second, from 15 to 240. Without this the window
     /// steps by the time that has passed, and a replay takes 60, one for each frame.
     #[arg(long, value_parser=parse_ticks)]
@@ -108,8 +112,9 @@ pub struct Options {
     /// They are the same in each run, and the replay takes as long as with even ones.
     #[arg(long, requires = "blind", conflicts_with = "ticks")]
     pub uneven: bool,
-    #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u8).range(0..=3))]
-    pub quality: u8,
+    /// Detail from 0 to 3. It is 2, unless the window remembers another one.
+    #[arg(long,value_parser=clap::value_parser!(u8).range(0..=3))]
+    pub quality: Option<u8>,
     /// Let rays find the shadows of the sun, where the graphics card can.
     #[arg(long)]
     pub rays: bool,
@@ -173,6 +178,12 @@ pub struct Options {
     pub credits: bool,
 }
 impl Options {
+    pub fn look(&self) -> usize {
+        self.look.unwrap_or(0)
+    }
+    pub fn quality(&self) -> u8 {
+        self.quality.unwrap_or(2)
+    }
     /// Where to begin on the chosen map.
     pub fn site(&self) -> Result<&'static Site> {
         let site = self.map.site(self.scenario.as_deref())?;
@@ -335,6 +346,10 @@ pub struct Event {
     pub sky: Option<Option<SkyInput>>,
     pub sky_pace: Option<f64>,
     pub tide: Option<bool>,
+    /// A configuration by its name or file.
+    pub configuration: Option<String>,
+    /// What stands in the search of the menu of parameters.
+    pub search: Option<String>,
     #[serde(default, deserialize_with = "optional")]
     pub panel: Option<Option<Panel>>,
 }

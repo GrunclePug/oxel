@@ -67,7 +67,9 @@ A script is a list of changes. Each applies before its `tick` and holds until ch
 | `skyPace` | another pace, without a new day |
 | `relocate`, `rescue` | place the truck, or put it back on its wheels |
 | `view` | 0 image, 1 materials, 2 moisture |
-| `panel` | open sites, setup, help, telemetry or tyres, or null to close it |
+| `configuration` | turn every parameter as a saved configuration has it, by its name or from a file |
+| `panel` | open sites, setup, help, telemetry, tyres or parameters, or null to close it |
+| `search` | what stands in the search of the panel of parameters |
 | `probe`, `probes` | points to include in the trace |
 | `anchor`, `targetCell`, `relocateCell` | signed cell addresses, for places too far away for metres |
 

@@ -39,6 +39,7 @@ Common controls:
 - `I`/`J`/`K`/`;`, `U`/`O` (hold `Shift` for 5x speed): free camera flight; `C`: follow / chase / orbit camera
 - `1`–`6`: brush tools (Drive, Dig, Soil, Water, Blast, Grade); left-drag applies; `[` / `]` scales radius (0.1–8 m)
 - `R` / `Shift+R`: recover craft / restart site; `P` / `.` / `M`: pause / step one tick / slow motion (Real, 1/4, 1/16)
+- `F2`, or `Ctrl+F` for its search: parameters, see below
 - `V` / `Tab` / `H` / `F1` / `Esc`: view mode / telemetry / toggle HUD / controls help / close panel and return to Drive
 - `F11` / `Ctrl+Q`: borderless fullscreen / quit
 
@@ -51,9 +52,18 @@ Craft-specific controls:
 - Ships (`lander`, `rocket`, `orbiter`): `Space`/`Shift` climb/descend or throttle, `Z`/`X` yaw spin, `T` hover/rocket mode, `N` nose-hold mode, `Q` autopilot (orbit/land), `B` drop stage, `G` legs, `.`/`,` time warp, `Y` refill tanks, `Backspace` engines off
 - Benches (`wheel`, `flange`): `Q` next tool, `Shift` both arms, `G` pull wheel/flange off when unbolted
 
+## Parameters
+
+`F2` opens a menu of everything that can be tuned while the game runs: crafts and their engines, the camera, the panels. It is built from what each crate declares with `params!` of `oxel-systems`.
+
+- Search over names, units and descriptions. Arrows choose a line and step its value, `Shift` ten steps at once, `Enter` types one, `Delete` goes back to the default. With the mouse, click a value to type, or drag it.
+- Typing takes `220`, `220k`, `1.5e3`, and `*10` for ten times the default. A slider ends at five times the default, typing goes to the end of the range.
+- The craft keeps all other keys, so you can drive and turn things at once. A click on the land gives it the arrows back.
+- What was changed holds in every world until the game ends. Save it as a configuration to keep it. Loading one puts everything else back to its default, but for the camera and the panels, which stay as you like them unless it names them. `Undo` goes back to how all was before. They are JSON files in `$XDG_CONFIG_HOME/oxel-lab/configurations`, and one that somebody puts there is found too. `--configuration <NAME or FILE>` starts with one.
+
 ## Command-line options
 
-- Window and world: `--map <MAP>`, `--site` / `--scenario <SITE>`, `--craft <CRAFT>`, `--look <natural|cel|survey>`, `--seed <U32>` (default 42), `--ticks <15..=240>` (fixed step rate; default auto in window, 60 in replay), `--quality <0..=3>` (default 2), `--width <160..=7680>` (1440), `--height <120..=4320>` (900), `--no-hud`, `--session-log <FILE>`, `--credits`
+- Window and world: `--map <MAP>`, `--site` / `--scenario <SITE>`, `--craft <CRAFT>`, `--look <natural|cel|survey>`, `--seed <U32>` (default 42), `--ticks <15..=240>` (fixed step rate; default auto in window, 60 in replay), `--quality <0..=3>` (default 2), `--width <160..=7680>` (1440), `--height <120..=4320>` (900), `--configuration <NAME>`, `--no-hud`, `--session-log <FILE>`, `--credits`
 - Headless replay: `--headless`, `--script <FILE>`, `--frames <N>` (default 1), `--warmup <N>` (default 30), `--capture <DIR>`, `--every <N>` (default 1), `--from <N>` (default 0), `--metrics <FILE>`, `--trace <FILE>`, `--timings <FILE>`, `--inventory-every <N>`, `--blind` (no GPU; needs `--trace` or `--timings`), `--sparse` (render saved frames only)
 - Motion-flicker film: `--film <DIR>`, `--effect <LIST>`, `--moves <LIST>`, `--pace <LIST>`, `--rate <24..=1000>` (default 60), `--length <7..=3600>` (frames, default 8), `--whole`, `--above-water <M>`, `--alive`
 

@@ -5,6 +5,7 @@ mod cable;
 mod flight;
 mod icons;
 mod panels;
+mod parameters;
 use crate::{
     craft::{Card, FLEET, Shown},
     drive::{DETAIL, Desk, MODES, SPEEDS},
@@ -21,6 +22,7 @@ use egui::{
 };
 use icons::{Icon, icon};
 use oxel_ground::{Diagnostics, Tool, TruckPose};
+pub use parameters::Menu;
 
 pub const INK: Color = Color::from_rgb(15, 22, 25);
 pub const PAPER: Color = Color::from_rgb(247, 247, 241);
@@ -46,6 +48,7 @@ pub enum Panel {
     Help,
     Telemetry,
     Tyres,
+    Parameters,
 }
 
 pub struct Hud {
@@ -57,6 +60,7 @@ pub struct Hud {
     browsed: Option<&'static Map>,
     /// Seconds for which the world has been slower than time, one at most.
     late: f64,
+    pub menu: Menu,
 }
 fn bounds(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
@@ -234,6 +238,7 @@ impl Hud {
             dismissing: false,
             browsed: None,
             late: 0.,
+            menu: Menu::default(),
         }
     }
     fn toggle(&mut self, next: Panel) {
@@ -248,37 +253,63 @@ impl Hud {
         let world = ui.interact(r, ui.scope_id().with("terrain"), Sense::CLICK | Sense::DRAG);
         let d = &mut g.desk;
         let input = elapsed.is_some() && ui.ctx().current_pass_index() == 0;
+        let menu = self.panel == Some(Panel::Parameters);
         if let Some(dt) = elapsed
             && input
         {
+            let ctx = ui.ctx().clone();
+            let writes = ctx.text_edit_focused();
+            if ui.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+                self.panel = Some(Panel::Parameters);
+                self.menu.seek();
+                d.hud = true;
+            }
             let mut reset = false;
             let mut reveal = false;
+            let mut escape = false;
             ui.input(|i| {
-                d.keyboard(i, dt, |key| {
+                let list = &self.menu;
+                let taken = |key, _: egui::Modifiers| menu && list.takes(key, writes);
+                let mut pressed = vec![];
+                d.keyboard(i, dt, taken, |key| pressed.push(key));
+                for key in pressed {
                     reveal = true;
                     match key {
+                        Key::Escape if menu => escape = true,
                         Key::Escape => {
                             self.panel = None;
                             reset = true;
                         }
                         Key::F1 => self.toggle(Panel::Help),
                         Key::Tab => self.toggle(Panel::Telemetry),
+                        Key::F2 | Key::Backtick => self.toggle(Panel::Parameters),
                         _ => unreachable!(),
                     }
-                })
+                }
             });
+            if escape && !self.menu.back(&ctx) {
+                self.panel = None;
+            }
             if reset {
                 d.brush.tool = Tool::Drive;
             }
             d.hud |= reveal;
         }
+        let menu = self.panel == Some(Panel::Parameters) && d.hud;
+        if menu && self.shown != self.panel {
+            self.menu.show(d.craft.key);
+        } else if !menu && d.tuning {
+            self.menu.leave(ui.ctx());
+        }
+        d.tuning = menu;
         if d.hud && r.width() >= 400. && r.height() >= 230. {
             let diag = g.diagnostics;
             let width = r.width();
             let height = r.height();
             let margin = if height < 550. { 8. } else { 20. };
             let compact = width < 955. || height < 510.;
-            let side = margin;
+            // On a very wide screen they stay where one can read them without turning the head.
+            let side = margin + 0.5 * (width - d.comfort.interface.spread as f32 * height).max(0.);
             // At laptop heights a full-height popup competes with the
             // instrument bars. Leave a clean side of the screen for driving.
             let popup_only = height < 485. && self.panel.is_some();
@@ -328,7 +359,7 @@ impl Hud {
                     heading(ui, d, r.center().x, margin);
                 }
                 let slot = if width < 575. { 35. } else { 41. };
-                let controls = bounds(width - side - slot * 5. - 10., margin, slot * 5. + 10., 47.);
+                let controls = bounds(width - side - slot * 6. - 10., margin, slot * 6. + 10., 47.);
                 panel(ui, controls, "controls");
                 let at =
                     |i: f32| bounds(controls.left() + 6. + slot * i, margin + 5., slot - 2., 37.);
@@ -348,7 +379,8 @@ impl Hud {
                 for (i, which, title, tab) in [
                     (2., Icon::Chart, "Telemetry  Tab", Panel::Telemetry),
                     (3., Icon::Setup, "Conditions and quality", Panel::Setup),
-                    (4., Icon::Help, "Controls  F1", Panel::Help),
+                    (4., Icon::Knob, "Parameters  F2", Panel::Parameters),
+                    (5., Icon::Help, "Controls  F1", Panel::Help),
                 ] {
                     if glyph(ui, at(i), which, title, self.panel == Some(tab)) {
                         self.toggle(tab);
@@ -424,10 +456,10 @@ impl Hud {
                     d.brush.tool = Tool::Drive;
                 }
                 let tools = Self::tools(ui, d, r, margin, compact, taken, digs);
-                if d.brush.tool != Tool::Drive && self.panel.is_none() {
+                if d.brush.tool != Tool::Drive && (self.panel.is_none() || menu) {
                     Self::brush(ui, d, tools, [side, margin]);
                 }
-                if self.panel.is_none() && d.brush.tool == Tool::Drive {
+                if (self.panel.is_none() || menu) && d.brush.tool == Tool::Drive {
                     let y = tools.top() - if compact { 38. } else { 42. };
                     let fast = g.crafts[g.helm].speed() > 3.;
                     Self::invitation(ui, d, fast, pos2(tools.center().x, y));
@@ -512,8 +544,13 @@ impl Hud {
                 && pressed
                 && (world.is_pointer_button_down_on() || world.clicked_by(primary))
             {
-                self.panel = None;
-                self.dismissing = true;
+                // One turns something and watches what the craft does. So the menu stays.
+                if menu {
+                    self.menu.leave(ui.ctx());
+                } else {
+                    self.panel = None;
+                    self.dismissing = true;
+                }
             }
             d.pointer(ui, &world, self.dismissing || !focused);
             if !down || !focused {

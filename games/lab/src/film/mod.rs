@@ -29,7 +29,7 @@ use serde_json::{Map, Value, json};
 use std::{collections::VecDeque, fs, path::PathBuf};
 use wgpu::{Texture, TextureFormat, TextureView};
 
-#[derive(Args, Debug)]
+#[derive(Clone, Args, Debug)]
 pub struct Film {
     /// Film neighbouring frames of every effect without a window. Writes a sheet
     /// of pictures for each and one number for how much it flickers. With
@@ -495,7 +495,7 @@ impl<'a> Studio<'a> {
         for i in 0..film.length {
             let t = f64::from(i) / f64::from(film.rate);
             let settings = Settings {
-                quality: opts.quality,
+                quality: opts.quality(),
                 rays: opts.rays && self.gpu.rays,
                 ..place.pass(t)
             };
@@ -697,7 +697,7 @@ pub fn run(opts: &Options) -> Result<()> {
         azimuth: 116.,
         elevation: 28.,
     };
-    let mut renderers = styles(opts.look)
+    let mut renderers = styles(opts.look())
         .into_iter()
         .map(|style| {
             Renderer::new(
@@ -760,7 +760,7 @@ pub fn at_the_end(gpu: &Gpu, opts: &Options, field: &Field, game: &Game) -> Resu
     };
     let mut parts = chosen(film, IN_A_REPLAY, |p| p.0)?;
     parts.retain(|p| seen(&p.1));
-    let mut stages = styles(opts.look)
+    let mut stages = styles(opts.look())
         .into_iter()
         .map(|style| {
             Stage::in_style(
