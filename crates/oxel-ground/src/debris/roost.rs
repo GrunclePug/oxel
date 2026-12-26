@@ -311,7 +311,14 @@ impl Debris {
                 let off = scale(axle, side * w.width * (0.5 + 4. * across));
                 let back = scale(w.velocity, dt * along);
                 let there = chart.translated(add(w.point, add(off, back)));
-                self.powder_from(map, dt, there, norm(w.velocity), burst, puff);
+                self.powder_from(
+                    map,
+                    dt,
+                    there,
+                    [norm(w.velocity), rolls, slip],
+                    burst,
+                    fanned,
+                );
             }
             if w.grounded {
                 let rolled = (w.omega * radius).abs().min(dot(w.velocity, ahead).abs());

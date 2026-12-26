@@ -1,7 +1,7 @@
 //! Gravity-driven snow sheet. A face donates one fraction of its geometrical
 //! volume. That same fraction carries ice, retained liquid, sensible heat,
 //! material reference point, loading history and both horizontal momenta.
-use super::{Alert, Atlas, Diagnostics, Dynamics, Edge, Network, Patch, Pick};
+use super::{Alert, Atlas, Diagnostics, Dynamics, Edge, GRAVITY, Network, Patch, Pick};
 use crate::{atlas::CellMask, ground::GroundCell};
 use oxel_soil::Flux;
 use oxel_soil::snow::{self, GRAIN_M, Snow, broken, grown};
@@ -27,11 +27,46 @@ pub(super) fn pack(c: &GroundCell) -> Snow {
 /// Snow that takes up water takes up its momentum too, and creeps at a ten-millionth of
 /// a metre in a second until its friction has that, which is at once. Taken for a slide
 /// it kept the banks of a pond awake for as long as they thawed.
-fn lying(mut snow: Snow, dt: f64) -> Snow {
+fn lying(map: &Atlas, sheet: usize, cell: usize, dt: f64) -> Snow {
+    let mut snow = pack(&map.sheet(sheet).data[cell]);
     if super::hardly_moves(snow.velocity, dt) {
         snow.velocity = [0.; 2];
     }
     snow
+}
+
+/// Friction on a column over its weight, at the speed that it has. Snow that slides freely
+/// has about half of what holds it at rest, so ask the law that slows it down for a moment
+/// too short to stop it.
+fn friction(s: &Snow) -> f64 {
+    let (rest, speed) = (s.rest_slope(), s.velocity[0].hypot(s.velocity[1]));
+    if rest <= 0. || speed <= 0. {
+        return rest;
+    }
+    let moment = 1e-3 * speed / (GRAVITY * rest);
+    let mut later = *s;
+    snow::advance(&mut later, 1., moment, [0.; 2]);
+    let slower = 1. - later.velocity[0].hypot(later.velocity[1]) / speed;
+    1e3 * slower * rest
+}
+/// Mean speed of a column over a step as a share of its speed at the start. It is less than
+/// that only where all that pushes and holds it brings it to rest before the step ends.
+///
+/// Such snow went on at its first speed until then. So after each load of a tyre it went
+/// too far, and the farther the longer the ticks: 21 % more of it moved at 60 Hz than at
+/// 240, of which the shorter ticks were right. What pushes has to be that of the whole
+/// cell. By the slope of single faces the middle of a pillar stood for good.
+fn glide(old: &Snow, stress: oxel_soil::Change, area: f64, dt: f64) -> f64 {
+    let speed = old.velocity[0].hypot(old.velocity[1]);
+    if speed <= 0. {
+        return 1.;
+    }
+    let mut end = *old;
+    snow::advance_resolved(old, &mut end, area, dt, stress);
+    if end.velocity != [0.; 2] {
+        return 1.;
+    }
+    0.5 * speed / speed.max(GRAVITY * friction(old) * dt)
 }
 
 /// Incoming amounts normalized by destination area. Densities cancel in
@@ -113,14 +148,14 @@ fn outgoing(donor: &Snow, area: f64, requested: f64) -> f64 {
 // of shared faces. The two neighbours see identical ordered inputs and
 // identical flux bits. Never update either old state until all donor
 // fractions and incoming momenta are known.
-// Everything here goes by the busy sheets of the alert, but for `ends`.
+// Everything here goes by the busy sheets of the alert.
 #[derive(Default)]
 pub(super) struct Solver {
     work: Vec<PatchStep>,
     requested: Vec<Vec<f64>>,
+    /// See [`glide`].
+    glides: Vec<Vec<f64>>,
     alert: Alert,
-    /// By sheet whether the plan of the tiles has to follow what it does.
-    ends: Vec<bool>,
 }
 
 #[derive(Default)]
@@ -129,6 +164,11 @@ struct PatchStep {
     lookup: Vec<u16>,
     cells: Vec<CellStep>,
     transfers: Vec<Transfer>,
+    /// What passes each edge if nothing slows down.
+    fluxes: Vec<Flux>,
+    /// By cell: m³ that all faces together ask of it, and its mean speed.
+    amounts: Vec<f64>,
+    glides: Vec<f64>,
     rate: f64,
 }
 #[derive(Default)]
@@ -165,6 +205,13 @@ fn slot<'a>(cells: &'a mut Vec<CellStep>, lookup: &mut [u16], i: usize) -> &'a m
     &mut cells[lookup[i] as usize]
 }
 
+impl Alert {
+    /// The place of a sheet beside a face that takes part.
+    fn slot(&self, k: usize) -> usize {
+        self.place[k].expect("a face of a busy sheet") as usize
+    }
+}
+
 impl PatchStep {
     fn gather(&mut self, k: usize, map: &Atlas, net: &Network, alert: &Alert) {
         self.edges.clear();
@@ -185,21 +232,19 @@ impl PatchStep {
         self.cells.clear();
     }
 
-    fn fluxes(&mut self, k: usize, map: &Atlas, net: &Network, dt: f64, amounts: &mut Vec<f64>) {
+    /// What pushes each cell, and what that makes of its speed.
+    fn forces(&mut self, k: usize, map: &Atlas, net: &Network, dt: f64, awake: CellMask) {
+        self.fluxes.clear();
         if self.edges.is_empty() {
             return;
         }
-        let len = map.sheet(k).data.len();
-        self.lookup.resize(len, u16::MAX);
+        let me = map.sheet(k);
+        self.lookup.resize(me.data.len(), u16::MAX);
         self.lookup.fill(u16::MAX);
-        amounts.resize(len, 0.);
-        amounts.fill(0.);
         for (id, e) in &self.edges {
             let s = net.span(*id);
-            let a = map.sheet(s.a);
-            let b = map.sheet(s.b);
             let (face, offset) = s.face(e);
-            let [l, r] = [&a.data[e.a], &b.data[e.b]].map(|c| lying(pack(c), dt));
+            let [l, r] = [(s.a, e.a), (s.b, e.b)].map(|(t, i)| lying(map, t, i, dt));
             let mut f = snow::flux_between(&l, &r, face, offset, dt);
             if !f.volume.is_finite() {
                 crate::mend::wrong(format_args!("snow flux {f:?} between {l:?} and {r:?}"));
@@ -211,34 +256,62 @@ impl PatchStep {
                 };
             }
             // Preserve also pressure-only and closed-wall constraints.
-            if s.a == k {
-                snow::add_force(
-                    &mut slot(&mut self.cells, &mut self.lookup, e.a).stress,
-                    &l,
-                    &r,
-                    &f,
-                    true,
-                );
+            for (t, i, first) in [(s.a, e.a, true), (s.b, e.b, false)] {
+                if t == k {
+                    let own = slot(&mut self.cells, &mut self.lookup, i);
+                    snow::add_force(&mut own.stress, &l, &r, &f, first);
+                }
             }
-            if s.b == k {
-                snow::add_force(
-                    &mut slot(&mut self.cells, &mut self.lookup, e.b).stress,
-                    &l,
-                    &r,
-                    &f,
-                    false,
-                );
-            }
-            if f.volume == 0. {
+            self.fluxes.push(f);
+        }
+        self.glides.clear();
+        self.glides.resize(me.data.len(), 1.);
+        // The others have faces that take no part, so nobody knows what pushes them.
+        for c in self.cells.iter().filter(|c| awake.contains(c.i)) {
+            self.glides[c.i] = glide(&lying(map, k, c.i, dt), c.stress, me.area(), dt);
+        }
+    }
+
+    fn fluxes(
+        &mut self,
+        k: usize,
+        map: &Atlas,
+        net: &Network,
+        dt: f64,
+        glides: &[Vec<f64>],
+        alert: &Alert,
+    ) {
+        if self.edges.is_empty() {
+            return;
+        }
+        let amounts = &mut self.amounts;
+        amounts.clear();
+        amounts.resize(map.sheet(k).data.len(), 0.);
+        for ((id, e), f) in self.edges.iter().zip(&self.fluxes) {
+            let s = net.span(*id);
+            let ends = [(s.a, e.a), (s.b, e.b)];
+            let shares = ends.map(|(t, i)| glides[alert.slot(t)][i]);
+            let volume = if shares == [1.; 2] || f.volume == 0. {
+                f.volume
+            } else {
+                let (face, offset) = s.face(e);
+                let [l, r] = [0, 1].map(|n| {
+                    let mut snow = lying(map, ends[n].0, ends[n].1, dt);
+                    snow.velocity = snow.velocity.map(|v| v * shares[n]);
+                    snow
+                });
+                snow::flux_between(&l, &r, face, offset, dt).volume
+            };
+            if volume == 0. {
                 continue;
             }
-            let (donor, from, receiver, to, sign) = if f.volume > 0. {
+            let (donor, from, receiver, to, sign) = if volume > 0. {
                 (s.a, e.a, s.b, e.b, 1.)
             } else {
                 (s.b, e.b, s.a, e.a, -1.)
             };
             if donor == k {
-                amounts[from] += f.volume.abs();
+                amounts[from] += volume.abs();
             }
             self.transfers.push(Transfer {
                 donor,
@@ -246,7 +319,7 @@ impl PatchStep {
                 to,
                 receiver,
                 offset: f.center_delta.map(|v| sign * v),
-                requested: f.volume.abs(),
+                requested: volume.abs(),
                 owner: s.a == k,
                 moved: 0.,
             });
@@ -262,7 +335,6 @@ impl PatchStep {
         requests: &[Vec<f64>],
         alert: &Alert,
     ) {
-        let slot = |k: usize| alert.place[k].expect("a face of a busy sheet") as usize;
         if self.edges.is_empty() {
             return;
         }
@@ -273,7 +345,7 @@ impl PatchStep {
         for t in &mut self.transfers {
             let donor = map.sheet(t.donor);
             let c = &donor.data[t.from];
-            let total = requests[slot(t.donor)][t.from];
+            let total = requests[alert.slot(t.donor)][t.from];
             let take = outgoing(&pack(c), donor.area(), total) * (t.requested / total);
             if take <= 4. * f64::EPSILON {
                 continue;
@@ -396,6 +468,18 @@ impl PatchStep {
     }
 }
 
+/// The next of as few equal steps as the rest of a tick can have. A tick just longer than
+/// one step used to take a second one of a quarter of a millisecond.
+///
+/// A step may be a fifth longer than [`super::next_step`] says, so that waves pass 0.48
+/// cells in it. What an explicit scheme for shallow water on a square grid stands is
+/// half a cell.
+pub(super) fn even_step(left: f64, dt: f64, rate: f64, cut: &mut usize) -> f64 {
+    const LONGER: f64 = 1.2;
+    let most = LONGER * super::next_step(f64::INFINITY, dt, rate, cut);
+    left / (left / most).ceil().max(1.)
+}
+
 impl Dynamics {
     pub(super) fn slide_snow(&mut self, map: &mut Atlas, dt: f64, d: &mut Diagnostics) {
         d.snow_steps = 0;
@@ -407,10 +491,9 @@ impl Dynamics {
         let Solver {
             work,
             requested,
+            glides,
             alert,
-            ends,
         } = &mut self.snow;
-        ends.resize(count + map.leaves.len(), false);
         let mut remaining = dt;
         while remaining > 0. {
             alert.rouse(map, net, |t| t.snow_active.then_some(&t.snow_released));
@@ -419,36 +502,51 @@ impl Dynamics {
             if work.len() < busy.len() {
                 work.resize_with(busy.len(), Default::default);
                 requested.resize_with(busy.len(), Default::default);
+                glides.resize_with(busy.len(), Default::default);
             }
             let (work, requested) = (&mut work[..busy.len()], &mut requested[..busy.len()]);
             crate::workers::each(work, 8, |n, p| p.gather(busy[n], map, net, alert));
             let rate = work.iter().map(|p| p.rate).fold(0_f64, f64::max);
-            let step = super::next_step(remaining, dt, rate, &mut d.cut_steps);
-            crate::workers::zip_each(work, requested, |n, p, out| {
-                p.fluxes(busy[n], map, net, step, out)
+            let step = even_step(remaining, dt, rate, &mut d.cut_steps);
+            crate::workers::each(work, 4, |n, p| {
+                p.forces(busy[n], map, net, step, alert.cells[busy[n]])
             });
+            for (p, all) in work.iter_mut().zip(&mut *glides) {
+                std::mem::swap(&mut p.glides, all);
+            }
+            crate::workers::each(work, 4, |n, p| {
+                p.fluxes(busy[n], map, net, step, glides, alert);
+            });
+            for (p, all) in work.iter_mut().zip(&mut *requested) {
+                std::mem::swap(&mut p.amounts, all);
+            }
             crate::workers::each(work, 4, |n, p| {
                 p.transport(busy[n], map, net, step, requested, alert);
             });
             let (work, serial, now) = (&*work, map.serial, map.now);
-            let settle = |k: usize, replan: &mut bool, t: &mut Patch| {
-                let own = alert.place[k]
-                    .map(|n| &work[n as usize])
-                    .filter(|p| !p.edges.is_empty());
+            // Snow moves in few of the hundreds of tiles.
+            let mut moving: Vec<_> = map
+                .patches
+                .iter_mut()
+                .chain(&mut map.leaves)
+                .enumerate()
+                .filter_map(|(k, t)| {
+                    let own = alert.place[k]
+                        .map(|n| &work[n as usize])
+                        .filter(|p| !p.edges.is_empty());
+                    (own.is_some() || t.snow_active).then_some((k, own, t, false))
+                })
+                .collect();
+            crate::workers::each(&mut moving, 4, |_, (k, own, t, replan)| {
                 *replan = if let Some(p) = own {
-                    p.apply(t, serial, now, alert.cells[k])
-                } else if std::mem::take(&mut t.snow_active) {
-                    t.snow_released.fill(false);
-                    t.split.is_none()
+                    p.apply(t, serial, now, alert.cells[*k])
                 } else {
-                    false
+                    t.snow_active = false;
+                    t.snow_released.fill(false);
+                    t.active && t.split.is_none()
                 };
-            };
-            let (tiles, leaves) = ends.split_at_mut(count);
-            crate::workers::zip_each(tiles, &mut map.patches, settle);
-            crate::workers::zip_each(leaves, &mut map.leaves, |l, end, t| {
-                settle(count + l, end, t)
             });
+            map.replan |= moving.iter().any(|m| m.3);
             let mut active = false;
             for k in net
                 .tiles
@@ -457,7 +555,6 @@ impl Dynamics {
                 .chain(net.live.iter().map(|i| count + i))
             {
                 active |= map.sheet(k).snow_active;
-                map.replan |= ends[k];
                 // Face and reduction order is physical key order regardless
                 // of worker count and changing in-memory patch addresses.
                 for t in alert.place[k]

@@ -9,58 +9,105 @@ use oxel_systems::math::{Vec3, dot, norm, rotate};
 
 /// Drops below this size are followed as mist.
 pub(super) const FINEST_DROP_M: f64 = 0.00015;
-/// d² of a drop shrinks at this rate in m²/s. 8 D (rho_wet - rho_air)/rho_water
-/// for air at 15 °C and 60 % relative humidity.
-const DRYING: f64 = 4.8e-10;
-/// A puff is spent once a ray through its middle meets less than this share.
-/// A dozen of them overlap in a trail, which then hides less than a hundredth.
-const FAINT: f64 = 0.0006;
-/// Deposits wait this long so that a trail does not rework the ground's
-/// cells for every speck.
-const DEPOSIT_S: f64 = 0.75;
-/// One deposit covers a cell with this much at most, kg/m². Fresh snow is then
-/// less than a millimetre deep.
-const THIN: f64 = 0.1;
-/// A puff looks this far ahead at the land it drifts over.
-const LOOK_S: f64 = 0.25;
-/// Speed of the eddies right behind whatever stirred the air, as a share of
-/// its own speed, and the distance in m over which they start to die. A trail
-/// then becomes 3.4 m high and 8 m wide behind a car (EPA 2012).
-const STIRRED: f64 = 0.2;
-const CALMS_M: f64 = 2.;
-/// The same for a spray of drops, against a body that drags the air along.
-const BLOWN: f64 = 0.5;
 /// Density of air in kg/m³.
 pub(super) const AIR: f64 = 1.225;
-/// Growth of the deviation of a round jet per metre of its way: its speed
-/// falls to half within 0.094 of the way from its nozzle (Hussein and others
-/// 1994), and a Gaussian does so at 1.18 deviations.
-const WIDENS: f64 = 0.08;
-/// The same for the sheet of gas that runs along the ground under a jet from above.
-/// Its half thickness grows by 0.09 of its way (Launder and Rodi 1983, the radial
-/// wall jet).
-const SHEET: f64 = 0.076;
-/// Friction speed in m/s of air without wind. The sun alone stirs it.
-const LEAST: f64 = 0.05;
-/// Two puffs that lie closer than this part of their deviation look like one.
-const REACH: f64 = 0.6;
 /// The patterns of a renderer repeat after this many metres.
 const PATTERN_M: f64 = 2304.;
-/// Mean height of matter that spreads from the ground up, in deviations.
-const RISES: f64 = 0.8;
-
-/// Whatever forms this close together in m and within the same interval of this
-/// length in s is one puff, however short the ticks are. Wheels feed it many times
-/// in that. The intervals are those of the haze's own clock.
-const FORMS_M: f64 = 0.45;
+/// Whatever forms within the same interval of this length in s may be one puff, see
+/// [`HazeParams::forms_m`]. The intervals are those of the haze's own clock.
 const FORMS_S: f64 = 1. / 60.;
-/// The jet that carries a new puff comes at the body of the truck. This far from
-/// a panel in m its middle stops, and it takes its way along that. An older puff
-/// rides on air that flows around the body.
-const HALTS_M: f64 = 0.1;
-/// The eddies that a new puff rides on change quickly. Until this age in s it
-/// takes steps no longer than such an interval.
-const NEW_S: f64 = 0.3;
+/// Side of a square in cells in which a puff looks for neighbours, 4.5 m. The farthest
+/// one that it can join is no farther away.
+const SQUARE: i128 = 32;
+
+/// What the laws of puffs were fitted to, and how often a puff looks around.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HazeParams {
+    /// d² of a drop shrinks at this rate in m²/s. 8 D (rho_wet - rho_air)/rho_water
+    /// for air at 15 °C and 60 % relative humidity.
+    pub drying: f64,
+    /// A puff is spent once a ray through its middle meets less than this share.
+    /// A dozen of them overlap in a trail, which then hides less than a hundredth.
+    pub faint: f64,
+    /// Deposits wait this many seconds so that a trail does not rework the ground's
+    /// cells for every speck.
+    pub deposit_s: f64,
+    /// One deposit covers a cell with this much at most, kg/m². Fresh snow is then
+    /// less than a millimetre deep.
+    pub thin: f64,
+    /// Density in kg/m³ of powder snow that has settled out of the air.
+    pub settled: f64,
+    /// A puff looks this many seconds ahead at the land it drifts over.
+    pub look_s: f64,
+    /// Speed of the eddies right behind whatever stirred the air, as a share of
+    /// its own speed, and the distance in m over which they start to die. A trail
+    /// then becomes 3.4 m high and 8 m wide behind a car (EPA 2012).
+    pub stirred: f64,
+    pub calms_m: f64,
+    /// The same share for a spray of drops, against a body that drags the air along.
+    pub blown: f64,
+    /// Growth of the deviation of a round jet per metre of its way: its speed
+    /// falls to half within 0.094 of the way from its nozzle (Hussein and others
+    /// 1994), and a Gaussian does so at 1.18 deviations.
+    pub widens: f64,
+    /// The same for the sheet of gas that runs along the ground under a jet from above.
+    /// Its half thickness grows by 0.09 of its way (Launder and Rodi 1983, the radial
+    /// wall jet).
+    pub sheet: f64,
+    /// Friction speed in m/s of air without wind. The sun alone stirs it.
+    pub least: f64,
+    /// Two puffs that lie closer than this part of their deviation look like one. The
+    /// part grows by so much in a second, up to a largest one.
+    pub reach: f64,
+    pub reach_grows: f64,
+    pub reach_most: f64,
+    /// Mean height of matter that spreads from the ground up, in deviations.
+    pub rises: f64,
+    /// Whatever forms this close together in m and at the same time is one puff,
+    /// however short the ticks are. Wheels feed it many times in that.
+    pub forms_m: f64,
+    /// The jet that carries a new puff comes at the body of the truck. This far from
+    /// a panel in m its middle stops, and it takes its way along that. An older puff
+    /// rides on air that flows around the body.
+    pub halts_m: f64,
+    /// The eddies that a new puff rides on change quickly. Until this age in s it
+    /// takes steps no longer than the time in which puffs form.
+    pub new_s: f64,
+    /// From this age in s a puff joins others, and looks for one this often.
+    pub young_s: f64,
+    pub joins_s: f64,
+}
+impl HazeParams {
+    const FITTED: Self = Self {
+        drying: 4.8e-10,
+        faint: 0.0006,
+        deposit_s: 0.75,
+        thin: 0.1,
+        settled: 150.,
+        look_s: 0.25,
+        stirred: 0.2,
+        calms_m: 2.,
+        blown: 0.5,
+        widens: 0.08,
+        sheet: 0.076,
+        least: 0.05,
+        reach: 0.6,
+        reach_grows: 0.03,
+        reach_most: 1.5,
+        rises: 0.8,
+        forms_m: 0.45,
+        halts_m: 0.1,
+        new_s: 0.3,
+        young_s: 0.15,
+        joins_s: 8. / 60.,
+    };
+}
+impl Default for HazeParams {
+    fn default() -> Self {
+        Self::FITTED
+    }
+}
+const LAW: HazeParams = HazeParams::FITTED;
 
 #[derive(Clone, Copy)]
 pub(super) struct Puff {
@@ -150,6 +197,17 @@ pub(crate) struct Haze {
     pub vapour_m3: f64,
     /// How far the wind a metre up has moved the air of the world, in m.
     come: Vec3,
+    near: Near,
+}
+
+/// Room for [`Haze::join`] to work in, kept from tick to tick.
+#[derive(Default)]
+struct Near {
+    /// Puffs by the square that they are in.
+    places: Vec<([i128; 2], usize)>,
+    /// Whether a puff has gone into another one, or taken one in.
+    gone: Vec<bool>,
+    grown: Vec<bool>,
 }
 
 /// What a puff meets during one tick.
@@ -354,7 +412,9 @@ impl Puff {
         let share = share.clamp(0., 1.);
         let kg = share * self.mass();
         if kg > 0. {
-            let parts = (kg / (THIN * crate::CELL.powi(2))).ceil().clamp(1., 64.);
+            let parts = (kg / (LAW.thin * crate::CELL.powi(2)))
+                .ceil()
+                .clamp(1., 64.);
             let bit = self.cut(share / parts);
             for part in 0..parts as u32 {
                 bit.lay(part, map);
@@ -383,11 +443,10 @@ impl Puff {
             let flakes = oxel_vehicle::Cargo {
                 snow_kg: self.snow[0],
                 snow_temperature: self.snow[1] / self.snow[0],
-                snow_density: 150.,
+                snow_density: LAW.settled,
                 ..Default::default()
             };
             crate::cargo::deposit_snow(cell, &flakes, area, [0.; 2], map.now);
-            map.replan |= !tile.snow_active;
         } else if cell.env.water.depth > 0.001 {
             for (k, v) in self.minerals.into_iter().enumerate() {
                 cell.env.suspend(k, v / area);
@@ -409,7 +468,7 @@ impl Puff {
         sky: &Weather<'_>,
         out: &mut Sink<'_>,
     ) -> bool {
-        let steps = if self.age < NEW_S {
+        let steps = if self.age < LAW.new_s {
             (time / FORMS_S - 1e-6).ceil().max(1.)
         } else {
             1.
@@ -418,7 +477,7 @@ impl Puff {
         (1..=steps as u32).all(|k| {
             let (from, late) = (self.at, late + time - h * f64::from(k));
             let stays = self.drift(map, h, late, sky, out.vapour);
-            if stays && self.age < NEW_S {
+            if stays && self.age < LAW.new_s {
                 self.strike(from, [h, late], sky, out.reactions);
             }
             stays
@@ -444,7 +503,7 @@ impl Puff {
                 to,
                 velocity,
                 mass,
-                r: HALTS_M,
+                r: LAW.halts_m,
                 bounces: 0.,
                 dt,
                 late,
@@ -461,7 +520,7 @@ impl Puff {
             &mut at,
             &mut self.velocity,
             mass,
-            HALTS_M,
+            LAW.halts_m,
             0.,
             time,
             out,
@@ -502,7 +561,7 @@ impl Puff {
             return false;
         }
         let p = self;
-        let shear = sky.flow.wind().friction().max(LEAST);
+        let shear = sky.flow.wind().friction().max(LAW.least);
         p.age += dt;
         let place = p.origin.translated(p.at);
         let below = |p: &Puff, ahead: f64| {
@@ -515,8 +574,8 @@ impl Puff {
             p.floor = below(p, 0.);
         }
         // Far land is slow to look up, so look ahead now and then.
-        if new || due(p.age, LOOK_S, dt) {
-            p.climb = (below(p, LOOK_S) - p.floor) / LOOK_S;
+        if new || due(p.age, LAW.look_s, dt) {
+            p.climb = (below(p, LAW.look_s) - p.floor) / LAW.look_s;
         }
         let high = p.at[1] - p.floor;
         p.floor += p.climb * dt;
@@ -524,7 +583,7 @@ impl Puff {
         let above = (p.at[1] - p.floor).max(0.7 * p.sigma);
         // As they are halfway through the step.
         let since = p.age - 0.5 * dt;
-        let eddies = STIRRED * p.stir * (1. + p.stir * since / CALMS_M).powf(-2. / 3.);
+        let eddies = LAW.stirred * p.stir * (1. + p.stir * since / LAW.calms_m).powf(-2. / 3.);
         // The truck has gone on since then, until the end of the tick.
         let mid = place.translated(scale(p.velocity, 0.5 * dt));
         let wind = sky.flow.at(mid, above);
@@ -533,7 +592,7 @@ impl Puff {
         let jet = gust(sky.gusts, mid);
         let dragged = add(dragged, jet);
         // The jet of a new one weakens within a step, so take it halfway.
-        let turbulent = 0.6 * eddies + WIDENS * norm(p.blows(p.sigma));
+        let turbulent = 0.6 * eddies + LAW.widens * norm(p.blows(p.sigma));
         let blows = p.blows(p.sigma + 0.5 * dt * turbulent);
         let air = add(add(wind, dragged), add(scale(p.ride, eddies), blows));
         // Stokes response with the inertial correction of Schiller and
@@ -549,21 +608,21 @@ impl Puff {
         p.velocity = add(limit, scale(lag, 1. - gone));
         // Eddies smaller than the puff spread it, larger ones carry it.
         let own = 1.25 * shear * (p.sigma / (0.4 * above)).min(1.).cbrt();
-        let sheet = SHEET * jet[0].hypot(jet[2]);
-        let grows = (0.6 * eddies + 0.4 * own + WIDENS * norm(blows) + sheet) * dt;
+        let sheet = LAW.sheet * jet[0].hypot(jet[2]);
+        let grows = (0.6 * eddies + 0.4 * own + LAW.widens * norm(blows) + sheet) * dt;
         // How it lies over the ground halfway.
         let sigma = p.sigma + 0.5 * grows;
-        let half = (0.5 * (high + p.at[1] - p.floor)).max(RISES * sigma);
+        let half = (0.5 * (high + p.at[1] - p.floor)).max(LAW.rises * sigma);
         p.sigma += grows;
         if p.water > 0. {
             let d2 = p.diameter * p.diameter;
-            let left = (1. - DRYING * dt / d2).max(0.).powf(1.5);
+            let left = (1. - LAW.drying * dt / d2).max(0.).powf(1.5);
             *vapour += p.water * (1. - left);
             p.water *= left;
             p.diameter *= left.cbrt();
         }
         // What would lie below the ground is in the air above it.
-        let above = (p.at[1] - p.floor).max(RISES * p.sigma);
+        let above = (p.at[1] - p.floor).max(LAW.rises * p.sigma);
         p.at[1] = p.floor + above;
         // Wall value of the cloud and its mirror image times fall speed.
         // Wind stirs fine dust into the ground faster than it falls, by
@@ -573,7 +632,7 @@ impl Puff {
         let wall = (2. / PI).sqrt() / sigma * (-0.5 * (half / sigma).powi(2)).exp();
         p.settled -= (1. - p.settled) * (-fall * wall * dt).exp_m1();
         p.way = add(p.way, scale(wind, dt));
-        let spent = p.area() * (1. - p.settled) / (2. * PI * p.sigma * p.sigma) < FAINT
+        let spent = p.area() * (1. - p.settled) / (2. * PI * p.sigma * p.sigma) < LAW.faint
             || p.diameter < 4e-6 && p.water > 0.;
         if spent {
             p.settle(1., map);
@@ -582,7 +641,7 @@ impl Puff {
         // Where the land does not run in full, the puff keeps what has
         // settled until it is spent. A trail does not wake land far away.
         let full = |(t, _): (usize, usize)| map.patches[t].level == 0;
-        if due(p.age, DEPOSIT_S, dt) && p.spot(map, 0).is_some_and(full) {
+        if due(p.age, LAW.deposit_s, dt) && p.spot(map, 0).is_some_and(full) {
             p.settle(p.settled, map);
             p.settled = 0.;
         }
@@ -655,7 +714,7 @@ impl Haze {
     pub(super) fn add(&mut self, new: Puff, birth: f64) {
         let born = self.clock + birth;
         let near = self.forming.iter_mut().rev().find(|(then, p)| {
-            interval(*then) == interval(born) && p.like(&new) && norm(p.gap(&new)) < FORMS_M
+            interval(*then) == interval(born) && p.like(&new) && norm(p.gap(&new)) < LAW.forms_m
         });
         match near {
             Some((then, p)) => {
@@ -679,7 +738,7 @@ impl Haze {
             let room = if p.mass() < new.puff.mass() {
                 0.
             } else {
-                REACH * sigma
+                LAW.reach * sigma
             };
             p.like(&new.puff) && norm(gap) < room
         };
@@ -695,7 +754,7 @@ impl Haze {
         }
         let near = self.puffs.iter_mut().rev().find(|p| {
             let gap = add(p.gap(&new.puff), scale(p.pace, late));
-            p.age < NEW_S + late && one(p, p.sigma - p.widens * late, gap)
+            p.age < LAW.new_s + late && one(p, p.sigma - p.widens * late, gap)
         });
         match near {
             // It goes along with the other from then on.
@@ -751,7 +810,7 @@ impl Haze {
             .max(norm(s.spray_spread));
         let puff = Puff {
             sigma: 0.12 + 0.3 * span,
-            stir: BLOWN * norm(s.velocity),
+            stir: LAW.blown * norm(s.velocity),
             diameter: s.drop_diameter().max(1e-5),
             density: 1000.,
             water: s.volume,
@@ -795,24 +854,34 @@ impl Haze {
     /// around it and not among those next to it in the list: what is thrown
     /// elsewhere must not matter.
     fn join(&mut self, dt: f64) {
-        const YOUNG_S: f64 = 0.15;
-        const LOOKS_S: f64 = 8. / 60.;
-        // Side of a square in cells, 4.5 m, and the farthest neighbour.
-        const SQUARE: i128 = 32;
-        const APART_M: f64 = 32. * crate::CELL;
+        const APART_M: f64 = SQUARE as f64 * crate::CELL;
+        let looks = |p: &Puff| p.age > LAW.young_s && due(p.age, LAW.joins_s, dt);
+        if !self.puffs.iter().any(looks) {
+            return;
+        }
         let square = |p: &Puff| {
             let cell = p.origin.translated(p.at).cell;
             cell.map(|c| c.div_euclid(SQUARE))
         };
-        let mut places: Vec<_> = self.puffs.iter().map(square).zip(0_usize..).collect();
+        let Self { puffs, near, .. } = self;
+        let Near {
+            places,
+            gone,
+            grown,
+        } = near;
+        places.clear();
+        places.extend(puffs.iter().map(square).zip(0_usize..));
         places.sort_unstable();
-        let [mut gone, mut grown] = [(); 2].map(|_| vec![false; self.puffs.len()]);
-        for i in 0..self.puffs.len() {
-            let p = self.puffs[i];
-            if p.age <= YOUNG_S || !due(p.age, LOOKS_S, dt) {
+        for list in [&mut *gone, &mut *grown] {
+            list.clear();
+            list.resize(puffs.len(), false);
+        }
+        for i in 0..puffs.len() {
+            let p = puffs[i];
+            if !looks(&p) {
                 continue;
             }
-            let reach = (REACH + 0.03 * p.age).min(1.5);
+            let reach = (LAW.reach + LAW.reach_grows * p.age).min(LAW.reach_most);
             let [x, z] = square(&p);
             let near = (x - 1..=x + 1).flat_map(|x| {
                 let first = places.partition_point(|q| q.0 < [x, z - 1]);
@@ -825,22 +894,22 @@ impl Haze {
                 .map(|q| q.1)
                 .filter(|&k| k < i && !gone[k] && !grown[k]);
             let near = near.filter(|&k| {
-                let q = &self.puffs[k];
+                let q = &puffs[k];
                 let room = (reach * q.sigma.min(p.sigma)).min(APART_M);
                 let gap = q.gap(&p);
-                q.age > YOUNG_S && dot(gap, gap) < room * room && q.like(&p)
+                q.age > LAW.young_s && dot(gap, gap) < room * room && q.like(&p)
             });
             // The latest of them.
             if let Some(k) = near.max() {
-                let q = &mut self.puffs[k];
+                let q = &mut puffs[k];
                 // The heavier one hardly moves, and lives on under its name.
                 q.id = if p.mass() > q.mass() { p.id } else { q.id };
                 q.absorb(p);
                 (gone[i], grown[k]) = (true, true);
             }
         }
-        let mut gone = gone.into_iter();
-        self.puffs.retain(|_| gone.next() != Some(true));
+        let mut gone = gone.iter();
+        puffs.retain(|_| gone.next() != Some(&true));
     }
 }
 
@@ -854,8 +923,57 @@ fn due(age: f64, period: f64, dt: f64) -> bool {
     (age / period).floor() != ((age - dt) / period).floor()
 }
 
-/// Elevation of soil, snow or water at a place.
+/// Elevation of soil, snow or water at a place. Where the land does not run in full, that
+/// of the cell there will do: a puff is wider than a cell, and all four around it would
+/// each be made up from the map with their own neighbours.
 fn surface(map: &Atlas, at: Location) -> f64 {
-    let s = map.sample(at);
-    s.height + s.water
+    let full = map
+        .index(at.cell)
+        .is_some_and(|(t, _)| map.patches[t].active && map.patches[t].level == 0);
+    if full {
+        let s = map.sample(at);
+        return s.height + s.water;
+    }
+    let e = map.full(at.cell).env;
+    e.water.bed + (e.water.depth + e.displacement).max(0.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Column, Domain};
+
+    fn shore() -> Domain {
+        let mut w = Domain::new_empty(|[x, _]: [f64; 2]| Column {
+            height: if x < 200. { 0. } else { -3. },
+            water_level: (x >= 200.).then_some(-1.),
+            ..Column::default()
+        });
+        w.step_empty(1. / 60., Location::ZERO);
+        w
+    }
+
+    #[test]
+    fn a_puff_finds_the_water_and_not_the_bed_wherever_it_is() {
+        let map = &shore().bed.map;
+        for (x, floor) in [(1., 0.), (30., 0.), (190., 0.), (210., -1.), (900., -1.)] {
+            let found = surface(map, Location::new(x, 0., 0.3));
+            assert!((found - floor).abs() < 1e-9, "{found} m at {x}");
+        }
+    }
+
+    /// Each speck of powder that settled asked for a new plan of all tiles.
+    #[test]
+    fn powder_that_settles_asks_for_no_new_plan() {
+        let mut w = shore();
+        let map = &mut w.bed.map;
+        map.replan = false;
+        let mut puff = Puff {
+            snow: [1e-4, -5e-4],
+            ..Puff::new(Location::ZERO, [0.5, 0.3, 0.5], [0.; 3], 1)
+        };
+        puff.settle(1., map);
+        assert!(!map.replan && puff.mass() == 0.);
+        assert!((1000. * w.inventory().snow_swe_m3 - 1e-4).abs() < 1e-9);
+    }
 }

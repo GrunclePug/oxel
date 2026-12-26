@@ -39,7 +39,7 @@ impl Launch {
         let at = add(self.at, [0., 0.8 * sigma, 0.]);
         Puff {
             sigma,
-            // The gas runs along the ground as a sheet, see `haze::SHEET`. It does not
+            // The gas runs along the ground as a sheet, see `HazeParams::sheet`. It does not
             // roll as the air behind a body does.
             stir: 0.,
             ..Puff::new(self.anchor, at, self.velocity, 0)
@@ -145,7 +145,7 @@ fn places(
     arc: Vec3,
     scatter: f64,
     key: u32,
-) -> impl Iterator<Item = Vec3> {
+) -> impl ExactSizeIterator<Item = Vec3> {
     let wide = norm(strip) * norm(arc) > 2. * crate::CELL * crate::CELL;
     let parts = if wide {
         (kg / heap).ceil().clamp(1., 64.) as u32
@@ -172,13 +172,14 @@ pub(super) fn strew(grain: &mut Grain, previous: Vec3, origin: Location, map: &m
     });
     let (strip, arc) = (grain.source_strip_m(), grain.source_arc_m());
     let arc = add(arc, scale(grain.spread_m(), 12f64.sqrt()));
-    let parts: Vec<_> = places(grain.mass(), HEAP, strip, arc, grain.scatter_m(), key).collect();
-    if parts.len() == 1 {
+    let parts = places(grain.mass(), HEAP, strip, arc, grain.scatter_m(), key);
+    let count = parts.len();
+    if count == 1 {
         return lay(grain, previous, origin, map);
     }
-    for &off in &parts {
+    for off in parts {
         let mut part = *grain;
-        part.volumes = grain.volumes.map(|v| v / parts.len() as f64);
+        part.volumes = grain.volumes.map(|v| v / count as f64);
         part.position = add(part.position, off);
         part.travel = add(part.travel, off);
         lay(&mut part, add(previous, off), origin, map);
@@ -195,7 +196,7 @@ pub(super) fn drift(
     start: Location,
     map: &mut Atlas,
 ) {
-    let parts: Vec<_> = places(snow.snow_kg, SNOW_HEAP, strip, arc, scatter, key).collect();
+    let parts = places(snow.snow_kg, SNOW_HEAP, strip, arc, scatter, key);
     let part = Cargo {
         snow_kg: snow.snow_kg / parts.len() as f64,
         ..*snow

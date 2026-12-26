@@ -4,25 +4,86 @@ use oxel_soil::{air_drag_rate, shards, snow, throw_of_dice};
 use oxel_systems::math::{Vec3, cross, dot, norm};
 use oxel_vehicle::Cargo;
 
-/// Loose crystals and their clusters.
-const POWDER_M: f64 = 0.0006;
-
-/// Diameters in m of the grains around `Torn::grain` that a lug grinds off dry
-/// snow. Snow that blows along the ground has 0.1 to 0.3 mm. These two have
-/// 49 m² of surface per kg, near the 42 to 153 of fresh snow (Yamaguchi and
-/// others 2019).
-const GRAINS_M: [f64; 2] = [1e-4, 2e-4];
-/// Loose snow that the air around a rolling truck lifts, in kg per metre at
-/// `LIFTS_AT` m/s. It grows with the pressure of that air from the speed at
-/// which its gusts move that kind of snow. No test gives the amount either. This
-/// estimate is 0.4 % of what lies on the truck's way in 3 cm of fresh snow at
-/// 16 m/s.
-const LIFTED: f64 = 0.05;
-const LIFTS_AT: f64 = 20.;
-/// Friction speed of those gusts over the speed of the truck.
-const GUSTS: f64 = 1. / 16.;
-/// Snow denser than this has bonded and stays, kg/m³.
-const BONDED: f64 = 350.;
+/// How snow comes apart in the air, and how much of it a rolling truck lifts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnowDebrisParams {
+    /// Diameter in m of the smallest pieces of dry snow that fly one by one: loose
+    /// crystals and their clusters.
+    pub powder_m: f64,
+    /// The same for snow that clings together. Its grains stick to the lumps, and what
+    /// comes off them are crumbs. An estimate.
+    pub crumbs_m: f64,
+    /// Diameters in m of the grains around `Torn::grain` that a lug grinds off dry
+    /// snow. Snow that blows along the ground has 0.1 to 0.3 mm.
+    pub grains_m: [f64; 2],
+    /// Density in kg/m³ of such a grain with the air between its branches. Broken
+    /// crystals fall at 0.1 to 0.3 m/s (Mellor 1965, Pomeroy and Male 1992), which balls
+    /// of ice of this size do two to five times as fast.
+    pub grain_density: f64,
+    /// How much more of a throw ends as single grains than `Torn::dust` says, and the
+    /// largest share of it. Nobody weighed the smoke behind a tyre.
+    pub smokes: f64,
+    pub smokes_most: f64,
+    /// Loose snow that the air around a rolling truck lifts, in kg per metre at
+    /// `lifts_at` m/s. It grows with the pressure of that air from the speed at
+    /// which its gusts move that kind of snow. No test gives the amount either. This
+    /// estimate is 0.4 % of what lies on the truck's way in 3 cm of fresh snow at
+    /// 16 m/s.
+    pub lifted: f64,
+    pub lifts_at: f64,
+    /// It is the same share of deeper snow, which the tyres plough through, from the
+    /// first of these depths in m up to the second. That one is an estimate too: with
+    /// 25 cm a third of the powder of an 8 s drive still hung in the air after 400 s.
+    pub ploughs_m: [f64; 2],
+    /// Friction speed of those gusts over the speed of the truck, or of a tread that
+    /// slips over the snow.
+    pub gusts: f64,
+    /// Share of the speed of such a tread that stirs the air behind the tyre.
+    pub stirs: f64,
+    /// Snow denser than this has bonded and stays, kg/m³.
+    pub bonded: f64,
+    /// Share of the snow in a cell that may leave it at once.
+    pub gives: f64,
+}
+impl SnowDebrisParams {
+    const FITTED: Self = Self {
+        powder_m: 0.0006,
+        crumbs_m: 0.004,
+        grains_m: [1.7e-4, 2e-4],
+        grain_density: 300.,
+        smokes: 1.4,
+        smokes_most: 0.65,
+        lifted: 0.025,
+        lifts_at: 20.,
+        ploughs_m: [0.03, 0.06],
+        gusts: 1. / 16.,
+        stirs: 0.15,
+        bonded: 350.,
+        gives: 0.2,
+    };
+    /// Smallest pieces of snow that is so `dry` to the touch, m.
+    fn finest(&self, dry: f64) -> f64 {
+        self.crumbs_m + dry * (self.powder_m - self.crumbs_m)
+    }
+    /// kg in a second that one tyre lifts off snow on which nothing holds. It goes at
+    /// `speed` m/s, its tread turns at `tread` and slips at `slip`, and the snow is
+    /// `depth` m deep and drifts from a friction speed of `drifts_at` m/s.
+    fn lifts(&self, [speed, tread, slip]: [f64; 3], depth: f64, drifts_at: f64) -> f64 {
+        // The air is stirred by both, which adds up as energy does.
+        let gusts = speed * speed + slip * slip;
+        let above = (gusts - (drifts_at / self.gusts).powi(2)).max(0.);
+        let [thin, most] = self.ploughs_m;
+        let deep = (depth / thin).clamp(1., most / thin);
+        // A quarter for each tyre, for each metre of snow that its tread works on.
+        0.25 * self.lifted * above / self.lifts_at.powi(2) * deep * tread
+    }
+}
+impl Default for SnowDebrisParams {
+    fn default() -> Self {
+        Self::FITTED
+    }
+}
+const LAW: SnowDebrisParams = SnowDebrisParams::FITTED;
 
 /// The snow of a throw as it was on the ground.
 pub(super) fn kind(r: &Cargo) -> snow::Snow {
@@ -43,7 +104,7 @@ fn torn(r: &Cargo) -> snow::Torn {
 impl Debris {
     /// Grind part of a throw to grains that hang in the air. Returns the rest.
     pub(super) fn grind(&mut self, origin: Location, mut r: Cargo, burst: f64) -> Cargo {
-        let share = (burst * torn(&r).dust).min(0.8);
+        let share = (burst * LAW.smokes * torn(&r).dust).min(LAW.smokes_most);
         let kg = share * r.snow_kg;
         if kg > 0. {
             r.snow_kg -= kg;
@@ -62,13 +123,13 @@ impl Debris {
 
     pub(super) fn powder(&mut self, puff: Puff, kg: f64, celsius: f64) {
         self.aloft.hazed_kg[1] += kg;
-        for diameter in GRAINS_M {
-            let part = kg / GRAINS_M.len() as f64;
+        for diameter in LAW.grains_m {
+            let part = kg / LAW.grains_m.len() as f64;
             let (id, snow) = (self.number(), [part, part * celsius]);
             let puff = Puff {
                 id,
                 diameter,
-                density: 917.,
+                density: LAW.grain_density,
                 snow,
                 ..puff
             };
@@ -76,13 +137,14 @@ impl Debris {
         }
     }
 
-    /// Loose snow beside a rolling tyre that its gust lifts.
+    /// Loose snow beside a tyre that its gust lifts. The speeds are those of the wheel,
+    /// of its tread around it and of the slip between tread and ground, in m/s.
     pub(super) fn powder_from(
         &mut self,
         map: &mut Atlas,
         dt: f64,
         at: Location,
-        speed: f64,
+        [speed, tread, slip]: [f64; 3],
         burst: f64,
         puff: Puff,
     ) {
@@ -93,10 +155,9 @@ impl Debris {
         let stock = 1000. * tile.area() * tile.data[i].env.snow_swe;
         let cell = &mut tile.data[i];
         let kind = cell.env.snow(map.now);
-        let loose = (2. - 2. * cell.density() / BONDED).clamp(0., 1.);
-        let above = (speed * speed - (kind.drifts_at() / GUSTS).powi(2)).max(0.);
-        let per_m = 0.25 * LIFTED * above / LIFTS_AT.powi(2);
-        let kg = (burst * per_m * speed * dt * loose * kind.dry()).min(0.2 * stock);
+        let loose = (2. - 2. * cell.density() / LAW.bonded).clamp(0., 1.);
+        let lifts = LAW.lifts([speed, tread, slip], kind.depth, kind.drifts_at());
+        let kg = (burst * lifts * dt * loose * kind.dry()).min(LAW.gives * stock);
         if kg <= roost::TRACE * dt {
             return;
         }
@@ -107,6 +168,10 @@ impl Debris {
         }
         cell.sync();
         tile.strew(map.serial, i);
+        let puff = Puff {
+            stir: puff.stir.hypot(LAW.stirs * slip),
+            ..puff
+        };
         self.powder(puff, kg, kind.temperature);
     }
 }
@@ -161,12 +226,13 @@ impl Flakes {
         } else {
             whole.lump
         };
+        let finest = LAW.finest(kind(&r).dry());
         let strip = scale(r.source_axle, width);
         let arc = scale(r.source_tangent, length);
         let turn = |at: Vec3| scale(cross(r.source_axle, at), r.source_omega);
         let first = out.len();
         let mut lean = [0.; 3];
-        for (k, s) in shards(volume, whole.min(slab).max(POWDER_M), POWDER_M)
+        for (k, s) in shards(volume, whole.min(slab).max(finest), finest)
             .into_iter()
             .enumerate()
         {
@@ -235,6 +301,7 @@ impl Flakes {
     pub(super) fn crumbs(origin: Location, r: Cargo, id: u32, birth: f64, scatter: f64) -> Self {
         let volume = r.snow_kg / r.snow_density.clamp(50., 917.);
         let [length, width] = r.source_extent;
+        let size = LAW.finest(kind(&r).dry());
         Self {
             origin,
             start: r.point,
@@ -245,8 +312,8 @@ impl Flakes {
                 rides: Ride::default(),
                 free: Vacuum::new(r.point, r.velocity),
             },
-            radius: 0.5 * POWDER_M,
-            count: volume / (std::f64::consts::PI / 6. * POWDER_M.powi(3)),
+            radius: 0.5 * size,
+            count: volume / (std::f64::consts::PI / 6. * size.powi(3)),
             pose: [0., 0., 0., 1.],
             spin: [0.; 3],
             strip: scale(r.source_axle, width),
@@ -401,4 +468,116 @@ pub(super) fn fly(
         blown::drift(&f.cargo, sides, f.scatter[1], f.tag.id, p, start, map);
         false
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Column, Domain, Geology};
+
+    const DT: f64 = 1. / 60.;
+    struct Snowfield {
+        depth: f64,
+        celsius: f64,
+    }
+    impl Geology for Snowfield {
+        fn column(&self, _: [i128; 2]) -> Column {
+            Column {
+                snow_depth: self.depth,
+                snow_density: 100.,
+                ..Column::default()
+            }
+        }
+        fn temperature(&self) -> f64 {
+            self.celsius
+        }
+    }
+    /// kg/s that a tyre lifts, by the speeds of the wheel, its tread and the slip.
+    fn lifted(depth: f64, celsius: f64, speeds: [f64; 3]) -> f64 {
+        let mut w = Domain::new_empty(Snowfield { depth, celsius });
+        w.set_weather(0., celsius, false);
+        w.step_empty(DT, Location::ZERO);
+        let ice = |w: &Domain| {
+            let all = w.inventory();
+            1000. * (all.snow_swe_m3 + all.airborne_snow_m3)
+        };
+        let before = ice(&w);
+        let b = &mut w.bed;
+        let at = Location::new(0.07, 0., 0.07);
+        let puff = Puff::new(Location::ZERO, [0.07, depth, 0.07], [0., 0., -1.], 1);
+        b.debris.powder_from(&mut b.map, DT, at, speeds, 1., puff);
+        let kg = b.debris.haze.snow_kg();
+        assert!((ice(&w) - before).abs() < 1e-9, "{} kg", ice(&w) - before);
+        kg / DT
+    }
+
+    /// Tyres that spun at 14 m/s under a truck at 4.5 m/s lifted nothing at all.
+    #[test]
+    fn a_tyre_that_spins_raises_powder_at_a_slow_speed() {
+        let spins = lifted(0.3, -8., [4.5, 14., 9.5]);
+        assert!((0.01..1.).contains(&spins), "{spins} kg/s");
+        assert_eq!(lifted(0.3, -8., [0.; 3]), 0.);
+        assert_eq!(lifted(0.3, -8., [2., 2., 0.]), 0.);
+        let faster = lifted(0.3, -8., [4.5, 18., 13.5]);
+        assert!(faster > spins, "{faster} kg/s after {spins}");
+    }
+
+    #[test]
+    fn deep_powder_flies_and_wet_snow_does_not() {
+        let [thin, deep] = [0.03, 0.3].map(|depth| lifted(depth, -8., [9., 9.5, 0.5]));
+        assert!(thin > 0. && deep > 1.9 * thin, "{deep} kg/s after {thin}");
+        assert_eq!(lifted(0.3, 0., [9., 14., 5.]), 0.);
+    }
+
+    #[test]
+    fn powder_hangs_and_wet_snow_flies_in_lumps() {
+        let thrown = |celsius: f64| {
+            let mut debris = Debris::default();
+            debris.shed_snow(
+                Location::ZERO,
+                Cargo {
+                    snow_kg: 0.2,
+                    snow_density: 150.,
+                    snow_temperature: celsius,
+                    velocity: [0., 5., -10.],
+                    source_area: 0.02,
+                    source_extent: [0.1, 0.2],
+                    source_axle: [1., 0., 0.],
+                    source_tangent: [0., 1., 0.],
+                    source_omega: 27.,
+                    ..Cargo::default()
+                },
+            );
+            assert!((1000. * debris.airborne_snow() - 0.2).abs() < 1e-12);
+            let finest = debris.flakes.iter().map(|f| f.radius);
+            (
+                debris.haze.snow_kg(),
+                2. * finest.fold(f64::INFINITY, f64::min),
+            )
+        };
+        let [(dry, crystals), (wet, crumbs)] = [-10., 0.].map(thrown);
+        assert!(
+            dry > 0.01 && wet == 0.,
+            "{dry} and {wet} kg hang in the air"
+        );
+        assert!(
+            crystals < 1e-3 && crumbs >= 0.004,
+            "{crystals} and {crumbs} m"
+        );
+    }
+
+    /// Broken crystals fall at 0.1 to 0.3 m/s (Mellor 1965, Pomeroy and Male 1992).
+    #[test]
+    fn powder_falls_as_slowly_as_broken_crystals() {
+        for d in SnowDebrisParams::default().grains_m {
+            // Where the drag of `Puff::drift` holds the weight.
+            let mut fall = 0.1;
+            for _ in 0..50 {
+                let re = haze::AIR * fall * d / 1.81e-5;
+                let rate = 18. * 1.81e-5 / (LAW.grain_density * d * d);
+                fall = G / (rate * (1. + 0.15 * re.powf(0.687)));
+            }
+            assert!((0.05..0.31).contains(&fall), "{d} m falls at {fall} m/s");
+        }
+    }
 }

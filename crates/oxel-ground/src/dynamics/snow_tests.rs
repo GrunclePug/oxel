@@ -235,3 +235,102 @@ fn snow_that_a_film_runs_over_lies_still() {
         );
     }
 }
+
+/// Snow in m³ that passed a face while a bank so many m high fell onto 5 cm in front of
+/// it, how far its middle came in m, and the most steps of a tick.
+fn bank_falls(high: f64, hz: f64) -> [f64; 3] {
+    let ground = move |[x, _]: [f64; 2]| Column {
+        snow_depth: if x < 0. { high } else { 0.05 },
+        snow_density: 100.,
+        ..Column::default()
+    };
+    let mut w = Domain::new_box(ground, [[-1.6, -0.7], [1.6, 0.7]]);
+    w.set_weather(0., -8., false);
+    let middle = |w: &Domain| {
+        let (mut all, mut sum) = (0., 0.);
+        for k in -11..11 {
+            let x = (f64::from(k) + 0.5) * crate::CELL;
+            let swe = w.sample(Location::new(x, 0., 0.07)).snow_swe;
+            (all, sum) = (all + swe, sum + swe * x);
+        }
+        sum / all
+    };
+    let (start, mut steps) = (middle(&w), 0);
+    for _ in 0..(5. * hz) as usize {
+        w.step_empty(1. / hz, Location::ZERO);
+        steps = steps.max(w.diagnostics().snow_steps);
+    }
+    assert!(w.bed.map.patches.iter().all(|t| !t.snow_active), "{hz} Hz");
+    [
+        w.diagnostics().moved_snow_m3,
+        middle(&w) - start,
+        steps as f64,
+    ]
+}
+
+#[test]
+fn a_bank_falls_alike_in_long_and_in_short_ticks() {
+    for high in [0.6, 1.2] {
+        let [slow, usual, quick] = [15., 60., 240.].map(|hz| bank_falls(high, hz));
+        println!("{high} m: {slow:?} {usual:?} {quick:?}");
+        for other in [slow, quick] {
+            for k in 0..2 {
+                let ratio = other[k] / usual[k];
+                assert!((ratio - 1.).abs() < 0.1, "{other:?} and {usual:?} at 60 Hz");
+            }
+        }
+        assert!(usual[2] <= 3. && slow[2] <= 8.);
+    }
+}
+
+/// 30 cm of snow in cells of 7 cm took a second step of 0.27 ms in each tick.
+#[test]
+fn a_tick_takes_no_step_for_a_remainder() {
+    let rate = (oxel_systems::GRAVITY * 0.3).sqrt() / (0.5 * crate::CELL);
+    let mut cut = 0;
+    let mut step = |left: f64, rate: f64| super::snow::even_step(left, left, rate, &mut cut);
+    assert_eq!(step(DT, rate), DT);
+    assert_eq!(step(DT, 0.), DT);
+    for hz in [15., 30., 60., 120., 240.] {
+        for rate in [rate, 3. * rate, 10. * rate] {
+            let h = step(1. / hz, rate);
+            let count = 1. / hz / h;
+            assert!((count - count.round()).abs() < 1e-9 && h * rate <= 0.48 + 1e-12);
+        }
+    }
+    assert_eq!(cut, 0);
+}
+
+/// Each load of a tyre sent snow on its way at a speed that it then kept for all of the
+/// next step, however soon friction would have stopped it. So 21 % more of it moved at
+/// 60 Hz than at 240.
+#[test]
+fn a_truck_moves_as_much_snow_in_long_and_in_short_ticks() {
+    let moved = |hz: f64| {
+        let mut w = Domain::on_test_bed(TestBed {
+            material: Material::Snow,
+            depth: 0.3,
+            snow_density: 100.,
+            step_z: f64::INFINITY,
+            ..Default::default()
+        });
+        w.set_weather(0., -8., false);
+        for _ in 0..hz as usize {
+            let throttle = 1.;
+            w.step(
+                1. / hz,
+                Controls {
+                    throttle,
+                    ..Default::default()
+                },
+            );
+        }
+        w.diagnostics().moved_snow_m3
+    };
+    let [usual, quick] = [60., 240.].map(moved);
+    println!("{usual} m3 at 60 Hz, {quick} at 240");
+    assert!(
+        quick > 0.01 && (usual / quick - 1.).abs() < 0.1,
+        "{usual} m3 at 60 Hz and {quick} at 240"
+    );
+}
