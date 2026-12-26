@@ -132,10 +132,11 @@ pub fn line(world: &Domain, across: f64) -> Vec<[f64; 2]> {
         .collect()
 }
 pub fn rise(world: &Domain, across: f64, spacing: f64) -> f64 {
-    let near = line(world, across)
-        .into_iter()
-        .filter(|p| p[0].abs() <= 0.5 * spacing)
-        .map(|p| p[1]);
+    let prints = world.imprints();
+    let half = ((0.5 * spacing / 0.005).floor() as i32).min(48);
+    let near = (-half..=half)
+        .map(|i| f64::from(i) * 0.005)
+        .map(|z| prints.relief(MIDDLE.translated([across, 0., z])));
     let (low, high) = near.fold((f64::MAX, f64::MIN), |(a, b), h| (a.min(h), b.max(h)));
     high - low
 }

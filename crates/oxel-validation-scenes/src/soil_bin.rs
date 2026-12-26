@@ -1,7 +1,7 @@
 //! What one wheel does to the ground: the pickup's wheel on a carriage with a
 //! dead weight, in a closed box. Load, travel and turning are given, what the
 //! lugs dig flies as it does under the pickup, and every cell is watched.
-use crate::tick;
+use crate::{tick, ticks};
 use oxel_ground::{CELL, Column, Controls, Domain, Geology, Location};
 use oxel_vehicle::rigid::Carriage;
 use std::ops::Range;
@@ -102,6 +102,22 @@ impl SoilBin {
         let mut bin = Self { world, cells, hub };
         bin.run(1.);
         bin
+    }
+    /// A bin settled for a second under `load`, without allocating or sampling
+    /// surface traces.
+    pub fn world_only(
+        ground: impl Geology + 'static,
+        [across, along]: [Range<f64>; 2],
+        load: f64,
+    ) -> Domain {
+        let corners = [[across.start, along.start], [across.end, along.end]];
+        let wheel = Carriage::held(load, 0., 0.);
+        let mut world = Domain::new_box_with_wheel(ground, corners, wheel);
+        world.set_imprints_enabled(false);
+        for _ in 0..ticks(1.) {
+            world.step(tick(), Controls::default());
+        }
+        world
     }
     pub fn drive(&mut self, carriage: Carriage) {
         *self

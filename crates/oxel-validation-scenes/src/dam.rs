@@ -1,9 +1,15 @@
 //! A dam of sand in a flume that the water behind it runs over, and a raft that
 //! goes with the water. The dams of Schmocker 2011 were 20 cm high and lost half
 //! of that within 20 s.
-use crate::scene::{Body, Form, Graph, Scene, Stand, View};
+use crate::{
+    scene::{Body, Graph, Scene, Stand, View},
+    skin,
+};
+use glam::{DQuat, DVec3};
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
+use oxel_bolts::mesh;
 use oxel_ground::{Brush, CELL, Column, Domain, Geology, Location, Tool, systems::Slot};
+use std::f64::consts::FRAC_PI_2;
 
 pub const G: f64 = 9.81;
 /// Cells across the flume, m. Along it: the wall behind the inflow, the edge of the
@@ -70,15 +76,7 @@ pub struct Flume {
 }
 impl Flume {
     pub fn new(ground: impl Geology + 'static) -> (Domain, Self) {
-        let half = 0.5 * ACROSS;
-        let corners = [[-half, ALONG[0]], [half, ALONG[2]]];
-        // The rims are higher than the water, for the walls of a box only stop that.
-        let tank = Stand::new(ground, corners, -PIT).rims(2., [[true; 2]; 2]);
-        let mut world = Domain::new_box(tank, corners);
-        let bodies = Bodies::join(&mut world);
-        let raft = Solid::new(Shape::cuboid(RAFT), 500.);
-        let raft = bodies.add(&mut world, raft, Pose::at(Location::new(0., STILL, -4.5)));
-        (world, Self { bodies, raft })
+        flume_with_rims(ground, [[true; 2]; 2])
     }
     pub fn raft(&self, world: &Domain) -> [f64; 3] {
         self.bodies
@@ -87,6 +85,17 @@ impl Flume {
             .at
             .relative_to(Location::ZERO)
     }
+}
+fn flume_with_rims(ground: impl Geology + 'static, rims: [[bool; 2]; 2]) -> (Domain, Flume) {
+    let half = 0.5 * ACROSS;
+    let corners = [[-half, ALONG[0]], [half, ALONG[2]]];
+    // The rims are higher than the water, for the walls of a box only stop that.
+    let tank = Stand::new(ground, corners, -PIT).rims(2., rims);
+    let mut world = Domain::new_box(tank, corners);
+    let bodies = Bodies::join(&mut world);
+    let raft = Solid::new(Shape::cuboid(RAFT), 500.);
+    let raft = bodies.add(&mut world, raft, Pose::at(Location::new(0., STILL, -4.5)));
+    (world, Flume { bodies, raft })
 }
 pub const RAFT: [f64; 3] = [0.3, 0.05, 0.4];
 /// Water at the far end of the pool, m³/s.
@@ -117,31 +126,58 @@ pub fn flow() -> f64 {
 }
 /// The tap runs into the pool until the water goes over the dam.
 pub fn overtopped() -> Scene {
-    let (world, flume) = Flume::new(ground);
+    // Camera sits on the +Z side (yaw = 3.09), so leave out the +Z rim.
+    let (world, flume) = flume_with_rims(ground, [[true, true], [true, false]]);
+    let mut log = mesh::Shape::default();
+    log.lathe(
+        &[
+            (0., -RAFT[2]),
+            (0.055, -RAFT[2]),
+            (0.055, RAFT[2]),
+            (0., RAFT[2]),
+        ],
+        16,
+        mesh::look([0.33, 0.2, 0.09], 0.8, 0.),
+    );
+    let mut raft_shape = mesh::Shape::default();
+    let along = DQuat::from_rotation_x(FRAC_PI_2);
+    for i in -2..=2 {
+        raft_shape.add(&log, DVec3::new(0.115 * f64::from(i), 0., 0.), along);
+    }
+    let raft_skin = skin(&raft_shape, 1.);
     let show = move |world: &Domain| {
         let Pose { at, turn } = flume.bodies.pose(world, flume.raft).expect("a raft");
         vec![Body {
-            form: Form::Block { half: RAFT },
+            form: raft_skin.clone(),
             at,
             turn,
         }]
     };
     let first = show(&world);
+    let mut measured: Vec<[f64; 2]> = HIS
+        .iter()
+        .map(|[t, _]| t * (HIGH / HIS_HIGH).sqrt())
+        .filter(|t| *t < 32.)
+        .map(|t| [t, his(t)])
+        .collect();
+    measured.push([32., his(32.)]);
     let graph = Graph {
         axes: ["seconds since it ran over", "metres of dam"],
-        measured: vec![
-            HIS.iter()
-                .map(|[t, _]| t * (HIGH / HIS_HIGH).sqrt())
-                .filter(|t| *t < 26.)
-                .map(|t| [t, his(t)])
-                .collect(),
-        ],
+        measured: vec![measured],
         ours: vec![],
+    };
+    let crest_bar = |height: f64| {
+        let half = 0.5 * ACROSS - 0.02;
+        let z = CREST + (HIGH - height).max(0.) * FACE + 0.15;
+        vec![
+            Location::new(-half, height, z),
+            Location::new(half, height, z),
+        ]
     };
     let mut over = None;
     let mut scene = Scene::new(
         world,
-        "Water runs over a dam of sand and takes a raft along. The orange line is the crest of a dam in a flume in Zurich, as if it were this large. Ours stands far too well.",
+        "Water runs over a dam of sand and takes a raft along. The orange bar and line show the crest of a dam in Zurich, as if it were this large. Ours stands far too well.",
         32.,
         View {
             middle: Location::new(0.5, 0.3, 0.6),
@@ -163,11 +199,17 @@ pub fn overtopped() -> Scene {
                 over = Some(seen.time);
             }
             let since = over.map_or(0., |t| seen.time - t);
+            seen.outlines = vec![crest_bar(his(since))];
             if over.is_some() {
-                seen.graph.ours.push([since, crest(world)]);
+                seen.graph
+                    .record([since, crest(world)], 0.1, seen.time >= 32. - 1e-6);
             }
         },
-    );
+    )
+    .cite("Schmocker 2011, test 52 (5.49×)")
+    .x_bounds(Some(0.), Some(32.))
+    .y_bounds(Some(0.), Some(1.2));
     scene.play.seen.bodies = first;
+    scene.play.seen.outlines = vec![crest_bar(his(0.))];
     scene
 }
