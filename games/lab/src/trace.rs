@@ -142,10 +142,15 @@ pub fn row(game: &Game, w: &Domain, mesh: &Mesh, tick: u32) -> Value {
         .iter()
         .map(|c| json!({"key":c.card.key,"position":relative(c.at),"orientation":c.turn,"velocity":c.velocity}))
         .collect();
+    let unrest: Vec<Value> = w
+        .unrest()
+        .iter()
+        .map(|u| json!({"at":relative(u.at),"why":u.why,"depth":u.depth,"speed":u.speed,"cells":u.cells}))
+        .collect();
     let sky = game.desk.outside.map(|o| json!({"day":o.day,"hour":o.hour,"celsius":o.celsius,"wind":o.wind,"rain":o.rain,"snow":o.snow,"cloud":o.cloud}));
     json!({"tick":tick,"sky":sky.unwrap_or(json!({})),"craft":game.here().card.key,"crafts":crafts,"input":input,"time":d.time,"position":relative(pose.position),"cell":pose.position.cell.map(|n|n.to_string()),
         "orientation":pose.orientation,"velocity":pose.velocity,"angular_velocity":pose.angular_velocity,
-        "wheels":wheels,"diagnostics":diagnostics,"probe":game.probe.map(|p|field(w.sample(p))),
+        "wheels":wheels,"diagnostics":diagnostics,"unrest":unrest,"probe":game.probe.map(|p|field(w.sample(p))),
         "probes":probes,"position_local":pose.position.local,
         "observer":relative(observer),"observer_cell":observer.cell.map(|n|n.to_string()),
         "observer_local":observer.local,"revision":mesh.revision})
