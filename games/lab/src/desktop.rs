@@ -281,7 +281,7 @@ impl Session {
         self.live.set_speed(self.game.desk.speed());
         self.live.set_rate(self.game.desk.beat());
         let frame = self.live.frame();
-        self.game.show(&frame);
+        self.game.show(&frame, elapsed);
         // Beyond the mesh there is no ground to stand on or to point at.
         let shown = frame.picture;
         let height = |p| shown.mesh.height_at(p).unwrap_or(f64::NEG_INFINITY);

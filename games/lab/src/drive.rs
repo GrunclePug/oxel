@@ -14,7 +14,7 @@ use oxel_ground::{
     },
 };
 use oxel_ground_render::{Picture, camera::Orbit};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Instant};
 
 /// Seconds between two frames of a film, and in a tick of a replay that names no
 /// other.
@@ -73,6 +73,8 @@ pub struct Desk {
     pub outside: Option<Outside>,
     pub tide: bool,
     pub reset: Option<(&'static Map, &'static Site)>,
+    /// On the way there since this time of the player, while the new ground is made.
+    pub leaves: Option<Instant>,
     pub rescue: bool,
     pub single_step: bool,
     pub pointer: Option<[f64; 2]>,
@@ -170,6 +172,7 @@ impl Desk {
             outside: None,
             tide: false,
             reset: None,
+            leaves: None,
             rescue: false,
             single_step: false,
             pointer: None,
@@ -214,7 +217,12 @@ impl Desk {
     }
     /// The experiment before or after this one in the hall.
     pub fn step_aside(&mut self, step: isize) {
-        self.reset = Some((self.map, self.site.beside(self.map, step)));
+        // The benches are in the hall too, but nobody comes back from there by key.
+        let mut site = self.site.beside(self.map, step);
+        while site.show.is_none() && site != self.site {
+            site = site.beside(self.map, step);
+        }
+        self.reset = Some((self.map, site));
     }
     /// Whether the player looks out of the eyes of the person they are.
     pub fn own_eyes(&self) -> bool {
@@ -326,8 +334,9 @@ impl Desk {
             Key::V => self.view = (self.view + 1) % MODES.len() as u8,
             Key::H => self.hud = !self.hud,
             Key::C => {
+                // From the free camera first back to how it followed before.
                 let behind = self.craft.camera.behind;
-                self.camera.align = behind && self.camera.following && !self.camera.align;
+                self.camera.align = behind && (self.camera.following != self.camera.align);
                 self.camera.following = true;
             }
             Key::R => {
@@ -361,7 +370,11 @@ impl Desk {
                 ..
             } = event
             {
-                let code = physical_key.unwrap_or(*key);
+                // Either hand can do it.
+                let code = match physical_key.unwrap_or(*key) {
+                    Key::ShiftRight => Key::ShiftLeft,
+                    code => code,
+                };
                 if !pressed {
                     self.physical_down.remove(&code);
                     self.held.remove(&code);
@@ -388,6 +401,8 @@ impl Desk {
                     match code {
                         Key::Escape | Key::F1 => shortcut(code),
                         Key::Tab if !modifiers.shift => shortcut(code),
+                        // In a ship this key warps time, but not while it stands still.
+                        Key::Period if self.paused => self.key(code, false),
                         _ if own => {}
                         _ => self.key(code, modifiers.shift),
                     }

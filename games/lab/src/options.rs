@@ -175,7 +175,17 @@ pub struct Options {
 impl Options {
     /// Where to begin on the chosen map.
     pub fn site(&self) -> Result<&'static Site> {
-        self.map.site(self.scenario.as_deref())
+        let site = self.map.site(self.scenario.as_deref())?;
+        if let Some(craft) = self.craft {
+            ensure!(self.map.takes(craft), "{craft:?} is not on this map");
+            ensure!(site.show.is_none(), "nobody gets into an experiment");
+        }
+        ensure!(
+            self.from < self.frames || !self.headless,
+            "--from leaves out all of the {} frames",
+            self.frames
+        );
+        Ok(site)
     }
     pub fn size(&self) -> [u32; 2] {
         [self.width, self.height]
@@ -360,6 +370,11 @@ impl Event {
                 );
                 chart(c)?;
             }
+        }
+        if let Some(Some([from, to])) = self.tree {
+            coordinates(from)?;
+            coordinates(to)?;
+            ensure!(from != to, "a line of sight needs two places");
         }
         if let Some(points) = &self.probes {
             for p in points {

@@ -385,8 +385,8 @@ pub fn run(opts: &Options) -> Result<()> {
     let info = gpu.adapter.get_info();
     let pose = field.world.pose();
     let diag = field.world.diagnostics();
-    let metrics = json!({"map":opts.map.key,"look":LOOKS[opts.look],"scenario":site.key,
-        "seed":opts.seed,"size":size,"quality":opts.quality,"frames":opts.frames,"warmup":opts.warmup,
+    let metrics = json!({"map":opts.map.key,"look":LOOKS[game.desk.look],"scenario":site.key,
+        "seed":opts.seed,"size":size,"quality":game.desk.quality,"frames":opts.frames,"warmup":opts.warmup,
         "renderer":info.name,"driver":info.driver_info,"backend":format!("{:?}",info.backend),
         "init_ms":init,"first_ms":costs[0][3],"frame_ms":warm(3),"physics_ms":warm(0),"mesh_ms":warm(1),
         "draw_ms":warm(2),"above_16_67_ms":missed,"time":diag.time,"speed":diag.speed,"position":pose.position.relative_to(game.anchor),

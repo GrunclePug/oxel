@@ -363,7 +363,7 @@ fn a_tap_between_steps_is_retained_exactly_once() {
 #[test]
 fn slow_motion_is_announced_only_while_it_lasts() {
     let mut d = Driver::new();
-    let mut announced = |rate: f32, paused: bool| {
+    let mut after = |seconds: f64, rate: f32, paused: bool| {
         (d.game.desk.rate, d.game.desk.paused) = (rate, paused);
         let raw = RawInput {
             screen_rect: Some(bounds(0., 0., 1440., 900.)),
@@ -372,18 +372,21 @@ fn slow_motion_is_announced_only_while_it_lasts() {
         };
         let out = d
             .ctx
-            .run_ui(raw, |ui| d.hud.draw(ui, &mut d.game, Some(1. / 120.)));
+            .run_ui(raw, |ui| d.hud.draw(ui, &mut d.game, Some(seconds)));
         let found = out.shapes.iter().any(|s| match &s.shape {
-            egui::Shape::Text(text) => text.galley.text().contains("Slow motion 70 %"),
+            egui::Shape::Text(text) => text.galley.text().contains("Runs at 70 %"),
             _ => false,
         });
         out.drop_without_applying_deltas();
         found
     };
-    assert!(!announced(1., false));
-    assert!(announced(0.7, false));
-    assert!(!announced(0.7, true));
-    assert!(!announced(0.99, false));
+    assert!(!after(2., 1., false));
+    // A craft that comes into the world takes a tenth of a second.
+    assert!(!after(0.1, 0.7, false));
+    assert!(!after(0.1, 1., false));
+    assert!(after(1., 0.7, false));
+    assert!(!after(1., 0.7, true));
+    assert!(!after(1., 0.99, false));
 }
 #[test]
 fn the_wind_slider_reaches_the_world() {
@@ -630,4 +633,21 @@ fn a_player_sees_from_the_start_how_to_get_out_and_what_they_play() {
         seen.contains(&format!("Get into the {}", near.label.to_lowercase())),
         "{seen:?}"
     );
+}
+/// Where the sun rises is east, and at noon it stands in the south.
+#[test]
+fn the_compass_agrees_with_the_sun() {
+    let site = oxel_ground::sky::Site::default();
+    for (way, wanted) in [
+        ([0., 0., 1.], 0.),
+        ([1., 0., 0.], 90.),
+        ([0., 0., -1.], 180.),
+        ([-1., 0., 0.], 270.),
+    ] {
+        // East, up and north, as the sky counts.
+        let [x, _, z] = site.axes(way);
+        let seen = bearing(x.atan2(z));
+        let off = (seen - wanted + 180.).rem_euclid(360.) - 180.;
+        assert!(off.abs() < 1e-6, "{way:?} reads {seen}");
+    }
 }

@@ -26,7 +26,7 @@ use oxel_ground_render::{
     Scene, Settings, Skylight,
     camera::{Lens, Orbit},
 };
-use std::iter::zip;
+use std::{iter::zip, time::Instant};
 
 pub struct Game {
     pub desk: Desk,
@@ -148,13 +148,23 @@ impl Game {
             &mut d.camera,
             report.map.place(report.site),
         );
+        if epoch != self.seen.0 {
+            d.leaves = None;
+        }
         let now = (epoch, here.card, here.placed);
         let last = std::mem::replace(&mut self.seen, now);
         let place = std::mem::replace(&mut self.place, report.site);
         if last.0 == epoch && last.1 != here.card {
             // Keys that are still down were meant for the other craft.
             d.release();
-            (d.craft, d.camera.following, self.glide) = (here.card, true, 0.6);
+            // Nobody glides into an orbit.
+            let [x, y, z] = here.at.relative_to(d.camera.target);
+            let near = x.hypot(y).hypot(z) < 100.;
+            if !near {
+                d.camera = chase(here);
+            }
+            (d.craft, d.camera.following) = (here.card, true);
+            self.glide = if near { 0.6 } else { 0. };
             d.camera.align = here.card.camera.behind;
         } else if last != now && here.exhibit.is_some() && place == report.site {
             // The same experiment again, for the same eyes.
@@ -174,6 +184,11 @@ impl Game {
             let way = to.target.relative_to(d.camera.target);
             d.camera.target = d.camera.target.translated(way.map(|w| w * share));
             d.camera.range += (to.range - d.camera.range) * share;
+            if here.card.is_person() {
+                // Behind their back, or the first step goes into what they got out of.
+                let turn = here.heading() - d.camera.yaw;
+                d.camera.yaw += turn.sin().atan2(turn.cos()) * share;
+            }
         } else if elapsed > 0. {
             // A ship is too fast for a camera that trails it.
             d.camera.follow(
@@ -206,8 +221,9 @@ impl Game {
         d.near = nearest.map(|o| o.0).filter(|_| !here.sealed());
         d.sealed = here.sealed();
     }
-    /// Show a moment between two ticks, and let the camera keep up with it.
-    pub fn show(&mut self, frame: &Frame<'_, Field>) {
+    /// Show a moment between two ticks, and let the camera keep up with it. That one is in the
+    /// hands of the player, so it takes the seconds of the wall, also in slow motion and pause.
+    pub fn show(&mut self, frame: &Frame<'_, Field>, seconds: f64) {
         self.pose = frame.picture.pose(frame.blend);
         self.diagnostics = frame.picture.diagnostics;
         (self.time, self.lag_s) = (frame.time, frame.lag_s);
@@ -225,7 +241,7 @@ impl Game {
             _ => after.woods.clone(),
         };
         self.helm = after.helm;
-        self.follow(after, frame.elapsed);
+        self.follow(after, seconds.min(0.1));
         let d = &mut self.desk;
         d.debt = (frame.pace.late_s * frame.pace.ticks) as u32;
         d.ran = frame.pace.ticks;
@@ -253,6 +269,7 @@ impl Game {
                 }
             }
             (d.map, d.site) = (map, site);
+            d.leaves = Some(Instant::now());
             d.camera.following = true;
             d.release();
         }
