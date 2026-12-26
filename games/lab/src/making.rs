@@ -5,6 +5,8 @@ use crate::{
     drive::{Desk, chase},
     field::{Command, Field, stays},
     maps::{Map, Site},
+    stage,
+    woods::{Ahead, Nursery},
 };
 use oxel_ground::systems::{
     clock::{Live, Simulation},
@@ -15,9 +17,10 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU8, AtomicU64, Ordering},
-        mpsc::{Receiver, Sender, channel},
+        mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 /// Something that a thread makes. Whoever drops this does not want it any more.
@@ -91,6 +94,11 @@ struct Errand {
     /// Which one this is. The old world may start over by itself meanwhile, and counts that,
     /// so each world has epochs of its own.
     number: u64,
+    /// For the wood, and so many metres of it, unless it is the one that they are in.
+    nursery: Option<Nursery>,
+    far: f64,
+    /// Tells as soon as there is a wood that hands go on with, or that there is none.
+    wood: Sender<Option<Ahead>>,
     /// What they have tuned so far, from the old world.
     tuned: Receiver<Configuration>,
     /// The number of the last errand. An older one is not wanted any more.
@@ -119,7 +127,13 @@ impl Errand {
         let report = field.state();
         let here = &report.crafts[report.helm];
         let around = map.place(site);
-        Aloft::default().follow(&report.crafts, report.helm, &mut chase(here), around);
+        let (mut camera, mut aloft) = (chase(here), Aloft::default());
+        aloft.follow(&report.crafts, report.helm, &mut camera, around);
+        // Whoever begins on another planet sees none.
+        let woods = report.woods.as_ref().filter(|_| !aloft.abroad());
+        let begin = |nursery| stage::begin((map, woods), camera.eye(), self.far, nursery);
+        // Nobody hears it who wants to go elsewhere by now.
+        let _ = self.wood.send(self.nursery.as_ref().and_then(begin));
         Some(Live::start(field, cores::near_the_cache))
     }
 }
@@ -137,8 +151,15 @@ struct Journey {
     enter: Option<&'static Card>,
     /// Not begun while too many others still end.
     world: Option<World>,
+    /// Until it has told of its wood.
+    wood: Option<Receiver<Option<Ahead>>>,
+    /// Since when it is there and waits for that.
+    since: Option<Instant>,
     turns: Vec<Order>,
 }
+/// So long a world whose ground is there waits for its trees. The others come later, from near
+/// to far. A machine that has other things to do would keep the player waiting for seconds.
+pub const PATIENCE: Duration = Duration::from_millis(500);
 /// So many worlds are made at once at most: the one that is wanted, and one that nobody wants
 /// any more but that cannot stop, as on the first visit to the planet.
 const AT_ONCE: usize = 2;
@@ -147,15 +168,17 @@ const AT_ONCE: usize = 2;
 pub struct Travels {
     seed: u32,
     measured: bool,
+    nursery: Nursery,
     last: Arc<AtomicU64>,
     journey: Option<Journey>,
     unwanted: Vec<World>,
 }
 impl Travels {
-    pub fn new(seed: u32, measured: bool) -> Self {
+    pub fn new(seed: u32, measured: bool, nursery: Nursery) -> Self {
         Self {
             seed,
             measured,
+            nursery,
             last: Arc::default(),
             journey: None,
             unwanted: vec![],
@@ -176,6 +199,8 @@ impl Travels {
                     place,
                     enter,
                     world: None,
+                    wood: None,
+                    since: None,
                     turns: vec![],
                 };
                 let before = self.journey.replace(journey);
@@ -188,6 +213,8 @@ impl Travels {
             && self.unwanted.len() < AT_ONCE
         {
             let (tell, tuned) = channel();
+            let (grows, wood) = channel();
+            j.wood = Some(wood);
             // A simulation that has ended reports why in the next frame.
             let _ = old.send(vec![Command::Pack(tell)]);
             // It tells all of them.
@@ -200,6 +227,9 @@ impl Travels {
                 sees: (desk.sees(), desk.quality),
                 measured: self.measured,
                 number: self.last.load(Ordering::Relaxed),
+                far: desk.picture.woods.far,
+                nursery: (j.place.0 != desk.map).then(|| self.nursery.clone()),
+                wood: grows,
                 tuned,
                 last: self.last.clone(),
             };
@@ -220,9 +250,22 @@ impl Travels {
             }
         }
     }
-    /// The new world, once it is there.
-    pub fn arrive(&mut self, desk: &mut Desk) -> Option<Arrival> {
-        let there = |j: &mut Journey| j.world.as_ref().is_some_and(Making::is_there);
+    /// The wood of the new world or that it has none, once, before that world arrives.
+    pub fn wood(&mut self) -> Option<Option<Ahead>> {
+        let journey = self.journey.as_mut()?;
+        let told = match journey.wood.as_ref()?.try_recv() {
+            Err(TryRecvError::Empty) => return None,
+            told => told.ok().flatten(),
+        };
+        journey.wood = None;
+        Some(told)
+    }
+    /// The new world, once it is there and its wood `stands`, or has kept it for too long.
+    pub fn arrive(&mut self, desk: &mut Desk, stands: bool) -> Option<Arrival> {
+        let there = |j: &mut Journey| {
+            let there = j.wood.is_none() && j.world.as_ref().is_some_and(Making::is_there);
+            there && (stands || j.since.get_or_insert_with(Instant::now).elapsed() > PATIENCE)
+        };
         let journey = self.journey.take_if(there)?;
         let Ok(live) = journey.world?.take() else {
             // The thread has said why. Nobody loses the world that they are in to that.
@@ -246,7 +289,6 @@ mod tests {
     use crate::{game::Game, maps, options::Options};
     use clap::Parser;
     use oxel_ground::systems::params::Value;
-    use std::time::Duration;
 
     const POWER: &str = "boat/engine/total power";
     fn place(map: &str, site: &str) -> Place {
@@ -260,9 +302,42 @@ mod tests {
         let mut field = Field::new(opts.map, site, opts.seed, None);
         (Game::new(&opts, site, &mut field), field)
     }
+    fn travels() -> Travels {
+        let nursery = Nursery::default();
+        nursery.opens(false);
+        Travels::new(42, false, nursery)
+    }
+    #[test]
+    fn a_world_does_not_wait_for_its_wood_for_ever() {
+        let (mut game, mut field) = start();
+        let (old, heard) = channel();
+        let (mut travels, desk) = (travels(), &mut game.desk);
+        for stands in [true, false] {
+            desk.reset = Some(place("grounds", "sand"));
+            travels.set_out(desk, &old);
+            heard.try_iter().for_each(|all| field.command(all));
+            let there = |t: &Travels| {
+                let world = t.journey.as_ref().and_then(|j| j.world.as_ref());
+                world.is_some_and(Making::is_there)
+            };
+            while !there(&travels) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            // It says first that nothing grows there.
+            assert!(travels.arrive(desk, stands).is_none() && travels.wood().is_some());
+            let there = Instant::now();
+            let first = travels.arrive(desk, stands).is_some();
+            assert_eq!(first, stands);
+            while !first && travels.arrive(desk, false).is_none() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(stands || there.elapsed() >= PATIENCE);
+        }
+    }
     fn wait(travels: &mut Travels, desk: &mut Desk) -> Arrival {
         loop {
-            if let Some(new) = travels.arrive(desk) {
+            travels.wood();
+            if let Some(new) = travels.arrive(desk, true) {
                 return new;
             }
             thread::sleep(Duration::from_millis(5));
@@ -285,7 +360,7 @@ mod tests {
         let (mut game, mut field) = start();
         let (old, heard) = channel();
         let desk = &mut game.desk;
-        let mut travels = Travels::new(42, false);
+        let mut travels = travels();
         let tune = |power| Command::Tune(Order::Set(POWER.into(), Value::Number(power)));
         field.command(vec![tune(3e5)]);
         for to in [place("snow", "start"), place("hall", "wheel")] {
@@ -296,7 +371,7 @@ mod tests {
             assert!(desk.map.key == "grounds" && desk.bound() == to);
         }
         // Not before the old world has said what was tuned.
-        assert!(travels.arrive(desk).is_none());
+        assert!(travels.arrive(desk, true).is_none());
         heard.try_iter().for_each(|all| field.command(all));
         let new = wait(&mut travels, desk);
         assert_eq!(new.place, place("hall", "wheel"));
@@ -306,14 +381,14 @@ mod tests {
         assert_eq!((report.map, report.epoch), (new.place.0, 2 << 32));
         // Nobody parks a pickup in that place, so they have the wheel at hand.
         assert_eq!(report.crafts[report.helm].card.key, "wheel");
-        assert!(travels.arrive(desk).is_none() && travels.journey.is_none());
+        assert!(travels.arrive(desk, true).is_none() && travels.journey.is_none());
     }
     /// It would never end for somebody who holds the key down.
     #[test]
     fn the_same_place_asked_for_again_does_not_begin_again() {
         let (mut game, _) = start();
         let (old, heard) = channel();
-        let mut travels = Travels::new(42, false);
+        let mut travels = travels();
         for _ in 0..3 {
             game.desk.reset = Some(place("grounds", "sand"));
             travels.set_out(&mut game.desk, &old);
@@ -325,12 +400,20 @@ mod tests {
     fn a_craft_of_another_map_waits_there() {
         let (mut game, mut field) = start();
         let (old, heard) = channel();
-        let mut travels = Travels::new(42, false);
+        let mut travels = travels();
         game.desk.reset = Some(place("lake", "slip"));
         game.desk.enter = Card::find("lander");
         travels.set_out(&mut game.desk, &old);
         assert!(game.desk.enter.is_none());
         heard.try_iter().for_each(|all| field.command(all));
+        // Its trees are begun long before it is there.
+        let wood = loop {
+            if let Some(wood) = travels.wood() {
+                break wood;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert!(wood.is_some() && travels.wood().is_none());
         let mut live = wait(&mut travels, &mut game.desk).live;
         let report = live.frame().states[1].clone();
         assert_eq!(report.crafts[report.helm].card.key, "lander");
@@ -341,7 +424,7 @@ mod tests {
         let (mut game, _) = start();
         let (old, heard) = channel();
         let desk = &mut game.desk;
-        let mut travels = Travels::new(42, false);
+        let mut travels = travels();
         for site in ["dirt", "gravel", "sand", "mud", "wet-sand", "flooded"] {
             desk.reset = Some(place("grounds", site));
             travels.set_out(desk, &old);
@@ -354,7 +437,8 @@ mod tests {
         let new = loop {
             travels.set_out(desk, &old);
             heard.try_iter().for_each(drop);
-            if let Some(new) = travels.arrive(desk) {
+            travels.wood();
+            if let Some(new) = travels.arrive(desk, true) {
                 break new;
             }
             thread::sleep(Duration::from_millis(5));
@@ -366,7 +450,7 @@ mod tests {
     fn who_changes_craft_on_the_way_is_in_that_one_there() {
         let (mut game, _) = start();
         let (old, heard) = channel();
-        let mut travels = Travels::new(42, false);
+        let mut travels = travels();
         game.desk.reset = Some(place("grounds", "sand"));
         travels.set_out(&mut game.desk, &old);
         let boat = Card::find("boat").unwrap();

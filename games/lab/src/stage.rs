@@ -10,7 +10,7 @@ use crate::{
     making::{Making, Step, Steps},
     maps::Map,
     truck::{self, Truck},
-    woods::{self, Carpet, Grown, Moment},
+    woods::{self, Ahead, Carpet, Grown, Moment, Nursery, Seen},
 };
 use anyhow::Result;
 use glam::Mat4;
@@ -24,6 +24,7 @@ use oxel_whitewater::churn::ACROSS;
 use std::{
     collections::BTreeMap,
     panic::resume_unwind,
+    sync::mpsc::Receiver,
     thread::{self, ScopedJoinHandle},
 };
 use wgpu::{CommandEncoder, RenderPass, TextureFormat, TextureView};
@@ -267,6 +268,19 @@ fn learn(gpu: &Gpu, format: TextureFormat, look: usize, rays: bool) -> Result<()
         cast.restyle(&renderer.kit(gpu))
     }
 }
+/// Trees are bare and snow lies on them.
+fn winter(map: &Map) -> bool {
+    map.temperature < 1.
+}
+/// Begins with the wood that the first picture of a world shows, if one grows there.
+pub fn begin(
+    (map, woods): (&Map, Option<&Seen>),
+    eye: Location,
+    far: f64,
+    nursery: &Nursery,
+) -> Option<Ahead> {
+    Some(Ahead::new(woods?, winter(map), eye, far, nursery))
+}
 /// The waves around each boat.
 pub fn wakes(crafts: &[Shown]) -> Vec<Wake<'_>> {
     let all = crafts.iter().filter_map(|craft| craft.wake.as_ref());
@@ -323,9 +337,28 @@ impl Stage {
         size: [u32; 2],
         format: TextureFormat,
         (look, map): (usize, &'static Map),
+        (nursery, wood): (Nursery, &Receiver<Option<Ahead>>),
         steps: &Steps,
     ) -> Result<Self> {
-        Self::make(gpu, size, format, (look, map), looks::style(look), steps)
+        nursery.opens(gpu.rays);
+        let (stage, wood) = thread::scope(|s| {
+            let stage =
+                s.spawn(|| Self::make(gpu, size, format, (look, map), looks::style(look), steps));
+            // A world that has failed says so later.
+            let mut wood = wood.recv().ok().flatten();
+            if let Some(wood) = &mut wood {
+                wood.dress(gpu);
+            }
+            (joined(stage), wood)
+        });
+        let mut stage = stage?;
+        stage.cast.grown.share(nursery);
+        stage.cast.grown.sow(gpu, wood);
+        Ok(stage)
+    }
+    /// The wood of the next world, which goes on beside the old one.
+    pub fn grown(&mut self) -> &mut Grown {
+        &mut self.cast.grown
     }
     pub fn in_style(
         gpu: &Gpu,
@@ -470,7 +503,7 @@ impl Stage {
         }
         self.cast.show(gpu, crafts, &report.poles, desk);
         if let Some(seen) = woods {
-            let cold = report.map.temperature < 1.;
+            let cold = winter(report.map);
             let moment = Moment {
                 epoch: report.epoch,
                 winter: cold,

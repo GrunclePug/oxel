@@ -407,6 +407,13 @@ impl Field {
         {
             self.enter(card);
         }
+        self.grow();
+    }
+    /// Lets the wood of a new world be as it is tuned from the first look on.
+    pub fn grow(&mut self) {
+        if let Some(woods) = &mut self.woods {
+            woods.grow(&mut self.world);
+        }
         self.look();
     }
     /// One that is not in the world yet.

@@ -6,7 +6,7 @@ mod show;
 mod winch;
 
 pub use floor::Carpet;
-pub use show::{Grown, Moment};
+pub use show::{Ahead, Grown, Moment, Nursery};
 pub use winch::Line;
 use winch::Winch;
 

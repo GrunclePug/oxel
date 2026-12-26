@@ -4,11 +4,12 @@ use crate::{
     display::Display,
     field::{Command, Field},
     game::Game,
-    making::{Making, Place, Step, Steps, Travels},
+    making::{Making, PATIENCE, Place, Step, Steps, Travels},
     options::Options,
     pad::Reader,
-    stage::{Picture, Stage},
+    stage::{Picture, Stage, begin},
     tuning::Habits,
+    woods::{Ahead, Nursery},
 };
 use anyhow::{Context, Result, bail};
 use oxel_ground::systems::{
@@ -22,7 +23,10 @@ use std::{
     io::Write,
     mem::replace,
     panic::resume_unwind,
-    sync::{Arc, mpsc::Sender},
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender, channel},
+    },
     time::{Duration, Instant},
 };
 use wgpu::{
@@ -47,10 +51,13 @@ pub fn run(options: Options) -> Result<()> {
     // The world needs no card, and the driver takes longer to wake than the window to open.
     let instance = Making::start("lab-driver", Instance::default);
     let (habits, steps) = (Habits::last(), Arc::<Steps>::default());
+    let nursery = Nursery::default();
+    let (grows, wood) = channel();
     let world = Making::start("lab-world", {
         let (options, habits, steps) = (options.clone(), habits.clone(), steps.clone());
+        let nursery = nursery.clone();
         move || {
-            let world = Play::world(&options, &habits);
+            let world = Play::world(&options, &habits, &nursery, &grows);
             steps.done(Step::Ground);
             world
         }
@@ -62,6 +69,8 @@ pub fn run(options: Options) -> Result<()> {
             instance,
             world,
             habits,
+            nursery,
+            wood,
             steps,
         }),
         active: None,
@@ -75,12 +84,17 @@ pub fn run(options: Options) -> Result<()> {
     Ok(())
 }
 
-type World = (Game, Live<Field>);
+/// With when its ground was there.
+type World = (Game, Live<Field>, Instant);
+/// Tells of the first wood, or that there is none, long before its world is there.
+type Wood = Receiver<Option<Ahead>>;
 /// What goes on before there is a window.
 struct Begun {
     instance: Making<Instance>,
     world: Making<Result<World>>,
     habits: Habits,
+    nursery: Nursery,
+    wood: Wood,
     steps: Arc<Steps>,
 }
 struct Application {
@@ -274,6 +288,8 @@ impl Session {
             instance,
             world,
             habits,
+            nursery,
+            wood,
             steps,
         } = begun;
         let window = Arc::new(
@@ -316,6 +332,7 @@ impl Session {
             let (gpu, options, steps) = (gpu.clone(), opts.clone(), steps.clone());
             let (size, format) = ([config.width, config.height], config.format);
             Some(Making::start("lab-opening", move || {
+                let world = (world, nursery, wood);
                 Play::new(&gpu, size, format, (options, habits), world, &steps)
             }))
         };
@@ -408,7 +425,7 @@ impl Session {
         let says = std::mem::take(&mut overlay.platform_output);
         self.input.handle_platform_output(&self.window, says);
         let asked = Instant::now();
-        play.travel();
+        play.travel(&self.gpu);
         play.frames += 1;
         let window = now.duration_since(play.rate_start).as_secs_f32();
         if window >= 0.45 {
@@ -459,20 +476,23 @@ impl Play {
         size: [u32; 2],
         format: TextureFormat,
         (options, habits): (Options, Habits),
-        world: Making<Result<World>>,
+        (world, nursery, wood): (Making<Result<World>>, Nursery, Wood),
         steps: &Steps,
     ) -> Result<Self> {
         let look = (habits.look(&options), options.map);
-        let stage = Stage::open(gpu, size, format, look, steps)?;
+        let stage = Stage::open(gpu, size, format, look, (nursery.clone(), &wood), steps);
+        // Also if nobody waits any more, or its hands would go on as the program ends.
+        let world = world.take().unwrap_or_else(|panic| resume_unwind(panic));
         anyhow::ensure!(!steps.are_over(), "nobody waits for this world");
-        let (mut game, live) = world.take().unwrap_or_else(|panic| resume_unwind(panic))?;
+        let (mut stage, (mut game, live, since)) = (stage?, world?);
+        stage.grown().stand(gpu, since + PATIENCE);
         game.desk.traces = gpu.rays;
         let mut play = Self {
             stage,
             game,
             orders: live.sender(),
             live,
-            travels: Travels::new(options.seed, options.session_log.is_some()),
+            travels: Travels::new(options.seed, options.session_log.is_some(), nursery),
             rate_start: Instant::now(),
             frames: 0,
             log: options.session_log.as_ref().map(File::create).transpose()?,
@@ -491,7 +511,12 @@ impl Play {
         play.rate_start = Instant::now();
         Ok(play)
     }
-    fn world(opts: &Options, habits: &Habits) -> Result<World> {
+    fn world(
+        opts: &Options,
+        habits: &Habits,
+        nursery: &Nursery,
+        grows: &Sender<Option<Ahead>>,
+    ) -> Result<World> {
         let site = opts.site()?;
         let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
         field.patient = false;
@@ -506,13 +531,24 @@ impl Play {
         }
         // The first orders will want the same.
         field.sees = (game.desk.sees(), game.desk.quality);
-        Ok((game, Live::start(field, cores::near_the_cache)))
+        field.grow();
+        let woods = field.report.woods.as_ref();
+        let woods = woods.filter(|_| !game.aloft.abroad());
+        let (eye, far) = (game.desk.camera.eye(), game.desk.picture.woods.far);
+        // Nobody hears it if there is no window.
+        let _ = grows.send(begin((opts.map, woods), eye, far, nursery));
+        let live = Live::start(field, cores::near_the_cache);
+        Ok((game, live, Instant::now()))
     }
     /// Sets out for where the player wants to go, and changes over to the new world in one
     /// frame when it is there. Until then the old one goes on.
-    fn travel(&mut self) {
+    fn travel(&mut self, gpu: &Gpu) {
         self.travels.set_out(&mut self.game.desk, &self.orders);
-        let Some(new) = self.travels.arrive(&mut self.game.desk) else {
+        if let Some(wood) = self.travels.wood() {
+            self.stage.grown().sow(gpu, wood);
+        }
+        let stands = self.stage.grown().tend(gpu);
+        let Some(new) = self.travels.arrive(&mut self.game.desk, stands) else {
             return;
         };
         self.orders = new.live.sender();
@@ -611,7 +647,7 @@ impl Play {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::mpsc::channel, thread};
+    use std::thread;
 
     #[test]
     fn the_opening_lasts_until_the_game_is_there() {

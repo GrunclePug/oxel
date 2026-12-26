@@ -98,8 +98,8 @@ impl Class {
             (tree.height / own.height) as f32,
         ]
     }
-    /// All levels of detail but the finest, or that one, on any thread.
-    pub fn draw(&self, finest: bool) -> Drawing {
+    /// Some of its levels of detail, on any thread.
+    pub fn draw(&self, wanted: Levels) -> Drawing {
         let (tree, looks, winter) = (self.tree(), self.key.5, self.key.6);
         let sheds = matches!(tree.kind.shape, "birch" | "oak" | "hazel");
         let mut coats = vec![];
@@ -119,14 +119,16 @@ impl Class {
                 least,
             }
         };
-        let levels = if finest {
-            vec![level(Detail::Near, 0.032, 0.015, 0.3)]
-        } else {
-            vec![
-                level(Detail::Middle, 0.13, 0.07, 0.4),
-                level(Detail::Far, f32::INFINITY, 0.4, 0.3),
-            ]
-        };
+        let mut levels = vec![];
+        if wanted == Levels::Finest {
+            levels.push(level(Detail::Near, 0.032, 0.015, 0.3));
+        }
+        if matches!(wanted, Levels::Most | Levels::Middle) {
+            levels.push(level(Detail::Middle, 0.13, 0.07, 0.4));
+        }
+        if matches!(wanted, Levels::Most | Levels::Afar) {
+            levels.push(level(Detail::Far, f32::INFINITY, 0.4, 0.3));
+        }
         Drawing {
             levels,
             coats,
@@ -134,6 +136,16 @@ impl Class {
             middle: tree.wind(10., AIR)[1],
         }
     }
+}
+/// Which levels of a shape somebody makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Levels {
+    /// All but the finest.
+    Most,
+    /// What shows of a tree far away, and the one between that and the finest.
+    Afar,
+    Middle,
+    Finest,
 }
 /// What goes to the graphics card. The corners count through these coats.
 pub struct Drawing {
@@ -367,13 +379,45 @@ mod tests {
             }
         }
     }
+    /// Or a wood would change when the rest of its shapes comes.
+    #[test]
+    fn a_tree_drawn_in_two_parts_is_the_same() {
+        for (kind, winter) in [
+            (&SPRUCE, true),
+            (&BIRCH, false),
+            (&BIRCH, true),
+            (&OAK, false),
+        ] {
+            let class = Class::of(&Tree::aged(kind, 40.), 2, winter);
+            let seen = |d: Drawing| {
+                let look = |l: Level| {
+                    let corners = l.corners.iter();
+                    let corners = corners.map(|c| {
+                        let coat = d.coats[usize::from(c.coat)];
+                        (c.position, c.arm, c.rank, c.normal, c.uv, coat)
+                    });
+                    (
+                        corners.collect::<Vec<_>>(),
+                        l.indices,
+                        l.until,
+                        l.whole,
+                        l.least,
+                    )
+                };
+                d.levels.into_iter().map(look).collect::<Vec<_>>()
+            };
+            let mut parts = seen(class.draw(Levels::Middle));
+            parts.extend(seen(class.draw(Levels::Afar)));
+            assert!(parts == seen(class.draw(Levels::Most)), "{}", kind.name);
+        }
+    }
     #[test]
     fn every_level_has_a_stem_and_pieces_that_go() {
         let tree = Tree::aged(&BIRCH, 30.);
         let class = Class::of(&tree, 0, false);
-        for level in [true, false]
+        for level in [Levels::Most, Levels::Finest]
             .into_iter()
-            .flat_map(|finest| class.draw(finest).levels)
+            .flat_map(|levels| class.draw(levels).levels)
         {
             let stem = level.corners.iter().filter(|c| c.core).count();
             assert!(

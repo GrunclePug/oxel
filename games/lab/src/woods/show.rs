@@ -3,7 +3,7 @@
 //! nothing. Those that moved come from the world piece by piece.
 use super::{
     Line, Plan, Seen,
-    class::{Class, Drawing, corners, pictures},
+    class::{Class, Drawing, Levels, corners, pictures},
 };
 use oxel_ground::{CELL, Location, systems::Time};
 use oxel_ground_render::{
@@ -20,8 +20,10 @@ use oxel_plants::{
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     f64::consts::PI,
-    sync::{Arc, Condvar, Mutex, mpsc},
-    thread::JoinHandle,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock},
+    thread::{JoinHandle, available_parallelism},
+    time::Instant,
 };
 
 /// From how near on trees need their finest shapes, m, unless somebody wants them finer. Those
@@ -31,11 +33,16 @@ const FINE: f64 = 100.;
 /// which are as small there as a grass blade at one's feet.
 const WHOLE: f64 = 330.;
 const LOW: f64 = 3.5;
+/// So many threads work on what grows beside a game. Before a wood shows there may be more,
+/// up to a third of the processor.
 const HANDS: usize = 4;
-/// So many tiles and shapes at most wait for a frame, and it takes no more shapes. The hands
-/// are faster than a frame. All shapes of a wood at once are most of a gigabyte, which stays
-/// with their threads, and a frame that takes one after another as they come never ends.
+const MOST: usize = 10;
+/// So many shapes that only later pictures need wait for a frame at most, and it takes no
+/// more. The hands are faster than a frame, and one that takes all that comes never ends.
 const READY: usize = 8;
+/// Around the eye trees have most of their levels in the first picture. Farther away they
+/// begin with what shows from there in a window of ordinary size, m.
+const CLOSE: f64 = 200.;
 /// The plate that all others are stretched from, m.
 const PLATE: [f64; 2] = [1., 0.5];
 
@@ -58,17 +65,31 @@ struct Patch {
     /// As they show from afar, once all of their shapes are there.
     still: Option<Arc<Plot>>,
 }
+impl Patch {
+    /// Holds the place of one until it is there.
+    fn empty(whole: bool) -> Self {
+        Self {
+            count: 0,
+            whole,
+            ones: vec![],
+            canopy: Canopy::default(),
+            sky: 1.,
+            still: None,
+        }
+    }
+}
+/// A tile, whether it is to have the low trees too, and whether it is close to the eye.
+type Place = (Tile, bool, bool);
 enum Job {
-    Pictures,
-    /// With the low trees or without them.
-    Tile(Tile, bool),
-    /// Its shape, or the finest level of that.
-    Class(Class, bool),
+    /// The card that shall have them.
+    Pictures(Box<Gpu>),
+    Tile(Place),
+    Class(Class, Levels),
 }
 enum Done {
     Pictures(Box<Pictures>),
     Tile(Tile, Patch),
-    Class(Class, bool, Box<Made>),
+    Class(Class, Levels, Box<Made>),
 }
 struct Made {
     model: Model,
@@ -76,133 +97,340 @@ struct Made {
     sway: Sway,
     middle: f64,
 }
-/// What the hands still have to do. Pictures go first and then shapes: the nearest tiles asked
-/// for them, and their trees do not show before. Then come the finest levels.
+/// What outlasts a wood: the shapes that the card has, for all who make more of them.
+#[derive(Clone, Default)]
+pub struct Nursery(Arc<Stock>);
+#[derive(Default)]
+struct Stock {
+    /// Those with most of their levels.
+    drawn: Mutex<HashSet<Class>>,
+    /// Whether the card follows rays. Hands may begin before anybody knows, and wait here.
+    rays: OnceLock<bool>,
+}
+impl Nursery {
+    /// Now there is a card. Until then no shape gets done.
+    pub fn opens(&self, rays: bool) {
+        self.0.rays.get_or_init(|| rays);
+    }
+    fn drawn(&self) -> MutexGuard<'_, HashSet<Class>> {
+        self.0.drawn.lock().expect("nobody fails with it")
+    }
+}
+/// What the hands have to do and what they have done.
 #[derive(Default)]
 struct Open {
-    pictures: bool,
-    shapes: VecDeque<Class>,
+    /// What the first picture of a wood needs, and then tiles, the nearest first. All of them
+    /// go before the finest levels, and those before the middle ones of trees far away.
+    soon: VecDeque<Job>,
+    tiles: VecDeque<Place>,
     finest: VecDeque<Class>,
-    tiles: VecDeque<(Tile, bool)>,
+    later: VecDeque<(Class, Levels)>,
+    /// With whether somebody close to the eye needs it.
+    asked: HashMap<Class, bool>,
+    /// How much of the first two is not done, and of the last two.
+    left: [usize; 2],
+    small: VecDeque<Done>,
+    large: VecDeque<Done>,
+    /// Shapes for later pictures in the hands. With `large` they fill the room there is.
+    held: usize,
     over: bool,
+    failed: bool,
 }
 impl Open {
-    fn next(&mut self) -> Option<Job> {
-        if std::mem::take(&mut self.pictures) {
-            return Some(Job::Pictures);
+    /// With whether it is only for later pictures.
+    fn next(&mut self) -> Option<(Job, bool)> {
+        let tile = |open: &mut Self| open.tiles.pop_front().map(Job::Tile);
+        if let Some(job) = self.soon.pop_front().or_else(|| tile(self)) {
+            return Some((job, false));
         }
-        let shape = self.shapes.pop_front().map(|c| Job::Class(c, false));
-        shape
-            .or_else(|| self.finest.pop_front().map(|c| Job::Class(c, true)))
-            .or_else(|| self.tiles.pop_front().map(|(t, whole)| Job::Tile(t, whole)))
+        if self.held >= HANDS || self.held + self.large.len() >= READY {
+            return None;
+        }
+        let finest = self.finest.pop_front().map(|c| (c, Levels::Finest));
+        let (class, levels) = finest.or_else(|| self.later.pop_front())?;
+        self.held += 1;
+        Some((Job::Class(class, levels), true))
+    }
+    fn soon(&mut self, class: Class, levels: Levels) {
+        self.soon.push_back(Job::Class(class, levels));
+        self.left[0] += 1;
+    }
+    fn later(&mut self, class: Class, levels: Levels) {
+        self.later.push_back((class, levels));
+        self.left[1] += 1;
+    }
+    /// All that is small, and so many shapes. What goes on with a shape comes after its begin.
+    fn take(&mut self, mut room: usize) -> Vec<Done> {
+        let mut out: Vec<_> = self.small.drain(..).collect();
+        while room > 0
+            && let Some(done) = self.large.pop_front()
+        {
+            room -= 1;
+            // One of them has as many triangles as all of the others.
+            if room < READY && matches!(done, Done::Class(_, Levels::Finest, _)) {
+                room = 0;
+            }
+            out.push(done);
+        }
+        out
+    }
+}
+/// What hands share.
+struct Table {
+    open: Mutex<Open>,
+    turn: Condvar,
+    nursery: Nursery,
+    /// Trees begin with what shows of them from afar.
+    sketches: bool,
+}
+impl Table {
+    fn open(&self) -> MutexGuard<'_, Open> {
+        self.open.lock().expect("nobody fails with it")
+    }
+    /// Has a tree of this kind made, if that is still to do.
+    fn ask(&self, open: &mut Open, class: Class, close: bool) {
+        if self.nursery.drawn().contains(&class) {
+            return;
+        }
+        let Some(was) = open.asked.insert(class, close) else {
+            if self.sketches {
+                open.soon(class, Levels::Afar);
+            } else {
+                open.later(class, Levels::Most);
+            }
+            return;
+        };
+        if was {
+            open.asked.insert(class, true);
+        } else if close && let Some(i) = open.later.iter().position(|(c, _)| *c == class) {
+            // A tile that is farther away asked for it first.
+            let (_, levels) = open.later.remove(i).expect("it is there");
+            open.left[1] -= 1;
+            open.soon(class, levels);
+        }
+    }
+    /// Until nobody wants anything any more.
+    fn work(&self, plan: &Plan, lush: Lush, winter: bool) {
+        let grove = plan.grove(lush);
+        let mut open = self.open();
+        loop {
+            if open.over {
+                return;
+            }
+            let Some((job, later)) = open.next() else {
+                open = self.turn.wait(open).expect("nobody fails with it");
+                continue;
+            };
+            drop(open);
+            let done = match job {
+                Job::Pictures(gpu) => {
+                    let pictures = pictures(&gpu).expect("the embedded pictures are whole");
+                    Done::Pictures(Box::new(pictures))
+                }
+                Job::Tile((tile, whole, close)) => {
+                    let stems = if whole {
+                        grove.stand(tile)
+                    } else {
+                        grove.stand_far(tile, LOW)
+                    };
+                    let rough = if whole { None } else { plan.far };
+                    let ground = rough.unwrap_or(plan.ground);
+                    let patch = patch(ground, tile, 0, &stems, winter);
+                    let mut open = self.open();
+                    for one in &patch.ones {
+                        self.ask(&mut open, one.class, close);
+                    }
+                    Done::Tile(tile, Patch { whole, ..patch })
+                }
+                Job::Class(class, levels) => {
+                    let made = Made::new(&class, levels, *self.nursery.0.rays.wait());
+                    Done::Class(class, levels, Box::new(made))
+                }
+            };
+            open = self.open();
+            if let Done::Class(class, Levels::Afar, _) = done {
+                if open.asked.get(&class) == Some(&true) {
+                    open.soon(class, Levels::Middle);
+                } else {
+                    open.later(class, Levels::Middle);
+                }
+            }
+            open.left[usize::from(later)] -= 1;
+            open.held -= usize::from(later);
+            match done {
+                Done::Class(_, Levels::Afar, _) | Done::Tile(..) | Done::Pictures(_) => {
+                    open.small.push_back(done);
+                }
+                Done::Class(..) => open.large.push_back(done),
+            }
+            self.turn.notify_all();
+        }
+    }
+}
+impl Made {
+    fn new(class: &Class, levels: Levels, rays: bool) -> Self {
+        let Drawing {
+            levels,
+            coats,
+            sway,
+            middle,
+        } = class.draw(levels);
+        Self {
+            model: Model::new(&levels, rays),
+            coats,
+            sway,
+            middle,
+        }
     }
 }
 /// Threads that work out tiles and shapes beside the frames.
 struct Hands {
-    open: Arc<(Mutex<Open>, Condvar)>,
-    done: mpsc::Receiver<Done>,
-    waiting: usize,
+    table: Arc<Table>,
     threads: Vec<JoinHandle<()>>,
 }
 impl Hands {
-    fn new(gpu: &Gpu, seen: &Seen, winter: bool) -> Self {
-        let (plan, lush) = (seen.plan, seen.lush);
-        let open = Arc::<(Mutex<Open>, Condvar)>::default();
-        let (finished, done) = mpsc::sync_channel(READY);
+    fn new(
+        plan: &'static Plan,
+        (lush, winter): (Lush, bool),
+        nursery: &Nursery,
+        (count, sketches): (usize, bool),
+    ) -> Self {
+        let table = Arc::new(Table {
+            open: Mutex::default(),
+            turn: Condvar::new(),
+            nursery: nursery.clone(),
+            sketches,
+        });
         let hand = |_| {
-            let (open, finished, gpu) = (open.clone(), finished.clone(), gpu.clone());
+            let table = table.clone();
             std::thread::spawn(move || {
-                let grove = plan.grove(lush);
-                loop {
-                    let (jobs, asked) = &*open;
-                    let idle = |o: &mut Open| {
-                        let some = !o.shapes.is_empty() || !o.finest.is_empty();
-                        !o.over && !o.pictures && !some && o.tiles.is_empty()
-                    };
-                    let mut jobs = asked
-                        .wait_while(jobs.lock().expect("no other hand has failed"), idle)
-                        .expect("nor now");
-                    let job = if jobs.over { None } else { jobs.next() };
-                    drop(jobs);
-                    let out = match job {
-                        None => return,
-                        Some(Job::Pictures) => {
-                            let pictures = pictures(&gpu);
-                            let pictures = pictures.expect("the embedded pictures are whole");
-                            Done::Pictures(Box::new(pictures))
-                        }
-                        Some(Job::Tile(tile, whole)) => {
-                            let stems = if whole {
-                                grove.stand(tile)
-                            } else {
-                                grove.stand_far(tile, LOW)
-                            };
-                            let rough = if whole { None } else { plan.far };
-                            let ground = rough.unwrap_or(plan.ground);
-                            let patch = patch(ground, tile, 0, &stems, winter);
-                            Done::Tile(tile, Patch { whole, ..patch })
-                        }
-                        Some(Job::Class(class, finest)) => {
-                            let Drawing {
-                                levels,
-                                coats,
-                                sway,
-                                middle,
-                            } = class.draw(finest);
-                            Done::Class(
-                                class,
-                                finest,
-                                Box::new(Made {
-                                    model: Model::new(&levels, gpu.rays),
-                                    coats,
-                                    sway,
-                                    middle,
-                                }),
-                            )
-                        }
-                    };
-                    if finished.send(out).is_err() {
-                        return;
-                    }
+                let work = AssertUnwindSafe(|| table.work(plan, lush, winter));
+                if catch_unwind(work).is_err() {
+                    // The panic has said why. Nobody waits for the others then.
+                    table.open().failed = true;
+                    table.turn.notify_all();
                 }
             })
         };
-        let threads = (0..HANDS).map(hand).collect();
-        Self {
-            open,
-            done,
-            waiting: 0,
-            threads,
-        }
+        let threads = (0..count).map(hand).collect();
+        Self { table, threads }
     }
-    fn ask(&mut self, job: Job) {
-        let (jobs, asked) = &*self.open;
-        let mut jobs = jobs.lock().expect("no hand has failed");
-        match job {
-            Job::Tile(tile, whole) => jobs.tiles.push_back((tile, whole)),
-            Job::Class(class, false) => jobs.shapes.push_back(class),
-            Job::Class(class, true) => jobs.finest.push_back(class),
-            Job::Pictures => jobs.pictures = true,
+    fn pictures(&self, gpu: &Gpu) {
+        let mut open = self.table.open();
+        open.soon.push_front(Job::Pictures(Box::new(gpu.clone())));
+        open.left[0] += 1;
+        self.table.turn.notify_all();
+    }
+    fn tiles(&self, tiles: impl Iterator<Item = Place>) {
+        let mut open = self.table.open();
+        let before = open.tiles.len();
+        open.tiles.extend(tiles);
+        open.left[0] += open.tiles.len() - before;
+        self.table.turn.notify_all();
+    }
+    /// Somebody close to the eye needs this shape.
+    fn shape(&self, class: Class) {
+        self.table.ask(&mut self.table.open(), class, true);
+        self.table.turn.notify_all();
+    }
+    fn finest(&self, class: Class) {
+        let mut open = self.table.open();
+        open.finest.push_back(class);
+        open.left[1] += 1;
+        self.table.turn.notify_all();
+    }
+    /// What a frame takes of all that is there.
+    fn done(&self) -> Vec<Done> {
+        let done = self.table.open().take(READY);
+        if !done.is_empty() {
+            self.table.turn.notify_all();
         }
-        asked.notify_one();
-        self.waiting += 1;
+        done
+    }
+    /// Waits for anything, and says whether there is more to wait for. With a moment that is
+    /// for what the first picture needs, and until then at most.
+    fn wait(&self, until: Option<Instant>) -> (Vec<Done>, bool) {
+        let left = |o: &Open| {
+            let later = if until.is_none() { o.left[1] } else { 0 };
+            !o.failed && o.left[0] + later > 0
+        };
+        let idle = |o: &mut Open| left(o) && o.small.is_empty() && o.large.is_empty();
+        let (open, turn) = (self.table.open(), &self.table.turn);
+        let mut open = if let Some(until) = until {
+            let rest = until.saturating_duration_since(Instant::now());
+            let waited = turn.wait_timeout_while(open, rest, idle);
+            waited.expect("nobody fails with it").0
+        } else {
+            turn.wait_while(open, idle).expect("nobody fails with it")
+        };
+        assert!(until.is_some() || !open.failed, "a tree could not be made");
+        let late = until.is_some_and(|until| until <= Instant::now());
+        let out = (open.take(usize::MAX), left(&open) && !late);
+        turn.notify_all();
+        out
+    }
+    fn are_done(&self) -> bool {
+        self.table.open().left == [0; 2]
     }
 }
 impl Drop for Hands {
     fn drop(&mut self) {
-        let (jobs, asked) = &*self.open;
         // One that has failed is over as well.
-        if let Ok(mut jobs) = jobs.lock() {
-            jobs.over = true;
+        if let Ok(mut open) = self.table.open.lock() {
+            open.over = true;
         }
-        asked.notify_all();
-        // Nobody takes what they have finished, so none waits for that. One that still sent
-        // pictures to the graphics card as the game ended would take the driver down.
-        self.done = mpsc::channel().1;
+        // Who still waits for a card gets none any more.
+        self.table.nursery.opens(false);
+        self.table.turn.notify_all();
+        // One that still sent pictures to the graphics card as the game ended would take the
+        // driver down.
         for thread in self.threads.drain(..) {
             // One that has failed said so by itself.
             let _ = thread.join();
         }
+    }
+}
+/// A wood that hands begin with before a frame shows it.
+pub struct Ahead {
+    plan: &'static Plan,
+    grows: (Lush, bool),
+    here: Tile,
+    reach: i128,
+    hands: Hands,
+    /// Whether somebody has asked for pictures.
+    dresses: bool,
+    /// Those that frames of another world have taken.
+    tiles: Vec<Done>,
+}
+impl Ahead {
+    /// What the first picture of this wood shows from an eye, for so many metres.
+    pub fn new(seen: &Seen, winter: bool, eye: Location, far: f64, nursery: &Nursery) -> Self {
+        let grows = (seen.lush, winter);
+        let third = available_parallelism().map_or(1, |n| n.get() / 3);
+        let count = third.clamp(HANDS, MOST);
+        let hands = Hands::new(seen.plan, grows, nursery, (count, true));
+        let (here, reach) = (tile_of(eye), reach(far));
+        hands.tiles(around(here, reach));
+        Self {
+            plan: seen.plan,
+            grows,
+            here,
+            reach,
+            hands,
+            dresses: false,
+            tiles: vec![],
+        }
+    }
+    /// Has this card get the pictures of bark and leaves too.
+    pub fn dress(&mut self, gpu: &Gpu) {
+        if !std::mem::replace(&mut self.dresses, true) {
+            self.hands.pictures(gpu);
+        }
+    }
+    /// Whether its first picture lacks nothing, and has to take no more than any other.
+    fn stands(&self) -> bool {
+        let open = self.hands.table.open();
+        open.failed || open.left[0] == 0 && open.large.len() <= READY
     }
 }
 /// How many tiles away trees show that do so for so many metres.
@@ -211,6 +439,17 @@ fn reach(far: f64) -> i128 {
 }
 fn within([x, z]: [i128; 2], reach: i128) -> bool {
     x * x + z * z <= reach * reach
+}
+/// The places whose trees show from here, the nearest first.
+fn around(here: Tile, reach: i128) -> impl Iterator<Item = Place> {
+    let [all, close] = [WHOLE, CLOSE].map(self::reach);
+    let ways = (-reach..=reach).flat_map(|z| (-reach..=reach).map(move |x| [x, z]));
+    let mut ways: Vec<_> = ways.filter(|way| within(*way, reach)).collect();
+    ways.sort_unstable_by_key(|[x, z]| (x * x + z * z, *x, *z));
+    ways.into_iter().map(move |way| {
+        let tile = [here[0] + way[0], here[1] + way[1]];
+        (tile, within(way, all), within(way, close))
+    })
 }
 fn patch(
     ground: fn(Location) -> f64,
@@ -258,6 +497,8 @@ fn patch(
 #[derive(Clone, Copy)]
 struct Shape {
     number: usize,
+    /// Whether it has more than what shows from afar, and whether it has all.
+    most: bool,
     finest: bool,
     sway: Sway,
     middle: f64,
@@ -282,7 +523,9 @@ pub struct Grown {
     /// When and how far around the eye trees swayed in the last frame, m.
     last: Option<(Time, f64)>,
     shapes: HashMap<Class, Shape>,
-    asked: HashSet<Class>,
+    nursery: Nursery,
+    /// The next wood, while the world that it is in is not in the picture.
+    next: Option<Ahead>,
     /// Those whose finest level is there or on its way.
     finest: HashSet<Class>,
     plate: Option<usize>,
@@ -301,6 +544,54 @@ pub struct Moment {
     pub picture: Picture,
 }
 impl Grown {
+    /// Tells whoever has this nursery which shapes the card has, from the start.
+    pub fn share(&mut self, nursery: Nursery) {
+        self.nursery = nursery;
+    }
+    /// The next world has this wood.
+    pub fn sow(&mut self, gpu: &Gpu, mut wood: Option<Ahead>) {
+        if let Some(wood) = &mut wood
+            && !self.dressed
+        {
+            wood.dress(gpu);
+        }
+        self.next = wood;
+    }
+    /// Takes a share of the next wood in each frame before that, or the first one would have
+    /// to take all of it. Says whether it stands.
+    pub fn tend(&mut self, gpu: &Gpu) -> bool {
+        let Some(mut next) = self.next.take() else {
+            return true;
+        };
+        let done = next.hands.done();
+        self.keep(gpu, &mut next, done);
+        let stands = next.stands();
+        self.next = Some(next);
+        stands
+    }
+    /// The same without any frame that would have to go on. Waits until the wood stands, or
+    /// until then.
+    pub fn stand(&mut self, gpu: &Gpu, until: Instant) {
+        let Some(mut next) = self.next.take() else {
+            return;
+        };
+        let mut more = true;
+        while more {
+            let done;
+            (done, more) = next.hands.wait(Some(until));
+            self.keep(gpu, &mut next, done);
+        }
+        self.next = Some(next);
+    }
+    fn keep(&mut self, gpu: &Gpu, next: &mut Ahead, done: Vec<Done>) {
+        for done in done {
+            if let Done::Tile(..) = done {
+                next.tiles.push(done);
+            } else {
+                self.take(gpu, done);
+            }
+        }
+    }
     /// Forget everything, for a map without trees.
     pub fn clear(&mut self) {
         self.crowd.plots.clear();
@@ -333,66 +624,63 @@ impl Grown {
                 self.regrow(moment.eye, moment.picture.woods.far);
             } else {
                 self.clear();
-                // Those that were asked for may be lost with the hands that made them.
-                self.asked.retain(|c| self.shapes.contains_key(c));
                 let done = |c: &Class| self.shapes.get(c).is_some_and(|s| s.finest);
                 self.finest.retain(done);
+                let grows = (seen.lush, moment.winter);
+                let ours = |n: &mut Ahead| std::ptr::eq(n.plan, seen.plan) && n.grows == grows;
+                if let Some(next) = self.next.take_if(ours) {
+                    let empty = around(next.here, next.reach);
+                    let empty = empty.map(|(tile, whole, _)| (tile, Patch::empty(whole)));
+                    self.patches.extend(empty);
+                    next.tiles.into_iter().for_each(|one| self.take(gpu, one));
+                    self.hands = Some(next.hands);
+                }
             }
             (self.now, self.plan) = (now, Some(seen.plan));
         }
-        let mut hands = self.hands.take().unwrap_or_else(|| {
-            let mut hands = Hands::new(gpu, seen, moment.winter);
+        self.nursery.opens(gpu.rays);
+        let hands = self.hands.take().unwrap_or_else(|| {
+            let grows = (seen.lush, moment.winter);
+            let hands = Hands::new(seen.plan, grows, &self.nursery, (HANDS, !moment.wait));
             if !self.dressed {
-                hands.ask(Job::Pictures);
+                hands.pictures(gpu);
             }
             hands
         });
-        self.ask_tiles(&mut hands, seen, moment.eye, moment.picture.woods.far);
+        self.ask_tiles(&hands, seen, moment.eye, moment.picture.woods.far);
         loop {
-            let mut room = if moment.wait { usize::MAX } else { READY };
-            while room > 0
-                && let Ok(done) = if moment.wait && hands.waiting > 0 {
-                    hands
-                        .done
-                        .recv()
-                        .map_err(|_| mpsc::TryRecvError::Disconnected)
+            let mut more = true;
+            while more {
+                let done;
+                (done, more) = if moment.wait {
+                    hands.wait(None)
                 } else {
-                    hands.done.try_recv()
-                }
-            {
-                hands.waiting -= 1;
-                room -= usize::from(matches!(done, Done::Class(..)));
-                // One of them has as many triangles as all of the others.
-                if matches!(done, Done::Class(_, true, _)) && !moment.wait {
-                    room = 0;
-                }
-                self.take(gpu, &mut hands, done);
+                    (hands.done(), false)
+                };
+                done.into_iter().for_each(|one| self.take(gpu, one));
             }
             for piece in &*seen.pieces {
-                self.ask_class(
-                    &mut hands,
-                    Class::of(&piece.tree, piece.looks, moment.winter),
-                );
+                self.ask_class(&hands, Class::of(&piece.tree, piece.looks, moment.winter));
             }
-            self.ask_finest(&mut hands, seen, moment);
-            if !moment.wait || hands.waiting == 0 {
+            self.ask_finest(&hands, seen, moment);
+            if !moment.wait || hands.are_done() {
                 break;
             }
         }
         self.hands = Some(hands);
         self.place(gpu, seen, moment);
     }
-    fn ask_class(&mut self, hands: &mut Hands, class: Class) {
-        if self.asked.insert(class) {
-            hands.ask(Job::Class(class, false));
+    fn ask_class(&self, hands: &Hands, class: Class) {
+        if self.shapes.get(&class).is_none_or(|s| !s.most) {
+            hands.shape(class);
         }
     }
     /// The finest levels of what stands or lies near the eye.
-    fn ask_finest(&mut self, hands: &mut Hands, seen: &Seen, moment: &Moment) {
+    fn ask_finest(&mut self, hands: &Hands, seen: &Seen, moment: &Moment) {
         let (shapes, finest) = (&self.shapes, &mut self.finest);
         let mut ask = |class: Class| {
-            if shapes.contains_key(&class) && finest.insert(class) {
-                hands.ask(Job::Class(class, true));
+            if shapes.get(&class).is_some_and(|s| s.most) && finest.insert(class) {
+                hands.finest(class);
             }
         };
         let near = |at: Location, more: f64| {
@@ -415,9 +703,9 @@ impl Grown {
         }
     }
     /// The nearest tiles that are missing or out of date, a few at a time.
-    fn ask_tiles(&mut self, hands: &mut Hands, seen: &Seen, eye: Location, far: f64) {
+    fn ask_tiles(&mut self, hands: &Hands, seen: &Seen, eye: Location, far: f64) {
         let here = tile_of(eye);
-        let [reach, all] = [far, WHOLE].map(reach);
+        let reach = reach(far);
         let around = Some((here, reach));
         let moved = std::mem::replace(&mut self.around, around) != around;
         if moved {
@@ -445,31 +733,17 @@ impl Grown {
         if !moved {
             return;
         }
-        let mut missing: Vec<(i128, Tile)> = vec![];
-        for z in -reach..=reach {
-            for x in -reach..=reach {
-                let tile = [here[0] + x, here[1] + z];
-                let lacks = |p: &Patch| !p.whole && within([x, z], all);
-                if within([x, z], reach) && self.patches.get(&tile).is_none_or(lacks) {
-                    missing.push((x * x + z * z, tile));
-                }
-            }
+        let lacks = |(tile, whole, _): &Place| {
+            let held = self.patches.get(tile);
+            held.is_none_or(|p| !p.whole && *whole)
+        };
+        let missing: Vec<_> = self::around(here, reach).filter(lacks).collect();
+        for (tile, whole, _) in &missing {
+            // One that was seen from afar stays until then.
+            let held = self.patches.entry(*tile);
+            held.or_insert(Patch::empty(*whole)).whole = *whole;
         }
-        missing.sort_unstable();
-        for (far, tile) in missing {
-            let whole = far <= all * all;
-            // Holds the place until it is there. One that was seen from afar stays until then.
-            let held = self.patches.entry(tile).or_insert(Patch {
-                count: 0,
-                whole,
-                ones: vec![],
-                canopy: Canopy::default(),
-                sky: 1.,
-                still: None,
-            });
-            held.whole = whole;
-            hands.ask(Job::Tile(tile, whole));
-        }
+        hands.tiles(missing.into_iter());
     }
     /// Puts a tile in the place of what it was before. Whoever stands on both goes on
     /// to sway, and so does whoever became a body or stands again.
@@ -486,7 +760,7 @@ impl Grown {
         self.loose.append(&mut swings);
         self.patches.insert(tile, patch);
     }
-    fn take(&mut self, gpu: &Gpu, hands: &mut Hands, done: Done) {
+    fn take(&mut self, gpu: &Gpu, done: Done) {
         match done {
             Done::Pictures(pictures) => {
                 self.crowd.wear(*pictures);
@@ -498,36 +772,44 @@ impl Grown {
                     .get(&tile)
                     .is_some_and(|p| p.count == patch.count && p.whole == patch.whole)
                 {
-                    patch
-                        .ones
-                        .iter()
-                        .for_each(|one| self.ask_class(hands, one.class));
                     self.settle(tile, patch);
                 }
             }
-            Done::Class(class, finest, made) => {
+            Done::Class(class, levels, made) => {
                 let Made {
                     model,
                     coats,
                     sway,
                     middle,
                 } = *made;
-                if finest {
-                    let shape = self.shapes.get_mut(&class);
-                    let shape = shape.expect("the finest level is asked for after the others");
+                if let Some(shape) = self.shapes.get_mut(&class) {
+                    let has = match levels {
+                        Levels::Most | Levels::Afar => return,
+                        Levels::Middle => &mut shape.most,
+                        Levels::Finest => &mut shape.finest,
+                    };
+                    // Two woods may have asked for the same.
+                    if std::mem::replace(has, true) {
+                        return;
+                    }
                     self.crowd.refine(gpu, shape.number, model, &coats);
-                    shape.finest = true;
-                    return;
-                }
-                self.shapes.insert(
-                    class,
-                    Shape {
+                } else {
+                    assert!(
+                        matches!(levels, Levels::Most | Levels::Afar),
+                        "a shape begins with what shows from afar"
+                    );
+                    let shape = Shape {
                         number: self.crowd.add(gpu, model, &coats),
+                        most: levels == Levels::Most,
                         finest: false,
                         sway,
                         middle,
-                    },
-                );
+                    };
+                    self.shapes.insert(class, shape);
+                }
+                if matches!(levels, Levels::Most | Levels::Middle) {
+                    self.nursery.drawn().insert(class);
+                }
             }
         }
     }
@@ -896,52 +1178,8 @@ mod tests {
     fn lake() -> &'static Plan {
         maps::find("lake").unwrap().woods.unwrap()
     }
-    #[test]
-    fn shapes_are_made_before_farther_tiles() {
-        let class = Class::of(&(lake().single)()[0].0, 0, false);
-        let mut open = Open {
-            tiles: [([0, 0], true), ([0, 1], false)].into(),
-            ..Open::default()
-        };
-        assert!(matches!(open.next(), Some(Job::Tile([0, 0], true))));
-        open.finest.push_back(class);
-        open.shapes.push_back(class);
-        assert!(matches!(open.next(), Some(Job::Class(_, false))));
-        assert!(matches!(open.next(), Some(Job::Class(_, true))));
-        assert!(matches!(open.next(), Some(Job::Tile([0, 1], false))) && open.next().is_none());
-    }
-    /// Shapes take room on the graphics card and time before a wood is whole. There were 692 of
-    /// them once, most of a gigabyte.
-    #[test]
-    fn a_whole_wood_shares_few_shapes() {
-        for map in ["lake", "snow"] {
-            let plan = maps::find(map).unwrap().woods.unwrap();
-            let grove = plan.grove(Lush::default());
-            let far = (Picture::default().woods.far / (SIDE as f64 * CELL)).ceil() as i128;
-            let tiles = (-far..=far).flat_map(|x| (-far..=far).map(move |z| [x, z]));
-            let (mut stems, mut classes) = (0, HashSet::new());
-            for stem in tiles.flat_map(|tile| grove.stand(tile)) {
-                stems += 1;
-                classes.insert(Class::of(&stem.tree, looks(stem.seed), false));
-            }
-            let levels = classes.iter().flat_map(|c| {
-                [true, false]
-                    .into_iter()
-                    .flat_map(|finest| c.draw(finest).levels)
-            });
-            // As `Crowd` packs them.
-            let bytes: usize = levels
-                .map(|l| 44 * l.corners.len() + 4 * l.indices.len())
-                .sum();
-            let (shapes, megabytes) = (classes.len(), bytes / 1_000_000);
-            println!("{stems} trees on {map} have {shapes} shapes of {megabytes} MB");
-            assert!(stems > 5000 && shapes < 400 && megabytes < 256);
-        }
-    }
-    /// The hands make shapes while a frame takes some. One that took all that came stood
-    /// still for 0.8 s.
-    #[test]
-    fn a_frame_takes_no_more_than_its_share_of_a_wood() {
+    /// A world without anything, and the wood of the lake in it.
+    fn alone() -> (Gpu, Seen, Moment) {
         let gpu = Gpu::new(&wgpu::Instance::default(), None)
             .expect("a graphics driver, which may be Mesa's lavapipe");
         let world = Domain::new_empty(|_: [f64; 2]| Column::default());
@@ -962,44 +1200,184 @@ mod tests {
             wait: false,
             picture: Picture::default(),
         };
-        let mut grown = Grown::default();
+        (gpu, seen, moment)
+    }
+    /// Goes on from frame to frame until one says so. None takes more than its share.
+    fn until(grown: &mut Grown, mut frame: impl FnMut(&mut Grown) -> bool) {
+        let most = |g: &Grown| g.shapes.values().filter(|s| s.most).count();
         let begun = Instant::now();
-        while grown.shapes.len() <= 3 * READY {
-            let had = grown.shapes.len();
-            grown.show(&gpu, &seen, &moment);
-            assert!(grown.shapes.len() - had <= READY);
+        loop {
+            let had = most(grown);
+            let done = frame(grown);
+            // One that took all that came stood still for 0.8 s.
+            assert!(most(grown) - had <= READY);
+            if done {
+                return;
+            }
             // A busy machine lends its hands late.
-            assert!(
-                begun.elapsed() < Duration::from_secs(60),
-                "only {} shapes came",
-                grown.shapes.len()
-            );
-            sleep(Duration::from_millis(40));
+            assert!(begun.elapsed() < Duration::from_secs(60), "{had} came");
+            sleep(Duration::from_millis(5));
         }
+    }
+    /// Trees in the picture, and those of them with most of their levels.
+    fn trees(grown: &Grown) -> [usize; 2] {
+        let ones = || grown.patches.values().flat_map(|p| &p.ones);
+        let shapes = || ones().filter_map(|one| grown.shapes.get(&one.class));
+        [shapes().count(), shapes().filter(|s| s.most).count()]
+    }
+    fn ahead(seen: &Seen, moment: &Moment, nursery: &Nursery) -> Ahead {
+        let far = moment.picture.woods.far;
+        Ahead::new(seen, moment.winter, moment.eye, far, nursery)
+    }
+    #[test]
+    fn the_first_picture_comes_first() {
+        let class = |n: u32| Class::of(&(lake().single)()[0].0, n, false);
+        let table = Table {
+            open: Mutex::default(),
+            turn: Condvar::new(),
+            nursery: Nursery::default(),
+            sketches: true,
+        };
+        let mut open = table.open();
+        let all = |open: &mut Open| {
+            let jobs = std::iter::from_fn(|| open.next());
+            let jobs = jobs.map(|(job, later)| match job {
+                Job::Class(class, levels) => (Some((class, levels)), later),
+                _ => (None, later),
+            });
+            jobs.collect::<Vec<_>>()
+        };
+        let shape = |n, levels, later| (Some((class(n), levels)), later);
+        // The card has the first one, and nobody makes another one twice.
+        table.nursery.drawn().insert(class(0));
+        open.tiles.push_back(([0, 0], true, true));
+        open.finest.push_back(class(0));
+        for (n, close) in [(0, true), (1, false), (2, true), (2, false)] {
+            table.ask(&mut open, class(n), close);
+        }
+        open.later(class(3), Levels::Middle);
+        let jobs = [
+            shape(1, Levels::Afar, false),
+            shape(2, Levels::Afar, false),
+            (None, false),
+            shape(0, Levels::Finest, true),
+            shape(3, Levels::Middle, true),
+        ];
+        assert_eq!(all(&mut open), jobs);
+        assert!(!open.asked[&class(1)] && open.asked[&class(2)]);
+        // A tile that is farther away asked first, and one that is close needs it now.
+        open.asked.insert(class(4), false);
+        open.later(class(4), Levels::Middle);
+        table.ask(&mut open, class(4), true);
+        assert_eq!(all(&mut open), [shape(4, Levels::Middle, false)]);
+        // No more hands for later pictures than a game can spare. Two are at work.
+        (5..30).for_each(|n| open.later(class(n), Levels::Middle));
+        assert_eq!(all(&mut open).len(), HANDS - 2);
+    }
+    /// Shapes take room on the graphics card and time before a wood is whole. There were 692 of
+    /// them once, most of a gigabyte.
+    #[test]
+    fn a_whole_wood_shares_few_shapes() {
+        for map in ["lake", "snow"] {
+            let plan = maps::find(map).unwrap().woods.unwrap();
+            let grove = plan.grove(Lush::default());
+            let far = (Picture::default().woods.far / (SIDE as f64 * CELL)).ceil() as i128;
+            let tiles = (-far..=far).flat_map(|x| (-far..=far).map(move |z| [x, z]));
+            let (mut stems, mut classes) = (0, HashSet::new());
+            for stem in tiles.flat_map(|tile| grove.stand(tile)) {
+                stems += 1;
+                classes.insert(Class::of(&stem.tree, looks(stem.seed), false));
+            }
+            let levels = classes.iter().flat_map(|c| {
+                [Levels::Finest, Levels::Most]
+                    .into_iter()
+                    .flat_map(|levels| c.draw(levels).levels)
+            });
+            // As `Crowd` packs them.
+            let bytes: usize = levels
+                .map(|l| 44 * l.corners.len() + 4 * l.indices.len())
+                .sum();
+            let (shapes, megabytes) = (classes.len(), bytes / 1_000_000);
+            println!("{stems} trees on {map} have {shapes} shapes of {megabytes} MB");
+            assert!(stems > 5000 && shapes < 400 && megabytes < 256);
+        }
+    }
+    #[test]
+    fn a_wood_grows_frame_by_frame() {
+        let (gpu, seen, moment) = alone();
+        until(&mut Grown::default(), |g| {
+            g.show(&gpu, &seen, &moment);
+            trees(g)[1] > 5000
+        });
+    }
+    /// The far shore of the lake was bare for seconds.
+    #[test]
+    fn a_wood_that_was_begun_before_stands_in_the_first_picture() {
+        let (gpu, seen, mut moment) = alone();
+        let mut grown = Grown::default();
+        moment.wait = true;
+        grown.show(&gpu, &seen, &moment);
+        let all = trees(&grown)[1];
+        assert!(trees(&grown)[0] == all && all > 5000);
+
+        (grown, moment.wait) = (Grown::default(), false);
+        let nursery = Nursery::default();
+        grown.share(nursery.clone());
+        nursery.opens(gpu.rays);
+        grown.sow(&gpu, Some(ahead(&seen, &moment, &nursery)));
+        // Frames of the old world take a share each, and the first of the new one the rest.
+        until(&mut grown, |g| {
+            assert!(g.patches.is_empty());
+            g.tend(&gpu)
+        });
+        grown.show(&gpu, &seen, &moment);
+        assert!(grown.dressed && trees(&grown)[0] == all);
+        let far = reach(moment.picture.woods.far);
+        for (tile, ..) in around(tile_of(moment.eye), far).filter(|t| t.2) {
+            let ones = &grown.patches[&tile].ones;
+            assert!(ones.iter().all(|one| grown.shapes[&one.class].most));
+        }
+        // The rest of their shapes comes later, and only once.
+        until(&mut grown, |g| {
+            g.show(&gpu, &seen, &moment);
+            trees(g) == [all; 2]
+        });
+        let shapes = grown.shapes.len();
+        moment.epoch = 1;
+        grown.clear();
+        grown.sow(&gpu, Some(ahead(&seen, &moment, &nursery)));
+        until(&mut grown, |g| g.tend(&gpu));
+        grown.show(&gpu, &seen, &moment);
+        assert_eq!((trees(&grown), grown.shapes.len()), ([all; 2], shapes));
+    }
+    /// On a machine that is busy with other things the first picture came seconds late.
+    #[test]
+    fn nobody_waits_for_a_wood_for_ever() {
+        let (gpu, mut seen, moment) = alone();
+        let mut grown = Grown::default();
+        let nursery = Nursery::default();
+        grown.share(nursery.clone());
+        // No shape gets done, for nobody has said that there is a card.
+        grown.sow(&gpu, Some(ahead(&seen, &moment, &nursery)));
+        let begun = Instant::now();
+        grown.stand(&gpu, begun + Duration::from_millis(50));
+        assert!(begun.elapsed() < Duration::from_secs(5) && !grown.tend(&gpu));
+        // Somebody turns how much grows. The new world has another wood then.
+        seen.lush.trees = 0.5;
+        grown.show(&gpu, &seen, &moment);
+        assert!(grown.next.is_some());
+        // The one that nobody shows is done some time, and those who grow now come too.
+        until(&mut grown, |g| {
+            g.show(&gpu, &seen, &moment);
+            trees(g)[1] > 1000
+        });
+        until(&mut grown, |g| g.tend(&gpu));
     }
     /// Whoever starts over had to wait again for every tree of the wood.
     #[test]
     fn the_same_wood_stays_when_the_world_starts_over() {
-        let gpu = Gpu::new(&wgpu::Instance::default(), None)
-            .expect("a graphics driver, which may be Mesa's lavapipe");
-        let world = Domain::new_empty(|_: [f64; 2]| Column::default());
-        let mut seen = Seen {
-            plan: lake(),
-            lush: Lush::default(),
-            known: Arc::default(),
-            pieces: Arc::default(),
-            line: None,
-            air: world.graph().look(&world.ports().air).clone(),
-            time: world.graph().now(),
-        };
-        let mut moment = Moment {
-            epoch: 0,
-            winter: false,
-            laden: 0.,
-            eye: Location::default(),
-            wait: true,
-            picture: Picture::default(),
-        };
+        let (gpu, mut seen, mut moment) = alone();
+        moment.wait = true;
         let mut grown = Grown::default();
         // One tile that somebody has touched.
         let touched = tile_of(moment.eye);
