@@ -51,7 +51,7 @@ struct CrowdIn {
     @location(12) breeze:vec2f, // wind along X and Z in m/s
 }
 struct CrowdOut {
-    @builtin(position) clip:vec4f,
+    @builtin(position) @invariant clip:vec4f,
     @location(0) p:vec3f,
     @location(1) @interpolate(perspective,centroid) normal:vec3f,
     @location(2) @interpolate(perspective,centroid) uv:vec2f,
@@ -271,7 +271,7 @@ fn crowd_eval(a:CrowdIn)->CrowdOut {
     return crowd_eval(a);
 }
 struct CrowdGbufOut {
-    @builtin(position) clip:vec4f,
+    @builtin(position) @invariant clip:vec4f,
     @location(0) p:vec3f,
     @location(1) @interpolate(perspective,centroid) normal:vec3f,
     @location(2) @interpolate(perspective,centroid) uv:vec2f,
@@ -343,30 +343,32 @@ fn crowd_round(s:CrowdOut, coat:Coat)->vec3f {
     return vec3f(cos(turn),0.,sin(turn))*coat.skin.z/6.2831853+vec3f(0.,s.uv.y,0.)+31.*s.more.x;
 }
 /// Colour of what is cut out of a page, and how much of the pixel that covers.
-fn crowd_page(s:CrowdOut, haze:f32)->vec4f {
+fn crowd_page(uv:vec2f, kind:u32, haze:f32)->vec4f {
     // A pixel has four samples, so it can show more than its own size of the page.
-    let c=textureSampleBias(crowd_pages,crowd_sampler,s.uv,i32(coats[s.kind&255u].skin.x),-0.6);
+    let c=textureSampleBias(crowd_pages,crowd_sampler,uv,i32(coats[kind&255u].skin.x),-0.6);
     // Close by an edge is as sharp as the pixels.
     let edge=saturate((c.a-0.5)/max(fwidth(c.a),0.05)+0.5);
     return vec4f(c.rgb,mix(edge,c.a,haze));
 }
-struct CrowdNear {
-    @location(0) colour:vec4f,
-    @builtin(sample_mask) mask:u32,
-}
-@fragment fn crowd_cut_fs(s:CrowdOut)->CrowdNear {
+/// Only where leaves are. Those that are hidden behind others are never lit after that.
+@fragment fn crowd_cover_fs(s:CrowdOut)->@builtin(sample_mask) u32 {
     let haze=crowd_haze(s.uv);
-    let page=crowd_page(s,haze);
     // A share between two counts of samples is the one on some sheets, the other on others.
     // Not the same samples on each, or many that lie behind one another would never close
     // the gaps.
-    let few=(1u<<u32(page.a*4.+mix(0.5,s.more.w,haze)))-1u;
+    let few=(1u<<u32(crowd_page(s.uv,s.kind,haze).a*4.+mix(0.5,s.more.w,haze)))-1u;
     // A byte became that share, and what is left over from fours of it is as good as chance.
     let turn=u32(s.more.w*255.+0.5)&3u;
     let mask=((few<<turn)|(few>>(4u-turn)))&15u;
-    let lit=crowd_lit(s,page.rgb);
     if mask==0u { discard; }
-    return CrowdNear(lit,mask);
+    return mask;
+}
+@fragment fn crowd_cover_gbuf_fs(s:CrowdGbufOut) {
+    let haze=crowd_haze(s.uv);
+    if crowd_page(s.uv,s.kind,haze).a<crowd_least(s.uv,haze) { discard; }
+}
+@fragment fn crowd_cut_fs(s:CrowdOut)->@location(0) vec4f {
+    return crowd_lit(s,crowd_page(s.uv,s.kind,crowd_haze(s.uv)).rgb);
 }
 @fragment fn crowd_fs(s:CrowdOut)->@location(0) vec4f {
     return crowd_lit(s,vec3f(1.));
@@ -377,12 +379,8 @@ struct CrowdNear {
 }
 @fragment fn crowd_cut_gbuf_fs(s:CrowdGbufOut)->GbufferOut {
     let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
-    let haze=crowd_haze(s.uv);
-    let page=crowd_page(base,haze);
-    let least=crowd_least(s.uv,haze);
-    let m=crowd_material(base,page.rgb);
-    if page.a<least { discard; }
-    return gbuffer_out(m,s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
+    let page=crowd_page(s.uv,s.kind,crowd_haze(s.uv));
+    return gbuffer_out(crowd_material(base,page.rgb),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
 }
 /// `page` is what a cut-out shows there.
 fn crowd_material(s:CrowdOut, page:vec3f)->Material {
@@ -443,25 +441,29 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
             at-=slant*deep*near*below;
         }
         var bark=crowd_bark(coat,at,dx,dy,turned);
-        // A second look elsewhere hides that tiles repeat.
-        let other=crowd_bark(coat,at+vec2f(0.37,0.61)*coat.skin.z*coat.deep.z,dx,dy,turned);
-        let patches=crowd_patches(crowd_round(s,coat),0.35);
-        bark=crowd_blend(bark,other,smoothstep(-0.12,0.12,patches-0.5+0.35*(other.high-bark.high)));
+        // A second look elsewhere hides that tiles repeat. From afar nobody sees that.
+        let close=1.-smoothstep(25.,45.,far);
+        if close>0. {
+            let other=crowd_bark(coat,at+vec2f(0.37,0.61)*coat.skin.z*coat.deep.z,dx,dy,turned);
+            let patches=crowd_patches(crowd_round(s,coat),0.35);
+            bark=crowd_blend(bark,other,close*smoothstep(-0.12,0.12,patches-0.5+0.35*(other.high-bark.high)));
+        }
         albedo*=bark.colour;
         n=normalize(n+1.2*(bark.slope.x*ways.right+bark.slope.y*ways.up));
         env*=mix(0.45,1.,bark.high);
         // Moss climbs from the ground, higher where it is shady, in cushions between the
         // ridges first. The foot is damp.
-        let mossy=frame.picture.woods_moss_on_trunks;
-        if coat.sheet.z*mossy>0. {
-            let shady=0.5+0.5*dot(outer,vec3f(-0.6,0.2,-0.77));
-            let climbs=mossy*(0.2+0.7*shady*shady);
+        let shady=0.5+0.5*dot(outer,vec3f(-0.6,0.2,-0.77));
+        let climbs=frame.picture.woods_moss_on_trunks*(0.2+0.7*shady*shady);
+        // It dries out where much of the sky is open.
+        let damp=coat.sheet.z*(1.2-0.9*s.more.y);
+        let foot=damp*(1.2*climbs-s.height);
+        // No chance lets it grow higher than that.
+        if damp>0. && climbs>0. && (foot>-0.55*climbs || s.height<0.35) {
             let own_moss=vec3f(s.uv+7.31*s.more.x,3.);
             let grown=crowd_patches(own_moss,0.16);
             let grain=crowd_patches(own_moss,0.012);
-            // It dries out where much of the sky is open.
-            let damp=coat.sheet.z*(1.2-0.9*s.more.y);
-            let moss=damp*(1.2-s.height/climbs)+0.8*(grown-0.5)+0.3*(grain-0.5)-0.45*bark.high;
+            let moss=foot/climbs+0.8*(grown-0.5)+0.3*(grain-0.5)-0.45*bark.high;
             hides=smoothstep(0.,0.25,moss);
             albedo=mix(albedo*mix(0.72,1.,smoothstep(0.,0.35,s.height)),
                        mix(vec3f(0.016,0.022,0.006),vec3f(0.062,0.076,0.018),

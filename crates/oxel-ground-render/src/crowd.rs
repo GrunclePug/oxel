@@ -470,12 +470,16 @@ struct Shape {
 /// One draw in one number, see [`key`], and its instances.
 type Draw = (u32, Range<u32>);
 
-/// Each for what is whole and for what is cut out.
+/// What a pass draws one after another: a pipeline, and whether it is for what is cut out of
+/// pages or for what is whole.
+type Steps<const N: usize> = [(bool, RenderPipeline); N];
 struct Pipelines {
-    opaque: [RenderPipeline; 2],
-    gbuffer: [RenderPipeline; 2],
-    shadow: [RenderPipeline; 2],
-    crowns: [RenderPipeline; 2],
+    /// First where leaves are, then what is whole, then light on those leaves that show. Most
+    /// of a crown hides behind the rest of it.
+    opaque: Steps<3>,
+    gbuffer: Steps<3>,
+    shadow: Steps<2>,
+    crowns: Steps<2>,
     layout: BindGroupLayout,
     sampler: Sampler,
     bent: Option<(ComputePipeline, BindGroupLayout)>,
@@ -719,7 +723,7 @@ impl Crowd {
         &self,
         pass: &mut RenderPass<'_>,
         which: usize,
-        pipelines: impl Fn(&Pipelines) -> &[RenderPipeline; 2],
+        steps: impl Fn(&Pipelines) -> &[(bool, RenderPipeline)],
     ) {
         let (Some(look), Some(instances), Some(group)) = (&self.look, &self.instances, &self.group)
         else {
@@ -731,8 +735,8 @@ impl Crowd {
         pass.set_bind_group(1, group, &[]);
         pass.set_vertex_buffer(1, instances.buffer.slice(..));
         let mut page = None;
-        // What is whole comes first, and hides much of what costs more.
-        for (part, pipeline) in pipelines(look).iter().enumerate() {
+        for (cut_out, pipeline) in steps(look) {
+            let part = usize::from(*cut_out);
             pass.set_pipeline(pipeline);
             for (key, range) in &self.draws[which] {
                 let (level, shape, cut) = unkey(*key);
@@ -1198,15 +1202,10 @@ impl Actors for Crowd {
                     group,
                     vertex,
                     fragment: Option<&str>,
+                    targets: &[Option<ColorTargetState>],
                     samples,
-                    compare,
-                    bias,
-                    gbuf: bool| {
-            let one = [Some(ColorTargetState {
-                format: HDR,
-                blend: None,
-                write_mask: ColorWrites::ALL,
-            })];
+                    compare: CompareFunction,
+                    bias| {
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -1234,7 +1233,8 @@ impl Actors for Crowd {
                 primitive: PrimitiveState::default(),
                 depth_stencil: Some(DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(true),
+                    // What is there already keeps its place.
+                    depth_write_enabled: Some(compare != CompareFunction::Equal),
                     depth_compare: Some(compare),
                     stencil: Default::default(),
                     bias,
@@ -1243,11 +1243,7 @@ impl Actors for Crowd {
                 fragment: fragment.map(|entry| FragmentState {
                     module: &module,
                     entry_point: Some(entry),
-                    targets: match compare {
-                        LessEqual => &[],
-                        _ if gbuf => &GBUFFER_TARGETS,
-                        _ => &one,
-                    },
+                    targets,
                     compilation_options: Default::default(),
                 }),
                 multiview_mask: None,
@@ -1259,56 +1255,60 @@ impl Actors for Crowd {
             slope_scale: 1.6,
             clamp: 0.,
         };
-        use CompareFunction::{GreaterEqual, LessEqual};
+        use CompareFunction::{Equal, GreaterEqual, LessEqual};
         let shades = |whole, cut| {
             [
-                ("Shadows of a crowd", whole, None),
-                ("Shade of leaves", cut, Some("crowd_shade_fs")),
+                (false, "Shadows of a crowd", whole, None),
+                (true, "Shade of leaves", cut, Some("crowd_shade_fs")),
             ]
-            .map(|(label, vertex, fragment)| {
-                make(
-                    label,
-                    kit.cascade,
-                    vertex,
-                    fragment,
-                    1,
-                    LessEqual,
-                    raised,
-                    false,
-                )
+            .map(|(cut_out, label, vertex, fragment)| {
+                let of = kit.cascade;
+                let made = make(label, of, vertex, fragment, &[], 1, LessEqual, raised);
+                (cut_out, made)
             })
         };
+        let light = [Some(ColorTargetState {
+            format: HDR,
+            blend: None,
+            write_mask: ColorWrites::ALL,
+        })];
+        let shown =
+            |vertex, fragments: [&str; 3], targets: &[Option<ColorTargetState>], samples| {
+                let dark: Vec<_> = targets
+                    .iter()
+                    .map(|target| {
+                        target.clone().map(|target| ColorTargetState {
+                            write_mask: ColorWrites::empty(),
+                            ..target
+                        })
+                    })
+                    .collect();
+                let [cover, whole, leaves] = fragments;
+                [
+                    (true, "Cover of leaves", cover, &dark[..], GreaterEqual),
+                    (false, "Crowd", whole, targets, GreaterEqual),
+                    (true, "Leaves of a crowd", leaves, targets, Equal),
+                ]
+                .map(|(cut_out, label, fragment, targets, compare)| {
+                    let (of, flat) = (kit.scene, DepthBiasState::default());
+                    let fragment = Some(fragment);
+                    let made = make(label, of, vertex, fragment, targets, samples, compare, flat);
+                    (cut_out, made)
+                })
+            };
         self.look = Some(checked(kit.gpu, "Crowd", || Pipelines {
-            opaque: [("Crowd", "crowd_fs"), ("Leaves of a crowd", "crowd_cut_fs")].map(
-                |(label, fragment)| {
-                    make(
-                        label,
-                        kit.scene,
-                        "crowd_vs",
-                        Some(fragment),
-                        SAMPLES,
-                        GreaterEqual,
-                        DepthBiasState::default(),
-                        false,
-                    )
-                },
+            opaque: shown(
+                "crowd_vs",
+                ["crowd_cover_fs", "crowd_fs", "crowd_cut_fs"],
+                &light,
+                SAMPLES,
             ),
-            gbuffer: [
-                ("Crowd (G-buffer)", "crowd_gbuf_fs"),
-                ("Leaves of a crowd (G-buffer)", "crowd_cut_gbuf_fs"),
-            ]
-            .map(|(label, fragment)| {
-                make(
-                    label,
-                    kit.scene,
-                    "crowd_gbuf_vs",
-                    Some(fragment),
-                    1,
-                    GreaterEqual,
-                    DepthBiasState::default(),
-                    true,
-                )
-            }),
+            gbuffer: shown(
+                "crowd_gbuf_vs",
+                ["crowd_cover_gbuf_fs", "crowd_gbuf_fs", "crowd_cut_gbuf_fs"],
+                &GBUFFER_TARGETS,
+                1,
+            ),
             shadow: shades("crowd_shadow", "crowd_shadow_cut"),
             crowns: shades("crowd_crown_shadow", "crowd_crown_shadow_cut"),
             layout: layout.clone(),
