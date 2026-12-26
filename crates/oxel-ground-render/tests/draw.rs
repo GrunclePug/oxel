@@ -323,6 +323,70 @@ fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
     );
 }
 
+/// Calm water, looked at from above, mirrors a cloud as one smooth shape. The steps of the
+/// walk to it once showed as stacked slices with sharp rims.
+#[test]
+fn a_mirrored_cloud_has_no_slices() {
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column {
+        soil: [0., 0.5, 0., 0.],
+        ..Default::default()
+    });
+    stage.world.set_weather(0., 15., false);
+    let mirror = Style {
+        name: "Mirror".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { let ray=normalize(p-frame.eye.xyz); return sky_mirrored(p,vec3f(ray.x,-ray.y,ray.z)); }".into(),
+        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(1.),1.,0.,g.n); }".into(),
+        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+        ..Style::natural()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, mirror, &mut ())
+        .unwrap();
+    let clouds = stage.world.clouds();
+    let (mut rims, mut all, mut least, mut most) = (0, 0, 255, 0);
+    for yaw in [0.4, 2.5, 4.6] {
+        let camera = Orbit {
+            target: Location::new(0., 0.5, 0.),
+            yaw,
+            pitch: 0.8,
+            range: 300.,
+            following: false,
+            align: false,
+            glance: 0.,
+        };
+        let sky = Skylight {
+            day: None,
+            clouds: clouds.clone(),
+            pace: 1.,
+            blows: vec![],
+            habit: Default::default(),
+            look: Default::default(),
+            eye: camera.eye(),
+            time: 0.,
+        };
+        stage.renderer.follow(&stage.gpu, Some(&sky), true);
+        let image = stage.seen(&camera, SIZE, &[]).unwrap();
+        let red = |x: u32, y: u32| i32::from(image.get_pixel(x, y)[0]);
+        for (x, y) in (2..SIZE[0] - 2).flat_map(|x| (2..SIZE[1] - 2).map(move |y| (x, y))) {
+            (least, most) = (least.min(red(x, y)), most.max(red(x, y)));
+            // A jump from one pixel to the next where both sides of it are smooth.
+            for (right, down) in [(1, 0), (0, 1)] {
+                let at = |k: u32| red(x + right * k - right, y + down * k - down);
+                let steps = [at(1) - at(0), at(2) - at(1), at(3) - at(2)].map(i32::abs);
+                rims += usize::from(steps[1] > 3 * steps[0].max(steps[2]) + 4);
+                all += 1;
+            }
+        }
+    }
+    let share = rims as f64 / f64::from(all);
+    assert!(most - least > 60, "no cloud: {least} to {most}");
+    // The edges of the clouds themselves are 5e-4, as a walk in steps of 12 m has it.
+    assert!(share < 1.5e-3, "{share:.1e} of the picture are rims");
+}
+
 #[test]
 fn a_cloud_shows_before_water_and_not_behind_it() {
     // Haze ended at the bed and shone through whatever water lay before it.

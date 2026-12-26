@@ -98,7 +98,14 @@ fn deck_clear(from_high:f32, ray:vec3f, far:f32)->vec3f {
     return exp(-frame.extinction.rgb*(far*mean));
 }
 
-const DECK_MIRROR_STEPS=16;
+const DECK_MIRROR_STEPS=48;
+/// So little light from behind a cloud counts as none.
+const DECK_MIRROR_LEFT=0.02;
+/// What a cell takes out of a ray in a mirror, 1/m: as much as is left of it at the edges,
+/// on the whole.
+fn deck_soft(thick:f32)->f32 {
+    return deck_dense()*saturate(deck_crisp()*thick*deck_full()-0.5*deck_trims());
+}
 /// Radiance of the sky with its clouds, as water or something shiny at `p` shows it along
 /// `ray`. A short walk through the same cells, without their small shapes.
 fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
@@ -115,24 +122,47 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
     // Along a flat ray the first clouds hide the rest.
     let end=min(min(span.y,span.x+1.5e4),4e4);
     if span.x>=end { return clear; }
-    let each=(end-span.x)/f32(DECK_MIRROR_STEPS);
+    // Between clouds, and near them. Each cell knows of a cloud that is two cells away.
+    let wide=max(260.,(end-span.x)/40.);
     let c=dot(ray,frame.solar.xyz);
     var light=vec3f(0.);
     var through=1.;
     var far=0.;
-    for(var i=0;i<DECK_MIRROR_STEPS && through>0.02;i++) {
-        let t=span.x+(f32(i)+0.5)*each;
-        let cell=deck_at(deck_place(off.xz+ray.xz*t,deck_height(here,ray,t)));
-        if cell.r<=0. { continue; }
-        // As much as is left of it at the edges, on the whole.
-        let takes=deck_dense()*saturate(deck_crisp()*cell.r*deck_full()-0.5*deck_trims());
-        let weight=through*(1.-exp(-takes*each));
-        light+=weight*(frame.deck[4].rgb*deck_sunlit(c,cell.g)
+    var t=span.x;
+    // The last step, m, and what the place before it took and sent.
+    var step=0.;
+    var was=0.;
+    var shone=vec3f(0.);
+    for(var i=0;i<DECK_MIRROR_STEPS && t<end && through>DECK_MIRROR_LEFT;i++) {
+        var cell=deck_at(deck_place(off.xz+ray.xz*t,deck_height(here,ray,t)));
+        var takes=deck_soft(cell.r);
+        if was<=0. && takes>0. {
+            // Back to where it begins, and all steps in it count from there. Those of the
+            // way there would show as stacked slices.
+            var clear_at=t-step;
+            for(var k=0;k<6 && step>0.;k++) {
+                let middle=0.5*(clear_at+t);
+                let at=deck_at(deck_place(off.xz+ray.xz*middle,deck_height(here,ray,middle)));
+                let some=deck_soft(at.r);
+                if some>0. { t=middle; takes=some; cell=at; } else { clear_at=middle; }
+            }
+            step=0.;
+        }
+        let shines=frame.deck[4].rgb*deck_sunlit(c,cell.g)
             +frame.deck[5].rgb*(0.318309886*deck_sky()/(1.+0.3*cell.b))
-            +frame.deck[6].rgb*0.08);
-        far+=weight*t;
+            +frame.deck[6].rgb*0.08;
+        let weight=through*(1.-exp(-0.5*(was+takes)*step));
+        light+=weight*0.5*(shone+shines);
+        far+=weight*(t-0.5*step);
         through-=weight;
+        was=takes;
+        shone=shines;
+        step=select(wide,max(70.,0.012*t),cell.a>0.01);
+        // Short ones where little light gets through.
+        if takes>0. { step=clamp(0.7/takes,10.,step); }
+        t+=step;
     }
+    through=max(through-DECK_MIRROR_LEFT,0.)/(1.-DECK_MIRROR_LEFT);
     if through>=1. { return clear; }
     let haze=deck_clear(here,ray,far/(1.-through));
     return style_clouds(ray,clear,vec4f(light*haze+clear*((1.-haze)*(1.-through)),through));
