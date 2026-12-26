@@ -1,3 +1,4 @@
+mod chase;
 mod craft;
 mod desktop;
 mod display;
@@ -13,6 +14,7 @@ mod moved;
 mod options;
 mod pilot;
 mod replay;
+mod sight;
 mod stage;
 mod stamp;
 mod trace;

@@ -354,7 +354,7 @@ impl Session {
             self.rate_start = now;
         }
         let taken = Instant::now();
-        let camera = &self.game.desk.camera;
+        let camera = &self.game.view();
         let mesh = self.game.aloft.mesh(&shown.mesh);
         let lens = camera.lens(mesh.anchor, size, self.game.floor(camera, height));
         let target = image.texture.create_view(&Default::default());

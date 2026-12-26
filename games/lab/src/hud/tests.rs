@@ -824,3 +824,23 @@ fn a_switch_works_only_where_there_is_one() {
         assert_eq!(turned, works, "{craft}");
     }
 }
+
+/// The view goes over from the pickup to somebody who stands close beside it.
+#[test]
+fn getting_out_the_view_neither_dives_nor_leaps() {
+    let mut d = Driver::with(&["--map", "lake", "--site", "slip"]);
+    let mut eye = None;
+    for tick in 0..180 {
+        d.input(if tick == 30 { tap(Key::E) } else { vec![] });
+        d.advance();
+        d.show();
+        let view = d.game.view();
+        assert!(view.range > 1.3, "{} m at {tick}", view.range);
+        let now = view.eye();
+        let way = eye.map_or([0.; 3], |last| now.relative_to(last));
+        let way = way.iter().map(|w| w * w).sum::<f64>().sqrt();
+        assert!(way < 1., "a leap of {way} m at {tick}");
+        eye = Some(now);
+    }
+    assert!(d.game.desk.craft.is_person());
+}

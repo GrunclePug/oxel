@@ -5,7 +5,7 @@ use crate::{drive::Desk, looks::LOOKS, moved::MOVED, options::Options};
 use anyhow::{Context, Result, bail, ensure};
 use oxel_ground::systems::{
     params,
-    params::{Configuration, Order, Row, Value},
+    params::{Configuration, Order, Row, Value, unit},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -36,6 +36,43 @@ params! {
         pub glides: f64 = 7., "change of craft" [0.5..=60., "1/s", 0.5];
         /// Up to here the land has its shape. More of it takes more time per tick.
         pub sees: f64 = 1800., "land in sight" [200.0..=6000., "m", 50.];
+        /// How the view behind a craft goes along with it.
+        pub follow: Follow = Follow::default(), "follow";
+        /// How the view keeps out of what is solid.
+        pub clear: Clear = Clear::default(), "obstacles";
+    }
+}
+params! {
+    #[derive(Clone, Debug)]
+    pub struct Follow {
+        /// Share of a slope that the view goes along with. All of it would hide that there
+        /// is one.
+        pub slope: f64 = 0.6, "along a slope" [0.0..=1., unit::PERCENT, 0.05];
+        /// How long the view takes for about two thirds of a slope.
+        pub settles: f64 = 0.6, "time for a slope" [0.05..=5., "s", 0.05];
+        /// How quickly the view comes round behind the craft.
+        pub turns: f64 = 3.2, "turn behind" [0.2..=20., "1/s", 0.1];
+        /// Faster backwards than this, and the view goes round to look there.
+        pub reverse: f64 = 2.2, "reverse speed" [0.5..=50., unit::KMH];
+        /// How long the craft has to go backwards until then.
+        pub patience: f64 = 0.8, "reverse time" [0.0..=10., "s", 0.1];
+        /// How quickly the view takes up the steps of somebody who walks.
+        pub steps: f64 = 5., "steps of a walk" [1.0..=60., "1/s", 0.5];
+        /// The view is never farther than this below or above where it should be.
+        pub lags: f64 = 0.3, "late on a walk" [0.0..=2., "m", 0.05];
+    }
+}
+params! {
+    #[derive(Clone, Debug)]
+    pub struct Clear {
+        /// Room between the eye and a wall behind it.
+        pub room: f64 = 0.35, "room" [0.05..=2., "m", 0.05];
+        /// Half the width of a post or a trunk that may stand in the way.
+        pub slim: f64 = 0.35, "slim" [0.0..=5., "m", 0.05];
+        /// How quickly the view comes nearer when something is in the way.
+        pub nears: f64 = 14., "nearer" [1.0..=60., "1/s", 0.5];
+        /// How quickly it goes back once the way is free.
+        pub backs: f64 = 2.5, "and back" [0.2..=60., "1/s", 0.1];
     }
 }
 params! {

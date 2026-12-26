@@ -9,19 +9,22 @@ use crate::{
     },
     drive::STEP,
     maps::{Map, Site},
+    sight::Obstacle,
     weather::{self, Overhead, Passes},
     woods::{self, Woods},
 };
+use glam::{DMat3, DQuat, DVec3};
 use oxel_bodies::Bodies;
 use oxel_drift::Drifts;
 use oxel_ground::{
     Brush, Domain, Falling, Guest, Location, Stream, View, Wind,
     sky::outlook::Clouds,
     systems::{
-        self,
+        self, Body,
         clock::Simulation,
         params,
         params::{Board, Configuration, Fault, Order, Params, Tuned, Walk, Why, unit},
+        pieces::Pieces,
     },
 };
 use std::{
@@ -76,6 +79,31 @@ pub struct Orders {
     pub detail: u8,
     /// Somebody looks at the parameters.
     pub tuning: bool,
+}
+
+/// Farther away than this nothing solid stands between the player and their view, m.
+const AROUND: f64 = 60.;
+/// A load lies no higher than this above a part of a craft, m.
+const PILE: f64 = 2.;
+/// Whether something lies on a part of a craft, as a load does.
+fn carries(craft: &Body, form: &Pieces, at: Location) -> bool {
+    let back = DQuat::from_array(craft.turn).inverse();
+    let at = back * DVec3::from_array(at.relative_to(craft.at));
+    form.iter().any(|piece| {
+        let [low, high] = piece.shape.bounds().map(DVec3::from_array);
+        let turn = DMat3::from_quat(DQuat::from_array(piece.turn)).abs();
+        let [x, y, z] = (turn * (0.5 * (high - low))).to_array();
+        let [a, up, b] = (at - DVec3::from_array(piece.at)).to_array();
+        a.abs() < x && b.abs() < z && (0.0..y + PILE).contains(&up)
+    })
+}
+
+/// From the middle of a body to the end of its last piece, m.
+fn reach(form: &Pieces) -> f64 {
+    let ends = form
+        .iter()
+        .map(|p| DVec3::from_array(p.at).length() + p.shape.reach());
+    ends.fold(0., f64::max)
 }
 
 /// How long a press or a click lasts in the world that began and may have ended within
@@ -152,6 +180,8 @@ pub struct Report {
     pub heaven: weather::Tuning,
     /// Snow on the pickup, kg/m2.
     pub laden: f64,
+    /// Whatever is solid around the player.
+    pub obstacles: Arc<[Obstacle]>,
     /// Milliseconds of each system of this tick, where somebody [measures](Field::measured).
     pub took: Arc<BTreeMap<String, f64>>,
     /// All parameters of the world, while somebody looks at them.
@@ -277,6 +307,7 @@ impl Field {
                 clouds: Clouds::default(),
                 heaven: Default::default(),
                 laden: 0.,
+                obstacles: Arc::default(),
                 took: Arc::default(),
                 board: None,
             },
@@ -537,6 +568,7 @@ impl Field {
         (self.report.falling, self.report.clouds) = (self.world.falling(), self.world.clouds());
         self.report.heaven = *self.heaven;
         self.report.laden = self.world.laden();
+        self.report.obstacles = self.obstacles();
         if !self.orders.is_some_and(|o| o.tuning) {
             (self.report.board, self.stale) = (None, true);
         } else if std::mem::take(&mut self.stale) {
@@ -550,6 +582,44 @@ impl Field {
         if !self.here().away() {
             self.seen = self.here().at;
         }
+    }
+    /// Whatever is solid within [`AROUND`] of the player, but for an experiment.
+    fn obstacles(&self) -> Arc<[Obstacle]> {
+        let here = self.here();
+        if here.away() || here.exhibit.is_some() {
+            return Arc::default();
+        }
+        let ports = self.world.ports();
+        let (bodies, solids) = (
+            self.world.graph().look(&ports.bodies),
+            self.world.graph().look(&ports.pieces),
+        );
+        let near: Vec<_> = solids
+            .iter()
+            .filter_map(|(k, pieces)| {
+                let body = bodies.last(k)?[0];
+                let way = DVec3::from_array(body.at.relative_to(here.at)).length();
+                (way < AROUND).then_some((k, body, pieces, way))
+            })
+            .collect();
+        let slot = if here.card.is_pickup() {
+            Some(Domain::PICKUP)
+        } else {
+            // One that is made of bodies of the world has its place from one of them.
+            let first = near.iter().find(|n| n.3 < 1e-3);
+            self.bumps.slot(here.card).or(first.map(|n| n.0))
+        };
+        let own = near.iter().find(|n| Some(n.0) == slot);
+        let all = near.iter().map(|&(k, body, pieces, way)| Obstacle {
+            at: body.at,
+            turn: body.turn,
+            pieces: pieces.clone(),
+            own: Some(k) == slot
+                || own.is_some_and(|(_, craft, form, _)| carries(craft, form, body.at))
+                // A bench is all that stands there.
+                || here.card.bench && way + reach(pieces) < here.card.reach,
+        });
+        all.collect()
     }
     /// What each system of the last tick took, in milliseconds. One that slept took nothing.
     pub fn took(&self) -> BTreeMap<String, f64> {
@@ -852,7 +922,13 @@ impl Simulation for Field {
 mod tests {
     use super::*;
     use crate::craft::Keys;
-    use oxel_ground::{Controls, Tool, systems::params::Value};
+    use oxel_ground::{
+        Controls, Tool,
+        systems::{
+            params::Value,
+            pieces::{Piece, Shape},
+        },
+    };
     use oxel_plants::forest::Drawn;
 
     const DT: f64 = 1. / 60.;
@@ -1302,6 +1378,54 @@ mod tests {
             f.world.particles().iter().map(|p| p.position).collect(),
         )
     }
+    /// The view stays out of the pickup, but not out of what one drives oneself.
+    #[test]
+    fn whatever_is_solid_is_an_obstacle_and_only_the_own_craft_is_ones_own() {
+        let map = crate::maps::find("lake").unwrap();
+        let site = map.site(Some("slip")).unwrap();
+        for key in ["pickup", "person", "boat", "crate"] {
+            let mut field = Field::new(map, site, 1, Card::find(key));
+            field.command(vec![orders(false)]);
+            field.step(STEP);
+            let report = field.state();
+            let here = &report.crafts[report.helm];
+            assert_eq!(here.card.key, key);
+            let all = &report.obstacles;
+            let own: Vec<_> = all.iter().filter(|o| o.own).collect();
+            assert_eq!(own.len(), 1, "{key} of {}", all.len());
+            let gap = DVec3::from_array(own[0].at.relative_to(here.at)).length();
+            assert!(gap < 1.5, "{key} has something {gap} m away");
+            // Those of the others that stand there.
+            assert!(all.len() > 4, "{key} sees only {}", all.len());
+        }
+        // Not what stands beside it.
+        let mut field = Field::new(map, site, 1, Card::find("crate"));
+        field.command(vec![orders(false)]);
+        let crate_at = field.here().at;
+        let pickup = &mut field.crafts[0].1;
+        pickup.place(&mut field.world, crate_at.translated([0., 0., 3.2]), 0.);
+        field.step(STEP);
+        let all = field.state().obstacles;
+        assert_eq!(all.iter().filter(|o| o.own).count(), 1);
+    }
+    #[test]
+    fn a_load_belongs_to_the_craft_below_it_and_not_to_one_high_above() {
+        let form = Pieces::new([Piece::new(Shape::cuboid([1., 0.2, 2.]))]);
+        let craft = Body {
+            at: Location::new(500., 3., -20.),
+            turn: DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2).to_array(),
+            ..Body::default()
+        };
+        for (way, wanted) in [
+            ([1.8, 0.6, 0.], true),
+            ([0., 0.6, 1.8], false),
+            ([0., 30., 0.], false),
+            ([0., -30., 0.], false),
+        ] {
+            let at = craft.at.translated(way);
+            assert_eq!(carries(&craft, &form, at), wanted, "{way:?}");
+        }
+    }
     /// Ambient wind drift must not lift snow on a calm starting day.
     #[test]
     fn drifts_are_nothing_in_the_wind_that_a_map_starts_with() {
@@ -1413,8 +1537,7 @@ mod tests {
     /// through all but the pickup.
     #[test]
     fn thrown_sand_stays_out_of_a_boat_and_a_person() {
-        use glam::DVec3;
-        use oxel_ground::{Medium, systems::pieces::Shape};
+        use oxel_ground::Medium;
         let map = crate::maps::find("grounds").unwrap();
         for (kind, away) in [("boat", 4.5), ("person", 2.)] {
             let mut field = Field::new(map, map.site(Some("sand")).unwrap(), 42, Card::find(kind));
