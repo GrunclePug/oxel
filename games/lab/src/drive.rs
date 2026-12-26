@@ -12,7 +12,7 @@ use oxel_ground::{
     Brush, Controls, Tool, Wind,
     systems::{
         clock::Rate,
-        params::{Configuration, Fault, Order, Params, Tuned, Value, Walk, Why, unit},
+        params::{Configuration, Fault, Order, Params, Part, Tuned, Value, Walk, Why, unit},
     },
 };
 use oxel_ground_render::{Picture, camera::Orbit};
@@ -172,6 +172,15 @@ fn parts(faults: Vec<Fault>, all: &mut Configuration) -> (bool, Vec<Fault>) {
     (!all.values.is_empty(), faults)
 }
 
+/// Makes them as they are elsewhere. What the player has turned goes along.
+fn anew<T: Part + Clone>(all: &mut Tuned<T>, made: T) {
+    let turned = Configuration::of("", all);
+    *all = Tuned::new(made);
+    for fault in Order::Load(turned).obey(all) {
+        eprintln!("{fault}");
+    }
+}
+
 impl Desk {
     /// Turns what the window has of it at once, and leaves the rest to the world. Whatever
     /// the window cannot turn as asked is in the list.
@@ -250,7 +259,7 @@ impl Desk {
             hud: !opts.no_hud,
             paused: false,
             weather: Tuned::new(Weather::of(opts.map)),
-            time: Tuned::default(),
+            time: Tuned::new(Time::of(site)),
             skies: 0,
             outside: None,
             reset: None,
@@ -348,11 +357,11 @@ impl Desk {
     }
     /// Another map has another weather, but for what the player has turned.
     pub fn move_to(&mut self, map: &Map) {
-        let turned = Configuration::of("", &mut self.weather);
-        self.weather = Tuned::new(Weather::of(map));
-        for fault in Order::Load(turned).obey(&mut self.weather) {
-            eprintln!("{fault}");
-        }
+        anew(&mut self.weather, Weather::of(map));
+    }
+    /// Another experiment may begin slowed down, but for whoever has chosen a speed.
+    pub fn settle(&mut self, site: &Site) {
+        anew(&mut self.time, Time::of(site));
     }
     /// How the clock steps: by the time that has passed, unless somebody asked for
     /// fixed ticks on the command line.

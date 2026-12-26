@@ -2,7 +2,10 @@ use super::*;
 use crate::{display::Display, drive::STEP, field::Field, options::Options};
 use clap::Parser;
 use egui::{Event, FullOutput, Modifiers, PointerButton, RawInput, Shape};
-use oxel_ground::{Controls, systems::clock::Simulation};
+use oxel_ground::{
+    Controls,
+    systems::{clock::Simulation, params::Configuration},
+};
 use oxel_ground_render::{Gpu, offscreen};
 use std::path::PathBuf;
 
@@ -629,6 +632,39 @@ fn the_hall_runs_again_goes_on_and_slows_down_by_key() {
         step(&mut d, tap(back));
         assert_eq!(d.game.desk.site.key, first);
     }
+}
+
+#[test]
+fn a_short_experiment_begins_slowed_unless_the_player_chose_a_speed() {
+    let mut d = Driver::on("hall");
+    let key = |d: &mut Driver, key: Key| {
+        d.input(tap(key));
+        d.advance();
+        d.show();
+        let desk = &d.game.desk;
+        (desk.site.show.expect("an experiment").pace, desk.speed())
+    };
+    let shows = d.game.desk.map.sites.iter().filter_map(|s| s.show);
+    let slowed = shows.clone().position(|s| s.pace < 1.);
+    let slowed = slowed.expect("one that begins slowed");
+    assert!(slowed > 0 && shows.clone().all(|s| (0.0625..=1.).contains(&s.pace)));
+    for _ in 1..slowed {
+        assert_eq!(key(&mut d, Key::D), (1., 1.));
+    }
+    assert_eq!(key(&mut d, Key::D), (0.25, 0.25));
+    // It is no choice of the player, so it neither goes along nor into a configuration.
+    assert_eq!(Configuration::of("", &mut d.game.desk.time).values.len(), 0);
+    assert_eq!(key(&mut d, Key::A), (1., 1.));
+    // In real time after all, and it stays so when it runs again.
+    key(&mut d, Key::D);
+    key(&mut d, Key::M);
+    assert_eq!(key(&mut d, Key::M), (0.25, 1.));
+    assert_eq!(key(&mut d, Key::Space), (0.25, 1.));
+    // Slower by choice goes along.
+    key(&mut d, Key::A);
+    key(&mut d, Key::M);
+    assert_eq!(key(&mut d, Key::M), (1., 0.0625));
+    assert_eq!(key(&mut d, Key::D), (0.25, 0.0625));
 }
 
 #[test]

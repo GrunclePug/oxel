@@ -312,6 +312,7 @@ impl Game {
         if d.map != map {
             d.move_to(map);
         }
+        d.settle(site);
         (d.map, d.site, d.leaves) = (map, site, None);
         d.camera.following = true;
         d.release();

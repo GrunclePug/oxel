@@ -103,12 +103,14 @@ pub const SHOWS: &[Show] = &[
         "water/dam-break-profile",
         "Dam break in a flume",
         cases::dam_break_flume,
-    ),
+    )
+    .slowed(0.25),
     Show::new(
         "water/dam-break-box",
         "Dam break on a box",
         cases::dam_break_box,
-    ),
+    )
+    .slowed(0.25),
 ];
 
 /// A shape for a scene, so many times larger.

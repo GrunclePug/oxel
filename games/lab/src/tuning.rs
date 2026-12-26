@@ -1,7 +1,13 @@
 //! Parameters outside the world: what the player likes, configurations on the disk, and
 //! numbers as people type them. The laws have theirs in the crates, see
 //! [`oxel_ground::systems::params`].
-use crate::{drive::Desk, looks::LOOKS, maps::Map, moved::MOVED, options::Options};
+use crate::{
+    drive::Desk,
+    looks::LOOKS,
+    maps::{Map, Site},
+    moved::MOVED,
+    options::Options,
+};
 use anyhow::{Context, Result, bail, ensure};
 use oxel_ground::systems::{
     params,
@@ -129,6 +135,13 @@ params! {
         /// How fast everything moves. 1 is real time. The key M goes through three speeds of
         /// the clock.
         pub speed: f64 = 1., "slow motion" [0.0625..=1., "×", 0.01];
+    }
+}
+impl Time {
+    pub fn of(site: &Site) -> Self {
+        Self {
+            speed: site.show.map_or(1., |show| show.pace),
+        }
     }
 }
 params! {

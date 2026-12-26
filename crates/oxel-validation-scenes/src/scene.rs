@@ -12,10 +12,21 @@ pub struct Show {
     /// Two or three words.
     pub title: &'static str,
     pub begin: fn() -> Scene,
+    /// How fast it runs at first, 1 being real time. What is over in a second begins slowed.
+    pub pace: f64,
 }
 impl Show {
     pub const fn new(rig: &'static str, title: &'static str, begin: fn() -> Scene) -> Self {
-        Self { rig, title, begin }
+        Self {
+            rig,
+            title,
+            begin,
+            pace: 1.,
+        }
+    }
+    pub const fn slowed(mut self, pace: f64) -> Self {
+        self.pace = pace;
+        self
     }
 }
 
