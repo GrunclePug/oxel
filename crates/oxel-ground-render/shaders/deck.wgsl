@@ -106,16 +106,25 @@ const DECK_MIRROR_LEFT=0.02;
 fn deck_soft(thick:f32)->f32 {
     return deck_dense()*saturate(deck_crisp()*thick*deck_full()-0.5*deck_trims());
 }
+/// Blue between the clouds, as `sky_at` has it, and not the mean of a sky with clouds. Near the
+/// horizon there is no telling them apart.
+fn sky_between(ray:vec3f)->vec3f {
+    let blue=(1.-deck_higher())*smoothstep(0.,0.06,ray.y);
+    var light=vec3f(0.);
+    if blue<1. { light=(1.-blue)*style_sky(ray); }
+    if blue>0. {
+        let as_ever=sky_clear;
+        sky_clear=1.;
+        light+=blue*style_sky(ray);
+        sky_clear=as_ever;
+    }
+    return light;
+}
 /// Radiance of the sky with its clouds, as water or something shiny at `p` shows it along
 /// `ray`. A short walk through the same cells, without their small shapes.
 fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
-    let around=style_sky(ray);
-    if frame.deck[2].w<=0. || ray.y<=0.005 { return around; }
-    // Blue between them, as `sky_at` has it, and not the mean of a sky with clouds.
-    let as_ever=sky_clear;
-    sky_clear=1.;
-    let clear=mix(around,style_sky(ray),(1.-deck_higher())*smoothstep(0.,0.06,ray.y));
-    sky_clear=as_ever;
+    if frame.deck[2].w<=0. || ray.y<=0.005 { return style_sky(ray); }
+    let clear=sky_between(ray);
     let off=p-frame.eye.xyz;
     let here=frame.deck[0].w+off.y;
     let span=deck_span(here,ray);
@@ -167,31 +176,74 @@ fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
     let haze=deck_clear(here,ray,far/(1.-through));
     return style_clouds(ray,clear,vec4f(light*haze+clear*((1.-haze)*(1.-through)),through));
 }
-/// The same as water shows it. Its ripples, some 0.3 m long, are smaller than a pixel far
-/// away, and each of them mirrors another part of the sky. Together they smear it. `dice`
-/// is a number of its own for each pixel.
-fn sky_on_water(p:vec3f, ray:vec3f, dice:f32)->vec3f {
-    let leg=p-frame.eye.xyz;
-    let far=length(leg);
-    // How much water a pixel shows, m along the way there.
-    let reach=far*far*frame.viewport.w/max(-leg.y,0.1);
-    let smears=smoothstep(0.05,0.6,reach);
+const DECK_SMEAR_STEPS=10;
+/// How wide the lumps of a cloud are, m. Light gets through between them.
+const DECK_LUMPS=40.;
+/// The same for a mirror that spreads each ray by `wide` radians to all sides: a walk through
+/// copies of the clouds with wider and wider cells. Nothing in it is left to chance, so it
+/// has no grain and stands still in the world.
+fn sky_smeared(p:vec3f, ray:vec3f, wide:f32)->vec3f {
+    if frame.deck[2].w<=0. || ray.y<=0.005 { return style_sky(ray); }
+    let clear=sky_between(ray);
+    let off=p-frame.eye.xyz;
+    let here=frame.deck[0].w+off.y;
+    let span=deck_span(here,ray);
+    let end=min(min(span.y,span.x+1.5e4),4e4);
+    if span.x>=end { return clear; }
+    let c=dot(ray,frame.solar.xyz);
+    let cell=1./(frame.deck[0].z*f32(textureDimensions(cloud_air).x));
+    let begin=max(span.x,50.);
+    // Each step is longer than the last one, as the cells are.
+    let grows=pow(max(end/begin,1.),1./f32(DECK_SMEAR_STEPS));
     var light=vec3f(0.);
-    if smears<1. { light=(1.-smears)*sky_mirrored(p,ray); }
+    var through=1.;
+    var far=0.;
+    var t=begin;
+    for(var i=0;i<DECK_SMEAR_STEPS && through>DECK_MIRROR_LEFT;i++) {
+        let step=t*(grows-1.);
+        let middle=t+0.5*step;
+        t+=step;
+        let copy=clamp(log2(1.3*wide*middle/cell),1.,4.);
+        var place=deck_place(off.xz+ray.xz*middle,deck_height(here,ray,middle));
+        let rim=0.5*exp2(ceil(copy))/frame.deck[2].z;
+        place.z=clamp(place.z,rim,1.-rim);
+        let some=textureSampleLevel(cloud_air,pack_sampler,place,copy).rgb;
+        if some.r<1e-4 { continue; }
+        let takes=deck_dense()*some.r/(1.+DECK_LUMPS*deck_dense()*(1.-some.r));
+        let depths=some.gb/some.r;
+        let weight=through*(1.-exp(-takes*step));
+        light+=weight*(frame.deck[4].rgb*deck_sunlit(c,depths.x)
+            +frame.deck[5].rgb*(0.318309886*deck_sky()/(1.+0.3*depths.y))
+            +frame.deck[6].rgb*0.08);
+        far+=weight*middle;
+        through-=weight;
+    }
+    if through>=1. { return clear; }
+    let haze=deck_clear(here,ray,far/(1.-through));
+    return style_clouds(ray,clear,vec4f(light*haze+clear*((1.-haze)*(1.-through)),through));
+}
+/// Slopes of three ripples, towards the eye and across, in the measure of all of them: for a
+/// flat look, which meets hardly any that turn away, and for one from above.
+const DECK_RIPPLES=array<vec4f,3>(vec4f(0.45,-0.9,1.3,0.),vec4f(1.05,0.9,-0.65,1.1),vec4f(1.75,0.,-0.65,-1.1));
+/// The sky as water shows it along `ray`, when the slopes of ripples finer than a pixel vary
+/// by `hidden` along each axis, and `gusts` times as much here. Each of them mirrors another
+/// part of the sky. Together they smear it, over flat water mostly upwards. As long as the
+/// longest of them still show, those break up the picture by themselves.
+fn sky_on_water(p:vec3f, ray:vec3f, hidden:f32, gusts:f32)->vec3f {
+    // A slope turns what it mirrors by twice as much.
+    let wide=2.*sqrt(hidden*gusts);
+    let smears=smoothstep(1e-3,3e-3,hidden);
+    var light=vec3f(0.);
+    if smears<1. { light=(1.-smears)*sky_smeared(p,ray,0.55*wide); }
     if smears<=0. { return light; }
-    let along=leg.xz/max(length(leg.xz),1e-3);
-    let sine=clamp(-leg.y/max(far,1e-3),0.,1.);
-    let view=vec3f(along.x*sqrt(1.-sine*sine),-sine,along.y*sqrt(1.-sine*sine));
-    for(var i=0;i<4;i++) {
-        // Slopes of ripples are as errors are, 0.08 in a light wind (Cox and Munk 1954).
-        let part=(f32(i)+fract(dice+0.618*f32(i)))/4.;
-        let turn=6.2831853*(dice*7.+0.382*f32(i));
-        let slope=0.08*sqrt(-2.*log(1.-0.97*part))*vec2f(cos(turn),sin(turn));
-        // A flat look meets hardly any of those that turn away.
-        let to_eye=mix(abs(slope.x),slope.x,smoothstep(0.1,0.5,sine));
-        let n=normalize(vec3f(-to_eye*along.x-slope.y*along.y,1.,-to_eye*along.y+slope.y*along.x));
-        let up=reflect(view,n);
-        light+=(0.25*smears)*sky_mirrored(p,normalize(vec3f(up.x,max(up.y,0.02),up.z)));
+    let along=ray.xz/max(length(ray.xz),1e-3);
+    let high=asin(clamp(ray.y,0.,1.));
+    let steep=smoothstep(0.1,0.5,ray.y);
+    for(var i=0;i<3;i++) {
+        let one=wide*mix(DECK_RIPPLES[i].xy,DECK_RIPPLES[i].zw,steep);
+        let up=clamp(high+one.x,0.02,1.5);
+        let way=along+one.y*ray.y/max(cos(up),0.3)*vec2f(-along.y,along.x);
+        light+=smears/3.*sky_smeared(p,normalize(vec3f(way.x*cos(up),sin(up),way.y*cos(up))),0.6*wide);
     }
     return light;
 }

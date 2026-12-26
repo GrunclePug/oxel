@@ -324,67 +324,90 @@ fn clouds_shade_the_ground_that_they_hide_from_the_sun() {
 }
 
 /// Calm water, looked at from above, mirrors a cloud as one smooth shape. The steps of the
-/// walk to it once showed as stacked slices with sharp rims.
+/// walk to it once showed as stacked slices with sharp rims. Ripples finer than a pixel
+/// smear it, which once was a matter of chance and left a pattern of dots.
 #[test]
-fn a_mirrored_cloud_has_no_slices() {
+fn mirrored_clouds_have_no_slices_and_no_grain() {
     let mut stage = Stage::new();
     stage.world = Domain::new_empty(|_: [f64; 2]| Column {
         soil: [0., 0.5, 0., 0.],
         ..Default::default()
     });
     stage.world.set_weather(0., 15., false);
-    let mirror = Style {
-        name: "Mirror".into(),
-        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f { let ray=normalize(p-frame.eye.xyz); return sky_mirrored(p,vec3f(ray.x,-ray.y,ray.z)); }".into(),
-        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(1.),1.,0.,g.n); }".into(),
-        air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
-        finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
-        ..Style::natural()
-    };
-    stage
-        .renderer
-        .set_style(&stage.gpu, mirror, &mut ())
-        .unwrap();
     let clouds = stage.world.clouds();
-    let (mut rims, mut all, mut least, mut most) = (0, 0, 255, 0);
-    for yaw in [0.4, 2.5, 4.6] {
-        let camera = Orbit {
-            target: Location::new(0., 0.5, 0.),
-            yaw,
-            pitch: 0.8,
-            range: 300.,
-            following: false,
-            align: false,
-            glance: 0.,
+    let mut looks = |mirrors: &str, pitches: &[f64]| -> Vec<image::RgbaImage> {
+        let mirror = Style {
+            name: "Mirror".into(),
+            light: format!("fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {{ let v=normalize(p-frame.eye.xyz); let ray=vec3f(v.x,-v.y,v.z); return {mirrors}; }}").into(),
+            ground: "fn style_ground(g:Ground)->Material { return material(vec3f(1.),1.,0.,g.n); }".into(),
+            air: "fn style_air(p:vec3f,c:vec3f)->vec3f { return c; }".into(),
+            finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
+            ..Style::natural()
         };
-        let sky = Skylight {
-            day: None,
-            clouds: clouds.clone(),
-            pace: 1.,
-            blows: vec![],
-            habit: Default::default(),
-            look: Default::default(),
-            eye: camera.eye(),
-            time: 0.,
+        stage
+            .renderer
+            .set_style(&stage.gpu, mirror, &mut ())
+            .unwrap();
+        let mut look = |yaw: f64, pitch: f64| {
+            let camera = Orbit {
+                target: Location::new(0., 0.5, 0.),
+                yaw,
+                pitch,
+                range: 300.,
+                following: false,
+                align: false,
+                glance: 0.,
+            };
+            let sky = Skylight {
+                day: None,
+                clouds: clouds.clone(),
+                pace: 1.,
+                blows: vec![],
+                habit: Default::default(),
+                look: Default::default(),
+                eye: camera.eye(),
+                time: 0.,
+            };
+            stage.renderer.follow(&stage.gpu, Some(&sky), true);
+            stage.seen(&camera, SIZE, &[]).unwrap()
         };
-        stage.renderer.follow(&stage.gpu, Some(&sky), true);
-        let image = stage.seen(&camera, SIZE, &[]).unwrap();
-        let red = |x: u32, y: u32| i32::from(image.get_pixel(x, y)[0]);
-        for (x, y) in (2..SIZE[0] - 2).flat_map(|x| (2..SIZE[1] - 2).map(move |y| (x, y))) {
-            (least, most) = (least.min(red(x, y)), most.max(red(x, y)));
-            // A jump from one pixel to the next where both sides of it are smooth.
-            for (right, down) in [(1, 0), (0, 1)] {
-                let at = |k: u32| red(x + right * k - right, y + down * k - down);
-                let steps = [at(1) - at(0), at(2) - at(1), at(3) - at(2)].map(i32::abs);
-                rims += usize::from(steps[1] > 3 * steps[0].max(steps[2]) + 4);
-                all += 1;
+        let all = pitches
+            .iter()
+            .flat_map(|p| [0.4, 2.5, 4.6].map(|y| (y, *p)));
+        all.map(|(yaw, pitch)| look(yaw, pitch)).collect()
+    };
+    // Share of all steps from one pixel to the next that `counts`, given the step before, the
+    // step itself and the one after, and the brightest pixel over the darkest. From a row on.
+    let share = |images: &[image::RgbaImage], top: u32, counts: fn([i32; 3]) -> bool| {
+        let (mut found, mut all, mut least, mut most) = (0, 0, 255, 0);
+        for image in images {
+            let red = |x: u32, y: u32| i32::from(image.get_pixel(x, y)[0]);
+            for (x, y) in (2..SIZE[0] - 2).flat_map(|x| (top..SIZE[1] - 2).map(move |y| (x, y))) {
+                (least, most) = (least.min(red(x, y)), most.max(red(x, y)));
+                for (right, down) in [(1, 0), (0, 1)] {
+                    let at = |k: u32| red(x + right * k - right, y + down * k - down);
+                    found += u32::from(counts([at(1) - at(0), at(2) - at(1), at(3) - at(2)]));
+                    all += 1;
+                }
             }
         }
-    }
-    let share = rims as f64 / f64::from(all);
-    assert!(most - least > 60, "no cloud: {least} to {most}");
+        (f64::from(found) / f64::from(all), most - least)
+    };
+    let sharp = looks("sky_mirrored(p,ray)", &[0.8]);
+    let (rims, contrast) = share(&sharp, 2, |[before, step, after]| {
+        step.abs() > 3 * before.abs().max(after.abs()) + 4
+    });
+    assert!(contrast > 60, "no cloud: {contrast}");
     // The edges of the clouds themselves are 5e-4, as a walk in steps of 12 m has it.
-    assert!(share < 1.5e-3, "{share:.1e} of the picture are rims");
+    assert!(rims < 1.5e-3, "{rims:.1e} of the picture are rims");
+    let smeared = looks("sky_on_water(p,ray,0.004,1.)", &[0.8, 0.15]);
+    // Up and down again, or down and up, by more than the last digit does. Over the horizon
+    // are the clouds themselves.
+    let (grain, contrast) = share(&smeared, SIZE[1] / 2, |[before, step, _]| {
+        before * step < 0 && before.abs().min(step.abs()) > 2
+    });
+    assert!(contrast > 40, "clouds smeared to one grey: {contrast}");
+    assert!(grain < 1e-4, "{grain:.1e} of the picture are grain");
 }
 
 #[test]

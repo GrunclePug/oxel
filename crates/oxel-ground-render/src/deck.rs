@@ -53,6 +53,9 @@ const VEILED: f32 = 0.5;
 pub(crate) const LAND: Vec3 = Vec3::new(0.183, 0.166, 0.144);
 /// From so far below the lowest cloud on they may stand before land, m.
 pub(crate) const NEAR: f64 = 400.;
+/// Copies of the clouds, each with cells twice as wide as the one before, for mirrors that
+/// smear them.
+const COPIES: u32 = 5;
 
 params! {
     /// How clouds are drawn. None of this changes how they grow.
@@ -331,7 +334,7 @@ pub(crate) struct Deck {
     seen: f64,
     clocked: f64,
     /// How the texture was mixed.
-    mixed: Option<[f64; 2]>,
+    mixed: Option<[f32; 4]>,
     mixes: Mixes,
     /// For the shaders, and for which eye.
     now: Option<([Vec4; WORDS], Location)>,
@@ -340,9 +343,13 @@ pub(crate) struct Deck {
     pub over: Over,
 }
 struct Mixes {
-    pipeline: ComputePipeline,
-    group: BindGroup,
+    /// For all cells, for the first copy with fewer of them, and for the others.
+    pipelines: [ComputePipeline; 3],
+    /// Between two states, and each copy from the one before.
+    groups: Vec<BindGroup>,
     share: Buffer,
+    /// To write each copy, and to read them all.
+    copies: Vec<TextureView>,
     view: TextureView,
 }
 
@@ -363,7 +370,7 @@ impl Deck {
         });
         let size = [shape.side, shape.side, shape.levels].map(|n| n as u32);
         let states = ["Clouds before", "Clouds after"]
-            .map(|label| volume(&gpu.device, label, size, TextureUsages::COPY_DST));
+            .map(|label| volume(&gpu.device, label, size, TextureUsages::COPY_DST, 1));
         let mixes = Mixes::new(gpu, &states, size);
         Self {
             shape,
@@ -577,22 +584,30 @@ impl Deck {
             let share = [1. - self.turns.share, self.turns.share][end];
             f64::from(u8::from(self.turns.ends[end].is_some())) * share * self.turns.left
         });
-        let same = |was: [f64; 2]| (was[0] - before).abs().max((was[1] - after).abs()) < 1e-3;
-        if self.now.is_none() || self.mixed.is_some_and(same) {
+        let Some((look, _)) = self.now else {
+            return;
+        };
+        // The last two make cloud out of drops, as `deck_soft` in `deck.wgsl` does.
+        let [before, after] = [before, after].map(|v| v as f32);
+        let share = [before, after, look[8].w * look[8].y, 0.5 * look[9].x];
+        let same = |was: [f32; 4]| was.iter().zip(share).all(|(a, b)| (a - b).abs() < 1e-3);
+        if self.mixed.is_some_and(same) {
             return;
         }
-        self.mixed = Some([before, after]);
-        let share = [before as f32, after as f32, 0., 0.];
+        self.mixed = Some(share);
         gpu.queue
             .write_buffer(&self.mixes.share, 0, bytemuck::bytes_of(&share));
         let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
             label: Some("Clouds of the moment"),
             timestamp_writes: meter.compute("Clouds of the moment"),
         });
-        pass.set_pipeline(&self.mixes.pipeline);
-        pass.set_bind_group(0, &self.mixes.group, &[]);
-        let [n, levels] = [self.shape.side, self.shape.levels].map(|n| n.div_ceil(4) as u32);
-        pass.dispatch_workgroups(n, n, levels);
+        for (copy, group) in self.mixes.groups.iter().enumerate() {
+            pass.set_pipeline(&self.mixes.pipelines[copy.min(2)]);
+            pass.set_bind_group(0, group, &[]);
+            let cells = [self.shape.side, self.shape.levels].map(|n| n >> copy);
+            let [n, levels] = cells.map(|n| n.div_ceil(4) as u32);
+            pass.dispatch_workgroups(n, n, levels);
+        }
     }
     /// For a picture from `eye`, which a lens may have lifted out of the ground. The
     /// clouds stand in the light of `aloft`, `above` them is a clear sky and `below` the
@@ -702,7 +717,13 @@ fn flat(map: &[f32], n: usize, [x, y]: [f64; 2]) -> f64 {
 impl Mixes {
     fn new(gpu: &Gpu, states: &[Texture; 2], size: [u32; 3]) -> Self {
         let device = &gpu.device;
-        let mixed = volume(device, "Clouds", size, TextureUsages::STORAGE_BINDING);
+        let mixed = volume(
+            device,
+            "Clouds",
+            size,
+            TextureUsages::STORAGE_BINDING,
+            COPIES,
+        );
         let module = shader(
             device,
             "Clouds of the moment",
@@ -715,21 +736,24 @@ impl Mixes {
             mapped_at_creation: false,
         });
         let layout = Self::layout(device);
-        let pipeline = compute(
-            device,
-            &module,
-            "Clouds of the moment",
-            "mix_cs",
-            &[Some(&layout)],
-        );
-        let view = mixed.create_view(&Default::default());
-        let group = Self::group(device, states, &share, &view);
-        Self {
-            pipeline,
-            group,
+        let pipelines = ["mix_cs", "soften_cs", "halve_cs"]
+            .map(|entry| compute(device, &module, entry, entry, &[Some(&layout)]));
+        let copy = |k| {
+            mixed.create_view(&TextureViewDescriptor {
+                base_mip_level: k,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let mut mixes = Self {
+            pipelines,
+            groups: Vec::new(),
             share,
-            view,
-        }
+            copies: (0..COPIES).map(copy).collect(),
+            view: mixed.create_view(&Default::default()),
+        };
+        mixes.bind(gpu, states);
+        mixes
     }
     fn layout(device: &Device) -> BindGroupLayout {
         let entry = |binding, ty| BindGroupLayoutEntry {
@@ -767,32 +791,36 @@ impl Mixes {
             ],
         })
     }
-    fn group(
-        device: &Device,
-        states: &[Texture; 2],
-        share: &Buffer,
-        to: &TextureView,
-    ) -> BindGroup {
-        let [before, after] = states
+    fn bind(&mut self, gpu: &Gpu, states: &[Texture; 2]) {
+        let layout = Self::layout(&gpu.device);
+        let states = states
             .each_ref()
             .map(|t| t.create_view(&Default::default()));
-        crate::gpu::group(
-            device,
-            &Self::layout(device),
-            &[
-                share.as_entire_binding(),
-                BindingResource::TextureView(&before),
-                BindingResource::TextureView(&after),
-                BindingResource::TextureView(to),
-            ],
-        )
-    }
-    fn bind(&mut self, gpu: &Gpu, states: &[Texture; 2]) {
-        self.group = Self::group(&gpu.device, states, &self.share, &self.view);
+        let group = |[before, after]: [&TextureView; 2], to: &TextureView| {
+            crate::gpu::group(
+                &gpu.device,
+                &layout,
+                &[
+                    self.share.as_entire_binding(),
+                    BindingResource::TextureView(before),
+                    BindingResource::TextureView(after),
+                    BindingResource::TextureView(to),
+                ],
+            )
+        };
+        let all = group(states.each_ref(), &self.copies[0]);
+        let halves = self.copies.windows(2).map(|w| group([&w[0]; 2], &w[1]));
+        self.groups = std::iter::once(all).chain(halves).collect();
     }
 }
 
-fn volume(device: &Device, label: &str, size: [u32; 3], usage: TextureUsages) -> Texture {
+fn volume(
+    device: &Device,
+    label: &str,
+    size: [u32; 3],
+    usage: TextureUsages,
+    copies: u32,
+) -> Texture {
     device.create_texture(&TextureDescriptor {
         label: Some(label),
         size: Extent3d {
@@ -800,7 +828,7 @@ fn volume(device: &Device, label: &str, size: [u32; 3], usage: TextureUsages) ->
             height: size[1],
             depth_or_array_layers: size[2],
         },
-        mip_level_count: 1,
+        mip_level_count: copies,
         sample_count: 1,
         dimension: TextureDimension::D3,
         format: TextureFormat::Rgba16Float,
@@ -810,7 +838,7 @@ fn volume(device: &Device, label: &str, size: [u32; 3], usage: TextureUsages) ->
 }
 /// One empty texel for pictures without such a sky.
 pub(crate) fn nothing(device: &Device) -> TextureView {
-    volume(device, "No clouds", [1; 3], TextureUsages::COPY_DST).create_view(&Default::default())
+    volume(device, "No clouds", [1; 3], TextureUsages::COPY_DST, 1).create_view(&Default::default())
 }
 
 /// The picture of the clouds, half as fine as the others. They are soft.

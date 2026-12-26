@@ -20,15 +20,30 @@ fn water_radiance(uv:vec2f,point:vec3f) -> vec3f {
     return max(vec3f(0.),(behind_at(uv)-haze_above(leg/dist)*(1.-t))/max(t,vec3f(0.04)));
 }
 
+/// Variance of the slope of `noise_at` along one axis, over that of its height.
+const NOISE_STEEP=6.7;
+/// How much rougher gusts make water in some places than in others: patches some 4 to 40 m
+/// wide that come and go, dark where they mirror what is higher up.
+fn water_gusts(p:vec3f)->f32 {
+    let leg=p-frame.eye.xyz;
+    let pixel=dot(leg,leg)*frame.viewport.w/max(abs(leg.y),0.1);
+    var sum=0.;
+    for(var k=5;k<=8;k++) {
+        let seen=smoothstep(0.5,2.,CELL*exp2(f32(k))/pixel);
+        if seen>0. { sum+=seen*noise_at(vec3f(p.x,0.,p.z),k,vec3f(0.,0.04*frame.settings.z,9.)).w; }
+    }
+    return exp(0.35*sum);
+}
 // Reverse-Z crossing of the reflected ray and the opaque depth field.
-// Wide steps only locate a bracket. Never shade from a march tap.
-fn water_reflect(p:vec3f,n:vec3f,ray:vec3f) -> vec3f {
+// Wide steps only locate a bracket. Never shade from a march tap. `hidden` is the slope
+// variance of ripples finer than a pixel.
+fn water_reflect(p:vec3f,n:vec3f,ray:vec3f,hidden:f32) -> vec3f {
     // On a steep facet a ray may turn back into water. There is no
     // second interface in the opaque capture. Use the visible horizon,
     // excluding the submerged bed and the below-ground sky.
     let above=vec3f(ray.x,max(ray.y,0.),ray.z);
     let environment=above/max(length(above),1e-6);
-    let far_color=sky_on_water(p,environment,pixel_dice(water_project(p).xy*frame.viewport.xy));
+    let far_color=sky_on_water(p,environment,hidden,water_gusts(p));
     if frame.settings.y<=1.5 || ray.y<=0. {return far_color;}
     // March close to the surface in small intervals. The near field
     // includes thin silhouettes whose apparent elevation can be much
