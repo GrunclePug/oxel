@@ -4,7 +4,7 @@ use crate::{
     field::Tunings,
     maps::{Map, Site},
     options::{Options, TOOLS, TYRES},
-    tuning::{Comfort, Time, Weather},
+    tuning::{Comfort, HOUR, Time, Weather},
     weather::{Outside, Passes},
 };
 use egui::{Key, PointerButton};
@@ -70,8 +70,9 @@ pub struct Desk {
     /// By hand, and how fast the time goes.
     pub weather: Tuned<Weather>,
     pub time: Tuned<Time>,
-    /// Weather that passes, instead of that by hand, and what it is like.
-    pub passes: Option<Passes>,
+    /// Goes up with each other day or hour that the player wants.
+    skies: u32,
+    /// What weather that passes is like.
     pub outside: Option<Outside>,
     pub reset: Option<(&'static Map, &'static Site)>,
     /// On the way to another place since this time of the player, while its ground is made.
@@ -152,9 +153,15 @@ impl Params for Desk {
     }
 }
 
+const PASSES: &str = "weather/passes";
+const PACE: &str = "weather/speed of time";
+/// Whether it is about weather that passes.
+fn of_sky(path: &str) -> bool {
+    path == PACE || ["weather/time of day", "weather/day of the year"].contains(&path)
+}
 /// Whether it is weather that somebody makes by hand. The tide goes on under any sky.
 fn by_hand(path: &str) -> bool {
-    path.starts_with("weather/") && path != "weather/tide"
+    path.starts_with("weather/") && !of_sky(path) && ![PASSES, "weather/tide"].contains(&path)
 }
 /// Leaves in `all` what the window does not know, which is for the world. Says whether there
 /// is any, and what else was wrong.
@@ -169,14 +176,29 @@ impl Desk {
     /// Turns what the window has of it at once, and leaves the rest to the world. Whatever
     /// the window cannot turn as asked is in the list.
     pub fn turn(&mut self, order: Order) -> Vec<Fault> {
-        let names = |all: &Configuration| all.values.keys().any(|path| by_hand(path));
-        if match &order {
-            Order::Set(path, _) | Order::Reset(path) => by_hand(path),
-            Order::Load(all) | Order::Add(all) => names(all),
-        } {
-            // Under a sky of its own the weather would not listen.
-            self.passes = None;
+        let sky = |w: &Weather| (w.passes, w.day, w.hour);
+        let before = sky(&self.weather);
+        // Under a sky of its own the weather by hand would not listen, and the other way round.
+        let passes = match &order {
+            Order::Set(path, _) if by_hand(path) => Some(false),
+            Order::Set(path, _) if of_sky(path) => Some(true),
+            Order::Add(all) if all.values.keys().any(|path| by_hand(path)) => Some(false),
+            _ => None,
+        };
+        // Its clock has gone on since. So the same hour again is news too.
+        let again = matches!(&order, Order::Set(path, _) if of_sky(path) && path != PACE);
+        if let Some(on) = passes {
+            // A configuration that names it itself has the last word.
+            let faults = Order::Set(PASSES.into(), Value::Switch(on)).obey(self);
+            debug_assert!(faults.is_empty(), "{faults:?}");
         }
+        let faults = self.obey(order);
+        if again || sky(&self.weather) != before {
+            self.skies += 1;
+        }
+        faults
+    }
+    fn obey(&mut self, order: Order) -> Vec<Fault> {
         match order {
             Order::Load(all) => return self.load(all),
             Order::Add(mut all) => {
@@ -229,7 +251,7 @@ impl Desk {
             paused: false,
             weather: Tuned::new(Weather::of(opts.map)),
             time: Tuned::default(),
-            passes: None,
+            skies: 0,
             outside: None,
             reset: None,
             leaves: None,
@@ -293,6 +315,23 @@ impl Desk {
     /// Turns something of the window itself.
     pub fn set(&mut self, path: &str, value: Value<String>) {
         for fault in self.turn(Order::Set(path.into(), value)) {
+            eprintln!("{fault}");
+        }
+    }
+    /// The sky of its own that the player wants, if any.
+    pub fn passes(&self) -> Option<Passes> {
+        let w = &*self.weather;
+        w.passes.then(|| Passes {
+            day: w.day,
+            hour: w.hour / HOUR.one,
+            pace: w.pace,
+            turn: self.skies,
+        })
+    }
+    /// Sets some weather by hand that waits as long as a sky of its own passes, as scripts
+    /// want it.
+    pub fn wait_with(&mut self, name: &str, value: Value<String>) {
+        for fault in Order::Set(name.into(), value).obey(&mut self.weather) {
             eprintln!("{fault}");
         }
     }

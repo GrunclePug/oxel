@@ -15,6 +15,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub const HOUR: Unit = Unit {
+    sign: "h",
+    one: 3600.,
+};
 /// Of rain, as people read it.
 const WET: Unit = Unit {
     sign: "mm/h",
@@ -85,9 +89,17 @@ params! {
     }
 }
 params! {
-    /// The weather by hand. Each map brings its own temperature and wind.
+    /// Each map brings its own season, temperature and wind.
     #[derive(Clone, Debug)]
     pub struct Weather {
+        /// On, the weather of the season goes by. Off, it stays as it is set here.
+        pub passes: bool = false, "passes";
+        /// Of the sun, when it begins. Hour, noon, night, sunset, clock.
+        pub hour: f64 = 12. * HOUR.one, "time of day" [0.0..=24. * HOUR.one, HOUR, 0.25 * HOUR.one];
+        /// From New Year. Season, date, summer, winter.
+        pub day: f64 = 170., "day of the year" [0.0..=365., "d", 1.];
+        /// How fast the day goes by.
+        pub pace: f64 = 1., "speed of time" [0.0..=1e4, "×", 1.];
         /// Where it freezes it falls as snow.
         pub rain: f64 = 0., "rain" [0.0..=500. * WET.one, WET, WET.one];
         /// The temperature of the air.
@@ -103,6 +115,7 @@ params! {
 impl Weather {
     pub fn of(map: &Map) -> Self {
         Self {
+            day: map.climate.day,
             air: unit::celsius(map.temperature),
             wind: map.wind.speed,
             towards: map.wind.towards,

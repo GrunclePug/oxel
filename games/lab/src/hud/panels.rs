@@ -1,5 +1,8 @@
 use super::*;
-use crate::weather::{self, PACES, Passes};
+use crate::{
+    tuning::HOUR,
+    weather::{self, PACES},
+};
 use egui::{Align, ScrollArea, UiBuilder, style::ScrollStyle};
 use oxel_ground::systems::params::{Value, unit};
 
@@ -423,12 +426,12 @@ impl Hud {
                     .into_iter()
                     .enumerate()
                 {
-                    let on = d.passes.is_none() == by_hand;
+                    let on = d.weather.passes != by_hand;
                     if chip(ui, beside(0, k, 116.), ("weather", k), name, on) && !on {
-                        d.passes = (!by_hand).then(|| Passes::over(&d.map.climate));
+                        d.set("weather/passes", Value::Switch(!by_hand));
                     }
                 }
-                if let Some(passes) = &mut d.passes {
+                if let Some(passes) = d.passes() {
                     // Time goes on up there. Until another day is ready, the one that was asked for.
                     let now = d.outside.filter(|o| o.turn == passes.turn);
                     let (mut day, mut hour) =
@@ -436,7 +439,8 @@ impl Hud {
                     let other = dial(ui, row(1), "Season", &mut day, [0., 364.], weather::date);
                     if dial(ui, row(2), "Hour", &mut hour, [0., 23.99], weather::clock) || other {
                         // As the date above it reads.
-                        passes.turn_to(day.floor(), hour);
+                        d.set("weather/day of the year", Value::Number(day.floor()));
+                        d.set("weather/time of day", Value::Number(hour * HOUR.one));
                     }
                     text(p, row(3).left_center(), A::LEFT_CENTER, "Time", 12., DIM);
                     for (k, (pace, name)) in PACES.into_iter().enumerate() {
@@ -447,7 +451,7 @@ impl Hud {
                             name,
                             passes.pace == pace,
                         ) {
-                            passes.pace = pace;
+                            d.set("weather/speed of time", Value::Number(pace));
                         }
                     }
                     let says =
@@ -466,7 +470,7 @@ impl Hud {
                         d.set("weather/wind speed", Value::Number(wind));
                     }
                 }
-                let wide = if d.passes.is_some() { 60. } else { w };
+                let wide = if d.weather.passes { 60. } else { w };
                 let on = d.weather.tide;
                 let tide = if on { "Tide on" } else { "Tide off" };
                 if chip(

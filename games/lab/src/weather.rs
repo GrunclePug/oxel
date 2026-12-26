@@ -31,21 +31,6 @@ pub struct Passes {
     /// Goes up with each other day or hour.
     pub turn: u32,
 }
-impl Passes {
-    /// Noon in the season of a map.
-    pub fn over(climate: &Climate) -> Self {
-        Self {
-            day: climate.day,
-            hour: 12.,
-            pace: PACES[0].0,
-            turn: 0,
-        }
-    }
-    pub fn turn_to(&mut self, day: f64, hour: f64) {
-        (self.day, self.hour) = (day, hour);
-        self.turn += 1;
-    }
-}
 /// The weather as the instruments show it.
 #[derive(Clone, Copy, Debug)]
 pub struct Outside {

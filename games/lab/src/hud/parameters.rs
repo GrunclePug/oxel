@@ -88,7 +88,7 @@ pub struct Menu {
     board: Board,
     world: Option<Arc<crate::field::Tunings>>,
     /// Which state of those of the window is in it.
-    window: [u64; 2],
+    window: [u64; 4],
     lines: Vec<Line>,
     /// The lines are not those of now.
     stale: bool,
@@ -255,8 +255,11 @@ impl Menu {
             _ => true,
         };
         // The size of the panels has keys of its own.
-        let [picture, comfort] = &mut self.window;
-        let turned = d.picture.news(picture) | d.comfort.news(comfort);
+        let [picture, comfort, weather, time] = &mut self.window;
+        let turned = d.picture.news(picture)
+            | d.comfort.news(comfort)
+            | d.weather.news(weather)
+            | d.time.news(time);
         if other || turned || self.board.rows.is_empty() {
             self.world.clone_from(&d.world);
             self.board = Board::default();
@@ -443,8 +446,8 @@ impl Menu {
         }
     }
 
-    fn set(&mut self, d: &mut Desk, row: usize, value: Value) {
-        let row = &mut self.board.rows[row];
+    fn set(&mut self, d: &mut Desk, i: usize, value: Value) {
+        let row = &self.board.rows[i];
         let value = match value {
             Value::Number(x) if x.is_nan() => return,
             Value::Number(x) => {
@@ -453,9 +456,12 @@ impl Menu {
             }
             other => other,
         };
-        if row.now == value {
-            return;
+        if row.now != value {
+            self.put(d, i, value);
         }
+    }
+    fn put(&mut self, d: &mut Desk, row: usize, value: Value) {
+        let row = &mut self.board.rows[row];
         // It shows at once, and the world says so a tick later.
         row.now = value;
         let value = match value {
@@ -680,8 +686,9 @@ impl Menu {
         let Some(x) = tuning::typed(&words, &row).filter(|_| words != was) else {
             return;
         };
-        self.set(d, k, Value::Number(x));
         let [low, high] = row.spec.range;
+        // Also the value that stands there: the same hour again begins the day again.
+        self.put(d, k, Value::Number(x.clamp(low, high)));
         if !(low..=high).contains(&x) {
             let ends = [low, high].map(|x| figure(&row, &Value::Number(x)));
             let sign = row.spec.unit.sign;
