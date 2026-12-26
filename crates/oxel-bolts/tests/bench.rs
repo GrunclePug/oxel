@@ -2,7 +2,7 @@
 //! nothing, what comes off lies about, and it goes on again.
 use glam::DVec3 as V;
 use oxel_bodies::Bodies;
-use oxel_bolts::{Exhibit, Hands, Piece, Works};
+use oxel_bolts::{Exhibit, Hands, Piece, Works, scene::Thing};
 use oxel_ground::{Column, Domain, Location, systems::TICK};
 
 /// A game steps its world on a thread of its own.
@@ -47,14 +47,15 @@ impl Shop {
             self.world.step_empty(TICK, Location::ZERO);
             // A nut is always drawn once, on its bolt or wherever it fell.
             let now = self.works.pieces(&self.world);
-            let nuts = now.iter().filter(|p| (5..9).contains(&(p.shape % 13)));
+            let nuts = now.iter().filter(|p| is_nut(p.shape));
             assert_eq!(nuts.count(), self.nuts);
             // What has the same shape at the same place of the list is the same
-            // thing. From one bolt to the next are 67 mm, and nothing falls far
-            // enough to come that far in a tick. Only a tool may.
+            // thing. From one bolt to the next are 73 mm, and nothing goes that
+            // far to the side in a tick. What falls from the top lands with 4 m/s.
             for (a, b) in self.last.iter().zip(&now) {
-                let went = V::from_array(b.at.relative_to(a.at)).length();
-                let same = a.shape == b.shape && a.shape % 13 < 9;
+                let went = V::from_array(b.at.relative_to(a.at));
+                let went = went.with_y(0.8 * went.y).length();
+                let same = a.shape == b.shape && (is_nut(a.shape) || a.shape % EACH < 5);
                 assert!(!same || went < 0.065, "shape {} went {went} m", a.shape);
             }
             self.last = now;
@@ -74,7 +75,13 @@ impl Shop {
         own.map(|p| p.at.relative_to(Location::ZERO)[1]).collect()
     }
 }
+/// Shapes of one bench.
+const EACH: usize = 15;
+fn is_nut(shape: usize) -> bool {
+    (5..9).contains(&(shape % EACH))
+}
 const IDLE: Hands = Hands {
+    there: true,
     turn: 0.,
     hard: false,
     lean: [0.; 2],
@@ -88,6 +95,13 @@ const IDLE: Hands = Hands {
 fn what_comes_off_goes_on_again() {
     for kind in [Exhibit::Wheel, Exhibit::Flange] {
         let mut shop = Shop::new(kind);
+        let new = shop.steps();
+        let nobody = Hands {
+            there: false,
+            ..IDLE
+        };
+        shop.go(nobody, 1.);
+        assert_eq!(shop.steps(), new, "it is put down and wakes nobody");
         shop.go(IDLE, 2.);
         let (before, body) = (shop.steps(), shop.works.body(&shop.world).unwrap());
         shop.go(IDLE, 1.);
@@ -103,7 +117,7 @@ fn what_comes_off_goes_on_again() {
             3.,
         );
         assert!(shop.pull(0) > 20e3, "{}", shop.pull(0));
-        shop.go(IDLE, 3.);
+        shop.go(IDLE, 4.);
         let before = shop.steps();
         shop.go(IDLE, 1.);
         assert_eq!(shop.steps(), before, "it rests when it is tight");
@@ -118,7 +132,7 @@ fn what_comes_off_goes_on_again() {
                 4.,
             );
         }
-        let plate = if kind == Exhibit::Wheel { 1 } else { 14 };
+        let plate = Thing::Plate.shape(kind);
         let on = shop.high(plate)[0];
         let left: Vec<_> = {
             let bench = shop.works.bench(&shop.world);
@@ -137,7 +151,7 @@ fn what_comes_off_goes_on_again() {
             Exhibit::Flange => {
                 assert!((off - on).abs() < 5e-3, "{on} {off}");
                 // The nuts that lay on it went up and down with it.
-                let nuts = shop.high(18);
+                let nuts = shop.high(Thing::Nut(0).shape(kind));
                 assert!(!nuts.is_empty());
                 assert!(nuts.iter().all(|n| *n > off || *n < off - 0.1), "{nuts:?}");
             }
@@ -165,7 +179,7 @@ fn what_comes_off_goes_on_again() {
                 turn: 1.,
                 ..IDLE
             },
-            3.,
+            4.,
         );
         let pull = shop.pull(shop.works.bench(&shop.world).nut);
         assert!(pull > 20e3, "{pull}");
@@ -203,4 +217,95 @@ fn two_benches_end_alike() {
             .collect::<Vec<_>>()
     };
     assert_eq!(run(), run());
+}
+
+/// Nothing but the bolts holds the lower flange. With the last nut it slides
+/// down the pipe onto the braces, and hands bring it up again for a new one.
+#[test]
+fn the_lower_flange_falls_with_the_last_nut() {
+    let kind = Exhibit::Flange;
+    let mut shop = Shop::new(kind);
+    shop.go(IDLE, 2.);
+    let sunk = |shop: &Shop| shop.works.bench(&shop.world).on.all.sunk();
+    // It hangs on the nuts, and nobody has tightened them.
+    assert!(sunk(&shop) < 1e-3, "{}", sunk(&shop));
+    let off = Hands { turn: -1., ..IDLE };
+    shop.go(Hands { tool: 2, ..off }, 4.);
+    for _ in 0..6 {
+        shop.go(Hands { next: 1, ..off }, 4.);
+    }
+    shop.go(IDLE, 1.);
+    assert!(
+        sunk(&shop) < 0.03,
+        "one nut still holds it: {}",
+        sunk(&shop)
+    );
+    shop.go(Hands { next: 1, ..off }, 0.);
+    // The driver does not go down with it, through the flange above.
+    let (driver, plate) = (Thing::Tool(3), Thing::Plate);
+    for tick in 0..300 {
+        shop.go(if tick < 240 { off } else { IDLE }, TICK);
+        let [driver, plate] = [driver, plate].map(|t| shop.high(t.shape(kind))[0]);
+        assert!(driver > plate, "tick {tick}: {driver} m below {plate} m");
+    }
+    let (_, stop) = Exhibit::lap().stop;
+    let falls = -stop - Exhibit::lap().lip - Exhibit::flange().ring.thick;
+    assert!(
+        (sunk(&shop) - falls).abs() < 5e-3,
+        "{} {falls}",
+        sunk(&shop)
+    );
+    let ring = shop.high(Thing::Ring.shape(kind))[0];
+    // No nut lies on the flange where its bolt has to come up again.
+    let nuts = [0, 1, 2].map(|k| shop.high(Thing::Nut(k).shape(kind)));
+    assert!(nuts.iter().flatten().all(|n| *n < 0.6), "{nuts:?}");
+    let bolts = shop.high(Thing::Bolt.shape(kind));
+    assert!(ring < 0.45 && bolts.iter().all(|b| *b < 0.5), "{ring}");
+    let before = shop.steps();
+    shop.go(IDLE, 1.);
+    assert_eq!(
+        shop.steps(),
+        before,
+        "it lies there, and that costs nothing"
+    );
+
+    shop.go(Hands { put: true, ..IDLE }, 1.5);
+    let fingers = Hands { turn: 1., ..IDLE };
+    shop.go(fingers, 3.);
+    assert!(sunk(&shop) < 2e-3, "a hand holds it: {}", sunk(&shop));
+    shop.go(IDLE, 2.);
+    assert!(sunk(&shop) < 0.03, "and then the nut: {}", sunk(&shop));
+}
+
+/// The tool is a body all the way. It comes from outside, goes round the pipe,
+/// and never lies in anything that stands there.
+#[test]
+fn a_tool_comes_from_outside() {
+    let kind = Exhibit::Flange;
+    let pipe = Exhibit::lap().pipe;
+    for tool in 0..3 {
+        let mut shop = Shop::new(kind);
+        shop.go(IDLE, 1.);
+        shop.go(Hands { tool, ..IDLE }, 0.);
+        let thing = Thing::Tool(tool as u8 + 1).shape(kind);
+        for next in [1, 3, 4] {
+            shop.go(Hands { next, ..IDLE }, 0.);
+            for _ in 0..150 {
+                shop.go(Hands { turn: 1., ..IDLE }, TICK);
+                let pieces = shop.works.pieces(&shop.world);
+                let own = pieces.iter().find(|p| p.shape == thing).unwrap();
+                let at = own.at.relative_to(Location::ZERO);
+                let far = at[0].hypot(at[2]);
+                assert!(
+                    at[1] < 0.8 || far > pipe,
+                    "tool {tool} is {far} m from the axis"
+                );
+            }
+            let bench = shop.works.bench(&shop.world);
+            assert!(
+                bench.on.all.nuts[bench.nut].turned < -0.05,
+                "tool {tool} turns it"
+            );
+        }
+    }
 }

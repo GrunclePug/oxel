@@ -1,15 +1,18 @@
 //! What a player holds: fingers, a spanner, an impact driver. A tool is a body
 //! that touches the nut, and a hand can only do so much.
 use crate::assembly::Assembly;
+use crate::contact::Pile;
 use crate::hex::{Dogs, Hex, Jaws};
-use crate::law::{Hold, Law, Turn};
-use crate::part::{Mass, Part};
+use crate::law::{Hold, Law, Post, Posts, Turn};
+use crate::part::{Mass, Part, speed_at};
 use glam::{DQuat as Q, DVec3 as V};
 use std::f64::consts::{PI, TAU};
 
 /// One arm across a spanner, N. Thirty men reached 39.5 N m, SD 13.3, on one
 /// of 241 mm (Mital and Channaveeraiah 1988, as a review quotes it).
 pub const ARM: f64 = 165.;
+/// How hard fingers draw a nut off that a tool turns loose, N.
+const DRAWS: f64 = 3.;
 /// How fast a hand moves with it, m/s.
 pub const HAND: f64 = 0.4;
 
@@ -33,6 +36,8 @@ pub struct Spanner {
     /// From the nut to the hand.
     pub length: f64,
     pub mass: f64,
+    /// How far the handle stands off the head.
+    pub lift: f64,
 }
 impl Spanner {
     /// The usual one for a nut this wide across its flats. ISO 691 gives the
@@ -45,7 +50,12 @@ impl Spanner {
             open,
             length: 11. * flats,
             mass: 0.11 * (flats / 0.018).powi(3),
+            lift: 0.,
         }
+    }
+    /// The same with a cranked handle that stands off by this much.
+    pub fn cranked(self, lift: f64) -> Self {
+        Self { lift, ..self }
     }
     /// The same with a longer handle, such as a wheel brace.
     pub fn long(self, length: f64) -> Self {
@@ -103,7 +113,46 @@ pub enum Tool {
     Spanner(Spanner),
     Driver(Driver),
 }
-/// A tool that is on a nut.
+impl Tool {
+    /// Points on its skin that can run into something, in the axes of its body.
+    fn skin(&self, jaws: &Jaws, height: f64) -> Vec<V> {
+        let mut out = vec![];
+        let mut round = |middle: V, radius: f64, from: usize| {
+            out.extend((from..=16 - from).map(|k| {
+                let (sin, cos) = (k as f64 * PI / 8.).sin_cos();
+                middle + V::new(sin, 0., -cos) * radius
+            }));
+        };
+        match self {
+            Self::Fingers => {}
+            Self::Spanner(s) => {
+                // Nothing is ahead of an open end.
+                let from = if s.open { 3 } else { 0 };
+                for y in jaws.tall {
+                    round(jaws.at + V::Y * y, 0.8 * s.wide, from);
+                }
+                let steps = (s.length / 0.012) as usize;
+                out.extend((2..=steps).flat_map(|k| {
+                    let along = k as f64 / steps as f64;
+                    let lift = s.lift * (along / 0.2).min(1.);
+                    [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)].map(|(x, y)| {
+                        let half = V::new(0.3 * x * s.wide, 0.15 * y * s.wide, 0.);
+                        jaws.at + half + V::new(0., lift, along * s.length)
+                    })
+                }));
+            }
+            Self::Driver(d) => {
+                for y in [-0.5 * height, 2. * height] {
+                    round(V::Y * y, 0.72 * d.wide, 0);
+                }
+            }
+        }
+        out
+    }
+}
+/// A hand takes out what swings within this time, s.
+const STEADY: f64 = 0.02;
+/// A tool in a hand, on a nut or on its way.
 pub struct Held {
     pub tool: Tool,
     pub nut: usize,
@@ -114,6 +163,10 @@ pub struct Held {
     hold: usize,
     hand: usize,
     dogs: usize,
+    /// What it runs into, and the link that knows of it.
+    clears: usize,
+    /// The hand goes along with the nut, and lets the tool turn about it.
+    rides: bool,
     /// Where the trigger is, -1 to 1.
     trigger: f64,
 }
@@ -146,6 +199,8 @@ impl Assembly {
             hold,
             hand,
             dogs: usize::MAX,
+            clears: usize::MAX,
+            rides: true,
             trigger: 0.,
         });
     }
@@ -173,8 +228,22 @@ impl Assembly {
         }
         self.calm = 0.;
     }
-    /// Puts a tool on nut `i`. Its handle points to `towards`, an angle from +Z
-    /// to +X about the bolt, or as close to it as the flats allow.
+    /// The way of a handle closest to `towards`, an angle from +Z to +X about
+    /// the bolt, at which a tool fits the flats of nut `i`.
+    pub fn fits(&self, i: usize, towards: f64) -> f64 {
+        let back = self.all.parts[self.base].turn.conjugate();
+        let own = back * (self.nut(i).1 * V::Z);
+        let (corner, sixth) = (own.x.atan2(own.z), PI / 3.);
+        corner + ((towards - corner) / sixth).round() * sixth
+    }
+    /// How far nut `i` leans, seen from the base. A flange that hangs on one
+    /// last nut hangs askew, and a tool has to lean with it.
+    pub fn leans(&self, i: usize) -> Q {
+        let back = self.all.parts[self.base].turn.conjugate();
+        Q::from_rotation_arc(V::Y, back * (self.nut(i).1 * V::Y))
+    }
+    /// Puts a tool on nut `i`. Its handle points to `towards`, or as close to
+    /// it as the flats allow.
     pub fn take(&mut self, tool: Tool, i: usize, towards: f64) {
         if self.nuts[i].gone {
             return;
@@ -182,19 +251,23 @@ impl Assembly {
         if matches!(tool, Tool::Fingers) {
             return self.grasp(i);
         }
+        let at = self.all.parts[self.base].own(self.nut(i).0);
+        self.bring(tool, i, at, self.fits(i, towards));
+        self.guide(None);
+    }
+    /// A hand comes with a tool for nut `i`. The middle of its jaws is at `at`
+    /// and its handle points to the angle `way`, both seen from the base.
+    pub fn bring(&mut self, tool: Tool, i: usize, at: V, way: f64) {
         self.leave();
         self.wake(i);
-        let (at, turn) = self.nut(i);
         let joint = self.nuts[i].joint;
         let base = self.all.parts[self.base];
         let up = base.turn * V::Y;
-        let own = base.turn.conjugate() * (turn * V::Z);
-        let corner = own.x.atan2(own.z);
-        let sixth = PI / 3.;
-        let angle = corner + ((towards - corner) / sixth).round() * sixth;
-        let straight = base.turn * Q::from_rotation_y(angle);
-        let (part, jaws) = match tool {
-            Tool::Fingers => unreachable!("they have been dealt with"),
+        let own = at;
+        let at = base.place(own);
+        let straight = base.turn * Q::from_rotation_y(way);
+        let (mut part, jaws) = match tool {
+            Tool::Fingers => unreachable!("they are on the nut or nowhere"),
             Tool::Spanner(s) => {
                 // Half of its weight is in the head.
                 let far = 0.35 * s.length;
@@ -221,33 +294,32 @@ impl Assembly {
                 (Part::new(at, straight, Mass::Own(0.3, inertia)), jaws)
             }
         };
+        let twist = base.twist();
+        part.set(speed_at(&twist, part.at), base.spin());
         let all = &mut self.all;
         let part = all.add(part);
         let outline = std::mem::take(&mut self.nuts[i].outline);
         let hex = Hex::new(jaws, outline, joint.flats, joint.height, joint.nut);
         let hex = all.link(self.nuts[i].bolt.nut, part, Law::Hex(hex));
-        // The hand keeps the head on the nut and level.
+        // The hand keeps the head where it wants it, and level.
         let grips = |all: &mut crate::Cluster, part: usize, grip: V, side: f64, level: f64| {
-            let mut hold = Hold::new(
-                base.own(at),
-                Q::IDENTITY,
-                V::new(side, 2e3, side),
-                [0., level],
-            );
-            hold.grip = grip;
+            let turn = Q::from_rotation_y(way);
+            let mut hold = Hold::new(own, turn, V::new(side, 2e3, side), [0., level]);
+            (hold.grip, hold.damps) = (grip, STEADY);
             all.link(part, self.hand, Law::Hold(hold))
         };
         let hold = grips(all, part, jaws.at, 5e3, 20.);
         let (mut hammer, mut dogs) = (None, usize::MAX);
         let hand = match tool {
-            Tool::Fingers => unreachable!("they have been dealt with"),
+            Tool::Fingers => unreachable!("they are on the nut or nowhere"),
             Tool::Spanner(s) => {
                 let grip = jaws.at + V::Z * s.length;
                 all.link(part, self.hand, Law::Turn(Turn::push(grip, V::X)))
             }
             Tool::Driver(d) => {
                 let inertia = V::new(1e-3, d.hammer, 1e-3);
-                let weight = Part::new(at + up * 0.05, straight, Mass::Own(0.18, inertia));
+                let mut weight = Part::new(at + up * 0.05, straight, Mass::Own(0.18, inertia));
+                weight.set(speed_at(&twist, weight.at), base.spin());
                 let weight = all.add(weight);
                 hammer = Some(weight);
                 grips(all, weight, V::Y * -0.05, 5e4, 200.);
@@ -259,6 +331,12 @@ impl Assembly {
                 all.link(weight, self.hand, Law::Turn(Turn::new(0., 0.)))
             }
         };
+        let pile = Pile::new(tool.skin(&jaws, joint.height), 2e5, 0.15);
+        let clears = Law::Posts(Posts {
+            posts: vec![],
+            pile,
+        });
+        let clears = all.link(part, self.plate, clears);
         self.held = Some(Held {
             tool,
             nut: i,
@@ -268,14 +346,89 @@ impl Assembly {
             hold,
             hand,
             dogs,
+            clears,
+            rides: false,
             trigger: 0.,
         });
+    }
+    /// The hand moves the jaws to this place with the handle at this angle,
+    /// both seen from the base. With nothing it stays on the nut, and leaves
+    /// the angle to whoever pushes the handle.
+    pub fn guide(&mut self, to: Option<(V, f64)>) {
+        let Some(held) = &mut self.held else { return };
+        if matches!(held.tool, Tool::Fingers) {
+            return;
+        }
+        self.calm = 0.;
+        held.rides = to.is_none();
+        let nut = held.nut;
+        let (first, driver) = (held.hold, held.hammer.is_some());
+        let leans = self.leans(nut);
+        for (k, link) in self.all.links[first..].iter_mut().enumerate() {
+            let Law::Hold(hold) = &mut link.law else {
+                continue;
+            };
+            if let Some((at, way)) = to {
+                (hold.at, hold.turn) = (at, leans * Q::from_rotation_y(way));
+            }
+            // A hand turns the head only on its way, and never the hammer.
+            let steers = to.is_some() && k == 0;
+            hold.twist[0] = match (steers, driver) {
+                (false, _) => 0.,
+                (true, false) => 40.,
+                (true, true) => 0.2,
+            };
+        }
+    }
+    /// Where the middle of the jaws is and where the handle points, from the base.
+    pub fn jaws(&self) -> Option<(V, f64)> {
+        let held = self.held.as_ref()?;
+        let Law::Hex(hex) = &self.all.links[held.hex].law else {
+            return None;
+        };
+        let (base, part) = (&self.all.parts[self.base], &self.all.parts[held.part]);
+        let way = base.turn.conjugate() * (part.turn * V::Z);
+        Some((base.own(part.place(hex.jaws.at)), way.x.atan2(way.z)))
+    }
+    /// It has run into a neighbour, the pipe or the flange.
+    pub fn is_blocked(&self) -> bool {
+        let link = self
+            .held
+            .as_ref()
+            .and_then(|h| self.all.links.get(h.clears));
+        matches!(link.map(|l| &l.law), Some(Law::Posts(p)) if p.pile.count() > 0)
+    }
+    /// What stands about nut `i`, in the axes of the plate.
+    fn posts(&self, i: usize, out: &mut Vec<Post>) {
+        out.clear();
+        out.extend(&self.posts);
+        let plate = &self.all.parts[self.plate];
+        for (k, nut) in self.nuts.iter().enumerate().filter(|(k, _)| *k != i) {
+            let joint = &nut.joint;
+            let (tip, along) = self.end(k);
+            let end = self.all.thread(&nut.bolt).end;
+            out.push(Post {
+                top: plate.own(tip + along * V::Y * end),
+                radius: 0.5 * joint.size.d,
+                tall: end + 0.01,
+            });
+            if !nut.gone {
+                let (at, turn) = self.nut(k);
+                out.push(Post {
+                    top: plate.own(at + turn * V::Y * 0.5 * joint.height),
+                    radius: 0.5 * joint.flats,
+                    tall: joint.height,
+                });
+            }
+        }
     }
     /// The hand puts the tool away. The nut keeps the marks.
     pub fn leave(&mut self) {
         let Some(held) = self.held.take() else { return };
         if let Law::Hex(hex) = &self.all.links[held.hex].law {
-            self.nuts[held.nut].outline = hex.points().collect();
+            let nut = &mut self.nuts[held.nut];
+            nut.outline = hex.points().collect();
+            nut.look();
         }
         if held.is_fingers(held.nut) {
             self.weigh(held.part, -0.1);
@@ -284,6 +437,8 @@ impl Assembly {
             self.calm = 0.;
             return;
         }
+        let nut = self.nuts[held.nut].bolt.nut;
+        self.all.parts[nut].force = [0.; 6];
         // The tool came last, so nobody else's place changes.
         self.all.links.truncate(held.hex);
         self.all.parts.truncate(held.part);
@@ -337,25 +492,54 @@ impl Assembly {
         }
     }
 
+    /// Whether the hand turns the tool out of a right-hand thread now.
+    fn loosens(&self) -> bool {
+        let Some(held) = &self.held else { return false };
+        match (held.tool, &self.all.links[held.hand].law) {
+            (Tool::Driver(_), _) => held.trigger > 0.,
+            (_, Law::Turn(hand)) => hand.most > 0. && hand.speed > 0.,
+            _ => false,
+        }
+    }
     /// The hand goes where the nut goes, and its owner walks with the base.
     pub(crate) fn follow(&mut self) {
-        let Some(held) = &self.held else { return };
         let base = self.all.parts[self.base];
         let hand = &mut self.all.parts[self.hand];
         (hand.at, hand.turn, hand.momentum) = (base.at, base.turn, base.twist());
-        if matches!(held.tool, Tool::Fingers) {
+        let Some(held) = &self.held else { return };
+        let (first, rides, fingers) = (held.hold, held.rides, matches!(held.tool, Tool::Fingers));
+        let (nut, part, clears) = (held.nut, held.part, held.clears);
+        if fingers {
+            // They are where the bolt is, which may hang in a loose ring.
+            let end = self.all.shank(&self.nuts[nut].bolt).end;
+            let end = base.own(self.all.parts[self.foot].place(end));
+            if let Law::Hold(hold) = &mut self.all.links[first].law {
+                hold.at = end;
+            }
             return;
         }
-        let at = self.all.parts[self.base].own(self.nut(held.nut).0);
-        let last = self.all.links.len();
-        for link in &mut self.all.links[held.hold..last] {
-            if let Law::Hold(hold) = &mut link.law {
-                hold.at = at;
+        if rides {
+            let (at, leans) = (base.own(self.nut(nut).0), self.leans(nut));
+            for link in &mut self.all.links[first..] {
+                if let Law::Hold(hold) = &mut link.law {
+                    (hold.at, hold.turn) = (at, leans);
+                }
             }
         }
-        // It also bears the weight, or the tool would hang on the nut.
+        if let Law::Posts(law) = &mut self.all.links[clears].law {
+            let mut posts = std::mem::take(&mut law.posts);
+            self.posts(nut, &mut posts);
+            if let Law::Posts(law) = &mut self.all.links[clears].law {
+                law.posts = posts;
+            }
+        }
+        // Somebody who turns a nut loose also draws it off. The last thread
+        // only lifts it to the end of the bolt.
+        let up = base.turn * V::Y * if self.loosens() { DRAWS } else { 0. };
+        self.all.parts[self.nuts[nut].bolt.nut].force = crate::part::six(up, V::ZERO);
+        // The hand bears the weight, or the tool would hang on the nut.
         let down = self.all.gravity;
-        for part in &mut self.all.parts[held.part..] {
+        for part in &mut self.all.parts[part..] {
             part.force = crate::part::six(-down * part.weight(), V::ZERO);
         }
     }

@@ -18,6 +18,7 @@ pub enum Law {
     Bed(Bed),
     Hex(Hex),
     Dogs(Dogs),
+    Posts(Posts),
 }
 pub struct Link {
     pub on: usize,
@@ -230,6 +231,63 @@ impl Face {
     }
     fn finish(&mut self, two: &Two) {
         let back = M3::from_quat(two.from.turn).transpose();
+        self.pile.finish(|v| back * v, |_, _| 0.);
+    }
+}
+
+/// A round piece that stands up along Y: a pipe, a neighbouring nut, a flange.
+#[derive(Clone, Copy, Debug)]
+pub struct Post {
+    /// Middle of its upper face, in the axes of the body it stands on.
+    pub top: V,
+    pub radius: f64,
+    /// From there down.
+    pub tall: f64,
+}
+/// Points of a tool, `on`, that run into what stands on `from`.
+pub struct Posts {
+    pub posts: Vec<Post>,
+    pub pile: Pile,
+}
+impl Posts {
+    /// Depth in a post, and the shortest way out.
+    fn depth(post: &Post, at: V) -> (f64, V) {
+        let away = at - post.top;
+        let r = away.x.hypot(away.z);
+        let side = if r > 0. {
+            V::new(away.x, 0., away.z) / r
+        } else {
+            V::X
+        };
+        let ends = [
+            (post.radius - r, side),
+            (-away.y, V::Y),
+            (post.tall + away.y, V::NEG_Y),
+        ];
+        let least = ends.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+        least.expect("a post has three faces")
+    }
+    fn find(&mut self, two: &Two) {
+        let near = two.near();
+        self.pile.touches.clear();
+        for i in 0..self.pile.points.len() {
+            let p = self.pile.points[i];
+            let at = two.on.place(p.at);
+            let own = two.from.own(at);
+            let deepest = (self.posts.iter())
+                .map(|post| Self::depth(post, own))
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            match deepest {
+                Some((depth, normal)) if depth > -near => {
+                    let held = two.from.turn * p.held;
+                    self.pile.touch(i, at, two.from.turn * normal, depth, held);
+                }
+                _ => self.pile.points[i].leave(),
+            }
+        }
+    }
+    fn finish(&mut self, two: &Two) {
+        let back = two.from.turn.conjugate();
         self.pile.finish(|v| back * v, |_, _| 0.);
     }
 }
@@ -489,6 +547,8 @@ pub struct Hold {
     pub twist: [f64; 2],
     /// Largest force and torque.
     pub most: [f64; 2],
+    /// It looks this far ahead, s, and so slows down what swings on it.
+    pub damps: f64,
     /// Force and moment on `on` at the place, after the last step.
     pub gives: Six,
     place: V,
@@ -505,6 +565,7 @@ impl Hold {
             stiff,
             twist,
             most: [f64::INFINITY; 2],
+            damps: 0.,
             gives: [0.; 6],
             place: V::ZERO,
             away: [0.; 6],
@@ -541,9 +602,11 @@ impl Hold {
     }
     fn pull(&mut self, twist: &Six, h: f64) -> (Six, Mat6) {
         let v = six(speed_at(twist, self.place), last(twist));
-        let end: Six = std::array::from_fn(|i| self.away[i] + h * v[i]);
+        let ahead = h + self.damps;
+        let end: Six = std::array::from_fn(|i| self.away[i] + ahead * v[i]);
         let mut pull = crate::part::times(&self.now, &end).map(|x| -x);
-        let mut slope = self.now;
+        // Per way in this step, and it answers to more than that.
+        let mut slope = self.now.map(|row| row.map(|x| x * ahead / h));
         // No more than the hand can do. Past that the force only turns with
         // the way that it pulls.
         for (from, most) in [(0, self.most[0]), (3, self.most[1])] {
@@ -629,6 +692,7 @@ impl Law {
             Law::Bed(l) => l.find(two),
             Law::Hex(l) => l.find(two),
             Law::Dogs(l) => l.find(two),
+            Law::Posts(l) => l.find(two),
         }
     }
     /// Force on `on` about the fixed point when it moves against `from` with
@@ -654,6 +718,7 @@ impl Law {
             Law::Bed(l) => l.pull::<SLOPES>(twist, bends, h),
             Law::Hex(l) => l.pull::<SLOPES>(twist, hold, h),
             Law::Dogs(l) => l.pull(twist, h),
+            Law::Posts(l) => l.pile.pull::<SLOPES, _>(Steel, twist, hold, h),
         }
     }
     /// Limits of friction from the balance that was just found.
@@ -663,6 +728,7 @@ impl Law {
             Law::Thread(l) => return l.pile.limit(),
             Law::Face(l) => return l.pile.limit(),
             Law::Hex(l) => return l.pile.limit(),
+            Law::Posts(l) => return l.pile.limit(),
             Law::Still(l) => l.limit(),
             _ => {}
         }
@@ -677,6 +743,7 @@ impl Law {
             Law::Bed(l) => l.finish(two),
             Law::Hex(l) => l.finish(two),
             Law::Dogs(l) => l.finish(two),
+            Law::Posts(l) => l.finish(two),
             _ => {}
         }
     }
@@ -686,6 +753,7 @@ impl Law {
             Law::Face(l) => l.pile.energy(),
             Law::Shank(l) => l.energy(),
             Law::Hex(l) => l.pile.energy(),
+            Law::Posts(l) => l.pile.energy(),
             _ => 0.,
         }
     }

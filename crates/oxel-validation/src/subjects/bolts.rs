@@ -1121,10 +1121,7 @@ fn driver(bench: &mut Bench) {
                 .gap("the maker does not say how soft his joint is");
             let mut late = single(d, pitch, grip);
             let early = hammer(&mut late, rate, 1.).1.len();
-            bench
-                .target(&TARGETS, "driver.rate", (blows.len() - early) as f64 / 4.)
-                // It read 26.5 while a step cost the flying hammer speed.
-                .gap("its blows slow down less under load than those of a real one");
+            bench.target(&TARGETS, "driver.rate", (blows.len() - early) as f64 / 4.);
             let more = hammer(&mut all, rate, 2.).0;
             let more = more[more.len() - 1] / pulls[pulls.len() - 1];
             bench.target(&TARGETS, "driver.again", more);

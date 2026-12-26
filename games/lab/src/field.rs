@@ -1610,6 +1610,8 @@ pub(crate) mod tests {
         work(&mut field, 1, 0., Some(egui::Key::Q));
         work(&mut field, 1, 0., Some(egui::Key::Q));
         assert_eq!(seen(&mut field).title, Some("Impact driver"));
+        // The hand fetches it first.
+        work(&mut field, 90, 0., None);
         work(&mut field, 120, 1., None);
         assert!(pull(&mut field) > 20., "{} kN", pull(&mut field));
         work(&mut field, 240, -1., None);

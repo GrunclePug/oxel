@@ -99,13 +99,14 @@ impl Craft for Bench {
             0.
         };
         self.hands = Hands {
+            there: true,
             turn: c.throttle,
             hard: helm.held.has(Key::ShiftLeft),
             pull: helm.held.has(Key::G),
             next: if aside == self.aside { 0 } else { aside as i32 },
             tool: i32::from(helm.tapped.has(Key::Q)),
             put: c.brake && !self.puts,
-            ..Hands::default()
+            lean: [0.; 2],
         };
         (self.aside, self.puts) = (aside, c.brake);
     }

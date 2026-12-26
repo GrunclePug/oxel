@@ -2,7 +2,7 @@
 //! `cargo run --release -p oxel-bolts --example picture -- <folder>`.
 use glam::{DQuat as Q, DVec3 as V, Vec3};
 use oxel_bodies::Bodies;
-use oxel_bolts::{Exhibit, Hands, Works, mesh::Shape, shapes};
+use oxel_bolts::{Exhibit, Hands, Works, mesh::Shape, scene::Thing, shapes};
 use oxel_ground::{Column, Domain, Location, systems::TICK};
 
 const WIDE: usize = 1280;
@@ -128,6 +128,22 @@ fn main() {
     let all = shapes();
     let triangles: usize = all.iter().map(|s| s.indices.len() / 3).sum();
     println!("{} shapes, {triangles} triangles", all.len());
+    // Nuts and a bolt by themselves, to look into the thread.
+    let mut picture = Picture::new(V::new(0.02, 0.075, 0.085), V::new(0., -0.004, 0.), 1.1);
+    for (k, (kind, thing, tilt)) in [
+        (Exhibit::Flange, Thing::Nut(0), 0.),
+        (Exhibit::Flange, Thing::Nut(2), 0.5),
+        (Exhibit::Wheel, Thing::Nut(0), 1.9),
+        (Exhibit::Flange, Thing::Bolt, 1.3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = V::new(0.032 * k as f64 - 0.048, 0., 0.);
+        let turn = Q::from_rotation_x(tilt);
+        picture.draw(&all[thing.shape(kind)], at, turn);
+    }
+    picture.save(&folder.join("nuts.png"));
     let floor = |_: [f64; 2]| Column::default();
     let mut world = Domain::new_box(floor, [[-3.; 2], [3.; 2]]);
     let bodies = Bodies::join(&mut world);
@@ -168,7 +184,10 @@ fn main() {
             }
             println!("{name} {what}: {:?}", works.bench(world).gauges());
         };
-        let still = Hands::default();
+        let still = Hands {
+            there: true,
+            ..Hands::default()
+        };
         go(&mut world, &mut works, still, 0.5);
         shots(&world, &works, "new");
         let ring = Hands {

@@ -313,7 +313,8 @@ impl Shown {
             look,
         );
         let mut bolt = Shape::default();
-        bolt.thread(joint.size, joint.grip + 0.02, mesh::ZINC);
+        // Its height zero is the face below the nut, as for the nut's thread.
+        bolt.thread(joint.size, [-joint.grip, -PLATE[2], 0.02], mesh::ZINC);
         let mut nut = Shape::default();
         nut.nut(&joint, 0., mesh::ZINC);
         let ring = ([f64::NAN; 4], Form::Ball { radius: 0. });
@@ -379,7 +380,7 @@ impl Shown {
             at: self.at.translated((over * (at * LARGER)).to_array()),
             turn: (over * turn).to_array(),
         };
-        let plate = all.all.parts[all.plate];
+        let (plate, grip) = (all.all.parts[all.plate], all.nuts[0].joint.grip);
         let (at, turn) = self.fell.map_or((plate.at, plate.turn), |f| (f.0, f.1));
         let high = (at.y - 0.5 * PLATE[2]).min(self.case.sheet.thick);
         let now = [high, at.x, at.z, 0.];
@@ -401,7 +402,7 @@ impl Shown {
             put(&self.plate, V::Y * -0.5 * PLATE[2], Q::IDENTITY),
             put(&self.plate, at, turn),
             put(&self.ring.1, V::ZERO, Q::IDENTITY),
-            put(&self.bolt, V::Y * -PLATE[2], Q::IDENTITY),
+            put(&self.bolt, V::Y * (grip - PLATE[2]), Q::IDENTITY),
         ];
         if !all.nuts[0].gone {
             let (at, turn) = all.nut(0);

@@ -461,6 +461,7 @@ mod tests {
             Law::Bed(_) => "bed",
             Law::Hex(_) => "hex",
             Law::Dogs(_) => "dogs",
+            Law::Posts(_) => "posts",
         }
     }
     /// Each law says how its force changes with the motion. A wrong slope still
@@ -489,7 +490,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.len(), 9, "{seen:?}");
+        assert_eq!(seen.len(), 10, "{seen:?}");
         for (law, [of, off]) in seen {
             assert!(5 * off < of, "{law}: {off} of {of} slopes are wrong");
         }

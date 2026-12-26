@@ -3,20 +3,23 @@
 //! world. It knows no key, no window and no renderer.
 use crate::assembly::{Assembly, Loose};
 use crate::carry::Carried;
-use crate::mesh::worn;
 use crate::part::{Mass, last, six, speed_at};
+use crate::reach::{Reach, Spot, Stage, wrap};
 use crate::scene::{Exhibit, Thing};
-use crate::tool::{ARM, HAND, Tool, fingers};
+use crate::tool::{ARM, Tool, fingers};
 use glam::{DQuat as Q, DVec3 as V};
 use oxel_bodies::{Bodies, Pose, Solid};
 use oxel_ground::{Domain, Location};
 use oxel_systems::{Body, Io, Keep, Next, Port, Slot, Span, Step, Tape};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
 use std::sync::{Arc, Mutex};
 
 /// What the player wants. Hand it over before every tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hands {
+    /// Somebody stands here. The tool waits beside the nut, and without anybody
+    /// it lies where it belongs.
+    pub there: bool,
     /// 1 tightens, -1 loosens, and less is a slower finger on the trigger or a
     /// weaker arm.
     pub turn: f64,
@@ -43,22 +46,41 @@ pub struct Bench {
     hands: Hands,
     /// Force of the arm now, N. It takes a while to pull hard.
     force: f64,
-    /// Where the handle was when this stroke began, and how long the spanner is
-    /// still off the nut on its way back, s.
-    from: f64,
-    back: f64,
+    /// The way of each tool, first of all that of the fingers, which have none.
+    reach: [Reach; 4],
+    /// The angle at which the handle began this stroke, while the hand pulls.
+    from: Option<f64>,
+    /// How long the tool has been stuck at a neighbour, s.
+    stuck: f64,
+    /// A nut or the plate is to go on as soon as the ring is up.
+    puts: bool,
     /// Since when nobody has done anything, s.
     idle: f64,
     /// Most torque of this pull, N m, for the reading.
     most: f64,
 }
-/// The spanner goes back after this much of a turn, and takes this long.
+/// Its place in the box.
+const DRIVER: usize = 3;
+/// The hand takes a new grip after this much of a turn.
 const STROKE: f64 = PI / 3.;
-const BACK: f64 = 0.35;
-/// An arm needs this long to pull as hard as it can, s.
-const SWELL: f64 = 1.5;
+/// An arm needs this long to pull as hard as it can, s, and moves this fast at
+/// most, m/s.
+const SWELL: f64 = 0.7;
+const SWING: f64 = 0.7;
 /// A tool stays on the nut for this long after the last push, s.
-const LINGER: f64 = 1.;
+const LINGER: f64 = 0.6;
+/// So close is a tool where the hand wants it: m, m along the bolt, and rad.
+const NEAR: [f64; 3] = [1.5e-3, 2.5e-3, 0.04];
+/// A hand that gets no further tries again after this long, s.
+const TRIES: f64 = 0.4;
+/// So fast a hand lifts the lower flange, m/s, and this close below its lip it
+/// is up.
+const RAISE: f64 = 0.8;
+const UP: f64 = 1.5e-3;
+/// And so slow that a nut stays on its bolt, m/s.
+const STILL: f64 = 0.02;
+/// So fast a hand takes a nut off to the side, m/s. That carries it over the rim.
+const ASIDE: f64 = 0.5;
 /// So fast do hands lift a plate, m/s. The engine for loose bodies presses out
 /// about 2 mm a tick, and nuts that lie on the plate have to keep up.
 const LIFT: f64 = 0.1;
@@ -81,83 +103,282 @@ impl Bench {
             tool: 1,
             hands: Hands::default(),
             force: 0.,
-            from: 0.,
-            back: 0.,
-            idle: 0.,
+            reach: [0, 1, 2, 3].map(|k| Reach::new(kind.rack(k))),
+            from: None,
+            stuck: 0.,
+            puts: false,
+            idle: LINGER,
             most: 0.,
         }
     }
     fn held(&self) -> Tool {
         self.kind.tools()[self.tool].1
     }
-    /// Angle of the tool about the bolt, from +Z to +X of the assembly.
-    fn angle(&self) -> Option<f64> {
-        let all = &self.on.all;
-        let way = all.all.parts[all.tool()?.part].turn * V::Z;
-        Some(way.x.atan2(way.z))
-    }
     /// The hands do their part of a tick.
     fn work(&mut self, dt: f64) {
-        let Hands {
-            turn, lean, hard, ..
-        } = self.hands;
-        let (i, tool, home) = (self.nut, self.held(), self.kind.stroke());
-        let bare = self.on.all.is_bare() || self.on.all.nuts[i].gone;
-        if turn == 0. || bare {
-            (self.force, self.idle) = (0., self.idle + dt);
-            let all = &mut self.on.all;
-            all.push(0., HAND);
+        let bare = self.on.all.is_bare() || self.on.all.nuts[self.nut].gone;
+        let works = self.hands.turn != 0. && !bare;
+        self.idle = if works { 0. } else { self.idle + dt };
+        if !works {
+            self.force = 0.;
+        }
+        if self.tool == 0 {
+            self.finger(works);
+        }
+        for k in 1..4 {
+            self.carry(k, works, bare, dt);
+        }
+        self.raise(dt);
+        self.most = self.most.max(self.on.all.torque().abs());
+    }
+    /// Bare fingers on the nut.
+    fn finger(&mut self, works: bool) {
+        let (i, Hands { turn, lean, .. }) = (self.nut, self.hands);
+        let all = &mut self.on.all;
+        if !works {
             all.squeeze(0.);
-            if self.idle > LINGER || bare {
+            if self.idle > LINGER || all.is_bare() || all.nuts[i].gone {
                 all.leave();
             }
             return;
         }
-        self.idle = 0.;
-        if self.back > 0. {
-            self.back -= dt;
-            return;
-        }
-        // The first half of the stroke lies before the handle's best place.
-        let start = home + 0.5 * STROKE * turn.signum();
-        let all = &mut self.on.all;
         if all.tool().is_none_or(|t| t.nut != i) {
-            all.take(tool, i, start);
-            (self.force, self.most) = (0., 0.);
-            self.from = self.angle().unwrap_or(0.);
+            all.take(Tool::Fingers, i, 0.);
+            self.most = 0.;
         }
-        let all = &mut self.on.all;
-        match tool {
-            Tool::Fingers => {
-                all.press(
-                    if turn > 0. { PRESS } else { -0.2 * PRESS },
-                    V::new(lean[0], 0., lean[1]),
-                );
-                all.squeeze(-turn);
-            }
-            Tool::Driver(_) => all.squeeze(-turn),
-            Tool::Spanner(_) => {
-                let most = ARM * if hard { 2. } else { 1. };
-                self.force = (self.force + most * dt / SWELL).min(most * turn.abs());
-                all.push(-self.force * turn.signum(), HAND);
-                let gone = self.angle().unwrap_or(self.from) - self.from;
-                let gone = (gone + PI).rem_euclid(TAU) - PI;
-                if gone.abs() > STROKE {
-                    self.on.all.leave();
-                    (self.back, self.force) = (BACK, 0.);
+        all.press(
+            if turn > 0. { PRESS } else { -0.2 * PRESS },
+            V::new(lean[0], 0., lean[1]),
+        );
+        all.squeeze(-turn);
+    }
+    /// Whether tool `k` is a body now, near its nut.
+    fn is_out(&self, k: usize) -> bool {
+        let all = &self.on.all;
+        k > 0 && k == self.tool && all.tool().is_some_and(|t| !matches!(t.tool, Tool::Fingers))
+    }
+    /// The places on the way of tool `k` to its nut.
+    fn spot(&self, k: usize) -> Spot {
+        let (kind, reach) = (self.kind, self.reach[k]);
+        let (rack, i) = (kind.rack(k), reach.nut);
+        let base = &self.on.all.all.parts[self.on.all.base];
+        let [wait, ready] = kind.waits(k);
+        let out = kind.angle(i);
+        // Outside of where the nut belongs, whatever became of it.
+        let place = V::new(out.sin(), 0., out.cos()) * kind.circle();
+        let high = kind.face() + 0.5 * kind.joint().height;
+        let mut wait = Spot::new(place + V::Y * high, out).off(wait[0], wait[1]);
+        let mut round = rack.round;
+        if k == DRIVER {
+            (wait.way, round) = (kind.hangs(i), kind.hangs(i));
+        }
+        match reach.stage {
+            Stage::Rack => rack,
+            // Off its peg first, and then to the height at which it goes in.
+            Stage::Up => Spot {
+                high: rack.high.max(wait.high - kind.drop()),
+                // The handle points away from the stand, all the way round it.
+                way: round,
+                ..rack
+            },
+            Stage::Out => wait,
+            Stage::Over | Stage::On => {
+                let way = if k == DRIVER {
+                    kind.hangs(i)
+                } else if let (Stage::On, Some((_, way))) = (reach.stage, self.on.all.jaws()) {
+                    // The hand feels which flats it is on.
+                    self.on.all.fits(i, way)
+                } else if let Some(way) = reach.grip {
+                    // Straight off first. Turned on the nut it would jam.
+                    way
+                } else {
+                    let ahead = 0.5 * STROKE * self.way();
+                    self.on.all.fits(i, out + ahead)
+                };
+                // A bolt without its nut may be falling, and no hand goes along.
+                let (at, leans) = if self.on.all.nuts[i].gone {
+                    (place + V::Y * high, Q::IDENTITY)
+                } else {
+                    (base.own(self.on.all.nut(i).0), self.on.all.leans(i))
+                };
+                match reach.stage {
+                    Stage::On => Spot::new(at, way),
+                    _ => {
+                        // Off along the bolt, which may lean.
+                        let off = Q::from_rotation_y(way) * V::new(0., ready[1], ready[0]);
+                        Spot::new(at + leans * off, way)
+                    }
                 }
             }
         }
-        self.most = self.most.max(self.on.all.torque().abs());
+    }
+    /// How the jaws of tool `k` have to turn. Those of a driver find the nearest
+    /// flats, whichever way its handle points.
+    fn aim(&self, k: usize) -> (V, f64) {
+        let Reach { spot, nut, .. } = self.reach[k];
+        let way = if k == DRIVER {
+            let now = self.on.all.jaws().map_or(spot.way, |j| j.1);
+            self.on.all.fits(nut, now)
+        } else {
+            spot.way
+        };
+        (spot.at(), way)
+    }
+    /// Which way the handle starts ahead of the middle of its stroke.
+    fn way(&self) -> f64 {
+        if self.hands.turn < 0. { -1. } else { 1. }
+    }
+    /// Tool `k` goes to work, waits, or goes back to where it lies.
+    fn carry(&mut self, k: usize, works: bool, bare: bool, dt: f64) {
+        let mine = k == self.tool;
+        let same = self.reach[k].nut == self.nut && !bare;
+        // A wheel that has come off stands where the tool would wait.
+        let away = self.on.all.is_bare();
+        let wants = if away || !mine || !(self.hands.there || works || self.idle < LINGER) {
+            Stage::Rack
+        } else if works && same {
+            Stage::On
+        } else if same && self.idle < LINGER {
+            // Whoever stops for a moment leaves it where it is.
+            self.reach[k].stage.max(Stage::Out)
+        } else {
+            Stage::Out
+        };
+        // It is on the nut, and the hand pulls until it needs a new grip.
+        if self.from.is_some() && mine {
+            if wants == Stage::On && !self.pull(k, dt) {
+                return;
+            }
+            self.let_go(k);
+        }
+        let now = self.reach[k].stage;
+        if now <= Stage::Out && now >= wants {
+            // Out here it touches nothing, and its body may rest.
+            if self.is_out(k) && self.reach[k].speed() == 0. {
+                self.on.all.leave();
+            }
+            if self.reach[k].nut != self.nut && mine {
+                self.reach[k].nut = self.nut;
+            }
+        }
+        let goal = self.spot(k);
+        let there = self.reach[k].go(&goal, dt);
+        if self.is_out(k) {
+            let aim = self.aim(k);
+            self.on.all.guide(Some(aim));
+        }
+        if !there {
+            return;
+        }
+        let near = !self.is_out(k) || self.is_near(k, &goal);
+        if now == Stage::Over && near && self.reach[k].grip.take().is_some() && wants == Stage::On {
+            // It is off the nut, and now it turns back for the next stroke.
+            return;
+        }
+        match now {
+            Stage::On if near && wants == Stage::On => {
+                self.on.all.guide(None);
+                self.from = self.on.all.jaws().map(|j| j.1);
+                self.stuck = 0.;
+            }
+            // It does not fit on like this. Off again, and once more.
+            Stage::On if near || self.reach[k].late > TRIES => self.reach[k].to(Stage::Over),
+            Stage::On => {}
+            _ if now < wants && near => {
+                if now == Stage::Out {
+                    let (at, way) = self.aim(k);
+                    let tool = self.kind.tools()[k].1;
+                    self.on.all.bring(tool, self.nut, at, way);
+                    self.most = 0.;
+                }
+                self.reach[k].to(now.next());
+            }
+            _ if now > wants && (near || self.reach[k].late > TRIES) => {
+                self.reach[k].to(now.before());
+            }
+            _ => {}
+        }
+    }
+    /// Where tool `k` is on its way, and the nut it is for.
+    pub fn way_of(&self, k: usize) -> (Stage, usize) {
+        (self.reach[k].stage, self.reach[k].nut)
+    }
+    /// The body of the tool is where the hand wants it.
+    fn is_near(&self, k: usize, goal: &Spot) -> bool {
+        let Some((at, way)) = self.on.all.jaws() else {
+            return true;
+        };
+        let off = at - goal.at();
+        off.x.hypot(off.z) < NEAR[0]
+            && off.y.abs() < NEAR[1]
+            && (k == DRIVER || wrap(way - goal.way).abs() < NEAR[2])
+    }
+    /// The hand works with tool `k` on the nut. Returns whether it has to take
+    /// a new grip.
+    fn pull(&mut self, k: usize, dt: f64) -> bool {
+        let Hands { turn, hard, .. } = self.hands;
+        self.feel(k);
+        let all = &mut self.on.all;
+        let Tool::Spanner(_) = self.kind.tools()[k].1 else {
+            all.squeeze(-turn);
+            return false;
+        };
+        let most = ARM * if hard { 2. } else { 1. };
+        self.force = (self.force + most * dt / SWELL).min(most * turn.abs());
+        all.push(-self.force * turn.signum(), SWING);
+        self.stuck = if all.is_blocked() {
+            self.stuck + dt
+        } else {
+            0.
+        };
+        let way = all.jaws().map_or(0., |j| j.1);
+        let gone = self.from.map_or(0., |from| wrap(way - from));
+        gone.abs() > STROKE || self.stuck > 0.15
+    }
+    /// The hand is where the tool has gone.
+    fn feel(&mut self, k: usize) {
+        if let Some((at, way)) = self.on.all.jaws() {
+            let spot = &mut self.reach[k].spot;
+            *spot = Spot::new(at, if k == DRIVER { spot.way } else { way });
+        }
+    }
+    /// The hand stops, wherever the tool is now.
+    fn let_go(&mut self, k: usize) {
+        let all = &mut self.on.all;
+        all.push(0., SWING);
+        all.squeeze(0.);
+        self.feel(k);
+        self.from = None;
+        self.reach[k].to(Stage::Over);
+        self.reach[k].grip = Some(self.reach[k].spot.way);
+    }
+    /// The other hand holds the lower flange up while fingers start a nut, and
+    /// brings it up for one. Then it lets go.
+    fn raise(&mut self, dt: f64) {
+        let fingers = self.tool == 0 && self.idle < LINGER && !self.on.all.is_bare();
+        let holds = self.puts || fingers && (self.on.all.is_lifted() || self.nuts() <= 1);
+        self.on.all.lift(holds.then_some(RAISE), dt);
     }
     /// Nobody does anything, and nothing moves.
     fn rests(&self) -> bool {
         let none = Hands {
+            there: self.hands.there,
             lean: self.hands.lean,
             hard: self.hands.hard,
             ..Hands::default()
         };
-        self.hands == none && self.on.all.is_asleep() && self.on.all.tool().is_none()
+        let lie = |k: usize| {
+            let (reach, out) = (&self.reach[k], self.hands.there && k == self.tool);
+            let out = out && !self.on.all.is_bare();
+            let wants = if out { Stage::Out } else { Stage::Rack };
+            reach.stage == wants && reach.spot == self.spot(k) && (!out || reach.nut == self.nut)
+        };
+        self.hands == none
+            && !self.puts
+            && self.on.all.is_asleep()
+            && self.on.all.tool().is_none()
+            && !self.on.all.is_lifted()
+            && (1..4).all(lie)
     }
     /// Nuts that are on their bolts.
     fn nuts(&self) -> usize {
@@ -171,7 +392,7 @@ impl Bench {
         let joint = &all.nuts[self.nut].joint;
         let torque = match (self.held(), all.tool()) {
             // What a torque wrench would say, since blows are too short to read.
-            (Tool::Driver(_), _) => pull * joint.arms().iter().sum::<f64>(),
+            (Tool::Driver(_), _) => pull.max(0.) * joint.arms().iter().sum::<f64>() + 0.,
             (_, Some(_)) => all.torque().abs(),
             _ => self.most,
         };
@@ -224,8 +445,12 @@ pub struct Works {
     stand: Arc<Mutex<Slot>>,
     /// What came off: the body, whether it is the plate, and its shape.
     thrown: Vec<(Slot, bool, usize)>,
-    /// Where the stand's body has the plate. What lies on it goes along.
+    /// Where the stand's body has the plate and the ring. What lies on them goes
+    /// along.
     plate: Option<V>,
+    sunk: f64,
+    /// Mass of the plate, of the ring and of one nut, kg.
+    weighs: [f64; 3],
     kind: Exhibit,
     /// How often the whole bench was put somewhere. Nothing may be drawn on its
     /// way between the ticks before and after.
@@ -245,9 +470,10 @@ impl Works {
         heading: f64,
     ) -> Self {
         let ports = world.ports();
-        let all = kind.build();
+        let all = kind.ready();
         let plate = plate(&all);
-        let solid = kind.stand(plate, kind.bolts());
+        let weighs = kind.weighs(&all);
+        let solid = kind.stand(weighs, plate, all.sunk().max(0.), kind.bolts());
         let seat = kind.seat();
         let own = (seat.0 - V::from_array(solid.centre_of_mass()), seat.1);
         let bench = Bench::new(kind, Carried::new(all, own));
@@ -296,6 +522,8 @@ impl Works {
             stand,
             thrown: vec![],
             plate,
+            sunk: 0.,
+            weighs,
             kind,
             placed: 0,
         }
@@ -313,7 +541,7 @@ impl Works {
         for (slot, ..) in self.thrown.drain(..) {
             self.bodies.remove(world, slot);
         }
-        let all = self.kind.build();
+        let all = self.kind.ready();
         let own = self.bench(world).on.own;
         *world.graph_mut().edit(&self.bench) = Bench::new(self.kind, Carried::new(all, own));
         let pose = ground(world, at, heading);
@@ -323,12 +551,13 @@ impl Works {
     fn swap(&mut self, world: &mut Domain, pose: Pose, [speed, spin]: [[f64; 3]; 2]) {
         let nuts = {
             let bench = self.bench(world);
-            let (plate, nuts) = (plate(&bench.on.all), bench.nuts());
+            let all = &bench.on.all;
+            let (plate, sunk, nuts) = (plate(all), all.sunk().max(0.), bench.nuts());
             drop(bench);
-            self.plate = plate;
+            (self.plate, self.sunk) = (plate, sunk);
             nuts
         };
-        let solid = self.kind.stand(self.plate, nuts);
+        let solid = self.kind.stand(self.weighs, self.plate, self.sunk, nuts);
         let seat = self.kind.seat();
         let own = (seat.0 - V::from_array(solid.centre_of_mass()), seat.1);
         world.graph_mut().edit(&self.bench).on.own = own;
@@ -357,13 +586,22 @@ impl Works {
             bench.hands = hands;
             let nuts = bench.on.all.nuts.len() as i32;
             if hands.next != 0 || hands.tool != 0 {
-                bench.on.all.leave();
-                (bench.back, bench.force, bench.most) = (0., 0., 0.);
+                if bench.from.is_some() {
+                    bench.let_go(bench.tool);
+                }
+                if hands.tool != 0 || bench.tool == 0 {
+                    bench.on.all.leave();
+                }
+                (bench.force, bench.most, bench.puts) = (0., 0., false);
                 bench.nut = (bench.nut as i32 + hands.next).rem_euclid(nuts) as usize;
                 bench.tool = (bench.tool as i32 + hands.tool).rem_euclid(4) as usize;
             }
             let (all, i) = (&mut bench.on.all, bench.nut);
-            let put = hands.put && (all.is_bare() || all.nuts[i].gone);
+            let mut put = (hands.put || bench.puts) && (all.is_bare() || all.nuts[i].gone);
+            // The bolts are down with the ring, so somebody has to lift it.
+            let ring = all.all.parts[all.foot].speed().length();
+            bench.puts = put && !all.is_bare() && (all.sunk() > UP || ring > STILL);
+            put &= !bench.puts;
             if put {
                 found = Some(all.is_bare());
                 if all.is_bare() {
@@ -371,7 +609,10 @@ impl Works {
                 } else {
                     all.fit(i);
                     // Only fingers start a nut.
-                    bench.tool = 0;
+                    if bench.tool != 0 {
+                        all.leave();
+                    }
+                    (bench.tool, bench.from) = (0, None);
                     all.take(Tool::Fingers, i, 0.);
                     bench.idle = -4.;
                 }
@@ -402,13 +643,17 @@ impl Works {
     }
     /// Throws what has come off into the world.
     fn tidy(&mut self, world: &mut Domain) {
-        let (none, plate) = {
+        let (none, plate, sunk) = {
             let all = &self.bench(world).on.all;
-            (all.loose.is_empty(), plate(all))
+            // A ring that falls is where it lands.
+            let ring = &all.all.parts[all.foot];
+            let falls = all.foot != all.base && ring.speed().length() > 0.02;
+            let sunk = if falls { self.sunk } else { all.sunk().max(0.) };
+            (all.loose.is_empty(), plate(all), sunk)
         };
         if none {
             let went = plate.zip(self.plate).map(|(is, was)| is.distance(was));
-            if went > Some(1e-3) {
+            if went > Some(1e-3) || (sunk - self.sunk).abs() > 2e-3 {
                 self.weigh(world);
             }
             return;
@@ -421,7 +666,12 @@ impl Works {
                 let on = &self.bench(world).on;
                 let (place, axes) = (on.place(&body, part.at, part.turn), on.base(&body).1);
                 let arm = V::from_array(place.0.relative_to(body.at));
-                let speed = speed_at(&body.twist, arm) + axes * part.speed();
+                let mut speed = speed_at(&body.twist, arm) + axes * part.speed();
+                if loose.nut.is_some() && self.kind == Exhibit::Flange {
+                    // The hand takes it off the bolt and drops it beside the
+                    // flange. Left alone it would lie on the hole.
+                    speed += axes * part.at.with_y(0.).normalize_or_zero() * ASIDE;
+                }
                 let spin = last(&body.twist) + axes * part.spin();
                 (self.bench(world).thing(&loose), place, [speed, spin])
             };
@@ -479,7 +729,7 @@ impl Works {
             let fresh = fresh.filter(move |l| l.nut.is_none() == plate);
             lie.chain(fresh.map(|l| seen((bench.thing(l), l.part.at, l.part.turn))))
         };
-        let tool = bench.tool_at().map(seen);
+        let tool = bench.tools_at().into_iter().map(seen);
         for (shape, at, turn) in off(true).chain(on).chain(off(false)).chain(tool) {
             put(shape, at, turn);
         }
@@ -507,8 +757,7 @@ impl Bench {
         }
     }
     fn nut_shape(&self, i: usize) -> Thing {
-        let nut = &self.on.all.nuts[i];
-        let gone = worn(&nut.joint, &nut.outline);
+        let gone = self.on.all.nuts[i].worn;
         Thing::Nut(u8::from(gone > 0.25) + u8::from(gone > 0.75))
     }
     /// The plate and all that is on the bench, in the axes of its base.
@@ -520,17 +769,18 @@ impl Bench {
             out.push((Thing::Plate, plate.at, plate.turn));
         }
         if self.kind == Exhibit::Flange {
+            let ring = &all.all.parts[all.foot];
+            out.push((Thing::Ring, ring.at, ring.turn));
             out.push((Thing::Gasket, V::ZERO, Q::IDENTITY));
         }
         for (i, nut) in all.nuts.iter().enumerate() {
-            let angle = TAU * i as f64 / all.nuts.len() as f64;
-            let foot = V::new(angle.sin(), 0., angle.cos()) * self.kind.circle();
+            let (end, round) = all.end(i);
             let torn = all.all.shank(&nut.bolt).metal.is_some_and(|m| m.broken());
             let thing = if torn { Thing::Stump } else { Thing::Bolt };
-            let bolt = (thing, foot, Q::from_rotation_y(angle));
-            // The bolt once more keeps the place of a nut that is gone.
+            let bolt = (thing, end, round);
+            // Nothing to see keeps the place of a nut that is gone.
             let nut = if nut.gone {
-                bolt
+                (Thing::Tool(0), end, round)
             } else {
                 let (at, turn) = all.nut(i);
                 (self.nut_shape(i), at, turn)
@@ -539,37 +789,36 @@ impl Bench {
         }
         out
     }
-    /// The tool on its nut, or on its way back, or waiting there.
-    fn tool_at(&self) -> Option<(Thing, V, Q)> {
+    /// The three tools, in a hand or where they lie.
+    fn tools_at(&self) -> [(Thing, V, Q); 4] {
         let all = &self.on.all;
-        if all.nuts[self.nut].gone || all.is_bare() {
-            return None;
-        }
-        let thing = Thing::Tool(self.tool as u8);
-        if let Tool::Fingers = self.held() {
-            return None;
-        }
-        if let Some(held) = all.tool() {
-            let part = &all.all.parts[held.part];
-            return Some((thing, part.at, part.turn));
-        }
-        let (at, turn) = all.nut(self.nut);
-        let corner = turn * V::Z;
-        let corner = corner.x.atan2(corner.z);
-        let way = if self.hands.turn < 0. { -1. } else { 1. };
-        // While it goes back it is lifted off, and lies there again at the end.
-        let share = (self.back / BACK).clamp(0., 1.);
-        let home = self.kind.stroke() + way * STROKE * (0.5 - share);
-        let sixth = PI / 3.;
-        let fits = corner + ((home - corner) / sixth).round() * sixth;
-        let angle = if share > 0. { home } else { fits };
-        let round = Q::from_rotation_y(angle);
-        let high = (PI * share).sin().max(0.) * 1.5 * self.kind.joint().height;
-        let far = match self.held() {
-            Tool::Spanner(s) => V::Z * 0.35 * s.length,
-            _ => V::ZERO,
+        let base = &all.all.parts[all.base];
+        let at = |k: usize| {
+            if self.is_out(k)
+                && let Some(held) = all.tool()
+            {
+                let part = &all.all.parts[held.part];
+                return (part.at, part.turn);
+            }
+            let spot = self.reach[k].spot;
+            let turn = Q::from_rotation_y(spot.way);
+            let far = match self.kind.tools()[k].1 {
+                Tool::Spanner(s) => V::Z * 0.35 * s.length,
+                _ => V::ZERO,
+            };
+            (base.place(spot.at() + turn * far), base.turn * turn)
         };
-        Some((thing, at + round * far + V::Y * high, round))
+        let [open, ring, socket] = [1, 2, 3].map(at);
+        // Only the socket turns with the nut. The hand holds the rest.
+        let way = self.reach[DRIVER].spot.way;
+        let level = Q::from_rotation_arc(V::Y, socket.1 * V::Y);
+        let machine = level * base.turn * Q::from_rotation_y(way);
+        [
+            (Thing::Tool(1), open.0, open.1),
+            (Thing::Tool(2), ring.0, ring.1),
+            (Thing::Tool(3), socket.0, socket.1),
+            (Thing::Machine, socket.0, machine),
+        ]
     }
     /// Two hands on the rim take the weight of the plate, hold it level and draw
     /// it off. Left to hang it would cant, and stick on its spigot.
@@ -577,6 +826,10 @@ impl Bench {
         let all = &mut self.on.all;
         let free = !all.is_bare() && all.nuts.iter().all(|n| n.gone);
         if !free || !self.hands.pull {
+            // Whoever lets go does not lift any more.
+            if !all.is_bare() && all.all.parts[all.plate].force != [0.; 6] {
+                all.load([0.; 6]);
+            }
             return;
         }
         let plate = all.all.parts[all.plate];

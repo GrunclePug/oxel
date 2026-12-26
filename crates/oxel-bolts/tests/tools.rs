@@ -188,7 +188,7 @@ fn every_tool_in_the_box_grips_every_nut() {
             all.turn(1, Some((-6., 10.)));
             run(&mut all, 3.);
             all.turn(1, None);
-            all.take(tool, 1, kind.stroke());
+            all.take(tool, 1, kind.angle(1));
             all.push(-20., 0.4);
             all.squeeze(-1.);
             let mut most = 0f64;
@@ -210,7 +210,7 @@ fn a_ring_turns_the_worn_nut_and_an_open_spanner_slips() {
             run(&mut all, 3.);
             all.turn(i, None);
             run(&mut all, 0.2);
-            all.take(kind.tools()[tool].1, i, kind.stroke());
+            all.take(kind.tools()[tool].1, i, kind.angle(i));
             let from = all.nuts[i].turned;
             for k in 0..960 {
                 all.push(330f64.min(0.5 * f64::from(k)), 0.4);

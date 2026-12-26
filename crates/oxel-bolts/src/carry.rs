@@ -14,9 +14,14 @@ pub struct Carried {
     pub own: (V, Q),
     /// How fast the base went in the last step.
     was: Option<V>,
+    /// How long it still counts as being put down, s.
+    lands: f64,
 }
 /// Jolts below this do not wake what sleeps, m/s^2.
 const JOLT: f64 = 1.;
+/// A body starts a little above the ground and drops onto it. Whoever puts a
+/// bench down does so gently, so for this long that jolt wakes nothing, s.
+const LANDS: f64 = 0.5;
 
 impl Carried {
     pub fn new(all: Assembly, own: (V, Q)) -> Self {
@@ -24,6 +29,7 @@ impl Carried {
             all,
             own,
             was: None,
+            lands: LANDS,
         }
     }
     /// Place and axes of the base in the world.
@@ -45,7 +51,8 @@ impl Carried {
         let speed = speed_at(&body.twist, arm);
         let jolt = self.was.map_or(V::ZERO, |was| (speed - was) / dt);
         self.was = Some(speed);
-        if jolt.length() > JOLT {
+        self.lands -= dt;
+        if jolt.length() > JOLT && self.lands < 0. {
             self.all.stir();
         }
         if self.all.is_asleep() {

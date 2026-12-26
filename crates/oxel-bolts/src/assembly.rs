@@ -8,7 +8,7 @@ use crate::contact::{Pile, Point};
 use crate::flex::{Flex, Ring};
 use crate::hex::Hex;
 use crate::joint::{Bolt, Joint, STEEL};
-use crate::law::{Face, Law, Still};
+use crate::law::{Face, Hold, Law, Post, Still};
 use crate::part::{Mass, Part, Six, first, last, six, speed_at};
 use crate::tool::Held;
 use glam::{DQuat as Q, DVec3 as V};
@@ -26,6 +26,19 @@ pub struct Flange {
     pub sheet: Sheet,
     /// How far the bolts stand out of the upper flange.
     pub stands: f64,
+}
+/// A lower flange that sits loose round a pipe, under the lip in which the pipe
+/// ends. The bolts are fixed in it. All heights count from the top of the lip.
+#[derive(Clone, Copy, Debug)]
+pub struct Lap {
+    /// Radii of the pipe and of the hole of the ring.
+    pub pipe: f64,
+    pub bore: f64,
+    /// Thickness of the lip.
+    pub lip: f64,
+    /// Radius and height of the four places, along X and Z, onto which the ring
+    /// falls when nothing holds it.
+    pub stop: (f64, f64),
 }
 /// A wheel that sits on a hub with cone nuts.
 #[derive(Clone, Copy, Debug)]
@@ -59,12 +72,20 @@ pub struct Nut {
     sits: Sits,
     /// Its six flats as the tools have left them, in its own axes.
     pub outline: Vec<V>,
+    /// Share by which its corners are gone, as it was when a tool last left it.
+    pub worn: f64,
     /// Since when it has not moved, s.
     calm: f64,
     /// It is not on its bolt.
     pub gone: bool,
     /// The bolt as a peg in its hole, for a plate that slides or hangs on it.
     peg: usize,
+}
+impl Nut {
+    /// Somebody looks how round it is by now.
+    pub(crate) fn look(&mut self) {
+        self.worn = crate::mesh::worn(&self.joint, &self.outline);
+    }
 }
 /// What has come off since the last look, for somebody else to throw.
 #[derive(Clone, Copy, Debug)]
@@ -91,17 +112,25 @@ struct Sits {
 pub struct Assembly {
     pub all: Cluster,
     pub base: usize,
+    /// What the bolts are fixed in: the base, or a ring that they hold.
+    pub foot: usize,
     pub plate: usize,
     /// What lies between them.
     pub bed: usize,
     pub nuts: Vec<Nut>,
     /// Whoever holds the tools. He does not stand on the base.
     pub(crate) hand: usize,
+    /// The link by which a hand holds the ring up.
+    lifts: Option<usize>,
+    /// Height of the ring's middle under the lip.
+    high: f64,
     pub loose: Vec<Loose>,
     /// The plate as it was built, and how far it has to go to be free.
     start: (Part, f64),
     pub(crate) held: Option<Held>,
     pub(crate) calm: f64,
+    /// What stands on the plate for good, in its axes: where a tool cannot go.
+    pub posts: Vec<Post>,
 }
 
 /// A nut goes over to the cheap form after this time without a move, and the
@@ -130,19 +159,24 @@ impl Assembly {
             start,
             all,
             base,
+            foot: base,
+            lifts: None,
+            high: 0.,
             plate,
             bed,
             nuts: vec![],
             loose: vec![],
             held: None,
             calm: 0.,
+            posts: vec![],
         }
     }
     /// A bolt through the plate, `thick` there, whose nut stands `above` it.
     fn bolt(&mut self, joint: &Joint, angle: f64, hole: V, above: f64, stands: f64, thick: f64) {
         let all = &mut self.all;
-        let foot = all.parts[self.base].own(all.parts[self.plate].place(hole));
-        self.start.1 = foot.y + stands;
+        let there = all.parts[self.plate].place(hole);
+        let foot = all.parts[self.foot].own(there);
+        self.start.1 = all.parts[self.base].own(there).y + stands;
         let bore = [-thick, 0.].into_iter().flat_map(|y| {
             (0..8).map(move |i| {
                 let (sin, cos) = (f64::from(i) * PI / 4.).sin_cos();
@@ -151,7 +185,7 @@ impl Assembly {
         });
         let peg = all.link(
             self.plate,
-            self.base,
+            self.foot,
             Law::Face(Face {
                 at: V::new(foot.x, 0., foot.z),
                 up: V::Y,
@@ -159,16 +193,16 @@ impl Assembly {
                 cone: (0., -1.),
                 // It only has to carry the plate, and gives as a bolt that bends.
                 pile: Pile::new(bore, 1e7, 0.15),
-                tall: [f64::NEG_INFINITY, self.start.1],
+                tall: [f64::NEG_INFINITY, foot.y + stands],
                 rub: 0.15,
                 shank: None,
             }),
         );
-        let bolt = all.bolt(joint, self.base, self.plate, hole, above);
+        let bolt = all.bolt(joint, self.foot, self.plate, hole, above);
         all.thread_mut(&bolt).end = stands;
         let mut still = Still::default();
         still.grip = hole;
-        let still = all.link(self.plate, self.base, Law::Still(still));
+        let still = all.link(self.plate, self.foot, Law::Still(still));
         if let Some(flex) = &all.flex {
             let lifts = flex.lifts(angle, hole.x.hypot(hole.z));
             all.links[bolt.seat].lifts.clone_from(&lifts);
@@ -182,6 +216,7 @@ impl Assembly {
             turned: 0.,
             last: all.angle(&bolt),
             outline: Hex::outline(joint.flats, joint.height),
+            worn: 0.,
             sits: Sits {
                 bolt: (V::ZERO, Q::IDENTITY),
                 seat: (V::ZERO, Q::IDENTITY),
@@ -197,6 +232,20 @@ impl Assembly {
     }
     /// The faces touch the gasket, and the nuts stand a millimetre above.
     pub fn flange(f: &Flange) -> Self {
+        let mut out = Self::pair(f);
+        out.bolts(f, 1e-3);
+        out
+    }
+    /// The same with a lower flange that only the bolts hold up. Somebody has
+    /// spun the nuts on until they touched.
+    pub fn lapped(f: &Flange, lap: &Lap) -> Self {
+        let mut out = Self::pair(f);
+        out.ring(f, lap);
+        out.bolts(f, 2e-5);
+        out
+    }
+    /// The base with the gasket and the plate.
+    fn pair(f: &Flange) -> Self {
         let mean = 0.5 * (f.gasket[0] + f.gasket[1]);
         let flex = Flex::new(1, &f.ring, f.bolts, mean);
         let mut bed = Bed::new(f.sheet, V::ZERO, f.gasket[0], f.gasket[1], 24, Some(&flex));
@@ -212,13 +261,106 @@ impl Assembly {
             Q::IDENTITY,
             Mass::Own(mass, inertia),
         );
-        let mut out = Self::new(plate, Some(flex), Law::Bed(bed));
+        Self::new(plate, Some(flex), Law::Bed(bed))
+    }
+    fn bolts(&mut self, f: &Flange, above: f64) {
+        let thick = f.ring.thick;
         for i in 0..f.bolts {
             let (angle, at) = hole(i, f.bolts, f.circle);
             let top = at + V::Y * 0.5 * thick;
-            out.bolt(&f.joint, angle, top, 1e-3, f.stands, thick);
+            self.bolt(&f.joint, angle, top, above, f.stands, thick);
         }
-        out
+    }
+    /// The lower flange below the lip. Nothing but contacts and the bolts acts
+    /// on it.
+    fn ring(&mut self, f: &Flange, lap: &Lap) {
+        let (r, half) = (f.ring, 0.5 * f.ring.thick);
+        let (inner, outer) = (lap.bore, r.outer);
+        let shank = PI / 4. * f.joint.size.d.powi(2) * (f.joint.grip + f.stands);
+        let steel = r.metal.density;
+        let mass = steel * PI * (outer * outer - inner * inner) * r.thick;
+        let bolts = steel * shank * f.bolts as f64;
+        let along = 0.5 * mass * (outer * outer + inner * inner) + bolts * f.circle * f.circle;
+        let across = 0.5 * along + bolts * (0.5 * f.joint.grip).powi(2);
+        let place = V::NEG_Y * (lap.lip + half);
+        let own = Mass::Own(mass + bolts, V::new(across, along, across));
+        let ring = self.all.add(Part::new(place, Q::IDENTITY, own));
+        self.foot = ring;
+        let round = |radius: f64, y: f64, n: usize| {
+            (0..n).map(move |i| {
+                let (sin, cos) = (TAU * i as f64 / n as f64).sin_cos();
+                V::new(radius * sin, y, radius * cos)
+            })
+        };
+        let face = |at: V, up: V, points: Vec<V>, stiff: f64| Face {
+            at,
+            up,
+            radius: 0.,
+            cone: (1., 0.),
+            pile: Pile::new(points, stiff, 0.15),
+            tall: [f64::NEG_INFINITY, f64::INFINITY],
+            rub: 0.15,
+            shank: None,
+        };
+        // It presses on the lip from below, ...
+        let [a, b] = [inner, f.gasket[1]];
+        let far = |share: f64| a + share * (b - a);
+        let points: Vec<_> = round(far(0.2), half, 12)
+            .chain(round(far(0.9), half, 12))
+            .collect();
+        let stiff = STEEL * PI * (b * b - a * a) / half / points.len() as f64;
+        let under = face(V::NEG_Y * lap.lip, V::NEG_Y, points, stiff);
+        self.all.link(ring, self.base, Law::Face(under));
+        // ... slides on the pipe, ...
+        let points = round(inner, half, 12).chain(round(inner, -half, 12));
+        let mut pipe = face(V::ZERO, V::Y, points.collect(), 1e7);
+        (pipe.radius, pipe.cone) = (lap.pipe, (0., -1.));
+        self.all.link(ring, self.base, Law::Face(pipe));
+        // ... and falls on what stands in its way.
+        let (radius, high) = lap.stop;
+        let points = round(radius, high, 4).collect();
+        let stop = face(V::NEG_Y * half, V::NEG_Y, points, 1e7);
+        self.all.link(self.base, ring, Law::Face(stop));
+        // As stiff as an arm, and no stronger.
+        let mut arm = Hold::new(place, Q::IDENTITY, V::new(2e3, 4e3, 2e3), [20., 60.]);
+        (arm.most, arm.damps) = ([crate::tool::ARM, 20.], 0.02);
+        let arm = self.all.link(ring, self.hand, Law::Hold(arm));
+        self.all.links[arm].off = true;
+        (self.lifts, self.high) = (Some(arm), place.y);
+    }
+    /// How far the ring hangs below its place under the lip, m.
+    pub fn sunk(&self) -> f64 {
+        if self.foot == self.base {
+            return 0.;
+        }
+        let [base, ring] = [self.base, self.foot].map(|i| &self.all.parts[i]);
+        self.high - base.own(ring.at).y
+    }
+    /// A hand lifts the ring by this speed at most, m/s, and holds it under the
+    /// lip, or lets go.
+    pub fn lift(&mut self, speed: Option<f64>, dt: f64) {
+        let Some(link) = self.lifts else { return };
+        let now = self.high - self.sunk();
+        let was = self.all.links[link].off;
+        if was && speed.is_none() {
+            return;
+        }
+        self.calm = 0.;
+        self.all.links[link].off = speed.is_none();
+        // It bears the weight, too.
+        let ring = &mut self.all.parts[self.foot];
+        let bears = if speed.is_some() { ring.weight() } else { 0. };
+        ring.force = six(-self.all.gravity * bears, V::ZERO);
+        let (Law::Hold(arm), Some(speed)) = (&mut self.all.links[link].law, speed) else {
+            return;
+        };
+        let from = if was { now } else { arm.at.y };
+        // The hand does not run ahead of what it lifts.
+        let next = (from + speed * dt).min(now + 0.04).min(self.high + 5e-4);
+        arm.at = V::Y * next;
+    }
+    pub fn is_lifted(&self) -> bool {
+        self.lifts.is_some_and(|l| !self.all.links[l].off)
     }
     /// The wheel stands on its spigot and touches the face.
     pub fn wheel(w: &Hub) -> Self {
@@ -300,7 +442,7 @@ impl Assembly {
         if !self.is_awake(i) {
             return 0.;
         }
-        let [nut, base] = [self.nuts[i].bolt.nut, self.base].map(|p| &self.all.parts[p]);
+        let [nut, base] = [self.nuts[i].bolt.nut, self.foot].map(|p| &self.all.parts[p]);
         (base.turn * V::Y).dot(nut.spin() - base.spin())
     }
     /// Pull of a bolt, N.
@@ -343,11 +485,17 @@ impl Assembly {
         if self.is_awake(i) {
             return [b.nut, b.tip].map(|p| (self.all.parts[p].at, self.all.parts[p].turn));
         }
+        if nut.gone {
+            // The bolt alone, wherever what it is fixed in lies.
+            let (foot, shank) = (&self.all.parts[self.foot], self.all.shank(&b));
+            let end = foot.place(shank.end + V::Y * shank.set[0]);
+            return [(end, foot.turn * Q::from_rotation_y(shank.set[1])); 2];
+        }
         let ((at, turn), pull) = (sits.bolt, self.spring(i).pull);
         if pull <= 0. || sits.pull <= 0. {
             // The nut goes with its bolt. If anything pulls, the plate came up
             // to it since it was left.
-            let (base, shank) = (&self.all.parts[self.base], self.all.shank(&b));
+            let (base, shank) = (&self.all.parts[self.foot], self.all.shank(&b));
             let stretch = shank.set[0] + pull / shank.stiff[1][1];
             let end = base.place(shank.end + V::Y * stretch);
             let round = base.turn * Q::from_rotation_y(shank.set[1]);
@@ -387,7 +535,7 @@ impl Assembly {
             all.links[link].off = false;
         }
         all.links[still].off = true;
-        let base = all.parts[self.base].twist();
+        let base = all.parts[self.foot].twist();
         for (part, (at, turn)) in [b.nut, b.tip].into_iter().zip(sitting) {
             let p = &mut all.parts[part];
             (p.at, p.turn, p.off) = (at, turn, false);
@@ -404,7 +552,7 @@ impl Assembly {
     /// The nut stands still, so one spring can hold what its contacts hold.
     fn settle(&mut self, i: usize) {
         let (all, b, still) = (&mut self.all, self.nuts[i].bolt, self.nuts[i].still);
-        let (base, plate) = (all.parts[self.base], all.parts[self.plate]);
+        let (base, plate) = (all.parts[self.foot], all.parts[self.plate]);
         let (nut, tip) = (all.parts[b.nut], all.parts[b.tip]);
         let lift = all.lift(b.seat);
         let grip = all.seat(&b).at;
@@ -483,7 +631,7 @@ impl Assembly {
         for link in [b.shank, b.thread, b.seat] {
             all.links[link].off = false;
         }
-        let base = all.parts[self.base];
+        let base = all.parts[self.foot];
         let shank = all.shank(&b);
         let round = base.turn * Q::from_rotation_y(shank.set[1]);
         let tip = base.place(shank.end + V::Y * shank.set[0]);
@@ -495,6 +643,7 @@ impl Assembly {
         }
         let nut = &mut self.nuts[i];
         nut.outline = Hex::outline(joint.flats, joint.height);
+        nut.worn = 0.;
         (nut.gone, nut.turned, nut.calm) = (false, 0., 0.);
         self.nuts[i].last = self.angle(i);
         self.calm = 0.;
@@ -547,7 +696,9 @@ impl Assembly {
     fn let_go(&mut self) {
         let (base, plate) = (self.all.parts[self.base], self.all.parts[self.plate]);
         let far = base.own(plate.at).y - self.start.0.at.y;
-        if self.is_bare() || far < self.start.1 || self.nuts.iter().any(|n| !n.gone) {
+        // With the bolts down there, it only has to come off the gasket.
+        let high = (self.start.1 - self.sunk()).max(2e-3);
+        if self.is_bare() || far < high || self.nuts.iter().any(|n| !n.gone) {
             return;
         }
         for link in &mut self.all.links {
@@ -589,7 +740,7 @@ impl Assembly {
     }
     /// Angle of the nut about its bolt, seen from the base.
     fn angle(&self, i: usize) -> f64 {
-        let base = self.all.parts[self.base].turn;
+        let base = self.all.parts[self.foot].turn;
         let x = base.conjugate() * (self.all.parts[self.nuts[i].bolt.nut].turn * V::Z);
         x.x.atan2(x.z)
     }
@@ -636,6 +787,7 @@ impl Assembly {
                 > MOVES
         };
         let mut calm = self.is_bare() || !moves(&self.all.parts[self.plate]);
+        calm &= self.foot == self.base || !moves(&self.all.parts[self.foot]);
         for i in 0..self.nuts.len() {
             if self.nuts[i].gone {
                 continue;

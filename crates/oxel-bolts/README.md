@@ -17,7 +17,8 @@ Any caller time span is subdivided internally to at most `1/480 s` (`cluster::LO
 
 - `m` / `Size` and `Joint`: construct an ISO metric thread and joint (`Joint::new(m(12., 1.75), 0.03)`).
 - `Stand`: single-bolt test rig (`Stand::new`, `Stand::tight`, `tighten`, `undo`, `cycle`).
-- `Assembly`: multi-bolt clamped plate (`Assembly::flange`, `Assembly::wheel`, `take`, `push`, `squeeze`, `step`).
+- `Assembly`: multi-bolt clamped plate (`Assembly::flange`, `Assembly::lapped`, `Assembly::wheel`, `take`, `push`, `squeeze`, `step`). In a lap joint (`Lap`) the lower flange is a body of its own: the pipe carries its lip, the lip carries the upper flange, and only the bolts, which are fixed in the lower flange, hold it up.
+- `Assembly::bring` and `guide`: a tool as a body in a hand, which stops at the pipe and at neighbouring nuts (`law::Posts`). `reach` says where a hand wants it on the way from its rack to the nut.
 - `Clamp` and `Kind`: lightweight tightened-bolt state (`Clamp::rest`, `check`, `slide`, `wake`).
 - `Works`, `Exhibit`, and `Hands`: wheel and flange workbenches mounted in a `oxel_ground::Domain`.
 
@@ -43,6 +44,8 @@ Validation targets live in [data/expected.json](data/expected.json); full proven
 
 ## Known Limits
 
+- The bolts of the lap joint are fixed in the lower flange, so they need no second spanner and do not fall out one by one.
+- On its way between the rack and the nut a tool is carried and touches nothing. It is a body from beside the nut on.
 - Hex-corner rounding uses an assumed confinement factor (`HELD = 1.5`) because no published torque-to-round measurements were available.
 - The impact driver's cam release torque is estimated, and its hammer inertia is fitted to one Makita DTW300 mode curve.
 - Gasket sealing pressure thresholds (`bench::tight`) use ASME VIII Appendix 2 values written from memory.
