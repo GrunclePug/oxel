@@ -1,0 +1,1126 @@
+//! What grows and lies on the ground, by the hundred thousand. The plants of a tile are made
+//! once and stay on the graphics card. That finds out by itself which of them show, how fine
+//! and how large, so a frame costs the processor next to nothing. They stand on the ground as
+//! it is drawn, and give way to whatever touches them.
+use crate::{
+    Actors, DEPTH, GBUFFER_TARGETS, Gpu, HDR, Kit, SAMPLES, Scene, Style,
+    camera::Lens,
+    checked,
+    crowd::Pictures,
+    frame::Frame,
+    gpu::{FLOAT, Stream, compute, group, sampler_entry, shader, texture_entry},
+    ground::{self, Ground, Seen, View},
+    meter::Meter,
+    targets::{CASCADES, Tables, pass},
+};
+use anyhow::Result;
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec2, Vec4};
+use oxel_ground::{CELL, Location, Piece};
+use std::collections::HashMap;
+use wgpu::{util::DeviceExt, *};
+
+/// Texels along the maps of the ground, and how many of its cells one is wide in each.
+const GROUND_SIDE: u32 = 512;
+const GROUND_CELLS: [i128; 2] = [1, 6];
+/// The same for the maps of what is pressed, with so many texels to a cell. The first reaches as
+/// far as the first of the others, and the second keeps tracks up to 140 m away.
+const PRESS_SIDE: u32 = 1024;
+const PRESS_FINE: [f64; 2] = [2., 0.5];
+/// Bodies count from so far below the eye, m, and up to as far above it.
+const DEEP: f32 = 60.;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Maps {
+    fine: Vec4,
+    wide: Vec4,
+    pressed: [Vec4; 2],
+    under: Vec4,
+    moved: [i32; 4],
+}
+const VISIBLE: ShaderStages = ShaderStages::VERTEX.union(ShaderStages::COMPUTE);
+fn uniform(binding: u32, visibility: ShaderStages, turns: bool) -> BindGroupLayoutEntry {
+    buffer(binding, visibility, BufferBindingType::Uniform, turns)
+}
+fn buffer(
+    binding: u32,
+    visibility: ShaderStages,
+    ty: BufferBindingType,
+    has_dynamic_offset: bool,
+) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: BindingType::Buffer {
+            ty,
+            has_dynamic_offset,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+fn picture(binding: u32, view: TextureViewDimension) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        visibility: VISIBLE,
+        ..texture_entry(
+            binding,
+            TextureSampleType::Float { filterable: false },
+            view,
+        )
+    }
+}
+
+/// Maps of the ground around the eye for whatever grows on it: how it lies as it is drawn, and
+/// what presses there. All plants ask them, so no plant asks the ground.
+pub struct Under {
+    maps: Buffer,
+    /// One view of both maps, and one of each to draw into.
+    ground: TextureView,
+    layers: [TextureView; 2],
+    /// What bodies look like from below, in both maps of what is pressed.
+    sides: [TextureView; 2],
+    /// What was pressed in the last frame and in this one take turns.
+    pressed: [TextureView; 2],
+    now: usize,
+    frames: [Buffer; 2],
+    groups: [BindGroup; 2],
+    presses: [BindGroup; 2],
+    lies: RenderPipeline,
+    press: ComputePipeline,
+    last: Option<(Location, f64)>,
+}
+/// What the passes of [`Under`] draw of the ground.
+pub(crate) struct Around([Seen; 2]);
+impl Under {
+    pub(crate) fn new(
+        gpu: &Gpu,
+        tables: &Tables,
+        cascade: &BindGroupLayout,
+        posts: &BindGroupLayout,
+    ) -> Self {
+        let device = &gpu.device;
+        let make = |label, side, layers, format, usage| {
+            device.create_texture(&TextureDescriptor {
+                label: Some(label),
+                size: Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: layers,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: usage | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let drawn = TextureUsages::RENDER_ATTACHMENT;
+        let ground = make(
+            "Ground under plants",
+            GROUND_SIDE,
+            2,
+            TextureFormat::Rgba32Float,
+            drawn,
+        );
+        let sides = make("Undersides", PRESS_SIDE, 2, DEPTH, drawn);
+        let pressed = [(); 2].map(|()| {
+            make(
+                "Pressed plants",
+                PRESS_SIDE,
+                2,
+                // Half floats would never heal: a step of 1/240 s is too small for them.
+                TextureFormat::Rgba32Float,
+                TextureUsages::STORAGE_BINDING,
+            )
+            .create_view(&Default::default())
+        });
+        let ground_view = ground.create_view(&TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let layers = |of: &Texture| {
+            [0, 1].map(|layer| {
+                of.create_view(&TextureViewDescriptor {
+                    dimension: Some(TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+        };
+        let make_buffer = |label, size| {
+            device.create_buffer(&BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let maps = make_buffer("Maps under plants", size_of::<Maps>() as u64);
+        let frames =
+            [(); 2].map(|()| make_buffer("Frame below the ground", size_of::<Frame>() as u64));
+        let look = Style::natural();
+        let module = shader(
+            device,
+            "Ground under plants",
+            &[
+                &look.prelude(false),
+                include_str!("../shaders/ground.wgsl"),
+                include_str!("../shaders/weathered.wgsl"),
+                include_str!("../shaders/crowd_floor_under.wgsl"),
+            ],
+        );
+        let lies = crate::gpu::Pipeline {
+            label: "Ground under plants",
+            shader: &module,
+            layouts: &[Some(cascade), None, None, Some(posts)],
+            buffers: &[Some(ground::placed_layout())],
+            vertex: "floor_under_vs",
+            fragment: Some("floor_under_fs"),
+            format: TextureFormat::Rgba32Float,
+            depth: None,
+            blend: None,
+            cull: None,
+            samples: 1,
+        }
+        .create(device);
+        let only = ShaderStages::COMPUTE;
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Pressing plants"),
+            entries: &[
+                uniform(0, only, false),
+                picture(1, TextureViewDimension::D2Array),
+                BindGroupLayoutEntry {
+                    visibility: only,
+                    ..texture_entry(2, TextureSampleType::Depth, TextureViewDimension::D2Array)
+                },
+                picture(3, TextureViewDimension::D2Array),
+                BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: only,
+                    ty: BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: TextureFormat::Rgba32Float,
+                        view_dimension: TextureViewDimension::D2Array,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let presses = [0, 1].map(|now: usize| {
+            group(
+                device,
+                &layout,
+                &[
+                    maps.as_entire_binding(),
+                    BindingResource::TextureView(&ground_view),
+                    BindingResource::TextureView(&sides.create_view(&Default::default())),
+                    BindingResource::TextureView(&pressed[1 - now]),
+                    BindingResource::TextureView(&pressed[now]),
+                ],
+            )
+        });
+        let press = shader(
+            device,
+            "Pressing plants",
+            &[include_str!("../shaders/crowd_floor_press.wgsl")],
+        );
+        Self {
+            groups: frames
+                .each_ref()
+                .map(|frame| tables.below(device, cascade, frame)),
+            layers: layers(&ground),
+            press: compute(
+                device,
+                &press,
+                "Pressing plants",
+                "floor_press",
+                &[Some(&layout)],
+            ),
+            ground: ground_view,
+            maps,
+            sides: layers(&sides),
+            pressed,
+            now: 0,
+            frames,
+            presses,
+            lies,
+            last: None,
+        }
+    }
+    /// Forget what was pressed, in another world.
+    pub(crate) fn reset(&mut self) {
+        self.last = None;
+    }
+    /// Lay the maps around the eye, and pick the ground that they show.
+    pub(crate) fn follow(
+        &mut self,
+        gpu: &Gpu,
+        frame: &Frame,
+        scene: &Scene<'_>,
+        ground: &mut Ground,
+        pieces: &[Piece],
+    ) -> Around {
+        let lens = scene.lens;
+        let eye = lens.anchor.translated(lens.eye.as_dvec3().to_array());
+        // On whole texels of both maps, so that they show the vertices themselves and stay.
+        let step = 2 * GROUND_CELLS[1];
+        let [x, z] = eye.cell.map(|c| c.div_euclid(step) * step);
+        let middle = Location::at_cell(x, z).on(eye.chart);
+        let at = middle.relative_to(lens.anchor);
+        let at = Vec2::new(at[0] as f32, at[2] as f32);
+        let time = scene.settings.time;
+        let (moved, dt, counts) = match self.last {
+            Some((was, then)) if was.chart == middle.chart && !scene.settings.cut => {
+                let [dx, _, dz] = middle.relative_to(was);
+                let far = PRESS_FINE.map(|fine| {
+                    [dx, dz].map(|v| (v / CELL * fine).round().clamp(-1e6, 1e6) as i32)
+                });
+                (far, (time - then).clamp(0., 3600.), true)
+            }
+            _ => ([[0; 2]; 2], 0., false),
+        };
+        self.last = Some((middle, time));
+        let low = lens.eye.y - DEEP;
+        let map =
+            |cells: f64, side: u32| at.extend((1. / (cells * CELL)) as f32).extend(side as f32);
+        let maps = Maps {
+            fine: map(GROUND_CELLS[0] as f64, GROUND_SIDE),
+            wide: map(GROUND_CELLS[1] as f64, GROUND_SIDE),
+            pressed: PRESS_FINE.map(|fine| map(1. / fine, PRESS_SIDE)),
+            under: Vec4::new(low, 2. * DEEP, dt as f32, f32::from(u8::from(counts))),
+            moved: [moved[0][0], moved[0][1], moved[1][0], moved[1][1]],
+        };
+        gpu.queue
+            .write_buffer(&self.maps, 0, bytemuck::bytes_of(&maps));
+        // From below, where the right hand is on the other side.
+        let up = maps.pressed.map(|map| {
+            let scale = 2. * map.z / PRESS_SIDE as f32;
+            Mat4::from_cols(
+                Vec4::new(-scale, 0., 0., 0.),
+                Vec4::new(0., 0., 0.5 / DEEP, 0.),
+                Vec4::new(0., -scale, 0., 0.),
+                Vec4::new(at.x * scale, at.y * scale, -low * 0.5 / DEEP, 1.),
+            )
+        });
+        for ((buffer, track), up) in self.frames.iter().zip([maps.fine, maps.wide]).zip(up) {
+            let mut own = *frame;
+            own.track = track;
+            own.light = [up; CASCADES];
+            // No water bends this view.
+            own.pools = [Vec4::ZERO; 2];
+            gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&own));
+        }
+        Around([maps.fine, maps.wide].map(|map| {
+            let half = 0.5 * map.w / map.z;
+            ground.see(pieces, View::over(at - half, at + half), |_| true)
+        }))
+    }
+    /// Draw them. `touch` draws all that may stand on plants.
+    pub(crate) fn draw(
+        &mut self,
+        cmd: &mut CommandEncoder,
+        meter: &mut Meter,
+        ground: &Ground,
+        around: &Around,
+        touch: impl Fn(&mut RenderPass<'_>, bool),
+    ) {
+        for (k, label) in ["Ground under plants", "Farther ground under plants"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut p = pass(cmd, meter, label, Some(&self.layers[k]), None, true);
+            p.set_bind_group(0, &self.groups[k], &[]);
+            p.set_pipeline(&self.lies);
+            ground.draw(&mut p, &around.0[k]);
+        }
+        for (k, label) in ["Undersides", "Farther undersides"].into_iter().enumerate() {
+            let mut p = pass(cmd, meter, label, None, Some(&self.sides[k]), true);
+            p.set_bind_group(0, &self.groups[k], &[]);
+            touch(&mut p, k == 1);
+        }
+        self.now = 1 - self.now;
+        let mut p = cmd.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Pressing plants"),
+            timestamp_writes: meter.compute("Pressing plants"),
+        });
+        p.set_pipeline(&self.press);
+        p.set_bind_group(0, &self.presses[self.now], &[]);
+        p.dispatch_workgroups(PRESS_SIDE / 8, PRESS_SIDE / 8, 2);
+    }
+}
+
+/// How a kind of plant looks and how far it shows.
+#[derive(Clone, Debug)]
+pub struct Kind {
+    /// How far it reaches from its foot and how high, m.
+    pub radius: f32,
+    pub high: f32,
+    pub stands: Stands,
+    /// From fine to coarse, at most four.
+    pub cuts: Vec<Cut>,
+    /// All of them are there up to the first distance, m, and none from the second one on.
+    pub shows: [f32; 2],
+    /// The same for the pieces of one.
+    pub whole: [f32; 2],
+    pub rough: f32,
+    /// Light that its leaves let through over the light that they send back, 0 for what is solid.
+    pub through: f32,
+    pub shades: bool,
+    /// How much wider one grows at most to cover for those that went.
+    pub grows: f32,
+    /// What its picture is multiplied with, by dice between these two.
+    pub dyes: [[f32; 3]; 2],
+    /// And where it is always damp.
+    pub lush: [f32; 3],
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    /// Each of its pieces has a foot on the ground.
+    Plant,
+    /// It lies on it like a cloth.
+    Cloth,
+    /// It is stiff, and nothing presses it down.
+    Solid,
+}
+/// Some of the triangles.
+#[derive(Clone, Copy, Debug)]
+pub struct Cut {
+    pub first: u32,
+    pub count: u32,
+    pub base: u32,
+    /// Of something solid, metres on it that a pixel covers where the next one takes over. Of
+    /// others the highest rank of a piece in it.
+    pub until: f32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PackedKind {
+    size: [f32; 4],
+    reach: [f32; 4],
+    look: [f32; 4],
+    dyes: [[f32; 4]; 2],
+    lush: [f32; 4],
+}
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PackedCut {
+    first: u32,
+    count: u32,
+    base: u32,
+    until: f32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
+struct Sight {
+    sides: [Vec4; 4],
+    base: Vec4,
+    wind: Vec4,
+    more: Vec4,
+}
+
+/// Kinds, cuts of each, and draws of both views, as in the shader.
+const KINDS: usize = 32;
+const CUTS: usize = 4;
+const BINS: usize = 2 * KINDS * CUTS;
+/// Plants that a frame shows, at most, and what the card needs for one of them.
+const SHOWN: u64 = 1 << 18;
+const PICKED: u64 = 48;
+/// Room for the plants of all tiles, and what one takes.
+const ROOM: u32 = 1 << 22;
+/// Three words: where it stands over its tile, its kind with turn, size and dice, and its rank
+/// with the sky over it and how damp it is there.
+pub type Plant = [u32; 3];
+/// One work group looks at so many plants.
+const CHUNK: u32 = 64;
+/// The bytes of a corner, see `Floor::shapes`.
+const CORNER: u64 = 24;
+/// Bytes from the draw of one bin to that of the next.
+const DRAW: u64 = 20;
+/// Bytes of the counts.
+const COUNTS: u64 = 4 * (8 + 3 * BINS as u64);
+
+struct Shapes {
+    corners: Buffer,
+    indices: Buffer,
+    kinds: Buffer,
+    cuts: Buffer,
+    /// Kinds that are cut out of their pictures, and those that are not.
+    solid: Vec<bool>,
+    shades: Vec<bool>,
+    count: Vec<usize>,
+}
+struct Pipelines {
+    cover: RenderPipeline,
+    /// Behind that, and for what is not cut out.
+    lit: [RenderPipeline; 2],
+    gbuffer: RenderPipeline,
+    shadow: RenderPipeline,
+    pick: ComputePipeline,
+    count: ComputePipeline,
+    sort: ComputePipeline,
+    layouts: [BindGroupLayout; 3],
+    sampler: Sampler,
+    ground: TextureView,
+    pressed: [TextureView; 2],
+    maps: Buffer,
+}
+struct Groups {
+    /// By which map of what is pressed is the new one.
+    around: [BindGroup; 2],
+    picks: BindGroup,
+    shows: BindGroup,
+}
+/// Buffers that stay as large as they are.
+struct Kept {
+    plants: Buffer,
+    sight: Buffer,
+    picked: Buffer,
+    order: Buffer,
+    counts: Buffer,
+    draws: Buffer,
+    bins: Buffer,
+}
+/// Give it pictures, shapes and tiles, and pass on to it what [`Actors`] get.
+#[derive(Default)]
+pub struct Floor {
+    pictures: Option<Pictures>,
+    shapes: Option<Shapes>,
+    kept: Option<Kept>,
+    chunks: Option<Stream>,
+    look: Option<Pipelines>,
+    groups: Option<Groups>,
+    /// Where the plants of each tile are, and what lies free between them.
+    tiles: HashMap<[i128; 2], [u32; 2]>,
+    free: Vec<[u32; 2]>,
+    /// Groups of plants of all tiles by their distance in tiles from the one that counts as 0.
+    lists: Vec<[i32; 4]>,
+    base: Option<[i128; 2]>,
+    changed: bool,
+    now: usize,
+    /// Cells along a tile.
+    pub side: i128,
+    /// Wind near the ground along X and Z, m/s.
+    pub wind: [f32; 2],
+    came: Vec2,
+    zoom: f32,
+    last: Option<f64>,
+    /// Share of all plants that show, from 0 to 1.
+    pub dense: f32,
+    /// How many times farther they show than they would by themselves.
+    pub reach: f32,
+    /// Neither draw nor compute anything.
+    pub hidden: bool,
+}
+
+impl Floor {
+    /// The pages that all shapes are cut out of.
+    pub fn wear(&mut self, pictures: Pictures) {
+        self.pictures = Some(pictures);
+        self.groups = None;
+    }
+    /// Their corners, 24 bytes each as `floor.bin` of `oxel-plants` has them, and their
+    /// triangles. The first byte of what a [`Plant`] looks like counts through `kinds`.
+    pub fn shapes(&mut self, gpu: &Gpu, corners: &[u8], indices: &[u16], kinds: &[Kind]) {
+        assert!(kinds.len() <= KINDS && (corners.len() as u64).is_multiple_of(CORNER));
+        let mut cuts: Vec<PackedCut> = Vec::new();
+        let packed: Vec<PackedKind> = kinds
+            .iter()
+            .map(|k| {
+                assert!((1..=CUTS).contains(&k.cuts.len()));
+                let first = cuts.len();
+                cuts.extend(k.cuts.iter().map(|c| PackedCut {
+                    first: c.first,
+                    count: c.count,
+                    base: c.base,
+                    until: c.until,
+                }));
+                let wide = |[r, g, b]: [f32; 3], w| [r, g, b, w];
+                PackedKind {
+                    size: [k.radius, k.high, k.stands as u8 as f32, first as f32],
+                    reach: [k.shows[0], k.shows[1], k.whole[0], k.whole[1]],
+                    look: [k.rough, k.through, f32::from(u8::from(k.shades)), k.grows],
+                    dyes: k.dyes.map(|d| wide(d, 1.)),
+                    lush: wide(k.lush, k.cuts.len() as f32),
+                }
+            })
+            .collect();
+        let make = |label, contents: &[u8], usage| {
+            gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
+        };
+        let mut whole = indices.to_vec();
+        whole.resize(indices.len().next_multiple_of(2), 0);
+        self.shapes = Some(Shapes {
+            corners: make("Corners of plants", corners, BufferUsages::VERTEX),
+            indices: make(
+                "Triangles of plants",
+                bytemuck::cast_slice(&whole),
+                BufferUsages::INDEX,
+            ),
+            kinds: make(
+                "Kinds of plants",
+                bytemuck::cast_slice(&packed),
+                BufferUsages::STORAGE,
+            ),
+            cuts: make(
+                "Cuts of plants",
+                bytemuck::cast_slice(&cuts),
+                BufferUsages::STORAGE,
+            ),
+            solid: kinds.iter().map(|k| k.stands == Stands::Solid).collect(),
+            shades: kinds.iter().map(|k| k.shades).collect(),
+            count: kinds.iter().map(|k| k.cuts.len()).collect(),
+        });
+        self.groups = None;
+    }
+    /// The plants of a tile, in the place of what it had. False if there is no room for them.
+    pub fn lay(&mut self, gpu: &Gpu, tile: [i128; 2], plants: &[Plant]) -> bool {
+        self.lift(tile);
+        let count = plants.len() as u32;
+        if count == 0 {
+            self.tiles.insert(tile, [0, 0]);
+            return true;
+        }
+        let kept = self.kept.get_or_insert_with(|| Kept::new(gpu));
+        if self.tiles.values().all(|t| t[1] == 0) {
+            self.free = vec![[0, ROOM]];
+        }
+        let Some(gap) = self.free.iter().position(|f| f[1] >= count) else {
+            return false;
+        };
+        let [first, room] = self.free[gap];
+        if room == count {
+            self.free.swap_remove(gap);
+        } else {
+            self.free[gap] = [first + count, room - count];
+        }
+        gpu.queue.write_buffer(
+            &kept.plants,
+            u64::from(first) * size_of::<Plant>() as u64,
+            bytemuck::cast_slice(plants),
+        );
+        self.tiles.insert(tile, [first, count]);
+        self.changed = true;
+        true
+    }
+    /// Take the plants of a tile away.
+    pub fn lift(&mut self, tile: [i128; 2]) {
+        let Some([first, count]) = self.tiles.remove(&tile).filter(|t| t[1] > 0) else {
+            return;
+        };
+        self.changed = true;
+        // Joined with what is free on either side.
+        let (mut first, mut end) = (first, first + count);
+        self.free.retain(|&[a, len]| {
+            let joins = a + len == first || a == end;
+            if joins {
+                (first, end) = (first.min(a), end.max(a + len));
+            }
+            !joins
+        });
+        self.free.push([first, end - first]);
+    }
+    pub fn clear(&mut self) {
+        self.tiles.clear();
+        self.lists.clear();
+        (self.changed, self.base, self.last) = (true, None, None);
+    }
+    /// How much a metre of distance counts against one on a screen of 1440 lines. Less than one
+    /// shows plants farther away, on a finer screen or in a longer lens.
+    pub fn zoom(&self) -> f32 {
+        if self.zoom > 0. { self.zoom } else { 1. }
+    }
+    /// How many plants are on the card.
+    pub fn count(&self) -> usize {
+        self.tiles.values().map(|t| t[1] as usize).sum()
+    }
+    fn shows(&self) -> bool {
+        !self.hidden && !self.tiles.is_empty() && !self.lists.is_empty() && self.groups.is_some()
+    }
+    fn bind(&mut self, gpu: &Gpu) {
+        let (Some(look), Some(shapes), Some(pictures), Some(kept), Some(chunks)) = (
+            &self.look,
+            &self.shapes,
+            &self.pictures,
+            &self.kept,
+            &self.chunks,
+        ) else {
+            return;
+        };
+        let device = &gpu.device;
+        let [around, picks, shows] = &look.layouts;
+        let view = BindingResource::TextureView;
+        let [_, _, colours, slopes] = &pictures.views;
+        self.groups = Some(Groups {
+            around: look.pressed.each_ref().map(|pressed| {
+                group(
+                    device,
+                    around,
+                    &[
+                        look.maps.as_entire_binding(),
+                        kept.sight.as_entire_binding(),
+                        shapes.kinds.as_entire_binding(),
+                        view(&look.ground),
+                        view(pressed),
+                    ],
+                )
+            }),
+            picks: group(
+                device,
+                picks,
+                &[
+                    kept.plants.as_entire_binding(),
+                    chunks.buffer.as_entire_binding(),
+                    shapes.cuts.as_entire_binding(),
+                    kept.picked.as_entire_binding(),
+                    kept.order.as_entire_binding(),
+                    kept.counts.as_entire_binding(),
+                    kept.draws.as_entire_binding(),
+                ],
+            ),
+            shows: group(
+                device,
+                shows,
+                &[
+                    kept.picked.as_entire_binding(),
+                    kept.order.as_entire_binding(),
+                    kept.counts.as_entire_binding(),
+                    BindingResource::Buffer(BufferBinding {
+                        buffer: &kept.bins,
+                        offset: 0,
+                        size: BufferSize::new(16),
+                    }),
+                    view(colours),
+                    view(slopes),
+                    BindingResource::Sampler(&look.sampler),
+                ],
+            ),
+        });
+    }
+    /// The draws of one view that `which` wants, with their numbers.
+    fn draw(&self, pass: &mut RenderPass<'_>, view: usize, which: impl Fn(&Shapes, usize) -> bool) {
+        let (Some(shapes), Some(groups), Some(kept)) = (&self.shapes, &self.groups, &self.kept)
+        else {
+            return;
+        };
+        pass.set_bind_group(1, &groups.around[self.now], &[]);
+        pass.set_vertex_buffer(0, shapes.corners.slice(..));
+        pass.set_index_buffer(shapes.indices.slice(..), IndexFormat::Uint16);
+        for cut in 0..CUTS {
+            for kind in 0..shapes.count.len() {
+                if cut >= shapes.count[kind] || !which(shapes, kind) {
+                    continue;
+                }
+                let bin = view * KINDS * CUTS + kind * CUTS + cut;
+                pass.set_bind_group(2, &groups.shows, &[bin as u32 * 256]);
+                pass.draw_indexed_indirect(&kept.draws, bin as u64 * DRAW);
+            }
+        }
+    }
+    /// What throws shadows near by, into any of the finer maps.
+    fn shade(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        if cascade > 1 || !self.shows() {
+            return;
+        }
+        let Some(look) = &self.look else { return };
+        pass.set_pipeline(&look.shadow);
+        self.draw(pass, 1, |shapes, kind| shapes.shades[kind]);
+    }
+}
+impl Kept {
+    fn new(gpu: &Gpu) -> Self {
+        let make = |label, size, usage| {
+            gpu.device.create_buffer(&BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let (storage, to) = (BufferUsages::STORAGE, BufferUsages::COPY_DST);
+        let mut numbers = vec![[0_u32; 64]; BINS];
+        for (i, number) in numbers.iter_mut().enumerate() {
+            number[0] = i as u32;
+        }
+        Self {
+            plants: make(
+                "Plants",
+                u64::from(ROOM) * size_of::<Plant>() as u64,
+                storage | to,
+            ),
+            sight: make(
+                "Sight of plants",
+                size_of::<Sight>() as u64,
+                BufferUsages::UNIFORM | to,
+            ),
+            picked: make("Plants in sight", SHOWN * PICKED, storage),
+            order: make("Order of plants", SHOWN * 4, storage),
+            counts: make("Counts of plants", COUNTS, storage | to),
+            draws: make(
+                "Draws of plants",
+                BINS as u64 * DRAW,
+                storage | BufferUsages::INDIRECT,
+            ),
+            bins: gpu.device.create_buffer_init(&util::BufferInitDescriptor {
+                label: Some("Numbers of draws"),
+                contents: bytemuck::cast_slice(&numbers),
+                usage: BufferUsages::UNIFORM,
+            }),
+        }
+    }
+}
+/// What bounds the view, with their normals inwards. Its far side is open.
+fn sides(lens: &Lens) -> [Vec4; 4] {
+    let row = |i| lens.view_proj.row(i);
+    [
+        row(3) + row(0),
+        row(3) - row(0),
+        row(3) + row(1),
+        row(3) - row(1),
+    ]
+    .map(|p| p / p.truncate().length())
+}
+
+impl Actors for Floor {
+    fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
+        let device = &kit.gpu.device;
+        let numbers = format!("const OCCLUDERS={}u;", crate::OCCLUDERS);
+        let module = checked(kit.gpu, "Forest floor", || {
+            shader(
+                device,
+                "Forest floor",
+                &[
+                    kit.prelude,
+                    &numbers,
+                    include_str!("../shaders/crowd_floor.wgsl"),
+                ],
+            )
+        })?;
+        let read = BufferBindingType::Storage { read_only: true };
+        let write = BufferBindingType::Storage { read_only: false };
+        let layout = |label, entries: &[BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        let all = VISIBLE | ShaderStages::FRAGMENT;
+        let own = ShaderStages::COMPUTE;
+        let vertex = ShaderStages::VERTEX;
+        let pages = |binding| texture_entry(binding, FLOAT, TextureViewDimension::D2Array);
+        let layouts = [
+            layout(
+                "Ground and view of plants",
+                &[
+                    uniform(0, VISIBLE, false),
+                    uniform(1, VISIBLE, false),
+                    buffer(2, all, read, false),
+                    picture(3, TextureViewDimension::D2Array),
+                    picture(4, TextureViewDimension::D2Array),
+                ],
+            ),
+            layout(
+                "Picking plants",
+                &[
+                    buffer(0, own, read, false),
+                    buffer(1, own, read, false),
+                    buffer(2, own, read, false),
+                    buffer(3, own, write, false),
+                    buffer(4, own, write, false),
+                    buffer(5, own, write, false),
+                    buffer(6, own, write, false),
+                ],
+            ),
+            layout(
+                "Plants in sight",
+                &[
+                    buffer(0, vertex, read, false),
+                    buffer(1, vertex, read, false),
+                    buffer(2, vertex, read, false),
+                    uniform(3, vertex, true),
+                    pages(4),
+                    pages(5),
+                    sampler_entry(6, SamplerBindingType::Filtering),
+                ],
+            ),
+        ];
+        let make = |label,
+                    group,
+                    vertex,
+                    fragment,
+                    targets: &[Option<ColorTargetState>],
+                    samples,
+                    compare: CompareFunction,
+                    writes| {
+            let lowers = compare == CompareFunction::LessEqual;
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                    label: Some(label),
+                    bind_group_layouts: &[Some(group), Some(&layouts[0]), Some(&layouts[2])],
+                    immediate_size: 0,
+                })),
+                vertex: VertexState {
+                    module: &module,
+                    entry_point: Some(vertex),
+                    buffers: &[Some(VertexBufferLayout {
+                        array_stride: CORNER,
+                        step_mode: VertexStepMode::Vertex,
+                        attributes: &vertex_attr_array![0=>Sint16x4,1=>Sint16x2,2=>Unorm16x2,3=>Snorm8x4,4=>Uint8x4],
+                    })],
+                    compilation_options: Default::default(),
+                },
+                primitive: PrimitiveState::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(writes),
+                    depth_compare: Some(compare),
+                    stencil: Default::default(),
+                    bias: if lowers {
+                        DepthBiasState {
+                            constant: 2,
+                            slope_scale: 1.6,
+                            clamp: 0.,
+                        }
+                    } else {
+                        DepthBiasState::default()
+                    },
+                }),
+                multisample: MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                fragment: Some(FragmentState {
+                    module: &module,
+                    entry_point: Some(fragment),
+                    targets,
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let target = |write_mask| {
+            [Some(ColorTargetState {
+                format: HDR,
+                blend: None,
+                write_mask,
+            })]
+        };
+        use CompareFunction::{Equal, GreaterEqual, LessEqual};
+        let light = target(ColorWrites::ALL);
+        self.look = Some(checked(kit.gpu, "Forest floor", || {
+            let step = |label, entry| {
+                compute(
+                    device,
+                    &module,
+                    label,
+                    entry,
+                    &[Some(kit.scene), Some(&layouts[0]), Some(&layouts[1])],
+                )
+            };
+            Pipelines {
+                cover: make(
+                    "Cover of plants",
+                    kit.scene,
+                    "floor_vs",
+                    "floor_cover_fs",
+                    &target(ColorWrites::empty()),
+                    SAMPLES,
+                    GreaterEqual,
+                    true,
+                ),
+                lit: [
+                    make(
+                        "Plants", kit.scene, "floor_vs", "floor_fs", &light, SAMPLES, Equal, false,
+                    ),
+                    make(
+                        "Stones among plants",
+                        kit.scene,
+                        "floor_vs",
+                        "floor_fs",
+                        &light,
+                        SAMPLES,
+                        GreaterEqual,
+                        true,
+                    ),
+                ],
+                gbuffer: make(
+                    "Plants (G-buffer)",
+                    kit.scene,
+                    "floor_vs",
+                    "floor_gbuf_fs",
+                    &GBUFFER_TARGETS,
+                    1,
+                    GreaterEqual,
+                    true,
+                ),
+                shadow: make(
+                    "Shade of plants",
+                    kit.cascade,
+                    "floor_shadow_vs",
+                    "floor_shadow_fs",
+                    &[],
+                    1,
+                    LessEqual,
+                    true,
+                ),
+                pick: step("Picking plants", "floor_pick"),
+                count: step("Counting plants", "floor_count"),
+                sort: step("Sorting plants", "floor_sort"),
+                sampler: crate::pack::sampler(device),
+                ground: kit.under.ground.clone(),
+                pressed: kit.under.pressed.clone(),
+                maps: kit.under.maps.clone(),
+                layouts: layouts.clone(),
+            }
+        })?);
+        self.groups = None;
+        Ok(())
+    }
+    fn floored(&self) -> bool {
+        !self.hidden && !self.tiles.is_empty()
+    }
+    fn grow(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        scene: &Scene<'_>,
+        on: &mut Growth<'_>,
+    ) {
+        if self.hidden || self.kept.is_none() {
+            return;
+        }
+        let lens = scene.lens;
+        let side = self.side.max(1);
+        let eye = lens.anchor.translated(lens.eye.as_dvec3().to_array());
+        // Tiles count from one near by, or f32 would not tell two blades apart.
+        let here = eye.cell.map(|c| c.div_euclid(side));
+        let near = |b: &[i128; 2]| (0..2).all(|k| (b[k] - here[k]).abs() < 256);
+        if self.base.filter(near).is_none() {
+            (self.base, self.changed) = (Some(here), true);
+        }
+        let base = self.base.unwrap_or(here);
+        if std::mem::take(&mut self.changed) {
+            self.lists.clear();
+            for (tile, &[first, count]) in &self.tiles {
+                let at = [0, 1].map(|k| (tile[k] - base[k]) as i32);
+                self.lists
+                    .extend((0..count.div_ceil(CHUNK)).map(|k| k * CHUNK).map(|k| {
+                        [
+                            at[0],
+                            at[1],
+                            (first + k) as i32,
+                            CHUNK.min(count - k) as i32,
+                        ]
+                    }));
+            }
+            let chunks = self.chunks.get_or_insert_with(|| {
+                Stream::new(&gpu.device, "Groups of plants", BufferUsages::STORAGE)
+            });
+            if chunks.reserve(&gpu.device, size_of_val(&self.lists[..])) {
+                self.groups = None;
+            }
+            chunks.write(gpu, bytemuck::cast_slice(&self.lists));
+        }
+        if self.groups.is_none() {
+            self.bind(gpu);
+        }
+        if !self.shows() {
+            return;
+        }
+        self.now = on.under.now;
+        let (Some(look), Some(groups), Some(kept)) = (&self.look, &self.groups, &self.kept) else {
+            return;
+        };
+        let time = scene.settings.time;
+        let dt = self.last.map_or(0., |last| (time - last).clamp(0., 1.));
+        self.last = Some(time);
+        // Gusts go with the wind. They start again after some kilometres, where nobody can tell.
+        self.came += Vec2::from(self.wind) * dt as f32;
+        if self.came.length() > 4096. {
+            self.came = Vec2::ZERO;
+        }
+        let corner = Location::at_cell(base[0] * side, base[1] * side)
+            .on(eye.chart)
+            .relative_to(lens.anchor);
+        let pixel = lens.pixel_at(1.);
+        // Distances count as they are on a screen of 1440 lines.
+        const USUAL: f32 = 0.00072;
+        self.zoom = (pixel / USUAL).clamp(0.6, 1.6) / self.reach.max(0.1);
+        let sight = Sight {
+            sides: sides(lens),
+            base: Vec4::new(
+                corner[0] as f32,
+                corner[2] as f32,
+                (side as f64 * CELL) as f32,
+                pixel,
+            ),
+            wind: Vec2::from(self.wind)
+                .extend(self.came.x)
+                .extend(self.came.y),
+            more: Vec4::new(
+                time.rem_euclid(3600.) as f32,
+                self.dense,
+                self.zoom,
+                self.lists.len() as f32,
+            ),
+        };
+        gpu.queue
+            .write_buffer(&kept.sight, 0, bytemuck::bytes_of(&sight));
+        cmd.clear_buffer(&kept.counts, 0, None);
+        let mut p = cmd.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Picking plants"),
+            timestamp_writes: on.meter.compute("Picking plants"),
+        });
+        p.set_bind_group(0, on.scene, &[]);
+        p.set_bind_group(1, &groups.around[self.now], &[]);
+        p.set_bind_group(2, &groups.picks, &[]);
+        p.set_pipeline(&look.pick);
+        // Rows of so many, as the shader counts them.
+        const ROW: usize = 1 << 15;
+        let count = self.lists.len();
+        p.dispatch_workgroups(count.min(ROW) as u32, count.div_ceil(ROW) as u32, 1);
+        p.set_pipeline(&look.count);
+        p.dispatch_workgroups(1, 1, 1);
+        p.set_pipeline(&look.sort);
+        p.dispatch_workgroups(SHOWN as u32 / 64, 1, 1);
+    }
+    fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.shade(pass, cascade);
+    }
+    fn crowns(&self, pass: &mut RenderPass<'_>, cascade: usize) {
+        self.shade(pass, cascade);
+    }
+    fn opaque(&self, pass: &mut RenderPass<'_>) {
+        let Some(look) = self.look.as_ref().filter(|_| self.shows()) else {
+            return;
+        };
+        pass.set_pipeline(&look.lit[1]);
+        self.draw(pass, 0, |shapes, kind| shapes.solid[kind]);
+        pass.set_pipeline(&look.cover);
+        self.draw(pass, 0, |shapes, kind| !shapes.solid[kind]);
+        pass.set_pipeline(&look.lit[0]);
+        self.draw(pass, 0, |shapes, kind| !shapes.solid[kind]);
+    }
+    fn opaque_gbuffer(&self, pass: &mut RenderPass<'_>) {
+        let Some(look) = self.look.as_ref().filter(|_| self.shows()) else {
+            return;
+        };
+        pass.set_pipeline(&look.gbuffer);
+        self.draw(pass, 0, |_, _| true);
+    }
+}
+/// What [`Actors::grow`] gets of a frame.
+pub struct Growth<'a> {
+    pub under: &'a Under,
+    /// Bind group 0 as in the opaque pass.
+    pub scene: &'a BindGroup,
+    pub(crate) meter: &'a mut Meter,
+}

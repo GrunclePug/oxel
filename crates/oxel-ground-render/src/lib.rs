@@ -11,6 +11,7 @@ pub mod camera;
 mod churn;
 mod column;
 pub mod crowd;
+pub mod crowd_floor;
 mod daylight;
 mod deck;
 mod depths;
@@ -46,6 +47,7 @@ mod weathered;
 pub use actors::{Actors, Kit, OCCLUDERS, Occluder};
 pub use churn::{CHURN_SIDE, CHURNS, Churn};
 pub use crowd::Crowd;
+pub use crowd_floor::Floor;
 pub use daylight::Sun;
 pub use deck::CloudLook;
 pub use flames::Flame;
@@ -486,6 +488,7 @@ pub struct Renderer {
     depths: depths::Depths,
     murk: murk::Murk,
     port: depths::Port,
+    under: crowd_floor::Under,
     /// Replace it with [`Meter::start`] to measure each pass.
     pub meter: Meter,
 }
@@ -666,6 +669,7 @@ impl Renderer {
             samples: 1,
         }
         .create(device);
+        let under = crowd_floor::Under::new(gpu, &tables, &layouts.cascade, &layouts.ground);
         let track_view = texture(
             device,
             "Drawn ground heights",
@@ -715,6 +719,7 @@ impl Renderer {
             planet: globe::Planet::new(device),
             depths,
             port: Default::default(),
+            under,
             meter: Meter::default(),
         })
     }
@@ -846,6 +851,7 @@ impl Renderer {
             scene: &self.layouts.scene,
             cascade: &self.layouts.cascade,
             support: &self.track_view,
+            under: &self.under,
         }
     }
     /// Upload everything again. Another world does this by itself.
@@ -856,6 +862,7 @@ impl Renderer {
         self.bodies.reset();
         self.planet.reset();
         self.prints.invalidate();
+        self.under.reset();
     }
     /// Motion, depth, normal and base colour + roughness targets from the last frame
     /// when `Settings::targets` or a geometry debug view was active.
@@ -1140,8 +1147,23 @@ impl Renderer {
         let half = 0.5 * frame.track.w / frame.track.z.max(1e-9);
         let tracks = ground::View::over(frame.track.xy() - half, frame.track.xy() + half);
         let tracks = ground.see(pieces, tracks, |_| frame.track.z > 0.);
+        let around = actors
+            .floored()
+            .then(|| self.under.follow(gpu, &frame, &s, ground, pieces));
         ground.finish(gpu);
         let ground = &self.ground;
+        if let Some(around) = around {
+            self.under
+                .draw(cmd, &mut self.meter, ground, &around, |p, far| {
+                    actors.touch(p, far)
+                });
+            let mut on = crowd_floor::Growth {
+                under: &self.under,
+                scene: &self.plain,
+                meter: &mut self.meter,
+            };
+            actors.grow(gpu, cmd, &s, &mut on);
+        }
         let seen = |p: &mut RenderPass<'_>| [&printed, &plain].map(|seen| ground.draw(p, seen));
         let plain_light = &self.plain;
         let lit = if traced { &self.lit } else { plain_light };

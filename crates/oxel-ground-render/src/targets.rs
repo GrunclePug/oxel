@@ -254,6 +254,30 @@ impl Tables {
         ))
     }
 
+    /// Group 0 of a pass that writes heights or depths by a frame of its own.
+    pub fn below(&self, device: &Device, cascade: &BindGroupLayout, frame: &Buffer) -> BindGroup {
+        let index = util::DeviceExt::create_buffer_init(
+            device,
+            &util::BufferInitDescriptor {
+                label: Some("Cascade index"),
+                contents: &[0; 16],
+                usage: BufferUsages::UNIFORM,
+            },
+        );
+        let entry = |binding, resource| BindGroupEntry { binding, resource };
+        device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Pass below the ground"),
+            layout: cascade,
+            entries: &[
+                entry(0, frame.as_entire_binding()),
+                entry(6, BindingResource::Sampler(&self.lookup)),
+                entry(12, index.as_entire_binding()),
+                entry(18, BindingResource::TextureView(&self.chart)),
+                entry(22, BindingResource::TextureView(&self.weather)),
+            ],
+        })
+    }
+
     /// `casters` is what rays may meet, on a card that has them.
     pub fn group(
         &self,

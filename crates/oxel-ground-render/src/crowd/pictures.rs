@@ -14,7 +14,7 @@ pub struct Picture {
 /// What the coats of a [`Crowd`](super::Crowd) show, see [`Skin`](super::Skin).
 pub struct Pictures {
     /// Colour and relief of the tiles, then of the pages.
-    pub(super) views: [TextureView; 4],
+    pub(crate) views: [TextureView; 4],
 }
 
 /// From sRGB to light and back, the way back in steps fine enough for the darkest colours.

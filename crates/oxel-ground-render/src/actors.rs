@@ -1,6 +1,11 @@
 //! Objects drawn by the application inside the terrain's image: vehicles,
 //! characters, props. They share its light, shadows, water and haze.
-use super::{Scene, gpu::Gpu, rays::Casters};
+use super::{
+    Scene,
+    crowd_floor::{Growth, Under},
+    gpu::Gpu,
+    rays::Casters,
+};
 use crate::targets::CASCADES;
 use anyhow::Result;
 use glam::{Mat4, Quat};
@@ -43,6 +48,8 @@ pub struct Kit<'a> {
     pub cascade: &'a BindGroupLayout,
     /// Height of the drawn ground under `Actors::support`, for tyres.
     pub support: &'a TextureView,
+    /// The ground around the eye and what presses there, for [`Floor`](crate::Floor).
+    pub under: &'a Under,
 }
 
 #[expect(
@@ -78,6 +85,23 @@ pub trait Actors {
     /// Where to rasterise the drawn ground into the support height map.
     fn support(&self) -> Option<Location> {
         None
+    }
+    /// Whether there are plants on the ground, which want to know how it lies and what touches
+    /// them. Then `touch` and `grow` run in each frame.
+    fn floored(&self) -> bool {
+        false
+    }
+    /// Draw everything that presses plants down, as `shadow` does, seen from below the ground.
+    /// Once for near by and once for a wide map, `far`, which only needs what leaves tracks.
+    fn touch(&self, pass: &mut RenderPass<'_>, far: bool) {}
+    /// Comes before all passes that draw actors, and after `light`.
+    fn grow(
+        &mut self,
+        gpu: &Gpu,
+        cmd: &mut CommandEncoder,
+        scene: &Scene<'_>,
+        on: &mut Growth<'_>,
+    ) {
     }
     /// Depth only, [`super::DEPTH`], one sample, into one of the maps.
     fn shadow(&self, pass: &mut RenderPass<'_>, cascade: usize) {}
