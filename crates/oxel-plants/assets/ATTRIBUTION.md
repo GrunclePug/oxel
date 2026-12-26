@@ -42,6 +42,8 @@ The scans were cut into patches that meet along the line where they differ least
 | dead leaves and twigs | [LeafSet009](https://ambientcg.com/a/LeafSet009), [LeafSet012](https://ambientcg.com/a/LeafSet012), [LeafSet014](https://ambientcg.com/a/LeafSet014), [StickSet001](https://ambientcg.com/a/StickSet001) | Lennart Demes |
 | stones | [Rock Moss Set 02](https://polyhaven.com/a/rock_moss_set_02) | Kless Gyzen |
 | stump, log, branches, bark | [Tree Stump 01](https://polyhaven.com/a/tree_stump_01), [Dead Tree Trunk 02](https://polyhaven.com/a/dead_tree_trunk_02), [Dry Branches Medium 01](https://polyhaven.com/a/dry_branches_medium_01), [Bark Debris 01](https://polyhaven.com/a/bark_debris_01) | Rob Tuytel, Jenelle van Heerden, Rico Cilliers, Greg Zaal |
-| heather, wood sorrel, needles, cones | modelled, no scan in them | this project |
+| driftwood | [Dead Tree Trunk](https://polyhaven.com/a/dead_tree_trunk), [Dry Branches Medium 01](https://polyhaven.com/a/dry_branches_medium_01), bleached | Rob Tuytel, Rico Cilliers |
+| marram | blades of [Foliage001](https://ambientcg.com/a/Foliage001) | Lennart Demes |
+| heather, wood sorrel, needles, cones, wrack | modelled, no scan in them | this project |
 
 Colours were changed to those of the species, and of leaves that have lain for a winter.

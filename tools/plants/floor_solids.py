@@ -27,6 +27,9 @@ THINGS = {
     "branch-a": ("dry_branches_medium_01", 0, None, 0.15, (260, 80, 20)),
     "branch-b": ("dry_branches_medium_01", 1, None, 0.15, (260, 80, 20)),
     "branch-c": ("dry_branches_medium_01", 2, None, 0.10, (420, 120, 28)),
+    # Driftwood: the sea took its twigs and wore it round.
+    "drift-a": ("dead_tree_trunk", 0, 1.9, 0.16, (700, 200, 60)),
+    "drift-b": ("dry_branches_medium_01", 1, 1.0, 0.15, (260, 80, 20)),
     "bark-a": ("bark_debris_01", 0, 0.16, 0.1, (90, 24)),
     "bark-b": ("bark_debris_01", 2, 0.2, 0.1, (90, 24)),
 }
@@ -35,7 +38,7 @@ THINGS = {
 def lay_down(me, name):
     """Logs and branches lie along X, on their broad side."""
     size = [max(v.co[k] for v in me.vertices) - min(v.co[k] for v in me.vertices) for k in range(3)]
-    if name.split("-")[0] in ("branch", "bark", "log"):
+    if name.split("-")[0] in ("branch", "bark", "log", "drift"):
         longest = size.index(max(size))
         if longest == 2:
             me.transform(Matrix.Rotation(math.pi / 2, 4, "Y"))

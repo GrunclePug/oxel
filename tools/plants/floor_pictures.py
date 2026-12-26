@@ -559,6 +559,59 @@ def dandelion():
         put(me, (*at, 0), (0, 0, R.uniform(0, 6.283)), 1.0)
 
 
+def ribbon(long, wide, m):
+    """A flat strip of weed that dried as it lay, along X."""
+    me = bpy.data.meshes.new("ribbon")
+    at, bend, way, p = [], 0.0, 0.0, Vector((0, 0, 0))
+    steps = max(5, int(long / 0.012))
+    for i in range(steps + 1):
+        w = 0.5 * wide * min(1.0, 0.35 + 3 * min(i, steps - i) / steps)
+        roll = 0.9 * math.sin(i * 0.9 + long * 90)
+        out = Vector((-math.sin(way), math.cos(way), 0))
+        for side in (-1, 0, 1):
+            at.append(tuple(p + out * (side * w * math.cos(roll)) + Vector((0, 0, side * w * math.sin(roll) + 0.15 * w * (side == 0)))))
+        bend = 0.8 * bend + R.gauss(0, 0.13)
+        way += bend
+        p = p + Vector((math.cos(way), math.sin(way), 0)) * (long / steps)
+    me.from_pydata(at, [], [(3 * i + k, 3 * i + k + 1, 3 * i + k + 4, 3 * i + k + 3) for i in range(steps) for k in (0, 1)])
+    me.materials.append(m)
+    me.shade_smooth()
+    return me
+
+
+def wrack(wide, high, count, tufts):
+    """What the last high water left: blades of sea grass, brown to black, and torn gulfweed with
+    its bladders. It lies along the shore, which is along X."""
+    dyes = [(0.050, 0.030, 0.018), (0.085, 0.050, 0.026), (0.030, 0.020, 0.014), (0.17, 0.105, 0.055), (0.33, 0.25, 0.16)]
+    strips = [ribbon(R.uniform(0.06, 0.26), R.uniform(0.004, 0.010), matter(f"weed{k}", dye=dyes[k], spread=0.35))
+              for k in (0, 0, 0, 1, 1, 1, 2, 2, 3, 3, 4) for _ in range(5)]
+    gold = [matter(f"gulfweed{k}", dye=d, spread=0.3) for k, d in enumerate([(0.17, 0.085, 0.020), (0.10, 0.052, 0.018)])]
+    leaves = [ribbon(R.uniform(0.02, 0.035), 0.007, m) for m in gold for _ in range(4)]
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.0032)
+    ball = bpy.context.object.data
+    bpy.data.objects.remove(bpy.context.object)
+    ball.materials.append(gold[0])
+
+    def lie(at, turn, me, tilt=0.08):
+        put(me, matrix=Matrix.Translation(at) @ Matrix.Rotation(turn, 4, "Z") @ Matrix.Rotation(R.gauss(0, tilt), 4, "Y"))
+    for at, r in scatter(count, 1.0, 0.45):
+        lie(Vector((at.x * wide, at.y * high, R.uniform(0, 0.035) * (1.05 - r))), R.gauss(0, 0.6) + R.choice((0, math.pi)), R.choice(strips))
+    for at, r in scatter(tufts, 0.85, 0.5):
+        for _ in range(26):
+            near = Vector((at.x * wide + R.gauss(0, 0.022), at.y * high + R.gauss(0, 0.016), R.uniform(0.02, 0.045)))
+            lie(near, R.uniform(0, 6.283), R.choice(leaves), 0.4)
+            if R.random() < 0.35:
+                put(ball, near + Vector((0, 0, 0.004)))
+
+
+def marram(count):
+    """A tuft of dune grass: stiff blades of 3 to 6 mm, rolled in and grey green, straw at the foot."""
+    fresh, straw = dict(dye=(1.45, 1.35, 1.15), grey=0.6), dict(dye=(2.4, 1.75, 1.05), grey=0.55)
+    blades = [leaf("Foliage001", n % 8, 0.8, R.uniform(0.2, 1.0), along=12, wide=R.uniform(0.005, 0.008),
+                   **(straw if n % 5 == 0 else fresh)) for n in range(25)]
+    tuft(blades, count, 0.72, 0.80, foot=0.03)
+
+
 # Name: seen from above, width and height, texels across, and what is there.
 PICTURES = {
     "grass-tall-a": (False, 0.46, 0.50, 512, lambda: grass_tall()),
@@ -587,6 +640,8 @@ PICTURES = {
                                                 sticks(0.8, 16, 0.12, (0.45, 0.40, 0.36)), litter(0.8, BIRCH, 12, 0.01))),
     "litter-birch": (True, 0.90, 0.90, 704, lambda: (needles(0.8, 1200, 0.017, SPRUCE), litter(0.9, BIRCH, 1150), sticks(0.8, 14, 0.14, (0.42, 0.38, 0.36)))),
     "litter-oak": (True, 0.90, 0.90, 704, lambda: (litter(0.9, OAK, 430), litter(0.8, BIRCH, 90), sticks(0.8, 12, 0.16, (0.42, 0.38, 0.36)))),
+    "wrack": (True, 1.24, 0.88, 768, lambda: wrack(1.05, 0.62, 1500, 9)),
+    "marram": (False, 0.90, 0.80, 544, lambda: marram(110)),
     "leaf-birch": (True, 0.056, 0.056, 112, lambda: litter(0.004, BIRCH[:1], 1, 0.001)),
     "leaf-oak": (True, 0.11, 0.11, 144, lambda: litter(0.004, OAK[:1], 1, 0.001)),
 }

@@ -18,8 +18,9 @@ triangles, and 0. Then
             one list, since its pieces go by rank
   vertices  24 bytes: x y z and the rank of its piece as i16, in 1/8192 m and 1/32767. The foot of
             its piece x z as i16. Place on the page as u16 from the left and the top. Normal as
-            i8, with 0. Then u8 for how far it bends, how open to the sky it is, dice of the
-            piece, and its page, with 128 on a cut-out
+            i8, and the way that the face of an upright piece looks, over pi. Then u8 for how far
+            it bends, how open to the sky it is, dice of the piece, and its page, with 128 on a
+            cut-out
   indices   u16, three to a triangle, counted from the first vertex of the cut
 """
 import json
@@ -75,7 +76,7 @@ def cut_out(name):
     return colour[..., :3][tuple(near)], normal[..., :3][tuple(near)], colour[..., 3], near
 
 
-def of_scan(name, box, side, dye=(1, 1, 1)):
+def of_scan(name, box, side, dye=(1, 1, 1), grey=0.0):
     folder = SCANS / "ph" / name / "textures"
     out = []
     for kind in ("diff", "nor_gl"):
@@ -83,6 +84,8 @@ def of_scan(name, box, side, dye=(1, 1, 1)):
         w, h = img.size
         img = img.crop([round(b * s) for b, s in zip(box, (w, h, w, h))]).resize(side, Image.LANCZOS)
         out.append(np.asarray(img))
+    pale = out[0] @ np.array([0.3, 0.6, 0.1])
+    out[0] = out[0] * (1 - grey) + pale[..., None] * grey
     out[0] = np.uint8(np.clip(out[0] * np.array(dye) ** (1 / 2.2), 0, 255))
     return out[0], out[1], np.full(side[::-1], 255, np.uint8), None
 
@@ -112,6 +115,9 @@ SOLIDS = {
     "log": ("dead_tree_trunk_02", (0, 0, 1, 1), (512, 512)),
     "branch": ("dry_branches_medium_01", (0, 0, 1, 1), (384, 384)),
     "bark": ("bark_debris_01", (0, 0, 1, 1), (320, 320)),
+    # Salt and sun take the bark and the brown of wood that the sea has carried.
+    "drift-a": ("dead_tree_trunk", (0, 0, 1, 1), (384, 384), (5.4, 5.2, 4.9), 0.8),
+    "drift-b": ("dry_branches_medium_01", (0, 0, 1, 1), (256, 256), (2.6, 2.5, 2.4), 0.8),
 }
 
 
@@ -120,8 +126,8 @@ def pack():
     pieces = {p.stem: cut_out(p.stem) for p in sorted(HERE.glob("*.json")) if p.stem != "solids"}
     sizes = {n: json.loads((HERE / f"{n}.json").read_text())["size"] for n in pieces}
     solids = json.loads((HERE / "solids.json").read_text())
-    for name, (scan, box, side) in SOLIDS.items():
-        pieces[name] = of_scan(scan, box, side)
+    for name, (scan, *how) in SOLIDS.items():
+        pieces[name] = of_scan(scan, *how)
     # The scan of stones has each on a cell of its own.
     for name in ("stone-a", "stone-b", "stone-c"):
         uv = np.array([c[6:8] for c in solids[name]["levels"][0]["corners"]])
@@ -171,7 +177,8 @@ class Shape:
         self.stands, self.pieces = stands, []
 
     def add(self, corners, faces, rank=0.0, tone=None):
-        """Corners are x y z, foot x z, u v, normal, bends, open, page with 128 if cut out."""
+        """Corners are x y z, foot x z, u v, normal, bends, open, page with 128 if cut out.
+        Those of an upright piece end in the way that its face looks."""
         self.pieces.append((rank, tone if tone is not None else R.random(), corners, faces))
 
 
@@ -211,7 +218,7 @@ def card(shape, where, sizes, name, foot, yaw, lean, bend, size=1.0, steps=3, ra
             face = [-math.cos(a) * out[0], math.sin(a), -math.cos(a) * out[1]]
             around = [0.55 * (out[0] * (0.3 + t) + side[0] * k), 1.0, 0.55 * (out[1] * (0.3 + t) + side[1] * k)]
             n = up([0.35 * f * (1 if face[1] >= 0 else -1) + g for f, g in zip(face, around)])
-            corners.append((x, y - drop * math.sin(a), z, *foot, u, v, *n, stiff * t ** 1.5, 0.25 + 0.75 * t, page + 128))
+            corners.append((x, y - drop * math.sin(a), z, *foot, u, v, *n, stiff * t ** 1.5, 0.25 + 0.75 * t, page + 128, yaw))
     row = across + 1
     for j in range(steps):
         for i in range(across):
@@ -319,6 +326,11 @@ def models(where, sizes, solids):
         # Two storeys of leaves, so that one sees between them.
         lay(kind, 4, 0.045, turn=0.4, size=1.0, low=0.02, rough=0.008, bends=0.3)
         lay(kind, 3, 0.02, turn=2.3, size=0.95, low=0.005, rank=0.5, bends=0.15)
+    # A low bank of weed, with strands that stick out of it.
+    _, _, lay = plant("wrack", 1)
+    lay("wrack", 7, 0.055, rough=0.018, low=0.004)
+    lay("wrack", 4, 0.025, turn=math.pi + 0.2, size=0.85, low=0.002, rank=0.5, rough=0.008)
+    tuft("marram", ["marram"], 9, 3, 0.13, 1.0, 3, (0.03, 0.40), (0.1, 0.55), stiff=0.7)
     _, put, lay = plant("dandelion", 1)
     lay("dandelion", 4, 0.03, low=0.012, rough=0.006, bends=0.2)
     for name, kind, count, size in (("leaves-birch", "leaf-birch", 7, 1.0), ("leaves-oak", "leaf-oak", 5, 1.0)):
@@ -390,10 +402,11 @@ def binary(all_of, pages):
 
     def write(corners, rank, tone):
         out = bytearray()
-        for x, y, z, fx, fz, u, v, nx, ny, nz, bends, openness, page in corners:
+        for x, y, z, fx, fz, u, v, nx, ny, nz, bends, openness, page, *yaw in corners:
+            faces = math.remainder(yaw[0], 2 * math.pi) / math.pi if yaw else 0
             whole = [max(-32767, min(32767, round(k * UNIT))) for k in (x, y, z)]
             out += struct.pack("<4h2h2H4b4B", *whole, round(rank * 32767), round(fx * UNIT), round(fz * UNIT),
-                               round(min(u, 1) * 65535), round(min(v, 1) * 65535), *(round(127 * n) for n in (nx, ny, nz)), 0,
+                               round(min(u, 1) * 65535), round(min(v, 1) * 65535), *(round(127 * n) for n in (nx, ny, nz, faces)),
                                round(255 * bends), round(255 * min(1, openness)), round(255 * tone), page)
         return bytes(out)
     for name, shape in all_of.items():
