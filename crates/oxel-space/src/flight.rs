@@ -344,7 +344,7 @@ impl Flight {
         self.pilot.freeze();
         (self.controls, self.nose) = (from.controls, from.nose);
         (self.against, self.warp) = (from.against, from.warp);
-        self.clear = self.above(6.);
+        self.clear = from.clear;
     }
 
     pub fn bubble(&self) -> Bubble {
