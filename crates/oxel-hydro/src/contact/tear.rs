@@ -164,10 +164,17 @@ impl Sheet {
     }
     /// Mean diameter of the drops that threads of this radius leave now.
     fn size(&self, thread: f64, wind: f64) -> f64 {
-        // Nothing feeds the eddies in flight, so they die out as behind a grid.
-        let turns = self.age * self.unrest / self.eddy;
-        let stir = self.unrest.powi(3) / self.eddy * (1. + turns / 1.8).powf(-DECAY);
+        let stir = self.unrest.powi(3) / self.eddy * self.older().powf(-DECAY);
         mean_drop(thread, wind, stir)
+    }
+    /// How much older its eddies are than when it left, over the age they had then.
+    /// Nothing feeds them in flight, so they die out as behind a grid.
+    fn older(&self) -> f64 {
+        1. + self.age * self.unrest / self.eddy.max(1e-6) / 1.8
+    }
+    /// Speed that its eddies still have. What they lose per second is the stirring.
+    fn stirs(&self) -> f64 {
+        self.unrest * self.older().powf(0.5 * (1. - DECAY))
     }
     /// Share of its life that a joined sheet loses per second.
     fn pace(&self, s: &Spray, wind: f64) -> f64 {
@@ -176,13 +183,13 @@ impl Sheet {
     /// Mean diameter of the drops it will leave if nothing gets in its way.
     fn forecast(mut self, mut s: Spray) -> f64 {
         for _ in 0..FARTHEST {
-            // A tenth of its life as a sheet, or of that of its threads.
+            // A fifth of its life as a sheet, or of that of its threads.
             let hurry = if self.torn() {
                 pinch_rate(self.thread(&s)) / PINCH
             } else {
                 self.pace(&s, norm(s.velocity))
             };
-            if !self.fly(&mut s, [0.; 3], (0.1 / hurry).min(1. / 60.)) {
+            if !self.fly(&mut s, [0.; 3], (0.2 / hurry).min(1. / 60.)) {
                 break;
             }
         }
@@ -217,12 +224,12 @@ impl Sheet {
         s.spray_strip = add(s.spray_strip, mul(self.grow[0], dt));
         s.spray_arc = add(s.spray_arc, mul(self.grow[1], dt));
         // The eddies loosen it while it still holds.
-        s.scatter_m += 0.5 * self.unrest * dt;
+        s.scatter_m += 0.5 * self.stirs() * dt;
         self.age += dt;
         if self.pinch < PINCH {
             return true;
         }
-        s.scatter_mps = LOOSE * self.unrest;
+        s.scatter_mps = LOOSE * self.stirs();
         false
     }
     /// Water that hits a panel bursts into small drops.
@@ -369,6 +376,24 @@ mod tests {
         }
         let way = s.position[0] - from;
         assert!((0.4..1.).contains(&way), "{way} m");
+    }
+
+    /// Its drops kept the full speed of the first eddies, and a wing became a ball of
+    /// steam within a third of a second.
+    #[test]
+    fn drops_fly_on_with_what_is_left_of_the_eddies() {
+        let (mut s, mut sheet) = patch(1.);
+        while sheet.fly(&mut s, [0.; 3], 1. / 240.) {}
+        let turns = sheet.age * 1. / 0.03;
+        assert!(turns > 3., "{turns} turns");
+        let left = s.scatter_mps / LOOSE;
+        assert!(
+            (0.3..0.7).contains(&left),
+            "{left} of 1 m/s after {turns} turns"
+        );
+        // Those that tear at once have lost nothing.
+        let fresh = Sheet { age: 0., ..sheet };
+        assert_eq!(fresh.stirs(), 1.);
     }
 
     #[test]
