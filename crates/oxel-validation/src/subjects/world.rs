@@ -226,3 +226,36 @@ fn starts(bench: &mut Bench) {
     let bad = PLACES.iter().filter(|p| !p.is_dry_and_level(&land)).count();
     all(bench, [("proof/places".into(), bad as f64)]);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Targets in `crates/oxel-planet/data/expected.json` that no rig reads, and why.
+    const LEFT_OUT: [&str; 2] = [
+        // Times on a clock differ between machines and belong in a benchmark of their own.
+        "cost/tile",
+        "cost/column",
+    ];
+
+    #[test]
+    fn every_target_is_read() {
+        let here = include_str!("world.rs");
+        let generated = ["globe/", "mountain/", "desert/", "mouth/"];
+        let missing: Vec<_> = TARGETS
+            .ids()
+            .filter(|id| {
+                !LEFT_OUT.contains(id)
+                    && !here.contains(&format!("\"{id}\""))
+                    && !generated.iter().any(|p| id.starts_with(p))
+            })
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(LEFT_OUT.iter().all(|id| TARGETS.ids().any(|t| t == *id)));
+        for &(_, ids) in GAPS {
+            for &id in ids {
+                assert!(TARGETS.ids().any(|t| t == id), "unknown gap target {id}");
+            }
+        }
+    }
+}

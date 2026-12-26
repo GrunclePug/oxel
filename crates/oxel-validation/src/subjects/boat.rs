@@ -138,3 +138,44 @@ rigs! {
     "left-alone" "nothing moves without a cause" still::still, slow;
     "steps-and-rest" "the step may not change the boat, and nothing gives energy" boats::sim, slow;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GENERATED: [&str; 7] = [
+        "prop.depth.",
+        "wide.r.",
+        "wave.wigley.",
+        "slam.",
+        "boat.rpm.",
+        "boat.power.",
+        "still.",
+    ];
+
+    #[test]
+    fn every_target_is_read() {
+        let rigs = [
+            include_str!("boat.rs"),
+            include_str!("boat/boats.rs"),
+            include_str!("boat/hulls.rs"),
+            include_str!("boat/props.rs"),
+            include_str!("boat/steer.rs"),
+            include_str!("boat/still.rs"),
+            include_str!("boat/water.rs"),
+        ]
+        .concat();
+        let missing: Vec<_> = TARGETS
+            .ids()
+            .filter(|id| {
+                !rigs.contains(&format!("\"{id}\"")) && !GENERATED.iter().any(|p| id.starts_with(p))
+            })
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+        for &(_, ids) in GAPS {
+            for &id in ids {
+                assert!(TARGETS.ids().any(|t| t == id), "unknown gap target {id}");
+            }
+        }
+    }
+}
