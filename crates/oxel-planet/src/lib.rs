@@ -23,6 +23,7 @@ pub mod measure;
 pub mod moon;
 pub mod noise;
 pub mod places;
+mod rivers;
 pub mod sites;
 pub mod sphere;
 pub mod stats;

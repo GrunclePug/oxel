@@ -1,45 +1,24 @@
 //! From the last solved level, 19 m, to single cells: channels, gullies,
 //! rock, dunes, beaches, soil and water. All of it is a function of the place
 //! and of the nodes close to it, so there is nothing to store and no order.
-use crate::cover::{self, Lie};
+use crate::cover::{self, Bed, Lie};
 use crate::globe::*;
-use crate::law::{Ground, exp2, log2};
+use crate::law::{Ground, exp2};
 use crate::noise::{self, floor, floor32, hash, ramp, unit};
+use crate::rivers::{self, EDGE, Found, Net, Web, bank};
 use crate::sphere::*;
 use crate::store::Globe;
-use crate::tile::{SIDE, World, step};
+use crate::tile::{SIDE, World};
 use crate::tuning::Covering;
 use oxel_ground::Column;
 use std::sync::Arc;
 
 /// Level of the nodes.
 pub const LAST: u8 = 19;
-const YEAR: f32 = 3.156e7;
-/// Nodes over which the line of the widest river is smoothed, each way.
-const BEND: usize = 18;
-/// Nodes around a tile: the widest river with its banks, and its smoothing.
-const EDGE: usize = BEND + 30;
 const WIDE: usize = SIDE + 2 * EDGE;
-/// Pieces of channels that can shape one node's cell.
-const MOST: usize = 160;
 /// Lengths of small relief, m.
 const ROUGH: [f32; 6] = [9.5, 4.8, 2.4, 1.2, 0.6, 0.3];
 const OCTAVES: usize = ROUGH.len();
-
-/// A short piece of a channel, in nodes and metres.
-#[derive(Clone, Copy)]
-struct Reach {
-    a: [f32; 2],
-    b: [f32; 2],
-    z: [f32; 2],
-    half: [f32; 2],
-    /// Depth of the bed, and of the water of a mean day, below the banks.
-    deep: [f32; 2],
-    low: [f32; 2],
-    wet: bool,
-    /// Share of gravel on the bed, else sand.
-    gravel: f32,
-}
 
 /// All that the fine step needs around one tile of nodes.
 pub struct Sheet {
@@ -55,34 +34,11 @@ pub struct Sheet {
     /// size of the small ones.
     sand: Vec<f32>,
     phase: Vec<[f64; 3]>,
-    reaches: Vec<Reach>,
-    /// Reaches close to each node of the tile.
-    first: Vec<u32>,
-    close: Vec<u32>,
-}
-
-/// Width and depth of a channel full to its banks, and the mean day's share.
-fn channel(f: &Flow) -> (f32, f32, f32) {
-    let mean = f.water / YEAR;
-    let flood = 3. * mean
-        + 0.7 * exp2(0.7 * log2(f.area * 1e-6 + 1e-9)) * (0.3 + (f.water / f.area).min(0.7));
-    let q = flood.max(1e-3);
-    let start = ramp(2e4, 1.5e5, f.area as f64) as f32;
-    let wet = if mean > 0.01 {
-        exp2(0.4 * log2(mean / q)).clamp(0.25, 0.7)
-    } else {
-        0.
-    };
-    (
-        (7.2 * q.sqrt() * start).min(480.),
-        0.27 * exp2(0.3 * log2(q)) * start,
-        wet,
-    )
+    web: Web,
 }
 
 /// Rain in m a year below which the wind can move sand.
 const BLOWS: f32 = 0.21;
-
 /// Share of ground that blown sand would cover, were it flat.
 pub fn blown(seed: u64, p: V3, rain: f32) -> f64 {
     let much =
@@ -218,7 +174,6 @@ impl World {
             turns[k] = turn;
         }
         self.behind_corners(face, from, &mut mean);
-        let near = step(WIDE);
         let h = pitch(LAST) as f32;
         let mid = |k: usize| key[k].map(|id| s.centre(id));
 
@@ -226,7 +181,8 @@ impl World {
         let mut open = vec![0f32; n];
         if mean.iter().any(|&z| z.abs() < 60.) {
             let cells: Vec<f32> = self.wide(face, from);
-            open.iter_mut().enumerate().for_each(|(k, o)| *o = cells[k]);
+            let strand = rivers::strand(&mean, |k| flow[k].pool, WIDE, pitch(LAST) as f32);
+            (open.iter_mut().zip(cells).zip(strand)).for_each(|((o, wide), near)| *o = wide * near);
         }
         let (mut sand, mut phase) = (vec![0f32; n], vec![[0f64; 3]; n]);
         if ground.iter().any(|g| g.rain < BLOWS && g.rain > 0.) {
@@ -271,226 +227,19 @@ impl World {
             }
         }
 
-        // Rivers as smooth lines through the nodes. Small ones drown in sand.
-        let size: Vec<(f32, f32, f32)> = (0..n)
-            .map(|k| {
-                let f = &flow[k];
-                let (w, d, wet) = channel(f);
-                let k = 1. - smooth(0.1, 0.4, sand[k]);
-                if f.to == DEEP || f.area < 2e4 {
-                    (0., 0., 0.)
-                } else {
-                    (w * k, d * k, wet)
-                }
-            })
-            .collect();
-        let inside =
-            |k: usize| !k.is_multiple_of(WIDE) && k % WIDE < WIDE - 1 && k >= WIDE && k < n - WIDE;
-        let down = |k: usize| {
-            (flow[k].to < 8 && inside(k)).then(|| (k as isize + near[flow[k].to as usize]) as usize)
+        let net = Net {
+            world: self,
+            level: LAST,
+            edge: EDGE,
+            wide: WIDE,
+            alone: false,
+            flow,
+            mean,
+            key,
+            turns,
         };
-        let mut stem = vec![usize::MAX; n];
-        for k in 0..n {
-            if size[k].0 > 0.
-                && let Some(m) = down(k)
-            {
-                let old = stem[m];
-                if old == usize::MAX || (flow[old].area, key[old]) < (flow[k].area, key[k]) {
-                    stem[m] = k;
-                }
-            }
-        }
-        // Wide rivers do not follow each bend of the nodes.
-        let place: Vec<[f32; 2]> = (0..n)
-            .map(|k| {
-                let own = [(k % WIDE) as f32, (k / WIDE) as f32];
-                let fall = down(k).map_or(0., |m| (mean[k] - mean[m]).max(0.) / h);
-                let reach = (1.3 * size[k].0 / h).max(2.2 + 2.5 * (1. - smooth(0.005, 0.03, fall)));
-                let (mut sum, mut w) = (own, 1f32);
-                for up in [false, true] {
-                    let mut at = k;
-                    for d in 1..=(reach.ceil() as usize).min(BEND) {
-                        let next = if up {
-                            Some(stem[at]).filter(|&m| m != usize::MAX)
-                        } else {
-                            down(at)
-                        };
-                        let Some(m) = next else { break };
-                        at = m;
-                        let e = (1. - d as f32 / (reach + 1.)).max(0.);
-                        sum = [
-                            sum[0] + e * (at % WIDE) as f32,
-                            sum[1] + e * (at / WIDE) as f32,
-                        ];
-                        w += e;
-                    }
-                }
-                sum.map(|v| v / w)
-            })
-            .collect();
-        let sway = |at: [f32; 2], w: f32, flat: f32| -> [f32; 2] {
-            if w > 30. || w * flat < 0.3 {
-                return at;
-            }
-            // The place in its true face, so that both sides of an edge of
-            // the cube see the same bends.
-            let c = at.map(|v| v.round());
-            let k = c[1] as usize * WIDE + c[0] as usize;
-            let Some(id) = key[k] else { return at };
-            let off = turns[k].spin([at[0] - c[0], at[1] - c[1]]);
-            let (p, e) = s.frame(
-                LAST,
-                id.face,
-                id.i as f64 + 0.5 + off[0] as f64,
-                id.j as f64 + 0.5 + off[1] as f64,
-            );
-            // Bends eleven widths long, from the two octaves around that.
-            let o = log2((11. * w / 38.).max(1.));
-            let (lo, t) = (o.floor(), o - o.floor());
-            let mut d = [0f64; 3];
-            for (o, e) in [(lo, 1. - t), (lo + 1., t)] {
-                for (a, d) in d.iter_mut().enumerate() {
-                    *d += e as f64
-                        * noise::at(hash(g.seed, 80 + a as u64), p, (38. * exp2(o)) as f64);
-                }
-            }
-            let far = 3.2 * w * flat * (1. - smooth(20., 30., w));
-            let (a, b, c) = (dot(e[0], e[0]), dot(e[0], e[1]), dot(e[1], e[1]));
-            let (x, y) = (dot(d, e[0]), dot(d, e[1]));
-            let det = a * c - b * b;
-            let d = turns[k].back().spin([
-                ((c * x - b * y) / det) as f32,
-                ((a * y - b * x) / det) as f32,
-            ]);
-            [at[0] + far * d[0], at[1] + far * d[1]]
-        };
-        let mut reaches = Vec::new();
-        for k in (0..n).filter(|&k| size[k].0 > 0. && inside(k)) {
-            let Some(t) = down(k) else { continue };
-            if !inside(t) || size[t].0 == 0. && flow[t].to != SINK {
-                continue;
-            }
-            let on = down(t).unwrap_or(t);
-            let main = stem[t] == k;
-            let mid = |a: [f32; 2], b: [f32; 2]| [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
-            let (p0, p1, p2) = (mid(place[k], place[t]), place[t], mid(place[t], place[on]));
-            let (z0, z1, z2) = (
-                0.5 * (mean[k] + mean[t]),
-                mean[t],
-                0.5 * (mean[t] + mean[on]),
-            );
-            // Pieces meet where one node's cell meets the next, and agree there
-            // on width, depth and winding. Halves of a joint: half width, the
-            // width that decides how the line winds, bed, water.
-            let own = [
-                0.5 * size[k].0,
-                size[k].0,
-                size[k].1,
-                size[k].1 * (1. - size[k].2),
-            ];
-            let joint = |a: usize, b: usize| {
-                if stem[b] != a {
-                    return [
-                        0.5 * size[a].0,
-                        size[a].0,
-                        size[a].1,
-                        size[a].1 * (1. - size[a].2),
-                    ];
-                }
-                let m = |f: &dyn Fn(usize) -> f32| 0.5 * (f(a) + f(b));
-                [
-                    m(&|k| 0.5 * size[k].0),
-                    m(&|k| size[k].0),
-                    m(&|k| size[k].1),
-                    m(&|k| size[k].1 * (1. - size[k].2)),
-                ]
-            };
-            let flat = |a: usize, b: usize| {
-                1. - smooth(0.012, 0.06, ((mean[a] - mean[b]) / (1.2 * h)).max(0.))
-            };
-            let (start, river) = (joint(k, t), joint(t, on));
-            let to = if main { river } else { own };
-            let (f0, f2) = (flat(k, t), flat(t, on));
-            let fall = ((mean[k] - mean[on]) / (2.4 * h)).max(0.);
-            let q = (2. * start[0] / 7.2).powi(2);
-            let gravel = smooth(3e-4, 2e-3, fall * size[k].1).max(1. - smooth(0.02, 0.1, q));
-            let parts = if start[0] < 10. {
-                6
-            } else if start[0] < 40. {
-                3
-            } else {
-                1
-            };
-            type End = ([f32; 2], f32, [f32; 4]);
-            let at = |u: f32| -> End {
-                let v = 1. - u;
-                let b = [v * v, 2. * u * v, u * u];
-                let p = [0, 1].map(|a| b[0] * p0[a] + b[1] * p1[a] + b[2] * p2[a]);
-                let c = std::array::from_fn(|i| start[i] + u * (to[i] - start[i]));
-                (
-                    sway(p, start[1] + u * (river[1] - start[1]), f0 + u * (f2 - f0)),
-                    b[0] * z0 + b[1] * z1 + b[2] * z2,
-                    c,
-                )
-            };
-            let mut push = |a: End, b: End| {
-                let two = |i: usize| [a.2[i], b.2[i]];
-                reaches.push(Reach {
-                    a: a.0,
-                    b: b.0,
-                    z: [a.1, b.1],
-                    half: two(0),
-                    deep: two(2),
-                    low: two(3),
-                    wet: size[k].2 > 0.,
-                    gravel,
-                });
-            };
-            if stem[k] == usize::MAX {
-                push((place[k], mean[k], [0.1 * start[0], 0., 0., 0.]), at(0.));
-            }
-            let mut last = at(0.);
-            for i in 1..=parts {
-                let next = at(i as f32 / parts as f32);
-                push(last, next);
-                last = next;
-            }
-        }
-
-        // For each node of the tile, the reaches that can matter to its cell.
-        let mut pairs: Vec<(u32, u32, f32)> = Vec::new();
-        for (r, c) in reaches.iter().enumerate() {
-            let far = (c.half[0].max(c.half[1]) + bank(c) + 0.75 * h) / h * 1.2 + 1.;
-            let lo = [0, 1].map(|a| ((c.a[a].min(c.b[a]) - far).floor().max(EDGE as f32)) as usize);
-            let hi = [0, 1].map(|a| {
-                (c.a[a].max(c.b[a]) + far)
-                    .ceil()
-                    .min((EDGE + SIDE - 1) as f32)
-                    .max(0.) as usize
-            });
-            for y in lo[1]..=hi[1] {
-                for x in lo[0]..=hi[0] {
-                    let (d, _, half) = c.from([x as f32, y as f32], [h * h, 0., h * h]);
-                    if 0.8 * d - half < bank(c) + 0.95 * h {
-                        pairs.push(((y * WIDE + x) as u32, r as u32, d - half - bank(c)));
-                    }
-                }
-            }
-        }
-        // The closest come first, should there ever be more than a cell takes.
-        pairs.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.2.total_cmp(&b.2)).then(a.1.cmp(&b.1)));
-        let mut first = vec![0u32; n + 1];
-        let mut close = Vec::new();
-        let mut i = 0;
-        for k in 0..n {
-            first[k] = close.len() as u32;
-            let start = i;
-            while i < pairs.len() && pairs[i].0 as usize == k {
-                i += 1;
-            }
-            close.extend(pairs[start..i].iter().take(MOST).map(|p| p.1));
-        }
-        first[n] = close.len() as u32;
+        let web = net.web(&sand, 0.);
+        let Net { flow, mean, .. } = net;
         let pool = flow.iter().map(|f| f.pool).collect();
         let ground = (0..SIDE * SIDE)
             .map(|k| ground[(k / SIDE + EDGE) * WIDE + k % SIDE + EDGE])
@@ -504,9 +253,7 @@ impl World {
             open,
             sand,
             phase,
-            reaches,
-            first,
-            close,
+            web,
         }
     }
 
@@ -542,6 +289,33 @@ impl World {
         (0..mean.len())
             .filter(|&k| out(place(k)))
             .for_each(|k| mean[k] = middle);
+    }
+
+    /// Openness to waves at a place, as [`Self::wide`] has it for a whole window. From
+    /// far away the cells of a coarser `level` say it.
+    pub(crate) fn open(&self, p: V3, level: u8) -> f32 {
+        let level = level.min(LAST - UP);
+        let s = &self.globe.sphere;
+        let (face, x, y) = s.locate(p, level);
+        let q = [x, y].map(|v| v as f32 - 0.5);
+        let (i, j) = (floor32(q[0]), floor32(q[1]));
+        let (a, b) = (spline(q[0] - i).0, spline(q[1] - j).0);
+        let side = SIDE as i32;
+        let mut z = 0.;
+        for k in 0..16 {
+            let id = Id {
+                level,
+                face,
+                i: i as i32 + k % 4 - 1,
+                j: j as i32 + k / 4 - 1,
+            };
+            if let Some((id, _)) = s.resolve(id) {
+                let t = self.tile(level, id.face, id.i / side, id.j / side);
+                let mean = t.mean[(id.j % side * side + id.i % side) as usize];
+                z += a[k as usize % 4] * b[k as usize / 4] * smooth(0., -4., mean);
+            }
+        }
+        smooth(0.08, 0.4, z)
     }
 
     /// Share of deeper sea over some 2 km, turned into openness to waves.
@@ -584,28 +358,6 @@ impl World {
     }
 }
 
-/// Width of the strip beside a channel where the river shapes the ground.
-fn bank(r: &Reach) -> f32 {
-    3. + 0.8 * r.half[0].max(r.half[1])
-}
-impl Reach {
-    /// Distance in m from its line, share along it, half width there.
-    fn from(&self, q: [f32; 2], m: [f32; 3]) -> (f32, f32, f32) {
-        let mul = |a: [f32; 2], b: [f32; 2]| {
-            m[0] * a[0] * b[0] + m[1] * (a[0] * b[1] + a[1] * b[0]) + m[2] * a[1] * b[1]
-        };
-        let v = [self.b[0] - self.a[0], self.b[1] - self.a[1]];
-        let p = [q[0] - self.a[0], q[1] - self.a[1]];
-        let t = (mul(p, v) / mul(v, v).max(1e-9)).clamp(0., 1.);
-        let e = [p[0] - t * v[0], p[1] - t * v[1]];
-        (
-            mul(e, e).max(0.).sqrt(),
-            t,
-            self.half[0] + t * (self.half[1] - self.half[0]),
-        )
-    }
-}
-
 /// One node's cell with the random numbers around it. They are drawn when a
 /// place first asks for them: near a wheel all are used, far away a few.
 pub struct Patch {
@@ -626,8 +378,10 @@ pub struct Patch {
     comb: [[[f32; 4]; 25]; 2],
     /// What all random numbers of a lattice on this face begin with.
     seeds: [u64; OCTAVES + 2],
-    /// Distance to each reach near by, share along it, half its width there.
-    found: Vec<(f32, f32, f32)>,
+    /// Mouths of rivers that shape this cell.
+    mouths: Vec<usize>,
+    /// Where the place lies in each reach near by.
+    found: Vec<Found>,
 }
 /// Where the lattice of each octave starts, and where the last one ends.
 const START: [usize; OCTAVES + 1] = {
@@ -685,6 +439,7 @@ impl Patch {
             lattice: vec![f32::NAN; START[OCTAVES]],
             drawn: Vec::new(),
             comb: [[[0.; 4]; 25]; 2],
+            mouths: Vec::new(),
             found: Vec::new(),
             seeds,
         };
@@ -724,6 +479,9 @@ impl Patch {
             metric[1],
         ];
         self.comb = [[[f32::NAN; 4]; 25]; 2];
+        self.mouths.clear();
+        let near = (0..s.web.mouths.len()).filter(|&m| s.web.mouths[m].near(at.map(|v| v as f32)));
+        self.mouths.extend(near);
         (self.ground, self.at, self.node, self.metric) = (s.ground[j * SIDE + i], at, node, metric);
     }
     /// The random number of a cell. Lattice `o` has 1, 2, 4... cells along a
@@ -844,8 +602,7 @@ impl Patch {
         });
         let s = &*self.sheet;
         let g = &self.ground;
-        let close = &s.close[s.first[self.at[1] * WIDE + self.at[0]] as usize
-            ..s.first[self.at[1] * WIDE + self.at[0] + 1] as usize];
+        let close = s.web.close(self.at[0] - EDGE, self.at[1] - EDGE);
         let q = [self.at[0] as f32 + u - 0.5, self.at[1] as f32 + v - 0.5];
         let [base, dx, dy] = s.base(q[0], q[1]);
         // Length of the slope in a metric that is not square.
@@ -892,6 +649,15 @@ impl Patch {
         if open > 0. {
             z = shore(z, slope, open);
         }
+        // Rivers bring sand to their mouths.
+        let (mut silt, mut washed) = (0f32, open);
+        for &mouth in &self.mouths {
+            let mouth = &s.web.mouths[mouth];
+            let part;
+            (z, part) = mouth.raise(z, q, m);
+            silt = silt.max(part);
+            washed = washed.max(part * mouth.waves);
+        }
 
         // Dunes of blown sand on flat dry land.
         let mut sand = 0.;
@@ -930,7 +696,7 @@ impl Patch {
         }
 
         // Small relief. Soil creeps smooth, rock breaks into steps.
-        let quiet = if sand > 0.3 || open > 0.3 && z < 4. {
+        let quiet = if sand > 0.3 || washed > 0.3 && z < 4. {
             0.15
         } else {
             1.
@@ -945,7 +711,7 @@ impl Patch {
         }
         // Soil on a hillside without rock, waves or rivers. The rest is what
         // the slope may change by within a cell.
-        let plain = bare == 0. && open == 0. && sand == 0.;
+        let plain = bare == 0. && open == 0. && sand == 0. && silt == 0.;
         let steepest = if plain {
             steep(lean[0], lean[1]) + 8. * soft + 0.06 * smooth(0.05, 0.6, slope)
         } else {
@@ -967,53 +733,61 @@ impl Patch {
         // each counts by how far one is into its bank.
         self.found.clear();
         self.found
-            .extend(close.iter().map(|&r| s.reaches[r as usize].from(q, m)));
+            .extend(close.iter().map(|&r| s.web.reaches[r as usize].from(q, m)));
         let first = self
             .found
             .iter()
-            .map(|f| f.0 - f.2)
+            .map(|f| f.off.abs() - f.half)
             .fold(f32::MAX, f32::min);
         let mut level: Option<f32> = None;
-        let mut bed = [0f32; 3];
+        let mut bed = [0f32; 4];
         let mut near = 0f32;
         let (mut sum, mut total, mut wets, mut wet_total) = (0f32, 0f32, 0f32, 0f32);
-        for (&r, &(d, t, half)) in close.iter().zip(&self.found) {
-            let r = &s.reaches[r as usize];
-            let out = d - half;
+        for (&r, f) in close.iter().zip(&self.found) {
+            let r = &s.web.reaches[r as usize];
+            let out = f.off.abs() - f.half;
             let width = bank(r);
             // Dry gullies follow the ground, rivers keep their own fall.
-            let along = |v: [f32; 2]| v[0] + t * (v[1] - v[0]);
-            let (top, deep) = (along(r.z), along(r.deep));
-            // Channels fade out below their sea or lake.
-            let fade = smooth(pool - 7., pool, top);
+            let along = |v: [f32; 2]| v[0] + f.along * (v[1] - v[0]);
+            let (full, deep) = (r.top(f.along), along(r.deep));
+            // Channels fade out below their sea or lake, deep ones in deeper water.
+            let fade = smooth(pool - (2. * deep).clamp(0.3, 7.), pool, full);
             if out >= width || fade == 0. {
                 continue;
             }
             // Water stands in a channel, not on a dam across lower ground.
-            let wet = r.wet && top >= pool && top < z + 2.5;
-            let (top, deep) = (top.min(if r.wet { z + 1.5 } else { z }), deep * fade);
+            let wet = r.wet && full >= pool && full < z + 2.5;
+            let (top, deep) = (full.min(if r.wet { z + 1.5 } else { z }), deep * fade);
             let e = smooth(0., width, out);
             let here = if out < 0. {
-                let e = d / half;
-                // Bars of the bed itself.
-                let bar =
-                    (0.22 * n[0] + 0.18 * n[1]) * smooth(6., 25., half) + 0.10 * n[2] + 0.06 * n[3];
-                top - deep * (1. - e * e * e * e) * (1. - bar.clamp(-0.4, 0.75))
+                top - deep * r.bed(f, [n[0], n[1], n[2], n[3]])
             } else {
-                let rim = 0.55 * deep * smooth(0., 0.6 + deep, out);
+                // Floods leave a low rise of sand along the banks.
+                let rim = 0.2 * deep * smooth(0., 0.6 + deep, out);
                 (top + rim) * (1. - e) + z * e
             };
             let here = z + fade * (here - z);
-            let w = (1. - e).powi(8) * exp2(((first.min(0.) - out.min(0.)) * 3.).max(-60.));
+            // The next piece of the same brook ends a metre or two away, higher or lower
+            // where it falls, and must not count as much.
+            let narrow = (6. / f.half.max(0.1)).clamp(3., 20.);
+            let beside = (out.max(0.) - first.max(0.)) * 2. * r.steep;
+            let closer = (first.min(0.) - out.min(0.)) * narrow - beside;
+            let w = (1. - e).powi(8) * exp2(closer.max(-60.));
             sum += w * (here - z);
             total += w;
             near = near.max(1. - e);
             if wet {
-                wets += w * (along(r.z) - along(r.low));
+                wets += w * (full - along(r.low));
                 wet_total += w;
             }
             if out < 0. {
-                bed = [bed[0] + w, bed[1] + w * r.gravel, bed[2] + w * deep];
+                let bar = r.bar(f).max(0.);
+                bed = [
+                    bed[0] + w,
+                    bed[1] + w * r.gravel,
+                    bed[2] + w * deep,
+                    bed[3] + w * bar,
+                ];
             }
         }
         if total > 0. {
@@ -1029,7 +803,15 @@ impl Patch {
             level = Some(pool.max(level.unwrap_or(f32::MIN)));
         }
         let under = level.map_or(0., |l| (l - z).max(0.));
-        let bed = (bed[0] > 0.).then(|| (bed[1] / bed[0], bed[2] / bed[0]));
+        let bed = (bed[0] > 0.).then(|| {
+            let [gravel, deep, bar] = [1, 2, 3].map(|k| bed[k] / bed[0]);
+            Bed {
+                gravel,
+                deep,
+                bar,
+                over: level.map_or(deep, |l| z - l),
+            }
+        });
         let (mut column, rock) = cover::lay(
             g,
             &Lie {
@@ -1038,7 +820,8 @@ impl Patch {
                 bare,
                 rib,
                 sand,
-                open,
+                open: washed,
+                silt,
                 bed,
                 near,
                 level,

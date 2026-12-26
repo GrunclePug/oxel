@@ -4,9 +4,10 @@ use crate::cover;
 use crate::fine::{self, LAST, Patch, Sheet, smooth};
 use crate::globe::*;
 use crate::keep::{Keep, spread};
+use crate::rivers::{Course, LOW, Water};
 use crate::sphere::*;
 use crate::store::{self, Globe, Progress};
-use crate::tile::{SIDE, World};
+use crate::tile::{self, SIDE, World};
 use crate::tuning::Covering;
 use glam::DVec3;
 use oxel_ground::Column;
@@ -21,6 +22,8 @@ pub const GLOBE: u8 = 10;
 /// Sheets in memory, 2.4 km wide and 2 MB each. A mesh that reaches 3 km
 /// touches 16.
 const ROOM: usize = 64;
+/// Tiles whose rivers are in memory for the view from afar. Most have none and are empty.
+const COURSES: usize = 1200;
 
 /// Face, column and row of a sheet.
 type Key = (u8, i32, i32);
@@ -28,6 +31,7 @@ type Key = (u8, i32, i32);
 struct Core {
     world: World,
     sheets: Keep<Key, Sheet>,
+    courses: Keep<tile::Key, Course>,
 }
 impl Core {
     fn sheet(&self, key: Key, threads: usize) -> Arc<Sheet> {
@@ -125,6 +129,7 @@ impl Land {
         let core = Arc::new(Core {
             world: World::new(globe),
             sheets: Keep::new(ROOM),
+            courses: Keep::new(COURSES),
         });
         let (news, inbox) = mpsc::channel();
         let weak = Arc::downgrade(&core);
@@ -275,6 +280,17 @@ impl Land {
     /// Mean height of a square of `detail` metres and rise over run of that, never finer
     /// than [`LAST`].
     fn lies(&self, up: DVec3, detail: f64) -> [f64; 2] {
+        let (level, part) = self.level(detail);
+        let low = self.smooth(up, level);
+        if part == 0. {
+            return low;
+        }
+        let high = self.smooth(up, level + 1);
+        [0, 1].map(|k| low[k] + part * (high[k] - low[k]))
+    }
+    /// The level for a square of `detail` metres, and the share of the next finer one,
+    /// which fades in, so that nothing jumps where detail grows.
+    fn level(&self, detail: f64) -> (u8, f64) {
         let coarse = self.world().globe.level;
         let x = (pitch(coarse) / detail)
             .log2()
@@ -286,14 +302,26 @@ impl Land {
             x
         };
         let level = coarse + x as u8;
-        // The next finer level fades in, so nothing jumps where detail grows.
-        let part = x.fract();
-        let low = self.smooth(up, level);
-        if part == 0. || level == LAST {
-            return low;
+        (level, if level == LAST { 0. } else { x.fract() })
+    }
+    /// The rivers in a square of `detail` metres at a level, the bed of the sea there, `z`,
+    /// with the sand around their mouths, and what waves reach of the land.
+    fn waters(&self, up: DVec3, level: u8, detail: f64, z: f32) -> (Water, f32, f32) {
+        let w = self.world();
+        // The globe itself has no river as wide as a share of its cells.
+        if level <= w.globe.level {
+            return (Water::NONE, z, 0.);
         }
-        let high = self.smooth(up, level + 1);
-        [0, 1].map(|k| low[k] + part * (high[k] - low[k]))
+        let (face, x, y) = w.globe.sphere.locate(up.to_array(), level);
+        let top = (1 << level) - 1;
+        let [i, j] = [x, y].map(|v| (v as i32).clamp(0, top) / SIDE as i32);
+        let key = (level, face, i, j);
+        let course = self.core.courses.get(key, || Course::new(w, key));
+        (
+            course.water(level, [x, y], detail as f32),
+            course.raise(level, [x, y], z),
+            course.strand(level, [x, y]),
+        )
     }
 }
 
@@ -356,17 +384,43 @@ pub struct Far {
     pub height: f64,
     /// Share of the light that it sends back, linear.
     pub colour: [f32; 3],
+    /// Metres of water there, and below zero how far land is from being under it. Rivers
+    /// count where they are wider than the square, and are part of the colour elsewhere.
+    pub depth: f64,
 }
 impl Land {
     /// The mean of a square `detail` metres wide, at least 19 m.
     pub fn far(&self, up: DVec3, detail: f64) -> Far {
         let [height, slope] = self.lies(up, detail);
-        let z = height as f32;
-        let colour = if z < 0. {
-            cover::sea(-z)
+        let (level, part) = self.level(detail);
+        let (mut water, mut z, mut open) = self.waters(up, level, detail, height as f32);
+        if part > 0. {
+            let (next, high, near) = self.waters(up, level + 1, detail, height as f32);
+            let part = part as f32;
+            water = water.mix(next, part);
+            z += part * (high - z);
+            open += part * (near - open);
+        }
+        let height = f64::from(z);
+        if z < 0. {
+            return Far {
+                height,
+                colour: cover::sea(-z),
+                depth: -height,
+            };
+        }
+        let globe = &*self.world().globe;
+        let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
+        let river = cover::sea(water.deep);
+        // No colour of the land has a part in water that is drawn as such.
+        let colour = if water.within > 0. {
+            river
         } else {
-            let globe = &*self.world().globe;
-            let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
+            if z < LOW && open > 0. {
+                open *= self.world().open(up.to_array(), level);
+            } else {
+                open = 0.;
+            }
             let rule = MEMORY.with_borrow_mut(|m| {
                 self.remember(m);
                 m.rule
@@ -377,10 +431,16 @@ impl Land {
                 slope,
                 rough: inside(&c, slope, detail),
                 sand: fine::dunes(fine::blown(globe.seed, up.to_array(), c.rain)) as f32,
+                open,
             };
-            cover::from_afar(&c, square, rule)
+            let land = cover::from_afar(&c, square, rule);
+            std::array::from_fn(|k| land[k] + water.share * (river[k] - land[k]))
         };
-        Far { height, colour }
+        Far {
+            height,
+            colour,
+            depth: f64::from(water.within.max(-z)),
+        }
     }
     /// Rain in m a year, and the mean warmth of the air at the ground in °C.
     pub fn climate(&self, up: DVec3) -> [f64; 2] {

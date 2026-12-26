@@ -253,7 +253,9 @@ impl Skin for Face {
         Look {
             height: height.max(sea),
             colour,
-            depth: sea - height,
+            depth: far
+                .filter(|_| map.is_none())
+                .map_or(sea - height, |f| f.depth),
         }
     }
 }

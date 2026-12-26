@@ -25,8 +25,9 @@ pub(crate) struct Lie {
     pub sand: f32,
     /// Open to the waves of the sea, 0 to 1.
     pub open: f32,
-    /// Gravel and depth of the bed of a river.
-    pub bed: Option<(f32, f32)>,
+    /// Share of the sand that a river has brought to its mouth.
+    pub silt: f32,
+    pub bed: Option<Bed>,
     /// 1 in a river, 0 where it shapes the land no more.
     pub near: f32,
     /// Level of open and ground water, and how deep the place lies under it.
@@ -37,6 +38,38 @@ pub(crate) struct Lie {
     /// Noises of 9.5, 4.8 and 2.4 m.
     pub n: [f32; 3],
     pub rule: Covering,
+}
+
+/// The bed of a river up to the top of its banks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bed {
+    /// Share of gravel, else sand, and depth below the banks, m.
+    pub gravel: f32,
+    pub deep: f32,
+    /// 1 on a bar inside a bend.
+    pub bar: f32,
+    /// Height over the water of a mean day, m.
+    pub over: f32,
+}
+impl Bed {
+    /// Share of it where plants stand. They come down the banks to where the water often
+    /// is, and leave the bars bare that each flood turns over.
+    fn green(&self) -> f32 {
+        let high = self.over / self.deep.max(0.05);
+        let from = 0.06 + 0.3 * self.bar;
+        smooth(from, from + 0.14, high)
+    }
+    /// Gravel, sand, dirt and mud on it, m. Mud stays where the water is slow.
+    fn soil(&self) -> [f32; 4] {
+        let t = 0.4 + 1.5 * self.deep;
+        let mud = 0.08 * (1. - self.gravel) * (1. - self.bar);
+        [
+            0.75 * t * self.gravel,
+            t * (1. - 0.75 * self.gravel - mud),
+            0.,
+            t * mud,
+        ]
+    }
 }
 
 /// Bare rock shows in patches from 30 degrees on, sooner on hard beds and where the
@@ -176,6 +209,7 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         rib,
         sand,
         open,
+        silt,
         bed,
         near,
         level,
@@ -225,15 +259,11 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         soil[1] += below * hides + sand;
         rock *= 1. - smooth(0.05, 0.3, sand);
     }
-    if let Some((gravel, deep)) = bed {
-        let t = 0.4 + 1.5 * deep;
-        soil = [
-            0.75 * t * gravel,
-            t * (1. - 0.75 * gravel),
-            0.,
-            0.15 * t * near * (1. - gravel),
-        ];
-        rock = 0.;
+    let grown = bed.map_or(1., |b| b.green());
+    if let Some(b) = bed {
+        let own = b.soil();
+        soil = std::array::from_fn(|i| own[i] + grown * (soil[i] - own[i]));
+        rock *= grown;
     }
     let shore = z - pool;
     if shore < 5. && z > -200. && level.is_some() {
@@ -241,6 +271,12 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         let calm = (1. - open) * (1. - smooth(0.4, 1.4, shore + 0.3 * n[1]));
         let deep = smooth(-15., -60., shore);
         let t = 1.5 + 2. * open;
+        // Around a mouth lies clean sand, also where it is calm.
+        let (sandy, calm) = (
+            sandy.max(silt * smooth(0.7, 0.1, shore)),
+            // and the current keeps mud off the bed of a river.
+            calm * (1. - silt) * grown,
+        );
         let add = [
             0.,
             t * sandy * (1. - 0.6 * deep),
@@ -261,9 +297,14 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
     } else {
         0.
     };
+    // Sand and gravel hold it for some 20 cm.
+    let holds = bed.map_or(1. - 0.8 * silt.max(open) * smooth(0.1, 0.5, shore), |b| {
+        grown + (1. - grown) * (1. - smooth(0.03, 0.2, b.over))
+    });
     let damp = level
         .map_or(0., |l| draws(l) * smooth(0., 0.4, near))
-        .max(sea);
+        .max(sea)
+        * holds;
     let moisture = (0.04 + 0.45 * (g.runoff / 0.6).min(1.) + 0.12 * smooth(0.1, 0.6, g.rain))
         .max(damp)
         .min(1.);
@@ -279,10 +320,11 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         * (1. - smooth(0.7, 1.1, slope))
         * (1. - smooth(0., 0.05, under));
     // Nothing stands in water, on moving sand or where waves come.
-    let clear = if bed.is_some() || under > 0. {
+    let clear = if under > 0. {
         0.
     } else {
-        (1. - smooth(0.05, 0.4, sand))
+        grown
+            * (1. - smooth(0.05, 0.4, sand))
             * (1. - smooth(0.1, 0.4, open) * (1. - smooth(1.5, 4.5, shore + 0.4 * n[0])))
     };
     // It comes and goes in patches a few metres wide where it is neither thick nor thin.
@@ -299,7 +341,7 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         &rule,
     );
     // Floods take the trees beside it, and grass comes where they would drop leaves.
-    let stays = 1. - smooth(0.2, 0.6, near);
+    let stays = 1. - smooth(0.6, 0.97, near);
     let turf = [grass + litter * (1. - stays), straw, moss, litter * stays];
     (
         Column {
@@ -417,6 +459,8 @@ pub(crate) struct Square {
     pub rough: f32,
     /// Mean depth of blown sand, m.
     pub sand: f32,
+    /// What waves reach of it, 0 to 1.
+    pub open: f32,
 }
 /// The mean colour of land whose slope is known for squares of some width only.
 pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
@@ -425,6 +469,7 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
         slope,
         rough,
         sand,
+        open,
     } = square;
     let celsius = f64::from(c.warm) - 0.0065 * 0.6 * f64::from(z.max(0.));
     let g = Ground {
@@ -450,8 +495,7 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
             z,
             slope,
             bare: bare(&g, slope, 0., [n, -n], 0.),
-            // Half of all low coasts are open to waves.
-            open: if z < 5. { 0.5 } else { 0. },
+            open,
             level: (z < 5.).then_some(0.),
             sand,
             n: [n, -n, 0.],
