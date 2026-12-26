@@ -98,13 +98,12 @@ struct Stage {
     renderer: Renderer,
     world: Domain,
     mesh: Mesh,
+    around: Option<Location>,
     meadow: Meadow,
     time: f64,
 }
 impl Stage {
     fn new(plants: &[Plant], shows: [f32; 2], tiles: std::ops::Range<i128>) -> Self {
-        let gpu = Gpu::new(&wgpu::Instance::default(), None)
-            .expect("a graphics driver, which may be Mesa's lavapipe");
         // Nothing but the plants has a colour, and it is the same in shade and sun.
         let style = Style {
             name: "Outline".into(),
@@ -115,6 +114,18 @@ impl Stage {
             finish: "fn style_finish(uv:vec2f)->vec3f { return behind_at(uv); }".into(),
             ..Style::natural()
         };
+        Self::of(style, sheet(), sheets(shows, [1000., 2000.]), plants, tiles)
+    }
+    /// A meadow of one kind in some style.
+    fn of(
+        style: Style,
+        (corners, indices): (Vec<u8>, Vec<u16>),
+        kind: Kind,
+        plants: &[Plant],
+        tiles: std::ops::Range<i128>,
+    ) -> Self {
+        let gpu = Gpu::new(&wgpu::Instance::default(), None)
+            .expect("a graphics driver, which may be Mesa's lavapipe");
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let renderer = Renderer::new(&gpu, SIZE, format, style, Sun::default(), None)
             .expect("the style compiles");
@@ -131,8 +142,7 @@ impl Stage {
             relief: white(128),
         };
         floor.wear(Pictures::new(&gpu.device, &gpu.queue, &[], &[page]).expect("a square"));
-        let (corners, indices) = sheet();
-        floor.shapes(&gpu, &corners, &indices, &[sheets(shows, [1000., 2000.])]);
+        floor.shapes(&gpu, &corners, &indices, &[kind]);
         for z in tiles.clone() {
             for x in tiles.clone() {
                 assert!(floor.lay(&gpu, [x, z], plants));
@@ -166,13 +176,27 @@ impl Stage {
             renderer,
             world,
             mesh: Mesh::default(),
+            around: None,
             meadow,
             time: 0.,
         }
     }
     /// How green the picture is, as a share of it.
     fn green(&mut self, camera: &Orbit) -> f64 {
-        self.world.mesh(camera.target, 1800., 2, &mut self.mesh);
+        let image = self.picture(camera);
+        let sum: f64 = image.pixels().map(|p| f64::from(p.0[1]) / 255.).sum();
+        sum / f64::from(SIZE[0] * SIZE[1])
+    }
+    fn picture(&mut self, camera: &Orbit) -> image::RgbaImage {
+        let target = self.draw(camera);
+        self.gpu.screenshot(&target).expect("the pixels come back")
+    }
+    fn draw(&mut self, camera: &Orbit) -> wgpu::Texture {
+        // The ground stays as it is.
+        if self.around != Some(camera.target) {
+            self.world.mesh(camera.target, 1800., 2, &mut self.mesh);
+            self.around = Some(camera.target);
+        }
         let lens = camera.lens(self.mesh.anchor, SIZE, f64::MIN);
         let target = offscreen(&self.gpu.device, SIZE);
         let mut commands = self.gpu.device.create_command_encoder(&Default::default());
@@ -200,9 +224,7 @@ impl Stage {
             &mut self.meadow,
         );
         self.gpu.queue.submit([commands.finish()]);
-        let image = self.gpu.screenshot(&target).expect("the pixels come back");
-        let sum: f64 = image.pixels().map(|p| f64::from(p.0[1]) / 255.).sum();
-        sum / f64::from(SIZE[0] * SIZE[1])
+        target
     }
     fn beside(&self) -> Orbit {
         Orbit {
@@ -223,7 +245,7 @@ impl Stage {
         }));
         for _ in 0..(seconds * rate).round() as usize {
             self.time += 1. / rate;
-            self.green(&self.beside());
+            self.draw(&self.beside());
         }
     }
 }
@@ -375,4 +397,262 @@ fn thinning_keeps_the_cover() {
         (0.4..1.3).contains(&(last / first)),
         "{first} became {last}"
     );
+}
+
+const HIGH: f64 = 0.42;
+/// A tuft of blades that lean to all sides.
+fn tuft() -> (Vec<u8>, Vec<u16>) {
+    let (mut corners, mut indices) = (vec![], vec![]);
+    for blade in 0..24_u16 {
+        let dice = |k: f64| (f64::from(blade) * k + 0.31).fract();
+        let turn = f64::from(blade) * 2.399_963;
+        let (out, up) = (0.10 * dice(0.618_034), HIGH * (0.6 + 0.4 * dice(0.754_878)));
+        let way = [turn.cos(), turn.sin()];
+        for i in 0..4 {
+            let t = f64::from(i) / 3.;
+            let lean = out + 0.14 * t * t;
+            for side in [-1., 1.] {
+                let wide = side * 0.006 * (1. - 0.9 * t * t);
+                let at = [
+                    way[0] * lean - way[1] * wide,
+                    up * t * (1. - 0.08 * t),
+                    way[1] * lean + way[0] * wide,
+                ];
+                let short = |v: f64| ((v * 8192.) as i16).to_le_bytes();
+                corners.extend(at.map(short).concat());
+                corners.extend(98_i16.to_le_bytes());
+                corners.extend([way[0] * out, way[1] * out].map(short).concat());
+                corners.extend([0, 128, 0, 128]);
+                let faces = way[1].atan2(way[0]) / std::f64::consts::PI;
+                let normal = [0.5 * way[0], 0.86, 0.5 * way[1], faces];
+                corners.extend(normal.map(|v| (v * 127.) as i8 as u8));
+                corners.extend([0, (50. + 200. * t) as u8, (255. * dice(0.569_84)) as u8, 0]);
+            }
+            if i < 3 {
+                let k = blade * 8 + i as u16 * 2;
+                indices.extend([k, k + 1, k + 2, k + 2, k + 1, k + 3]);
+            }
+        }
+    }
+    (corners, indices)
+}
+/// Tall grass in daylight, 30 tufts on a square metre.
+fn tall_grass() -> Stage {
+    let across = 49_u32;
+    let plants: Vec<Plant> = (0..across * across)
+        .map(|i| {
+            let dice = |k: u32| {
+                let h = (i * 8 + k).wrapping_mul(0x9e37_79b1);
+                let h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
+                f64::from((h ^ (h >> 13)).wrapping_mul(0x297a_2d39) >> 16) / 65536.
+            };
+            let step = WIDE / f64::from(across);
+            let place = |k: u32, d: f64| (f64::from(k) + d) * step * 0.999;
+            let mut plant = at(place(i % across, dice(0)), place(i / across, dice(1)), 0.);
+            plant[1] = u32::from_le_bytes([
+                0,
+                (255. * dice(2)) as u8,
+                (85. + 30. * dice(3)) as u8,
+                (255. * dice(4)) as u8,
+            ]);
+            plant
+        })
+        .collect();
+    let (corners, indices) = tuft();
+    let kind = Kind {
+        radius: 0.25,
+        high: HIGH as f32,
+        cuts: vec![Cut {
+            first: 0,
+            count: indices.len() as u32,
+            base: 0,
+            until: 1.,
+        }],
+        rough: 0.7,
+        through: 0.5,
+        dyes: [[0.085, 0.13, 0.03], [0.13, 0.17, 0.045]],
+        ..sheets([1000., 2000.], [1000., 2000.])
+    };
+    let mut stage = Stage::of(Style::natural(), (corners, indices), kind, &plants, 0..1);
+    stage.shod();
+    stage
+}
+/// Half of the distance between the wheels of an axle, m.
+const TRACK: f64 = 0.75;
+impl Stage {
+    /// The round of a wheel, and the sole of a shoe.
+    fn shod(&mut self) {
+        let corner = |[x, y, z]: [f64; 3]| SolidVertex {
+            position: [x as f32, y as f32, z as f32],
+            normal: [0., 1., 0.],
+            colour: [0.; 3],
+            rough: 1.,
+            metal: 0.,
+            glow: 0.,
+            coat: 0.,
+        };
+        let round: Vec<_> = (0..=48)
+            .flat_map(|i| {
+                let (s, c) = (f64::from(i) * std::f64::consts::TAU / 48.).sin_cos();
+                [-0.125, 0.125].map(|x| corner([x, 0.38 * c, 0.38 * s]))
+            })
+            .collect();
+        let sides: Vec<u32> = (0..48)
+            .flat_map(|i| [0, 1, 2, 2, 1, 3].map(|k| 2 * i + k))
+            .collect();
+        self.meadow.board.shape(&self.gpu, &round, &sides);
+        let sole = [
+            [-0.05, 0., -0.14],
+            [0.05, 0., -0.14],
+            [0.05, 0., 0.14],
+            [-0.05, 0., 0.14],
+        ]
+        .map(corner);
+        self.meadow
+            .board
+            .shape(&self.gpu, &sole, &[0, 1, 2, 0, 2, 3]);
+    }
+    fn go(&mut self, dt: f64, parts: Vec<Part>) {
+        self.meadow.board.show(parts);
+        self.time += dt;
+        self.draw(&behind());
+    }
+    /// Whatever only bent stands up again.
+    fn rest(&mut self) {
+        for _ in 0..10 {
+            self.go(0.2, vec![]);
+        }
+    }
+    /// Two axles go by at a speed, m/s.
+    fn drive(&mut self, speed: f64, rate: f64) {
+        let mut z = -1.;
+        while z < 12. {
+            let wheels = [-TRACK, TRACK].into_iter().flat_map(|x| {
+                [0., -2.6].map(|back| Part {
+                    key: 1,
+                    shape: 1,
+                    at: Location::new(4.5 + x, 0.38, z + back),
+                    turn: [0., 0., 0., 1.],
+                })
+            });
+            let wheels = wheels.collect();
+            self.go(1. / rate, wheels);
+            z += speed / rate;
+        }
+        self.go(1. / rate, vec![]);
+    }
+    /// Somebody walks by. A foot swings low over the ground, and stands while the other does.
+    fn walk(&mut self) {
+        const STEP: f64 = 0.68;
+        for step in 1..10_i32 {
+            let sole = |x: f64, y: f64, z: f64| Part {
+                key: 2,
+                shape: 2,
+                at: Location::new(4.5 + 0.08 * x, y, z),
+                turn: [0., 0., 0., 1.],
+            };
+            let side = f64::from(step % 2 * 2 - 1);
+            let z = STEP * f64::from(step);
+            for i in 0..5 {
+                let t = (f64::from(i) + 0.5) / 5.;
+                let high = 0.09 * (4. * t * (1. - t)).sqrt();
+                let swings = sole(side, high, z + STEP * (2. * t - 1.));
+                self.go(1. / 15., vec![sole(-side, 0., z), swings]);
+            }
+        }
+        self.go(0.1, vec![]);
+    }
+    /// How bright it is on average along lines behind each other, from 0 to 1.
+    fn bright(&mut self, lines: &[(f64, f64)]) -> Vec<f64> {
+        let camera = behind();
+        let image = self.picture(&camera);
+        let lens = camera.lens(self.mesh.anchor, SIZE, f64::MIN);
+        lines
+            .iter()
+            .map(|&(x, half)| {
+                let (mut sum, mut count) = (0., 0.);
+                for i in 0..60 {
+                    for k in -2..=2 {
+                        let at = [x + half * 0.5 * f64::from(k), 0.03, 1. + 0.1 * f64::from(i)];
+                        let at = Location::new(at[0], at[1], at[2]).relative_to(lens.anchor);
+                        let p = lens.view_proj_f64.project_point3(at.into());
+                        let pixel = [0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y];
+                        let pixel = [0, 1].map(|k| (pixel[k] * f64::from(SIZE[k])) as u32);
+                        if let Some(p) = image.get_pixel_checked(pixel[0], pixel[1]) {
+                            sum += (f64::from(p.0[0]) + 2. * f64::from(p.0[1])) / 765.;
+                            count += 1.;
+                        }
+                    }
+                }
+                sum / count
+            })
+            .collect()
+    }
+}
+/// From 5 m behind the meadow, at the height of a driver's eye outside.
+fn behind() -> Orbit {
+    Orbit {
+        target: Location::new(4.5, 0.3, 3.5),
+        yaw: 0.,
+        pitch: 0.32,
+        range: 5.,
+        following: false,
+        align: false,
+        glance: 0.,
+        ..Orbit::default()
+    }
+}
+/// Where the wheels went, between them, and beside them.
+const LINES: [(f64, f64); 4] = [
+    (4.5 - TRACK, 0.08),
+    (4.5 + TRACK, 0.08),
+    (4.5, 0.3),
+    (2.9, 0.3),
+];
+/// Whoever looks along a track from behind sees two bright lanes, as on a mown lawn, and the
+/// grass between them as it was. They stay for minutes and are gone within the hour.
+#[test]
+fn wheels_leave_two_lanes() {
+    let mut stage = tall_grass();
+    stage.go(0.1, vec![]);
+    let was = stage.bright(&LINES);
+    // The first ones are gone before the second car comes.
+    for (speed, rate) in [(6., 15.), (20., 60.)] {
+        stage.drive(speed, rate);
+        stage.rest();
+        for (minutes, least, most) in [
+            (0., 0.12, 0.4),
+            (1., 0.12, 0.4),
+            (9., 0.05, 0.4),
+            (45., -0.05, 0.03),
+        ] {
+            stage.time += 60. * minutes;
+            let now = stage.bright(&LINES);
+            let more: Vec<f64> = now.iter().zip(&was).map(|(a, b)| a / b - 1.).collect();
+            let told = format!("{more:.3?} at {speed} m/s and {rate} Hz, {minutes} min later");
+            for lane in &more[..2] {
+                assert!((least..most).contains(lane), "lanes: {told}");
+            }
+            for beside in &more[2..] {
+                assert!(beside.abs() < 0.02, "beside them: {told}");
+            }
+        }
+    }
+}
+/// One walk through tall grass leaves a faint line, and more leave a path.
+#[test]
+fn walks_add_up_to_a_path() {
+    let mut stage = tall_grass();
+    stage.go(0.1, vec![]);
+    let line = [(4.5, 0.16)];
+    let was = stage.bright(&line)[0];
+    let mut after = |walks| {
+        (0..walks).for_each(|_| stage.walk());
+        stage.rest();
+        stage.bright(&line)[0] / was - 1.
+    };
+    let [one, six] = [1, 5].map(&mut after);
+    let told = format!("{one:.3} after one and {six:.3} after six");
+    assert!((0.01..0.08).contains(&one), "{told}");
+    assert!(six > 0.12 && six > 2.5 * one, "{told}");
 }
