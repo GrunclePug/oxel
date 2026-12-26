@@ -45,12 +45,15 @@ JOINTS = [
     *sides("Clavicle", "Chest", ["clavicle"], False),
     *sides("UpperArm", "Clavicle", ["upperarm"]),
     *sides("Forearm", "UpperArm", ["lowerarm"]),
-    *sides("Hand", "Forearm", ["hand", "thumb_01", "thumb_02", "thumb_03"]),
-    *sides("Fingers", "Hand", [f + n for f in ("index", "middle", "ring", "pinky") for n in ("_01", "_02", "_03")]),
+    *sides("Hand", "Forearm", ["hand"]),
     *sides("Thigh", "Pelvis", ["thigh"], False),
     *sides("Shin", "Thigh", ["calf"]),
     *sides("Foot", "Shin", ["foot"]),
     *sides("Toes", "Foot", ["ball"]),
+    *[joint for finger, bone in (("Thumb", "thumb"), ("Index", "index"), ("Middle", "middle"), ("Ring", "ring"),
+                                 ("Little", "pinky"))
+      for k in (1, 2, 3) for joint in sides(f"{finger}{k}", f"{finger}{k - 1}" if k > 1 else "Hand",
+                                            [f"{bone}_0{k}"])],
 ]
 
 
@@ -198,7 +201,6 @@ hips = (at["ThighL"] + at["ThighR"]) / 2
 at["Pelvis"] = Vector((0, hips.y, hips.z + 0.02))
 for s in "LR":
     t = "_" + s.lower()
-    at["Fingers" + s] = sum((heads[f + "_01" + t] for f in ("index", "middle", "ring", "pinky")), Vector()) / 4
     at["Toes" + s].z = 0.045
 # Left and right are mirror images.
 for name in list(at):

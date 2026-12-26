@@ -146,13 +146,14 @@ pub fn share(point: &mut Point, heads: &[[f32; 3]; JOINTS]) {
     // Between trunk and arm part of the skin takes the mean of its places,
     // which the size of the tangent's sign tells the shader.
     use Joint::*;
-    const ARM: [Joint; 8] = [
-        UpperArmL, UpperArmR, ForearmL, ForearmR, HandL, HandR, FingersL, FingersR,
-    ];
+    const ARM: [Joint; 6] = [UpperArmL, UpperArmR, ForearmL, ForearmR, HandL, HandR];
     let arm: f32 = point.joints[0]
         .iter()
         .zip(&point.weights[0])
-        .filter(|(j, _)| ARM.iter().any(|&a| a as usize == usize::from(**j)))
+        .filter(|(j, _)| {
+            let j = usize::from(**j);
+            j > ToesR as usize || ARM.iter().any(|&a| a as usize == j)
+        })
         .map(|(_, &w)| f32::from(w) / 255.)
         .sum();
     let mean = 0.7 * 4. * arm * (1. - arm);
@@ -225,7 +226,7 @@ pub fn shape() -> String {
         })
         .collect();
     format!(
-        "const FIGURE_SHAPE=array<mat2x4f,{}>({});",
+        "const FIGURE_JOINTS={PALETTE}u;const FIGURE_SHAPE=array<mat2x4f,{}>({});",
         all.len(),
         lines.join(",")
     )

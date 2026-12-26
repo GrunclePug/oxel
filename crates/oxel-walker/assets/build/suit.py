@@ -29,7 +29,7 @@ trim(body, np.array([any(g.group == skin_group for g in v.groups) for v in body.
 suit = X.copy(body, "suit")
 suit.data.materials.clear()
 w = X.weights(suit)
-hands = sum(w[:, J[k + s]] for k in ("Hand", "Fingers") for s in "LR")
+hands = sum(w[:, [J["Hand" + s], *X.FINGERS[s]]].sum(1) for s in "LR")
 p = X.positions(suit)
 
 

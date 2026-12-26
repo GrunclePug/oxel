@@ -2,7 +2,7 @@
 //! their feet stand on pegs, pedals or the ground, however all of these move.
 use glam::{DMat3, DQuat, DVec3};
 use oxel_ground::Location;
-use oxel_walker::skeleton::{JOINTS, Joint, PERSON, Placed, Pose};
+use oxel_walker::skeleton::{FINGERS, JOINTS, Joint, PERSON, Placed, Pose};
 
 /// All in the axes of the vehicle: +X to the left, +Y up, +Z ahead.
 #[derive(Clone, Copy, Debug)]
@@ -28,7 +28,7 @@ impl Seat {
         let pose = sit(Location::ZERO, DQuat::IDENTITY, self);
         std::array::from_fn(|side| {
             let at = |joint: Joint| DVec3::from_array(pose.joints[joint as usize + side].at);
-            let way = (at(Joint::FingersL) - at(Joint::HandL)).normalize();
+            let way = (at(Joint::Middle1L) - at(Joint::HandL)).normalize();
             let palm = self.palms[side].normalize();
             (at(Joint::HandL) + way * PALM[0] + palm * PALM[1] - self.hands[side]).length()
         })
@@ -100,8 +100,8 @@ pub fn sit(at: Location, turn: DQuat, seat: &Seat) -> Pose {
         let left = if side == 0 { 1. } else { -1. };
         let of = |joint: Joint| joint as usize + side;
         // Down to the wrist, with the elbow out and down.
-        let [clavicle, upper, fore, hand, fingers] =
-            [ClavicleL, UpperArmL, ForearmL, HandL, FingersL].map(of);
+        let [clavicle, upper, fore, hand, knuckle] =
+            [ClavicleL, UpperArmL, ForearmL, HandL, Middle1L].map(of);
         let chest = Chest as usize;
         for joint in [clavicle, upper] {
             places[joint] = places[chest] + turns[chest] * (head(joint) - head(chest));
@@ -123,10 +123,20 @@ pub fn sit(at: Location, turn: DQuat, seat: &Seat) -> Pose {
         turns[upper] = onto([bone(upper, fore), rest], [middle - shoulder, hinge]);
         turns[fore] = onto([bone(fore, hand), rest], [end - middle, hinge]);
         let inward = DVec3::new(-left, 0., 0.);
-        turns[hand] = onto([bone(hand, fingers), inward], [flat, palm]);
-        places[fingers] = places[hand] + turns[hand] * bone(hand, fingers);
-        // Closed around it.
-        turns[fingers] = turns[hand] * DQuat::from_rotation_z(-left * 1.5);
+        turns[hand] = onto([bone(hand, knuckle), inward], [flat, palm]);
+        // Closed around it, each finger about the row of the knuckles, the thumb by less.
+        let finger = |f, k| Joint::finger(f, k, side == 1) as usize;
+        let row = (bone(finger(1, 0), finger(4, 0)) * left).normalize();
+        for f in 0..FINGERS {
+            let curl = if f == 0 { 0.8 } else { 2.2 };
+            let mut parent = hand;
+            for (k, bent) in [0.4, 0.75, 1.].into_iter().enumerate() {
+                let joint = finger(f, k);
+                places[joint] = places[parent] + turns[parent] * bone(parent, joint);
+                turns[joint] = turns[hand] * DQuat::from_axis_angle(row, bent * curl);
+                parent = joint;
+            }
+        }
         // And to the ankle, with the knee ahead and a little out.
         let [thigh, shin, foot, toes] = [ThighL, ShinL, FootL, ToesL].map(of);
         let hips = Pelvis as usize;
@@ -201,7 +211,9 @@ mod tests {
                 [Joint::Neck, Joint::Head],
                 [Joint::UpperArmL, Joint::ForearmL],
                 [Joint::ForearmL, Joint::HandL],
-                [Joint::HandL, Joint::FingersL],
+                [Joint::HandL, Joint::Middle1L],
+                [Joint::Middle1L, Joint::Middle2L],
+                [Joint::Thumb2L, Joint::Thumb3L],
                 [Joint::ThighL, Joint::ShinL],
                 [Joint::ShinL, Joint::FootL],
                 [Joint::FootL, Joint::ToesL],

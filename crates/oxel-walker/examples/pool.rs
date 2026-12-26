@@ -61,7 +61,7 @@ fn figure(svg: &mut String, shown: &Shown, x: f64, y: f64) {
                     (Neck, UpperArmR),
                     (UpperArmR, ForearmR),
                     (ForearmR, HandR),
-                    (HandR, FingersR),
+                    (HandR, Middle1R),
                 ],
             ),
             (
@@ -78,7 +78,7 @@ fn figure(svg: &mut String, shown: &Shown, x: f64, y: f64) {
                     (Neck, UpperArmL),
                     (UpperArmL, ForearmL),
                     (ForearmL, HandL),
-                    (HandL, FingersL),
+                    (HandL, Middle1L),
                 ],
             ),
         ] {

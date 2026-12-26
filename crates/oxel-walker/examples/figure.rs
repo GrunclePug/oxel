@@ -16,7 +16,7 @@ use oxel_ground_render::{
 };
 use oxel_walker::{
     draw::{Figure, Look, Outfit},
-    skeleton::{JOINTS, Joint, PERSON, Placed, Pose},
+    skeleton::{FINGERS, JOINTS, Joint, PARENTS, PERSON, Placed, Pose},
 };
 use std::{collections::BTreeMap, path::Path};
 
@@ -38,35 +38,6 @@ fn yard([x, z]: [f64; 2]) -> Column {
 /// Turns of the joints in degrees, about X (pitch), Y (yaw) and Z (roll) of
 /// the parent. A positive pitch leans or swings forward to the back.
 type Turns = Vec<(Joint, [f64; 3])>;
-
-const PARENTS: [Option<Joint>; JOINTS] = {
-    use Joint::*;
-    [
-        None,
-        Some(Pelvis),
-        Some(Spine),
-        Some(Chest),
-        Some(Neck),
-        Some(Chest),
-        Some(Chest),
-        Some(ClavicleL),
-        Some(ClavicleR),
-        Some(UpperArmL),
-        Some(UpperArmR),
-        Some(ForearmL),
-        Some(ForearmR),
-        Some(HandL),
-        Some(HandR),
-        Some(Pelvis),
-        Some(Pelvis),
-        Some(ThighL),
-        Some(ThighR),
-        Some(ShinL),
-        Some(ShinR),
-        Some(FootL),
-        Some(FootR),
-    ]
-};
 
 /// Forward kinematics with the lowest point of the soles on the ground.
 fn posed(place: Location, turns: &Turns) -> Pose {
@@ -186,7 +157,12 @@ fn wrung() -> Turns {
         (ForearmR, [0., 0., 0.]),
         (HandR, [0., 85., 0.]),
     ]);
-    t.extend(both(FingersL, FingersR, [0., 0., -70.]));
+    for finger in 1..FINGERS {
+        for k in 0..3 {
+            let [left, right] = [false, true].map(|right| Joint::finger(finger, k, right));
+            t.extend(both(left, right, [0., 0., -60.]));
+        }
+    }
     t
 }
 

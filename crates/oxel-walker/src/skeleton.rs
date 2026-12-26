@@ -20,9 +20,6 @@ pub enum Joint {
     ForearmR,
     HandL,
     HandR,
-    /// All fingers of a hand together, about the knuckles.
-    FingersL,
-    FingersR,
     ThighL,
     ThighR,
     ShinL,
@@ -33,8 +30,108 @@ pub enum Joint {
     /// About the ball of the foot.
     ToesL,
     ToesR,
+    /// The three joints of each finger from the hand to the tip, see [`finger`](Self::finger).
+    Thumb1L,
+    Thumb1R,
+    Thumb2L,
+    Thumb2R,
+    Thumb3L,
+    Thumb3R,
+    Index1L,
+    Index1R,
+    Index2L,
+    Index2R,
+    Index3L,
+    Index3R,
+    Middle1L,
+    Middle1R,
+    Middle2L,
+    Middle2R,
+    Middle3L,
+    Middle3R,
+    Ring1L,
+    Ring1R,
+    Ring2L,
+    Ring2R,
+    Ring3L,
+    Ring3R,
+    Little1L,
+    Little1R,
+    Little2L,
+    Little2R,
+    Little3L,
+    Little3R,
 }
-pub const JOINTS: usize = 23;
+pub const JOINTS: usize = 51;
+
+/// Thumb, index, middle, ring and little finger.
+pub const FINGERS: usize = 5;
+
+impl Joint {
+    /// Joint `k` of 3 of a finger, counted from the thumb, of the left hand or the right.
+    pub const fn finger(finger: usize, k: usize, right: bool) -> Self {
+        use Joint::*;
+        const ALL: [[[Joint; 2]; 3]; FINGERS] = [
+            [[Thumb1L, Thumb1R], [Thumb2L, Thumb2R], [Thumb3L, Thumb3R]],
+            [[Index1L, Index1R], [Index2L, Index2R], [Index3L, Index3R]],
+            [
+                [Middle1L, Middle1R],
+                [Middle2L, Middle2R],
+                [Middle3L, Middle3R],
+            ],
+            [[Ring1L, Ring1R], [Ring2L, Ring2R], [Ring3L, Ring3R]],
+            [
+                [Little1L, Little1R],
+                [Little2L, Little2R],
+                [Little3L, Little3R],
+            ],
+        ];
+        ALL[finger][k][right as usize]
+    }
+}
+
+/// What each joint hangs on. The pelvis hangs on nothing.
+pub const PARENTS: [Option<Joint>; JOINTS] = {
+    use Joint::*;
+    let mut all = [None; JOINTS];
+    all[Spine as usize] = Some(Pelvis);
+    all[Chest as usize] = Some(Spine);
+    all[Neck as usize] = Some(Chest);
+    all[Head as usize] = Some(Neck);
+    all[ClavicleL as usize] = Some(Chest);
+    all[ClavicleR as usize] = Some(Chest);
+    all[UpperArmL as usize] = Some(ClavicleL);
+    all[UpperArmR as usize] = Some(ClavicleR);
+    all[ForearmL as usize] = Some(UpperArmL);
+    all[ForearmR as usize] = Some(UpperArmR);
+    all[HandL as usize] = Some(ForearmL);
+    all[HandR as usize] = Some(ForearmR);
+    all[ThighL as usize] = Some(Pelvis);
+    all[ThighR as usize] = Some(Pelvis);
+    all[ShinL as usize] = Some(ThighL);
+    all[ShinR as usize] = Some(ThighR);
+    all[FootL as usize] = Some(ShinL);
+    all[FootR as usize] = Some(ShinR);
+    all[ToesL as usize] = Some(FootL);
+    all[ToesR as usize] = Some(FootR);
+    let mut finger = 0;
+    while finger < FINGERS {
+        let mut side = 0;
+        while side < 2 {
+            let mut parent = if side == 0 { HandL } else { HandR };
+            let mut k = 0;
+            while k < 3 {
+                let joint = Joint::finger(finger, k, side == 1);
+                all[joint as usize] = Some(parent);
+                parent = joint;
+                k += 1;
+            }
+            side += 1;
+        }
+        finger += 1;
+    }
+    all
+};
 
 /// Where each joint is in the shape that the mesh was made in: upright, soles on
 /// y = 0, arms hanging a little away from the body, palms towards the thighs.
@@ -61,6 +158,35 @@ pub struct Pose {
     pub joints: [Placed; JOINTS],
 }
 
+/// The joints of the fingers of the left hand, from the thumb to the little one.
+const HAND: [[[f64; 3]; 3]; FINGERS] = [
+    [
+        [0.314, 0.910, 0.087],
+        [0.305, 0.882, 0.102],
+        [0.310, 0.846, 0.117],
+    ],
+    [
+        [0.334, 0.845, 0.103],
+        [0.340, 0.818, 0.110],
+        [0.347, 0.795, 0.114],
+    ],
+    [
+        [0.347, 0.844, 0.078],
+        [0.355, 0.809, 0.085],
+        [0.367, 0.784, 0.094],
+    ],
+    [
+        [0.351, 0.848, 0.057],
+        [0.361, 0.818, 0.063],
+        [0.374, 0.797, 0.072],
+    ],
+    [
+        [0.349, 0.853, 0.035],
+        [0.355, 0.831, 0.039],
+        [0.363, 0.817, 0.043],
+    ],
+];
+
 /// 1.76 m tall without boots, near the median of men and women in Europe and
 /// North America, with a 25 mm sole. The mesh in `assets/person.glb` is made
 /// around these places: `assets/build/body.py` prints them.
@@ -78,7 +204,16 @@ pub const PERSON: Skeleton = {
         heads[Joint::UpperArmL as usize + side] = [0.198 * x, 1.437, 0.014];
         heads[Joint::ForearmL as usize + side] = [0.267 * x, 1.195, 0.010];
         heads[Joint::HandL as usize + side] = [0.311 * x, 0.945, 0.054];
-        heads[Joint::FingersL as usize + side] = [0.345 * x, 0.847, 0.068];
+        let mut finger = 0;
+        while finger < FINGERS {
+            let mut k = 0;
+            while k < 3 {
+                let [out, up, ahead] = HAND[finger][k];
+                heads[Joint::finger(finger, k, side == 1) as usize] = [out * x, up, ahead];
+                k += 1;
+            }
+            finger += 1;
+        }
         heads[Joint::ThighL as usize + side] = [0.110 * x, 0.967, -0.002];
         heads[Joint::ShinL as usize + side] = [0.114 * x, 0.545, -0.002];
         heads[Joint::FootL as usize + side] = [0.118 * x, 0.099, -0.026];

@@ -2,7 +2,7 @@
 //! bones keep their length.
 use crate::{
     person::*,
-    skeleton::{JOINTS, Joint, PERSON, Placed, Pose},
+    skeleton::{FINGERS, JOINTS, Joint, PERSON, Placed, Pose},
     swim::Swim,
 };
 use oxel_ground::Location;
@@ -490,7 +490,7 @@ impl Solver {
         angle = mix(angle, 1.3, s.fall);
         out = mix(out, 0.5, s.fall);
         flex = mix(flex, 0.9, s.fall);
-        let fingers = pick(Joint::FingersL, Joint::FingersR);
+        let knuckle = Joint::finger(2, 0, i == 1);
         let shoulder = compose(chest, compose(turn(Z, sign * out), turn(X, -angle)));
         let elbow = compose(shoulder, compose(turn(Y, -sign * 0.25), turn(X, -flex)));
         let mut turns = [shoulder, elbow, elbow];
@@ -498,7 +498,7 @@ impl Solver {
         if s.water > 0. {
             // The hands go where they push the water. Elbows point back at rest.
             let swim = s.swim.arm(i);
-            let [u, f, h, k] = [upper, fore, hand, fingers].map(Self::rest);
+            let [u, f, h, k] = [upper, fore, hand, knuckle].map(Self::rest);
             let at = self.hang(upper, collar, shoulder);
             let world = |v: Vec3| rotate(self.body, v);
             let (joint, end) = bend(
@@ -529,7 +529,33 @@ impl Solver {
         self.hang(upper, collar, turns[0]);
         self.hang(fore, upper, turns[1]);
         self.hang(hand, fore, turns[2]);
-        self.hang(fingers, hand, compose(turns[2], turn(Z, -sign * curl)));
+        self.fingers(hand, i, turns[2], curl);
+    }
+}
+
+impl Solver {
+    /// Bend every finger towards the palm by `curl` radians in all, shared by its joints,
+    /// and the thumb by less.
+    fn fingers(&mut self, hand: Joint, i: usize, palm: Quat, curl: f64) {
+        let of = |finger, k| Self::rest(Joint::finger(finger, k, i == 1));
+        // About the row of the knuckles, from the index to the little finger.
+        let row = unit_or(sub(of(4, 0), of(1, 0)), Z);
+        let row = scale(row, if i == 0 { 1. } else { -1. });
+        for finger in 0..FINGERS {
+            let whole = curl
+                * if finger == 0 {
+                    0.4
+                } else {
+                    0.9 + 0.1 * finger as f64
+                };
+            let (mut parent, mut bent) = (hand, 0.);
+            for (k, share) in [0.4, 0.35, 0.25].into_iter().enumerate() {
+                bent += share * whole;
+                let joint = Joint::finger(finger, k, i == 1);
+                self.hang(joint, parent, compose(palm, turn(row, bent)));
+                parent = joint;
+            }
+        }
     }
 }
 

@@ -74,7 +74,7 @@ bone = {b.name: np.array(b.head_local) for b in bpy.data.objects["Bones"].data.b
 
 
 def share(w, s):
-    return w[:, J["UpperArm" + s]] + w[:, J["Forearm" + s]] + w[:, J["Hand" + s]] + w[:, J["Fingers" + s]]
+    return w[:, J["UpperArm" + s]] + w[:, J["Forearm" + s]] + w[:, J["Hand" + s]] + w[:, X.FINGERS[s]].sum(1)
 
 
 def along_forearm(p, s):
@@ -95,7 +95,7 @@ def cut(plane_at, plane_out, only):
 
 
 # Cut off the hands, the head and the legs.
-trim(cloth, (w[:, J["FingersL"]] + w[:, J["FingersR"]] < 0.3) & (w[:, J["Head"]] < 0.7))
+trim(cloth, (w[:, X.FINGERS["L"] + X.FINGERS["R"]].sum(1) < 0.3) & (w[:, J["Head"]] < 0.7))
 for s in "LR":
     p, w = X.positions(cloth), X.weights(cloth)
     a, b = bone["Forearm" + s], bone["Hand" + s]

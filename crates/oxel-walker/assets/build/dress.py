@@ -76,7 +76,7 @@ trunks = np.array([bool(t & {FRONT_L, FRONT_R, BACK}) for t in touch])
 # A sleeve belongs to the arm and the trunk to the chest, a few centimetres
 # away from the seam between them.
 w = smooth(X.weights(jacket), e, count, 10)
-ARM = [J[k + s] for k in ("UpperArm", "Forearm", "Hand", "Fingers") for s in "LR"]
+ARM = [J[k + s] for k in ("UpperArm", "Forearm", "Hand") for s in "LR"] + X.FINGERS["L"] + X.FINGERS["R"]
 rest = [j for j in range(len(X.NAMES)) if j not in ARM]
 hole = np.flatnonzero(sleeves & trunks)
 kd = KDTree(len(hole))

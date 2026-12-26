@@ -5,8 +5,12 @@ import numpy as np
 import glb
 
 NAMES = ["Pelvis", "Spine", "Chest", "Neck", "Head", "ClavicleL", "ClavicleR", "UpperArmL", "UpperArmR", "ForearmL",
-         "ForearmR", "HandL", "HandR", "FingersL", "FingersR", "ThighL", "ThighR", "ShinL", "ShinR", "FootL", "FootR",
+         "ForearmR", "HandL", "HandR", "ThighL", "ThighR", "ShinL", "ShinR", "FootL", "FootR",
          "ToesL", "ToesR"]
+NAMES += [f"{finger}{k}{side}" for finger in ("Thumb", "Index", "Middle", "Ring", "Little") for k in (1, 2, 3)
+          for side in "LR"]
+# The columns of all fingers of a hand.
+FINGERS = {side: [i for i, n in enumerate(NAMES) if n[-2:] in ("1" + side, "2" + side, "3" + side)] for side in "LR"}
 # From Blender's axes to the engine's: left, up, forward.
 AXES = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], float)
 

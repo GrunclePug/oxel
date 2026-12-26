@@ -7,7 +7,7 @@ struct Person {
     // The normal is zero without any.
     ground:vec4f,
     slope:vec4f,
-    joints:array<Screw,30>,
+    joints:array<Screw,FIGURE_JOINTS>,
 }
 @group(1) @binding(0) var<storage,read> people:array<Person>;
 @group(1) @binding(1) var figure_base:texture_2d_array<f32>;
