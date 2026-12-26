@@ -1,9 +1,10 @@
 //! Two plates, a bolt with a real thread, a nut that is turned on, and
 //! something between the plates. It is built, pushed, pulled, shaken and taken
 //! apart, and each reading names the part that it is about.
-use crate::skin;
 use crate::{
     scene::{Body, Form, Graph, Scene, Stand, View},
+    skin,
+    tarp::cut,
     tick, ticks,
 };
 use glam::{DQuat as Q, DVec3 as V};
@@ -327,7 +328,16 @@ impl Shown {
             fell: None,
         }
     }
+    /// Goes on by `dt` seconds that end at `time`. A push to and fro takes a fifth of a
+    /// second, and a slow game loop would hold it still for a third of that.
     pub fn step(&mut self, time: f64, dt: f64) {
+        let (parts, part) = cut(dt, 1. / 240.);
+        for k in 0..parts {
+            self.part(time - dt + (k as f64 + 0.5) * part, part);
+        }
+    }
+    /// One of these parts, with `time` in the middle of it.
+    fn part(&mut self, time: f64, dt: f64) {
         let all = &mut self.it.all;
         let mut push = V::ZERO;
         let speed = |v: f64| Some((v * TAU, 50.));
@@ -347,8 +357,7 @@ impl Shown {
         if time > shakes && !all.is_bare() {
             all.load(six(push, V::ZERO));
         }
-        self.it.run(dt);
-        let all = &self.it.all;
+        all.step(dt);
         if all.is_bare() {
             let plate = all.all.parts[all.plate];
             let (at, turn, speed) = self.fell.get_or_insert((plate.at, plate.turn, 0.));
@@ -401,6 +410,16 @@ impl Shown {
         out
     }
 }
+/// A line around a joint that hangs `x` metres from the middle.
+fn collar(x: f64) -> Vec<Location> {
+    const ROUND: u32 = 48;
+    let out = 1.12 * LARGER * PLATE[1];
+    let at = |i: u32| {
+        let (sin, cos) = (TAU * f64::from(i) / f64::from(ROUND)).sin_cos();
+        Location::new(x + out * sin, HANGS - LARGER * PLATE[2], out * cos)
+    };
+    (0..=ROUND).map(at).collect()
+}
 /// The same nut, torque and push on bare metal and on a rubber seal.
 pub fn two_joints() -> Scene {
     let floor = |_: [f64; 2]| Column {
@@ -411,37 +430,46 @@ pub fn two_joints() -> Scene {
     };
     let corners = [[-1.4, -0.98], [1.4, 0.98]];
     let world = Domain::new_box(Stand::new(floor, corners, -0.1), corners);
-    let mut shown = [Shown::new(METAL, -0.75), Shown::new(RUBBER, 0.75)];
+    // The camera has -X on its right. Rubber hangs there, clear of the board.
+    const ASIDE: f64 = 0.75;
+    let mut shown = [Shown::new(METAL, ASIDE), Shown::new(RUBBER, -ASIDE)];
+    // The one that the graph is about.
+    const WATCHED: usize = 1;
     // The beam from which both hang.
     let beam = [
         ([1.45, 0.09, 0.2], [0., HANGS + 0.19, 0.]),
         ([0.07, 1., 0.12], [-1.35, 1., 0.]),
         ([0.07, 1., 0.12], [1.35, 1., 0.]),
     ];
-    let beam = beam.map(|(half, at)| Body {
-        form: Form::Block { half },
-        at: Location::new(at[0], at[1], at[2]),
-        turn: [0., 0., 0., 1.],
+    let beam = beam.map(|(half, at)| {
+        let mut shape = Shape::default();
+        let dark = mesh::look([0.1, 0.105, 0.115], 0.45, 1.);
+        shape.block(V::ZERO, V::from_array(half), 0.012, dark);
+        Body {
+            form: skin(&shape, 1.),
+            at: Location::new(at[0], at[1], at[2]),
+            turn: [0., 0., 0., 1.],
+        }
     });
-    let joint = shown[0].it.all.nuts[0].joint;
-    let law = 1e-3 * METAL.torque / joint.arms().iter().sum::<f64>();
+    let joint = shown[WATCHED].it.all.nuts[0].joint;
+    let law = 1e-3 * shown[WATCHED].case.torque / joint.arms().iter().sum::<f64>();
     let [_, rests, shakes, ..] = TIMES;
     let graph = Graph {
-        axes: ["seconds", "kN of pull in the bolt on rubber"],
+        axes: ["seconds", "kN pull on rubber bolt"],
         measured: vec![vec![[rests, law], [shakes, law]]],
         ours: vec![],
     };
     let mut bodies: Vec<Body> = beam.to_vec();
     shown.iter_mut().for_each(|s| bodies.extend(s.bodies()));
     let view = View {
-        middle: Location::new(0., 1.55, 0.),
-        range: 3.5,
-        yaw: 0.25,
-        pitch: 0.05,
+        middle: Location::new(-0.15, 1.1, 0.),
+        range: 4.1,
+        yaw: 0.22,
+        pitch: 0.08,
     };
     let mut scene = Scene::new(
         world,
-        "Two joints, ten times their size, get the same torque and are shaken from the side. Bare metal holds, on the rubber seal the nut works loose. Then both come off.",
+        "Two joints, ten times their size, get the same torque and are shaken from the side. Bare metal holds, on the rubber seal in the orange ring the nut works loose. Then both come off.",
         LASTS,
         view,
         graph,
@@ -452,12 +480,17 @@ pub fn two_joints() -> Scene {
             shown
                 .iter_mut()
                 .for_each(|s| seen.bodies.extend(s.bodies()));
-            seen.graph
-                .ours
-                .push([seen.time, 1e-3 * shown[1].it.all.tension(0)]);
+            let pull = 1e-3 * shown[WATCHED].it.all.tension(0);
+            let over = seen.time >= seen.lasts - 1e-6;
+            seen.graph.record([seen.time, pull], 0.05, over);
         },
-    );
+    )
+    .cite("VDI 2230 / Junker 1969 (10× scale)")
+    .legend("VDI 2230 target", "bolt pull")
+    .x_bounds(Some(0.), Some(LASTS))
+    .y_bounds(Some(0.), Some(24.));
     scene.play.seen.bodies = bodies;
+    scene.play.seen.outlines = vec![collar(-ASIDE)];
     scene
 }
 
@@ -486,5 +519,32 @@ mod tests {
             at(&mut play, LASTS - 0.1) == 0. && play.seen.bodies.len() == 3 + 8,
             "a nut is still on"
         );
+    }
+    /// A slow and a fast game loop tighten and loosen the nut alike.
+    #[test]
+    fn the_joints_do_not_count_ticks() {
+        let [_, _, shakes, ..] = TIMES;
+        let reads = |rate: f64| {
+            let Scene {
+                mut world,
+                mut play,
+            } = two_joints();
+            // It reads at the very end, so let it end there.
+            let [tight, loose] = [shakes, 12.].map(|end| {
+                play.seen.lasts = end;
+                while play.step(&mut world, 1. / rate) {}
+                play.seen.graph.ours.last().unwrap()[1]
+            });
+            [tight, tight - loose]
+        };
+        let [tight, lost] = reads(60.);
+        assert!(tight > 19. && lost > 0., "{tight} kN lost {lost}");
+        for rate in [15., 240.] {
+            let [other, gone] = reads(rate);
+            assert!(
+                (other - tight).abs() < 0.01 * tight && (gone - lost).abs() < 0.01 * tight,
+                "at {rate} Hz {other} kN lost {gone}, at 60 Hz {tight} kN lost {lost}"
+            );
+        }
     }
 }

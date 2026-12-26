@@ -18,6 +18,9 @@ pub fn bed(z: f64) -> f64 {
     (SLOPE * z - DEEP).clamp(-DEEP, 1.6)
 }
 pub fn beach() -> Domain {
+    beach_with_rims([[true, true], [true, false]])
+}
+fn beach_with_rims(rims: [[bool; 2]; 2]) -> Domain {
     let ground = |[_, z]: [f64; 2]| Column {
         height: bed(z),
         soil: [0., 0.8, 0., 0.],
@@ -25,10 +28,7 @@ pub fn beach() -> Domain {
         moisture: 0.3,
         ..Column::default()
     };
-    Domain::new_box(
-        Stand::new(ground, CORNERS, -3.).rims(0.6, [[true, true], [true, false]]),
-        CORNERS,
-    )
+    Domain::new_box(Stand::new(ground, CORNERS, -3.).rims(0.6, rims), CORNERS)
 }
 /// The boat, its beach, and what the bed got from it.
 pub struct Landing {
@@ -124,7 +124,10 @@ pub fn shapes() -> Vec<Option<Form>> {
 }
 /// Half throttle onto the beach, four seconds of rest, and full astern.
 pub fn landing() -> Scene {
-    let mut it = Landing::new();
+    let mut boat = Boat::landing_craft(Location::new(0., 0., -6.), 0.);
+    let mass = boat.vessel.mass();
+    // Camera sits on the -X, +Z side (yaw = 2.2), so leave out the -X and +Z rims.
+    let world = beach_with_rims([[false, true], [true, false]]);
     let forms = shapes();
     let bodies = move |boat: &Boat| {
         let part = |p: &look::Part| {
@@ -139,14 +142,9 @@ pub fn landing() -> Scene {
             .filter_map(part)
             .collect::<Vec<_>>()
     };
-    let first = bodies(&it.boat);
-    let world = std::mem::replace(
-        &mut it.world,
-        Domain::new_empty(|_: [f64; 2]| Column::default()),
-    );
-    let Landing { mut boat, mass, .. } = it;
+    let first = bodies(&boat);
     let graph = Graph {
-        axes: ["seconds", "share of the weight on the sand"],
+        axes: ["seconds", "share of weight on sand"],
         measured: vec![vec![]],
         ours: vec![],
     };
@@ -158,6 +156,8 @@ pub fn landing() -> Scene {
     };
     let watch_first = watch(&boat);
     let mut borne = 0.;
+    let mut smooth = 0.;
+    let mut last_plot = -0.05;
     let mut scene = Scene::new(
         world,
         "A landing craft of 3.2 t runs onto a beach. The orange line is the weight that the water has let go of, the green one what the sand took. Full astern does not get it off.",
@@ -181,15 +181,20 @@ pub fn landing() -> Scene {
             // Over a third of a second, or a keel that touches shows as a comb.
             let share = (now - borne) / (dt * mass * G);
             borne = now;
-            let last = seen.graph.ours.last().map_or(0., |p| p[1]);
-            seen.graph
-                .ours
-                .push([seen.time, last + (share - last) * (dt / 0.33).min(1.)]);
-            seen.graph.measured[0].push([seen.time, 1. - 1e3 * boat.vessel.wet.volume / mass]);
+            smooth += (share - smooth) * (1. - (-dt / 0.33).exp());
+            if seen.time - last_plot >= 0.05 || seen.time >= 18. - 1e-6 {
+                last_plot = seen.time;
+                seen.graph.ours.push([seen.time, smooth]);
+                seen.graph.measured[0].push([seen.time, 1. - 1e3 * boat.vessel.wet.volume / mass]);
+            }
             seen.bodies = bodies(&boat);
             seen.view = watch(&boat);
         },
-    );
+    )
+    .legend("water let go", "sand took")
+    .cite("Archimedes balance (3.2 t craft)")
+    .x_bounds(Some(0.), Some(18.))
+    .y_bounds(Some(0.), Some(1.05));
     scene.play.seen.bodies = first;
     scene
 }

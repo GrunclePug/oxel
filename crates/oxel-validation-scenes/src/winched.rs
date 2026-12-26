@@ -231,8 +231,21 @@ impl Looks {
                 }
             }
         }
-        if let Some((_, [a, b])) = winch.forest.cable(world, winch.cable) {
-            out.push(rope(a, b, 0.012));
+        let cable = match winch.forest.cable(world, winch.cable) {
+            Some((_, [a, b])) => Some(rope(a, b, 0.012)),
+            None if winch.phase == 0 => Some(rope(
+                Location::new(0., HOLDS, 0.),
+                Location::new(POST[0], POST[1], POST[2]),
+                0.012,
+            )),
+            None => None,
+        };
+        if let Some(mut body) = cable {
+            // Quantise length to 1 cm so tiny sway does not rebuild the rod mesh.
+            if let Form::Rod { half, .. } = &mut body.form {
+                *half = (*half * 100.).round() / 100.;
+            }
+            out.push(body);
         }
         let [x, y, z] = POST;
         out.push(Body {
@@ -267,30 +280,36 @@ pub fn winched_tree() -> Scene {
     let size = winch.tree.dbh * winch.tree.dbh * HIGH;
     let graph = Graph {
         axes: ["degrees that it leans", "kN m that the roots hold"],
-        measured: vec![vec![[0., 43.7 * size], [30., 43.7 * size]]],
+        measured: vec![
+            vec![[0., (43.7 - 11.) * size], [30., (43.7 - 11.) * size]],
+            vec![[0., 43.7 * size], [30., 43.7 * size]],
+            vec![[0., (43.7 + 11.) * size], [30., (43.7 + 11.) * size]],
+        ],
         ours: vec![],
     };
     let mut scene = Scene::new(
         world,
-        "A winch across the pond pulls a spruce over. The roots hold up to the line if they are as strong as real ones, tear out a plate of soil, and the stem ends in the water.",
+        "A winch across the pond pulls a spruce over. The roots hold within the band if they are as strong as real ones, tear out a plate of soil, and the stem ends in the water.",
         26.,
         View {
-            middle: Location::new(10., 1.8, 0.),
-            range: 21.,
-            yaw: 0.35,
-            pitch: 0.3,
+            middle: Location::new(9., 3.2, 0.),
+            range: 25.,
+            yaw: 0.32,
+            pitch: 0.26,
         },
         graph,
         move |world, seen, dt| {
             let now = winch.step(world, dt);
             if winch.phase == 0 {
                 seen.graph
-                    .ours
-                    .push([now.leans.to_degrees(), 1e-3 * now.moment]);
+                    .record([now.leans.to_degrees(), 1e-3 * now.moment], 0.1, false);
             }
             seen.bodies = looks.bodies(world, &winch);
         },
-    );
+    )
+    .cite("Lundström et al. 2007 (mean ± 11)")
+    .x_bounds(Some(0.), Some(30.))
+    .y_bounds(Some(0.), Some(30.));
     scene.play.seen.bodies = first;
     scene
 }

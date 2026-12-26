@@ -1,12 +1,13 @@
 //! A crate on the bed of the pickup, loose and under a strap. The road, the
 //! tyres, the springs, the friction on the bed and the webbing all have to be
 //! right before it stays where it is.
-use crate::skin;
 use crate::{
-    scene::{Body, Graph, Scene, View},
+    scene::{Body, Form, Graph, Scene, View},
+    skin,
+    tarp::{Lengths, cut},
     tick, ticks,
 };
-use glam::DVec3 as V;
+use glam::{DQuat, DVec3 as V};
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_bolts::mesh;
 use oxel_ground::systems::math::*;
@@ -135,7 +136,19 @@ impl Cargo {
             ]
         })
     }
+    /// The hooks of a strap and the edges that it runs over, in the axes of the pickup.
+    fn laid(&self, world: &Domain, strap: &Strap) -> [[V; 2]; 2] {
+        let (pose, ends) = (world.pose(), self.ends(world, strap));
+        let own =
+            |at: Location| V::from_array(inverse(pose.orientation, at.relative_to(pose.position)));
+        [0, 1].map(|k| ends.map(|end| own(end[k])))
+    }
+    /// The strap pulls once in each part, and in a long one it would pull far too late.
     pub fn step(&mut self, world: &mut Domain, dt: f64, controls: Controls) {
+        let (parts, part) = cut(dt, 1. / 60.);
+        (0..parts).for_each(|_| self.part(world, part, controls));
+    }
+    fn part(&mut self, world: &mut Domain, dt: f64, controls: Controls) {
         if let Some(mut strap) = self.strap.take() {
             let ends = self.ends(world, &strap);
             let long = span(&ends);
@@ -193,29 +206,31 @@ pub fn hard_brakes() -> Scene {
         yaw: -0.75,
         pitch: 0.42,
     };
-    let bodies = move |world: &Domain, cargo: &Cargo| {
+    let mut webs = Lengths::new(web);
+    // `off` is the strap that somebody took off, and for how long it has been falling.
+    let mut bodies = move |world: &Domain, cargo: &Cargo, off: Option<([[V; 2]; 2], f64)>| {
         let load = cargo.bodies.pose(world, cargo.load).expect("a crate");
         let mut out = vec![Body {
             form: wood.clone(),
             at: load.at,
             turn: load.turn,
         }];
-        if let Some(strap) = &cargo.strap {
-            let [[a, b], [d, c]] = cargo.ends(world, strap);
-            out.extend(
-                [[a, b], [b, c], [c, d]].map(|ends| webbing(ends, world.pose().orientation)),
-            );
+        let tight = cargo.strap.as_ref();
+        let strap = tight.map(|s| (cargo.laid(world, s), 0.)).or(off);
+        if let Some((laid, since)) = strap {
+            let pieces = pieces(laid, (since / FALLS).min(1.));
+            out.extend(pieces.map(|ends| webbing(world, &mut webs, ends)));
         }
         out
     };
-    let (middle, first) = (view(&world), bodies(&world, &cargo));
+    let (middle, first) = (view(&world), bodies(&world, &cargo, None));
     let graph = Graph {
         axes: ["seconds", "metres that the crate slid"],
-        measured: vec![vec![[0., 0.], [0.45 * LASTS, 0.]]],
+        measured: vec![vec![[0., 0.], [0.5 * LASTS, 0.]]],
         ours: vec![],
     };
     let start = cargo.sits(&world)[2];
-    let (mut braking, mut since) = (false, 0.);
+    let (mut braking, mut since, mut off) = (false, 0., None);
     let mut scene = Scene::new(
         world,
         "The pickup brakes twice from 43 km/h. The first time a strap holds the crate, pulled as EN 12195-1 asks for. Then it is loose.",
@@ -228,7 +243,8 @@ pub fn hard_brakes() -> Scene {
             if !braking && speed > 12. {
                 (braking, since) = (true, 0.);
             } else if braking && speed < 0.05 && since > 4. && cargo.strap.is_some() {
-                cargo.strap = None;
+                let strap = cargo.strap.take();
+                off = strap.map(|s| (cargo.laid(world, &s), 0.));
                 (braking, since) = (false, 0.);
             }
             cargo.step(
@@ -240,34 +256,64 @@ pub fn hard_brakes() -> Scene {
                     gas()
                 },
             );
-            seen.graph
-                .ours
-                .push([seen.time, cargo.sits(world)[2] - start]);
-            (seen.view, seen.bodies) = (view(world), bodies(world, &cargo));
+            off = off.map(|(laid, falls)| (laid, falls + dt));
+            let slid = cargo.sits(world)[2] - start;
+            let over = seen.time >= seen.lasts - 1e-6;
+            seen.graph.record([seen.time, slid], 0.05, over);
+            (seen.view, seen.bodies) = (view(world), bodies(world, &cargo, off));
         },
-    );
+    )
+    .cite("EN 12195-1 / MariTerm 2008")
+    .legend("EN 12195-1 (no slip)", "crate slide")
+    .x_bounds(Some(0.), Some(LASTS))
+    .y_bounds(Some(-0.15), Some(0.75));
     scene.play.seen.bodies = first;
     scene
 }
 /// How long that takes, s.
 pub const LASTS: f64 = 16.;
-/// A flat band between two places, 5 cm wide along the pickup.
-pub fn webbing([a, b]: [Location; 2], turn: [f64; 4]) -> Body {
-    let way = b.relative_to(a);
-    let own = inverse(turn, way);
-    let lean = glam::DQuat::from_rotation_arc(V::X, V::from_array(own).normalize_or(V::X));
-    let turn = glam::DQuat::from_array(turn) * lean;
-    let half = [0.5 * norm(way), 0.004, 0.025];
+/// How long a strap takes to fall from the crate onto the bed, s.
+const FALLS: f64 = 0.3;
+/// A strap in four pieces, each from its left to its right end, in the axes of the pickup:
+/// from a hook up to the edge of the crate, to the middle over it, to the other edge and
+/// down to the other hook. `fell` is 0 while it holds, and at 1 both halves lie on the bed.
+fn pieces([hooks, edges]: [[V; 2]; 2], fell: f64) -> [[V; 2]; 4] {
+    let middle = 0.5 * (edges[0] + edges[1]);
+    // Its ends slip off the top before they fall, or they would go through the crate.
+    let slips = (2. * fell).min(1.);
+    let falls = (2. * fell - 1.).max(0.).powi(2);
+    let half = |i: usize| {
+        let side = hooks[i].x.signum();
+        let beside = edges[i] + V::X * (0.03 * side * slips);
+        // Between the crate and the wheel arch.
+        let lies = V::new(0.5 * side, bed() + 0.006, edges[i].z);
+        let (bend, over) = (beside.lerp(lies, falls), middle - edges[i]);
+        (bend, bend + over.slerp(V::Z * over.length(), slips))
+    };
+    let [(a, b), (d, c)] = [half(0), half(1)];
+    [[hooks[0], a], [a, b], [c, d], [d, hooks[1]]]
+}
+/// A flat band along X, 5 cm wide.
+fn web(half: f64) -> Form {
     let mut band = mesh::Shape::default();
     band.block(
         V::ZERO,
-        V::from_array(half),
+        V::new(half, 0.004, 0.025),
         0.,
         mesh::look([0.9, 0.25, 0.02], 0.8, 0.),
     );
+    skin(&band, 1.)
+}
+/// Such a band between two places in the axes of the pickup.
+fn webbing(world: &Domain, webs: &mut Lengths, [a, b]: [V; 2]) -> Body {
+    let pose = world.pose();
+    let turn = DQuat::from_array(pose.orientation);
+    let lean = DQuat::from_rotation_arc(V::X, (b - a).normalize_or(V::X));
     Body {
-        form: skin(&band, 1.),
-        at: a.translated(scale(way, 0.5)),
-        turn: turn.to_array(),
+        form: webs.of(0.5 * a.distance(b)),
+        at: pose
+            .position
+            .translated((turn * (0.5 * (a + b))).to_array()),
+        turn: (turn * lean).to_array(),
     }
 }

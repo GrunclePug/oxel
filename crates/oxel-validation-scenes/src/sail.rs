@@ -1,15 +1,18 @@
 //! A raft with a square sail. The wind pulls the cloth, the cloth its yard, the
 //! mast the raft, and the raft the water. What the wind gave has to arrive in
 //! the water, and the raft goes as fast as both let it.
-use crate::scene::{Body, Corner, Form, Graph, Scene, Skin, Stand, Triangles, View};
-use crate::{rope, skin};
+use crate::{
+    scene::{Body, Form, Graph, Scene, Stand, View},
+    skin,
+    tarp::{Lengths, faces, hem, rope},
+};
 use glam::{DQuat, DVec3 as V, Vec3A};
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
 use oxel_bolts::mesh;
 use oxel_cloth::{Cloth, Fabric, Form as Touched, Pin, Sheet, Solid as Holder, Weave, mesh::Net};
 use oxel_ground::systems::math::*;
 use oxel_ground::{CELL, Column, Domain, Location, Wind, systems::Slot};
-use std::{f64::consts::FRAC_PI_2, sync::Arc};
+use std::f64::consts::FRAC_PI_2;
 
 pub const G: f64 = 9.81;
 pub const DEEP: f64 = 1.2;
@@ -27,6 +30,8 @@ pub const AREA: f64 = 14. * 16. * APART * APART;
 /// the lower corners, m.
 pub const YARD: f64 = 2.3;
 pub const FOOT: f64 = YARD - 16. * APART;
+/// Radius of the mast, and where along the raft it stands, m.
+const MAST: [f64; 2] = [0.035, -0.05];
 pub const AIR: f64 = 1.225;
 /// A fresh wind over water, m/s 10 m up. It blows to +Z.
 pub const WIND: Wind = Wind {
@@ -38,8 +43,8 @@ pub struct Sailing {
     pub bodies: Bodies,
     pub raft: Slot,
     pub sail: Cloth,
-    /// Of the last tick: from the air to the cloth and from the cloth to the raft,
-    /// N s, the latter also about its middle, N m s.
+    /// Of the last tick: from the air to the cloth and from the cloth to the raft
+    /// with its mast, N s, the latter also about the middle of the raft, N m s.
     pub given: [V; 3],
     /// What the wind that it feels has in it over the shadow of the sail, N, and how
     /// fast it blows there, m/s.
@@ -110,11 +115,24 @@ impl Sailing {
         let inertia = [(1, 2), (0, 2), (0, 1)]
             .map(|(i, j)| (MASS / 3. * (RAFT[i].powi(2) + RAFT[j].powi(2))) as f32);
         let form = Touched::Box(V::from_array(RAFT).as_vec3a());
-        let mut on = [Holder {
-            speed: V::new(x, y, z).as_vec3a(),
-            spin: V::new(a, b, c).as_vec3a(),
-            ..Holder::free(form, at, turn, MASS as f32, Vec3A::from_array(inertia))
-        }];
+        let (speed, spin) = (V::new(x, y, z), V::new(a, b, c));
+        // The mast goes as the raft does. Within a tick it gives way to nothing, as the
+        // sail weighs next to nothing beside the raft, and then the raft gets its push.
+        let stands = turn * V::new(0., 0.5 * YARD, MAST[1]);
+        let mast = Touched::Capsule(MAST[0] as f32, (0.5 * YARD) as f32);
+        let mut on = [
+            Holder {
+                speed: speed.as_vec3a(),
+                spin: spin.as_vec3a(),
+                ..Holder::free(form, at, turn, MASS as f32, Vec3A::from_array(inertia))
+            },
+            Holder {
+                turn,
+                speed: (speed + spin.cross(stands)).as_vec3a(),
+                spin: spin.as_vec3a(),
+                ..Holder::fixed(mast, at + stands)
+            },
+        ];
         (self.head, self.blows) = (0., 0.);
         for k in 0..self.sail.x.len() {
             let area = f64::from(self.sail.weave.area[k]);
@@ -133,7 +151,10 @@ impl Sailing {
         }
         self.sail
             .tick(dt as f32, 1. / 240., Vec3A::Y * -G as f32, &mut on);
-        let [push, twist] = [on[0].push, on[0].twist].map(|v| v.as_dvec3());
+        let [[push, twist], [more, round]] = on
+            .each_ref()
+            .map(|s| [s.push, s.twist].map(|v| v.as_dvec3()));
+        let (push, twist) = (push + more, twist + round + stands.cross(more));
         self.given = [self.sail.air.push.as_dvec3(), push, twist];
         // Where one push does what all pins do, but for a turn about its own line.
         let arm = push.cross(twist) / push.length_squared().max(1e-12);
@@ -147,26 +168,11 @@ impl Sailing {
         world.step_empty(dt, Location::ZERO);
     }
 }
-pub fn canvas(sail: &Cloth, net: &Net) -> Body {
+pub fn canvas(sail: &Cloth, net: &Net, hem: &[[u32; 2]]) -> Body {
     let (mut places, mut normals) = (vec![], vec![]);
     let mid = net.lay(sail, 0., &mut places, &mut normals);
-    let mut all = Triangles::default();
-    for side in [1., -1.] {
-        let first = all.corners.len() as u32;
-        let corner = |(at, normal): (&Vec3A, &Vec3A)| Corner {
-            at: (*at + *normal * side * 1e-3).to_array(),
-            normal: (*normal * side).to_array(),
-            colour: [0.62, 0.55, 0.42],
-            rough: 0.9,
-            metal: 0.,
-        };
-        all.corners.extend(places.iter().zip(&normals).map(corner));
-        let turned = |s: &[u32; 3]| if side > 0. { *s } else { [s[0], s[2], s[1]] };
-        all.indices
-            .extend(net.sides.iter().flat_map(turned).map(|k| first + k));
-    }
     Body {
-        form: Form::Skin(Skin(Arc::new(all))),
+        form: faces(&places, &normals, &net.sides, hem, [0.62, 0.55, 0.42]),
         at: Location::new(mid.x, mid.y, mid.z),
         turn: [0., 0., 0., 1.],
     }
@@ -188,8 +194,19 @@ pub fn across_the_pond() -> Scene {
         mesh::look([0.33, 0.2, 0.09], 0.8, 0.),
     );
     let log = skin(&log, 1.);
+    let pole = |radius: f64, half: f64| {
+        let mut pole = mesh::Shape::default();
+        let wood = mesh::look([0.33, 0.2, 0.09], 0.8, 0.);
+        pole.bar(radius, -half, half, 0.2 * radius, 20, wood);
+        skin(&pole, 1.)
+    };
+    let (mast, yard) = (pole(MAST[0], 0.5 * YARD), pole(0.025, 0.8));
+    let mut ropes = Lengths::new(|half| rope(0.008, half, [0.5, 0.4, 0.25]));
+    let hem = hem(&net.sides);
+    // The sail, as long as it lies still.
+    let mut still: Option<Body> = None;
     let [along, across] = [turn(X, FRAC_PI_2), turn(Z, FRAC_PI_2)];
-    let show = move |it: &Sailing, world: &Domain| {
+    let mut show = move |it: &Sailing, world: &Domain| {
         let Pose { at, turn } = it.bodies.pose(world, it.raft).expect("a raft");
         let part = |form: Form, off: [f64; 3], way| Body {
             form,
@@ -199,37 +216,23 @@ pub fn across_the_pond() -> Scene {
         let mut all: Vec<_> = (-3..=3)
             .map(|i| part(log.clone(), [0.2 * f64::from(i), 0.03, 0.], along))
             .collect();
-        all.push(part(
-            Form::Rod {
-                radius: 0.035,
-                half: 0.5 * YARD,
-            },
-            [0., 0.5 * YARD, -0.05],
-            IDENTITY,
-        ));
-        all.push(part(
-            Form::Rod {
-                radius: 0.025,
-                half: 0.8,
-            },
-            [0., YARD + 0.02, 0.],
-            across,
-        ));
+        all.push(part(mast.clone(), [0., 0.5 * YARD, MAST[1]], IDENTITY));
+        all.push(part(yard.clone(), [0., YARD + 0.02, 0.], across));
         for pin in it.sail.pins.iter().filter(|p| p.cord > 0.) {
             let corner = it.sail.x[pin.point];
             let hook = at.translated(rotate(turn, pin.arm.as_dvec3().to_array()));
-            all.push(rope(
-                hook,
-                Location::new(corner.x, corner.y, corner.z),
-                0.008,
-            ));
+            all.push(ropes.between(hook, Location::new(corner.x, corner.y, corner.z)));
         }
-        all.push(canvas(&it.sail, &net));
+        let rests = it.sail.rests();
+        let sail = still.take().filter(|_| rests);
+        let sail = sail.unwrap_or_else(|| canvas(&it.sail, &net, &hem));
+        still = rests.then(|| sail.clone());
+        all.push(sail);
         all
     };
     let first = show(&it, &world);
     // As fast as a plate as large as the sail drags a box of its front.
-    let share = (AIR * 1.17 * AREA / (1e3 * 2. * RAFT[0] * DRAUGHT)).sqrt();
+    let share = (AIR * 1.17 * AREA / (1e3 * 0.95 * 2. * RAFT[0] * DRAUGHT)).sqrt();
     let blows = world.wind_at(Location::ZERO, 0.5 * (YARD + FOOT))[2];
     let law = blows * share / (1. + share);
     let graph = Graph {
@@ -245,23 +248,29 @@ pub fn across_the_pond() -> Scene {
     };
     let mut scene = Scene::new(
         world,
-        "The wind fills a sail and pulls a raft across a pond, until the water holds it back as hard. The orange line is for a plate in the wind and a box in the water.",
+        "The wind fills a sail and pulls a raft across a pond, until the water holds it back as hard. At 14 s the wind drops. The orange line is for a plate in the wind and a box in the water.",
         DROPS + 6.,
         watch(V::Z * -9.),
         graph,
         move |world, seen, dt| {
-            if seen.time > DROPS {
-                world.set_wind(Wind { speed: 0., ..WIND });
-            }
+            let left = 1. - ((seen.time - DROPS) / FADES).clamp(0., 1.);
+            let speed = left * WIND.speed;
+            world.set_wind(Wind { speed, ..WIND });
             it.step(world, dt);
             seen.bodies = show(&it, world);
             let (at, _, twist) = it.state(world);
             seen.view.middle = watch(at).middle;
-            seen.graph.ours.push([seen.time, twist[2]]);
+            let over = seen.time >= seen.lasts - 1e-6;
+            seen.graph.record([seen.time, twist[2]], 0.05, over);
         },
-    );
+    )
+    .cite("Hoerner 1965 (flat plate vs box)")
+    .legend("plate-box law", "raft speed")
+    .x_bounds(Some(0.), Some(DROPS + 6.))
+    .y_bounds(Some(0.), Some(1.1));
     scene.play.seen.bodies = first;
     scene
 }
-/// When the wind drops in the scene, s.
+/// When the wind drops in the scene, and how long that takes, s.
 pub const DROPS: f64 = 14.;
+const FADES: f64 = 1.;

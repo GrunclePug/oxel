@@ -2,8 +2,13 @@
 //! Ting and Kirby 1994, 2.8 times as large, so that its 14 cm cells match the 5 cm
 //! spacing of the laboratory tank. Their beach was smooth. On sand, where the bed
 //! takes more from them, waves stand highest 1.4 m of theirs further up.
-use crate::scene::{Body, Form, Graph, Scene, Stand, View};
+use crate::{
+    scene::{Body, Graph, Scene, Stand, View},
+    skin,
+};
+use glam::DVec3;
 use oxel_bodies::{Bodies, Pose, Shape, Solid};
+use oxel_bolts::mesh;
 use oxel_ground::{CELL, Column, Domain, Location, systems::Slot};
 use oxel_hydro::flow::Place;
 use oxel_sea::{
@@ -30,6 +35,9 @@ pub fn bed(along: f64) -> f64 {
 }
 /// The waves run along +Z.
 pub fn beach(sand: bool) -> Domain {
+    beach_with_rims(sand, [[true; 2]; 2])
+}
+fn beach_with_rims(sand: bool, rims: [[bool; 2]; 2]) -> Domain {
     let half = 0.5 * (WIDE * SIDE) as f64 * CELL;
     let corners = [[-half, 0.], [half, LONG as f64 * CELL]];
     let (asphalt, sand) = if sand { (0., 0.4) } else { (1., 0.) };
@@ -42,7 +50,7 @@ pub fn beach(sand: bool) -> Domain {
         ..Column::default()
     };
     let mut world = Domain::new_box(
-        Stand::new(ground, corners, -DEEP - 0.6).rims(0.45, [[true; 2]; 2]),
+        Stand::new(ground, corners, -DEEP - 0.6).rims(0.45, rims),
         corners,
     );
     // The band where the tank meets its sea, one wave long.
@@ -114,12 +122,21 @@ pub fn freight(world: &mut Domain) -> (Bodies, Slot) {
 }
 /// The same for someone who watches.
 pub fn surf() -> Scene {
-    let mut world = beach(true);
+    // Camera sits on the +X side (yaw = -1.3), so leave out the +X rim.
+    let mut world = beach_with_rims(true, [[true, true], [false, true]]);
     let (bodies, load) = freight(&mut world);
+    let mut crate_shape = mesh::Shape::default();
+    crate_shape.block(
+        DVec3::ZERO,
+        DVec3::from_array(CRATE),
+        0.03,
+        mesh::look([0.46, 0.29, 0.14], 0.78, 0.),
+    );
+    let crate_skin = skin(&crate_shape, 1.);
     let show = move |world: &Domain| {
         let Pose { at, turn } = bodies.pose(world, load).expect("a crate");
         vec![Body {
-            form: Form::Block { half: CRATE },
+            form: crate_skin.clone(),
             at,
             turn,
         }]
@@ -131,17 +148,35 @@ pub fn surf() -> Scene {
         measured: vec![GAUGES.map(|m| m.map(along)).to_vec()],
         ours: vec![],
     };
-    let (mut ends, mut last) = (Ends::new(), Ends::new());
+    let side = 0.5 * (WIDE * SIDE) as f64 * CELL - 0.05;
+    let gauge_frames = move |lows: &[f64; 4]| {
+        GAUGES
+            .iter()
+            .zip(lows)
+            .map(|(&[x, high], &low)| {
+                let z = (cell(x) as f64 + 0.5) * CELL;
+                let corner = |a: f64, h: f64| Location::new(a * side, low + h, z);
+                vec![
+                    corner(-1., 0.),
+                    corner(-1., high * SCALE),
+                    corner(1., high * SCALE),
+                    corner(1., 0.),
+                ]
+            })
+            .collect::<Vec<_>>()
+    };
+    let first_outlines = gauge_frames(&[0.; 4]);
+    let mut ends = Ends::new();
     let mut wave = 0.;
     let mut scene = Scene::new(
         world,
         "Waves break on a beach of sand and take a crate along. The frames are as high as the waves were on the smooth beach of a tank.",
         120.,
         View {
-            middle: Location::new(0., 0., cell(8.) as f64 * CELL),
-            range: 17.,
-            yaw: -1.2,
-            pitch: 0.45,
+            middle: Location::new(0., 0.1, cell(7.5) as f64 * CELL),
+            range: 20.,
+            yaw: -1.3,
+            pitch: 0.38,
         },
         graph,
         move |world, seen, dt| {
@@ -150,28 +185,20 @@ pub fn surf() -> Scene {
             ends.see(world);
             if (seen.time / period()).floor() > wave {
                 wave += 1.;
-                last = std::mem::take(&mut ends);
+                let last = std::mem::take(&mut ends);
                 seen.graph.ours = (cell(0.)..cell(13.))
                     .step_by(4)
                     .map(|i| [along((i as f64 - cell(0.) as f64) * 0.05), last.high(i)])
                     .collect();
-            }
-            if wave > 0. {
-                let frame = |[x, high]: [f64; 2]| {
-                    let (low, z) = (last.0[cell(x)][1], (cell(x) as f64 + 0.5) * CELL);
-                    let side = 0.5 * (WIDE * SIDE) as f64 * CELL - 0.05;
-                    let corner = |a: f64, h: f64| Location::new(a * side, low + h, z);
-                    vec![
-                        corner(-1., 0.),
-                        corner(-1., high * SCALE),
-                        corner(1., high * SCALE),
-                        corner(1., 0.),
-                    ]
-                };
-                seen.outlines = GAUGES.map(frame).to_vec();
+                let lows = GAUGES.map(|[x, _]| last.0[cell(x)][1]);
+                seen.outlines = gauge_frames(&lows);
             }
         },
-    );
+    )
+    .cite("Ting & Kirby 1994 (2.81× Froude)")
+    .x_bounds(Some(0.), Some(36.5))
+    .y_bounds(Some(0.), Some(0.45));
     scene.play.seen.bodies = first;
+    scene.play.seen.outlines = first_outlines;
     scene
 }

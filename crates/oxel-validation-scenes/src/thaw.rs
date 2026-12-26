@@ -126,14 +126,19 @@ pub fn from_snow_to_mud() -> Scene {
     let day = start.wait(36., HOUR);
     let field = Strips([start.ground(), day.ground(), day.wait(96., HOUR).ground()]);
     let corners = [[-0.98, -1.], [0.98, 6.6]];
-    let mut world = SoilBin::new(
+    let mut world = SoilBin::world_only(
         Stand::new(field, corners, -0.4),
         [-0.98..0.98, -1.0..6.6],
         LOAD,
-    )
-    .world;
+    );
     world.set_imprints_enabled(true);
     *world.carriage_mut().expect("a wheel") = Carriage::slipping(LOAD, 1. / (1. - SLIP), SLIP);
+    let dividers = EDGES
+        .map(|z| {
+            let y = world.sample(Location::new(0., 0., z)).height + 0.02;
+            vec![Location::new(-0.95, y, z), Location::new(0.95, y, z)]
+        })
+        .to_vec();
     let axle = |hub: Location| {
         let turn = [0., 0., FRAC_1_SQRT_2, FRAC_1_SQRT_2];
         vec![Body {
@@ -154,9 +159,10 @@ pub fn from_snow_to_mud() -> Scene {
         ],
         ours: vec![],
     };
+    let mut smooth = 0.;
     let mut scene = Scene::new(
         world,
-        "One field in April, before the thaw, a day and a half into it, and after five days. A wheel rolls over the snow, through the slush and into the mud that the water left.",
+        "One April field across snow, slush, and mud. The orange band is measured snow traction, floor bars mark the zone borders, and mud stays firmer than expected.",
         RUN,
         View {
             middle: hub,
@@ -171,13 +177,17 @@ pub fn from_snow_to_mud() -> Scene {
             seen.view.middle = hub;
             seen.bodies = axle(hub);
             let pull = world.carriage().expect("a wheel").pull / LOAD;
-            let last = seen.graph.ours.last().map_or(0., |p| p[1]);
-            let place = hub.relative_to(Location::ZERO)[2] - 0.2 * RADIUS;
+            smooth += (pull - smooth) * (1. - (-dt / 0.15).exp());
+            let place = (hub.relative_to(Location::ZERO)[2] - 0.2 * RADIUS).max(0.);
             seen.graph
-                .ours
-                .push([place, last + (pull - last) * (dt / 0.15).min(1.)]);
+                .record([place, smooth], 0.02, seen.time >= RUN - 1e-6);
         },
-    );
+    )
+    .cite("VTI 911A / WSDOT (snow strip)")
+    .legend("measured (snow)", "wheel pull")
+    .x_bounds(Some(0.), Some(RUN))
+    .y_bounds(Some(0.), Some(0.6));
     scene.play.seen.bodies = axle(hub);
+    scene.play.seen.outlines = dividers;
     scene
 }

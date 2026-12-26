@@ -39,6 +39,12 @@ pub struct Seen {
     pub lasts: f64,
     /// What to compare, in a sentence.
     pub what: &'static str,
+    /// Published source and any scaling, shown on the board when set.
+    pub cite: &'static str,
+    /// Legend names for the orange reference line and green simulated line.
+    pub legend: [&'static str; 2],
+    /// Optional fixed `[low, high]` bounds for X and Y on the board.
+    pub bounds: [[Option<f64>; 2]; 2],
     pub view: View,
     pub bodies: Vec<Body>,
     /// Lines through what was measured, where it lies in this world now.
@@ -116,6 +122,22 @@ pub struct Graph {
     pub measured: Vec<Vec<[f64; 2]>>,
     pub ours: Vec<[f64; 2]>,
 }
+impl Graph {
+    /// Append `point` when the curve is empty, `force` is set, or the x step
+    /// since the last stored sample is at least `min_step`. Keeps sample counts
+    /// bounded and independent of tick rate.
+    pub fn record(&mut self, point: [f64; 2], min_step: f64, force: bool) {
+        if force
+            || self.ours.is_empty()
+            || self
+                .ours
+                .last()
+                .is_some_and(|p| (point[0] - p[0]).abs() >= min_step)
+        {
+            self.ours.push(point);
+        }
+    }
+}
 
 /// The ground of a small world, standing on the floor of a hall. What lies
 /// beyond its walls is only ever seen, so the floor and a rim cost nothing.
@@ -152,7 +174,8 @@ impl<G: Geology> Geology for Stand<G> {
         if out == [0, 0] {
             return self.ground.column(cell);
         }
-        let next = out.iter().all(|o| o.abs() <= 1);
+        // Two cells thick so tank walls stay solid at coarser mesh detail levels.
+        let next = out.iter().all(|o| o.abs() <= 2);
         let rim = |k: usize| match out[k] {
             0 => None,
             o => self.rims[usize::from(o > 0)][k],
@@ -190,6 +213,9 @@ impl Scene {
             time: 0.,
             lasts,
             what,
+            cite: "",
+            legend: ["measured", "simulated"],
+            bounds: [[None; 2]; 2],
             view,
             bodies: vec![],
             outlines: vec![],
@@ -200,6 +226,26 @@ impl Scene {
             world,
             play: Play { seen, act },
         }
+    }
+    /// Published source and any scaling factor shown on the board.
+    pub fn cite(mut self, cite: &'static str) -> Self {
+        self.play.seen.cite = cite;
+        self
+    }
+    /// Legend labels for the orange reference and green simulated curves.
+    pub fn legend(mut self, reference: &'static str, simulated: &'static str) -> Self {
+        self.play.seen.legend = [reference, simulated];
+        self
+    }
+    /// Optional fixed `[low, high]` bounds for the X axis.
+    pub fn x_bounds(mut self, low: Option<f64>, high: Option<f64>) -> Self {
+        self.play.seen.bounds[0] = [low, high];
+        self
+    }
+    /// Optional fixed `[low, high]` bounds for the Y axis.
+    pub fn y_bounds(mut self, low: Option<f64>, high: Option<f64>) -> Self {
+        self.play.seen.bounds[1] = [low, high];
+        self
     }
 }
 impl Play {

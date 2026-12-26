@@ -128,6 +128,8 @@ pub fn two_splashes() -> Scene {
         ball.lathe(&arc, 48, look);
         skin(&ball, 1.)
     });
+    let gauge = [-1. + 1.4, 0.3];
+    let pole = Location::new(gauge[0], DEEP, gauge[1]);
     let show = move |world: &Domain| {
         let ball = |((slot, _), form): (&(Slot, f64), &Form)| {
             let Pose { at, turn } = bodies.pose(world, *slot).expect("a ball");
@@ -137,10 +139,18 @@ pub fn two_splashes() -> Scene {
                 turn,
             }
         };
-        balls.iter().zip(&looks).map(ball).collect::<Vec<_>>()
+        let mut out: Vec<_> = balls.iter().zip(&looks).map(ball).collect();
+        out.push(Body {
+            form: Form::Rod {
+                radius: 0.012,
+                half: 0.3,
+            },
+            at: pole,
+            turn: [0., 0., 0., 1.],
+        });
+        out
     };
     let first = show(&world);
-    let gauge = [-1. + 1.4, 0.3];
     // From the surface to the gauge over still water.
     let falls = (2. * 1.5 / G).sqrt();
     let comes = falls + (1.4 - RADIUS) / (G * DEEP).sqrt();
@@ -149,35 +159,39 @@ pub fn two_splashes() -> Scene {
         measured: vec![vec![[comes, -20.], [comes, 30.]]],
         ours: vec![],
     };
+    let collar: Vec<Location> = (0..=24)
+        .map(|i| {
+            let (s, c) = (2. * PI * f64::from(i) / 24.).sin_cos();
+            Location::new(gauge[0] + 0.045 * s, DEEP, gauge[1] + 0.045 * c)
+        })
+        .collect();
     let mut scene = Scene::new(
         world,
         "A stone and a ball of wood fall into 35 cm of water over mud. The stone stays in the mud, the wood comes up, and the ring reaches the pole when the line says.",
         8.,
         View {
-            middle: Location::new(-0.6, 0.2, -0.3),
-            range: 5.2,
+            middle: Location::new(-0.2, 0.8, -0.2),
+            range: 6.2,
             yaw: 0.5,
-            pitch: 0.36,
+            pitch: 0.32,
         },
         graph,
         move |world, seen, dt| {
             world.step_empty(dt, Location::ZERO);
             seen.bodies = show(world);
-            let pole = Location::new(gauge[0], DEEP, gauge[1]);
-            seen.bodies.push(Body {
-                form: Form::Rod {
-                    radius: 0.012,
-                    half: 0.3,
-                },
-                at: pole,
-                turn: [0., 0., 0., 1.],
-            });
             let s = world.sample(pole);
-            seen.graph
-                .ours
-                .push([seen.time, 1e3 * (s.height + s.water - DEEP)]);
+            seen.graph.record(
+                [seen.time, 1e3 * (s.height + s.water - DEEP)],
+                0.02,
+                seen.time >= 8. - 1e-6,
+            );
         },
-    );
+    )
+    .legend("sqrt(g h) arrival", "wave at pole")
+    .cite("Shallow-water wave speed sqrt(g h)")
+    .x_bounds(Some(0.), Some(8.))
+    .y_bounds(Some(-35.), Some(35.));
     scene.play.seen.bodies = first;
+    scene.play.seen.outlines = vec![collar];
     scene
 }
