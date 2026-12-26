@@ -391,6 +391,8 @@ impl Stage {
             (renderer, joined(cast))
         });
         let (renderer, mut cast) = (renderer?, cast?);
+        // The driver would go on for seconds after the window is gone.
+        anyhow::ensure!(!steps.are_over(), "nobody waits for this picture");
         cast.restyle(&renderer.kit(gpu))?;
         steps.done(Step::Crafts);
         Ok(Self {

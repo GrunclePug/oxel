@@ -137,6 +137,10 @@ pub struct Options {
     /// Record desktop frame timing, controls and physical state to a JSONL file.
     #[arg(long, conflicts_with = "headless")]
     pub session_log: Option<PathBuf>,
+    /// Close the window at the first picture of the world, say what took how long until then,
+    /// and fail if it was more than so many seconds.
+    #[arg(long, value_name = "SECONDS", conflicts_with = "headless")]
+    pub start_within: Option<f32>,
     /// Capture interval. The last frame is always included.
     #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..))]
     pub every: u32,

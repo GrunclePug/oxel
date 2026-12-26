@@ -46,12 +46,14 @@ use winit::{
 const CALM: Duration = Duration::from_millis(33);
 
 pub fn run(options: Options) -> Result<()> {
+    // The time of the start counts from here.
+    let steps = Arc::<Steps>::default();
     // A place that does not exist needs no window.
     options.site()?;
     let event_loop = EventLoop::new()?;
     // The world needs no card, and the driver takes longer to wake than the window to open.
     let instance = Making::start("lab-driver", Instance::default);
-    let (habits, steps) = (Habits::last(), Arc::<Steps>::default());
+    let habits = Habits::last();
     let nursery = Nursery::default();
     let (grows, wood) = channel();
     let world = Making::start("lab-world", {
@@ -205,6 +207,14 @@ impl ApplicationHandler for Application {
                 if let Err(e) = s.draw() {
                     self.error = Some(e);
                     self.leave();
+                } else if let Some(limit) = self.options.start_within
+                    && matches!(s.phase, Phase::Playing(_))
+                {
+                    match s.steps.within(limit) {
+                        Ok(words) => println!("{words}"),
+                        Err(e) => self.error = Some(e),
+                    }
+                    self.leave();
                 }
             }
             _ => {}
@@ -258,6 +268,7 @@ struct Session {
     ctrl: bool,
     pads: Reader,
     retry: Option<Instant>,
+    steps: Arc<Steps>,
     phase: Phase,
 }
 enum Phase {
@@ -356,6 +367,7 @@ impl Session {
             ctrl: false,
             pads: Reader::open(),
             retry: None,
+            steps: steps.clone(),
             phase: Phase::Opening(Opening {
                 place: (opts.map, opts.site()?),
                 steps,

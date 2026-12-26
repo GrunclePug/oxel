@@ -8,6 +8,7 @@ use crate::{
     stage,
     woods::{Ahead, Nursery},
 };
+use anyhow::{Result, ensure};
 use oxel_ground::systems::{
     clock::{Live, Simulation},
     cores,
@@ -16,7 +17,7 @@ use oxel_ground::systems::{
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
         mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     thread::{self, JoinHandle},
@@ -53,24 +54,54 @@ impl Step {
     /// Of the whole start, each.
     pub const SHARE: f32 = 1. / Self::ALL.len() as f32;
 }
-/// Which of them are done.
-#[derive(Default)]
-pub struct Steps(AtomicU8);
+/// Which of them are done, and when they were, in milliseconds from the start.
+pub struct Steps {
+    done: AtomicU8,
+    at: [AtomicU32; Step::ALL.len()],
+    start: Instant,
+}
+impl Default for Steps {
+    fn default() -> Self {
+        Self {
+            done: AtomicU8::new(0),
+            at: Default::default(),
+            start: Instant::now(),
+        }
+    }
+}
 impl Steps {
     const OVER: u8 = 1 << 7;
     /// Nobody waits for the rest any more.
     pub fn give_up(&self) {
-        self.0.fetch_or(Self::OVER, Ordering::Relaxed);
+        self.done.fetch_or(Self::OVER, Ordering::Relaxed);
     }
     pub fn are_over(&self) -> bool {
-        self.0.load(Ordering::Relaxed) & Self::OVER != 0
+        self.done.load(Ordering::Relaxed) & Self::OVER != 0
     }
     pub fn done(&self, step: Step) {
-        self.0.fetch_or(1 << step as u8, Ordering::Relaxed);
+        let ms = self.start.elapsed().as_millis() as u32;
+        self.at[step as usize].store(ms, Ordering::Relaxed);
+        self.done.fetch_or(1 << step as u8, Ordering::Relaxed);
+    }
+    /// What took how long, now that the window shows the world. More than so many seconds
+    /// are an error.
+    pub fn within(&self, seconds: f32) -> Result<String> {
+        let all = self.start.elapsed().as_secs_f32();
+        let [ground, light, crafts, picture] =
+            (self.at.each_ref()).map(|ms| ms.load(Ordering::Relaxed) as f32 / 1000.);
+        let words = format!(
+            "The world shows after {all:.2} s: ground at {ground:.2}, light at {light:.2}, \
+             crafts at {crafts:.2}, first picture at {picture:.2}"
+        );
+        ensure!(
+            all <= seconds,
+            "{words}. No more than {seconds} s were allowed"
+        );
+        Ok(words)
     }
     /// The first one that is still open, and the share of all that is done.
     pub fn now(&self) -> (Step, f32) {
-        let done = self.0.load(Ordering::Relaxed);
+        let done = self.done.load(Ordering::Relaxed);
         let open = Step::ALL
             .into_iter()
             .find(|&step| done & 1 << step as u8 == 0);
@@ -291,6 +322,19 @@ mod tests {
     use crate::{game::Game, maps, options::Options};
     use clap::Parser;
     use oxel_ground::systems::params::Value;
+
+    #[test]
+    fn a_start_that_takes_too_long_is_an_error_that_says_what_took_so_long() {
+        let steps = Steps::default();
+        for step in Step::ALL {
+            steps.done(step);
+        }
+        assert!(steps.within(60.).unwrap().contains("ground at 0.0"));
+        thread::sleep(Duration::from_millis(5));
+        let late = steps.within(0.001).unwrap_err().to_string();
+        assert!(late.contains("light at"), "{late}");
+        assert!(late.contains("No more than 0.001 s"), "{late}");
+    }
 
     const POWER: &str = "boat/engine/total power";
     fn place(map: &str, site: &str) -> Place {
