@@ -1,7 +1,10 @@
 //! Parameters: orders, configurations and what a menu sees.
 use oxel_systems::{
     Graph, Io, Next, Port, Span, Step, Time, params,
-    params::{Board, Configuration, Fault, Order, Params, Row, Tuned, Value, Walk, Why, unit},
+    params::{
+        Board, Configuration, Fault, Order, Params, Row, Tuned, Value, Walk, Why, unit,
+        unit::celsius,
+    },
 };
 
 params! {
@@ -110,14 +113,37 @@ params! {
         pub lift: f64 = 2750., "lift" [0.0..=1e4, unit::KILONEWTON, 250.];
         /// Nobody has half of one.
         pub blades: u32 = 3, "blades" [1.0..=7., "", 0.5];
+        /// Of what comes out.
+        pub exhaust: f64 = celsius(-5.), "exhaust temperature" [celsius(-40.)..=celsius(460.), unit::CELSIUS];
     }
+}
+/// It is in K for whoever reads it, and nobody who plays has to know that.
+#[test]
+fn a_temperature_shows_in_degrees_celsius() {
+    let mut odd = Tuned::<Odd>::default();
+    let row = |odd: &mut Tuned<Odd>| board(odd).search("celsius").next().unwrap().clone();
+    assert_eq!(row(&mut odd).to_string(), "-5 °C");
+    let unit = row(&mut odd).spec.unit;
+    assert_eq!(unit.shown(unit.si(80.)), 80.);
+    // Its step and its slider come from the range and not from how far it is from 0 K.
+    assert_eq!(row(&mut odd).step(), 5.);
+    assert_eq!(row(&mut odd).usual(), [celsius(-40.), celsius(460.)]);
+    obeyed(&set("exhaust temperature", number(unit.si(80.))), &mut odd);
+    assert_eq!(
+        (odd.exhaust, row(&mut odd).to_string()),
+        (353.15, "80 °C".into())
+    );
+    obeyed(&set("exhaust temperature", number(unit.si(-0.2))), &mut odd);
+    assert_eq!(row(&mut odd).to_string(), "0 °C");
+    let rpm = unit::RPM;
+    assert!((rpm.shown(rpm.si(700.)) - 700.).abs() < 1e-9 && rpm.si(700.) == 700. * rpm.one);
 }
 /// A number shows as exactly as its step.
 #[test]
 fn a_menu_shows_no_value_that_is_not_there() {
     let all = board(&mut Tuned::<Odd>::default()).rows;
     let shown: Vec<_> = all.iter().map(Row::to_string).collect();
-    assert_eq!(shown, ["0.70", "1.25 m²", "2.75 kN", "3"]);
+    assert_eq!(shown[..4], ["0.70", "1.25 m²", "2.75 kN", "3"]);
     assert_eq!(all[3].step(), 1.);
 }
 /// An `f32` of 0.7 is a little less than 0.7.

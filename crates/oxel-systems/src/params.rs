@@ -165,17 +165,36 @@ impl<'de> Deserialize<'de> for Value<String> {
     }
 }
 
-/// How a number is shown: its sign, and how much one of it is in SI.
+/// How a number is shown: its sign, and how much one of it is in SI. With `one` you get steps
+/// and differences. A value goes through [`shown`](Self::shown) and [`si`](Self::si), since
+/// 0 °C is not 0 K.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Unit {
     pub sign: &'static str,
     pub one: f64,
 }
 impl Unit {
+    /// A value in SI as people read it.
+    pub fn shown(self, si: f64) -> f64 {
+        (si - self.zero()) / self.one
+    }
+    /// A value in SI from what people type.
+    pub fn si(self, shown: f64) -> f64 {
+        shown * self.one + self.zero()
+    }
+    /// Its 0 in SI. Only temperatures have one of their own.
+    fn zero(self) -> f64 {
+        if self.sign == unit::CELSIUS.sign {
+            unit::celsius(0.)
+        } else {
+            0.
+        }
+    }
     /// What people type who search for it.
     fn words(self) -> &'static str {
         match self.sign {
             "rev/min" => "rpm",
+            "°C" => "celsius degrees",
             "°" => "degrees",
             "°/s" => "degrees per second",
             "%" => "percent",
@@ -193,9 +212,15 @@ pub mod unit {
     const fn of(sign: &'static str, one: f64) -> Unit {
         Unit { sign, one }
     }
+    /// The value itself is in K, `celsius(90.)`. A difference has the unit `"K"`.
+    pub const CELSIUS: Unit = of("°C", 1.);
+    /// K of a temperature in °C.
+    pub const fn celsius(t: f64) -> f64 {
+        t + 273.15
+    }
     pub const PERCENT: Unit = of("%", 0.01);
     pub const DEGREE: Unit = of("°", PI / 180.);
-    pub const DEGREE_PER_SECOND: Unit = of("°/s", PI / 180.);
+    pub const DEGREE_PER_SECOND: Unit = of("°/s", DEGREE.one);
     pub const RPM: Unit = of("rev/min", PI / 30.);
     pub const KMH: Unit = of("km/h", 1. / 3.6);
     pub const MILLIMETRE: Unit = of("mm", 1e-3);
@@ -252,7 +277,8 @@ impl Spec {
     }
     /// The range covers so much that a slider should go by factors.
     pub fn wide(&self) -> bool {
-        self.range[0] > 0. && self.range[1] >= 100. * self.range[0]
+        let [low, high] = self.range;
+        low > 0. && high >= 100. * low && self.unit.zero() == 0.
     }
 }
 
@@ -285,23 +311,27 @@ impl<P> Row<P> {
             _ => &[],
         }
     }
+    /// How large it was made, where that says something: not for 0, nor on a scale whose zero
+    /// lies elsewhere.
+    fn size(&self) -> Option<f64> {
+        match self.made {
+            Value::Number(made) if made != 0. && self.spec.unit.zero() == 0. => Some(made.abs()),
+            _ => None,
+        }
+    }
     /// The part of the range that a slider needs, in SI. The whole range is for typing.
     pub fn usual(&self) -> [f64; 2] {
         let [low, high] = self.spec.range;
-        match self.made {
-            Value::Number(made) if made != 0. => {
-                let far = 5. * made.abs();
-                [low.max(-far), high.min(far)]
-            }
-            _ => [low, high],
-        }
+        self.size()
+            .map(|size| 5. * size)
+            .map_or([low, high], |far| [low.max(-far), high.min(far)])
     }
     /// A sensible step for a number, in SI: the one it was given, or 1, 2 or 5 of some
     /// decimal place, about a hundredth of what it was made with.
     pub fn step(&self) -> f64 {
-        let Value::Number(made) = self.made else {
+        if !matches!(self.made, Value::Number(_)) {
             return 1.;
-        };
+        }
         if self.kind == Kind::Whole {
             return self.spec.step.round().max(1.);
         }
@@ -309,7 +339,7 @@ impl<P> Row<P> {
             return self.spec.step;
         }
         let [low, high] = self.spec.range;
-        let size = if made == 0. { high - low } else { made };
+        let size = self.size().unwrap_or(high - low);
         let near = 0.01 * (size / self.spec.unit.one).abs();
         if !near.is_normal() {
             return self.spec.unit.one;
@@ -349,11 +379,14 @@ impl<P> Display for Row<P> {
             Value::Switch(on) => f.write_str(if on { "on" } else { "off" }),
             Value::Choice(name) => f.write_str(name),
             Value::Number(x) => {
-                let Unit { sign, one } = self.spec.unit;
-                write!(f, "{:.*}", self.decimals(), x / one)?;
-                match sign {
-                    "" | "°" | "%" => f.write_str(sign),
-                    _ => write!(f, " {sign}"),
+                let (unit, digits) = (self.spec.unit, self.decimals());
+                let ten = 10f64.powi(digits as i32);
+                // Nothing shows as -0.
+                let shown = (unit.shown(x) * ten).round() / ten + 0.;
+                write!(f, "{shown:.digits$}")?;
+                match unit.sign {
+                    "" | "°" | "%" => f.write_str(unit.sign),
+                    sign => write!(f, " {sign}"),
                 }
             }
         }
