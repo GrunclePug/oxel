@@ -18,7 +18,7 @@ use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Affine3A, Mat3A, Mat4, Quat, Vec3, Vec4};
 use half::f16;
-use oxel_ground::Location;
+use oxel_ground::{Location, systems::params};
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use wgpu::{util::DeviceExt, *};
 
@@ -310,6 +310,27 @@ fn copy_key(shape: usize, level: usize, foot: Location, size: [f32; 2]) -> u64 {
 
 /// Of detail, at most.
 const LEVELS: usize = 4;
+params! {
+    /// How trees look.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Woods {
+        /// So far away single trees stand. Beyond, the land has the colour of a wood.
+        pub far: f64 = 1100., "trees in sight" [200.0..=2000., "m", 50.];
+        /// How far away limbs, twigs and leaves stay as fine as near by. More takes time.
+        pub fine: f64 = 1., "detail of trees" [0.25..=4., "×", 0.05];
+        /// Farther trees stand still in the wind. In a light wind it is nearer.
+        pub sways: f64 = 160., "swaying trees in sight" [0.0..=500., "m", 10.];
+        /// 0 is none.
+        pub moss: f64 = 1., "moss on trunks" [0.0..=4., "×", 0.05];
+        /// How deep the cracks are when you stand beside a trunk.
+        pub cracks: f64 = 1., "cracks in bark" [0.0..=3., "×", 0.05];
+        /// How bright leaves are with the sun behind them.
+        pub through: f64 = 1., "light through leaves" [0.0..=3., "×", 0.05];
+        /// How much darker leaves are inside a crown than at its edge.
+        pub dark: f64 = 1., "darkness in crowns" [0.0..=1.8, "×", 0.05];
+    }
+}
+
 /// How much larger than it is a pixel counts at each [`Settings::quality`](crate::Settings),
 /// from the lowest. Then coarser levels begin nearer, and fewer pieces are left of them.
 const COARSER: [f32; 4] = [2., 1.4, 1., 0.8];
@@ -501,7 +522,9 @@ impl Shape {
 }
 
 fn coarser(scene: &Scene<'_>) -> f32 {
-    COARSER[usize::from(scene.settings.quality).min(COARSER.len() - 1)]
+    let settings = &scene.settings;
+    let usual = COARSER[usize::from(settings.quality).min(COARSER.len() - 1)];
+    usual / settings.picture.woods.fine as f32
 }
 /// The place on a line that is nearest to another.
 fn nearest(to: Vec3, [a, b]: [Vec3; 2]) -> Vec3 {

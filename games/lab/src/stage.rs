@@ -502,6 +502,7 @@ impl Stage {
                 laden: if cold { 0.8 } else { 0. },
                 eye: desk.camera.eye(),
                 wait: self.patient,
+                picture: *desk.picture,
             };
             self.cast.grown.show(gpu, seen, &moment);
             self.cast.carpet.show(gpu, seen, &moment);

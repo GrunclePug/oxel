@@ -7,7 +7,7 @@ use super::{
 };
 use oxel_ground::{CELL, Location, systems::Time};
 use oxel_ground_render::{
-    Crowd, Gpu,
+    Crowd, Gpu, Picture,
     crowd::{Coat, Copy, Corner, Joint, Level, Model, Pictures, Plot},
 };
 use oxel_plants::{
@@ -24,11 +24,8 @@ use std::{
     thread::JoinHandle,
 };
 
-/// How far trees show, and how near they sway in the picture, m.
-const FAR: f64 = 1100.;
-const NEAR: f64 = 160.;
-/// From how near on trees need their finest shapes, m. Those begin to show at half of that,
-/// on the finest screen.
+/// From how near on trees need their finest shapes, m, unless somebody wants them finer. Those
+/// begin to show at half of that, on the finest screen.
 const FINE: f64 = 100.;
 const HANDS: usize = 4;
 /// So many tiles and shapes at most wait for a frame, and it takes no more shapes. The hands
@@ -192,12 +189,12 @@ impl Drop for Hands {
         }
     }
 }
-/// How many tiles away trees show.
-fn reach() -> i128 {
-    (FAR / (SIDE as f64 * CELL)) as i128
+/// How many tiles away trees show that do so for so many metres.
+fn reach(far: f64) -> i128 {
+    (far / (SIDE as f64 * CELL)) as i128
 }
-fn in_reach([x, z]: [i128; 2]) -> bool {
-    x * x + z * z <= reach() * reach()
+fn within([x, z]: [i128; 2], reach: i128) -> bool {
+    x * x + z * z <= reach * reach
 }
 fn patch(plan: &Plan, tile: Tile, count: u64, stems: &[Stem], winter: bool) -> Patch {
     let from = corner(tile);
@@ -254,8 +251,9 @@ pub struct Grown {
     hands: Option<Hands>,
     /// In a fixed order, so that two runs give the same picture.
     patches: BTreeMap<Tile, Patch>,
-    /// The tile of the eye when somebody last looked for missing ones.
-    around: Option<Tile>,
+    /// The tile of the eye and how many tiles away trees show, when somebody last looked for
+    /// missing ones.
+    around: Option<(Tile, i128)>,
     /// Tops of those that are bodies, and show the sway of a stem as well.
     loose: BTreeMap<Name, Option<Swing>>,
     /// When and how far around the eye trees swayed in the last frame, m.
@@ -277,6 +275,7 @@ pub struct Moment {
     pub eye: Location,
     /// Wait for all that is still in the making, as a replay does.
     pub wait: bool,
+    pub picture: Picture,
 }
 impl Grown {
     /// Forget everything, for a map without trees.
@@ -289,11 +288,11 @@ impl Grown {
     }
     /// The same wood in a new world, where nobody has touched it. What grew by the rule
     /// alone and the hands that go on with it stay.
-    fn regrow(&mut self, eye: Location) {
+    fn regrow(&mut self, eye: Location, far: f64) {
         let here = tile_of(eye);
         // As far as a new wood would reach, so that both give the same picture.
         self.patches
-            .retain(|t, p| p.count == 0 && in_reach([t[0] - here[0], t[1] - here[1]]));
+            .retain(|t, p| p.count == 0 && within([t[0] - here[0], t[1] - here[1]], reach(far)));
         let all = self.patches.values_mut().flat_map(|p| &mut p.ones);
         all.for_each(|one| one.swing = None);
         self.loose.clear();
@@ -306,7 +305,7 @@ impl Grown {
             let same = self.plan.is_some_and(|plan| std::ptr::eq(plan, seen.plan))
                 && self.now.is_some_and(|n| n.1 == moment.winter);
             if same {
-                self.regrow(moment.eye);
+                self.regrow(moment.eye, moment.picture.woods.far);
             } else {
                 self.clear();
                 // Those that were asked for may be lost with the hands that made them.
@@ -323,7 +322,7 @@ impl Grown {
             }
             hands
         });
-        self.ask_tiles(&mut hands, seen, moment.eye);
+        self.ask_tiles(&mut hands, seen, moment.eye, moment.picture.woods.far);
         loop {
             let mut room = if moment.wait { usize::MAX } else { READY };
             while room > 0
@@ -373,7 +372,7 @@ impl Grown {
         };
         let near = |at: Location, more: f64| {
             let [x, _, z] = at.relative_to(moment.eye);
-            x.hypot(z) < FINE + more
+            x.hypot(z) < FINE * moment.picture.woods.fine + more
         };
         let half = 0.5 * SIDE as f64 * CELL;
         for (&tile, patch) in &self.patches {
@@ -391,11 +390,11 @@ impl Grown {
         }
     }
     /// The nearest tiles that are missing or out of date, a few at a time.
-    fn ask_tiles(&mut self, hands: &mut Hands, seen: &Seen, eye: Location) {
+    fn ask_tiles(&mut self, hands: &mut Hands, seen: &Seen, eye: Location, far: f64) {
         let here = tile_of(eye);
-        let reach = reach();
-        let moved = self.around != Some(here);
-        self.around = Some(here);
+        let reach = reach(far);
+        let around = Some((here, reach));
+        let moved = std::mem::replace(&mut self.around, around) != around;
         if moved {
             self.patches
                 .retain(|t, _| (0..2).all(|k| (t[k] - here[k]).abs() <= reach + 2));
@@ -425,7 +424,7 @@ impl Grown {
         for z in -reach..=reach {
             for x in -reach..=reach {
                 let tile = [here[0] + x, here[1] + z];
-                if in_reach([x, z]) && !self.patches.contains_key(&tile) {
+                if within([x, z], reach) && !self.patches.contains_key(&tile) {
                     missing.push((x * x + z * z, tile));
                 }
             }
@@ -511,7 +510,7 @@ impl Grown {
         // In a light wind nobody sees trees sway from far away. The circle grows no
         // faster than anybody could see.
         let blows = DVec3::from_array(seen.air.at(moment.eye, 10., seen.time).wind).length();
-        let wide = (30. * (blows / 0.3).min(1.) + 6. * blows).min(NEAR);
+        let wide = (30. * (blows / 0.3).min(1.) + 6. * blows).min(moment.picture.woods.sways);
         let dt = self
             .last
             .map(|(then, _)| Time(seen.time.0 - then.0).seconds());
@@ -890,7 +889,7 @@ mod tests {
         for map in ["lake", "snow"] {
             let plan = maps::find(map).unwrap().woods.unwrap();
             let grove = Grove::new(SEED, plan.cover);
-            let far = (FAR / (SIDE as f64 * CELL)).ceil() as i128;
+            let far = (Picture::default().woods.far / (SIDE as f64 * CELL)).ceil() as i128;
             let tiles = (-far..=far).flat_map(|x| (-far..=far).map(move |z| [x, z]));
             let (mut stems, mut classes) = (0, HashSet::new());
             for stem in tiles.flat_map(|tile| grove.stand(tile)) {
@@ -932,6 +931,7 @@ mod tests {
             laden: 0.,
             eye: Location::default(),
             wait: false,
+            picture: Picture::default(),
         };
         let mut grown = Grown::default();
         let begun = Instant::now();
@@ -968,6 +968,7 @@ mod tests {
             laden: 0.,
             eye: Location::default(),
             wait: true,
+            picture: Picture::default(),
         };
         let mut grown = Grown::default();
         // One tile that somebody has touched.

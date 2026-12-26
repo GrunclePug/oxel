@@ -306,10 +306,12 @@ impl Carpet {
             self.clear();
             self.now = now;
             let models = Models::get();
-            (self.floor.side, self.floor.dense, self.floor.reach) = (SIDE, 1., 1.);
+            self.floor.side = SIDE;
             self.floor
                 .shapes(gpu, models.corners, &models.indices, &looks(moment.winter));
         }
+        let tuned = moment.picture.undergrowth;
+        (self.floor.dense, self.floor.reach) = (tuned.dense as f32, tuned.reach as f32);
         let mut hands = self.hands.take().unwrap_or_else(|| {
             let mut hands = Hands::new(gpu, seen.plan, moment.winter);
             if !self.dressed {
@@ -346,10 +348,8 @@ impl Carpet {
             }
         }
         self.hands = Some(hands);
-        // Trees and the ground itself hold the air back there.
-        const LOW: f64 = 0.6;
         let blows = seen.air.at(moment.eye, 1.5, seen.time).wind;
-        self.floor.wind = [blows[0], blows[2]].map(|v| (LOW * v) as f32);
+        self.floor.wind = [blows[0], blows[2]].map(|v| (tuned.wind * v) as f32);
     }
     /// The tiles that are missing or have too little for how near they are.
     fn ask(&mut self, hands: &mut Hands, eye: Location) {

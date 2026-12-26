@@ -16,9 +16,28 @@ use crate::{
 use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2, Vec4};
-use oxel_ground::{CELL, Location, Piece};
+use oxel_ground::{
+    CELL, Location, Piece,
+    systems::{params, params::unit},
+};
 use std::collections::HashMap;
 use wgpu::{util::DeviceExt, *};
+
+params! {
+    /// What grows and lies on the ground.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Undergrowth {
+        /// Share of all plants, leaves and stones that show.
+        pub dense: f64 = 1., "how much of it" [0.0..=1., unit::PERCENT, 0.05];
+        /// How many times farther away plants stay as many and as fine as near by. More takes
+        /// time.
+        pub reach: f64 = 1., "distance" [0.25..=3., "×", 0.05];
+        /// Of the wind over it. Trees and the ground itself hold the rest back.
+        pub wind: f64 = 0.6, "wind near the ground" [0.0..=2., "×", 0.05];
+        /// A path that somebody trod is seen for about as long.
+        pub heals: f64 = 900., "crushed plants rise after" [5.0..=86400., "s", 60.];
+    }
+}
 
 /// Texels along the maps of the ground, and how many of its cells one is wide in each.
 const GROUND_SIDE: u32 = 512;
@@ -159,8 +178,9 @@ impl Under {
             })
         };
         let maps = make_buffer("Maps under plants", size_of::<Maps>() as u64);
-        let frames =
-            [(); 2].map(|()| make_buffer("Frame below the ground", size_of::<Frame>() as u64));
+        // As shaders see it, with the parameters of the picture behind.
+        let whole = size_of::<Frame>() + crate::picture::Shown::new().bytes().len();
+        let frames = [(); 2].map(|()| make_buffer("Frame below the ground", whole as u64));
         let look = Style::natural();
         let module = shader(
             device,
@@ -258,12 +278,13 @@ impl Under {
     pub(crate) fn follow(
         &mut self,
         gpu: &Gpu,
-        frame: &Frame,
+        (frame, shown): (&Frame, &[u8]),
         scene: &Scene<'_>,
         ground: &mut Ground,
         pieces: &[Piece],
     ) -> Around {
         let lens = scene.lens;
+        let tuned = scene.settings.picture.undergrowth;
         let eye = lens.anchor.translated(lens.eye.as_dvec3().to_array());
         // On whole texels of both maps, so that they show the vertices themselves and stay.
         let step = 2 * GROUND_CELLS[1];
@@ -290,7 +311,12 @@ impl Under {
             fine: map(GROUND_CELLS[0] as f64, GROUND_SIDE),
             wide: map(GROUND_CELLS[1] as f64, GROUND_SIDE),
             pressed: PRESS_FINE.map(|fine| map(1. / fine, PRESS_SIDE)),
-            under: Vec4::new(low, 2. * DEEP, dt as f32, f32::from(u8::from(counts))),
+            under: Vec4::new(
+                low,
+                2. * DEEP,
+                dt as f32,
+                if counts { tuned.heals as f32 } else { 0. },
+            ),
             moved: [moved[0][0], moved[0][1], moved[1][0], moved[1][1]],
         };
         gpu.queue
@@ -312,6 +338,8 @@ impl Under {
             // No water bends this view.
             own.pools = [Vec4::ZERO; 2];
             gpu.queue.write_buffer(buffer, 0, bytemuck::bytes_of(&own));
+            gpu.queue
+                .write_buffer(buffer, size_of::<Frame>() as u64, shown);
         }
         Around([maps.fine, maps.wide].map(|map| {
             let half = 0.5 * map.w / map.z;

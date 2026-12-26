@@ -12,7 +12,10 @@ use winch::Winch;
 
 use oxel_ground::{
     CELL, Domain, Location,
-    systems::{Air, Field as Everywhere, Slot, Time},
+    systems::{
+        Air, Field as Everywhere, Slot, Time,
+        params::{Params, Tuned, Walk},
+    },
 };
 use oxel_plants::{
     Tree,
@@ -57,6 +60,8 @@ pub struct Woods {
     /// Tiles whose trees are not all as they grew, at which count of changes.
     known: Known,
     winch: Option<Winch>,
+    /// What the winch of whoever ties a cable can do.
+    tuning: Tuned<winch::Tuning>,
 }
 /// What frames see of them at a tick.
 #[derive(Clone)]
@@ -113,6 +118,11 @@ impl Seen {
         }
     }
 }
+impl Params for Woods {
+    fn params(&mut self, to: &mut Walk<'_>) {
+        to.group("winch", |to| self.tuning.params(to));
+    }
+}
 impl Woods {
     pub fn new(world: &mut Domain, plan: &'static Plan) -> Self {
         let forest = Forest::join(world);
@@ -125,6 +135,7 @@ impl Woods {
             forest,
             known: Default::default(),
             winch: None,
+            tuning: Tuned::default(),
         }
     }
     /// Tie a cable from one of these hooks of a body, or let go of the one that
@@ -138,7 +149,9 @@ impl Woods {
     ) {
         match self.winch.take() {
             Some(winch) => winch.untie(world, &self.forest),
-            None => self.winch = Winch::tie(world, &self.forest, (body, hooks), aim),
+            None => {
+                self.winch = Winch::tie(world, &self.forest, (body, hooks), aim, self.tuning.reach);
+            }
         }
     }
     /// Whoever stands here saws a tree through that is a step away at most. It
@@ -171,11 +184,14 @@ impl Woods {
     /// Wind the cable in or let it out, before a tick. It is gone when somebody
     /// has put the craft elsewhere.
     pub fn wind(&mut self, world: &mut Domain, way: f64) {
-        if let Some(winch) = self.winch.take_if(|w| w.is_too_far(world, &self.forest)) {
+        if let Some(winch) = self
+            .winch
+            .take_if(|w| w.is_too_far(world, &self.forest, self.tuning.reach))
+        {
             winch.untie(world, &self.forest);
         }
         if let Some(winch) = &self.winch {
-            winch.wind(world, &self.forest, way);
+            winch.wind(world, &self.forest, way, &self.tuning);
         }
     }
     /// After each tick.

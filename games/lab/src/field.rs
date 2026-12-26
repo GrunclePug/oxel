@@ -806,6 +806,9 @@ impl Params for Field {
                 }
             }
         }
+        if let Some(woods) = &mut self.woods {
+            woods.params(to);
+        }
         to.group("getting out", |to| self.exit.params(to));
         to.group("world", |to| self.nature.params(to));
     }

@@ -401,7 +401,7 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
     } else if coat.skin.x>=0. {
         // No two trees show the same places, and tiles above one another do not either.
         let own=vec2f(7.31,3.77)*floor(255.*s.more.x+0.5)*coat.deep.z;
-        let deep=mix(coat.deep.x,coat.deep.y,turned);
+        let deep=mix(coat.deep.x,coat.deep.y,turned)*frame.picture.woods_cracks_in_bark;
         var at=s.uv+own;
         // Cracks have a depth where one stands beside them: the line of sight goes on
         // below the surface until it meets the bark.
@@ -435,9 +435,10 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
         env*=mix(0.45,1.,bark.high);
         // Moss climbs from the ground, higher where it is shady, in cushions between the
         // ridges first. The foot is damp.
-        if coat.sheet.z>0. {
+        let mossy=frame.picture.woods_moss_on_trunks;
+        if coat.sheet.z*mossy>0. {
             let shady=0.5+0.5*dot(outer,vec3f(-0.6,0.2,-0.77));
-            let climbs=0.2+0.7*shady*shady;
+            let climbs=mossy*(0.2+0.7*shady*shady);
             let own_moss=vec3f(s.uv+7.31*s.more.x,3.);
             let grown=crowd_patches(own_moss,0.16);
             let grain=crowd_patches(own_moss,0.012);
@@ -461,8 +462,9 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
     if coat.finish.z>0. {
         // Leaves: lit as a piece of the crown, darker the deeper they hang in it.
         let through=coat.sheet.y;
-        m.albedo*=mix(coat.sheet.x,1.,saturate(s.open));
-        m.open*=mix(0.4,1.,saturate(s.open));
+        let inside=(1.-saturate(s.open))*frame.picture.woods_darkness_in_crowns;
+        m.albedo*=max(1.-(1.-coat.sheet.x)*inside,0.);
+        m.open*=max(1.-0.6*inside,0.);
         let white=s.more.z*smoothstep(0.25,0.75,n.y)*select(0.,0.8,through<0.9);
         m.albedo=mix(m.albedo,FRESH_SNOW,white);
         // Near by one sees from which side the sun shines on each.
@@ -475,7 +477,7 @@ fn crowd_material(s:CrowdOut, page:vec3f)->Material {
         if through>=0.001 {
             // What shines through is yellower, and shows on the far side of the sun.
             let past=saturate(dot(-n,frame.sun.xyz))*(1.-behind)+behind;
-            m.through=m.albedo*vec3f(1.15,1.1,0.5)*through;
+            m.through=m.albedo*vec3f(1.15,1.1,0.5)*through*frame.picture.woods_light_through_leaves;
             m.through_sun=past*0.6;
         }
     }

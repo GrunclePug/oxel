@@ -6,7 +6,7 @@ struct FloorMaps {
     wide: vec4f,    // the same for the second map
     pressed: array<vec4f,2>, // and for both maps of what is pressed
     under: vec4f,   // height of depth 0, metres for all of the depth, seconds since the last
-                    // picture, 1 if there is one
+                    // picture, and in how many crushed plants rise, 0 if there was none
     moved: vec4i,   // texels that the middle of either went on since then
 }
 struct UnderVertex {

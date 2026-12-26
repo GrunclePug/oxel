@@ -1,5 +1,8 @@
 //! A cable from a craft to a tree, and what gave way at its end.
-use oxel_ground::{Domain, Location, Material, systems::Slot};
+use oxel_ground::{
+    Domain, Location, Material,
+    systems::{Slot, params, params::unit},
+};
 use oxel_plants::{
     Tree,
     forest::{Drawn, End, Forest, Found, Which},
@@ -8,11 +11,19 @@ use oxel_plants::{
 };
 use std::f64::consts::FRAC_1_SQRT_2;
 
-/// What a winch for a pickup does: N and m/s.
-const PULLS: f64 = 50e3;
-const WINDS: f64 = 0.3;
-/// How far the cable reaches, and how high one ties it without pointing, m.
-const REACH: f64 = 45.;
+params! {
+    /// A winch for a pickup, and its cable.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Tuning {
+        /// It stops when something holds the cable harder.
+        pub pulls: f64 = 50e3, "strongest pull" [1e3..=2e6, unit::KILONEWTON, 5e3];
+        /// How fast it takes the cable in or lets it out.
+        pub winds: f64 = 0.3, "speed" [0.02..=5., "m/s", 0.05];
+        /// So far away a tree may stand when you tie the cable to it.
+        pub reach: f64 = 45., "length of the cable" [5.0..=200., "m", 5.];
+    }
+}
+/// How high one ties the cable without pointing, m.
 const HAND: f64 = 1.3;
 
 /// What a frame shows of it.
@@ -81,6 +92,7 @@ impl Winch {
         forest: &Forest,
         (body, hooks): (Slot, &[[f64; 3]]),
         aim: Option<(Location, [f64; 3])>,
+        reach: f64,
     ) -> Option<Self> {
         let craft = world.graph().look(&world.ports().bodies).last(body)?[0];
         let middle = craft.at;
@@ -121,7 +133,7 @@ impl Winch {
         let height = height.clamp(0.2, 0.8 * tree.height);
         let at = place(world, forest, name, which, height)?;
         let far = DVec3::from_array(at.relative_to(middle));
-        if far.length() > REACH {
+        if far.length() > reach {
             return None;
         }
         // From the hook that is nearest.
@@ -139,14 +151,14 @@ impl Winch {
         })
     }
     /// Wind it in or let it out, with 1 or -1, or hold it.
-    pub fn wind(&self, world: &mut Domain, forest: &Forest, way: f64) {
-        forest.wind(world, self.rope, way * WINDS, PULLS);
+    pub fn wind(&self, world: &mut Domain, forest: &Forest, way: f64, tuning: &Tuning) {
+        forest.wind(world, self.rope, way * tuning.winds, tuning.pulls);
     }
-    pub fn is_too_far(&self, world: &Domain, forest: &Forest) -> bool {
+    pub fn is_too_far(&self, world: &Domain, forest: &Forest, reach: f64) -> bool {
         // Not a number before the woods have looked at the foot of the tree.
         forest
             .cable(world, self.rope)
-            .is_some_and(|(_, [a, b])| DVec3::from_array(a.relative_to(b)).length() > 2. * REACH)
+            .is_some_and(|(_, [a, b])| DVec3::from_array(a.relative_to(b)).length() > 2. * reach)
     }
     pub fn untie(self, world: &mut Domain, forest: &Forest) {
         forest.untie(world, self.rope);

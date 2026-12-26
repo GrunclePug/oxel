@@ -9,10 +9,8 @@ struct FloorMaps { fine: vec4f, wide: vec4f, pressed: array<vec4f,2>, under: vec
 
 /// Nothing on the ground is higher than that, m.
 const FREE=1.;
-/// Stems that bent rise within a second or two, and crushed ones in a quarter of an hour. A
-/// path that people walked once is seen for as long.
+/// Stems that bent rise within a second or two, s. Crushed ones take as long as `under.w`.
 const SPRINGS=1.3;
-const HEALS=900.;
 /// How far a crushed plant still stands up by itself.
 const LIES=0.12;
 
@@ -59,7 +57,7 @@ fn before(texel:vec2i, layer:i32)->vec4f {
     let layer=i32(id.z);
     var s=before(texel,layer);
     let dt=maps.under.z;
-    s.w*=exp(-dt/HEALS);
+    s.w*=exp(-dt/max(maps.under.w,1.));
     // Whatever was crushed well lies flat for some minutes before anything shows.
     let rises=mix(FREE,LIES,saturate(s.w/0.75));
     s.x=rises-(rises-s.x)*exp(-dt/SPRINGS);

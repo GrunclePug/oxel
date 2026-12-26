@@ -1058,7 +1058,12 @@ impl Renderer {
         {
             // A new group that shapes the ground or gives it colour goes in here too, so that the
             // ground is laid anew when it turns.
-            let Picture { finish: _, ground } = s.settings.picture;
+            let Picture {
+                finish: _,
+                ground,
+                woods: _,
+                undergrowth: _,
+            } = s.settings.picture;
             let layer = rays::Layer {
                 pipeline,
                 layout: &self.layouts.laid,
@@ -1147,9 +1152,10 @@ impl Renderer {
         let half = 0.5 * frame.track.w / frame.track.z.max(1e-9);
         let tracks = ground::View::over(frame.track.xy() - half, frame.track.xy() + half);
         let tracks = ground.see(pieces, tracks, |_| frame.track.z > 0.);
-        let around = actors
-            .floored()
-            .then(|| self.under.follow(gpu, &frame, &s, ground, pieces));
+        let around = actors.floored().then(|| {
+            self.under
+                .follow(gpu, (&frame, self.shown.bytes()), &s, ground, pieces)
+        });
         ground.finish(gpu);
         let ground = &self.ground;
         if let Some(around) = around {
