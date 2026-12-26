@@ -7,6 +7,7 @@ use crate::{
 };
 use oxel_ground::foam::merges;
 use rayon::prelude::*;
+use std::ops::Range;
 
 /// Diameters of the coarse and the fine bubbles, m. Nine tenths of the air of a
 /// breaking wave are in bubbles above 2 mm (Deane and Stokes 2002). Behind a
@@ -75,6 +76,36 @@ impl Table {
 /// what is more moves on into the cell above at once.
 const FULL: f32 = 0.7;
 
+/// Takes out of a cell what it holds of both sizes beyond [`FULL`].
+fn excess(a: &mut Col, b: &mut Col, y: usize) -> [f32; 2] {
+    let all = a[y] + b[y];
+    if all <= FULL {
+        return [0.; 2];
+    }
+    let more = 1. - FULL / all;
+    let out = [a[y] * more, b[y] * more];
+    a[y] -= out[0];
+    b[y] -= out[1];
+    out
+}
+/// Air in the cells above `water`, which a body fills now, goes to those below it,
+/// from the highest down as far as each has room. What finds none comes out
+/// beside the body.
+fn sink(a: &mut Col, b: &mut Col, water: Range<usize>, out: &mut [f32; 2], cell: f32) {
+    let mut over = [&mut *a, &mut *b].map(|q| {
+        let sum = q[water.end..].iter().sum::<f32>();
+        q[water.end..].fill(0.);
+        sum
+    });
+    for y in water.rev() {
+        a[y] += over[0];
+        b[y] += over[1];
+        over = excess(a, b, y);
+    }
+    out[0] += over[0] * cell;
+    out[1] += over[1] * cell;
+}
+
 impl Block {
     /// Bubbles rise against the water by `dt` seconds. Those that reach the surface
     /// become foam. Gas that has no room any more moves up into the next cell, and
@@ -89,6 +120,9 @@ impl Block {
             &Shared::new(&mut self.height),
         );
         let (level, bed) = (&self.press.levels[0], &Shared::new(&mut self.bed));
+        let (floor, roof) = (&self.floor, &self.roof);
+        let body = &Shared::new(&mut self.body);
+        let near = &self.map.near;
         let [u, v, w, a, b] = &mut self.q;
         let (speeds, air) = (
             &[u, v, w].map(|q| Shared::new(q)),
@@ -108,6 +142,12 @@ impl Block {
             for i in 0..AREA {
                 let (v, a, b, out, height) =
                     (&mut v[i], &mut a[i], &mut b[i], &mut out[i], &mut height[i]);
+                // Below a body nothing comes out.
+                let high = usize::from(roof[from + i]);
+                let deep = low.max(floor[from + i].into()).min(high);
+                if high < TALL {
+                    sink(a, b, deep..high, out, cell);
+                }
                 for (k, q) in [&mut *a, &mut *b].into_iter().enumerate() {
                     if q[low..].iter().all(|a| *a < 1e-7) {
                         continue;
@@ -115,26 +155,33 @@ impl Block {
                     let c = climbs[k];
                     let inverse = 1. / (1. + c);
                     let mut below = 0.;
-                    for a in &mut q[low..] {
+                    for a in &mut q[low..high] {
                         *a = (*a + below) * inverse;
                         below = *a * c;
+                    }
+                    if high < TALL {
+                        if high > low {
+                            q[high - 1] += below;
+                        }
+                        continue;
                     }
                     out[k] += below * cell;
                     // It no longer lifts the water over it.
                     *height -= below * cell;
                 }
-                for y in low..TALL {
-                    let all = a[y] + b[y];
-                    if all <= FULL {
+                for y in low..high {
+                    let up = excess(a, b, y);
+                    if up == [0.; 2] {
                         continue;
                     }
-                    let more = 1. - FULL / all;
-                    let up = [a[y] * more, b[y] * more];
-                    a[y] -= up[0];
-                    b[y] -= up[1];
-                    if y + 1 < TALL {
+                    if y + 1 < high {
                         a[y + 1] += up[0];
                         b[y + 1] += up[1];
+                    } else if high < TALL {
+                        // It finds no way out here and fills the cells from above.
+                        a[y] += up[0];
+                        b[y] += up[1];
+                        sink(a, b, deep..high, out, cell);
                     } else {
                         out[0] += up[0] * cell;
                         out[1] += up[1] * cell;
@@ -150,13 +197,32 @@ impl Block {
                 v[..AREA].iter_mut().for_each(|v| v[low] = 0.);
                 return;
             }
-            // SAFETY: distinct `place < map.at.len()` yields a disjoint in-bounds slot in `bed`.
-            let bed = unsafe { &mut bed.part(place as usize, 1)[0] };
+            // SAFETY: distinct `place < map.at.len()` yields disjoint in-bounds slots in `bed` and `body`.
+            let (bed, body) = unsafe {
+                (
+                    &mut bed.part(place as usize, 1)[0],
+                    &mut body.part(place as usize, 1)[0],
+                )
+            };
             for ((k, open), q) in level.open.iter().enumerate().zip([u, v, w]) {
                 for (i, q) in q.iter_mut().enumerate() {
                     let open = &open[(from + i) * TALL..][..TALL];
-                    if k != 1 && i < AREA {
-                        bed[k / 2] += (low..TALL).map(|y| q[y] * (1. - open[y])).sum::<f32>();
+                    if i < AREA {
+                        // What a body holds back begins at its lowest cell.
+                        let [west, _, north, _] = beside(&near[place as usize], place, i);
+                        let own = roof[from + i];
+                        let split = usize::from(match k {
+                            0 => own.min(roof[west]),
+                            1 => own,
+                            _ => own.min(roof[north]),
+                        })
+                        .max(low);
+                        let lost =
+                            |ys: Range<usize>| ys.map(|y| q[y] * (1. - open[y])).sum::<f32>();
+                        body[k] += lost(split..TALL);
+                        if k != 1 {
+                            bed[k / 2] += lost(low..split);
+                        }
                     }
                     for y in low..TALL {
                         q[y] *= open[y];
@@ -169,7 +235,7 @@ impl Block {
     /// highest cells in W/kg.
     pub(crate) fn tear(&mut self, dt: f64) {
         let table = &Table::new();
-        let (near, lowest) = (&self.map.near, self.low);
+        let (near, lowest, roof) = (&self.map.near, self.low, &self.roof);
         let (inverse, dt32) = (1. / self.cell as f32, dt as f32);
         let eddy = (EDDY * self.cell).powi(2) as f32;
         let enter = (TEARS / TENSION * DEEP * dt) as f32;
@@ -207,6 +273,8 @@ impl Block {
                             .iter()
                             .zip(fine[i].iter())
                             .any(|(a, b)| a + b > 1e-6);
+                        // Below a body there is no surface that could take air in.
+                        let bare = usize::from(roof[own]) == TALL;
                         // Without air only the highest cell matters.
                         let low = if any { lowest } else { TALL - 1 };
                         for y in low..TALL {
@@ -239,8 +307,8 @@ impl Block {
                                 fine[i][y] += more;
                             }
                             if y + 1 == TALL {
-                                rough[i] = power;
-                                if power > LEAST as f32 {
+                                rough[i] = if bare { power } else { 0. };
+                                if bare && power > LEAST as f32 {
                                     // No more than fits between the water.
                                     let room = (0.5 - a - b).max(0.);
                                     let new = (enter.min(stays) * power).min(room);

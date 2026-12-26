@@ -224,6 +224,7 @@ impl Block {
                 let at = [middle(x, SIDE), middle(z, SIDE)];
                 let goes = goes(at);
                 let own = first(place) + z * SIDE + x;
+                let bare = usize::from(self.roof[own]) == TALL;
                 for (air, q) in over.air.iter_mut().zip(&mut self.q[AIR..]) {
                     for y in low..TALL {
                         let gone = q[own][y] * goes;
@@ -231,7 +232,9 @@ impl Block {
                         *air += f64::from(gone) * volume;
                         over.depth += f64::from(gone) * volume * ((TALL - y) as f64 - 0.5) * cell;
                         // It no longer lifts the water over it.
-                        height[z * SIDE + x] -= gone * cell as f32;
+                        if bare {
+                            height[z * SIDE + x] -= gone * cell as f32;
+                        }
                     }
                 }
                 // All shares of its speed add up to 1 by its end.
@@ -291,6 +294,9 @@ impl Block {
             let bed = std::mem::take(&mut self.bed[place as usize]);
             self.books.bed =
                 std::array::from_fn(|k| self.books.bed[k] + f64::from(bed[k]) * volume);
+            let body = std::mem::take(&mut self.body[place as usize]);
+            self.books.body =
+                std::array::from_fn(|k| self.books.body[k] + f64::from(body[k]) * volume);
             if sum == [0.; FIELDS] {
                 continue;
             }
@@ -467,5 +473,110 @@ mod tests {
         });
         let most = came.values().max().copied().unwrap_or(0);
         assert!(most < 20, "a tile came {most} times in 360 ticks");
+    }
+
+    /// A plate 0.35 m thick and 2.4 m wide floats 0.6 m behind something that
+    /// pushes water towards it, 0.2 m under the surface.
+    fn plate([x, z]: [f64; 2]) -> f64 {
+        if x.abs() < 1.2 && (z + 1.6).abs() < 1. {
+            0.35
+        } else {
+            0.
+        }
+    }
+    fn cover(water: &mut Block, deep: impl Fn([f64; 2]) -> f64) {
+        let cell = water.cell;
+        water.cover(|[x, z]| {
+            Some(std::array::from_fn(|i| {
+                let at = |i: usize| (i as f64 + 0.5) * cell;
+                deep([x + at(i % SIDE), z + at(i / SIDE)])
+            }))
+        });
+    }
+    /// Pushes for a second with 3 kN and blows air, towards a plate or not. Gives the
+    /// race and all that it handed on.
+    fn against(deep: impl Fn([f64; 2]) -> f64) -> (Race, Vec<Over>, [f64; 3]) {
+        let mut race = Race::new(0.07);
+        let (mut left, mut pushed) = (vec![], [0.; 3]);
+        for _ in 0..60 {
+            race.water.wake(0., 0., 0.4);
+            race.water.dig(&|_, _| 4.);
+            cover(&mut race.water, &deep);
+            race.advance(TICK, &[[0., 0.]], |b, from, to| {
+                let all: Vec<_> = (0..40)
+                    .map(|i| {
+                        let i = f64::from(i);
+                        let at = [0.25 * i.sin(), -0.2 + 0.1 * i.cos(), 0.1 * (2.3 * i).sin()];
+                        (at, [0., 0., -0.05 / 40. * (to - from)])
+                    })
+                    .collect();
+                let taken = b.push(&all);
+                pushed = std::array::from_fn(|k| pushed[k] + taken[k]);
+                b.blow([0., -0.2, 0.], 0, 2e-3 * (to - from));
+            });
+            left.extend(race.take_over());
+        }
+        (race, left, pushed)
+    }
+
+    /// Water goes round a body and below it, and never through it.
+    #[test]
+    fn a_push_against_a_body_does_not_pass_through_it() {
+        let (race, left, pushed) = against(plate);
+        let water = &race.water;
+        assert_eq!(water.books.faults, 0);
+        let mut filled = 0;
+        for &place in &water.map.live {
+            for own in first(place)..first(place) + AREA {
+                let roof = usize::from(water.roof(own));
+                filled += TALL - roof;
+                for (k, q) in water.q.iter().enumerate() {
+                    let most = q[own][roof..].iter().fold(0f32, |a, v| a.max(v.abs()));
+                    assert_eq!(most, 0., "field {k} moves in the body");
+                }
+                if roof < TALL {
+                    assert_eq!(water.height[own], 0., "a surface in the body");
+                }
+            }
+        }
+        assert!(filled > 1000, "the body fills {filled} cells");
+        // At its front it stops most of what comes. Behind it, at the depth of the
+        // push, there is next to nothing, and without it there is a race.
+        let behind = |race: &Race| -race.water.velocity([0., -0.1, -2.8])[2];
+        let (with, without) = (behind(&race), behind(&against(|_| 0.).0));
+        assert!(
+            without > 0.15 && with.abs() < 0.1 * without,
+            "{with:.2} m/s behind the body, {without:.2} without it"
+        );
+        // Nothing is lost on the way.
+        let books = water.books;
+        for k in [0, 2] {
+            let gone = left.iter().map(|o| o.impulse[k]).sum::<f64>();
+            let lost = pushed[k] - water.impulse()[k] - gone - books.bed[k / 2] - books.body[k];
+            assert!(
+                (lost / pushed[2]).abs() < 0.005,
+                "axis {k}: {lost:.4} lost of {pushed:?}, {books:?}"
+            );
+        }
+        assert!(books.body[2] < 0.1 * pushed[2], "{books:?}");
+        let air = water.air().iter().sum::<f64>()
+            + left.iter().map(|o| o.air[0] + o.air[1]).sum::<f64>()
+            + books.surfaced;
+        let came = books.blown + books.torn;
+        assert!((air / came - 1.).abs() < 0.01, "{air} of {came} m³ of air");
+    }
+    /// What bobs, comes and goes in still water does not stir it.
+    #[test]
+    fn a_body_alone_leaves_the_water_still() {
+        let mut race = Race::new(0.07);
+        race.water.wake(0., -1.6, 2.);
+        race.water.dig(&|_, _| 0.9);
+        for n in 0..20 {
+            let bob = 0.1 * f64::from(n).sin();
+            cover(&mut race.water, |at| (plate(at) + bob).max(0.));
+            race.water.advance(TICK, |_, _, _| ());
+        }
+        assert_eq!(race.water.fastest(), 0.);
+        assert_eq!(race.water.books, crate::Books::default());
     }
 }

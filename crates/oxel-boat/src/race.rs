@@ -2,21 +2,25 @@
 use crate::{
     Blades, Boat,
     foil::friction,
+    hull::Hull,
     prop::{Inflow, Load, Propeller},
 };
-use glam::DVec3;
+use glam::{DVec2, DVec3};
 use oxel_ground::{Ground, Guest, Location};
-use oxel_whitewater::{Push, Screw, Section, Spinner, Stirred, Work, world::RHO};
-use std::f64::consts::PI;
+use oxel_whitewater::{Bottom, Push, Screw, Section, Solid, Spinner, Stirred, Work, world::RHO};
+use std::{f64::consts::PI, sync::Arc};
 
 /// A boat that stirs the water.
 pub struct Racing {
     pub boat: Boat,
     pub water: Stirred,
+    /// Its hull from below, for the water that it stands in.
+    bottom: Arc<Bottom>,
 }
 impl Racing {
     pub fn new(boat: Boat) -> Self {
         Self {
+            bottom: Arc::new(bottom(&boat.vessel.hull, boat.vessel.centre)),
             boat,
             water: Stirred::new(),
         }
@@ -25,6 +29,35 @@ impl Racing {
         self.boat.place(at, heading);
         self.water.clear();
     }
+}
+
+/// The lowest points of a hull in axes from its centre of mass.
+fn bottom(hull: &Hull, centre: DVec3) -> Bottom {
+    /// Half the width of a cell of the water, m.
+    const FINE: f64 = 0.035;
+    let ribs = hull.ribs();
+    // Where a line up at `x` first meets a closed section.
+    let low = |rib: &[DVec3], x: f64| {
+        rib.iter()
+            .zip(rib.iter().cycle().skip(1))
+            .filter(|(a, b)| (a.x - x) * (b.x - x) <= 0. && a.x != b.x)
+            .map(|(a, b)| a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x))
+            .reduce(f64::min)
+    };
+    let half = DVec2::new(0.5 * hull.beam(), 0.5 * hull.length());
+    let middle = DVec2::new(-centre.x, half.y - centre.z);
+    Bottom::new(
+        [(middle - half).to_array(), (middle + half).to_array()],
+        FINE,
+        |[x, z]| {
+            let (x, z) = (x + centre.x, z + centre.z);
+            let next = ribs.iter().position(|r| r[0].z > z)?.max(1);
+            let (a, b) = (&ribs[next - 1], &ribs[next]);
+            let t = (z - a[0].z) / (b[0].z - a[0].z);
+            let (a, b) = (low(a, x)?, low(b, x)?);
+            Some(a + (b - a) * t - centre.y)
+        },
+    )
 }
 
 /// Kinematic viscosity of water at 16 °C, m²/s.
@@ -141,6 +174,12 @@ impl Guest for Racing {
                 })
                 .collect();
         }
+        let pose = self.boat.pose();
+        work.solids.push(Solid {
+            at: pose.at,
+            axes: [DVec3::X, DVec3::Y, DVec3::Z].map(|a| (pose.turn * a).to_array()),
+            bottom: self.bottom.clone(),
+        });
         let boat = &self.boat;
         self.water
             .follow(ground, base, dt, &|at| boat.wave(at), &work);

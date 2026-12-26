@@ -53,6 +53,8 @@ pub struct Books {
     pub torn: f64,
     /// Impulse along x and z that the bed took, where it stands in the way.
     pub bed: [f64; 2],
+    /// Impulse that bodies took which stand in the water.
+    pub body: [f64; 3],
     /// Times that the solver failed and all water was let go.
     pub faults: u32,
 }
@@ -76,7 +78,10 @@ pub struct Block {
     /// See [`Sweep::brings`].
     brings: Vec<f32>,
     /// Cells of each column that are bed.
-    floor: Vec<u8>,
+    pub(crate) floor: Vec<u8>,
+    /// The lowest cell of each column that a body fills which reaches down from
+    /// the surface, [`TALL`] where there is none.
+    pub(crate) roof: Vec<u8>,
     /// Air that came up through each column since the foam last took it, m, of
     /// each size, and the power that eddies took from its highest cell, W/kg.
     pub(crate) surfaced: Vec<[f32; 2]>,
@@ -99,6 +104,8 @@ pub struct Block {
     pub(crate) above: Vec<[f32; 2]>,
     /// Momentum along x and z that the bed took from each tile, in cells.
     pub(crate) bed: Vec<[f32; 2]>,
+    /// The same for bodies, along all three axes.
+    pub(crate) body: Vec<[f32; 3]>,
     /// Seconds for which each tile has been calm.
     pub(crate) calm: Vec<f32>,
     /// Seconds since something stirred it last.
@@ -112,6 +119,8 @@ pub struct Block {
     /// read.
     fresh: Vec<u32>,
     raw: Vec<u32>,
+    /// Tiles in which a body has moved since the pressure last heard of it.
+    moved: Vec<u32>,
     /// Those that have not taken over the speeds at the rims of their neighbours.
     bare: Vec<u32>,
     turn: bool,
@@ -176,6 +185,7 @@ impl Block {
             height: vec![],
             brings: vec![],
             floor: vec![],
+            roof: vec![],
             surfaced: vec![],
             rough: vec![],
             foam: vec![],
@@ -187,6 +197,7 @@ impl Block {
             leans: vec![],
             above: vec![],
             bed: vec![],
+            body: vec![],
             calm: vec![],
             since: vec![],
             press: Press::new(low),
@@ -194,6 +205,7 @@ impl Block {
             changed: false,
             fresh: vec![],
             raw: vec![],
+            moved: vec![],
             bare: vec![],
             turn: false,
             gas: vec![],
@@ -220,6 +232,7 @@ impl Block {
         self.height.resize(n, 0.);
         self.brings.resize(n, 1.);
         self.floor.resize(n, 0);
+        self.roof.resize(n, TALL as u8);
         self.surfaced.resize(n, [0.; 2]);
         self.rough.resize(n, 0.);
         for f in [&mut self.foam, &mut self.foam_out] {
@@ -235,6 +248,7 @@ impl Block {
         self.leans.resize(self.map.len() * RIMS, Col::ZERO);
         self.above.resize(self.map.len(), [0.; 2]);
         self.bed.resize(self.map.len(), [0.; 2]);
+        self.body.resize(self.map.len(), [0.; 3]);
     }
     /// Width of a tile and depth of a column.
     pub fn width(&self) -> f64 {
@@ -298,7 +312,9 @@ impl Block {
         self.leans[place as usize * RIMS..][..RIMS].fill(Col::ZERO);
         self.above[place as usize] = [0.; 2];
         self.bed[place as usize] = [0.; 2];
+        self.body[place as usize] = [0.; 3];
         self.floor[from..from + AREA].fill(self.low as u8);
+        self.roof[from..from + AREA].fill(TALL as u8);
         self.raw.push(place);
         self.bare.push(place);
         self.changed = true;
@@ -386,6 +402,48 @@ impl Block {
             }
         }
     }
+    /// Takes over which columns bodies fill from the surface down. `deep` gets the
+    /// corner of a tile and gives the depth of the body in each of its columns, m,
+    /// or nothing for a tile without one.
+    ///
+    /// A body is at rest here even while it moves: the water that it pushes aside
+    /// belongs to the waves of whoever moves it, and here is only what something
+    /// stirred on top of that, which cannot pass its skin either.
+    pub fn cover(&mut self, mut deep: impl FnMut([f64; 2]) -> Option<[f64; AREA]>) {
+        /// Cells that a body has to move before a column changes, so that one which
+        /// bobs does not open and close cells in every tick.
+        const SLACK: f64 = 0.75;
+        for &place in &self.map.live {
+            let from = first(place);
+            let deep = deep(self.map.at[place as usize].map(|v| f64::from(v) * self.width()));
+            let mut moved = false;
+            for i in 0..AREA {
+                let roof = &mut self.roof[from + i];
+                if usize::from(*roof) < TALL {
+                    (self.lid[from + i], self.height[from + i]) = (0., 0.);
+                }
+                let cells = deep.map_or(0., |d| d[i].max(0.) / self.cell);
+                let was = (TALL - usize::from(*roof)) as f64;
+                if deep.is_some() && (cells - was).abs() < SLACK {
+                    continue;
+                }
+                let now = (TALL as f64 - cells.round()).max(self.low as f64) as u8;
+                moved |= now != *roof;
+                *roof = now;
+                if usize::from(now) < TALL {
+                    (self.lid[from + i], self.height[from + i]) = (0., 0.);
+                }
+            }
+            if moved {
+                self.moved.push(place);
+                self.changed = true;
+            }
+        }
+    }
+    /// The lowest cell of a column that a body fills, or [`TALL`].
+    pub fn roof(&self, column: usize) -> u8 {
+        self.roof[column]
+    }
     /// The lowest cell of a column that is water.
     pub fn floor(&self, column: usize) -> u8 {
         self.floor[column]
@@ -408,43 +466,53 @@ impl Block {
             self.map.remove(place);
             self.raw.retain(|p| *p != place);
             self.bare.retain(|p| *p != place);
+            self.moved.retain(|p| *p != place);
             self.changed = true;
         }
     }
-    /// Tells the pressure of tiles that came and went, and of their bed.
+    /// Tells the pressure of tiles that came and went, of their bed, and of bodies.
     fn shape(&mut self) {
         if !std::mem::take(&mut self.changed) {
             return;
         }
-        let (map, floor) = (&self.map, &self.floor);
+        let (map, floor, roof) = (&self.map, &self.floor, &self.roof);
         let mut fresh = std::mem::take(&mut self.fresh);
         fresh.extend_from_slice(&self.raw);
-        self.press.reshape(map, &fresh, |place, [ax, ay, az]| {
+        let moved = std::mem::take(&mut self.moved);
+        let shape = |place: u32, [ax, ay, az]: [&mut [f32]; 3], lid: &mut [f32]| {
             let near = &map.near[place as usize];
             for i in 0..AREA {
-                // Outside, the bed lies as deep as here.
-                let own = floor[first(place) + i];
-                let bed = |there: usize, tile: u32| if tile == STILL { own } else { floor[there] };
+                // Outside, bed and bodies lie as deep as here.
+                let own = [floor[first(place) + i], roof[first(place) + i]];
+                let with = |there: usize, tile: u32| {
+                    if tile == STILL {
+                        own
+                    } else {
+                        [own[0].max(floor[there]), own[1].min(roof[there])]
+                    }
+                };
                 let [w, e, n, s] = beside(near, place, i);
                 let (x, z) = (i % SIDE, i / SIDE);
-                let west = own.max(bed(w, if x > 0 { place } else { near[WEST] }));
-                let north = own.max(bed(n, if z > 0 { place } else { near[NORTH] }));
-                let fill = |face: &mut [f32], column: usize, to: u8| {
+                let west = with(w, if x > 0 { place } else { near[WEST] });
+                let north = with(n, if z > 0 { place } else { near[NORTH] });
+                let fill = |face: &mut [f32], column: usize, [from, to]: [u8; 2]| {
                     for (y, open) in face[column * TALL..][..TALL].iter_mut().enumerate() {
-                        *open = f32::from(u8::from(y >= usize::from(to)));
+                        *open = f32::from(u8::from((from.into()..to.into()).contains(&y)));
                     }
                 };
                 fill(ax, i, west);
                 fill(az, i, north);
-                fill(ay, i, own.saturating_add(1));
+                fill(ay, i, [own[0].saturating_add(1), own[1]]);
                 if x + 1 == SIDE && near[EAST] == STILL {
                     fill(ax, e - first(place), own);
                 }
                 if z + 1 == SIDE && near[SOUTH] == STILL {
                     fill(az, s - first(place), own);
                 }
+                lid[i] = f32::from(u8::from(usize::from(own[1]) == TALL));
             }
-        });
+        };
+        self.press.reshape(map, &fresh, &moved, shape);
     }
     /// Gives impulses to the water, N s over density, each at a point. Its tiles
     /// must be awake. Above the surface and in the bed nothing takes them, and
@@ -493,7 +561,8 @@ impl Block {
         // can change the sum.
         let volume = cell.powi(3);
         let [u, v, w, ..] = &mut self.q;
-        let (speeds, floor, map) = (&[u, v, w].map(|q| Shared::new(q)), &self.floor, &self.map);
+        let (speeds, map) = (&[u, v, w].map(|q| Shared::new(q)), &self.map);
+        let (floor, roof) = (&self.floor, &self.roof);
         let taken: Vec<[f64; 3]> = tiles
             .par_iter()
             .with_max_len(1)
@@ -517,10 +586,9 @@ impl Block {
                                 .filter(|(x, _)| (0..side).contains(x))
                             {
                                 let i = (z * side + x) as usize;
-                                let low = i64::from(floor[from + i]);
-                                for (y, wy) in (base[1]..)
-                                    .zip(share[1])
-                                    .filter(|(y, _)| (low..TALL as i64).contains(y))
+                                let water = floor[from + i].into()..roof[from + i].into();
+                                for (y, wy) in
+                                    (base[1]..).zip(share[1]).filter(|(y, _)| water.contains(y))
                                 {
                                     let v = amount * wx * wy * wz;
                                     speeds[k][i][y as usize] += v;
@@ -546,13 +614,14 @@ impl Block {
         for (dz, wz) in share[2].into_iter().enumerate() {
             for (dx, wx) in share[0].into_iter().enumerate() {
                 let Some(i) = find(base[0] + dx as i64, base[2] + dz as i64)
-                    .filter(|i| usize::from(self.floor[*i]) < TALL)
+                    .filter(|i| self.floor[*i] < self.roof[*i])
                 else {
                     continue;
                 };
                 taken += f64::from(wx * wz);
                 for (dy, wy) in share[1].into_iter().enumerate() {
-                    let y = (base[1] + dy as i64).clamp(i64::from(self.floor[i]), TALL as i64 - 1)
+                    let y = (base[1] + dy as i64)
+                        .clamp(self.floor[i].into(), i64::from(self.roof[i]) - 1)
                         as usize;
                     let v = amount * wx * wy * wz;
                     self.q[AIR + size][i][y] += v;
@@ -963,6 +1032,7 @@ impl Block {
         let [u, v, w, ..] = &mut self.q;
         let (u, v, w) = (&Shared::new(u), &Shared::new(v), &Shared::new(w));
         let (leans, bed) = (&Shared::new(&mut self.leans), &Shared::new(&mut self.bed));
+        let (roof, body) = (&self.roof, &Shared::new(&mut self.body));
         each(&map.live, 6_000, |place| {
             let from = first(place);
             let near = &map.near[place as usize];
@@ -970,11 +1040,12 @@ impl Block {
             let (lid, height) = unsafe { (lid.part(from, AREA), height.part(from, AREA)) };
             // SAFETY: distinct `place < map.at.len()` gives disjoint in-bounds slices of `u`, `v`, and `w`.
             let (u, v, w) = unsafe { (u.part(from, ROOM), v.part(from, AREA), w.part(from, ROOM)) };
-            // SAFETY: distinct `place < map.at.len()` gives disjoint in-bounds slices of `leans` (`RIMS` per tile) and `bed` (`1` per tile).
-            let (leans, bed) = unsafe {
+            // SAFETY: distinct `place < map.at.len()` gives disjoint in-bounds slices of `leans` (`RIMS` per tile), `bed` and `body` (`1` per tile).
+            let (leans, bed, body) = unsafe {
                 (
                     leans.part(place as usize * RIMS, RIMS),
                     &mut bed.part(place as usize, 1)[0],
+                    &mut body.part(place as usize, 1)[0],
                 )
             };
             for i in 0..AREA {
@@ -984,6 +1055,13 @@ impl Block {
                 let open = |k: usize| -> &[f32] { &level.open[k][own * TALL..][..TALL] };
                 let (c, b, k) = (at(own), at(west), at(north));
                 let (ox, oy, oz) = (open(0), open(1), open(2));
+                // What a closed face holds back presses on a body from its lowest cell
+                // on, and on the bed below that.
+                let mut stands = |k: usize, body_from: u8, by: &dyn Fn(usize) -> f32| {
+                    let split = usize::from(body_from).max(low);
+                    bed[k / 2] += (low..split).map(by).sum::<f32>();
+                    body[k] += (split..TALL).map(by).sum::<f32>();
+                };
                 // Outside the pressure is 0.
                 if i % SIDE + 1 == SIDE && near[EAST] == STILL {
                     let open = &level.open[0][east * TALL..][..TALL];
@@ -994,8 +1072,8 @@ impl Block {
                     {
                         *u += open[y] * c[y];
                         *lean += open[y] * c[y];
-                        bed[0] += (1. - open[y]) * c[y];
                     }
+                    stands(0, roof[own], &|y| (1. - open[y]) * c[y]);
                 }
                 if i / SIDE + 1 == SIDE && near[SOUTH] == STILL {
                     let open = &level.open[2][south * TALL..][..TALL];
@@ -1006,8 +1084,8 @@ impl Block {
                     {
                         *w += open[y] * c[y];
                         *lean += open[y] * c[y];
-                        bed[1] += (1. - open[y]) * c[y];
                     }
+                    stands(2, roof[own], &|y| (1. - open[y]) * c[y]);
                 }
                 let (u, v, w) = (&mut u[i], &mut v[i], &mut w[i]);
                 if plain[place as usize] {
@@ -1020,16 +1098,22 @@ impl Block {
                     }
                 } else {
                     for y in low..TALL {
-                        let (x, z) = (c[y] - b[y], c[y] - k[y]);
-                        u[y] -= ox[y] * x;
-                        w[y] -= oz[y] * z;
-                        // The bed stands against the rest.
-                        bed[0] -= (1. - ox[y]) * x;
-                        bed[1] -= (1. - oz[y]) * z;
+                        u[y] -= ox[y] * (c[y] - b[y]);
+                        w[y] -= oz[y] * (c[y] - k[y]);
                     }
                     for y in low + 1..TALL {
                         v[y] -= oy[y] * (c[y] - c[y - 1]);
                     }
+                    // Bed and bodies stand against the rest.
+                    stands(0, roof[own].min(roof[west]), &|y| {
+                        (ox[y] - 1.) * (c[y] - b[y])
+                    });
+                    stands(2, roof[own].min(roof[north]), &|y| {
+                        (oz[y] - 1.) * (c[y] - k[y])
+                    });
+                    body[1] += (usize::from(roof[own]).max(low + 1)..TALL)
+                        .map(|y| (oy[y] - 1.) * (c[y] - c[y - 1]))
+                        .sum::<f32>();
                 }
                 lid[i] += pull * c[TALL - 1];
                 height[i] += lid[i] * dt as f32;

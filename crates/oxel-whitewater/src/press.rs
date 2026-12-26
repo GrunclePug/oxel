@@ -25,8 +25,10 @@ pub struct Level {
     sum: Vec<f32>,
     inverse: Vec<f32>,
     pull: f32,
-    /// Open shares of the highest cell of each column, without the surface.
+    /// Open shares of the highest cell of each column, without the surface, and the
+    /// share of the surface that no body covers.
     crown: Vec<f32>,
+    bare: Vec<f32>,
     /// Columns with water of their own. In the others the pressure is that of
     /// the water outside, 0.
     there: Vec<bool>,
@@ -200,6 +202,7 @@ impl Level {
             inverse: vec![],
             pull: 0.,
             crown: vec![],
+            bare: vec![],
             there: vec![],
             plain: vec![],
             column: [[0.; TALL]; 4],
@@ -217,6 +220,7 @@ impl Level {
         }
         self.there.resize(self.map.len() * ROOM, false);
         self.crown.resize(self.map.len() * ROOM, 0.);
+        self.bare.resize(self.map.len() * ROOM, 1.);
         self.marked.resize(self.map.len(), false);
         self.parent.resize(self.map.len(), STILL);
         self.plain.resize(self.map.len(), false);
@@ -274,7 +278,7 @@ impl Level {
             for column in first(place)..first(place) + AREA {
                 let top = (column + 1) * tall - 1;
                 if self.inverse[top] > 0. {
-                    self.sum[top] += by;
+                    self.sum[top] += by * self.bare[column];
                     self.inverse[top] = 1. / self.sum[top];
                 }
             }
@@ -286,7 +290,8 @@ impl Level {
         for &place in &self.map.live {
             for column in first(place)..first(place) + AREA {
                 let (top, whole) = ((column + 1) * self.tall - 1, self.crown[column]);
-                self.sum[top] = whole + if whole > 0. { self.pull } else { 0. };
+                let pull = self.pull * self.bare[column];
+                self.sum[top] = whole + if whole > 0. { pull } else { 0. };
                 self.inverse[top] = if whole > 1e-6 && self.there[column] {
                     1. / self.sum[top]
                 } else {
@@ -394,19 +399,22 @@ impl Press {
             .into();
         Self { levels, rounds: 2 }
     }
-    /// Takes over a new set of tiles, `fresh` being those that begin anew. Only
-    /// where tiles came or went, and beside them, there is something to do.
-    /// `shape` gets a place and the three arrays of its faces on the finest level.
+    /// Takes over a new set of tiles, `fresh` being those that begin anew, and
+    /// `moved` those whose faces have changed. Only where tiles came, went or
+    /// changed, and beside them, there is something to do. `shape` gets a place, the
+    /// three arrays of its faces on the finest level, and the share of each column's
+    /// surface that is open.
     pub fn reshape(
         &mut self,
         map: &Map,
         fresh: &[u32],
-        shape: impl Fn(u32, [&mut [f32]; 3]) + Sync + Send,
+        moved: &[u32],
+        shape: impl Fn(u32, [&mut [f32]; 3], &mut [f32]) + Sync + Send,
     ) {
         const NONE: [i32; 2] = [i32::MIN; 2];
         let n = ROOM * TALL;
-        // Where tiles came or went.
-        let mut touched = vec![];
+        // Where tiles came, went or changed.
+        let mut touched: Vec<[i32; 2]> = moved.iter().map(|p| map.at[*p as usize]).collect();
         {
             let level = &mut self.levels[0];
             for &place in fresh {
@@ -430,10 +438,14 @@ impl Press {
             level.mark(&touched);
             let [x, y, z] = &mut level.open;
             let (x, y, z) = (&Shared::new(x), &Shared::new(y), &Shared::new(z));
+            let bare = &Shared::new(&mut level.bare);
             each(&level.todo, 2 * AREA * TALL, |place| {
                 let from = first(place) * TALL;
-                // SAFETY: `level.todo` holds distinct `place < map.at.len()`, so `[from..from + n]` is disjoint per thread and within `open[0..3]` (sized by `fit`).
-                unsafe { shape(place, [x.part(from, n), y.part(from, n), z.part(from, n)]) }
+                // SAFETY: `level.todo` holds distinct `place < map.at.len()`, so `[from..from + n]` is disjoint per thread and within `open[0..3]`, and `[first(place)..first(place) + AREA]` within `bare` (all sized by `fit`).
+                unsafe {
+                    let faces = [x.part(from, n), y.part(from, n), z.part(from, n)];
+                    shape(place, faces, bare.part(first(place), AREA))
+                }
             });
             level.add_up();
         }
@@ -467,6 +479,7 @@ impl Press {
             for &place in &c.todo {
                 let columns = first(place)..first(place) + ROOM;
                 c.there[columns.clone()].fill(false);
+                c.bare[columns.clone()].fill(1.);
                 for a in c.open.iter_mut().chain([&mut c.r]) {
                     a[columns.start * wide..columns.end * wide].fill(0.);
                 }
@@ -518,6 +531,7 @@ impl Press {
                         let inside = !east && !south;
                         if inside && f.there[own] {
                             c.there[to] = true;
+                            c.bare[to] -= 0.25 * (1. - f.bare[own]);
                         }
                         for (axis, counts) in [
                             (0, x % 2 == 0 && !south),
@@ -683,8 +697,8 @@ impl Press {
 mod tests {
     use super::*;
 
-    /// Any set of tiles, with holes and lonely ones: each round takes most of
-    /// what is left away.
+    /// Any set of tiles, with holes and lonely ones, open and below a hull: each round
+    /// takes most of what is left away.
     #[test]
     fn rounds_come_closer_for_any_tiles() {
         let mut seed = 1u64;
@@ -702,19 +716,56 @@ mod tests {
                     map.add([i % 10 - 5, i / 10 - 5]);
                 }
             }
-            for low in [0, 16, 24] {
+            // A block has 32 cells or 16, so 24 is harder than any that a hull floats in.
+            let all = [(0, false), (16, false), (24, false), (0, true), (16, true)];
+            for (low, hull) in all {
                 let mut press = Press::new(low);
                 let fresh = map.live.clone();
-                press.reshape(&map, &fresh, |place, faces| {
+                // It lies six cells deep and ends in the middle of wide cells.
+                let roof = |place: u32, i: usize| {
+                    let at = |k: usize, i: usize| map.at[place as usize][k] * 8 + i as i32;
+                    let (x, z) = (at(0, i % SIDE), at(1, i / SIDE));
+                    if hull && (-13..22).contains(&x) && (-31..27).contains(&z) {
+                        TALL - 6
+                    } else {
+                        TALL
+                    }
+                };
+                press.reshape(&map, &fresh, &[], |place, faces, bare| {
                     let near = &map.near[place as usize];
+                    for (i, bare) in bare.iter_mut().enumerate() {
+                        *bare = f32::from(u8::from(roof(place, i) == TALL));
+                    }
                     for (k, face) in faces.into_iter().enumerate() {
                         for column in 0..ROOM {
                             let there = column < AREA
                                 || column < AREA + SIDE && k == 0 && near[EAST] == STILL
                                 || column >= AREA + SIDE && k == 2 && near[SOUTH] == STILL;
+                            // The lower of the bodies on both sides closes a face.
+                            let (own, x, z) = match column {
+                                0..AREA => (column, column % SIDE, column / SIDE),
+                                _ if k == 0 => ((column - AREA) * SIDE + SIDE - 1, SIDE, 0),
+                                _ => ((column - AREA) % SIDE + AREA - SIDE, 0, SIDE),
+                            };
+                            let mut high = roof(place, own);
+                            if k == 0 && x < SIDE {
+                                high = high.min(match x {
+                                    0 if near[WEST] == STILL => TALL,
+                                    0 => roof(near[WEST], own + SIDE - 1),
+                                    _ => roof(place, own - 1),
+                                });
+                            }
+                            if k == 2 && z < SIDE {
+                                high = high.min(match z {
+                                    0 if near[NORTH] == STILL => TALL,
+                                    0 => roof(near[NORTH], own + AREA - SIDE),
+                                    _ => roof(place, own - SIDE),
+                                });
+                            }
                             for y in 0..TALL {
+                                let water = low + usize::from(k == 1)..high;
                                 face[column * TALL + y] =
-                                    f32::from(u8::from(there && y >= low + usize::from(k == 1)));
+                                    f32::from(u8::from(there && water.contains(&y)));
                             }
                         }
                     }
@@ -722,11 +773,12 @@ mod tests {
                 for &place in &map.live {
                     for i in 0..AREA * TALL {
                         let y = i % TALL;
-                        press.levels[0].r[first(place) * TALL + i] = if y >= low {
-                            (next() % 1000) as f32 / 500. - 1.
-                        } else {
-                            0.
-                        };
+                        press.levels[0].r[first(place) * TALL + i] =
+                            if (low..roof(place, i / TALL)).contains(&y) {
+                                (next() % 1000) as f32 / 500. - 1.
+                            } else {
+                                0.
+                            };
                     }
                 }
                 for give in [0.03, 0.3] {
@@ -753,7 +805,7 @@ mod tests {
                     let worst = rates[1..].iter().copied().fold(0., f64::max);
                     assert!(
                         worst < 0.65,
-                        "case {case}, {} tiles, low {low}, give {give}: {rates:.2?}",
+                        "case {case}, {} tiles, low {low}, hull {hull}, give {give}: {rates:.2?}",
                         map.live.len()
                     );
                 }

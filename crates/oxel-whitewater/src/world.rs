@@ -5,8 +5,10 @@
 use crate::{
     beside::Beside,
     block::Block,
+    cells::{AREA, SIDE},
     churn::Churn,
     race::{Over, Race},
+    solid::{Placed, Solid},
     spinner::Spinner,
 };
 use oxel_ground::{CELL, Ground, Location, foam::sizes, systems::Froth};
@@ -44,11 +46,13 @@ pub struct Push {
     pub velocity: [f64; 3],
     pub impulse: [f64; 3],
 }
-/// All that stirred the water in a tick.
+/// All that stirred the water in a tick, and what stands in its way. Bodies wake no
+/// water.
 #[derive(Clone, Debug, Default)]
 pub struct Work {
     pub screws: Vec<Screw>,
     pub pushes: Vec<Push>,
+    pub solids: Vec<Solid>,
 }
 
 /// What a renderer gets: a square of fine water and where it lies.
@@ -166,16 +170,17 @@ impl Stirred {
         }
         let origin = self.origin;
         let shift = origin.relative_to(base);
-        // A place in the coordinates of the race: up from the water there.
-        let from_surface = |at: Location| -> [f64; 3] {
+        // Height of the water over `base`.
+        let level = |at: Location| -> f64 {
             let [x, _, z] = at.relative_to(origin);
             let s = ground.sample(x + shift[0], z + shift[2]);
             let runs = ground.wave(x + shift[0], z + shift[2]).height;
-            [
-                x,
-                at.local[1] - base.local[1] - s.height - s.water_depth - runs - wave(at),
-                z,
-            ]
+            s.height + s.water_depth + runs + wave(at)
+        };
+        // A place in the coordinates of the race: up from the water there.
+        let from_surface = |at: Location| -> [f64; 3] {
+            let [x, _, z] = at.relative_to(origin);
+            [x, at.local[1] - base.local[1] - level(at), z]
         };
         let screws: Vec<Screw> = screws
             .into_iter()
@@ -206,6 +211,31 @@ impl Stirred {
             }
         }
         water.dig(&|x, z| ground.sample(x + shift[0], z + shift[2]).water_depth);
+        let solids: Vec<Placed<'_>> = work
+            .solids
+            .iter()
+            .map(|s| {
+                let [x, _, z] = s.at.relative_to(origin);
+                Placed::new([x, s.at.local[1] - base.local[1], z], s)
+            })
+            .collect();
+        let (cell, half) = (water.cell, 0.5 * water.width());
+        water.cover(|corner| {
+            let middle = corner.map(|v| v + half);
+            let near: Vec<_> = solids.iter().filter(|s| s.near(middle, half)).collect();
+            if near.is_empty() {
+                return None;
+            }
+            // One level for a tile: over its half metre waves are flat beside a cell.
+            let level = level(origin.translated([middle[0], 0., middle[1]]));
+            Some(std::array::from_fn::<f64, AREA, _>(|i| {
+                let at = [i % SIDE, i / SIDE].map(|i| (i as f64 + 0.5) * cell);
+                let at = [corner[0] + at[0], corner[1] + at[1]];
+                near.iter()
+                    .filter_map(|s| s.low(at))
+                    .fold(0., |deep, low| f64::max(deep, level - low))
+            }))
+        });
         self.moving.send(move |moving| {
             let around: Vec<[f64; 2]> = screws
                 .iter()
