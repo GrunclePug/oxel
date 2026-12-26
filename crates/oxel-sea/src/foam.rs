@@ -105,7 +105,7 @@ pub fn merges(diameter: f64) -> f64 {
 
 /// What time does to layers of bubbles on the water. One of them loses [`LASTS`] by
 /// itself. Those that lie on others touch them on all sides, and on fresh water two that
-/// touch soon are one: every layer above the first adds half of that rate for all of
+/// touch soon are one: every layer above the first adds a third of that rate for all of
 /// them, by assumption. So a pile of foam sinks to one layer within seconds, however
 /// thick it was, and does not lie there like snow.
 #[derive(Clone, Copy, Debug)]
@@ -118,7 +118,7 @@ impl Bursting {
     pub fn new(dt: f64) -> Self {
         Self {
             keep: (-dt / LASTS).exp() as f32,
-            grow: (0.5 * dt / LASTS).exp() as f32,
+            grow: (2. / 3. * dt / LASTS).exp() as f32,
         }
     }
     /// Share of so many layers that is left. This is the exact answer, so it does not
@@ -126,15 +126,12 @@ impl Bursting {
     #[inline(always)]
     pub fn left(&self, layers: f32) -> f32 {
         let n = layers.max(1.);
-        // With u = 1 / n the pile follows u' = (u + 1) / (2 LASTS), until u is 1.
-        let piled = 1. / (self.grow + n * (self.grow - 1.));
-        let single = 2. * n / (1. + n);
-        let single = self.keep * single * single / n;
-        if self.grow * (1. + n) < 2. * n {
-            piled
-        } else {
-            single
-        }
+        // With u = 1 / n the pile follows u' = (2 u + 1) / (3 LASTS), until u is 1.
+        let piled = 1. / (self.grow + 0.5 * n * (self.grow - 1.));
+        // The growth that takes. Its power of 3/2 is what a single layer would lose.
+        let alone = 3. * n / (2. + n);
+        let single = self.keep * alone * alone.sqrt() / n;
+        if self.grow < alone { piled } else { single }
     }
 }
 
