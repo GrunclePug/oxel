@@ -14,23 +14,60 @@ struct FlameOut {
 /// Light of the sun for the picture over what it brings in W/m², which a flame
 /// counts in too: 172, 149 and 164 in its bands of red, green and blue.
 const FLAME_LIGHT=vec3f(0.0259,0.0266,0.0234);
-const FLAME_CELLS=7;
+/// W/(m² sr) that nobody sees.
+const FLAME_DARK=1e-3;
+/// Light in the exposed picture from which on a flame gains ever less: with four times as
+/// much it ends up nearly twice as bright. So the hue of the gas and the shapes within it
+/// stay apart, where all of it would turn white.
+const FLAME_BRIGHT=0.9;
+/// Shock cells that can be seen, and how much shorter each is than the one before.
+const FLAME_CELLS=7.;
+const FLAME_SHRINKS=0.955;
+/// Eddies that pass a place in a second, about 0.3 in each of 60 frames. The gas is far
+/// faster, but then the eye finds no two frames alike and sees only flicker.
+const FLAME_FLOWS=18.;
+/// Times in a second that a pattern of eddies gives way to a new one.
+const FLAME_RENEWS=3.;
+
+/// How the edge of a jet runs.
+struct FlameEdge {
+    exit:f32,   // half the width at the nozzle, m
+    more:f32,   // what that gains until it has the pressure outside, m
+    bend:f32,   // how soon, 1/m
+    length:f32, // where the last of it stops to glow, m
+}
+fn flame_edge(at:vec4f, way:vec4f, form:vec4f)->FlameEdge {
+    let more=0.5*(way.w-at.w);
+    return FlameEdge(0.5*at.w,more,abs(tan(clamp(form.y,-0.5,1.1)))/max(abs(more),1e-3),form.x);
+}
 /// Half the width of the gas a way along it. At the nozzle its edge turns by `form.y`,
 /// and from there it tends to the width that it has with the pressure outside.
-fn flame_opens(form:vec4f, exit:f32, width:f32, s:f32)->f32 {
-    let more=0.5*(width-exit);
-    return 0.5*exit+more*(1.-exp(-s*abs(tan(clamp(form.y,-0.5,1.1)))/max(abs(more),1e-3)));
+fn flame_opens(e:FlameEdge, s:f32)->f32 { return e.exit+e.more*(1.-exp(-s*e.bend)); }
+/// What the air that it drags in adds to that, at a share of its length. Its hot part
+/// ends in a tip.
+fn flame_mixes(x:f32)->f32 { return (1.+1.15*x)*sqrt(max(0.,1.-x*x*x)); }
+/// Two directions square to `way` and to each other, always the same ones for it.
+fn flame_sides(way:vec3f)->mat2x3f {
+    let up=select(vec3f(1.,0.,0.),vec3f(0.,1.,0.),abs(way.x)>0.7);
+    let a=normalize(cross(way,up));
+    return mat2x3f(a,cross(way,a));
 }
-/// The same with the air that it drags in, without the bulges of its shocks. Its hot
-/// part ends in a tip.
-fn flame_reach(form:vec4f, exit:f32, width:f32, s:f32)->f32 {
-    let x=clamp(s/form.x,0.,1.);
-    return flame_opens(form,exit,width,s)*(1.+1.15*x)*sqrt(max(0.,1.-x*x*x));
+/// What the ground makes of a jet that meets it: a sheet that runs outwards and burns.
+struct FlameGround {
+    hit:vec3f,   // where the axis meets it
+    up:vec3f,
+    half:f32,    // half the width of the jet there, m
+    spreads:f32, // how far the sheet goes on until it has burned, m, or 0 without one
+    rim:f32,     // farthest that a tongue of it gets, and highest, m
+    top:f32,
 }
-/// How far the ground carries it outwards until it has burned, from where it meets
-/// that. A sheet takes in more air for each metre than a jet.
-fn flame_spreads(length:f32, ground:f32)->f32 {
-    return select(0.,(length-ground)/1.5,ground>0.&&ground<length);
+fn flame_ground(e:FlameEdge, at:vec3f, way:vec3f, ground:f32)->FlameGround {
+    // A sheet takes in more air for each metre than a jet.
+    let spreads=select(0.,(e.length-ground)/1.5,ground>0.&&ground<e.length);
+    let half=max(flame_opens(e,ground)*flame_mixes(clamp(ground/e.length,0.,1.)),1e-2);
+    // Ground is level, however the jet leans.
+    let up=select(-way,vec3f(0.,1.,0.),way.y<-0.5);
+    return FlameGround(at+way*ground,up,half,spreads,1.25*(spreads+half),1.2*half+0.36*spreads);
 }
 @vertex fn flame_vs(@builtin(vertex_index) i:u32, @location(0) at:vec4f, @location(1) way:vec4f,
     @location(2) form:vec4f, @location(3) body:vec4f, @location(4) spots:vec4f, @location(5) tail:vec4f, @location(6) mouth:vec4f)->FlameOut {
@@ -43,141 +80,311 @@ fn flame_spreads(length:f32, ground:f32)->f32 {
     var c=vec3f(out,uv);
     if axis==1u { c=vec3f(uv.y,out,uv.x); }
     if axis==2u { c=vec3f(uv,out); }
-    let spreads=flame_spreads(form.x,body.w);
-    let wide=max(1.35*max(at.w,1.9*way.w),2.*spreads+way.w);
-    // A little into the ground, which is not quite level.
-    let long=select(form.x,min(form.x,body.w+0.3*spreads+1.),spreads>0.);
-    let up=normalize(select(vec3f(1.,0.,0.),vec3f(0.,1.,0.),abs(way.x)>0.7));
-    let a=normalize(cross(way.xyz,up));
-    let b=cross(way.xyz,a);
-    let p=at.xyz+way.xyz*(0.5*long*(1.+c.x))+(a*c.y+b*c.z)*(0.5*wide*1.05);
+    let wide=0.72*max(at.w,1.9*way.w);
+    var down=way.xyz;
+    var middle=at.xyz;
+    var ends=vec2f(0.,form.x);
+    var around=wide;
+    let g=flame_ground(flame_edge(at,way,form),at.xyz,way.xyz,body.w);
+    if g.spreads>0. {
+        // Around the sheet, and around the jet that leans over it. The nozzle may be lower
+        // than the flames get. A little into the ground, which is not quite level.
+        down=-g.up;
+        middle=g.hit;
+        let above=body.w*dot(way.xyz,down);
+        let aside=sqrt(max(0.,body.w*body.w-above*above));
+        ends=vec2f(-max(g.top,above+select(0.,wide,aside>0.)),1.+0.3*g.spreads);
+        around=max(g.rim,aside+wide);
+    }
+    let sides=flame_sides(down);
+    let p=middle+down*mix(ends.x,ends.y,0.5+0.5*c.x)+sides*(c.yz*around);
     return FlameOut(frame.view_proj*vec4f(p,1.),p,at,way,form,body,spots,tail,mouth);
 }
+/// Eddies that go along the third axis of their pattern. Two layers of it move at once.
+/// Each starts over while only the other shows, so neither gets far from where it was
+/// laid, and no pattern slides when the jet turns or widens.
+struct FlameFlow { first:vec4f, second:vec4f, shares:vec2f }
+fn flame_flow(seed:f32)->FlameFlow {
+    let beat=frame.settings.z*FLAME_RENEWS+seed;
+    let own=32.*fract(seed*vec3f(13.7,7.3,5.1));
+    let a=floor(beat);
+    let b=floor(beat+0.5);
+    let p=vec2f(beat-a,beat+0.5-b);
+    let share=abs(2.*p.x-1.);
+    // A new place in the pattern each time, or it would be seen to repeat.
+    let first=own+32.*fract(a*vec3f(0.618,0.382,0.27));
+    let second=own+32.*fract(b*vec3f(0.382,0.618,0.73)+0.5);
+    let gone=(p-0.5)*(FLAME_FLOWS/FLAME_RENEWS);
+    // Both together vary as much as one alone.
+    return FlameFlow(vec4f(first-vec3f(0.,0.,gone.x),p.x-0.5),vec4f(second-vec3f(0.,0.,gone.y),p.y-0.5),
+        vec2f(1.-share,share)*inverseSqrt(1.-2.*share*(1.-share)));
+}
+/// About 0, with a deviation of 1. `at` counts in eddies. They also move out from the axis.
+fn flame_eddies(flow:FlameFlow, at:vec3f)->f32 {
+    let a=vec3f(at.xy*(1.-0.25*flow.first.w),at.z)+flow.first.xyz;
+    let b=vec3f(at.xy*(1.-0.25*flow.second.w),at.z)+flow.second.xyz;
+    return dot(flow.shares,vec2f(textureSampleLevel(noise_volume,pack_sampler,a*(1./32.),0.).w,
+        textureSampleLevel(noise_volume,pack_sampler,b*(1./32.),0.).w));
+}
+/// Light of a flame as the picture gets it, and how much it hides of what is behind it.
+/// Thin gas only adds its light. The brighter it is, the less more of it adds, in every
+/// colour alike, so that it keeps its hue. Bright ones hide part of each other, so that
+/// many jets one behind the other end up little brighter than one.
+fn flame_shown(sum:vec3f)->vec4f {
+    let light=max(sum,vec3f(0.))*FLAME_LIGHT;
+    let deep=max(light.r,max(light.g,light.b))*frame.insolation.w/FLAME_BRIGHT;
+    return vec4f(light*pow(1.+deep,-0.55),0.75*(1.-exp(-0.3*deep)));
+}
+fn flame_most(light:vec3f)->f32 { return max(light.r,max(light.g,light.b)); }
 @fragment fn flame_fs(f:FlameOut)->@location(0) vec4f {
     let eye=frame.eye.xyz;
     let ray=normalize(f.p-eye);
-    let far=distance(f.p,eye);
     let uv=f.clip.xy*frame.viewport.zw;
-    let solid=distance(unproject(uv,max(1e-7,textureLoad(behind_z,vec2i(f.clip.xy),0))),eye);
+    let solid=min(distance(f.p,eye),distance(unproject(uv,max(1e-7,textureLoad(behind_z,vec2i(f.clip.xy),0))),eye));
+    // One offset for each pixel and jet, always the same.
+    let jitter=fract(pixel_dice(f.clip.xy)+f.spots.w);
+    let edge=flame_edge(f.at,f.way,f.form);
+    let ground=flame_ground(edge,f.at.xyz,f.way.xyz,f.body.w);
+    let flow=flame_flow(f.spots.w);
+    var sum=flame_jet(f,edge,ground,flow,ray,uv,solid,jitter);
+    if ground.spreads>0. && max(flame_most(f.tail.rgb),flame_most(f.body.rgb))>FLAME_DARK {
+        sum+=flame_sheet(f,ground,flow,ray,uv,solid,jitter);
+    }
+    return flame_shown(sum);
+}
+/// Light of the spots behind the shocks at a way `s` along the jet and `r` from its axis,
+/// where it is `open` wide to one side, and in y how much it bulges there.
+fn flame_shocks(f:FlameOut, s:f32, r:f32, open:f32)->vec2f {
+    let past=1.-s*(1.-FLAME_SHRINKS)/f.form.z;
+    if past<=pow(FLAME_SHRINKS,FLAME_CELLS) { return vec2f(0.); }
+    let k=floor(log(past)/log(FLAME_SHRINKS));
+    let cell=f.form.z*pow(FLAME_SHRINKS,k);
+    let u=clamp((s-(f.form.z-cell)/(1.-FLAME_SHRINKS))/cell,0.,1.);
+    let swell=sin(3.14159265*u);
+    let bulge=clamp(0.3*f.form.w,-0.22,0.3)*(1.-k/FLAME_CELLS)*swell*swell;
+    if r>0.85*open*(1.+bulge) { return vec2f(0.,bulge); }
+    // Air that pinches the jet makes its shocks cross at the waist. In a jet that bulges
+    // they cross where it is back at its first width.
+    var d=u-select(0.92,0.5,f.form.w<0.);
+    var n=k;
+    if d<-0.5 { d+=1.; n-=1.; }
+    if n<0. { return vec2f(0.,bulge); }
+    let y=r/open;
+    // It lights up at once and dies down along the way: a short cone, then a long one.
+    let m=abs(d)/select(0.13,0.3,d>0.)+y/0.5;
+    let spot=(1.-smoothstep(0.45,1.,m))*(0.6+0.8*max(0.,1.-m));
+    // The slanted shocks that cross there, fainter towards the edge.
+    let slant=(y-2.1*abs(d))/0.09;
+    let far=1.-4.*d*d;
+    let flanks=0.16*exp(-slant*slant)*far*far;
+    return vec2f((spot+flanks)*(1.-n/FLAME_CELLS),bulge);
+}
+/// W/(m² sr) of the jet itself.
+fn flame_jet(f:FlameOut, edge:FlameEdge, ground:FlameGround, flow:FlameFlow, ray:vec3f, uv:vec2f, solid:f32, jitter:f32)->vec3f {
     // Along the axis and around it.
-    let start=eye-f.at.xyz;
+    let start=frame.eye.xyz-f.at.xyz;
     let s0=dot(start,f.way.xyz);
     let ds=dot(ray,f.way.xyz);
     let q0=start-f.way.xyz*s0;
     let dq=ray-f.way.xyz*ds;
-    let length=f.form.x;
-    let spreads=flame_spreads(length,f.body.w);
-    let long=select(length,f.body.w,spreads>0.);
-    // One offset for each pixel, always the same.
-    let jitter=pixel_dice(f.clip.xy);
-    var sum=vec3f(0.);
-    if spreads>0. { sum=flame_sheet(f,q0,dq,s0,ds,eye,ray,solid,jitter); }
     let wide=0.68*max(f.at.w,1.9*f.way.w);
+    // One that leans gets farther on one side until it meets the ground.
+    let leans=sqrt(max(0.,1.-f.way.y*f.way.y))/max(abs(f.way.y),0.5);
+    let long=select(edge.length,min(edge.length,f.body.w+wide*leans),ground.spreads>0.);
     // Where the ray is inside a round bar, and between its ends.
     let a=max(dot(dq,dq),1e-7);
     let b=dot(q0,dq);
     let root=b*b-a*(dot(q0,q0)-wide*wide);
-    if root<=0. { return vec4f(sum*FLAME_LIGHT,0.); }
-    var t0=max(0.,(-b-sqrt(root))/a);
-    var t1=min(min(far,solid),(-b+sqrt(root))/a);
+    if root<=0. { return vec3f(0.); }
     let ends=(vec2f(0.,long)-s0)/select(ds,1e-6,abs(ds)<1e-6);
-    t0=max(t0,min(ends.x,ends.y));
-    t1=min(t1,max(ends.x,ends.y));
-    if t1<=t0 { return vec4f(sum*FLAME_LIGHT,0.); }
-    const STEPS=36;
+    let t0=max(max(0.,(-b-sqrt(root))/a),min(ends.x,ends.y));
+    let t1=min(min(solid,(-b+sqrt(root))/a),max(ends.x,ends.y));
+    if t1<=t0 { return vec3f(0.); }
+    let shocks=f.form.z>0. && flame_most(f.spots.rgb)>FLAME_DARK;
+    let burns=flame_most(f.tail.rgb)>FLAME_DARK;
+    let glows=burns || shocks || flame_most(f.body.rgb)>FLAME_DARK;
+    // With nothing to hold it, gas fans out and thins, and ends before its first shock.
+    // It turns into a jet bit by bit as the air gets thicker.
+    let fan=smoothstep(0.15,0.35,f.form.y)*select(smoothstep(0.4,1.,f.form.z/edge.length),1.,f.form.z<=0.);
+    let strong=clamp(abs(f.form.w)*1.6,0.,1.);
+    let widest=max(f.at.w,f.way.w);
     // Everything is as fine as it is far from the nozzle, so the steps are too. Even
     // ones would miss the nozzle of a jet that is a hundred times as wide.
+    const STEPS=36;
     let near=clamp(-dot(start,ray),t0,t1);
     let gap=max(0.5*f.at.w,length3(start+ray*near));
     let u0=asinh((t0-near)/gap);
     let du=(asinh((t1-near)/gap)-u0)/f32(STEPS);
-    var clear=1.;
-    for(var i=0;i<STEPS;i++) {
-        let u=u0+du*(f32(i)+jitter);
-        let t=near+gap*sinh(u);
-        let dt=gap*cosh(u)*du;
-        // As much of it as comes through dust and mist before it.
-        if i%4==0 { clear=haze_before(eye+ray*t).a; }
-        let r=length3(q0+dq*t);
-        // A shock bends back from its middle.
-        let s=s0+ds*t-select(0.,r*r/(2.*f.mouth.w),f.mouth.w>0.);
-        if s<0. { continue; }
-        let x=s/length;
-        var reach=flame_reach(f.form,f.at.w,f.way.w,s);
-        // At the nozzle it is still as hot and dense as it leaves. That goes as it
-        // widens to the pressure outside, which takes longer the thinner the air is.
-        let open=flame_opens(f.form,f.at.w,f.way.w,s);
-        let thin=min(1.,0.5*f.at.w/max(open,1e-3));
-        let dense=thin*thin*thin*exp(-2.*(r*r)/max(open*open,1e-6))*(1.-smoothstep(0.35,1.,x));
-        var light=f.mouth.rgb*(dense/f.at.w);
-        // Eddies grow on its edge and travel along with the gas.
-        let along=vec3f(q0+dq*t)+f.way.xyz*(s-frame.settings.z*60.);
-        let wave=textureSampleLevel(noise_volume,pack_sampler,(along/(0.6*f.way.w)+vec3f(17.*f.spots.w))*(1./32.),0.).w;
-        reach*=1.+0.16*wave*smoothstep(0.03,0.4,x);
-        // Bulges between its shocks, as strong as the pressures differ.
-        var bright=0.;
-        if f.form.z>0. {
-            var node=0.;
-            var cell=f.form.z;
-            for(var k=0;k<FLAME_CELLS;k++) {
-                let u=(s-node)/cell;
-                let fade=1.-f32(k)/f32(FLAME_CELLS);
-                if u>=0. && u<1. {
-                    let swell=sin(3.14159265*u);
-                    reach*=1.+clamp(0.3*f.form.w,-0.22,0.3)*fade*swell*swell;
-                }
-                // Hot again right behind the shock at the end of a cell.
-                let d=(s-node-cell)/(0.2*cell);
-                bright+=fade*exp(-d*d-9.*r*r/(f.way.w*f.way.w));
-                node+=cell;
-                cell*=0.955;
-            }
-            bright*=clamp(abs(f.form.w)*1.6,0.,1.);
-        }
-        let y=r/max(reach,1e-3);
-        let core=(1.-smoothstep(0.35,1.05,y))*(1.-smoothstep(0.35,1.,x));
-        // What is left of the fuel burns where it meets the air.
-        let rim=exp(-pow((y-0.78)/0.26,2.))*smoothstep(0.02,0.3,x)*(1.-smoothstep(0.55,1.,x));
-        let late=(1.-smoothstep(0.2,1.,y))*smoothstep(0.25,0.7,x)*(1.-smoothstep(0.75,1.,x));
-        light+=(f.body.rgb*core+f.spots.rgb*bright*2.)/f.way.w+f.tail.rgb*(rim+late)/(1.5*f.way.w);
-        sum+=light*(dt*clear);
-    }
-    return vec4f(sum*FLAME_LIGHT*transmission(ray*t0),0.);
-}
-/// What the ground turns outwards runs on along that as a thin sheet and burns there.
-fn flame_sheet(f:FlameOut, q0:vec3f, dq:vec3f, s0:f32, ds:f32, eye:vec3f, ray:vec3f, solid:f32, jitter:f32)->vec3f {
-    let ground=f.body.w;
-    let half=max(flame_reach(f.form,f.at.w,f.way.w,ground),1e-2);
-    let spreads=flame_spreads(f.form.x,ground);
-    // Between the ground and what is over the thickest of it, and within its rim.
-    let top=1.5*(0.5*half+0.09*spreads);
-    let over=(ground-s0-vec2f(0.,top))/select(ds,1e-6,abs(ds)<1e-6);
-    let a=max(dot(dq,dq),1e-7);
-    let b=dot(q0,dq);
-    let root=b*b-a*(dot(q0,q0)-(spreads+half)*(spreads+half));
-    if root<=0. { return vec3f(0.); }
-    let t0=max(max(0.,(-b-sqrt(root))/a),min(over.x,over.y));
-    let t1=min(min(solid,(-b+sqrt(root))/a),max(over.x,over.y));
-    if t1<=t0 { return vec3f(0.); }
-    const STEPS=20;
-    let dt=(t1-t0)/f32(STEPS);
+    let sides=flame_sides(f.way.xyz);
+    let w0=(frame.view_proj*vec4f(frame.eye.xyz,1.)).w;
+    let dw=(frame.view_proj*vec4f(ray,0.)).w;
     var sum=vec3f(0.);
     var clear=1.;
     for(var i=0;i<STEPS;i++) {
-        let t=t0+dt*(f32(i)+jitter);
-        if i%4==0 { clear=haze_before(eye+ray*t).a; }
+        let v=u0+du*(f32(i)+jitter);
+        let t=near+gap*sinh(v);
+        // As much of it as comes through dust and mist before it.
+        if i%4==0 {
+            clear=haze_until(uv,w0+dw*t).a;
+            if clear<1e-3 { break; }
+        }
+        let q=q0+dq*t;
+        let r=length3(q);
+        // A shock bends back from its middle.
+        let s=s0+ds*t-select(0.,r*r/(2.*f.mouth.w),f.mouth.w>0.);
+        if s<0. || s>edge.length { continue; }
+        let x=s/edge.length;
+        let open=max(flame_opens(edge,s),1e-3);
+        // At the nozzle it is still as hot and dense as it leaves. That goes as it widens to
+        // the pressure outside, which takes longer the thinner the air is. The same gas
+        // passes every width, so it thins with the square of that.
+        let thin=min(1.,edge.exit/open);
+        let round=exp(-2.*r*r/(open*open));
+        let fades=1.-smoothstep(0.25,1.,x);
+        var light=f.mouth.rgb*(thin*thin*round*exp(-s/(3.*widest))*fades/f.at.w);
+        light+=f.body.rgb*(fan*thin*round*fades/(1.25*open));
+        if glows && fan<1. {
+            var reach=open*flame_mixes(x);
+            // Nothing is out here, however its eddies and shocks bulge.
+            if r<1.7*reach {
+                // Eddies grow on its edge and with the way that they have gone.
+                let grown=1.+s/(12.*f.way.w);
+                let size=0.6*f.way.w*grown;
+                let eddy=vec3f((q*sides)/size,15.*log(grown));
+                var wave=flame_eddies(flow,eddy);
+                // Its edge is torn into finer ones.
+                if r>0.4*reach { wave=0.85*wave+0.55*smoothstep(0.4,0.7,r/reach)*flame_eddies(flow,2.3*eddy+5.); }
+                let loose=smoothstep(0.03,0.5,x);
+                reach*=1.+clamp((0.1+0.1*x)*wave,-0.35,0.35)*loose;
+                if shocks {
+                    let shock=flame_shocks(f,s,r,open);
+                    reach*=1.+shock.y;
+                    light+=f.spots.rgb*((1.-fan)*shock.x*strong*(1.-smoothstep(0.5,0.9,x))*4./f.way.w);
+                }
+                // The flat shock, and the hot gas right behind it.
+                let d=(s-f.tail.w)/f.way.w;
+                if f.tail.w>0. && abs(d)<0.6 {
+                    let plate=exp(-d*d/select(0.0018,0.05,d>0.))*(1.-smoothstep(0.26,0.4,r/open));
+                    light+=f.spots.rgb*((1.-fan)*plate*4./f.way.w);
+                }
+                let y=r/max(reach,1e-3);
+                let licks=clamp(1.+0.6*wave*loose,0.1,2.6);
+                let core=(1.-smoothstep(0.35,1.05,y))*(1.-smoothstep(0.3,0.9,x))*(1.+0.2*(licks-1.));
+                // What is left of the fuel burns where it meets the air.
+                let dr=(y-0.78)/0.26;
+                let rim=exp(-dr*dr)*smoothstep(0.03,0.35,x)*(1.-smoothstep(0.55,1.,x));
+                let late=(1.-smoothstep(0.2,1.,y))*smoothstep(0.25,0.7,x)*(1.-smoothstep(0.7,1.,x));
+                light+=(f.body.rgb*core+f.tail.rgb*((rim+late)*licks/1.5))*((1.-fan)/f.way.w);
+            }
+        }
+        sum+=light*(gap*cosh(v)*du*clear);
+    }
+    return sum*transmission(ray*t0);
+}
+/// How thick the sheet is at `r` from its middle, by how much it has left the ground, and
+/// over what nothing of it gets. As much gas as comes down passes each ring. It takes in
+/// air from above, and curls up where it slows down.
+fn flame_height(g:FlameGround, r:f32)->vec3f {
+    let gone=max(r-g.half,0.);
+    let thick=0.5*g.half*g.half/max(r,g.half)+0.09*gone;
+    let lifts=0.05*g.spreads*smoothstep(0.4,1.1,gone/g.spreads);
+    return vec3f(thick,lifts,1.5*lifts+3.*thick);
+}
+/// W/(m² sr) of what the ground turns outwards. That runs on along it as a thin sheet and
+/// burns there in tongues.
+fn flame_sheet(f:FlameOut, g:FlameGround, flow:FlameFlow, ray:vec3f, uv:vec2f, solid:f32, jitter:f32)->vec3f {
+    let start=frame.eye.xyz-g.hit;
+    let h0=dot(start,g.up);
+    let dh=dot(ray,g.up);
+    let q0=start-g.up*h0;
+    let dq=ray-g.up*dh;
+    // Between the ground, which is not quite level, and what is over the highest of it, and
+    // within its rim.
+    let over=(vec2f(-0.1*g.half,g.top)-h0)/select(dh,1e-6,abs(dh)<1e-6);
+    let a=max(dot(dq,dq),1e-7);
+    let b=dot(q0,dq);
+    let root=b*b-a*(dot(q0,q0)-g.rim*g.rim);
+    if root<=0. { return vec3f(0.); }
+    var t0=max(max(0.,(-b-sqrt(root))/a),min(over.x,over.y));
+    var t1=min(min(solid,(-b+sqrt(root))/a),max(over.x,over.y));
+    if t1<=t0 { return vec3f(0.); }
+    // A flat ray goes a long way over the low middle of it. Only the part with gas counts.
+    const LOOKS=16;
+    let look=(t1-t0)/f32(LOOKS);
+    var enters=t1;
+    var leaves=t0;
+    var before=0.;
+    for(var i=0;i<=LOOKS;i++) {
+        let t=t0+look*f32(i);
+        let over=h0+dh*t-flame_height(g,length3(q0+dq*t)).z;
+        // Where it goes in or out between two looks.
+        let cross=t-look*over/min(over-before,-1e-6);
+        if over<0. { enters=min(enters,select(t,cross,i>0&&before>0.)); leaves=t; }
+        else if before<0. { leaves=t-look*over/max(over-before,1e-6); }
+        before=over;
+    }
+    t0=enters;
+    t1=leaves;
+    if t1<=t0 { return vec3f(0.); }
+    // More of them where a ray crosses more tongues.
+    let steps=clamp((t1-t0)*sqrt(a)/(0.055*(g.spreads+g.half)),18.,44.);
+    let dt=(t1-t0)/steps;
+    let strides=dt*sqrt(a);
+    let sides=flame_sides(-g.up);
+    let w0=(frame.view_proj*vec4f(frame.eye.xyz,1.)).w;
+    let dw=(frame.view_proj*vec4f(ray,0.)).w;
+    // Where the jet is stopped it is as hot as in the engine. A jet that has burned by
+    // then has less of that.
+    let gone=f.body.w/f.form.x;
+    let struck=(f.body.rgb+0.6*f.spots.rgb+f.mouth.rgb*(0.5*exp(-f.body.w/(3.*max(f.at.w,f.way.w)))))
+        *(1.-smoothstep(0.3,0.9,gone))/f.way.w;
+    var sum=vec3f(0.);
+    var clear=1.;
+    // Soot hides the tongues behind those in front.
+    var through=1.;
+    for(var i=0;f32(i)<steps;i++) {
+        let t=t0+dt*(f32(i)+0.15+0.7*jitter);
+        if i%4==0 { clear=haze_until(uv,w0+dw*t).a; }
+        if clear*through<1e-3 { break; }
         let q=q0+dq*t;
         let r=max(length3(q),1e-3);
-        let high=max(ground-s0-ds*t,0.);
-        // Eddies roll outwards on it.
-        let along=q/r*6.+f.way.xyz*((r-frame.settings.z*40.+high)/(0.6*f.way.w));
-        let wave=textureSampleLevel(noise_volume,pack_sampler,(along+vec3f(17.*f.spots.w))*(1./32.),0.).w;
-        // As much gas as comes down passes each ring. It takes in air from above.
-        let thick=(0.5*half*half/max(r,half)+0.09*max(r-half,0.))*(1.+0.35*wave);
-        let x=(ground+1.5*max(r-half,0.))/f.form.x;
-        let burns=smoothstep(0.02,0.3,x)*(1.-smoothstep(0.55,1.,x))+smoothstep(0.25,0.7,x)*(1.-smoothstep(0.75,1.,x));
-        sum+=f.tail.rgb*(burns*(1.-smoothstep(0.4,1.4,high/thick))*smoothstep(0.5,1.,r/half)*clear);
+        let high=max(h0+dh*t,0.);
+        let share=max(r-g.half,0.)/g.spreads;
+        let height=flame_height(g,r);
+        let thick=height.x;
+        let lifts=height.y;
+        if r>g.rim || high>height.z { continue; }
+        // Eddies are drawn out into tongues that all lead away from the middle, wider and
+        // longer the farther they are. They roll, so the upper ones lag behind.
+        let gets=log(1.+r/g.half);
+        var to=(q*sides)/r;
+        // Their paths wind.
+        let winds=0.14*sin(3.1*gets+6.283*f.spots.w+3.*to.x)+0.07*sin(7.3*gets+5.*to.y);
+        to=vec2f(to.x-winds*to.y,to.y+winds*to.x);
+        let along=3.2*gets-0.4*high/thick;
+        let coarse=flame_eddies(flow,vec3f(to*6.,along));
+        let fine=flame_eddies(flow,vec3f(to*15.+7.+0.5*coarse,2.1*along+11.));
+        // Steps that are longer than an eddy would only find grain in it.
+        let sharp=r/strides;
+        let tongue=(0.75*coarse*min(1.,0.15*sharp)+0.5*fine*min(1.,0.06*sharp))*smoothstep(0.5,2.,r/g.half);
+        // A tongue gets farther than the gaps beside it, is higher and burns brighter.
+        let y=share/(1.+clamp(0.22*tongue,-0.45,0.25));
+        let x=gone+(1.-gone)*y;
+        let h=(high-lifts*(1.+0.5*tongue))/(thick*clamp(1.+0.35*tongue,0.4,1.7));
+        let layer=max(0.,exp(-h*h*select(1.,0.3,h<0.))-0.045)*(1.-smoothstep(0.75,1.,high/g.top));
+        let burns=(smoothstep(0.02,0.3,x)*(1.-smoothstep(0.55,1.,x))+smoothstep(0.25,0.7,x)*(1.-smoothstep(0.7,1.,x)))
+            *mix(1.,0.12+1.9*pow(smoothstep(-1.,1.5,tongue),2.),smoothstep(0.05,0.5,share))*2./(1.+4.*y);
+        // It cools on its way and on its top, and green goes first.
+        let ember=mix(vec3f(1.),vec3f(1.,0.55,0.3),clamp(smoothstep(0.15,0.9,y)+0.25*h-0.3*tongue,0.,1.));
+        let ring=(r/g.half-0.7)/0.65;
+        let core=exp(-ring*ring*select(1.,0.25,ring<0.))*exp(-2.*high*high/(g.half*g.half));
+        // The soot of a step also hides what is behind it in the same step.
+        let soot=max(layer*(1.-smoothstep(0.7,1.,y))*0.8/thick,1e-4);
+        let passes=exp(-dt*soot);
+        let within=(1.-passes)/soot;
+        sum+=(f.tail.rgb*ember*(burns*layer*smoothstep(0.5,1.5,r/g.half)/(1.5*f.way.w))+struck*core)*(within*clear*through);
+        through*=passes;
     }
-    return sum*(dt/(1.5*f.way.w))*transmission(ray*t0);
+    return sum*transmission(ray*t0);
 }
 fn length3(v:vec3f)->f32 { return sqrt(dot(v,v)); }

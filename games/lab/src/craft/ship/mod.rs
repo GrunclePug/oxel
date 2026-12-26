@@ -530,6 +530,7 @@ impl Vessel {
                 opens: light.opens as f32,
                 cell: light.cell as f32,
                 uneven: light.uneven.clamp(-2., 4.) as f32,
+                disk: light.disk as f32,
                 ground: if over_land && way.y < -0.5 && light.bow == 0. {
                     below()
                 } else {
@@ -540,6 +541,7 @@ impl Vessel {
                 body: single(light.body),
                 spots: single(light.spots),
                 tail: single(light.tail),
+                seed: 0,
             }
         };
         let mut all = Vec::new();
@@ -593,6 +595,10 @@ impl Vessel {
                 .on(0)
                 .translated((pose.turn * (middle + own * (front + 0.15 * width))).to_array());
             all.push((SHOCK, make_flame(at, -way, width, false, light)));
+        }
+        // Whatever else burns, each keeps its eddies.
+        for (part, flame) in &mut all {
+            flame.seed = *part as u32;
         }
         all
     }
