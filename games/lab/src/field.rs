@@ -134,6 +134,7 @@ pub struct Report {
     /// Rain and snow, and the clouds that they fall out of, whoever set the weather.
     pub falling: Falling,
     pub clouds: Clouds,
+    pub heaven: weather::Tuning,
     /// Snow on the pickup, kg/m2.
     pub laden: f64,
     /// Milliseconds of each system of this tick, where somebody [measures](Field::measured).
@@ -221,6 +222,8 @@ pub struct Field {
     /// Something was turned, or came or went, since the last look at the parameters.
     stale: bool,
     exit: Tuned<Exit>,
+    /// The clouds of any world.
+    heaven: Tuned<weather::Tuning>,
 }
 
 impl Field {
@@ -247,6 +250,7 @@ impl Field {
                 sky: None,
                 falling: Falling::default(),
                 clouds: Clouds::default(),
+                heaven: Default::default(),
                 laden: 0.,
                 took: Arc::default(),
                 board: None,
@@ -271,6 +275,7 @@ impl Field {
             yard: vec![],
             stale: true,
             exit: Tuned::default(),
+            heaven: Tuned::default(),
         };
         field.settle(site, craft);
         field
@@ -483,6 +488,7 @@ impl Field {
         self.report.footing = self.footing();
         self.report.sky = self.overhead.see(&self.world);
         (self.report.falling, self.report.clouds) = (self.world.falling(), self.world.clouds());
+        self.report.heaven = *self.heaven;
         self.report.laden = self.world.laden();
         if !self.orders.is_some_and(|o| o.tuning) {
             (self.report.board, self.stale) = (None, true);
@@ -652,6 +658,7 @@ impl Field {
 /// then what the lab itself does.
 impl Params for Field {
     fn params(&mut self, to: &mut Walk<'_>) {
+        to.group("clouds", |to| self.heaven.params(to));
         for card in FLEET {
             let away = self.home.iter_mut().flat_map(|h| &mut h.crafts);
             let here = self.crafts.iter_mut().chain(away).chain(&mut self.yard);

@@ -36,7 +36,7 @@ fn globe_light(m: Material, p: vec3f) -> vec3f {
             let clear = fresnel_schlick(nv, vec3f(0.02));
             let ray = reflect(-v, n);
             let deep = water_medium(0., 0., 0.).shine * 0.31830989 * (beam * nl + sky);
-            sea = mix(mix(deep, style_sky(normalize(vec3f(ray.x, max(ray.y, 0.), ray.z))), clear), sea, share);
+            sea = mix(mix(deep, sky_mirrored(p, normalize(vec3f(ray.x, max(ray.y, 0.), ray.z))), clear), sea, share);
         }
         light = mix(light, sea + beam * glint, wet);
     }
@@ -78,7 +78,7 @@ fn light_with(raw: Material, p: vec3f, vis: f32) -> vec3f {
     if m.coat > 0. {
         let view = normalize(frame.eye.xyz - p);
         let clearcoat = fresnel_schlick(max(0., dot(outer, view)), vec3f(0.04));
-        let mirrored = style_sky(reflect(-view, outer));
+        let mirrored = sky_mirrored(p, reflect(-view, outer));
         light = mix(light, mirrored, clearcoat * m.coat);
         keep_mirror(mirrored, clearcoat * m.coat);
     }

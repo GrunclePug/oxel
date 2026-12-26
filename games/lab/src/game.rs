@@ -51,6 +51,8 @@ pub struct Game {
     falling: Falling,
     /// As of the newest tick.
     clouds: Clouds,
+    /// What the player turned about them.
+    heaven: weather::Tuning,
     /// What the weather did to the ground, as of the moment that shows.
     pub lately: Lately,
     /// The planet around a ship.
@@ -89,6 +91,7 @@ impl Game {
             sky: None,
             falling: Falling::default(),
             clouds: Clouds::default(),
+            heaven: Default::default(),
             lately: Lately::default(),
             aloft: Aloft::default(),
             patient: false,
@@ -144,6 +147,7 @@ impl Game {
         self.sky.clone_from(&report.sky);
         self.falling = report.falling;
         self.clouds.clone_from(&report.clouds);
+        self.heaven = report.heaven;
         if self.falling.roofs[0].is_some() {
             // It is drawn between two ticks.
             self.falling.roofs = self.pose.roofs();
@@ -396,9 +400,23 @@ impl Game {
     pub fn light(&self) -> Skylight {
         let eye = self.desk.camera.eye();
         let mut light = match &self.sky {
-            Some(sky) => sky.light(eye, self.lag_s),
-            None => weather::by_hand(self.clouds.clone().ago(self.lag_s), eye, self.time),
+            Some(sky) => sky.light(eye, self.lag_s, &self.heaven),
+            None => {
+                let (clouds, climate) = (self.clouds.clone(), &self.desk.map.climate);
+                weather::by_hand(
+                    clouds.ago(self.lag_s),
+                    climate,
+                    &self.heaven,
+                    eye,
+                    self.time,
+                )
+            }
         };
+        let blasts = self.crafts.iter().flat_map(|c| &c.blasts);
+        light.blows = blasts
+            .filter(|b| b.plume.force > 0.)
+            .map(|b| weather::blow(&light.clouds, b))
+            .collect();
         if self.aloft.away() {
             // The clouds are those of the map.
             light.clouds.cover = 0.;

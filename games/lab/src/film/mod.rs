@@ -232,12 +232,20 @@ fn depth_style() -> Style {
     let flat = "return vec3f(0.5); }";
     Style {
         name: "Depth".into(),
-        light: format!("fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {{ {flat}").into(),
-        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.5),1.,0.,g.n); }".into(),
+        light: format!(
+            "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {{ {flat}"
+        )
+        .into(),
+        ground: "fn style_ground(g:Ground)->Material { return material(vec3f(0.5),1.,0.,g.n); }"
+            .into(),
         water: format!("fn style_water(w:Water)->vec3f {{ {flat}").into(),
-        depths: format!("fn style_depths(d:Depths)->vec3f {{ {flat} fn style_roof(w:Water)->vec3f {{ {flat}").into(),
+        depths: format!(
+            "fn style_depths(d:Depths)->vec3f {{ {flat} fn style_roof(w:Water)->vec3f {{ {flat}"
+        )
+        .into(),
         sky: format!("fn style_sky(ray:vec3f)->vec3f {{ {flat}").into(),
-        clouds: "fn style_clouds(ray:vec3f,clear:vec3f,seen:vec2f,air:vec3f,through:vec3f)->vec3f { return clear; }".into(),
+        clouds: "fn style_clouds(ray:vec3f,clear:vec3f,cloud:vec4f)->vec3f { return clear; }"
+            .into(),
         air: format!("fn style_air(p:vec3f,c:vec3f)->vec3f {{ {flat}").into(),
         grain: format!("fn style_grain(albedo:vec3f,light:vec3f)->vec3f {{ {flat}").into(),
         spray: format!("fn style_spray(tint:vec3f,light:vec3f)->vec3f {{ {flat}").into(),

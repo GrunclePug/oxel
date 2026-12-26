@@ -34,12 +34,18 @@ pub(super) const WHITE: DVec3 = DVec3::new(0.86, 1.02, 1.1);
 const DIM: f64 = 0.7;
 const USED: f64 = 0.9;
 
-/// Share of the daylight above them that clouds let through where they are, if they
-/// cover so much of the sky. As Kasten and Czeplak have it for the whole sky, for the
-/// part under clouds (`oxel_ground::sky::light::clouded`). A few of them shine, many are
-/// dark.
+/// Share of the light of the land that is that of a closed sky, if clouds cover so much
+/// of it: more than its square would have been counted from the ground, where one sees
+/// their sides, too (Kasten and Czeplak 1980, for the part of the light that is not
+/// straight from the sun).
+pub(super) fn veils(cover: f64) -> f64 {
+    cover * cover
+}
+/// Share of the daylight above them that such clouds let through. With [`veils`] it is
+/// for the whole sky as in the same paper (`oxel_ground::sky::light::clouded`). A few of
+/// them shine, many are dark.
 pub(super) fn dulls(cover: f64) -> f64 {
-    1. - 0.75 * cover.powf(2.4)
+    1. - 0.75 * cover.powf(1.4)
 }
 /// How much brighter a picture gets for an eye that is used to so much light on
 /// level ground.
@@ -100,7 +106,10 @@ pub struct Conditions {
     pub direct: Vec3,
     pub diffuse: Vec3,
     pub cloud: Vec3,
-    /// Share of the sky without clouds, and of the land in the sun.
+    /// Of the sun as high up as the clouds are, and of the clear sky above them.
+    pub aloft: Vec3,
+    pub above: Vec3,
+    /// Share of the light that is as if there were no clouds, see [`veils`].
     pub clear: f32,
     /// Share of the light in the table for a closed sky that comes through this one.
     pub dulls: f32,
@@ -125,15 +134,18 @@ pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
     } = *survey;
     let (direct, level) = (column.beam(), column.beam() * column.sine);
     let cloud = cloud * dulls(over.cover);
-    let diffuse = sky.lerp(cloud, over.cover);
-    let light = luma(level * (1. - over.cover) + diffuse);
+    let veils = veils(over.cover);
+    let diffuse = sky.lerp(cloud, veils);
+    let light = luma(level * (1. - veils) + diffuse);
     Conditions {
         sun,
         solar: sun,
         direct: direct.as_vec3(),
         diffuse: diffuse.as_vec3(),
         cloud: cloud.as_vec3(),
-        clear: (1. - over.cover) as f32,
+        aloft: direct.as_vec3(),
+        above: sky.as_vec3(),
+        clear: (1. - veils) as f32,
         dulls: dulls(over.cover) as f32,
         used: (used(light) / used(luma(level + sky))) as f32,
         extinction: column.extinction().as_vec3(),

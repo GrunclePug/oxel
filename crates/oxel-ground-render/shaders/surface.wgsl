@@ -677,33 +677,31 @@ struct Fullscreen {
     let uv = vec2f(f32((i<<1u)&2u),f32(i&2u));
     return Fullscreen(vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),0.,1.),uv);
 }
-/// The sky as `style_sky` has it without a cloud, and the clouds before it. The air
-/// below them shines as the whole sky does, and as the haze before far land.
-fn deck_over(ray:vec3f)->vec3f {
-    let air=style_sky(ray);
+/// The sky, and the clouds before it that `billows_fs` has drawn.
+fn sky_at(f:Fullscreen, ray:vec3f)->vec3f {
+    if frame.deck[2].w<=0. {
+        let sky=style_sky(ray);
+        return sky+solar_disc(ray)+globe_stars(ray,sky);
+    }
+    let around=style_sky(ray);
     sky_clear=1.;
-    let clear=style_sky(ray);
-    let base=frame.deck[6].x;
-    let up=max(ray.y,0.);
-    // The layer bends around the planet, or it would never reach the horizon.
-    const RADIUS=6.371e6;
-    let far=base/(up*0.5+sqrt(up*up*0.25+base/(2.*RADIUS)));
-    // Haze thins out over 1500 m, and hides what is far.
-    let through=exp(-frame.extinction.rgb*far*(1.-exp(-base/1500.))*1500./base);
-    let shows=frame.deck[7].x*smoothstep(-0.01,0.01,ray.y);
-    return mix(air,style_clouds(ray,clear,deck_seen(ray.xz*far),air,through),shows);
+    // Far away nobody tells one cloud from the next, and rain hangs before the gaps of a
+    // closed sky as before its clouds.
+    let here=frame.deck[0].w;
+    let gaps=select(0.,deck_span(here,ray).x,here<frame.deck[3].x);
+    let through=mix(vec3f(1.),deck_clear(here,ray,min(gaps,2e4)),frame.deck[1].x);
+    let open=1.-deck_higher();
+    let sky=mix(around,style_sky(ray),through*(open*smoothstep(0.,0.06,ray.y)));
+    let cloud=textureSampleLevel(behind,behind_sampler,f.uv,0.);
+    return style_clouds(ray,sky+(solar_disc(ray)+globe_stars(ray,sky))*open,cloud);
 }
 @fragment fn sky_fs(f:Fullscreen) -> @location(0) vec4f {
     let ray = normalize(unproject(f.uv,0.001)-frame.eye.xyz);
-    var sky=vec3f(0.);
-    if frame.deck[7].x>0. { sky=deck_over(ray); } else { sky=style_sky(ray); }
-    return vec4f(sky+solar_disc(ray)+globe_stars(ray,sky),1.);
+    return vec4f(sky_at(f,ray),1.);
 }
 @fragment fn sky_gbuf_fs(f:Fullscreen) -> GbufferOut {
     let ray = normalize(unproject(f.uv,0.001)-frame.eye.xyz);
-    var sky=vec3f(0.);
-    if frame.deck[7].x>0. { sky=deck_over(ray); } else { sky=style_sky(ray); }
-    return GbufferOut(vec4f(sky+solar_disc(ray)+globe_stars(ray,sky),1.),motion_sky_px(f.clip.xy,ray),vec4f(0.),vec4f(0.));
+    return GbufferOut(vec4f(sky_at(f,ray),1.),motion_sky_px(f.clip.xy,ray),vec4f(0.),vec4f(0.));
 }
 
 fn behind_at(uv:vec2f)->vec3f { return textureSampleLevel(behind,behind_sampler,uv,0.).rgb; }

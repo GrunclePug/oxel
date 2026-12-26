@@ -47,6 +47,7 @@ pub use actors::{Actors, Kit, OCCLUDERS, Occluder};
 pub use churn::{CHURN_SIDE, CHURNS, Churn};
 pub use crowd::Crowd;
 pub use daylight::Sun;
+pub use deck::CloudLook;
 pub use flames::Flame;
 pub use frame::Settings;
 pub use globe::{Globe, Look, MESH_ENDS, Skin};
@@ -70,7 +71,10 @@ use frame::Frame;
 use glam::Vec4Swizzles;
 use gpu::*;
 pub use ground::MeshUpload;
-use oxel_ground::{Imprints, Mesh, Particle, sky::Lately};
+use oxel_ground::{
+    Imprints, Mesh, Particle,
+    sky::{Lately, outlook::Clouds},
+};
 use targets::*;
 use wgpu::*;
 
@@ -144,6 +148,8 @@ struct Layouts {
 
 /// Every pipeline that contains the style's code.
 struct Pipelines {
+    clouds: RenderPipeline,
+    clouds_over: RenderPipeline,
     sky: RenderPipeline,
     sky_gbuf: RenderPipeline,
     ground: RenderPipeline,
@@ -219,9 +225,46 @@ impl Pipelines {
                 ..spec
             }
             .create_for(device, &gbuf_formats),
+            clouds: Pipeline {
+                label: "Clouds",
+                layouts: &[Some(&at.scene)],
+                buffers: &[],
+                vertex: "full_vs",
+                fragment: Some("billows_fs"),
+                depth: None,
+                cull: None,
+                samples: 1,
+                ..spec
+            }
+            .create(device),
+            clouds_over: Pipeline {
+                label: "Clouds before the land",
+                layouts: &[Some(&at.scene), Some(&at.behind)],
+                buffers: &[],
+                vertex: "full_vs",
+                fragment: Some("billows_over_fs"),
+                depth: None,
+                blend: Some(BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::One,
+                        dst_factor: BlendFactor::SrcAlpha,
+                        operation: BlendOperation::Add,
+                    },
+                    // What is there says how much of the light of things spray lets through.
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::Zero,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                }),
+                cull: None,
+                samples: 1,
+                ..spec
+            }
+            .create(device),
             sky: Pipeline {
                 label: "Sky",
-                layouts: &[Some(&at.scene)],
+                layouts: &[Some(&at.scene), Some(&at.behind)],
                 buffers: &[],
                 vertex: "full_vs",
                 fragment: Some("sky_fs"),
@@ -231,7 +274,7 @@ impl Pipelines {
             .create(device),
             sky_gbuf: Pipeline {
                 label: "Sky (G-buffer)",
-                layouts: &[Some(&at.scene)],
+                layouts: &[Some(&at.scene), Some(&at.behind)],
                 buffers: &[],
                 vertex: "full_vs",
                 fragment: Some("sky_gbuf_fs"),
@@ -352,6 +395,9 @@ struct Screen {
     /// The fine spray, and what its pass over the picture reads.
     veils: TextureView,
     veiled: BindGroup,
+    /// The clouds in the sky, and what reads them together with the depths before them.
+    billows: TextureView,
+    billowed: BindGroup,
     /// From the first dive on.
     wet: Option<depths::Wet>,
     /// From the first cloud in the water on.
@@ -369,7 +415,10 @@ impl Screen {
         let veils = thrown::Thrown::picture(device, size);
         let opaque = Layer::new(device, &at.behind, size, copy, &clouds);
         let resolved = Layer::new(device, &at.behind, size, copy, &no_clouds);
+        let billows = deck::picture(device, size);
         Self {
+            billowed: Layer::seen(device, &at.behind, [&billows, &resolved.z, &no_clouds]),
+            billows,
             size,
             covered: Coverage::new(device, &at.covered, size),
             veiled: Layer::seen(device, &at.behind, [&opaque.view, &resolved.z, &veils]),
@@ -778,6 +827,11 @@ impl Renderer {
             self.bind(gpu);
         }
     }
+    /// Share of the sunlight that gets past the clouds of the last [`Self::follow`] to a
+    /// place, as it is in the picture.
+    pub fn sunlit(&self, clouds: &Clouds, at: oxel_ground::Location) -> f64 {
+        self.deck.as_ref().map_or(1., |deck| deck.lit(clouds, at))
+    }
     /// Bring the ground to the moment of its weather that the next frame shows, see
     /// `Domain::lately` and `Stream::lately`. Without that it stays as the mesh has it.
     pub fn weather(&mut self, gpu: &Gpu, lately: &Lately) {
@@ -875,6 +929,9 @@ impl Renderer {
         } else {
             light
         };
+        let level = light.aloft * light.solar.y.max(0.);
+        let below = (light.above + level * light.clear) * deck::LAND;
+        let aloft = [light.aloft, light.above, light.above + level, below];
         let sun = light.sun;
         let mut frame = Frame::new(lens, light, s.settings, self.style.tuning);
         let mut back = None;
@@ -922,6 +979,7 @@ impl Renderer {
             deck.describe(
                 &mut frame,
                 lens.anchor.translated(lens.eye.as_dvec3().to_array()),
+                aloft,
             );
         }
         let dip = Dip::new(lens, s.mesh, s.wakes, s.churns, s.swell, lag);
@@ -981,6 +1039,9 @@ impl Renderer {
             .map(|b| group(&gpu.device, &self.layouts.dark, &[b.as_entire_binding()]));
         let upload = self.ground.upload(gpu, &self.layouts.ground, s.mesh);
         self.meter.begin_frame();
+        if let Some(deck) = &mut self.deck {
+            deck.mix(gpu, cmd, &mut self.meter);
+        }
         if let Some((rays, pipeline)) = self
             .rays
             .as_mut()
@@ -1175,6 +1236,20 @@ impl Renderer {
                 .survey(cmd, &mut self.meter, &look.murk, plain_light);
         }
         let wet = screen.wet.as_ref().filter(|_| dewy);
+        let billows = self.deck.as_ref().filter(|deck| deck.shows());
+        if billows.is_some() {
+            let mut p = pass(
+                cmd,
+                &mut self.meter,
+                "Clouds",
+                Some(&screen.billows),
+                None,
+                true,
+            );
+            p.set_bind_group(0, plain_light, &[]);
+            p.set_pipeline(&look.clouds);
+            p.draw(0..3, 0..1);
+        }
         if let Some(gbuf) = screen.gbuffer.as_ref().filter(|_| wants_targets) {
             let mut p = pass_gbuffer(
                 cmd,
@@ -1198,6 +1273,7 @@ impl Renderer {
             self.bodies.opaque_gbuffer(&mut p, &look.bodies, &air);
             self.planet.land_gbuffer(&mut p, &look.globe);
             p.set_pipeline(&look.sky_gbuf);
+            p.set_bind_group(1, &screen.billowed, &[]);
             p.draw(0..3, 0..1);
         } else {
             {
@@ -1220,6 +1296,7 @@ impl Renderer {
                 self.bodies.opaque(&mut p, &look.bodies, &air);
                 self.planet.land(&mut p, &look.globe);
                 p.set_pipeline(&look.sky);
+                p.set_bind_group(1, &screen.billowed, &[]);
                 p.draw(0..3, 0..1);
             }
             let shelter = self
@@ -1344,6 +1421,34 @@ impl Renderer {
             p.set_pipeline(&look.water);
             seen(&mut p);
             self.planet.over(&mut p, &look.globe);
+            // Somebody up there has them before the land.
+            if billows.is_some_and(|deck| eye.local[1] > deck.lowest() - deck::NEAR) {
+                drop(p);
+                p = pass(
+                    cmd,
+                    &mut self.meter,
+                    "Clouds before the land",
+                    Some(&screen.resolved.view),
+                    None,
+                    false,
+                );
+                p.set_bind_group(0, plain_light, &[]);
+                p.set_bind_group(1, &screen.billowed, &[]);
+                p.set_pipeline(&look.clouds_over);
+                p.draw(0..3, 0..1);
+                drop(p);
+                p = pass(
+                    cmd,
+                    &mut self.meter,
+                    "Before the clouds",
+                    Some(&screen.resolved.view),
+                    Some(&screen.resolved.z),
+                    false,
+                );
+                p.set_bind_group(0, plain_light, &[]);
+                p.set_bind_group(1, &screen.opaque.group, &[]);
+                p.set_bind_group(2, &air, &[]);
+            }
             self.bodies.grains(&mut p, &look.bodies, &air);
             if !self.thrown.is_empty() {
                 // Drops and sheets bend what lies behind them, water included.

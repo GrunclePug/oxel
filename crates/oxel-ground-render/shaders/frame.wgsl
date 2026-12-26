@@ -55,11 +55,14 @@ struct Frame {
                        // rain in mm/h
     roofs: array<vec4f,6>,  // boxes that keep them off: middle from the eye and 1 if it is there, half its
                        // sides, and the turn from axes here into its own
-    deck: array<vec4f,8>,   // two sets of three maps of the clouds: where the eye is on each, 1/width or 0
-                       // without one, share of the set. Then the base over the eye as the sky draws it, sine
-                       // and cosine of the way north from +Z towards +X, and the mean cover. Last how much
-                       // the eye is under clouds or 0 without any, the share of the sunlight that they let
-                       // through to it, and the base over it
+    deck: array<vec4f,12>,  // the box of the clouds: where the eye is in it to the east and north as shares,
+                       // 1/width, height of the eye over the land. Mean cover, sine and cosine of the way north
+                       // from +Z towards +X, height of their base. Two numbers for its levels (deck.wgsl), their
+                       // count, and 1 or 0 without any. The lowest and the highest cloud, how far their small
+                       // shapes have turned over, and what they hold back of the light behind them. Sunlight
+                       // up there, light of the sky above and of the land below. Last how much the eye is
+                       // under them, and the share of the sunlight that they let through to it. From 8 on
+                       // how they are drawn, see `CloudLook` and the names in billows.wgsl
     weather: array<vec4f,15>, // places in the table of the moments before and after the one that shows, and
                        // how far it is between, 0 without weather, 1 for damp ground alone. Height of the lowest
                        // stations, rows per metre, rows less one, count of moments. Then the clock that
@@ -96,8 +99,8 @@ struct Frame {
 // Waves that run on over the water of the world: height at their last beat and at
 // the next one.
 @group(0) @binding(24) var swell_maps: texture_2d_array<f32>;
-// Clouds over the land: cover and thickness, see deck.wgsl.
-@group(0) @binding(21) var cloud_maps: texture_2d_array<f32>;
+// Clouds over the land, see deck.wgsl.
+@group(0) @binding(21) var cloud_air: texture_3d<f32>;
 // Bindings 18 and 19 are the chart of the water around the lens and the
 // sunlight below ripples, see pool.wgsl.
 // Waves of boats: height, its slope along x and z.

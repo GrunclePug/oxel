@@ -31,7 +31,10 @@ fn style_light(m:Material, p:vec3f, n:vec3f, visibility:f32, env:vec3f) -> vec3f
     let lut=textureSampleLevel(rough_reflectance,optical_sampler,uv,0.);
     let w=(lut.rb*256.+lut.ga)/257.;
     let reflectance=f0*w.x+w.y;
-    let spec_light=mix(style_sky(reflection),env*0.318309886,r);
+    // Only what is smooth shows clouds.
+    var seen=style_sky(reflection);
+    if r<0.5 { seen=mix(sky_mirrored(p,reflection),seen,smoothstep(0.3,0.5,r)); }
+    let spec_light=mix(seen,env*0.318309886,r);
     let indirect=env*albedo*(1.-metal)*(1.-reflectance)*0.318309886;
     return direct + indirect + spec_light*reflectance;
 }

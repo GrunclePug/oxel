@@ -52,7 +52,7 @@ pub fn scene_layout(gpu: &Gpu) -> BindGroupLayout {
         everywhere(texture_entry(18, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(19, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(20, FLOAT, TextureViewDimension::D2Array)),
-        everywhere(texture_entry(21, FLOAT, TextureViewDimension::D2Array)),
+        everywhere(texture_entry(21, FLOAT, TextureViewDimension::D3)),
         super::weathered::entry(22),
         coloured(texture_entry(23, FLOAT, TextureViewDimension::D2Array)),
         everywhere(texture_entry(24, FLOAT, TextureViewDimension::D2Array)),

@@ -43,11 +43,10 @@ pub struct Style {
     pub depths: Wgsl,
     /// `fn style_sky(ray:vec3f) -> vec3f`. Background and reflections.
     pub sky: Wgsl,
-    /// `fn style_clouds(ray:vec3f, clear:vec3f, seen:vec2f, air:vec3f, through:vec3f)
-    /// -> vec3f`. Clouds before the background `clear`. `seen` is the share of the sky
-    /// that they cover in this direction and how thick they are there, both 0 to 1.
-    /// Haze, rain and snow before all that let `through` of its light through, and
-    /// `air` is what so much of them that nothing gets through would shine.
+    /// `fn style_clouds(ray:vec3f, clear:vec3f, cloud:vec4f) -> vec3f`. Clouds before the
+    /// background `clear`. `cloud` is the light that they and the haze before them send,
+    /// and in `a` the share of what lies behind them that gets through.
+    /// Before land and in mirrors, too, so twice as much `clear` has to show twice as much.
     pub clouds: Wgsl,
     /// `fn style_air(p:vec3f, radiance:vec3f) -> vec3f`. Haze over distance.
     pub air: Wgsl,
@@ -117,6 +116,7 @@ impl Style {
             },
             &self.air,
             &self.sky,
+            &self.clouds,
             &self.light,
             include_str!("../shaders/lit.wgsl"),
         ]
@@ -126,9 +126,9 @@ impl Style {
     pub(crate) fn source(&self, rays: bool) -> String {
         [
             self.prelude(rays).as_str(),
-            &self.clouds,
             include_str!("../shaders/ground.wgsl"),
             include_str!("../shaders/surface.wgsl"),
+            include_str!("../shaders/billows.wgsl"),
             // Without rays nobody runs it, but a look that it cannot use is refused at once.
             include_str!("../shaders/laid.wgsl"),
             include_str!("../shaders/weathered.wgsl"),

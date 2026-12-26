@@ -8,8 +8,8 @@
 //! time.
 use super::{
     column,
-    daylight::{Conditions, WHITE, disc, dulls, luma, used},
-    deck::Over,
+    daylight::{Conditions, WHITE, disc, dulls, luma, used, veils},
+    deck::{CloudLook, Over},
     gpu::Gpu,
     irradiance::{self, AREA, LUMA, Moments, SIZE},
 };
@@ -17,7 +17,11 @@ use glam::{DVec3, Vec3, Vec4, Vec4Swizzles};
 use half::f16;
 use oxel_ground::{
     Location,
-    sky::{Paint, Veil, outlook::Clouds},
+    sky::{
+        Paint, Veil,
+        billows::{Blow, Habit},
+        outlook::Clouds,
+    },
 };
 use std::{
     f64::consts::PI,
@@ -36,10 +40,14 @@ pub struct Skylight {
     /// A sun that moves on. Without it the light is that of
     /// [`Renderer::set_sun`](crate::Renderer::set_sun).
     pub day: Option<Day>,
-    /// The clouds, and how many of their waves show, from the largest on
-    /// (`oxel_ground::sky::pattern`). Those that would rush by are better left out.
+    /// The clouds, how many seconds of the sky pass in one in front of the screen, and
+    /// whatever blows at them, see [`Blow`](oxel_ground::sky::billows::Blow).
     pub clouds: Clouds,
-    pub waves: usize,
+    pub pace: f64,
+    pub blows: Vec<Blow>,
+    /// How they grow, and how they are drawn.
+    pub habit: Habit,
+    pub look: CloudLook,
     pub eye: Location,
     /// Any clock in seconds, by which new air and new clouds fade in.
     pub time: f64,
@@ -70,11 +78,13 @@ const OTHER: f64 = 0.04;
 /// Stars and glowing air on level ground without a Moon, 0.002 lux as a share of the
 /// sunlight above the air (`oxel_ground::sky::light::dusk`), and their colour.
 const NIGHT: f64 = 1.5e-8;
+/// Clouds have their sunlight as it is so high up, m.
+const ALOFT: f64 = 2500.;
 const NIGHTS: DVec3 = DVec3::new(0.78, 0.97, 1.3);
 /// An eye gets used to the colour of the light, too, up to this part of the way, as
 /// it falls from the first to the second of these powers of ten. Else snow in the blue
 /// hour would look painted.
-const TINTS: f64 = 0.55;
+const TINTS: f64 = 0.25;
 const TINTED: [f64; 2] = [0., -3.];
 /// `oxel_ground::sky::light::COLOURS` are single waves. Ozone catches most around
 /// 600 nm, so in the bands of a screen, 600 to 650, 510 to 570 and 440 to 480 nm,
@@ -88,7 +98,7 @@ const HILLS: f64 = 0.07;
 /// rest of the sky. An eye that is used to the dark sees no colour by it any more, so
 /// it ends at about this many times the mean of the sky, from the first on to the
 /// second depth of the sun. By eye, too.
-const GLOWS: f64 = 5.;
+const GLOWS: f64 = 12.;
 const DEEP: [f64; 2] = [0.02, 0.12];
 /// Place of a sun among the tables.
 fn place(sine: f64) -> f64 {
@@ -335,6 +345,8 @@ impl Moving {
                 .sum()
         };
 
+        // They are in the sun when the land no longer is.
+        let aloft = sum(&|a| DVec3::from_array(a.paint().sun(ALOFT, s.sun[1]))) * column::above();
         let night = NIGHT * NIGHTS * column::above();
         let up = s.sun[1].max(0.);
         let beam = sum(&|a| DVec3::from_array(a.paint().sun(0., s.sun[1]))) * column::above();
@@ -348,9 +360,10 @@ impl Moving {
             })
             .sum();
         let cloud = (level + beam * up + night) * WHITE * dulls(over.cover);
-        let diffuse = (level + night).lerp(cloud, over.cover);
+        let veils = veils(over.cover);
+        let diffuse = (level + night).lerp(cloud, veils);
         // The eye gets used to the land around, and not to the shade that it is in.
-        let around = beam * (up * (1. - over.cover)) + diffuse;
+        let around = beam * (up * (1. - veils)) + diffuse;
         let all = luma(around);
         let tints = TINTS * ease(-all.log10(), TINTED.map(|p| -p));
         let gain = (around / all).map(|c| c.powf(-tints)) * used(all);
@@ -362,7 +375,9 @@ impl Moving {
             direct: (beam * gain).as_vec3(),
             diffuse: (diffuse * gain).as_vec3(),
             cloud: (cloud * gain).as_vec3(),
-            clear: (1. - over.cover) as f32,
+            aloft: (aloft * gain).as_vec3(),
+            above: ((level + night) * gain).as_vec3(),
+            clear: (1. - veils) as f32,
             // The tables below have both in them.
             dulls: 1.,
             used: 1.,

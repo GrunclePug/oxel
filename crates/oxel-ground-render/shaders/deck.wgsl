@@ -1,47 +1,139 @@
-// The clouds over the land, see `deck.rs`: one even layer at the height of their base,
-// read from maps around the eye. No depth, no sides. `sky_fs` draws them, and all light
-// of the sun comes through them.
+// The clouds over the land, see `deck.rs`: a box of air that repeats itself. Each cell
+// has what it takes out of a ray, 1/m, the optical depth of the clouds between it and
+// the sun and between it and the sky, and whether a cloud is near.
 
-/// Cover and thickness where a set of maps has them.
-fn deck_at(pair:i32, at:vec2f)->vec2f {
-    var sum=vec2f(0.);
-    var rest=1.;
-    for (var m=0;m<3;m++) {
-        let map=frame.deck[pair*3+m];
-        if map.z<=0. { continue; }
-        let uv=map.xy+at*map.z;
-        let out=max(abs(uv.x-0.5),abs(uv.y-0.5));
-        let share=rest*(1.-smoothstep(0.38,0.49,out));
-        if share>0. {
-            sum+=share*textureSampleLevel(cloud_maps,optical_sampler,uv,pair*3+m,0.).rg;
-            rest-=share;
-        }
-    }
-    return sum+rest*vec2f(frame.deck[6].w,0.5);
-}
-/// The same of both sets, metres along x and z from above the eye.
-fn deck_seen(level:vec2f)->vec2f {
+/// The place in the box above or below a point `level` metres along x and z from the
+/// eye, and `high` metres over the land.
+fn deck_place(level:vec2f, high:f32)->vec3f {
     // East and north, see `Site::compass`.
-    let n=frame.deck[6].yz;
+    let n=frame.deck[1].yz;
     let at=vec2f(level.y*n.x-level.x*n.y,level.x*n.x+level.y*n.y);
-    var seen=vec2f(0.);
-    var rest=1.;
-    for (var pair=0;pair<2;pair++) {
-        let share=max(frame.deck[pair*3].w,max(frame.deck[pair*3+1].w,frame.deck[pair*3+2].w));
-        if share>0. {
-            seen+=share*deck_at(pair,at);
-            rest-=share;
-        }
-    }
-    return seen+max(rest,0.)*vec2f(frame.deck[6].w,0.5);
+    // Its levels get higher and higher.
+    let levels=frame.deck[2].z;
+    let k=log(1.+max(high,0.)/frame.deck[2].x)*frame.deck[2].y;
+    return vec3f(frame.deck[0].xy+at*frame.deck[0].z,clamp(k,0.5,levels-0.5)/levels);
 }
-/// Share of the sunlight on its way to a place that clouds hold back, as
-/// `Clouds::hides` has it for wheels and plants.
+fn deck_at(place:vec3f)->vec4f { return textureSampleLevel(cloud_air,pack_sampler,place,0.); }
+/// Share of the sunlight on its way to a point that clouds hold back, as
+/// `Deck::lit` has it for the eye.
 fn cloud_shade(p:vec3f)->f32 {
-    let over=frame.deck[7];
-    if over.x<=0. { return 0.; }
-    let high=max(over.z-(p.y-frame.eye.y),0.);
-    // A low sun shines in below their edge from far away.
-    let level=p.xz-frame.eye.xz+frame.sun.xz*(high/max(frame.sun.y,0.1));
-    return over.x*deck_seen(level).x;
+    if frame.deck[2].w<=0. { return 0.; }
+    let high=frame.deck[0].w+p.y-frame.eye.y;
+    if high>=frame.deck[3].y { return 0.; }
+    let depth=deck_at(deck_place(p.xz-frame.eye.xz,high)).g;
+    return 1.-exp(-frame.deck[3].w*depth);
+}
+
+const DECK_EARTH=6.371e6;
+// What a player may turn, see `CloudLook` in `deck.rs`.
+fn deck_dense()->f32 { return frame.deck[8].x; }
+fn deck_full()->f32 { return frame.deck[8].y; }
+fn deck_ragged()->f32 { return frame.deck[8].z; }
+fn deck_crisp()->f32 { return frame.deck[8].w; }
+fn deck_trims()->f32 { return frame.deck[9].x; }
+fn deck_forward()->f32 { return frame.deck[10].x; }
+fn deck_back()->f32 { return frame.deck[10].y; }
+fn deck_leaks()->f32 { return frame.deck[10].z; }
+fn deck_sky()->f32 { return frame.deck[10].w; }
+fn deck_deepens()->f32 { return frame.deck[11].x; }
+fn deck_creases()->f32 { return frame.deck[11].y; }
+/// How much of the sky above is behind higher clouds than these.
+fn deck_higher()->f32 { return frame.deck[11].z; }
+fn deck_finer()->f32 { return frame.deck[11].w; }
+
+/// Height over the land of a place on a ray that begins `here` m above it. The planet
+/// falls away.
+fn deck_height(here:f32, ray:vec3f, t:f32)->f32 {
+    return here+ray.y*t+(1.-ray.y*ray.y)*t*t/(2.*DECK_EARTH);
+}
+/// Where a ray passes a height, the nearer place first. Never is far away.
+fn deck_pass(here:f32, ray:vec3f, high:f32)->vec2f {
+    let a=max((1.-ray.y*ray.y)/(2.*DECK_EARTH),1e-12);
+    let c=here-high;
+    let inside=ray.y*ray.y-4.*a*c;
+    if inside<0. { return vec2f(1e9); }
+    let q=-0.5*(ray.y+select(-1.,1.,ray.y>=0.)*max(sqrt(inside),1e-9));
+    let ends=vec2f(q/a,c/q);
+    return vec2f(min(ends.x,ends.y),max(ends.x,ends.y));
+}
+/// The part of a ray that may have clouds.
+fn deck_span(here:f32, ray:vec3f)->vec2f {
+    let low=frame.deck[3].x;
+    let high=frame.deck[3].y;
+    let floor_at=deck_pass(here,ray,low);
+    let top_at=deck_pass(here,ray,high);
+    if here<low { return vec2f(floor_at.y,top_at.y); }
+    let dips=select(1e9,floor_at.x,floor_at.x>0.);
+    if here<=high { return vec2f(0.,min(top_at.y,dips)); }
+    if top_at.x<=0. || top_at.x>=1e9 { return vec2f(1e9); }
+    return vec2f(top_at.x,min(top_at.y,dips));
+}
+
+/// Share of light that turns by an angle of cosine `c` (Henyey and Greenstein 1941).
+fn deck_turn(c:f32, g:f32)->f32 {
+    return 0.0795775*(1.-g*g)/pow(max(1.+g*g-2.*g*c,1e-4),1.5);
+}
+/// Sunlight from behind so much cloud that a drop sends to the eye. Light that turned
+/// more often is spread wider and gets deeper (Wrenninge and others 2013). In the end
+/// it only leaks through (two streams, as in Stephens 1978).
+fn deck_sunlit(c:f32, depth:f32)->f32 {
+    var sum=0.;
+    var left=1.;
+    var g=deck_forward();
+    for(var i=0;i<3;i++) {
+        let turns=mix(deck_turn(c,g),deck_turn(c,-0.35*g),deck_back());
+        sum+=pow(0.88,f32(i))*turns*exp(-depth*left);
+        left*=0.4;
+        g*=0.55;
+    }
+    return sum+deck_leaks()/(1.+deck_deepens()*depth);
+}
+
+/// Share of light that haze lets through on the way to a cloud. It thins out over 1500 m.
+fn deck_clear(from_high:f32, ray:vec3f, far:f32)->vec3f {
+    let here=max(from_high,0.);
+    let there=max(deck_height(from_high,ray,far),0.);
+    let rise=(there-here)/1500.;
+    let mean=exp(-here/1500.)*select((1.-exp(-rise))/rise,1.-0.5*rise,abs(rise)<1e-3);
+    return exp(-frame.extinction.rgb*(far*mean));
+}
+
+const DECK_MIRROR_STEPS=16;
+/// Radiance of the sky with its clouds, as water or something shiny at `p` shows it along
+/// `ray`. A short walk through the same cells, without their small shapes.
+fn sky_mirrored(p:vec3f, ray:vec3f)->vec3f {
+    let around=style_sky(ray);
+    if frame.deck[2].w<=0. || ray.y<=0.005 { return around; }
+    // Blue between them, as `sky_at` has it, and not the mean of a sky with clouds.
+    let as_ever=sky_clear;
+    sky_clear=1.;
+    let clear=mix(around,style_sky(ray),(1.-deck_higher())*smoothstep(0.,0.06,ray.y));
+    sky_clear=as_ever;
+    let off=p-frame.eye.xyz;
+    let here=frame.deck[0].w+off.y;
+    let span=deck_span(here,ray);
+    // Along a flat ray the first clouds hide the rest.
+    let end=min(min(span.y,span.x+1.5e4),4e4);
+    if span.x>=end { return clear; }
+    let each=(end-span.x)/f32(DECK_MIRROR_STEPS);
+    let c=dot(ray,frame.solar.xyz);
+    var light=vec3f(0.);
+    var through=1.;
+    var far=0.;
+    for(var i=0;i<DECK_MIRROR_STEPS && through>0.02;i++) {
+        let t=span.x+(f32(i)+0.5)*each;
+        let cell=deck_at(deck_place(off.xz+ray.xz*t,deck_height(here,ray,t)));
+        if cell.r<=0. { continue; }
+        // As much as is left of it at the edges, on the whole.
+        let takes=deck_dense()*saturate(deck_crisp()*cell.r*deck_full()-0.5*deck_trims());
+        let weight=through*(1.-exp(-takes*each));
+        light+=weight*(frame.deck[4].rgb*deck_sunlit(c,cell.g)
+            +frame.deck[5].rgb*(0.318309886*deck_sky()/(1.+0.3*cell.b))
+            +frame.deck[6].rgb*0.08);
+        far+=weight*t;
+        through-=weight;
+    }
+    if through>=1. { return clear; }
+    let haze=deck_clear(here,ray,far/(1.-through));
+    return style_clouds(ray,clear,vec4f(light*haze+clear*((1.-haze)*(1.-through)),through));
 }

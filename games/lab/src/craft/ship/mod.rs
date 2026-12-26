@@ -27,8 +27,8 @@ use oxel_ground::{
 };
 use oxel_ground_render::{Flame, Part, SolidVertex};
 use oxel_space::{
-    Auto, Bubble, CREEP, Controls, Design, Flight, Free, Instruments, Jet, Kind, News, Nose, Power,
-    Set, Ship, VACUUM, compass,
+    Auto, Bubble, CREEP, Controls, Design, Flight, Free, Instruments, Jet, Kind, News, Nose, Pose,
+    Power, Set, Ship, VACUUM, compass,
 };
 use std::{
     collections::VecDeque,
@@ -187,6 +187,14 @@ pub struct Dials {
 
 /// Share of the gas by weight that is soot. Methane burns nearly clean.
 const SOOT: f64 = 0.02;
+/// A jet of a ship that lies so, as others in the world meet it.
+fn blast(pose: &Pose, jet: Jet) -> Blast {
+    Blast {
+        from: pose.place.on(0).translated((pose.turn * jet.at).to_array()),
+        way: (pose.turn * jet.way).to_array(),
+        plume: jet.plume,
+    }
+}
 /// The number that the glow before it has among its flames, after all of its parts.
 const SHOCK: usize = usize::MAX;
 /// Metres over the land from which nobody sees what lies on it.
@@ -595,11 +603,7 @@ impl Craft for Vessel {
             return;
         };
         let pose = f.pose();
-        let blast = |jet: Jet| Blast {
-            from: pose.place.on(0).translated((pose.turn * jet.at).to_array()),
-            way: (pose.turn * jet.way).to_array(),
-            plume: jet.plume,
-        };
+        let blast = |jet| blast(&pose, jet);
         let mut jets: Vec<Blast> = f.ship.jets().filter(|_| near).map(blast).collect();
         if jets.is_empty() {
             jets.push(Blast::default());
@@ -699,6 +703,7 @@ impl Craft for Vessel {
             parts,
             flight: Some(Arc::new(self.dials(f))),
             flames: self.flames(f, world),
+            blasts: f.ship.jets().map(|jet| blast(&pose, jet)).collect(),
             ..Shown::new(card, pose.place.on(0))
         }
     }

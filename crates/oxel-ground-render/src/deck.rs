@@ -1,38 +1,98 @@
-//! Clouds over the land, as one even layer at their base, where the weather has
-//! them: those that shade a place and rain on it are those in the picture. A thread
-//! reads them into three maps around the eye, each four times as wide as the one
-//! before. The maps drift with the wind, and new ones fade in when the eye nears
-//! their edge or the clouds have changed. The sky and the light on every surface read
-//! the same maps, see `deck.wgsl`.
+//! Clouds over the land as volumes, as [`oxel_ground::sky::billows`] lets them live. A
+//! thread moves their air on, a little ahead of the picture, and works out how much of
+//! the light of sun and sky gets to each cell. The picture lies between two such states.
+//! `billows.wgsl` follows the light through them to the eye, and `deck.wgsl` tells all
+//! that stands in the sun how much of it they hold back.
 use crate::{
     frame::Frame,
-    gpu::Gpu,
+    gpu::{Gpu, compute, shader},
+    meter::Meter,
     skylight::{Skylight, ease},
 };
-use glam::{DVec4, Vec2, Vec4};
-use oxel_ground::{Location, sky::outlook::Clouds};
+use glam::{Vec2, Vec3, Vec4};
+use half::f16;
+use oxel_ground::{
+    Location,
+    sky::{
+        billows::{Billows, Blow, Flock, Gust, Habit, Kind, Shape},
+        outlook::Clouds,
+    },
+    systems::{params, params::unit},
+};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use turns::{Moment, Studio, Turns};
 use wgpu::*;
 
-const SIDE: usize = 256;
-/// Half the width of each map, m.
-const HALF: [f64; MAPS] = [4e3, 16e3, 64e3];
-const MAPS: usize = 3;
-/// Waves that each can show: 500 m, 500 m and 2 km are the smallest.
-const WAVES: [usize; MAPS] = [8, 8, 6];
-/// From this many waves on a map is worth it.
-const FROM: [usize; MAPS] = [7, 4, 0];
-/// Seconds in which new maps fade in.
-const FADES: f64 = 1.;
-/// Change of cover, and s of the sky, after which old maps will not do.
-const OTHER: f64 = 0.03;
-const AGES: f64 = 240.;
-/// The light of the whole sky depends on the clouds far around. As many of their waves
-/// count for it, down to 16 km.
-const BROAD: usize = 3;
-/// They have no top yet. Whoever is less than this above their base still has them
-/// overhead, and from the second height on they are gone, m.
-const TOPS: [f64; 2] = [600., 1000.];
+mod turns;
+
+/// Threads for the air of the clouds.
+const THREADS: usize = 3;
+/// From one state of the clouds to the next, s of the sky and s in front of the screen,
+/// whichever is longer.
+const STRETCH: [f64; 2] = [8., 1.];
+/// The same while something blows at them, so that they soon give way, s of the sky.
+const BLOWN: f64 = 2.;
+/// A sun so far from where it should be by now stands elsewhere, degrees. As long as it
+/// goes on as ever it is never faster than twice the turn of the Earth, rad/s.
+const ELSEWHERE: f64 = 3.;
+const TURNS: f64 = 1.5e-4;
+/// Pushes that wait for the next state at most.
+const WAITING: usize = 1000;
+/// Cells on each side of a cell of the map that tells how much of the sky is covered,
+/// and how far around somebody sees that, m.
+const COARSE: usize = 4;
+/// Air that takes more out of a ray looks no fuller, 1/m.
+const FULLEST: f32 = 0.0675;
+const AROUND: f64 = 2500.;
+/// A sky of which so much is covered is a closed one.
+const CLOSED: f64 = 0.95;
+/// Share of the light over a high layer of clouds that gets through it, from all sides.
+const VEILED: f32 = 0.5;
+
+/// Share of the daylight that land sends back up, by channel, as `ground_flux` has it.
+pub(crate) const LAND: Vec3 = Vec3::new(0.183, 0.166, 0.144);
+/// From so far below the lowest cloud on they may stand before land, m.
+pub(crate) const NEAR: f64 = 400.;
+
+params! {
+    /// How clouds are drawn. None of this changes how they grow.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct CloudLook {
+        /// What a cloud takes out of a ray of light where drops fill it.
+        pub dense: f32 = 0.075, "density" [0.005..=0.4, "1/m", 0.005];
+        /// Air with drops for this much is full of them, and less is torn into shreds.
+        pub full: f32 = 0.045, "full from" [0.005..=0.2, "1/m", 0.005];
+        /// How deep dry air eats into their edges.
+        pub ragged: f32 = 1.4, "ragged" [0.0..=4., "", 0.05];
+        /// How much small bulges stand out over ones twice as wide.
+        pub finer: f32 = 0.55, "small bulges" [0.0..=1., "", 0.05];
+        /// How fast they get dense from the edge inwards.
+        pub crisp: f32 = 3., "crisp" [0.5..=8., "", 0.1];
+        /// How much of their thin edges is not shown.
+        pub trims: f32 = 1.1, "thin edges off" [0.0..=3., "", 0.05];
+        /// None are drawn farther away.
+        pub far: f32 = 8e4, "distance" [1e4..=2e5, unit::KILOMETRE, 5e3];
+        /// Steps of a ray in a cloud next to the eye. Finer ones cost more.
+        pub near_step: f32 = 8., "step nearby" [2.0..=100., "m", 1.];
+        /// The same as a share of the distance.
+        pub step: f32 = 0.0055, "step" [1e-3..=0.03, unit::PERCENT, 5e-4];
+        /// How much of the light goes on forwards, which lights up edges before the sun.
+        pub forward: f32 = 0.86, "silver lining" [0.0..=0.97, "", 0.01];
+        /// How much of the light turns back to the side of the sun.
+        pub back: f32 = 0.12, "light turned back" [0.0..=0.5, unit::PERCENT, 0.01];
+        /// How much sunlight leaks through thick ones.
+        pub leaks: f32 = 0.22, "light that leaks through" [0.0..=0.4, "", 0.01];
+        /// How fast that light gets less with depth.
+        pub deepens: f32 = 0.25, "shade within" [0.02..=1., "", 0.01];
+        /// How much darker the creases between their bulges are.
+        pub creases: f32 = 1.5, "dark creases" [0.0..=6., "", 0.1];
+        /// How much the light of the sky counts in them.
+        pub sky: f32 = 1., "light of the sky" [0.0..=3., "", 0.05];
+        /// Share of the light they stop that is missing on the land. The rest goes on
+        /// nearly straight.
+        pub shade: f32 = 0.5, "shade" [0.05..=1., unit::PERCENT, 0.05];
+    }
+}
 
 /// What the clouds do to the light.
 #[derive(Clone, Copy, Debug)]
@@ -50,258 +110,792 @@ impl Default for Over {
 
 struct Wish {
     clouds: Clouds,
-    /// Middle of the maps, m east and north in the pattern.
-    middle: [f64; 2],
-    waves: usize,
+    habit: Habit,
+    /// So long after the last state, s.
+    seconds: f64,
+    /// Where the eye is in the pattern, m to the east and north.
+    eye: [f64; 2],
+    /// Towards the sun: east, north and up.
+    sun: [f64; 3],
+    gusts: Vec<Gust>,
+    /// Room of an earlier state.
+    spare: Option<Made>,
 }
-impl Wish {
-    /// Whether these clouds are too different from those of its maps, by so many
-    /// shares of the sky and seconds.
-    fn differs(&self, clouds: &Clouds, waves: usize, [cover, age]: [f64; 2]) -> bool {
-        self.waves != waves
-            || (self.clouds.cover - clouds.cover).abs() > cover
-            || (self.clouds.pattern.age() - clouds.pattern.age()).abs() > age
-    }
-}
+/// The clouds at one time.
+#[derive(Default)]
 struct Made {
-    wish: Wish,
-    /// Share of the sky that is covered there, and how thick the cloud is.
-    maps: [Vec<[u8; 2]>; MAPS],
-}
-impl Made {
-    fn new(wish: Wish) -> Self {
-        let maps = std::array::from_fn(|m| {
-            if wish.waves < FROM[m] {
-                return Vec::new();
-            }
-            let along = |k: usize| ((k as f64 + 0.5) / SIDE as f64 * 2. - 1.) * HALF[m];
-            let read = |i: usize| {
-                let at = [
-                    wish.middle[0] + along(i % SIDE),
-                    wish.middle[1] + along(i / SIDE),
-                ];
-                wish.clouds
-                    .read(at, WAVES[m].min(wish.waves))
-                    .map(|v| (v * 255.).round() as u8)
-            };
-            (0..SIDE * SIDE).map(read).collect()
-        });
-        Self { wish, maps }
-    }
-}
-/// Maps on the graphics card.
-struct Shown {
-    wish: Wish,
-    /// Since when they fade in.
-    since: f64,
+    /// They have nothing to do with the ones before.
+    new: bool,
+    /// What takes light out of a ray around a cell, 1/m, optical depth towards the sun and
+    /// up, and whether there is a cloud nearby.
+    texels: Vec<[f16; 4]>,
+    /// Optical depth towards the sun, once more.
+    shade: Vec<f32>,
+    /// Share of the sky that is covered.
+    cover: Vec<f32>,
+    /// Heights over the land between which they are, m.
+    heights: [f64; 2],
 }
 
+/// What a maker needs again each time.
+struct Maker {
+    flock: Flock,
+    thick: Vec<f32>,
+    up: Vec<f32>,
+    near: Vec<f32>,
+    soft: Vec<f32>,
+}
+impl Maker {
+    fn new(shape: Shape) -> Self {
+        Self {
+            flock: Flock::new(shape, THREADS),
+            thick: Vec::new(),
+            up: Vec::new(),
+            near: Vec::new(),
+            soft: Vec::new(),
+        }
+    }
+    fn make(&mut self, wish: Wish) -> Made {
+        let mut made = wish.spare.unwrap_or_default();
+        let (shape, wide) = (*self.flock.shape(), self.flock.shape().width());
+        // The box repeats itself. What counts is the land below the copy next to the eye.
+        let moist = |at: [f64; 2]| {
+            let copy = [0, 1].map(|k| at[k] + wide * ((wish.eye[k] - at[k]) / wide).round());
+            wish.clouds.moist(copy)
+        };
+        let Self {
+            flock,
+            thick,
+            up,
+            near,
+            soft,
+        } = self;
+        let order = wish.clouds.order();
+        let shade = &mut made.shade;
+        let look = |air: &Billows| {
+            air.thick(thick);
+            air.shade(thick, wish.sun, false, shade);
+            air.shade(thick, [0., 0., 1.], true, up);
+        };
+        ((), made.new) = flock.live(wish.seconds, &order, &wish.habit, moist, &wish.gusts, look);
+        close(&shape, thick, near);
+        soften(&shape, thick, soft);
+        made.heights = heights(&shape, thick);
+        made.cover.clear();
+        made.cover.extend(covers(&shape, thick));
+        let lights = made.shade.iter().zip(up.iter()).zip(near.iter());
+        let texel = |(thick, ((sun, sky), near)): (&f32, ((&f32, &f32), &f32))| {
+            [*thick, sun.min(6e4), sky.min(6e4), *near].map(f16::from_f32)
+        };
+        made.texels.clear();
+        made.texels.extend(soft.iter().zip(lights).map(texel));
+        made
+    }
+}
+
+/// The lowest and the highest cloud, m, with a cell more on each side.
+fn heights(shape: &Shape, thick: &[f32]) -> [f64; 2] {
+    let area = shape.side * shape.side;
+    let some = |level: &[f32]| level.iter().any(|t| *t > 0.);
+    let levels = || thick.chunks(area).map(some);
+    let Some(low) = levels().position(|some| some) else {
+        return [0.; 2];
+    };
+    let high = levels().rposition(|some| some).unwrap_or(low);
+    [low.saturating_sub(1), high + 2].map(|k| shape.height(k as f64))
+}
+/// One where a cloud is within two cells, or a ray would have to look for it.
+fn close(shape: &Shape, thick: &[f32], into: &mut Vec<f32>) {
+    let (n, wrap) = (shape.side, shape.side - 1);
+    let area = n * n;
+    into.clear();
+    into.extend(thick.iter().map(|t| f32::from(u8::from(*t > 0.))));
+    let mut row = vec![0f32; shape.levels.max(n)];
+    for level in into.chunks_mut(area) {
+        for (step, next) in [(1, n), (n, 1)] {
+            for line in 0..n {
+                let at = |i: usize| line * next + i * step;
+                (0..n).for_each(|i| row[i] = level[at(i)]);
+                for i in 0..n {
+                    let around = [n - 2, n - 1, 0, 1, 2].map(|d| row[(i + d) & wrap]);
+                    level[at(i)] = around.into_iter().fold(0., f32::max);
+                }
+            }
+        }
+    }
+    for column in 0..area {
+        (0..shape.levels).for_each(|k| row[k] = into[k * area + column]);
+        for k in 0..shape.levels {
+            let around = &row[k.saturating_sub(2)..(k + 3).min(shape.levels)];
+            into[k * area + column] = around.iter().fold(0., |a, b| a.max(*b));
+        }
+    }
+}
+/// How much cloud there is around each cell, two cells far. Clouds begin and end between
+/// one cell and the next, so their steps would show without this.
+fn soften(shape: &Shape, thick: &[f32], into: &mut Vec<f32>) {
+    let (n, area) = (shape.side, shape.side * shape.side);
+    into.clear();
+    into.extend(thick.iter().map(|t| t.min(FULLEST)));
+    let mut row = vec![0f32; n];
+    let mut below = vec![0f32; area];
+    for _ in 0..2 {
+        for level in into.chunks_mut(area) {
+            for line in level.chunks_mut(n) {
+                row.copy_from_slice(line);
+                for i in 0..n {
+                    let sides = row[(i + n - 1) % n] + row[(i + 1) % n];
+                    line[i] = 0.5 * row[i] + 0.25 * sides;
+                }
+            }
+            for i in 0..n {
+                (0..n).for_each(|j| row[j] = level[j * n + i]);
+                for j in 0..n {
+                    let sides = row[(j + n - 1) % n] + row[(j + 1) % n];
+                    level[j * n + i] = 0.5 * row[j] + 0.25 * sides;
+                }
+            }
+        }
+        // The lowest and the highest level have nothing beyond them.
+        below.copy_from_slice(&into[..area]);
+        for k in 0..shape.levels {
+            let above = (k + 1).min(shape.levels - 1) * area;
+            for i in 0..area {
+                let here = into[k * area + i];
+                let after = into[above + i];
+                into[k * area + i] = 0.5 * here + 0.25 * (below[i] + after);
+                below[i] = here;
+            }
+        }
+    }
+}
+/// How much of the sky is covered for somebody below, in a coarser map.
+fn covers(shape: &Shape, thick: &[f32]) -> Vec<f32> {
+    let (n, m) = (shape.side, shape.side / COARSE);
+    let area = n * n;
+    // Straight up, whatever the way of the sun is.
+    let mut depth = vec![0f32; area];
+    for (k, level) in thick.chunks(area).enumerate() {
+        let high = (shape.height(k as f64 + 1.) - shape.height(k as f64)) as f32;
+        depth
+            .iter_mut()
+            .zip(level)
+            .for_each(|(sum, t)| *sum += t * high);
+    }
+    let mut mean = vec![0f32; m * m];
+    for (i, depth) in depth.iter().enumerate() {
+        mean[i / n / COARSE * m + i % n / COARSE] +=
+            f32::from(u8::from(*depth > 1.)) / (COARSE * COARSE) as f32;
+    }
+    let reach = (AROUND / (shape.cell * COARSE as f64)).ceil() as i64;
+    let mut row = vec![0f32; m];
+    for (step, next) in [(1, m), (m, 1)] {
+        for line in 0..m {
+            let at = |i: usize| line * next + i * step;
+            (0..m).for_each(|i| row[i] = mean[at(i)]);
+            for i in 0..m {
+                let (mut sum, mut all) = (0., 0.);
+                for d in -reach..=reach {
+                    let share = (reach + 1 - d.abs()) as f32;
+                    sum += share * row[(i as i64 + d).rem_euclid(m as i64) as usize];
+                    all += share;
+                }
+                mean[at(i)] = sum / all;
+            }
+        }
+    }
+    mean
+}
+
+/// As many as `Frame::deck` has.
+pub(crate) const WORDS: usize = 12;
+
 pub(crate) struct Deck {
+    shape: Shape,
     maker: Sender<Wish>,
     made: Receiver<Made>,
-    texture: Texture,
-    /// Two sets of maps, and which of them is the newer one.
-    sets: [Option<Shown>; 2],
-    newer: usize,
-    waits: bool,
+    /// Both ends of the way that the picture is on lie on the card.
+    turns: Turns<Made>,
+    states: [Texture; 2],
+    /// The weather and the sun when somebody last asked for a state, and the time of the
+    /// sky for which that sun was meant.
+    kind: Option<Kind>,
+    lit: ([f64; 3], f64),
+    /// The sun of the last picture, and how fast it went by the clock of the sky.
+    sun: ([f64; 3], f64),
+    course: [f64; 3],
+    /// What blew since then, from the beginning of the sky, and since when on the clock of
+    /// the pictures.
+    gusts: Vec<(f64, Gust)>,
+    /// Time of the last picture, and that of the sky.
+    seen: f64,
+    clocked: f64,
+    /// How the texture was mixed.
+    mixed: Option<[f64; 2]>,
+    mixes: Mixes,
     /// For the shaders, and for which eye.
-    now: Option<([Vec4; 8], Location)>,
+    now: Option<([Vec4; WORDS], Location)>,
+    /// Share of the light they stop that is missing below them.
+    holds: f64,
     pub over: Over,
 }
+struct Mixes {
+    pipeline: ComputePipeline,
+    group: BindGroup,
+    share: Buffer,
+    view: TextureView,
+}
+
 impl Deck {
     pub fn new(gpu: &Gpu) -> Self {
+        Self::cut(gpu, Shape::default())
+    }
+    fn cut(gpu: &Gpu, shape: Shape) -> Self {
         let (maker, wishes) = channel::<Wish>();
         let (out, made) = channel();
         std::thread::spawn(move || {
+            let mut maker = Maker::new(shape);
             for wish in wishes {
-                if out.send(Made::new(wish)).is_err() {
+                if out.send(maker.make(wish)).is_err() {
                     return;
                 }
             }
         });
-        let size = Extent3d {
-            width: SIDE as u32,
-            height: SIDE as u32,
-            depth_or_array_layers: 2 * MAPS as u32,
-        };
+        let size = [shape.side, shape.side, shape.levels].map(|n| n as u32);
+        let states = ["Clouds before", "Clouds after"]
+            .map(|label| volume(&gpu.device, label, size, TextureUsages::COPY_DST));
+        let mixes = Mixes::new(gpu, &states, size);
         Self {
+            shape,
             maker,
             made,
-            texture: texture(&gpu.device, size),
-            sets: [None, None],
-            newer: 0,
-            waits: false,
+            turns: Turns::default(),
+            states,
+            kind: None,
+            lit: ([0., 0., 1.], 0.),
+            sun: ([0., 0., 1.], 0.),
+            course: [0.; 3],
+            gusts: Vec::new(),
+            seen: 0.,
+            clocked: 0.,
+            mixed: None,
+            mixes,
             now: None,
+            holds: 0.,
             over: Over::default(),
         }
     }
     pub fn view(&self) -> TextureView {
-        self.texture.create_view(&TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::D2Array),
-            ..Default::default()
-        })
+        self.mixes.view.clone()
     }
+
     /// The clouds of a moment, and the sun towards `sun` in the axes of the picture.
     pub fn update(&mut self, gpu: &Gpu, s: &Skylight, sun: [f64; 3], wait: bool) {
         let clouds = &s.clouds;
-        let high = clouds.base - s.eye.local[1];
-        let under = 1. - ease(-high, TOPS);
-        if under == 0. {
-            (self.now, self.over) = (None, Over::default());
+        (self.now, self.over) = (None, Over::default());
+        self.holds = f64::from(s.look.shade);
+        let (clock, eye) = (clouds.pattern.age(), clouds.within(s.eye));
+        let sun = clouds.towards(sun);
+        self.follow(sun, clock);
+        self.feel(s, clock);
+        let blown = !self.gusts.is_empty();
+        let short = if blown { BLOWN } else { STRETCH[0] };
+        let stretch = short.max(STRETCH[1] * s.pace);
+        let kind = Kind::of(&clouds.order(), &s.habit);
+        let now = Moment {
+            clock,
+            time: s.time,
+            stretch,
+            cloudy: clouds.cover > 0.,
+            blown,
+            other: self.kind.is_some_and(|asked| asked.differs(&kind)),
+            relit: self.elsewhere(sun, clock),
+        };
+        let mut turns = std::mem::take(&mut self.turns);
+        let mut studio = Sky {
+            deck: self,
+            gpu,
+            s,
+            eye,
+            clock,
+            kind,
+        };
+        turns.go(now, wait, &mut studio);
+        self.turns = turns;
+        self.look(s, eye, clouds);
+    }
+    /// How fast the sun goes, as long as it does so steadily.
+    fn follow(&mut self, sun: [f64; 3], clock: f64) {
+        let (was, then) = std::mem::replace(&mut self.sun, (sun, clock));
+        let passed = clock - then;
+        if passed <= 0. {
             return;
         }
-        let here = clouds.within(s.eye);
-        // Weather by hand and a sky that passes have clouds of their own, each on its way.
-        // Nothing leads from one to the other.
-        let ours = |wish: &Wish| wish.clouds.pattern.largest() == clouds.pattern.largest();
-        for set in &mut self.sets {
-            set.take_if(|set| !ours(&set.wish));
+        let rate = [0, 1, 2].map(|k| (sun[k] - was[k]) / passed);
+        let fast = rate.iter().map(|r| r * r).sum::<f64>().sqrt();
+        self.course = if fast < TURNS { rate } else { [0.; 3] };
+    }
+    /// Whether the sun is not where the last state has it.
+    fn elsewhere(&self, sun: [f64; 3], clock: f64) -> bool {
+        let (lit, when) = self.lit;
+        let near = (0..3).map(|k| lit[k] * sun[k]).sum::<f64>();
+        let may = ELSEWHERE.to_radians() + TURNS * (clock - when).abs();
+        self.kind.is_some() && near < may.min(3.).cos()
+    }
+    /// Remembers what blows during this picture.
+    fn feel(&mut self, s: &Skylight, clock: f64) {
+        let lasts = (s.time - self.seen).clamp(0., 0.1);
+        self.seen = s.time;
+        // Nobody asks for later states while the sky stands still.
+        if clock <= self.clocked && self.clocked - clock < 1. {
+            return;
         }
-        // A map of nothing holds everywhere.
-        let empty = |wish: &Wish| wish.clouds.cover.max(clouds.cover) <= 0.;
-        let old = self.sets[self.newer]
-            .as_ref()
-            .is_none_or(|Shown { wish, .. }| {
-                let finest = (0..MAPS).find(|m| s.waves >= FROM[*m]).unwrap_or(MAPS - 1);
-                let far = |k: usize| (here[k] - wish.middle[k]).abs() > HALF[finest] / 6.;
-                !empty(wish) && (far(0) || far(1) || wish.differs(clouds, s.waves, [OTHER, AGES]))
-            });
-        // While one set fades in there is no room for another.
-        let fades = |set: &Shown| ((s.time - set.since) / FADES).clamp(0., 1.);
-        let free = self.sets[self.newer]
-            .as_ref()
-            .is_none_or(|set| fades(set) >= 1. || s.time < set.since);
-        if old && free && !self.waits {
-            // Ahead of the eye, as far as it comes until the maps are there.
-            let _ = self.maker.send(Wish {
-                clouds: clouds.clone(),
-                middle: here,
-                waves: s.waves,
-            });
-            self.waits = true;
-        }
-        let made = if self.waits && wait {
-            self.made.recv().ok()
-        } else {
-            self.made.try_recv().ok()
-        };
-        self.waits &= made.is_none();
-        if let Some(Made { wish, maps }) = made.filter(|made| ours(&made.wish)) {
-            // The same clouds around another place. While time stands still nothing
-            // fades, and somebody may look around.
-            let same = self.sets[self.newer]
-                .as_ref()
-                .is_some_and(|set| !set.wish.differs(&wish.clouds, wish.waves, [0.; 2]));
-            self.newer ^= 1;
-            for (m, map) in maps.iter().enumerate().filter(|(_, map)| !map.is_empty()) {
-                let to = TexelCopyTextureInfo {
-                    origin: Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: (self.newer * MAPS + m) as u32,
-                    },
-                    ..self.texture.as_image_copy()
-                };
-                let layout = TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(2 * SIDE as u32),
-                    rows_per_image: Some(SIDE as u32),
-                };
-                let size = Extent3d {
-                    width: SIDE as u32,
-                    height: SIDE as u32,
-                    depth_or_array_layers: 1,
-                };
-                gpu.queue
-                    .write_texture(to, bytemuck::cast_slice(map), layout, size);
+        self.clocked = clock;
+        let many = self.gusts.len().saturating_sub(WAITING);
+        self.gusts.drain(..many);
+        let all = s.blows.len();
+        // Pictures that follow at once count as one.
+        let same = self.gusts.len().checked_sub(all).filter(|from| {
+            let same =
+                |((since, _), _): (&(f64, Gust), &Blow)| (0. ..0.2).contains(&(s.time - since));
+            self.gusts[*from..].iter().zip(&s.blows).all(same)
+        });
+        if let Some(from) = same {
+            for (_, gust) in &mut self.gusts[from..] {
+                gust.lasts += lasts;
             }
-            let first = self.sets.iter().all(Option::is_none);
-            self.sets[self.newer] = Some(Shown {
-                wish,
-                since: if first || same {
-                    s.time - FADES
-                } else {
-                    s.time
-                },
-            });
+            return;
         }
-        let share = self.sets[self.newer]
-            .as_ref()
-            .map_or(0., |set| if s.time < set.since { 1. } else { fades(set) });
-        let share = ease(share, [0., 1.]);
-        let mut all = [Vec4::ZERO; 8];
-        let [mut mean, mut cover, mut dark] = [0.; 3];
-        // As much of the clouds as covers this share of the sky.
-        let mut add = |share: f64, covers: f64| {
-            let mut clouds = clouds.clone();
-            clouds.cover = covers;
-            mean += share * covers;
-            cover += share * clouds.over(s.eye, s.waves.min(BROAD));
-            dark += share * clouds.hides(s.eye, sun, s.waves);
-        };
-        for (k, set) in self.sets.iter().enumerate() {
-            let share = if k == self.newer { share } else { 1. - share };
-            let Some(Shown { wish, .. }) = set.as_ref().filter(|_| share > 0.) else {
-                // Without maps they are one even veil.
-                add(share, clouds.cover);
-                continue;
+        self.gusts.extend(s.blows.iter().map(|blow| {
+            let gust = Gust {
+                after: clock,
+                lasts,
+                blow: *blow,
             };
-            add(share, wish.clouds.cover);
-            for m in (0..MAPS).filter(|m| wish.waves >= FROM[*m]) {
-                let [u, v] =
-                    [0, 1].map(|k| ((here[k] - wish.middle[k]) / (2. * HALF[m]) + 0.5) as f32);
-                all[k * MAPS + m] = Vec4::new(u, v, (0.5 / HALF[m]) as f32, share as f32);
+            (s.time, gust)
+        }));
+    }
+    fn upload(&mut self, gpu: &Gpu, made: &Made) {
+        let [n, levels] = [self.shape.side, self.shape.levels].map(|n| n as u32);
+        gpu.queue.write_texture(
+            self.states[1].as_image_copy(),
+            bytemuck::cast_slice(&made.texels),
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8 * n),
+                rows_per_image: Some(n),
+            },
+            Extent3d {
+                width: n,
+                height: n,
+                depth_or_array_layers: levels,
+            },
+        );
+        self.mixes.bind(gpu, &self.states);
+        self.mixed = None;
+    }
+    /// From where they stand to what the shaders and the light have to know.
+    fn look(&mut self, s: &Skylight, eye: [f64; 2], clouds: &Clouds) {
+        let shape = &self.shape;
+        let high = s.eye.local[1];
+        let [mut cover, mut depth] = [0.; 2];
+        let mut heights = [f64::INFINITY, 0f64];
+        for (made, share) in self.shown() {
+            let coarse = [0, 1].map(|k| eye[k] / (shape.cell * COARSE as f64) - 0.5);
+            let side = shape.side / COARSE;
+            cover += share * flat(&made.cover, side, coarse);
+            depth += share * made.depth(shape, eye, high);
+            if made.heights[1] > 0. {
+                heights = [
+                    heights[0].min(made.heights[0]),
+                    heights[1].max(made.heights[1]),
+                ];
             }
         }
-        let [sine, cosine] = clouds.north();
-        all[6] = DVec4::new(0., sine, cosine, mean).as_vec4();
+        if heights[1] <= 0. {
+            return;
+        }
+        let [cover, depth] = [cover, depth].map(|all| all * self.turns.left);
+        // A closed layer has single gaps, and none when higher clouds are over it.
+        let higher = clouds.order().higher() * self.turns.left;
+        let cover = (cover / CLOSED).min(1.);
+        let cover = cover + (1. - cover) * higher;
+        // Whoever is above them has the whole sky.
+        let under = 1. - ease(high, heights);
         self.over = Over {
             cover: under * cover.clamp(0., 1.),
-            lit: 1. - under * dark.clamp(0., 1.),
+            lit: (-self.holds * depth).exp() * (1. - higher),
         };
-        all[7] = DVec4::new(if mean > 0. { under } else { 0. }, self.over.lit, high, 0.).as_vec4();
+        let [sine, cosine] = clouds.north();
+        let place = eye.map(|e| (e / shape.width()).rem_euclid(1.) as f32);
+        let wide = (1. / shape.width()) as f32;
+        let grows = shape.grows - 1.;
+        // Clouds turn over slowly while they drift. Their small shapes do, too.
+        let boils = (clouds.pattern.age() / 3600.).rem_euclid(1.) as f32;
+        let mut all = [Vec4::ZERO; WORDS];
+        all[0] = Vec4::new(place[0], place[1], wide, high as f32);
+        all[1] = Vec4::new(
+            clouds.cover as f32,
+            sine as f32,
+            cosine as f32,
+            clouds.base as f32,
+        );
+        all[2] = Vec4::new(
+            (shape.first / grows) as f32,
+            (1. / shape.grows.ln()) as f32,
+            shape.levels as f32,
+            1.,
+        );
+        all[3] = Vec4::new(heights[0] as f32, heights[1] as f32, boils, s.look.shade);
+        all[7] = Vec4::new(under as f32, self.over.lit as f32, 0., 0.);
+        let look = &s.look;
+        all[8] = Vec4::new(look.dense, 1. / look.full, look.ragged, look.crisp);
+        all[9] = Vec4::new(look.trims, look.far, look.near_step, look.step);
+        all[10] = Vec4::new(look.forward, look.back, look.leaks, look.sky);
+        all[11] = Vec4::new(look.deepens, look.creases, higher as f32, look.finer);
         self.now = Some((all, s.eye));
     }
-    /// For a picture from `eye`, which a lens may have lifted out of the ground.
-    pub fn describe(&self, frame: &mut Frame, eye: Location) {
+    /// Share of the sunlight that gets past them to a place: the same as in the picture.
+    pub fn lit(&self, clouds: &Clouds, at: Location) -> f64 {
+        let (at, high) = (clouds.within(at), at.local[1]);
+        let depths = self
+            .shown()
+            .map(|(made, share)| share * made.depth(&self.shape, at, high));
+        let depth = self.turns.left * depths.sum::<f64>();
+        (-self.holds * depth).exp()
+    }
+    /// The states that are in the picture, and how much of it each is.
+    fn shown(&self) -> impl Iterator<Item = (&Made, f64)> {
+        let share = self.turns.share;
+        let both = self.turns.ends.iter().zip([1. - share, share]);
+        both.filter_map(|(end, share)| Some((&end.as_ref().filter(|_| share > 0.)?.what, share)))
+    }
+    /// Brings the volume to the moment that the next frame shows.
+    pub fn mix(&mut self, gpu: &Gpu, cmd: &mut CommandEncoder, meter: &mut Meter) {
+        // What was there before the first clouds is on the card, but not in the picture.
+        let [before, after] = [0, 1].map(|end| {
+            let share = [1. - self.turns.share, self.turns.share][end];
+            f64::from(u8::from(self.turns.ends[end].is_some())) * share * self.turns.left
+        });
+        let same = |was: [f64; 2]| (was[0] - before).abs().max((was[1] - after).abs()) < 1e-3;
+        if self.now.is_none() || self.mixed.is_some_and(same) {
+            return;
+        }
+        self.mixed = Some([before, after]);
+        let share = [before as f32, after as f32, 0., 0.];
+        gpu.queue
+            .write_buffer(&self.mixes.share, 0, bytemuck::bytes_of(&share));
+        let mut pass = cmd.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Clouds of the moment"),
+            timestamp_writes: meter.compute("Clouds of the moment"),
+        });
+        pass.set_pipeline(&self.mixes.pipeline);
+        pass.set_bind_group(0, &self.mixes.group, &[]);
+        let [n, levels] = [self.shape.side, self.shape.levels].map(|n| n.div_ceil(4) as u32);
+        pass.dispatch_workgroups(n, n, levels);
+    }
+    /// For a picture from `eye`, which a lens may have lifted out of the ground. The
+    /// clouds stand in the light of `aloft`, `above` them is a clear sky and `below` the
+    /// land. `all` is what comes down on level ground so high up.
+    pub fn describe(
+        &self,
+        frame: &mut Frame,
+        eye: Location,
+        [aloft, above, all, below]: [Vec3; 4],
+    ) {
         let Some((mut now, asked)) = self.now else {
             return;
         };
         let [x, y, z] = eye.relative_to(asked).map(|v| v as f32);
-        let [_, sine, cosine, _] = now[6].to_array();
+        let [_, sine, cosine, _] = now[1].to_array();
         // East and north, see `Site::compass`.
-        let way = Vec2::new(z * sine - x * cosine, x * sine + z * cosine);
-        for map in &mut now[..2 * MAPS] {
-            let by = way * map.z;
-            *map += Vec4::new(by.x, by.y, 0., 0.);
-        }
-        now[7].z -= y;
-        // Fog has no base. Clouds that low would be one.
-        now[6].x = now[7].z.max(60.);
+        let way = Vec2::new(z * sine - x * cosine, x * sine + z * cosine) * now[0].z;
+        now[0] += Vec4::new(way.x, way.y, 0., y);
+        // The higher clouds of a rainy day make one grey light of sun and sky.
+        let higher = now[11].z;
+        now[4] = (aloft * (1. - higher)).extend(0.);
+        now[5] = above.lerp(all * VEILED, higher).extend(0.);
+        now[6] = below.extend(0.);
         frame.deck = now;
     }
+    /// Whether there are any in the picture.
+    pub fn shows(&self) -> bool {
+        self.now.is_some()
+    }
+    /// The height of the lowest one over the land, m.
+    pub fn lowest(&self) -> f64 {
+        self.now
+            .map_or(f64::INFINITY, |(all, _)| f64::from(all[3].x))
+    }
+}
+/// The thread and the card, for the states of a picture.
+struct Sky<'a> {
+    deck: &'a mut Deck,
+    gpu: &'a Gpu,
+    s: &'a Skylight,
+    eye: [f64; 2],
+    clock: f64,
+    kind: Kind,
+}
+impl Studio<Made> for Sky<'_> {
+    fn ask(&mut self, then: f64, lives: f64, spare: Option<Made>) {
+        let deck = &mut *self.deck;
+        // What blows while they do not live on waits for the next time.
+        let some = if lives > 0. { deck.gusts.len() } else { 0 };
+        let gusts = deck.gusts.drain(..some).map(|(_, mut gust)| {
+            gust.after -= then - lives;
+            gust
+        });
+        // Where it will be by then.
+        let ahead = (then - self.clock).max(0.);
+        let sun = [0, 1, 2].map(|k| deck.sun.0[k] + deck.course[k] * ahead);
+        let long = sun.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let sun = sun.map(|v| v / long);
+        // The thread only ends with the deck.
+        let _ = deck.maker.send(Wish {
+            clouds: self.s.clouds.clone(),
+            habit: self.s.habit,
+            seconds: lives,
+            eye: self.eye,
+            sun,
+            gusts: gusts.collect(),
+            spare,
+        });
+        (deck.lit, deck.kind) = ((sun, then), Some(self.kind));
+    }
+    fn take(&mut self, wait: bool) -> Option<(Made, bool)> {
+        let made = if wait {
+            self.deck.made.recv().ok()
+        } else {
+            self.deck.made.try_recv().ok()
+        }?;
+        let new = made.new;
+        Some((made, new))
+    }
+    fn show(&mut self, state: &Made) {
+        self.deck.states.swap(0, 1);
+        self.deck.upload(self.gpu, state);
+    }
+}
+impl Made {
+    /// Optical depth on the way to the sun, at a place in the pattern.
+    fn depth(&self, shape: &Shape, at: [f64; 2], high: f64) -> f64 {
+        let area = shape.side * shape.side;
+        let k = (shape.level(high) - 0.5).clamp(0., (shape.levels - 1) as f64);
+        let low = (k as usize).min(shape.levels - 2);
+        let place = at.map(|v| v / shape.cell - 0.5);
+        let read = |k: usize| flat(&self.shade[k * area..][..area], shape.side, place);
+        read(low) + (read(low + 1) - read(low)) * (k - low as f64)
+    }
+}
+/// Between four numbers of a map that repeats itself.
+fn flat(map: &[f32], n: usize, [x, y]: [f64; 2]) -> f64 {
+    let at = |i: f64, j: f64| {
+        let [i, j] = [i, j].map(|v| (v as i64).rem_euclid(n as i64) as usize);
+        f64::from(map[j * n + i])
+    };
+    let (i, j) = (x.floor(), y.floor());
+    let row = |j: f64| at(i, j) + (at(i + 1., j) - at(i, j)) * (x - i);
+    row(j) + (row(j + 1.) - row(j)) * (y - j)
+}
+
+impl Mixes {
+    fn new(gpu: &Gpu, states: &[Texture; 2], size: [u32; 3]) -> Self {
+        let device = &gpu.device;
+        let mixed = volume(device, "Clouds", size, TextureUsages::STORAGE_BINDING);
+        let module = shader(
+            device,
+            "Clouds of the moment",
+            &[include_str!("../shaders/mix.wgsl")],
+        );
+        let share = device.create_buffer(&BufferDescriptor {
+            label: Some("Way between two states of the clouds"),
+            size: 16,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let layout = Self::layout(device);
+        let pipeline = compute(
+            device,
+            &module,
+            "Clouds of the moment",
+            "mix_cs",
+            &[Some(&layout)],
+        );
+        let view = mixed.create_view(&Default::default());
+        let group = Self::group(device, states, &share, &view);
+        Self {
+            pipeline,
+            group,
+            share,
+            view,
+        }
+    }
+    fn layout(device: &Device) -> BindGroupLayout {
+        let entry = |binding, ty| BindGroupLayoutEntry {
+            binding,
+            visibility: ShaderStages::COMPUTE,
+            ty,
+            count: None,
+        };
+        let state = BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: false },
+            view_dimension: TextureViewDimension::D3,
+            multisampled: false,
+        };
+        device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Clouds of the moment"),
+            entries: &[
+                entry(
+                    0,
+                    BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                entry(1, state),
+                entry(2, state),
+                entry(
+                    3,
+                    BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: TextureFormat::Rgba16Float,
+                        view_dimension: TextureViewDimension::D3,
+                    },
+                ),
+            ],
+        })
+    }
+    fn group(
+        device: &Device,
+        states: &[Texture; 2],
+        share: &Buffer,
+        to: &TextureView,
+    ) -> BindGroup {
+        let [before, after] = states
+            .each_ref()
+            .map(|t| t.create_view(&Default::default()));
+        crate::gpu::group(
+            device,
+            &Self::layout(device),
+            &[
+                share.as_entire_binding(),
+                BindingResource::TextureView(&before),
+                BindingResource::TextureView(&after),
+                BindingResource::TextureView(to),
+            ],
+        )
+    }
+    fn bind(&mut self, gpu: &Gpu, states: &[Texture; 2]) {
+        self.group = Self::group(&gpu.device, states, &self.share, &self.view);
+    }
+}
+
+fn volume(device: &Device, label: &str, size: [u32; 3], usage: TextureUsages) -> Texture {
+    device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size: Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: size[2],
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D3,
+        format: TextureFormat::Rgba16Float,
+        usage: usage | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
 }
 /// One empty texel for pictures without such a sky.
 pub(crate) fn nothing(device: &Device) -> TextureView {
-    let size = Extent3d {
-        width: 1,
-        height: 1,
-        depth_or_array_layers: 1,
-    };
-    texture(device, size).create_view(&TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::D2Array),
-        ..Default::default()
-    })
+    volume(device, "No clouds", [1; 3], TextureUsages::COPY_DST).create_view(&Default::default())
 }
-fn texture(device: &Device, size: Extent3d) -> Texture {
-    device.create_texture(&TextureDescriptor {
-        label: Some("Clouds over the land"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: TextureFormat::Rg8Unorm,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
-    })
+
+/// The picture of the clouds, half as fine as the others. They are soft.
+pub(crate) fn picture(device: &Device, size: [u32; 2]) -> TextureView {
+    crate::gpu::texture(
+        device,
+        "Clouds in the picture",
+        size.map(|s| s.div_ceil(2)),
+        crate::gpu::HDR,
+        TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+    )
+    .create_view(&Default::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHAPE: Shape = Shape {
+        side: 32,
+        levels: 16,
+        cell: 100.,
+        first: 100.,
+        grows: 1.02,
+    };
+
+    #[test]
+    fn a_ray_hears_of_a_cloud_before_it_is_there() {
+        let mut thick = vec![0f32; SHAPE.cells()];
+        thick[SHAPE.index([0, 31, 8])] = 0.05;
+        let mut near = Vec::new();
+        close(&SHAPE, &thick, &mut near);
+        for (at, there) in [
+            ([0, 31, 8], true),
+            ([30, 1, 10], true),
+            ([2, 29, 6], true),
+            ([3, 31, 8], false),
+            ([0, 31, 11], false),
+        ] {
+            assert_eq!(near[SHAPE.index(at)] > 0., there, "{at:?}");
+        }
+        let [low, high] = heights(&SHAPE, &thick);
+        assert!(low < SHAPE.height(8.) && high > SHAPE.height(9.));
+        assert_eq!(heights(&SHAPE, &vec![0.; SHAPE.cells()]), [0.; 2]);
+    }
+
+    /// A cloud that begins between two cells does so over some of them in the picture, and
+    /// also where the box ends and begins again.
+    #[test]
+    fn the_steps_of_cells_do_not_show() {
+        let inside = |[i, j, k]: [usize; 3]| !(6..28).contains(&i) && j < 9 && (5..11).contains(&k);
+        let all = || {
+            let levels = (0..SHAPE.levels).flat_map(|k| (0..32).map(move |j| (j, k)));
+            levels.flat_map(|(j, k)| (0..32).map(move |i| [i, j, k]))
+        };
+        let mut thick = vec![0f32; SHAPE.cells()];
+        for at in all().filter(|at| inside(*at)) {
+            thick[SHAPE.index(at)] = 2. * FULLEST;
+        }
+        let mut soft = Vec::new();
+        soften(&SHAPE, &thick, &mut soft);
+        let read = |[i, j, k]: [usize; 3]| soft[SHAPE.index([i % 32, j % 32, k])] / FULLEST;
+        for [i, j, k] in all().filter(|at| at[2] + 1 < SHAPE.levels) {
+            for next in [[i + 1, j, k], [i, j + 1, k], [i, j, k + 1]] {
+                let step = (read([i, j, k]) - read(next)).abs();
+                assert!(step < 0.4, "{step} from {i} {j} {k}");
+            }
+        }
+        assert!(read([1, 4, 8]) > 0.99 && read([16, 20, 8]) == 0.);
+        let count = all().filter(|at| inside(*at)).count() as f32;
+        let sum = soft.iter().sum::<f32>() / FULLEST;
+        assert!((sum / count - 1.).abs() < 1e-3, "{sum} of {count}");
+    }
+
+    #[test]
+    fn half_a_sky_is_half_covered_far_from_the_edge() {
+        let wide = Shape { side: 128, ..SHAPE };
+        let thick: Vec<f32> = (0..wide.cells())
+            .map(|i| if i % 128 < 64 { 0.01 } else { 0. })
+            .collect();
+        let cover = covers(&wide, &thick);
+        let read = |x: f64| flat(&cover, 32, [x, 7.3]);
+        assert!(read(7.5) > 0.95 && read(23.5) < 0.05);
+        assert!((read(15.5) - 0.5).abs() < 0.05);
+        let mean = cover.iter().sum::<f32>() / 1024.;
+        assert!((mean - 0.5).abs() < 1e-3);
+    }
 }
