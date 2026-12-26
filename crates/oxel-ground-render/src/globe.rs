@@ -24,6 +24,10 @@ pub trait Skin: Send + Sync {
     fn point(&self, up: DVec3, height: f64) -> DVec3;
     /// Waves of the land shorter than `detail` metres may be left out.
     fn look(&self, up: DVec3, detail: f64) -> Look;
+    /// Counts up whenever it looks different from before.
+    fn turned(&self) -> u64 {
+        0
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
@@ -288,7 +292,8 @@ struct Wishes {
     over: bool,
 }
 type Desk = (Mutex<Wishes>, Condvar);
-type Made = (Key, Patch);
+/// The last is [`Skin::turned`] as it was before somebody looked.
+type Made = (Key, Patch, u64);
 
 fn work(desk: &Desk) {
     loop {
@@ -307,13 +312,16 @@ fn work(desk: &Desk) {
             }
         };
         // Nobody waits for it any more if there is another planet by now.
-        let _ = out.send((key, Patch::new(&*skin, key)));
+        let turned = skin.turned();
+        let _ = out.send((key, Patch::new(&*skin, key), turned));
     }
 }
 
 /// A patch in the memory of the graphics card.
 struct Loaded {
     slot: usize,
+    /// Which [`Skin::turned`] it shows.
+    turned: u64,
     middle: DVec3,
     /// Of a ball around it, m.
     reach: f64,
@@ -366,7 +374,9 @@ pub(crate) struct Planet {
     /// Patches in the picture, with the share of their own detail.
     drawn: Vec<(Key, f64)>,
     open: Vec<Open>,
-    /// Those that are not there, and how far away they are, m.
+    /// How the planet looks now, see [`Skin::turned`].
+    turned: u64,
+    /// Those that are not there or show how it looked before, and how far away they are, m.
     missing: Vec<(Key, f64)>,
     /// How often [`Self::choose`] has looked, and how fine it wants the patches.
     looks: u64,
@@ -435,6 +445,7 @@ impl Planet {
             over: vec![],
             drawn: vec![],
             open: vec![],
+            turned: 0,
             missing: vec![],
             looks: 0,
             fine: 1.,
@@ -446,9 +457,16 @@ impl Planet {
         self.last = None;
     }
 
-    fn load(&mut self, gpu: &Gpu, key: Key, patch: Patch) {
+    fn load(&mut self, gpu: &Gpu, (key, patch, turned): Made) {
         self.asked.remove(&key);
-        if self.loaded.contains_key(&key) {
+        if let Some(l) = self.loaded.get_mut(&key) {
+            if l.turned != turned
+                && let Some(vertices) = &self.vertices
+            {
+                // It takes the place of the one before, which was drawn until now.
+                fill(gpu, vertices, l.slot, &patch);
+                (l.turned, l.middle, l.reach) = (turned, patch.middle, patch.reach);
+            }
             return;
         }
         if self.free.is_empty() {
@@ -475,15 +493,12 @@ impl Planet {
                 mapped_at_creation: false,
             })
         });
-        gpu.queue.write_buffer(
-            vertices,
-            (slot * VERTICES * size_of::<Vertex>()) as u64,
-            bytemuck::cast_slice(&patch.vertices),
-        );
+        fill(gpu, vertices, slot, &patch);
         self.loaded.insert(
             key,
             Loaded {
                 slot,
+                turned,
                 middle: patch.middle,
                 reach: patch.reach,
                 seen: self.looks,
@@ -537,15 +552,17 @@ impl Planet {
             .filter(|l| !globe.wait && l.eye.distance(eye) < LEAPS * globe.over.max(100.))
             .map(|l| (globe.now - l.now).clamp(0., LONGEST));
         let covers = self.covers(globe, lens, mesh, passed);
+        self.turned = globe.skin.turned();
         let wanted = loop {
             for _ in 0..if globe.wait { usize::MAX } else { LOADS } {
-                let Ok((key, patch)) = self.ready.try_recv() else {
+                let Ok(made) = self.ready.try_recv() else {
                     break;
                 };
-                self.load(gpu, key, patch);
+                self.load(gpu, made);
             }
             self.choose(globe, lens, mesh, covers, passed);
-            let wanted = self.missing.len()
+            let new = |m: &&(Key, f64)| !self.loaded.contains_key(&m.0);
+            let wanted = self.missing.iter().filter(new).count()
                 + self
                     .loaded
                     .values()
@@ -560,8 +577,8 @@ impl Planet {
             if done || !globe.wait {
                 break wanted;
             }
-            if let Ok((key, patch)) = self.ready.recv() {
-                self.load(gpu, key, patch);
+            if let Ok(made) = self.ready.recv() {
+                self.load(gpu, made);
             }
         };
         self.put(gpu, globe, lens, covers, wants_targets);
@@ -715,7 +732,7 @@ impl Planet {
             );
             let at = globe.middle + globe.turn * middle;
             let distance = (at.distance(eye) - size).max(0.);
-            if here.is_none() {
+            if here.is_none_or(|l| l.turned != self.turned) {
                 self.missing.push((key, distance));
             }
             let out = planes
@@ -827,6 +844,15 @@ impl Planet {
     }
 }
 
+/// Puts a patch into its place in the memory of the graphics card.
+fn fill(gpu: &Gpu, vertices: &Buffer, slot: usize, patch: &Patch) {
+    gpu.queue.write_buffer(
+        vertices,
+        (slot * VERTICES * size_of::<Vertex>()) as u64,
+        bytemuck::cast_slice(&patch.vertices),
+    );
+}
+
 /// Metres from the eye within which a patch is not fine enough, at best.
 fn reach(globe: &Globe<'_>, lens: &Lens, key: Key) -> f64 {
     let square = key.square(globe.skin.radius());
@@ -839,8 +865,12 @@ mod tests {
     use oxel_ground::Location;
     use wgpu::{BackendOptions, Backends, Instance, InstanceDescriptor, NoopBackendOptions};
 
-    struct Ball;
+    #[derive(Default)]
+    struct Ball(std::sync::atomic::AtomicU64);
     impl Skin for Ball {
+        fn turned(&self) -> u64 {
+            self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
         fn radius(&self) -> f64 {
             6.4e6
         }
@@ -877,7 +907,7 @@ mod tests {
             Self {
                 planet: Planet::new(&gpu.device),
                 gpu,
-                skin: Arc::new(Ball),
+                skin: Arc::new(Ball::default()),
                 now: 0.,
             }
         }
@@ -924,6 +954,34 @@ mod tests {
             needs >= Some(5) && finest >= needs,
             "{finest:?} of {needs:?}"
         );
+    }
+
+    /// The far land stayed as it was until somebody flew away and came back.
+    #[test]
+    fn another_look_takes_the_place_of_the_last_one() {
+        let mut rig = Rig::new();
+        let ball = Arc::new(Ball::default());
+        rig.skin = ball.clone();
+        rig.look(3e5, Hole::default(), true);
+        let before = rig.drawn();
+        ball.0.store(1, std::sync::atomic::Ordering::Relaxed);
+        let old = |rig: &Rig| {
+            let seen = |l: &&Loaded| l.seen == rig.planet.looks && l.turned == 0;
+            rig.planet.loaded.values().filter(seen).count()
+        };
+        for _ in 0..500 {
+            rig.look(3e5, Hole::default(), false);
+            // Meanwhile the last one stays in the picture.
+            assert_eq!(rig.drawn(), before);
+            if old(&rig) == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(old(&rig), 0);
+        // And then it is quiet.
+        rig.look(3e5, Hole::default(), false);
+        assert!(rig.planet.missing.is_empty() && rig.planet.asked.is_empty());
     }
 
     /// Patches that came late showed all that they know at once, on the way down and on
@@ -1019,7 +1077,7 @@ mod tests {
             }
             fn look(&self, up: DVec3, detail: f64) -> Look {
                 std::thread::sleep(std::time::Duration::from_micros(20));
-                Ball.look(up, detail)
+                Ball::default().look(up, detail)
             }
         }
         let mut rig = Rig::new();
@@ -1052,7 +1110,7 @@ mod tests {
         });
         let gpu = Gpu::new(&instance, None).unwrap();
         let mut planet = Planet::new(&gpu.device);
-        let skin: Arc<dyn Skin> = Arc::new(Ball);
+        let skin: Arc<dyn Skin> = Arc::new(Ball::default());
         let height = 200.;
         let camera = crate::camera::Orbit {
             yaw: 0.,

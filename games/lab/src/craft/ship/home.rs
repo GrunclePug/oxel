@@ -209,6 +209,9 @@ impl Skin for Face {
     fn point(&self, up: DVec3, height: f64) -> DVec3 {
         self.shape.point(up, height)
     }
+    fn turned(&self) -> u64 {
+        self.made.as_ref().map_or(0, |land| land.turned())
+    }
     fn look(&self, up: DVec3, detail: f64) -> Look {
         let Some(relief) = &self.relief else {
             return Look {
