@@ -123,7 +123,7 @@ impl Year {
     /// At a height over the sea, where the year at the sea has the mean `sea`, so many km
     /// from the edge of the continent. Seas even it out, and so does the sun near the
     /// equator. Its numbers and those of [`LAPSE`] give the lines of trees and of snow of
-    /// 17 places between the equator and 78 degrees within some 400 m.
+    /// 12 places between the equator and 78 degrees within some 300 m in the mean.
     pub fn at(sea: f32, inland: f32, height: f32) -> Self {
         let far = 0.4 + 0.5 * smooth(0., 800., inland);
         // The ice of the poles never lets their summer come.
@@ -149,8 +149,8 @@ impl Year {
     pub fn summer(self) -> f32 {
         self.mean + 0.9 * self.swing
     }
-    /// How well trees do, 0 to 1. They need 94 days whose mean is 6.4 °C (Paulsen and
-    /// Körner 2014).
+    /// How well trees do, 0 to 1. The last ones stand where 94 days have a mean of 6.4 °C
+    /// (Paulsen and Körner 2014), and a closed wood needs somewhat more.
     fn trees(self) -> f32 {
         let [days, warm] = self.season();
         smooth(80., 110., days) * smooth(5.4, 8.4, warm)
@@ -502,6 +502,7 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
         inland: c.inland,
         ..Ground::default()
     };
+    let dry = rule.has_dried(z);
     let mut sum = [0.; 3];
     // The mean over a normal spread, at the points where a cubic is exact.
     // Banks and bars stand some metres out of a plain at the level of the sea, so little of
@@ -516,7 +517,7 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
             slope,
             bare: bare(&g, slope, 0., [n, -n], 0.),
             open,
-            level: (z < 5.).then_some(0.),
+            level: (z < 5. && !dry).then_some(0.),
             sand,
             n: [n, -n, 0.],
             rule,

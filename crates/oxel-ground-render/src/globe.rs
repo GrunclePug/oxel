@@ -554,7 +554,6 @@ impl Planet {
             .filter(|l| !globe.wait && l.eye.distance(eye) < LEAPS * globe.over.max(100.))
             .map(|l| (globe.now - l.now).clamp(0., LONGEST));
         let covers = self.covers(globe, lens, mesh, passed);
-        self.turned = globe.skin.turned();
         let wanted = loop {
             for _ in 0..if globe.wait { usize::MAX } else { LOADS } {
                 let Ok(made) = self.ready.try_recv() else {
@@ -562,6 +561,8 @@ impl Planet {
                 };
                 self.load(gpu, made);
             }
+            // Somebody may turn it while this waits.
+            self.turned = globe.skin.turned();
             self.choose(globe, lens, mesh, covers, passed);
             let new = |m: &&(Key, f64)| !self.loaded.contains_key(&m.0);
             let wanted = self.missing.iter().filter(new).count()

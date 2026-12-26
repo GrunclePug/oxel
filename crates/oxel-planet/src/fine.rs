@@ -205,8 +205,9 @@ impl World {
         if mean.iter().any(|&z| z.abs() < 60.) {
             let cells: Vec<f32> = self.wide(face, from);
             let pool = |k: usize| flow[k].pool;
-            let strand = rivers::strand(&mean, pool, WIDE, h);
-            coast = rivers::coast(&mean, pool, WIDE, h);
+            let land = rivers::inland(&mean, pool, WIDE, h);
+            let strand = rivers::strand(&land, h);
+            coast = rivers::coast(&mean, pool, &land, WIDE, h);
             (open.iter_mut().zip(cells).zip(strand)).for_each(|((o, wide), near)| *o = wide * near);
         }
         let (mut sand, mut phase) = (vec![0f32; n], vec![[0f64; 3]; n]);
@@ -328,6 +329,7 @@ impl World {
         let (a, b) = (spline(q[0] - i).0, spline(q[1] - j).0);
         let side = SIDE as i32;
         let mut z = 0.;
+        let mut last = None;
         for k in 0..16 {
             let id = Id {
                 level,
@@ -336,8 +338,17 @@ impl World {
                 j: j as i32 + k / 4 - 1,
             };
             if let Some((id, _)) = s.resolve(id) {
-                let t = self.tile(level, id.face, id.i / side, id.j / side);
-                let mean = t.mean[(id.j % side * side + id.i % side) as usize];
+                // The globe itself has no tiles.
+                let mean = if level == self.globe.level {
+                    self.globe.mean(index(id))
+                } else {
+                    let key = (id.face, id.i / side, id.j / side);
+                    if last.as_ref().is_none_or(|(k, _)| *k != key) {
+                        last = Some((key, self.tile(level, key.0, key.1, key.2)));
+                    }
+                    let (_, t) = last.as_ref().expect("it was just put there");
+                    t.mean[(id.j % side * side + id.i % side) as usize]
+                };
                 z += a[k as usize % 4] * b[k as usize / 4] * smooth(0., -4., mean);
             }
         }
@@ -482,7 +493,7 @@ impl Patch {
     /// Mean air temperature of the year at the ground in °C.
     pub fn air(&mut self, g: &Globe, u: f32, v: f32) -> f64 {
         let z = self.spot(g, u, v).column.height;
-        f64::from(self.ground.warm) - 0.0065 * z.max(0.)
+        f64::from(self.ground.warm) - f64::from(cover::LAPSE) * z.max(0.)
     }
     fn go(&mut self, i: usize, j: usize) {
         let s = &*self.sheet;
@@ -668,7 +679,7 @@ impl Patch {
 
         // Waves cut a beach and leave a cliff behind it.
         let open = if base.abs() < 60. && pool == 0. {
-            s.blend(&s.open, q[0], q[1])
+            s.blend(&s.open, q[0], q[1]) * (1. - smooth(45., 60., base.abs()))
         } else {
             0.
         };
@@ -694,7 +705,7 @@ impl Patch {
         // Dunes of blown sand on flat dry land.
         let mut sand = 0.;
         if g.rain < 0.22 && base > 0. {
-            let much = s.blend(&s.sand, q[0], q[1]);
+            let much = s.blend(&s.sand, q[0], q[1]) * smooth(0., 2., base);
             if much > 0. {
                 let (k, (a, _), (b, _)) = s.knot(q[0], q[1]);
                 let phase = |i: usize| -> f64 {
@@ -728,11 +739,9 @@ impl Patch {
         }
 
         // Small relief. Soil creeps smooth, rock breaks into steps.
-        let quiet = if sand > 0.3 || washed > 0.3 && z < 4. {
-            0.15
-        } else {
-            1.
-        };
+        let moved =
+            smooth(0.15, 0.45, sand).max(smooth(0.15, 0.45, washed) * (1. - smooth(3., 5., z)));
+        let quiet = 1. - 0.85 * moved;
         let soft = (0.004 + 0.018 * smooth(0.02, 0.35, slope)) * quiet;
         let hard = 0.075 * bare;
         let mut lean = [dx + 0.4 * lean[0], dy + 0.4 * lean[1]];
@@ -788,8 +797,8 @@ impl Patch {
                 continue;
             }
             // Water stands in a channel, not on a dam across lower ground.
-            let wet = r.wet && full >= pool && full < z + 2.5;
-            let (top, deep) = (full.min(if r.wet { z + 1.5 } else { z }), deep * fade);
+            let wet = r.wet && full >= pool && full < z + DAM;
+            let (top, deep) = (full.min(if r.wet { z + DAM } else { z }), deep * fade);
             let e = smooth(0., width, out);
             let here = if out < 0. {
                 top - deep * r.bed(f, [n[0], n[1], n[2], n[3]])
@@ -834,6 +843,12 @@ impl Patch {
         if z < pool + 2. && g.top > -1e4 {
             level = Some(pool.max(level.unwrap_or(f32::MIN)));
         }
+        // A sea that has gone long ago leaves land like any other.
+        let rule = self.rule;
+        let dry = pool == 0. && rule.has_dried(z);
+        if dry {
+            (level, washed) = (None, 0.);
+        }
         let under = level.map_or(0., |l| (l - z).max(0.));
         let waves = if washed > 0. && pool == 0. && bed[0] == 0. {
             // Every wave comes up a little farther in one place than in the next.
@@ -850,8 +865,7 @@ impl Patch {
                 over: level.map_or(deep, |l| z - l),
             }
         });
-        let rule = self.rule;
-        let steeper = rule.relief as f32;
+        let steeper = rule.steeper(z);
         let bare = if steeper == 1. {
             bare
         } else {
@@ -885,7 +899,7 @@ impl Patch {
             },
         );
         if near == 0. {
-            column.steepest = f64::from(steepest * steeper);
+            column.steepest = f64::from(steepest * steeper.max(rule.steeper(0.)));
         }
         rule.shift(&mut column);
         Spot {
@@ -923,12 +937,17 @@ fn reached(z: f32, beach: f32, open: f32) -> f32 {
     let swash = 0.5 * (high * long * (0.563 * beach * beach + 0.004)).sqrt();
     let now = open * 1.1 * (steep + swash);
     let last = now + open * tide;
-    if z > last {
+    let up = if z > last {
         (1. - (z - last) / beach).max(0.)
     } else {
-        1. + ((last - z) / (last - now)).min(1.)
-    }
+        1. + ((last - z) / (last - now).max(1e-6)).min(1.)
+    };
+    // Where no waves come there is no line.
+    up * smooth(0., 0.1, open)
 }
+
+/// So far a river may stand above low ground beside it, between banks of its own sand, m.
+const DAM: f32 = 2.5;
 
 /// Metres from the water within which nodes of 19 m do not say how far it is.
 const LINE: f32 = 14.;
@@ -962,7 +981,10 @@ fn shore(z: f32, slope: f32, far: f32, open: f32, g: &Ground, n: [f32; 3]) -> St
         berm - 0.25 * smooth(0., 10., x - crest)
     };
     // What fell from the cliff lies at its foot.
-    let foot = smooth(0.35, 0.8, s) * smooth(0.55 * end, end, x) * (1. - smooth(end, 1.5 * end, x));
+    let foot = smooth(0., 0.5, z)
+        * smooth(0.35, 0.8, s)
+        * smooth(0.55 * end, end, x)
+        * (1. - smooth(end, 1.5 * end, x));
     let fallen = foot * open * 1.3 * (0.5 * n[0] + 0.6 * n[1] + 0.5 * n[2]).clamp(0., 1.2);
     // A ridge of blown sand behind a flat beach.
     let ridge = open
@@ -1085,6 +1107,8 @@ mod tests {
             // It ends a metre up the beach.
             assert_eq!(reached(line + 1.05 * beach, beach, open), 0.);
         }
+        // It fades with the waves.
+        assert!(reached(0., 0.05, 1e-3) < 0.01 && reached(0., 0.05, 1e-40) == 0.);
         // Pebbles are steep, and waves run up farther.
         assert!(reached(1., BEACH[1], 1.) > reached(1., BEACH[0], 1.));
     }
@@ -1190,7 +1214,8 @@ mod tests {
                 _ => -5.5,
             })
             .collect();
-        let far = rivers::coast(&mean, |_| 0., WIDE, 19.);
+        let land = rivers::inland(&mean, |_| 0., WIDE, 19.);
+        let far = rivers::coast(&mean, |_| 0., &land, WIDE, 19.);
         let at = |x: usize| far[20 * WIDE + x];
         let worked = |z, slope, x| shore(z, slope, at(x), 1., &Ground::default(), [0.; 3]).z;
         let crest = worked(12., 0., 20);

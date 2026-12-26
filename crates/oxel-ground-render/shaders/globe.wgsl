@@ -61,8 +61,9 @@ fn globe_height(up:f32, t:f32)->f32 {
 var<private> globe_below:vec4f;
 /// The light that air over black ground sends to an eye high up, in the units of
 /// `globe_air`: `up` is the sine of the sun there, `down` how steeply the eye looks at it,
-/// and `c` the cosine between the way of the light and the look. Pictures from space stations and satellites have it taken out ("dark object
-/// subtraction", Chavez 1988): it only lays a blue veil over all colours.
+/// and `c` the cosine between the way of the light and the look. Pictures from space
+/// stations and satellites have it taken out ("dark object subtraction", Chavez 1988): it
+/// only lays a blue veil over all colours.
 fn globe_veil(up:f32, down:f32, c:f32)->vec3f {
     let specks=globe_specks();
     let tau=(GLOBE_MOLECULES+specks+GLOBE_OZONE)*(1./max(down,0.05)+1./max(up,0.02));

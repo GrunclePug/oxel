@@ -506,7 +506,8 @@ impl Net<'_> {
         // For each node of the tile, the reaches that can matter to its cell.
         let mut pairs: Vec<(u32, u32, f32)> = Vec::new();
         for (r, c) in reaches.iter().enumerate() {
-            let far = (c.half[0].max(c.half[1]) + bank(c) + 0.75 * h) / h * 1.2 + 1.;
+            // Cells beside the edges of the cube are 0.71 times as wide, in its corners 0.67.
+            let far = (c.half[0].max(c.half[1]) + bank(c) + 0.75 * h) / h * 1.5 + 1.;
             let lo = [0, 1].map(|a| ((c.a[a].min(c.b[a]) - far).floor().max(edge as f32)) as usize);
             let hi = [0, 1].map(|a| {
                 (c.a[a].max(c.b[a]) + far)
@@ -518,7 +519,7 @@ impl Net<'_> {
                 for x in lo[0]..=hi[0] {
                     let f = c.from([x as f32, y as f32], [h * h, 0., h * h]);
                     let (d, half) = (f.off.abs(), f.half);
-                    if 0.8 * d - half < bank(c) + 0.95 * h {
+                    if 0.65 * d - half < bank(c) + 0.95 * h {
                         let k = (y - edge) * SIDE + x - edge;
                         pairs.push((k as u32, r as u32, d - half - bank(c)));
                     }
@@ -640,18 +641,26 @@ impl Net<'_> {
             let g = &self.world.globe;
             let luck = |k: u64| unit(hash(noise::of(g.seed ^ 95, id), k)) as f32;
             let reach = (5. * s.wide).min(MOUTH);
+            // How high the water comes in, and from there it only goes down to the sea.
+            let comes = (0.5 - s.deep * (1. - s.wet)).max(0.);
             let mut arm = |line: &[[f32; 2]], half: f32, deep: f32| {
                 let last = (line.len() - 1) as f32;
                 for (i, two) in line.windows(2).enumerate() {
                     let u = [i as f32 / last, (i + 1) as f32 / last];
-                    let deep = u.map(|u| deep * (1. - 0.7 * u));
+                    // Not so shallow that its bed lies above the sea.
+                    let deep = u.map(|u| (deep * (1. - 0.7 * u)).max(0.9));
+                    let z = u.map(|u| 0.5 - 1.6 * smooth(0.6, 1., u));
+                    let low = [0, 1].map(|k| {
+                        let level = comes * (1. - u[k] / 0.6).max(0.);
+                        (z[k] - level).max(deep[k] * (1. - s.wet))
+                    });
                     arms.push(Reach {
                         a: two[0],
                         b: two[1],
-                        z: u.map(|u| pool + 0.5 - 1.6 * smooth(0.6, 1., u)),
+                        z: z.map(|z| pool + z),
                         half: u.map(|u| half * (1. + 0.25 * u)),
                         deep,
-                        low: deep.map(|d| d * (1. - s.wet)),
+                        low,
                         bend: [0.; 2],
                         wet: true,
                         gravel: 0.,
@@ -975,7 +984,8 @@ impl Course {
 
         let sea = low && net.mean.iter().zip(&net.flow).any(|(z, f)| *z < f.pool);
         let strand = if sea {
-            strand(&net.mean, |k| net.flow[k].pool, wide, pitch(level) as f32)
+            let h = pitch(level) as f32;
+            strand(&inland(&net.mean, |k| net.flow[k].pool, wide, h), h)
         } else {
             Vec::new()
         };
@@ -992,7 +1002,7 @@ impl Course {
     }
     /// The water in a square `wide` metres across, around a place in cells of the level.
     pub fn water(&self, level: u8, [x, y]: [f64; 2], wide: f32) -> Water {
-        let mut all = Water::NONE;
+        let (mut all, mut most) = (Water::NONE, 0.);
         let side = SIDE as i32;
         let cell = [x, y].map(|v| (v as i32).clamp(0, (1 << level) - 1));
         let [i, j] = cell.map(|v| (v % side) as usize);
@@ -1013,8 +1023,9 @@ impl Course {
             let share = share * smooth(SEEN, 2. * SEEN, 2. * f.half / pitch(level) as f32);
             // From a square's half on it is drawn as water with banks of its own.
             let own = smooth(0.4, 0.6, half / wide);
-            if share > 0. && all.deep == 0. {
-                all.deep = r.low_water(f.along);
+            // The river that has most of the square gives it its colour.
+            if share > most {
+                (most, all.deep) = (share, r.low_water(f.along));
             }
             all.share = all.share.max(share.min(1.) * (1. - own));
             // No corner of the picture lies in a narrower one by chance.
@@ -1067,22 +1078,24 @@ const STRAND: [f32; 2] = [70., 190.];
 /// of `wide`. Two sweeps with the eight neighbours, exact to 8 %.
 fn distance(n: usize, is: impl Fn(usize) -> bool, wide: usize, h: f32) -> Vec<f32> {
     let mut far: Vec<f32> = (0..n).map(|k| if is(k) { 0. } else { f32::MAX }).collect();
+    // How many nodes back, how that changes the place in the row, and how far it is.
     let step = [
-        (1, h),
-        (wide - 1, 1.41 * h),
-        (wide, h),
-        (wide + 1, 1.41 * h),
+        (1, -1, h),
+        (wide - 1, 1, 1.41 * h),
+        (wide, 0, h),
+        (wide + 1, -1, 1.41 * h),
     ];
+    let inside = |k: usize, by: i32| (0..wide as i32).contains(&((k % wide) as i32 + by));
     for k in 0..n {
-        for (by, l) in step {
-            if k >= by {
+        for (by, x, l) in step {
+            if k >= by && inside(k, x) {
                 far[k] = far[k].min(far[k - by] + l);
             }
         }
     }
     for k in (0..n).rev() {
-        for (by, l) in step {
-            if k + by < n {
+        for (by, x, l) in step {
+            if k + by < n && inside(k, -x) {
                 far[k] = far[k].min(far[k + by] + l);
             }
         }
@@ -1090,26 +1103,35 @@ fn distance(n: usize, is: impl Fn(usize) -> bool, wide: usize, h: f32) -> Vec<f3
     far
 }
 
+/// Metres from each node to the first one under water. `mean` are heights of nodes `h`
+/// apart, in rows of `wide`.
+pub(crate) fn inland(mean: &[f32], pool: impl Fn(usize) -> f32, wide: usize, h: f32) -> Vec<f32> {
+    distance(mean.len(), |k| mean[k] < pool(k), wide, h)
+}
+
 /// Metres to the line of the water, from the land and from the water alike, and no more
-/// than waves can matter. `mean` are heights of nodes `h` apart, in rows of `wide`.
-pub(crate) fn coast(mean: &[f32], pool: impl Fn(usize) -> f32, wide: usize, h: f32) -> Vec<f32> {
-    let wet = |k: usize| mean[k] < pool(k);
-    let land = distance(mean.len(), wet, wide, h);
-    let sea = distance(mean.len(), |k| !wet(k), wide, h);
+/// than waves can matter. `land` comes from [`inland`] for the same nodes.
+pub(crate) fn coast(
+    mean: &[f32],
+    pool: impl Fn(usize) -> f32,
+    land: &[f32],
+    wide: usize,
+    h: f32,
+) -> Vec<f32> {
+    let sea = distance(mean.len(), |k| mean[k] >= pool(k), wide, h);
     // The line lies half a node before the first of the other kind.
     let line = |(a, b): (f32, f32)| (a.max(b) - 0.5 * h).min(STRAND[1]);
-    land.into_iter().zip(sea).map(line).collect()
+    land.iter().copied().zip(sea).map(line).collect()
 }
 
 /// What the sea leaves of its `open`ness on land: all of it at the water, and nothing
-/// beyond the dunes, however low the land is. `mean` are heights of nodes `h` apart, in
-/// rows of `wide`.
-pub(crate) fn strand(mean: &[f32], pool: impl Fn(usize) -> f32, wide: usize, h: f32) -> Vec<f32> {
+/// beyond the dunes, however low the land is. `land` comes from [`inland`] for nodes `h`
+/// apart.
+pub(crate) fn strand(land: &[f32], h: f32) -> Vec<f32> {
     // The line of the water lies half a node before the first dry one. A node wider than
     // the beach has a part of it.
     let part = (0.5 * (STRAND[0] + STRAND[1]) / h).min(1.);
-    distance(mean.len(), |k| mean[k] < pool(k), wide, h)
-        .iter()
+    land.iter()
         .map(|&d| match d {
             0. => 1.,
             d if h < STRAND[0] => 1. - smooth(STRAND[0], STRAND[1], d - 0.5 * h),
@@ -1177,6 +1199,21 @@ mod tests {
         assert!(plain.gravel < 0.05 && plain.steep == 0.);
     }
 
+    /// Water at the end of a row was beside the start of the next one.
+    #[test]
+    fn no_way_leads_from_one_side_of_a_window_to_the_other() {
+        let (wide, h) = (9, 10.);
+        for corner in [wide - 1, wide * wide - wide] {
+            let far = distance(wide * wide, |k| k == corner, wide, h);
+            for (k, d) in far.iter().enumerate() {
+                let off = |v: usize, w: usize| v.abs_diff(w) as f32;
+                let way = [off(k % wide, corner % wide), off(k / wide, corner / wide)];
+                let real = h * way[0].hypot(way[1]);
+                assert!((d - real).abs() <= 0.09 * real, "{d} m instead of {real}");
+            }
+        }
+    }
+
     fn reach(bend: f32, steep: f32) -> Reach {
         Reach {
             a: [0., 0.],
@@ -1228,7 +1265,7 @@ mod tests {
         assert!((flat.top(0.6) - 9.4).abs() < 1e-5);
     }
 
-    /// Drops into the sea in a sheltered place, 3 m deep, with an arm on each side.
+    /// One bar of sand in a sheltered place, with a sea 9 m deep.
     #[test]
     fn sand_before_a_mouth_is_land_then_shoal_then_sea() {
         let h = pitch(crate::fine::LAST) as f32;

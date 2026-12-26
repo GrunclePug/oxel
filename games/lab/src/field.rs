@@ -310,6 +310,10 @@ impl Field {
         craft: Option<&'static Card>,
         tuned: Configuration,
     ) -> Self {
+        // The land is made by it.
+        let mut planet = Planet(Tuned::default());
+        let _ = Order::Load(tuned.clone()).obey(&mut planet);
+        places::cover(*planet.0);
         let (world, crafts, woods) = begin(map, site, seed);
         let mut field = Self {
             pull: pull(&world),
@@ -355,7 +359,7 @@ impl Field {
             stale: true,
             exit: Tuned::default(),
             heaven: Tuned::default(),
-            planet: Tuned::default(),
+            planet: planet.0,
             covered: 0,
             nature: Tuned::default(),
             weighed: 0,
@@ -457,7 +461,14 @@ impl Field {
             self.tuned.note(order);
         }
         self.stale = true;
+        self.cover();
         faults
+    }
+    /// Before the next map begins, which may be the planet.
+    fn cover(&mut self) {
+        if self.planet.news(&mut self.covered) {
+            places::cover(*self.planet);
+        }
     }
     /// Whatever has just come gets what was tuned before.
     fn retune(&mut self) {
@@ -465,6 +476,7 @@ impl Field {
         // The rest is for things that are not here.
         let _ = tuned.obey(self);
         self.stale = true;
+        self.cover();
     }
     /// Tells the worlds how strongly they pull, if that has changed.
     fn weigh(&mut self) {
@@ -774,9 +786,7 @@ impl Field {
     }
     /// Pass the held orders on to the world.
     pub fn obey(&mut self) {
-        if self.planet.news(&mut self.covered) {
-            places::cover(*self.planet);
-        }
+        self.cover();
         let Some(orders) = &self.orders else { return };
         // An experiment brings its own weather.
         if self.report.site.show.is_some() {
@@ -798,6 +808,14 @@ impl Field {
         self.world
             .set_weather(orders.rain, orders.temperature, orders.tide);
         self.world.set_wind(orders.wind);
+    }
+}
+
+/// What the player has tuned of the planet, before there is a field.
+struct Planet(Tuned<Covering>);
+impl Params for Planet {
+    fn params(&mut self, to: &mut Walk<'_>) {
+        to.group("planet", |to| self.0.params(to));
     }
 }
 
@@ -1085,6 +1103,22 @@ mod tests {
         assert_eq!(field.tune(&Order::Reset("planet".into())), []);
         field.step(DT);
         assert_eq!(places::covering(), Covering::default());
+    }
+
+    /// The land was made before anybody asked what the player had tuned.
+    #[test]
+    fn a_map_begins_on_the_planet_that_was_tuned() {
+        let mut field = grounds();
+        let sea = Order::Set("planet/sea level".into(), Value::Number(30.));
+        assert_eq!(field.tune(&sea), []);
+        assert_eq!(places::covering().sea, 30.);
+        let kept = field.tuned.clone();
+        assert_eq!(field.tune(&Order::Reset("planet".into())), []);
+        assert_eq!(places::covering(), Covering::default());
+        let map = field.report.map;
+        let next = Field::tuned(map, &map.sites[0], 1, None, kept);
+        assert_eq!((places::covering().sea, next.planet.sea), (30., 30.));
+        places::cover(Covering::default());
     }
 
     /// Also in a boat that is built after the order, on another map.

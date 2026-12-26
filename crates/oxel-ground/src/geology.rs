@@ -54,7 +54,7 @@ pub struct Column {
     /// nobody draws trees.
     pub crowns: f64,
     /// How far the waves of a sea come up here: 0 on dry land, 1 on the line that the last
-    /// high water left, falling off within a metre above it, and up to 2 where waves reach
+    /// high water left, falling off within a metre of beach above it, and up to 2 where waves reach
     /// now. 0 on lakes and rivers.
     pub strand: f64,
     /// Strength of the bedrock, 0 friable to 1 solid.

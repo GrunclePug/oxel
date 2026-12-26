@@ -311,6 +311,18 @@ impl Land {
         let level = coarse + x as u8;
         (level, if level == LAST { 0. } else { x.fract() })
     }
+    /// `z` with the sand that rivers have brought to their mouths.
+    fn bed(&self, up: DVec3, detail: f64, z: f32) -> f32 {
+        if z > LOW {
+            return z;
+        }
+        let (level, part) = self.level(detail);
+        let low = self.waters(up, level, detail, z).1;
+        if part == 0. {
+            return low;
+        }
+        low + part as f32 * (self.waters(up, level + 1, detail, z).1 - low)
+    }
     /// The rivers in a square of `detail` metres at a level, the bed of the sea there, `z`,
     /// with the sand around their mouths, and what waves reach of the land.
     fn waters(&self, up: DVec3, level: u8, detail: f64, z: f32) -> (Water, f32, f32) {
@@ -369,7 +381,10 @@ impl Relief for Land {
         if detail < pitch(LAST) {
             return self.column(up).height;
         }
-        f64::from(self.rule().lies(self.lies(up, detail)[0] as f32))
+        f64::from(
+            self.rule()
+                .lies(self.bed(up, detail, self.lies(up, detail)[0] as f32)),
+        )
     }
     fn sea(&self) -> Option<f64> {
         Some(0.)
@@ -418,8 +433,6 @@ impl Land {
                 depth: -height,
             };
         }
-        // The bed of a sea that has gone is a wide beach.
-        z = z.max(0.);
         let globe = &*self.world().globe;
         let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
         let river = cover::shoal(water.deep);
@@ -427,18 +440,18 @@ impl Land {
         let colour = if water.within > 0. {
             river
         } else {
-            if z < LOW && open > 0. {
+            if z < LOW && open > 0. && !rule.has_dried(z) {
                 open *= self.world().open(up.to_array(), level);
             } else {
                 open = 0.;
             }
-            let slope = (slope * rule.relief) as f32;
+            let slope = slope as f32 * rule.steeper(z);
             let square = cover::Square {
                 z,
                 slope,
                 rough: inside(&c, slope, detail),
                 sand: fine::blown_over(globe.seed, up.to_array(), c.rain, detail)
-                    .map(|much| fine::dunes(much) as f32),
+                    .map(|much| fine::dunes(much * f64::from(smooth(0., 2., z))) as f32),
                 open,
             };
             let land = cover::from_afar(&c, square, rule);
@@ -567,6 +580,31 @@ mod tests {
         assert!(seen().0.iter().all(|&t| t < 0.02) && seen().1 < 0.01);
         land.cover(Covering::default());
         assert_eq!(seen(), before);
+    }
+
+    /// Between the globe and its first level of tiles a coast asked for a tile of the globe,
+    /// which there is none of, and that ended the game.
+    #[test]
+    fn a_coast_can_be_asked_for_at_any_width() {
+        let land = small();
+        let coarse = pitch(land.world().globe.level);
+        let mut coasts = 0;
+        for k in 0..3000 {
+            let t = f64::from(k) * 2.4;
+            let z = 1. - f64::from(k) / 1500.;
+            let r = (1. - z * z).sqrt();
+            let up = DVec3::new(r * t.cos(), r * t.sin(), z);
+            if !(0.0..5.).contains(&land.height(up, coarse)) {
+                continue;
+            }
+            coasts += 1;
+            for part in [1.5, 1., 0.9, 0.7, 0.55, 0.3] {
+                let far = land.far(up, part * coarse);
+                assert!(far.height.is_finite() && far.colour.iter().all(|c| *c >= 0.));
+                assert!((far.height - land.height(up, part * coarse)).abs() < 1e-3);
+            }
+        }
+        assert!(coasts > 0, "no coast was found");
     }
 
     /// Near, far and whoever asks for a height only have to agree on it, or coasts and

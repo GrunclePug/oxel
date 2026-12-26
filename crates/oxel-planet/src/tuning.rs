@@ -40,6 +40,14 @@ impl Covering {
     pub fn lies(&self, z: f32) -> f32 {
         z.max(0.) * self.relief as f32 + z.min(0.) - self.sea as f32
     }
+    /// How much steeper it is there.
+    pub(crate) fn steeper(&self, z: f32) -> f32 {
+        if z < 0. { 1. } else { self.relief as f32 }
+    }
+    /// Whether the bed of the sea has become land there.
+    pub(crate) fn has_dried(&self, z: f32) -> bool {
+        z < 0. && self.lies(z) > 0.
+    }
     /// The same for a column of ground and its water.
     pub(crate) fn shift(&self, c: &mut Column) {
         if self.relief == 1. && self.sea == 0. {
