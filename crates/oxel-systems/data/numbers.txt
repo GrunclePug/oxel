@@ -79,7 +79,9 @@
   21 crates/oxel-ground-render/src/bodies.rs
   31 crates/oxel-ground-render/src/camera.rs
   38 crates/oxel-ground-render/src/column.rs
-  16 crates/oxel-ground-render/src/crowd.rs
+  12 crates/oxel-ground-render/src/crowd.rs
+  15 crates/oxel-ground-render/src/crowd/pictures.rs
+   8 crates/oxel-ground-render/src/crowd_floor.rs
   13 crates/oxel-ground-render/src/daylight.rs
   15 crates/oxel-ground-render/src/deck.rs
    3 crates/oxel-ground-render/src/deck/turns.rs
@@ -210,23 +212,28 @@
   18 crates/oxel-planet/src/tile.rs
    3 crates/oxel-plants/src/around.rs
   11 crates/oxel-plants/src/beam.rs
+ 113 crates/oxel-plants/src/floor.rs
+  41 crates/oxel-plants/src/floor/lay.rs
+  22 crates/oxel-plants/src/floor/noise.rs
    9 crates/oxel-plants/src/forest/drawn.rs
   15 crates/oxel-plants/src/forest/piece.rs
    4 crates/oxel-plants/src/forest/site.rs
-  27 crates/oxel-plants/src/forest/woods.rs
-   4 crates/oxel-plants/src/grove.rs
+  29 crates/oxel-plants/src/forest/woods.rs
+  14 crates/oxel-plants/src/grove.rs
    7 crates/oxel-plants/src/limbs.rs
    2 crates/oxel-plants/src/math.rs
   42 crates/oxel-plants/src/moving.rs
   52 crates/oxel-plants/src/roots.rs
-   3 crates/oxel-plants/src/shape/file.rs
- 127 crates/oxel-plants/src/shape/foliage.rs
-  79 crates/oxel-plants/src/shape/mesh.rs
-  65 crates/oxel-plants/src/shape/plate.rs
-   1 crates/oxel-plants/src/shape/stand.rs
- 192 crates/oxel-plants/src/shape/surface.rs
+  42 crates/oxel-plants/src/shape/above.rs
+  51 crates/oxel-plants/src/shape/foliage.rs
+ 347 crates/oxel-plants/src/shape/grow.rs
+  99 crates/oxel-plants/src/shape/mesh.rs
+ 517 crates/oxel-plants/src/shape/pictures.rs
+  66 crates/oxel-plants/src/shape/plate.rs
+  65 crates/oxel-plants/src/shape/stand.rs
+ 105 crates/oxel-plants/src/shape/surface.rs
    4 crates/oxel-plants/src/soil.rs
- 125 crates/oxel-plants/src/species.rs
+ 136 crates/oxel-plants/src/species.rs
    8 crates/oxel-plants/src/strength.rs
   26 crates/oxel-plants/src/sway.rs
    4 crates/oxel-plants/src/water.rs
@@ -398,13 +405,13 @@
   14 games/lab/src/hud/opening.rs
  146 games/lab/src/hud/panels.rs
  129 games/lab/src/hud/parameters.rs
-  34 games/lab/src/maps/bay.rs
-  23 games/lab/src/maps/firs.rs
+  59 games/lab/src/maps/bay.rs
+  41 games/lab/src/maps/firs.rs
   33 games/lab/src/maps/grounds.rs
  210 games/lab/src/maps/lake.rs
  130 games/lab/src/maps/mod.rs
    6 games/lab/src/maps/noise.rs
-  96 games/lab/src/maps/shore.rs
+ 141 games/lab/src/maps/shore.rs
   52 games/lab/src/maps/snow.rs
   43 games/lab/src/maps/strips.rs
   20 games/lab/src/options.rs
@@ -420,6 +427,7 @@
    2 games/lab/src/tuning.rs
   18 games/lab/src/weather.rs
   20 games/lab/src/woods/class.rs
-   4 games/lab/src/woods/mod.rs
-  25 games/lab/src/woods/show.rs
-  15 games/lab/src/woods/winch.rs
+ 153 games/lab/src/woods/floor.rs
+   5 games/lab/src/woods/mod.rs
+  27 games/lab/src/woods/show.rs
+  13 games/lab/src/woods/winch.rs
