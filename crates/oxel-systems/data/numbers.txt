@@ -416,7 +416,7 @@
  153 games/lab/src/hud/mod.rs
   14 games/lab/src/hud/opening.rs
  147 games/lab/src/hud/panels.rs
- 129 games/lab/src/hud/parameters.rs
+ 128 games/lab/src/hud/parameters.rs
   58 games/lab/src/maps/bay.rs
   41 games/lab/src/maps/firs.rs
   33 games/lab/src/maps/grounds.rs
