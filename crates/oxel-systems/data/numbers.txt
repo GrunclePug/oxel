@@ -443,5 +443,5 @@
   20 games/lab/src/woods/class.rs
  153 games/lab/src/woods/floor.rs
    5 games/lab/src/woods/mod.rs
-  27 games/lab/src/woods/show.rs
+  28 games/lab/src/woods/show.rs
   13 games/lab/src/woods/winch.rs
