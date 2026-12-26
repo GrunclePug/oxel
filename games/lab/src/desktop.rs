@@ -560,6 +560,7 @@ impl Play {
         let (eye, far) = (game.desk.camera.eye(), game.desk.picture.woods.far);
         // Nobody hears it if there is no window.
         let _ = grows.send(begin((opts.map, woods), eye, far, nursery));
+        field.warm();
         let live = Live::start(field, cores::near_the_cache);
         Ok((game, live, Instant::now()))
     }

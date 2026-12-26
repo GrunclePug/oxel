@@ -156,6 +156,10 @@ impl Errand {
         if let Some(card) = self.enter {
             field.command(vec![Command::Enter(card)]);
         }
+        field.warm();
+        if idle() {
+            return None;
+        }
         // The first look at a ship or at the planet reads all of the planet from the disk.
         let report = field.state();
         let here = &report.crafts[report.helm];

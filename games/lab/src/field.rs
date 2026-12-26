@@ -389,6 +389,17 @@ impl Field {
         field.settle(site, craft);
         field
     }
+    /// One tick before anybody looks. All that lies in a new world wakes in its first one,
+    /// and that takes as long as ten others. A replay does without, or it would be a tick late.
+    pub fn warm(&mut self) {
+        if self.report.site.show.is_none() {
+            let here = self.here().at;
+            self.weigh();
+            self.world
+                .step_among(STEP, Default::default(), Some(here), &mut []);
+            self.look();
+        }
+    }
     /// Start over somewhere.
     fn reset(&mut self, map: &'static Map, site: &'static Site) {
         let craft = stays(self.crafts[self.helm].0, site);
