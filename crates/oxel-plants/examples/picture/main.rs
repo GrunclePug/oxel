@@ -13,7 +13,7 @@ use oxel_plants::{
     Species, Tree,
     forest::{Drawn, looks},
     grove::{Cover, Grove, Layer},
-    shape::{Detail, Dress, Material, Part, Surface, Vertex, mesh, plate, wound},
+    shape::{Detail, Dress, Material, Part, Plate, Surface, Vertex, mesh, plate, splinters, wound},
     species::*,
 };
 use rayon::prelude::*;
@@ -454,13 +454,18 @@ fn walk(at: [f32; 3], turn: f32, dress: Dress, floor: V) -> RgbImage {
     look(&things, &Eye::near(at, to, 1.4, [1280, 720], 60.), floor)
 }
 
-/// A person of 1.8 m, a post with a head.
-fn person(x: f32) -> Thing {
-    let mut part = plate(0.3, 0.3, 1, Detail::Far).swap_remove(0);
-    part.material.low = [0.45, 0.06, 0.04];
-    part.material.high = part.material.low;
+/// Something bare of a colour, without any corners yet.
+fn blank(colour: V) -> Part {
+    let mut part = wound(1., 1);
+    part.material.pages = None;
+    (part.material.low, part.material.high) = (colour, colour);
     part.vertices.clear();
     part.indices.clear();
+    part
+}
+/// A person of 1.8 m, a post with a head.
+fn person(x: f32) -> Thing {
+    let mut part = blank([0.45, 0.06, 0.04]);
     for (low, high, r) in [(0., 0.85, 0.13), (0.85, 1.5, 0.21), (1.55, 1.8, 0.11)] {
         let first = part.vertices.len() as u32;
         for k in 0..=12 {
@@ -617,38 +622,114 @@ fn overview() -> RgbImage {
             at(Detail::Far, 150.),
         ])
     });
-    above(&[beside(&[summer, cold]), beside(&steps), torn()])
+    above(&[beside(&[summer, cold]), beside(&steps), torn(&PINE)])
 }
 
-/// A torn plate on its edge, and a stump and a stem with torn ends.
-fn torn() -> RgbImage {
-    let fallen = |x: f32, detail| Thing {
-        parts: plate(1.6, 0.9, 5, detail),
-        at: [x, 1.3, 0.],
-        tilt: -1.45,
-        turn: 0.35,
-        moves: None,
+/// The plates of a species from below, from the side and from above, close by, in the coarser
+/// detail, and bare after rain has washed it.
+fn plates(kind: &'static Species) -> RgbImage {
+    let tree = Tree::thick(kind, 0.32);
+    let (radius, depth) = (1.10, 0.68);
+    let fallen = |turn: f32, detail, kept: f32| {
+        let mut parts = plate(&Plate::new(&tree, 7, radius, depth), detail);
+        // As the game shows soil that was washed off.
+        for part in parts
+            .iter_mut()
+            .filter(|p| p.material.surface == Surface::Soil)
+        {
+            for v in part.vertices.iter_mut() {
+                let gone = v.limb > 0 && f32::from(v.limb % 97) / 97. > kept;
+                let size = if v.limb == 0 {
+                    kept.cbrt()
+                } else {
+                    f32::from(!gone)
+                };
+                v.position = mul(v.position, size);
+            }
+        }
+        // Its stem and the roots that the standing tree shows.
+        parts.extend(
+            mesh(&tree, 7, detail, SUMMER)
+                .into_iter()
+                .take(1)
+                .map(|mut p| {
+                    let low =
+                        |f: &&[u32]| f.iter().all(|&i| p.vertices[i as usize].position[1] < 4.);
+                    p.indices = p.indices.chunks(3).filter(low).flatten().copied().collect();
+                    p
+                }),
+        );
+        Thing {
+            parts,
+            at: [0., 1.05, 0.],
+            tilt: -1.45,
+            turn,
+            moves: None,
+        }
     };
-    let mut things = vec![
-        person(0.5),
-        fallen(3., Detail::Near),
-        fallen(7.2, Detail::Middle),
-        fallen(11.4, Detail::Far),
+    let views = [
+        (0.35, Detail::Near, 3.4, 1.),
+        (1.5, Detail::Near, 3.4, 1.),
+        (2.5, Detail::Near, 3.4, 1.),
+        (0.35, Detail::Near, 1.5, 1.),
+        (0.35, Detail::Middle, 3.4, 1.),
+        (0.9, Detail::Near, 3.4, 0.05),
     ];
-    let mut back = fallen(15.6, Detail::Near);
-    back.turn += std::f32::consts::PI * 0.8;
-    back.parts.extend(
-        mesh(&Tree::thick(&SPRUCE, 0.35), 5, Detail::Near, SUMMER)
-            .into_iter()
-            .take(1),
-    );
-    things.push(back);
-    let plates = draw(&things, 18., 3.2, 40., GRASS);
-    let stumps = [
-        stand(vec![wound(0.5, 3)], 0.4),
-        stand(vec![wound(0.25, 4)], 1.),
+    let taken: Vec<_> = views
+        .par_iter()
+        .map(|&(turn, detail, far, kept)| {
+            let from = [0.15 * far, 1.5, 0.97 * far];
+            let to = [0., if far < 2. { 1.4 } else { 1. }, 0.];
+            let eye = Eye::near(from, to, 0.95, [640, 560], 9.);
+            look(&[fallen(turn, detail, kept)], &eye, LITTER)
+        })
+        .collect();
+    above(&[beside(&taken[..3]), beside(&taken[3..])])
+}
+/// The broken stems of a species: stump and top, 0.3 m thick, and one that died long ago.
+fn torn(kind: &'static Species) -> RgbImage {
+    let end = |x: f32, dead: bool, looks: u32, thick: f32, long: f32, up: bool| {
+        let mut parts = splinters(kind, dead, true, looks, Detail::Near);
+        let mut tree = Tree::thick(kind, 0.3);
+        if dead {
+            tree = tree.died(12.);
+        }
+        // A piece of stem under it.
+        let stem = &mesh(&tree, 7, Detail::Near, SUMMER)[0];
+        let mut stem = stem.clone();
+        for v in &mut stem.vertices {
+            let y = v.position[1].min(1.1);
+            let far = thick * 0.5 / v.position[0].hypot(v.position[2]).max(1e-3);
+            let far = if v.position[1] > 1.1 {
+                far.min(1.)
+            } else {
+                far
+            };
+            v.position = [v.position[0] * far, y - 1.1, v.position[2] * far];
+        }
+        for v in parts.iter_mut().flat_map(|p| &mut p.vertices) {
+            let [x, y, z] = v.position;
+            v.position = [x * thick, y * long, z * thick];
+        }
+        parts.push(stem);
+        Thing {
+            parts,
+            at: [x, if up { 0.8 } else { 0.35 }, 0.],
+            tilt: if up { 0. } else { 1.35 },
+            turn: 0.5,
+            moves: None,
+        }
+    };
+    let things = [
+        end(-0.75, false, 3, 0.3, 0.75, true),
+        end(0.1, false, 4, 0.3, 0.6, false),
+        end(0.85, true, 5, 0.3, 0.12, true),
     ];
-    beside(&[plates, draw(&stumps, 1.4, 0.7, 180., GRASS)])
+    let eye = |from| Eye::near(from, [0.05, 0.95, 0.], 1.05, [760, 560], 6.);
+    beside(&[
+        look(&things, &eye([0.3, 1.7, 2.6]), LITTER),
+        look(&things, &eye([-1.4, 2.1, 1.7]), LITTER),
+    ])
 }
 
 fn main() {
@@ -715,9 +796,21 @@ fn main() {
         let middle = KINDS.map(|k| (Tree::aged(k, 0.8 * years(k)[1]), 7, SUMMER));
         save("close", row(&middle, 90., Detail::Near, GRASS))
     }
-    if wanted("torn") {
-        save("torn", torn())
+    for kind in KINDS {
+        let name = format!("plate-{}", kind.shape);
+        if wanted(&name) {
+            save(&name, plates(kind))
+        }
     }
+    let sheets: Vec<_> = KINDS
+        .into_par_iter()
+        .map(|kind| (format!("torn-{}", kind.shape), kind))
+        .filter(|(name, _)| wanted(name))
+        .map(|(name, kind)| (name, torn(kind)))
+        .collect();
+    sheets
+        .into_iter()
+        .for_each(|(name, picture)| save(&name, picture));
     if wanted("shapes") {
         save("shapes", overview())
     }

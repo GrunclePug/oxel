@@ -5,6 +5,7 @@
 //! a tree uproots or breaks.
 pub mod around;
 pub mod beam;
+pub mod bits;
 pub mod floor;
 pub mod forest;
 pub mod grove;

@@ -7,7 +7,8 @@ use crate::{
     math::*,
     roots::Path,
     shape::{
-        Detail, Dress, Part, Stand, Surface, Vertex, hash, mesh, plate, sawn, stem_radius, wound,
+        Detail, Dress, Part, Plate, Stand, Surface, Vertex, hash, mesh, plate, sawn, stem_radius,
+        wound,
     },
     species::Tree,
 };
@@ -304,7 +305,7 @@ impl Drawn {
                 .collect();
         }
         if let Some([wide, deep, kept]) = self.plate {
-            let mut under = plate(wide, deep, self.looks, detail);
+            let mut under = plate(&Plate::new(&self.tree, self.looks, wide, deep), detail);
             // Roots are all that is left once most of the soil is gone.
             if kept < 0.3 {
                 under.retain(|p| p.material.surface != Surface::Soil);

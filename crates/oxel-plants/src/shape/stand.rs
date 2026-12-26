@@ -221,3 +221,8 @@ pub(crate) fn stem_radius(stand: &Stand, y: f64) -> f64 {
         };
     0.5 * (share * foot * tree.diameter(y)).max(0.006)
 }
+/// The middle and the radius of the stem that [`mesh`](super::mesh) draws, at some heights.
+pub fn stem<const N: usize>(tree: &Tree, looks: u32, heights: [f64; N]) -> [([f64; 3], f64); N] {
+    let stand = Stand::new(tree, looks);
+    heights.map(|y| (stand.stem(y), stem_radius(&stand, y)))
+}

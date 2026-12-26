@@ -11,14 +11,10 @@ const SIDES: [f64; 3] = [24., 16., 7.];
 fn ground(world: &Domain) -> Thing {
     const STEP: f64 = 0.125;
     let [nx, nz] = [SIDES[0], 2. * SIDES[2]].map(|s| (s / STEP) as usize);
-    let mut part = plate(0.3, 0.3, 1, Detail::Far).swap_remove(0);
-    part.vertices.clear();
-    part.indices.clear();
+    let mut part = blank([0.12, 0.075, 0.045]);
     let mut turf = part.clone();
     turf.material.low = GRASS;
     turf.material.high = GRASS;
-    part.material.low = [0.12, 0.075, 0.045];
-    part.material.high = part.material.low;
     for iz in 0..=nz {
         for ix in 0..=nx {
             let [x, z] = [ix as f64 * STEP, iz as f64 * STEP - SIDES[2]];

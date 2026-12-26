@@ -11,10 +11,12 @@ use oxel_ground_render::{
     crowd::{Coat, Copy, Corner, Joint, Level, Model, Pictures, Plot},
 };
 use oxel_plants::{
+    Tree,
     forest::{Canopy, Drawn, Edge, Held, looks},
     grove::{Lush, Name, SIDE, Stem, Tile, corner, tile_of},
     math::{DQuat, DVec3, dvec3},
-    shape::{Detail, Part, plate, sawn, wound},
+    shape::{Detail, Part, Plate, plate, sawn, wound},
+    species::SPRUCE,
     sway::{Gusts, Sway, Swing},
 };
 use std::{
@@ -1114,7 +1116,9 @@ fn solid(crowd: &mut Crowd, gpu: &Gpu, levels: Vec<(Vec<Part>, f32)>) -> usize {
     crowd.shape(gpu, &levels)
 }
 fn plates(crowd: &mut Crowd, gpu: &Gpu) -> usize {
-    let level = |detail, until| (plate(PLATE[0], PLATE[1], 3, detail), until);
+    let tree = Tree::aged(&SPRUCE, 60.);
+    let of = Plate::new(&tree, 3, PLATE[0], PLATE[1]);
+    let level = |detail, until| (plate(&of, detail), until);
     solid(
         crowd,
         gpu,

@@ -164,7 +164,7 @@ impl Skin {
         }
     }
     /// A round piece of wood that winds through places with a radius each.
-    fn winds(
+    pub fn winds(
         &mut self,
         path: &[(DVec3, f64)],
         sides: usize,
@@ -776,33 +776,43 @@ fn tiles(material: Material, stand: &Stand) -> impl Fn(f64) -> (f64, bool) {
         (foot + (up - foot) * smooth(0.35, 0.65, turned), whole)
     }
 }
+/// The way of one of those roots, as places and radii from 0 at the stem to 1, where nobody
+/// sees it any more, and its radius at the stem.
+pub(super) fn course(stand: &Stand, i: usize) -> (impl Fn(f64) -> (DVec3, f64), f64) {
+    let root = stand.roots[i];
+    let foot = stem_radius(stand, 0.);
+    let dice = |k: u32| dice(stand.seed, 800 + 8 * i as u32 + k);
+    let out = DVec3::new(root.way.cos(), 0., root.way.sin());
+    let aside = DVec3::new(-out.z, 0., out.x);
+    let thick = foot * (0.25 + 0.2 * root.swells);
+    let winds = if root.again { 0.34 } else { 0.2 } * root.long * (dice(0) - 0.5);
+    let phase = 5. * dice(1);
+    let at = move |t: f64| {
+        let r = thick * (1. - 0.55 * t);
+        // Its back sinks from the ridge that it made in the stem into the ground.
+        let mut back = 1.2 * thick * (1. - t / root.dives);
+        if root.again {
+            let up = (t - 0.75) / 0.13;
+            back = back.max(-0.4 * thick) + 0.75 * thick * (-up * up).exp();
+            back -= 1.6 * thick * smooth(0.86, 1., t);
+        }
+        let high = back - r;
+        let bow = winds * ((3.6 * t + phase).sin() - phase.sin());
+        (
+            (0.6 * foot + root.long * t) * out + bow * aside + high * DVec3::Y,
+            r,
+        )
+    };
+    (at, thick)
+}
 /// Roots that run out from the ridges of the foot and dive into the ground while they are
 /// still thick, so nobody sees one end.
 fn roots(skin: &mut Skin, stand: &Stand) {
-    let foot = stem_radius(stand, 0.);
     for (i, root) in stand.roots.iter().enumerate() {
         let dice = |k: u32| dice(stand.seed, 800 + 8 * i as u32 + k);
         let out = DVec3::new(root.way.cos(), 0., root.way.sin());
         let aside = DVec3::new(-out.z, 0., out.x);
-        let thick = foot * (0.25 + 0.2 * root.swells);
-        let winds = if root.again { 0.34 } else { 0.2 } * root.long * (dice(0) - 0.5);
-        let phase = 5. * dice(1);
-        let at = |t: f64| {
-            let r = thick * (1. - 0.55 * t);
-            // Its back sinks from the ridge that it made in the stem into the ground.
-            let mut back = 1.2 * thick * (1. - t / root.dives);
-            if root.again {
-                let up = (t - 0.75) / 0.13;
-                back = back.max(-0.4 * thick) + 0.75 * thick * (-up * up).exp();
-                back -= 1.6 * thick * smooth(0.86, 1., t);
-            }
-            let high = back - r;
-            let bow = winds * ((3.6 * t + phase).sin() - phase.sin());
-            (
-                (0.6 * foot + root.long * t) * out + bow * aside + high * DVec3::Y,
-                r,
-            )
-        };
+        let (at, thick) = course(stand, i);
         let pieces = if root.again { 14 } else { 6 };
         let path: Vec<_> = (0..=pieces)
             .map(|k| at(f64::from(k) / f64::from(pieces)))

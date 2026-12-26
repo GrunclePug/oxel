@@ -6,7 +6,7 @@ use glam::DVec3 as V;
 use oxel_ground::{Column, Domain, Location, systems::Slot};
 use oxel_plants::{
     forest::{Drawn, End, Forest},
-    shape::{Detail, Dress, Part, Surface, mesh, plate},
+    shape::{Detail, Dress, Part, Plate, Surface, mesh, plate},
     species::{SPRUCE, Tree},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -237,8 +237,9 @@ impl Looks {
                         .made
                         .entry([radius.to_bits(), depth.to_bits(), keeps.to_bits()])
                         .or_insert_with(|| {
-                            let parts =
-                                plate(radius, depth * keeps.max(0.3), d.looks, Detail::Middle);
+                            let depth = depth * keeps.max(0.3);
+                            let of = Plate::new(&d.tree, d.looks, radius, depth);
+                            let parts = plate(&of, Detail::Middle);
                             stretch(&parts, [f64::MIN, f64::MAX])
                         });
                     out.push(Body {

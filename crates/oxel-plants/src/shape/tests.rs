@@ -280,8 +280,12 @@ fn meshes_are_sound_and_small() {
         }
     }
     for detail in DETAILS {
-        for part in plate(1.5, 0.8, 3, detail) {
-            sound(&part, "plate")
+        for kind in [&SPRUCE, &PINE, &BIRCH, &OAK, &HAZEL, &PALM] {
+            let tree = Tree::aged(kind, 50.);
+            let parts = plate(&Plate::new(&tree, 3, 1.5, 0.8), detail);
+            let count = triangles(&parts);
+            assert!(count <= detail.budget(), "plate of {}: {count}", kind.name);
+            parts.iter().for_each(|part| sound(part, kind.name));
         }
     }
     sound(&wound(0.4, 3), "wound");
