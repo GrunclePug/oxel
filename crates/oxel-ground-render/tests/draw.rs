@@ -4,8 +4,8 @@ mod film;
 use oxel_divide::{Scenario, open};
 use oxel_ground::{Column, Controls, Domain, Falling, Location, Mesh, Particle};
 use oxel_ground_render::{
-    Actors, Flame, Globe, Gpu, Look, Part, Renderer, Scene, Settings, Skin, Skylight, SolidVertex,
-    Solids, Style, Sun, camera::Orbit, offscreen,
+    Actors, Flame, Globe, Gpu, Look, Part, Picture, Renderer, Scene, Settings, Skin, Skylight,
+    SolidVertex, Solids, Style, Sun, camera::Orbit, offscreen,
 };
 use std::f64::consts::PI;
 
@@ -22,7 +22,9 @@ struct Stage {
     wind: [f64; 2],
     /// Shadows of the sun by rays.
     rays: bool,
-    picture: oxel_ground_render::Picture,
+    picture: Picture,
+    /// 0 for the picture, others as in the lab.
+    view: u8,
     /// Where the ground is finest, or else where the camera looks.
     observer: Option<Location>,
     /// Active flames drawn and lighting the scene.
@@ -65,6 +67,7 @@ impl Stage {
             wind: [0.; 2],
             rays: false,
             picture: Default::default(),
+            view: 0,
             observer: None,
             flames: vec![],
             above: None,
@@ -153,6 +156,7 @@ impl Stage {
                         wind: self.wind,
                         ..Falling::default()
                     },
+                    view: self.view,
                     ..Settings::default()
                 },
             },
@@ -190,7 +194,6 @@ fn ground_without_any_actor_has_detail_down_to_the_pixel() {
 /// A number that a player turns reaches the shader that reads it by name, and Rust.
 #[test]
 fn a_parameter_of_the_picture_shows() {
-    use oxel_ground_render::Picture;
     let mut stage = Stage::new();
     let before = stage.image();
     let mut with = |turn: fn(&mut Picture)| {
@@ -222,6 +225,58 @@ fn a_parameter_of_the_picture_shows() {
         "{levels:?}"
     );
     assert!(with(|_| ()) == before, "back to how it was");
+}
+
+/// The materials without shadows or any pattern on them show which way the ground looks.
+#[test]
+fn a_wall_is_evenly_lit_and_the_ground_over_it_level_up_to_its_edge() {
+    const HIGH: f64 = 1.2;
+    let mut stage = Stage::new();
+    stage.world = Domain::new_empty(|[x, _]: [f64; 2]| Column {
+        height: if x > 0. { HIGH } else { 0. },
+        asphalt: 1.,
+        ..Column::default()
+    });
+    stage.view = 1;
+    let camera = Orbit {
+        target: Location::new(0., 0.8, 0.),
+        yaw: 0.5 * PI,
+        pitch: 0.6,
+        range: 3.5,
+        following: false,
+        align: false,
+        glance: 0.,
+        ..Orbit::default()
+    };
+    // How much the light differs over the wall, and over the ground along its edge.
+    let mut uneven = |edges: f64| {
+        stage.picture.ground.steep.edges = edges;
+        let image = stage.seen(&camera, SIZE, &[]).expect("a picture");
+        let lens = camera.lens(stage.mesh.anchor, SIZE, 0.);
+        let level = |x: f64, y: f64, z: f64| {
+            let p = Location::new(x, y, z).relative_to(stage.mesh.anchor);
+            let at = lens.view_proj_f64.project_point3(p.into());
+            let at = [0.5 + 0.5 * at.x, 0.5 - 0.5 * at.y];
+            let [x, y] = [0, 1].map(|k| (at[k] * f64::from(SIZE[k])) as u32);
+            f64::from(image.get_pixel(x, y)[1])
+        };
+        let half = 0.5 * oxel_ground::CELL;
+        let along = || (-6..=6).map(|k| 0.11 * f64::from(k));
+        let spread = |all: Vec<f64>| {
+            all.iter().copied().fold(0., f64::max) - all.iter().copied().fold(255., f64::min)
+        };
+        let up = |z| (1..=8).map(move |k| (f64::from(k) / 9., z));
+        let wall = along().flat_map(up);
+        let wall = wall.map(|(k, z)| level(half * (2. * k - 1.), HIGH * k, z));
+        let top = along().flat_map(|z| [0.03, 0.07, 0.11, 0.6].map(|x| (half + x, z)));
+        let top = top.map(|(x, z)| level(x, HIGH, z));
+        [spread(wall.collect()), spread(top.collect())]
+    };
+    let (round, sharp) = (uneven(PI), uneven(Picture::default().ground.steep.edges));
+    println!("levels apart on the wall and over it: {round:?} when round, {sharp:?} when sharp");
+    // The rounded wall is even as well. The ground along its edge is not.
+    assert!(round[1] > 12., "nothing to see: {round:?}");
+    assert!(sharp.iter().all(|&s| s <= 3.), "{sharp:?}");
 }
 
 #[test]

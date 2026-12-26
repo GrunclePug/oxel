@@ -428,10 +428,34 @@ fn ground_of(s:Land)->Ground {
 }
 /// Share of the soil's own texture that is left at a point.
 fn label_left(rest:vec3f)->f32 { return smoothstep(0.,0.0625,dot(rest,rest)); }
+/// Share of a point that shows the face of its triangle, and that face. The normals of the
+/// vertices are those of round ground: beside a wall they lean half over, on the wall and on
+/// the level ground at its edge alike, where hard ground has a corner. So has soil where the
+/// vertices are too far apart to know of a wall.
+fn face_of(n:vec3f, turn_x:vec3f, turn_y:vec3f, g:Ground)->vec4f {
+    let up=cross(g.dy,g.dx);
+    let area=max(dot(up,up),1e-30);
+    let face=up*(select(-1.,1.,up.y>=0.)*inverseSqrt(area));
+    // How far the normal turns over a cell, or farther out from one vertex to the next. It
+    // is the same all over a triangle, so none is half sharp.
+    let turns=(dot(turn_x,turn_x)*dot(g.dy,g.dy)+dot(turn_y,turn_y)*dot(g.dx,g.dx)
+        -2.*dot(turn_x,turn_y)*dot(g.dx,g.dy))/area;
+    let turn=sqrt(max(turns,0.))*g.spacing;
+    let off=acos(clamp(dot(n,face),-1.,1.));
+    let edge=frame.picture.ground_steep_edges;
+    let hard=(1.-g.soil)*(1.-g.snow);
+    let sharp=hard*max(smoothstep(edge,1.5*edge,turn),smoothstep(0.5*edge,0.75*edge,off));
+    let wrong=smoothstep(1.6*edge,2.4*edge,off);
+    // Far away a triangle is a whole hillside.
+    let near=1.-smoothstep(1.,2.,g.spacing);
+    return vec4f(face,near*max(sharp,wrong));
+}
 fn ground_at(s:Land)->Ground {
     var g=ground_of(s);
     g.dx=dpdx(g.p);
     g.dy=dpdy(g.p);
+    let face=face_of(g.n,dpdx(s.normal.xyz),dpdy(s.normal.xyz),g);
+    g.n=normalize(mix(g.n,face.xyz,face.w));
     g.pixel=max(1e-5,sqrt(length(cross(g.dx,g.dy))));
     let facing=sign(cross(g.dx,g.dy).y);
     let rest2=dot(s.rest.xyz,s.rest.xyz);
