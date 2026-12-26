@@ -353,6 +353,45 @@ fn every_moment_of_a_border_is_booked_once() {
     );
 }
 
+/// Two neighbours, one with steps of a tick and one with long ones, while no two ticks
+/// are alike. As in the window, where a tick covers the time since the last one.
+#[test]
+fn uneven_ticks_book_a_border_once_and_let_long_steps_go_on() {
+    const MOST: f64 = 1. / 15.;
+    let mut agenda = Agenda::new(Step::within(1. / 960.));
+    let slots = [0, 1].map(Slot::fixed);
+    let (mut now, mut turns, mut booked) = (Time(0), [0; 2], [0; 2]);
+    agenda.enter(slots[0], 0, Step::within(MOST), now);
+    agenda.enter(slots[1], 1, Step::new(0), now);
+    for k in 0..4000 {
+        let ladder = Ladder::new(8_f64.powf(f64::from(k * 7919 % 997) / 997.) / 240., now);
+        agenda.follow(ladder);
+        let end = ladder.after(now, 1);
+        while let Some(at) = agenda.soonest().filter(|t| *t <= end) {
+            now = now.max(at);
+            for due in agenda.turn(now) {
+                assert!(due.over.dt() <= MOST * (1. + 1e-9), "{due:?}");
+                let i = due.slot.index() as usize;
+                turns[i] += usize::from(due.over.dt() > 0.);
+                // Whoever is due alone books both sides.
+                let border = agenda.border(&due, slots[1 - i]);
+                booked[i] += border.over.to.0 - border.over.from.0;
+                if !border.both {
+                    booked[1 - i] += border.over.to.0 - border.over.from.0;
+                }
+            }
+        }
+        now = end;
+    }
+    // But for the step that the long one is in, which only the other has booked so far.
+    assert_eq!(booked, [now.0; 2]);
+    let [long, short] = turns.map(|n| now.seconds() / n as f64);
+    assert!(
+        long > 0.6 * MOST && turns[1] == 4000,
+        "steps of {long} and {short} s"
+    );
+}
+
 /// What an agenda costs, in microseconds per tick. Run it with --nocapture.
 #[test]
 #[ignore = "a measurement"]

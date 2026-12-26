@@ -391,8 +391,16 @@ impl Bubble {
             entry.fall = out
                 .gravity
                 .at(place(now.at, self.origin), 0., out.over.from);
+            // The ground bears one that ploughs a tick later, for as long as the last tick
+            // was. So its weight comes with that, or it would sink in after a short one.
+            let last = std::mem::replace(&mut entry.over, dt);
+            let late = if entry.ploughs && last > 0. {
+                last / dt
+            } else {
+                1.
+            };
             let mut force = std::mem::take(&mut entry.given).map(|j| j / dt);
-            let weight = scale(entry.fall, entry.weight.mass());
+            let weight = scale(entry.fall, entry.weight.mass() * late);
             (0..3).for_each(|k| force[k] += weight[k]);
             let swims = !entry.swim.holds.is_empty();
             let raft = self.basin.enter(
@@ -503,6 +511,8 @@ impl Bubble {
             }
             let state = self.show(entry, dt);
             if asleep {
+                let entry = entries.get_mut(slot).expect("every member has an entry");
+                entry.over = 0.;
                 // The water keeps what it still had.
                 let [x, _, z, ..] = out.look.last(slot).map_or([0.; 6], |b| b[0].twist);
                 let all: f64 = entry.swim.holds.iter().map(|h| h.1).sum();

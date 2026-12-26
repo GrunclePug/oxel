@@ -44,6 +44,8 @@ pub(crate) struct Entry {
     pub led: Option<Six>,
     /// Gravity where it is, m/s².
     pub fall: Vec3,
+    /// Seconds of its last tick, 0 if it slept.
+    pub over: f64,
     pub cuts: OnceLock<Arc<Cuts>>,
     pub swim: Swim,
     /// Water that goes along with it, see [`Raft::drags`](crate::water::Raft).
@@ -181,6 +183,7 @@ impl Yard {
                 dig: None,
                 pit: None,
                 plate: None,
+                over: 0.,
                 ploughs: false,
             },
         );

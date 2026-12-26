@@ -13,12 +13,12 @@ use std::collections::BTreeSet;
 /// Seconds between two frames of a film, and in a tick of a replay that names no
 /// other.
 pub const STEP: f64 = oxel_ground::systems::TICK;
-/// Ticks a second to pick from. None lets the machine choose.
-pub const TICKS: [Option<f64>; 5] = [None, Some(30.), Some(60.), Some(120.), Some(144.)];
-/// As few as a slow machine takes before the game slows down. Half of the usual ticks
-/// save about a quarter of the processor's time, and fewer than these save nothing
-/// more.
-const FEWEST: f64 = 30.;
+/// The game steps by the time that has passed. The laws hold from the shortest of these to
+/// the longest, and longer ones would save nothing, as the laws then take several.
+const REAL: Rate = Rate::Real {
+    shortest: 1. / 250.,
+    longest: 1. / 30.,
+};
 pub const MODES: [&str; 8] = [
     "Shaded",
     "Materials",
@@ -192,15 +192,10 @@ impl Desk {
     pub fn speed(&self) -> f64 {
         SPEEDS[self.pace].0
     }
-    /// The ticks for the clock.
+    /// How the clock steps: by the time that has passed, unless somebody asked for
+    /// fixed ticks on the command line.
     pub fn beat(&self) -> Rate {
-        self.ticks.map_or(
-            Rate::Free {
-                usual: 1. / STEP,
-                least: FEWEST,
-            },
-            Rate::Fixed,
-        )
+        self.ticks.map_or(REAL, Rate::Fixed)
     }
     /// The experiment before or after this one in the hall.
     pub fn step_aside(&mut self, step: isize) {

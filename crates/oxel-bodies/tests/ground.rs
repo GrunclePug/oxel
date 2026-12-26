@@ -313,3 +313,32 @@ fn an_anchor_digs_itself_in() {
     );
     assert!(slides[1][0] - slides[0][0] > 1., "{slides:?}");
 }
+
+/// In a window no two ticks are alike. A plate that the ground bears by its skin must not
+/// sink in after short ones or hop after long ones.
+#[test]
+fn a_plate_that_ploughs_rests_in_uneven_ticks() {
+    let hitches = |k: usize| if k % 50 < 2 { 1. / 30. } else { 1. / 144. };
+    let wild = |k: usize| 8_f64.powf((k * 7919 % 997) as f64 / 997.) / 240.;
+    for dt in [&hitches as &dyn Fn(usize) -> f64, &wild] {
+        let mut world = soil([0., 0.8, 0., 0.]);
+        let bodies = Bodies::join(&mut world);
+        let start = world.sample(Location::ZERO).height;
+        let plate = Solid::new(Shape::cuboid([0.2, 0.02, 0.2]), 1.).weighing(10.);
+        let one = bodies.add(&mut world, plate, at(0.02, start + 0.5, 0.03));
+        assert!(bodies.plough(&mut world, one, 0.05));
+        let mut time = 0.;
+        for k in 0.. {
+            world.step_empty(dt(k), Location::ZERO);
+            time += dt(k);
+            let up = height(&world, &bodies, one) - start;
+            assert!(
+                time < 2. || (-0.02..0.05).contains(&up),
+                "it is at {up} m after {time} s"
+            );
+            if time > 6. {
+                break;
+            }
+        }
+    }
+}

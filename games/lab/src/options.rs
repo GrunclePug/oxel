@@ -99,10 +99,14 @@ pub struct Options {
     pub craft: Option<&'static Card>,
     #[arg(long, default_value_t = 42)]
     pub seed: u32,
-    /// Ticks of the world in each second, from 15 to 240. The window lets the
-    /// machine choose unless you name them, and a replay takes 60, one for each frame.
+    /// Fixed steps of the world in each second, from 15 to 240. Without this the window
+    /// steps by the time that has passed, and a replay takes 60, one for each frame.
     #[arg(long, value_parser=parse_ticks)]
     pub ticks: Option<f64>,
+    /// Steps from 1/240 to 1/30 s, each of another length, as the window can have them.
+    /// They are the same in each run, and the replay takes as long as with even ones.
+    #[arg(long, requires = "blind", conflicts_with = "ticks")]
+    pub uneven: bool,
     #[arg(long,default_value_t=2,value_parser=clap::value_parser!(u8).range(0..=3))]
     pub quality: u8,
     /// Let rays find the shadows of the sun, where the graphics card can.

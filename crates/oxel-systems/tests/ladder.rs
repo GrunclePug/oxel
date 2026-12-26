@@ -165,6 +165,33 @@ fn amounts_arrive_whole_across_a_change_of_the_tick() {
     }
 }
 
+/// Seconds from 1/240 to 1/30, each another one, as a game has them that steps by the
+/// time that has passed.
+fn uneven(k: usize) -> f64 {
+    8_f64.powf((k * 7919 % 997) as f64 / 997.) / 240.
+}
+
+#[test]
+fn ticks_of_any_length_lose_nothing_and_cost_slow_systems_no_steps() {
+    let (mut place, ware, got) = market();
+    let log = watch(&mut place, "calm", Step::within(1.));
+    for k in 0..4000 {
+        place.set_tick(uneven(k));
+        place.advance();
+        let now = place.now();
+        let whole = *place.look(&got) + place.look(&ware).due(Slot::fixed(0), 0, now);
+        assert!(
+            (whole - 8. * now.seconds()).abs() < 1e-9,
+            "{whole} at {}",
+            now.seconds()
+        );
+    }
+    let log = log.lock().unwrap();
+    assert!(log.windows(2).all(|w| w[0].to == w[1].from) && log.iter().all(|s| s.dt() <= 1.));
+    let mean = place.now().seconds() / log.len() as f64;
+    assert!(mean > 0.5, "steps of {mean} s where one of 1 s would do");
+}
+
 #[test]
 fn a_save_keeps_its_ladder() {
     let run = |place: &mut Graph, rates: &[f64]| {

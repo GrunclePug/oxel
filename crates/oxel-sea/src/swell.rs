@@ -44,7 +44,8 @@ const SIFT: [f32; 7] = [
 ];
 /// Cells of a gift's rim that stay empty in what somebody [`Waves::take`]s.
 pub const RIM: usize = 2 * COARSER as usize;
-/// Seconds from beat to beat, as near as whole ticks come to it. The windows cost
+/// Seconds from beat to beat. It ends with the tick in which it is over, and before what
+/// happens in that one, so that the waves of all of it are known. The windows cost
 /// nothing of a wave's height at 5 to 60 steps a second, and the picture goes from
 /// one beat to the next in between.
 const BEAT: f64 = 1. / 15.;
@@ -69,6 +70,9 @@ struct Square {
     given: Option<Arc<Vec<Pair>>>,
     /// Changes with whatever is in it.
     stamp: u64,
+    /// The water at the beat before the last one, and the stamp until the last one.
+    before: Arc<Vec<Pair>>,
+    was: u64,
     /// Mean depth where there is water, and depths across it if it has a shore.
     depth: f64,
     shore: Option<Arc<[f32; NODES * NODES]>>,
@@ -104,15 +108,24 @@ pub struct Shown {
     pub corner: Location,
     /// 0 for fine cells and 1 for wide ones, see [`CELLS`].
     pub layer: usize,
-    /// Changes with whatever is in it.
-    pub stamp: u64,
+    stamp: u64,
+    was: u64,
+    before: Arc<Vec<Pair>>,
     now: Arc<Vec<Pair>>,
     next: Arc<Vec<Pair>>,
     given: Option<Arc<Vec<Pair>>>,
 }
 impl Shown {
-    /// Height at the last beat and at the next, m.
-    pub fn heights(&self, cell: usize) -> [f32; 2] {
+    /// Changes with whatever is in it, see [`Picture::on`] for `past`.
+    pub fn stamp(&self, past: bool) -> u64 {
+        if past { self.was } else { self.stamp }
+    }
+    /// Height at the last beat and at the next, m, or at the last two for a moment
+    /// before the last one.
+    pub fn heights(&self, cell: usize, past: bool) -> [f32; 2] {
+        if past {
+            return [self.before[cell][0], self.now[cell][0]];
+        }
         let more = self.given.as_ref().map_or(0., |g| g[cell][0]);
         [self.now[cell][0] + more, self.next[cell][0] + more]
     }
@@ -126,10 +139,15 @@ pub struct Picture {
     pub between: [f64; 2],
 }
 impl Picture {
+    /// Whether `lag` seconds ago was before the last beat, and how far that moment is on
+    /// its way from one beat to the next. A tick can begin before a beat and end after it.
+    pub fn on(&self, lag: f64) -> (bool, f64) {
+        way((self.between[0] - lag) / self.between[1].max(1e-6))
+    }
     /// Metres by which the waves lift the water at a place, `lag` seconds ago, and the
     /// most that each layer moves it up or down between its two beats.
     pub fn lifts(&self, at: Location, lag: f64) -> [f64; 2] {
-        let on = ((self.between[0] - lag) / self.between[1].max(1e-6)).clamp(0., 1.);
+        let (past, on) = self.on(lag);
         let fine = cell(at).map(|(i, _)| i);
         let of = |s: &Shown| -> [f64; 2] {
             let wide = if s.layer == 0 { 1 } else { i128::from(COARSER) };
@@ -140,7 +158,9 @@ impl Picture {
             if s.corner.chart != at.chart || !inside(x) || !inside(z) {
                 return [0.; 2];
             }
-            let [a, b] = s.heights(z as usize * HOP + x as usize).map(f64::from);
+            let [a, b] = s
+                .heights(z as usize * HOP + x as usize, past)
+                .map(f64::from);
             [a + (b - a) * on, a.abs().max(b.abs())]
         };
         self.squares
@@ -159,8 +179,8 @@ impl Picture {
 #[derive(Default)]
 pub struct Swell {
     layers: [Layer; 2],
-    /// Seconds since the last beat, and from there to the next one, or 0 while the
-    /// water stands at a beat and nobody has moved it on yet.
+    /// Seconds since the last beat, less than none before it, and from there to the next
+    /// one, or 0 while the water stands at a beat and nobody has moved it on yet.
     time: f64,
     span: f64,
     /// Length of the last tick, s.
@@ -221,6 +241,8 @@ impl Swell {
                     corner: corner(chart, fine),
                     layer,
                     stamp: s.stamp,
+                    was: s.was,
+                    before: s.before.clone(),
                     now: s.now.clone(),
                     next: s.next.clone(),
                     given: s.given.clone(),
@@ -232,17 +254,19 @@ impl Swell {
     pub fn between(&self) -> [f64; 2] {
         [self.time, if self.span > 0. { self.span } else { BEAT }]
     }
-    fn share(&self) -> f64 {
-        if self.span > 0. {
+    /// As [`Picture::on`], for the end of the last tick.
+    fn share(&self) -> (bool, f64) {
+        way(if self.span > 0. {
             self.time / self.span
         } else {
-            0.
-        }
+            (self.time / BEAT).min(0.)
+        })
     }
     /// Waves of a place now.
     pub fn at(&self, at: Location) -> Wave {
         let mut wave = Wave::default();
-        let on = self.share() as f32;
+        let (past, on) = self.share();
+        let on = on as f32;
         for (l, layer) in self.layers.iter().enumerate() {
             if layer.squares.is_empty() {
                 continue;
@@ -271,11 +295,17 @@ impl Swell {
                     last = Some((key, square));
                     let Some(s) = square else { continue };
                     let more = s.given.as_ref().map_or([0.; 2], |g| g[c]);
-                    let [now, next] = [s.now[c], s.next[c]];
+                    // What came is in the water of the beat before already.
+                    let whole = [0, 1].map(|n| s.now[c][n] + more[n]);
+                    let ([now, next], more) = if past {
+                        ([s.before[c], whole], [0.; 2])
+                    } else {
+                        ([s.now[c], s.next[c]], more)
+                    };
                     let [h, v] =
                         [0, 1].map(|n| f64::from(now[n] + (next[n] - now[n]) * on + more[n]));
-                    let rises = if self.span > 0. {
-                        f64::from(next[0] - now[0]) / self.span
+                    let rises = if self.span > 0. || past {
+                        f64::from(next[0] - now[0]) / self.span.max(BEAT)
                     } else {
                         0.
                     };
@@ -307,18 +337,28 @@ impl Swell {
 }
 /// Of its fine cells.
 impl Waves for Swell {
-    /// The water stands at a beat once every fifteenth of a second or every tick, until
-    /// the waves move on, and whenever there are none.
+    /// The water stands at a beat once every fifteenth of a second or every tick, in the
+    /// tick in which that beat comes, until the waves move on, and whenever there are none.
     fn open(&mut self) -> bool {
         if self.is_empty() {
             (self.time, self.span) = (0., 0.);
         }
-        if self.span > 0. && self.time > self.span - 0.5 * self.tick {
+        if self.span > 0. && self.time + self.tick > self.span + 1e-9 {
             self.time -= self.span;
             self.span = 0.;
             self.stamp += 1;
             for square in self.layers.iter_mut().flat_map(|l| l.squares.values_mut()) {
-                (square.now, square.stamp) = (square.next.clone(), self.stamp);
+                (square.before, square.was) = (
+                    std::mem::replace(&mut square.now, square.next.clone()),
+                    square.stamp,
+                );
+                square.stamp = self.stamp;
+                if let Some(given) = &square.given {
+                    Arc::make_mut(&mut square.before)
+                        .iter_mut()
+                        .zip(&**given)
+                        .for_each(|(c, g)| *c = [c[0] + g[0], c[1] + g[1]]);
+                }
             }
         }
         self.span == 0.
@@ -480,9 +520,9 @@ impl Swell {
         }
         self.tick = dt;
         if self.open() {
-            // Whole ticks, and whatever the last ones went too far.
-            self.span = ((BEAT / dt).round().max(1.) * dt - self.time).max(0.5 * dt);
-            self.time = 0.;
+            // Always the same, or its waves would need laws of their own each time.
+            // Only ticks that are longer than that take all of it at once.
+            self.span = BEAT.max(dt);
             self.stamp += 1;
             let plans = self.plans.get_or_insert_with(|| {
                 let mut plan = FftPlanner::new();
@@ -493,6 +533,15 @@ impl Swell {
             }
         }
         self.time += dt;
+    }
+}
+
+/// A place on the way from beat to beat, below 0 on the way to the last one.
+fn way(share: f64) -> (bool, f64) {
+    if share < -1e-9 {
+        (true, (share + 1.).max(0.))
+    } else {
+        (false, share.clamp(0., 1.))
     }
 }
 
@@ -639,9 +688,11 @@ impl Layer {
         let empty = Arc::new(vec![[0.; 2]; AREA]);
         Square {
             now: empty.clone(),
-            next: empty,
+            next: empty.clone(),
             given: None,
             stamp,
+            before: empty,
+            was: u64::MAX - stamp,
             depth: 0.,
             shore: None,
             sounded: 0,
@@ -1028,6 +1079,57 @@ mod tests {
     fn lake(_: Location) -> f64 {
         DEEP
     }
+    /// Lengths without any order that fall across the beats in every way.
+    fn uneven(k: usize, [least, most]: [f64; 2]) -> f64 {
+        least + (most - least) * (k * 7919 % 997) as f64 / 997.
+    }
+    /// What frames show at one place goes on evenly, whatever the ticks are.
+    #[test]
+    fn the_picture_goes_evenly_from_beat_to_beat_in_uneven_ticks() {
+        const FRAMES: f64 = 144.;
+        let packet = Packet {
+            long: 6.,
+            wide: 12.,
+            height: 0.3,
+        };
+        for range in [
+            [1. / 60.; 2],
+            [1. / 60., 1.004 / 60.],
+            [0.014, 0.02],
+            [0.004, 0.033],
+        ] {
+            let (mut swell, mut shown) = (Swell::default(), Picture::default());
+            packet.give(&mut swell, [0., 0.]);
+            let at = Location::default().translated([1., 0., 0.5]);
+            let (mut time, mut rows) = (0., Vec::new());
+            for k in 0.. {
+                let dt = uneven(k, range);
+                swell.follow(dt, &lake);
+                time += dt;
+                shown.take(&swell);
+                while (rows.len() as f64 + 0.37) / FRAMES <= time {
+                    rows.push(shown.lifts(at, time - (rows.len() as f64 + 0.37) / FRAMES)[0]);
+                }
+                if time > 3. {
+                    break;
+                }
+            }
+            let steps: Vec<f64> = rows.windows(2).map(|w| w[1] - w[0]).collect();
+            let mean = |of: &mut dyn Iterator<Item = f64>, n: usize| {
+                (of.map(|v| v * v).sum::<f64>() / n as f64).sqrt()
+            };
+            let usual = mean(&mut steps.iter().copied(), steps.len());
+            let off = mean(
+                &mut steps.windows(3).map(|w| w[1] - 0.5 * (w[0] + w[2])),
+                steps.len(),
+            );
+            assert!(
+                off < 0.08 * usual,
+                "{off} m of {usual} m a frame at ticks of {range:?} s"
+            );
+        }
+    }
+
     /// Waves of a length under a round hill of heights, on their way along x.
     struct Packet {
         long: f64,
@@ -1210,7 +1312,7 @@ mod tests {
                 let (mut most, mut sum, mut mean, mut areas) = (0f32, 0., 0., [0f64; 2]);
                 for s in swell.shown() {
                     let cell = CELLS[s.layer].powi(2);
-                    for h in (0..AREA).map(|i| s.heights(i)[0]) {
+                    for h in (0..AREA).map(|i| s.heights(i, false)[0]) {
                         (most, sum, mean) = (
                             most.max(h.abs()),
                             sum + f64::from(h).powi(2) * cell,

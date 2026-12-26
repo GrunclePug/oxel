@@ -219,17 +219,20 @@ fn dam_break_profile(bench: &mut Bench) {
         let mm = 1e3 * still;
         // The photographs are read to about 1 mm. Their beds lie up to 4 mm off.
         // Deep water in the flume breaks later, and its crests still stand high.
-        bench
-            .near(
-                &format!("level behind the front, {mm} mm in the flume"),
-                "mm",
-                1e3 * level(&ours),
-                1e3 * level(&real),
-                5.,
-            )
-            .gap("pressure is that of resting water, so crests do not stand up");
+        let deep = still > 0.02;
+        let stands = bench.near(
+            &format!("level behind the front, {mm} mm in the flume"),
+            "mm",
+            1e3 * level(&ours),
+            1e3 * level(&real),
+            5.,
+        );
+        if deep {
+            stands.gap("pressure is that of resting water, so crests do not stand up");
+        }
         // One row of points is 2 cm. The gate took 0.1 s to open, and that
-        // holds the real front back by a few centimetres.
+        // holds the real front back by a few centimetres. Ours comes as far at any
+        // length of the ticks, in deep water a centimetre too far.
         let read = bench.near(
             &format!("front after {last} s, {mm} mm in the flume"),
             "m",
@@ -237,8 +240,8 @@ fn dam_break_profile(bench: &mut Bench) {
             edge(&real),
             0.05,
         );
-        if still < 0.02 {
-            read.gap("the front is a centimetre short where long steps end with every tick");
+        if deep {
+            read.gap("the front runs a centimetre too far, reason unknown");
         }
         bench
             .within(

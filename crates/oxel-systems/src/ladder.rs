@@ -8,7 +8,7 @@ pub const TICK: f64 = 1. / 60.;
 
 /// Rungs above and below the tick.
 const RUNGS: i8 = 8;
-const PARTS: i64 = 1 << RUNGS;
+pub(crate) const PARTS: i64 = 1 << RUNGS;
 
 /// For how long a system steps, or a part of one.
 ///
@@ -96,6 +96,9 @@ impl Ladder {
         });
         (n + RUNGS) as u8
     }
+    pub(crate) fn from(self) -> i64 {
+        self.from
+    }
     pub(crate) fn length(self, n: i8) -> i64 {
         self.part << (n + RUNGS)
     }
@@ -107,9 +110,13 @@ impl Ladder {
     pub(crate) fn end(self, rung: u8, now: i64) -> i64 {
         let at = now - self.from;
         // Whoever was in the middle of a step when the tick changed comes to the
-        // new grid in one or two short ones. None is shorter than a quarter.
+        // new grid: a step of several ticks ends with one of them, and a short one
+        // takes one or two more. None is shorter than a quarter.
         let own = self.reach(rung).min(self.length(0));
         let over = at.rem_euclid(own);
+        if over > 0 && self.reach(rung) > self.length(0) {
+            return now - over + self.reach(rung);
+        }
         if over > 0 {
             let left = own - over;
             return now + if 4 * left < own { left + own / 2 } else { left };

@@ -148,8 +148,10 @@ pub fn add(place: &mut Graph, ports: &Ports, above: &Port<Above>) -> Node {
         let (above, air) = (w.writes(above), w.writes(&ports.air));
         move |io: &Io, over: Span| {
             let mut above = io.write(&above);
-            if over.from >= above.ahead.until() {
-                above.on(over.from);
+            // From where the last one ended, or time that a tick came late would be lost.
+            while over.from >= above.ahead.until() {
+                let from = above.ahead.until();
+                above.on(from);
             }
             *io.write(&air) = above.ahead.field();
             Next::At(above.ahead.until())
@@ -243,6 +245,33 @@ mod tests {
             graph.advance_to(now.ticks(60 * 8));
             let ran = (clock(&graph) - before) / 8.;
             assert!((ran / pace - 1.).abs() < 0.15, "{ran} instead of {pace}");
+        }
+    }
+
+    /// In a window each tick has a length of its own, and the sun must not wait for them.
+    #[test]
+    fn it_never_stands_still_in_uneven_ticks() {
+        for pace in [1., 60., 1000.] {
+            for (hz, more) in [(60., 0.004), (144., 0.01), (240., 7.)] {
+                let (mut graph, _, above) = place(pace);
+                let clock = |g: &Graph| g.look(&above).outlook().at(g.now()).clock;
+                let first = clock(&graph);
+                for k in 0.. {
+                    let (now, before) = (graph.now().seconds(), clock(&graph));
+                    graph.set_tick((1. + more * f64::from(k * 7919 % 997) / 997.) / hz);
+                    graph.advance();
+                    let (went, ran) = (clock(&graph) - before, graph.now().seconds() - now);
+                    assert!(
+                        (went / (pace * ran) - 1.).abs() < 0.15,
+                        "{went} s in {ran} s at a pace of {pace}"
+                    );
+                    if now > 40. {
+                        break;
+                    }
+                }
+                let all = (clock(&graph) - first) / (pace * graph.now().seconds());
+                assert!((all - 1.).abs() < 0.01, "{all} of the pace {pace}");
+            }
         }
     }
 
