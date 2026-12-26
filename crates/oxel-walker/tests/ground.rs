@@ -635,9 +635,9 @@ fn a_swimmer_breaks_the_surface_and_a_diver_does_not() {
                     let (far, age) = (at[0].hypot(at[2]), f64::from(p.age_s));
                     // Arms reach less than 2 m. Whoever swims leaves water and air behind at
                     // 1 m/s. What flies off faster than 1.5 m/s besides comes from an arm that
-                    // whips.
+                    // whips. A sheet of water reaches some cm further than the arm.
                     assert!(
-                        far < 2. + 2.5 * age,
+                        far < 2.05 + 2.5 * age,
                         "water or air {far} m from who made it {age} s ago, {wait}"
                     );
                     now[usize::from(matches!(p.within, Medium::Water { .. }))] |=
