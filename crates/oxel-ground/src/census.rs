@@ -119,7 +119,7 @@ fn round(w: &Domain, radius: f64) -> Controls {
     }
 }
 
-/// `CENSUS=divide|pool|pool-deep|dirt|snow`,
+/// `CENSUS=divide|pool|pool-deep|lake|dirt|mud|sand|snow`,
 /// `CENSUS_SECONDS` and `CENSUS_OUT` for one JSON line per second. With `CENSUS_ROUND`
 /// it drives circles of that radius in m, so that it comes to the same places again,
 /// and with `CENSUS_REST` it stands for so many seconds after the drive.
@@ -162,6 +162,8 @@ fn census() {
             ..Default::default()
         }),
         "dirt" => bed(Material::Dirt, 0.4, 0.1, 0.),
+        "mud" => bed(Material::Mud, 0.6, 0.85, 0.),
+        "sand" => bed(Material::Sand, 0.6, 0.02, 0.),
         "snow" => bed(Material::Snow, 0.3, 0., 0.),
         other => panic!("no case {other}"),
     };
