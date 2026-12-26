@@ -114,6 +114,28 @@ fn snow_thins_out_towards_its_border() {
     );
 }
 
+/// None lies on the bed of the creek, and no trace that is less than a grain anywhere.
+#[test]
+fn no_snow_lies_under_water() {
+    for seed in [42, 17, 311] {
+        let map = divide(seed);
+        let mut wet = 0;
+        for z in 0..260 {
+            for x in -300..300 {
+                let e = map.flood([x, z], ground(&map, [x, z])).env;
+                wet += usize::from(e.water.depth > 0.);
+                assert!(
+                    e.water.depth == 0. || e.snow_depth == 0.,
+                    "{} m of snow under water at {x}, {z}",
+                    e.snow_depth
+                );
+                assert!(e.snow_depth == 0. || e.snow_depth >= e.snow_grain_m);
+            }
+        }
+        assert!(wet > 10_000, "{wet} cells of water");
+    }
+}
+
 /// The engine does not look at the neighbours of a cell whose land says that it is
 /// flat enough. So what it says must hold everywhere.
 #[test]

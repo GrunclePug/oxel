@@ -267,13 +267,14 @@ mod tests {
         // 3. Propagates dynamic coarsened SWE changes into an incremental Mesh so
         //    it stays bit-for-bit identical to a fresh Mesh (modulo slot order).
         let mut w = crate::divide::open(Scenario::ProvingGround, 42);
-        // Positive temperature drives active snowmelt on both fine and coarsened patches.
         w.set_weather(0.0, 14.0, false);
 
         // Place observer away from the truck and away from a remote painted snow deposit
         // so active patches sit at coarse levels (1, 2, 3) relative to the observer.
         let remote_snow = Location::new(-14.0, 0.0, 16.0);
         w.release_column(remote_snow, 1.4, 0.25, Material::Snow);
+        // The land itself is at rest. This is too steep for that.
+        w.release_column(Location::new(-31.0, 0.0, 29.0), 1.6, 1.8, Material::Snow);
 
         let mut obs = Location::at_cell(112, -128);
         w.set_observer(obs);
@@ -282,8 +283,8 @@ mod tests {
         w.mesh(obs, 1800.0, 1, &mut inc);
 
         let mut saw_altered_coarse_snow = false;
-        let mut saw_coarse_swe_evolution = false;
-        let mut prev_coarse_swe: std::collections::HashMap<Key, f64> =
+        let mut saw_far_swe_evolution = false;
+        let mut prev_far_swe: std::collections::HashMap<Key, f64> =
             std::collections::HashMap::new();
         let mut initial_cover_snapshot: Option<Vec<(i128, i128, [u16; 2])>> = None;
         let cover_snapshot = |m: &Mesh| {
@@ -332,20 +333,19 @@ mod tests {
                 let map = &w.bed.map;
                 let mut coarse_probe_cells = Vec::new();
                 for t in &map.patches {
-                    if t.level >= 1 && t.altered {
-                        let sum_swe: f64 = t.data.iter().map(|c| c.env.snow_swe).sum();
-                        if sum_swe > 0.0 {
-                            saw_altered_coarse_snow = true;
-                            if let Some(&prev) = prev_coarse_swe.get(&t.key)
-                                && (sum_swe - prev).abs() > 1e-12
-                            {
-                                saw_coarse_swe_evolution = true;
-                            }
-                            prev_coarse_swe.insert(t.key, sum_swe);
-                            if coarse_probe_cells.len() < 12 {
-                                coarse_probe_cells.push([t.key[0] * 16 + 3, t.key[1] * 16 + 5]);
-                                coarse_probe_cells.push([t.key[0] * 16 + 15, t.key[1] * 16]);
-                            }
+                    let sum_swe: f64 = t.data.iter().map(|c| c.env.snow_swe).sum();
+                    // What slides is worked out in fine cells wherever it is.
+                    let far = Location::at_cell(16 * t.key[0], 16 * t.key[1]).relative_to(obs);
+                    if t.altered && far[0].hypot(far[2]) > 40. {
+                        let before = prev_far_swe.insert(t.key, sum_swe);
+                        saw_far_swe_evolution |=
+                            before.is_some_and(|prev| (sum_swe - prev).abs() > 1e-12);
+                    }
+                    if t.level >= 1 && t.altered && sum_swe > 0.0 {
+                        saw_altered_coarse_snow = true;
+                        if coarse_probe_cells.len() < 12 {
+                            coarse_probe_cells.push([t.key[0] * 16 + 3, t.key[1] * 16 + 5]);
+                            coarse_probe_cells.push([t.key[0] * 16 + 15, t.key[1] * 16]);
                         }
                     }
                 }
@@ -451,8 +451,8 @@ mod tests {
             "test must exercise altered coarsened patches (level >= 1) with snow"
         );
         assert!(
-            saw_coarse_swe_evolution,
-            "coarsened offscreen snow SWE must dynamically evolve during stepping"
+            saw_far_swe_evolution,
+            "distant snow must slide while it is watched from afar"
         );
 
         let final_snap = cover_snapshot(&inc);

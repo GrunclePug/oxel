@@ -262,8 +262,7 @@ impl Bank {
             mix: blend(natural.mix, lag, wash),
             pack: (0.08 + 0.11 * sort + 0.06 * d.fines) * (1. - 0.52 * wash),
             moisture: mix(natural.moisture, moisture.clamp(0.025, 1.), wash),
-            // Snow melts where the water keeps the gravel warm.
-            snow: natural.snow * smooth(0.10, 0.60, y - STAGE) * smooth(0.4, 2.2, self.distance),
+            snow: natural.snow * smooth(0.10, 0.60, y - STAGE),
             ..natural
         }
     }
@@ -302,7 +301,7 @@ fn road(track: &Track, y: f64, d: Drift, w: &Way, under: Deposit, wet: f64) -> (
         pack: (0.27 + 0.19 * w.wheels + 0.11 * sort + 0.06 * d.fines)
             * (1. - 0.6 * ditch)
             * (1. - 0.52 * wet),
-        moisture: (0.10 + 0.17 * (1. - sort) + 0.13 * d.bar - 0.08 * w.wheels
+        moisture: (0.09 + 0.17 * (1. - sort) + 0.13 * d.bar - 0.135 * w.road
             + 0.30 * ditch
             + 0.56 * wet)
             .clamp(0.025, 1.),
@@ -408,6 +407,7 @@ pub(crate) fn field(key: [i128; 2], seed: u32, track: &Track) -> (GroundCell, f6
     let (natural, steepest) = hillside(key, d, seed, site);
     if key.iter().any(|q| q.unsigned_abs() > 2048) {
         natural.blend(&mut c, 1.);
+        no_trace(&mut c);
         return (c, steepest);
     }
     let [x, z] = key.map(|q| (q as f64 + 0.5) * CELL);
@@ -418,6 +418,7 @@ pub(crate) fn field(key: [i128; 2], seed: u32, track: &Track) -> (GroundCell, f6
     let way = Way::new(track, [x, z], lip);
     if creek.is_none() && way.is_none() {
         natural.blend(&mut c, 1.);
+        no_trace(&mut c);
         return (c, steepest_beside(track, [x, z], steepest));
     }
     let mut land = natural;
@@ -468,7 +469,24 @@ pub(crate) fn field(key: [i128; 2], seed: u32, track: &Track) -> (GroundCell, f6
             c.sync();
         }
     }
+    if let Some(bank) = &creek {
+        // Snow melts where the water keeps the gravel warm, and none lies under it.
+        let pool = 1. - smooth(1., 1.4, r);
+        let clear = smooth(0.4, 2.2, bank.distance) * smooth(0., 0.25, c.layer.height() - STAGE);
+        let left = mix(1., clear, pool);
+        c.env.snow_depth *= left;
+        c.env.snow_swe *= left;
+    }
+    no_trace(&mut c);
     (c, f64::INFINITY)
+}
+/// Less snow than the height of a grain is none.
+fn no_trace(c: &mut GroundCell) {
+    if c.env.snow_depth < c.env.snow_grain_m {
+        c.env.snow_depth = 0.;
+        c.env.snow_swe = 0.;
+    }
+    c.sync();
 }
 /// Whether all four neighbours are plain land as well.
 fn steepest_beside(track: &Track, [x, z]: [f64; 2], steepest: f64) -> f64 {
