@@ -199,6 +199,19 @@ impl Trees {
         all
     }
 }
+/// Sends the other hands home when one has failed. As long as one of them waits for jobs,
+/// a replay waits for what the failed one was to bring.
+struct Falls<'a>(&'a (Mutex<Open>, Condvar));
+impl Drop for Falls<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            if let Ok(mut jobs) = self.0.0.lock() {
+                jobs.over = true;
+            }
+            self.0.1.notify_all();
+        }
+    }
+}
 impl Hands {
     fn new(gpu: &Gpu, seen: &Seen, winter: bool) -> Self {
         let (plan, lush) = (seen.plan, seen.lush);
@@ -207,6 +220,7 @@ impl Hands {
         let hand = |_| {
             let (open, finished, gpu) = (open.clone(), finished.clone(), gpu.clone());
             std::thread::spawn(move || {
+                let _falls = Falls(&open);
                 let mut trees = Trees::new(plan, lush);
                 loop {
                     let (jobs, asked) = &*open;
@@ -421,5 +435,38 @@ impl Carpet {
         }
         drop(open);
         hands.open.1.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A full card ends one hand. A replay then waited for its pictures for ever, since the
+    /// other hands went on waiting for jobs.
+    #[test]
+    fn nobody_waits_for_a_hand_that_has_failed() {
+        let open = Arc::<(Mutex<Open>, Condvar)>::default();
+        let (finished, done) = mpsc::channel::<()>();
+        let others: Vec<_> = (0..2)
+            .map(|_| {
+                let (open, finished) = (open.clone(), finished.clone());
+                std::thread::spawn(move || {
+                    let _finished = finished;
+                    let jobs = open.0.lock().unwrap();
+                    drop(open.1.wait_while(jobs, |o| !o.over).unwrap());
+                })
+            })
+            .collect();
+        let failed = std::thread::spawn(move || {
+            let _finished = finished;
+            let _falls = Falls(&open);
+            std::panic::resume_unwind(Box::new("the card is full"));
+        });
+        assert!(failed.join().is_err());
+        let end = done.recv_timeout(Duration::from_secs(20));
+        assert_eq!(end, Err(mpsc::RecvTimeoutError::Disconnected));
+        others.into_iter().for_each(|o| o.join().unwrap());
     }
 }

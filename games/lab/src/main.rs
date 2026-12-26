@@ -42,13 +42,15 @@ fn main() -> anyhow::Result<()> {
         // The tick runs on this thread. In the window it has its own.
         oxel_ground::systems::cores::near_the_cache();
     }
-    if opts.headless {
-        replay::run(&opts)
-    } else if opts.film.film.is_some() {
-        film::run(&opts)
-    } else {
-        // Nobody loses a game to one bad cell. Replays and tests stop at it.
-        oxel_ground::mend::forgive();
-        desktop::run(opts)
-    }
+    memory::end(|| {
+        if opts.headless {
+            replay::run(&opts)
+        } else if opts.film.film.is_some() {
+            film::run(&opts)
+        } else {
+            // Nobody loses a game to one bad cell. Replays and tests stop at it.
+            oxel_ground::mend::forgive();
+            desktop::run(opts)
+        }
+    })
 }

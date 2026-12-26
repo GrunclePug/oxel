@@ -74,6 +74,8 @@ fn guard() {
     thread::spawn(|| {
         let tick = stuck(&TICKS, LONGEST_S, Duration::from_secs(1));
         eprintln!("The world stands still: tick {tick} has not ended in {LONGEST_S} s");
+        // The world holds the card and will not let go. Whoever still loads gets to an end.
+        crate::memory::rest(Duration::from_secs(5));
         std::process::exit(1);
     });
 }
@@ -227,6 +229,7 @@ pub fn run(opts: &Options) -> Result<()> {
     let step = opts.ticks.map_or(STEP, |n| 1. / n);
     for tick in 0..opts.frames {
         let frame = Instant::now();
+        crate::memory::check()?;
         // A script counts sixtieths of a second, whatever the ticks are.
         let now = (f64::from(tick) + 0.5) * step;
         while let Some(e) = events.next_if(|e| f64::from(e.tick) * STEP < now) {

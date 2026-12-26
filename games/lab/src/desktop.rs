@@ -48,6 +48,7 @@ const CALM: Duration = Duration::from_millis(33);
 pub fn run(options: Options) -> Result<()> {
     // A place that does not exist needs no window.
     options.site()?;
+    let event_loop = EventLoop::new()?;
     // The world needs no card, and the driver takes longer to wake than the window to open.
     let instance = Making::start("lab-driver", Instance::default);
     let (habits, steps) = (Habits::last(), Arc::<Steps>::default());
@@ -62,7 +63,6 @@ pub fn run(options: Options) -> Result<()> {
             world
         }
     });
-    let event_loop = EventLoop::new()?;
     let mut app = Application {
         options,
         begun: Some(Begun {
@@ -77,7 +77,12 @@ pub fn run(options: Options) -> Result<()> {
         farewell: None,
         error: None,
     };
-    event_loop.run_app(&mut app)?;
+    let ran = event_loop.run_app(&mut app);
+    // Nobody opened a window. The driver must not be waking when the program ends.
+    if let Some(begun) = app.begun.take() {
+        drop(begun.instance.take());
+    }
+    ran?;
     if let Some(err) = app.error {
         return Err(err);
     }
@@ -292,16 +297,16 @@ impl Session {
             wood,
             steps,
         } = begun;
-        let window = Arc::new(
-            events.create_window(
-                Window::default_attributes()
-                    .with_title("Oxel Lab")
-                    .with_inner_size(LogicalSize::new(opts.width, opts.height))
-                    .with_min_inner_size(LogicalSize::new(640, 400)),
-            )?,
+        let window = events.create_window(
+            Window::default_attributes()
+                .with_title("Oxel Lab")
+                .with_inner_size(LogicalSize::new(opts.width, opts.height))
+                .with_min_inner_size(LogicalSize::new(640, 400)),
         );
-        let size = window.inner_size();
+        // The driver wakes up to the end, also when there is no window.
         let instance = instance.take().unwrap_or_else(|panic| resume_unwind(panic));
+        let window = Arc::new(window?);
+        let size = window.inner_size();
         let surface = instance.create_surface(window.clone())?;
         let gpu = crate::memory::open(&instance, Some(&surface))?;
         let mut config = surface
@@ -360,6 +365,7 @@ impl Session {
     }
 
     fn draw(&mut self) -> Result<()> {
+        crate::memory::check()?;
         let actual = self.window.inner_size();
         if self.hidden || actual.width == 0 || actual.height == 0 {
             self.last = Instant::now();

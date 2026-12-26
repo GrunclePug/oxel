@@ -1,6 +1,7 @@
 //! Native wgpu surfaces and render pass construction. Headless and interactive
 //! runs use the same draw calls, formats and adapter selection criteria.
 use anyhow::{Context, Result};
+use std::sync::{Arc, Weak};
 use wgpu::*;
 
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
@@ -51,6 +52,8 @@ pub struct Gpu {
     pub adapter: Adapter,
     /// Whether the card follows rays through the scene by itself.
     pub rays: bool,
+    /// Each copy has one.
+    users: Arc<()>,
 }
 
 impl Gpu {
@@ -106,7 +109,14 @@ impl Gpu {
             queue,
             adapter,
             rays,
+            users: Arc::default(),
         })
+    }
+    /// Counts the copies of it that are left. The driver crashes when a program ends while one of
+    /// its threads still uses the card. A thread that outlives its maker needs a copy for that,
+    /// so whoever waits until none is left has waited for all of them.
+    pub fn users(&self) -> Weak<()> {
+        Arc::downgrade(&self.users)
     }
     /// What a buffer with corners needs among its usages so that rays can find them, see
     /// [`Casters`](crate::Casters). Nothing on a card without them.
