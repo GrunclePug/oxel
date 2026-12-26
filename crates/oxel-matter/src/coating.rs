@@ -293,6 +293,21 @@ impl Stock {
             ..*self
         }
     }
+    /// Area of its grains against the light on each m²: gravel, sand, dirt, mud and snow.
+    /// What lies under it shows through by `exp` of less their sum.
+    ///
+    /// Each gram of dust on a m² of glass takes 4.1 % of the light (Boyle, Flinchpaugh and
+    /// Hannigan 2015), as grains of 14 µm would.
+    pub fn hides(&self) -> [f32; 5] {
+        let of = |stuff: Stuff, wide: f32| self.kg[stuff as usize] * 1.5 / (stuff.density() * wide);
+        [
+            of(Stuff::Gravel, 4e-3),
+            of(Stuff::Sand, 8.5e-4),
+            of(Stuff::Dirt, 1.4e-5),
+            of(Stuff::Mud, 1.4e-5),
+            of(Stuff::Snow, 5e-4),
+        ]
+    }
     /// What it is like on this surface at this temperature in °C.
     pub fn state(&self, base: &Base, habits: &Habits, celsius: f32) -> State {
         let [gravel, sand, dirt, mud, snow, ice, water] = self.kg;

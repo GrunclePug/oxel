@@ -382,16 +382,7 @@ fn texel(coat: &Coat, spot: u32) -> [Texel; LAYERS as usize] {
         return [[half::f16::ZERO; 4]; LAYERS as usize];
     }
     let state = stock.state(coat.base(), coat.habits(), 0.);
-    // Matter hides what is under it by the area of its grains against the light. Dust
-    // is so fine that a few grams hide a square metre.
-    let hides = |stuff: Stuff, seen: f32| stock.kg[stuff as usize] * 1.5 / (stuff.density() * seen);
-    let minerals = [
-        hides(Stuff::Gravel, 0.004),
-        hides(Stuff::Sand, 0.000_85),
-        hides(Stuff::Dirt, 0.000_1),
-        hides(Stuff::Mud, 0.000_1),
-    ];
-    let snow = hides(Stuff::Snow, 0.0005);
+    let [minerals @ .., snow] = stock.hides();
     let soil: f32 = minerals.iter().sum();
     let cover = |depth: f32| -(-depth).exp_m1();
     let solid: f32 = stock.kg[..4].iter().sum();
