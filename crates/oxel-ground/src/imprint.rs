@@ -20,6 +20,7 @@ mod way;
 use crate::{
     CELL, Location,
     atlas::{Atlas, Key, SIDE},
+    site::smooth,
 };
 use oxel_systems::ground::{Contact, Underside};
 use oxel_vehicle::{self as rig, Rolling, Tread};
@@ -760,6 +761,9 @@ impl Imprints {
         self.notes = notes;
     }
 
+    /// A place where a hull touches the ground. Whoever knows the outline of what presses
+    /// gives a shape. This is only the middle of a load, on a part of a larger sheet whose
+    /// ends nobody has told, so its print has no edge either.
     fn hull(&mut self, sheet: &Sheet<'_>, n: &Note, r: Response) {
         let c = &n.contact;
         let half = [c.width, c.length].map(|v| 0.5 * v.max(TEXEL));
@@ -779,9 +783,10 @@ impl Imprints {
             gone[1] * forward[0] - gone[0] * forward[1],
         ]);
         let mut print = std::mem::take(&mut self.box_print);
-        // Also the texels of which it covers less than their middle.
+        // The load goes over into the ground beside it, as far as the patch is wide.
+        let fade = half[0].min(half[1]);
         let wide = Rect {
-            half: half.map(|v| v + 0.5 * TEXEL),
+            half: half.map(|v| v + fade),
             ..to
         };
         print.paint(
@@ -799,7 +804,7 @@ impl Imprints {
             true,
             |way, texel| {
                 let inside = swept(way.at_end(texel), half, [gone[1], gone[0]]);
-                let share = (0.5 + inside / TEXEL).clamp(0., 1.);
+                let share = smooth(-fade, fade, inside);
                 (share > 0.).then_some(([share, 0., 0.], [0.; 2]))
             },
         );

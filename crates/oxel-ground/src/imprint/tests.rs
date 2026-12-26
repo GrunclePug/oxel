@@ -530,6 +530,56 @@ fn a_part_of_the_hull_leaves_smooth_edges_on_all_four_sides() {
     }
 }
 
+/// Each part of a hull left a plate with upright edges, and a load that came and went left a row
+/// of them. A place that touches the ground stands for more of the hull than it knows.
+#[test]
+fn a_hull_that_drags_through_snow_leaves_no_steps_between_texels_or_tiles() {
+    let d = plain();
+    let snow = Response {
+        snow: true,
+        rim: 0.1,
+        ..DIRT
+    };
+    // It goes over the corner of four tiles.
+    let corner = Location::at_cell(1 << 60, 1 << 61);
+    for (ahead, aside) in [(3., 0.), (3., 0.6), (0.4, -0.2)] {
+        let mut im = Imprints::default();
+        for k in 0..40 {
+            let t = f64::from(k - 20) / 60.;
+            let contact = Contact {
+                wheel: None,
+                normal: [0., 1., 0.],
+                forward: [0., 0., 1.],
+                normal_load: [400., 6000., 0., 1500.][k as usize % 4],
+                length: 0.16,
+                width: 0.16,
+                hub_speed: ahead,
+                lateral_speed: aside,
+                dt: 1. / 60.,
+                ..Default::default()
+            };
+            let at = corner.translated([aside * t, 0., ahead * t]);
+            im.note(contact, Rolling::default(), at, 1. / 60., None);
+            im.update(&d.bed.map, |_| None, |_| snow, [t, 1. / 60.], 0.);
+        }
+        let [x, z] = texel_of(corner);
+        let height = |x, z| f64::from(texel(&im, x, z).height());
+        let (mut deepest, mut steepest) = (0_f64, 0_f64);
+        for (x, z) in (z - 160..z + 160).flat_map(|z| (x - 60..x + 60).map(move |x| (x, z))) {
+            let here = height(x, z);
+            deepest = deepest.min(here);
+            for beside in [height(x + 1, z), height(x, z + 1)] {
+                steepest = steepest.max((beside - here).abs() / TEXEL);
+            }
+        }
+        assert!(deepest < -0.006, "a scrape only {deepest} m deep");
+        assert!(
+            steepest < 0.2,
+            "at {ahead} and {aside} m/s a step as steep as {steepest:.2}"
+        );
+    }
+}
+
 #[test]
 fn a_slide_a_turn_on_the_spot_and_a_hop_leave_the_same_at_any_step() {
     let d = crate::divide::open(Scenario::ProvingGround, 42);
@@ -1163,7 +1213,10 @@ fn body_contact_scrapes_the_ground() {
     let [x, z] = texel_of(centre);
     let t = texel(&im, x, z);
     assert!(t.height() < -0.005 && t.mark() > 0.47, "{t:?}");
-    assert_eq!(texel(&im, x + 20, z), Texel::default());
+    // It fades out beside the patch over half of its width, and is gone from there on.
+    let end = ((0.5 * c.length + 0.5 * c.width) / TEXEL).ceil() as i128;
+    assert_eq!(texel(&im, x + end + 1, z), Texel::default());
+    assert!(texel(&im, x + end / 2, z).height() < 0.);
 }
 
 #[test]
