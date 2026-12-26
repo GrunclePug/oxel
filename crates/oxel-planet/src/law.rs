@@ -35,6 +35,8 @@ pub struct Ground {
     /// Rain in m per year and air temperature at sea level in °C.
     pub rain: f32,
     pub warm: f32,
+    /// Distance from the edge of the continent in km, negative at sea.
+    pub inland: f32,
 }
 
 /// Fu's form of the Budyko curve: rain that does not evaporate.
@@ -128,6 +130,7 @@ pub fn ground(seed: u64, p: V3, slow: &[f32; SLOW], cut: f64, pitch: f64) -> Gro
     Ground {
         top: top as f32,
         lift: lift as f32,
+        inland: c.inland,
         // Water cuts, not land: a river that gets half the rain needs twice the
         // land for the same slope (Adams et al. 2020, Himalaya). Hard bands are
         // 1.9 times as steep as soft ones. That contrast is set by eye.

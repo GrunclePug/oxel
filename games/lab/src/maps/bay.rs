@@ -35,7 +35,7 @@ struct Here {
     sea_warm: f64,
 }
 /// °C that the air is colder for each metre up.
-const LAPSE: f64 = 0.0065;
+const LAPSE: f64 = oxel_planet::cover::LAPSE as f64;
 static HERE: LazyLock<Here> = LazyLock::new(|| {
     let (land, place) = (planet().expect("the map has made it"), &PLACES[0]);
     let height = land.column(place.up()).height.max(0.);

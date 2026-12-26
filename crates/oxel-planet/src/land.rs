@@ -7,12 +7,13 @@ use crate::keep::{Keep, spread};
 use crate::sphere::*;
 use crate::store::{self, Globe};
 use crate::tile::{SIDE, World};
+use crate::tuning::Covering;
 use glam::DVec3;
 use oxel_ground::Column;
 use oxel_space::Relief;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak, mpsc};
 
 /// Level of the globe under all planets of this crate, 9.8 km a cell.
 pub const GLOBE: u8 = 10;
@@ -74,16 +75,26 @@ pub struct Land {
     news: Mutex<mpsc::Sender<Key>>,
     number: u64,
     highest: f64,
+    /// What covers the land, and how often somebody has turned it.
+    rule: RwLock<Covering>,
+    turned: AtomicU64,
 }
 
 /// What a thread remembers of the last places it was asked for: four cells of
 /// 19 m, so that walking along a border does not make them again and again.
 struct Memory {
     land: u64,
+    turned: u64,
+    rule: Covering,
     cells: [Option<(Key, [i32; 2], Patch)>; 4],
 }
 thread_local! {
-    static MEMORY: RefCell<Memory> = const { RefCell::new(Memory { land: 0, cells: [const { None }; 4] }) };
+    static MEMORY: RefCell<Memory> = RefCell::new(Memory {
+        land: 0,
+        turned: 0,
+        rule: Covering::default(),
+        cells: [const { None }; 4],
+    });
 }
 
 impl Land {
@@ -114,6 +125,8 @@ impl Land {
             news: Mutex::new(news),
             number: COUNT.fetch_add(1, Relaxed),
             highest: f64::from(top) + 2500.,
+            rule: RwLock::default(),
+            turned: AtomicU64::new(1),
         }
     }
     pub fn world(&self) -> &World {
@@ -164,12 +177,7 @@ impl Land {
         let key = (face, cell[0] / side, cell[1] / side);
         let [i, j] = cell.map(|v| (v % side) as usize);
         MEMORY.with_borrow_mut(|m| {
-            if m.land != self.number {
-                *m = Memory {
-                    land: self.number,
-                    cells: [const { None }; 4],
-                };
-            }
+            self.remember(m);
             let slot = &mut m.cells[(cell[0] & 1 | (cell[1] & 1) << 1) as usize];
             match slot {
                 Some((k, c, _)) if *k == key && *c == cell => {}
@@ -191,8 +199,37 @@ impl Land {
                 }
             }
             let (_, _, patch) = slot.as_mut().expect("filled just above");
+            patch.rule = m.rule;
             work(globe, patch, part[0], part[1])
         })
+    }
+    /// Makes the memory of this thread one of this planet as it is now.
+    fn remember(&self, m: &mut Memory) {
+        if m.land != self.number {
+            m.cells = [const { None }; 4];
+        }
+        let turned = self.turned.load(Relaxed);
+        if (m.land, m.turned) != (self.number, turned) {
+            m.rule = self.covering();
+            (m.land, m.turned) = (self.number, turned);
+        }
+    }
+    /// What covers the land now.
+    pub fn covering(&self) -> Covering {
+        *self.rule.read().expect("no holder of the lock panicked")
+    }
+    /// Lets something else cover it. Columns that somebody has asked for before stay as
+    /// they are.
+    pub fn cover(&self, rule: Covering) {
+        let mut now = self.rule.write().expect("no holder of the lock panicked");
+        if *now != rule {
+            *now = rule;
+            self.turned.fetch_add(1, Relaxed);
+        }
+    }
+    /// Counts up whenever something else covers the land.
+    pub fn turned(&self) -> u64 {
+        self.turned.load(Relaxed)
     }
     /// Mean height of the cells of a level, smooth from one to the next, and rise over
     /// run of that.
@@ -317,7 +354,18 @@ impl Land {
         } else {
             let globe = &*self.world().globe;
             let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
-            cover::from_afar(&c, z, slope as f32, inside(&c, slope as f32, detail))
+            let rule = MEMORY.with_borrow_mut(|m| {
+                self.remember(m);
+                m.rule
+            });
+            let slope = slope as f32;
+            let square = cover::Square {
+                z,
+                slope,
+                rough: inside(&c, slope, detail),
+                sand: fine::dunes(fine::blown(globe.seed, up.to_array(), c.rain)) as f32,
+            };
+            cover::from_afar(&c, square, rule)
         };
         Far { height, colour }
     }
@@ -325,8 +373,8 @@ impl Land {
     pub fn climate(&self, up: DVec3) -> [f64; 2] {
         let globe = &*self.world().globe;
         let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
-        let height = self.smooth(up, LAST)[0].max(0.);
-        [c.rain.into(), f64::from(c.warm) - 0.0065 * height]
+        let height = self.smooth(up, LAST)[0] as f32;
+        [c.rain, cover::Year::at(c.warm, c.inland, height).mean].map(f64::from)
     }
     /// The colour of the ground at a place, as somebody sees it who stands there.
     pub fn near(&self, up: DVec3) -> [f32; 3] {
@@ -407,6 +455,36 @@ mod tests {
             );
         }
         assert_eq!(land.world().held(), held);
+    }
+
+    /// Whoever turns what covers the land sees it near by and from afar, on every thread.
+    #[test]
+    fn another_covering_shows_near_and_far() {
+        let land = small();
+        let up = dry(&land);
+        let seen = || {
+            let c = land.column(up);
+            (c.turf, c.crowns, c.snow_depth, land.far(up, 5000.).colour)
+        };
+        let before = seen();
+        let buried = Covering {
+            snow: -9000.,
+            ..Covering::default()
+        };
+        land.cover(buried);
+        let white = seen();
+        assert!(
+            white.2 > 0.5 && white.3.iter().all(|&c| c > 0.4),
+            "{white:?}"
+        );
+        assert_eq!(std::thread::scope(|s| s.spawn(seen).join().unwrap()), white);
+        land.cover(Covering {
+            green: 0.,
+            ..Covering::default()
+        });
+        assert!(seen().0.iter().all(|&t| t < 0.02) && seen().1 < 0.01);
+        land.cover(Covering::default());
+        assert_eq!(seen(), before);
     }
 
     /// Whoever drives on finds the next sheet made each time, not every second time.

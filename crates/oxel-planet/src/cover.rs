@@ -5,7 +5,9 @@
 use crate::fine::smooth;
 use crate::globe::Cause;
 use crate::law::{self, Ground, log2, small_power};
+use crate::tuning::Covering;
 use oxel_ground::Column;
+use std::f32::consts::PI;
 
 /// The shape of the land at a place, as far as it decides what lies there. What is left
 /// at its default is not there.
@@ -34,6 +36,7 @@ pub(crate) struct Lie {
     pub pool: f32,
     /// Noises of 9.5, 4.8 and 2.4 m.
     pub n: [f32; 3],
+    pub rule: Covering,
 }
 
 /// Bare rock shows in patches from 30 degrees on, sooner on hard beds and where the
@@ -69,27 +72,95 @@ pub struct Growth {
     pub turf: [f32; 4],
     pub crowns: f32,
 }
-/// What grows on a slope with so much bare rock. Trees end near a yearly mean of 0 °C,
-/// and at two thirds of the rain that the air could take up. Where it is wet enough,
-/// plants hold on to rock as well, up to 45 degrees. Cliffs are bare but for their ledges.
-pub fn growth(rain: f32, warm: f32, slope: f32, rock: f32) -> Growth {
+/// °C that the air at the ground gets colder for each metre that a slope rises: 5.4 to 5.8
+/// on 1000 m in the Alps (Rolland 2003).
+pub const LAPSE: f32 = 0.0054;
+
+/// A year in the air at one place.
+#[derive(Clone, Copy, Debug)]
+pub struct Year {
+    /// Its mean, °C, and how far the warmest and the coldest day are from it.
+    pub mean: f32,
+    pub swing: f32,
+}
+impl Year {
+    /// At a height over the sea, where the year at the sea has the mean `sea`, so many km
+    /// from the edge of the continent. Seas even it out, and so does the sun near the
+    /// equator. Its numbers and those of [`LAPSE`] give the lines of trees and of snow of
+    /// 17 places between the equator and 78 degrees within some 400 m.
+    pub fn at(sea: f32, inland: f32, height: f32) -> Self {
+        let far = 0.4 + 0.5 * smooth(0., 800., inland);
+        // The ice of the poles never lets their summer come.
+        let ice = 1. - 0.6 * smooth(-12., -18., sea);
+        Self {
+            mean: sea - LAPSE * height.max(0.),
+            swing: ((27. - sea).max(0.) * far).min(22.) * ice,
+        }
+    }
+    /// How many days are warmer than 0.9 °C, and their mean warmth.
+    pub fn season(self) -> [f32; 2] {
+        let x = (0.9 - self.mean) / self.swing.max(0.5);
+        if x >= 1. {
+            return [0., self.mean];
+        }
+        if x <= -1. {
+            return [365., self.mean];
+        }
+        let half = x.acos();
+        [365. * half / PI, self.mean + self.swing * half.sin() / half]
+    }
+    /// Mean of the three warmest months.
+    pub fn summer(self) -> f32 {
+        self.mean + 0.9 * self.swing
+    }
+    /// How well trees do, 0 to 1. They need 94 days whose mean is 6.4 °C (Paulsen and
+    /// Körner 2014).
+    fn trees(self) -> f32 {
+        let [days, warm] = self.season();
+        smooth(80., 110., days) * smooth(5.4, 8.4, warm)
+    }
+    /// Metres of water a year that fall as snow and melt there, by the summer (Ohmura et
+    /// al. 1992, 70 glaciers). Where more falls, some lasts.
+    fn melts(self) -> f32 {
+        let t = self.summer().max(-2.5);
+        0.645 + 0.296 * t + 0.009 * t * t
+    }
+}
+
+/// What grows on a slope with so much bare rock. Trees end at two thirds of the rain that
+/// the air could take up. Where it is wet enough, plants hold on to rock as well. Cliffs
+/// are bare but for their ledges.
+pub fn growth(rain: f32, year: Year, slope: f32, rock: f32, rule: &Covering) -> Growth {
+    let warm = year.mean;
+    let rain = rain * rule.green as f32;
     let moist = moist(rain, warm);
-    let low = smooth(0.08, 0.5, moist) * smooth(-9., -3., warm);
+    // Trees end elsewhere where somebody moves their line.
+    let trees = Year {
+        mean: warm + LAPSE * rule.trees as f32,
+        ..year
+    }
+    .trees();
+    let low = smooth(0.08, 0.5, moist) * smooth(-1., 3., year.summer());
     let grips = smooth(0.4, 1.1, moist);
-    let holds =
-        (1. - rock * (1. - 0.6 * grips)) * (1. - (1. - 0.1 * grips) * smooth(0.85, 1.3, slope));
-    let crowns = 0.9
+    let cliff = (rule.cliffs as f32).tan();
+    let holds = (1. - rock * (1. - 0.6 * grips))
+        * (1. - (1. - 0.1 * grips) * smooth(cliff, 1.55 * cliff, slope));
+    let crowns = (0.9
+        * rule.woods as f32
         * smooth(0.5, 1.05, moist)
-        * smooth(-1.5, 2.5, warm)
+        * trees
         * (1. - 0.6 * rock)
-        * (1. - smooth(0.75, 1.25, slope));
+        * (1. - smooth(0.9 * cliff, 1.5 * cliff, slope)))
+    .min(1.);
     // Under a closed wood stand moss and litter, and grass where light comes through.
     let wood = smooth(0.1, 0.8, crowns);
-    let green = smooth(0.22, 0.8, moist) * (0.35 + 0.65 * smooth(-4., 5., warm));
+    let green = smooth(0.22, 0.8, moist) * (0.35 + 0.65 * smooth(4., 10., year.summer()));
     let moss = smooth(0.7, 1.6, moist) * (0.12 + 0.3 * wood + 0.25 * rock);
     let litter = 0.55 * wood;
     let grass = (1. - moss - litter).max(0.);
-    let all = low * holds;
+    let all = low * holds * (rule.grass as f32).min(1.);
+    // What is over goes into places that were bare.
+    let all = all + (low - all).max(0.) * (rule.grass as f32 - 1.).clamp(0., 1.);
     Growth {
         turf: [grass * green, grass * (1. - green), moss, litter].map(|v| all * v),
         crowns,
@@ -111,9 +182,14 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
         under,
         pool,
         n,
+        rule,
     } = *l;
-    let warm = g.warm - 0.0065 * z.max(0.);
+    let year = Year::at(g.warm, g.inland, z);
+    let warm = year.mean;
     let dry = 1. - smooth(0.15, 0.5, g.rain);
+    // Soil of dry land is pale and full of sand: nothing darkens it, and wind takes the
+    // fine grains away.
+    let arid = 1. - smooth(0.15, 0.65, moist(g.rain * rule.green as f32, warm));
     // Soil forms at p0 e^(-h/0.5) and leaves at the rate of uplift.
     let p0 =
         0.02 + 0.08 * smooth(0.1, 0.4, g.rain) + 0.6 * g.runoff.min(1.2) * smooth(-2., 15., warm);
@@ -135,6 +211,9 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
     // Plains get finer away from their rivers.
     mix[0] *= 1. - 0.75 * plain * (1. - near);
     mix[2] += 0.25 * plain;
+    let sandy = arid * (rule.sand as f32).min(1.);
+    mix[2] *= 1. - 0.6 * sandy;
+    mix[1] += 0.5 * arid * rule.sand as f32;
     let sum: f32 = mix.iter().map(|v| v.max(0.)).sum();
     let mut soil = mix.map(|v| v.max(0.) / sum * thick);
     let mut rock = 1. - smooth(0., 0.18, thick);
@@ -184,12 +263,16 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
     let moisture = (0.04 + 0.45 * (g.runoff / 0.6).min(1.) + 0.12 * smooth(0.1, 0.6, g.rain))
         .max(damp)
         .min(1.);
-    // Snow that lasts most of the year, longest in gullies, thinner on
-    // steep ground.
-    let snow = smooth(0., -9., warm + 0.3 * n[0] + 0.8 * rib)
+    // Snow that lasts through the summer, longest in gullies, thinner on steep ground.
+    let cold = Year {
+        mean: warm + LAPSE * rule.snow as f32 + 0.3 * n[0] + 0.8 * rib,
+        ..year
+    };
+    // Where the mean of the year is above zero, more falls as rain than as snow.
+    let snow = smooth(-0.3, 0.3, g.rain - cold.melts())
+        * smooth(2., -1., cold.mean)
         * 2.5
         * (1. - smooth(0.7, 1.1, slope))
-        * smooth(0.02, 0.4, g.rain)
         * (1. - smooth(0., 0.05, under));
     // Nothing stands in water, on moving sand or where waves come.
     let clear = if bed.is_some() || under > 0. {
@@ -204,7 +287,13 @@ pub(crate) fn lay(g: &Ground, l: &Lie) -> (Column, f32) {
     let Growth {
         turf: [grass, straw, moss, litter],
         crowns,
-    } = growth(g.rain * (1. + 1.5 * near) * patchy, warm, slope, rock);
+    } = growth(
+        g.rain * (1. + 1.5 * near) * patchy,
+        year,
+        slope,
+        rock,
+        &rule,
+    );
     // Floods take the trees beside it, and grass comes where they would drop leaves.
     let stays = 1. - smooth(0.2, 0.6, near);
     let turf = [grass + litter * (1. - stays), straw, moss, litter * stays];
@@ -314,10 +403,25 @@ pub fn sea(depth: f32) -> [f32; 3] {
     )
 }
 
-/// The mean colour of land whose slope is known for squares of some width only, and
-/// which is rougher inside them: `slope` is that of the square, and `rough` the spread of
-/// the slope inside it along each axis.
-pub(crate) fn from_afar(c: &Cause, z: f32, slope: f32, rough: f32) -> [f32; 3] {
+/// A square of land from afar, as wide as somebody asks for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Square {
+    /// Height over the sea, m.
+    pub z: f32,
+    /// Rise over run of the whole, and the spread of that inside along each axis.
+    pub slope: f32,
+    pub rough: f32,
+    /// Mean depth of blown sand, m.
+    pub sand: f32,
+}
+/// The mean colour of land whose slope is known for squares of some width only.
+pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
+    let Square {
+        z,
+        slope,
+        rough,
+        sand,
+    } = square;
     let celsius = f64::from(c.warm) - 0.0065 * 0.6 * f64::from(z.max(0.));
     let g = Ground {
         top: c.top,
@@ -326,6 +430,7 @@ pub(crate) fn from_afar(c: &Cause, z: f32, slope: f32, rough: f32) -> [f32; 3] {
         runoff: law::runoff(c.rain.into(), celsius) as f32,
         rain: c.rain,
         warm: c.warm,
+        inland: c.inland,
         ..Ground::default()
     };
     let mut sum = [0.; 3];
@@ -344,7 +449,9 @@ pub(crate) fn from_afar(c: &Cause, z: f32, slope: f32, rough: f32) -> [f32; 3] {
             // Half of all low coasts are open to waves.
             open: if z < 5. { 0.5 } else { 0. },
             level: (z < 5.).then_some(0.),
+            sand,
             n: [n, -n, 0.],
+            rule,
             ..Lie::default()
         };
         let own = colour(&lay(&g, &lie).0, slope);
@@ -360,13 +467,14 @@ mod tests {
     /// Yearly rain in m and mean warmth in °C of places that everybody knows.
     #[test]
     fn known_climates_have_their_plants() {
-        let at = |rain, warm| growth(rain, warm, 0.05, 0.);
-        let sahara = at(0.03, 24.);
-        let steppe = at(0.35, 8.);
-        let england = at(0.75, 10.);
-        let amazon = at(2.3, 27.);
-        let taiga = at(0.5, 1.5);
-        let tundra = at(0.35, -5.);
+        let rule = Covering::default();
+        let at = |rain, mean, swing| growth(rain, Year { mean, swing }, 0.05, 0., &rule);
+        let sahara = at(0.03, 24., 9.);
+        let steppe = at(0.35, 8., 14.);
+        let england = at(0.75, 10., 6.);
+        let amazon = at(2.3, 27., 1.);
+        let taiga = at(0.5, 1.5, 15.);
+        let tundra = at(0.35, -8., 15.);
         assert!(sahara.turf.iter().sum::<f32>() < 0.02 && sahara.crowns < 0.01);
         assert!(steppe.turf[1] > 0.25 && steppe.crowns < 0.35, "{steppe:?}");
         assert!(england.turf[0] > 0.2 && england.crowns > 0.5, "{england:?}");
@@ -377,9 +485,59 @@ mod tests {
             "{tundra:?}"
         );
         // A wet cliff shows its rock, and a wooded slope of 35 degrees does not.
-        let cliff = growth(2.3, 27., 1.5, 1.);
+        let hot = Year {
+            mean: 27.,
+            swing: 1.,
+        };
+        let cliff = growth(2.3, hot, 1.5, 1., &rule);
         assert!(cliff.turf.iter().sum::<f32>() < 0.1 && cliff.crowns < 0.01);
-        assert!(growth(2.3, 27., 0.7, 0.2).crowns > 0.7);
+        assert!(growth(2.3, hot, 0.7, 0.2, &rule).crowns > 0.7);
+    }
+
+    /// Where trees end and where snow lasts, m over the sea.
+    #[test]
+    fn trees_and_snow_end_where_they_do_on_earth() {
+        let sea = |latitude: f64| crate::climate::warmth(latitude) as f32;
+        let line = |crosses: &dyn Fn(f32) -> bool| {
+            (0..320)
+                .map(|k| 25. * k as f32)
+                .find(|z| crosses(*z))
+                .unwrap_or(8000.)
+        };
+        let mut off = vec![];
+        // Latitude, km from the edge of the continent, and the line of trees.
+        for (name, latitude, inland, real) in [
+            ("Andes", 0., 300., 3700.),
+            ("Mexico", 19., 200., 3950.),
+            ("Alps", 46., 400., 2100.),
+            ("Rocky Mountains", 40., 1200., 3400.),
+            ("Oregon", 45., 50., 1800.),
+            ("Taimyr", 73., 900., 0.),
+            ("Japan", 36., 80., 2500.),
+        ] {
+            let z = line(&|z| Year::at(sea(latitude), inland, z).trees() < 0.5);
+            println!("trees {name}: {z} m, on Earth {real} m");
+            off.push((z - real).abs());
+        }
+        // The same with rain and snow in m of water a year, and where snow lasts.
+        for (name, latitude, inland, falls, real) in [
+            ("Andes", 0., 300., 1.5, 4850.),
+            ("Tibet", 33., 1300., 0.4, 5700.),
+            ("Alps", 46., 400., 2., 2900.),
+            ("Olympic Mountains", 48., 50., 3., 1750.),
+            ("Greenland", 78., 500., 0.3, 0.),
+        ] {
+            let z = line(&|z| {
+                let year = Year::at(sea(latitude), inland, z);
+                falls > year.melts() && year.mean < 0.5
+            });
+            println!("snow {name}: {z} m, on Earth {real} m");
+            off.push((z - real).abs());
+        }
+        let mean = off.iter().sum::<f32>() / off.len() as f32;
+        let most = off.iter().copied().fold(0., f32::max);
+        println!("off by {mean} m in the mean, {most} m at most");
+        assert!(mean < 450. && most < 900.);
     }
 
     /// Two colours for one thing would be a seam where the ground goes over into the

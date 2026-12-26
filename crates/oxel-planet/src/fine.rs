@@ -8,6 +8,7 @@ use crate::noise::{self, floor, floor32, hash, ramp, unit};
 use crate::sphere::*;
 use crate::store::Globe;
 use crate::tile::{SIDE, World, step};
+use crate::tuning::Covering;
 use oxel_ground::Column;
 use std::sync::Arc;
 
@@ -84,6 +85,11 @@ pub fn blown(seed: u64, p: V3, rain: f32) -> f64 {
     let much =
         noise::fbm(hash(seed, 70), p, 9e4, 4, 0.55) + noise::at(hash(seed, 71), p, 1.4e3) * 0.25;
     ramp(0.05, 0.4, much) * ramp(0.21, 0.13, rain as f64)
+}
+
+/// Mean depth of the dunes there, m, see `Patch::spot`.
+pub fn dunes(much: f64) -> f64 {
+    much * (0.95 + 5.5 * much)
 }
 
 /// Sum over four rows of four numbers, less `zero`, with weights along and
@@ -571,6 +577,8 @@ pub struct Patch {
     node: [i32; 2],
     metric: [f32; 3],
     finest: f32,
+    /// What covers the land.
+    pub rule: Covering,
     ground: Ground,
     /// Not a number where nobody asked yet.
     lattice: Vec<f32>,
@@ -634,6 +642,7 @@ impl Patch {
             node: [0; 2],
             metric: [0.; 3],
             finest,
+            rule: Covering::default(),
             ground: Ground::default(),
             lattice: vec![f32::NAN; START[OCTAVES]],
             drawn: Vec::new(),
@@ -998,6 +1007,7 @@ impl Patch {
                 under,
                 pool,
                 n: [n[0], n[1], n[2]],
+                rule: self.rule,
             },
         );
         if near == 0. {
