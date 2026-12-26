@@ -340,6 +340,20 @@ fn a_track_stays_behind() {
         "{again} of {whole}"
     );
 }
+/// Nor does anything stay where all soil was dug away.
+#[test]
+fn nothing_stands_on_bare_rock() {
+    let row: Vec<Plant> = (0..5)
+        .map(|i| at(3.5 + 0.5 * f64::from(i), 4.5, 0.1))
+        .collect();
+    let mut stage = Stage::new(&row, [100., 200.], 0..1);
+    let camera = stage.beside();
+    assert!(stage.green(&camera) > 0.02);
+    stage.world = Domain::new_empty(|_: [f64; 2]| Column::default());
+    stage.world.step_empty(1. / 60., Location::ZERO);
+    stage.around = None;
+    assert!(stage.green(&camera) < 0.001);
+}
 /// Of a plant far away only some pieces are left, but those stay as long as it does.
 #[test]
 fn a_plant_keeps_its_first_pieces() {
