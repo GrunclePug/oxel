@@ -10,6 +10,11 @@ use crate::atlas::{CellMask, Key};
 use oxel_soil::{self as soil, Change, Flux, Layer};
 use oxel_systems::GRAVITY;
 
+/// A film is no deeper than so many times what lodges in the hollows of the ground, 0.4 mm.
+/// Nobody sees it creep, and soil that sticks holds it where it is, until it runs this fast
+/// in m/s.
+const FILM: f64 = 4.;
+const TRICKLES: f64 = 0.05;
 /// Speed in m/s below which rubble counts as lying, a third of a metre in an hour.
 const CREEPS: f64 = 1e-4;
 
@@ -454,11 +459,11 @@ impl End {
                 top.velocity = [0.; 2];
                 rests = true;
             }
-            // Soil that sticks takes hold again once it hardly creeps. A film of which more
-            // lodges in the ground than runs would thin out for ten seconds and more. One
-            // that gathers speed is the start of a slide.
+            // Soil that sticks takes hold again once it hardly creeps. A film would thin out
+            // for ten seconds and more. One that has gathered speed is the start of a slide.
             let [now, before] = [top, was].map(|l| l.velocity[0].hypot(l.velocity[1]));
-            let thins_out = top.depth() < 2. * soil::LODGED_M && now <= before;
+            let thins_out =
+                top.depth() < FILM * soil::LODGED_M && (now <= before || now < TRICKLES);
             let creeps =
                 (thins_out || now < CREEPS) && (top.height() - was.height()).abs() < CREEPS * dt;
             if m.kind == Kind::Rubble && !whole && creeps {
@@ -469,6 +474,16 @@ impl End {
                 soil::fade(&mut c.layer, dt);
             }
             c.layer.retop(&was, &top);
+            if slot.transferred {
+                let high = c.layer.height();
+                // Of a column that moves as a whole only what came on top is broken.
+                let deep = if whole {
+                    high - old.height()
+                } else {
+                    top.depth()
+                };
+                tile.rubble.breaks(i, high, deep);
+            }
             match m.kind {
                 _ if whole || rests => tile.rubble.stop(i),
                 // Dust on firm ground runs once enough of it has come.
@@ -549,6 +564,7 @@ impl Dynamics {
             alert.rouse(map, net, |t| t.soil_active.then_some(&t.released))
         };
         rouse(alert, map);
+        bank.woken.clear();
         let mut stale = bank.judge(map, net, alert);
         let mut left = dt;
         while left > 0. {
@@ -606,6 +622,7 @@ impl Dynamics {
                     );
                 }
             }
+            bank.woke(&alert.cells, |k| ends[k].lies);
             left -= step;
             d.soil_steps += 1;
         }

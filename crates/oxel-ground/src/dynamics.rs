@@ -989,6 +989,7 @@ impl Dynamics {
         self.slide_soil(map, dt, d);
         self.slide_snow(map, dt, d);
         map.hand_all_up();
+        self.bank.crumble(map, &self.network);
         map.count_hosts();
         #[cfg(test)]
         {

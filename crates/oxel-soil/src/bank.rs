@@ -1,11 +1,21 @@
 //! When ground gives way and how what broke runs. Soil that sticks stands as
 //! steep as it is until a slab of it or a wedge above the foot of a face weighs
 //! more than its strength holds. Loose grains only ever have their friction.
-use super::{FLOWING_SAND, G, Layer, Strata, pores, weighted};
+use super::{FLOWING_SAND, G, Layer, Strata, contact::DAMP_REPOSE, pores, weighted};
 use pores::WATER_DENSITY;
 
 /// Below this cohesion [Pa] soil counts as loose grains. It holds a step of 5 mm.
 pub(super) const STICKS: f64 = 20.;
+/// The least stress [Pa] under which wet mud flows, a few to a hundred (Coussot 1994). It
+/// keeps a skin of it where it is, on a slope where a deeper layer runs.
+const YIELDS: f64 = 20.;
+/// How much of what lumps of damp soil hold by sticking they still hold while they roll. A
+/// choice: with half of it, a heap that slides runs out into a flat skirt with a shelf
+/// around its top, and with all of it a high bank goes on crumbling for a minute.
+const ROLLS: f64 = 0.8;
+/// How many times as steep as it came to lie a heap has to be before it slides again. Dry
+/// sand starts at 34° and stops at 31°.
+pub const STARTS: f64 = 1.1;
 /// Compaction above which wet soil has to swell before it can shear. Loamy sand
 /// has its critical porosity of 0.44 between 0.52 as dumped and 0.41 as trodden
 /// (Iverson and others 2000).
@@ -55,7 +65,7 @@ impl Grip {
     }
     /// The steepest slope on which it rests, where [`Self::at_rest`] takes just that.
     #[inline]
-    pub(super) fn repose(&self) -> f64 {
+    pub fn repose(&self) -> f64 {
         if self.stands {
             f64::INFINITY
         } else if self.rest <= self.fall {
@@ -269,9 +279,21 @@ impl Strata {
         // Where it is full, water that was on its way down counts as well.
         let lift = (self.squeezed(depth) / weight).min(1.) * self.yields();
         let rubs = weighted(parts, [0.65, FLOWING_SAND, 0.55, 0.40]).min(self.friction);
+        // Lumps that stick to each other still roll as lumps. However thin the layer, a heap
+        // of them is no steeper than heaps of damp soil are.
+        let steeper = (weighted(parts, DAMP_REPOSE) - self.friction).max(0.);
+        let sticks = (self.crumbs(depth) / weight).min(steeper);
+        let rest = self.friction * (1. - lift) + sticks;
+        // Fines take up the water once they are stirred, and flatten out the more of it they
+        // hold. Between sand grains the water changes nothing as long as it lies level.
+        let fines = parts[2] + parts[3];
+        let rest = rest + (layer.rest_slope() * (1. - lift) - rest).min(0.) * fines;
+        let most = weighted(parts, DAMP_REPOSE) * (1. - lift) - rest;
+        let holds = (YIELDS * parts[3] / weight).min(most.max(0.));
+        let rest = rest + holds;
         Grip {
-            rest: self.friction * (1. - lift) + self.crumbs(depth) / weight,
-            flow: rubs * (1. - lift),
+            rest,
+            flow: (rubs * (1. - lift) + ROLLS * sticks + holds).min(rest / STARTS),
             lift,
             fall: 0.,
             grain: grain(parts),

@@ -131,7 +131,12 @@ impl Land {
             let area = tile.area();
             let cell = &mut tile.data[i];
             let before = Stocks::of(cell);
+            let was = cell.layer.depth();
             if change(cell, area, share, x.hypot(z) / radius) {
+                let rose = cell.layer.depth() - was;
+                if rose > 0. {
+                    tile.rubble.breaks(i, cell.layer.height(), rose);
+                }
                 expel_excess_pores(cell, &mut tile.wet);
                 cell.sync();
                 Stocks::record_delta(before, Stocks::of(cell), area, &mut bed.trace);

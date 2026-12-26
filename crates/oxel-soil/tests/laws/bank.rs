@@ -130,3 +130,55 @@ fn a_top_put_back_changes_nothing() {
     let label = |l: &Layer| l.height() - l.travel[1];
     assert!((label(&less) - label(&cell)).abs() < 1e-12);
 }
+
+/// Damp sand and earth that were dug or poured lie at 40 to 48 degrees, a film of them as
+/// well as a heap. A film that stood on any slope would leave needles.
+#[test]
+fn broken_soil_lies_no_steeper_than_heaps_do_however_thin_it_is() {
+    for (soil, most) in [
+        ([0., 1., 0., 0.], 42.5),
+        ([0., 0., 1., 0.], 48.5),
+        ([0., 0., 0., 1.], 40.5),
+        ([0.05, 0.05, 0.3, 0.6], 45.),
+    ] {
+        for moisture in [0.03, 0.1, 0.3, 0.6, 0.8] {
+            let layer = Layer {
+                soil: soil.map(|v: f64| v * 0.5),
+                moisture,
+                ..Layer::default()
+            };
+            let ground = Profile::new(layer).strata();
+            let lies = |depth| ground.grip(&layer, depth).rest.atan().to_degrees();
+            for depth in [0.002, 0.01, 0.05, 0.2, 0.5] {
+                assert!(
+                    lies(depth) < most,
+                    "{soil:?} at {moisture}: {depth} m at {} degrees",
+                    lies(depth)
+                );
+            }
+            assert!(lies(0.01) >= lies(0.5) && lies(0.5) > 19.);
+        }
+    }
+}
+/// Stirred mud flattens out the more water it holds, and next to full it hardly heaps up.
+#[test]
+fn stirred_mud_slumps_when_it_is_wet() {
+    let lies = |soil: [f64; 4], moisture| {
+        let layer = Layer {
+            soil: soil.map(|v: f64| v * 0.3),
+            moisture,
+            ..Layer::default()
+        };
+        let grip = Profile::new(layer).strata().grip(&layer, 0.1);
+        assert!(grip.flow <= grip.rest);
+        // Water that lies level only makes it lighter.
+        (grip.rest / (1. - grip.lift)).atan().to_degrees()
+    };
+    let mud = [0., 0., 0., 1.];
+    assert!(lies(mud, 0.3) > 35.);
+    assert!(lies(mud, 0.7) < 30.);
+    assert!(lies(mud, 0.95) < 12., "{}", lies(mud, 0.95));
+    assert!(lies([0., 0., 1., 0.], 0.98) < 27.);
+    // Sand below water lies as steep as dry sand does.
+    assert!((lies([0., 1., 0., 0.], 1.) - lies([0., 1., 0., 0.], 0.)).abs() < 1.);
+}

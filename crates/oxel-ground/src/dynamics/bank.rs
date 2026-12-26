@@ -6,10 +6,10 @@
 //! over the rest until it has come to lie. Then it sticks again.
 use super::{Alert, Network, within};
 use crate::{
-    atlas::{Atlas, CellMask, Key, Patch, SIDE, add},
+    atlas::{Atlas, CellMask, Key, Patch, SIDE, add, leaf::Spot, rubble::Stand},
     ground::GroundCell,
 };
-use oxel_soil::{self as soil, Grip, Layer, Slice, Strata};
+use oxel_soil::{self as soil, Grip, Layer, STARTS, Slice, Strata};
 
 /// Columns that a wedge can reach in from its foot, and how far away a foot is
 /// looked for from a column that something happened to.
@@ -24,6 +24,20 @@ const LIFTS: f64 = 0.558;
 /// Slope up to which soaked soil stands whatever it is made of: what [`stands`] says
 /// for mud, whose friction of 0.40 is the least.
 const SOAKED: f64 = 0.17;
+
+/// How high a lump or a ridge as wide as one cell may stand over the ground on both sides
+/// of it, in its widths. Clods are about as high as wide. What a wheel, a boot or a spade
+/// leaves is broken, and only ground that nobody touched holds as one piece. More than the
+/// steepest heap of damp dirt, or what has come to rest would break again.
+const LUMP: f64 = 1.25;
+/// How deep a heap comes loose at least, in widths of a cell. A thinner film trickles for a
+/// minute.
+const LEAST: f64 = 0.5;
+/// Speed in m/s that no soil reaches by itself, from a fall of 45 m.
+const RUNS_AWAY: f64 = 30.;
+/// The slope up to which nobody has to ask whether broken soil lies there, by the friction
+/// of mud that is full of water.
+const GENTLE: f64 = 0.17;
 
 /// How a column takes part in the slides of a step.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -70,8 +84,10 @@ impl Mover {
                 grip: ground.strata().grip(&layer, layer.depth()),
             };
         }
-        if rubble > 0. {
-            let top = layer.top(rubble);
+        let top = layer.top(rubble);
+        // Nothing here falls as fast as this. A thin top that seems to has not got that
+        // momentum by itself: a tyre gave it to the whole column, which it drags along.
+        if rubble > 0. && top.velocity[0].hypot(top.velocity[1]) < RUNS_AWAY {
             return Self {
                 kind: Kind::Rubble,
                 layer: top,
@@ -136,8 +152,7 @@ impl<'a> Walk<'a> {
     }
     /// Whether a cell lies beyond the wall of a box.
     fn beyond(&self, c: Key) -> bool {
-        self.walls
-            .is_some_and(|[low, high]| (0..2).any(|k| c[k] < low[k] || c[k] >= high[k]))
+        beyond(self.walls, c)
     }
     /// The tile and the index of a cell, if it is computed at this level.
     fn at(&mut self, c: Key, level: usize) -> Option<(usize, usize)> {
@@ -156,6 +171,9 @@ impl<'a> Walk<'a> {
         let t = &self.map.patches[k];
         (t.active && t.level == level).then(|| (k, t.index(c)))
     }
+}
+fn beyond(walls: Option<[Key; 2]>, c: Key) -> bool {
+    walls.is_some_and(|[low, high]| (0..2).any(|k| c[k] < low[k] || c[k] >= high[k]))
 }
 fn place(t: &Patch, i: usize) -> Key {
     add(
@@ -228,8 +246,17 @@ pub(super) struct Bank {
     leans: Vec<(usize, [f64; SIDE * SIDE])>,
     /// By leaf the cells above that have something that runs, and something that woke.
     above: Vec<(usize, [CellMask; 2])>,
+    /// By sheet the cells that took part in a step of this tick, and what stands free
+    /// there, see [`Bank::crumble`].
+    pub woken: Vec<CellMask>,
+    lumps: Vec<(usize, Vec<Lump>)>,
     /// Counts how often it was asked.
     turn: u64,
+}
+/// A column that stands too steeply, and how.
+struct Lump {
+    cell: usize,
+    stands: Stand,
 }
 /// Columns of a round that one thread takes at least.
 const SHARE: usize = 16;
@@ -254,6 +281,7 @@ impl Bank {
             leans,
             above,
             turn,
+            ..
         } = self;
         *turn += 1;
         let turn = *turn;
@@ -352,6 +380,153 @@ impl Bank {
             map.loosen(k, i, depth);
         }
         any
+    }
+}
+
+impl Bank {
+    /// These cells, and by sheet those that came to lie, take part in a step of this tick.
+    pub fn woke(&mut self, cells: &[CellMask], lies: impl Fn(usize) -> CellMask) {
+        self.woken.resize(cells.len(), CellMask::default());
+        for (k, (sum, cells)) in self.woken.iter_mut().zip(cells).enumerate() {
+            sum.extend(cells.or(lies(k)));
+        }
+    }
+    /// Where something was moved, let go of what stands free as a needle or as a blade. The
+    /// wedges above know banks that go on far to both sides, and the mean of finer cells.
+    /// After the steps of a tick, so that whatever came to lie in one of them has been asked
+    /// before it sleeps.
+    pub fn crumble(&mut self, map: &mut Atlas, network: &Network) {
+        let first = map.patches.len();
+        let woken = &self.woken;
+        let sheets = (network.tiles.iter().copied())
+            .chain(network.live.iter().map(|&l| first + l))
+            .filter(|&k| woken.get(k).is_some_and(|cells| cells.any()));
+        let mut count = 0;
+        for k in sheets {
+            if count == self.lumps.len() {
+                self.lumps.push(Default::default());
+            }
+            let (sheet, found) = &mut self.lumps[count];
+            *sheet = k;
+            found.clear();
+            count += 1;
+        }
+        let land = &*map;
+        crate::workers::each(&mut self.lumps[..count], 4, |_, (k, found)| {
+            lumps(land, *k, woken[*k], found)
+        });
+        for (k, found) in &self.lumps[..count] {
+            map.replan |= !found.is_empty();
+            let t = map.sheet_mut(*k);
+            for lump in found {
+                t.rubble.tries(lump.cell, lump.stands);
+                t.loosen(lump.cell, lump.stands.loose.into());
+            }
+        }
+    }
+}
+/// The cells of a sheet among some whose soil sticks and stands free, and how high.
+fn lumps(map: &Atlas, k: usize, among: CellMask, found: &mut Vec<Lump>) {
+    let t = map.sheet(k);
+    let (n, wide) = (t.n(), t.spacing());
+    let walls = map.site.corners();
+    // The address of the first of its cells in the grid that they belong to.
+    let corner = t.key.map(|v| v * SIDE as i128);
+    // How far it goes down to the next cell over the width of this one.
+    let falls = |i: usize, axis: usize, way: i128| {
+        let high = t.data[i].layer.height();
+        let at = [i % n, i / n];
+        let to = at[axis] as i128 + way;
+        if (0..n as i128).contains(&to) {
+            let [x, z] = if axis == 0 {
+                [to as usize, at[1]]
+            } else {
+                [at[0], to as usize]
+            };
+            return Some(high - t.data[x + n * z].layer.height());
+        }
+        if t.level > 0 {
+            return None;
+        }
+        let mut c = add(corner, at[0] as i128, at[1] as i128);
+        c[axis] += way;
+        if beyond(map.site.walls(), c) {
+            return None;
+        }
+        let spot = if t.split.is_some() {
+            map.spot(c)
+        } else {
+            map.index(c).map(|(sheet, cell)| Spot { sheet, cell })
+        }?;
+        let other = map.sheet(spot.sheet);
+        let apart = 0.5 * (wide + other.spacing());
+        (other.active || other.split.is_some())
+            .then(|| (high - other.data[spot.cell].layer.height()) * wide / apart)
+    };
+    // Finer cells speak for themselves.
+    for i in among.without(t.covered).iter() {
+        let c = &t.data[i];
+        let deep = c.layer.depth();
+        let runs = t.rubble.runs(i);
+        // What a tyre drags along as a whole keeps its momentum until it lies.
+        if deep <= 0. || runs == 0. && c.layer.velocity != [0.; 2] {
+            continue;
+        }
+        if walls.is_some_and(|walls| !within(walls, t, i)) {
+            continue;
+        }
+        let sides = [0, 1].map(|axis| [-1, 1].map(|way| falls(i, axis, way)));
+        let most =
+            |falls: &[Option<f64>; 2]| falls.iter().flatten().fold(0., |a: f64, b| a.max(*b));
+        let [x, z] = [most(&sides[0]), most(&sides[1])];
+        // Broken soil lies at the slope of a heap, whatever is beside it.
+        let slides = t.rubble.broken(i, c.layer.height()).min(x.max(z)).min(deep);
+        let steep = x.hypot(z) / wide;
+        // Over the higher of the two sides of it, along the way where that is lower. All of
+        // it comes loose, down to the ground beside it: a part would lie on the stump.
+        let over = sides
+            .map(|[a, b]| a.zip(b).map_or(0., |(a, b)| a.min(b)))
+            .into_iter()
+            .fold(0., f64::max);
+        let over = if over > LUMP * wide {
+            over.min(deep)
+        } else {
+            0.
+        };
+        let slope = slides > 0.1 * wide && steep > GENTLE;
+        if !slope && over <= 0. {
+            continue;
+        }
+        let ground = c.profile().strata();
+        if !ground.sticks() {
+            continue;
+        }
+        let rest = ground.grip(&c.layer, slides.max(over)).repose();
+        // What lies above the slope of the heap runs off.
+        let slides = if slope && steep > STARTS * rest {
+            slides.min((x.hypot(z) - rest * wide).max(LEAST * wide))
+        } else {
+            0.
+        };
+        let loose = slides.max(over);
+        // What runs takes more along as long as the soil below it stands too steeply. Else it
+        // runs off and leaves a trench where it was, and the rest comes down in jerks.
+        let deepens = loose > runs + 0.01 * wide;
+        let [steep, rest, deep, loose] = [steep, rest, deep, loose].map(|v| v as f32);
+        let stands = Stand {
+            steep,
+            rest,
+            deep,
+            loose,
+        };
+        let news = if runs > 0. {
+            deepens
+        } else {
+            loose > 0. && !t.rubble.stayed(i, stands)
+        };
+        if news {
+            found.push(Lump { cell: i, stands });
+        }
     }
 }
 
@@ -1179,6 +1354,7 @@ pub(super) fn along(slopes: [[f64; 2]; 2]) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use super::LUMP;
     use crate::*;
     const LOAM: [f64; 4] = [0., 0., 1., 0.];
     const SAND: [f64; 4] = [0., 1., 0., 0.];
@@ -1216,6 +1392,128 @@ mod tests {
         [i.water_equivalent_m3(), m[0], m[1], m[2], m[3]]
     }
 
+    /// Damp soil that is poured onto one spot, bit by bit as with the tool, ends as a cone
+    /// and not as a tower, and all of it is there.
+    #[test]
+    fn poured_soil_lies_as_a_heap_and_not_as_a_tower() {
+        for (rate, material, most) in [
+            (60., Material::Dirt, 50.),
+            (60., Material::Sand, 46.),
+            (60., Material::Mud, 45.),
+            (15., Material::Dirt, 50.),
+            (240., Material::Dirt, 50.),
+        ] {
+            let ground = |_: [f64; 2]| Column {
+                soil: [0.03, 0.05, 0.42, 0.],
+                moisture: 0.12,
+                compaction: 0.4,
+                ..Default::default()
+            };
+            let mut w = Domain::new_box(ground, [[-3., -3.], [3., 3.]]);
+            let brush = Brush {
+                tool: Tool::PourSoil,
+                material,
+                radius: 0.7,
+                strength: 1.,
+                moisture: 0.12,
+            };
+            let before = w.sample(at(2.8)).height;
+            for _ in 0..(1.5 * rate) as usize {
+                w.brush(at(0.), brush, 1. / rate);
+                w.step_empty(1. / rate, Location::ZERO);
+            }
+            let poured = stock(&w);
+            for _ in 0..(8. * rate) as usize {
+                w.step_empty(1. / rate, Location::ZERO);
+            }
+            for (a, b) in poured.iter().zip(stock(&w)) {
+                assert!((a - b).abs() < 1e-9, "{material:?}: {poured:?} and {b}");
+            }
+            let height = |x: f64| w.sample(at(x)).height - before;
+            let mut steepest: f64 = 0.;
+            for k in 0..17 {
+                let x = 0.05 + 0.14 * f64::from(k);
+                let drop = height(x) - height(x + 0.28);
+                steepest = steepest.max((drop / 0.28).atan().to_degrees());
+            }
+            // Outwards it only goes down, without a trench around the top. What ran down
+            // first left one of 3 to 8 cm when nothing more came loose behind it.
+            for way in 0..8 {
+                let (sin, cos) = (f64::from(way) * std::f64::consts::FRAC_PI_4).sin_cos();
+                let mut lowest = f64::INFINITY;
+                for k in 2..26 {
+                    let r = 0.07 * f64::from(k);
+                    let high = w.sample(Location::new(r * cos, 0., r * sin)).height - before;
+                    assert!(
+                        high < lowest + 0.02,
+                        "{material:?}, {rate} a second: from {lowest} up to {high} m at {r} m, way {way}"
+                    );
+                    lowest = lowest.min(high);
+                }
+            }
+            assert!(height(0.) > 0.3, "{material:?}: {} m high", height(0.));
+            assert!(
+                steepest < most,
+                "{material:?} at {steepest} degrees, {} m high, {rate} a second",
+                height(0.)
+            );
+        }
+    }
+
+    /// Needles and blades of soil that sticks, one cell wide and up to 30 cm high, in
+    /// ground that somebody stirred: they end as lumps, at any rate, and nothing is lost.
+    #[test]
+    fn needles_and_blades_in_broken_ground_crumble_into_lumps() {
+        for rate in [15., 60., 240.] {
+            for (soil, moisture) in [(LOAM, 0.3), ([0.05, 0.05, 0.3, 0.6], 0.8)] {
+                let ground = move |_: [f64; 2]| Column {
+                    height: 1.,
+                    soil,
+                    moisture,
+                    ..Default::default()
+                };
+                let mut w = Domain::new_box(ground, [[-2., -2.], [2., 2.]]);
+                let map = &mut w.bed.map;
+                map.refine([map.split.leaf(Location::new(0.1, 0., 0.1).cell)]);
+                let n = map.leaves[0].n();
+                let mut spikes = vec![];
+                for (k, high) in [(5 + 5 * n, 0.3), (10 + 4 * n, 0.15)] {
+                    spikes.push((k, high));
+                }
+                spikes.extend((3..12).map(|x| (x + 10 * n, 0.2)));
+                for &(i, high) in &spikes {
+                    let t = &mut map.leaves[0];
+                    let deep = t.data[i].layer.loose_depth();
+                    let share = 1. + high / t.data[i].layer.depth();
+                    let layer = &mut t.data[i].layer;
+                    layer.soil = layer.soil.map(|v| v * share);
+                    assert!(layer.loose_depth() > deep);
+                    t.data[i].sync();
+                    t.disturb(i);
+                    t.touch_cell(map.serial, i);
+                }
+                map.close(map.patches.len());
+                let before = stock(&w);
+                for _ in 0..(4. * rate) as usize {
+                    w.step_empty(1. / rate, Location::ZERO);
+                }
+                let t = &w.bed.map.leaves[0];
+                let h = |i: usize| t.data[i].layer.height();
+                for i in (1..n - 1).flat_map(|z| (1..n - 1).map(move |x| x + n * z)) {
+                    let [x, z] = [1, n].map(|to| h(i) - h(i - to).max(h(i + to)));
+                    assert!(
+                        x.max(z) < 1.1 * LUMP * t.spacing(),
+                        "{} m high at {i} and {rate} a second",
+                        x.max(z)
+                    );
+                }
+                for (a, b) in before.iter().zip(stock(&w)) {
+                    assert!((a - b).abs() < 1e-9, "{before:?} and {b}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_cut_stands_until_it_is_too_high_and_then_breaks_in_a_slab() {
         for (soil, moisture, low, high) in [(LOAM, 0.3, 2., 5.), (SAND, 0.3, 0.2, 0.6)] {
@@ -1236,6 +1534,12 @@ mod tests {
             );
             assert!(w.sample(at(0.3)).height > 1.02);
             assert!((w.sample(at(-3.9)).height - 1. - high).abs() < 1e-9);
+            // A bank as high as a house crumbles on for half a minute.
+            for _ in 0..45 {
+                if w.bed.map.patches.iter().any(|t| t.soil_active) {
+                    wait(&mut w, 1.);
+                }
+            }
             assert!(
                 !w.bed.map.patches.iter().any(|t| t.soil_active),
                 "{soil:?} never came to rest"

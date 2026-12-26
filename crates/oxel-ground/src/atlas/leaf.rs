@@ -411,7 +411,15 @@ impl Atlas {
             .collect();
         let mut leaf = Patch::new_leaf(key, self.split, self.unfold(key), above);
         leaf.stamp = self.serial;
-        leaf.heard = self.patches[self.ids[&self.split.host(key)]].edits;
+        let host = &self.patches[self.ids[&self.split.host(key)]];
+        leaf.heard = host.edits;
+        // A tile of another level has other cells, and its soil has lain for long.
+        if host.level == 0 {
+            let cells = (0..self.split.count())
+                .flat_map(|k| self.split.below(k).map(move |i| (k, i)))
+                .map(|(k, i)| [self.split.above(key, k), i]);
+            leaf.rubble.grows_from(&host.rubble, cells);
+        }
         leaf.wake_steps(self.split);
         leaf
     }
@@ -710,6 +718,13 @@ impl Atlas {
             shown.mark(self.split.above(leaf.key, k));
         }
         self.patches[t].look_again(self.serial, shown);
+        if self.patches[t].level == 0 {
+            let split = self.split;
+            let cells = (0..split.count())
+                .flat_map(|k| split.below(k).map(move |i| (k, i)))
+                .map(|(k, i)| [i, split.above(leaf.key, k)]);
+            self.patches[t].rubble.grows_from(&leaf.rubble, cells);
+        }
         self.reliefs.remove(&leaf.key);
         let smooth = self.unfold(leaf.key);
         if let Some(shape) = Relief::of(&leaf.data, &smooth) {

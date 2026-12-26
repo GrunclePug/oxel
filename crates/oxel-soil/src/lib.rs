@@ -13,7 +13,7 @@ pub mod plough;
 pub mod pores;
 pub mod snow;
 mod stream;
-pub use bank::{Grip, Slice, Wedge, wedge};
+pub use bank::{Grip, STARTS, Slice, Wedge, wedge};
 pub use contact::{FLOWING_SAND, Load, Rut, Strength};
 pub use depth::{Profile, Soil, Strata};
 pub use grain::{

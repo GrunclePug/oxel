@@ -114,10 +114,10 @@ impl Profile {
         [a, b, c, h]
     }
     /// Whether it sticks at all, as [`Strata::sticks`]. Most soil that does sticks
-    /// by far more than it has to, and then this is quick.
+    /// by far more than it has to, or has nothing that sticks, and then this is quick.
     pub fn sticks(&self) -> bool {
         let (h, parts, rubs) = (self.layer.depth(), self.layer.fractions(), pores::LOOSEST);
-        let mut top = 0.;
+        let (mut top, mut most) = (0., 0_f64);
         for end in self.edges(h) {
             if end > top && (h <= SKIN || end > SKIN) {
                 let pulls = pores::pull(parts, self.filled(0.5 * (top + end)));
@@ -128,10 +128,12 @@ impl Profile {
                 if least > 1.01 * bank::STICKS {
                     return true;
                 }
+                // No soil rubs with more than its own weight.
+                most = most.max(weighted(parts, pulls) + parts[3] * CLAY);
             }
             top = end;
         }
-        self.strata().sticks()
+        most > bank::STICKS && self.strata().sticks()
     }
     /// The same with the part worked out that all depths share, for many of them.
     pub fn strata(&self) -> Strata {

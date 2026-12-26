@@ -1075,9 +1075,12 @@ impl Coupling {
         if volume > 0. {
             let travel =
                 std::array::from_fn(|k| spoil.from[k] / volume + if k == 1 { 0. } else { at[k] });
+            let was = cell.layer.depth();
             cell.layer
                 .deposit_moist(spoil.soil, area, [0.; 2], travel, spoil.wet / volume);
             cell.sync();
+            tile.rubble
+                .breaks(i, cell.layer.height(), cell.layer.depth() - was);
             asleep |= !tile.soil_active;
             tile.disturb(i);
         }

@@ -719,10 +719,13 @@ impl Coupling {
             let tile = self.map.sheet_mut(t);
             let s = &mut tile.data[i];
             if amt.iter().any(|&v| v > 0.) {
+                let was = s.layer.depth();
                 s.layer
                     .deposit_moist(amt, 1., vel_pool, s.layer.travel, moisture);
                 s.asphalt = 0.;
                 s.tear(amt.iter().sum());
+                let rose = s.layer.depth() - was;
+                tile.rubble.breaks(i, s.layer.height(), rose);
             }
             if dpore > 0. {
                 s.env.pore_water += dpore;

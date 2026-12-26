@@ -651,7 +651,10 @@ impl Bed<'_> {
         let share = area / whole;
         let cell = &mut tile.data[i];
         if taken.soil != [0.; 4] {
+            let was = cell.layer.depth();
             cell.heap(taken, share, moved, &mut tile.wet);
+            let rose = cell.layer.depth() - was;
+            tile.rubble.breaks(i, cell.layer.height(), rose);
         }
         if taken.snow_swe > 0. {
             let cargo = snow_of(taken, area, [0.; 3], [0.; 3]);

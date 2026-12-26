@@ -9,12 +9,71 @@ use oxel_soil::{LODGED_M, fade};
 /// more than what lodges in the hollows of rough ground: until enough of it has
 /// come together it is one with its column, and so is the momentum. Whoever
 /// reads a depth here gets one that can run, or none.
+///
+/// What ran or was poured does not grow together with the ground when it stops. So the
+/// second row has by column the height above which it is broken soil, which lies at the
+/// slope of a heap, while a cut into the ground below stands by its cohesion. Digging
+/// deeper than that brings the ground to light.
+///
+/// The third row is how a column stood when it was last let go for being too steep. If it
+/// still stands like that, then its neighbours hold it.
 #[derive(Clone, Debug)]
-pub struct Rubble(Vec<f64>);
+pub struct Rubble(Vec<f64>, Vec<f64>, Vec<Stand>);
+/// How steeply a column stands, how steep its soil can lie, how deep that is, and how much
+/// of it came loose, m.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stand {
+    pub steep: f32,
+    pub rest: f32,
+    pub deep: f32,
+    pub loose: f32,
+}
 
 impl Rubble {
     pub fn new(cells: usize) -> Self {
-        Self(vec![0.; cells])
+        Self(
+            vec![0.; cells],
+            vec![f64::INFINITY; cells],
+            vec![Stand::default(); cells],
+        )
+    }
+    /// The upper `deep` metres of a column that is so high are broken from now on.
+    #[inline]
+    pub fn breaks(&mut self, i: usize, high: f64, deep: f64) {
+        let ground = &mut self.1[i];
+        let was = if *ground < high { *ground } else { high };
+        *ground = was.min(high - deep.max(0.));
+    }
+    /// How much of the top of a column that is so high is broken soil.
+    #[inline]
+    pub fn broken(&self, i: usize, high: f64) -> f64 {
+        (high - self.1[i]).max(0.)
+    }
+    /// Whether a column that stands like this was let go before and stayed.
+    #[inline]
+    pub fn stayed(&self, i: usize, now: Stand) -> bool {
+        let was = self.2[i];
+        now.steep <= 1.01 * was.steep
+            && now.rest >= 0.99 * was.rest
+            && now.loose <= 1.01 * was.loose
+            && (now.deep - was.deep).abs() < 1e-3
+    }
+    #[inline]
+    pub fn tries(&mut self, i: usize, now: Stand) {
+        self.2[i] = now;
+    }
+    /// The height of the ground that is not broken, from cells that cover the same place. Of
+    /// several it is the lowest, or the edge of a heap would become firm ground.
+    pub fn grows_from(&mut self, other: &Self, pairs: impl Iterator<Item = [usize; 2]>) {
+        let mut fresh = vec![true; self.1.len()];
+        for [from, to] in pairs {
+            let ground = other.1[from];
+            self.1[to] = if std::mem::take(&mut fresh[to]) {
+                ground
+            } else {
+                self.1[to].min(ground)
+            };
+        }
     }
     /// How deep the top runs. None where the column stands or moves as a whole.
     #[inline]
@@ -86,6 +145,7 @@ impl Patch {
         }
         let ran = self.rubble.runs(i) > 0.;
         self.rubble.set(i, (self.rubble.0[i] + added).min(whole));
+        self.rubble.breaks(i, self.data[i].layer.height(), added);
         if !ran {
             self.slow_rubble(i, 1.);
         }
@@ -121,6 +181,8 @@ impl Patch {
             layer.velocity = layer.velocity.map(|v| v * share);
         }
         self.rubble.set(i, self.rubble.0[i].max(depth).min(whole));
+        self.rubble
+            .breaks(i, self.data[i].layer.height(), self.rubble.0[i]);
         self.disturb(i);
     }
     /// Take over what runs in the cell above, `j` of `tile`, for the finer cells of
@@ -135,10 +197,10 @@ impl Patch {
         let deep = tile.rubble.runs(j);
         for i in square {
             if deep > 0. {
-                self.rubble.set(
-                    i,
-                    self.rubble.0[i].max(deep.min(self.data[i].layer.depth())),
-                );
+                let layer = &self.data[i].layer;
+                self.rubble
+                    .set(i, self.rubble.0[i].max(deep.min(layer.depth())));
+                self.rubble.breaks(i, layer.height(), self.rubble.0[i]);
             } else if pushed {
                 // The column above moves as a whole, and so do these. What lay on
                 // them loosely would run off with the momentum of all of it.

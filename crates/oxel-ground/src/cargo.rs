@@ -43,6 +43,7 @@ impl Coupling {
             return Default::default();
         };
         let (serial, now, i) = (self.map.serial, self.map.now, spot.cell);
+        let mut lies = None;
         let mut asleep = false;
         let tile = self.map.sheet_mut(spot.sheet);
         let area = tile.area();
@@ -117,6 +118,7 @@ impl Coupling {
                         r.source_area,
                     );
                 } else {
+                    let was = layer.depth();
                     layer.deposit_moist(
                         minerals,
                         area,
@@ -124,6 +126,7 @@ impl Coupling {
                         [receiver[0], 0., receiver[2]],
                         r.moisture,
                     );
+                    lies = Some((layer.height(), layer.depth() - was));
                 }
             }
             if r.snow_kg > 0. {
@@ -141,6 +144,9 @@ impl Coupling {
                 *j += dm * v;
             }
             cell.sync();
+            if let Some((high, rose)) = lies {
+                tile.rubble.breaks(i, high, rose);
+            }
             tile.touch_cell(serial, i);
             if out.mineral_kg != [0.; 4] {
                 tile.disturb(i);

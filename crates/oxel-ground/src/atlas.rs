@@ -15,7 +15,7 @@ mod climate;
 mod keys;
 pub(crate) mod leaf;
 mod places;
-mod rubble;
+pub(crate) mod rubble;
 pub(crate) mod weathering;
 pub(crate) use keys::KeyMap;
 use places::Places;
@@ -541,7 +541,17 @@ impl Patch {
         for [a, b] in pairs.clone() {
             self.slid[b] = self.slid[b].max(old[a]);
         }
-        let rubble = self.rubble.at_level(n * n, pairs);
+        let mut rubble = self.rubble.at_level(n * n, pairs);
+        rubble.grows_from(
+            &self.rubble,
+            (0..SIDE * SIDE).map(|k| {
+                let (i, j) = (k % SIDE, k / SIDE);
+                [
+                    (j >> from) * m + (i >> from),
+                    (j >> level) * n + (i >> level),
+                ]
+            }),
+        );
         self.rubble = rubble;
         self.snow_released = snow;
         while self.level < level {
