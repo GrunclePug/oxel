@@ -29,6 +29,8 @@ pub struct Push {
     pub drag: f64,
     /// kg that there are to burn.
     pub fuel: f64,
+    /// How many times its weight the planet pulls, see [`crate::Flight::pull`].
+    pub pull: f64,
 }
 
 impl Push {
@@ -86,7 +88,8 @@ fn trial(
         over.normalize_or_zero() * (push.thrust + 0.5 * thick * push.drag * over.length_squared())
             / push.left(s)
     };
-    let rate = |p: DVec3, v: DVec3, s: f64| planet.pull_with(p, pole) - slowed(p, v, s);
+    let falls = |p: DVec3| planet.pull_with(p, pole) * push.pull;
+    let rate = |p: DVec3, v: DVec3, s: f64| falls(p) - slowed(p, v, s);
     let (mut p, mut v, mut s, mut low) = (from.p, from.v, 0., f64::INFINITY);
     for i in 0..2000 {
         let over = (v - spin.cross(p)).length();
@@ -103,7 +106,7 @@ fn trial(
         };
         let slows = slowed(p, v, s);
         let h = (0.2 * over / slows.length()).min(dive).clamp(1e-3, 4.);
-        let (v1, a1) = (v, planet.pull_with(p, pole) - slows);
+        let (v1, a1) = (v, falls(p) - slows);
         let (v2, a2) = (
             v + a1 * h / 2.,
             rate(p + v1 * h / 2., v + a1 * h / 2., s + h / 2.),
@@ -216,6 +219,7 @@ mod tests {
             lag: 0.,
             drag: 0.,
             fuel: 20e3,
+            pull: 1.,
         };
         let brake = Brake::falling(&sky, from, Time(0), push, 150.).expect("it has the fuel");
         // The speed, and what gravity adds to it on the way.
@@ -223,6 +227,13 @@ mod tests {
         assert!(
             (brake.speed / near - 1.).abs() < 0.03,
             "{brake:?} and not {near}"
+        );
+        // Three times the weight needs an earlier one.
+        let heavy = Push { pull: 3., ..push };
+        let heavy = Brake::falling(&sky, from, Time(0), heavy, 150.).expect("it has the fuel");
+        assert!(
+            heavy.wait < brake.wait - 5. && heavy.burn > 1.3 * brake.burn,
+            "{heavy:?}"
         );
     }
 }

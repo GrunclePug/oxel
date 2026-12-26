@@ -2,7 +2,7 @@
 //! player or a test can turn them while the game runs. The defaults are what
 //! every rig and test was run with. SI units and radians.
 use crate::pilot::{CREEP, FASTEST};
-use oxel_systems::{params, params::unit};
+use oxel_systems::{STANDARD_GRAVITY, params, params::unit};
 
 params! {
     /// How [`crate::Pilot`] holds and moves a ship.
@@ -16,10 +16,16 @@ params! {
         pub creep: f64 = CREEP, "hover creep" [0.2..=20., "m/s", 0.1];
         /// Share of a wrong spin that the pilot corrects in a second.
         pub correct: f64 = 2.5, "spin gain" [0.5..=8., "1/s", 0.1];
-        /// Maximum lean in a hover, close to the ground and clear of it.
-        pub lean: [f64; 2] = [15_f64.to_radians(), 20_f64.to_radians()], "hover lean" [0.05..=0.6, unit::DEGREE, unit::DEGREE.one];
-        /// Heights between which low hover lean widens to high hover lean.
-        pub clear: [f64; 2] = [10., 30.], "lean clearance" [2.0..=200., "m", 1.];
+        /// The same in a hover, where a slower one swings back after it has stopped.
+        pub steady: f64 = 3.5, "hover spin gain" [0.5..=8., "1/s", 0.1];
+        /// Maximum lean in a hover close to the ground.
+        pub lean_low: f64 = 15_f64.to_radians(), "low hover lean" [0.05..=0.6, unit::DEGREE, unit::DEGREE.one];
+        /// Maximum lean in a hover clear of the ground.
+        pub lean_high: f64 = 20_f64.to_radians(), "high hover lean" [0.05..=0.6, unit::DEGREE, unit::DEGREE.one];
+        /// Height up to which a hover leans no further than its low lean.
+        pub clear_low: f64 = 10., "low lean height" [2.0..=200., "m", 1.];
+        /// Height from which a hover may use its whole high lean.
+        pub clear_high: f64 = 30., "high lean height" [2.0..=200., "m", 1.];
         /// Share of a wrong ground speed that a hover corrects in a second.
         pub hurry: f64 = 0.65, "hover gain" [0.1..=2.0, "1/s", 0.05];
         /// Share of the leaning time foreseen when braking sideways drift.
@@ -28,11 +34,16 @@ params! {
         pub calm: f64 = 0.25, "low hover floor" [0.05..=2.0, "1/s", 0.05];
         /// Extra low-altitude hover gain per rad/s² of jet turn authority.
         pub agile: f64 = 1.5, "low hover agility" [0.0..=5.0, "", 0.1];
-        /// Heights between which low-altitude hover blends to full hover gain.
-        pub near: [f64; 2] = [150., 300.], "low hover height" [20.0..=1000.0, "m", 10.];
-        /// Speed errors below which hover learns steady sideways trim, low and high.
-        pub trim: [f64; 2] = [0.2 * CREEP, 0.5 * CREEP], "trim window" [0.05..=5.0, "m/s", 0.05];
-        /// Share of steady sideways drift learnt per second.
+        /// Height up to which heavy ships hover with their low gain.
+        pub near_low: f64 = 150., "low gain height" [20.0..=1000.0, "m", 10.];
+        /// Height from which every ship hovers with its full gain.
+        pub near_high: f64 = 300., "full gain height" [20.0..=1000.0, "m", 10.];
+        /// Speed error below which a low hover learns steady sideways trim.
+        pub trim_low: f64 = 0.2 * CREEP, "low trim window" [0.05..=5.0, "m/s", 0.05];
+        /// Speed error below which a high hover learns steady sideways trim.
+        pub trim_high: f64 = 0.5 * CREEP, "high trim window" [0.05..=5.0, "m/s", 0.05];
+        /// Share of steady sideways drift learnt per second. Under weaker gravity than that
+        /// of the Earth it learns as much more slowly.
         pub learn: f64 = 0.1, "trim rate" [0.0..=1.0, "1/s", 0.02];
         /// Vertical speed below which a ship still rests on its feet at liftoff.
         pub lifted: f64 = 0.2, "liftoff speed" [0.02..=2.0, "m/s", 0.02];
@@ -45,8 +56,9 @@ params! {
     /// How [`crate::Auto`] launches and lands.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct AutoParams {
-        /// Maximum acceleration held as the booster gets light.
-        pub hard: f64 = 4. * 9.80665, "max ascent load" [15.0..=80.0, "m/s²", 1.];
+        /// Maximum acceleration held as the booster gets light. Crews and frames are built
+        /// for so many g of the Earth, wherever they fly.
+        pub hard: f64 = 4. * STANDARD_GRAVITY, "max ascent load" [15.0..=80.0, "m/s²", 1.];
         /// Altitude over which the launch gravity turn reaches its peak lean.
         pub turn_height: f64 = 37e3, "turn altitude" [10e3..=80e3, unit::KILOMETRE, 1e3];
         /// Peak angle from vertical reached during the booster gravity turn.
@@ -63,16 +75,20 @@ params! {
         pub sees: f64 = 150., "spot height" [30.0..=500.0, "m", 10.];
         /// Furthest distance searched for a flatter landing spot.
         pub reach: f64 = 60., "spot radius" [10.0..=200.0, "m", 5.];
+        /// Furthest distance searched when only water or cliffs lie within the spot radius.
+        pub shore: f64 = 240., "shore radius" [10.0..=1000.0, "m", 10.];
         /// Longest time spent reconsidering landing spots during descent.
         pub looks: f64 = 40., "spot search time" [5.0..=120.0, "s", 5.];
-        /// Minimum slope improvement needed to switch landing spots, deg.
-        pub better: f64 = 1., "spot improvement" [0.1..=10.0, "°", 0.1];
+        /// Minimum slope improvement needed to switch landing spots.
+        pub better: f64 = 1_f64.to_radians(), "spot improvement" [0.002..=0.17, unit::DEGREE, 0.1 * unit::DEGREE.one];
         /// Ground speed below which the ship turns upright for vertical touchdown.
         pub upright: f64 = 25., "upright speed" [5.0..=80.0, "m/s", 1.];
         /// Share of the distance to the chosen landing spot closed per second.
         pub nearer: f64 = 0.15, "spot approach" [0.05..=0.6, "1/s", 0.02];
         /// Height below which sideways correction stops for straight touchdown.
         pub straight: f64 = 2., "final vertical" [0.5..=10.0, "m", 0.5];
+        /// Time since the first touch after which a landing counts as over.
+        pub stands: f64 = 3., "touchdown time" [0.5..=20.0, "s", 0.5];
         /// Altitude above which the nose fairing is dropped during ascent.
         pub thin: f64 = 95e3, "fairing drop" [40e3..=160e3, unit::KILOMETRE, 5e3];
         /// Height below which autopilot stays upright instead of free-falling.

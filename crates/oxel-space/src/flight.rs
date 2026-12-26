@@ -5,13 +5,14 @@
 //! from an anchor below it. Elsewhere the axes do not turn and lie in the middle
 //! of the planet that pulls most. Both give the same flight, see the rig
 //! `space/ascent-in-two-frames`, so the change may happen anywhere.
+use crate::course::pulled;
 use crate::{
     Around, Brake, Controls, Course, Design, End, Event, Footing, Free, Kind, Motion, Orbit, Pilot,
     Planet, Point, Power, Push, Sense, Set, Ship, Sky, Stand, VACUUM,
 };
 use glam::{DMat3, DQuat, DVec3};
 use oxel_systems::ground::Ground;
-use oxel_systems::{Air, Body, Location, Six, Time};
+use oxel_systems::{Air, Body, Location, STANDARD_GRAVITY, Six, Time};
 use std::{hint::black_box, sync::Arc};
 
 /// Longest step under power, in air and on the ground, s. Longer ones are split.
@@ -46,6 +47,8 @@ const SOON: f64 = 15.;
 /// The speed counts against the ground below this height, m, and against the
 /// orbit above. A climb through the Earth's air is past its highest pressure by then.
 const LOW: f64 = 35e3;
+/// A ship does not stand on steeper land, rad. The sea is a better place then.
+const STEEP: f64 = 20_f64.to_radians();
 
 /// The axes in which a ship is simulated.
 #[derive(Clone, Copy, Debug)]
@@ -195,12 +198,27 @@ pub struct Mark {
     pub downhill: [f64; 2],
     /// m by which one foot would hang while three stand.
     pub hang: f64,
+    /// Water lies there, however flat it is.
+    pub wet: bool,
 }
 impl Mark {
     /// About how far from upright it may stand there, rad. A foot that hangs lets it
     /// tip by as much over the ten metres between two feet.
     pub fn leans(&self) -> f64 {
         self.slope + 0.1 * self.hang
+    }
+    /// Whether a ship can stand there: on land, and not on a cliff.
+    pub fn carries(&self) -> bool {
+        !self.wet && self.leans() < STEEP
+    }
+    /// Whether to come down here and not there: where it can stand if there is such a
+    /// place, and flatter by at least so many rad.
+    pub fn beats(&self, there: &Self, by: f64) -> bool {
+        if self.carries() == there.carries() {
+            self.leans() < there.leans() - by
+        } else {
+            self.carries()
+        }
     }
 }
 
@@ -229,6 +247,10 @@ pub struct Flight {
     pub against: Option<Against>,
     /// How fast time should run.
     pub warp: f64,
+    /// How many times its weight the planet pulls at everything here, near the ground and
+    /// far above it. Whoever lets a player turn gravity sets it, and it may change between
+    /// any two ticks. The planets themselves go on as before.
+    pub pull: f64,
     ran: (f64, Limit),
     bubble: Bubble,
     sunk: bool,
@@ -286,10 +308,11 @@ impl Flight {
             DQuat::from_rotation_y(heading),
         );
         let stand = Stand::new(chart, anchor);
+        let mut flight = Self::with(sky, time, ship, Bubble::Ground { planet, stand });
         // Its feet carry it from the first moment.
-        let weight = sky.planet(planet).weight(stand.out(ship.at.p));
-        ship.felt = (stand.axes * ship.at.q).inverse() * -weight;
-        Self::with(sky, time, ship, Bubble::Ground { planet, stand })
+        let weight = flight.weight(flight.fixed().0);
+        flight.ship.felt = (stand.axes * flight.ship.at.q).inverse() * -weight;
+        flight
     }
     /// In free fall, at rest against the stars, its nose along the speed.
     pub fn flying(sky: Arc<Sky>, design: Arc<Design>, time: Time, at: Free) -> Self {
@@ -316,6 +339,7 @@ impl Flight {
             nose: Nose::Free,
             against: None,
             warp: 1.,
+            pull: 1.,
             ran: (1., Limit::None),
             bubble,
             sunk: false,
@@ -343,7 +367,7 @@ impl Flight {
         self.pilot.carry(at.q * from.ship.at.q.inverse());
         (self.controls, self.nose, self.sunk) = (from.controls, from.nose, from.sunk);
         (self.against, self.warp) = (from.against, from.warp);
-        self.clear = from.clear;
+        (self.clear, self.pull) = (from.clear, from.pull);
     }
 
     pub fn bubble(&self) -> Bubble {
@@ -364,6 +388,15 @@ impl Flight {
     }
     fn planet(&self) -> &Planet {
         self.sky.planet(self.about())
+    }
+    /// m/s² that hold something down at a planet-fixed point, in the axes of the planet and
+    /// with [`Self::pull`].
+    pub fn weight(&self, fixed: DVec3) -> DVec3 {
+        self.planet().weight(fixed) * self.pull
+    }
+    /// m/s² that hold the ship down where it is.
+    pub fn gravity(&self) -> f64 {
+        self.weight(self.fixed().0).length()
     }
     /// Its middle of mass and speed, from the middle of the planet in axes of the
     /// sky.
@@ -555,7 +588,7 @@ impl Flight {
         let (p, v) = self.fixed();
         let planet = self.planet();
         let back = self.axes().inverse();
-        let pull = planet.weight(p);
+        let pull = self.weight(p);
         let stands = self.ship.legs.iter().filter(|l| l.load > 0.).count() > 1 || self.ship.afloat;
         let outside = self.air(p).pressure;
         let up = planet.shape().normal(p).0;
@@ -650,6 +683,7 @@ impl Flight {
         if self.sunk {
             return self.pass(dt);
         }
+        self.reweigh();
         // Nothing changes around a ship that sleeps but the ground it lies on.
         if self.ship.asleep
             && self.others.is_empty()
@@ -658,12 +692,13 @@ impl Flight {
             && let Bubble::Ground { stand, .. } = self.bubble
             && let Some((ground, origin)) = &mut ground
         {
+            let pull = self.pulls(stand);
             let feet = Footing {
                 ground: &mut **ground,
                 stand,
                 origin: *origin,
             };
-            if !self.ship.disturbed(Some(&feet)) {
+            if !self.ship.disturbed(Some(&feet), pull) {
                 // How it was held before it came down counts no more.
                 self.pilot.freeze();
                 return self.pass(dt);
@@ -684,7 +719,7 @@ impl Flight {
         };
         self.pilot.steer(&mut self.ship, controls, &sense, dt);
         let sky = self.sky.clone();
-        let planet = sky.planet(self.about());
+        let (planet, by) = (sky.planet(self.about()), self.pull);
         let (p, _) = self.fixed();
         let air = self.air(p);
         let nose = planet.air.as_ref().map_or(0., |a| a.nose);
@@ -693,7 +728,7 @@ impl Flight {
         match self.bubble {
             Bubble::Ground { stand, .. } => {
                 let back = stand.axes.inverse();
-                let pull = |p: DVec3| back * planet.weight(stand.out(p));
+                let pull = |p: DVec3| back * (planet.weight(stand.out(p)) * by);
                 let around = Around {
                     pull: &pull,
                     spin: back * planet.spin(),
@@ -725,7 +760,7 @@ impl Flight {
             }
             Bubble::Free { about } => {
                 let (time, rest) = (self.time, self.rest);
-                let pull = |p: DVec3| sky.pull(about, p, time, rest + dt / 2.);
+                let pull = |p: DVec3| pulled(&sky, about, p, time, rest + dt / 2., by);
                 let turn = planet.turn(time, rest);
                 let wind = planet.to_free(turn, p, DVec3::ZERO).1;
                 let around = Around {
@@ -744,7 +779,7 @@ impl Flight {
                     self.course = None;
                 } else if self.course.is_none() && self.quiet > QUIET {
                     (self.course, self.gone) =
-                        (Some(Course::new(sky.clone(), time, self.free())), 0.);
+                        (Some(Course::under(sky.clone(), time, self.free(), by)), 0.);
                 }
                 events.extend(self.ship.tick(&around, None, dt));
                 for s in &mut self.others {
@@ -771,7 +806,17 @@ impl Flight {
         self.change();
         self.leave();
     }
-    /// Lets the clocks run.
+    /// What pulls at the ship in the axes of its stand.
+    fn pulls(&self, stand: Stand) -> DVec3 {
+        stand.axes.inverse() * self.weight(stand.out(self.ship.at.p))
+    }
+    /// The way ahead is another one once somebody has turned gravity.
+    fn reweigh(&mut self) {
+        if self.course.as_ref().is_some_and(|c| c.pull() != self.pull) {
+            (self.course, self.brake, self.looked) = (None, None, f64::INFINITY);
+        }
+    }
+    /// Lets the clocks run, up to the last moment that the sky knows.
     fn pass(&mut self, dt: f64) {
         self.gone += dt;
         self.looked += dt;
@@ -779,7 +824,7 @@ impl Flight {
         self.rest += dt;
         let unit = Time(1).seconds();
         let whole = (self.rest / unit + 1e-6).floor();
-        self.time = Time(self.time.0 + whole as i64);
+        self.time = Time(self.time.0.saturating_add(whole as i64)).min(Sky::end());
         self.rest -= whole * unit;
     }
     /// Nothing but gravity acts on it.
@@ -813,6 +858,7 @@ impl Flight {
             }
             (self.ship.at.p, self.ship.at.v) = (at.p, at.v);
         }
+        course.forget(t);
     }
     fn hear(&mut self, events: Vec<Event>) {
         for e in events {
@@ -928,7 +974,10 @@ impl Flight {
     /// Moves all that is in this bubble, and what is on its way to it.
     fn all(&mut self, mut move_one: impl FnMut(&mut Motion, &mut [DVec3; 2])) {
         for s in std::iter::once(&mut self.ship).chain(&mut self.others) {
+            let before = s.at.q;
             move_one(&mut s.at, &mut s.push);
+            // Who sleeps on has the same weight in the new axes.
+            s.slept_pull = s.at.q * (before.inverse() * s.slept_pull);
         }
     }
     /// What fell off and is far away, or deep in the sea, is let go.
@@ -965,9 +1014,17 @@ impl Flight {
 
     /// How fast time may run now.
     fn may(&mut self) -> (f64, Limit) {
+        self.reweigh();
         let (p, _) = self.fixed();
         let turning = self.ship.at.w.length() > 0.02;
-        if self.ship.asleep {
+        // One that has another weight now has to wake up first.
+        let same = |stand| !self.ship.weighs_else(self.pulls(stand));
+        if self.ship.asleep
+            && match self.bubble {
+                Bubble::Ground { stand, .. } => same(stand),
+                Bubble::Free { .. } => true,
+            }
+        {
             return (1e5, Limit::Ground);
         }
         if matches!(self.bubble, Bubble::Ground { .. }) {
@@ -1149,6 +1206,7 @@ impl Flight {
             return;
         }
         let (sky, about, (p, v), warp) = (self.sky.clone(), self.about(), self.fixed(), self.ran.0);
+        let soon = self.time.0.saturating_add(Sky::batch_length().0 / 2);
         let end = self.brake.map(|b| b.over);
         let work = move || {
             let planet = sky.planet(about);
@@ -1170,6 +1228,8 @@ impl Flight {
                 let (up, height) = planet.shape().normal(end);
                 black_box(planet.land(up, height, 30.));
             }
+            // The paths of the planets as well, or a frame would stop to work them out.
+            black_box(sky.path(about, Time(soon), 0.));
         };
         self.scout = (
             std::thread::Builder::new()
@@ -1206,6 +1266,7 @@ impl Flight {
                 lag: if set == Set::Main { 1.2 } else { 0.2 } + self.ship.settling(set),
                 drag: 1.8 * self.ship.design.width.powi(2),
                 fuel: self.ship.burnable(set),
+                pull: self.pull,
             }
         };
         let Some(course) = &self.course else {
@@ -1257,7 +1318,7 @@ impl Flight {
         let left = own_up.cross(ahead);
         let speed = self.marked();
         let air = self.air(p);
-        let weight = planet.weight(p).length();
+        let weight = self.weight(p).length();
         let fuel = |ids: [usize; 2]| s.fuel(ids);
         let full = |ids: [usize; 2]| ids.iter().map(|&i| s.design.stores[i].full).sum::<f64>();
         let [_, small] = s.strength(Set::Landing, 0.);
@@ -1282,7 +1343,7 @@ impl Flight {
             ahead: s.at.q.inverse() * speed.normalize_or_zero(),
             up: own_up,
             push: self.pilot.line,
-            orbit: Orbit::of(&self.sky, self.free()),
+            orbit: Orbit::under(&self.sky, self.free(), self.pull),
             arrival: self
                 .course
                 .as_ref()
@@ -1299,7 +1360,8 @@ impl Flight {
             } else {
                 0.
             },
-            load: s.felt.length() / 9.80665,
+            // In g of the Earth, as people count it anywhere.
+            load: s.felt.length() / STANDARD_GRAVITY,
             mach: if air.pressure > 0. {
                 v.length() / air.sound()
             } else {
@@ -1348,8 +1410,13 @@ impl Flight {
             let land = relief.column(planet.shape().normal(planet.globe.point(m.place)).0);
             land.water_level.is_none_or(|level| level < land.height)
         };
-        let best = all.iter().find(|(_, m)| dry(m)).or(all.first())?;
-        Some(best.1)
+        let land = all.iter().find(|(_, m)| m.carries() && dry(m));
+        // Nothing but water or cliffs in reach.
+        let best = land.or(all.first())?.1;
+        Some(Mark {
+            wet: best.wet || !dry(&best),
+            ..best
+        })
     }
     /// m from the mark to a place, left and ahead of the pilot. `None` where there is no
     /// mark, or on another chart.
@@ -1371,7 +1438,7 @@ impl Flight {
         let up = self.sense().up;
         let flat = s.at.v - up * s.at.v.dot(up);
         // It takes a moment to lean over, and then stops it at 15 degrees.
-        let brake = planet.weight(stand.out(s.at.p)).length() * 15_f64.to_radians().tan();
+        let brake = self.gravity() * 15_f64.to_radians().tan();
         let [left, ahead] = self.sides(s.at.q, up);
         let there = s.place(DVec3::ZERO)
             + flat * (1.5 + flat.length() / (2. * brake))
@@ -1379,19 +1446,24 @@ impl Flight {
             + ahead * by[1];
         let q = crate::globe::arc(s.at.q * DVec3::Y, up) * s.at.q;
         let relief = planet.relief.as_ref()?;
-        let feet: Vec<DVec3> = s
+        let sea = relief.sea().unwrap_or(f64::NEG_INFINITY);
+        let mut feet: Vec<DVec3> = s
             .legs
             .iter()
             .filter(|l| s.has[l.part])
             .map(|l| {
                 let p = there + q * s.foot(l);
                 let p = p - up * p.dot(up);
-                let height = relief
-                    .height(planet.shape().normal(stand.out(p)).0, 0.)
-                    .max(relief.sea().unwrap_or(f64::NEG_INFINITY));
+                let height = relief.height(planet.shape().normal(stand.out(p)).0, 0.);
                 DVec3::new(p.x, height, p.z)
             })
             .collect();
+        // On the open sea it would swim. At the shore its feet go down to the bed, which
+        // may be much steeper than the water over it.
+        let wet = feet.iter().any(|f| f.y < sea);
+        if feet.iter().all(|f| f.y < sea) {
+            feet.iter_mut().for_each(|f| f.y = sea);
+        }
         let n = feet.len() as f64;
         if feet.len() < 3 {
             return None;
@@ -1426,6 +1498,7 @@ impl Flight {
                 [0.; 2]
             },
             hang: 4. * miss,
+            wet,
         })
     }
 }

@@ -11,6 +11,8 @@ use std::f64::consts::{FRAC_PI_4, PI};
 const ROOM: u32 = 1 << 15;
 /// Charts along one edge of a cube face, 156 km wide on the Earth.
 const SIDE: u32 = 64;
+/// rad from the point across the globe within which a chart tells no places apart.
+const NEAREST: f64 = 1e-9;
 
 /// An ellipsoid. Its axes are planet-fixed: Z is the north pole, X the prime
 /// meridian.
@@ -183,9 +185,17 @@ impl Chart {
             size,
         }
     }
-    /// Metres on the lattice. Stereographic, so squares stay squares.
+    /// Metres on the lattice. Stereographic, so squares stay squares. The point right
+    /// across the globe is infinitely far away on it, so what lies within a centimetre of
+    /// that counts as a centimetre from it.
     fn flat(&self, u: DVec3) -> DVec2 {
-        DVec2::new(u.dot(self.x), u.dot(self.z)) * (2. * self.size / (1. + u.dot(self.up)))
+        let (side, along) = (DVec2::new(u.dot(self.x), u.dot(self.z)), u.dot(self.up));
+        if along > 0. {
+            return side * (2. * self.size / (1. + along));
+        }
+        // The same without a difference of nearly equal numbers.
+        let far = side.length().max(NEAREST);
+        side.normalize_or(DVec2::X) * (2. * self.size * (1. - along) / far)
     }
     fn round(&self, p: DVec2) -> DVec3 {
         let (w, q) = (
@@ -242,7 +252,7 @@ impl Chart {
     pub fn scale(&self, at: Location) -> f64 {
         let u = self.conformal_at(at);
         let (_, metres) = self.shape.conformal(self.shape.unconformal(u));
-        2. / (1. + u.dot(self.up)) * self.size / metres
+        2. / (1. + u.dot(self.up)).max(NEAREST * NEAREST) * self.size / metres
     }
 }
 
@@ -399,6 +409,27 @@ mod tests {
                 let turn = arc(from, to);
                 assert!(turn.is_finite() && turn.is_normalized(), "{turn}");
                 assert!((turn * from).distance(to) < 3e-6, "{off} rad off {from}");
+            }
+        }
+    }
+    /// Right across the globe from its middle a chart divided by zero.
+    #[test]
+    fn a_chart_reaches_around_the_whole_globe() {
+        let shape = Shape {
+            radius: 6378137.,
+            flat: 1. / 298.257223563,
+        };
+        let globe = Globe::new(2, shape);
+        for chart in [0, 777, 24_000].map(|k| globe.chart(globe.first() + k)) {
+            for off in [0., 1e-12, 1e-9, 1e-7, 1e-4, 0.1, 1., 1.57, 1.58] {
+                let turn = DQuat::from_axis_angle(chart.up.any_orthonormal_vector(), off);
+                let up = shape.unconformal(turn * -chart.up);
+                let (point, flat) = (shape.point(up, 30.), chart.find(up));
+                let place = chart.place(point);
+                assert!(flat.is_finite() && chart.scale(place).is_finite(), "{flat}");
+                assert!(chart.axes(place).is_finite(), "{off} rad off");
+                let miss = chart.point(place).distance(point);
+                assert!(miss < 0.05, "{miss} m at {off} rad from the other side");
             }
         }
     }

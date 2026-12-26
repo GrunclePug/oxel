@@ -2,6 +2,7 @@
 //! person. It moves nothing by itself: all it has is what the ship has.
 use crate::{Kind, PilotParams, Set, Ship, ship::Running};
 use glam::{DQuat, DVec3};
+use oxel_systems::STANDARD_GRAVITY;
 
 /// What hands do in this moment, each from -1 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -200,7 +201,12 @@ impl Pilot {
         let (mass, inertia) = (ship.weighed.mass, ship.weighed.inertia);
         let strong = self.grip(ship);
         let w = back * ship.at.w;
-        let faster = ((want - w) * self.params.correct).clamp(-strong, strong);
+        let correct = if self.point == Point::Hover {
+            self.params.steady
+        } else {
+            self.params.correct
+        };
+        let faster = ((want - w) * correct).clamp(-strong, strong);
         let mut moment = if rests {
             DVec3::ZERO
         } else {
@@ -300,15 +306,20 @@ impl Pilot {
                 let p = self.params;
                 let miss = wish - flat(sense.v);
                 // From 0 at the first height to 1 at the second.
-                let above =
-                    |[low, high]: [f64; 2]| ((sense.clear - low) / (high - low)).clamp(0., 1.);
-                let mix = |[near, far]: [f64; 2], share: f64| near + (far - near) * share;
-                let high = above(p.near);
-                if miss.length() < mix(p.trim, high) {
-                    self.aside = flat(self.aside + miss * (p.learn * dt))
-                        .clamp_length_max(0.1 * sense.weight);
+                let above = |low: f64, high: f64| {
+                    ((sense.clear - low) / (high - low).max(1e-3)).clamp(0., 1.)
+                };
+                let mix = |near: f64, far: f64, share: f64| near + (far - near) * share;
+                let high = above(p.near_low, p.near_high);
+                // Under weak gravity it takes longer to slow down. As fast a learner would
+                // take that for a steady drift, lean against it and swing back.
+                let learn = p.learn * (sense.weight / STANDARD_GRAVITY).clamp(0., 1.);
+                if miss.length() < mix(p.trim_low, p.trim_high, high) {
+                    self.aside =
+                        flat(self.aside + miss * (learn * dt)).clamp_length_max(0.1 * sense.weight);
                 }
-                let most = sense.weight * mix(p.lean, above(p.clear)).tan();
+                let most = sense.weight
+                    * mix(p.lean_low, p.lean_high, above(p.clear_low, p.clear_high)).tan();
                 // What its lean gives now counts as if it went on for a while.
                 let pushes = q * line;
                 let gives = (flat(pushes) * sense.weight / pushes.dot(sense.up).max(0.5)
@@ -320,7 +331,7 @@ impl Pilot {
                 // Engines swing too slowly to count so low.
                 let calm =
                     (p.agile * least(self.jet_grip(ship))).clamp(p.calm.min(p.hurry), p.hurry);
-                let hurry = mix([calm, p.hurry], high);
+                let hurry = mix(calm, p.hurry, high);
                 let pull = ((miss - gives * (p.foresee * takes * high)) * hurry + self.aside)
                     .clamp_length_max(most);
                 (toward(sense.up * sense.weight + pull), DVec3::Y * stick.y)
@@ -427,9 +438,16 @@ impl Pilot {
                 // Small ones that have hardly anything to spare are none either.
                 let spares = small > 1.2 * hang;
                 let falls = slow > if runs(Set::Main) || !spares { 3. } else { 10. };
+                // Where even the least that they give is too much, they go on and off.
+                let on = |set: Set, most: f64| {
+                    let motor = ship.motors.iter().find(|m| m.set == set);
+                    let least = motor.map_or(0., |m| m.plan().floor);
+                    least * most < hang || slow > if runs(set) { -0.2 } else { 0.2 }
+                };
                 if main <= 0. || carries && !falls {
                     self.leads = None;
-                    return ((small > 0.).then_some(Set::Landing), need);
+                    let on = small > 0. && on(Set::Landing, small);
+                    return (on.then_some(Set::Landing), need);
                 }
                 let across = Self::across(ship);
                 let two = main / 2.;
@@ -438,14 +456,7 @@ impl Pilot {
                 if was.is_some() || self.pair.is_some() {
                     self.leads = was.filter(|_| self.pair.is_none());
                 }
-                // Where even the least is too much, they go on and off.
-                let least = ship
-                    .motors
-                    .iter()
-                    .find(|m| m.set == Set::Main)
-                    .map_or(0., |m| m.plan().floor);
-                let on = least * two < hang || slow > if runs(Set::Main) { -0.2 } else { 0.2 };
-                self.settle(ship, on.then_some(Set::Main), need)
+                self.settle(ship, on(Set::Main, two).then_some(Set::Main), need)
             }
         }
     }

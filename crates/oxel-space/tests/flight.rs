@@ -123,6 +123,201 @@ fn a_ship_that_goes_on_in_another_sky_sleeps_on() {
     assert!(next.ship.asleep && news.is_empty(), "{news:?}");
     assert_eq!(next.ship.at, at);
 }
+/// How strongly a ship is pulled down, from how its climb changes less what it feels.
+fn pulled(f: &mut Flight, worlds: &mut Worlds) -> f64 {
+    let dt = 1. / 60.;
+    let (up, before) = (f.instruments().up, f.instruments().climb);
+    f.advance(worlds, &Controls::default(), dt);
+    f.ship.felt.dot(up) - (f.instruments().climb - before) / dt
+}
+/// Gravity turned down to a sixth holds for the whole planet. It came back all at once
+/// where the ship let go of the ground.
+#[test]
+fn gravity_is_the_same_on_both_sides_of_a_change_of_axes() {
+    let sky = Arc::new(
+        Sky::solar()
+            .with_relief("Moon", Rough::moon())
+            .with_relief("Earth", Rough::earth()),
+    );
+    let up = DVec3::new(0.3, 0.1, 0.8).normalize();
+    for name in ["Moon", "Earth"] {
+        let about = sky.find(name).expect("the sky has it");
+        let planet = sky.planet(about);
+        let fixed = planet.shape().point(up, planet.land(up, 0., 0.) + 1300.);
+        let (p, v) = planet.to_free(planet.turn(Time(0), 0.), fixed, up * 150.);
+        let mut f = Flight::flying(
+            sky.clone(),
+            Arc::new(Design::lander()),
+            Time(0),
+            Free { about, p, v },
+        );
+        // Upright, or it would lie across the wind that the turn of the Earth makes. Its
+        // engines hold it against the air, and what they give counts as felt.
+        f.ship.at.q = DQuat::from_rotation_arc(DVec3::Y, p.normalize());
+        f.ship.stores[..2].iter_mut().for_each(|k| k.liquid *= 0.3);
+        (f.nose, f.pilot.power) = (Nose::Up, Power::Share(Set::Main, 1.));
+        f.pull = 0.17;
+        let mut worlds = Worlds::new(sky.clone());
+        let mut all: [Vec<f64>; 2] = [vec![], vec![]];
+        while all[1].len() < 60 && f.time.seconds() < 30. {
+            let g = pulled(&mut f, &mut worlds);
+            let low = matches!(f.bubble(), Bubble::Ground { .. });
+            // The first moments are the way down into the axes of the ground.
+            if f.instruments().height > 1600. {
+                all[usize::from(!low)].push(g);
+            }
+        }
+        assert!(
+            all.iter().all(|a| a.len() >= 60),
+            "it did not get up there on the {name}, {:?}: {:?}",
+            all.each_ref().map(Vec::len),
+            f.instruments()
+        );
+        let ends = [&all[0][all[0].len() - 60..], &all[1][1..]];
+        let [low, high] = ends.map(|a| a.iter().sum::<f64>() / a.len() as f64);
+        let law = 0.17 * planet.weight(fixed).length();
+        // What the turn of the Earth lifts is a third of a percent of its pull.
+        for g in [low, high, f.gravity()] {
+            assert!((g / law - 1.).abs() < 0.02, "{low} and {high}, not {law}");
+        }
+    }
+}
+/// The way ahead is another one from the moment on at which somebody turns gravity, and
+/// nothing jumps.
+#[test]
+fn a_coast_follows_when_gravity_is_turned() {
+    let sky = sky();
+    let moon = sky.find("Moon").expect("the sky has a Moon");
+    let planet = sky.planet(moon);
+    let r = planet.shape().radius + 120e3;
+    let at = Free {
+        about: moon,
+        p: DVec3::X * r,
+        v: DVec3::Y * (planet.gm / r).sqrt(),
+    };
+    for warp in [1., 1000.] {
+        let mut f = Flight::flying(sky.clone(), Arc::new(Design::lander()), Time(0), at);
+        let steps = |f: &mut Flight, n: usize| {
+            for _ in 0..n {
+                f.steps(&Controls::default(), 1. / 60., |_, _, _| {
+                    panic!("no ground is near")
+                });
+            }
+        };
+        steps(&mut f, 60);
+        f.warp = warp;
+        steps(&mut f, 60);
+        let round = f.instruments().orbit;
+        assert!(round.round < 0.01 && f.course().is_some(), "{round:?}");
+        f.pull = 0.17;
+        let (before, then) = (f.free(), f.time.seconds());
+        steps(&mut f, 1);
+        let (now, span) = (f.free(), f.time.seconds() - then);
+        let miss = now.p - before.p - (now.v + before.v) * (0.5 * span);
+        assert!(miss.length() < 1e-3 * span.max(1.), "{} m", miss.length());
+        steps(&mut f, 60);
+        assert_eq!(f.course().map(Course::pull), Some(0.17));
+        // Fast enough for a round orbit, and with a sixth of the pull it flies away.
+        let o = f.instruments().orbit;
+        assert!(o.axis < 0. && o.high.is_infinite(), "{o:?}");
+        let energy = |s: Free| 0.5 * s.v.length_squared() - 0.17 * planet.gm / s.p.length();
+        let (first, last) = (energy(now), energy(f.free()));
+        assert!((last / first - 1.).abs() < 1e-3, "{first} became {last}");
+    }
+}
+/// Waits until it sleeps, two minutes at most: a hop of a metre takes ten seconds where
+/// little pulls it down.
+fn rest(f: &mut Flight, worlds: &mut Worlds) -> Vec<News> {
+    let (mut news, end) = (vec![], f.time.seconds() + 120.);
+    while !f.ship.asleep && f.time.seconds() < end {
+        news.extend(f.advance(worlds, &Controls::default(), 1. / 60.));
+    }
+    let i = f.instruments();
+    assert!(
+        f.ship.asleep,
+        "it does not rest at {} times its weight: {news:?} {i:?} {:?}",
+        f.pull, f.ship.legs
+    );
+    news
+}
+fn weighs(f: &Flight) -> f64 {
+    let loads: f64 = f.ship.legs.iter().map(|l| l.load).sum();
+    loads / f.ship.weighed.mass
+}
+/// It slept on, showed the old load, and stood on its feet with the old weight.
+#[test]
+fn a_ship_that_sleeps_wakes_when_gravity_is_turned() {
+    let (sky, mut worlds) = (sky(), Worlds::new(sky()));
+    let mut f = standing(&sky);
+    let own = f.gravity();
+    rest(&mut f, &mut worlds);
+    for (pull, warp) in [(0.17, 1.), (5., 1.), (0.05, 1e5), (1., 1.)] {
+        (f.pull, f.warp) = (pull, warp);
+        f.advance(&mut worlds, &Controls::default(), 1. / 60.);
+        assert!(!f.ship.asleep, "it sleeps on at {pull} times its weight");
+        f.warp = 1.;
+        // Its struts may lift a foot for a moment.
+        let mut news = rest(&mut f, &mut worlds);
+        news.retain(|n| !matches!(n, News::Touched { down, .. } if *down < 0.5));
+        assert_eq!(news, [News::Landed], "at {pull} times its weight");
+        let g = own * pull;
+        let load = f.instruments().load * oxel_systems::STANDARD_GRAVITY;
+        for (what, is) in [
+            ("felt", load),
+            ("on its feet", weighs(&f)),
+            ("g", f.gravity()),
+        ] {
+            assert!((is / g - 1.).abs() < 0.02, "{is} m/s² {what}, not {g}");
+        }
+        assert!(f.instruments().up.y > 0.999);
+        // And then it does sleep.
+        let at = f.ship.at;
+        wait(&mut f, &mut worlds, 2., 1. / 60.);
+        assert!(f.ship.asleep && f.ship.at == at);
+    }
+}
+/// Both ends of what a player can turn: it stands, hovers, moves aside and lands.
+#[test]
+fn a_ship_flies_at_both_ends_of_gravity() {
+    // So weak a pull takes a minute to stop a fast climb, whatever the engines do.
+    for (pull, climb) in [(0.05, 1.), (5., 4.)] {
+        let (sky, mut worlds) = (sky(), Worlds::new(sky()));
+        let mut f = standing(&sky);
+        f.pull = pull;
+        let mut news = wait(&mut f, &mut worlds, 5., 1. / 60.);
+        (f.nose, f.pilot.power, f.pilot.creep) = (Nose::Hover, Power::Climb(climb), 5.);
+        news.extend(wait(&mut f, &mut worlds, 20., 1. / 60.));
+        assert!(f.instruments().height > 12., "{:?}", f.instruments());
+        f.pilot.power = Power::Climb(0.);
+        let ahead = Controls {
+            turn: DVec3::X,
+            ..Controls::default()
+        };
+        let mut worst: f64 = 0.;
+        for i in 0..60 * 25 {
+            let hands = if i < 60 * 8 {
+                ahead
+            } else {
+                Controls::default()
+            };
+            news.extend(f.advance(&mut worlds, &hands, 1. / 60.));
+            let i = f.instruments();
+            worst = worst.max(i.up.y.clamp(-1., 1.).acos().to_degrees());
+            assert!(f.ship.at.p.is_finite() && f.ship.at.q.is_finite() && i.speed < 15.);
+        }
+        assert!(worst < 30., "it leant over by {worst} degrees at {pull}");
+        assert!(f.instruments().speed < 1.5, "{:?}", f.instruments());
+        let (mut hand, end) = (Auto::land(), f.time.seconds() + 200.);
+        while !hand.done() && f.time.seconds() < end {
+            let hands = hand.fly(&mut f);
+            news.extend(f.advance(&mut worlds, &hands, 1. / 60.));
+        }
+        assert!(hand.done(), "{:?}", f.instruments());
+        news.extend(rest(&mut f, &mut worlds));
+        assert!(!news.iter().any(|n| matches!(n, News::Lost(_))), "{news:?}");
+        assert!(f.ship.hot.iter().all(|t| t.is_finite()));
+    }
+}
 
 /// Up from the ground into the axes of the sky and down again. Place and speed
 /// go on as if there was one kind of axes.
@@ -410,4 +605,122 @@ fn a_ship_that_falls_low_over_the_moon_is_caught() {
         );
         assert!(rocks < 8., "it rocks by {rocks} degrees");
     }
+}
+
+/// Land by the metres along one way from a place, and a sea at 0 or none.
+struct Land(DVec3, fn(f64) -> f64, Option<f64>);
+impl Relief for Land {
+    fn column(&self, up: DVec3) -> oxel_ground::Column {
+        let x = DVec3::Y.cross(self.0).normalize().dot(up) * 1737.4e3;
+        oxel_ground::Column {
+            height: (self.1)(x),
+            soil: [0., 0., 0., 0.],
+            hardness: 1.,
+            joints: 0.,
+            moisture: 0.,
+            water_level: self.2,
+            ..oxel_ground::Column::default()
+        }
+    }
+    fn sea(&self) -> Option<f64> {
+        self.2
+    }
+    fn highest(&self) -> f64 {
+        1000.
+    }
+    fn colour(&self, _: DVec3) -> [f32; 3] {
+        [0.2; 3]
+    }
+}
+/// Lands by itself from 120 m over that. Returns the flight and the seconds from when it
+/// first touched something until it was done.
+fn lands_on(law: fn(f64) -> f64, sea: Option<f64>) -> (Flight, f64) {
+    let up = DVec3::new(0.3, 0.1, 0.8).normalize();
+    let sky = Arc::new(Sky::solar().with_relief("Moon", Land(up, law, sea)));
+    let about = sky.find("Moon").expect("the sky has a Moon");
+    let planet = sky.planet(about);
+    let fixed = planet.shape().point(up, planet.land(up, 0., 0.) + 120.);
+    let (p, v) = planet.to_free(planet.turn(Time(0), 0.), fixed, DVec3::ZERO);
+    let mut f = Flight::flying(
+        sky.clone(),
+        Arc::new(Design::lander()),
+        Time(0),
+        Free { about, p, v },
+    );
+    f.ship.at.q = DQuat::from_rotation_arc(DVec3::Y, p.normalize());
+    for k in &mut f.ship.stores[..2] {
+        k.liquid *= 0.3;
+    }
+    let (mut worlds, mut hand) = (Worlds::new(sky.clone()), Auto::land());
+    let mut touched = f64::NAN;
+    while !hand.done() && f.time.seconds() < 240. {
+        let hands = hand.fly(&mut f);
+        f.advance(&mut worlds, &hands, 1. / 60.);
+        if touched.is_nan() && f.ship.lies() {
+            touched = f.time.seconds();
+        }
+    }
+    assert!(hand.done() && f.pilot.power == Power::Off);
+    let took = f.time.seconds() - touched;
+    (f, took)
+}
+/// The sea is flatter than any land, and so it came down in it with a beach in sight.
+#[test]
+fn a_ship_that_lands_by_itself_goes_ashore() {
+    let beach = |x: f64| {
+        if x > 110. {
+            2. + 0.05 * (x - 110.).min(400.)
+        } else {
+            -20.
+        }
+    };
+    let (f, _) = lands_on(beach, Some(0.));
+    let i = f.instruments();
+    assert!(!f.ship.afloat && i.altitude > 2., "{i:?}");
+    assert!(f.ship.lies() && i.up.y > 0.98, "{i:?}");
+    // Where there is no land at all, it lands on the water.
+    let (f, _) = lands_on(|_| -20., Some(0.));
+    assert!(f.ship.afloat);
+}
+/// On ground so steep that no more than two feet find any, the engines burnt on.
+#[test]
+fn a_landing_ends_on_a_cliff_too() {
+    for law in [
+        |x: f64| x.clamp(-900., 900.) * 0.7,
+        |x: f64| x.clamp(-900., 900.),
+        |x: f64| 6. * (x / 3.).sin(),
+    ] {
+        let (_, took) = lands_on(law, None);
+        assert!(took < 5., "its engines burnt for {took} s on the ground");
+    }
+}
+/// At the end of all paths that a sky knows the clock stands still, and a ship flies on.
+#[test]
+fn a_flight_outlives_its_sky() {
+    // The paths of all planets for 359 years take long, so this Moon is alone.
+    let all = sky();
+    let moon = all.planet(all.find("Moon").expect("the sky has a Moon"));
+    let start = Start {
+        parent: None,
+        position: DVec3::ZERO,
+        velocity: DVec3::ZERO,
+    };
+    let sky = Arc::new(Sky::new(vec![(moon.clone(), start)]));
+    let r = moon.shape().radius + 120e3;
+    let at = Free {
+        about: 0,
+        p: DVec3::X * r,
+        v: DVec3::Y * (moon.gm / r).sqrt(),
+    };
+    let late = Time(Sky::end().0 - 20 * Time::SECOND);
+    let mut f = Flight::flying(sky.clone(), Arc::new(Design::lander()), late, at);
+    f.warp = 1e6;
+    for _ in 0..60 * 30 {
+        f.steps(&Controls::default(), 1. / 60., |_, _, _| {
+            panic!("no ground is near")
+        });
+    }
+    let high = f.free().p.length();
+    assert_eq!(f.time, Sky::end());
+    assert!((high / r - 1.).abs() < 1e-2, "{high} m from the middle");
 }

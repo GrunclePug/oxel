@@ -194,18 +194,22 @@ impl Sky {
         }
         Batch { curves, end: ode }
     }
-    /// The last moment that a sky knows.
+    /// The last moment that a sky knows. No clock of a [`crate::Flight`] goes further.
     pub fn end() -> Time {
         Time(RECORD * BATCH * BATCHES as i64 - 1)
+    }
+    /// So much of the paths is worked out in one go.
+    pub(crate) fn batch_length() -> Time {
+        Time(RECORD * BATCH)
     }
     fn curve(&self, i: usize, t: Time, rest: f64) -> (&[DVec3; TERMS], f64) {
         // Whole steps and seconds apart keep a millimetre at any date.
         let more = (rest * SECOND as f64).floor();
-        let steps = t.0 + more as i64;
-        assert!(
-            (0..=Self::end().0).contains(&steps),
-            "a sky knows 359 years from its start"
-        );
+        let steps = t.0.saturating_add(more as i64);
+        assert!(steps >= 0, "a sky knows nothing from before its start");
+        // Who reads a little ahead of the clock may ask for more than there is. The
+        // planets stand still then.
+        let steps = steps.min(Self::end().0);
         let r = steps / RECORD;
         let x =
             ((steps % RECORD) as f64 + (rest * SECOND as f64 - more)) * (2. / RECORD as f64) - 1.;

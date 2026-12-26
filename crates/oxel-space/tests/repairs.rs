@@ -284,6 +284,48 @@ fn a_hover_answers_the_stick() {
     }
 }
 
+/// Let go of the stick, it leans back to stop and then hangs upright. It swung over to the
+/// other side by 2 degrees on the Earth and 4 on the Moon.
+#[test]
+fn a_hover_does_not_swing_back_when_it_has_stopped() {
+    let sky = sky();
+    for (planet, share, hold, most) in [
+        ("Earth", 0.15, 3., 1.2),
+        ("Moon", 0.32, 17., 2.4),
+        ("Moon", 1., 17., 2.4),
+    ] {
+        let mut f = over(&sky, planet, [400., 0., 0.], share);
+        (f.nose, f.pilot.power, f.pilot.creep) = (Nose::Hover, Power::Climb(0.), 10.);
+        let mut leans = vec![];
+        for frame in 0..60 * 90 {
+            let t = f64::from(frame) * TICK;
+            let hands = Controls {
+                turn: DVec3::X * f64::from(u8::from((8. ..8. + hold).contains(&t))),
+                ..IDLE
+            };
+            f.tick(&hands, None, TICK);
+            let up = f.instruments().up;
+            if t > 8. + hold {
+                leans.push(-up.z.atan2(up.y).to_degrees());
+            }
+        }
+        // How it hangs in the end, with the engines under its middle.
+        let last = &leans[leans.len() - 60 * 15..];
+        let rest = last.iter().sum::<f64>() / last.len() as f64;
+        let (at, back) = leans
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .expect("it flew on");
+        let over = leans[at..].iter().copied().fold(f64::MIN, f64::max) - rest;
+        assert!(
+            rest - back > 5. && over < most,
+            "{planet} {share}: {over} degrees after {}",
+            rest - back
+        );
+    }
+}
+
 /// From two of its large engines to all four. It fell to 0.8 of its weight and then rose
 /// to 1.5 of it.
 #[test]
@@ -615,10 +657,45 @@ fn numbers_can_be_tuned() {
     }
     assert!((turned[1] / turned[0] - 0.5).abs() < 0.05, "{turned:?}");
 
+    // A player reads what each number is, and none goes by its place in a pair.
     let mut tuned = oxel_systems::params::Tuned::new(SpaceParams::default());
     let mut board = oxel_systems::params::Board::default();
     board.read(&mut tuned);
     assert!(board.rows.len() >= 30, "only {} rows", board.rows.len());
     let astray: Vec<_> = board.astray().map(|r| r.path.clone()).collect();
     assert!(astray.is_empty(), "defaults outside range: {astray:?}");
+    let last = |r: &oxel_systems::params::Row| r.path.rsplit('/').next().map(str::to_owned);
+    let bare = board.rows.iter().filter_map(last);
+    let bare: Vec<_> = bare.filter(|n| n.parse::<f64>().is_ok()).collect();
+    assert!(bare.is_empty(), "{bare:?} say nothing");
+    assert_eq!(AutoParams::default().better, 1_f64.to_radians());
+}
+/// The marks that heat leaves stay when the skin has cooled down.
+#[test]
+fn a_ship_remembers_how_hot_its_skin_was() {
+    let mut s = Ship::new(Arc::new(Design::lander()));
+    assert_eq!(s.peak_skin, 290.);
+    let column = AirColumn::earth();
+    let high = 60e3;
+    let fly = |s: &mut Ship, fast: f64, air: oxel_systems::Air, seconds: usize| {
+        let around = Around {
+            pull: &|_| DVec3::ZERO,
+            spin: DVec3::ZERO,
+            air,
+            nose: column.nose,
+            wind: DVec3::ZERO,
+        };
+        let mut most: f64 = 0.;
+        for _ in 0..60 * seconds {
+            (s.at.v, s.at.w) = (DVec3::NEG_Y * fast, DVec3::ZERO);
+            s.tick(&around, None, TICK);
+            most = s.hot.iter().copied().fold(most, f64::max);
+        }
+        most
+    };
+    let most = fly(&mut s, 5000., column.at(high), 20);
+    assert!(most > 500. && s.peak_skin == most, "{most} K");
+    let later = fly(&mut s, 0., VACUUM, 600);
+    let now = s.hot.iter().copied().fold(0., f64::max);
+    assert!(now < 0.8 * most && later <= most && s.peak_skin == most);
 }

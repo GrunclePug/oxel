@@ -223,6 +223,116 @@ impl Ground for Sea {
         impulse
     }
 }
+/// A light lander in the axes of a stand, its feet or its bottom at a height, m.
+fn light(own: f64, height: f64) -> Ship {
+    let mut s = Ship::new(Arc::new(Design::lander()));
+    for k in &mut s.stores[..2] {
+        k.liquid *= 0.05;
+    }
+    s.tick(&space(&still), None, DT);
+    s.put(DVec3::Y * own, DVec3::Y * height, DQuat::IDENTITY);
+    s
+}
+/// One step above that ground, where `g` m/s² pull down.
+fn step(s: &mut Ship, ground: &mut dyn Ground, stand: Stand, g: f64, dt: f64) -> Vec<Event> {
+    let mut feet = Footing {
+        ground,
+        stand,
+        origin: stand.anchor.on(0),
+    };
+    s.tick(&space(&|_| DVec3::NEG_Y * g), Some(&mut feet), dt)
+}
+/// The time to fall from a height is the root of 2 h / g.
+#[test]
+fn a_drop_takes_as_long_as_gravity_says() {
+    let stand = plain();
+    for g in [1.62, 9.81] {
+        let mut s = light(0., 0.);
+        let low = s.legs.iter().map(|l| s.foot(l).y).fold(1., f64::min);
+        s.put(DVec3::Y * low, DVec3::Y * 20., DQuat::IDENTITY);
+        let mut flat = Flat {
+            shear: None,
+            took: DVec3::ZERO,
+        };
+        let mut time = 0.;
+        while !s.lies() && time < 10. {
+            step(&mut s, &mut flat, stand, g, DT);
+            time += DT;
+        }
+        let law = (40. / g).sqrt();
+        assert!((time - law).abs() < 0.05, "{time} s and not {law}");
+    }
+}
+/// What floats goes as deep at any gravity, and bobs as slowly as the root of it says.
+#[test]
+fn a_ship_swims_as_deep_on_the_moon_and_bobs_more_slowly() {
+    let stand = plain();
+    let swims = [0.49, 1.62, 9.81, 49.].map(|g| {
+        let (mut s, mut sea) = (light(1., -1.5), Sea::new(50.));
+        let mut time = 0.;
+        while !s.asleep && time < 3000. {
+            step(&mut s, &mut sea, stand, g, DT);
+            assert!(s.at.p.is_finite() && s.at.v.length() < 20., "at {g} m/s²");
+            time += DT;
+        }
+        assert!(s.asleep && s.afloat, "it does not come to rest at {g} m/s²");
+        let low = s.at.p.y;
+        // From half a metre too deep, half a period from one turn to the next.
+        s.at.p.y -= 0.5;
+        s.wake();
+        let (mut turns, mut last, mut now) = (vec![], 0., 0.);
+        while turns.len() < 2 && now < 100. {
+            step(&mut s, &mut sea, stand, g, DT / 4.);
+            now += DT / 4.;
+            if now > DT && s.at.v.y * last < 0. {
+                turns.push(now);
+            }
+            last = s.at.v.y;
+        }
+        assert_eq!(turns.len(), 2, "it does not bob at {g} m/s²");
+        (g, low, turns[1] - turns[0])
+    });
+    let (_, low, period) = swims[2];
+    for (g, l, p) in swims {
+        assert!((l - low).abs() < 0.05, "{swims:?}");
+        let law = (9.81 / g).sqrt();
+        assert!((p / period / law - 1.).abs() < 0.05, "{swims:?}");
+    }
+}
+/// A piece that broke off sleeps and wakes like a ship, on the ground and in water.
+#[test]
+fn another_weight_wakes_whoever_sleeps() {
+    let stand = plain();
+    let mut flat = Flat {
+        shear: None,
+        took: DVec3::ZERO,
+    };
+    let (mut sea, mut lies, mut swims) = (Sea::new(50.), light(0., 0.), light(1., -1.5));
+    let low = lies.legs.iter().map(|l| lies.foot(l).y).fold(1., f64::min);
+    lies.put(DVec3::Y * low, DVec3::Y * 0.01, DQuat::IDENTITY);
+    let mut before = 9.81;
+    for g in [9.81, 0.17 * 9.81, 9.81] {
+        for (s, ground) in [
+            (&mut lies, &mut flat as &mut dyn Ground),
+            (&mut swims, &mut sea),
+        ] {
+            if s.asleep {
+                // The same weight wakes nobody.
+                step(s, ground, stand, before, DT);
+                assert!(s.asleep);
+                step(s, ground, stand, g, DT);
+                assert!(!s.asleep || g == before, "it sleeps on at {g} m/s²");
+            }
+            let mut time = 0.;
+            while !s.asleep && time < 1500. {
+                step(s, ground, stand, g, DT);
+                time += DT;
+            }
+            assert!(s.asleep && (s.felt.length() / g - 1.).abs() < 0.03);
+        }
+        before = g;
+    }
+}
 /// Falls into the sea with this speed and goes on for some seconds. Returns the
 /// ship and all that it had to say.
 fn splash(v: DVec3, seconds: f64, dt: f64, sea: &mut Sea) -> (Ship, Vec<Event>) {

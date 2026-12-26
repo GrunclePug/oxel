@@ -49,6 +49,8 @@ pub struct Auto {
     /// Seconds since it saw that first, and since it looked last.
     chose: f64,
     looked: f64,
+    /// Seconds since it first touched the ground, until it is well clear of it again.
+    stood: f64,
     last: f64,
     /// How fast time may run while it waits.
     pub warp: f64,
@@ -74,6 +76,7 @@ impl Auto {
             spot: None,
             chose: 0.,
             looked: 0.,
+            stood: 0.,
             last: f64::NAN,
             warp: 1.,
         }
@@ -191,7 +194,7 @@ impl Auto {
         let mut hands = Controls::default();
         let sky = f.sky.clone();
         let planet = sky.planet(i.about);
-        let gm = planet.gm;
+        let gm = planet.gm * f.pull;
         let free = f.free();
         let r = free.p.length();
         f.warp = 1.;
@@ -381,12 +384,18 @@ impl Auto {
                     || self.looked > 1. && self.chose < p.looks && i.height > 0.1 * p.sees;
                 if i.height < p.sees && looks {
                     self.looked = 0.;
-                    let was = self
-                        .spot
-                        .map_or(f64::INFINITY, |s| s.leans() - p.better.to_radians());
-                    self.spot = f
-                        .flattest(i.height.clamp(0.1 * p.sees, p.reach))
-                        .filter(|m| m.leans() < was)
+                    // Not further than the spot radius, also where a player has made that
+                    // smaller than a tenth of the spot height.
+                    let reach = i.height.max(0.1 * p.sees).min(p.reach);
+                    let near = f.flattest(reach);
+                    // Over the sea or cliffs it looks further for a place to stand on.
+                    let ashore = self.spot.is_some_and(|s| s.carries());
+                    let found = near
+                        .filter(|m| m.carries() || ashore || p.shore <= reach)
+                        .or_else(|| f.flattest(p.shore))
+                        .or(near);
+                    self.spot = found
+                        .filter(|m| self.spot.is_none_or(|s| m.beats(&s, p.better)))
                         .or(self.spot);
                 }
                 // Over there first, and slower the closer it is. Then down, and the last of
@@ -398,12 +407,22 @@ impl Auto {
                 {
                     let push = |way: f64| (p.nearer * way / f.pilot.creep).clamp(-1., 1.);
                     (hands.turn.x, hands.turn.z) = (push(ahead), -push(left));
-                    if i.height < 20. && left.hypot(ahead) > 3. {
+                    // From higher up it gets to a shore far away sooner.
+                    let far = left.hypot(ahead);
+                    if i.height < (0.25 * far).max(20.) && far > 3. {
                         f.pilot.power = Power::Climb(0.);
                     }
                 }
+                // On a cliff or a steep slope never more than one or two feet find ground, and
+                // it would rock and hop on them until its tanks are empty.
+                let feet = f.ship.legs.iter().filter(|l| l.load > 0.).count();
+                if i.height > 0.1 * p.sees {
+                    self.stood = 0.;
+                } else if self.stood > 0. || f.ship.lies() {
+                    self.stood += passed;
+                }
                 let lies = i.height < 0.3 && i.climb.abs() < 0.1 && along < 0.1;
-                if lies || f.ship.legs.iter().filter(|l| l.load > 0.).count() > 2 {
+                if lies || feet > 2 || self.stood > p.stands {
                     f.pilot.power = Power::Off;
                     self.next(Step::Done);
                 }

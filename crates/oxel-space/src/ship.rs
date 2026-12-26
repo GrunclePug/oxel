@@ -14,7 +14,7 @@ use oxel_burn::{
     table::Table,
     tank::{Fluid, Tank},
 };
-use oxel_systems::{Air, GRAVITY, tumble};
+use oxel_systems::{Air, STANDARD_GRAVITY, tumble};
 use std::sync::{Arc, LazyLock};
 
 /// What methane and oxygen give when they burn. Made once, in some 50 ms.
@@ -22,6 +22,10 @@ static FLAME: LazyLock<Arc<Table>> =
     LazyLock::new(|| Arc::new(Table::pair(&Gas::nasa(), METHANE, OXYGEN)));
 /// kg of oxygen for each kg of methane.
 const RATIO: f64 = 3.5;
+/// K of a ship that comes from the works.
+const FRESH: f64 = 290.;
+/// A sleeper wakes when its pull has changed by more than this, m/s².
+const HEAVIER: f64 = 1e-3;
 /// Nothing here holds together when it turns faster, rad/s.
 const WHIRL: f64 = 100.;
 
@@ -122,6 +126,9 @@ pub struct Ship {
     /// K of each piece of skin, and the share of it that has burnt away.
     pub hot: Vec<f64>,
     pub worn: Vec<f64>,
+    /// K of the hottest that any skin on it has been, for the marks that heat leaves.
+    /// What breaks off takes that of the whole ship along.
+    pub peak_skin: f64,
     /// What the link of each part bears, over what it can.
     strain: Vec<f64>,
     pub at: Motion,
@@ -148,6 +155,8 @@ pub struct Ship {
     /// Seconds without motion, and whether it sleeps.
     still: f64,
     pub asleep: bool,
+    /// m/s² that pulled at it when it fell asleep, in the axes of simulation.
+    pub(crate) slept_pull: DVec3,
     /// Water carries some of it, and so many kg of that go up and down with it.
     pub afloat: bool,
     along: f64,
@@ -289,7 +298,8 @@ impl Ship {
             ramp: [0.; 2],
             wheels: DVec3::ZERO,
             wring: DVec3::ZERO,
-            hot: vec![290.; design.skin.len()],
+            hot: vec![FRESH; design.skin.len()],
+            peak_skin: FRESH,
             worn: vec![0.; design.skin.len()],
             strain: vec![0.; design.parts.len()],
             at: Motion::default(),
@@ -305,6 +315,7 @@ impl Ship {
             touches: vec![],
             still: 0.,
             asleep: false,
+            slept_pull: DVec3::ZERO,
             afloat: false,
             along: 0.,
             deep: DVec3::ZERO,
@@ -736,6 +747,7 @@ impl Ship {
             let arm = piece.at - self.weighed.centre;
             let (push, facing) = stream.push(piece, wind - spin.cross(arm));
             self.hot[i] = stream.warm(piece, facing, self.hot[i], dt);
+            self.peak_skin = self.peak_skin.max(self.hot[i]);
             loads.push((piece.part, piece.at, push));
             force += push;
             moment += arm.cross(push);
@@ -747,7 +759,7 @@ impl Ship {
     pub fn tick(&mut self, around: &Around, mut feet: Option<&mut Footing>, dt: f64) -> Vec<Event> {
         let mut events = vec![];
         if self.asleep {
-            if !self.disturbed(feet.as_deref()) {
+            if !self.disturbed(feet.as_deref(), (around.pull)(self.at.p)) {
                 return events;
             }
             self.wake();
@@ -794,7 +806,7 @@ impl Ship {
         let h = dt / n as f64;
         if near {
             let feet = feet.as_deref_mut().expect("it is near something");
-            self.find(feet, dt);
+            self.find(feet, pull.length(), dt);
         }
         let push = std::mem::take(&mut self.push);
         self.at.v += push[0] / self.weighed.mass;
@@ -849,8 +861,9 @@ impl Ship {
         self.felt = self.at.q.inverse() * outer / (self.weighed.mass * dt);
         if let Some(feet) = feet.filter(|_| near || self.afloat) {
             self.report(&mut events, feet, before);
-            self.doze(fastest, &mut events, feet, dt);
+            self.doze(fastest, &mut events, feet, pull.length(), dt);
         }
+        self.slept_pull = pull;
         if self.touches.is_empty() {
             let shaken = Shaken {
                 push: outer / dt,
@@ -952,8 +965,9 @@ impl Ship {
                 }
             });
         let hard = self.hard.iter().map(move |&(part, own)| {
-            // A hull that gives 2 cm under its own weight on one corner.
-            let stiff = self.weighed.mass * GRAVITY / 0.02;
+            // A hull that gives 2 cm on one corner under its weight on the Earth, where it
+            // was built. It is as stiff on the Moon.
+            let stiff = self.weighed.mass * STANDARD_GRAVITY / 0.02;
             Sole {
                 part,
                 leg: None,
@@ -966,8 +980,8 @@ impl Ship {
         });
         feet.chain(hard)
     }
-    /// Which soles touch in this tick.
-    fn find(&mut self, feet: &Footing, dt: f64) {
+    /// Which soles touch in this tick, where `g` m/s² pull it down.
+    fn find(&mut self, feet: &Footing, g: f64, dt: f64) {
         let ahead = self.at.v * dt;
         let found: Vec<Touch> = self
             .soles()
@@ -984,7 +998,7 @@ impl Ship {
                 Some(t)
             })
             .collect();
-        let load = self.weighed.mass * GRAVITY / found.len().max(1) as f64;
+        let load = self.weighed.mass * g / found.len().max(1) as f64;
         let old = std::mem::replace(&mut self.touches, found);
         for t in &mut self.touches {
             let last = old
@@ -1052,8 +1066,17 @@ impl Ship {
     }
 
     /// Falls asleep after a second at rest, on the ground or in water, with
-    /// everything off.
-    fn doze(&mut self, fastest: [f64; 2], events: &mut Vec<Event>, feet: &Footing, dt: f64) {
+    /// everything off. Where `g` m/s² is weak, who swims bobs more slowly, as the root of
+    /// it, and has to be as much slower and still for longer. It would sleep on the crest
+    /// otherwise.
+    fn doze(
+        &mut self,
+        fastest: [f64; 2],
+        events: &mut Vec<Event>,
+        feet: &Footing,
+        g: f64,
+        dt: f64,
+    ) {
         // Pumps that still run down do no harm.
         let off =
             |m: &Running| m.order <= 0. && m.engine.flow == [0.; 2] && m.engine.open == [0.; 2];
@@ -1061,17 +1084,23 @@ impl Ship {
             && self.ramp[0] == self.ramp[1]
             && self.wring == DVec3::ZERO
             && (self.lies() || self.afloat);
-        let still = if self.lies() {
-            [self.params.still_speed, self.params.still_spin]
+        let swims = !self.lies() && self.afloat;
+        let slower = if swims {
+            (STANDARD_GRAVITY / g.max(1e-3)).sqrt()
         } else {
-            [self.params.drift_speed, self.params.drift_spin]
+            1.
+        };
+        let still = if swims {
+            [self.params.drift_speed, self.params.drift_spin].map(|most| most / slower)
+        } else {
+            [self.params.still_speed, self.params.still_spin]
         };
         if !quiet || fastest[0] > still[0] || fastest[1] > still[1] {
             self.still = 0.;
             return;
         }
         self.still += dt;
-        if self.still >= 1. {
+        if self.still >= slower {
             self.asleep = true;
             (self.at.v, self.at.w) = (DVec3::ZERO, DVec3::ZERO);
             let on = self
@@ -1095,9 +1124,14 @@ impl Ship {
         (self.asleep, self.at.v, self.at.w) = (true, DVec3::ZERO, DVec3::ZERO);
         self.bed.clear();
     }
-    /// Whether an order, a push or the ground under it wakes it. Each tick looks
-    /// at one point.
-    pub(crate) fn disturbed(&mut self, feet: Option<&Footing>) -> bool {
+    /// Another weight than the one it fell asleep with, m/s², presses it deeper or lets
+    /// it rise.
+    pub(crate) fn weighs_else(&self, pull: DVec3) -> bool {
+        (pull - self.slept_pull).length() > HEAVIER
+    }
+    /// Whether an order, a push, another weight or the ground under it wakes it. Each
+    /// tick looks at one point.
+    pub(crate) fn disturbed(&mut self, feet: Option<&Footing>, pull: DVec3) -> bool {
         // A leg that something stands on cannot follow, and one that would fold under a
         // ship on the ground waits until that has left it.
         let lies = self.lies();
@@ -1108,6 +1142,7 @@ impl Ship {
             || self.push != [DVec3::ZERO; 2]
             || self.ramp[0] != self.ramp[1]
             || self.wring != DVec3::ZERO
+            || self.weighs_else(pull)
             || self.legs.iter().any(moves);
         let Some(feet) = feet else { return true };
         if told || self.bed.is_empty() {
