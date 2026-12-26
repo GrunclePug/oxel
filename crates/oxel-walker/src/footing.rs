@@ -116,8 +116,7 @@ impl Bed {
         let sink = |load: f64| {
             let pressure = load / AREA;
             if s.snow_depth > 0.004 {
-                // The width of a tyre, which packs snow deeper than a sole does.
-                (s.height - ground.loaded(x, z, pressure, 0.34)).clamp(0., s.snow_depth)
+                (s.height - ground.loaded(x, z, pressure, SOLE[1])).clamp(0., s.snow_depth)
             } else if s.soil_depth > 0. {
                 let whole = ground
                     .strength(x, z, pressure, SOLE[1])
