@@ -27,6 +27,7 @@ Start with a [minimal game](examples/game.rs), try [inventory](examples/inventor
 
 * Rust 1.100 or newer and Make
 * For the demo’s default sound output, pkg-config and ALSA development files (`pkgconf` and `alsa-lib` on Arch, `pkg-config` and `libasound2-dev` on Debian and Ubuntu)
+* On Linux, for the gamepads of the lab, pkg-config and udev development files (part of `systemd-libs` on Arch, `libudev-dev` on Debian and Ubuntu)
 * A Vulkan driver for rendering, plus Wayland or X11 for windowed play
 * Mesa lavapipe for software rendering and graphical tests (`vulkan-swrast` on Arch, `mesa-vulkan-drivers` on Debian and Ubuntu)
 
