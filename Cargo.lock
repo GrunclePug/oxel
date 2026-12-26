@@ -2258,6 +2258,7 @@ version = "0.164.2"
 dependencies = [
  "oxel-ground",
  "oxel-hydro",
+ "oxel-soil",
  "oxel-systems",
  "oxel-vehicle",
  "rapier2d-f64",

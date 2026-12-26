@@ -33,20 +33,25 @@ mod guest;
 mod inertia;
 mod joint;
 mod press;
+mod rod;
 mod seat;
+mod snap;
 mod solid;
 mod water;
 mod yard;
 pub use joint::Joint;
 pub use rapier3d_f64 as rapier;
+pub use rod::{Rod, Section, Stuff};
 pub use solid::{Part, Shape, Solid};
 
 use oxel_ground::{Domain, Location};
-use oxel_systems::math::{IDENTITY, turn};
+use oxel_systems::math::{IDENTITY, Y, rotate, scale, turn};
 use oxel_systems::{
     Body, Port, Ports, Push, Quat, Slot, Span, Step, Time, Vec3,
     skin::{Media, Skin},
 };
+use rod::{Frail, Root};
+use std::sync::Arc;
 use yard::Yard;
 
 /// Where the origin of a [`Solid`] is and how its axes lie.
@@ -114,16 +119,95 @@ impl Bodies {
         velocity: Vec3,
         spin: Vec3,
     ) -> Slot {
+        self.enter(world, (solid, None), pose, velocity, spin)
+    }
+    fn enter(
+        &self,
+        world: &mut Domain,
+        (solid, frail): (Solid, Option<Frail>),
+        pose: Pose,
+        velocity: Vec3,
+        spin: Vec3,
+    ) -> Slot {
         let graph = world.graph_mut();
         let slot = graph.edit(&self.ports.bodies).enter(vec![Body::default()]);
         graph.edit(&self.ports.pieces).set(slot, solid.pieces());
         let body = graph
             .edit(&self.yard)
-            .add(slot, solid, pose, velocity, spin);
+            .add(slot, (solid, frail), pose, velocity, spin);
         graph.edit(&self.ports.bodies).set(slot, vec![body]);
         // Its first step already meets the ground and the water there.
         world.hold(body.at);
         slot
+    }
+    /// Lay a rod somewhere that breaks when too much bends it. What breaks off is a body of
+    /// its own, see [`Self::rods`].
+    pub fn add_rod(&self, world: &mut Domain, rod: impl Into<Arc<Rod>>, pose: Pose) -> Slot {
+        let rod = rod.into();
+        let solid = rod.solid(None);
+        self.enter(
+            world,
+            (solid, Some(Frail::new(rod))),
+            pose,
+            [0.; 3],
+            [0.; 3],
+        )
+    }
+    /// Drive a rod into the ground at a place, so many metres deep. `turn` leads from
+    /// upright to how it leans. The soil holds it as well as it can.
+    pub fn plant(
+        &self,
+        world: &mut Domain,
+        rod: impl Into<Arc<Rod>>,
+        at: Location,
+        deep: f64,
+        turn: Quat,
+    ) -> Slot {
+        let rod = rod.into();
+        let here = world.sample(at);
+        let up = rotate(turn, Y);
+        let mut top = at;
+        top.local[1] = here.height;
+        let [low, high] = rod.span;
+        let line = low + deep;
+        let toe = top.translated(scale(up, -deep));
+        let depth = deep * up[1];
+        let most = rod::bears(
+            &world.soil_at(at),
+            here.snow,
+            depth,
+            2. * rod.section.half[0],
+        );
+        let solid = rod.solid(Some(line + 0.01));
+        let mut frail = Frail::new(rod.clone());
+        frail.root = Some(Root {
+            toe,
+            rest: rapier::math::Rotation::from_array(turn),
+            line,
+            most,
+            stiff: rod::stiffness(&rod, high - line, most),
+            socket: rapier::prelude::RigidBodyHandle::invalid(),
+            joint: rapier::prelude::ImpulseJointHandle::invalid(),
+        });
+        // The origin of a rod need not be its end.
+        let pose = Pose {
+            at: toe.translated(scale(up, -low)),
+            turn,
+        };
+        self.enter(world, (solid, Some(frail)), pose, [0.; 3], [0.; 3])
+    }
+    /// All rods and parts of rods.
+    pub fn rods<'a>(&self, world: &'a Domain) -> impl Iterator<Item = (Slot, Arc<Rod>)> + 'a {
+        let yard = world.graph().look(&self.yard);
+        yard.rods().collect::<Vec<_>>().into_iter()
+    }
+    /// Another number whenever a rod has moved, broken, come or left.
+    pub fn stirs(&self, world: &Domain) -> u64 {
+        world.graph().look(&self.yard).stirs
+    }
+    /// Whether the ground holds it by its foot.
+    pub fn stands(&self, world: &Domain, body: Slot) -> bool {
+        world.graph().look(&self.yard).stands(body)
     }
     /// Take it out of the world, with its joints. False if it had left.
     pub fn remove(&self, world: &mut Domain, body: Slot) -> bool {

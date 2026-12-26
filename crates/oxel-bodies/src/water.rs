@@ -48,6 +48,13 @@ pub(crate) struct Swim {
     known: bool,
 }
 impl Swim {
+    /// Of a body that has another form now and displaces nothing yet.
+    pub fn anew(&self) -> Self {
+        Self {
+            known: self.known,
+            ..Self::default()
+        }
+    }
     fn held(&self, cell: Cell) -> f64 {
         self.holds
             .binary_search_by_key(&cell, |h| h.0)

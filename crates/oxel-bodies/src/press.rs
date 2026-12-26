@@ -348,13 +348,27 @@ impl Gone {
 }
 /// The ground as the engine asks for it, by the index of the body.
 pub(crate) struct Holds<'a>(pub &'a [Hold]);
+/// Marks a body that came in this tick and has no slot yet. It has the index of the one
+/// that it was part of, and meets the ground of the world all the same.
+pub(crate) const FRESH: u128 = 1 << 32;
+impl Holds<'_> {
+    fn of(&self, body: &engine::RigidBody) -> Option<Hold> {
+        if body.user_data & FRESH != 0 {
+            return Some(Hold {
+                grip: Footing::default().grip,
+                ..Hold::default()
+            });
+        }
+        self.0.get(body.user_data as u32 as usize).copied()
+    }
+}
 impl engine::PhysicsHooks for Holds<'_> {
     /// Nobody else meets the pit or the plate of a body, and it meets the ground of
     /// the world only where it has none of its own.
     fn filter_contact_pair(&self, pair: &engine::PairFilterContext) -> Option<engine::SolverFlags> {
         let first = pair.rigid_body1.is_some();
-        let index = pair.bodies[pair.rigid_body1.or(pair.rigid_body2)?].user_data as u32;
-        let hold = self.0.get(index as usize)?;
+        let body = &pair.bodies[pair.rigid_body1.or(pair.rigid_body2)?];
+        let (index, hold) = (body.user_data as u32, self.of(body)?);
         let meets = match Part::of(
             pair.colliders[if first {
                 pair.collider2
@@ -378,7 +392,7 @@ impl engine::PhysicsHooks for Holds<'_> {
         else {
             return;
         };
-        let Some(hold) = self.0.get(body.user_data as u32 as usize) else {
+        let Some(hold) = self.of(body) else {
             return;
         };
         let part = Part::of(
