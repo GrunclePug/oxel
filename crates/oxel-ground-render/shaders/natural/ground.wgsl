@@ -7,6 +7,8 @@ const NAT_WET=vec3f(0.41,0.37,0.34);
 
 /// Bumps per metre of height, for a bump of the size that thin snow leaves bare.
 const NAT_LUMP=125.;
+/// Metres around a point of a print whose height counts as that of its walls, at least.
+const NAT_WALLS=0.03;
 
 struct NatDetail {
     n: f32,       // resolved part of a unit-variance field
@@ -259,13 +261,26 @@ fn nat_trace(g:Ground, f:NatRelief, label:vec3f, near:f32)->NatHit {
     let p=g.p+r.offset;
     let h=nat_height(f,here,p);
     r.height=h;
+    // Lumps and stones shade the hollows between them.
+    var lump=h;
+    var walls=0.;
     if f.prints>0. {
-        r.mark=print_under(f.veil,p.xz,f.dx.xz,f.dy.xz).y;
+        let print=print_under(f.veil,p.xz,f.dx.xz,f.dy.xz);
+        r.mark=print.y;
         let e=max(0.0027,g.pixel*0.6);
         r.slope=vec3f(print_under(f.veil,p.xz+vec2f(e,0.),f.dx.xz,f.dy.xz).x-print_under(f.veil,p.xz-vec2f(e,0.),f.dx.xz,f.dy.xz).x,0.,
             print_under(f.veil,p.xz+vec2f(0.,e),f.dx.xz,f.dy.xz).x-print_under(f.veil,p.xz-vec2f(0.,e),f.dx.xz,f.dy.xz).x)*(0.5/e);
+        // The floor of a print sees the sky but for its walls, and how high those stand tells
+        // the ground around, as far as they are deep.
+        lump-=print.x;
+        var around=f.veil;
+        let wide=max(NAT_WALLS,2.*abs(print.x));
+        around.blur=sqrt(around.blur*around.blur+wide*wide);
+        let sunk=max(0.,print_under(around,p.xz,f.dx.xz,f.dy.xz).x-print.x);
+        walls=sunk*inverseSqrt(sunk*sunk+0.25*wide*wide);
     }
-    r.open=1.-clamp(1.1*max(0.,-h)/max(0.002,top-bottom),0.,0.6);
+    let lumps=top-bottom-f.veil.span.x-f.veil.span.y;
+    r.open=1.-clamp(1.1*max(0.,-lump)/max(0.002,lumps)+walls,0.,0.6);
     r.sun=1.;
     let nl=dot(g.n,frame.sun.xyz);
     // Shade shorter than a pixel is in the mean already.

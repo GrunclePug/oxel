@@ -876,6 +876,95 @@ fn tracks_go_on_where_their_lugs_are_too_far_to_see() {
     );
 }
 
+/// The floor of any print was as dark as that of a hole, so that a plate of half a metre pressed
+/// 1 cm into snow lay there as a black square. It sees all of the sky but for its walls.
+#[test]
+fn a_wide_print_is_as_bright_as_the_snow_beside_it() {
+    use oxel_ground::{Contact, Ground, Underside};
+    let mut stage = Stage::new();
+    // What the sky alone sends there.
+    let dull = Style {
+        name: "Dull".into(),
+        light: "fn style_light(m:Material,p:vec3f,n:vec3f,sun:f32,env:vec3f)->vec3f {
+            return m.albedo*env; }"
+            .into(),
+        ..Style::natural()
+    };
+    stage.renderer.set_style(&stage.gpu, dull, &mut ()).unwrap();
+    let snow = Column {
+        snow_depth: 0.3,
+        snow_density: 500.,
+        soil: [0., 0.5, 0., 0.],
+        ..Column::default()
+    };
+    // How bright the middle of a print is over the snow far beside it.
+    let mut floor = |wide: f64, deep: f64| {
+        stage.world = Domain::new_empty(move |_: [f64; 2]| snow);
+        let block = Underside::block(wide, wide);
+        stage.world.step_with(
+            1. / 60.,
+            Location::ZERO,
+            |ground: &mut dyn Ground, origin, dt| {
+                let [x, _, z] = Location::ZERO.relative_to(origin);
+                let contact = Contact {
+                    wheel: Some(4),
+                    point: [x, ground.height(x, z) - deep, z],
+                    normal: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    impulse: [0., -100. * dt, 0.],
+                    normal_load: 100.,
+                    pressure: 100. / (wide * wide),
+                    length: wide,
+                    width: wide,
+                    dt,
+                    ..Contact::default()
+                };
+                ground.apply_shape(contact, &block);
+            },
+        );
+        stage.world.step_empty(1. / 60., Location::ZERO);
+        let relief = stage.world.imprints().relief(Location::ZERO);
+        assert!(
+            relief < -0.7 * deep,
+            "a print of {relief} m instead of {deep} m"
+        );
+        let mut bright = |x: f64| {
+            let camera = Orbit {
+                target: Location::new(x, stage.world.sample(Location::new(x, 0., 0.)).height, 0.),
+                yaw: 0.,
+                pitch: 1.5,
+                range: 1.5,
+                following: false,
+                align: false,
+                glance: 0.,
+                ..Orbit::default()
+            };
+            // Prints come to the card a few at a time.
+            stage.seen(&camera, SIZE, &[]);
+            let image = stage.seen(&camera, SIZE, &[]).unwrap();
+            let [w, h] = SIZE;
+            let middle =
+                (h / 2 - 4..h / 2 + 4).flat_map(|y| (w / 2 - 4..w / 2 + 4).map(move |x| (x, y)));
+            middle
+                .map(|(x, y)| linear(image.get_pixel(x, y)[1]))
+                .sum::<f64>()
+        };
+        bright(0.) / bright(3.)
+    };
+    let wide = floor(0.6, 0.01);
+    let narrow = floor(0.1, 0.08);
+    println!("a wide floor {wide:.2}, a narrow one {narrow:.2} as bright as the snow");
+    // What was pressed is a little darker by itself.
+    assert!(
+        wide > 0.85,
+        "the floor of a wide print is {wide:.2} as bright"
+    );
+    assert!(
+        narrow < 0.8 * wide,
+        "no walls shade a narrow hole: {narrow:.2}"
+    );
+}
+
 /// The shape of a print went out 13 m from the focus, and its dark band went on alone.
 #[test]
 fn a_print_keeps_its_relief_for_thirty_metres() {
