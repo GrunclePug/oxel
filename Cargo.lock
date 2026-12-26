@@ -2605,6 +2605,9 @@ dependencies = [
 [[package]]
 name = "oxel-matter"
 version = "0.164.2"
+dependencies = [
+ "oxel-systems",
+]
 
 [[package]]
 name = "oxel-nav"

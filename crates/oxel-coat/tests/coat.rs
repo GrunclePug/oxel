@@ -1,6 +1,9 @@
 //! What motion, rain, frost and air do to what sticks to a thing.
 use oxel_coat::{shapes::Mesh, *};
-use oxel_systems::math::{X, Z, turn};
+use oxel_systems::{
+    math::{X, Z, turn},
+    params::{Board, Order, Tuned, Value},
+};
 use std::sync::Arc;
 
 fn surface(mesh: &Mesh, pitch: f64) -> Arc<Surface> {
@@ -301,4 +304,87 @@ fn mud_goes_from_plate_to_drum_and_on() {
     let prints = [0., 2.07, 4.14].map(along);
     println!("kg in the prints of each turn: {prints:?}");
     assert!(prints[0] > 1.3 * prints[1] && prints[1] > 1.1 * prints[2] && prints[2] > 0.);
+}
+
+/// Whatever somebody turns to either end of its range, nothing gets lost and what is
+/// left weighs something.
+#[test]
+fn no_parameter_breaks_it() {
+    fn drive<T>(tuned: &mut Tuned<T>, both: impl Fn(&T) -> (Base, Habits))
+    where
+        Tuned<T>: oxel_systems::params::Params,
+        T: oxel_systems::params::Part + Clone,
+    {
+        let mut board = Board::default();
+        board.read(tuned);
+        assert!(board.rows.len() > 3 && board.astray().next().is_none());
+        for row in &board.rows {
+            for end in row.spec.range {
+                assert!(
+                    Order::Set(row.path.clone(), Value::Number(end))
+                        .obey(tuned)
+                        .is_empty()
+                );
+                let mut coat = Coat::new(drum(), Base::PAINT);
+                muddy(&mut coat, 8., 0.4, |p| p[1] > 0.);
+                coat.spread(Stuff::Snow, 3., 0.3, |p| p[1] < 0.);
+                coat.spread(Stuff::Dirt, 0.1, 0.5, |_| true);
+                let laid: u64 = coat.steps().iter().sum();
+                let (base, habits) = both(tuned);
+                coat.tune(&base, &habits);
+                let mut gone = vec![];
+                for (celsius, speed) in [(-10., 4.), (20., 30.)] {
+                    let air = Air { celsius, ..DAMP };
+                    let motion = Motion {
+                        spin: [speed, 0., 0.],
+                        ..Motion::default()
+                    };
+                    (0..20).for_each(|_| coat.step(&motion, &air, 1. / 30., &mut gone));
+                }
+                let left: u64 = coat.steps().iter().sum::<u64>() + coat.dried();
+                assert_eq!(
+                    left + total(&gone).iter().sum::<u64>(),
+                    laid,
+                    "{} at {end}",
+                    row.path
+                );
+                let load = coat.load();
+                assert!(load.kg.is_finite() && load.inertia()[0] >= 0.);
+                assert!(gone.iter().all(|p| p.wide.is_finite() && p.wide > 0.));
+            }
+            assert!(Order::Reset(row.path.clone()).obey(tuned).is_empty());
+        }
+    }
+    drive(&mut Tuned::new(Habits::default()), |h| (Base::PAINT, *h));
+    drive(&mut Tuned::new(Base::default()), |b| {
+        (*b, Habits::default())
+    });
+}
+
+/// Mud that sticks better stays longer, and mud that is weak leaves less behind.
+#[test]
+fn parameters_do_what_they_say() {
+    let left = |habits: Habits| {
+        let mut coat = Coat::new(drum(), Base::RUBBER);
+        muddy(&mut coat, 8., 0.4, |_| true);
+        coat.tune(&Base::RUBBER, &habits);
+        let motion = Motion {
+            spin: [30., 0., 0.],
+            ..Motion::default()
+        };
+        (0..120).for_each(|_| coat.step(&motion, &DAMP, 1. / 60., &mut vec![]));
+        coat.kg()
+    };
+    let made = left(Habits::default());
+    let weak = left(Habits {
+        firm: 0.2,
+        ..Habits::default()
+    });
+    let slips = left(Habits {
+        sticks: 0.,
+        dust: 0.,
+        ..Habits::default()
+    });
+    println!("{made:.3} kg stay, {weak:.3} of weak mud, {slips:.4} of mud that does not stick");
+    assert!(weak < 0.5 * made && slips < 0.02 * made);
 }

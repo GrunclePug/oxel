@@ -304,7 +304,7 @@ fn texel(coat: &Coat, spot: u32) -> [Texel; LAYERS as usize] {
     if mass <= 0. {
         return [[half::f16::ZERO; 4]; LAYERS as usize];
     }
-    let state = stock.state(coat.base(), 0.);
+    let state = stock.state(coat.base(), coat.habits(), 0.);
     // Matter hides what is under it by the area of its grains against the light. Dust
     // is so fine that a few grams hide a square metre.
     let hides = |stuff: Stuff, seen: f32| stock.kg[stuff as usize] * 1.5 / (stuff.density() * seen);

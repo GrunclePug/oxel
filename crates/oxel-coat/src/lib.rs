@@ -45,6 +45,6 @@ pub mod shapes;
 mod surface;
 mod touch;
 pub use coat::{Air, Cloud, Coat, Load, Motion, Piece, Stats};
-pub use oxel_matter::coating::{Base, STUFFS, Stuff};
+pub use oxel_matter::coating::{Base, Habits, STUFFS, Stuff};
 pub use surface::{Link, STEP, Spot, Surface, TEXELS, TILE, pitch_near};
 pub use touch::{Patch, touch};

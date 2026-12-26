@@ -6,6 +6,7 @@
 //! laws of [`State`] say what a pull does to it. Pulls are accelerations in m/s²,
 //! those of gravity and of the motion of the thing together. All in `f32`, so that a
 //! graphics card gets the same numbers.
+use oxel_systems::{params, params::unit};
 
 /// What can lie on a surface. Every array by material has this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -74,17 +75,51 @@ impl Stuff {
     }
 }
 
-/// What a surface is made of.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Base {
-    /// Drops that it holds where it stands upright, kg/m² as a mean over its area.
-    pub beads: f32,
-    /// Hold of wet soil on it over that on rubber.
-    pub sticks: f32,
-    /// Friction of dry grains on it.
-    pub rubs: f32,
-    /// Heat in J that warms a m² of its skin by a degree.
-    pub warms: f32,
+params! {
+    /// What a surface is made of. By itself it is paint.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Base {
+        /// Water that it holds as drops where it stands upright, in kg on each m².
+        pub beads: f32 = Self::PAINT.beads, "holds drops" [0.0..=2., "kg/m²", 0.01];
+        /// How firmly wet soil holds on it, against rubber.
+        pub sticks: f32 = Self::PAINT.sticks, "holds mud" [0.0..=5., unit::PERCENT, 0.05];
+        /// Friction of dry grains on it.
+        pub rubs: f32 = Self::PAINT.rubs, "rubs" [0.0..=2., "", 0.05];
+        /// Heat that warms its skin by a degree. What takes little freezes and dries soon.
+        pub warms: f32 = Self::PAINT.warms, "takes heat" [100.0..=1e6, "J/m²K", 100.];
+    }
+}
+params! {
+    /// How soil, snow and water behave on everything that they stick to. What is measured
+    /// is 100 %.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Habits {
+        /// How firmly mud holds on to things. At nothing it falls off whatever is not flat.
+        pub sticks: f32 = 1., "mud sticks" [0.0..=20., unit::PERCENT, 0.1];
+        /// Strength of mud in itself. Weak mud runs, strong mud lies thick and comes off in
+        /// slabs.
+        pub firm: f32 = 1., "mud is firm" [0.05..=20., unit::PERCENT, 0.1];
+        /// How easily mud flows once it does, against what holds it back.
+        pub thick: f32 = 1., "mud flows slowly" [0.05..=50., unit::PERCENT, 0.1];
+        /// Mud that slides over a face faster than this, with nothing that presses it on,
+        /// has lost its hold and flies off.
+        pub slips: f32 = 0.6, "mud lets go at" [0.05..=20., "m/s", 0.1];
+        /// Dust that no wind and no turning takes off.
+        pub dust: f32 = 1., "dust clings" [0.0..=20., unit::PERCENT, 0.1];
+        /// How firmly snow holds on to things.
+        pub snow: f32 = 1., "snow sticks" [0.0..=50., unit::PERCENT, 0.1];
+        /// How firmly ice holds on to things.
+        pub ice: f32 = 1., "ice sticks" [0.0..=10., unit::PERCENT, 0.1];
+        /// Water that stays as drops instead of running off.
+        pub beads: f32 = 1., "drops stay" [0.0..=10., unit::PERCENT, 0.1];
+        /// How much dirt running water takes along. At nothing rain washes nothing off.
+        pub washes: f32 = 1., "water washes" [0.0..=10., unit::PERCENT, 0.1];
+        /// How fast wet things dry.
+        pub dries: f32 = 1., "things dry" [0.0..=100., unit::PERCENT, 0.5];
+        /// How often what moves on a thing is worked out. More costs more, and what runs
+        /// fast runs more evenly.
+        pub looks: f32 = 30., "looks each second" [5.0..=240., "", 1.];
+    }
 }
 /// Rain starts to run off upright glass when 0.08 kg/m² are on it (Blocken and Carmeliet
 /// 2006). Metal roofs hold 0.2 (Hollis and Ovenden 1988). Clay holds on steel with 1 to
@@ -138,7 +173,8 @@ pub struct State {
     /// Pull that lifts it off the surface, and that tears it apart, Pa.
     pub sticks: f32,
     pub tears: f32,
-    /// Share of fines in it, some of which hold on by themselves.
+    /// Share of fines in it, some of which hold on by themselves. More than one where dust
+    /// clings better than it was measured to.
     pub dust: f32,
 }
 
@@ -240,7 +276,7 @@ impl Stock {
         self.kg.iter().sum()
     }
     /// What it is like on this surface at this temperature in °C.
-    pub fn state(&self, base: &Base, celsius: f32) -> State {
+    pub fn state(&self, base: &Base, habits: &Habits, celsius: f32) -> State {
         let [gravel, sand, dirt, mud, snow, ice, water] = self.kg;
         let (coarse, fines) = (gravel + sand, dirt + mud);
         let soil = coarse + fines;
@@ -304,14 +340,14 @@ impl Stock {
         // Where the paste does not fill the room between the grains, only a part of it
         // carries.
         let fills = (paste / 0.43).min(1.) * (1. - packed - frozen).max(0.);
-        let own = fills * joined * paste_pa(index) * stiffened(grit)
-            + grit * 0.4 * bridge
+        let own = habits.firm
+            * (fills * joined * paste_pa(index) * stiffened(grit) + grit * 0.4 * bridge)
             + packed * snow_holds;
         let peels = (PEELS_M / deep).powi(2).min(1.);
         let crust = joined * CRUST_PA * smooth(0.3, -0.6, index) * peels;
-        let stuck = paste * (joined * base.sticks * pull_off_pa(index, share)).max(crust)
-            + grit * bridge
-            + packed * snow_sticks;
+        let mud = (joined * base.sticks * pull_off_pa(index, share)).max(crust);
+        let stuck =
+            habits.sticks * (paste * mud + grit * bridge) + habits.snow * packed * snow_sticks;
         let ices = if ice > 0. {
             ice_pa(celsius) * frozen.min(1.)
         } else {
@@ -326,10 +362,14 @@ impl Stock {
             deep,
             stays: own + cement,
             rubs: base.rubs * (1. - floats).max(0.) * (1. - 0.4 * packed),
-            thick: if flows { paste_viscosity(index) } else { 0. },
-            sticks: stuck + ices,
+            thick: if flows {
+                habits.thick * paste_viscosity(index)
+            } else {
+                0.
+            },
+            sticks: stuck + habits.ice * ices,
             tears: 2. * own + cement,
-            dust: fines / dry,
+            dust: habits.dust * fines / dry,
         }
     }
 }
@@ -373,15 +413,16 @@ impl State {
     /// `along` it, while `press` pushes it on. Zero as long as it holds.
     ///
     /// A paste is a Bingham fluid that shears below and rides as a plug on top
-    /// (Coussot 1994). Dry grains fall over each other. Neither gets faster than it
-    /// would over a hand's breadth of free slide.
+    /// (Coussot 1994). Dry grains fall over each other, and what is firmer than its hold
+    /// on the surface slides off whole. None gets faster than it would over a hand's
+    /// breadth of free slide.
     pub fn creeps(&self, along: f32, press: f32) -> f32 {
         let excess = self.excess(along, press);
         if excess <= 0. || self.deep <= 0. {
             return 0.;
         }
         let falls = (2. * excess * 0.05).sqrt();
-        if self.thick <= 0. {
+        if self.thick <= 0. || self.sticks < self.stays {
             return falls;
         }
         let h = self.deep;
@@ -528,7 +569,7 @@ mod tests {
     #[test]
     fn stiff_mud_comes_off_clean_and_soft_mud_tears() {
         for (index, clean) in [(0., true), (0.2, true), (1.2, false), (2., false)] {
-            let state = mud(index).state(&Base::RUBBER, 15.);
+            let state = mud(index).state(&Base::RUBBER, &Habits::default(), 15.);
             assert_eq!(state.sticks < state.tears, clean, "{index}: {state:?}");
         }
     }
@@ -561,6 +602,16 @@ mod tests {
     #[test]
     fn drops_from_an_edge_are_as_large_as_measured() {
         assert!((2e-5..5e-5).contains(&drips(G)[0]), "{} kg", drips(G)[0]);
+    }
+    /// Stiff mud lets go of the surface before it flows, and soft mud runs.
+    #[test]
+    fn stiff_mud_slides_off_whole() {
+        let speed = |index: f32| {
+            let state = mud(index).state(&Base::PAINT, &Habits::default(), 15.);
+            let gives = state.stays.min(state.sticks) / state.mass;
+            state.creeps(1.2 * gives, 0.) / (0.2 * gives * 0.1).sqrt()
+        };
+        assert!((speed(-0.2) - 1.).abs() < 1e-3 && speed(1.) < 0.9);
     }
     #[test]
     fn a_layer_goes_with_who_holds_it_better() {

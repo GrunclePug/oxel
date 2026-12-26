@@ -126,7 +126,9 @@ fn mud_stops_on_a_slope_when_it_is_thin_enough() {
     (0..60 * 60).for_each(|_| c.step(&motion, &DAMP, 1. / 60., &mut vec![]));
     let middle = |p: [f32; 3]| there(p) && p[2].abs() < 0.12 && p[0].abs() < 0.03;
     let mass = mean(&c, middle, Stock::mass);
-    let bears = mean(&c, middle, |s| s.state(&Base::STEEL, 15.).stays);
+    let bears = mean(&c, middle, |s| {
+        s.state(&Base::STEEL, &Habits::default(), 15.).stays
+    });
     let exact = bears / (G * slope.sin());
     println!("{mass:.2} kg/m² stay, {exact:.2} would just hold, {bears:.1} Pa");
     assert!(

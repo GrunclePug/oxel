@@ -1,7 +1,7 @@
 //! The texture of one object and what acts on it.
 use crate::surface::{Surface, TEXELS, chance, chances};
 use oxel_matter::coating::{
-    ALL, Base, EVAPORATES, STUFFS, State, Stock, Stuff, beads, dries, drips, runs, warms,
+    ALL, Base, EVAPORATES, Habits, STUFFS, State, Stock, Stuff, beads, dries, drips, runs, warms,
 };
 use oxel_systems::math::{
     IDENTITY, Quat, Vec3, add, compose, cross, dot, increment, inverse, norm, rotate, scale,
@@ -14,17 +14,11 @@ type V3 = [f32; 3];
 const FULL: u32 = (1 << 24) - 1;
 /// Rounds in one step for what runs fast. Beyond that it runs a little slow.
 const ROUNDS: u32 = 8;
-/// A tile is looked at this often at most while something moves on it, s. The tiles of
-/// an object take turns, so that no step has more to do than the next.
-const LOOK: f64 = 1. / 30.;
 /// Drying, frost and warmth look at a tile after so many seconds, the first number where
 /// something changes and the second where nothing does.
-const SLOW: [f32; 2] = [0.25, 4.];
+const SLOW: [f32; 2] = [0.25, 2.];
 /// Share of a texel that has to move before it is worth a look, for what creeps.
 const WORTH: f32 = 0.25;
-/// A layer that slides over a face faster than this in m/s, with nothing that presses it
-/// on, has lost its hold. It goes on straight while the face turns away from it.
-const SLIPS: f32 = 0.6;
 /// Fines that running water takes along, kg for each kg of it, once it rubs hard enough.
 const MURKY: f32 = 0.25;
 /// Skin friction of a surface in the air.
@@ -319,7 +313,7 @@ impl Tile {
             // Volumes add up.
             let [a, b] = [(heap >> 24) as f32, pack as f32];
             let part = old as f32 / (old + new) as f32;
-            let share = if (a - b).abs() < 9. {
+            let share = if (a - b).abs() < 10. {
                 b + part * (a - b)
             } else {
                 a * b / (part * b * b + (1. - part) * a * a).sqrt()
@@ -368,7 +362,7 @@ struct Move {
 struct Felt {
     /// Attitude in the middle of the step.
     turn: Quat,
-    /// The mean over the time that a tile makes up for.
+    /// The mean over the `span` that a tile makes up for.
     pull: V3,
     spin: V3,
     swirl: f32,
@@ -377,14 +371,13 @@ struct Felt {
     wind: V3,
 }
 impl Felt {
-    fn new(motion: &Motion, wind: Vec3, dt: f64) -> Self {
+    fn new(motion: &Motion, wind: Vec3, dt: f64, span: f64) -> Self {
         let half = compose(increment(motion.spin, 0.5 * dt), motion.turn);
         let own = |v: Vec3| inverse(half, v);
         let spin = own(motion.spin);
         let speed = norm(spin);
         // What stands still outside turns around the object. This is its mean over
         // that time, which ends with the step.
-        let span = dt.max(LOOK);
         let middle = compose(increment(motion.spin, dt - 0.5 * span), motion.turn);
         let around = 0.5 * speed * span;
         let part = if around > 1e-3 {
@@ -431,6 +424,7 @@ impl Felt {
 pub struct Coat {
     surface: Arc<Surface>,
     base: Base,
+    habits: Habits,
     /// Where the tile of each place in the picture is, or [`NONE`].
     of: Vec<u32>,
     tiles: Vec<Tile>,
@@ -463,6 +457,7 @@ impl Coat {
             wet: vec![0; surface.tiles()],
             surface,
             base,
+            habits: Habits::default(),
             tiles: vec![],
             tick: 0,
             celsius: 15.,
@@ -480,6 +475,21 @@ impl Coat {
     }
     pub fn base(&self) -> &Base {
         &self.base
+    }
+    pub fn habits(&self) -> &Habits {
+        &self.habits
+    }
+    /// Change what the surface is like and how what lies on it behaves. That costs
+    /// nothing while both stay as they are, so ask for it before every step.
+    pub fn tune(&mut self, base: &Base, habits: &Habits) {
+        if (&self.base, &self.habits) == (base, habits) {
+            return;
+        }
+        (self.base, self.habits) = (*base, *habits);
+        for tile in &mut self.tiles {
+            tile.warmer = true;
+            tile.still = None;
+        }
     }
     pub fn stats(&self) -> Stats {
         self.stats
@@ -612,7 +622,11 @@ impl Coat {
             return;
         }
         let surface = self.surface.clone();
-        let felt = Felt::new(motion, air.wind, dt);
+        // A tile is looked at so often at most while something moves on it. The tiles of
+        // an object take turns, so that no step has more to do than the next.
+        let every = (1. / (f64::from(self.habits.looks) * dt)).round().max(1.);
+        let span = every * dt;
+        let felt = Felt::new(motion, air.wind, dt, span);
         self.celsius = air.celsius;
         self.tick = self.tick.wrapping_add(1);
         for tile in &mut self.tiles {
@@ -620,7 +634,7 @@ impl Coat {
             tile.since += dt as f32;
             if tile.still.is_some_and(|s| s.rests == f32::INFINITY) {
                 // What holds still does not save up time.
-                tile.idle = tile.idle.min(LOOK.max(dt) as f32);
+                tile.idle = tile.idle.min(span as f32);
             }
         }
         for (n, cloud) in air.clouds.iter().enumerate() {
@@ -637,13 +651,13 @@ impl Coat {
         }
         self.refresh();
         let mut going = std::mem::take(&mut self.going);
-        self.awake(&surface, &felt, dt, &mut going);
+        self.awake(&surface, &felt, every as u32, &mut going);
         // First what hangs there falls. Around an edge that hangs, tiles pass water to
         // each other in turns, and none would have any left to drop after it ran.
         self.shed(&surface, &felt, motion, dt, &going, gone);
         self.refresh();
         self.flow(&surface, &felt, &mut going);
-        self.settle(&surface, &felt, &going);
+        self.settle(&surface, &felt, span as f32, &going);
         self.sweep();
         self.going = going;
     }
@@ -679,7 +693,7 @@ impl Coat {
                 continue;
             }
             let salt = 1000 + 100 * n;
-            let whole = into > slants && turns < 0.05 * size(comes);
+            let whole = into > slants && turns < 0.1 * size(comes);
             let number = |sum: f32| {
                 let each = (cloud.piece / unit).round().max(1.);
                 let [a, b] = [0, 1].map(|k| self.dice(place as u32, salt, k));
@@ -747,7 +761,7 @@ impl Coat {
         let first = tile.place as usize * TEXELS;
         let (middle, _) = surface.balls[tile.place as usize];
         let wind = size(along(felt.velocity(middle), felt.wind, -1.));
-        let loss = dries(tile.celsius, air.celsius, air.humidity, wind);
+        let loss = self.habits.dries * dries(tile.celsius, air.celsius, air.humidity, wind);
         let mut dried = (0f32, 0u64);
         let (mut heat, mut skin, mut changed) = (0f32, 0f32, false);
         for i in 0..TEXELS {
@@ -832,7 +846,7 @@ impl Coat {
         let soon = (0.5 / warming.max(1e-6)).min(0.01 / loss.max(1e-9));
         let turns = tile.celsius.abs() < 0.5 && before != tile.celsius;
         let soon = if turns { 0. } else { soon };
-        let spread = 0.75 + 0.5 * chance([tick, tile.place, 9, 0]);
+        let spread = 1. + 0.5 * (chance([tick, tile.place, 9, 0]) - 0.5);
         tile.waits = soon.clamp(SLOW[0], SLOW[1]) * spread;
         tile.warmer |= (tile.celsius - before).abs() > 0.05;
         if changed || tile.warmer {
@@ -858,10 +872,9 @@ impl Coat {
 
     /// The tiles that have their turn and do not sleep. Each goes at its own pace: fast
     /// ones take several rounds, and slow ones wait until enough has come together.
-    fn awake(&mut self, surface: &Surface, felt: &Felt, dt: f64, going: &mut Vec<Going>) {
+    fn awake(&mut self, surface: &Surface, felt: &Felt, every: u32, going: &mut Vec<Going>) {
         going.clear();
         self.turns = self.turns.wrapping_add(1);
-        let every = (LOOK / dt).round().clamp(1., 64.) as u32;
         for (t, tile) in self.tiles.iter().enumerate() {
             let turn = (self.turns.wrapping_add(tile.place)).is_multiple_of(every);
             if !turn || tile.idle <= 0. || self.sleeps(surface, felt, tile) {
@@ -889,7 +902,7 @@ impl Coat {
                 let t = go.tile as usize;
                 let mut pace = self.flow_tile(surface, felt, t, go.part, &mut moves);
                 self.stats.rounds += 1;
-                if round == 0 && pace * go.part > 0.6 && go.rounds < ROUNDS {
+                if round == 0 && pace * go.part > 2. * MOST && go.rounds < ROUNDS {
                     // Faster than last time, so once more with shorter rounds.
                     moves.truncate(before);
                     go.rounds = ((2. * pace * go.span).ceil() as u32).min(ROUNDS);
@@ -958,7 +971,7 @@ impl Coat {
             let holds = if state.mass > 0.02 {
                 0.01
             } else {
-                firm * beads(&self.base, floats)
+                firm * self.habits.beads * beads(&self.base, floats)
             };
             let water = state.free;
             let speed = runs(water, floats);
@@ -969,7 +982,7 @@ impl Coat {
             let fines = lies(2) + lies(3);
             let rubs = water * floats;
             let carries = if fines > 0. {
-                (MURKY * (rubs / (rubs + 1.)) * water / fines).min(1.)
+                (self.habits.washes * MURKY * (rubs / (rubs + 1.)) * water / fines).min(1.)
             } else {
                 0.
             };
@@ -1189,7 +1202,7 @@ impl Coat {
         // gets too fast.
         let press = (-out).max(0.);
         let slips = out <= most;
-        if slips && state.creeps(slope / firm, press) < SLIPS {
+        if slips && state.creeps(slope / firm, press) < self.habits.slips {
             return;
         }
         let leave = |coat: &mut Self, lump: &mut Lump, k: usize, kg: f32, wide: f32, salt: u32| {
@@ -1207,9 +1220,9 @@ impl Coat {
         let [drop, hangs] = drips(out.max(0.01));
         if !slips && state.free > firm * hangs {
             // A drop needs some time to neck and fall.
-            let takes = (4. * (drop / 4190.).cbrt() / out).sqrt();
-            let part = 1. - (-dt / takes).exp();
             let wide = 2. * (drop / 4190.).cbrt();
+            let takes = (2. * wide / out).sqrt();
+            let part = 1. - (-dt / takes).exp();
             leave(
                 self,
                 &mut lumps[1],
@@ -1256,7 +1269,7 @@ impl Coat {
     }
 
     /// Find how much more each awake tile can bear, and let it sleep if it can.
-    fn settle(&mut self, surface: &Surface, felt: &Felt, going: &[Going]) {
+    fn settle(&mut self, surface: &Surface, felt: &Felt, span: f32, going: &[Going]) {
         for go in going {
             let t = go.tile as usize;
             let tile = &self.tiles[t];
@@ -1268,7 +1281,7 @@ impl Coat {
             let rests = (WORTH / tile.pace.max(1e-9)).min(SLOW[0]);
             let (slack, rests) = if holds > 0. {
                 (holds.min(tears), f32::INFINITY)
-            } else if rests > 1.5 * LOOK as f32 {
+            } else if rests > 1.5 * span {
                 (tears.min(0.05 * size(pull) + 0.5), rests)
             } else {
                 (0., 0.)
@@ -1324,7 +1337,7 @@ impl Coat {
                 let drops = if state.mass > 0.02 {
                     0.01
                 } else {
-                    0.2 * firm * self.base.beads
+                    0.2 * firm * self.habits.beads * self.base.beads
                 };
                 let bears = 9.8 * (drops / state.free).powi(2);
                 holds = holds.min(bears - slides);
@@ -1375,7 +1388,7 @@ impl Coat {
                 let stock = tile.stock(i, per);
                 let deep = thick(&stock);
                 self.deep[first + i] = deep;
-                tile.states[i] = stock.state(&self.base, tile.celsius);
+                tile.states[i] = stock.state(&self.base, &self.habits, tile.celsius);
                 let water = stock.kg[Stuff::Water as usize] > 5e-3;
                 self.wet[place] |= u64::from(water) << i;
                 sinks = sinks.max(before - deep);

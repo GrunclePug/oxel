@@ -110,7 +110,7 @@ fn exchange(
         }
         let both = joined(&x, &y);
         let [hold_x, hold_y] = [(&*fine, spot), (&*wide, other)].map(|(coat, i)| {
-            let state = both.state(coat.base(), coat.celsius(i));
+            let state = both.state(coat.base(), coat.habits(), coat.celsius(i));
             (
                 state.sticks * coat.surface().uneven[i as usize],
                 state.tears,
