@@ -69,7 +69,8 @@ impl Core {
 /// A planet the size of the Earth with plates, climate, rivers and seas.
 pub struct Land {
     core: Arc<Core>,
-    /// Sheets somebody has come to. The scout makes their neighbours ready.
+    /// Sheets somebody has come to, whether they were there or not. The scout makes
+    /// their neighbours ready.
     news: Mutex<mpsc::Sender<Key>>,
     number: u64,
     highest: f64,
@@ -177,16 +178,15 @@ impl Land {
                     *c = cell;
                 }
                 _ => {
-                    let new = !self.core.sheets.has(&key);
                     let sheet = self.core.sheet(key, threads());
-                    if new {
-                        // The scout lives as long as the core.
-                        let _ = self
-                            .news
-                            .lock()
-                            .expect("no holder of the lock panicked")
-                            .send(key);
-                    }
+                    // Also when the scout has made this one: else it would stop there,
+                    // and whoever goes on waits at the next border. It lives as long as
+                    // the core.
+                    let _ = self
+                        .news
+                        .lock()
+                        .expect("no holder of the lock panicked")
+                        .send(key);
                     *slot = Some((key, cell, Patch::new(globe, sheet, i, j, 0.)));
                 }
             }
@@ -238,11 +238,12 @@ fn scout(core: &Weak<Core>, inbox: &mpsc::Receiver<Key>) {
         let Some(core) = core.upgrade() else { return };
         // Whoever came last says where the way leads.
         let key = near.pop().expect("one came in above if none was left");
+        near.retain(|k| *k != key);
+        near.drain(..near.len().saturating_sub(ROOM));
         let missing = core.around(key);
         if !missing.is_empty() {
             core.ready(&missing, (threads() / 4).max(1));
         }
-        near.truncate(ROOM);
     }
 }
 
@@ -364,6 +365,8 @@ mod tests {
     #[test]
     fn ground_that_is_ready_holds_all_that_a_place_needs() {
         let land = small();
+        // Without the scout, who makes more while somebody walks.
+        *land.news.lock().unwrap() = mpsc::channel().0;
         let up = dry(&land);
         land.prepare(up, 500.);
         let held = land.world().held();
@@ -376,6 +379,38 @@ mod tests {
             );
         }
         assert_eq!(land.world().held(), held);
+    }
+
+    /// Whoever drives on finds the next sheet made each time, not every second time.
+    #[test]
+    fn the_scout_stays_ahead_of_somebody_who_drives_on() {
+        let land = small();
+        let side = f64::from(SIDE as i32);
+        let sphere = &land.world().globe.sphere;
+        let (face, x, y) = sphere.locate(dry(&land).to_array(), LAST);
+        let row = (y / side).floor() as i32;
+        let first = (x / side).floor() as i32;
+        let there = |k: i32| {
+            let n = SIDE as i32;
+            DVec3::from(sphere.centre(Id {
+                level: LAST,
+                face,
+                i: (first + k) * n + n / 2,
+                j: row * n + n / 2,
+            }))
+        };
+        land.column(there(0));
+        for k in 1..4 {
+            let since = std::time::Instant::now();
+            while !land.core.sheets.has(&(face, first + k, row)) {
+                assert!(
+                    since.elapsed().as_secs() < 240,
+                    "nobody made sheet {k} ahead of the car"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            land.column(there(k));
+        }
     }
 
     #[test]

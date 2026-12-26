@@ -13,6 +13,8 @@ const ENDS: [f64; 2] = [3000., 2700.];
 /// seen, before the picture of the planet goes over into it.
 const MADE: f64 = 12e3;
 const SEEN: f64 = 6e3;
+/// How far around the ship that land is there when it shows, m.
+const FIRST: f64 = 1900.;
 
 /// The ground that a world is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +78,17 @@ impl Below {
             let sky = f.sky.clone();
             self.coming = Some((
                 next,
-                std::thread::spawn(move || worlds::ground(&sky, place)),
+                std::thread::spawn(move || {
+                    // Else the first mesh would make it all, with everybody waiting.
+                    let about = sky.owner(place.chart);
+                    if let (Some(land), Some(planet)) = (&HOME.land, about)
+                        && about == sky.owner(HOME.chart.id)
+                    {
+                        let chart = sky.planet(planet).globe.chart(place.chart);
+                        land.prepare(chart.up(place), FIRST);
+                    }
+                    worlds::ground(&sky, place)
+                }),
             ));
         }
         let due = f.floor().is_some();
