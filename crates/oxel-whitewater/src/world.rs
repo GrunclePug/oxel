@@ -7,11 +7,16 @@ use crate::{
     block::Block,
     cells::{AREA, SIDE},
     churn::Churn,
+    leap::Thrown,
     race::{Over, Race},
     solid::{Placed, Solid},
     spinner::Spinner,
 };
-use oxel_ground::{CELL, Ground, Location, foam::sizes, systems::Froth};
+use oxel_ground::{
+    CELL, Ground, Location,
+    foam::sizes,
+    systems::{Froth, ground::Jet},
+};
 use std::{
     sync::{
         Arc,
@@ -82,6 +87,8 @@ pub struct Stirred {
     pub deep: [f64; 3],
     /// Air that went on with it, m³.
     pub air: f64,
+    /// Throws so far.
+    throws: u32,
     shown: Option<Shown>,
 }
 impl Default for Stirred {
@@ -102,6 +109,7 @@ impl Stirred {
             origin: Location::ZERO,
             deep: [0.; 3],
             air: 0.,
+            throws: 0,
             shown: None,
         }
     }
@@ -122,6 +130,7 @@ impl Stirred {
         *self = Self {
             deep: self.deep,
             air: self.air,
+            throws: self.throws,
             ..Self::new()
         };
     }
@@ -139,7 +148,9 @@ impl Stirred {
         let moving = self.moving.here();
         self.shown = moving.shown.take();
         let (over, rests) = (moving.race.take_over(), moving.race.rests());
+        let thrown = moving.race.take_thrown();
         self.hand_on(over, ground, self.origin.relative_to(base));
+        self.throw(thrown, ground, base, wave);
         // Still blades and legs wake nobody.
         let turns = |s: &&Screw| {
             s.gas > 0.
@@ -253,6 +264,49 @@ impl Stirred {
             moving.picture(origin, &around);
             moving.race.spent[1] += begin.elapsed().as_secs_f64();
         });
+    }
+    /// What flew off the race goes into the air.
+    fn throw(
+        &mut self,
+        all: Vec<Thrown>,
+        ground: &mut dyn Ground,
+        base: Location,
+        wave: &dyn Fn(Location) -> f64,
+    ) {
+        /// Thickness of such a sheet, m, by eye.
+        const THICK: f64 = 0.012;
+        for t in all {
+            let at = self.origin.translated([t.at[0], 0., t.at[1]]);
+            let [x, _, z] = at.relative_to(base);
+            let s = ground.sample(x, z);
+            let runs = ground.wave(x, z).height;
+            let place = [x, s.height + s.water_depth + runs + wave(at) + t.high, z];
+            let [u, up, w] = t.velocity;
+            let (ahead, fast) = (u.hypot(w), u.hypot(w).hypot(up));
+            // Its edge lies across the way it goes.
+            let edge = if ahead > 1e-3 * fast {
+                [-w / ahead * t.wide, 0., u / ahead * t.wide]
+            } else {
+                [t.wide, 0., 0.]
+            };
+            self.throws = self.throws.wrapping_add(1);
+            let taken = ground.peel(&Jet {
+                at: place,
+                edge,
+                velocity: t.velocity,
+                volume: t.volume,
+                thick: THICK,
+                from: place,
+                // As long as so much water needs to leave that edge.
+                dt: t.volume / (t.wide * THICK * fast),
+                seed: self.throws,
+                ..Jet::default()
+            });
+            // It gives its momentum back where it lands. The deep has it meanwhile.
+            for (deep, (v, taken)) in self.deep.iter_mut().zip(t.velocity.iter().zip(taken)) {
+                *deep += v * t.volume * RHO - taken;
+            }
+        }
     }
     /// Foam and air that the cells gave up lie on the water of the place from now
     /// on. Their impulse goes into the current of the pool, or, above deep water,

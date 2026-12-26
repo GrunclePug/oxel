@@ -7,6 +7,7 @@ use crate::{
     carry::*,
     cells::*,
     foam::{FINER, WIDE},
+    leap::Thrown,
     shares::{SQUARES, Shares, between, ease},
 };
 use std::time::Instant;
@@ -30,6 +31,8 @@ pub struct Race {
     pub water: Block,
     /// How far on its way the first tile was that had to go for want of room.
     edge: f32,
+    /// What flew off and nobody has taken yet.
+    thrown: Vec<Thrown>,
     /// Seconds spent on each of [`AROUND`].
     pub spent: [f64; AROUND.len()],
 }
@@ -75,12 +78,17 @@ impl Race {
         Self {
             water: Block::new(cell, 16),
             edge: f32::INFINITY,
+            thrown: vec![],
             spent: Default::default(),
         }
     }
     /// Takes what the tiles had to give up since the last time.
     pub fn take_over(&mut self) -> Vec<Over> {
         std::mem::take(&mut self.water.over)
+    }
+    /// Takes the water that flew off since the last time.
+    pub fn take_thrown(&mut self) -> Vec<Thrown> {
+        std::mem::take(&mut self.thrown)
     }
     pub fn rests(&self) -> bool {
         self.water.map.is_empty()
@@ -96,6 +104,7 @@ impl Race {
         let water = &mut self.water;
         water.advance(dt, stir);
         let begin = Instant::now();
+        self.thrown.extend(water.throw());
         water.lose_spill();
         let (width, edge) = (water.width(), self.edge.min(1.));
         water.tend(dt, &|tile, since| {
@@ -169,7 +178,9 @@ impl Block {
                     .sum::<f64>()
                     * volume
             };
-            let impulse = std::array::from_fn(|k| sum(&self.q[k]));
+            let held: [f64; 3] = std::array::from_fn(|k| sum(&self.q[k]));
+            let back = self.fall_back(place);
+            let impulse = std::array::from_fn(|k| held[k] + back[k]);
             self.over.push(Over {
                 at: self.middle(place),
                 impulse,
@@ -428,12 +439,13 @@ mod tests {
                     left = std::array::from_fn(|k| left[k] + o.impulse[k]);
                 }
             }
-            let (held, bed) = (race.water.impulse(), race.water.books.bed);
+            let books = race.water.books;
+            let (held, bed, thrown) = (race.water.impulse(), books.bed, books.thrown);
             for k in [0, 2] {
-                let lost = (pushed[k] - held[k] - left[k] - bed[k / 2]) / pushed[2];
+                let lost = (pushed[k] - held[k] - left[k] - bed[k / 2] - thrown[k]) / pushed[2];
                 assert!(
                     lost.abs() < 0.005,
-                    "axis {k}, {high} m, slope {slope}: {lost:.4} lost of {pushed:?}, {held:?} in the water, {left:?} handed on, {bed:?} to the bed"
+                    "axis {k}, {high} m, slope {slope}: {lost:.4} lost of {pushed:?}, {held:?} in the water, {left:?} handed on, {bed:?} to the bed, {thrown:?} thrown"
                 );
             }
         }
@@ -552,7 +564,8 @@ mod tests {
         let books = water.books;
         for k in [0, 2] {
             let gone = left.iter().map(|o| o.impulse[k]).sum::<f64>();
-            let lost = pushed[k] - water.impulse()[k] - gone - books.bed[k / 2] - books.body[k];
+            let stood = books.bed[k / 2] + books.body[k];
+            let lost = pushed[k] - water.impulse()[k] - gone - stood - books.thrown[k];
             assert!(
                 (lost / pushed[2]).abs() < 0.005,
                 "axis {k}: {lost:.4} lost of {pushed:?}, {books:?}"

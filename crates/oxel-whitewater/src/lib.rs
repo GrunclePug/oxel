@@ -11,6 +11,7 @@ pub mod cells;
 pub mod churn;
 pub mod foam;
 mod lanes;
+pub mod leap;
 pub mod press;
 pub mod race;
 mod shares;

@@ -3,6 +3,7 @@ use crate::{
     carry::*,
     cells::*,
     foam::{MANY, Sheet},
+    leap::Waiting,
     press::Press,
     race::Over,
     shares::{Handed, SQUARES, Shares},
@@ -55,6 +56,8 @@ pub struct Books {
     pub bed: [f64; 2],
     /// Impulse that bodies took which stand in the water.
     pub body: [f64; 3],
+    /// Impulse along x and z of the water that flew off.
+    pub thrown: [f64; 3],
     /// Times that the solver failed and all water was let go.
     pub faults: u32,
 }
@@ -73,7 +76,7 @@ pub struct Block {
     rest: Vec<Col>,
     flux: [Vec<Col>; 3],
     /// Speed of the surface and its height over rest, of each column.
-    lid: Vec<f32>,
+    pub(crate) lid: Vec<f32>,
     pub height: Vec<f32>,
     /// See [`Sweep::brings`].
     brings: Vec<f32>,
@@ -106,6 +109,8 @@ pub struct Block {
     pub(crate) bed: Vec<[f32; 2]>,
     /// The same for bodies, along all three axes.
     pub(crate) body: Vec<[f32; 3]>,
+    /// Water of each tile that is about to fly off.
+    pub(crate) leaps: Vec<Waiting>,
     /// Seconds for which each tile has been calm.
     pub(crate) calm: Vec<f32>,
     /// Seconds since something stirred it last.
@@ -198,6 +203,7 @@ impl Block {
             above: vec![],
             bed: vec![],
             body: vec![],
+            leaps: vec![],
             calm: vec![],
             since: vec![],
             press: Press::new(low),
@@ -249,6 +255,7 @@ impl Block {
         self.above.resize(self.map.len(), [0.; 2]);
         self.bed.resize(self.map.len(), [0.; 2]);
         self.body.resize(self.map.len(), [0.; 3]);
+        self.leaps.resize(self.map.len(), Waiting::default());
     }
     /// Width of a tile and depth of a column.
     pub fn width(&self) -> f64 {
@@ -313,6 +320,7 @@ impl Block {
         self.above[place as usize] = [0.; 2];
         self.bed[place as usize] = [0.; 2];
         self.body[place as usize] = [0.; 3];
+        self.leaps[place as usize] = Waiting::default();
         self.floor[from..from + AREA].fill(self.low as u8);
         self.roof[from..from + AREA].fill(TALL as u8);
         self.raw.push(place);
@@ -880,6 +888,7 @@ impl Block {
         });
         self.timed(3, |b| {
             stir(b);
+            b.leap(dt);
             b.take_rims();
         });
         self.timed(1, Self::shape);
