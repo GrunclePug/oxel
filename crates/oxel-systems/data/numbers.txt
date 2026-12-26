@@ -12,13 +12,15 @@
    2 crates/oxel-boat/src/tuning.rs
   13 crates/oxel-boat/src/vessel.rs
    5 crates/oxel-boat/src/waves.rs
-  16 crates/oxel-bodies/src/bubble.rs
+  19 crates/oxel-bodies/src/bubble.rs
    6 crates/oxel-bodies/src/dig.rs
    1 crates/oxel-bodies/src/floor.rs
    4 crates/oxel-bodies/src/guest.rs
    3 crates/oxel-bodies/src/inertia.rs
    8 crates/oxel-bodies/src/press.rs
+  46 crates/oxel-bodies/src/rod.rs
    2 crates/oxel-bodies/src/seat.rs
+   7 crates/oxel-bodies/src/snap.rs
    4 crates/oxel-bodies/src/solid.rs
   14 crates/oxel-bodies/src/water.rs
   11 crates/oxel-bolts/src/assembly.rs
@@ -374,11 +376,13 @@
    5 games/lab/src/chase.rs
   20 games/lab/src/craft/boat.rs
    4 games/lab/src/craft/bolts.rs
-  52 games/lab/src/craft/cargo.rs
+   4 games/lab/src/craft/bumps.rs
+  76 games/lab/src/craft/cargo.rs
    2 games/lab/src/craft/exhibit.rs
    2 games/lab/src/craft/mod.rs
   19 games/lab/src/craft/person.rs
   24 games/lab/src/craft/pickup.rs
+  32 games/lab/src/craft/poles.rs
    3 games/lab/src/craft/ship/aloft.rs
   10 games/lab/src/craft/ship/ground.rs
    8 games/lab/src/craft/ship/home.rs
@@ -391,7 +395,7 @@
   13 games/lab/src/craft/wheels/seat.rs
    1 games/lab/src/desktop.rs
   14 games/lab/src/drive.rs
-   4 games/lab/src/field.rs
+   6 games/lab/src/field.rs
    5 games/lab/src/film/measure.rs
   19 games/lab/src/film/mod.rs
   87 games/lab/src/film/scenes.rs
@@ -419,7 +423,7 @@
   10 games/lab/src/pilot.rs
    2 games/lab/src/replay.rs
    2 games/lab/src/sight.rs
-  10 games/lab/src/stage.rs
+   1 games/lab/src/stage.rs
    8 games/lab/src/stage/hall.rs
    5 games/lab/src/truck/mod.rs
   27 games/lab/src/truck/pickup.rs
