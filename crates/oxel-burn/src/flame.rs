@@ -22,20 +22,33 @@ const CATCHES: f64 = 900.;
 const GLOWS: f64 = 1500.;
 /// Share of the light of a black body, per metre through gas of 1 bar at 1500 K:
 /// clean gas, and gas full of soot or hot dust. A flame of hydrogen 0.4 m wide has
-/// 0.01 in all, nearly none of it to be seen (Bureau of Mines RI 5707). No
-/// measurement of the light of an exhaust was found, so these are guesses.
-const CLEAR: f64 = 0.003;
+/// 0.01 in all, nearly none of it to be seen (Bureau of Mines RI 5707), so a tenth of
+/// that counts here. No measurement of the light of an exhaust was found, so these are
+/// guesses.
+const CLEAR: f64 = 0.0003;
 const SOOTY: f64 = 2.;
+/// The same where exhaust burns with the air, for each share of carbon monoxide in it:
+/// too rich a flame makes a little soot of its own. A guess that gives the warm end of a
+/// methane jet at sea level some 80 W/(m² sr) in red.
+const BURNT: f64 = 0.07;
 /// Light of carbon monoxide that burns, W/(m² sr) in red, green and blue for each
-/// metre, bar and share of it. It glows so too where no air burns it: what the heat
-/// split joins up again as the gas cools.
+/// metre, bar and share of it, at 2000 K. It grows from nothing at 1000 K. It glows so
+/// too where no air burns it: what the heat split joins up again as the gas cools.
 ///
 /// How bright this is, is a guess. Compare it with the nine methane engines from close
 /// by at night in the Astronomy Picture of the Day of 6 April 2023, a developed photo and
 /// no measurement. Blue begins at the lip of each nozzle, with 0.3 to 0.4 as much green
 /// in it and no red. The spots behind the shocks are at least two to five times as
-/// bright, the edge turns violet, and only some widths farther down it is warm.
-const BLUE: [f64; 3] = [1., 14., 40.];
+/// bright, the edge turns violet, and only some widths farther down it is warm. The
+/// little red here stands for that violet.
+const BLUE: [f64; 3] = [150., 350., 1000.];
+/// Widths of the nozzle within which exhaust in a vacuum gets too thin to see, along it
+/// and across. A guess.
+const FREE: f64 = 12.;
+/// ln of a ratio of pressures beyond which a jet looks no different.
+const FAR: f64 = 5.;
+/// Share of oxygen by mass in the air of the Earth.
+const OXYGEN: f64 = 0.232;
 /// Share of the light of a black body, per metre through hot air of 1 bar at 1500 K.
 /// Shock tubes at 7.3 to 8.6 km/s and 1 to 93 Pa gave 0.01 to 0.26 for the first 4 cm
 /// (worked out with [`shocked`] from table 6 of Cruden and Brandis, 2017), and dense air
@@ -57,10 +70,11 @@ pub struct Flame {
     pub width: f64,
     pub opens: f64,
     /// Length of the first bright cell, 0 where there is none. The others shrink
-    /// to two thirds of it by the ninth. About [`CELLS`] can be seen.
+    /// to two thirds of it by the ninth. About [`CELLS`] can be seen. In next to no
+    /// air it is longer than the jet, which then ends before the first shock.
     pub cell: f64,
     /// ln of the pressure at the exit over that outside. Far from 0 the cells are
-    /// strong, at 0 there are none.
+    /// strong, at 0 there are none. Always finite, also in a vacuum.
     pub uneven: f64,
     /// m to the flat shock behind which all of the gas is hot again, and 0 while
     /// there is none.
@@ -78,89 +92,113 @@ pub struct Flame {
 
 impl Plume {
     /// `soot` runs from 0 for clean exhaust to 1 for kerosene or a solid with
-    /// metal. `oxygen` is the share by mass in the air, 0.232 on Earth.
+    /// metal. `oxygen` is the share by mass in the air, 0.232 on Earth. Nothing jumps on
+    /// the way from thick air to none, nor while an engine goes out.
     pub fn flame(&self, gas: &Chamber, air: &Air, soot: f64, oxygen: f64) -> Flame {
         if self.force <= 0. {
             return Flame::default();
         }
         let p = self.exit_pressure();
-        if air.pressure < 1. {
-            // It widens until it is too thin to see, within some widths, and opens as
-            // it did in the last of the air.
-            let mach = self
-                .stream(&Air {
-                    pressure: 1.,
-                    ..*air
-                })
-                .mach;
-            return Flame {
-                length: 8. * self.exit,
-                width: 16. * self.exit,
-                opens: turn(self.gamma, mach) - turn(self.gamma, self.mach),
-                uneven: f64::INFINITY,
-                mouth: light(self.t, p, self.exit, soot, gas.shares[2]),
-                ..Flame::default()
-            };
-        }
-        let s = self.stream(air);
-        let past = (s.mach * s.mach - 1.).max(0.).sqrt();
-        let uneven = (p / air.pressure).ln();
-        let cell = if uneven.abs() > 0.02 {
-            CELL * past * s.width
-        } else {
-            0.
+        // Below 1 Pa the jet turns no further, and the laws for air would run off to
+        // infinity. What they say counts less and less from 100 Pa on.
+        let thin = Air {
+            pressure: air.pressure.max(1.),
+            ..*air
         };
+        let s = self.stream(&thin);
+        let held = air.pressure / (air.pressure + 100.);
+        let mix = |free: f64, in_air: f64| free + (in_air - free) * held;
+        // Thinner exhaust is lost to sight sooner.
+        let free = FREE * self.exit * p / (p + 100.);
+        // A jet that pushes hardly more than the air on its throat is a weak puff. It
+        // leaves the nozzle hotter than a strong one, so without this it would flare up as
+        // the engine goes out.
+        let push = self.force / (0.25 * PI * self.throat * self.throat * air.pressure);
+        let strong = -(-push / 50.).exp_m1();
+
+        let past = (s.mach * s.mach - 1.).max(0.).sqrt();
+        let uneven = (p / air.pressure).ln().clamp(-FAR, FAR);
         // It mixes until its warmth no longer glows. If it burns with the air, it
         // is seen until its fuel has met all the oxygen that it needs.
-        let [monoxide, hydrogen] = [2, 3].map(|i| gas.shares[i] * [28.01, 2.016][i - 2] / gas.mass);
-        let needs = (monoxide * 16. / 28.01 + hydrogen * 16. / 2.016) / oxygen.max(1e-9);
+        let [monoxide, hydrogen] = [2, 3].map(|i| gas.shares[i] / gas.mass);
+        let needs = (monoxide + hydrogen) * 16. / oxygen.max(1e-9);
         let burns = if oxygen > 0. && self.t0 > CATCHES && needs > 0.05 {
             1. + needs
         } else {
             1.
         };
         let hot = (self.t0 - air.temperature) / (GLOWS - air.temperature);
-        let same = self.same_width(air);
-        let glows = if hot > 1. {
-            self.keeps(air, &s) + WARMTH * same * hot
+        let same = self.same_width(&thin);
+        let (seen, glows) = if hot > 1. {
+            (free, self.keeps(&thin, &s) + WARMTH * same * hot)
         } else {
-            0.
+            (0., 0.)
         };
-        let length = if burns > 1. {
+        let reaches = if burns > 1. {
             glows.max(LONG * burns * same)
         } else {
             glows
         };
-        // What the fuel in it adds as it burns, with 10 MJ/kg of monoxide and
-        // 120 of hydrogen, in gas thinned by the air that this takes.
+        let length = mix(seen, reaches * strong.sqrt());
+        let cell = if uneven.abs() > 0.02 {
+            (CELL * past * s.width).min(2. * length.max(free))
+        } else {
+            0.
+        };
+        // What the fuel in it adds as it burns, with 283 MJ/kmol of monoxide and
+        // 242 of hydrogen, in gas thinned by the air that this takes.
         let heat = if burns > 1. {
-            (monoxide * 10.1e6 + hydrogen * 120e6) / (1300. * burns)
+            (monoxide * 283e6 + hydrogen * 242e6) / (1300. * burns)
         } else {
             0.
         };
         let mixed = (air.temperature + (self.t0 - air.temperature) / burns + heat).min(2400.);
         let bar = air.pressure;
-        let again = s.t + (0.9 * self.t0 - s.t) * uneven.abs().min(1.);
+        // A little soot hardly shows, much of it hides the blue and leaves less to shine.
+        let soot2 = SOOTY * soot * soot;
+        let radicals = gas.shares[2] * (1. - soot);
+        let light = |t: f64, excited: f64, p: f64, through: f64| {
+            let share = share(CLEAR + soot2, t, p, through);
+            let (hot, blue) = (glow(t), radicals * excites(excited, p, through));
+            std::array::from_fn(|i| strong * (share * hot[i] + (1. - share) * BLUE[i] * blue))
+        };
+        // The gas leaves the nozzle before its radicals have settled to its own warmth.
+        let mouth: [f64; 3] = light(self.t, 0.5 * (self.t + self.t0), p, self.exit);
+        // Where it goes on expanding it carries some of that light along.
+        let carried = 0.25 * p / (p + bar);
+        // What the air presses together gets hot in the shocks, which the spots show, and
+        // not over all of its width.
+        let calm = s.t.min(self.t);
+        let body: [f64; 3] = light(calm, calm, bar, s.width);
+        // Behind a shock the gas is nearly as hot as in the chamber, and pressed together.
+        // How much of the jet goes through one is told by `uneven`, not by this light. Soot
+        // glows with the warmth of the whole width, which shocks raise less: a guess.
+        let again = 0.9 * self.t0;
+        let (warm, pressed) = (
+            calm + 0.25 * (again - calm),
+            bar * (5. + uneven.abs().min(1.)),
+        );
         // The outer pressure turns the edge until both are the same.
         let edge = |m: f64| turn(self.gamma, m);
         Flame {
             length,
-            width: s.width,
+            width: mix(free, s.width),
             opens: edge(s.mach) - edge(self.mach),
             cell,
             uneven,
-            disk: if uneven > 1.4 { self.disk(air) } else { 0. },
-            mouth: light(self.t, p, self.exit, soot, gas.shares[2]),
-            body: light(s.t, bar, s.width, soot, gas.shares[2]),
-            spots: light(again, bar, 0.5 * s.width, soot, gas.shares[2]),
+            disk: if uneven > 1.4 { self.disk(&thin) } else { 0. },
+            mouth,
+            body: std::array::from_fn(|i| body[i] + carried * mouth[i]),
+            spots: light(warm, again, pressed, 0.5 * s.width),
+            // Its monoxide has burnt by then, so nothing blue is left.
             tail: if length > 0. {
-                light(
-                    mixed,
-                    bar,
-                    2. * s.width,
-                    soot / burns,
-                    gas.shares[2] / burns,
-                )
+                let own = if burns > 1. {
+                    BURNT * gas.shares[2]
+                } else {
+                    0.
+                };
+                let share = share(CLEAR + own + soot2 / burns, mixed, bar, 2. * s.width);
+                glow(mixed).map(|v| strong * share * v)
             } else {
                 [0.; 3]
             },
@@ -177,7 +215,9 @@ pub fn pushed(air: &Air, speed: f64, width: f64) -> Flame {
         return Flame::default();
     }
     let t = shocked(dense, air.temperature, speed);
-    let seen = share(AIR, t, dense * speed * speed, width);
+    // The hot layer ahead of it is only about a seventh as thick as the body is wide, a
+    // guess for a flat face.
+    let seen = share(AIR, t, dense * speed * speed, 0.15 * width);
     let hot = glow(t);
     let mouth: [f64; 3] = std::array::from_fn(|i| seen * hot[i] * PINK[i]);
     if mouth.iter().all(|v| *v < 0.01) {
@@ -194,7 +234,9 @@ pub fn pushed(air: &Air, speed: f64, width: f64) -> Flame {
 }
 /// K of air of this density, kg/m³, and temperature once a shock at `speed` has stopped
 /// it. Splitting its oxygen and nitrogen takes most of the heat, by the law of Lighthill
-/// with his densities and with 15.4 and 33.6 MJ/kg, from memory.
+/// with his densities and with 15.4 and 33.6 MJ/kg, from memory. Above some 9000 K the
+/// atoms lose electrons, which takes about 100 MJ/kg by the law of Saha for nitrogen. Its
+/// density is that at 10 000 K.
 fn shocked(dense: f64, t: f64, speed: f64) -> f64 {
     // Such air is about 12 times as dense behind a shock.
     let split = |t: f64, share: f64, limit: f64, needs: f64| {
@@ -203,8 +245,9 @@ fn shocked(dense: f64, t: f64, speed: f64) -> f64 {
     };
     let takes = |t: f64| {
         1290. * t
-            + 0.232 * 15.4e6 * split(t, 0.232, 1.5e5, 59_500.)
-            + 0.768 * 33.6e6 * split(t, 0.768, 1.3e5, 113_000.)
+            + OXYGEN * 15.4e6 * split(t, OXYGEN, 1.5e5, 59_500.)
+            + (1. - OXYGEN) * 33.6e6 * split(t, 1. - OXYGEN, 1.3e5, 113_000.)
+            + 1e8 * split(t, 1., 250., 169e3)
     };
     let has = 0.5 * speed * speed + 1005. * t;
     let (mut low, mut high) = (0.5 * t, 3e4);
@@ -238,16 +281,160 @@ fn thick(t: f64, p: f64, through: f64) -> f64 {
 fn share(clear: f64, t: f64, p: f64, through: f64) -> f64 {
     -(-clear * thick(t, p, through)).exp_m1()
 }
-fn light(t: f64, p: f64, through: f64, soot: f64, monoxide: f64) -> [f64; 3] {
-    let thick = thick(t, p, through);
-    let share = share(CLEAR + (SOOTY - CLEAR) * soot, t, p, through);
-    let (hot, blue) = (glow(t), (thick * monoxide).min(1.) * (t / 3000.).min(1.));
-    std::array::from_fn(|i| share * hot[i] + BLUE[i] * blue)
+/// How much of the light of [`BLUE`] comes from gas with radicals as hot as this. It
+/// shines through itself, so twice the gas gives twice the light.
+fn excites(t: f64, p: f64, through: f64) -> f64 {
+    p / 1e5 * through * (t / 1000. - 1.).max(0.)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gas::{Gas, METHANE, OXYGEN as LIQUID};
+    use crate::nozzle::{Feed, Nozzle, jet};
+    use crate::table::Table;
+    use std::sync::LazyLock;
+
+    static METHALOX: LazyLock<Table> = LazyLock::new(|| Table::pair(&Gas::nasa(), METHANE, LIQUID));
+    /// Vacuum thrust, chamber pressure and area ratio of a booster engine, and of the
+    /// main and a small engine of a lander.
+    const BOOSTER: [f64; 3] = [885e3, 250e5, 30.];
+    const MAIN: [f64; 3] = [250e3, 200e5, 60.];
+    const SMALL: [f64; 3] = [12e3, 12e5, 80.];
+
+    fn air(pressure: f64) -> Air {
+        Air {
+            pressure,
+            temperature: if pressure > 0. { 250. } else { 2.7 },
+            ..Air::default()
+        }
+    }
+    /// A methane engine at a share of its chamber pressure.
+    fn burning([thrust, pc, area]: [f64; 3], share: f64, pressure: f64, soot: f64) -> Flame {
+        let run = |throat: f64, pc: f64, outside: f64| {
+            let feed = Feed::burnt(&METHALOX, METHALOX.place(3.5, 1.), pc);
+            (jet(Nozzle { throat, area }, &feed, outside), feed.chamber)
+        };
+        let mut throat = thrust / (1.8 * pc);
+        for _ in 0..8 {
+            throat *= thrust / run(throat, pc, 0.).0.thrust;
+        }
+        let (jet, gas) = run(throat, share * pc, pressure);
+        let plume = Plume::of(&jet, Nozzle { throat, area }.throat_d(), share * pc, &gas);
+        let oxygen = if pressure > 0. { OXYGEN } else { 0. };
+        plume.flame(&gas, &air(pressure), soot, oxygen)
+    }
+    /// How bright an eye finds it.
+    fn bright(light: [f64; 3]) -> f64 {
+        0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2]
+    }
+    fn finite(f: &Flame) -> bool {
+        let shape = [f.length, f.width, f.opens, f.cell, f.uneven, f.disk];
+        let light = [f.mouth, f.body, f.spots, f.tail];
+        shape
+            .iter()
+            .chain(light.as_flattened())
+            .all(|v| v.is_finite())
+    }
+
+    #[test]
+    fn methane_burns_blue_and_soot_yellow() {
+        let clean = burning(BOOSTER, 1., 101325., 0.02);
+        let [r, g, b] = clean.body;
+        assert!((80.0..250.).contains(&b) && b > g && g > r, "{clean:?}");
+        let [r, g, b] = clean.spots;
+        assert!(b > g && b > r, "{clean:?}");
+        let more = bright(clean.spots) / bright(clean.body);
+        assert!((3.0..6.).contains(&more), "{more} times as bright");
+        let [r, g, b] = clean.tail;
+        assert!((60.0..140.).contains(&r) && r > g && g > b, "{clean:?}");
+        let sooty = burning(BOOSTER, 1., 101325., 0.8);
+        for [r, g, b] in [sooty.body, sooty.spots, sooty.tail] {
+            assert!(r > g && g > b && r > 200., "{sooty:?}");
+        }
+    }
+    #[test]
+    fn a_jet_in_a_vacuum_is_a_wide_blue_fan() {
+        let [main, small] = [MAIN, SMALL].map(|e| burning(e, 1., 0., 0.02));
+        let exit = main.width / FREE;
+        assert!((0.6..0.75).contains(&exit), "{main:?}");
+        for f in [main, small] {
+            assert!(finite(&f) && f.opens > 0.5, "{f:?}");
+            let [r, g, b] = f.mouth;
+            assert!(b > g && b > r, "{f:?}");
+            assert!((0.15..=0.26).contains(&(f.body[2] / b)), "{f:?}");
+        }
+        assert!((60.0..250.).contains(&main.mouth[2]), "{main:?}");
+        assert!(small.mouth[2] < 0.1 * main.mouth[2], "{small:?}");
+    }
+    /// No step on the way up, at 1 Pa or anywhere else.
+    #[test]
+    fn a_jet_changes_smoothly_until_the_air_ends() {
+        let parts = |f: Flame| {
+            assert!(finite(&f), "{f:?}");
+            [
+                f.length,
+                f.width,
+                f.opens + 2.,
+                bright(f.mouth) + 1.,
+                bright(f.body) + 1.,
+                bright(f.spots) + 1.,
+                bright(f.tail) + 1.,
+            ]
+        };
+        for engine in [BOOSTER, MAIN, SMALL] {
+            let near = |a: f64, b: f64, by: f64| {
+                let [a, b] = [a, b].map(|p| parts(burning(engine, 1., p, 0.02)));
+                for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                    assert!((a / b - 1.).abs() < by, "number {i}: {a} and {b}");
+                }
+            };
+            near(1.01, 0.99, 0.02);
+            near(1e-6, 0., 0.01);
+            for i in 0..80 {
+                let p = 1e4 * 0.8_f64.powi(i);
+                near(p, 0.8 * p, 0.25);
+            }
+        }
+    }
+    #[test]
+    fn a_jet_shrinks_and_dims_as_its_engine_goes_out() {
+        for engine in [BOOSTER, MAIN, SMALL] {
+            for pressure in [101325., 2e4, 1e3, 0.] {
+                let all = |share: f64| {
+                    let f = burning(engine, share, pressure, 0.02);
+                    assert!(finite(&f), "{f:?}");
+                    let light = [f.mouth, f.body, f.spots, f.tail].map(bright);
+                    [f.length, light[0], light[1], light[2], light[3]]
+                };
+                let mut last = all(1.);
+                let full = last;
+                for i in (1..50).rev() {
+                    let now = all(0.02 * f64::from(i));
+                    // Less than 0.01 is not to be seen.
+                    for (now, last) in now.iter().zip(last) {
+                        assert!(
+                            *now <= last * 1.001 + 0.01,
+                            "{engine:?} at {i}/50 and {pressure} Pa: {now} after {last}"
+                        );
+                    }
+                    last = now;
+                }
+                assert!(last[0] < full[0] && last[2] < 0.25 * full[2], "{last:?}");
+            }
+        }
+    }
+    #[test]
+    fn a_ship_back_from_the_moon_glows_no_hotter_than_atoms_allow() {
+        for pressure in [0.1, 1., 10., 80.] {
+            let dense = air(pressure).density();
+            let t = shocked(dense, 250., 11e3);
+            assert!((8000.0..14e3).contains(&t), "{t} K at {pressure} Pa");
+        }
+        // Clean thick air at 6 km/s would be a black body of some 3e6 W/(m² sr).
+        let slow = pushed(&air(80.), 6000., 8.);
+        assert!(slow.mouth.iter().all(|v| *v < 5000.), "{slow:?}");
+    }
 
     /// 4 cm of the air behind a shock at 8.3 km/s in 18.7 Pa gave 810 W/(m² sr) between
     /// 370 and 500 nm and 450 up to 700 nm (Cruden and Brandis 2017).

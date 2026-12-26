@@ -50,20 +50,36 @@ impl Grain {
         }
     }
     fn surface(&self, gone: f64) -> f64 {
-        let n = self.surface.len() - 1;
-        let x = (gone / self.web).clamp(0., 1.) * n as f64;
-        let i = (x as usize).min(n - 1);
-        self.surface[i] + (self.surface[i + 1] - self.surface[i]) * (x - i as f64)
+        match self.surface.as_slice() {
+            [] => 0.,
+            [only] => *only,
+            many => {
+                let n = many.len() - 1;
+                let x = if self.web > 0. {
+                    (gone / self.web).clamp(0., 1.) * n as f64
+                } else {
+                    0.
+                };
+                let i = (x as usize).min(n - 1);
+                many[i] + (many[i + 1] - many[i]) * (x - i as f64)
+            }
+        }
     }
     /// kg that are left once `gone` metres have burnt.
     pub fn mass(&self, gone: f64) -> f64 {
-        let n = self.surface.len() - 1;
-        let step = self.web / n as f64;
-        let part = |i: usize| {
-            let (from, to) = ((i as f64 * step).max(gone), (i + 1) as f64 * step);
-            (to - from).max(0.) * 0.5 * (self.surface(from) + self.surface[i + 1])
-        };
-        self.density * (0..n).map(part).sum::<f64>()
+        match self.surface.as_slice() {
+            [] => 0.,
+            [only] => self.density * (self.web - gone).max(0.) * *only,
+            many => {
+                let n = many.len() - 1;
+                let step = self.web / n as f64;
+                let part = |i: usize| {
+                    let (from, to) = ((i as f64 * step).max(gone), (i + 1) as f64 * step);
+                    (to - from).max(0.) * 0.5 * (self.surface(from) + many[i + 1])
+                };
+                self.density * (0..n).map(part).sum::<f64>()
+            }
+        }
     }
     /// kg/s at a pressure, and how it grows with the logarithm of that.
     fn burn(&self, gone: f64, p: f64) -> [f64; 2] {
@@ -338,6 +354,9 @@ impl Engine {
         outside: f64,
         dt: f64,
     ) -> Ran {
+        if dt <= 0. || !dt.is_finite() {
+            return Ran::default();
+        }
         let parts = parts(dt, LONGEST);
         let dt = dt / f64::from(parts);
         let mut ran = Ran::default();
@@ -362,10 +381,10 @@ impl Engine {
         outside: f64,
         dt: f64,
     ) {
-        self.actuate(d, order, dt);
         if let Fuel::Solid(table, grain) = &d.fuel {
-            return self.smoulder(d, table, grain, outside, dt);
+            return self.smoulder(d, table, grain, order, outside, dt);
         }
+        self.actuate(d, order, dt);
         if self.open == [0.; 2] && self.fill == [0.; 2] && self.wheel < 1e-3 {
             (self.wheel, self.lit, self.pc, self.flow, self.jet) =
                 (0., false, 0., [0.; 2], Jet::default());
@@ -409,17 +428,18 @@ impl Engine {
         let (flows, feed, place) = state(pc);
         (self.flow, self.pc, self.lit, self.gas) = (flows, pc, place.is_some(), feed.chamber);
         self.place = place.unwrap_or(self.place);
-        self.drink(d, tanks, from, &pushes, dt);
+        let burned = self.drink(d, tanks, from, &pushes, dt);
         self.spin(d, dt);
-        self.blow(d, &feed, outside);
+        self.blow(d, &feed, outside, burned);
     }
 
     /// Orders, valves and the throttle.
     fn actuate(&mut self, d: &Design, order: f64, dt: f64) {
+        let order = if order.is_finite() { order } else { 0. };
         let want = order > 0.;
         if want != self.want {
             if want {
-                self.throttle = order.max(d.floor);
+                self.throttle = order.clamp(d.floor, 1.);
                 if let (Some(p), true) = (d.pump, self.wheel < 0.1) {
                     self.wheel = self.wheel.max(p.bottle);
                 }
@@ -488,7 +508,7 @@ impl Engine {
     }
 
     /// Books what the chamber took against the pipes, and what these take
-    /// against the tanks.
+    /// against the tanks. Returns the physical chamber flow in kg/s.
     fn drink(
         &mut self,
         d: &Design,
@@ -496,12 +516,14 @@ impl Engine {
         from: [usize; 2],
         pushes: &[Push; 2],
         dt: f64,
-    ) {
+    ) -> f64 {
+        let mut burned = 0.;
         for i in 0..2 {
             let tank = &mut tanks[from[i]];
             let push = pushes[i];
             if d.pipes == 0. {
                 self.flow[i] = tank.draw(self.flow[i] * dt, push.wet) / dt;
+                burned += self.flow[i];
                 continue;
             }
             let room = d.pipes * d.flow[i];
@@ -510,15 +532,18 @@ impl Engine {
             let out = (self.flow[i] * dt).min(had + could);
             // The valve gives no more than the pipes can hold.
             let came = tank.draw(could.min(room - had + out), push.wet);
-            let left = (had + came - out).max(0.);
-            // The rest of a drained pipe counts as gone with the gas.
+            let taken = out.min(had + came);
+            let left = (had + came - taken).max(0.);
+            // The rest of a drained pipe counts as gone with the gas, without thrust.
             self.fill[i] = if left < 0.05 * room && self.open[i] == 0. {
                 0.
             } else {
                 left / room.max(1e-12)
             };
             self.flow[i] = (had + came - self.fill[i] * room) / dt;
+            burned += taken / dt;
         }
+        burned
     }
 
     /// Torque of a turbine that lives on the chamber, against that of the pumps.
@@ -539,10 +564,20 @@ impl Engine {
     }
 
     /// A solid, lit over its whole surface while its valve opens.
-    fn smoulder(&mut self, d: &Design, table: &Table, grain: &Grain, outside: f64, dt: f64) {
-        self.lit = (self.lit || self.want) && self.gone < grain.web;
+    fn smoulder(
+        &mut self,
+        d: &Design,
+        table: &Table,
+        grain: &Grain,
+        order: f64,
+        outside: f64,
+        dt: f64,
+    ) {
+        let want = order.is_finite() && order > 0.;
+        self.lit = (self.lit || want) && self.gone < grain.web;
+        self.want = self.lit;
         self.open = if self.lit {
-            [(self.open[0] + dt / d.valve).min(1.); 2]
+            [(self.open[0] + dt / d.valve.max(1e-9)).min(1.); 2]
         } else {
             [0.; 2]
         };
@@ -562,12 +597,11 @@ impl Engine {
         self.gone = (self.gone + rate * dt).min(grain.web);
         self.flow = [(before - grain.mass(self.gone)) / dt, 0.];
         (self.place, self.gas) = (0.5, feed(self.pc).chamber);
-        self.blow(d, &feed(self.pc), outside);
+        self.blow(d, &feed(self.pc), outside, self.flow[0]);
     }
 
     /// The jet of exactly what left the chamber.
-    fn blow(&mut self, d: &Design, feed: &Feed, outside: f64) {
-        let total = self.flow[0] + self.flow[1];
+    fn blow(&mut self, d: &Design, feed: &Feed, outside: f64, total: f64) {
         let j = jet(d.nozzle, feed, outside);
         let by = if j.flow > 0. { total / j.flow } else { 0. };
         self.jet = Jet {
@@ -630,4 +664,126 @@ fn meet(near: f64, range: [f64; 2], excess: impl Fn(f64) -> [f64; 2]) -> f64 {
         }
     }
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gas::{AEROZINE, Gas, METHANE, OXYGEN};
+
+    fn liquid_setup() -> (Design, [Tank; 2]) {
+        let table = Arc::new(Table::pair(&Gas::nasa(), METHANE, OXYGEN));
+        let d = Design::liquid(table, 12e3, 10e5, 3., 60.);
+        let tanks = [
+            Tank::new(Fluid::oxygen(), 95., 200., 1.1, d.feed),
+            Tank::new(Fluid::methane(), 112., 100., 1.1, d.feed),
+        ];
+        (d, tanks)
+    }
+
+    #[test]
+    fn order_above_one_and_non_finite_are_clamped() {
+        let (d, mut tanks) = liquid_setup();
+        let mut e = Engine::default();
+        let before = tanks[0].mass() + tanks[1].mass();
+        e.step(&d, &mut tanks, [0, 1], f64::INFINITY, 0., 1. / 60.);
+        assert!(!e.want && e.throttle == 0.);
+        assert_eq!(tanks[0].mass() + tanks[1].mass(), before);
+        e.step(&d, &mut tanks, [0, 1], f64::NAN, 0., 1. / 60.);
+        assert!(!e.want && e.throttle == 0.);
+        e.step(&d, &mut tanks, [0, 1], 5., 0., 1. / 60.);
+        assert_eq!(e.throttle, 1.);
+        assert!(e.jet.thrust.is_finite());
+    }
+
+    #[test]
+    fn non_positive_dt_is_noop() {
+        let (d, mut tanks) = liquid_setup();
+        let mut e = Engine::default();
+        for dt in [0., -0.01, f64::NAN, f64::INFINITY] {
+            let ran = e.step(&d, &mut tanks, [0, 1], 1., 0., dt);
+            assert_eq!(ran, Ran::default());
+            assert!(e.rests());
+        }
+    }
+
+    #[test]
+    fn shutdown_has_no_thrust_spike_and_conserves_mass() {
+        let (d, base_tanks) = liquid_setup();
+        for hz in [60., 240., 1000.] {
+            let dt = 1. / hz;
+            let mut tanks = base_tanks;
+            let mut e = Engine::default();
+            let before = tanks[0].mass() + tanks[1].mass();
+            let mut gone = 0.;
+            for _ in 0..(hz as usize) {
+                gone += e.step(&d, &mut tanks, [0, 1], 1., 0., dt).kg;
+            }
+            let mut prev = e.jet.thrust;
+            assert!(prev > 10e3);
+            for _ in 0..(hz as usize * 3) {
+                gone += e.step(&d, &mut tanks, [0, 1], 0., 0., dt).kg;
+                assert!(
+                    e.jet.thrust <= prev + 1e-6,
+                    "shutdown thrust spiked from {prev} to {} at {hz} Hz",
+                    e.jet.thrust
+                );
+                prev = e.jet.thrust;
+            }
+            let after = tanks[0].mass() + tanks[1].mass() + e.held(&d) + gone;
+            assert!(
+                ((after - before) / before).abs() < 1e-12,
+                "mass drift at {hz} Hz: {before} vs {after}"
+            );
+        }
+    }
+
+    #[test]
+    fn solid_ignites_from_one_tick_pulse_and_rests_after_burnout() {
+        let table = Arc::new(Table::single(&Gas::nasa(), AEROZINE));
+        let grain = Grain::tubes(1700., 0.01, 0.35, [0.1, 0.08, 0.4], 1.);
+        let nozzle = Nozzle {
+            throat: 0.002,
+            area: 8.,
+        };
+        let mut d = Design::solid(table, grain, nozzle);
+        d.cooled = d.nozzle.area;
+        let mut e = Engine::default();
+        let mut tanks = [];
+        let dt = 1. / 120.;
+        // Single-tick ignition pulse followed by zero order must still reach full open = 1.
+        e.step(&d, &mut tanks, [0, 0], 1., 0., dt);
+        assert!(e.lit && (e.open[0] - dt / d.valve).abs() < 1e-12);
+        let mut peak_open = e.open[0];
+        for _ in 0..30 {
+            e.step(&d, &mut tanks, [0, 0], 0., 0., dt);
+            peak_open = peak_open.max(e.open[0]);
+        }
+        assert_eq!(peak_open, 1.);
+        // Burn all the way out even while order > 0 is held; afterwards it must rest.
+        for _ in 0..500 {
+            e.step(&d, &mut tanks, [0, 0], 1., 0., 0.02);
+        }
+        assert_eq!(e.grain(&d), 0.);
+        assert!(e.rests(), "burned-out solid should rest: {e:?}");
+    }
+
+    #[test]
+    fn grain_handles_empty_and_single_surface() {
+        let empty = Grain {
+            density: 1700.,
+            rate: 0.01,
+            power: 0.3,
+            web: 0.1,
+            surface: vec![],
+        };
+        assert_eq!(empty.surface(0.05), 0.);
+        assert_eq!(empty.mass(0.05), 0.);
+        let single = Grain {
+            surface: vec![0.25],
+            ..empty
+        };
+        assert_eq!(single.surface(0.05), 0.25);
+        assert!((single.mass(0.04) - 1700. * 0.06 * 0.25).abs() < 1e-12);
+    }
 }

@@ -100,7 +100,9 @@ fn run(until: f64) -> (f64, f64, f64) {
 }
 #[test]
 fn asymmetric_ramp_rolls_and_drives_again_after_rescue() {
-    let (minimum, resting, distance) = run(9.15);
+    // A hair decides at most speeds whether the last quarter turn ends on the side or on the
+    // roof, see `launch_window`. From 9.6 to 9.8 m/s it is the roof.
+    let (minimum, resting, distance) = run(9.7);
     assert!(
         minimum < -0.9 && resting < -0.5 && distance > 1.,
         "minimum {minimum} resting {resting} travel {distance}"

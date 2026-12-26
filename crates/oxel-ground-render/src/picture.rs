@@ -19,6 +19,8 @@ params! {
         pub woods: Woods = Woods::default(), "woods";
         /// Grass, ferns, moss and litter below them.
         pub undergrowth: Undergrowth = Undergrowth::default(), "undergrowth";
+        /// Rocket plumes, shock diamonds and ground fire.
+        pub flames: crate::flames::Look = crate::flames::Look::default(), "flames";
     }
 }
 params! {

@@ -55,7 +55,7 @@ impl Fluid {
     }
     /// Pa over the liquid at rest.
     pub fn vapour(&self, t: f64) -> f64 {
-        if self.boils() {
+        if self.boils() && t > 0. {
             (self.boil[0] - self.boil[1] / t).exp()
         } else {
             0.
@@ -63,7 +63,11 @@ impl Fluid {
     }
     /// kg/m³ of the liquid.
     pub fn density(&self, t: f64) -> f64 {
-        self.dense[0] + self.dense[1] * t
+        if self.dense[0] > 0. {
+            (self.dense[0] + self.dense[1] * t).max(1.)
+        } else {
+            0.
+        }
     }
     /// kg/m³ of the vapour.
     pub fn thin(&self, p: f64, t: f64) -> f64 {
@@ -129,7 +133,9 @@ impl Tank {
     /// A tank with this much liquid at `t`, `room` times as large as it needs,
     /// that keeps a pressure while an engine runs.
     pub fn new(fluid: Fluid, t: f64, liquid: f64, room: f64, hold: f64) -> Self {
-        let volume = room * liquid / fluid.density(t);
+        let liquid = liquid.max(0.);
+        let dense = fluid.density(t).max(1.);
+        let volume = (room.max(1.) * liquid / dense).max(1e-6);
         let mut k = Self {
             fluid,
             volume,
@@ -171,6 +177,9 @@ impl Tank {
         self.fluid.thin(p, self.warm) * self.space()
     }
     pub fn p(&self) -> f64 {
+        if self.gas <= 0. || self.volume <= 0. {
+            return 0.;
+        }
         self.gas / self.fluid.thin(1., self.warm) / self.space()
     }
     pub fn mass(&self) -> f64 {
@@ -231,9 +240,19 @@ impl Tank {
         let floor = self.fluid.vapour(self.t);
         if self.p() < floor && self.liquid > 0. {
             // It boils by itself, and that cools it.
-            let kg = (self.needs(floor) - self.gas).min(self.liquid);
-            self.t -= kg * self.fluid.latent / ((self.liquid + kg) * LIQUID_HEAT);
-            self.boil(kg, self.t);
+            let min_t = f64::from(50);
+            let room_e = (self.t - min_t).max(0.) * LIQUID_HEAT;
+            let cap = if self.fluid.latent > room_e {
+                self.liquid * room_e / (self.fluid.latent - room_e)
+            } else {
+                self.liquid
+            };
+            let kg = (self.needs(floor) - self.gas).clamp(0., self.liquid.min(cap));
+            if kg > 0. {
+                self.t = (self.t - kg * self.fluid.latent / ((self.liquid + kg) * LIQUID_HEAT))
+                    .max(min_t);
+                self.boil(kg, self.t);
+            }
         }
         let over = if self.p() > self.vent {
             self.gas - self.needs(self.vent)
@@ -247,6 +266,9 @@ impl Tank {
     /// skin holds, and drifts off in free fall. `pull` is what a scale at the
     /// outlet feels, in m/s².
     pub fn slosh(&mut self, pull: f64, dt: f64) {
+        if dt <= 0. || !dt.is_finite() || self.volume <= 0. {
+            return;
+        }
         let radius = (0.75 * self.volume / std::f64::consts::PI).cbrt();
         let bond = self.fluid.density(self.t) * pull * radius * radius / SKIN;
         let (side, pull) = if bond > HEAVY {
@@ -293,5 +315,45 @@ mod tests {
             k.slosh(1.6, 1. / 60.);
         }
         assert_eq!(k.wet(), 1.);
+    }
+
+    #[test]
+    fn empty_tank_and_non_positive_slosh_are_finite() {
+        let mut k = Tank::new(Fluid::methane(), 112., 0., 1.1, 3e5);
+        assert!(k.volume >= 1e-6);
+        assert!(k.p().is_finite() && (k.p() - 3e5).abs() < 1.);
+        k.slosh(0., 0.);
+        k.slosh(0., -1.);
+        k.slosh(1., 1. / 60.);
+        assert!(k.settled.is_finite());
+        let mut zero = Tank::default();
+        assert_eq!(zero.p(), 0.);
+        zero.slosh(1., 1. / 60.);
+        assert!(zero.settled.is_finite());
+    }
+
+    #[test]
+    fn warm_cryogen_density_stays_positive() {
+        assert!(Fluid::methane().density(600.) >= 1.);
+        assert!(Fluid::oxygen().density(600.) >= 1.);
+        assert_eq!(Fluid::gas(28.).density(300.), 0.);
+    }
+
+    #[test]
+    fn self_boiling_keeps_positive_temperature_and_finite_vapour() {
+        let mut k = Tank::new(Fluid::methane(), 112., 500., 1.2, 3e5);
+        // Almost empty tank suddenly depressurized to vacuum.
+        k.liquid = 1.;
+        k.gas = 0.;
+        for _ in 0..10 {
+            let vented = k.step(1., false);
+            assert!(vented.is_finite());
+            assert!(k.t >= 50., "temperature dropped to {}", k.t);
+            assert!(
+                k.p().is_finite() && k.p() < 1e9,
+                "pressure blew up: {}",
+                k.p()
+            );
+        }
     }
 }

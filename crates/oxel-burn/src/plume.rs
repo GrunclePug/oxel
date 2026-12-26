@@ -311,7 +311,100 @@ impl Plume {
     }
 }
 
+/// `r`-invariant constants for repeated [`Footprint::touch`] evaluations.
+struct TouchPrep {
+    e: f64,
+    cp: f64,
+    inv_2cp: f64,
+    inv_h: f64,
+    neg_half_n: f64,
+    sheet_base: f64,
+    sheet_exp: f64,
+    inv_top: f64,
+    top_p: f64,
+    two_cp_t0: f64,
+    held_k: f64,
+    dt0: f64,
+    t_floor: f64,
+    rough_30: f64,
+}
+impl TouchPrep {
+    fn at(&self, f: &Footprint, r: f64) -> Touch {
+        let r = r.max(1e-3 * f.height);
+        let rr = (r * self.inv_h).powi(2);
+        let p_ratio = (1. + rr).powf(self.neg_half_n);
+        let p = f.top * p_ratio;
+        let within = (1. - (1. + rr) * p_ratio).max(0.);
+        // In a vacuum all that came down within r must pass there. The sheet
+        // thickens as fast as its molecules move, which leaves this pressure
+        // when the gas has cooled by as much as it expanded.
+        let sheet = if f.top > 0. {
+            let s = self.sheet_base * within / (r * r);
+            f.top * (s * self.inv_top).powf(self.sheet_exp)
+        } else {
+            0.
+        };
+        let local = (p + f.air.pressure).max(sheet);
+        // The gas runs outwards from the highest pressure to the one here.
+        let cooled = (local / self.top_p).powf(self.e).clamp(0.02, 1.);
+        let free = (self.two_cp_t0 * (1. - cooled)).sqrt();
+        // It drags air along, and what it has is shared by a longer and longer ring.
+        let held = self.held_k / r;
+        let slowed = (held / free.max(1e-9)).min(1.);
+        let speed = free * slowed;
+        let still = f.air.temperature + self.dt0 * slowed;
+        let t = (still - speed * speed * self.inv_2cp).max(self.t_floor);
+        let dense = local / (f.r * t);
+        let viscosity = viscosity(t);
+        // An orderly layer (Homann 1936; at its peak as Phares and others 2000
+        // measured), or a mixed one over rough ground (Colebrook).
+        let calm = (dense * viscosity * speed / r).sqrt();
+        let deep = 0.006 * f.height.max(2. * r);
+        let mut rub = 0.05 * speed;
+        for _ in 0..3 {
+            let smooth = 0.11 * viscosity / (dense * rub).max(1e-12);
+            rub = 0.4 * speed / (deep / (self.rough_30 + smooth)).ln().max(2.);
+        }
+        let mixed = if dense * speed * r / viscosity > 1e4 {
+            dense * rub * rub
+        } else {
+            0.
+        };
+        let shear = (calm * speed).max(mixed);
+        let carried = (f.stir * calm).max(STIRS * mixed / speed.max(1e-9));
+        Touch {
+            p,
+            shear,
+            speed,
+            t,
+            dense,
+            carries: carried * self.cp,
+            still,
+        }
+    }
+}
+
 impl Footprint {
+    fn prep(&self) -> TouchPrep {
+        let e = (self.gamma - 1.) / self.gamma;
+        let cp = self.r / e;
+        TouchPrep {
+            e,
+            cp,
+            inv_2cp: 0.5 / cp,
+            inv_h: 1. / self.height,
+            neg_half_n: -0.5 * self.narrow,
+            sheet_base: self.flow * (self.r * self.t0).sqrt() / (2. * PI * (0.5 * PI).sqrt()),
+            sheet_exp: 1. / (1. - 0.5 * e),
+            inv_top: if self.top > 0. { 1. / self.top } else { 0. },
+            top_p: (self.top + self.air.pressure).max(1e-12),
+            two_cp_t0: 2. * cp * self.t0,
+            held_k: OUTWARDS * (self.force / self.air.density().max(1e-12)).sqrt(),
+            dt0: self.t0 - self.air.temperature,
+            t_floor: 0.02 * self.t0,
+            rough_30: self.rough / 30.,
+        }
+    }
     pub fn p(&self, r: f64) -> f64 {
         self.top * (1. + (r / self.height).powi(2)).powf(-0.5 * self.narrow)
     }
@@ -320,54 +413,7 @@ impl Footprint {
         1. - (1. + (r / self.height).powi(2)).powf(1. - 0.5 * self.narrow)
     }
     pub fn touch(&self, r: f64) -> Touch {
-        let r = r.max(1e-3 * self.height);
-        let (p, air) = (self.p(r), &self.air);
-        let e = (self.gamma - 1.) / self.gamma;
-        let cp = self.r / e;
-        // In a vacuum all that came down within r must pass there. The sheet
-        // thickens as fast as its molecules move, which leaves this pressure
-        // when the gas has cooled by as much as it expanded.
-        let sheet = self.flow * self.within(r) * (self.r * self.t0).sqrt()
-            / (2. * PI * r * r * (0.5 * PI).sqrt());
-        let sheet = self.top * (sheet / self.top).powf(1. / (1. - 0.5 * e));
-        let local = (p + air.pressure).max(sheet);
-        // The gas runs outwards from the highest pressure to the one here.
-        let cooled = (local / (self.top + air.pressure)).powf(e).clamp(0.02, 1.);
-        let free = (2. * cp * self.t0 * (1. - cooled)).sqrt();
-        // It drags air along, and what it has is shared by a longer and longer ring.
-        let held = OUTWARDS * (self.force / air.density().max(1e-12)).sqrt() / r;
-        let slowed = (held / free.max(1e-9)).min(1.);
-        let speed = free * slowed;
-        let t =
-            (air.temperature + (self.t0 - air.temperature) * slowed) - speed * speed / (2. * cp);
-        let t = t.max(0.02 * self.t0);
-        let dense = local / (self.r * t);
-        let viscosity = viscosity(t);
-        // An orderly layer (Homann 1936; at its peak as Phares and others 2000
-        // measured), or a mixed one over rough ground (Colebrook).
-        let calm = (dense * viscosity * speed / r).sqrt();
-        let deep = 0.006 * self.height.max(2. * r);
-        let mut rub = 0.05 * speed;
-        for _ in 0..3 {
-            let smooth = 0.11 * viscosity / (dense * rub).max(1e-12);
-            rub = 0.4 * speed / (deep / (self.rough / 30. + smooth)).ln().max(2.);
-        }
-        let mixed = if dense * speed * r / viscosity > 1e4 {
-            dense * rub * rub
-        } else {
-            0.
-        };
-        let shear = (calm * speed).max(mixed);
-        let carried = (self.stir * calm).max(STIRS * mixed / speed.max(1e-9));
-        Touch {
-            p,
-            shear,
-            speed,
-            t,
-            dense,
-            carries: carried * cp,
-            still: air.temperature + (self.t0 - air.temperature) * slowed,
-        }
+        self.prep().at(self, r)
     }
     /// The touch of ground that stands `up` metres above that in the middle.
     /// Far from the nozzle every section of the jet looks the same.
@@ -377,16 +423,19 @@ impl Footprint {
     }
     /// Metres from the middle beyond which shear stays below a limit in Pa.
     pub fn reach(&self, shear: f64) -> f64 {
+        self.reach_with(&self.prep(), shear)
+    }
+    fn reach_with(&self, prep: &TouchPrep, shear: f64) -> f64 {
         // Shear peaks near the edge of the impact and falls from there on.
         let peak = self.height / (0.5 * self.narrow).sqrt();
         let (mut low, mut high) = (peak, 100. * self.height);
-        if self.touch(low).shear < shear {
+        if prep.at(self, low).shear < shear {
             return peak;
         }
         // To a thousandth.
         for _ in 0..12 {
             let m = (low * high).sqrt();
-            if self.touch(m).shear > shear {
+            if prep.at(self, m).shear > shear {
                 low = m
             } else {
                 high = m
@@ -419,9 +468,10 @@ impl Fan {
     /// Out to where the shear falls below a limit in Pa.
     pub fn new(f: &Footprint, shear: f64) -> Self {
         // Even steps close to the middle and even ratios far from it.
-        let (reach, core) = (f.reach(shear), 0.5 * f.height / f.narrow.sqrt());
+        let prep = f.prep();
+        let (reach, core) = (f.reach_with(&prep, shear), 0.5 * f.height / f.narrow.sqrt());
         let step = folds(reach / core) / STEPS as f64;
-        let at = std::array::from_fn(|i| f.touch(core * unfolds(step * i as f64)));
+        let at = std::array::from_fn(|i| prep.at(f, core * unfolds(step * i as f64)));
         Self {
             reach,
             core: 1. / core,
@@ -431,9 +481,10 @@ impl Fan {
     }
     /// Where a distance lies among the steps. None where nothing happens.
     fn find(&self, r: f64) -> Option<(&Touch, &Touch, f64)> {
-        if r >= self.reach {
+        if !r.is_finite() || r >= self.reach {
             return None;
         }
+        let r = r.max(0.);
         let x = folds(r * self.core) * self.step;
         let i = (x as usize).min(STEPS - 1);
         Some((&self.at[i], &self.at[i + 1], x - i as f64))
@@ -508,4 +559,25 @@ pub fn torn(plume: &Plume, top: f64) -> f64 {
 /// it pulls them apart from 12 times what their skin holds.
 pub fn drop_size(push: f64) -> f64 {
     (12. * 0.0728 / (2. * push.max(1e-9))).clamp(5e-5, 5e-3)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fan_touch_guards_negative_radius_and_matches_within() {
+        let plume = Plume::pipe(0.05, 120., 1.4, &Air::default());
+        let f = plume.below(2., &Air::default(), 1e-4);
+        let fan = Fan::new(&f, 0.1);
+        assert_eq!(fan.touch(-0.5), fan.touch(0.));
+        assert_eq!(fan.touch(-100.), fan.touch(0.));
+        // Verify hoisted within identity against Footprint::within.
+        for r in [0.01, 0.2, 1.0, 5.0] {
+            let rr = (r / f.height).powi(2);
+            let p_ratio = f.p(r) / f.top;
+            let fast_within = 1. - (1. + rr) * p_ratio;
+            assert!((fast_within - f.within(r)).abs() < 1e-12);
+        }
+    }
 }
