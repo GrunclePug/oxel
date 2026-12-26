@@ -159,6 +159,13 @@ impl Drop for Hands {
         asked.notify_all();
     }
 }
+/// How many tiles away trees show.
+fn reach() -> i128 {
+    (FAR / (SIDE as f64 * CELL)) as i128
+}
+fn in_reach([x, z]: [i128; 2]) -> bool {
+    x * x + z * z <= reach() * reach()
+}
 fn patch(plan: &Plan, tile: Tile, count: u64, stems: &[Stem], winter: bool) -> Patch {
     let from = corner(tile);
     let area = (SIDE as f64 * CELL).powi(2);
@@ -205,8 +212,9 @@ struct Shape {
 #[derive(Default)]
 pub struct Grown {
     pub crowd: Crowd,
-    /// Which plan of which world it shows.
+    /// Which world it shows, and what grows there.
     now: Option<(u64, bool)>,
+    plan: Option<&'static Plan>,
     hands: Option<Hands>,
     /// In a fixed order, so that two runs give the same picture.
     patches: BTreeMap<Tile, Patch>,
@@ -241,14 +249,32 @@ impl Grown {
         (self.around, self.last) = (None, None);
         (self.hands, self.now) = (None, None);
     }
+    /// The same wood in a new world, where nobody has touched it. What grew by the rule
+    /// alone and the hands that go on with it stay.
+    fn regrow(&mut self, eye: Location) {
+        let here = tile_of(eye);
+        // As far as a new wood would reach, so that both give the same picture.
+        self.patches
+            .retain(|t, p| p.count == 0 && in_reach([t[0] - here[0], t[1] - here[1]]));
+        let all = self.patches.values_mut().flat_map(|p| &mut p.ones);
+        all.for_each(|one| one.swing = None);
+        self.loose.clear();
+        (self.around, self.last) = (None, None);
+    }
     /// What the next frame shows.
     pub fn show(&mut self, gpu: &Gpu, seen: &Seen, moment: &Moment) {
         let now = Some((moment.epoch, moment.winter));
         if self.now != now {
-            self.clear();
-            // Those that were asked for may be lost with the hands that made them.
-            self.asked.retain(|c| self.shapes.contains_key(c));
-            self.now = now;
+            let same = self.plan.is_some_and(|plan| std::ptr::eq(plan, seen.plan))
+                && self.now.is_some_and(|n| n.1 == moment.winter);
+            if same {
+                self.regrow(moment.eye);
+            } else {
+                self.clear();
+                // Those that were asked for may be lost with the hands that made them.
+                self.asked.retain(|c| self.shapes.contains_key(c));
+            }
+            (self.now, self.plan) = (now, Some(seen.plan));
         }
         let mut hands = self
             .hands
@@ -291,9 +317,8 @@ impl Grown {
     }
     /// The nearest tiles that are missing or out of date, a few at a time.
     fn ask_tiles(&mut self, hands: &mut Hands, seen: &Seen, eye: Location) {
-        let side = SIDE as f64 * CELL;
         let here = tile_of(eye);
-        let reach = (FAR / side) as i128;
+        let reach = reach();
         let moved = self.around != Some(here);
         self.around = Some(here);
         if moved {
@@ -325,7 +350,7 @@ impl Grown {
         for z in -reach..=reach {
             for x in -reach..=reach {
                 let tile = [here[0] + x, here[1] + z];
-                if x * x + z * z <= reach * reach && !self.patches.contains_key(&tile) {
+                if in_reach([x, z]) && !self.patches.contains_key(&tile) {
                     missing.push((x * x + z * z, tile));
                 }
             }
@@ -803,5 +828,50 @@ mod tests {
             );
             sleep(Duration::from_millis(40));
         }
+    }
+    /// Whoever starts over had to wait again for every tree of the wood.
+    #[test]
+    fn the_same_wood_stays_when_the_world_starts_over() {
+        let gpu = Gpu::new(&wgpu::Instance::default(), None)
+            .expect("a graphics driver, which may be Mesa's lavapipe");
+        let world = Domain::new_empty(|_: [f64; 2]| Column::default());
+        let mut seen = Seen {
+            plan: lake(),
+            known: Arc::default(),
+            pieces: Arc::default(),
+            line: None,
+            air: world.graph().look(&world.ports().air).clone(),
+            time: world.graph().now(),
+        };
+        let mut moment = Moment {
+            epoch: 0,
+            winter: false,
+            laden: 0.,
+            eye: Location::default(),
+            wait: true,
+        };
+        let mut grown = Grown::default();
+        // One tile that somebody has touched.
+        let touched = tile_of(moment.eye);
+        seen.known = Arc::new([(touched, (1, Arc::default()))].into());
+        grown.show(&gpu, &seen, &moment);
+        let trees = |g: &Grown| {
+            let all = g.patches.iter().filter(|p| *p.0 != touched);
+            all.map(|(tile, p)| (*tile, p.ones.len()))
+                .collect::<Vec<_>>()
+        };
+        let (before, shapes) = (trees(&grown), grown.shapes.len());
+        assert!(before.iter().map(|t| t.1).sum::<usize>() > 1000);
+        (moment.epoch, moment.wait, seen.known) = (1, false, Arc::default());
+        grown.show(&gpu, &seen, &moment);
+        assert_eq!((trees(&grown), grown.shapes.len()), (before, shapes));
+        // That one is as new too, once a hand has been there.
+        moment.wait = true;
+        grown.show(&gpu, &seen, &moment);
+        assert_eq!(grown.patches[&touched].count, 0);
+        // Another season is another wood.
+        (moment.epoch, moment.winter, moment.wait) = (2, true, false);
+        grown.show(&gpu, &seen, &moment);
+        assert!(trees(&grown).iter().map(|t| t.1).sum::<usize>() < 1000);
     }
 }
