@@ -370,10 +370,18 @@ impl Field {
                 here.at.translated([away * c, 0., -away * s])
             };
             let dry = |at: &Location| self.world.sample(*at).water < 0.7;
+            // Nor do they get out into the next crate.
+            let free = |at: &Location| {
+                self.report.crafts.iter().all(|c| {
+                    let [x, _, z] = c.at.relative_to(*at);
+                    c.card == *from || x.hypot(z) > 0.6 * (c.card.reach + card.reach)
+                })
+            };
             let sides = [0., PI, 0.5 * PI, -0.5 * PI].map(beside);
             let at = sides
                 .into_iter()
-                .find(|at| !card.is_person() || dry(at))
+                .find(|at| !card.is_person() || dry(at) && free(at))
+                .or_else(|| sides.into_iter().find(dry))
                 .unwrap_or(sides[0]);
             self.put(card, at, here.heading())
         });
@@ -484,7 +492,7 @@ impl Field {
     fn here(&self) -> &Shown {
         &self.report.crafts[self.report.helm]
     }
-    /// Do it at once. Only an order that turns parameters has faults.
+    /// Do it at once. Only an order that turns a parameter can fail.
     pub fn take(&mut self, command: Command) -> Vec<Fault> {
         match command {
             Command::Orders(orders) => self.orders = Some(orders),
@@ -515,7 +523,8 @@ impl Field {
             Command::Tree(aim) => {
                 let card = self.crafts[self.helm].0;
                 if let (Some(woods), true) = (&self.woods, card.is_person()) {
-                    let here = &self.report.crafts[self.helm];
+                    // They may have got out since the last report.
+                    let here = self.crafts[self.helm].1.show(&self.world);
                     woods.saw(&mut self.world, here.at, here.heading(), aim);
                     return vec![];
                 }
@@ -595,7 +604,12 @@ impl Simulation for Field {
             return false;
         }
         // Clicks first, and what is left of the tick for a button that is down.
-        let mut free = dt;
+        // An experiment is only for the eyes.
+        let mut free = if self.report.site.show.is_none() {
+            dt
+        } else {
+            0.
+        };
         while free > 1e-9
             && let Some(((at, brush), time)) = self
                 .strokes
@@ -825,6 +839,37 @@ mod tests {
         assert_eq!(power(&mut field), Some(Value::Number(4e5)));
         field.command(vec![Command::Tune(Order::Reset("boat".into()))]);
         assert_eq!(power(&mut field), None);
+    }
+
+    /// Both keys go down within one frame.
+    #[test]
+    fn who_gets_out_can_take_the_saw_at_once() {
+        let lake = crate::maps::find("lake").unwrap();
+        let mut field = Field::new(lake, lake.site(Some("beach")).unwrap(), 42, None);
+        let person = Card::find("person").unwrap();
+        field.command(vec![Command::Enter(person), Command::Tree(None)]);
+        field.step(DT);
+        field.look();
+        assert!(field.here().card.is_person());
+    }
+    #[test]
+    fn nobody_pours_water_into_an_experiment() {
+        let hall = crate::maps::find("hall").unwrap();
+        let site = hall.site(Some("dam-break-box")).unwrap();
+        let water = |pour: bool| {
+            let mut field = Field::new(hall, site, 42, None);
+            field.command(vec![orders(false)]);
+            if pour {
+                let brush = Brush {
+                    tool: Tool::PourWater,
+                    ..Default::default()
+                };
+                field.command(vec![Command::Stroke(Location::ZERO, brush)]);
+            }
+            field.step(DT);
+            field.world.inventory().water_m3
+        };
+        assert_eq!(water(true), water(false));
     }
 
     #[test]
