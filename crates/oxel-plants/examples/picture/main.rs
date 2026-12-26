@@ -820,6 +820,27 @@ fn main() {
         };
         save("looks", above(&[&PINE, &BIRCH, &SPRUCE, &OAK].map(of)));
     }
+    // Dead ones: with its twigs, without its top, and that from afar.
+    if wanted("dead") {
+        let of = |kind: &'static Species| {
+            let whole = Tree::aged(kind, years(kind)[1].max(60.));
+            let dead = |dead, tree: Tree| Tree { dead, ..tree };
+            let near = [
+                (dead(2., whole), 0, SUMMER),
+                (dead(7., whole.snapped(0.6)), 1, SUMMER),
+                (dead(14., whole.snapped(0.4)), 2, SUMMER),
+            ];
+            let row = |detail| row(&near, 300. / whole.height as f32, detail, GRASS);
+            above(&[Detail::Near, Detail::Middle, Detail::Far].map(row))
+        };
+        for (name, kind) in [
+            ("dead-oak", &OAK),
+            ("dead-pine", &PINE),
+            ("dead-birch", &BIRCH),
+        ] {
+            save(name, of(kind));
+        }
+    }
     if wanted("shapes") {
         save("shapes", overview())
     }

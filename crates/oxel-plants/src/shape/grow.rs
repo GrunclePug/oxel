@@ -792,6 +792,40 @@ impl Growing<'_> {
             y -= step * (0.8 + 0.4 * draw.next());
         }
     }
+    /// What is left of the limbs of a stem whose top broke off.
+    fn stubs(&mut self) {
+        let mut draw = Draw(hash(self.stand.seed, 82));
+        let high = self.stand.tree.height;
+        let count = 4 + (6. * draw.next()) as usize;
+        for i in 0..count {
+            // Most are near the end.
+            let y = high * (0.94 - 0.55 * draw.next().powf(1.5));
+            let around = TURN * i as f64 + draw.next();
+            let lift = 0.15 + 0.6 * draw.next();
+            let way = dvec3(
+                lift.cos() * around.cos(),
+                lift.sin(),
+                lift.cos() * around.sin(),
+            );
+            let stem = stem_at(self.stand, y);
+            let thick = stem * (0.18 + 0.3 * draw.next());
+            let long = stem + thick * (3. + 16. * draw.next().powi(2));
+            let foot = DVec3::from_array(self.stand.stem(y));
+            let knots = (0..=3).map(|k| {
+                let t = f64::from(k) / 3.;
+                foot + long * t * (way + 0.25 * t * UP)
+            });
+            let carrier = self.all.boughs.len();
+            self.add(Bough {
+                parent: 0,
+                order: 1,
+                carrier,
+                knots: knots.collect(),
+                radii: [1., 0.85, 0.75, 0.6].map(|r| r * thick).to_vec(),
+                dead: true,
+            });
+        }
+    }
     /// Canes from one stool. The first one is the stem.
     fn stool(&mut self) {
         let mut draw = Draw(hash(self.stand.seed, 79));
@@ -1044,6 +1078,9 @@ pub fn grow(stand: &Stand, laden: f64) -> Growth {
             // The leader ends in twigs too.
             growing.leader();
             growing.skirt();
+            if tree.is_broken() {
+                growing.stubs();
+            }
         }
     }
     if tree.kind.palm == 0. {

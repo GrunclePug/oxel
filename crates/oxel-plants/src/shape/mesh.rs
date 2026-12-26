@@ -701,15 +701,25 @@ fn enlarge(t: &mut Tuft, fewer: f64, stand: &Stand, detail: Detail) {
     }
 }
 
+/// How long the torn end of a dead stem is, over its thickness there.
+const SPLIT: f64 = 2.8;
 /// The stem with the ridges of its roots, its unevenness and, if its top is gone, splinters.
 fn stem(skin: &mut Skin, stand: &Stand, [sides, count]: [usize; 2]) {
     let (tree, top) = (&stand.tree, stand.top());
     let first = skin.part.vertices.len() as u32;
     let broken = tree.is_broken();
+    // Wood that broke off is torn over this length.
+    let split = match broken {
+        true => (SPLIT * tree.diameter(top)).min(0.4 * top),
+        false => 0.,
+    };
     // Closer together at the foot, where it widens.
     let high = |i: usize| {
-        let s = i as f64 / count as f64;
-        top * (0.35 * s * s * s + 0.65 * s.powf(1.6))
+        if broken && i == count {
+            return top;
+        }
+        let s = i as f64 / (count - usize::from(broken)) as f64;
+        (top - split) * (0.35 * s * s * s + 0.65 * s.powf(1.6))
     };
     let around = tiles(skin.part.material, stand);
     let mut along = 0.;
@@ -730,12 +740,10 @@ fn stem(skin: &mut Skin, stand: &Stand, [sides, count]: [usize; 2]) {
             } else {
                 stand.outline(y, -a)
             };
-            // Splinters stand on one side higher than on the other.
+            // It was torn off to one side, where it stood in the end by its last splinters.
             let down = if broken && i == count {
                 let jag = dice(stand.seed, 700 + (k % sides) as u32);
-                tree.diameter(y)
-                    * (0.4 + 0.9 * jag + 0.8 * (0.5 + 0.5 * a.cos()))
-                        .min(0.5 * (y - high(count - 1)))
+                split * (0.55 * (0.5 - 0.5 * a.cos()) + 0.4 * jag)
             } else {
                 0.
             };
@@ -769,8 +777,7 @@ fn stem(skin: &mut Skin, stand: &Stand, [sides, count]: [usize; 2]) {
     // A blunt end, or the hollow heart of a broken one.
     let end = skin.part.vertices.len() as u32 - sides as u32 - 1;
     let middle = stand.stem(top);
-    let deep = if broken { 0.7 * tree.diameter(top) } else { 0. };
-    let y = middle[1] - deep.min(0.8 * (top - high(count - 1)));
+    let y = middle[1] - 0.7 * split;
     let tip = skin.vertex([middle[0], y, middle[2]], UP, [0., along], y, 0, 0.);
     for k in 0..sides as u32 {
         skin.face(end + k, end + k + 1, tip);
