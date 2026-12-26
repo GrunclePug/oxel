@@ -3,7 +3,7 @@
 //! is the same whoever asks and that its rivers arrive. The targets live in
 //! `crates/oxel-planet/data/expected.json`.
 //!
-//! The first run on a machine makes the globe, which takes some minutes.
+//! The first run on a machine makes the globe, which takes some seconds.
 use crate::{Bench, Rig, Targets};
 use oxel_planet::{
     check,

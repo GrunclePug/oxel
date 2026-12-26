@@ -4,7 +4,7 @@
 
 ## What it computes
 
-- **Coarse globe** (`sphere`, `globe`, `climate`, `store`): an equal-angle cubed sphere (`RADIUS = 6,371,000 m`) rotated so cube corners fall in deep ocean. At level 10 (~9.8 km cells), plate tectonics, GDH1 sea-floor age-depth (Stein and Stein 1992), continental margin profiles, moisture-advection rainfall, Fu/Budyko runoff, and global stream-power drainage (`S = k_s (A + A_0)^-0.45`, `k_s = 257 E^0.45`) with closed basins and lakes are solved once and cached to disk (`globe-<seed>-10-3.bin`, ~230 MB).
+- **Coarse globe** (`sphere`, `globe`, `climate`, `store`): an equal-angle cubed sphere (`RADIUS = 6,371,000 m`) rotated so cube corners fall in deep ocean. At level 10 (~9.8 km cells), plate tectonics, GDH1 sea-floor age-depth (Stein and Stein 1992), continental margin profiles, moisture-advection rainfall, Fu/Budyko runoff, and global stream-power drainage (`S = k_s (A + A_0)^-0.45`, `k_s = 257 E^0.45`) with closed basins and lakes are solved once, on all cores and with the same bits on any number of them, and cached to disk with a check sum (`globe-<seed>-10-4.bin`, ~230 MB).
 - **Hierarchical refinement** (`tile`, `law`): each finer level locks major rivers from its parent and re-solves the land between them inside a fixed margin down to level 19 (~19 m), producing identical bits regardless of traversal order or thread count.
 - **Fine ground and airless bodies** (`fine`, `land`, `moon`): stateless sub-cell evaluation adds river channels, gullies, coastal cliffs and beaches, dunes, soil horizons and snow down to `oxel_ground::CELL` (0.14 m). `moon::moon` models cratered airless bodies (Neukum et al. 2001, Pike 1977, McGetchin 1973).
 - **What covers the ground** (`cover`): one rule for snow, bare rock, soil, grass, dry grass, moss, litter and wood, from rain, warmth, slope, uplift, waves and rivers. A cell of 0.14 m asks it once, and a square seen from an orbit takes its mean over the slopes inside, so a mountain has the same colour from afar and under the boots.
@@ -14,7 +14,7 @@
 
 - `land::Land` (`Land::open`, `Land::prepare`, `Land::spot`, `Relief` impl): main entry point with background neighbour prefetching.
 - `Land::far`, `Land::near` and `Land::climate`: height and colour of a square of any width, colour of the ground at a place, and its rain and warmth, for whoever draws the planet or plants trees on it.
-- `store::Globe` (`Globe::open`, `store::folder`, `store::ready`): coarse globe generation and disk cache.
+- `store::Globe` (`Globe::open`, `store::folder`, `store::ready`): coarse globe generation and disk cache. `places::making` and `store::Progress` tell how far it is.
 - `tile::World`: on-demand multi-level tile cache (`World::tile`, `World::ready`).
 - `places::Place` / `places::planet`: preset start sites on `places::SEED` (`7`) as a `ChartGround`.
 - `moon::moon`: procedural cratered height and mare fraction for an airless body.
@@ -41,6 +41,6 @@ Reference Earth measurements in [data/expected.json](data/expected.json) and all
 
 ## Limits
 
-- Building a level-10 globe for a new seed takes minutes on the first run and writes ~230 MB to the user cache folder (`store::folder()`).
+- Building a level-10 globe for a new seed takes seconds on the first run (`cargo run --release --example first FOLDER` measures it) and writes ~230 MB to the user cache folder (`store::folder()`). A broken file is made again, a second game waits for the first, and where nothing can be written the globe stays in memory.
 - `Land` uses a spherical planet (`RADIUS`, zero flattening).
 - As noted in [data/SOURCES.md](data/SOURCES.md), the GDH1 sea-floor and lunar crater parameters were taken from secondary/memory references rather than primary papers read in full.
