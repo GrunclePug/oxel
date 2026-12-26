@@ -23,6 +23,8 @@ pub static CARD: Card = Card {
     build: || unreachable!("an experiment comes with its place"),
     shapes: Vec::new,
     hooks: &[],
+    switches: &[],
+    bench: false,
 };
 
 pub struct Exhibit(pub Play);

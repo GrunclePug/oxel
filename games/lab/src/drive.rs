@@ -367,7 +367,7 @@ impl Desk {
             Key::A | Key::ArrowLeft if self.site.show.is_some() => self.step_aside(-1),
             Key::D | Key::ArrowRight if self.site.show.is_some() => self.step_aside(1),
             Key::Space if self.site.show.is_some() => self.rescue = true,
-            Key::F | Key::L | Key::X | Key::T if !self.craft.is_pickup() => {}
+            Key::F | Key::L | Key::X | Key::T if !self.craft.switched_by(key) => {}
             Key::G if self.craft.hooks.is_empty() && !self.craft.is_person() => {}
             Key::G => self.tree = true,
             Key::F => self.control.four_wheel_drive = !self.control.four_wheel_drive,

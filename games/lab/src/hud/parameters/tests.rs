@@ -1,10 +1,8 @@
 use super::{
-    super::tests::{Driver, SIZE, key, tap},
+    super::tests::{Driver, Easel, SIZE, keep, key, tap, texts},
     *,
 };
-use crate::display::Display;
-use egui::{Event, FullOutput, PointerButton, RawInput, Shape};
-use oxel_ground_render::{Gpu, offscreen};
+use egui::{Event, PointerButton};
 use std::path::PathBuf;
 
 /// A folder that is gone after the test.
@@ -61,32 +59,6 @@ fn truth(d: &mut Driver, path: &str) -> Value {
     board.read(&mut d.field);
     let row = board.rows.iter().find(|r| r.path == path);
     row.expect("a parameter of the world").now
-}
-fn frame(d: &mut Driver, events: Vec<Event>, size: [u32; 2]) -> FullOutput {
-    let raw = RawInput {
-        screen_rect: Some(bounds(0., 0., size[0] as f32, size[1] as f32)),
-        events,
-        focused: true,
-        ..Default::default()
-    };
-    d.ctx
-        .run_ui(raw, |ui| d.hud.draw(ui, &mut d.game, Some(1. / 60.)))
-}
-/// Every text that can be read, and where.
-fn texts(d: &mut Driver, size: [u32; 2]) -> Vec<(String, Rect)> {
-    let out = frame(d, vec![], size);
-    let screen = bounds(0., 0., size[0] as f32, size[1] as f32);
-    let mut all = vec![];
-    for s in &out.shapes {
-        if let Shape::Text(line) = &s.shape {
-            let seen = line.visual_bounding_rect().intersect(s.clip_rect);
-            if seen.is_positive() && screen.expand(0.5).contains_rect(seen) {
-                all.push((line.galley.text().to_owned(), seen));
-            }
-        }
-    }
-    out.drop_without_applying_deltas();
-    all
 }
 fn click(d: &mut Driver, at: Pos2) {
     run(d, vec![Event::PointerMoved(at)]);
@@ -484,37 +456,7 @@ fn a_picture_of_the_menu() {
         .map(str::to_owned)
         .into();
     let second = folder.shelf().all[1].file.clone();
-    let gpu = Gpu::new(&wgpu::Instance::default(), None)
-        .expect("a graphics driver, which may be Mesa's lavapipe");
-    let target = offscreen(&gpu.device, SIZE);
-    let mut display = Display::new(&gpu, target.format());
-    d.ctx = display.ctx.clone();
-    let mut draw = |d: &mut Driver| {
-        let out = frame(d, vec![], SIZE);
-        let view = target.create_view(&Default::default());
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        // Land in the sun, so that the edge of the panel shows.
-        let clear = wgpu::Color {
-            r: 0.52,
-            g: 0.46,
-            b: 0.36,
-            a: 1.,
-        };
-        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        }));
-        display.paint(&gpu, encoder, &view, SIZE, out);
-        gpu.read_pixels(&target).unwrap()
-    };
+    let mut easel = Easel::new(&mut d);
     for (name, tab, looks, chosen) in [
         ("tree", Tab::All, "", Some(3)),
         ("search", Tab::All, "engine speed", Some(1)),
@@ -524,8 +466,8 @@ fn a_picture_of_the_menu() {
         let menu = &mut d.hud.menu;
         (menu.words, menu.tab, menu.stale) = (looks.into(), tab, true);
         (menu.chosen, menu.compared) = (chosen, Some(second.clone()));
-        draw(&mut d);
-        let pixels = draw(&mut d);
+        easel.draw(&mut d);
+        let pixels = easel.draw(&mut d);
         // Amber says what was changed, and the panel is dark.
         let near = |p: &[u8], c: Color| (0..3).all(|i| p[i].abs_diff(c.to_array()[i]) < 6);
         let inside = |i: usize| {
@@ -536,10 +478,6 @@ fn a_picture_of_the_menu() {
         let amber = menu().filter(|(_, p)| near(p, AMBER)).count();
         let dark = menu().filter(|(_, p)| near(p, INK)).count();
         assert!(amber > 200 && dark > 100_000, "{name}: {amber} and {dark}");
-        if let Some(dir) = std::env::var_os("OXEL_PICTURES") {
-            let file = PathBuf::from(dir).join(format!("parameters-{name}.png"));
-            let picture = image::RgbaImage::from_raw(SIZE[0], SIZE[1], pixels).unwrap();
-            picture.save(file).unwrap();
-        }
+        keep(&format!("parameters-{name}"), pixels);
     }
 }

@@ -787,6 +787,10 @@ impl Domain {
     pub fn tread(&self, wheel: usize) -> &rig::Tread {
         self.truck.tread(wheel)
     }
+    /// Engine and gearbox of the reference pickup, for its dashboard.
+    pub fn power(&self) -> &oxel_vehicle::rigid::Power {
+        &self.truck.power
+    }
     /// Rigid assembly including suspension, wheels and current wheel loads.
     /// World linear momentum (N s) and angular momentum (N m s) about
     /// the instantaneous system centre of mass. No chart offset is applied.

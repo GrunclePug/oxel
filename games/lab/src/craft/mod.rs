@@ -57,6 +57,28 @@ pub struct Card {
     pub shapes: fn() -> Vec<Shape>,
     /// Where a cable can hang on it, from its centre of mass.
     pub hooks: &'static [[f64; 3]],
+    /// What of it the player can switch, on the dashboard and by key.
+    pub switches: &'static [Switch],
+    /// Nobody rides in it. They work at it, and it goes nowhere.
+    pub bench: bool,
+}
+/// Each has the same key in every craft: F, L, X and T.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Switch {
+    FourWheels,
+    LowRange,
+    Lock,
+    Tyres,
+}
+impl Switch {
+    pub fn key(self) -> Key {
+        match self {
+            Self::FourWheels => Key::F,
+            Self::LowRange => Key::L,
+            Self::Lock => Key::X,
+            Self::Tyres => Key::T,
+        }
+    }
 }
 /// Where the camera stands behind it, in metres.
 pub struct Camera {
@@ -109,6 +131,10 @@ impl Card {
     }
     pub fn is_person(&self) -> bool {
         self.key == person::CARD.key
+    }
+    /// Whether one of its switches has this key.
+    pub fn switched_by(&self, key: Key) -> bool {
+        self.switches.iter().any(|s| s.key() == key)
     }
 }
 impl PartialEq for Card {
@@ -208,6 +234,27 @@ impl FromIterator<Key> for Keys {
     }
 }
 
+/// An engine as the dashboard shows it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Engine {
+    /// Of the crank, rad/s, and the most that its controller allows.
+    pub turns: f64,
+    pub limit: f64,
+    /// 0 in neutral, below it in reverse. `None` without a gearbox.
+    pub gear: Option<i32>,
+    pub stalled: bool,
+}
+/// One bolt of a bench as the player sees it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dot {
+    /// To the right and up, in a circle of radius 1.
+    pub at: [f32; 2],
+    /// Its pull as a share of what it can bear.
+    pub fill: f32,
+    /// The one in hand.
+    pub chosen: bool,
+}
+
 /// What frames see of a craft at a tick.
 #[derive(Clone, Debug)]
 pub struct Shown {
@@ -226,6 +273,9 @@ pub struct Shown {
     pub title: Option<&'static str>,
     /// Short facts for the dashboard, three at most.
     pub gauges: Vec<(&'static str, String)>,
+    /// What drives it.
+    pub engine: Option<Engine>,
+    pub dots: Vec<Dot>,
     /// The experiment that this is.
     pub exhibit: Option<Arc<Seen>>,
     /// Waves it makes, finer than the water of the world can carry.
@@ -262,6 +312,8 @@ impl Shown {
             fitted: None,
             title: None,
             gauges: vec![],
+            engine: None,
+            dots: vec![],
             exhibit: None,
             wake: None,
             churn: None,

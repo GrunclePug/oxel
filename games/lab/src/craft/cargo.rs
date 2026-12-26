@@ -32,6 +32,8 @@ pub const CARD: Card = Card {
     build: || Box::<Cargo>::default(),
     shapes: || vec![planks(), drum()],
     hooks: &[],
+    switches: &[],
+    bench: false,
 };
 
 /// Half the size of a crate and its mass: planks and air, a seventh as heavy as

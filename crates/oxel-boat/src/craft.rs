@@ -101,6 +101,8 @@ pub struct Gauges {
     pub speed: f64,
     /// Mean of the engines, turns a minute.
     pub rpm: f64,
+    /// The most that their controller allows, turns a minute.
+    pub limit: f64,
     /// 1 ahead, -1 astern and 0 for out of gear.
     pub gear: f64,
     /// The load stopped an engine. It starts again out of gear.
@@ -405,6 +407,7 @@ impl Boat {
         Gauges {
             speed: v.speed(),
             rpm: mean(&|d| d.crank.abs() / designs::RPM),
+            limit: self.tuning.engine.limit / designs::RPM,
             gear: v.drives.first().map_or(0., |d| d.gear),
             stalled: v.drives.iter().any(|d| !d.motor.fires),
             trim: v.trim(),
