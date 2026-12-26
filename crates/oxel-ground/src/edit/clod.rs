@@ -76,6 +76,8 @@ impl Land {
                 return false;
             }
             let part = cut / whole;
+            // What grew there went along.
+            cell.tear(cut);
             for (v, s) in out.soil.iter_mut().zip(cell.layer.soil) {
                 *v += s * part * area;
             }
@@ -112,8 +114,10 @@ impl Land {
         if all <= 0. || all.is_nan() {
             return;
         }
+        let volume: f64 = clod.soil.iter().sum();
         self.reshape(at, radius, |cell, _, share, _| {
             let travel = cell.layer.travel;
+            cell.tear(volume * share / all);
             cell.layer.deposit_moist(
                 clod.soil.map(|v| v * share / all),
                 1.,
@@ -184,6 +188,7 @@ mod tests {
     fn a_clod_takes_its_minerals_along() {
         let soil = |_: [f64; 2]| Column {
             soil: [0.1, 0.5, 0.3, 0.1],
+            turf: [0., 0., 0.6, 0.],
             ..Column::default()
         };
         let mut world = Domain::new_empty(soil);
@@ -221,6 +226,14 @@ mod tests {
         let gone = world.inventory().minerals_m3;
         assert!(near(gone, out.soil.map(|v| -v)), "{gone:?} {out:?}");
         assert!(near(world.diagnostics().edit_minerals_m3, gone));
+        // No moss is left in the pit, and beside it all of it.
+        let moss = |x: f64| world.sample(Location::new(x, 0., 4.)).turf[2];
+        assert!(
+            moss(4.) < 0.01 && moss(6.) > 0.55,
+            "{} {}",
+            moss(4.),
+            moss(6.)
+        );
         world.step_empty(0.1, at);
         assert!(clod.lock().unwrap().mass() == 0.);
         let rest = world.inventory().minerals_m3;
