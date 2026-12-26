@@ -324,7 +324,7 @@ fn plan(tree: &Tree, detail: Detail) -> Plan {
             )
         }
         Detail::Middle => p([8, 11], [900, 2400], [900, 520], cut(2, false), [190, 2], 0),
-        Detail::Far => p([3, 2], [18, 60], [132, 70], cut(1, false), [66, 1], 0),
+        Detail::Far => p([3, 4], [18, 60], [132, 70], cut(1, false), [66, 1], 0),
     }
 }
 
@@ -529,7 +529,7 @@ pub(super) fn path(b: &Bough, stand: &Stand, detail: Detail) -> Vec<(DVec3, f64)
             .map(|(_, p)| p)
             .collect();
     }
-    if b.parent > 0 || b.order != 1 || stand.shrub() {
+    if b.order != 1 || stand.shrub() {
         return all().collect();
     }
     let mut far = 0.;
@@ -549,7 +549,14 @@ pub(super) fn path(b: &Bough, stand: &Stand, detail: Detail) -> Vec<(DVec3, f64)
     // One that rises steeply is in the stem for longer.
     let way = (b.knots[1] - b.knots[0]).normalize_or(DVec3::X);
     let level = way.with_y(0.).length().max(0.35);
-    let (r, wide) = (b.radii[0], stem_radius(stand, b.knots[0].y));
+    let high = b.knots[0].y;
+    let on_second = b.parent > 0;
+    let wide = if on_second {
+        stand.second_radius(high)
+    } else {
+        stem_radius(stand, high)
+    };
+    let r = b.radii[0];
     let (skin, out) = (wide / level, 1.8 * r / level);
     if far < 1.5 * (skin + out) {
         return all().collect();

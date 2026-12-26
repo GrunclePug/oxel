@@ -2,7 +2,7 @@
 //! and where each of its points goes.
 use super::piece::Piece;
 use crate::{
-    grove::Name,
+    grove::{Name, leaning},
     limbs::WAYS,
     math::*,
     roots::Path,
@@ -63,12 +63,14 @@ pub struct Drawn {
     pub asleep: bool,
     /// Its turn about the vertical when it still stood.
     pub yaw: f64,
+    /// How its lowest link is turned while the body is upright.
+    pub stood: DQuat,
 }
 /// All roots that leave a plate at one place, as one with their section.
 #[derive(Clone, Copy, Debug)]
 pub struct Root {
     /// Where it leaves the plate and which way it goes, m from the foot, in the axes in which it
-    /// grew. The lowest link carries it with its turn less the yaw of the tree.
+    /// grew. The lowest link carries it with its turn less `stood`.
     pub at: DVec3,
     pub out: DVec3,
     pub thick: f64,
@@ -163,6 +165,7 @@ impl Bow {
 impl Piece {
     pub fn drawn(&self, slot: Slot) -> Drawn {
         let yaw = DQuat::from_rotation_y(self.yaw);
+        let mut stood = yaw;
         let (mut ends, mut turns) = (self.body.joints(), self.body.turns());
         if let Some((next, long)) = &self.next {
             let share = self.owes / long;
@@ -181,10 +184,16 @@ impl Piece {
             let lies = ((lean - 20.) / 50.).clamp(0., 1.);
             let lies = lies * lies * (3. - 2. * lies);
             let [low, high] = span.map(|z| lies * self.bow.at(z));
+            // Upright bodies are drawn as they leaned when they grew.
+            let leans = leaning(self.leans.map(|v| (1. - lies) * v));
+            if l.from == self.body.links[0].from {
+                stood = leans * yaw;
+            }
+            let up = l.from * DVec3::Y;
             Held {
                 span,
-                at: *at,
-                turn: turn * yaw,
+                at: *at + turn * (leans * up - up),
+                turn: turn * leans * yaw,
                 bow: [low, (high - low) / l.long],
                 reach: l.limbs.reach,
                 widest: l.limbs.widest,
@@ -234,6 +243,7 @@ impl Piece {
             sways: self.felt(self.owes)[1],
             asleep: self.asleep,
             yaw: self.yaw,
+            stood,
         }
     }
 }

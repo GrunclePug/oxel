@@ -487,7 +487,7 @@ fn patch(
         let class = Class::of(&stem.tree, looks(stem.seed), winter);
         let copy = Copy {
             at: at.map(|v| v as f32),
-            turn: DQuat::from_rotation_y(stem.yaw).as_quat().to_array(),
+            turn: stem.turn().as_quat().to_array(),
             size: class.stretch(&stem.tree),
             tint: (stem.seed >> 40 & 255) as f32 / 255.,
             sky,

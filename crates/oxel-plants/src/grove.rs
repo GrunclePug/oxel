@@ -1,6 +1,7 @@
 //! Where trees stand. A forest without end is a rule and a seed: ask it for a
 //! tile and it always gives the same stems, whatever was asked before.
 use crate::{
+    forest::alike,
     math::*,
     shape::smooth,
     species::{HAZEL, Species, Tree},
@@ -30,8 +31,21 @@ pub struct Stem {
     pub at: Location,
     /// How it is turned about its stem, rad.
     pub yaw: f64,
+    /// Metres along X and Z that it leans aside with each metre of its height.
+    pub leans: [f64; 2],
     /// Makes this one look and break unlike its neighbours.
     pub seed: u64,
+}
+
+impl Stem {
+    /// How its mesh is turned as it stands.
+    pub fn turn(&self) -> DQuat {
+        leaning(self.leans) * DQuat::from_rotation_y(self.yaw)
+    }
+}
+/// Upright to leaning.
+pub(crate) fn leaning([x, z]: [f64; 2]) -> DQuat {
+    DQuat::from_rotation_arc(DVec3::Y, dvec3(x, 1., z).normalize())
 }
 
 /// Trees that share a storey of a wood: giants, what stands under them, thin ones, saplings
@@ -114,6 +128,8 @@ params! {
         pub age: f64 = 1., "age" [0.2..=3., "×", 0.05];
         /// Share of trees that died and still stand.
         pub dead: f64 = 1., "dead trees" [0.0..=10., "×", 0.5];
+        /// How many trees are bent or forked, and how far all of them lean. 0 is a wood of poles.
+        pub crooked: f64 = 1., "crooked trees" [0.0..=5., "×", 0.1];
     }
 }
 /// Says what grows at a place. None is a meadow, a road or a lake.
@@ -401,20 +417,66 @@ impl Grove {
                 _ => {}
             }
         }
+        let mut odd = Draw(own.seed ^ 0xD1B5_4A32_D192_ED03);
+        let chance = ODD * self.lush.crooked;
+        let is_odd = tree.dead == 0. && tree.may_be_odd() && odd.next() < chance;
+        let leans = if tree.rests() {
+            [0.; 2]
+        } else {
+            leans(&tree, own.at, &mut odd).map(|v| self.lush.crooked * v)
+        };
+        let long = leans[0].hypot(leans[1]);
         Stem {
             name,
             tree,
             at: own.at,
             yaw,
-            seed: own.seed,
+            leans: leans.map(|v| v * (STEEPEST / long.max(1e-9)).min(1.)),
+            seed: alike(own.seed, is_odd),
         }
     }
+}
+/// Share of the trees that are forked or crooked.
+const ODD: f64 = 0.16;
+/// No tree that stands leans more, 17 degrees.
+const STEEPEST: f64 = 0.3;
+/// How far a tree leans, as a slope along X and Z: most by a degree or two, some by many, and
+/// the trees of a place to the same side, where the soil crept or light came from.
+fn leans(tree: &Tree, at: Location, draw: &mut Draw) -> [f64; 2] {
+    let much = match tree.kind.shape {
+        "spruce" => 0.5,
+        "birch" => 1.3,
+        "palm" => 1.6,
+        _ => 1.,
+    };
+    // Rayleigh: what comes of many small pushes.
+    let own = 0.022 * (-2. * (1. - draw.next()).ln()).sqrt();
+    let own = own
+        + if draw.next() < 0.07 {
+            0.05 + 0.10 * draw.next()
+        } else {
+            0.
+        };
+    let (s, c) = (2. * PI * draw.next()).sin_cos();
+    // Waves that fit into this many cells, so it is the same everywhere on a planet.
+    const ROUND: i128 = 1 << 16;
+    let [x, z] = at
+        .cell
+        .map(|v| v.rem_euclid(ROUND) as f64 / ROUND as f64 * 2. * PI);
+    let group = [
+        (173. * x + 61. * z).sin() + (47. * x - 211. * z).sin(),
+        (83. * x - 157. * z).sin() + (229. * x + 29. * z).sin(),
+    ];
+    [own * c + 0.013 * group[0], own * s + 0.013 * group[1]].map(|v| much * v)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::species::*;
+    use crate::{
+        forest::{PLAIN, looks},
+        species::*,
+    };
     fn wood(layers: impl Fn() -> Vec<Layer> + Send + Sync + 'static) -> Grove {
         Grove::new(7, move |at| {
             (at.cell[0] > -400).then(|| Cover::of(layers()))
@@ -494,7 +556,12 @@ mod tests {
             stems.iter().map(|s| s.tree.height).sum::<f64>() / stems.len().max(1) as f64
         };
         let turned = |trees, age, dead| {
-            let lush = Lush { trees, age, dead };
+            let lush = Lush {
+                trees,
+                age,
+                dead,
+                ..Lush::default()
+            };
             stands(&even(300.).turned(lush), 4).0
         };
         let usual = stands(&even(300.), 4).0;
@@ -514,6 +581,51 @@ mod tests {
         assert!(mean(&turned(1., 0.2, 1.)) < 0.6 * mean(&usual));
         let dead = |stems: &[Stem]| stems.iter().filter(|s| s.tree.dead > 0.).count();
         assert!(dead(&turned(1., 1., 10.)) > 4 * dead(&usual));
+    }
+    /// All stood straight up once, like poles.
+    #[test]
+    fn trees_lean_and_some_are_crooked() {
+        let pines = |crooked| {
+            let lush = Lush {
+                crooked,
+                ..Lush::default()
+            };
+            let layer = || vec![Layer::new(vec![(&PINE, 1.)], 400., 60.)];
+            stands(&wood(layer).turned(lush), 8).0
+        };
+        let long = |s: &Stem| s.leans[0].hypot(s.leans[1]);
+        let odd = |all: &[Stem]| {
+            let odd = all.iter().filter(|s| looks(s.seed) >= PLAIN).count();
+            odd as f64 / all.len() as f64
+        };
+        let poles = pines(0.);
+        assert!(poles.iter().all(|s| long(s) == 0.) && odd(&poles) == 0.);
+        let usual = pines(1.);
+        assert!((odd(&usual) - ODD).abs() < 0.04, "{}", odd(&usual));
+        let mut leans: Vec<f64> = usual.iter().map(|s| long(s).atan().to_degrees()).collect();
+        leans.sort_by(f64::total_cmp);
+        let at = |share: f64| leans[(share * leans.len() as f64) as usize];
+        assert!((1. ..3.).contains(&at(0.5)), "{}", at(0.5));
+        assert!((4. ..12.).contains(&at(0.97)), "{}", at(0.97));
+        // Neighbours lean to the same side, those far apart do not.
+        let same = |near: bool| {
+            let pairs = usual.iter().enumerate().flat_map(|(i, a)| {
+                let with = usual[i + 1..].iter();
+                with.filter(move |b| (between(a.at, b.at) < 5.) == near)
+                    .map(move |b| a.leans[0] * b.leans[0] + a.leans[1] * b.leans[1])
+            });
+            let (sum, count) = pairs.fold((0., 0.), |(sum, n), v| (sum + v, n + 1.));
+            sum / count
+        };
+        assert!(
+            same(true) > 4. * same(false).abs(),
+            "{} {}",
+            same(true),
+            same(false)
+        );
+        assert!(odd(&pines(4.)) > 0.5);
+        // One that is drawn leaning has its foot where it stood.
+        assert!(usual.iter().all(|s| s.turn().is_normalized()));
     }
     #[test]
     fn as_many_as_asked_and_never_too_close() {

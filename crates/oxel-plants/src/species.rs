@@ -275,6 +275,11 @@ impl Tree {
     pub fn rests(&self) -> bool {
         self.dead > 10.5 && !self.is_broken()
     }
+    /// Whether chance can make it a forked or a crooked one: palms have one bud, shrubs many
+    /// stems, and with small trees nobody sees it.
+    pub(crate) fn may_be_odd(&self) -> bool {
+        self.kind.palm == 0. && self.kind.shape != "hazel" && self.grew() >= 6.
+    }
     /// How far its stem folds after it broke until both parts are free, rad. Dry wood snaps
     /// like a carrot.
     pub fn folds(&self) -> f64 {

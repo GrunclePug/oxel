@@ -117,10 +117,20 @@ pub struct Found {
 }
 /// So many trees of a size look unlike each other. A mesh takes milliseconds to
 /// make, so whoever draws shares them.
-pub const LOOKS: u32 = 3;
+pub const LOOKS: u32 = PLAIN + 2;
+/// The first of them are of trees that grew straight on. One of the next is forked, the
+/// other crooked. Few trees have those.
+pub const PLAIN: u32 = 3;
 /// Makes [`crate::shape::mesh`] draw this tree and no other of its size.
 pub fn looks(seed: u64) -> u32 {
     (seed ^ (seed >> 32)) as u32 % LOOKS
+}
+/// The first seed from this one on that is of a plain tree, or of an odd one.
+pub(crate) fn alike(seed: u64, odd: bool) -> u64 {
+    (0..)
+        .map(|i| seed.wrapping_add(i))
+        .find(|&s| (looks(s) >= PLAIN) == odd)
+        .expect("each of them comes up again")
 }
 
 impl Forest {

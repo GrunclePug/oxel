@@ -194,7 +194,7 @@ pub fn strands(
     };
     let first = &piece.links[0];
     // The way that it has turned since it grew.
-    let turn = first.turn * DQuat::from_rotation_y(-piece.yaw);
+    let turn = first.turn * piece.stood.inverse();
     let from =
         |at: DVec3| DVec3::from_array(piece.origin.translated(at.to_array()).relative_to(eye));
     let sight = SIGHT * woods.fine;

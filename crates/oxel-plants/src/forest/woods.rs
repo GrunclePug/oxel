@@ -256,7 +256,8 @@ impl Woods {
             tree,
             at,
             yaw,
-            seed: draw.0,
+            leans: [0.; 2],
+            seed: super::alike(draw.0, false),
         });
         self.stands.remove(&tile);
         *self.changes.entry(tile).or_default() += 1;
@@ -389,7 +390,7 @@ impl Woods {
             None => Moving::whole(&stem.tree, from, roots),
         };
         body.tough = Draw(stem.seed ^ 0xA0761D6478BD642F).factor(WOOD);
-        let mut piece = Piece::new(name, stem.seed, stem.yaw, body, origin);
+        let mut piece = Piece::new(&stem, body, origin);
         piece.stamp = land.serial();
         piece.canopy = canopy;
         self.changed.insert(name);

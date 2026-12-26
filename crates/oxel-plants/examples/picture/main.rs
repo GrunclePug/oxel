@@ -11,7 +11,7 @@ use image::{
 use oxel_ground::Location;
 use oxel_plants::{
     Species, Tree,
-    forest::{Drawn, looks},
+    forest::{Drawn, LOOKS, looks},
     grove::{Cover, Grove, Layer},
     shape::{Detail, Dress, Material, Part, Plate, Surface, Vertex, mesh, plate, splinters, wound},
     species::*,
@@ -811,6 +811,15 @@ fn main() {
     sheets
         .into_iter()
         .for_each(|(name, picture)| save(&name, picture));
+    // The looks that trees of one size have, the forked and the crooked one last.
+    if wanted("looks") {
+        let of = |kind: &'static Species| {
+            let tree = Tree::aged(kind, years(kind)[1].max(45.));
+            let all: Vec<_> = (0..LOOKS).map(|k| (tree, k, SUMMER)).collect();
+            row(&all, 420. / tree.height as f32, Detail::Near, GRASS)
+        };
+        save("looks", above(&[&PINE, &BIRCH, &SPRUCE, &OAK].map(of)));
+    }
     if wanted("shapes") {
         save("shapes", overview())
     }

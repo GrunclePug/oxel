@@ -45,6 +45,6 @@ assert!(lies.links[0].put([0., 6., 0.].into()).x > 5.);
 
 Needs `oxel-ground` (`Domain`, `Land`, `Location`, `Clod`, `Contact`), `oxel-soil` (soil profiles and bearing plates), `oxel-systems` (graph ports, air field, bodies, pushes, the `Ground` trait), and `oxel-vehicle` (reference pickup hull), plus `glam` and `rayon`.
 
-Limits stated in the code: `Forest` state cannot be saved yet (`Keep::keep` refuses); `Moving` is capped at 12 links; peat soil is unmodelled; palm roots/drag, dead-wood rot rate, limb hooking/damping, and root-clod shedding rates are estimates; `water::sinks_after` does not apply to twigs below 0.1 m diameter.
+Limits stated in the code: trees lean and fork only in pictures, their bodies are upright and have one stem; `Forest` state cannot be saved yet (`Keep::keep` refuses); `Moving` is capped at 12 links; peat soil is unmodelled; palm roots/drag, dead-wood rot rate, limb hooking/damping, and root-clod shedding rates are estimates; `water::sinks_after` does not apply to twigs below 0.1 m diameter.
 
 Data file provenance: [data/SOURCES.md](data/SOURCES.md). Pictures of bark and twigs: [assets/ATTRIBUTION.md](assets/ATTRIBUTION.md).

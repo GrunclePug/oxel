@@ -36,6 +36,7 @@ fn trees() -> Vec<(Tree, u32)> {
             all.push((Tree::new(kind, 0.75 * t.dbh, t.height), 5));
             all.push((Tree::new(kind, 1.5 * t.dbh, t.height), 6));
             all.push((Tree::alone(kind, 0.3), 7));
+            all.extend([3, 4].map(|odd| (Tree::aged(kind, 60.), odd)));
         }
     }
     all
@@ -45,6 +46,56 @@ fn name(t: &Tree) -> String {
 }
 fn triangles(parts: &[Part]) -> usize {
     parts.iter().map(|p| p.indices.len() / 3).sum()
+}
+
+/// Whether a second leader leaves the stem near there.
+fn fork(stand: &Stand, y: f64) -> bool {
+    stand.forks().is_some_and(|[from, _]| (y - from).abs() < 1.)
+}
+
+/// One is forked and one is crooked, where chance made them so, and small ones never are.
+#[test]
+fn some_trees_have_two_tops_or_a_kink() {
+    for kind in [&SPRUCE, &PINE, &BIRCH, &OAK] {
+        let tree = Tree::aged(kind, 60.);
+        let of = |looks| Stand::new(&tree, looks);
+        for plain in 0..3 {
+            assert!(of(plain).forks().is_none());
+        }
+        let forked = of(3);
+        let [from, to] = forked.forks().expect("a fork");
+        assert!(
+            from > 0. && to > 0.8 * tree.height,
+            "{} {from} {to}",
+            kind.name
+        );
+        let apart = |y| norm(sub(forked.stem(y), forked.second(y)));
+        assert!(
+            apart(from) < 1e-9 && apart(to) > 2.5 * tree.dbh,
+            "{}",
+            kind.name
+        );
+        // It carries its share of the crown.
+        let growth = grow(&forked, 0.);
+        let on = |second: bool| {
+            let limbs = growth.boughs.iter().filter(|b| b.order == 1);
+            limbs.filter(|b| (b.parent > 0) == second).count()
+        };
+        assert!(on(true) > 3 && on(false) > 3, "{}", kind.name);
+        // How far the stem strays from the straight line between its ends.
+        let strays = |stand: &Stand| {
+            let top = stand.stem(tree.height);
+            let off = |k: i32| {
+                let share = f64::from(k) / 20.;
+                norm(sub(stand.stem(share * tree.height), scale(top, share)))
+            };
+            (0..=20).map(off).fold(0., f64::max)
+        };
+        let plain = (0..3).map(|k| strays(&of(k))).sum::<f64>() / 3.;
+        assert!(strays(&of(4)) > 1.6 * plain, "{} {plain}", kind.name);
+        let small = Tree::aged(kind, 6.);
+        assert!(small.height > 6. || Stand::new(&small, 3).forks().is_none());
+    }
 }
 
 /// Wood swells where a limb leaves the stem. On limbs that rise steeply all of that was within
@@ -62,7 +113,7 @@ fn limbs_grow_out_of_collars() {
         for limb in limbs {
             let (r, stem) = (limb.radii[0], stand::stem_radius(&stand, limb.knots[0].y));
             // One as thick as the stem has no room for it.
-            if limb.parent != 0 || r > 0.5 * stem {
+            if limb.parent != 0 || r > 0.5 * stem || fork(&stand, limb.knots[0].y) {
                 continue;
             }
             let path = path(limb, &stand, Detail::Near);
@@ -298,13 +349,17 @@ const MARGIN: f64 = 0.3;
 fn a_crown_keeps_to_its_size() {
     let mut wrong = vec![];
     for (tree, seed) in trees() {
+        let stand = Stand::new(&tree, seed);
         for detail in DETAILS {
             let (mut out, mut high, mut low) = (0f64, 0f64, f64::MAX);
             let parts = mesh(&tree, seed, detail, SUMMER);
             let leaves = parts.iter().filter(|p| p.material.surface == Surface::Leaf);
             for v in leaves.flat_map(|p| &p.vertices) {
                 let [x, y, z] = v.position.map(|x| x as f64);
-                out = out.max(x.hypot(z));
+                // It lies around its stems, wherever they lean and fork.
+                let up = y.clamp(0., stand.top());
+                let from = |[a, _, b]: V3| (x - a).hypot(z - b);
+                out = out.max(from(stand.stem(up)).min(from(stand.second(up))));
                 high = high.max(y);
                 low = low.min(y);
             }
@@ -352,7 +407,12 @@ fn limbs_sit_on_a_stem_as_thick_as_the_tree() {
             let foot = b.knots[0];
             if b.order == 1 {
                 assert_eq!(b.carrier, i);
-                let off = foot.distance(DVec3::from_array(stand.stem(foot.y)));
+                let on = if b.parent == 0 {
+                    stand.stem(foot.y)
+                } else {
+                    stand.second(foot.y)
+                };
+                let off = foot.distance(DVec3::from_array(on));
                 assert!(off < 1e-6, "{}: {off}", name(&tree));
                 let stem = tree.diameter(foot.y).max(0.02);
                 assert!(

@@ -57,23 +57,33 @@ fn a_sawn_tree_falls_where_it_should() {
     );
 }
 
-/// A tree is drawn as a body where it stood as a stem. Cut in two, each part has
-/// its own side of the cut and nothing of the other.
+/// A tree is drawn as a body where it stood as a stem, however it leaned. Cut in two, each part
+/// has its own side of the cut and nothing of the other.
 #[test]
 fn what_moved_is_drawn_as_it_stood() {
     let mut world = Domain::new_empty(loam);
     let forest = Forest::join(&mut world);
-    let (here, yaw) = (at(4., 4.), 0.7);
-    let name = forest.plant(&mut world, Tree::new(&SPRUCE, 0.2, 17.), here, yaw);
-    let stem = forest.standing(&world, name.tile)[0];
+    let lush = Lush {
+        crooked: 3.,
+        ..Lush::default()
+    };
+    forest.settle(&mut world, Grove::new(3, spruces(100.)).turned(lush));
+    let all = forest.standing(&world, [0, 0]);
+    let slope = |s: &Stem| s.leans[0].hypot(s.leans[1]);
+    let stem = *all
+        .iter()
+        .max_by(|a, b| slope(a).total_cmp(&slope(b)))
+        .expect("a tree");
+    assert!(slope(&stem) > 0.1);
+    let (name, here) = (stem.name, stem.at);
     let changes = forest.changes(&world, name.tile);
-    let post = End::Place(Location::new(12., 1., 4.));
+    let post = End::Place(here.translated([8., 1., 0.]));
     let cable = forest.tie(&mut world, name, 3., post);
     forest.wind(&mut world, cable, 0.1, 500.);
     for _ in 0..5 {
         world.step_empty(TICK, here);
     }
-    assert!(forest.standing(&world, name.tile).is_empty());
+    assert_eq!(forest.standing(&world, name.tile).len(), all.len() - 1);
     assert_ne!(changes, forest.changes(&world, name.tile));
     let dress = shape::Dress {
         leaves: 1.,
@@ -86,7 +96,7 @@ fn what_moved_is_drawn_as_it_stood() {
     };
     let tree = &forest.moved(&world)[0];
     let stood = shape::mesh(&stem.tree, looks(stem.seed), shape::Detail::Middle, dress);
-    let turn = DQuat::from_rotation_y(stem.yaw);
+    let turn = stem.turn();
     let now = draw(tree);
     let count = |parts: &[shape::Part]| parts.iter().map(|p| p.indices.len()).sum::<usize>();
     assert_eq!(count(&now), count(&stood));
@@ -114,7 +124,7 @@ fn what_moved_is_drawn_as_it_stood() {
     assert!(stump.form() != form && log.form() != form && log.form() != stump.form());
     let cut = log.span()[0];
     assert!((cut - 0.4).abs() < 0.16 && stump.span()[1] == cut);
-    for (part, [low, high]) in [(stump, [0., cut]), (log, [cut, 17.])] {
+    for (part, [low, high]) in [(stump, [0., cut]), (log, [cut, stem.tree.height])] {
         assert_eq!(part.ends[usize::from(low == 0.)], Edge::Sawn);
         for p in &draw(part) {
             for v in p.indices.iter().map(|i| &p.vertices[*i as usize]) {

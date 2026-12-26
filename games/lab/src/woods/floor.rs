@@ -168,6 +168,7 @@ impl Trees {
             tree,
             at,
             yaw,
+            leans: [0.; 2],
             seed: 0,
         });
         Self {

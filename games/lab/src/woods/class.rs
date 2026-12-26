@@ -7,6 +7,7 @@ use oxel_ground_render::{
 };
 use oxel_plants::{
     Species, Tree,
+    forest::PLAIN,
     math::AIR,
     shape::{
         Detail, Dress, Material, Part, Surface, Vertex, mesh,
@@ -18,8 +19,8 @@ use std::collections::HashMap;
 
 /// Steps of height and of slenderness, as logarithms: a sixth up or down in height at most, a
 /// fifth across. A small tree may be stretched by a fourth, for nobody has seen how it grew,
-/// and a dead one by more, for each has broken in a way of its own.
-const STEP: [[f64; 2]; 3] = [[0.3, 0.4], [0.45; 2], [0.7; 2]];
+/// and a dead one by more, for each has broken in a way of its own. So may one that is crooked.
+const STEP: [[f64; 2]; 4] = [[0.3, 0.4], [0.45; 2], [0.7; 2], [0.7, 0.8]];
 /// Lower ones are small, m.
 const SMALL: f64 = 6.;
 /// So many of the looks of `forest::looks` are drawn for small trees.
@@ -52,6 +53,7 @@ impl Class {
         let size = match () {
             () if tree.dead > 0. => 2,
             () if tree.height < SMALL => 1,
+            () if looks >= PLAIN => 3,
             () => 0,
         };
         let steps = STEP[size];
@@ -70,7 +72,7 @@ impl Class {
             tree.open > 0.5,
             dead,
             match size {
-                0 => looks,
+                0 | 3 => looks,
                 1 => looks % FEW,
                 // Few are dead, and seldom two side by side.
                 _ => 0,

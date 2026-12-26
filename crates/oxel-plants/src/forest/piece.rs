@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     around::{Around, Bed},
-    grove::Name,
+    grove::{Name, Stem},
     math::*,
     moving::{Books, Moving, Touch},
     species::Tree,
@@ -153,6 +153,8 @@ pub struct Piece {
     pub name: Name,
     pub seed: u64,
     pub yaw: f64,
+    /// As in [`Stem`]. The body stands upright, only its picture leans.
+    pub leans: [f64; 2],
     pub body: Moving,
     /// Its metres count from here. Heights are elevations.
     pub origin: Location,
@@ -209,12 +211,13 @@ pub struct Piece {
     pub blown: bool,
 }
 impl Piece {
-    pub fn new(name: Name, seed: u64, yaw: f64, body: Moving, origin: Location) -> Self {
-        let tree = body.tree;
+    pub fn new(stem: &Stem, body: Moving, origin: Location) -> Self {
+        let (tree, seed) = (body.tree, stem.seed);
         Self {
-            name,
+            name: stem.name,
             seed,
-            yaw,
+            yaw: stem.yaw,
+            leans: stem.leans,
             body,
             origin,
             clod: None,
@@ -279,7 +282,18 @@ impl Piece {
             ends: [cut, last],
             breaks,
             blown: self.blown,
-            ..Self::new(self.name, self.seed, self.yaw, top, self.origin)
+            ..Self::new(&self.grew(), top, self.origin)
+        }
+    }
+    /// The tree that it was before anything happened to it.
+    fn grew(&self) -> Stem {
+        Stem {
+            name: self.name,
+            tree: self.body.tree,
+            at: self.origin,
+            yaw: self.yaw,
+            leans: self.leans,
+            seed: self.seed,
         }
     }
     pub fn wake(&mut self) {

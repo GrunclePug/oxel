@@ -445,8 +445,18 @@ struct Growing<'a> {
     /// Height of the crown's foot and its length, m, as it was when the tree was whole.
     base: f64,
     long: f64,
+    /// The bough that is its second leader.
+    second: Option<usize>,
 }
 impl Growing<'_> {
+    /// The middle of the stem, or of the second one.
+    fn axis(&self, on: usize, y: f64) -> DVec3 {
+        DVec3::from_array(if Some(on) == self.second {
+            self.stand.second(y)
+        } else {
+            self.stand.stem(y)
+        })
+    }
     /// How far wood reaches from the stem at a height, a little less than the crown.
     fn reach(&self, y: f64) -> f64 {
         let depth = (self.base + self.long - y) / self.long;
@@ -462,9 +472,15 @@ impl Growing<'_> {
     }
     /// How far it is on a straight way until that ends, m.
     fn room(&self, from: DVec3, way: DVec3) -> f64 {
+        let from_axis = |on: usize, p: DVec3| {
+            let axis = self.axis(on, p.y);
+            (p.x - axis.x).hypot(p.z - axis.z)
+        };
         let out = |p: DVec3| {
-            let [x, _, z] = self.stand.stem(p.y);
-            (p.x - x).hypot(p.z - z) - self.reach(p.y)
+            let near = self
+                .second
+                .map_or(f64::INFINITY, |second| from_axis(second, p));
+            near.min(from_axis(0, p)) - self.reach(p.y)
         };
         let mut far = 0.;
         while far < 2.5 * self.long && out(from + (far + 0.1) * way) < 0. {
@@ -473,14 +489,14 @@ impl Growing<'_> {
         far
     }
     /// How far a place is from the middle of the crown, over its radius. That stands over the
-    /// foot, however the stem winds, unless the whole tree leans.
+    /// foot, however a stem winds a little, and goes with one that leans, forks or has a kink.
     fn out(&self, p: DVec3) -> f64 {
-        let [x, _, z] = if self.stand.tree.rests() {
-            self.stand.stem(p.y)
-        } else {
-            [0.; 3]
+        let from = |[x, _, z]: [f64; 3]| (p.x - x).hypot(p.z - z);
+        let aside = match () {
+            () if self.stand.is_plain() => from([0.; 3]),
+            () => from(self.stand.stem(p.y)).min(from(self.stand.second(p.y))),
         };
-        (p.x - x).hypot(p.z - z) / self.stand.radius
+        aside / self.stand.radius
     }
     /// The knots of a bough. It ends where its way leads out of the crown.
     fn run(
@@ -622,8 +638,8 @@ impl Growing<'_> {
             });
         }
     }
-    fn limb(&mut self, y: f64, around: f64, draw: &mut Draw) {
-        let foot = DVec3::from_array(self.stand.stem(y));
+    fn limb(&mut self, on: usize, y: f64, around: f64, draw: &mut Draw) {
+        let foot = self.axis(on, y);
         // 0 at the foot of the crown, 1 at its top.
         let up = ((y - self.base) / self.long).clamp(0., 1.);
         let [low, middle, high] = self.habit.lift;
@@ -649,8 +665,8 @@ impl Growing<'_> {
             for (off, share) in [(0., 1.), (0.6, 0.75), (-0.6, 0.75)] {
                 let y = foot.y - 0.25 * self.habit.whorls * draw.next();
                 self.all.sprigs.push(Sprig {
-                    bough: 0,
-                    foot: DVec3::from_array(self.stand.stem(y)),
+                    bough: on,
+                    foot: self.axis(on, y),
                     out: DQuat::from_rotation_y(off + 0.2 * sway(draw)) * way,
                     face: UP + 0.5 * dvec3(sway(draw), 0., sway(draw)),
                     long: share * (long + 0.6 * twigs.long).min(twigs.long),
@@ -662,7 +678,7 @@ impl Growing<'_> {
         let knots = self.run(draw, foot, way, long, &order);
         let next = self.all.boughs.len();
         self.add(Bough {
-            parent: 0,
+            parent: on,
             order: 1,
             carrier: next,
             radii: vec![],
@@ -670,6 +686,24 @@ impl Growing<'_> {
             dead: false,
         });
         self.dress(next, 0);
+    }
+    /// The second leader, which carries limbs as the first one does.
+    fn fork(&mut self) {
+        const PIECES: u32 = 12;
+        let Some([from, to]) = self.stand.forks() else {
+            return;
+        };
+        let at = |k| from + (to - from) * f64::from(k) / f64::from(PIECES);
+        let knots = (0..=PIECES).map(|k| DVec3::from_array(self.stand.second(at(k))));
+        let knots = knots.collect();
+        self.second = Some(self.add(Bough {
+            parent: 0,
+            order: 0,
+            carrier: 0,
+            knots,
+            radii: vec![],
+            dead: false,
+        }));
     }
     /// Limbs along the stem, in whorls or one by one.
     fn crown(&mut self) {
@@ -687,11 +721,16 @@ impl Growing<'_> {
                 let share = 2. * PI * i as f64 / each;
                 let off = 0.35 * sway(&mut draw);
                 let near = self.habit.strays * self.habit.whorls * sway(&mut draw);
-                self.limb(
-                    (y + near).clamp(self.base, top),
-                    around + share + off,
-                    &mut draw,
-                );
+                let y = (y + near).clamp(self.base, top);
+                // Two leaders share the light between them.
+                let second = self.second.zip(self.stand.forks());
+                let on = match second {
+                    Some((second, [from, to])) if (from..to).contains(&y) && draw.next() < 0.5 => {
+                        second
+                    }
+                    _ => 0,
+                };
+                self.limb(on, y, around + share + off, &mut draw);
             }
             around += TURN;
             // The last years were short ones.
@@ -706,7 +745,7 @@ impl Growing<'_> {
         // Years for which they stay: spruce sheds late, oak and birch soon.
         let (each, keeps, long) = match tree.kind.shape {
             "spruce" => (3.4, 0.75, 0.62),
-            "pine" => (1.1, 0.38, 0.20),
+            "pine" => (1.8, 0.75, 0.34),
             "oak" => (0.5, 0.35, 0.30),
             "birch" => (0.5, 0.30, 0.25),
             _ => return,
@@ -862,6 +901,11 @@ impl Growing<'_> {
             if i > 0 && boughs[i].dead {
                 continue;
             }
+            if Some(i) == self.second {
+                let thick = |p: &DVec3| self.stand.second_radius(p.y);
+                boughs[i].radii = boughs[i].knots.iter().map(thick).collect();
+                continue;
+            }
             let b = &boughs[i];
             if i == 0 || (shrub && cane(b)) {
                 // Stems as thick as the tree says.
@@ -994,11 +1038,13 @@ pub fn grow(stand: &Stand, laden: f64) -> Growth {
         },
         base: if shrub { 0. } else { base },
         long: if shrub { top } else { top - base },
+        second: None,
     };
     match tree.kind.shape {
         "palm" => growing.fronds(),
         _ if shrub => growing.stool(),
         _ => {
+            growing.fork();
             growing.crown();
             // The leader ends in twigs too.
             growing.leader();
@@ -1026,15 +1072,19 @@ impl Growing<'_> {
     fn leader(&mut self) {
         let mut draw = Draw(hash(self.stand.seed, 81));
         let twigs = self.habit.twigs;
-        let top = self.base + self.long;
-        for i in 0..5 {
+        let second = self.second.zip(self.stand.forks());
+        let ends = [
+            Some((0, self.base + self.long)),
+            second.map(|(on, y)| (on, y[1])),
+        ];
+        for (i, (on, top)) in (0..5).flat_map(|i| ends.into_iter().flatten().map(move |e| (i, e))) {
             let down = twigs.long * (0.6 + 0.3 * i as f64);
-            let foot = DVec3::from_array(self.stand.stem(top - down));
+            let foot = self.axis(on, top - down);
             let around = TURN * i as f64 + draw.next();
             let level = dvec3(around.cos(), 0., around.sin());
             let out = (UP + if i == 0 { 0.05 } else { 0.8 } * level).normalize();
             self.all.sprigs.push(Sprig {
-                bough: 0,
+                bough: on,
                 foot,
                 out,
                 face: level + 0.2 * UP,
