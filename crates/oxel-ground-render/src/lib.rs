@@ -1064,6 +1064,7 @@ impl Renderer {
                 woods: _,
                 undergrowth: _,
                 flames: _,
+                planet: _,
             } = s.settings.picture;
             let layer = rays::Layer {
                 pipeline,

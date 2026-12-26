@@ -368,7 +368,12 @@ impl Shown {
     /// The moment at `t` from the tick `self` to the tick `next`.
     pub fn towards(&self, next: &Self, t: f64) -> Self {
         let mut out = next.clone();
-        let chart = |s: &Self| s.flight.as_ref().map(|f| f.chart);
+        // On another planet the same place is a place elsewhere.
+        let chart = |s: &Self| {
+            s.flight
+                .as_ref()
+                .map(|f| (f.chart, std::ptr::from_ref(f.home)))
+        };
         if self.placed != next.placed || self.card != next.card || chart(self) != chart(next) {
             return out;
         }

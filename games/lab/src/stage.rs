@@ -421,6 +421,10 @@ impl Stage {
         let rays = scene.settings.rays
             && (!gpu.rays || self.renderer.follows_rays() || self.knows(gpu, self.look, true));
         self.dress(gpu, desk, report, (crafts, woods), pose, treads);
+        if scene.mesh.pieces.is_empty() {
+            // Trees are made for whoever comes down, and stand there once their ground does.
+            self.cast.grown.crowd.plots.clear();
+        }
         self.renderer.follow(gpu, Some(&sky), self.patient);
         self.renderer.weather(gpu, lately);
         let (wakes, churns, flames) = (wakes(crafts), churns(crafts), flames(crafts));

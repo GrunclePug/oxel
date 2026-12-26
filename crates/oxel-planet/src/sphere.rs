@@ -312,10 +312,16 @@ impl Metric {
     pub fn area(level: u8, id: Id) -> f64 {
         let n = (1u64 << level) as f64;
         let t = |k: i32| tan(std::f64::consts::FRAC_PI_4 * (2. * (k as f64 + 0.5) / n - 1.));
-        let (a, b) = (t(id.i), t(id.j));
-        let d = 1. + a * a + b * b;
-        (1. + a * a) * (1. + b * b) / (d * d.sqrt())
+        square(t(id.i), t(id.j))
     }
+    /// The same from the tangents of a whole face.
+    pub fn share(&self, i: usize, j: usize) -> f64 {
+        square(self.t[i], self.t[j])
+    }
+}
+fn square(a: f64, b: f64) -> f64 {
+    let d = 1. + a * a + b * b;
+    (1. + a * a) * (1. + b * b) / (d * d.sqrt())
 }
 
 #[cfg(test)]

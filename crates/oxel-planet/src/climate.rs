@@ -72,38 +72,46 @@ pub fn rain(g: &mut Draft) {
             (0.062 * (warmth(air[k].3.to_degrees()) - 27. - 0.0065 * height[k].max(0.) * 0.6)).exp()
         })
         .collect();
+    // Air rises at the equator and in the storm belts, sinks near 25. This and
+    // the way over hills stay as they are while the air goes round.
+    let lift: Vec<f64> = (0..n)
+        .into_par_iter()
+        .map(|k| {
+            let (a, _, _, f) = air[k];
+            let deg = f.to_degrees();
+            let lift = 0.085 * (-(deg / 10.).powi(2)).exp()
+                + 0.052 * (-((deg.abs() - 50.) / 16.).powi(2)).exp()
+                + 0.007;
+            let up = (height[k].max(0.) - height[a as usize].max(0.)) * 0.5e-3;
+            if up > 0. {
+                lift + 0.42 * up
+            } else {
+                lift * (1. + 1.2 * up).max(0.15)
+            }
+        })
+        .collect();
     let mut wet = full.clone();
     let mut rain = vec![0.; n];
+    let mut next = wet.clone();
     for _ in 0..220 {
-        let next: Vec<(f64, f64)> = (0..n)
-            .into_par_iter()
-            .map(|k| {
-                let (a, b, _, f) = air[k];
+        next.par_iter_mut()
+            .zip(&mut rain)
+            .enumerate()
+            .with_min_len(4096)
+            .for_each(|(k, (next, rain))| {
+                let (a, b, ..) = air[k];
                 let mut q = 0.6 * wet[a as usize] + 0.4 * wet[b as usize];
-                let deg = f.to_degrees();
                 let sea = height[k] < 0.;
                 if sea {
                     q += 0.09 * (full[k] - q);
                 }
-                // Air rises at the equator and in the storm belts, sinks near 25.
-                let lift = 0.085 * (-(deg / 10.).powi(2)).exp()
-                    + 0.052 * (-((deg.abs() - 50.) / 16.).powi(2)).exp()
-                    + 0.007;
-                let up = (height[k].max(0.) - height[a as usize].max(0.)) * 0.5e-3;
-                let lift = if up > 0. {
-                    lift + 0.42 * up
-                } else {
-                    lift * (1. + 1.2 * up).max(0.15)
-                };
                 let over = (q - full[k]).max(0.);
-                let fall = (q * lift + over * 0.6).min(q);
+                let fall = (q * lift[k] + over * 0.6).min(q);
                 // Half of the rain on land goes back to the air.
-                (q - fall * if sea { 1. } else { 0.55 }, fall)
-            })
-            .collect();
-        for (k, (q, r)) in next.into_iter().enumerate() {
-            (wet[k], rain[k]) = (q, 0.9 * rain[k] + 0.1 * r);
-        }
+                *next = q - fall * if sea { 1. } else { 0.55 };
+                *rain = 0.9 * *rain + 0.1 * fall;
+            });
+        std::mem::swap(&mut wet, &mut next);
     }
     for _ in 0..2 {
         rain = (0..n)
@@ -148,7 +156,8 @@ pub fn rain(g: &mut Draft) {
             ]
         })
         .collect();
-    for (c, [r, t]) in g.cause.iter_mut().zip(field) {
-        (c.rain, c.warm) = (r, t);
-    }
+    g.cause
+        .par_iter_mut()
+        .zip(field)
+        .for_each(|(c, [r, t])| (c.rain, c.warm) = (r, t));
 }

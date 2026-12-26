@@ -596,6 +596,7 @@ mod tests {
         };
         Dials {
             i,
+            home: crate::craft::ship::home::home(),
             chart: 0,
             time: Time(0),
             ground: 0,

@@ -3,9 +3,15 @@
 use crate::law::{self, Ground};
 use crate::noise::{self, fbm, hash, ramp, unit, warp};
 use crate::sphere::*;
+use crate::store::{Progress, Step};
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Mutex;
+use std::sync::atomic::{
+    AtomicU8, AtomicU32,
+    Ordering::{AcqRel, Relaxed},
+};
 
 /// Causes at one place, smooth enough to interpolate between cells.
 #[derive(Clone, Copy, Debug, Default)]
@@ -56,6 +62,21 @@ impl Cause {
     }
 }
 
+/// Percent of the work that are done when the climate and the rivers begin, and
+/// when the rivers end. Measured.
+const CLIMATE: u32 = 13;
+const RIVERS: [u32; 2] = [16, 95];
+/// First level at which rivers are led to the sea.
+const FIRST: u8 = 7;
+/// Rounds for the rivers of a level, and what one of them costs in cells. The
+/// steps that wait for each other cost as much as these cells do.
+fn rounds(level: u8) -> usize {
+    if level == FIRST { 40 } else { 12 }
+}
+fn work(level: u8) -> usize {
+    rounds(level) * (count(level) + 400_000)
+}
+
 /// A globe in the making. [`crate::store::Globe`] is what stays of it.
 pub struct Draft {
     pub seed: u64,
@@ -63,6 +84,8 @@ pub struct Draft {
     pub sphere: Sphere,
     pub cause: Vec<Cause>,
     pub flow: Vec<Flow>,
+    /// Slow noises of the ground in each cell.
+    pub noise: Vec<[f32; law::SLOW - CAUSES]>,
 }
 
 /// One node of the drainage network.
@@ -348,6 +371,10 @@ pub fn nearest(
     keep: impl Fn(usize, usize) -> bool,
 ) -> Vec<(f32, u32)> {
     let mut best = vec![(f32::MAX, u32::MAX); count(level)];
+    let centre: Vec<V3> = (0..best.len())
+        .into_par_iter()
+        .map(|k| s.centre(id_of(level, k)))
+        .collect();
     let mut heap = BinaryHeap::new();
     for (n, &(k, _)) in sources.iter().enumerate() {
         best[k] = (0., n as u32);
@@ -364,10 +391,18 @@ pub fn nearest(
                 continue;
             };
             let j = index(m);
-            if !keep(k as usize, j) {
+            let least = f64::from(best[j].0);
+            if known >= best[j].0 || !keep(k as usize, j) {
                 continue;
             }
-            let far = (arc(s.centre(m), sources[source as usize].1) * 1e-3) as f32;
+            // The straight way through the planet is shorter than the arc, and
+            // found without a function of angles. Most cells end here.
+            let from = sources[source as usize].1;
+            let c = add(centre[j], from, -1.);
+            if dot(c, c) * (RADIUS * 1e-3).powi(2) > least * least * (1. + 1e-5) {
+                continue;
+            }
+            let far = (arc(centre[j], from) * 1e-3) as f32;
             let far = far.max(known);
             if far < best[j].0 {
                 best[j] = (far, source);
@@ -507,6 +542,16 @@ fn shelf(x: f64, from: f64, to: f64, soft: f64) -> f64 {
 
 impl Draft {
     pub fn new(seed: u64, level: u8) -> Self {
+        Self::tell(seed, level, &Progress::new())
+    }
+    /// The same for somebody who shows how far it is.
+    pub fn tell(seed: u64, level: u8, progress: &Progress) -> Self {
+        // On a thread of the pool. From outside, each of thousands of small steps
+        // would have to be handed over and waited for.
+        rayon::scope(|_| Self::make(seed, level, progress))
+    }
+    fn make(seed: u64, level: u8, progress: &Progress) -> Self {
+        progress.set(Step::Plates, 0.);
         let mut t = Tectonics::new(seed);
         let plain = Sphere::new([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
         // Share of the planet inside the shelf edge: land and shelf of Earth.
@@ -528,32 +573,39 @@ impl Draft {
             sphere,
             cause,
             flow: Vec::new(),
+            noise: Vec::new(),
         };
+        progress.set(Step::Climate, CLIMATE as f32);
         crate::climate::rain(&mut g);
-        g.solve();
+        g.solve(progress);
         g
     }
 
     /// Turn the cube so that its eight corners, the only places where the
     /// grid is not regular, lie in the open sea.
     fn turned(t: &Tectonics) -> Sphere {
-        let mut best = (f64::MAX, None);
-        for k in 0..4000u64 {
+        let axes = |k: u64| {
             let z = direction(hash(t.seed ^ 0xc0, k));
             let x = unit_tangent(z, direction(hash(t.seed ^ 0xc1, k)));
-            let y = cross(z, x);
-            let worst = (0..8)
-                .map(|c| {
-                    let s = |b: u32| if c >> b & 1 == 0 { 1. } else { -1. };
-                    let p = add(add(scale(x, s(0)), y, s(1)), z, s(2));
-                    t.crust(crate::sphere::unit(p))
-                })
-                .fold(f64::MIN, f64::max);
-            if worst < best.0 {
-                best = (worst, Some([x, y, z]));
-            }
-        }
-        Sphere::new(best.1.expect("the first turn beats the start value"))
+            [x, cross(z, x), z]
+        };
+        let best = (0..4000u64)
+            .into_par_iter()
+            .map(|k| {
+                let [x, y, z] = axes(k);
+                let worst = (0..8)
+                    .map(|c| {
+                        let s = |b: u32| if c >> b & 1 == 0 { 1. } else { -1. };
+                        let p = add(add(scale(x, s(0)), y, s(1)), z, s(2));
+                        t.crust(crate::sphere::unit(p))
+                    })
+                    .fold(f64::MIN, f64::max);
+                (worst, k)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .expect("there are 4000 turns")
+            .1;
+        Sphere::new(axes(best))
     }
 
     pub fn sample(&self, p: (u8, f64, f64)) -> Cause {
@@ -597,12 +649,9 @@ impl Tectonics {
                 v.iter().map(|b| b.1).collect(),
             )
         };
-        let (at, closing) = pick(&|b| b.closing > 1.);
-        let near_closing = nearest(s, rough, &at, |_, _| true);
-        let (at, parting) = pick(&|b| b.closing < -0.6);
-        let near_parting = nearest(s, rough, &at, |a, b| plates[a] == plates[b]);
-        let (at, _) = pick(&|b| b.closing <= 1.);
-        let near_other = nearest(s, rough, &at, |_, _| true);
+        let (at_closing, closing) = pick(&|b| b.closing > 1.);
+        let (at_parting, parting) = pick(&|b| b.closing < -0.6);
+        let (at_other, _) = pick(&|b| b.closing <= 1.);
         let coast: Vec<(usize, V3)> = (0..n)
             .into_par_iter()
             .filter_map(|k| {
@@ -614,7 +663,17 @@ impl Tectonics {
                     .then(|| (k, s.centre(id)))
             })
             .collect();
-        let near_coast = nearest(s, rough, &coast, |_, _| true);
+        // Each of them runs on one thread, so all at once.
+        let to = |at: &[(usize, V3)]| nearest(s, rough, at, |_, _| true);
+        let ((near_closing, near_parting), (near_other, near_coast)) = rayon::join(
+            || {
+                rayon::join(
+                    || to(&at_closing),
+                    || nearest(s, rough, &at_parting, |a, b| plates[a] == plates[b]),
+                )
+            },
+            || rayon::join(|| to(&at_other), || to(&coast)),
+        );
         // Attributes of the nearest border jump where two borders are equally
         // near. A few steps of averaging hide the line.
         let mut raw: Vec<[f32; CAUSES]> = (0..n)
@@ -924,11 +983,11 @@ impl Draft {
     /// Rivers of the whole planet, from 78 km down to the final pitch. Every
     /// round takes slopes from the catchments of the last one, climbs from the
     /// deep sea along the cheapest way, and counts catchments again.
-    fn solve(&mut self) {
+    fn solve(&mut self, progress: &Progress) {
         let mut flow: Vec<Flow> = Vec::new();
-        for level in 7..=self.level {
+        for level in FIRST..=self.level {
             let up = self.level - level;
-            let ground: Vec<Ground> = (0..count(level))
+            let (ground, noise): (Vec<Ground>, Vec<_>) = (0..count(level))
                 .into_par_iter()
                 .map(|k| {
                     let id = id_of(level, k);
@@ -939,19 +998,23 @@ impl Draft {
                     } else {
                         self.sample((id.face, mid(id.i), mid(id.j)))
                     };
-                    law::ground(
-                        self.seed,
-                        p,
-                        &law::slow(self.seed, p, &c, 0.),
-                        0.,
-                        pitch(level),
-                    )
+                    let noise = if law::plain(&c) {
+                        Default::default()
+                    } else {
+                        law::noises(self.seed, p, 0.)
+                    };
+                    let slow = law::with(&c, &noise);
+                    (law::ground(self.seed, p, &slow, 0., pitch(level)), noise)
                 })
-                .collect();
+                .unzip();
+            if up == 0 {
+                self.noise = noise;
+            }
             let area: Vec<f32> = if flow.is_empty() {
                 vec![0.; ground.len()]
             } else {
                 (0..ground.len())
+                    .into_par_iter()
                     .map(|k| {
                         let id = id_of(level, k);
                         flow[index(Id {
@@ -964,159 +1027,89 @@ impl Draft {
                     })
                     .collect()
             };
-            flow = self.settle(level, &ground, area, if level == 7 { 40 } else { 12 });
+            let (before, all) = [FIRST..level, FIRST..self.level + 1]
+                .map(|l| l.map(work).sum::<usize>() as f32)
+                .into();
+            flow = self.settle(level, &ground, flow, area, &|part| {
+                let done = (before + part * work(level) as f32) / all;
+                let [from, to] = RIVERS.map(|v| v as f32);
+                progress.set(Step::Rivers, from + done * (to - from));
+            });
         }
         self.flow = flow;
-        self.pools();
     }
 
     /// Sea level for rivers that reach the sea. A lake in a closed basin
     /// grows until it loses to the air what its rivers bring.
-    fn pools(&mut self) {
-        let n = self.flow.len();
-        let mut known = vec![false; n];
-        let mut path = Vec::new();
-        for k in 0..n {
-            let mut at = k;
-            while !known[at] && self.flow[at].to < 8 {
-                path.push(at);
-                let f = self.flow[at];
-                at = index(
-                    self.sphere
-                        .neighbour(id_of(self.level, at), f.to as usize)
-                        .expect("rivers do not end at corners"),
-                );
-            }
-            if !known[at] {
-                known[at] = true;
-                if self.flow[at].to == SINK {
-                    let (f, lake) = (self.flow[at], lake(&self.flow[at], &self.cause[at]));
-                    // Its floor rises some metres per km from the middle.
-                    let deep = if f.water / f.area < 0.004 {
-                        -1.5
-                    } else {
-                        law::floor_rise((lake / std::f64::consts::PI).sqrt())
-                    };
-                    self.flow[at].pool = f.z + deep as f32;
-                }
-            }
-            let pool = self.flow[at].pool;
-            for p in path.drain(..) {
-                known[p] = true;
-                self.flow[p].pool = pool;
-            }
+    fn pools(&self, net: &Net, flow: &mut [Flow]) {
+        let sinks: Vec<u32> = (0..flow.len() as u32)
+            .into_par_iter()
+            .filter(|&k| flow[k as usize].to == SINK)
+            .collect();
+        let pool: Vec<AtomicU32> = (0..flow.len())
+            .into_par_iter()
+            .map(|_| AtomicU32::new(0))
+            .collect();
+        for &k in &sinks {
+            let k = k as usize;
+            let (f, lake) = (flow[k], lake(&flow[k], &self.cause[k]));
+            // Its floor rises some metres per km from the middle.
+            let deep = if f.water / f.area < 0.004 {
+                -1.5
+            } else {
+                law::floor_rise((lake / std::f64::consts::PI).sqrt())
+            };
+            set(&pool[k], f.z + deep as f32);
         }
+        net.walk(&sinks, &|k, m, _, _: &mut Vec<()>| {
+            set(&pool[k], get(&pool[m]));
+            true
+        });
+        flow.par_iter_mut()
+            .zip(&pool)
+            .for_each(|(f, pool)| f.pool = get(pool));
     }
 
-    fn settle(&self, level: u8, ground: &[Ground], mut area: Vec<f32>, rounds: usize) -> Vec<Flow> {
-        let s = &self.sphere;
-        let n = ground.len();
+    fn settle(
+        &self,
+        level: u8,
+        ground: &[Ground],
+        above: Vec<Flow>,
+        mut area: Vec<f32>,
+        tell: &dyn Fn(f32),
+    ) -> Vec<Flow> {
         let h = pitch(level);
-        let links: Vec<[(u32, f32); 8]> = (0..n)
-            .into_par_iter()
-            .map(|k| {
-                let id = id_of(level, k);
-                let p = s.centre(id);
-                std::array::from_fn(|d| {
-                    s.neighbour(id, d).map_or((u32::MAX, 0.), |m| {
-                        // Paths of equal length differ a little, or rivers
-                        // would follow the grid.
-                        let e = unit(
-                            hash(noise::of(self.seed ^ 3, id), 0)
-                                ^ hash(noise::of(self.seed ^ 3, m), 0),
-                        );
-                        (
-                            index(m) as u32,
-                            (arc(p, s.centre(m)) * (0.8 + 0.4 * e)) as f32,
-                        )
-                    })
-                })
-            })
-            .collect();
-        let sinks = self.sinks(level, ground);
-        let mut flow = vec![Flow::default(); n];
-        let mut load = vec![0f32; n];
-        for _ in 0..rounds {
-            let slope: Vec<law::Slope> = (0..n)
-                .into_par_iter()
-                .map(|k| ground[k].slope(area[k].max((h * h) as f32), load[k]))
-                .collect();
-            let mut heap = BinaryHeap::with_capacity(n / 2);
-            let key = |z: f32| Reverse((z + 20_000.).to_bits());
-            for (k, f) in flow.iter_mut().enumerate() {
-                let g = &ground[k];
-                *f = Flow {
-                    z: f32::MAX,
-                    ..Flow::default()
-                };
-                if g.deep() || sinks[k] {
-                    // A sinking floor lies far below the land around it. High
-                    // up it is filled with what its rivers could not take away.
-                    f.z = if g.deep() { g.top } else { g.floor() };
-                    f.to = if g.deep() { DEEP } else { SINK };
-                    let coast = !g.deep()
-                        || links[k]
-                            .iter()
-                            .any(|l| l.0 != u32::MAX && !ground[l.0 as usize].deep());
-                    if coast {
-                        heap.push((key(f.z), k as u32));
-                    }
-                }
-            }
-            let mut order: Vec<u32> = Vec::with_capacity(n / 2);
-            while let Some((z, k)) = heap.pop() {
-                let from = flow[k as usize];
-                if z != key(from.z) {
-                    continue;
-                }
-                order.push(k);
-                for (d, back) in links[k as usize].iter().enumerate() {
-                    let j = back.0 as usize;
-                    if back.0 == u32::MAX || flow[j].z <= from.z {
-                        continue;
-                    }
-                    // `links` of the higher cell knows the way back.
-                    let e = links[j]
-                        .iter()
-                        .position(|l| l.0 == k)
-                        .unwrap_or((d + 4) & 7);
-                    let z = ground[j].climb(from.z, slope[j], links[j][e].1);
-                    if z < flow[j].z {
-                        flow[j].z = z;
-                        flow[j].to = e as u8;
-                        heap.push((key(z), j as u32));
-                    }
-                }
-            }
-            for &k in order.iter().rev() {
-                let g = &ground[k as usize];
-                let own = (h * h * Metric::area(level, id_of(level, k as usize))) as f32;
-                let f = &mut flow[k as usize];
-                f.area += own;
-                f.water += own * g.runoff;
-                f.load = (f.load + own * g.lift * 1e-3).max(0.);
-                if f.to < 8 {
-                    let f = *f;
-                    let r = &mut flow[links[k as usize][f.to as usize].0 as usize];
-                    r.area += f.area;
-                    r.water += f.water;
-                    r.load += f.load;
-                }
-            }
-            for (k, f) in flow.iter().enumerate() {
-                // Half the step in the logarithm keeps two rivers from
-                // stealing the same land in turns.
-                area[k] = if area[k] > 0. {
-                    (area[k] * f.area.max(1.)).sqrt()
-                } else {
-                    f.area
-                };
-                load[k] = if f.area > 0. {
-                    f.load / f.area * 1e3
-                } else {
-                    0.
-                };
-            }
+        let mut net = Net::new(self, level, ground);
+        net.begin(&above, &area);
+        drop(above);
+        let mut load = vec![0f32; ground.len()];
+        for round in 0..rounds(level) {
+            tell(round as f32 / rounds(level) as f32);
+            net.slope
+                .par_iter_mut()
+                .zip(ground)
+                .zip(area.par_iter().zip(&load))
+                .for_each(|((s, g), (area, load))| *s = g.slope(area.max((h * h) as f32), *load));
+            net.settle();
+            net.gather();
+            area.par_iter_mut()
+                .zip(&mut load)
+                .zip(&net.sum)
+                .for_each(|((area, load), sum)| {
+                    let [own, _, rock] = [0, 1, 2].map(|i| get(&sum[i]));
+                    // Half the step in the logarithm keeps two rivers from
+                    // stealing the same land in turns.
+                    *area = if *area > 0. {
+                        (*area * own.max(1.)).sqrt()
+                    } else {
+                        own
+                    };
+                    *load = if own > 0. { rock / own * 1e3 } else { 0. };
+                });
+        }
+        let mut flow = net.flow();
+        if level == self.level {
+            self.pools(&net, &mut flow);
         }
         flow
     }
@@ -1161,5 +1154,540 @@ impl Draft {
                 true
             })
             .collect()
+    }
+}
+
+fn get(v: &AtomicU32) -> f32 {
+    f32::from_bits(v.load(Relaxed))
+}
+fn set(v: &AtomicU32, to: f32) {
+    v.store(to.to_bits(), Relaxed);
+}
+/// Not reached yet.
+const VOID: u8 = 255;
+/// Catchments of more cells than this are worth a task of their own.
+const BRANCH: u32 = 1024;
+
+/// All cells of a level with the way that water takes over them. A cell lies as
+/// high as the lowest of its ways out leads it, and each way out leads up from
+/// a neighbour. So there is one solution, whoever finds it in whatever order.
+///
+/// It is found from any rivers that lead down to a sea or a basin: heights
+/// along them, then a better way out for each cell that has one, and heights
+/// again (policy iteration, Howard 1960).
+struct Net<'a> {
+    sphere: &'a Sphere,
+    level: u8,
+    ground: &'a [Ground],
+    /// Lengths of the ways to the eight neighbours, m.
+    far: Vec<[f32; 8]>,
+    /// Height of a cell where a river may end, `f32::MAX` elsewhere.
+    end: Vec<f32>,
+    /// Deep sea floor among deep sea floor. No river comes from there unless a
+    /// canyon has cut into it.
+    calm: Vec<bool>,
+    /// Cells whose height the solution has to find.
+    open: Vec<u32>,
+    slope: Vec<law::Slope>,
+    z: Vec<AtomicU32>,
+    to: Vec<AtomicU8>,
+    /// The neighbours that drain to a cell, a bit for each direction.
+    from: Vec<AtomicU8>,
+    /// Neighbours that have not said yet what they bring.
+    wait: Vec<AtomicU8>,
+    /// Catchment, water and rock, as in [`Flow`].
+    sum: Vec<[AtomicU32; 3]>,
+    mark: Vec<AtomicU32>,
+    tick: u32,
+    /// Area of a square of the grid, and tangents for [`Metric`].
+    square: f64,
+    line: Metric,
+}
+
+impl<'a> Net<'a> {
+    fn new(d: &'a Draft, level: u8, ground: &'a [Ground]) -> Self {
+        let n = ground.len();
+        let s = &d.sphere;
+        let h = pitch(level);
+        let sinks = d.sinks(level, ground);
+        let mut net = Self {
+            sphere: s,
+            level,
+            ground,
+            far: Vec::new(),
+            end: Vec::new(),
+            calm: Vec::new(),
+            open: Vec::new(),
+            slope: vec![law::Slope::default(); n],
+            z: Vec::new(),
+            to: (0..n)
+                .into_par_iter()
+                .map(|_| AtomicU8::new(VOID))
+                .collect(),
+            from: (0..n).into_par_iter().map(|_| AtomicU8::new(0)).collect(),
+            wait: (0..n).into_par_iter().map(|_| AtomicU8::new(0)).collect(),
+            sum: (0..n).into_par_iter().map(|_| Default::default()).collect(),
+            mark: (0..n).into_par_iter().map(|_| AtomicU32::new(0)).collect(),
+            tick: 0,
+            square: h * h,
+            line: Metric::new(level, 0, 1 << level),
+        };
+        let centre: Vec<V3> = (0..n)
+            .into_par_iter()
+            .map(|k| s.centre(id_of(level, k)))
+            .collect();
+        let salt: Vec<u64> = (0..n)
+            .into_par_iter()
+            .map(|k| hash(noise::of(d.seed ^ 3, id_of(level, k)), 0))
+            .collect();
+        net.far = (0..n)
+            .into_par_iter()
+            .map(|k| {
+                std::array::from_fn(|d| {
+                    net.near(k, d).map_or(0., |m| {
+                        // Paths of equal length differ a little, or rivers
+                        // would follow the grid.
+                        let e = unit(salt[k] ^ salt[m]);
+                        (arc(centre[k], centre[m]) * (0.8 + 0.4 * e)) as f32
+                    })
+                })
+            })
+            .collect();
+        drop((centre, salt));
+        net.end = ground
+            .par_iter()
+            .zip(sinks)
+            .map(|(g, sink)| {
+                // A sinking floor lies far below the land around it. High up it
+                // is filled with what its rivers could not take away.
+                if g.deep() {
+                    g.top
+                } else if sink {
+                    g.floor()
+                } else {
+                    f32::MAX
+                }
+            })
+            .collect();
+        net.calm = (0..n)
+            .into_par_iter()
+            .map(|k| ground[k].deep() && net.around(k).all(|m| ground[m].deep()))
+            .collect();
+        net.open = (0..n)
+            .into_par_iter()
+            .filter(|&k| !net.calm[k] || !net.around(k).all(|m| net.calm[m]))
+            .map(|k| k as u32)
+            .collect();
+        net.to.par_iter().enumerate().for_each(|(k, to)| {
+            if net.end[k] < f32::MAX {
+                to.store(if ground[k].deep() { DEEP } else { SINK }, Relaxed);
+            }
+        });
+        net.z = net
+            .end
+            .par_iter()
+            .map(|z| AtomicU32::new(z.to_bits()))
+            .collect();
+        net
+    }
+
+    fn near(&self, k: usize, d: usize) -> Option<usize> {
+        let last = (1usize << self.level) - 1;
+        let (i, j) = (k & last, k >> self.level & last);
+        if (1..last).contains(&i) && (1..last).contains(&j) {
+            let [x, y] = DIRS[d];
+            return Some((k as isize + x as isize + ((y as isize) << self.level)) as usize);
+        }
+        self.sphere.neighbour(id_of(self.level, k), d).map(index)
+    }
+
+    fn around(&self, k: usize) -> impl Iterator<Item = usize> {
+        (0..8).filter_map(move |d| self.near(k, d))
+    }
+
+    /// Whether rivers can come down to this cell as it lies now.
+    fn takes(&self, k: usize, z: f32) -> bool {
+        !self.calm[k] || z < self.end[k]
+    }
+
+    /// Height of a cell and where it drains to as its neighbours lie now.
+    fn lowest(&self, k: usize) -> (f32, u8) {
+        let end = self.end[k];
+        let mut best = match end {
+            f32::MAX => (end, VOID),
+            _ if self.ground[k].deep() => (end, DEEP),
+            _ => (end, SINK),
+        };
+        let mut from = k;
+        for d in 0..8 {
+            let Some(m) = self.near(k, d) else { continue };
+            let z = get(&self.z[m]);
+            // Every way leads up.
+            if z > best.0 || !self.takes(m, z) {
+                continue;
+            }
+            let up = self.ground[k].climb(z, self.slope[k], self.far[k][d]);
+            // Of two ways to the same height the one that begins lower.
+            if up < best.0 || up == best.0 && best.1 < 8 && self.order(m, from).is_lt() {
+                (best, from) = ((up, d as u8), m);
+            }
+        }
+        best
+    }
+
+    /// Rivers to begin with, those of the level above: each cell goes on in the
+    /// direction of the cell that it is a quarter of.
+    fn begin(&mut self, above: &[Flow], area: &[f32]) {
+        if above.is_empty() {
+            return;
+        }
+        self.to.par_iter().enumerate().for_each(|(k, to)| {
+            let id = id_of(self.level, k);
+            let up = Id {
+                level: self.level - 1,
+                i: id.i / 2,
+                j: id.j / 2,
+                ..id
+            };
+            let way = above[index(up)].to;
+            if way >= 8 || to.load(Relaxed) != VOID {
+                return;
+            }
+            let v = DIRS[way as usize];
+            // First to that side or corner of the four, then across.
+            let own = [id.i & 1, id.j & 1];
+            let inside = [0, 1].map(|a| {
+                let there = own[a] == i32::from(v[a] > 0);
+                if there { 0 } else { v[a] }
+            });
+            let on = if inside == [0; 2] { v } else { inside };
+            let d = DIRS.iter().position(|d| *d == on);
+            to.store(d.expect("it has a direction") as u8, Relaxed);
+        });
+        self.from.par_iter().enumerate().for_each(|(k, from)| {
+            let mask = (0..8).filter(|&d| {
+                self.near(k, d).is_some_and(|m| {
+                    let to = self.to[m].load(Relaxed);
+                    to < 8 && self.near(m, to as usize) == Some(k)
+                })
+            });
+            from.store(mask.fold(0, |all, d| all | 1 << d), Relaxed);
+        });
+        self.sum
+            .par_iter()
+            .zip(area)
+            .for_each(|(sum, area)| set(&sum[0], *area));
+    }
+
+    /// Height of a cell that drains to its neighbour `m` in direction `d`.
+    fn over(&self, k: usize, m: usize, d: usize) -> f32 {
+        let below = get(&self.z[m]);
+        if !self.takes(m, below) {
+            return self.end[k];
+        }
+        let up = self.ground[k].climb(below, self.slope[k], self.far[k][d]);
+        up.min(self.end[k])
+    }
+
+    /// Heights along the rivers as they run now, for all that drains to some cells.
+    /// Returns the cells that lie otherwise than before, with the lower of both
+    /// heights. Where nothing changes it goes no farther up, except through cells
+    /// marked with `tick`, whose heights have just changed.
+    fn climb(&self, from: &[u32], tick: u32) -> Vec<(u32, f32)> {
+        self.walk(from, &|k, m, d, all| {
+            let (z, old) = (self.over(k, m, d), get(&self.z[k]));
+            set(&self.z[k], z);
+            if z != old {
+                all.push((k as u32, z.min(old)));
+            }
+            let marked = self.mark[k].swap(0, Relaxed) == tick;
+            z != old || marked
+        })
+    }
+
+    /// Finds the solution for the slopes of this round.
+    fn settle(&mut self) {
+        let ends = |k: usize| self.to[k].load(Relaxed) >= 8;
+        let roots: Vec<u32> = (0..self.z.len())
+            .into_par_iter()
+            .filter(|&k| ends(k) && self.from[k].load(Relaxed) != 0 && !self.calm[k])
+            .map(|k| k as u32)
+            .collect();
+        let cut: Vec<usize> = (0..self.z.len())
+            .into_par_iter()
+            .filter(|&k| self.calm[k] && !ends(k))
+            .collect();
+        let mut list = self.open.clone();
+        for k in cut {
+            list.push(k as u32);
+            list.extend(self.around(k).map(|m| m as u32));
+        }
+        list.par_sort_unstable();
+        list.dedup();
+        self.walk(&roots, &|k, m, d, _: &mut Vec<()>| {
+            set(&self.z[k], self.over(k, m, d));
+            true
+        });
+        let mut tick = self.tick;
+        while !list.is_empty() {
+            let net = &*self;
+            let news: Vec<(u32, f32, u8)> = list
+                .par_iter()
+                .with_min_len(256)
+                .filter_map(|&k| {
+                    let at = k as usize;
+                    let (z, to) = net.lowest(at);
+                    (z != get(&net.z[at]) || to != net.to[at].load(Relaxed)).then_some((k, z, to))
+                })
+                .collect();
+            tick += 1;
+            // All of them turn at once. No ring comes of that: each goes to a cell
+            // that lies lower than itself.
+            let mut moved: Vec<(u32, f32)> = news
+                .par_iter()
+                .with_min_len(256)
+                .filter_map(|&(k, z, to)| {
+                    let at = k as usize;
+                    net.turn(at, to);
+                    let old = get(&net.z[at]);
+                    set(&net.z[at], z);
+                    (z != old).then(|| {
+                        net.mark[at].store(tick, Relaxed);
+                        (k, z.min(old))
+                    })
+                })
+                .collect();
+            // What drains to them follows, first where nothing below has moved.
+            let mut rest: Vec<u32> = moved.iter().map(|c| c.0).collect();
+            while !rest.is_empty() {
+                let first: Vec<u32> = rest
+                    .par_iter()
+                    .with_min_len(64)
+                    .copied()
+                    .filter(|&k| !net.follows(k as usize, tick))
+                    .collect();
+                for &k in &first {
+                    net.mark[k as usize].store(0, Relaxed);
+                }
+                moved.append(&mut net.climb(&first, tick));
+                rest.retain(|&k| net.mark[k as usize].load(Relaxed) == tick);
+            }
+            tick += 1;
+            let mine = |m: usize| net.mark[m].swap(tick, Relaxed) != tick;
+            list = moved
+                .par_iter()
+                .with_min_len(256)
+                .flat_map_iter(|&(k, low)| {
+                    let at = k as usize;
+                    // It lies as low as its own end again, and leads nowhere else.
+                    let back = get(&net.z[at]) == net.end[at] && net.next(at).is_some();
+                    let around = net.around(at).filter(move |&m| get(&net.z[m]) > low);
+                    around
+                        .chain(back.then_some(at))
+                        .filter(|&m| mine(m))
+                        .map(|m| m as u32)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+        }
+        self.tick = tick;
+    }
+
+    /// Whether a cell marked with this number lies on the way down from here.
+    fn follows(&self, k: usize, tick: u32) -> bool {
+        let mut at = k;
+        while let Some(next) = self.next(at) {
+            if self.mark[next].load(Relaxed) == tick {
+                return true;
+            }
+            at = next;
+        }
+        false
+    }
+
+    /// Where a cell drains to.
+    fn next(&self, k: usize) -> Option<usize> {
+        let to = self.to[k].load(Relaxed);
+        (to < 8).then(|| {
+            self.near(k, to as usize)
+                .expect("rivers do not end at corners")
+        })
+    }
+
+    /// Gives a cell another way out.
+    fn turn(&self, k: usize, to: u8) {
+        let bit = |m: usize| {
+            let d = (0..8).find(|&d| self.near(m, d) == Some(k));
+            1u8 << d.expect("neighbours know each other")
+        };
+        if let Some(m) = self.next(k) {
+            self.from[m].fetch_and(!bit(m), Relaxed);
+        }
+        self.to[k].store(to, Relaxed);
+        if let Some(m) = self.next(k) {
+            self.from[m].fetch_or(bit(m), Relaxed);
+        }
+    }
+
+    /// Visits everything that drains to some cells, each after the one it
+    /// drains to: the cell, where it drains to, in which direction, and a list for
+    /// what there is to say. Goes on above a cell if the visit says so.
+    fn walk<T: Send>(
+        &self,
+        roots: &[u32],
+        visit: &(impl Fn(usize, usize, usize, &mut Vec<T>) -> bool + Sync),
+    ) -> Vec<T> {
+        let all = Mutex::default();
+        rayon::scope(|s| {
+            for part in roots.chunks(64) {
+                let all = &all;
+                s.spawn(move |s| self.branch(s, part.to_vec(), all, visit));
+            }
+        });
+        all.into_inner().expect("no holder of the lock panicked")
+    }
+    fn branch<'s, T: Send>(
+        &'s self,
+        scope: &rayon::Scope<'s>,
+        mut todo: Vec<u32>,
+        all: &'s Mutex<Vec<T>>,
+        visit: &'s (impl Fn(usize, usize, usize, &mut Vec<T>) -> bool + Sync),
+    ) {
+        let large = BRANCH as f32 * self.square as f32;
+        let mut said = Vec::new();
+        while let Some(m) = todo.pop() {
+            let m = m as usize;
+            for k in self.donors(m) {
+                if !visit(k, m, self.to[k].load(Relaxed) as usize, &mut said) {
+                    continue;
+                }
+                // One of them goes on here, or a long river would be a task a cell.
+                if todo.is_empty() || get(&self.sum[k][0]) < large {
+                    todo.push(k as u32);
+                } else {
+                    scope.spawn(move |s| self.branch(s, vec![k as u32], all, visit));
+                }
+            }
+        }
+        if !said.is_empty() {
+            all.lock()
+                .expect("no holder of the lock panicked")
+                .append(&mut said);
+        }
+    }
+    fn donors(&self, k: usize) -> impl Iterator<Item = usize> {
+        let from = self.from[k].load(Relaxed);
+        (0..8)
+            .filter(move |d| from >> d & 1 == 1)
+            .filter_map(move |d| self.near(k, d))
+    }
+
+    /// The order of two cells in which rivers come down to a third.
+    fn order(&self, a: usize, b: usize) -> std::cmp::Ordering {
+        let key = |k: usize| ((get(&self.z[k]) + 20_000.).to_bits(), Reverse(k));
+        key(a).cmp(&key(b))
+    }
+
+    /// Adds up catchments, water and rock from the divides down.
+    fn gather(&self) {
+        (0..self.z.len()).into_par_iter().for_each(|k| {
+            for s in &self.sum[k] {
+                set(s, 0.);
+            }
+            let from = self.from[k].load(Relaxed).count_ones();
+            self.wait[k].store(from as u8, Relaxed);
+        });
+        let last = (1usize << self.level) - 1;
+        (0..self.z.len()).into_par_iter().for_each(|k| {
+            let to = self.to[k].load(Relaxed);
+            if self.from[k].load(Relaxed) != 0 || to == VOID || to >= 8 && self.calm[k] {
+                return;
+            }
+            let mut at = k;
+            loop {
+                // From the highest down, because sums depend on their order.
+                let mut from = [0; 8];
+                let mut n = 0;
+                for m in self.donors(at) {
+                    from[n] = m;
+                    n += 1;
+                }
+                from[..n].sort_unstable_by(|&a, &b| self.order(b, a));
+                let mut sum = [0f32; 3];
+                for &m in &from[..n] {
+                    for (sum, own) in sum.iter_mut().zip(&self.sum[m]) {
+                        *sum += get(own);
+                    }
+                }
+                let g = &self.ground[at];
+                let own =
+                    (self.square * self.line.share(at & last, at >> self.level & last)) as f32;
+                sum[0] += own;
+                sum[1] += own * g.runoff;
+                sum[2] = (sum[2] + own * g.lift * 1e-3).max(0.);
+                for (s, v) in self.sum[at].iter().zip(sum) {
+                    set(s, v);
+                }
+                let Some(next) = self.next(at) else { return };
+                // Whoever comes last goes on.
+                if self.wait[next].fetch_sub(1, AcqRel) != 1 {
+                    return;
+                }
+                at = next;
+            }
+        });
+    }
+
+    fn flow(&self) -> Vec<Flow> {
+        (0..self.z.len())
+            .into_par_iter()
+            .map(|k| {
+                let [area, water, load] = [0, 1, 2].map(|i| get(&self.sum[k][i]));
+                let to = self.to[k].load(Relaxed);
+                Flow {
+                    z: get(&self.z[k]),
+                    area,
+                    water,
+                    load,
+                    to: if to == VOID { 0 } else { to },
+                    ..Flow::default()
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(threads: usize) -> Draft {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+        pool.build().unwrap().install(|| Draft::new(7, 8))
+    }
+
+    /// Some cells came twice in the order of heights, and with them all of their
+    /// catchment.
+    #[test]
+    fn every_catchment_counts_once() {
+        let g = draft(4);
+        let own = |k: usize| pitch(g.level).powi(2) * Metric::area(g.level, id_of(g.level, k));
+        let (mut land, mut ends) = (0., 0.);
+        for (k, f) in g.flow.iter().enumerate().filter(|(_, f)| f.area > 0.) {
+            land += own(k);
+            if f.to >= 8 {
+                ends += f64::from(f.area);
+            }
+        }
+        assert!((ends / land - 1.).abs() < 1e-5, "{ends} of {land} m²");
+    }
+
+    #[test]
+    fn a_planet_is_the_same_on_any_number_of_threads() {
+        let [a, b] = [1, 7].map(draft);
+        assert_eq!(a.sphere.axes(), b.sphere.axes());
+        assert!(a.flow == b.flow);
+        let causes = |g: &Draft| g.cause.iter().map(|c| c.array()).collect::<Vec<_>>();
+        assert!(causes(&a) == causes(&b));
     }
 }

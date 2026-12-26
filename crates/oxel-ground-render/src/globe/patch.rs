@@ -46,6 +46,14 @@ impl Key {
     pub fn square(self, radius: f64) -> f64 {
         FRAC_PI_2 * radius / f64::from(1_u32 << self.level) / SIDE as f64
     }
+    /// The way up in its middle.
+    pub fn middle(self) -> DVec3 {
+        self.up(WIDE / 2, WIDE / 2)
+    }
+    /// About how far its corners are from its middle on flat land, m.
+    pub fn half(self, radius: f64) -> f64 {
+        self.square(radius) * SIDE as f64 * std::f64::consts::FRAC_1_SQRT_2
+    }
     /// The way up at a corner, which may lie a little beyond the edge.
     fn up(self, i: usize, j: usize) -> DVec3 {
         let scale = f64::from(1_u32 << self.level);
@@ -128,19 +136,26 @@ impl Patch {
         let ups: Vec<DVec3> = (0..WIDE * WIDE)
             .map(|k| key.up(k % WIDE, k / WIDE))
             .collect();
-        let posts: Vec<Post> = ups
-            .iter()
-            .map(|&up| {
-                let look = skin.look(up, square);
-                Post {
-                    at: skin.point(up, look.height),
-                    colour: Vec3::from_array(look.colour),
-                    water: shore(look.depth, square),
-                }
-            })
-            .collect();
+        let post = |up: DVec3, square: f64| {
+            let look = skin.look(up, square);
+            Post {
+                at: skin.point(up, look.height),
+                colour: Vec3::from_array(look.colour),
+                water: shore(look.depth, square),
+            }
+        };
+        let posts: Vec<Post> = ups.iter().map(|&up| post(up, square)).collect();
+        // Every other one as the coarser square has it, which knows less of the land.
+        // Both have the same place in their list.
+        let mut wide = vec![Post::default(); WIDE * WIDE];
+        for k in (0..WIDE * WIDE)
+            .filter(|k| (k % WIDE).is_multiple_of(2) && (k / WIDE).is_multiple_of(2))
+        {
+            wide[k] = post(ups[k], 2. * square);
+        }
         // The corner of a square whose corners are `step` apart.
         let corner = |x: usize, y: usize, step: usize| {
+            let posts = if step == 1 { &posts } else { &wide };
             let own = posts[y * WIDE + x];
             let near = |v: usize| [v - step, v, v + step];
             let coast = own.water > 0.
@@ -154,6 +169,7 @@ impl Patch {
             }
         };
         let slope = |i: usize, j: usize, step: usize| {
+            let posts = if step == 1 { &posts } else { &wide };
             let at = |i: usize, j: usize| posts[j * WIDE + i].at;
             (at(i + step, j) - at(i - step, j))
                 .cross(at(i, j + step) - at(i, j - step))
@@ -356,6 +372,54 @@ mod tests {
             assert!(f32::from(whole) / 127. + f32::from(rest) / 255. / 127. > 1e-6);
             let (whole, rest) = split(-water);
             assert!(f32::from(whole) / 127. + f32::from(rest) / 255. / 127. < 1e-6);
+        }
+    }
+
+    /// Land that shows more hills the closer one asks, as real land does.
+    struct Hills;
+    impl Skin for Hills {
+        fn radius(&self) -> f64 {
+            1e6
+        }
+        fn point(&self, up: DVec3, height: f64) -> DVec3 {
+            up * (1e6 + height)
+        }
+        fn look(&self, up: DVec3, detail: f64) -> Look {
+            let fine = f64::from(u8::from(detail < 100.));
+            let height = 900. * (40. * up.x).sin() + fine * 70. * (4e3 * up.y).sin();
+            Look {
+                height,
+                colour: [0.2 + 0.1 * fine as f32; 3],
+                depth: 40. - height,
+            }
+        }
+    }
+    /// It went to a mean of its own fine corners, so a child that came stepped away from
+    /// its parent wherever that knows less of the land.
+    #[test]
+    fn a_child_begins_as_the_parent_that_was_drawn() {
+        // The first level finer than 100 m, below one that is not.
+        let mut key = Key::faces()[2];
+        while key.square(1e6) >= 200. {
+            key = key.children()[1];
+        }
+        let child = key.children()[2];
+        assert!(key.square(1e6) >= 100. && child.square(1e6) < 100.);
+        let (own, parent) = (Patch::new(&Hills, child), Patch::new(&Hills, key));
+        let row = SIDE + 1;
+        let place = |p: &Patch, v: &Vertex| p.middle + DVec3::from(v.at.map(f64::from));
+        for j in (0..=SIDE).step_by(2) {
+            for i in (0..=SIDE).step_by(2) {
+                let mine = &own.vertices[j * row + i];
+                let there = &parent.vertices[(SIDE / 2 + j / 2) * row + i / 2];
+                let at = place(&own, mine);
+                let gone = at + at.normalize() * f64::from(mine.rise);
+                let off = gone.distance(place(&parent, there));
+                assert!(off < 0.1, "{off} m at {i} {j}");
+                let near = |a: [i8; 4], b: [i8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 3);
+                assert!(near(mine.coarse, there.normal), "a slope at {i} {j}");
+                assert_eq!(mine.dim[..3], there.colour[..3], "a colour at {i} {j}");
+            }
         }
     }
 

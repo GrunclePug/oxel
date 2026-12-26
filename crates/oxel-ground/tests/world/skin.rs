@@ -21,6 +21,7 @@ const SAND: Column = Column {
     asphalt: 0.,
     turf: [0.; 4],
     crowns: 0.,
+    strand: 0.,
     hardness: 0.7,
     joints: 0.2,
     steepest: f64::INFINITY,

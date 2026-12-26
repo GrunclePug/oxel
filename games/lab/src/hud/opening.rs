@@ -2,15 +2,15 @@
 //! being made for it.
 use super::*;
 use crate::making::{Place, Step, Steps};
+use oxel_planet::{places::making, store::Step as Planet};
 
 /// The line for a player who waits for new ground.
 pub(super) fn ground(map: &Map) -> String {
-    let first = if map.key == "planet" {
-        ". The first visit takes minutes"
-    } else {
-        ""
-    };
-    format!("Making the ground of {}{first}", map.label)
+    let (step, share) = making();
+    if map.key == "planet" && ![Planet::Idle, Planet::Done].contains(&step) {
+        return format!("{} · {:.0} %", step.words(), 100. * share);
+    }
+    format!("Making the ground of {}", map.label)
 }
 
 pub fn opening(ui: &Ui, (map, site): Place, steps: &Steps) {

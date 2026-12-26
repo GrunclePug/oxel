@@ -4,21 +4,26 @@ use crate::cover;
 use crate::fine::{self, LAST, Patch, Sheet, smooth};
 use crate::globe::*;
 use crate::keep::{Keep, spread};
+use crate::rivers::{Course, LOW, Water};
 use crate::sphere::*;
-use crate::store::{self, Globe};
-use crate::tile::{SIDE, World};
+use crate::store::{self, Globe, Progress};
+use crate::tile::{self, SIDE, World};
+use crate::tuning::Covering;
 use glam::DVec3;
 use oxel_ground::Column;
 use oxel_space::Relief;
+use rayon::prelude::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak, mpsc};
 
 /// Level of the globe under all planets of this crate, 9.8 km a cell.
 pub const GLOBE: u8 = 10;
 /// Sheets in memory, 2.4 km wide and 2 MB each. A mesh that reaches 3 km
 /// touches 16.
 const ROOM: usize = 64;
+/// Tiles whose rivers are in memory for the view from afar. Most have none and are empty.
+const COURSES: usize = 1200;
 
 /// Face, column and row of a sheet.
 type Key = (u8, i32, i32);
@@ -26,6 +31,7 @@ type Key = (u8, i32, i32);
 struct Core {
     world: World,
     sheets: Keep<Key, Sheet>,
+    courses: Keep<tile::Key, Course>,
 }
 impl Core {
     fn sheet(&self, key: Key, threads: usize) -> Arc<Sheet> {
@@ -74,33 +80,56 @@ pub struct Land {
     news: Mutex<mpsc::Sender<Key>>,
     number: u64,
     highest: f64,
+    /// What covers the land, and how often somebody has turned it.
+    rule: RwLock<Covering>,
+    turned: AtomicU64,
 }
 
 /// What a thread remembers of the last places it was asked for: four cells of
 /// 19 m, so that walking along a border does not make them again and again.
 struct Memory {
     land: u64,
+    turned: u64,
+    rule: Covering,
     cells: [Option<(Key, [i32; 2], Patch)>; 4],
 }
 thread_local! {
-    static MEMORY: RefCell<Memory> = const { RefCell::new(Memory { land: 0, cells: [const { None }; 4] }) };
+    static MEMORY: RefCell<Memory> = RefCell::new(Memory {
+        land: 0,
+        turned: 0,
+        rule: Covering::default(),
+        cells: [const { None }; 4],
+    });
 }
 
 impl Land {
-    /// The planet of a seed. The first time takes two minutes and leaves
-    /// 230 MB in the cache folder of the user, then it takes a moment.
+    /// The planet of a seed. The first time takes seconds and leaves 230 MB in
+    /// the cache folder of the user, then it takes a moment.
     pub fn open(seed: u64) -> std::io::Result<Self> {
-        Ok(Self::new(Globe::open(seed, GLOBE, &store::folder())?))
+        Self::open_and_tell(seed, &Progress::new())
+    }
+    /// The same for somebody who shows how far it is.
+    pub fn open_and_tell(seed: u64, progress: &Progress) -> std::io::Result<Self> {
+        let globe = Globe::open_and_tell(seed, GLOBE, &store::folder(), progress)?;
+        Ok(Self::new(globe))
+    }
+    /// The planet of a seed if this machine keeps it. This never makes one.
+    pub fn kept(seed: u64) -> Option<Self> {
+        Globe::kept(seed, GLOBE, &store::folder()).map(Self::new)
     }
     pub fn new(globe: Globe) -> Self {
         Self::share(Arc::new(globe))
     }
     fn share(globe: Arc<Globe>) -> Self {
         static COUNT: AtomicU64 = AtomicU64::new(1);
-        let top = (0..globe.len()).map(|k| globe.mean(k)).fold(0., f32::max);
+        let top = (0..globe.len())
+            .into_par_iter()
+            .map(|k| globe.mean(k))
+            .reduce(|| 0., f32::max);
         let core = Arc::new(Core {
             world: World::new(globe),
             sheets: Keep::new(ROOM),
+            courses: Keep::new(COURSES),
         });
         let (news, inbox) = mpsc::channel();
         let weak = Arc::downgrade(&core);
@@ -114,6 +143,8 @@ impl Land {
             news: Mutex::new(news),
             number: COUNT.fetch_add(1, Relaxed),
             highest: f64::from(top) + 2500.,
+            rule: RwLock::default(),
+            turned: AtomicU64::new(1),
         }
     }
     pub fn world(&self) -> &World {
@@ -164,12 +195,7 @@ impl Land {
         let key = (face, cell[0] / side, cell[1] / side);
         let [i, j] = cell.map(|v| (v % side) as usize);
         MEMORY.with_borrow_mut(|m| {
-            if m.land != self.number {
-                *m = Memory {
-                    land: self.number,
-                    cells: [const { None }; 4],
-                };
-            }
+            self.remember(m);
             let slot = &mut m.cells[(cell[0] & 1 | (cell[1] & 1) << 1) as usize];
             match slot {
                 Some((k, c, _)) if *k == key && *c == cell => {}
@@ -191,8 +217,44 @@ impl Land {
                 }
             }
             let (_, _, patch) = slot.as_mut().expect("filled just above");
+            patch.rule = m.rule;
             work(globe, patch, part[0], part[1])
         })
+    }
+    /// Makes the memory of this thread one of this planet as it is now.
+    fn remember(&self, m: &mut Memory) {
+        if m.land != self.number {
+            m.cells = [const { None }; 4];
+        }
+        let turned = self.turned.load(Relaxed);
+        if (m.land, m.turned) != (self.number, turned) {
+            m.rule = self.covering();
+            (m.land, m.turned) = (self.number, turned);
+        }
+    }
+    /// The same as [`Self::covering`] for those who ask for one place after the other.
+    fn rule(&self) -> Covering {
+        MEMORY.with_borrow_mut(|m| {
+            self.remember(m);
+            m.rule
+        })
+    }
+    /// What covers the land now.
+    pub fn covering(&self) -> Covering {
+        *self.rule.read().expect("no holder of the lock panicked")
+    }
+    /// Lets something else cover it. Columns that somebody has asked for before stay as
+    /// they are.
+    pub fn cover(&self, rule: Covering) {
+        let mut now = self.rule.write().expect("no holder of the lock panicked");
+        if *now != rule {
+            *now = rule;
+            self.turned.fetch_add(1, Relaxed);
+        }
+    }
+    /// Counts up whenever something else covers the land.
+    pub fn turned(&self) -> u64 {
+        self.turned.load(Relaxed)
     }
     /// Mean height of the cells of a level, smooth from one to the next, and rise over
     /// run of that.
@@ -225,6 +287,17 @@ impl Land {
     /// Mean height of a square of `detail` metres and rise over run of that, never finer
     /// than [`LAST`].
     fn lies(&self, up: DVec3, detail: f64) -> [f64; 2] {
+        let (level, part) = self.level(detail);
+        let low = self.smooth(up, level);
+        if part == 0. {
+            return low;
+        }
+        let high = self.smooth(up, level + 1);
+        [0, 1].map(|k| low[k] + part * (high[k] - low[k]))
+    }
+    /// The level for a square of `detail` metres, and the share of the next finer one,
+    /// which fades in, so that nothing jumps where detail grows.
+    fn level(&self, detail: f64) -> (u8, f64) {
         let coarse = self.world().globe.level;
         let x = (pitch(coarse) / detail)
             .log2()
@@ -236,14 +309,38 @@ impl Land {
             x
         };
         let level = coarse + x as u8;
-        // The next finer level fades in, so nothing jumps where detail grows.
-        let part = x.fract();
-        let low = self.smooth(up, level);
-        if part == 0. || level == LAST {
+        (level, if level == LAST { 0. } else { x.fract() })
+    }
+    /// `z` with the sand that rivers have brought to their mouths.
+    fn bed(&self, up: DVec3, detail: f64, z: f32) -> f32 {
+        if z > LOW {
+            return z;
+        }
+        let (level, part) = self.level(detail);
+        let low = self.waters(up, level, detail, z).1;
+        if part == 0. {
             return low;
         }
-        let high = self.smooth(up, level + 1);
-        [0, 1].map(|k| low[k] + part * (high[k] - low[k]))
+        low + part as f32 * (self.waters(up, level + 1, detail, z).1 - low)
+    }
+    /// The rivers in a square of `detail` metres at a level, the bed of the sea there, `z`,
+    /// with the sand around their mouths, and what waves reach of the land.
+    fn waters(&self, up: DVec3, level: u8, detail: f64, z: f32) -> (Water, f32, f32) {
+        let w = self.world();
+        // The globe itself has no river as wide as a share of its cells.
+        if level <= w.globe.level {
+            return (Water::NONE, z, 0.);
+        }
+        let (face, x, y) = w.globe.sphere.locate(up.to_array(), level);
+        let top = (1 << level) - 1;
+        let [i, j] = [x, y].map(|v| (v as i32).clamp(0, top) / SIDE as i32);
+        let key = (level, face, i, j);
+        let course = self.core.courses.get(key, || Course::new(w, key));
+        (
+            course.water(level, [x, y], detail as f32),
+            course.raise(level, [x, y], z),
+            course.strand(level, [x, y]),
+        )
     }
 }
 
@@ -284,13 +381,16 @@ impl Relief for Land {
         if detail < pitch(LAST) {
             return self.column(up).height;
         }
-        self.lies(up, detail)[0]
+        f64::from(
+            self.rule()
+                .lies(self.bed(up, detail, self.lies(up, detail)[0] as f32)),
+        )
     }
     fn sea(&self) -> Option<f64> {
         Some(0.)
     }
     fn highest(&self) -> f64 {
-        self.highest
+        f64::from(self.covering().lies(self.highest as f32)).max(0.)
     }
     fn colour(&self, up: DVec3) -> [f32; 3] {
         self.far(up, pitch(self.world().globe.level)).colour
@@ -306,27 +406,69 @@ pub struct Far {
     pub height: f64,
     /// Share of the light that it sends back, linear.
     pub colour: [f32; 3],
+    /// Metres of water there, and below zero how far land is from being under it. Rivers
+    /// count where they are wider than the square, and are part of the colour elsewhere.
+    pub depth: f64,
 }
 impl Land {
     /// The mean of a square `detail` metres wide, at least 19 m.
     pub fn far(&self, up: DVec3, detail: f64) -> Far {
         let [height, slope] = self.lies(up, detail);
-        let z = height as f32;
-        let colour = if z < 0. {
-            cover::sea(-z)
+        let (level, part) = self.level(detail);
+        let (mut water, mut z, mut open) = self.waters(up, level, detail, height as f32);
+        if part > 0. {
+            let (next, high, near) = self.waters(up, level + 1, detail, height as f32);
+            let part = part as f32;
+            water = water.mix(next, part);
+            z += part * (high - z);
+            open += part * (near - open);
+        }
+        let rule = self.rule();
+        let lies = rule.lies(z);
+        let height = f64::from(lies);
+        if lies < 0. {
+            return Far {
+                height,
+                colour: cover::shoal(-lies),
+                depth: -height,
+            };
+        }
+        let globe = &*self.world().globe;
+        let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
+        let river = cover::shoal(water.deep);
+        // No colour of the land has a part in water that is drawn as such.
+        let colour = if water.within > 0. {
+            river
         } else {
-            let globe = &*self.world().globe;
-            let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
-            cover::from_afar(&c, z, slope as f32, inside(&c, slope as f32, detail))
+            if z < LOW && open > 0. && !rule.has_dried(z) {
+                open *= self.world().open(up.to_array(), level);
+            } else {
+                open = 0.;
+            }
+            let slope = slope as f32 * rule.steeper(z);
+            let square = cover::Square {
+                z,
+                slope,
+                rough: inside(&c, slope, detail),
+                sand: fine::blown_over(globe.seed, up.to_array(), c.rain, detail)
+                    .map(|much| fine::dunes(much * f64::from(smooth(0., 2., z))) as f32),
+                open,
+            };
+            let land = cover::from_afar(&c, square, rule);
+            std::array::from_fn(|k| land[k] + water.share * (river[k] - land[k]))
         };
-        Far { height, colour }
+        Far {
+            height,
+            colour,
+            depth: f64::from(water.within.max(-lies)),
+        }
     }
     /// Rain in m a year, and the mean warmth of the air at the ground in °C.
     pub fn climate(&self, up: DVec3) -> [f64; 2] {
         let globe = &*self.world().globe;
         let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
-        let height = self.smooth(up, LAST)[0].max(0.);
-        [c.rain.into(), f64::from(c.warm) - 0.0065 * height]
+        let height = self.rule().lies(self.smooth(up, LAST)[0] as f32);
+        [c.rain, cover::Year::at(c.warm, c.inland, height).mean].map(f64::from)
     }
     /// The colour of the ground at a place, as somebody sees it who stands there.
     pub fn near(&self, up: DVec3) -> [f32; 3] {
@@ -334,7 +476,8 @@ impl Land {
         let c = &spot.column;
         let depth = c.water_level.map_or(0., |l| l - c.height);
         if depth > 0. {
-            cover::sea(depth as f32)
+            let bed = Column { moisture: 1., ..*c };
+            cover::through(cover::colour(&bed, spot.slope), depth as f32)
         } else {
             cover::colour(c, spot.slope)
         }
@@ -407,6 +550,124 @@ mod tests {
             );
         }
         assert_eq!(land.world().held(), held);
+    }
+
+    /// Whoever turns what covers the land sees it near by and from afar, on every thread.
+    #[test]
+    fn another_covering_shows_near_and_far() {
+        let land = small();
+        let up = dry(&land);
+        let seen = || {
+            let c = land.column(up);
+            (c.turf, c.crowns, c.snow_depth, land.far(up, 5000.).colour)
+        };
+        let before = seen();
+        let buried = Covering {
+            snow: -9000.,
+            ..Covering::default()
+        };
+        land.cover(buried);
+        let white = seen();
+        assert!(
+            white.2 > 0.5 && white.3.iter().all(|&c| c > 0.4),
+            "{white:?}"
+        );
+        assert_eq!(std::thread::scope(|s| s.spawn(seen).join().unwrap()), white);
+        land.cover(Covering {
+            green: 0.,
+            ..Covering::default()
+        });
+        assert!(seen().0.iter().all(|&t| t < 0.02) && seen().1 < 0.01);
+        land.cover(Covering::default());
+        assert_eq!(seen(), before);
+    }
+
+    /// Between the globe and its first level of tiles a coast asked for a tile of the globe,
+    /// which there is none of, and that ended the game.
+    #[test]
+    fn a_coast_can_be_asked_for_at_any_width() {
+        let land = small();
+        let coarse = pitch(land.world().globe.level);
+        let mut coasts = 0;
+        for k in 0..3000 {
+            let t = f64::from(k) * 2.4;
+            let z = 1. - f64::from(k) / 1500.;
+            let r = (1. - z * z).sqrt();
+            let up = DVec3::new(r * t.cos(), r * t.sin(), z);
+            if !(0.0..5.).contains(&land.height(up, coarse)) {
+                continue;
+            }
+            coasts += 1;
+            for part in [1.5, 1., 0.9, 0.7, 0.55, 0.3] {
+                let far = land.far(up, part * coarse);
+                assert!(far.height.is_finite() && far.colour.iter().all(|c| *c >= 0.));
+                assert!((far.height - land.height(up, part * coarse)).abs() < 1e-3);
+            }
+        }
+        assert!(coasts > 0, "no coast was found");
+    }
+
+    /// Near, far and whoever asks for a height only have to agree on it, or coasts and
+    /// mountains would jump where the mesh ends.
+    #[test]
+    fn the_sea_rises_and_mountains_grow_near_and_far() {
+        let land = small();
+        let places: Vec<DVec3> = (0..4000)
+            .map(|k| {
+                let t = f64::from(k) * 2.4;
+                let z = 1. - f64::from(k) / 2000.;
+                let r = (1. - z * z).sqrt();
+                DVec3::new(r * t.cos(), r * t.sin(), z)
+            })
+            .filter(|up| (-150.0..900.).contains(&land.height(*up, 5000.)))
+            .take(300)
+            .collect();
+        // Fine ground takes long to make, so that a few places near a coast have to do.
+        let near: Vec<(DVec3, Column)> = places
+            .iter()
+            .filter(|up| (-50.0..70.).contains(&land.height(**up, 5000.)))
+            .take(12)
+            .map(|up| (*up, land.column(*up)))
+            .collect();
+        let far: Vec<f64> = places
+            .iter()
+            .map(|up| land.far(*up, 5000.).height)
+            .collect();
+        for (sea, relief) in [(80., 1.), (-60., 1.), (0., 2.)] {
+            land.cover(Covering {
+                sea,
+                relief,
+                ..Covering::default()
+            });
+            let lies = |z: f64| z.max(0.) * relief + z.min(0.) - sea;
+            for (up, was) in places.iter().zip(&far) {
+                let square = land.far(*up, 5000.);
+                assert!((square.height - lies(*was)).abs() < 0.01);
+                assert!((square.height - land.height(*up, 5000.)).abs() < 0.01);
+                assert_eq!(square.depth > 0., square.height < 0.);
+            }
+            let mut turned = 0;
+            for (up, was) in &near {
+                let now = land.column(*up);
+                assert!((now.height - lies(was.height)).abs() < 1e-6);
+                let wet = now.water_level.is_some_and(|l| l > now.height);
+                if was.height > 0. && now.height < 0. {
+                    assert!(wet && now.water_level == Some(0.) && now.crowns == 0.);
+                    turned += 1;
+                }
+                if was.height < 0. && was.water_level == Some(0.) && now.height > 0. {
+                    assert!(!wet && now.strand == 0.);
+                    turned += 1;
+                }
+            }
+            assert!(
+                turned > 0 || sea == 0.,
+                "{sea} m turned none of {}",
+                near.len()
+            );
+        }
+        land.cover(Covering::default());
+        assert!(near.iter().all(|(up, c)| land.column(*up) == *c));
     }
 
     /// Whoever drives on finds the next sheet made each time, not every second time.
