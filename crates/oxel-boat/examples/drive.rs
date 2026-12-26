@@ -41,7 +41,9 @@ fn main() {
         let on = t > 0.5 && t < num("stop", 1e9);
         boat.boat.controls = Controls {
             throttle: if t > num("astern", 1e9) {
-                -0.7
+                -num("back", 0.7)
+            } else if let (true, Some(_)) = (on, word("way")) {
+                (num("way", 0.) - boat.boat.gauges().speed).clamp(0., 1.)
             } else if on {
                 num("throttle", 1.)
             } else {
@@ -79,6 +81,20 @@ fn main() {
                     .map(|d| d.thrust)
                     .sum::<f64>()
             );
+            if slope != 0. {
+                let v = &boat.boat.vessel;
+                let d = &v.drives[0];
+                print!(
+                    " | {:6.2} m along, ground bears {:.2}, gear {}, leg {:4.1} up, holds it {:5.0} {:5.0} N, brakes {:4.0} N m",
+                    at.relative_to(Location::ZERO)[0],
+                    v.aground,
+                    d.gear,
+                    d.kick[0].to_degrees(),
+                    d.struck[0].x,
+                    d.struck[0].y,
+                    d.ploughs
+                );
+            }
             let d = world.diagnostics();
             print!(
                 " | {} of {} tiles move, {} cells, {} in the air, {:.1} ms",
