@@ -987,7 +987,7 @@ impl Draft {
         let mut flow: Vec<Flow> = Vec::new();
         for level in FIRST..=self.level {
             let up = self.level - level;
-            let both: Vec<_> = (0..count(level))
+            let (ground, noise): (Vec<Ground>, Vec<_>) = (0..count(level))
                 .into_par_iter()
                 .map(|k| {
                     let id = id_of(level, k);
@@ -1006,12 +1006,10 @@ impl Draft {
                     let slow = law::with(&c, &noise);
                     (law::ground(self.seed, p, &slow, 0., pitch(level)), noise)
                 })
-                .collect();
-            let ground: Vec<Ground> = both.par_iter().map(|b| b.0).collect();
+                .unzip();
             if up == 0 {
-                self.noise = both.par_iter().map(|b| b.1).collect();
+                self.noise = noise;
             }
-            drop(both);
             let area: Vec<f32> = if flow.is_empty() {
                 vec![0.; ground.len()]
             } else {
@@ -1032,7 +1030,7 @@ impl Draft {
             let (before, all) = [FIRST..level, FIRST..self.level + 1]
                 .map(|l| l.map(work).sum::<usize>() as f32)
                 .into();
-            flow = self.settle(level, &ground, &flow, area, &|part| {
+            flow = self.settle(level, &ground, flow, area, &|part| {
                 let done = (before + part * work(level) as f32) / all;
                 let [from, to] = RIVERS.map(|v| v as f32);
                 progress.set(Step::Rivers, from + done * (to - from));
@@ -1076,13 +1074,14 @@ impl Draft {
         &self,
         level: u8,
         ground: &[Ground],
-        above: &[Flow],
+        above: Vec<Flow>,
         mut area: Vec<f32>,
         tell: &dyn Fn(f32),
     ) -> Vec<Flow> {
         let h = pitch(level);
         let mut net = Net::new(self, level, ground);
-        net.begin(above, &area);
+        net.begin(&above, &area);
+        drop(above);
         let mut load = vec![0f32; ground.len()];
         for round in 0..rounds(level) {
             tell(round as f32 / rounds(level) as f32);
@@ -1254,6 +1253,7 @@ impl<'a> Net<'a> {
                 })
             })
             .collect();
+        drop((centre, salt));
         net.end = ground
             .par_iter()
             .zip(sinks)
@@ -1400,7 +1400,8 @@ impl<'a> Net<'a> {
             if z != old {
                 all.push((k as u32, z.min(old)));
             }
-            z != old || self.mark[k].swap(0, Relaxed) == tick
+            let marked = self.mark[k].swap(0, Relaxed) == tick;
+            z != old || marked
         })
     }
 

@@ -1,14 +1,14 @@
 //! Places on the planet of [`SEED`] that are worth a visit. They were found
 //! there and not built, so whoever leaves one drives on into the same world.
-use crate::land::{GLOBE, Land};
+use crate::land::Land;
 use crate::sphere::RADIUS;
-use crate::store::{self, Progress, Step};
+use crate::store::{Progress, Step};
 use crate::tuning::Covering;
 use glam::DVec3;
 use oxel_ground::Location;
 use oxel_space::{Chart, ChartGround, Globe, Relief, Shape, direction};
 use std::io;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, Once, OnceLock, PoisonError};
 
 /// The planet on which the places lie. Its coasts move whenever the laws of
 /// the globe change, and then the places have to be looked up again.
@@ -46,25 +46,35 @@ static MAKING: Progress = Progress::new();
 pub fn making() -> (Step, f32) {
     MAKING.now()
 }
-/// Whether this machine keeps the planet, so that it is there in a moment.
-pub fn is_ready() -> bool {
-    store::ready(SEED, GLOBE)
-}
 
 /// The planet of all places, made or read once in a program. The first time on
 /// a machine takes seconds, see [`Land::open`]. Who asks meanwhile waits.
 pub fn planet() -> io::Result<Arc<Land>> {
-    static PLANET: Mutex<Option<Arc<Land>>> = Mutex::new(None);
-    let mut known = PLANET.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(land) = &*known {
-        return Ok(land.clone());
+    static MAKER: Mutex<()> = Mutex::new(());
+    if let Some(land) = kept() {
+        return Ok(land);
     }
-    let land = Arc::new(Land::open_and_tell(SEED, &MAKING)?);
+    let _alone = MAKER.lock().unwrap_or_else(PoisonError::into_inner);
+    match MADE.get() {
+        Some(land) => Ok(land.clone()),
+        None => Land::open_and_tell(SEED, &MAKING).map(found),
+    }
+}
+/// The planet, if this program has it or this machine keeps it. That takes a moment and
+/// never makes one, so whoever has to go on can ask for it.
+pub fn kept() -> Option<Arc<Land>> {
+    static READ: Once = Once::new();
+    READ.call_once(|| {
+        if let Some(land) = Land::kept(SEED) {
+            found(land);
+        }
+    });
+    MADE.get().cloned()
+}
+fn found(land: Land) -> Arc<Land> {
     let covering = COVERING.lock().unwrap_or_else(PoisonError::into_inner);
     land.cover(*covering);
-    MADE.get_or_init(|| land.clone());
-    drop(covering);
-    Ok(known.insert(land).clone())
+    MADE.get_or_init(|| Arc::new(land)).clone()
 }
 /// Once it is there, for whoever does not want to wait for it.
 static MADE: OnceLock<Arc<Land>> = OnceLock::new();

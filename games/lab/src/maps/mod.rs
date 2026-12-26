@@ -369,7 +369,7 @@ pub static MAPS: LazyLock<Vec<Map>> = LazyLock::new(|| {
             climate: climate([38., 14., 0.], 150.),
             paint: [0.62, 0.6, 0.52],
             colour: Color32::from_rgb(126, 186, 160),
-            // The first visit on a machine makes the planet, which takes minutes.
+            // The first visit on a machine makes the planet, which takes seconds.
             build: |site, _| {
                 let place = Place::find(site.key).expect("a place of the planet");
                 Domain::new_with_pickup(place.ground(&planet().expect("a planet")))

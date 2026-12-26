@@ -109,6 +109,10 @@ impl Land {
         let globe = Globe::open_and_tell(seed, GLOBE, &store::folder(), progress)?;
         Ok(Self::new(globe))
     }
+    /// The planet of a seed if this machine keeps it. This never makes one.
+    pub fn kept(seed: u64) -> Option<Self> {
+        Globe::kept(seed, GLOBE, &store::folder()).map(Self::new)
+    }
     pub fn new(globe: Globe) -> Self {
         Self::share(Arc::new(globe))
     }

@@ -14,7 +14,7 @@
 
 - `land::Land` (`Land::open`, `Land::prepare`, `Land::spot`, `Relief` impl): main entry point with background neighbour prefetching.
 - `Land::far`, `Land::near` and `Land::climate`: height and colour of a square of any width, colour of the ground at a place, and its rain and warmth, for whoever draws the planet or plants trees on it.
-- `store::Globe` (`Globe::open`, `store::folder`, `store::ready`): coarse globe generation and disk cache. `places::making` and `store::Progress` tell how far it is.
+- `store::Globe` (`Globe::open`, `Globe::kept`, `store::folder`): coarse globe generation and disk cache. `places::making` and `store::Progress` tell how far it is.
 - `tile::World`: on-demand multi-level tile cache (`World::tile`, `World::ready`).
 - `places::Place` / `places::planet`: preset start sites on `places::SEED` (`7`) as a `ChartGround`.
 - `moon::moon`: procedural cratered height and mare fraction for an airless body.

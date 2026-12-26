@@ -200,6 +200,10 @@ impl Globe {
             Draft::tell(seed, level, progress).into()
         }))
     }
+    /// The globe that lies whole in the folder. This never makes one.
+    pub fn kept(seed: u64, level: u8, folder: &Path) -> Option<Self> {
+        Self::read(&folder.join(name(seed, level)), seed, level).ok()
+    }
     /// The globe in the folder, or the one that `make` makes.
     fn find(
         seed: u64,
@@ -210,16 +214,17 @@ impl Globe {
     ) -> Self {
         progress.set(Step::Reading, 0.);
         let file = folder.join(name(seed, level));
-        let read = || {
-            Self::read(&file)
-                .ok()
-                .filter(|g| (g.seed, g.level) == (seed, level))
-        };
+        let read = || Self::kept(seed, level, folder);
         let globe = read().unwrap_or_else(|| {
             // Two games at once make it once: the second waits here and reads it.
             // The system opens the lock when a game ends, however it ends.
             let lock = fs::create_dir_all(folder)
-                .and_then(|()| File::create(file.with_extension("lock")))
+                .and_then(|()| {
+                    // Windows lets nobody shorten a file that another one has locked.
+                    let mut open = File::options();
+                    open.create(true).write(true).truncate(false);
+                    open.open(file.with_extension("lock"))
+                })
                 .and_then(|lock| {
                     if lock.try_lock().is_err() {
                         progress.set(Step::Waiting, 0.);
@@ -266,35 +271,36 @@ impl Globe {
         f.write_all(&sum(&axes, cells).to_le_bytes())?;
         f.write_all(cells)
     }
-    fn read(file: &Path) -> io::Result<Self> {
+    fn read(file: &Path, seed: u64, level: u8) -> io::Result<Self> {
         let wrong = || io::Error::new(io::ErrorKind::InvalidData, "not a globe of this version");
         let mut f = File::open(file)?;
+        // A broken file asks for no memory.
+        let (cells, axes) = (count(level) * size_of::<Cell>(), size_of::<[[f64; 3]; 3]>());
         let mut head = [0u8; 24];
+        if f.metadata()?.len() != (head.len() + axes + 8 + cells) as u64 {
+            return Err(wrong());
+        }
         f.read_exact(&mut head)?;
-        let word = |at: usize| {
-            u32::from_le_bytes(head[at..at + 4].try_into().expect("a slice of four bytes"))
-        };
-        let level = word(12);
-        if head[..8] != MAGIC || word(8) != VERSION || level > 12 {
+        let mut want = MAGIC.to_vec();
+        want.extend(VERSION.to_le_bytes());
+        want.extend((level as u32).to_le_bytes());
+        want.extend(seed.to_le_bytes());
+        if head[..] != want {
             return Err(wrong());
         }
         let mut axes = [[0f64; 3]; 3];
         f.read_exact(bytemuck::cast_slice_mut(&mut axes))?;
         let mut known = [0u8; 8];
         f.read_exact(&mut known)?;
-        let mut cells = vec![bytemuck::Zeroable::zeroed(); count(level as u8)];
+        let mut cells = vec![bytemuck::Zeroable::zeroed(); count(level)];
         let bytes = bytemuck::cast_slice_mut::<Cell, u8>(&mut cells);
         f.read_exact(bytes)?;
-        if f.read(&mut [0])? != 0 || sum(&axes, bytes) != u64::from_le_bytes(known) {
+        if sum(&axes, bytes) != u64::from_le_bytes(known) {
             return Err(wrong());
         }
         Ok(Self {
-            seed: u64::from_le_bytes(
-                head[16..]
-                    .try_into()
-                    .expect("the last eight bytes of the head"),
-            ),
-            level: level as u8,
+            seed,
+            level,
             sphere: Sphere::new(axes),
             cells,
         })
@@ -322,10 +328,6 @@ fn sum(axes: &[[f64; 3]; 3], cells: &[u8]) -> u64 {
 
 fn name(seed: u64, level: u8) -> String {
     format!("globe-{seed}-{level}-{VERSION}.bin")
-}
-/// Whether somebody made the globe of a seed before, so that it opens in a moment.
-pub fn ready(seed: u64, level: u8) -> bool {
-    folder().join(name(seed, level)).is_file()
 }
 /// Where this machine keeps what can be made again.
 pub fn folder() -> PathBuf {
@@ -439,6 +441,7 @@ mod tests {
             [&good[..], &[0]].concat(),
         ] {
             fs::write(folder.file(), broken).unwrap();
+            assert!(Globe::kept(SEED, LEVEL, &folder.0).is_none());
             assert!(folder.open(), "a broken file was taken for a planet");
             assert!(!folder.open() && fs::read(folder.file()).unwrap() == good);
         }

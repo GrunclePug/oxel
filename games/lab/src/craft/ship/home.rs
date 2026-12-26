@@ -7,7 +7,7 @@ use oxel_ground_render::{Look, Skin};
 use oxel_planet::{
     cover,
     land::Land,
-    places::{Place, SHAPE, is_ready, planet},
+    places::{Place, SHAPE, kept, planet},
 };
 use oxel_space::{Chart, Relief, Rough, Shape, Sky, compass, direction};
 use std::{
@@ -72,12 +72,10 @@ pub fn home() -> &'static Home {
         return home;
     }
     // It lies on the disk and is there in a moment.
-    if is_ready()
-        && let Ok(land) = planet()
-    {
-        return REAL.get_or_init(|| Home::on(Some(land)));
+    match kept() {
+        Some(land) => REAL.get_or_init(|| Home::on(Some(land))),
+        None => &ROUGH,
     }
-    &ROUGH
 }
 
 impl Home {
