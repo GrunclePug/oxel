@@ -223,7 +223,8 @@ pub fn column(at: [f64; 2]) -> Column {
     let under = smooth(0.4, 3., level - height);
     let cover = (0.75 - 0.35 * smooth(12., 40., height)) * (1. - rock) * (1. - asphalt);
     let loose = [
-        0.06 + 0.8 * gravel,
+        // Waves sort the sand of a beach. Hardly a pebble stays in it.
+        0.06 * grown.max(under) + 0.003 + 0.8 * gravel,
         (0.94 - 0.55 * under) * (1. - grown) * (1. - gravel) + 0.1 * grown,
         0.84 * grown * (1. - gravel) + 0.1 * under,
         0.45 * under * (1. - gravel),

@@ -71,7 +71,7 @@ const STRIPS: [Kind; 6] = [
         water: Some(-0.05),
     },
 ];
-const SAND: [f64; 4] = [0.016, 0.956, 0.028, 0.];
+const SAND: [f64; 4] = [0.003, 0.969, 0.028, 0.];
 const MUD: [f64; 4] = [0.04, 0.06, 0.25, 0.65];
 /// Depth of the troughs, m.
 const DEEP: f64 = 0.8;
