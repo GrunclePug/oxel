@@ -1,5 +1,5 @@
 //! Surface and subsurface inventory, independent of tile scale and observers.
-use crate::{BED_DRAG_CF, Cell, STONE_ROUGH, Spray, bed_drag, bed_velocity_factor};
+use crate::{BED_DRAG_CF, Cell, STONE_ROUGH, Spray, bed_drag, bed_velocity_factor, silt::MOVES};
 
 pub use oxel_soil::{BULK_DENSITY as BULK_KG_M3, pores::WATER_DENSITY};
 use oxel_soil::{Layer, grading::surface, pores};
@@ -514,6 +514,22 @@ pub fn fall_speed(diameter: f64, kinematic_viscosity: f64) -> f64 {
     rg * d * d / (18. * kinematic_viscosity + (0.75 * rg * d * d * d).sqrt())
 }
 
+/// Size of the flocs that clay forms in a lake, m, by assumption. Microflocs reach about
+/// this, and larger ones break in water that runs.
+const FLOC: f64 = 1e-4;
+/// Speed in m/s at which each of [`DIAMETER`] sinks in still water. Grains of clay stick
+/// to each other and sink as flocs, eleven times as fast as one by one (Strom and
+/// Keyvani 2011, for flocs of fractal dimension 2, with 20 for their shape where a single
+/// grain has 18).
+pub fn settling() -> [f64; 3] {
+    let [sand, silt, clay] = DIAMETER;
+    [
+        fall_speed(sand, 1e-6),
+        fall_speed(silt, 1e-6),
+        fall_speed(clay, 1e-6) * FLOC / clay * 18. / 20.,
+    ]
+}
+
 /// van Rijn suspended-load potential divided by discharge. Input is
 /// mean velocity and the equivalent mean speed at incipient entrainment.
 pub fn equilibrium_fraction(d: f64, h: f64, speed: f64, threshold: f64) -> f64 {
@@ -531,10 +547,13 @@ pub fn equilibrium_fraction(d: f64, h: f64, speed: f64, threshold: f64) -> f64 {
 struct Rates {
     potential: [f64; 3],
     settling: [f64; 3],
+    /// What comes off the bed comes grain by grain.
+    lifting: [f64; 3],
 }
 static RATES: std::sync::LazyLock<Rates> = std::sync::LazyLock::new(|| Rates {
     potential: DIAMETER.map(|d| equilibrium_fraction(d, 1., 1., 0.)),
-    settling: DIAMETER.map(|d| fall_speed(d, 1e-6)),
+    settling: settling(),
+    lifting: DIAMETER.map(|d| fall_speed(d, 1e-6)),
 });
 
 /// A share of the water that nobody can see, a gram of silt in 400 m³.
@@ -546,12 +565,12 @@ fn mineral_exchange(c: &mut Column, dt: f64, stress: f64, e: &mut Exchange) {
     let wet = w.depth > 1e-8;
     let grains = &*RATES;
     let exposed = soil > 0. && c.snow_depth <= 0.;
-    let mobile = wet && exposed && stress > 0.12;
+    let mobile = wet && exposed && stress > MOVES[1];
     let mut target = [[0.; 3]; 4];
     if mobile {
         let mut potential = 0.;
         let speed = (stress / (WATER_DENSITY * BED_DRAG_CF)).sqrt();
-        for (j, critical) in [7.16, 0.168, 0.25, 0.12].into_iter().enumerate() {
+        for (j, critical) in MOVES.into_iter().enumerate() {
             if c.soil[j] <= 0. || stress <= critical {
                 continue;
             }
@@ -572,17 +591,22 @@ fn mineral_exchange(c: &mut Column, dt: f64, stress: f64, e: &mut Exchange) {
     }
     let mut optical = [0.; 3];
     let mut before = [0.; 3];
-    let mut rates = [0.; 3];
+    let (mut rates, mut lifts) = ([0.; 3], [0.; 3]);
     for k in 0..3 {
         for (j, rho) in BULK_KG_M3.into_iter().enumerate() {
             before[k] += w.cargo[4 + 3 * j + k] * rho / GRAIN_KG_M3;
         }
-        rates[k] = if wet {
-            -(-grains.settling[k] * dt / w.depth).exp_m1()
-        } else {
-            1.
-        };
+        [rates[k], lifts[k]] = [grains.settling[k], grains.lifting[k]].map(|speed| {
+            if wet {
+                -(-speed * dt / w.depth).exp_m1()
+            } else {
+                1.
+            }
+        });
     }
+    // A film would be full at once, however little time it has. But water only tears off so
+    // much from a square metre in a second.
+    let most = crate::silt::torn_off(stress);
     for (j, rho) in BULK_KG_M3.into_iter().enumerate() {
         let load = &mut w.cargo[4 + j * 3..7 + j * 3];
         let mut delta = [0.; 3];
@@ -594,15 +618,13 @@ fn mineral_exchange(c: &mut Column, dt: f64, stress: f64, e: &mut Exchange) {
             delta[k] = if last {
                 -load[k]
             } else {
-                (equilibrium - load[k]) * rates[k]
+                let lacks = equilibrium - load[k];
+                lacks * if lacks > 0. { lifts[k] } else { rates[k] }
             };
             request += delta[k].max(0.);
         }
-        let share = if request > c.soil[j] {
-            c.soil[j] / request
-        } else {
-            1.
-        };
+        let gives = c.soil[j].min(most[j] * dt / rho * c.soil[j] / soil.max(f64::MIN_POSITIVE));
+        let share = if request > gives { gives / request } else { 1. };
         for k in 0..3 {
             let change = if delta[k] > 0. {
                 delta[k] * share
@@ -709,7 +731,7 @@ fn advance(c: &mut Column, f: Forcing, dt: f64, brakes: bool) -> Exchange {
         }
     }
     w.bed = bed0 + (c.snow_depth - snow0);
-    if stress > 0.12 || w.cargo[1..].iter().any(|x| *x > 0.) {
+    if stress > MOVES[1] || w.cargo[1..].iter().any(|x| *x > 0.) {
         let initial = c.layer().depth();
         mineral_exchange(c, dt, stress, &mut e);
         c.water.bed += c.layer().depth() - initial;

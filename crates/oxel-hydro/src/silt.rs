@@ -1,5 +1,5 @@
 //! What a bed gives to the water that runs over it below something that turns.
-use crate::{DIAMETER, GRAIN_KG_M3, fall_speed};
+use crate::{DIAMETER, GRAIN_KG_M3, column::settling};
 
 use oxel_systems::GRAVITY as G;
 /// The speed of the water at a bed under a turning wheel is that of its rim over 1
@@ -28,24 +28,41 @@ pub fn speed_on_bed(rim: f64, gap: f64, radius: f64) -> f64 {
 /// over it at this speed, for sand and for dirt or mud.
 pub fn picked_up(speed: f64) -> [f64; 2] {
     let stress = SHEAR * 1000. * speed * speed;
+    let (from, rate) = MUD;
+    [grains(stress, SAND), rate * (stress / from - 1.).max(0.)]
+}
+/// Mass in kg of sand that leaves a square metre in a second under a stress in Pa, where it
+/// starts to move at `from`.
+fn grains(stress: f64, from: f64) -> f64 {
     let d = DIAMETER[0];
     let relative = GRAIN_KG_M3 / 1000. - 1.;
-    let over = (stress / SAND - 1.).max(0.);
+    let over = (stress / from - 1.).max(0.);
     let size = d * (relative * G / 1e-12).cbrt();
     let shields = stress / (relative * 1000. * G * d);
     // van Rijn 1984, held back where the bed itself begins to move, van Rijn 2019.
-    let sand = 0.00033 * GRAIN_KG_M3 * (relative * G * d).sqrt() * size.powf(0.3) * over.powf(1.5)
-        / shields.max(1.);
-    let (from, rate) = MUD;
-    [sand, rate * (stress / from - 1.).max(0.)]
+    0.00033 * GRAIN_KG_M3 * (relative * G * d).sqrt() * size.powf(0.3) * over.powf(1.5)
+        / shields.max(1.)
+}
+
+/// The stress in Pa from which gravel, sand, dirt and mud move, the last two as beds that
+/// have lain for a while. Dirt has sand in it that holds together less.
+pub(crate) const MOVES: [f64; 4] = [7.16, SAND, 0.25, MUD.0];
+/// Mass in kg that water tears off a square metre of gravel, sand, dirt or mud in a second,
+/// at most, by the stress on the bed in Pa. However little water runs there, it takes no more.
+pub fn torn_off(stress: f64) -> [f64; 4] {
+    let fines = |from: f64| MUD.1 * (stress / from - 1.).max(0.);
+    let [gravel, sand, dirt, mud] = MOVES;
+    [
+        grains(stress, gravel),
+        grains(stress, sand),
+        fines(dirt),
+        fines(mud),
+    ]
 }
 
 /// Speed in m/s at which these amounts of [`DIAMETER`] sink together, a mean.
 pub fn sinks(grains: [f64; 3]) -> f64 {
     let all: f64 = grains.iter().sum();
-    let weighted = grains
-        .iter()
-        .zip(DIAMETER)
-        .map(|(v, d)| v * fall_speed(d, 1e-6));
+    let weighted = grains.iter().zip(settling()).map(|(v, speed)| v * speed);
     weighted.sum::<f64>() / all.max(f64::MIN_POSITIVE)
 }

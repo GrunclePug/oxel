@@ -59,6 +59,10 @@ const JOINS_S: f64 = 0.5;
 const POOLS: (f64, f64) = (0.1, 0.3);
 /// Water deeper than this over a contact holds what the lugs cut, m.
 pub(crate) const COVERS_M: f64 = 0.15;
+/// Share of the ground that lugs cut under water that the water takes along. The rest
+/// falls back to the bed in lumps at once. Dredges that grab the bed lose 2.1 % of it to
+/// the water on average (US Army Corps of Engineers, after Hayes and Wu 2001).
+const CLOUDS: f64 = 0.021;
 /// The most parcels at a time. The largest clouds go into the pool before that.
 const MOST: usize = 500;
 
@@ -478,12 +482,14 @@ impl Murk {
         self.wheel(i).rolled += air;
     }
     /// Lugs have cut this out of a bed under water, m³ of each mineral. Returns what
-    /// is too coarse to float off.
-    pub fn cut(&mut self, i: usize, soil: [f64; 4]) -> [f64; 4] {
-        for (sum, v) in self.wheel(i).cut.iter_mut().zip(soil).skip(1) {
-            *sum += v;
+    /// does not float off, stones and lumps.
+    pub fn cut(&mut self, i: usize, mut soil: [f64; 4]) -> [f64; 4] {
+        for (sum, v) in self.wheel(i).cut.iter_mut().zip(&mut soil).skip(1) {
+            let floats = CLOUDS * *v;
+            *sum += floats;
+            *v -= floats;
         }
-        [soil[0], 0., 0., 0.]
+        soil
     }
     /// Let go of air, m³. Its largest bubbles have this diameter in m, or 0 for a
     /// plume as breaking water makes it. However short the steps are in which it
@@ -1304,6 +1310,19 @@ mod tests {
         assert_eq!(world.bed.murk.minerals(), [0.; 4]);
         for (a, b) in start.iter().zip(world.inventory().minerals_m3) {
             assert!((a - b).abs() < 1e-12, "{start:?} {b}");
+        }
+    }
+
+    /// Lugs that dig under water leave nearly all of it on the bed. A pickup that drove
+    /// through 20 cm of water for five seconds had 370 litres of mud afloat behind it.
+    #[test]
+    fn most_of_what_lugs_cut_under_water_stays_on_the_bed() {
+        let mut murk = Murk::default();
+        let cut = [1e-3, 2e-3, 3e-3, 4e-3];
+        let back = murk.cut(0, cut);
+        for ((all, back), floats) in cut.iter().zip(back).zip(murk.minerals()) {
+            assert!((back + floats - all).abs() < 1e-15);
+            assert!(floats < 0.05 * all, "{floats} of {all} m³ floats");
         }
     }
 

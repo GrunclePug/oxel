@@ -214,12 +214,12 @@ fn a_subnormal_discharge_cannot_poison_a_coarse_cell() {
 
 #[test]
 fn equilibrium_at_each_class_matches_the_direct_formula() {
-    use oxel_hydro::{BED_DRAG_CF, equilibrium_fraction, fall_speed};
+    use oxel_hydro::{BED_DRAG_CF, equilibrium_fraction, fall_speed, torn_off};
     for (j, critical, grading) in [
         (0, 7.16, [1., 0., 0.]),
         (1, 0.168, [0.95, 0.04, 0.01]),
         (2, 0.25, [0.4, 0.4, 0.2]),
-        (3, 0.12, [0.05, 0.55, 0.4]),
+        (3, 0.48, [0.05, 0.55, 0.4]),
     ] {
         for excess in [1e-7, 0.01, 0.3, 2.] {
             let threshold = (critical / (1000. * BED_DRAG_CF)).sqrt();
@@ -231,13 +231,21 @@ fn equilibrium_at_each_class_matches_the_direct_formula() {
             c.stress_pa = speed * speed * 1000. * BED_DRAG_CF;
             let dt = 0.016;
             advance_column(&mut c, Forcing::default(), dt);
+            let mut wants = [0.; 3];
             for (k, d) in [0.00025, 0.000056, 0.000008].into_iter().enumerate() {
-                let expected = 0.31
+                wants[k] = 0.31
                     * equilibrium_fraction(d, 0.31, speed, threshold)
                     * grading[k]
                     * GRAIN_KG_M3
                     / BULK_KG_M3[j]
                     * -(-fall_speed(d, 1e-6) * dt / 0.31).exp_m1();
+            }
+            // The bed gives so much at most.
+            let stress = speed * speed * 1000. * BED_DRAG_CF;
+            let most = torn_off(stress)[j] * dt / BULK_KG_M3[j];
+            let share = (most / wants.iter().sum::<f64>()).min(1.);
+            for (k, wanted) in wants.into_iter().enumerate() {
+                let expected = wanted * share;
                 let actual = c.water.cargo[4 + 3 * j + k];
                 assert!(
                     (expected - actual).abs() < 1e-18 + 2e-13 * expected,
@@ -519,4 +527,59 @@ fn a_fast_flow_planes_the_dunes_off() {
     // Gilbert's sand, over dunes and over a flat bed.
     assert!((0.0060..0.0072).contains(&cf(0.44, 0.058)));
     assert!((0.0027..0.0036).contains(&cf(0.93, 0.083)));
+}
+
+/// Clean water that runs over mud as a thin film at walking pace does not turn to soup. It
+/// may tear off what a real bed gives at that stress, which is grams in a second.
+#[test]
+fn a_film_takes_no_more_mud_than_the_bed_gives() {
+    use oxel_hydro::exchange_column;
+    for soil in [[0., 0., 0., 0.5], [0., 0., 0.5, 0.]] {
+        for steps in [15, 60, 240] {
+            let speed: f64 = 0.43;
+            let mut c = Column {
+                soil,
+                ..Column::default()
+            };
+            c.water.depth = 1e-3;
+            c.pore_water = c.pore_capacity();
+            let mut torn = 0.;
+            for _ in 0..steps {
+                // The current makes the stress on the bed.
+                c.water.vx = speed;
+                let e = exchange_column(&mut c, Forcing::default(), 1. / f64::from(steps));
+                torn += (e.soil_to_water_m.iter().zip(BULK_KG_M3))
+                    .map(|(m, rho)| m * rho)
+                    .sum::<f64>();
+            }
+            // Of a millimetre of water that is 25 g in a litre.
+            let grams = 1e3 * torn;
+            assert!(grams > 0.1, "{soil:?}: {grams} g/m² in {steps} steps");
+            assert!(grams < 25., "{soil:?}: {grams} g/m² in {steps} steps");
+        }
+    }
+}
+
+/// Freshwater flocs of clay and silt sink at 0.3 to 2 mm/s (Winterwerp 1998, Soulsby and
+/// others 2013). So a puddle clears in minutes, and a lake takes hours.
+#[test]
+fn clay_sinks_as_flocs() {
+    let [sand, silt, clay] = oxel_hydro::settling();
+    assert!((3e-4..2e-3).contains(&clay), "{clay} m/s");
+    assert!(sand > silt && silt > clay);
+    let mut c = Column {
+        soil: [0., 0., 0., 0.5],
+        ..Column::default()
+    };
+    c.water.depth = 0.25;
+    c.pore_water = c.pore_capacity();
+    c.water.cargo[4 + 9 + 2] = 1e-4;
+    for _ in 0..15 * 60 {
+        advance_column(&mut c, Forcing::default(), 1.);
+    }
+    let left = c.water.cargo[4 + 9 + 2] / 1e-4;
+    assert!(
+        (0.01..0.12).contains(&left),
+        "{left} is left after 15 minutes"
+    );
 }
