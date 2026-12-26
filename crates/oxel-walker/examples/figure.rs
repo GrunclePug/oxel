@@ -1,6 +1,6 @@
 //! Pictures of the person on foot, without a window.
 //!
-//! `cargo run --release -p oxel-walker --features draw --example figure -- <folder> [shot]`
+//! `cargo run --release -p oxel-walker --features draw --example figure -- <folder> [shot,shot]`
 //!
 //! Writes one picture for each shot and `sheet.png` with all of them. With
 //! `--cost` it measures what one person adds to a frame of 2560 by 1440, and
@@ -18,7 +18,7 @@ use oxel_walker::{
     draw::{Figure, Look, Outfit},
     skeleton::{FINGERS, JOINTS, Joint, PARENTS, PERSON, Placed, Pose},
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, f64::consts::PI, path::Path};
 
 const SIZE: [u32; 2] = [1200, 1200];
 
@@ -94,8 +94,8 @@ fn stand() -> Turns {
     t.extend(both(ThighL, ThighR, [-2., 5., 2.]));
     t.extend(both(ShinL, ShinR, [4., 0., 0.]));
     t.extend(both(FootL, FootR, [-2., 0., -2.]));
-    t.extend(both(UpperArmL, UpperArmR, [3., 0., -7.]));
-    t.extend(both(ForearmL, ForearmR, [-9., 0., 0.]));
+    t.extend(both(UpperArmL, UpperArmR, [3., 0., -8.]));
+    t.extend(both(ForearmL, ForearmR, [-6., 0., 0.]));
     t
 }
 fn walk() -> Turns {
@@ -133,6 +133,18 @@ fn crouch() -> Turns {
     t.extend(both(ForearmL, ForearmR, [-50., 0., 0.]));
     t
 }
+/// The left foot in the air with its toes 60 degrees down.
+fn tipped() -> Turns {
+    use Joint::*;
+    let mut t = stand();
+    t.retain(|t| !matches!(t.0, ThighL | ShinL | FootL));
+    t.extend([
+        (ThighL, [-30., 5., 2.]),
+        (ShinL, [55., 0., 0.]),
+        (FootL, [60., 0., 0.]),
+    ]);
+    t
+}
 fn arms_up() -> Turns {
     use Joint::*;
     let mut t = stand();
@@ -140,6 +152,58 @@ fn arms_up() -> Turns {
     t.extend(both(ClavicleL, ClavicleR, [0., 0., 18.]));
     t.extend(both(UpperArmL, UpperArmR, [0., 0., 128.]));
     t.extend(both(ForearmL, ForearmR, [-20., 0., 0.]));
+    t
+}
+/// Every finger as far as it goes.
+fn fists() -> Turns {
+    let mut t = stand();
+    for finger in 0..FINGERS {
+        for (k, bend) in [70., 95., 60.].into_iter().enumerate() {
+            let [left, right] = [false, true].map(|right| Joint::finger(finger, k, right));
+            // The thumb closes across the others.
+            let turn = if finger == 0 {
+                [[10., 25., -20.], [0., 40., -10.], [0., 45., 0.]][k]
+            } else {
+                [0., 0., -bend]
+            };
+            t.extend(both(left, right, turn));
+        }
+    }
+    t
+}
+fn arms_ahead() -> Turns {
+    use Joint::*;
+    let mut t = stand();
+    t.retain(|(j, _)| !matches!(j, UpperArmL | UpperArmR | ForearmL | ForearmR));
+    t.extend(both(UpperArmL, UpperArmR, [-88., 0., -10.]));
+    t.extend(both(ForearmL, ForearmR, [-8., 0., 0.]));
+    t
+}
+/// The moment of a sprint with the widest step.
+fn sprint() -> Turns {
+    use Joint::*;
+    vec![
+        (Pelvis, [12., -8., 0.]),
+        (Spine, [3., 5., 0.]),
+        (Chest, [3., 12., 0.]),
+        (Head, [-16., -9., 0.]),
+        (ThighL, [-68., 4., 0.]),
+        (ShinL, [72., 0., 0.]),
+        (FootL, [-6., 0., 0.]),
+        (ThighR, [18., 4., 0.]),
+        (ShinR, [22., 0., 0.]),
+        (FootR, [22., 0., 0.]),
+        (ToesR, [-24., 0., 0.]),
+        (UpperArmL, [48., 0., -4.]),
+        (ForearmL, [-88., 0., 0.]),
+        (UpperArmR, [-34., 0., 6.]),
+        (ForearmR, [-92., 0., 0.]),
+    ]
+}
+/// Flat on the back.
+fn lying() -> Turns {
+    let mut t = stand();
+    t.push((Joint::Pelvis, [-88., 0., 0.]));
     t
 }
 /// Elbows and hands turned to their limits.
@@ -198,30 +262,46 @@ fn shots() -> Vec<Shot> {
         shot("back", stand(), 3.0, 0.1, 2.6, [0.93, 0.]),
         shot("face", stand(), 0.35, 0.02, 0.62, [1.64, 0.]),
         shot("profile", stand(), 1.4, 0.02, 0.62, [1.64, 0.]),
-        shot("hands", stand(), 0.9, 0.1, 0.62, [0.88, 0.3]),
+        shot("eyes", stand(), 0.2, 0., 0.3, [1.66, 0.01]),
+        shot("nape", stand(), 2.6, 0.1, 0.75, [1.58, 0.]),
+        shot("chest", stand(), 0.4, 0.1, 1.1, [1.3, 0.]),
+        shot("hands", stand(), 0.9, 0.1, 0.62, [0.80, 0.34]),
+        shot("palm", stand(), -0.9, 0.0, 0.55, [0.80, 0.34]),
+        shot("fists", fists(), 0.9, 0.1, 0.5, [0.80, 0.34]),
+        shot("play", stand(), 2.8, 0.3, 3.6, [1.25, 0.]),
+        shot("middle", stand(), 0.4, 0.1, 7., [0.95, 0.]),
         shot("boots", stand(), 0.6, 0.3, 0.8, [0.12, 0.]),
+        shot("boots-side", stand(), 1.57, 0.02, 0.62, [0.12, 0.]),
+        shot("boots-above", stand(), 0., 1.05, 0.8, [0.05, 0.]),
+        shot("tipped", tipped(), 1.3, 0.05, 0.9, [0.22, 0.]),
+        shot("tipped-below", tipped(), 2.6, -0.1, 0.8, [0.25, 0.1]),
+        shot("pack-below", stand(), 2.7, -0.55, 1.1, [1.1, 0.]),
+        shot("crouch-below", crouch(), 2.8, -0.4, 1.2, [0.7, 0.]),
         shot("walk", walk(), 1.2, 0.08, 2.8, [0.9, 0.]),
         shot("crouch", crouch(), 0.8, 0.12, 2.1, [0.55, 0.]),
         shot("crouch-side", crouch(), 1.57, 0.08, 2.1, [0.55, 0.]),
         shot("arms-up", arms_up(), 0.3, 0.05, 3.1, [1.15, 0.]),
+        shot("arms-ahead", arms_ahead(), 0.9, 0.1, 2.6, [1.2, 0.]),
+        shot("sprint", sprint(), 1.3, 0.08, 2.8, [0.95, 0.]),
+        shot("sprint-front", sprint(), 0.4, 0.08, 2.8, [0.95, 0.]),
+        shot("lying", lying(), 0.9, 0.6, 2.8, [0.15, 0.]),
+        shot("cuffs", arms_up(), 0.2, -0.25, 1.3, [1.85, 0.5]),
+        shot("hem", crouch(), 2.6, 0.2, 1.2, [0.6, 0.]),
         shot("wrung", wrung(), 0.25, 0.08, 2.4, [1.15, 0.]),
         shot("sixty-metres", stand(), 0.5, 0.05, 60., [0.9, 0.]),
         shot("shovel", stand(), 0.5, 0.1, 2.8, [0.9, 0.2]),
-        shot(
-            "own-eyes",
-            walk(),
-            std::f64::consts::PI,
-            1.05,
-            0.5,
-            [1.25, 0.],
-        ),
+        // What the person sees: the last number of the place is not used.
+        shot("own-ahead", stand(), PI, 0.45, 0.5, [0., 0.]),
+        shot("own-down", stand(), PI, 1.1, 0.5, [0., 0.]),
+        shot("own-feet", stand(), PI, 1.5, 0.5, [0., 0.]),
+        shot("own-eyes", walk(), PI, 1.05, 0.5, [0., 0.]),
+        shot("own-hands", arms_ahead(), PI, 0.3, 0.5, [0., 0.]),
+        shot("own-sprint", sprint(), PI, 0.9, 0.5, [0., 0.]),
+        shot("own-crouch", crouch(), PI, 1.0, 0.5, [0., 0.]),
     ];
     for s in &mut all {
         s.shovel = s.name == "shovel";
-        if s.name == "own-eyes" {
-            s.first_person = true;
-            s.aim[2] = 0.42;
-        }
+        s.first_person = s.name.starts_with("own-");
     }
     all
 }
@@ -252,9 +332,17 @@ fn style(folder: Option<&String>) -> Style {
 }
 
 fn camera(place: Location, s: &Shot) -> Orbit {
+    let mut aim = [s.aim[1], s.aim[0], s.aim[2]];
+    if s.first_person {
+        // The eyes, as `Person` has them, and the middle of the picture before them.
+        let head = posed(place, &s.turns).joints[Joint::Head as usize];
+        let eye = DVec3::from(head.at) + DQuat::from_array(head.turn) * DVec3::new(0., 0.043, 0.10);
+        let way = DVec3::new(0., -s.pitch.sin(), s.pitch.cos());
+        aim = (eye + s.range * way).to_array();
+    }
     Orbit {
-        target: place.translated([s.aim[1], s.aim[0], s.aim[2]]),
-        yaw: std::f64::consts::PI + s.yaw,
+        target: place.translated(aim),
+        yaw: PI + s.yaw,
         pitch: s.pitch,
         range: s.range,
         following: false,
@@ -371,7 +459,7 @@ fn main() -> Result<()> {
     let mut made = vec![];
     for s in shots()
         .iter()
-        .filter(|s| only.is_none_or(|o| s.name.starts_with(o.as_str())))
+        .filter(|s| only.is_none_or(|o| o.split(',').any(|o| s.name == o)))
     {
         for frame in 0..frames {
             let mut eye = camera(place, s);

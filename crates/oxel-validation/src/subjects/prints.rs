@@ -442,7 +442,7 @@ fn boots(bench: &mut Bench) {
     for (name, ground) in grounds {
         let walked = Walked::over(ground);
         let [heel, arch, ball] =
-            [[-0.11, -0.06], [-0.03, -0.015], [0.03, 0.08]].map(|part| walked.under(part));
+            [[-0.125, -0.08], [-0.06, -0.03], [0.03, 0.08]].map(|part| walked.under(part));
         let sunk = walked.mean(|s| s.sunk);
         match name {
             "dry sand" => {
@@ -778,7 +778,7 @@ fn dirt_and_gravel(bench: &mut Bench) {
             )
             .assumed();
         if name == "damp dirt" {
-            let heel = walked.under([-0.11, -0.06]);
+            let heel = walked.under([-0.125, -0.08]);
             bench
                 .within(
                     &format!("depth of the heel in {name}"),
@@ -786,7 +786,8 @@ fn dirt_and_gravel(bench: &mut Bench) {
                     100. * heel,
                     deep,
                 )
-                .assumed();
+                .assumed()
+                .gap("the short heel of the work boot leaves 1.3 mm in firm damp dirt, and nobody has measured a real one");
         }
         bench
             .near(

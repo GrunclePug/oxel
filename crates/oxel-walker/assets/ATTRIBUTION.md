@@ -1,19 +1,38 @@
-# Sources of `person.glb` and `suit.glb`
+# Sources of `person.glb`, `suit.glb` and `detail/`
 
-`build/make.sh` makes both again with Blender 5.3 and MPFB 2.0.18. The add-on is GPL and stays outside this repository. What it exports from the MakeHuman assets is CC0. The packs come from <https://static.makehumancommunity.org/assets/assetpacks.html>.
+`build/make.sh` makes all of it again with Blender 5.3 and MPFB 2.0.18. The add-on is GPL and stays outside this repository. What it exports from the MakeHuman assets is CC0. The packs come from <https://static.makehumancommunity.org/assets/assetpacks.html>.
 
-| Part | Author | Pack | Licence |
+A game that shows the person has to name these:
+
+- Einar Rig (CC-BY) Blender Foundation | studio.blender.org
+- "Backpack (photogrammetry)" by Smallpoly, CC BY 4.0
+- Mindfront, CC BY 4.0, for the boots of the pressure suit
+
+## The person
+
+| Part | Author | Source | Licence |
 |---|---|---|---|
-| Body, eyes, brows, lashes | MakeHuman team | `makehuman_system_assets` | CC0 |
+| Jacket, jersey, trousers, boots, gloves, hands, hat, and the weaves in `detail/` but for leather and skin | Blender Studio | [Einar](https://studio.blender.org/characters/einar/v1/), from the film "Charge" | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Rucksack | Smallpoly | [Backpack (photogrammetry)](https://sketchfab.com/3d-models/backpack-photogrammetry-d4b6b11d41ea401e98384401df735c12) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Head and neck, lashes | MakeHuman team | `makehuman_system_assets` | CC0 |
 | Skin "middleage slavic male with beard" | jartur69 | `skins02` | CC0 |
-| Gloves `toigo_gloves_short` | MargaretToigo | `gloves01` | CC0 |
-| Trousers `mindfront_male_trousers_2` | Mindfront | `pants02` | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| Boots `mindfront_shoes_biker_boots_male` | Mindfront | `shoes03` | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| Beanie `mindfront_knitted_hat_01` | Mindfront | `hats03` | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| Jacket, hood, pack, straps, shovel | this project | | |
-| Pressure suit, helmet, life support | this project, over the MakeHuman body | | CC0 body |
+| Eyes, brows, beard and hair, straps of the rucksack, shovel, leather and skin in `detail/` | this project | | |
 
-All parts were posed, trimmed, recoloured, reduced and baked into textures of their own for each file. `suit.glb` uses the body, the gloves and the boots of the table. A game that shows either has to name Mindfront.
+What was changed:
+
+- **Einar.** Only the clothes and the hand, taken out of his rig with the arm down and fitted to other bones. The jacket and the trousers are the wearer's right half and its mirror image, because his left arm is a robot's. The tyres, the tape, the satchel and the tools are gone. The materials were baked into one texture, washed of most stains and dyed in other colours. Fewer triangles.
+- **Rucksack.** Without its stand and its straps, closed, flatter, with fewer triangles and a texture of its own.
+
+## The pressure suit
+
+| Part | Author | Source | Licence |
+|---|---|---|---|
+| Body under the suit | MakeHuman team | `makehuman_system_assets` | CC0 |
+| Gloves `toigo_gloves_short` | MargaretToigo | `gloves01` | CC0 |
+| Boots `mindfront_shoes_biker_boots_male` | Mindfront | `shoes03` | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| Suit, helmet, life support | this project | | |
+
+All parts were posed, trimmed, recoloured, reduced and baked into textures of their own.
 
 # Sources of `src/stride/table.rs`
 

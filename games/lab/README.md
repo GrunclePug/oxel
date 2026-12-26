@@ -102,4 +102,5 @@ Builds on `oxel-ground` (core solver), `oxel-ground-render` (wgpu renderer), `ox
 Third-party assets and licences:
 
 - Pickup 3D model and baked occlusion texture: [assets/ATTRIBUTION.md](assets/ATTRIBUTION.md) (CC BY 4.0)
+- Person, clothes and walk: [ATTRIBUTION.md](../../crates/oxel-walker/assets/ATTRIBUTION.md) (CC BY 4.0)
 - Embedded HUD fonts (`SurveySans`): [fonts/README.md](fonts/README.md) and [fonts/OFL.txt](fonts/OFL.txt) (SIL OFL 1.1)

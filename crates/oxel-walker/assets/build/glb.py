@@ -8,6 +8,9 @@ import struct
 
 import numpy as np
 
+# The weave repeats this often over the whole range of its coordinates, in `src/draw/figure.wgsl` too.
+TILES = 128
+
 
 class Glb:
     def __init__(self):
@@ -70,24 +73,33 @@ class Glb:
         self.json["materials"].append(m)
 
     def mesh(self, name, parts, skinned=True):
-        """parts: dicts with kind, material, position, normal, tangent, uv, joints, weights, indices."""
+        """parts: dicts with kind, material, position, normal, tangent, uv, joints, weights, indices,
+        and for the shader detail (texture coordinates of the weave), weave (which one) and shade (0 to 1).
+        A part that cloth physics may move has its name in "loose"."""
         made = []
         for p in parts:
             short = lambda a: np.round(np.clip(a, -1, 1) * 32767).astype("<i2")
             normal = np.concatenate([p["normal"], np.zeros((len(p["normal"]), 1))], 1)
+            tiny = lambda a: np.round(np.clip(a, -1, 1) * 127).astype("i1")
             weights = whole(p["weights"])
+            indices = p["indices"].reshape(-1).astype("<u4" if len(p["position"]) > 65535 else "<u2")
+            if len(p["detail"]) and not 0 <= p["detail"].min() <= p["detail"].max() <= TILES:
+                raise ValueError(f"{name}: the weave runs from {p['detail'].min():.1f} to {p['detail'].max():.1f}, and has {TILES} tiles")
             made.append({
-                "material": p["material"], "extras": {"kind": p["kind"]},
+                "material": p["material"], "extras": {"kind": p["kind"]} | ({"loose": p["loose"]} if p.get("loose") else {}),
                 "attributes": {
                     "POSITION": self.field(p["position"].astype("<f4"), 5126, "VEC3", bounds=True),
                     # Four numbers keep the stride a multiple of four.
                     "NORMAL": self.field(short(normal), 5122, "VEC4", True),
-                    "TANGENT": self.field(short(p["tangent"]), 5122, "VEC4", True),
+                    "TANGENT": self.field(tiny(p["tangent"]), 5120, "VEC4", True),
                     "TEXCOORD_0": self.field(np.round(np.clip(p["uv"], 0, 1) * 65535).astype("<u2"), 5123, "VEC2", True),
+                    "TEXCOORD_1": self.field(np.round(p["detail"] / TILES * 65535).astype("<u2"), 5123, "VEC2", True),
+                    "_COVER": self.field(np.stack([np.round(np.clip(p["shade"], 0, 1) * 255), p["weave"], 0 * p["shade"], 0 * p["shade"]], 1).astype("u1"),
+                                         5121, "VEC4"),
                     "JOINTS_0": self.field(p["joints"].astype("u1"), 5121, "VEC4"),
                     "WEIGHTS_0": self.field(weights, 5121, "VEC4", True),
                 },
-                "indices": self.field(p["indices"].astype("<u4").reshape(-1), 5125, "SCALAR", target=34963),
+                "indices": self.field(indices, 5125 if len(p["position"]) > 65535 else 5123, "SCALAR", target=34963),
             })
         self.json["meshes"].append({"name": name, "primitives": made})
         node = {"name": name, "mesh": len(self.json["meshes"]) - 1}
@@ -95,6 +107,24 @@ class Glb:
             node["skin"] = 0
         self.json["nodes"].append(node)
         self.json["scenes"][0]["nodes"].append(len(self.json["nodes"]) - 1)
+
+    def hairs(self, name, p):
+        """One point for each hair, which the program makes a blade of three triangles from:
+        `position` of the root, `way` to the middle and to the tip and `side` half across, metres."""
+        fine = lambda a: np.round(np.clip(a / 0.02, -1, 1) * 32767).astype("<i2")
+        pad = np.zeros((len(p["position"]), 1))
+        self.json["meshes"].append({"name": name, "primitives": [{
+            "mode": 0, "material": p["material"], "extras": {"kind": p["kind"]},
+            "attributes": {
+                "POSITION": self.field(p["position"].astype("<f4"), 5126, "VEC3", bounds=True),
+                "NORMAL": self.field(np.round(np.concatenate([p["normal"], pad], 1) * 32767).astype("<i2"), 5122, "VEC4", True),
+                "_MIDDLE": self.field(np.concatenate([fine(p["middle"]), fine(pad)], 1), 5122, "VEC4", True),
+                "_TIP": self.field(np.concatenate([fine(p["tip"]), fine(pad)], 1), 5122, "VEC4", True),
+                "_SIDE": self.field(np.concatenate([fine(p["side"] * 20), fine(pad)], 1), 5122, "VEC4", True),
+                "TEXCOORD_0": self.field(np.round(np.clip(p["uv"], 0, 1) * 65535).astype("<u2"), 5123, "VEC2", True),
+                "JOINTS_0": self.field(p["joints"].astype("u1"), 5121, "VEC4"),
+                "WEIGHTS_0": self.field(whole(p["weights"]), 5121, "VEC4", True),
+            }}]})
 
     def write(self, path):
         self.bin += b"\0" * (-len(self.bin) % 4)

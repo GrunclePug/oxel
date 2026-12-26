@@ -15,6 +15,9 @@ struct Person {
 @group(1) @binding(3) var figure_sampler:sampler;
 @group(1) @binding(4) var<storage,read> prev_people:array<Person>;
 
+@group(1) @binding(5) var figure_weave:texture_2d_array<f32>;
+@group(1) @binding(6) var figure_tiled:sampler;
+
 struct FigureIn {
     @location(0) position:vec3f,
     // The last number is the layer of the textures.
@@ -25,9 +28,13 @@ struct FigureIn {
     @location(5) joints_b:vec4u,
     @location(6) weights_a:vec4f,
     @location(7) weights_b:vec4f,
+    // Of the weave, parts of 128 tiles, as in `glb.py`.
+    @location(8) weave:vec2f,
+    // Open sky of 255, and which weave.
+    @location(9) cover:vec4u,
 }
 // The same corners for the pass that bends them for rays, see `figure_skin_cs`.
-@group(2) @binding(0) var<storage,read> skin_points:array<array<u32,12>>;
+@group(2) @binding(0) var<storage,read> skin_points:array<array<u32,14>>;
 @group(2) @binding(1) var<storage,read_write> skin_places:array<vec4f>;
 struct FigureOut {
     @builtin(position) clip:vec4f,
@@ -35,7 +42,10 @@ struct FigureOut {
     @location(1) @interpolate(perspective,centroid) normal:vec3f,
     @location(2) @interpolate(perspective,centroid) tangent:vec4f,
     @location(3) @interpolate(perspective,centroid) uv:vec2f,
-    @location(4) @interpolate(flat) layer:u32,
+    // The layer of the textures and the number of the weave.
+    @location(4) @interpolate(flat) kind:vec2u,
+    // Coordinates of the weave, and the share of the sky that is open.
+    @location(5) @interpolate(perspective,centroid) weave:vec3f,
 }
 
 fn figure_joint(who:u32, j:u32, prev:bool)->Screw {
@@ -118,7 +128,8 @@ fn figure_eval(a:FigureIn, who:u32)->FigureOut {
     o.normal=rotate_frame(a.normal.xyz,s.turn);
     o.tangent=vec4f(rotate_frame(a.tangent.xyz,s.turn),sign(a.tangent.w));
     o.uv=a.uv;
-    o.layer=u32(a.normal.w*32767.+0.5);
+    o.kind=vec2u(u32(a.normal.w*32767.+0.5),a.cover.y);
+    o.weave=vec3f(a.weave*128.,f32(a.cover.x)/255.);
     return o;
 }
 @vertex fn figure_vs(a:FigureIn,@builtin(instance_index) who:u32)->FigureOut {
@@ -130,9 +141,10 @@ struct FigureGbufOut {
     @location(1) @interpolate(perspective,centroid) normal:vec3f,
     @location(2) @interpolate(perspective,centroid) tangent:vec4f,
     @location(3) @interpolate(perspective,centroid) uv:vec2f,
-    @location(4) @interpolate(flat) layer:u32,
-    @location(5) prev_p:vec3f,
-    @location(6) @interpolate(flat) has_prev:f32,
+    @location(4) @interpolate(flat) kind:vec2u,
+    @location(5) @interpolate(perspective,centroid) weave:vec3f,
+    @location(6) prev_p:vec3f,
+    @location(7) @interpolate(flat) has_prev:f32,
 }
 @vertex fn figure_gbuf_vs(a:FigureIn,@builtin(instance_index) who:u32)->FigureGbufOut {
     let o=figure_eval(a,who);
@@ -142,33 +154,58 @@ struct FigureGbufOut {
         let ps=figure_bend_at(a,who,true);
         prev_p=figure_place_at(a,who,ps,true)+prev_people[who].place.xyz;
     }
-    return FigureGbufOut(o.clip,o.p,o.normal,o.tangent,o.uv,o.layer,prev_p,has_prev);
+    return FigureGbufOut(o.clip,o.p,o.normal,o.tangent,o.uv,o.kind,o.weave,prev_p,has_prev);
 }
 
-fn figure_material(s:FigureOut, front:bool, base:vec4f, skin:bool)->Material {
-    let surface=textureSample(figure_surface,figure_sampler,s.uv,s.layer);
+// How each weave shapes the cloth: bumps, how dark its hollows are, fuzz that
+// catches light at the edge, and gloss. Bare things, canvas, knit, twill,
+// leather and skin.
+const FIGURE_WEAVES=array<vec4f,6>(
+    vec4f(0.),
+    vec4f(0.55,0.45,0.30,0.),
+    vec4f(0.45,0.40,0.75,0.),
+    vec4f(0.50,0.40,0.35,0.),
+    vec4f(0.30,0.25,0.04,0.10),
+    vec4f(0.28,0.10,0.10,0.),
+);
+fn figure_material(s:FigureOut, front:bool, texel:vec4f, solid:bool)->Material {
+    let layer=s.kind.x;
+    let weave=FIGURE_WEAVES[min(s.kind.y,5u)];
+    let surface=textureSample(figure_surface,figure_sampler,s.uv,layer);
+    let tile=textureSample(figure_weave,figure_tiled,s.weave.xy,max(s.kind.y,1u)-1u);
+    // Threads finer than a pixel are a grey that the smaller levels know.
+    let near=1.-smoothstep(0.06,0.30,length(fwidth(s.weave.xy)));
     let outer=normalize(select(-s.normal,s.normal,front));
-    let bump=surface.xy*2.-1.;
-    let up=sqrt(max(0.,1.-dot(bump,bump)));
+    let bump=surface.xy*2.-1.+(tile.xy*2.-1.)*weave.x*near;
+    let up=sqrt(max(0.05,1.-dot(bump,bump)));
     let along=normalize(s.tangent.xyz-outer*dot(s.tangent.xyz,outer));
     let n=normalize(along*bump.x+cross(outer,along)*(s.tangent.w*bump.y)+outer*up);
-    let bare=s.layer==1u;
-    // The inside of a sleeve or a hem lies in its own shade.
-    // Eyes shine. Skin stays above the gloss that flat looks paint white.
-    let rough=select(surface.w,max(surface.w,0.57),bare&&surface.w>0.3);
-    var m=material(base.rgb*select(0.35,1.,front),rough,select(base.a,0.,bare),n);
+    let hollow=mix(1.,0.72+0.56*tile.z,weave.y*near*2.);
+    let bare=layer==1u;
+    let skin=solid && s.kind.y==5u;
+    // The short hairs of cloth and skin stand up and catch light at the edge.
+    let view=normalize(frame.eye.xyz-s.p);
+    let edge=pow(1.-clamp(abs(dot(outer,view)),0.,1.),3.);
+    let grey=dot(texel.rgb,vec3f(0.2126,0.7152,0.0722));
+    var albedo=texel.rgb*hollow;
+    albedo+=weave.z*edge*(0.6*texel.rgb+0.4*vec3f(sqrt(grey)))*0.5;
+    let rough=clamp(surface.w-weave.w,0.03,1.);
+    // Skin stays above the gloss that flat looks paint white.
+    var m=material(albedo*select(0.35,1.,front),select(rough,max(rough,0.50),skin),select(texel.a,0.,bare),n);
     m.outer=outer;
-    m.open=surface.z;
-    if skin && surface.w>0.3 { m.kind=SURFACE_SKIN; }
+    // Light that comes in between folds has touched cloth before.
+    m.open=surface.z*s.weave.z;
+    m.sun=smoothstep(0.02,0.35,s.weave.z);
+    if skin { m.kind=SURFACE_SKIN; }
     return m;
 }
 @fragment fn figure_fs(s:FigureOut,@builtin(front_facing) front:bool)->@location(0) vec4f {
-    let m=figure_material(s,front,textureSample(figure_base,figure_sampler,s.uv,s.layer),s.layer==1u);
+    let m=figure_material(s,front,textureSample(figure_base,figure_sampler,s.uv,s.kind.x),true);
     return shade_solid(m,s.p,1.);
 }
 @fragment fn figure_gbuf_fs(s:FigureGbufOut,@builtin(front_facing) front:bool)->GbufferOut {
-    let base=FigureOut(s.clip,s.p,s.normal,s.tangent,s.uv,s.layer);
-    let m=figure_material(base,front,textureSample(figure_base,figure_sampler,s.uv,s.layer),s.layer==1u);
+    let base=FigureOut(s.clip,s.p,s.normal,s.tangent,s.uv,s.kind,s.weave);
+    let m=figure_material(base,front,textureSample(figure_base,figure_sampler,s.uv,s.kind.x),true);
     return gbuffer_out(m,s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
 }
 struct HairOut {
@@ -177,7 +214,7 @@ struct HairOut {
 }
 // Strands are finer than a pixel. Cover as many samples as they fill.
 @fragment fn figure_hair_fs(s:FigureOut,@builtin(front_facing) front:bool)->HairOut {
-    let base=textureSample(figure_base,figure_sampler,s.uv,s.layer);
+    let base=textureSample(figure_base,figure_sampler,s.uv,s.kind.x);
     let slope=max(1.e-3,fwidth(base.a));
     let filled=clamp((base.a-0.5)/slope+0.5,0.,1.);
     let count=u32(filled*4.+0.5);
@@ -185,11 +222,11 @@ struct HairOut {
     return HairOut(shade_solid(figure_material(s,front,base,false),s.p,1.),(1u<<count)-1u);
 }
 @fragment fn figure_hair_gbuf_fs(s:FigureGbufOut,@builtin(front_facing) front:bool)->GbufferOut {
-    let base=textureSample(figure_base,figure_sampler,s.uv,s.layer);
+    let base=textureSample(figure_base,figure_sampler,s.uv,s.kind.x);
     let slope=max(1.e-3,fwidth(base.a));
     let filled=clamp((base.a-0.5)/slope+0.5,0.,1.);
     if filled<0.5 { discard; }
-    let f=FigureOut(s.clip,s.p,s.normal,s.tangent,s.uv,s.layer);
+    let f=FigureOut(s.clip,s.p,s.normal,s.tangent,s.uv,s.kind,s.weave);
     return gbuffer_out(figure_material(f,front,base,false),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
 }
 

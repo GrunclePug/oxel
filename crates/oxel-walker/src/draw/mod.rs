@@ -31,8 +31,13 @@ use wgpu::{util::DeviceExt, *};
 /// shows a person has to say so.
 pub const CREDIT: &str = include_str!("../../assets/ATTRIBUTION.md");
 
-/// Leave the fine mesh when a pixel is wider than this at the person, metres.
-const COARSE_M: f32 = 0.0075;
+/// Hairs of the beard are drawn until a pixel is wider than this at the person, metres.
+const HAIRS_M: f32 = 0.0028;
+/// The same for the fine mesh and for the middle one.
+const LEVELS_M: [f32; 2] = [0.0065, 0.022];
+/// They come back once a pixel is narrower than this part of that, or whoever stands right
+/// at the limit would flicker.
+const BACK: f32 = 0.9;
 /// Nobody sees a person or a shadow that is smaller than this many pixels.
 const LEAST_PIXELS: f32 = 0.7;
 /// Radius of a ball around anybody, about the pelvis, with a shovel.
@@ -43,7 +48,7 @@ const REACH_M: f32 = 2.2;
 pub struct Outfit(pub usize);
 
 impl Outfit {
-    /// Shell jacket, trousers, boots, gloves, beanie and a small pack.
+    /// Canvas jacket, jersey, trousers, boots, gloves, a knitted hat and a rucksack.
     pub const OUTDOORS: Self = Self(0);
     /// A white pressure suit with a helmet, for where there is no air.
     pub const SUIT: Self = Self(1);
@@ -89,10 +94,21 @@ struct Person {
     joints: [Screw; PALETTE],
 }
 
+/// Somebody in the frame before.
+struct Before {
+    place: Location,
+    outfit: usize,
+    level: usize,
+    hairs: bool,
+    joints: [Screw; PALETTE],
+}
+
 /// How to draw one person of this frame.
 struct Shown {
     outfit: usize,
-    far: bool,
+    /// 0 is the finest mesh.
+    level: usize,
+    hairs: bool,
     seen: bool,
     first_person: bool,
     shovel: bool,
@@ -115,15 +131,14 @@ struct Pipelines {
 struct Skin {
     group: BindGroup,
     places: Buffer,
-    /// For each person of the frame, far or near and with a shovel or not.
-    casters: Vec<Option<([bool; 2], Caster)>>,
+    /// For each person of the frame, the level and with a shovel or not.
+    casters: Vec<Option<((usize, bool), Caster)>>,
 }
 
 /// One outfit on the graphics card.
 struct Wardrobe {
     heads: [[f32; 3]; JOINTS],
-    near: Mesh,
-    far: Mesh,
+    levels: [Mesh; 3],
     shovel: Mesh,
     points: Buffer,
     indices: Buffer,
@@ -135,18 +150,28 @@ struct Wardrobe {
     bound: BindGroup,
 }
 
+/// What all outfits share: the weaves, and how they and the coats are read.
+struct Cloth {
+    weaves: TextureView,
+    sampler: Sampler,
+    tiled: Sampler,
+}
+
 /// Draws any number of people. Hand it what to show before every frame.
 pub struct Figure {
     outfits: Vec<Wardrobe>,
     layout: BindGroupLayout,
-    sampler: Sampler,
+    cloth: Cloth,
     people: Buffer,
     prev_people: Buffer,
-    prev_poses: HashMap<u64, (Location, usize, [Screw; PALETTE])>,
+    /// By their keys, and room for those of the next frame.
+    before: [HashMap<u64, Before>; 2],
     room: usize,
     look: Option<Pipelines>,
     looks: Vec<Look>,
     shown: Vec<Shown>,
+    /// What goes to the card, now and in the frame before.
+    sent: [Vec<Person>; 2],
 }
 
 fn buffer(device: &Device, people: usize) -> Buffer {
@@ -164,14 +189,16 @@ fn bind(
     people: &Buffer,
     prev_people: &Buffer,
     coats: &[TextureView; 2],
-    sampler: &Sampler,
+    cloth: &Cloth,
 ) -> BindGroup {
     let resources = [
         people.as_entire_binding(),
         BindingResource::TextureView(&coats[0]),
         BindingResource::TextureView(&coats[1]),
-        BindingResource::Sampler(sampler),
+        BindingResource::Sampler(&cloth.sampler),
         prev_people.as_entire_binding(),
+        BindingResource::TextureView(&cloth.weaves),
+        BindingResource::Sampler(&cloth.tiled),
     ];
     let entries: Vec<_> = resources
         .into_iter()
@@ -192,7 +219,7 @@ impl Wardrobe {
         layout: &BindGroupLayout,
         people: &Buffer,
         prev_people: &Buffer,
-        sampler: &Sampler,
+        cloth: &Cloth,
     ) -> Result<Self> {
         let d = &gpu.device;
         let mut asset = Asset::read(file)?;
@@ -220,10 +247,9 @@ impl Wardrobe {
                 contents: bytemuck::cast_slice(&asset.indices),
             }),
             faces: if gpu.rays { asset.indices } else { vec![] },
-            bound: bind(d, layout, people, prev_people, &coats, sampler),
+            bound: bind(d, layout, people, prev_people, &coats, cloth),
             heads: asset.heads,
-            near: asset.near,
-            far: asset.far,
+            levels: [asset.near, asset.middle, asset.far],
             shovel: asset.shovel,
             coats,
         })
@@ -285,6 +311,13 @@ impl Figure {
                     },
                     count: None,
                 },
+                picture(5),
+                BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let sampler = d.create_sampler(&SamplerDescriptor {
@@ -295,9 +328,24 @@ impl Figure {
             anisotropy_clamp: 8,
             ..Default::default()
         });
+        let tiled = d.create_sampler(&SamplerDescriptor {
+            label: Some("Weaves"),
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::Repeat,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        let cloth = Cloth {
+            weaves: coat::weaves(gpu, &asset::WEAVES)?,
+            sampler,
+            tiled,
+        };
         let people = buffer(d, 1);
         let prev_people = buffer(d, 1);
-        let load = |file| Wardrobe::new(gpu, file, &layout, &people, &prev_people, &sampler);
+        let load = |file| Wardrobe::new(gpu, file, &layout, &people, &prev_people, &cloth);
         let outfits = std::thread::scope(|s| {
             let load = &load;
             let jobs: Vec<_> = files
@@ -311,20 +359,21 @@ impl Figure {
         Ok(Self {
             outfits,
             layout,
-            sampler,
+            cloth,
             people,
             prev_people,
-            prev_poses: HashMap::new(),
+            before: Default::default(),
             room: 1,
             look: None,
             looks: vec![],
             shown: vec![],
+            sent: Default::default(),
         })
     }
 
     /// Forget previous-frame poses after a world reset.
     pub fn reset(&mut self) {
-        self.prev_poses.clear();
+        self.before[0].clear();
     }
 
     /// Everybody in the next frame. An empty list costs nothing.
@@ -337,9 +386,7 @@ impl Figure {
     fn parts(&self, pass: &mut RenderPass<'_>, shadow: bool, pipelines: [&RenderPipeline; 2]) {
         for (outfit, wear) in self.outfits.iter().enumerate() {
             let mine = |s: &Shown| s.outfit == outfit && (shadow || s.seen);
-            let people: Vec<(u32, &Shown)> =
-                (0..).zip(&self.shown).filter(|(_, s)| mine(s)).collect();
-            if people.is_empty() {
+            if !self.shown.iter().any(mine) {
                 continue;
             }
             pass.set_bind_group(1, &wear.bound, &[]);
@@ -347,11 +394,17 @@ impl Figure {
             pass.set_index_buffer(wear.indices.slice(..), IndexFormat::Uint32);
             for (hair, pipeline) in [false, true].into_iter().zip(pipelines) {
                 pass.set_pipeline(pipeline);
-                for &(who, s) in &people {
-                    let body = if s.far { &wear.far } else { &wear.near };
+                for (who, s) in (0..).zip(&self.shown).filter(|(_, s)| mine(s)) {
+                    let body = &wear.levels[s.level];
                     let held = s.shovel.then_some(&wear.shovel);
                     for part in std::iter::once(body).chain(held).flat_map(|m| &m.parts) {
-                        let hidden = s.first_person && !shadow && part.kind != Kind::Body;
+                        let own_eyes = s.first_person && !shadow;
+                        let hidden = match part.kind {
+                            Kind::Body => false,
+                            Kind::Head | Kind::Hair => own_eyes,
+                            Kind::Strand => own_eyes || shadow || !s.hairs,
+                            Kind::Lid => !own_eyes,
+                        };
                         if !hidden && (part.kind == Kind::Hair) == hair {
                             pass.draw_indexed(part.indices.clone(), 0, who..who + 1);
                         }
@@ -360,6 +413,14 @@ impl Figure {
             }
         }
     }
+}
+
+/// How many of `limits` a pixel is wider than, for somebody who was past `was` of them.
+fn past(pixel: f32, limits: &[f32], was: usize) -> usize {
+    (0..)
+        .zip(limits)
+        .filter(|&(i, limit)| pixel > limit * if i < was { BACK } else { 1. })
+        .count()
 }
 
 /// Whether a ball reaches into the image.
@@ -391,7 +452,8 @@ impl Actors for Figure {
             step_mode: VertexStepMode::Vertex,
             attributes: &vertex_attr_array![
                 0 => Float32x3, 1 => Snorm16x4, 2 => Snorm16x4, 3 => Unorm16x2,
-                4 => Uint8x4, 5 => Uint8x4, 6 => Unorm8x4, 7 => Unorm8x4
+                4 => Uint8x4, 5 => Uint8x4, 6 => Unorm8x4, 7 => Unorm8x4,
+                8 => Unorm16x2, 9 => Uint8x4
             ],
         })];
         let make = |label,
@@ -565,7 +627,7 @@ impl Actors for Figure {
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
         self.shown.clear();
         if self.looks.is_empty() {
-            self.prev_poses.clear();
+            self.before[0].clear();
             return;
         }
         let wants_targets = scene.settings.wants_targets();
@@ -575,13 +637,10 @@ impl Actors for Figure {
                 .all(|v| v.abs() < FAR + 5.)
                 .then(|| DVec3::from(at))
         };
-        let mut people = vec![];
-        let mut prev_out = if wants_targets {
-            Vec::with_capacity(self.looks.len())
-        } else {
-            vec![]
-        };
-        let mut next_prev = HashMap::with_capacity(self.looks.len());
+        let [people, prev_out] = &mut self.sent;
+        people.clear();
+        prev_out.clear();
+        let [before, next] = &mut self.before;
         for look in &self.looks {
             let pose = &look.pose;
             let Some(place) = near(pose.place) else {
@@ -610,30 +669,40 @@ impl Actors for Figure {
                 slope: slope.extend(0.).to_array(),
                 joints,
             });
+            let was = (look.key != 0)
+                .then(|| before.get(&look.key))
+                .flatten()
+                .filter(|was| was.outfit == look.outfit.0);
             if wants_targets {
-                let prev = if look.key != 0
-                    && let Some(&(prev_loc, prev_outfit, prev_joints)) =
-                        self.prev_poses.get(&look.key)
-                    && prev_outfit == look.outfit.0
-                {
-                    let p = prev_loc.relative_to(scene.mesh.anchor);
+                prev_out.push(was.map_or_else(Person::zeroed, |was| {
+                    let [x, y, z] = was.place.relative_to(scene.mesh.anchor).map(|v| v as f32);
                     Person {
-                        place: [p[0] as f32, p[1] as f32, p[2] as f32, 1.],
+                        place: [x, y, z, 1.],
                         ground: [0.; 4],
                         slope: [0.; 4],
-                        joints: prev_joints,
+                        joints: was.joints,
                     }
-                } else {
-                    Person::zeroed()
-                };
-                prev_out.push(prev);
+                }));
             }
+            let level = past(pixel, &LEVELS_M, was.map_or(0, |was| was.level));
+            let bald = was.is_some_and(|was| !was.hairs);
+            let hairs = past(pixel, &[HAIRS_M], usize::from(bald)) == 0;
             if look.key != 0 {
-                next_prev.insert(look.key, (pose.place, look.outfit.0, joints));
+                next.insert(
+                    look.key,
+                    Before {
+                        place: pose.place,
+                        outfit: look.outfit.0,
+                        level,
+                        hairs,
+                        joints,
+                    },
+                );
             }
             self.shown.push(Shown {
                 outfit: look.outfit.0,
-                far: pixel > COARSE_M,
+                level,
+                hairs,
                 seen: in_view(&scene.lens.view_proj, centre, REACH_M),
                 first_person: look.first_person,
                 shovel: look.shovel.is_some(),
@@ -641,7 +710,8 @@ impl Actors for Figure {
                 place: place.as_vec3(),
             });
         }
-        self.prev_poses = next_prev;
+        before.clear();
+        self.before.swap(0, 1);
         if people.len() > self.room {
             self.room = people.len().next_power_of_two();
             self.people = buffer(&gpu.device, self.room);
@@ -654,15 +724,15 @@ impl Actors for Figure {
                     &self.people,
                     &self.prev_people,
                     &wear.coats,
-                    &self.sampler,
+                    &self.cloth,
                 );
             }
         }
         gpu.queue
-            .write_buffer(&self.people, 0, bytemuck::cast_slice(&people));
+            .write_buffer(&self.people, 0, bytemuck::cast_slice(people));
         if wants_targets {
             gpu.queue
-                .write_buffer(&self.prev_people, 0, bytemuck::cast_slice(&prev_out));
+                .write_buffer(&self.prev_people, 0, bytemuck::cast_slice(prev_out));
         }
     }
 
@@ -713,12 +783,13 @@ impl Actors for Figure {
                 .enumerate()
                 .filter(|(_, s)| s.outfit == outfit)
             {
-                let kind = [s.far, s.shovel];
+                let kind = (s.level, s.shovel);
                 if skin.casters[who].as_ref().is_none_or(|c| c.0 != kind) {
                     let held = s.shovel.then_some(&wear.shovel);
-                    let parts = std::iter::once(if s.far { &wear.far } else { &wear.near })
+                    let parts = std::iter::once(&wear.levels[s.level])
                         .chain(held)
-                        .flat_map(|m| &m.parts);
+                        .flat_map(|m| &m.parts)
+                        .filter(|p| matches!(p.kind, Kind::Body | Kind::Head));
                     let faces: Vec<u32> = parts
                         .flat_map(|p| &wear.faces[p.indices.start as usize..p.indices.end as usize])
                         .copied()
@@ -769,5 +840,25 @@ impl Actors for Figure {
             pass.set_bind_group(1, &self.outfits[s.outfit].bound, &[]);
             pass.draw(0..6, who..who + 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_stands_at_a_limit_keeps_their_mesh() {
+        let mut level = 0;
+        let mut changes = 0;
+        for i in 0..100 {
+            let pixel = LEVELS_M[0] * if i % 2 == 0 { 1.02 } else { 0.98 };
+            let next = past(pixel, &LEVELS_M, level);
+            changes += usize::from(next != level);
+            level = next;
+        }
+        assert_eq!((level, changes), (1, 1));
+        assert_eq!(past(0.8 * LEVELS_M[0], &LEVELS_M, 1), 0);
+        assert_eq!(past(1.1 * LEVELS_M[1], &LEVELS_M, 0), 2);
     }
 }

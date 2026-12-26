@@ -22,6 +22,11 @@ fn encode(f: f32) -> u8 {
     (c * 255.).round().clamp(0., 255.) as u8
 }
 
+/// The same from a table, for millions of texels. It is off by a tenth of a step at most.
+fn quick(table: &[u8], f: f32) -> u8 {
+    table[(f.clamp(0., 1.) * (table.len() - 1) as f32 + 0.5) as usize]
+}
+
 type Texel = [f32; 4];
 
 fn halve(from: &[Texel], side: usize) -> Vec<Texel> {
@@ -38,14 +43,18 @@ fn halve(from: &[Texel], side: usize) -> Vec<Texel> {
 /// Colour in linear light with metal or coverage, which weighs the colour
 /// where it cuts holes.
 fn base(coat: &Coat, holes: bool) -> Vec<Vec<u8>> {
+    const STEPS: usize = 1 << 14;
     let table: [f32; 256] = std::array::from_fn(|i| linear(i as u8));
+    let back: Vec<u8> = (0..=STEPS)
+        .map(|i| encode(i as f32 / STEPS as f32))
+        .collect();
     let mut side = coat.base.width() as usize;
     let mut level: Vec<Texel> = coat
         .base
         .pixels()
         .zip(coat.finish.pixels())
         .map(|(b, f)| {
-            let a = f32::from(if holes { b[3] } else { f[2] }) / 255.;
+            let a = f32::from(f[2]) / 255.;
             let w = if holes { a.max(1e-3) } else { 1. };
             [
                 table[b[0] as usize] * w,
@@ -63,9 +72,9 @@ fn base(coat: &Coat, holes: bool) -> Vec<Vec<u8>> {
                 .flat_map(|t| {
                     let w = if holes { t[3].max(1e-3) } else { 1. };
                     [
-                        encode(t[0] / w),
-                        encode(t[1] / w),
-                        encode(t[2] / w),
+                        quick(&back, t[0] / w),
+                        quick(&back, t[1] / w),
+                        quick(&back, t[2] / w),
                         (t[3] * 255.).round() as u8,
                     ]
                 })
@@ -108,7 +117,7 @@ fn surface(coat: &Coat) -> Vec<Vec<u8>> {
                 .clamp(1e-3, 1.);
             // Width of the lobe of the averaged normals (Toksvig).
             let spread = (1. - l) / l;
-            let rough = (f[1] + 2. * spread).clamp(0., 1.).powf(0.25);
+            let rough = (f[1] + 2. * spread).clamp(0., 1.).sqrt().sqrt();
             let code = |v: f32| (v * 255.).round().clamp(0., 255.) as u8;
             [
                 code(n[0] / l * 0.5 + 0.5),
@@ -127,6 +136,100 @@ fn surface(coat: &Coat) -> Vec<Vec<u8>> {
     }
 }
 
+/// The weaves that the shader adds near the eye, one layer each.
+pub fn weaves(gpu: &Gpu, files: &[&[u8]]) -> Result<TextureView> {
+    let tiles = files
+        .iter()
+        .map(|file| Ok(image::load_from_memory(file)?.to_rgba8()))
+        .collect::<Result<Vec<_>>>()?;
+    let side = tiles.first().map_or(0, |t| t.width());
+    ensure!(
+        side.is_power_of_two() && tiles.iter().all(|t| t.dimensions() == (side, side)),
+        "weaves need the same size, a power of two"
+    );
+    let texture = array(
+        gpu,
+        side,
+        tiles.len(),
+        TextureFormat::Rgba8Unorm,
+        "Weaves of cloth",
+    );
+    for (layer, tile) in tiles.iter().enumerate() {
+        let mut level: Vec<Texel> = tile
+            .pixels()
+            .map(|p| p.0.map(|v| f32::from(v) / 255.))
+            .collect();
+        // Cloth gets no brighter where one comes near enough to see its weave.
+        let mean = level.iter().map(|t| t[2]).sum::<f32>() / level.len() as f32;
+        level.iter_mut().for_each(|t| t[2] += 0.5 - mean);
+        let mut wide = side as usize;
+        let mut levels = vec![];
+        loop {
+            let bytes = (level.iter().flatten()).map(|v| (v * 255.).round().clamp(0., 255.) as u8);
+            levels.push(bytes.collect());
+            if wide == 1 {
+                break;
+            }
+            level = halve(&level, wide);
+            wide /= 2;
+        }
+        write(gpu, &texture, layer, &levels);
+    }
+    Ok(layered(&texture))
+}
+
+fn array(gpu: &Gpu, side: u32, layers: usize, format: TextureFormat, label: &str) -> Texture {
+    gpu.device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size: Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: layers as u32,
+        },
+        mip_level_count: side.ilog2() + 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+fn layered(texture: &Texture) -> TextureView {
+    texture.create_view(&TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::D2Array),
+        ..Default::default()
+    })
+}
+
+fn write(gpu: &Gpu, texture: &Texture, layer: usize, levels: &[Vec<u8>]) {
+    for (i, bytes) in levels.iter().enumerate() {
+        let size = texture.width() >> i;
+        gpu.queue.write_texture(
+            TexelCopyTextureInfo {
+                mip_level: i as u32,
+                origin: Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer as u32,
+                },
+                ..texture.as_image_copy()
+            },
+            bytes,
+            TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * size),
+                rows_per_image: None,
+            },
+            Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+}
+
 /// Both texture arrays, one layer per coat. The second coat has holes.
 pub fn upload(gpu: &Gpu, coats: &[Coat]) -> Result<[TextureView; 2]> {
     ensure!(!coats.is_empty(), "nothing to wear");
@@ -139,60 +242,13 @@ pub fn upload(gpu: &Gpu, coats: &[Coat]) -> Result<[TextureView; 2]> {
         "textures of one person need the same size, a power of two"
     );
     let formats = [TextureFormat::Rgba8UnormSrgb, TextureFormat::Rgba8Unorm];
-    let textures = formats.map(|format| {
-        gpu.device.create_texture(&TextureDescriptor {
-            label: Some("Coats of a person"),
-            size: Extent3d {
-                width: side,
-                height: side,
-                depth_or_array_layers: coats.len() as u32,
-            },
-            mip_level_count: side.ilog2() + 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format,
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            view_formats: &[],
-        })
-    });
-    let write = |texture: &Texture, layer: usize, levels: Vec<Vec<u8>>| {
-        for (i, bytes) in levels.iter().enumerate() {
-            let size = side >> i;
-            gpu.queue.write_texture(
-                TexelCopyTextureInfo {
-                    mip_level: i as u32,
-                    origin: Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: layer as u32,
-                    },
-                    ..texture.as_image_copy()
-                },
-                bytes,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * size),
-                    rows_per_image: None,
-                },
-                Extent3d {
-                    width: size,
-                    height: size,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-    };
+    let textures = formats.map(|format| array(gpu, side, coats.len(), format, "Coats of a person"));
     std::thread::scope(|s| {
         for (layer, coat) in coats.iter().enumerate() {
             let [colour, bumps] = &textures;
-            s.spawn(move || write(colour, layer, base(coat, layer == 1)));
-            s.spawn(move || write(bumps, layer, surface(coat)));
+            s.spawn(move || write(gpu, colour, layer, &base(coat, layer == 1)));
+            s.spawn(move || write(gpu, bumps, layer, &surface(coat)));
         }
     });
-    Ok(textures.map(|t| {
-        t.create_view(&TextureViewDescriptor {
-            dimension: Some(TextureViewDimension::D2Array),
-            ..Default::default()
-        })
-    }))
+    Ok(textures.each_ref().map(layered))
 }

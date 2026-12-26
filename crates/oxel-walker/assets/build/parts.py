@@ -249,16 +249,21 @@ def keep_parts(path):
     """Only the parts stay, in the collection "Fine"."""
     fine = bpy.data.collections.new("Fine")
     bpy.context.scene.collection.children.link(fine)
+    helpers = {o["fine"] for o in parts if "fine" in o}
     for o in list(bpy.data.objects):
-        if o in parts:
+        if o in parts or o.name in helpers:
             for c in list(o.users_collection):
                 c.objects.unlink(o)
             fine.objects.link(o)
+            if o.name in helpers:
+                continue
             bare = int((X.weights(o).sum(1) < 0.5).sum())
             if o["kind"] != "shovel" and bare:
                 raise SystemExit(f"{bare} points of {o.name} follow no bone")
         elif o.type == "MESH":
             bpy.data.objects.remove(o)
+    for i in bpy.data.images:
+        i.use_fake_user = True
     for o in parts:
         print(f"{o.name:14} {X.triangles(o):7} triangles")
     bpy.ops.wm.save_as_mainfile(filepath=path, compress=True)

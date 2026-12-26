@@ -301,6 +301,30 @@ fn the_head_looks_where_they_go() {
     });
 }
 
+/// Who looked down at their boots got their eyes into the collar: the neck nodded all the
+/// way, where eyes take a part of it.
+#[test]
+fn eyes_that_look_down_stay_over_the_collar() {
+    let mut world = Domain::new_box(|_| Column::default(), [[-2., -2.], [2., 2.]]);
+    let mut who = Person::new(Location::ZERO, 0.);
+    for down in [0., 0.4, 0.8, 1.2, 1.5] {
+        who.intent = Intent {
+            face: Some(0.),
+            gaze: -down,
+            ..Intent::default()
+        };
+        for _ in 0..120 {
+            world.step_among(1. / 60., Default::default(), None, &mut [&mut who]);
+        }
+        let [_, up, ahead] = who.eye().relative_to(Location::ZERO);
+        // The collar ends at 1.53 m, 9 cm ahead of the neck, and the chest at 17 cm.
+        assert!(
+            up > 1.55 && ahead > 0.13,
+            "looking {down} down the eyes are {up:.3} m up and {ahead:.3} m ahead"
+        );
+    }
+}
+
 /// Each number of the menu at both ends of its range, in the middle of a run.
 #[test]
 fn no_parameter_breaks_it() {

@@ -14,18 +14,28 @@ from bl_ext.user_default.mpfb.services.humanservice import HumanService
 from bl_ext.user_default.mpfb.services.targetservice import TargetService
 from mathutils import Matrix, Quaternion, Vector
 
+# Where the fingers of the left hand bend, in Blender's axes. The hand is Einar's:
+# `tailor.py` says so when it finds them elsewhere.
+HAND = {
+    "Thumb1": (0.328, -0.072, 0.878), "Thumb2": (0.328, -0.110, 0.840), "Thumb3": (0.327, -0.139, 0.807),
+    "Index1": (0.360, -0.086, 0.800), "Index2": (0.348, -0.093, 0.757), "Index3": (0.340, -0.098, 0.730),
+    "Middle1": (0.358, -0.063, 0.797), "Middle2": (0.350, -0.066, 0.750), "Middle3": (0.339, -0.069, 0.719),
+    "Ring1": (0.351, -0.043, 0.801), "Ring2": (0.343, -0.039, 0.761), "Ring3": (0.338, -0.036, 0.732),
+    "Little1": (0.340, -0.024, 0.811), "Little2": (0.334, -0.017, 0.773), "Little3": (0.325, -0.013, 0.751),
+}
 PACKS, OUT = sys.argv[sys.argv.index("--") + 1:][:2]
 STATURE = 1.76
+# Shoulder to elbow. The library's figure has 0.25 m, less than its forearm. People
+# of this stature have 0.30 to 0.33 m (Drillis and Contini 1966).
+UPPER_ARM = 0.31
 
 # Blender: +X left, -Y forward, +Z up. The engine: +X left, +Y up, +Z forward.
 WHO = {"gender": 0.85, "age": 0.58, "muscle": 0.6, "weight": 0.5, "height": 0.52, "proportions": 0.75}
 RACE = {"asian": 0.12, "caucasian": 0.76, "african": 0.12}
 
 WEAR = {
-    "trousers": "pants02_ccby/clothes/mindfront_male_trousers_2/mindfront_male_trousers_2.mhclo",
     "boots": "shoes03_ccby/clothes/mindfront_shoes_biker_boots_male/mindfront_shoes_biker_boots_male.mhclo",
     "gloves": "gloves01_cc0/clothes/toigo_gloves_short/toigo_gloves_short.mhclo",
-    "beanie": "hats03_cc-by/clothes/mindfront_knitted_hat_01/mindfront_knitted_hat_01.mhclo",
     "eyes": "makehuman_system_assets_cc0/eyes/low-poly/low-poly.mhclo",
     "brows": "makehuman_system_assets_cc0/eyebrows/eyebrow010/eyebrow010.mhclo",
     "lashes": "makehuman_system_assets_cc0/eyelashes/eyelashes02/eyelashes02.mhclo",
@@ -76,6 +86,20 @@ def spin(bone, axis, angle):
     bpy.context.view_layer.update()
 
 
+def tall_of(o):
+    """Height of the skin, without the helpers of the library."""
+    masks = [m for m in o.modifiers if m.type == "MASK" and m.show_viewport]
+    for m in masks:
+        m.show_viewport = False
+    group = o.vertex_groups["body"].index
+    own = [v.index for v in o.data.vertices if any(g.group == group for g in v.groups)]
+    e = o.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    z = [(e.matrix_world @ e.data.vertices[i].co).z for i in own]
+    for m in masks:
+        m.show_viewport = True
+    return max(z) - min(z)
+
+
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
 who = TargetService.get_default_macro_info_dict()
@@ -106,6 +130,14 @@ for s, x in (("l", 1), ("r", -1)):
     aim(pose["clavicle_" + s], (0.166 * x, 0.012, -0.022))
     aim(pose["upperarm_" + s], (0.080 * x, 0.004, -0.28))
     aim(pose["lowerarm_" + s], (0.045 * x, -0.045, -0.255))
+bpy.context.view_layer.update()
+# The whole arm below moves along, nothing but the upper arm gets longer.
+tall = tall_of(body)
+for s in "lr":
+    bone, fore = pose["upperarm_" + s], pose["lowerarm_" + s]
+    rig.data.bones["lowerarm_" + s].inherit_scale = "NONE"
+    now = (fore.head - bone.head).length * STATURE / tall
+    bone.scale.y *= UPPER_ARM / now
 bpy.context.view_layer.update()
 for s, x in (("l", 1), ("r", -1)):
     hand, fore = pose["hand_" + s], pose["lowerarm_" + s]
@@ -210,6 +242,12 @@ for name in list(at):
         at[name], at[name[:-1] + "R"] = Vector((x, y, z)), Vector((-x, y, z))
     elif not name.endswith("R"):
         at[name].x = 0
+# The library's fingers go where the hands have theirs.
+shift = {}
+for name, (x, y, z) in HAND.items():
+    for s, side in (("L", 1), ("R", -1)):
+        shift[name + s] = Vector((x * side, y, z)) - at[name + s]
+        at[name + s] = Vector((x * side, y, z))
 # Whole millimetres, as `src/skeleton.rs` has them.
 at = {k: Vector([round(c, 3) for c in v]) for k, v in at.items()}
 
@@ -231,6 +269,9 @@ for o in worn.values():
     for i, w in enumerate(sums):
         for j, value in w.items():
             o.vertex_groups[j].add([i], value, "REPLACE")
+        total = sum(w.values())
+        if total > 0:
+            o.data.vertices[i].co += sum((shift[j] * (value / total) for j, value in w.items() if j in shift), Vector())
 
 bones = bpy.data.armatures.new("Bones")
 armature = bpy.data.objects.new("Bones", bones)

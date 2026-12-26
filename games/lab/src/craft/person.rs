@@ -31,7 +31,9 @@ pub const CARD: Card = Card {
         ("Throw, longer is harder", "T"),
         ("First person", "Scroll in"),
         ("Saw through a tree", "G"),
-        ("Clothes by Mindfront", "CC BY 4.0"),
+        ("Einar Rig, Blender Foundation", "CC-BY"),
+        ("Backpack by Smallpoly", "CC BY 4.0"),
+        ("Boots of the suit by Mindfront", "CC BY 4.0"),
         ("Walk by Ian Mason, 100STYLE", "CC BY 4.0"),
     ],
     camera: Camera {

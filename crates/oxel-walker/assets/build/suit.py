@@ -3,7 +3,7 @@
     blender -b body.blend --python suit.py -- <out.blend>
 
 The limbs are the body's own shape blown up, with bellows at the joints.
-Everything that is hard is built here. Leaves the same collection as dress.py.
+Everything that is hard is built here. Leaves the same collection as tailor.py.
 """
 import math
 import os
@@ -289,15 +289,20 @@ around = 72
 turn = np.linspace(0, 2 * math.pi, around, endpoint=False)
 foot = []
 for t in turn:
-    guess = Vector((0.180 * math.sin(t), -0.012 + 0.160 * math.cos(t), 1.455 + 0.065 * math.sin(t) ** 2))
+    guess = Vector((0.212 * math.sin(t), -0.012 + 0.160 * math.cos(t), 1.455 + 0.065 * math.sin(t) ** 2))
     at, normal, _, _ = skin.find_nearest(guess)
     foot.append(np.array(at) + np.array(normal) * (0.007 if normal.z > -0.2 else -0.007))
 foot = np.array(foot)
 for _ in range(6):
     foot = 0.5 * foot + 0.25 * (np.roll(foot, 1, 0) + np.roll(foot, -1, 0))
+# Back onto the cloth, and tucked under it, so that no gap stays at the shoulders.
+met = [skin.find_nearest(Vector(q)) for q in foot]
+at, normal = np.array([m[0] for m in met]), np.array([m[1] for m in met])
+foot, tuck = at + normal * 0.004, at - normal * 0.016
 top = np.stack([0.121 * np.sin(turn), -0.022 + 0.127 * np.cos(turn), np.full(around, 1.552)], 1)
-bend = np.stack([0.126 * np.sin(turn), -0.018 + 0.130 * np.cos(turn), 0.35 * 1.552 + 0.65 * foot[:, 2]], 1)
-rows = [(1 - k) ** 2 * top + 2 * k * (1 - k) * bend + k * k * foot for k in np.linspace(0, 1, 7)]
+# It arches over the edge of the cloth under it.
+bend = np.stack([0.158 * np.sin(turn), -0.018 + 0.142 * np.cos(turn), 0.42 * 1.552 + 0.58 * foot[:, 2]], 1)
+rows = [(1 - k) ** 2 * top + 2 * k * (1 - k) * bend + k * k * foot for k in np.linspace(0, 1, 7)] + [tuck]
 bib = make("bib", np.concatenate(rows), [(i * around + k, i * around + (k + 1) % around, (i + 1) * around + (k + 1) % around, (i + 1) * around + k)
                                          for i in range(len(rows) - 1) for k in range(around)])
 outward(bib)
@@ -309,7 +314,18 @@ X.set_weights(bib, X.weights(bib) * blend + own * (1 - blend))
 X.apply(bib, ("SUBSURF", {"levels": 1, "render_levels": 1}))
 paint(bib, WHITE * 0.93, 0.8)
 unfold(bib)
-part(bib, kind="body", budget=1500, size=0.9)
+part(bib, kind="body", budget=2200, size=0.9)
+# Without the helmet his own eyes would look down into the empty suit.
+wide = np.linspace(0.05, 1, 6)
+q = [(0.121 * r * math.sin(t), -0.022 + 0.127 * r * math.cos(t), 1.549 + 0.010 * (1 - r * r)) for r in wide for t in turn]
+lid = make("lid", q, [(i * around + (k + 1) % around, i * around + k, (i + 1) * around + k, (i + 1) * around + (k + 1) % around)
+                      for i in range(len(wide) - 1) for k in range(around)] + [tuple(range(around))])
+if normals_of(lid)[:, 2].mean() < 0:
+    lid.data.flip_normals()
+paint(lid, GREY * 0.35, 0.85)
+unfold(lid)
+rigid(lid, {"Neck": 0.5, "Chest": 0.5})
+part(lid, kind="lid", budget=700, size=0.4)
 lamps = []
 for x in (1, -1):
     lamp = pillow(f"lamp{x}", HEAD + np.array([0.158 * x, -0.052, 0.070]), (0.018, 0.030, 0.016), 5, 6)
@@ -409,6 +425,8 @@ for s, x in (("L", 1), ("R", -1)):
     far = np.linalg.norm(d, axis=1)
     pull = ease_in((p[own, 2] - (at[2] - 0.055)) / 0.035) * (1 - np.minimum(1, 1 / np.maximum(far, 1e-6)))
     p[own, :2] -= (p[own, :2] - at[:2]) * pull[:, None]
+# As long as those of the other outfit nearly, so that no coarser level falls short.
+p[:, 1] = BONE["FootL"][1] + (p[:, 1] - BONE["FootL"][1]) * 1.03
 move(boots, p)
 sole = p[:, 2] < 0.034
 grime = np.clip(0.75 * np.clip((0.16 - p[:, 2]) / 0.16, 0, 1) + 0.25 * rough_noise(p, 16, 8), 0.05, 0.75)[:, None]

@@ -45,6 +45,8 @@ params! {
         pub glance: f64 = 0.2, "looks around in" [0.05..=1., "s", 0.01];
         /// How far the head turns against the body.
         pub neck: f64 = 1.05, "head turns" [0.2..=1.4, unit::DEGREE, 0.05];
+        /// Share of a look up or down that the eyes take, and not the neck.
+        pub eyes: f64 = 0.4, "eyes nod for the head" [0.0..=0.6, unit::PERCENT, 0.05];
         /// How far up somebody looks who watches the way.
         pub down: f64 = -0.1, "looks up on the way" [-0.6..=0.4, unit::DEGREE, 0.02];
         /// Bend of the fingers at rest, all joints of a finger together.
@@ -278,7 +280,7 @@ impl Person {
         let goal = match self.intent.face {
             Some(_) => [
                 between(self.yaw, self.aim),
-                self.intent.gaze.clamp(-1.2, 1.2),
+                (1. - manner.eyes) * self.intent.gaze,
             ],
             None => {
                 let t = self.idle + 7. * self.prints as f64;

@@ -5,7 +5,7 @@ use oxel_systems::math::*;
 use std::sync::LazyLock;
 
 /// Boot of size 43: length and width of the sole.
-pub const SOLE: [f64; 2] = [0.295, 0.105];
+pub const SOLE: [f64; 2] = [0.295, 0.110];
 /// One half of the sole, m². It bears all of the weight while somebody walks:
 /// first the heel and then the ball. Richmond et al. 2019 count with 52 kPa
 /// under a soldier.
@@ -20,27 +20,27 @@ pub fn sole(left: bool, toes: bool) -> &'static Underside {
         LazyLock::new(|| [0, 1, 2, 3].map(|i| half(i & 1 == 1, i & 2 == 2)));
     &SOLES[usize::from(left) + 2 * usize::from(toes)]
 }
-/// Measured on the boots of `assets/person.glb`: metres in front of the middle of
-/// the sole, half the width there, how far its middle lies outwards, and how high
-/// it is over the ground. The arch and the tip bear little.
+/// Measured on the boots of `assets/person.glb` with `assets/build/sole.py`: metres
+/// in front of the middle of the sole, half the width there, how far its middle lies
+/// outwards, and how high it is over the ground. The arch and the tip bear little.
 const BOOT: [[f64; 4]; 17] = [
-    [-0.152, 0.010, -0.012, 0.003],
-    [-0.147, 0.016, -0.010, 0.003],
-    [-0.14, 0.021, -0.009, 0.003],
-    [-0.13, 0.028, -0.007, 0.002],
-    [-0.10, 0.037, -0.004, 0.002],
-    [-0.06, 0.041, -0.001, 0.001],
-    [-0.042, 0.040, 0.002, 0.002],
-    [-0.038, 0.040, 0.003, 0.011],
-    [-0.008, 0.042, 0.008, 0.011],
-    [0.005, 0.043, 0.010, 0.002],
-    [0.04, 0.049, 0.011, 0.],
-    [0.065, 0.052, 0.011, 0.001],
-    [0.09, 0.050, 0.011, 0.005],
-    [0.11, 0.046, 0.011, 0.009],
-    [0.13, 0.038, 0.010, 0.014],
-    [0.145, 0.027, 0.011, 0.018],
-    [0.152, 0.014, 0.012, 0.020],
+    [-0.147, 0.007, -0.011, 0.006],
+    [-0.143, 0.015, -0.010, 0.005],
+    [-0.136, 0.023, -0.009, 0.003],
+    [-0.126, 0.029, -0.009, 0.003],
+    [-0.097, 0.040, -0.008, 0.003],
+    [-0.075, 0.042, -0.006, 0.002],
+    [-0.068, 0.044, -0.007, 0.015],
+    [-0.029, 0.046, -0.004, 0.014],
+    [-0.013, 0.049, -0.003, 0.005],
+    [0.005, 0.051, -0.002, 0.003],
+    [0.039, 0.054, -0.002, 0.001],
+    [0.063, 0.054, -0.003, 0.002],
+    [0.087, 0.050, -0.004, 0.003],
+    [0.106, 0.045, -0.005, 0.007],
+    [0.126, 0.034, -0.006, 0.014],
+    [0.141, 0.021, -0.009, 0.018],
+    [0.147, 0.005, -0.007, 0.020],
 ];
 fn half(left: bool, toes: bool) -> Underside {
     const ENDS: [f64; 3] = [BOOT[0][0], -0.02, BOOT[BOOT.len() - 1][0]];
@@ -67,10 +67,15 @@ fn half(left: bool, toes: bool) -> Underside {
         if !(back..=front).contains(&z) || x.abs() > wide {
             return None;
         }
-        // Bars across, set off by half a step on the two sides, within a rim.
-        let bar = (z / 0.026 + if x < 0. { 0.5 } else { 0. }).rem_euclid(1.);
-        let open = bar < 0.42 && wide - x.abs() > 0.007 && rise < 0.009;
-        Some([rise, if open { 0.004 } else { 0. }])
+        // Rows of four blocks. Grooves of 5 mm run between the rows, and three along.
+        let row = (z - if toes { -0.001 } else { -0.097 }) / 0.025;
+        let line = 2. * x / wide;
+        let groove = [
+            0.025 * (row - row.round()).abs(),
+            0.5 * wide * (line - line.round().clamp(-1., 1.)).abs(),
+        ];
+        let open = groove[0].min(groove[1]) < 0.0025 && rise < 0.009;
+        Some([rise, if open { 0.003 } else { 0. }])
     };
     Underside::new([[back - from, front - from], [-0.07, 0.07]], shape)
 }

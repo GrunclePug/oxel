@@ -44,4 +44,4 @@ world.step_among(1. / 60., Default::default(), Some(at), &mut [&mut who]);
 
 ## Models
 
-`person.glb` and `suit.glb` are put together from MakeHuman assets. Some parts are by Mindfront under CC BY 4.0, and the motion of the limbs is measured on 100STYLE by Ian Mason under CC BY 4.0, so a game that shows them has to name them: see [ATTRIBUTION.md](assets/ATTRIBUTION.md).
+The person wears the clothes of Einar by Blender Studio and a scanned rucksack, on a body from MakeHuman. The motion of the limbs is measured on 100STYLE by Ian Mason. Some of this is under CC BY 4.0, so a game that shows it has to name the authors: see [ATTRIBUTION.md](assets/ATTRIBUTION.md). `assets/build/make.sh` makes the models again.
