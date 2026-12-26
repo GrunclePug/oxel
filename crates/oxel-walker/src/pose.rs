@@ -592,7 +592,9 @@ impl Solver {
             let joint = add(at, rotate(turns[0], sub(f, u)));
             let end = add(joint, rotate(turns[1], sub(h, f)));
             let mut wrist = midway(end, palm, props);
-            wrist[1] = wrist[1].max(s.limp.floor + 0.08);
+            // A hand that holds nobody up comes off the ground, or else its fingers whip
+            // around where they swing through.
+            wrist[1] = wrist[1].max(s.limp.floor + 0.09 + 0.12 * (1. - props));
             let long = [norm(sub(f, u)), norm(sub(h, f))];
             let (joint, end) = bend(at, wrist, long, pole);
             let pole = add(pole, scale(sub(joint, scale(add(at, end), 0.5)), 4.));
