@@ -365,11 +365,16 @@ fn snow_cover(at: [f64; 2], out: f64, bank_h: f64, pocket: f64, height: f64) -> 
             cover.depth + ripple * edge,
         );
     }
-    // Drifts, deeper powder in sheltered hollows, firmer wind-scoured slab on high crests.
+    // Drifts, deeper powder in sheltered hollows, firmer wind-scoured slab on high crests,
+    // and thin where the wind takes it, so that grass looks out there.
     let drifts = 0.06 * hills(at, 11., 21) + 0.1 * hills(at, 60., 22);
     let fade = smooth(0., 8., out);
     let mut cover = SETTLED;
-    let mut depth = 0.42 + drifts * fade + bank_h;
+    let swept = 0.3
+        * smooth(0.15, 0.6, hills(at, 26., 23))
+        * smooth(4., 16., out)
+        * (1. - smooth(0.05, 0.4, pocket));
+    let mut depth = (0.42 + drifts * fade - swept).max(0.04) + bank_h;
     if bank_h <= 0. {
         if pocket > 0.05 {
             let t = smooth(0.05, 0.75, pocket);

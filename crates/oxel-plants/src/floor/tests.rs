@@ -223,6 +223,12 @@ fn flowers_are_gone_in_winter() {
     let herbs = |f: &Floor| f.sorrel + f.celandine + f.dandelion + f.nettle;
     assert!(herbs(&floor(Season::Summer)) > 0.05);
     assert_eq!(herbs(&floor(Season::Winter)), 0.);
+    // Most grass lies flat then.
+    let grass = |season| {
+        let floor = cover(Location::ZERO, &LOAM, &Crowns::default(), season, 100.);
+        floor.green + floor.dry
+    };
+    assert!(grass(Season::Winter) < 0.5 * grass(Season::Summer));
 }
 #[test]
 fn it_comes_in_patches_and_gaps() {

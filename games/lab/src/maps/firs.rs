@@ -2,6 +2,7 @@
 use super::{
     noise::{bumps, hills, smooth},
     snow::{beyond, column},
+    strips::strip,
 };
 use crate::woods::{Plan, between_cells};
 use oxel_ground::{Column, Location};
@@ -31,12 +32,20 @@ pub fn grown(at: [f64; 2]) -> Column {
     let mut land = column(at);
     let place = Location::new(at[0], 0., at[1]);
     let crowns = cover(place).map_or(Crowns::default(), |stand| Crowns::of(&stand));
-    land.turf = turf(place, &Site::of(&land, WARM), &crowns, Season::Winter, 0.);
+    land.turf = turf(place, &on(at, &land), &crowns, Season::Winter, 0.);
     land
 }
 fn site(place: Location) -> Site {
     let [x, _, z] = place.relative_to(Location::ZERO);
-    Site::of(&column([x, z]), WARM)
+    on([x, z], &column([x, z]))
+}
+/// Whoever rolls the snow between the strips rolls what grows there too.
+fn on(at: [f64; 2], land: &Column) -> Site {
+    let rolled = beyond(at) <= 0. && strip(at).is_none();
+    Site {
+        trodden: f64::from(u8::from(rolled)),
+        ..Site::of(land, WARM)
+    }
 }
 fn cover(place: Location) -> Option<Cover> {
     let [x, _, z] = place.relative_to(Location::ZERO);

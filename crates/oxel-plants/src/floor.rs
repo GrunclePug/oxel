@@ -268,9 +268,15 @@ impl Chances {
             return [grass - straw, straw, moss_here, litter];
         }
         let [_, pine, birch, oak] = crowns.kinds;
+        // The first snow lays most of it flat, and what still stands does so in groups.
+        let stands = match season {
+            Season::Summer => 1.,
+            Season::Winter => 0.4,
+        };
         // Below spruce that closes over it only needles lie.
         let grass = field(3.1, 2).share(
-            self.grows
+            stands
+                * self.grows
                 * mix(0.10 + 0.18 * birch + 0.12 * pine, 0.86, self.glade)
                 * (1. - 0.9 * self.dark)
                 * (1. - 0.35 * crowns.shade * self.wet),

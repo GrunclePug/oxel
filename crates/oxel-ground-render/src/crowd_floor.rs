@@ -32,6 +32,8 @@ params! {
         /// How many times farther away plants stay as many and as fine as near by. More takes
         /// time.
         pub reach: f64 = 1., "distance" [0.25..=3., "×", 0.05];
+        /// How far away each of them keeps all of its blades and leaves. More takes time.
+        pub fine: f64 = 1., "detail of plants" [0.25..=4., "×", 0.05];
         /// Of the wind over it. Trees and the ground itself hold the rest back.
         pub wind: f64 = 0.6, "wind near the ground" [0.0..=2., "×", 0.05];
         /// A path that somebody trod is seen for about as long.

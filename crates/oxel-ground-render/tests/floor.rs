@@ -354,6 +354,31 @@ fn nothing_stands_on_bare_rock() {
     stage.around = None;
     assert!(stage.green(&camera) < 0.001);
 }
+/// Tips of all grass looked out of a field of snow, as evenly as pins. Snow bends soft stems down
+/// long before it is as deep as they are high.
+#[test]
+fn only_thin_snow_leaves_grass_standing() {
+    let row: Vec<Plant> = (0..5)
+        .map(|i| at(3.5 + 0.5 * f64::from(i), 4.5, 0.1))
+        .collect();
+    let mut stage = Stage::new(&row, [100., 200.], 0..1);
+    let camera = stage.beside();
+    let mut under = |snow_depth| {
+        stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
+            soil: [0., 0.5, 0., 0.],
+            snow_depth,
+            snow_density: 300.,
+            ..Column::default()
+        });
+        stage.world.step_empty(1. / 60., Location::ZERO);
+        stage.around = None;
+        stage.green(&camera)
+    };
+    let [bare, thin, deep] = [0., 0.05, 0.4].map(&mut under);
+    assert!(bare > 0.02 && thin > 0.6 * bare, "{thin} of {bare}");
+    // A fifth of each is still higher than that snow.
+    assert!(deep < 0.02 * bare, "{deep} of {bare}");
+}
 /// Of a plant far away only some pieces are left, but those stay as long as it does.
 #[test]
 fn a_plant_keeps_its_first_pieces() {

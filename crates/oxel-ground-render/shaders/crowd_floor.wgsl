@@ -159,7 +159,10 @@ fn floor_put(p:Picked) {
     // What lies there floats away, and what stands drowns as the water closes over it.
     let deep=lies.z/select(max(kind.size.y*grown,0.05),0.08,kind.size.z>0.5);
     let dry=select(1.-smoothstep(0.4,1.2,deep),1.,kind.size.z>1.5);
-    let stays=grown*torn*dry;
+    // Snow bends soft stems down long before it covers them, so only the tallest look out.
+    let under=lies.y/max(kind.size.y*grown,0.01);
+    let bent=select(1.-smoothstep(0.25,0.6,under+0.3*(dice-0.5)),1.,kind.size.z>0.5);
+    let stays=grown*torn*dry*bent;
     let left=stays*floor_left(keep,rank);
     // Those that stay cover for the others: a cloth for whoever looks down, and what stands also
     // for whoever looks at it from the side.
@@ -167,7 +170,7 @@ fn floor_put(p:Picked) {
     let gone=1./max(keep,0.01);
     let across=left*min(pow(gone,select(0.5,0.6,stands)),kind.look.w);
     let high=left*select(1.,min(pow(gone,0.2),1.5),stands);
-    if stays<=0.01 || lies.y>kind.size.y*grown { return; }
+    if stays<=0.01 || lies.y>kind.size.y*grown*bent { return; }
     var p:Picked;
     p.bits=number|((b>>24u)<<8u)|(c&0xffff0000u);
     p.tilt=vec2f(0.);
@@ -180,7 +183,8 @@ fn floor_put(p:Picked) {
     let turn=f32((b>>8u)&255u)*(6.2831853/256.);
     let pixel=floor_view.base.w*far;
     // How many of its pieces show there, or how fine a stiff thing is.
-    var pieces=1.-saturate((far*zoom-kind.reach.z)/max(kind.reach.w-kind.reach.z,1.));
+    let coarse=far*zoom/frame.picture.undergrowth_detail_of_plants;
+    var pieces=1.-saturate((coarse-kind.reach.z)/max(kind.reach.w-kind.reach.z,1.));
     let first=u32(kind.size.w);
     let last=u32(kind.lush.w)-1u;
     var cut=0u;
