@@ -214,6 +214,7 @@ impl World {
             key[k] = Some(id);
             turns[k] = turn;
         }
+        self.behind_corners(face, from, &mut mean);
         let near = step(WIDE);
         let h = pitch(LAST) as f32;
         let mid = |k: usize| key[k].map(|id| s.centre(id));
@@ -504,6 +505,40 @@ impl World {
             first,
             close,
         }
+    }
+
+    /// Three faces meet at a corner of the cube, and nothing lies behind it. The mean of
+    /// the cells around it stands there, or the ground would go up to the sea from any
+    /// depth.
+    fn behind_corners(&self, face: u8, from: [i32; 2], mean: &mut [f32]) {
+        let last = (1i32 << LAST) - 1;
+        let place = |k: usize| [from[0] + (k % WIDE) as i32, from[1] + (k / WIDE) as i32];
+        let out = |[i, j]: [i32; 2]| !(0..=last).contains(&i) && !(0..=last).contains(&j);
+        // A window sees one corner at most.
+        let Some(at) = (0..mean.len()).map(place).find(|&c| out(c)) else {
+            return;
+        };
+        let [i, j] = at.map(|v| v.clamp(0, last));
+        let [a, b] = at.map(|v| if v < 0 { -1 } else { last + 1 });
+        let side = SIDE as i32;
+        let around = [[i, j], [a, j], [i, b]].map(|[i, j]| {
+            let (id, _) = self
+                .globe
+                .sphere
+                .resolve(Id {
+                    level: LAST,
+                    face,
+                    i,
+                    j,
+                })
+                .expect("beside a corner lie cells");
+            self.tile(LAST, id.face, id.i / side, id.j / side).mean
+                [(id.j % side * side + id.i % side) as usize]
+        });
+        let middle = around.iter().sum::<f32>() / 3.;
+        (0..mean.len())
+            .filter(|&k| out(place(k)))
+            .for_each(|k| mean[k] = middle);
     }
 
     /// Share of deeper sea over some 2 km, turned into openness to waves.
