@@ -80,6 +80,37 @@ fn it_shifts_up_brakes_with_the_engine_and_lets_go() {
     );
 }
 
+/// A road that falls by 20 %.
+struct Hill;
+impl Ground for Hill {
+    fn sample(&self, _: f64, z: f64) -> Surface {
+        let long = 1.04_f64.sqrt();
+        Surface {
+            height: -0.2 * z,
+            normal: [0., 1. / long, 0.2 / long],
+            ..Surface::default()
+        }
+    }
+}
+impl Road for Hill {}
+
+#[test]
+fn the_low_range_keeps_its_gear_and_holds_it_back_downhill() {
+    let [high, low] = [false, true].map(|low_gear| {
+        let mut v = Vehicle::spawn(0., 0., 0., &Hill);
+        for i in 0..60 * 12 {
+            let controls = Controls {
+                throttle: if i < 60 { 0.5 } else { 0. },
+                low_gear,
+                ..Controls::default()
+            };
+            v.step(1. / 60., controls, &mut Hill);
+        }
+        v.speed()
+    });
+    assert!(low < 10. && high > 15., "{low} and {high} m/s");
+}
+
 #[test]
 fn it_backs_up() {
     let mut v = truck();

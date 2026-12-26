@@ -358,7 +358,10 @@ impl Drive {
     fn shift(&mut self, gears: &Gears, lever: Lever, gas: f64, low: bool, wheels: f64, dt: f64) {
         self.since += dt.max(0.);
         let was = self.gear;
-        let up = gears.shifts[0] + (gears.shifts[1] - gears.shifts[0]) * gas.clamp(0., 1.);
+        // The low range is there to crawl: it keeps its gear, and so the engine brakes
+        // downhill.
+        let late = if low { 1. } else { gas.clamp(0., 1.) };
+        let up = gears.shifts[0] + (gears.shifts[1] - gears.shifts[0]) * late;
         let turns = |gear: i32| wheels * gears.ratio(gear, low);
         let last = gears.ratios.len() as i32;
         self.gear = match lever {
