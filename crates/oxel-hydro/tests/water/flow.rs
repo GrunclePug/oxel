@@ -958,3 +958,69 @@ fn whoever_touches_the_water_leaves_its_waves() {
     eprintln!("a wave is {alone:.4} m high, and {touched:.4} m where somebody touches it");
     assert!((touched / alone - 1.).abs() < 1e-3);
 }
+
+/// A lake at rest runs into a ditch that somebody dug from its shore, as deep as the
+/// lake and with steep walls. It may slosh, but never has more energy than before, and
+/// stands nowhere higher than what runs there can climb.
+#[test]
+fn a_ditch_fills_from_a_lake_without_help() {
+    let cell = 9. / 64.;
+    let shape = |[x, z]: [f64; 2]| {
+        // The shore lies at z = 10 m, the ditch along x = 4.5 m from there inland.
+        let land = -0.085 * (z - 10.);
+        let land = if z < 2.4 { 0.277 } else { land };
+        let near = (x - 4.5).hypot((z - z.clamp(4.2, 10.5)).abs());
+        let ditch = -0.83 + 1.2 * (near - 1.4).max(0.);
+        land.min(if z < 2.4 { land } else { ditch })
+    };
+    let mut flow = basin(cell, [4, 14], |p| {
+        let bed = shape(p);
+        Water {
+            bed,
+            depth: if p[1] > 10.5 { (-bed).max(0.) } else { 0. },
+            rough: 0.002,
+            ..Water::default()
+        }
+    });
+    let state = |f: &Flow| {
+        let (mut energy, mut top, mut place) = (0., f64::NEG_INFINITY, [0; 2]);
+        for c in f.chunks() {
+            for i in 0..CELLS {
+                let w = c.water(i);
+                if w.depth <= 0. {
+                    continue;
+                }
+                let run = w.speed[0].powi(2) + w.speed[1].powi(2);
+                energy += w.depth * (0.5 * run + 9.81 * (w.bed + 0.5 * w.depth));
+                if w.depth > 0.01 && w.bed + w.depth > top {
+                    top = w.bed + w.depth;
+                    place =
+                        [0, 1].map(|k| c.place.key[k] as i32 * 16 + [i % SIDE, i / SIDE][k] as i32);
+                }
+            }
+        }
+        [energy * cell * cell, top, place[0].into(), place[1].into()]
+    };
+    let mut before = state(&flow)[0];
+    let (start, mut highest) = (before, 0_f64);
+    for tick in 0..600 {
+        run(&mut flow, 1. / 60.);
+        let [energy, top, x, z] = state(&flow);
+        if tick % 30 == 29 {
+            println!(
+                "{:.1} s: {:.3} of the energy, {top:.3} m high at {:.2} {:.2}",
+                f64::from(tick + 1) / 60.,
+                energy - start,
+                x * cell,
+                z * cell
+            );
+        }
+        assert!(
+            energy <= before + 1e-6 * start.abs(),
+            "tick {tick}: the water gained {} of energy",
+            energy - before
+        );
+        (before, highest) = (energy, highest.max(top));
+    }
+    assert!(highest < 0.45, "it stands {highest} m over the lake");
+}

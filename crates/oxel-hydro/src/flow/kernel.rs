@@ -294,11 +294,14 @@ fn fan(h: f64, u: f64, c: f64) -> (f64, f64) {
         pick(swift, h * (u * u + 0.5 * G * h), 1.5 * s * q),
     )
 }
-/// Push of water `h` deep that runs at `u` against a wall, beyond what it
-/// weighs on it at rest.
+/// Push of water that runs at `u` against a wall, or away from it, beyond what it weighs
+/// on it at rest. Waves cross it at `c`. The wave that goes back from the wall leaves the
+/// water there at rest, higher than before or lower. Without the pull on what runs away
+/// that would keep its speed and take energy out of nothing.
 #[inline(always)]
 fn stop(u: f64, c: f64) -> f64 {
-    let u = high(u, 0.);
+    // Faster than that it leaves the wall dry.
+    let u = high(u, -2. * c);
     let more = u * (c + 0.25 * u);
     0.5 / G * more * (2. * c * c + more)
 }
