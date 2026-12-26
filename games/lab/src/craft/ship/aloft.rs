@@ -219,3 +219,51 @@ impl Aloft {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ORBITER, ORBITER_MADE, Vessel, orbiting};
+    use super::*;
+    use std::sync::Arc;
+
+    /// Day and night went by the first ship of the world.
+    #[test]
+    fn the_sky_is_that_of_the_ship_that_somebody_flies() {
+        let ship = |later: i64| {
+            let mut f = orbiting(ORBITER_MADE.design.clone());
+            f.time = Time(HOME.morning.0 + later * Time::SECOND);
+            Shown {
+                flight: Some(Arc::new(Vessel::new(&ORBITER_MADE).dials(&f))),
+                ..Shown::new(&ORBITER, Location::ZERO)
+            }
+        };
+        let crafts = [ship(0), ship(40_000)];
+        for (helm, craft) in crafts.iter().enumerate() {
+            let mut aloft = Aloft::default();
+            aloft.follow(&crafts, helm, &mut Orbit::chase(Default::default()), None);
+            let time = craft.flight.as_ref().map(|f| f.time);
+            assert_eq!(aloft.here.map(|h| h.1), time, "in ship {helm}");
+        }
+    }
+
+    /// Without a ship the mesh stayed for good, however high the camera went.
+    #[test]
+    fn the_mesh_ends_above_a_place_of_the_planet_as_well() {
+        let place = Place::find("bay").expect("a place of the planet");
+        let crafts = [Shown::new(&ORBITER, Location::ZERO)];
+        let mut aloft = Aloft::default();
+        for (height, away) in [(300., false), (2e4, true), (300., false)] {
+            let mut camera = Orbit::chase(Default::default());
+            camera.target = Location::ZERO.translated([0., height, 0.]);
+            aloft.follow(&crafts, 0, &mut camera, Some(place));
+            if aloft.around.is_none() {
+                eprintln!("Not tested: this machine has not made the planet");
+                return;
+            }
+            aloft.settle(&camera, 0.);
+            assert_eq!(aloft.away(), away, "at {height} m");
+            // Its weather and its woods stay.
+            assert!(!aloft.abroad());
+        }
+    }
+}
