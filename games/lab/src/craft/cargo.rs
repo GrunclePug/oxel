@@ -1,10 +1,10 @@
-//! Two wooden crates and a drum. `oxel-bodies` moves them, with the ground,
+//! Three wooden crates and a drum. `oxel-bodies` moves them, with the ground,
 //! the water and all that they run into. Here the player gets hands to push the
 //! first crate with.
 use super::{Camera, Card, Craft, Helm, Shape, Shown, bumps::Moves};
 use egui::Key;
 use glam::{DVec3, dvec3};
-use oxel_bodies::{Bodies, Pose, Shape as Form, Solid};
+use oxel_bodies::{Bodies, Part as Piece, Pose, Shape as Form, Solid};
 use oxel_ground::{
     Domain, Location,
     systems::{Body, Slot},
@@ -21,7 +21,7 @@ pub const CARD: Card = Card {
         "Hold against the water",
     ],
     keys: &[Key::ShiftLeft, Key::B],
-    help: &[("Push harder, bob", "Shift    B")],
+    help: &[("Push harder, heave or bob", "Shift    B")],
     camera: Camera {
         range: 6.5,
         lift: 0.5,
@@ -30,7 +30,7 @@ pub const CARD: Card = Card {
     reach: 3.5,
     only: None,
     build: || Box::<Cargo>::default(),
-    shapes: || vec![planks(), drum()],
+    shapes: || vec![planks(HALF), drum(), planks(SMALL)],
     hooks: &[],
     switches: &[],
     bench: false,
@@ -40,18 +40,29 @@ pub const CARD: Card = Card {
 /// water.
 const HALF: DVec3 = dvec3(0.75, 0.55, 0.75);
 const MASS: f64 = 350.;
+/// The same of one that goes onto the bed of the pickup, between the wheels.
+const SMALL: DVec3 = dvec3(0.4, 0.25, 0.4);
+const LIGHT: f64 = 45.;
 /// Radius and half the height of a steel drum of 200 l, and its mass with a
 /// quarter of that in it. These are usual sizes, not from a standard.
 const DRUM: [f64; 2] = [0.29, 0.44];
-const FULL: f64 = 70.;
-/// Which shape, and how many metres to the left of the first crate.
-const SET: [(usize, f64); 3] = [(0, 0.), (0, 2.1), (1, -1.7)];
+const EMPTY: f64 = 20.;
+const WATER: f64 = 50.;
+/// Which shape, how many metres to the left of the first crate, and how high on others.
+const SET: [(usize, f64, f64); 4] = [
+    (0, 0., 0.),
+    (0, 2.1, 0.),
+    (1, -1.7, 0.),
+    (2, 2.1, 2. * HALF.y + 0.005),
+];
 /// A few people against it, N, enough to slide it over dry ground. Nobody pushes
 /// what runs from them this fast, m/s. And one of them jumping onto it, N s. All
 /// three are guesses.
 const PUSH: f64 = 2000.;
 const RUN: f64 = 4.;
 const JUMP: f64 = 500.;
+/// Where they push it, over its middle, m: at the height of a chest.
+const CHEST: f64 = 0.35;
 
 #[derive(Default)]
 struct Cargo {
@@ -61,28 +72,27 @@ struct Cargo {
     helm: Option<Helm>,
     placed: u64,
 }
-/// What it is made of, half its height, and how deep it floats upright.
-fn thing(shape: usize) -> (Solid, f64, f64) {
-    let [radius, half] = DRUM;
-    let (form, mass, high, area) = match shape {
-        0 => (
-            Form::cuboid(HALF.to_array()),
-            MASS,
-            HALF.y,
-            4. * HALF.x * HALF.z,
-        ),
-        _ => (
-            Form::Cylinder { radius, half },
-            FULL,
-            half,
-            0.5 * TAU * radius * radius,
-        ),
+/// What it is made of, half its size, and how deep it floats upright.
+fn thing(shape: usize) -> (Solid, DVec3, f64) {
+    let block = |half: DVec3, mass: f64| {
+        let solid = Solid::new(Form::cuboid(half.to_array()), 1.).weighing(mass);
+        (solid, half, mass / (4000. * half.x * half.z))
     };
-    (
-        Solid::new(form, 1.).weighing(mass),
-        high,
-        mass / (1000. * area),
-    )
+    match shape {
+        0 => block(HALF, MASS),
+        2 => block(SMALL, LIGHT),
+        _ => {
+            let [radius, half] = DRUM;
+            let area = 0.5 * TAU * radius * radius;
+            let steel = Solid::new(Form::Cylinder { radius, half }, 1.).weighing(EMPTY);
+            // What is in it lies at its bottom, or it would not float upright.
+            let high = 0.5 * WATER / (1000. * area);
+            let water = Form::Cylinder { radius, half: high };
+            let water = Piece::new(water, 1000.).at([0., high - half, 0.]).ballast();
+            let deep = (EMPTY + WATER) / (1000. * area);
+            (steel.with(water), dvec3(radius, half, radius), deep)
+        }
+    }
 }
 impl Cargo {
     fn first(&self, world: &Domain) -> Option<Body> {
@@ -100,9 +110,9 @@ impl Craft for Cargo {
             bodies.remove(world, slot);
         }
         let (sin, cos) = heading.sin_cos();
-        for (shape, left) in SET {
+        for (shape, left, on) in SET {
             let mut at = at.translated([left * cos, 0., -left * sin]);
-            let (solid, high, deep) = thing(shape);
+            let (solid, half, deep) = thing(shape);
             // On a slope the highest corner decides.
             let around = [[0., 0.], [-1., -1.], [-1., 1.], [1., -1.], [1., 1.]];
             let beds =
@@ -116,7 +126,9 @@ impl Craft for Cargo {
             } else {
                 f64::NEG_INFINITY
             };
-            at.local[1] = high + (floor + 0.01).max(level - deep);
+            // One that lies on another goes as deep as that.
+            let deep = if on > 0. { thing(0).2 } else { deep };
+            at.local[1] = half.y + on + (floor + 0.01).max(level - deep);
             self.slots
                 .push(bodies.add(world, solid, Pose::at(at).turned([0., 1., 0.], heading)));
         }
@@ -147,11 +159,20 @@ impl Craft for Cargo {
             // No more than stops it.
             push -= (speed * MASS).clamp_length_max(PUSH * dt);
         }
+        let swims = world.sample(body.at).water > 0.3;
         if helm.tapped.has(Key::B) {
-            push.y -= JUMP;
+            if swims {
+                push.y -= JUMP;
+            } else {
+                // They take hold of the edge before them and heave.
+                let near = body.at.translated([-HALF.x * sin, 0., -HALF.z * cos]);
+                bodies.push(world, self.slots[0], near, [0., JUMP, 0.]);
+            }
         }
         if push != DVec3::ZERO {
-            bodies.push(world, self.slots[0], body.at, push.to_array());
+            let hands = if swims { 0. } else { CHEST };
+            let hands = body.at.translated([0., hands, 0.]);
+            bodies.push(world, self.slots[0], hands, push.to_array());
         }
     }
     fn moves(&mut self) -> Moves<'_> {
@@ -169,7 +190,7 @@ impl Craft for Cargo {
         let parts = SET
             .iter()
             .zip(&self.slots)
-            .filter_map(|((shape, _), slot)| {
+            .filter_map(|((shape, ..), slot)| {
                 let Pose { at, turn } = bodies.pose(world, *slot)?;
                 Some(Part {
                     key: 0,
@@ -197,35 +218,75 @@ impl Craft for Cargo {
     }
 }
 
-/// Planks on a frame.
-fn planks() -> Shape {
+/// Planks on a frame, with a brace across each side and steel on the corners.
+fn planks(size: DVec3) -> Shape {
     let mut all = Shape::default();
     let wood = |k: usize| [0.30, 0.185, 0.095].map(|c| c * [1., 0.82, 0.93, 0.76][k % 4]);
-    let dark = [0.17, 0.10, 0.05];
+    let (dark, steel) = ([0.2, 0.12, 0.06], [0.24, 0.24, 0.25]);
+    // Thickness of the frame.
+    let beam = 0.09 * size.y;
     for axis in 0..3 {
-        // Two sides of five boards each.
-        let [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
+        // Boards of a side run along the floor, those of the lid across it.
+        let [u, v] = [[1, 2], [2, 0], [1, 0]][axis];
+        let count = (2. * size[u] / 0.2).round().max(3.) as usize;
         for side in [-1., 1.] {
-            for k in 0..5 {
+            for k in 0..count {
                 let mut centre = DVec3::ZERO;
-                let mut half = HALF;
-                centre[axis] = side * (HALF[axis] - 0.035);
+                let mut half = size;
+                centre[axis] = side * (size[axis] - 0.6 * beam);
                 half[axis] = 0.012;
-                half[u] = HALF[u] / 5. - 0.006;
-                half[v] = HALF[v] - 0.03;
-                centre[u] = (f64::from(k as u32) - 2.) * HALF[u] * 0.4;
-                all.block(centre, half, wood(k + axis), 0.85);
+                half[u] = size[u] / count as f64 - 0.004;
+                half[v] = size[v] - 0.5 * beam;
+                centre[u] = (2. * k as f64 + 1. - count as f64) * size[u] / count as f64;
+                all.block(centre, half, wood(3 * k + axis), 0.85);
+            }
+            if axis == 1 {
+                continue;
+            }
+            // From one corner of the frame to the other.
+            let long = dvec3(0., size.y - beam, size[v] - beam);
+            let turn = long.y.atan2(side * long.z);
+            let first = all.corners.len();
+            all.block(
+                DVec3::ZERO,
+                dvec3(0.3 * beam, 0.8 * beam, long.length()),
+                dark,
+                0.75,
+            );
+            let (sin, cos) = turn.sin_cos();
+            for corner in &mut all.corners[first..] {
+                let lay = |p: [f32; 3], off: f64| {
+                    let [x, y, z] = p.map(f64::from);
+                    let (y, z) = (y * cos + z * sin, z * cos - y * sin);
+                    let mut out = DVec3::ZERO;
+                    // Turned and not mirrored, or one would see its inner side.
+                    let z = if axis == 2 { -z } else { z };
+                    (out[axis], out.y, out[v]) = (x + off, y, z);
+                    out.as_vec3().to_array()
+                };
+                corner.position = lay(corner.position, side * (size[axis] - 0.35 * beam));
+                corner.normal = lay(corner.normal, 0.);
             }
         }
         // Four edges along this axis.
         for i in 0..4 {
             let sign = |bit: usize| if i >> bit & 1 == 1 { 1. } else { -1. };
             let mut centre = DVec3::ZERO;
-            let mut half = DVec3::splat(0.05);
-            half[axis] = HALF[axis];
-            centre[u] = sign(0) * (HALF[u] - 0.05);
-            centre[v] = sign(1) * (HALF[v] - 0.05);
-            all.block(centre, half, dark, 0.7);
+            let mut half = DVec3::splat(beam);
+            half[axis] = size[axis] - 0.002 * axis as f64;
+            centre[u] = sign(0) * (size[u] - beam);
+            centre[v] = sign(1) * (size[v] - beam);
+            all.block(centre, half, dark, 0.75);
+        }
+    }
+    for i in 0..8 {
+        let sign = |bit: usize| if i >> bit & 1 == 1 { 1. } else { -1. };
+        let sign = dvec3(sign(0), sign(1), sign(2));
+        let half = DVec3::splat(1.5 * beam);
+        let first = all.corners.len();
+        all.block(sign * (size + 0.003 - half), half, steel, 0.42);
+        for corner in &mut all.corners[first..] {
+            corner.metal = 0.85;
         }
     }
     all
@@ -234,7 +295,7 @@ fn planks() -> Shape {
 /// Sheet steel with two hoops to roll it on, and a rim at each end.
 fn drum() -> Shape {
     let [radius, half] = DRUM;
-    let (wall, paint, bare) = (radius - 0.008, [0.025, 0.11, 0.2], [0.3, 0.3, 0.29]);
+    let (wall, paint, bare) = (radius - 0.008, [0.025, 0.11, 0.2], [0.5, 0.5, 0.49]);
     // From the middle of the foot up its side to the middle of the lid.
     let mut line = vec![
         [0., 0.015 - half],
@@ -276,7 +337,9 @@ fn drum() -> Shape {
                     position: turned(dvec3(r, y, 0.)),
                     normal: turned(normal),
                     colour,
-                    rough: 0.45,
+                    rough: 0.38,
+                    // Paint hides the steel.
+                    metal: if colour == bare { 0.85 } else { 0. },
                     ..Default::default()
                 });
             }
@@ -284,6 +347,15 @@ fn drum() -> Shape {
                 all.indices
                     .extend([0, 2, 1, 1, 2, 3].map(|c| first + 2 * k as u32 + c));
             }
+        }
+    }
+    // The two plugs in its lid.
+    for (at, wide) in [(-0.68, 0.035), (0.68, 0.02)] {
+        let first = all.corners.len();
+        let place = dvec3(at * wall, half - 0.012, 0.);
+        all.block(place, dvec3(wide, 0.008, wide), bare, 0.35);
+        for corner in &mut all.corners[first..] {
+            corner.metal = 0.85;
         }
     }
     all
