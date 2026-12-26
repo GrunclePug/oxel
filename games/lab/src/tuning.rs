@@ -193,17 +193,17 @@ impl Habits {
         file.and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default()
     }
+    /// The number of the look, with what the command line says first.
+    pub fn look(&self, options: &Options) -> usize {
+        let last = || LOOKS.iter().position(|name| *name == self.look);
+        options.look.or_else(last).unwrap_or_default()
+    }
     /// What the command line says goes first.
     pub fn take_up(&self, desk: &mut Desk, options: &Options) {
         if options.quality.is_none() {
             desk.quality = self.quality.min(3);
         }
-        if let (None, Some(look)) = (
-            options.look,
-            LOOKS.iter().position(|name| *name == self.look),
-        ) {
-            desk.look = look;
-        }
+        desk.look = self.look(options);
         desk.rays |= self.rays;
         if let Ok(comfort) = Configuration::read(&self.comfort) {
             // One from an older game may have others.

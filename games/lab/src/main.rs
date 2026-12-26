@@ -8,6 +8,7 @@ mod film;
 mod game;
 mod hud;
 mod looks;
+mod making;
 mod maps;
 mod memory;
 mod moved;

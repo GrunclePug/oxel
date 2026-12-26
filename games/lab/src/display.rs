@@ -1,5 +1,9 @@
 //! A separate UI layer for live controls and for reproducible captures.
-use crate::{game::Game, hud::Hud};
+use crate::{
+    game::Game,
+    hud::{self, Hud},
+    making::{Place, Steps},
+};
 use egui::{Context, FullOutput, RawInput};
 use egui_wgpu::{Renderer, ScreenDescriptor};
 use oxel_ground_render::Gpu;
@@ -19,6 +23,10 @@ impl Display {
     pub fn ui(&mut self, input: RawInput, game: &mut Game, elapsed: Option<f64>) -> FullOutput {
         self.ctx
             .run_ui(input, |ui| self.hud.draw(ui, game, elapsed))
+    }
+    /// What there is to see before the world.
+    pub fn opening(&self, input: RawInput, place: Place, steps: &Steps) -> FullOutput {
+        self.ctx.run_ui(input, |ui| hud::opening(ui, place, steps))
     }
     pub fn paint(
         &mut self,

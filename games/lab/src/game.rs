@@ -383,7 +383,7 @@ impl Game {
             stroke: self.cursor.filter(|_| pressing).map(|at| (at, brush)),
             helm: d.helm(),
             paused: d.paused,
-            radius_m: (d.camera.range * 3.7).max(d.comfort.camera.sees),
+            radius_m: d.sees(),
             detail: d.quality,
             tuning: d.tuning,
         }));

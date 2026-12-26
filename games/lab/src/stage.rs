@@ -7,6 +7,7 @@ use crate::{
     field::Report,
     film::Eye,
     looks,
+    making::{Step, Steps},
     maps::{Map, Pole},
     truck::{self, Truck},
     woods::{self, Grown, Moment},
@@ -284,6 +285,16 @@ impl Stage {
     pub fn new(gpu: &Gpu, size: [u32; 2], format: TextureFormat, desk: &Desk) -> Result<Self> {
         Self::in_style(gpu, size, format, desk, looks::style(desk.look))
     }
+    /// The same before there is a desk, for somebody who waits for it.
+    pub fn open(
+        gpu: &Gpu,
+        size: [u32; 2],
+        format: TextureFormat,
+        (look, map): (usize, &'static Map),
+        steps: &Steps,
+    ) -> Result<Self> {
+        Self::make(gpu, size, format, (look, map), looks::style(look), steps)
+    }
     pub fn in_style(
         gpu: &Gpu,
         size: [u32; 2],
@@ -291,15 +302,27 @@ impl Stage {
         desk: &Desk,
         style: Style,
     ) -> Result<Self> {
-        let (look, map) = (desk.look, desk.map);
+        let place = (desk.look, desk.map);
+        Self::make(gpu, size, format, place, style, &Steps::default())
+    }
+    fn make(
+        gpu: &Gpu,
+        size: [u32; 2],
+        format: TextureFormat,
+        (look, map): (usize, &'static Map),
+        style: Style,
+        steps: &Steps,
+    ) -> Result<Self> {
         let (renderer, cast) = thread::scope(|s| {
             let cast = s.spawn(|| Cast::new(gpu));
             let renderer = Renderer::new(gpu, size, format, style, map.sun, Some(truck::ACCESS));
+            steps.done(Step::Light);
             (renderer, joined(cast))
         });
         let (renderer, mut cast) = (renderer?, cast?);
         cast.restyle(&renderer.kit(gpu))?;
         cast.mark(gpu, &(map.poles)());
+        steps.done(Step::Crafts);
         Ok(Self {
             renderer,
             cast,

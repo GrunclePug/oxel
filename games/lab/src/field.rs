@@ -260,6 +260,8 @@ pub struct Field {
     pub patient: bool,
     /// Say in each report what the systems of the tick took.
     pub measured: bool,
+    /// How far frames see and in which detail, until the first orders say so.
+    pub sees: (f64, u8),
     /// The rigid bodies of this world. An experiment has its own.
     bodies: Option<Bodies>,
     /// The map, while a ship has the player elsewhere on the planet.
@@ -324,6 +326,7 @@ impl Field {
             overhead: Overhead::default(),
             patient: true,
             measured: false,
+            sees: (1800., 2),
             bodies: None,
             home: None,
             seen: Location::ZERO,
@@ -905,8 +908,8 @@ impl Simulation for Field {
             View {
                 world,
                 centre: here,
-                radius_m: 1800.,
-                detail: 2,
+                radius_m: self.sees.0,
+                detail: self.sees.1,
             },
             |o| View {
                 world,

@@ -5,6 +5,7 @@ mod cable;
 mod dash;
 mod flight;
 mod icons;
+mod opening;
 mod panels;
 mod parameters;
 use crate::{
@@ -22,6 +23,7 @@ use egui::{
     Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use icons::{Icon, icon};
+pub use opening::opening;
 use oxel_ground::{Diagnostics, Tool, TruckPose};
 pub use parameters::Menu;
 

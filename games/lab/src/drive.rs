@@ -250,6 +250,10 @@ impl Desk {
         self.released = true;
         self.pointer = None;
     }
+    /// How far the land has its shape, m.
+    pub fn sees(&self) -> f64 {
+        (self.camera.range * 3.7).max(self.comfort.camera.sees)
+    }
     pub fn speed(&self) -> f64 {
         SPEEDS[self.pace].0
     }
