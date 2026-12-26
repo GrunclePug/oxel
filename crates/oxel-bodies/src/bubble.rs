@@ -1008,13 +1008,19 @@ pub(crate) fn touches(
                 .map(|c| sub(arm(c), middle))
                 .map(|r| dot(r, r))
                 .sum();
+            // Of the last of the short steps, over that of all.
+            let all_of = |all: f64, last: f64| if last > 0. { all / last } else { 0. };
+            // All of them turn it together. One that hardly bore anything in the last short
+            // step says nothing about how much.
+            let turns = all_of(
+                all.iter().map(|c| data(c).impulse).sum(),
+                all.iter().map(|c| data(c).warmstart_impulse).sum(),
+            );
             for c in all {
                 let (data, arm) = (data(c), arm(c));
                 if data.impulse <= 0. && c.dist > TOUCH {
                     continue;
                 }
-                // Of the last of the short steps, over that of all.
-                let all_of = |all: f64, last: f64| if last > 0. { all / last } else { 0. };
                 let long = |[x, y]: [f64; 2]| x.hypot(y);
                 let slides = all_of(
                     long(data.tangent_impulse.into()),
@@ -1025,8 +1031,7 @@ pub(crate) fn touches(
                     -sign * part * slides,
                 );
                 if spread > 0. {
-                    let turns =
-                        data.warmstart_twist_impulse * all_of(data.impulse, data.warmstart_impulse);
+                    let turns = data.warmstart_twist_impulse * turns;
                     rub = add(rub, scale(cross(normal, sub(arm, middle)), turns / spread));
                 }
                 let impulse = add(scale(normal, data.impulse), rub);
