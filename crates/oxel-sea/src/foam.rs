@@ -94,9 +94,9 @@ const SETTLES: f64 = 3.;
 /// Blanch 1990, as the documentation of OpenFOAM has it).
 const MEETS: f64 = 3.02;
 /// Share of the meetings after which both have become a part of the next size. In the sea
-/// salt keeps bubbles apart. In a lake nobody has measured it behind a boat, so this is by
-/// eye: the white of a wash is gone within some 10 s, and its thin milk within a minute.
-const MERGES: f64 = 0.1;
+/// salt keeps bubbles apart. For a lake all of them do, by assumption: with that the white
+/// of a wash is gone within some 10 s, and its thin milk within a minute.
+const MERGES: f64 = 1.;
 /// How often fine bubbles merge into larger ones, 1/s, over their share of the volume
 /// and the cube root of the power of the eddies in W/kg.
 pub fn merges(diameter: f64) -> f64 {
@@ -426,7 +426,8 @@ impl Foam {
         if beats < 1. {
             return;
         }
-        self.time -= beats * BEAT;
+        // A beat may count as over a millionth too soon. A picture must not see that.
+        self.time = (self.time - beats * BEAT).max(0.);
         self.beat += beats as u64;
         let beat = self.beat;
         let due: Vec<Key> = {
@@ -556,8 +557,8 @@ fn age(sheet: &mut [f32], dt: f64) {
     // The smallest first, so that no air passes two sizes in one step.
     let meets = Froth::SIZES.map(|d| (merges(d) / EDDY.cbrt()) as f32 * dt);
     for i in 0..AREA {
-        // What they do in water at rest is left out.
-        let often = over[i] * eddies[i].max(0.).sqrt();
+        // By the share of the water that is air. What they do in water at rest is left out.
+        let often = all[i] * over[i] * eddies[i].max(0.).sqrt();
         let [two, one, three] = [
             c[i] * (1. - left(meets[2] * often)),
             b[i] * (1. - left(meets[1] * often)),
@@ -584,8 +585,12 @@ fn age(sheet: &mut [f32], dt: f64) {
     }
     for i in 0..AREA {
         depth[i] *= (a[i] + b[i] + c[i] + d[i]) / all[i].max(1e-20);
-        let stays = bursting.left(foam[i]);
-        foam[i] = foam[i] * stays + up[i];
+        // As if it were a single layer, and then what a pile loses beyond that. Half of
+        // what comes up in a long step lies on the pile while it sinks.
+        let single = foam[i] * keep + up[i];
+        let sinks = bursting.left(foam[i].max(0.5 * single)) / bursting.keep;
+        let stays = keep * sinks;
+        foam[i] = single * sinks;
         fresh[i] *= stays * settles;
         (cx[i], cz[i]) = (cx[i] * stays, cz[i] * stays);
         let all = ux[i] * ux[i] + uz[i] * uz[i];
@@ -1082,7 +1087,7 @@ mod tests {
         // So deep that next to nothing comes up.
         sheet[(AIR + 4) * AREA..][..AREA].fill(1e3 * fine.iter().sum::<f32>());
         // And so rough that much of it meets all the same.
-        sheet[EDDIES * AREA..][..AREA].fill(1e8);
+        sheet[EDDIES * AREA..][..AREA].fill(1e12);
         age(&mut sheet, 1. / 15.);
         let now: f32 = (0..4).map(|k| sheet[(AIR + k) * AREA]).sum();
         assert!((now / fine.iter().sum::<f32>() - 1.).abs() < 1e-3, "{now}");
