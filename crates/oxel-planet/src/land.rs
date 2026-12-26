@@ -430,7 +430,8 @@ impl Land {
                 z,
                 slope,
                 rough: inside(&c, slope, detail),
-                sand: fine::dunes(fine::blown(globe.seed, up.to_array(), c.rain)) as f32,
+                sand: fine::blown_over(globe.seed, up.to_array(), c.rain, detail)
+                    .map(|much| fine::dunes(much) as f32),
                 open,
             };
             let land = cover::from_afar(&c, square, rule);

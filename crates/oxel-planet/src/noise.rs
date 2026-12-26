@@ -36,6 +36,9 @@ pub fn at(seed: u64, p: V3, wave: f64) -> f64 {
     raw(seed, p.map(|v| v * (RADIUS / wave)))
 }
 
+/// The usual size of `at`: the root of its mean square.
+pub const USUAL: f64 = 0.305;
+
 pub fn raw(seed: u64, p: V3) -> f64 {
     let b = p.map(floor);
     let f = [p[0] - b[0], p[1] - b[1], p[2] - b[2]];

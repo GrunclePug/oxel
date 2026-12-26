@@ -43,9 +43,30 @@ pub struct Sheet {
 const BLOWS: f32 = 0.21;
 /// Share of ground that blown sand would cover, were it flat.
 pub fn blown(seed: u64, p: V3, rain: f32) -> f64 {
-    let much =
-        noise::fbm(hash(seed, 70), p, 9e4, 4, 0.55) + noise::at(hash(seed, 71), p, 1.4e3) * 0.25;
-    ramp(0.05, 0.4, much) * ramp(BLOWS.into(), 0.13, rain.into())
+    blown_over(seed, p, rain, 0.)[0]
+}
+/// The same on four equal parts of a square of `detail` metres. What is smaller than the
+/// square becomes a spread between them, or squares would be sand or none by chance.
+pub fn blown_over(seed: u64, p: V3, rain: f32, detail: f64) -> [f64; 4] {
+    let dry = ramp(BLOWS.into(), 0.13, rain.into());
+    if dry == 0. {
+        return [0.; 4];
+    }
+    let size = f64::sqrt((0..4).map(|k| f64::powi(0.55, 2 * k)).sum());
+    let large = (0..4).map(|k| {
+        let wave = 9e4 * f64::powi(0.5, k);
+        (hash(seed, 70) + k as u64, wave, f64::powi(0.55, k) / size)
+    });
+    let (mut much, mut spread) = (0., 0.);
+    for (seed, wave, a) in large.chain([(hash(seed, 71), 1.4e3, 0.25)]) {
+        let seen = ramp(1., 2.5, wave / detail);
+        if seen > 0. {
+            much += seen * a * noise::at(seed, p, wave);
+        }
+        spread += (1. - seen * seen) * (a * noise::USUAL).powi(2);
+    }
+    // The middles of four equal parts of a normal spread, as wide as the whole.
+    [-1.36, 0.38, -0.38, 1.36].map(|n| ramp(0.05, 0.4, much + n * spread.sqrt()) * dry)
 }
 
 /// Mean depth of the dunes there, m, see `Patch::spot`.
@@ -1002,6 +1023,33 @@ pub fn colour(s: &Spot) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deserts looked like salt and pepper from orbit: each square was all sand or none.
+    #[test]
+    fn a_square_from_afar_has_as_much_sand_as_lies_in_it() {
+        let (detail, side) = (1e4, 24);
+        let (mut miss, mut plain, mut all) = (0., 0., 0.);
+        for k in 0..60 {
+            let t = k as f64 * 0.1;
+            let p = crate::sphere::unit([t.cos(), t.sin(), 0.3]);
+            let real = (0..side * side)
+                .map(|n| {
+                    let [x, y] = [n % side, n / side]
+                        .map(|v| ((v as f64 + 0.5) / side as f64 - 0.5) * detail / RADIUS);
+                    // A flat square is near enough at this size.
+                    let q = [p[0] - y * p[1], p[1] + y * p[0], p[2] + x];
+                    blown(5, crate::sphere::unit(q), 0.05)
+                })
+                .sum::<f64>()
+                / (side * side) as f64;
+            let over = blown_over(5, p, 0.05, detail);
+            miss += (over.iter().sum::<f64>() / 4. - real).abs();
+            plain += (blown(5, p, 0.05) - real).abs();
+            all += real;
+        }
+        assert!(all > 5., "no sand at all");
+        assert!(miss < 0.6 * plain, "off by {miss}, one point by {plain}");
+    }
     use crate::store;
 
     /// Two sheets know the same nodes along their border, and say the same about the sand

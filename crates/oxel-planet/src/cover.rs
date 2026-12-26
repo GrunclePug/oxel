@@ -459,8 +459,8 @@ pub(crate) struct Square {
     /// Rise over run of the whole, and the spread of that inside along each axis.
     pub slope: f32,
     pub rough: f32,
-    /// Mean depth of blown sand, m.
-    pub sand: f32,
+    /// Depth of blown sand on four equal parts of it, m.
+    pub sand: [f32; 4],
     /// What waves reach of it, 0 to 1.
     pub open: f32,
 }
@@ -490,7 +490,7 @@ pub(crate) fn from_afar(c: &Cause, square: Square, rule: Covering) -> [f32; 3] {
     // it is wet mud.
     let bars = [0.3, 1.2, 2.4, 4.];
     let spread = [(-1f32, -0.6f32), (-1., 0.6), (1., -0.6), (1., 0.6)];
-    for ((along, n), bar) in spread.into_iter().zip(bars) {
+    for (((along, n), bar), sand) in spread.into_iter().zip(bars).zip(sand) {
         let slope = (slope + along * rough).hypot(rough);
         let z = z + bar;
         let lie = Lie {
