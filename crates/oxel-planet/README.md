@@ -6,8 +6,9 @@
 
 - **Coarse globe** (`sphere`, `globe`, `climate`, `store`): an equal-angle cubed sphere (`RADIUS = 6,371,000 m`) rotated so cube corners fall in deep ocean. At level 10 (~9.8 km cells), plate tectonics, GDH1 sea-floor age-depth (Stein and Stein 1992), continental margin profiles, moisture-advection rainfall, Fu/Budyko runoff, and global stream-power drainage (`S = k_s (A + A_0)^-0.45`, `k_s = 257 E^0.45`) with closed basins and lakes are solved once, on all cores and with the same bits on any number of them, and cached to disk with a check sum (`globe-<seed>-10-4.bin`, ~230 MB).
 - **Hierarchical refinement** (`tile`, `law`): each finer level locks major rivers from its parent and re-solves the land between them inside a fixed margin down to level 19 (~19 m), producing identical bits regardless of traversal order or thread count.
-- **Fine ground and airless bodies** (`fine`, `land`, `moon`): stateless sub-cell evaluation adds river channels, gullies, coastal cliffs and beaches, dunes, soil horizons and snow down to `oxel_ground::CELL` (0.14 m). `moon::moon` models cratered airless bodies (Neukum et al. 2001, Pike 1977, McGetchin 1973).
-- **What covers the ground** (`cover`): one rule for snow, bare rock, soil, grass, dry grass, moss, litter and wood, from rain, warmth, slope, uplift, waves and rivers. A cell of 0.14 m asks it once, and a square seen from an orbit takes its mean over the slopes inside, so a mountain has the same colour from afar and under the boots.
+- **Fine ground and airless bodies** (`fine`, `land`, `moon`): stateless sub-cell evaluation adds gullies, coastal cliffs, dunes, soil horizons and snow down to `oxel_ground::CELL` (0.14 m). `moon::moon` models cratered airless bodies (Neukum et al. 2001, Pike 1977, McGetchin 1973).
+- **Rivers and shores** (`rivers`, `fine`): widths and depths by the flow at the top of the banks (Parker et al. 2007), bars inside the bends, deltas in sheltered bays and spits on open coasts. `Land::far` shows them as water of the same width. Beaches are as steep as their grain, from fine sand to pebbles, and `Column::strand` tells how far waves come up (Stockdon et al. 2006).
+- **What covers the ground** (`cover`): one rule for snow, bare rock, soil, grass, dry grass, moss, litter and wood, from rain, warmth, slope, uplift, waves and rivers. Trees end where the summers get too cold (Paulsen and Körner 2014), and snow lasts where more falls than the summer melts (Ohmura et al. 1992). A cell of 0.14 m asks it once, and a square seen from an orbit takes its mean over the slopes inside, so a mountain has the same colour from afar and under the boots.
 - Static terrain generator (no simulation time step); `Land` implements `oxel_space::Relief` for use in `oxel_ground::Domain`.
 
 ## Starting points
@@ -17,6 +18,7 @@
 - `store::Globe` (`Globe::open`, `Globe::kept`, `store::folder`): coarse globe generation and disk cache. `places::making` and `store::Progress` tell how far it is.
 - `tile::World`: on-demand multi-level tile cache (`World::tile`, `World::ready`).
 - `places::Place` / `places::planet`: preset start sites on `places::SEED` (`7`) as a `ChartGround`.
+- `tuning::Covering`: what a player turns, from the level of the sea to the tree line. `places::cover` tells the planet of all places.
 - `moon::moon`: procedural cratered height and mare fraction for an airless body.
 - `check` (`order`, `windows`, `seams`, `uphill`, `ends`): determinism and drainage invariant checks.
 
@@ -29,7 +31,7 @@ cargo run --release -p oxel-planet --example play -- bay 20
 cargo run --release -p oxel-planet --example bits
 ```
 
-Unit tests live in `cover`, `keep`, `land`, `law`, `places`, and `sphere`. `tests/cover.rs` compares the colour of far land with that of the ground there. `pictures` writes PNGs to `target/captures/world` (`globe`, `sites`, `above`, `from`, `moon`).
+Unit tests live beside the code. `tests/faults.rs` holds faults of the ground that were repaired. `tests/cover.rs` compares the colour of far land with that of the ground there. `pictures` writes PNGs to `target/captures/world` (`globe`, `sites`, `above`, `from`, `moon`).
 
 ## Workspace dependencies
 
@@ -42,5 +44,7 @@ Reference Earth measurements in [data/expected.json](data/expected.json) and all
 ## Limits
 
 - Building a level-10 globe for a new seed takes seconds on the first run (`cargo run --release --example first FOLDER` measures it) and writes ~230 MB to the user cache folder (`store::folder()`). A broken file is made again, a second game waits for the first, and where nothing can be written the globe stays in memory.
+- Another level of the sea or relief moves heights as they are: no wave cuts the new shore, and rivers end where the old one was. Ground that somebody has asked for before stays.
+- Rivers wider than 150 m end without a delta or a spit.
 - `Land` uses a spherical planet (`RADIUS`, zero flattening).
 - As noted in [data/SOURCES.md](data/SOURCES.md), the GDH1 sea-floor and lunar crater parameters were taken from secondary/memory references rather than primary papers read in full.
