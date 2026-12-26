@@ -50,7 +50,7 @@ params! {
 }
 
 /// Metres of Z between two posts of the line, which `data/route.py` laid out.
-const STEP: f64 = 8.;
+const STEP: usize = 8;
 const POSTS: usize = 73;
 /// Z of the place where the pickup starts, in the middle of the track.
 const START: i32 = -4;
@@ -58,7 +58,7 @@ const LINE: &[u8; 8 * POSTS] = include_bytes!("../data/route.bin");
 
 /// X of the middle and its height, with how both change along Z.
 fn line(z: f64) -> Option<[(f64, f64); 2]> {
-    let at = z / STEP + (POSTS / 2) as f64;
+    let at = z / STEP as f64 + (POSTS / 2) as f64;
     if !(1. ..(POSTS - 2) as f64).contains(&at) {
         return None;
     }
@@ -69,7 +69,7 @@ fn line(z: f64) -> Option<[(f64, f64); 2]> {
     };
     Some([0, 1].map(|lane| {
         let (v, rise) = cubic(std::array::from_fn(|k| post(k, lane)), at - i as f64);
-        (v, rise / STEP)
+        (v, rise / STEP as f64)
     }))
 }
 
@@ -127,7 +127,7 @@ impl Way {
             return None;
         }
         let far = z.abs();
-        let last = STEP * (POSTS / 2 - 2) as f64;
+        let last = (STEP * (POSTS / 2 - 2)) as f64;
         let graded = 1. - smooth(track.graded, track.graded + track.fades, far);
         let road = graded * (1. - smooth(-track.round, 0.5, edge));
         let bottom = track.ditch / track.verge;
