@@ -60,11 +60,35 @@ struct Bearing {
     area: f64,
 }
 
-/// Thickness in m of the sheet of soil that slips along under a tread: 0.11 of the
-/// radius, from the depth of a wheel of 13 cm in sand after each part of half a turn on
-/// the spot (Sullivan and others 2011).
-const SHEET: f64 = 0.05;
-
+/// How wheels, boots and hulls shape the ground that they press on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marks {
+    /// Thickness in m of the sheet of soil that slips along under a tread: 0.11 of the
+    /// radius, from the depth of a wheel of 13 cm in sand after each part of half a turn
+    /// on the spot (Sullivan and others 2011).
+    pub sheet: f64,
+    /// Share of the lug height that slipping rubber strips off clean dry sand.
+    /// It puts a stalled truck on its sills in about ten seconds of full
+    /// wheelspin, as drivers on dunes find.
+    pub lug_bite: f64,
+    /// How far out the soil that a load presses aside swells the ground, in half widths
+    /// of the load. The ridges beside a tyre in loose sand stand 0.3 times as high as the
+    /// rut is deep, with as much sand in them as the rut has lost (Ravichandran 2024).
+    pub spread: f64,
+    /// Farthest that soil gets from the edge of a load in m, where the ground beside it
+    /// has no room. What has found none by then stays there.
+    pub shoulder: f64,
+}
+impl Default for Marks {
+    fn default() -> Self {
+        Self {
+            sheet: 0.05,
+            lug_bite: 0.35,
+            spread: 5.,
+            shoulder: 1.,
+        }
+    }
+}
 /// Share of its voids that a tread has thrown empty. It has `void` m of them per m of its
 /// way, and they fill again with the snow that the wheel comes over, `packed` m high under
 /// the tyre. A wheel that moves off keeps its tread full, and one on the spot throws itself
@@ -74,20 +98,60 @@ fn thrown_empty(c: &Contact, tread_speed: f64, void: f64, packed: f64) -> f64 {
     (1. - c.hub_speed.abs() * packed / spun.max(1e-6)).max(0.)
 }
 
-/// Reach in m of the ridge beside a load. What has found no room by then stays there.
-const SHOULDER: f64 = 1.;
+/// How far a contact lies from the middle of what bears on it, and half the width of that,
+/// m. Whichever part of a tyre bears, what it presses out goes past the edge of the tyre.
+/// Everybody else says how wide they are.
+fn sides(c: &Contact, wheel: &Rolling) -> [f64; 2] {
+    if c.wheel.is_some() && wheel.axle != [0.; 3] {
+        [wheel.across, 0.5 * wheel.size.width]
+    } else {
+        [0., 0.5 * c.width]
+    }
+}
 
-/// Loose m³ that a load presses out of a cell at `point` to its side.
+/// Loose m³ that a load presses out to one side, from the cells that lie in a row across
+/// it. Its labels count from `point`.
 struct Shove {
     soil: [f64; 4],
     moisture: f64,
     from: [f64; 3],
     point: Location,
-    /// Half the width of the load in m, the way out from its middle and the slope at
-    /// which the soil lies.
+    /// The place in the middle of the load and as low as it, half the width of the load in
+    /// m, the way out from its middle and the slope at which the soil lies.
+    middle: Location,
     half: f64,
     away: [f64; 2],
     slope: f64,
+    /// Whether the load is a part of something larger.
+    part: bool,
+    /// The outermost cell that gave some, and how far out that lies, m.
+    home: Spot,
+    out: f64,
+    /// The row and the side.
+    row: (i32, bool),
+}
+impl Shove {
+    fn volume(&self) -> f64 {
+        self.soil.iter().sum()
+    }
+    /// Take along what another cell of the row gives to the same side.
+    fn join(&mut self, other: &Self) {
+        let share = other.volume() / (self.volume() + other.volume());
+        let mix = |a: f64, b: f64| a + (b - a) * share;
+        let apart = self.point.relative_to(other.point);
+        for (k, v) in self.from.iter_mut().enumerate() {
+            let apart = if k == 1 { 0. } else { apart[k] };
+            *v = mix(*v, other.from[k] + apart);
+        }
+        self.moisture = mix(self.moisture, other.moisture);
+        self.slope = mix(self.slope, other.slope);
+        for (v, more) in self.soil.iter_mut().zip(other.soil) {
+            *v += more;
+        }
+        if other.out > self.out {
+            (self.home, self.out) = (other.home, other.out);
+        }
+    }
 }
 
 /// Ground that slipping lugs have dragged out from under one strip of a tyre,
@@ -155,6 +219,7 @@ impl Spoil {
 pub struct Coupling {
     pub map: Atlas,
     pub origin: Location,
+    pub marks: Marks,
     pub trace: Diagnostics,
     pub debris: Debris,
     /// Share of the time to the next shot of a tool that blasts.
@@ -185,6 +250,7 @@ pub struct Coupling {
     /// Leaves that the latest contact changed, by sheet.
     worked: Vec<usize>,
     spoils: Vec<Spoil>,
+    shoves: Vec<Shove>,
     /// Whether whoever meets the ground now has water around.
     pub(crate) wet_near: bool,
     pub(crate) skins: crate::skin::Skins,
@@ -195,6 +261,7 @@ impl Coupling {
         Self {
             map,
             origin,
+            marks: Marks::default(),
             trace: Diagnostics::default(),
             memory: Vec::new(),
             hulls: BTreeMap::new(),
@@ -208,6 +275,7 @@ impl Coupling {
             reached: Vec::new(),
             worked: Vec::new(),
             spoils: Vec::new(),
+            shoves: Vec::new(),
             debris: Default::default(),
             shots: 0.,
             murk: Default::default(),
@@ -550,11 +618,6 @@ impl Coupling {
     }
 }
 
-/// Share of the lug height that slipping rubber strips off clean dry sand.
-/// It puts a stalled truck on its sills in about ten seconds of full
-/// wheelspin, as drivers on dunes find.
-const LUG_BITE: f64 = 0.35;
-
 fn plate(s: Strength) -> ground::Strength {
     ground::Strength {
         shear_pa: s.shear_pa,
@@ -619,7 +682,7 @@ impl Coupling {
             .map_or(1., |s| {
                 -(-wheel.slip.abs() * c.length / s.shear_length.max(1e-4)).exp_m1()
             });
-        let swept = LUG_BITE * lug * c.slip_speed.abs() * across * c.dt * load * loose;
+        let swept = self.marks.lug_bite * lug * c.slip_speed.abs() * across * c.dt * load * loose;
         let centre = self.origin.translated(c.point);
         let mut home = None;
         // The tread drags soil along that the load has pressed down, until the wheel
@@ -629,7 +692,9 @@ impl Coupling {
         let near = -(-4. * wheel.tread_speed.abs() * c.dt / c.length.max(CELL)).exp_m1();
         // It takes a sheet of it along and no faster than that falls out of the way
         // behind the wheel.
-        let sheet = SHEET * c.slip_speed.abs().min((GRAVITY * wheel.size.radius).sqrt()) * c.dt
+        let sheet = self.marks.sheet
+            * c.slip_speed.abs().min((GRAVITY * wheel.size.radius).sqrt())
+            * c.dt
             / c.length.max(CELL);
         let footprint = std::mem::take(&mut self.footprint);
         let mut spoils = std::mem::take(&mut self.spoils);
@@ -801,66 +866,99 @@ impl Coupling {
             self.lay(t, i, centre, part);
         }
     }
-    /// Lay down what a load presses out to its side. From the edge of the load on it
-    /// lies no steeper than it can, so the deeper a rut, the further out its ridge.
-    /// Laid any closer it would run back under the load. `middle` is the place in the
-    /// middle of the load and as low as it, and `home` the cell that gave the soil.
-    fn shoulder(&mut self, mut left: Shove, middle: Location, home: Spot) {
-        let serial = self.map.serial;
+    /// Lay down what a load presses out to its side. It lifts the ground there as a broad
+    /// swell, highest at the edge of the load. It lies no steeper than it can from that edge
+    /// on, or it would run back under the load, so past a deep rut it goes further out.
+    ///
+    /// A body that digs itself in reports the cells under it one by one. What such a part
+    /// gives goes to the next cells and not past the body, whose edge nobody knows here.
+    fn shoulder(&mut self, mut left: Shove) {
         let step = self.grid.pitch();
-        let mut out = left.half + step;
-        loop {
-            let place = middle.translated([
-                out * left.away[0],
-                left.slope * (out - left.half),
-                out * left.away[1],
-            ]);
-            let last = out > left.half + SHOULDER;
-            out += step;
-            let found = self.spot_at(place);
-            let to = found.unwrap_or(home);
-            self.use_sheet(to.sheet);
-            let tile = self.map.sheet_mut(to.sheet);
-            let (area, i) = (tile.area(), to.cell);
-            let volume = left.soil.iter().sum::<f64>();
-            let room = (place.local[1] - tile.data[i].env.water.bed) * area;
-            let share = if last || found.is_none() || room >= volume {
-                1.
-            } else {
-                (room / volume).max(0.)
-            };
-            // Back in the cell that gave it, it would be pressed out again for ever.
-            if share == 0. || to == home && !last {
-                continue;
-            }
-            let delta = tile.point(i).relative_to(left.point);
-            let s = &mut tile.data[i];
-            let from = [
-                left.from[0] + delta[0],
-                left.from[1],
-                left.from[2] + delta[2],
-            ];
-            let thick = s.layer.depth();
-            s.layer.deposit_moist(
-                left.soil.map(|v| v * share),
-                area,
-                [0.; 2],
-                from,
-                left.moisture,
-            );
-            s.sync();
-            let added = s.layer.depth() - thick;
-            let asleep = tile.awake <= 0. || !tile.soil_active;
-            tile.touch_cell(serial, i);
-            tile.disturb(i);
-            tile.heap(i, added);
-            tile.awake = 1.;
-            self.map.replan |= asleep;
-            if share == 1. {
-                return;
-            }
-            left.soil = left.soil.map(|v| v * (1. - share));
+        let Marks {
+            spread, shoulder, ..
+        } = self.marks;
+        let steps = |far: f64| {
+            (1..)
+                .map(move |n| f64::from(n) * step)
+                .take_while(move |&o| o <= far)
+        };
+        let reach = if left.part {
+            0.
+        } else {
+            (spread * left.half).max(step)
+        };
+        // The first cell off the edge begins half a step from it.
+        let swell = |out: f64| 1. - ((out - 0.5 * step) / reach).powi(2);
+        let mut rest: f64 = steps(reach).map(swell).sum();
+        for out in steps(reach) {
+            let here = swell(out);
+            // The last one gets all that is left, to the last bit.
+            let share = if rest - here < 1e-9 { 1. } else { here / rest };
+            rest -= here;
+            let part = share * left.volume();
+            self.settle(&mut left, [out, part], false);
         }
+        // What had no room there goes wherever there is some.
+        for out in steps(shoulder) {
+            self.settle(&mut left, [out, f64::INFINITY], false);
+        }
+        self.settle(&mut left, [shoulder + step, f64::INFINITY], true);
+    }
+    /// Lay down at most `part` m³ of it `out` m from the edge of the load, as much as has
+    /// room there, or all of it in the `last` place.
+    fn settle(&mut self, left: &mut Shove, [out, part]: [f64; 2], last: bool) {
+        let volume = left.volume();
+        if volume <= 0. {
+            return;
+        }
+        let serial = self.map.serial;
+        let place = left.middle.translated([
+            (left.half + out) * left.away[0],
+            left.slope * out,
+            (left.half + out) * left.away[1],
+        ]);
+        let found = self.spot_at(place);
+        let to = found.unwrap_or(left.home);
+        // Back in the cell that gave it, it would be pressed out again for ever.
+        if to == left.home && !last {
+            return;
+        }
+        self.use_sheet(to.sheet);
+        let tile = self.map.sheet_mut(to.sheet);
+        let (area, i) = (tile.area(), to.cell);
+        let room = (place.local[1] - tile.data[i].env.water.bed) * area;
+        let share = if last {
+            1.
+        } else {
+            (part.min(room) / volume).clamp(0., 1.)
+        };
+        if share == 0. {
+            return;
+        }
+        let delta = tile.point(i).relative_to(left.point);
+        let s = &mut tile.data[i];
+        let from = [
+            left.from[0] + delta[0],
+            left.from[1],
+            left.from[2] + delta[2],
+        ];
+        let thick = s.layer.depth();
+        s.layer.deposit_moist(
+            left.soil.map(|v| v * share),
+            area,
+            [0.; 2],
+            from,
+            left.moisture,
+        );
+        s.sync();
+        let added = s.layer.depth() - thick;
+        let asleep = tile.awake <= 0. || !tile.soil_active;
+        tile.touch_cell(serial, i);
+        tile.disturb(i);
+        tile.heap(i, added);
+        tile.awake = 1.;
+        self.map.replan |= asleep;
+        left.soil = left.soil.map(|v| v * (1. - share));
     }
     /// Put spoil from around `centre` on a cell.
     fn lay(&mut self, t: usize, i: usize, centre: Location, spoil: Spoil) {
@@ -1261,6 +1359,7 @@ impl Road for Coupling {
         let centre = self.origin.translated(c.point);
         self.open_ground();
         let (serial, now) = (self.map.serial, self.map.now + self.elapsed);
+        let mut shoves = std::mem::take(&mut self.shoves);
         let footprint = std::mem::take(&mut self.footprint);
         for &Bearing {
             key,
@@ -1384,30 +1483,37 @@ impl Road for Coupling {
                 continue;
             }
             let arm = point.relative_to(centre);
-            // Whichever part of a tyre bears, what it presses out goes past the
-            // edge of the tyre.
-            let (middle, half) = if c.wheel.is_some() {
-                (wheel.across, 0.5 * wheel.size.width)
-            } else {
-                (0., 0.5 * c.width)
-            };
+            let [middle, half] = sides(&c, &wheel);
             let side = arm[0] * axle[0] + arm[2] * axle[1] + middle;
             if aside.snow_kg > 0. {
                 self.squeeze_aside(point, axle, [side, half], aside);
                 continue;
             }
             let edge = point.translated([-side * axle[0], -arm[1], -side * axle[1]]);
-            let spoil = Shove {
+            let along = arm[2] * axle[0] - arm[0] * axle[1];
+            let shove = Shove {
                 soil: berm,
                 moisture,
                 from: before,
                 point,
+                middle: edge,
                 half,
                 away: axle.map(|v| v * side.signum()),
                 slope,
+                part: c.wheel.is_none() && c.width <= CELL,
+                home: Spot { sheet: t, cell: i },
+                out: side.abs(),
+                row: ((along / self.grid.pitch()).round() as i32, side > 0.),
             };
-            self.shoulder(spoil, edge, Spot { sheet: t, cell: i });
+            match shoves.iter_mut().find(|s| s.row == shove.row) {
+                Some(row) => row.join(&shove),
+                None => shoves.push(shove),
+            }
         }
+        for shove in shoves.drain(..) {
+            self.shoulder(shove);
+        }
+        self.shoves = shoves;
         self.footprint = footprint;
         self.dig(c, wheel, axle);
         self.close_ground();
@@ -1458,6 +1564,8 @@ impl SplashDomain for Coupling {
     }
 }
 
+#[cfg(test)]
+mod ruts;
 #[cfg(test)]
 mod tests {
     use super::*;

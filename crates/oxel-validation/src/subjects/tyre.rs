@@ -173,7 +173,7 @@ fn pull_and_tow_on_dry_sand(bench: &mut Bench) {
                 "sinkage over diameter",
                 read.sinkage / DIAMETER,
                 0.05..=0.13,
-                (load < 1e4).then_some("cells of 70 mm let the light tyre sink 1 mm too little"),
+                None,
             ),
         ] {
             let what = format!("{what}, slip 0.2, {kn} kN");
@@ -341,7 +341,7 @@ fn passes_on_dry_sand(bench: &mut Bench) {
             "towed, force of pass 2 over pass 1",
             tows[1] / tows[0],
             0.6..=0.86,
-            Some("cells of 70 mm let the second pass roll a hair too easily"),
+            None,
         ),
         (
             "towed, force of pass 3 over pass 1",

@@ -21,9 +21,7 @@ pub const RIGS: &[Rig] = &[
             b,
             sand(),
             [
-                Some(
-                    "shoulder() in oxel-ground/contact.rs only skips home cell and oscillates against soil_flow",
-                ),
+                Some("the heap behind the tyre grows steep and slides off in bursts"),
                 Some(OWN_HEAP),
             ],
         );
@@ -320,15 +318,13 @@ fn rut_in_sand(bench: &mut Bench) {
             reading.gap(FIXED_SHARE);
         }
         if let Some(height) = height {
-            bench
-                .near(
-                    &format!("whole height of the rut over the tyre's size, slip {percent} %"),
-                    "1",
-                    (highest + deepest) / (2. * RADIUS),
-                    height / 0.785,
-                    0.01 / 0.785,
-                )
-                .gap("ridges stand as steep as sand can lie, real ones are low and wide");
+            bench.near(
+                &format!("whole height of the rut over the tyre's size, slip {percent} %"),
+                "1",
+                (highest + deepest) / (2. * RADIUS),
+                height / 0.785,
+                0.01 / 0.785,
+            );
         }
         let [heap, hole] = bin.moved(middle);
         ridges.push(heap);
