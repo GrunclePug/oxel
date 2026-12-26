@@ -95,13 +95,14 @@ fn lees(surface: &Surface, own: Vec3, sigma: f64, flow: Vec3) -> [(usize, f64); 
 
 /// Let a cloud leave some of itself on all of a thing that it touches: what floats in the
 /// nearest `beside` m of its air on every side, since grains so fine follow the air around,
-/// and in the nearest `above` m over it. Behind the thing the air mixes it. Dry dust adds up until no more clings. Returns the
+/// and in the nearest `above` m over it. Behind the thing the air mixes it, and what is in
+/// the nearest `behind` m there comes to its back. Dry dust adds up until no more clings. Returns the
 /// kg that stay, by [`Stuff`]. They show after the next steps of the coat.
 pub fn settle(
     coat: &mut Coat,
     motion: &Motion,
     puff: &Puff,
-    [beside, above]: [f64; 2],
+    [beside, above, behind]: [f64; 3],
 ) -> [f64; STUFFS] {
     let mut stays = [0.; STUFFS];
     let surface = coat.surface().clone();
@@ -115,7 +116,7 @@ pub fn settle(
     let lees = lees(&surface, own, puff.sigma, flow);
     let around = norm(own) <= far + surface.reach;
     // Less than a share in a million settles, all in all.
-    if !around && lees.iter().all(|(_, dense)| dense * beside < 1e-6) {
+    if !around && lees.iter().all(|(_, dense)| dense * behind < 1e-6) {
         return stays;
     }
     let unit = surface.unit();
@@ -132,10 +133,13 @@ pub fn settle(
         let away = sub(own, at.map(f64::from));
         let off = norm(away);
         let close = around && off <= far + f64::from(reach);
+        // What comes from there and not from the cloud itself.
         let lee = |dense: f64| -> f64 {
             let each = lees.iter();
-            each.map(|(side, there)| f64::from(group.looks[*side]) * (there - dense).max(0.))
-                .sum()
+            each.map(|(side, there)| {
+                f64::from(group.looks[*side]) * (there * behind - dense * beside).max(0.)
+            })
+            .sum()
         };
         if !close && lee(0.) <= 0. {
             continue;
@@ -156,8 +160,7 @@ pub fn settle(
             room += own_air * dense;
         }
         let dense = room / air.max(1e-300);
-        let lee = beside * lee(dense);
-        room += lee;
+        room += lee(dense);
         let dose = &mut coat.doses[g];
         let clings = dose.room.unwrap_or(most * f64::from(group.area));
         let soil = |dose: &Dose| dose.steps[..4].iter().map(|s| f64::from(*s)).sum::<f64>();
@@ -179,7 +182,7 @@ pub fn settle(
         dose.sides += all * dense * beside;
         for (side, there) in lees {
             let sign = [1., -1.][side % 2];
-            dose.lee[side / 2] += sign * all * beside * (there - dense).max(0.);
+            dose.lee[side / 2] += sign * all * (there * behind - dense * beside).max(0.);
         }
         dose.above += all * dense * above;
         let leans = all * dense * (beside + above) / puff.sigma.powi(2);

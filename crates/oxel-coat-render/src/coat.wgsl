@@ -99,8 +99,10 @@ fn coat_drops(q: vec2f, film: f32, wide: f32, salt: u32) -> Drops {
     let grit = coat_noise(s.own, 0.0032, 31.);
     let rough_n = (0.62 * lumps.w * mid + 0.66 * clods.w + 0.42 * grit.w * near);
 
-    // Soil lies in patches where there is little of it, and closed where there is much.
-    let hidden = coat_cover(clamp(more.y, 0., 1.), rough_n, 0.85 * mid);
+    // Soil lies in patches where there is little of it, and closed where there is much. Dust
+    // has no crumbs to make patches: thinner than a hair it is a veil.
+    let crumbs = smoothstep(0.00004, 0.0004, body.x);
+    let hidden = coat_cover(clamp(more.y, 0., 1.), rough_n, mix(0.12, 0.85 * mid, crumbs));
     let white = coat_cover(clamp(body.w, 0., 1.), -rough_n, 0.7 * mid);
     let kinds = soil / max(1e-5, dot(soil, vec4f(1.)));
     let firm = 1. - 0.45 * body.z;

@@ -16,6 +16,9 @@ const LIES: f64 = 0.5;
 /// for mud, only for smoother pastes, which spread to two to five times (Luu and Forterre
 /// 2009).
 const FLATTENS: i32 = 3;
+/// Only what is as fine as silt clings by itself, a quarter of a dry soil: 18 to 29 % of
+/// graded dirt roads (AP-42, table 13.2.2-1). Its crumbs jump off.
+const SILT: f32 = 0.25;
 /// Places all over a square have a variance of its side squared over this.
 const EVEN: u8 = 12;
 /// One piece of so many flies the farthest from the middle, 2.8 deviations.
@@ -23,7 +26,7 @@ const LAST: u8 = 50;
 /// What comes in lower than this (sine) skids no further.
 const LOW: f64 = 0.25;
 /// A crowd that flies past is followed on so many ways.
-const WAYS: u32 = 4;
+const WAYS: u32 = 2;
 /// More pieces than this come down as larger ones.
 const SPLATS: usize = 32;
 
@@ -162,12 +165,14 @@ pub fn pass(coat: &mut Coat, motion: &Motion, lump: &Lump, dt: f64) -> [f64; STU
     let own = inverse(motion.turn, sub(lump.at, motion.at));
     let comes = sub(velocity(motion, lump.at), lump.velocity);
     let way = norm(comes) * dt;
-    let far = lump.wide + way;
-    let near = |k: usize| {
-        let [low, high] = [surface.low[k], surface.high[k]].map(f64::from);
-        (low - far..high + far).contains(&own[k])
+    // Whether a place is no farther than that from the box around it.
+    let near = |own: Vec3, far: f64| {
+        (0..3).all(|k| {
+            let [low, high] = [surface.low[k], surface.high[k]].map(f64::from);
+            (low - far..high + far).contains(&own[k])
+        })
     };
-    if way <= 0. || !(0..3).all(near) {
+    if way <= 0. || !near(own, lump.wide + way) {
         return lump.kg;
     }
     let (tick, salt) = (coat.count(), lump.at[0].to_bits() as u32);
@@ -177,6 +182,10 @@ pub fn pass(coat: &mut Coat, motion: &Motion, lump: &Lump, dt: f64) -> [f64; STU
     for i in 0..count {
         let dice = chances([tick, i, salt, 63]);
         let off = [0, 1, 2].map(|k| lump.wide * (f64::from(dice[k]) - 0.5));
+        if !near(add(own, inverse(motion.turn, off)), way) {
+            rest = std::array::from_fn(|k| rest[k] + part * lump.kg[k]);
+            continue;
+        }
         let one = Lump {
             // Halfway, so that the way reaches as far to both sides.
             at: add(add(lump.at, off), scale(comes, 0.5 * dt)),
@@ -268,7 +277,7 @@ fn splat(
     };
     let state = layer.state(coat.base(), coat.habits(), coat.celsius(near));
     let holds = state.sticks > HOLDS * state.mass * gravity;
-    let dust = (state.clings(gravity) / state.mass.max(1e-9)).min(1.);
+    let dust = SILT * (state.clings(gravity) / state.mass.max(1e-9)).min(1.);
     if !holds {
         // What clings by itself lies evenly.
         patch

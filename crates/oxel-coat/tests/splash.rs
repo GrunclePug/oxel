@@ -194,7 +194,7 @@ fn dust_settles_on_all_sides() {
         ..Puff::default()
     };
     let still = Motion::default();
-    let had = settle(&mut coat, &still, &puff, [0.01, 0.]);
+    let had = settle(&mut coat, &still, &puff, [0.01, 0., 0.01]);
     let area: f64 = coat.surface().spots.iter().map(|s| f64::from(s.area)).sum();
     // As much as is in the first centimetre of the air beside it.
     let due = 1e-3 * 0.01 * area / 15.75;
@@ -214,7 +214,7 @@ fn dust_settles_on_all_sides() {
     let mut all = got;
     for i in 0..3000 {
         if !(30..60).contains(&i) {
-            all += settle(&mut coat, &still, &thick, [0.1, 0.])[Stuff::Dirt as usize];
+            all += settle(&mut coat, &still, &thick, [0.1, 0., 0.1])[Stuff::Dirt as usize];
         }
         coat.step(&still, &Air::default(), 1. / 60., &mut gone);
         if i == 59 {
@@ -311,7 +311,7 @@ fn dust_from_below_comes_to_all_of_the_back() {
             kg,
             wind: [0.; 3],
         };
-        settle(&mut coat, &drives, &puff, [0.002, 0.]);
+        settle(&mut coat, &drives, &puff, [0.002, 0., 0.002]);
         coat.step(&drives, &Air::default(), 1. / 60., &mut gone);
     }
     let on = |z: f32, y: [f32; 2]| {

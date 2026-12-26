@@ -28,6 +28,9 @@ const EVEN: f64 = 0.25;
 /// Friction speed of the air along a body, as a share of its speed: the root of half the
 /// usual skin friction.
 const FRICTION: f64 = 0.5 * 0.1;
+/// The air that goes round behind a body beats against its back with so many times the
+/// friction speed along its sides: about a tenth of its speed. An estimate.
+const STIRS: f64 = 2.;
 /// Kinematic viscosity of air, m²/s.
 const VISCOUS: f64 = 1.5e-5;
 /// The solid shape of a body lies within so many m of what one sees of it.
@@ -221,33 +224,31 @@ impl Coupling {
     /// holds on to it. Places are those of now.
     fn stick(&mut self, coat: &mut Coat, motion: &Motion, origin: Location, dt: f64) {
         let reach = coat.surface().reach + PANELS;
-        self.debris.thrown(|piece| {
-            let mut at = piece.at.relative_to(origin);
-            at[1] = piece.at.local[1];
-            if norm(sub(at, motion.at)) > reach + piece.wide {
-                return ([1.; 4], 1.);
-            }
-            let soil: f64 = piece.mineral_kg.iter().sum();
-            let room: f64 = (0..4).map(|n| piece.mineral_kg[n] / BULK_DENSITY[n]).sum();
-            let mut kg = [0.; STUFFS];
-            kg[..4].copy_from_slice(&piece.mineral_kg);
-            kg[SNOW] = piece.snow_kg;
-            kg[WATER] = piece.moisture * (room - soil / GRAIN_KG_M3).max(0.) * WATER_DENSITY;
-            let lump = Lump {
-                at,
-                velocity: piece.velocity,
-                wide: piece.wide,
-                piece: piece.piece,
-                kg,
-            };
-            let rest = if piece.flies {
-                pass(coat, motion, &lump, dt)
-            } else {
-                splash(coat, motion, &lump, PANELS)
-            };
-            let share = |k: usize| if kg[k] > 0. { rest[k] / kg[k] } else { 0. };
-            (std::array::from_fn(share), share(SNOW))
-        });
+        self.debris
+            .thrown((origin.translated(motion.at), reach), |piece| {
+                let mut at = piece.at.relative_to(origin);
+                at[1] = piece.at.local[1];
+                let soil: f64 = piece.mineral_kg.iter().sum();
+                let room: f64 = (0..4).map(|n| piece.mineral_kg[n] / BULK_DENSITY[n]).sum();
+                let mut kg = [0.; STUFFS];
+                kg[..4].copy_from_slice(&piece.mineral_kg);
+                kg[SNOW] = piece.snow_kg;
+                kg[WATER] = piece.moisture * (room - soil / GRAIN_KG_M3).max(0.) * WATER_DENSITY;
+                let lump = Lump {
+                    at,
+                    velocity: piece.velocity,
+                    wide: piece.wide,
+                    piece: piece.piece,
+                    kg,
+                };
+                let rest = if piece.flies {
+                    pass(coat, motion, &lump, dt)
+                } else {
+                    splash(coat, motion, &lump, PANELS)
+                };
+                let share = |k: usize| if kg[k] > 0. { rest[k] / kg[k] } else { 0. };
+                (std::array::from_fn(share), share(SNOW))
+            });
     }
     /// Dust, mist and powder in the air around a thing settle on it.
     fn settle(
@@ -271,7 +272,12 @@ impl Coupling {
                 wind,
                 kg: [gravel, sand, dirt, mud, snow, 0., water],
             };
-            let deep = [eddies(friction, cloud.drag), gravity / cloud.drag].map(|v| v * time);
+            let speeds = [
+                eddies(friction, cloud.drag),
+                gravity / cloud.drag,
+                eddies(STIRS * friction, cloud.drag),
+            ];
+            let deep = speeds.map(|v| v * time);
             let [gravel, sand, dirt, mud, snow, _, water] = settle(coat, motion, &puff, deep);
             [gravel, sand, dirt, mud, water, snow]
         });

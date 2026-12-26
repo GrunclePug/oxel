@@ -1,11 +1,13 @@
 //! What flies past a body or was stopped by it, for those that wear a coat.
 use super::{Debris, haze::due};
 use crate::Location;
-use oxel_soil::{BULK_DENSITY, air_drag_rate, pores::WATER_DENSITY, throw_of_dice};
-use oxel_systems::math::{Vec3, norm};
+use oxel_soil::{BULK_DENSITY, Grain, air_drag_rate, pores::WATER_DENSITY, throw_of_dice};
+use oxel_systems::math::{Vec3, norm, sub};
 
 /// What floats around a body is looked at this often, s.
 const LOOKS: f64 = 0.25;
+/// Crowds that have spread farther than this are too thin to matter, m.
+const WIDEST: f64 = 2.;
 
 /// Crumbs or crystals of one throw.
 pub(crate) struct Thrown {
@@ -85,13 +87,35 @@ impl Debris {
             p.snow.iter_mut().for_each(|v| *v *= left[5]);
         }
     }
-    /// Offer all of them to somebody, who answers with the share that is left of each
-    /// mineral and of the snow. That goes on flying.
-    pub(crate) fn thrown(&mut self, mut offer: impl FnMut(&Thrown) -> ([f64; 4], f64)) {
+    /// Offer all of them that may touch something so far around a place, m, to somebody, who
+    /// answers with the share that is left of each mineral and of the snow. That goes on
+    /// flying.
+    pub(crate) fn thrown(
+        &mut self,
+        (place, reach): (Location, f64),
+        mut offer: impl FnMut(&Thrown) -> ([f64; 4], f64),
+    ) {
         for cloud in &mut self.clouds {
+            let middle = place.relative_to(cloud.origin);
+            let off = |at: Vec3| norm(sub(at, middle));
+            // Most of them are far away.
+            let near = |g: &Grain| {
+                off(g.position) <= reach + WIDEST && {
+                    let (sides, scatter) = g.patch();
+                    off(g.position) <= reach + wide(sides, scatter)
+                }
+            };
+            if !cloud.grains.iter().any(near) {
+                continue;
+            }
             let mut kept = 0;
             for i in 0..cloud.grains.len() {
                 let (mut grain, tag) = (cloud.grains[i], cloud.tags[i]);
+                if !near(&grain) {
+                    (cloud.grains[kept], cloud.tags[kept]) = (grain, tag);
+                    kept += 1;
+                    continue;
+                }
                 let (sides, scatter) = grain.patch();
                 let (left, _) = offer(&Thrown {
                     at: cloud.origin.translated(grain.position),
@@ -116,7 +140,9 @@ impl Debris {
         }
         self.clouds.retain(|c| !c.grains.is_empty());
         self.flakes.retain_mut(|f| {
-            f.cargo.snow_kg *= offer(&f.offers()).1;
+            if f.off(place) <= reach + WIDEST {
+                f.cargo.snow_kg *= offer(&f.offers()).1;
+            }
             f.cargo.snow_kg > 0.
         });
     }

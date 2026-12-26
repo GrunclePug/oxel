@@ -108,12 +108,7 @@ pub struct Surface {
     pub aliases: Vec<(u32, u32)>,
     /// For the three corners of each triangle, their place in the picture in texels.
     pub places: Vec<[[f32; 2]; 3]>,
-    grid: HashMap<[i32; 3], Vec<u32>>,
-    /// Which cells of that hold a texel or lie beside one that does, one bit each, from the
-    /// lowest corner on, and how many there are along each axis.
-    crowded: Vec<u64>,
-    corner: [i32; 3],
-    count: [i32; 3],
+    cells: Cells,
     /// How firmly each texel holds, against others: no surface is the same all over.
     /// The square root of a chance with a mean of one, in lumps of a few texels.
     pub uneven: Vec<f32>,
@@ -341,10 +336,7 @@ impl Surface {
             reach: 0.,
             aliases: vec![],
             places: vec![[[0.; 2]; 3]; triangles.len()],
-            grid: HashMap::new(),
-            crowded: vec![],
-            corner: [0; 3],
-            count: [0; 3],
+            cells: Cells::default(),
             uneven: vec![],
         };
         // Who owns each cell: slivers belong to the largest beside them.
@@ -500,11 +492,7 @@ impl Surface {
     }
 
     fn finish(&mut self, charts: &[Chart], owner: &HashMap<(usize, [i64; 2]), u32>) {
-        let cell = |p: [f32; 3]| p.map(|v| (f64::from(v) / (4. * self.pitch)).floor() as i32);
-        for (i, spot) in self.spots.iter().enumerate().filter(|(_, s)| s.area > 0.) {
-            self.grid.entry(cell(spot.at)).or_default().push(i as u32);
-        }
-        self.crowd();
+        self.cells = Cells::new(&self.spots, 4. * self.pitch);
         // What shows just outside of a chart: the surface beyond, or the rim again.
         for (c, chart) in charts.iter().enumerate() {
             for v in chart.low[1] - 1..=chart.high[1] + 1 {
@@ -667,57 +655,20 @@ impl Surface {
     pub fn area(&self) -> f64 {
         self.spots.iter().map(|s| f64::from(s.area)).sum()
     }
-    /// Which cells to look into at all.
-    fn crowd(&mut self) {
-        let ends = |pick: fn(i32, i32) -> i32, from: i32| {
-            let cells = self.grid.keys();
-            cells.fold([from; 3], |a, c| std::array::from_fn(|k| pick(a[k], c[k])))
-        };
-        if self.grid.is_empty() {
-            return;
-        }
-        let [low, high] = [ends(i32::min, i32::MAX), ends(i32::max, i32::MIN)];
-        self.corner = low.map(|v| v - 1);
-        self.count = std::array::from_fn(|k| high[k] - low[k] + 3);
-        let all = self.count.iter().map(|n| *n as usize).product::<usize>();
-        let mut crowded = vec![0; all.div_ceil(64)];
-        for cell in self.grid.keys() {
-            for n in 0..27 {
-                let beside = [
-                    cell[0] + n % 3 - 1,
-                    cell[1] + n / 3 % 3 - 1,
-                    cell[2] + n / 9 - 1,
-                ];
-                if let Some(bit) = self.bit(beside) {
-                    crowded[bit / 64] |= 1u64 << (bit % 64);
-                }
-            }
-        }
-        self.crowded = crowded;
-    }
-    fn bit(&self, cell: [i32; 3]) -> Option<usize> {
-        let at: [i32; 3] = std::array::from_fn(|k| cell[k] - self.corner[k]);
-        let inside = (0..3).all(|k| (0..self.count[k]).contains(&at[k]));
-        let [x, y, z] = at.map(|v| v as usize);
-        let [wide, high, _] = self.count.map(|n| n as usize);
-        inside.then(|| x + wide * (y + high * z))
-    }
     /// Whether a texel can lie within four times [`Self::pitch`] of a place. Costs next to
     /// nothing.
+    #[inline]
     pub fn crowds(&self, at: Vec3) -> bool {
-        let cell = at.map(|v| (v / (4. * self.pitch)).floor() as i32);
-        let bit = self.bit(cell);
-        bit.is_some_and(|bit| self.crowded[bit / 64] >> (bit % 64) & 1 == 1)
+        let bit = self.cells.bit(self.cells.of(at));
+        bit.is_some_and(|bit| self.cells.beside[bit / 64] >> (bit % 64) & 1 == 1)
     }
     /// All texels whose middle is no farther than `reach` from a point, m.
     pub fn within(&self, at: Vec3, reach: f64) -> impl Iterator<Item = u32> + '_ {
-        let side = 4. * self.pitch;
-        let [low, high] = [-reach, reach].map(|r| at.map(|v| ((v + r) / side).floor() as i32));
+        let [low, high] = [-reach, reach].map(|r| self.cells.of(at.map(|v| v + r)));
         (low[0]..=high[0])
             .flat_map(move |x| (low[1]..=high[1]).map(move |y| [x, y]))
             .flat_map(move |[x, y]| (low[2]..=high[2]).map(move |z| [x, y, z]))
-            .filter_map(|cell| self.grid.get(&cell))
-            .flatten()
+            .flat_map(|cell| self.cells.at(cell))
             .copied()
             .filter(move |i| norm(sub(self.spots[*i as usize].at.map(f64::from), at)) <= reach)
     }
@@ -726,6 +677,100 @@ impl Surface {
         let off = |i: &u32| norm(sub(self.spots[*i as usize].at.map(f64::from), at));
         self.within(at, reach)
             .min_by(|a, b| off(a).total_cmp(&off(b)).then(a.cmp(b)))
+    }
+}
+
+/// The texels by where they are, in cubes. Only cubes that hold some take room.
+#[derive(Clone, Debug, Default)]
+struct Cells {
+    side: f64,
+    /// The lowest one, and how many there are along each axis.
+    corner: [i32; 3],
+    count: [i32; 3],
+    /// Which hold a texel and which do so or lie beside one that does, one bit each, and how
+    /// many hold one before each word of the first.
+    held: Vec<u64>,
+    beside: Vec<u64>,
+    before: Vec<u32>,
+    /// For each that does, where its texels begin.
+    first: Vec<u32>,
+    texels: Vec<u32>,
+}
+impl Cells {
+    fn new(spots: &[Spot], side: f64) -> Self {
+        let mut cells = Self {
+            side,
+            ..Self::default()
+        };
+        let mut all: Vec<([i32; 3], u32)> = (0..)
+            .zip(spots)
+            .filter(|(_, s)| s.area > 0.)
+            .map(|(i, s)| (cells.of(s.at.map(f64::from)), i))
+            .collect();
+        if all.is_empty() {
+            return cells;
+        }
+        let ends = |pick: fn(i32, i32) -> i32, from: i32| {
+            let all = all.iter();
+            all.fold([from; 3], |a, (c, _)| {
+                std::array::from_fn(|k| pick(a[k], c[k]))
+            })
+        };
+        let [low, high] = [ends(i32::min, i32::MAX), ends(i32::max, i32::MIN)];
+        cells.corner = low.map(|v| v - 1);
+        cells.count = std::array::from_fn(|k| high[k] - low[k] + 3);
+        let count: usize = cells.count.iter().map(|n| *n as usize).product();
+        cells.held = vec![0; count.div_ceil(64)];
+        cells.beside = cells.held.clone();
+        all.sort_unstable_by_key(|(cell, i)| (cells.bit(*cell), *i));
+        for run in all.chunk_by(|a, b| a.0 == b.0) {
+            let [x, y, z] = run[0].0;
+            cells.first.push(cells.texels.len() as u32);
+            cells.texels.extend(run.iter().map(|(_, i)| i));
+            for n in 0..27 {
+                let near = [x + n % 3 - 1, y + n / 3 % 3 - 1, z + n / 9 - 1];
+                if let Some(bit) = cells.bit(near) {
+                    cells.beside[bit / 64] |= 1 << (bit % 64);
+                    if near == [x, y, z] {
+                        cells.held[bit / 64] |= 1 << (bit % 64);
+                    }
+                }
+            }
+        }
+        cells.first.push(cells.texels.len() as u32);
+        let mut sum = 0;
+        cells.before = Vec::with_capacity(cells.held.len());
+        for word in &cells.held {
+            cells.before.push(sum);
+            sum += word.count_ones();
+        }
+        cells
+    }
+    #[inline]
+    fn of(&self, at: Vec3) -> [i32; 3] {
+        at.map(|v| (v / self.side).floor() as i32)
+    }
+    #[inline]
+    fn bit(&self, cell: [i32; 3]) -> Option<usize> {
+        let at: [i32; 3] = std::array::from_fn(|k| cell[k] - self.corner[k]);
+        let inside = (0..3).all(|k| (0..self.count[k]).contains(&at[k]));
+        let [x, y, z] = at.map(|v| v as usize);
+        let [wide, high, _] = self.count.map(|n| n as usize);
+        inside.then(|| x + wide * (y + high * z))
+    }
+    /// The texels in one of them.
+    #[inline]
+    fn at(&self, cell: [i32; 3]) -> &[u32] {
+        let Some(bit) = self.bit(cell) else {
+            return &[];
+        };
+        let (word, mask) = (self.held[bit / 64], 1u64 << (bit % 64));
+        if word & mask == 0 {
+            return &[];
+        }
+        let n = self.before[bit / 64] + (word & (mask - 1)).count_ones();
+        let [from, to] = [n, n + 1].map(|n| self.first[n as usize] as usize);
+        &self.texels[from..to]
     }
 }
 

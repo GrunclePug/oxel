@@ -372,6 +372,10 @@ impl Flakes {
         self.pose = [r[0] / n, r[1] / n, r[2] / n, t / n];
     }
 
+    /// How far it is from a place, m.
+    pub(super) fn off(&self, place: Location) -> f64 {
+        norm(sub(place.relative_to(self.origin), self.cargo.point))
+    }
     /// What a coat could take of it.
     pub(super) fn offers(&self) -> stuck::Thrown {
         stuck::Thrown {

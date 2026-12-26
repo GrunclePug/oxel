@@ -165,7 +165,7 @@ fn drive(surface: &Arc<Surface>, name: &str, speed: f64, dust: f64, rain: f64) {
                 kg,
                 ..Puff::default()
             };
-            settle(&mut coat, &motion, &puff, [0.01, 0.002]);
+            settle(&mut coat, &motion, &puff, [0.01, 0.002, 0.01]);
         }
         let dusty = clock();
         coat.step(&motion, &air, dt, &mut gone);

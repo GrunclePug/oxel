@@ -224,104 +224,121 @@ fn places_alone_tell_how_it_moves() {
     assert!((found - told).abs() < 0.05 * laid && (slow - told).abs() < 0.1 * laid);
 }
 
-/// Wheels that spin in mud throw it at the body above them, and it stays there. The field,
-/// the air, the tyres and the coat together keep every gram.
-#[test]
-fn wheels_throw_mud_at_the_body() {
-    let mud = |_: [f64; 2]| Column {
-        soil: [0., 0.05, 0., 0.5],
-        moisture: 0.9,
-        ..Column::default()
-    };
-    let mut world = Domain::new_with_pickup(mud);
-    let mesh = Mesh::block([1.9, 1.1, 5.], 0.5);
-    let surface = Arc::new(Surface::new(&mesh.corners, &mesh.triangles, 0.04));
-    let mut worn = Worn::new(Coat::new(surface.clone(), Base::PAINT));
-    let controls = Controls {
-        throttle: 1.,
-        ..Controls::default()
-    };
-    // The world counts loose volumes. What moves into the finest tiles comes along.
-    let kg = |world: &Domain, worn: &Worn| -> f64 {
-        let ground = world.inventory().minerals_m3[3] * 1280.;
-        ground + worn.coat.by_stuff()[3]
-    };
-    let mut before = None;
-    for i in 0..600 {
-        world.step(DT, controls);
-        let pose = world.pose();
-        if i == 0 {
-            worn.moved();
+/// How much of the paint of those texels one no longer sees.
+fn hidden(coat: &Coat, there: impl Fn(&Spot) -> bool) -> f32 {
+    let spots = coat.surface().spots.iter().enumerate();
+    let spots = spots.filter(|(_, s)| s.area > 0. && there(s));
+    let [seen, all] = spots.fold([0f32; 2], |[seen, all], (i, s)| {
+        let depth: f32 = coat.stock(i as u32).hides().iter().sum();
+        [seen + s.area * (1. - (-depth).exp()), all + s.area]
+    });
+    seen / all
+}
+/// The pickup of a world with coats on its wheels, and one on a box about as large as its
+/// body from this height over its middle on.
+struct Dressed {
+    world: Domain,
+    body: Worn,
+    wheels: Vec<Worn>,
+}
+impl Dressed {
+    fn new(ground: Column, [low, high]: [f32; 2]) -> Self {
+        let mesh = Mesh::block([1.8, high - low, 4.6], 0.5);
+        let lift = |[x, y, z]: &[f32; 3]| [*x, y + 0.5 * (low + high), *z];
+        let corners: Vec<_> = mesh.corners.iter().map(lift).collect();
+        let body = Arc::new(Surface::new(&corners, &mesh.triangles, 0.04));
+        let drum = Mesh::drum(0.44, 0.28, 0.04);
+        let drum = Arc::new(Surface::new(&drum.corners, &drum.triangles, 0.04));
+        let mut world = Domain::new_with_pickup(move |_: [f64; 2]| ground.clone());
+        (0..4).for_each(|wheel| world.wheel_wears(wheel, 0., 0.));
+        Self {
+            world,
+            body: Worn::new(Coat::new(body, Base::PAINT)),
+            wheels: vec![Worn::new(Coat::new(drum, Base::RUBBER)); 4],
         }
-        before.get_or_insert_with(|| kg(&world, &worn));
-        world.wear(&mut worn, pose.position, pose.orientation, DT);
     }
-    let on = worn.coat.by_stuff()[3];
-    let speed = world.pose().velocity;
-    let lost = before.unwrap_or(0.) - kg(&world, &worn);
-    println!("{on:.3} kg of mud on the body, {speed:.1?} m/s, {lost:.6} kg lost");
-    assert!(on > 0.05, "{on} kg");
-    // Most of it lies low.
-    let low = surface
-        .spots
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.at[1] < 0.);
-    let low: f32 = low
-        .map(|(i, s)| worn.coat.stock(i as u32).kg[3] * s.area)
-        .sum();
-    assert!(f64::from(low) > 0.6 * on, "{low} of {on} kg");
+    /// Drive at so many m/s for so many ticks, with bends to both sides.
+    fn drive(&mut self, fast: f64, ticks: usize) {
+        for i in 0..ticks {
+            let speed = math::norm(self.world.pose().velocity);
+            let controls = Controls {
+                throttle: (0.5 * (fast - speed)).clamp(0., 1.),
+                steer: [0., 0.05, -0.05, 0., -0.05, 0.05][i / 100 % 6],
+                ..Controls::default()
+            };
+            self.world.step(DT, controls);
+            let pose = self.world.pose();
+            let world = &mut self.world;
+            world.wear(&mut self.body, pose.position, pose.orientation, DT);
+            for (k, (worn, w)) in self.wheels.iter_mut().zip(&pose.wheels).enumerate() {
+                world.wear(worn, w.position, w.orientation, DT);
+                world.wheel_wears(k, worn.coat.load().kg, 0.);
+            }
+        }
+    }
+    /// All of a mineral, on the ground, in the air and on the coats, kg.
+    fn all(&self, stuff: usize, density: f64) -> f64 {
+        let worn = self.wheels.iter().chain([&self.body]);
+        self.world.inventory().minerals_m3[stuff] * density
+            + worn.map(|w| w.coat.by_stuff()[stuff]).sum::<f64>()
+    }
+    /// How much is hidden of what looks to the left, the right, back and front.
+    fn sides(&self) -> [f32; 4] {
+        [(0, 1f32), (0, -1.), (2, -1.), (2, 1.)]
+            .map(|(k, way)| hidden(&self.body.coat, |s| s.out[k] * way > 0.9))
+    }
 }
 
-/// Half a minute on a dry dirt road leaves some grams of dust on a car, on its back too, and
-/// the cloud has that much less.
+/// Who drives through mud for a quarter of a minute has it on both sides, plain to see, and
+/// on the wheels. The field, the air and the coats together keep every gram.
 #[test]
-fn a_dusty_road_makes_it_dusty() {
-    let road = |_: [f64; 2]| Column {
-        soil: [0.05, 0., 0.3, 0.],
-        moisture: 0.02,
+fn mud_covers_both_sides_of_a_car() {
+    let mud = Column {
+        soil: [0., 0.05, 0.2, 0.5],
+        moisture: 0.85,
         ..Column::default()
     };
-    let mut world = Domain::new_with_pickup(road);
-    let mesh = Mesh::block([1.9, 0.6, 4.2], 0.5);
-    let corners: Vec<_> = mesh
-        .corners
-        .iter()
-        .map(|[x, y, z]| [*x, y + 0.2, *z])
-        .collect();
-    let surface = Arc::new(Surface::new(&corners, &mesh.triangles, 0.04));
-    let mut worn = Worn::new(Coat::new(surface.clone(), Base::PAINT));
-    let kg = |world: &Domain, worn: &Worn| -> f64 {
-        world.inventory().minerals_m3[2] * 1410. + worn.coat.by_stuff()[2]
-    };
-    let mut before = None;
-    for i in 0..900 {
-        let controls = Controls {
-            throttle: 0.7,
-            steer: if i / 60 % 4 < 2 { 0.3 } else { -0.3 },
-            ..Controls::default()
-        };
-        world.step(DT, controls);
-        let pose = world.pose();
-        before.get_or_insert_with(|| kg(&world, &worn));
-        world.wear(&mut worn, pose.position, pose.orientation, DT);
-    }
-    let on = worn.coat.by_stuff()[2];
-    let lost = before.unwrap_or(0.) - kg(&world, &worn);
-    let side = |k: usize, way: f32| -> f32 {
-        let there = surface.spots.iter().enumerate();
-        let there = there.filter(|(_, s)| s.out[k] * way > 0.9);
-        let [kg, area] = there.fold([0.; 2], |[kg, area], (i, s)| {
-            [kg + worn.coat.stock(i as u32).kg[2] * s.area, area + s.area]
-        });
-        1e3 * kg / area
-    };
-    let [back, front, left, top] = [side(2, -1.), side(2, 1.), side(0, 1.), side(1, 1.)];
+    let mut car = Dressed::new(mud, [-0.35, 0.45]);
+    car.drive(12., 1);
+    let before = car.all(3, 1280.);
+    car.drive(12., 900);
+    let lost = before - car.all(3, 1280.);
+    let ([left, right, back, front], on) = (car.sides(), car.body.coat.kg());
+    let wheels: Vec<f64> = car.wheels.iter().map(|w| w.coat.kg()).collect();
     println!(
-        "{:.1} g of dust: {back:.2} g/m² behind, {front:.2} in front, {left:.2} at a side, \
-         {top:.2} on top, {lost:.7} kg lost, {:.1?} m/s",
-        1e3 * on,
-        world.pose().velocity
+        "left {left:.2}, right {right:.2}, back {back:.2}, front {front:.2}; {on:.1} kg, \
+         wheels {wheels:.2?} kg, {lost:.6} kg lost"
     );
-    assert!(on > 1e-3 && on < 1. && back > front);
+    assert!(left.min(right) > 0.2 && left.max(right) < 2. * left.min(right));
+    assert!(wheels.iter().all(|kg| *kg > 0.2), "{wheels:?}");
+    assert!(lost.abs() < 1e-3 * on, "{lost} kg lost");
+}
+
+/// A minute on a dry dirt road leaves a film of dust on a car that one sees, most of it on its
+/// back and none of it in lumps, and the cloud has that much less.
+#[test]
+fn a_dusty_road_makes_it_dusty() {
+    let road = Column {
+        soil: [0.05, 0.08, 0.65, 0.],
+        moisture: 0.03,
+        ..Column::default()
+    };
+    let mut car = Dressed::new(road, [-0.35, 1.1]);
+    car.drive(13., 1);
+    let before = car.all(2, 1410.);
+    car.drive(13., 3600);
+    let lost = before - car.all(2, 1410.);
+    let [left, right, back, front] = car.sides();
+    let coat = &car.body.coat;
+    let high = hidden(coat, |s| s.out[2] < -0.9 && s.at[1] > 0.5);
+    let thickest = (0..coat.surface().spots.len() as u32).map(|i| coat.deep(i));
+    let thickest = thickest.fold(0., f32::max);
+    println!(
+        "left {left:.3}, right {right:.3}, back {back:.3}, {high:.3} high up, front {front:.3}; \
+         {:.1} g, {:.2} mm at most, {lost:.7} kg lost",
+        1e3 * coat.kg(),
+        1e3 * thickest
+    );
+    assert!(back > 0.1 && high > 0.5 * back && back > front);
+    assert!(lost.abs() < 1e-3 * coat.kg(), "{lost} kg lost");
 }
