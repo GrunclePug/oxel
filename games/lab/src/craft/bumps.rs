@@ -238,6 +238,34 @@ impl Met<'_> {
     }
 }
 
+/// Whether somebody who needs `wide` m to each side can stand at a place without touching
+/// anything solid.
+pub fn is_free(world: &Domain, at: Location, wide: f64) -> bool {
+    let ports = world.ports();
+    let (bodies, solids) = (
+        world.graph().look(&ports.bodies),
+        world.graph().look(&ports.pieces),
+    );
+    let mut foot = at;
+    foot.local[1] = world.sample(at).height;
+    let spots = [0.3, 0.8, 1.3, 1.7].map(|up| foot.translated([0., up, 0.]));
+    solids.iter().all(|(slot, pieces)| {
+        let Some(body) = bodies.last(slot).map(|b| b[0]) else {
+            return true;
+        };
+        let turn = DQuat::from_array(body.turn).inverse();
+        let own = spots.map(|p| turn * DVec3::from_array(p.relative_to(body.at)));
+        pieces.iter().filter(|p| p.meets.bodies).all(|piece| {
+            let [low, high] = piece.shape.bounds().map(DVec3::from_array);
+            let turn = DQuat::from_array(piece.turn).inverse();
+            own.iter().all(|p| {
+                let p = turn * (*p - DVec3::from_array(piece.at));
+                p.distance(p.clamp(low, high)) > wide
+            })
+        })
+    })
+}
+
 /// Somebody on foot knows of what is this close to them, m.
 const REACH: f64 = 2.;
 /// A box or an upright drum, turned so that Y points through the side that is up now.
@@ -403,6 +431,16 @@ mod tests {
                 "at {rate} Hz they went from {z} to {after:?}"
             );
         }
+    }
+    /// Between a block and a wall there is no place, beside it there is.
+    #[test]
+    fn a_gap_is_no_place_to_stand() {
+        let mut walk = Walk::new(1.1, 60.);
+        let solid = Solid::new(Shape::cuboid([1.5, 0.55, 2.5]), 500.);
+        let at = Location::new(3.4, 0.55, 0.);
+        walk.bodies.add(&mut walk.world, solid, Pose::at(at));
+        let free = |x| is_free(&walk.world, Location::new(x, 0., 0.), 0.35);
+        assert!(!free(1.7) && !free(0.) && free(-2.) && free(-1.9));
     }
     /// It is no step any more. They stay in front of it and on the ground.
     #[test]

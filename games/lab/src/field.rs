@@ -3,7 +3,7 @@
 use crate::{
     craft::{
         Card, Craft, FLEET, Helm, Shown,
-        bumps::{Bumps, Moves},
+        bumps::{self, Bumps, Moves},
         exhibit::{self, Exhibit},
         poles::{self, Poles},
         ship::{self, Move},
@@ -587,11 +587,13 @@ impl Field {
                     }
                 })
             };
-            let sides = [0., PI, 0.5 * PI, -0.5 * PI].map(beside);
-            let at = sides
-                .into_iter()
-                .find(|at| !card.is_person() || dry(at) && free(at))
-                .or_else(|| sides.into_iter().find(dry))
+            // And into no gap between two things, or they lie across both.
+            let clear = |at: &Location| dry(at) && bumps::is_free(&self.world, *at, 0.35);
+            let sides = [0., PI, 0.5 * PI, -0.5 * PI, 0.25 * PI, 0.75 * PI].map(beside);
+            let find = |good: &dyn Fn(&Location) -> bool| sides.into_iter().find(good);
+            let at = find(&|at| !card.is_person() || clear(at) && free(at))
+                .or_else(|| find(&clear))
+                .or_else(|| find(&dry))
                 .unwrap_or(sides[0]);
             self.put(card, at, here.heading())
         });
