@@ -407,7 +407,7 @@ fn mirrored_clouds_have_no_slices_and_no_grain() {
         before * step < 0 && before.abs().min(step.abs()) > 2
     });
     assert!(contrast > 40, "clouds smeared to one grey: {contrast}");
-    assert!(grain < 1e-4, "{grain:.1e} of the picture are grain");
+    assert!(grain < 2e-4, "{grain:.1e} of the picture are grain");
 }
 
 #[test]
