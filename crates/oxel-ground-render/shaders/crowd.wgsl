@@ -3,11 +3,10 @@
 struct Coat {
     low: vec4f,    // colour below the first height, and that height in metres
     high: vec4f,   // colour above the second, and that
-    mark: vec4f,   // colour of marks and the share of the grid that has one
-    grid: vec4f,   // size of a mark around and along, brightness inside a crown, light let through over light sent back
-    finish: vec4f, // roughness, 1 if the colour goes by the dice of a piece and not by height, 1 for sheets,
-                   // what is cut out of a sheet: millimetres of a leaf and the share of its way that the
-                   // sheet covers, or below zero shoots so many metres apart, a brush of them with 1 more
+    sheet: vec4f,  // brightness inside a crown, light let through over light sent back, share of the foot under moss
+    finish: vec4f, // roughness, 1 if the colour goes by the tone of a piece and not by height, 1 for sheets
+    skin: vec4f,   // the tiles of bark below and above and how wide they are, m, or a page. Below zero there is none
+    deep: vec4f,   // depth of the cracks in both tiles, m, and 0 for a picture that shows once, 1 for ones that repeat
 }
 struct Joint {
     at: vec4f,     // its lower end, and the height on the shape that is there
@@ -27,19 +26,25 @@ struct PrevCrowdInstance {
 @group(1) @binding(1) var<storage,read> crowd_joints: array<Joint>;
 @group(1) @binding(2) var<storage,read> prev_crowd_instances: array<PrevCrowdInstance>;
 @group(1) @binding(3) var<storage,read> prev_crowd_joints: array<Joint>;
+// Colour and height, or on pages what is covered. Then slopes to the right and up, 0.5 is level.
+@group(1) @binding(4) var crowd_tiles: texture_2d_array<f32>;
+@group(1) @binding(5) var crowd_tile_slopes: texture_2d_array<f32>;
+@group(1) @binding(6) var crowd_pages: texture_2d_array<f32>;
+@group(1) @binding(7) var crowd_page_slopes: texture_2d_array<f32>;
+@group(1) @binding(8) var crowd_sampler: sampler;
 struct CrowdIn {
     @location(0) position:vec3f,
     @location(1) arm:vec4f,     // from the middle of its piece, and the rank at which the piece goes
     @location(2) normal:vec4f,  // and how much the piece grows as others go
     @location(3) uv:vec2f,
     @location(4) hangs:f32,
-    @location(5) dice:vec4f,    // flutter, dice of what carries it, how long and wide its sheet is, see `crowd_sheet`
-    @location(6) kind:u32,      // coat, 256 for the core, 512 for what lies on it, 1024 for each corner of a sheet
-                                // from 1 at its point to 3, 4096 if rays find its shadow
+    @location(5) dice:vec4f,    // flutter, dice of what carries it, tone, how far out in the crown it hangs
+    @location(6) kind:u32,      // coat, 256 for the core, 512 for what lies on it, 1024 if it is cut out of a page,
+                                // 4096 if rays find its shadow
     @location(7) turn:vec4f,
     @location(8) offset:vec4f,  // and its size along Y
     @location(9) show:vec4f,    // size across, share of pieces kept, growth of the rest, how laden
-    @location(10) sway:vec4f,   // way of the top along X and Z, 1/height, how much of their outlines sheets may show
+    @location(10) sway:vec4f,   // way of the top along X and Z, 1/height
     @location(11) more:vec4f,   // first joint, count of joints, tint, share of the sky
     @location(12) breeze:vec2f, // wind along X and Z in m/s
 }
@@ -50,29 +55,14 @@ struct CrowdOut {
     @location(2) @interpolate(perspective,centroid) uv:vec2f,
     @location(3) @interpolate(perspective,centroid) height:f32,
     @location(4) @interpolate(flat) kind:u32,
-    @location(5) @interpolate(flat) more:vec4f,  // tint, share of the sky, how laden, dice of the piece
-    @location(6) @interpolate(perspective,centroid) sheet:vec2f, // metres across it and back from its point
-    @location(7) @interpolate(flat) size:vec3f,  // from its point to its short side and half of that, m, and from 0 for
-                                                 // a plain sheet to 1 for one of which the whole outline shows
+    @location(5) @interpolate(flat) more:vec4f,  // tint, share of the sky, how laden, tone of the piece
+    @location(6) @interpolate(perspective,centroid) open:f32, // how far out in the crown, 0 to 1
 }
 struct CrowdPlace {
     p:vec3f,
     n:vec3f,
-    size:vec3f, // of its sheet, as in `CrowdOut`
 }
 const CROWD_SOFT=0.12;
-/// Metres that a pixel covers at a place.
-fn crowd_pixel(p:vec3f)->f32 { return 0.89*distance(p,frame.eye.xyz)*frame.viewport.w; }
-/// From the point of a sheet to the middle of its short side, and half of that, m.
-fn crowd_sheet(a:CrowdIn)->vec2f { return max(a.show.x,a.offset.w)*0.01*exp2(12.75*a.dice.zw); }
-/// How much of the outline of what a sheet stands for shows, from 0 where it has less
-/// than `LEAF` pixels, and how much larger it is drawn than it was made: with leaves
-/// back to the wood that carries it, else as much as an outline covers less than it.
-fn crowd_opens(cut:f32, pixel:f32, size:vec2f)->vec2f {
-    let long=select(size.x,sqrt(size.x*size.y),cut<0.)/pixel;
-    let shown=smoothstep(LEAF,2.*LEAF,long);
-    return vec2f(shown,mix(1.,select(select(1./fract(cut),1.5,cut<0.),1.8,cut< -1.),shown));
-}
 fn crowd_put(j:Joint, p:vec3f)->vec3f {
     let up=p.y-j.at.w;
     let back=j.bow.xy+up*j.bow.zw;
@@ -82,8 +72,7 @@ fn crowd_joint(k:u32, prev:bool)->Joint {
     if prev { return prev_crowd_joints[k]; }
     return crowd_joints[k];
 }
-/// `gaps` says whether its sheets may be cut.
-fn crowd_place_at(a:CrowdIn, gaps:bool, time:f32, prev:bool)->CrowdPlace {
+fn crowd_place_at(a:CrowdIn, time:f32, prev:bool)->CrowdPlace {
     // Which joint holds it.
     let high=a.hangs*a.offset.w;
     let count=u32(a.more.y);
@@ -97,17 +86,6 @@ fn crowd_place_at(a:CrowdIn, gaps:bool, time:f32, prev:bool)->CrowdPlace {
     var size=saturate((a.show.y*(1.+CROWD_SOFT)-a.arm.w)/CROWD_SOFT);
     if (a.kind&512u)!=0u { size*=saturate(a.show.w); }
     size*=mix(1.,a.show.z,a.normal.w);
-    var shown=0.;
-    if gaps && a.sway.w>0. && (a.kind&3072u)!=0u {
-        // The same for all of its corners.
-        let middle=(a.position-a.arm.xyz)*scale;
-        var seat=rotate_frame(middle,a.turn);
-        if count>0u { seat=crowd_put(crowd_joint(k,prev),middle); }
-        let opens=crowd_opens(coats[a.kind&255u].finish.w,crowd_pixel(a.offset.xyz+seat),size*crowd_sheet(a));
-        shown=a.sway.w*opens.x;
-        size*=mix(1.,opens.y,a.sway.w);
-    }
-    let sheet=vec3f(size*crowd_sheet(a),shown);
     var p=(a.position-a.arm.xyz*(1.-size))*scale;
     var n=normalize(a.normal.xyz/scale);
     if count>0u {
@@ -119,7 +97,7 @@ fn crowd_place_at(a:CrowdIn, gaps:bool, time:f32, prev:bool)->CrowdPlace {
             p.y+=h-high;
         } else if h!=high || a.dice.y>own.more.y {
             // Gone, with all of its corners in one point.
-            return CrowdPlace(a.offset.xyz+own.at.xyz,n,vec3f(0.));
+            return CrowdPlace(a.offset.xyz+own.at.xyz,n);
         }
         // Between the middles of two joints the bend is shared out.
         let middle=0.5*(own.at.w+own.more.x);
@@ -136,10 +114,12 @@ fn crowd_place_at(a:CrowdIn, gaps:bool, time:f32, prev:bool)->CrowdPlace {
         p=rotate_frame(p,a.turn);
         n=rotate_frame(n,a.turn);
     }
-    // The core bends like a rod that is held at its foot, and carries the rest.
-    let t=high*a.sway.z;
-    let bend=a.sway.xy*t*t*(1.5-0.5*t);
-    let slope=a.sway.xy*a.sway.z*t*(3.-1.5*t);
+    // The core bends like a rod that is held at its foot, the more the thinner it gets, and
+    // carries the rest.
+    let t=max(high*a.sway.z,1e-4);
+    let bows=max(a.sway.w,1.);
+    let bend=a.sway.xy*pow(t,bows);
+    let slope=a.sway.xy*a.sway.z*bows*pow(t,bows-1.);
     let about=vec3f(slope.y,0.,-slope.x);
     let arm=p-vec3f(0.,high,0.);
     if count==0u {
@@ -167,10 +147,10 @@ fn crowd_place_at(a:CrowdIn, gaps:bool, time:f32, prev:bool)->CrowdPlace {
         let fine=vec3f(sin(time*13.+leaf),cos(time*11.+1.3*leaf),sin(time*9.+0.7*leaf));
         p+=blow*(0.0042*limb+0.0018*fine);
     }
-    return CrowdPlace(p+a.offset.xyz,n,sheet);
+    return CrowdPlace(p+a.offset.xyz,n);
 }
-fn crowd_place(a:CrowdIn, gaps:bool)->CrowdPlace {
-    return crowd_place_at(a,gaps,frame.settings.z,false);
+fn crowd_place(a:CrowdIn)->CrowdPlace {
+    return crowd_place_at(a,frame.settings.z,false);
 }
 // One copy that hangs on joints, bent for rays. `corners` are its first corner and their count.
 struct Bent {
@@ -200,18 +180,65 @@ struct Bent {
     a.show=bent.show;
     a.sway=bent.sway;
     a.more=bent.more;
-    bent_places[id.x]=vec4f(crowd_place_at(a,false,0.,false).p,1.);
+    bent_places[id.x]=vec4f(crowd_place_at(a,0.,false).p,1.);
 }
-fn crowd_shade(a:CrowdIn)->vec4f { return shadow_clip(crowd_place(a,false).p); }
+fn crowd_shade(a:CrowdIn)->vec4f { return shadow_clip(crowd_place(a).p); }
+/// The same for leaves. A map begins so far towards the sun, and that place goes along with the
+/// eye. The next map has what lies beyond it, and half of what lies before it as well. There
+/// they leave the map one by one, or the shade of a tree top would leap.
+fn crowd_shade_leaf(a:CrowdIn)->vec4f {
+    let clip=crowd_shade(a);
+    let i=cascade_index.x;
+    if i>=u32(CASCADES)-1u { return clip; }
+    let m=frame.light[i];
+    let metre=length(vec3f(m[0].z,m[1].z,m[2].z));
+    let fades=0.5*haze_reach(i32(i),vec3f(1.)).x;
+    if clip.z>metre*(fades+3.) { return clip; }
+    // All corners of a leaf have to agree.
+    var middle=a;
+    middle.position-=a.arm.xyz;
+    middle.arm=vec4f(0.,0.,0.,a.arm.w);
+    var less=a;
+    less.show.y*=saturate(crowd_shade(middle).z/(metre*fades));
+    return crowd_shade(less);
+}
+/// Rays find the shadow of some of it, and a map of crowns has the rest.
+fn crowd_shade_crown(a:CrowdIn, clip:vec4f)->vec4f {
+    return select(clip,vec4f(0.,0.,2.,1.),(a.kind&4096u)!=0u);
+}
 @vertex fn crowd_shadow(a:CrowdIn)->@builtin(position) vec4f { return crowd_shade(a); }
-/// Without what rays find.
-@vertex fn crowd_crown_shadow(a:CrowdIn)->@builtin(position) vec4f {
-    if (a.kind&4096u)!=0u { return vec4f(0.,0.,2.,1.); }
-    return crowd_shade(a);
+@vertex fn crowd_crown_shadow(a:CrowdIn)->@builtin(position) vec4f { return crowd_shade_crown(a,crowd_shade(a)); }
+struct CrowdShade {
+    @builtin(position) clip:vec4f,
+    @location(0) uv:vec2f,
+    @location(1) @interpolate(flat) kind:u32,
+}
+@vertex fn crowd_shadow_cut(a:CrowdIn)->CrowdShade { return CrowdShade(crowd_shade_leaf(a),a.uv,a.kind); }
+@vertex fn crowd_crown_shadow_cut(a:CrowdIn)->CrowdShade { return CrowdShade(crowd_shade_crown(a,crowd_shade_leaf(a)),a.uv,a.kind); }
+/// How far leaves are smaller than what one pixel sees of their page, 0 to 1. Up to there
+/// they have edges, from there on they are a haze that covers a share of it.
+fn crowd_haze(uv:vec2f)->f32 {
+    let size=vec2f(textureDimensions(crowd_pages));
+    let dx=dpdx(uv)*size; let dy=dpdy(uv)*size;
+    return smoothstep(1.,3.,max(length(dx),length(dy)));
+}
+/// What a leaf must cover to be there, where a pixel can only be all or nothing. Chance has
+/// its say in a haze, and holds on to places of the page: it stays put as the eye moves
+/// (hashed alpha testing, Wyman and McGuire 2017).
+fn crowd_least(uv:vec2f, haze:f32)->f32 {
+    let size=vec2f(textureDimensions(crowd_pages));
+    let wide=max(length(dpdx(uv)*size),length(dpdy(uv)*size));
+    let at=floor(uv*size/exp2(ceil(log2(max(wide,1.)))));
+    let dice=fract(52.982919*fract(dot(at,vec2f(0.06711056,0.00583715))));
+    return mix(0.5,clamp(dice,0.02,0.98),haze);
+}
+@fragment fn crowd_shade_fs(s:CrowdShade) {
+    let least=crowd_least(s.uv,crowd_haze(s.uv));
+    if textureSample(crowd_pages,crowd_sampler,s.uv,i32(coats[s.kind&255u].skin.x)).a<least { discard; }
 }
 fn crowd_eval(a:CrowdIn)->CrowdOut {
     var o:CrowdOut;
-    let at=crowd_place(a,true);
+    let at=crowd_place(a);
     o.p=at.p;
     o.normal=at.n;
     o.clip=frame.view_proj*vec4f(at.p,1.);
@@ -219,10 +246,8 @@ fn crowd_eval(a:CrowdIn)->CrowdOut {
     o.height=a.hangs*a.offset.w;
     if (a.kind&256u)!=0u { o.height=a.position.y*a.offset.w; }
     o.kind=a.kind;
-    o.more=vec4f(a.more.zw,a.show.w,a.arm.w);
-    let corner=(a.kind>>10u)&3u;
-    o.size=at.size;
-    if corner>1u { o.sheet=vec2f(select(1.,-1.,corner==3u)*at.size.y,at.size.x); }
+    o.more=vec4f(a.more.zw,a.show.w,a.dice.z);
+    o.open=a.dice.w;
     return o;
 }
 @vertex fn crowd_vs(a:CrowdIn)->CrowdOut {
@@ -236,10 +261,9 @@ struct CrowdGbufOut {
     @location(3) @interpolate(perspective,centroid) height:f32,
     @location(4) @interpolate(flat) kind:u32,
     @location(5) @interpolate(flat) more:vec4f,
-    @location(6) @interpolate(perspective,centroid) sheet:vec2f,
-    @location(7) @interpolate(flat) size:vec3f,
-    @location(8) prev_p:vec3f,
-    @location(9) @interpolate(flat) has_prev:f32,
+    @location(6) @interpolate(perspective,centroid) open:f32,
+    @location(7) prev_p:vec3f,
+    @location(8) @interpolate(flat) has_prev:f32,
 }
 @vertex fn crowd_gbuf_vs(a:CrowdIn, @builtin(instance_index) id:u32)->CrowdGbufOut {
     let o=crowd_eval(a);
@@ -253,273 +277,192 @@ struct CrowdGbufOut {
         pa.sway=prev.sway;
         pa.more=prev.more;
         pa.breeze=prev.breeze.xy;
-        prev_p=crowd_place_at(pa,true,frame.prev_info.y,true).p;
+        prev_p=crowd_place_at(pa,frame.prev_info.y,true).p;
     }
-    return CrowdGbufOut(o.clip,o.p,o.normal,o.uv,o.height,o.kind,o.more,o.sheet,o.size,prev_p,prev.breeze.z);
+    return CrowdGbufOut(o.clip,o.p,o.normal,o.uv,o.height,o.kind,o.more,o.open,prev_p,prev.breeze.z);
 }
-fn crowd_dice(cell:vec2f)->f32 {
-    var h=bitcast<vec2u>(vec2i(cell))*vec2u(1597334677u,3812015801u);
-    let q=(h.x^h.y)*1597334677u;
-    return f32((q^(q>>15u))*2654435769u)/4294967296.;
+/// The ways on a surface along which its pictures go right and up. `flat` is its normal.
+struct CrowdWays { right:vec3f, up:vec3f }
+fn crowd_ways(p:vec3f, uv:vec2f, flat:vec3f)->CrowdWays {
+    // Schüler 2006, for either side of a sheet.
+    let a=dpdx(p); let b=dpdy(p);
+    let da=dpdx(uv); let db=dpdy(uv);
+    let across=cross(b,flat); let along=cross(flat,a);
+    let right=across*da.x+along*db.x;
+    let up=across*da.y+along*db.y;
+    let side=select(-1.,1.,dot(cross(a,b),flat)>0.);
+    let size=side*inverseSqrt(max(max(dot(right,right),dot(up,up)),1e-20));
+    return CrowdWays(right*size,up*size);
 }
-/// A place on bark, in cells of its grid: how much of its colour is that of the
-/// marks, how deep it lies in a crack, and how it leans around the stem and up.
-/// Few marks are spots on smooth bark. Many are plates with cracks between them.
-fn crowd_bark(q:vec2f, share:f32, print:f32)->vec4f {
-    let home=floor(q);
-    let spots=share<0.2;
-    var spot=0.;
-    var near=vec2f(9.);
-    var way=vec2f(0.);
-    var own=0.;
-    for(var i=-1;i<=1;i++) { for(var k=-1;k<=1;k++) {
-        let cell=home+vec2f(f32(i),f32(k));
-        let one=crowd_dice(cell);
-        let two=crowd_dice(cell.yx+vec2f(5.,11.));
-        let to=q-cell-0.5-0.7*vec2f(one-0.5,two-0.5);
-        if spots {
-            // Wider than high, thin at both ends.
-            let long=0.25+0.55*two;
-            let edge=abs(to.y)-0.36*(1.-to.x*to.x/(long*long))*(0.7+0.6*crowd_dice(floor(q*vec2f(9.,1.))+cell));
-            spot=max(spot,select(0.,saturate(0.5-edge/max(print,0.02)),one<1.7*share));
-        } else {
-            let far=length(to);
-            if far<near.x { near=vec2f(far,near.x); way=to; own=one; } else { near.y=min(near.y,far); }
-        }
-    } }
-    if spots { return vec4f(spot,0.,0.,0.); }
-    let crack=1.-smoothstep(0.06,0.2+print,near.y-near.x);
-    let two=crowd_dice(vec2f(own*4096.,3.));
-    return vec4f(1.-smoothstep(share-0.12,share+0.12,two),crack,way*(0.35+0.6*crack));
+/// Bark at a place: colour, height from 0 in a crack to 1, and slopes to the right and up.
+struct CrowdBark { colour:vec3f, high:f32, slope:vec2f }
+fn crowd_tile(at:vec2f, dx:vec2f, dy:vec2f, tile:i32, wide:f32)->CrowdBark {
+    let size=vec2f(1.,-1.)/wide;
+    let c=textureSampleGrad(crowd_tiles,crowd_sampler,at*size,tile,dx*size,dy*size);
+    let n=textureSampleGrad(crowd_tile_slopes,crowd_sampler,at*size,tile,dx*size,dy*size).xy;
+    return CrowdBark(c.rgb,c.a,2.*n-1.);
 }
-/// How much of a pixel lies on a strip whose middle is so far away.
-fn crowd_strip(off:f32, half:f32, pixel:f32)->f32 {
-    return saturate((min(off+0.5*pixel,half)-max(off-0.5*pixel,-half))/pixel);
+fn crowd_blend(a:CrowdBark, b:CrowdBark, t:f32)->CrowdBark {
+    return CrowdBark(mix(a.colour,b.colour,t),mix(a.high,b.high,t),mix(a.slope,b.slope,t));
 }
-/// What of a pixel leaves cover: how much, how they lean to both sides, how bright.
-struct CrowdLeaves { cover:f32, lean:vec2f, bright:f32 }
-/// The one of two leaves that lies on top where both are.
-fn crowd_over(a:CrowdLeaves, b:CrowdLeaves)->CrowdLeaves {
-    let best=a.cover*(0.5+a.bright)>=b.cover*(0.5+b.bright);
-    return CrowdLeaves(max(a.cover,b.cover),select(b.lean,a.lean,best),select(b.bright,a.bright,best));
+/// The bark of the foot, which goes over to that of the stem from its highest places on.
+/// `turned` is how far that is, 0 to 1.
+fn crowd_bark(coat:Coat, at:vec2f, dx:vec2f, dy:vec2f, turned:f32)->CrowdBark {
+    var foot:CrowdBark; var stem:CrowdBark;
+    if turned<1. { foot=crowd_tile(at,dx,dy,i32(coat.skin.x),coat.skin.z); }
+    if turned<=0. { return foot; }
+    stem=crowd_tile(at,dx,dy,i32(coat.skin.y),coat.skin.w);
+    if turned>=1. { return stem; }
+    let lead=stem.high-foot.high+3.*turned-1.5;
+    return crowd_blend(foot,stem,smoothstep(-0.25,0.25,lead));
 }
-/// A leaf of a length from its foot at zero on, seen `along` it and `aside`: a stalk,
-/// then round and to a point.
-fn crowd_leaf(along:f32, aside:f32, long:f32, dice:vec2f, print:f32)->CrowdLeaves {
-    let t=along/max(long,1e-5);
-    if long<0.3*print || t<0. || t>1. { return CrowdLeaves(0.,vec2f(0.),1.); }
-    let blade=max(t-0.12,0.)/0.88;
-    let half=max(0.76*sqrt(blade)*pow(1.-blade,0.8),0.02)*long;
-    // Its halves stand up from the rib, and it hangs a little to one side.
-    let fold=0.3*clamp(aside/(0.1*long),-1.,1.);
-    return CrowdLeaves(crowd_strip(aside,half,print),vec2f(fold+0.6*(dice.x-0.5),0.7*(dice.y-0.5)),0.72+0.5*dice.y);
+/// Even patches between 0 and 1, so many metres wide.
+fn crowd_patches(p:vec3f, wide:f32)->f32 {
+    return saturate(0.5+0.25*textureSampleLevel(noise_volume,pack_sampler,p/(32.*wide),0.).w);
 }
-/// The longest leaf that stays on its side of an edge of the sheet, which would cut it
-/// straight. Its foot is so far `off` that, and a metre on `goes` so much farther.
-fn crowd_room(off:f32, goes:f32)->f32 { return off/max(max(-goes,0.36-0.5*goes),1e-3); }
-/// Side twigs along the middle of a sheet and leaves on both sides of them. Of those
-/// that grow on a twig of true size one in so many `steps` is left, each `long` m.
-/// `odd` leaves out what the set with twice as many steps has at the very same place.
-fn crowd_leaves(s:CrowdOut, least:f32, steps:f32, long:f32, odd:bool, print:f32)->CrowdLeaves {
-    // Forward for each metre aside, the way from one side twig to the next and from
-    // leaf to leaf, over the length of a leaf.
-    const LEANS=0.55; const TWIGS=0.85; const LEAVES=0.55; const FIRST=0.25;
-    let turned=1./sqrt(1.+LEANS*LEANS);
-    let edge=vec2f(-s.size.x,s.size.y)/length(s.size.xy);
-    let out=abs(s.sheet.x);
-    let side=select(-1.,1.,s.sheet.x>0.);
-    let own=floor(4096.*s.more.w)+side*0.5;
-    // From the point of the sheet, which stays where it is.
-    let apart=TWIGS*least*steps;
-    let first=crowd_dice(vec2f(own*2.,17.))*TWIGS*least;
-    let row=floor((s.sheet.y+LEANS*out-first)/apart);
-    var best=CrowdLeaves(0.,vec2f(0.),1.);
-    for(var i=0;i<2;i++) {
-        let which=row+f32(i);
-        let foot=first+which*apart;
-        if which<0. || foot>s.size.x { continue; }
-        // Along this twig and forward of it.
-        let up=foot-s.sheet.y;
-        let to=vec2f(out+LEANS*up,up-LEANS*out)*turned;
-        let near=round((to.x/least-FIRST)/(LEAVES*steps)-0.4);
-        for(var k= -1;k<2;k++) {
-            let count=near+f32(k);
-            if count<0. || (odd && fract(0.5*which)==0. && fract(0.5*count)==0.) { continue; }
-            // Named as on a twig of true size, so that it is the same in each set.
-            let name=vec2f(which*steps,count*steps);
-            let dice=vec2f(crowd_dice(name+vec2f(own*26.,5.)),crowd_dice(name.yx+vec2f(3.,own*34.)));
-            let turns=select(-1.,1.,((countOneBits(u32(name.y))+u32(name.x))&1u)==1u);
-            let angle=0.55+0.5*dice.x;
-            let way=vec2f(cos(angle),turns*sin(angle));
-            let sits=(FIRST+name.y*LEAVES)*least;
-            // Its foot and its way on the sheet: aside, and from the point on.
-            let at=vec2f(sits*turned,foot-LEANS*sits*turned);
-            let goes=vec2f(way.x-LEANS*way.y,-LEANS*way.x-way.y)*turned;
-            let room=min(crowd_room(dot(at,edge),dot(goes,edge)),min(crowd_room(s.size.x-at.y,-goes.y),crowd_room(at.x,goes.x)));
-            // Where there is none for half of it, none grows.
-            let grown=long*(0.8+0.4*dice.y);
-            // Nor does one reach over the next side twig, where nobody looks for it.
-            let fits=min(min(grown,room),0.95*apart*turned/abs(way.y))*saturate((room/grown-0.3)/0.15);
-            if fits<=0. { continue; }
-            let past=to-vec2f(sits,0.);
-            best=crowd_over(best,crowd_leaf(dot(past,way),past.y*way.x-past.x*way.y,fits,dice,print));
-            // The side twig as far as its leaves go.
-            if past.x<0. && to.x>0. { best=crowd_over(best,CrowdLeaves(crowd_strip(to.y,0.012*long,print),vec2f(0.),0.5)); }
-        }
-    }
-    return best;
+/// A place on the skin of a stem, m, for patterns that meet where the picture does.
+fn crowd_round(s:CrowdOut, coat:Coat)->vec3f {
+    let turn=6.2831853*s.uv.x/coat.skin.z;
+    return vec3f(cos(turn),0.,sin(turn))*coat.skin.z/6.2831853+vec3f(0.,s.uv.y,0.)+31.*s.more.x;
 }
-/// All leaves of a sheet, in their true size near the eye.
-fn crowd_twig(s:CrowdOut, least:f32, pixel:f32, print:f32)->CrowdLeaves {
-    // No shorter than nine pixels. From one distance to the next three of four shrink
-    // away while the fourth grows. None ever moves.
-    let long=max(9.*pixel,least);
-    let steps=exp2(floor(log2(long/least)+1e-4));
-    let large=long/(least*steps);
-    var best:CrowdLeaves;
-    if large<1.001 {
-        best=crowd_leaves(s,least,steps,long,false,print);
-    } else {
-        best=crowd_over(crowd_leaves(s,least,2.*steps,long,false,print),crowd_leaves(s,least,steps,(2.-large)*least*steps,true,print));
-    }
-    // One at the end, as near to the point as there is room for it, and the twig itself.
-    let before=max(0.36*length(s.size.xy)/s.size.y-0.5,0.03);
-    let last=min(1.1*long,s.size.x/(1.+before));
-    let own=crowd_dice(vec2f(floor(4096.*s.more.w),9.));
-    let past=(1.+before)*last-s.sheet.y;
-    best=crowd_over(best,crowd_leaf(past,s.sheet.x,last,vec2f(own,fract(7.*own)),print));
-    if past<0.15*last { best=crowd_over(best,CrowdLeaves(crowd_strip(s.sheet.x,0.018*long,print),vec2f(0.),0.5)); }
-    return best;
-}
-/// How much of the pixel shoots on both sides of a larger one cover, how they lean
-/// and how bright they are. Of those that grow `least` metres apart one in so many
-/// `steps` is left, `large` times as broad as the way to the next. `odd` leaves out
-/// every other one of these, which the set with twice as many steps has at the very
-/// same place.
-fn crowd_shoots(s:CrowdOut, brush:bool, least:f32, steps:f32, large:f32, odd:bool, print:f32)->vec3f {
-    let out=abs(s.sheet.x);
-    let side=select(-1.,1.,s.sheet.x>0.);
-    let own=floor(4096.*s.more.w);
-    let first=crowd_dice(vec2f(own,side))*least;
-    let apart=least*steps;
-    let third=0.33333*s.size.x;
-    // Along the sheet from its middle to its point, or along a brush from there.
-    let row=(select(2.*third-s.sheet.y,s.sheet.y,brush)-1.1*out-first)/apart;
-    let which=round(row);
-    let one=crowd_dice(vec2f(own+7.,which*steps+4096.*side));
-    let two=crowd_dice(vec2f(which*steps+4096.*side,own+3.));
-    // Where it begins, and how far out it meets the edge.
-    let foot=which*apart+first;
-    var room=s.size.y*(2.*third-foot)/(s.size.x+1.1*s.size.y)*saturate(1.+(foot+third)/(1.5*least));
-    if brush { room=max(min(s.size.y*foot/max(s.size.x-1.1*s.size.y,0.1*s.size.x),0.6*(s.size.x-foot)),0.); }
-    let t=out/max(room*(0.65+0.35*one),1e-3*least);
-    var broad=0.32*sqrt(max(1.-t*t,0.))*large;
-    if odd && fract(0.5*which)==0. { broad=0.; }
-    let plain=1.-s.size.z;
-    return vec3f(crowd_strip(0.67*abs(row-which)*apart,0.67*(broad+plain*plain)*apart,print),side*0.35,0.75+0.45*two);
-}
-/// A place on a sheet: how much of a pixel is covered there, how that leans to both
-/// sides and how bright it is.
-fn crowd_cut(s:CrowdOut, cut:f32)->vec4f {
-    // On a sheet that is seen at a slant a pixel covers more.
-    let fine=0.8*max(fwidth(s.sheet.x),fwidth(s.sheet.y));
-    if s.size.z<=0. { return vec4f(1.,0.,0.,1.); }
-    let pixel=crowd_pixel(s.p);
-    let print=max(max(1.1*pixel,fine),1e-5);
-    if cut>0. {
-        let leaves=crowd_twig(s,0.001*floor(cut),clamp(fine,pixel,2.*pixel),print);
-        return vec4f(mix(1.,leaves.cover,s.size.z),s.size.z*leaves.lean,mix(1.,leaves.bright,s.size.z));
-    }
-    // No closer together than six pixels, or four in a brush. From one distance to the next every other
-    // shoot shrinks while those between them grow into the gaps. None ever moves.
-    let brush=cut< -1.;
-    let least=select(-cut,-1.-cut,brush);
-    let apart=max(select(6.,4.,brush)*clamp(fine,pixel,2.5*pixel),least);
-    let steps=exp2(floor(log2(apart/least)+1e-4));
-    let large=apart/(least*steps);
-    var shoot=crowd_shoots(s,brush,least,2.*steps,0.5*large,false,print);
-    let small=crowd_shoots(s,brush,least,steps,2.-large,true,print);
-    if small.x>shoot.x { shoot=small; }
-    let axis=crowd_strip(abs(s.sheet.x),0.16*apart,print);
-    // Many together differ less than single ones.
-    let differs=s.size.z*sqrt(least/apart);
-    return vec4f(max(shoot.x,axis),shoot.y*differs,0.,mix(1.,shoot.z,differs));
+/// Colour of what is cut out of a page, and how much of the pixel that covers.
+fn crowd_page(s:CrowdOut, haze:f32)->vec4f {
+    // A pixel has four samples, so it can show more than its own size of the page.
+    let c=textureSampleBias(crowd_pages,crowd_sampler,s.uv,i32(coats[s.kind&255u].skin.x),-0.6);
+    // Close by an edge is as sharp as the pixels.
+    let edge=saturate((c.a-0.5)/max(fwidth(c.a),0.05)+0.5);
+    return vec4f(c.rgb,mix(edge,c.a,haze));
 }
 struct CrowdNear {
     @location(0) colour:vec4f,
     @builtin(sample_mask) mask:u32,
 }
-/// Cuts what sheets stand for out of them.
-@fragment fn crowd_near_fs(s:CrowdOut)->CrowdNear {
-    if (s.kind&3072u)==0u { return CrowdNear(crowd_lit(s,vec4f(1.,0.,0.,1.)),15u); }
-    let cut=crowd_cut(s,coats[s.kind&255u].finish.w);
-    // Not the same samples on each sheet, or many that lie behind one another would
-    // never close the gaps.
-    let few=(1u<<u32(round(cut.x*4.)))-1u;
-    let turn=u32(s.more.w*64.)&3u;
+@fragment fn crowd_cut_fs(s:CrowdOut)->CrowdNear {
+    let haze=crowd_haze(s.uv);
+    let page=crowd_page(s,haze);
+    // A share between two counts of samples is the one on some sheets, the other on others.
+    // Not the same samples on each, or many that lie behind one another would never close
+    // the gaps.
+    let few=(1u<<u32(page.a*4.+mix(0.5,s.more.w,haze)))-1u;
+    // A byte became that share, and what is left over from fours of it is as good as chance.
+    let turn=u32(s.more.w*255.+0.5)&3u;
     let mask=((few<<turn)|(few>>(4u-turn)))&15u;
+    let lit=crowd_lit(s,page.rgb);
     if mask==0u { discard; }
-    return CrowdNear(crowd_lit(s,cut),mask);
+    return CrowdNear(lit,mask);
 }
 @fragment fn crowd_fs(s:CrowdOut)->@location(0) vec4f {
-    return crowd_lit(s,vec4f(1.,0.,0.,1.));
+    return crowd_lit(s,vec3f(1.));
 }
 @fragment fn crowd_gbuf_fs(s:CrowdGbufOut)->GbufferOut {
-    let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.sheet,s.size);
-    return gbuffer_out(crowd_material(base,vec4f(1.,0.,0.,1.)),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
+    let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
+    return gbuffer_out(crowd_material(base,vec3f(1.)),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
 }
-@fragment fn crowd_near_gbuf_fs(s:CrowdGbufOut)->GbufferOut {
-    let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.sheet,s.size);
-    if (s.kind&3072u)==0u {
-        return gbuffer_out(crowd_material(base,vec4f(1.,0.,0.,1.)),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
-    }
-    let cut=crowd_cut(base,coats[s.kind&255u].finish.w);
-    if cut.x<0.5 { discard; }
-    return gbuffer_out(crowd_material(base,cut),s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
+@fragment fn crowd_cut_gbuf_fs(s:CrowdGbufOut)->GbufferOut {
+    let base=CrowdOut(s.clip,s.p,s.normal,s.uv,s.height,s.kind,s.more,s.open);
+    let haze=crowd_haze(s.uv);
+    let page=crowd_page(base,haze);
+    let least=crowd_least(s.uv,haze);
+    let m=crowd_material(base,page.rgb);
+    if page.a<least { discard; }
+    return gbuffer_out(m,s.p,s.prev_p,s.clip.xy,s.has_prev>0.5,1.);
 }
-fn crowd_material(s:CrowdOut, cut:vec4f)->Material {
+/// `page` is what a cut-out shows there.
+fn crowd_material(s:CrowdOut, page:vec3f)->Material {
     let coat=coats[s.kind&255u];
-    let grid=s.uv/max(coat.grid.xy,vec2f(1e-4));
-    let print=max(fwidth(grid.x),fwidth(grid.y));
     let face=cross(dpdy(s.p),dpdx(s.p));
     let eye=frame.eye.xyz-s.p;
     let far=length(eye);
     var n=normalize(s.normal);
-    let side_way=normalize(cross(n,vec3f(0.13,0.31,0.94)));
-    n=normalize(n+cut.y*side_way+cut.z*cross(n,side_way));
+    let outer=n;
+    let ways=crowd_ways(s.p,s.uv,n);
+    let dx=dpdx(s.uv); let dy=dpdy(s.uv);
+    let cut=(s.kind&1024u)!=0u;
     var albedo:vec3f;
     var env=mix(0.3,1.,s.more.y);
+    var rough=coat.finish.x;
+    var hides=0.;
+    // Which of its two colours and tiles it has here, from the first to the second.
+    var turned=0.;
     if coat.finish.y>0. {
-        albedo=mix(coat.low.rgb,coat.high.rgb,clamp(s.uv.x+0.35*(s.more.x-0.5),0.,1.));
+        albedo=mix(coat.low.rgb,coat.high.rgb,clamp(s.more.w+0.35*(s.more.x-0.5),0.,1.))*page;
     } else {
-        let turned=saturate((s.height-coat.low.w)/max(coat.high.w-coat.low.w,0.01));
-        albedo=mix(coat.low.rgb,coat.high.rgb,turned);
-        if coat.mark.w>0. {
-            let fine=smoothstep(0.35,1.1,print);
-            var marked=coat.mark.w;
-            var crack=0.;
-            if fine<1. {
-                let bark=crowd_bark(grid,coat.mark.w,print);
-                marked=mix(bark.x,marked,fine);
-                crack=bark.y*(1.-fine);
-                let lean=bark.zw*(1.-fine);
-                n=normalize(n+lean.x*cross(vec3f(0.,1.,0.),n)+vec3f(0.,lean.y,0.));
-                env*=1.-0.5*crack;
-            }
-            albedo=mix(albedo,coat.mark.rgb,marked)*(1.-0.55*crack);
+        turned=saturate((s.height-coat.low.w)/max(coat.high.w-coat.low.w,0.01));
+        // One bark reaches up into the other in tongues, not to one height all around.
+        if turned>0. && turned<1. && coat.skin.x>=0. {
+            let tongues=crowd_patches(crowd_round(s,coat)*vec3f(1.,0.35,1.),0.09);
+            turned=saturate(turned+3.6*turned*(1.-turned)*(tongues-0.5));
         }
-        albedo*=0.85+0.3*s.more.x;
+        albedo=mix(coat.low.rgb,coat.high.rgb,turned)*(0.85+0.3*s.more.x);
     }
-    var m=material(albedo,coat.finish.x,0.,n);
+    if cut {
+        let slope=2.*textureSampleGrad(crowd_page_slopes,crowd_sampler,s.uv,i32(coat.skin.x),dx,dy).xy-1.;
+        n=normalize(n+0.7*(slope.x*ways.right-slope.y*ways.up));
+    } else if coat.skin.x>=0. {
+        // No two trees show the same places, and tiles above one another do not either.
+        let own=vec2f(7.31,3.77)*floor(255.*s.more.x+0.5)*coat.deep.z;
+        let deep=mix(coat.deep.x,coat.deep.y,turned);
+        var at=s.uv+own;
+        // Cracks have a depth where one stands beside them: the line of sight goes on
+        // below the surface until it meets the bark.
+        let near=1.-smoothstep(1.5,5.,far);
+        if near>0. && deep>0.002 && (s.kind&256u)!=0u {
+            let to=eye/far;
+            let slant=vec2f(dot(to,ways.right),dot(to,ways.up))/max(dot(to,n),0.25);
+            const STEPS=10;
+            var below=0.;
+            var was=1.;
+            for(var i=1;i<=STEPS;i++) {
+                let down=f32(i)/f32(STEPS);
+                let high=1.-crowd_bark(coat,at-slant*deep*near*down,dx,dy,turned).high;
+                if high<=down {
+                    let past=down-high; let before=was;
+                    below=down-past/max(past+before,1e-4)/f32(STEPS);
+                    break;
+                }
+                was=high-down;
+                below=down;
+            }
+            at-=slant*deep*near*below;
+        }
+        var bark=crowd_bark(coat,at,dx,dy,turned);
+        // A second look elsewhere hides that tiles repeat.
+        let other=crowd_bark(coat,at+vec2f(0.37,0.61)*coat.skin.z*coat.deep.z,dx,dy,turned);
+        let patches=crowd_patches(crowd_round(s,coat),0.35);
+        bark=crowd_blend(bark,other,smoothstep(-0.12,0.12,patches-0.5+0.35*(other.high-bark.high)));
+        albedo*=bark.colour;
+        n=normalize(n+1.2*(bark.slope.x*ways.right+bark.slope.y*ways.up));
+        env*=mix(0.45,1.,bark.high);
+        // Moss climbs from the ground, higher where it is shady, in cushions between the
+        // ridges first. The foot is damp.
+        if coat.sheet.z>0. {
+            let shady=0.5+0.5*dot(outer,vec3f(-0.6,0.2,-0.77));
+            let climbs=0.2+0.7*shady*shady;
+            let own_moss=vec3f(s.uv+7.31*s.more.x,3.);
+            let grown=crowd_patches(own_moss,0.16);
+            let grain=crowd_patches(own_moss,0.012);
+            // It dries out where much of the sky is open.
+            let damp=coat.sheet.z*(1.2-0.9*s.more.y);
+            let moss=damp*(1.2-s.height/climbs)+0.8*(grown-0.5)+0.3*(grain-0.5)-0.45*bark.high;
+            hides=smoothstep(0.,0.25,moss);
+            albedo=mix(albedo*mix(0.72,1.,smoothstep(0.,0.35,s.height)),
+                       mix(vec3f(0.016,0.022,0.006),vec3f(0.062,0.076,0.018),
+                           saturate(0.2+0.5*grain+0.4*(grown-0.5)+0.3*bark.high)),0.9*hides);
+            n=normalize(mix(n,outer,0.35*hides));
+            rough=mix(rough,1.,hides);
+        }
+    }
+    var m=material(albedo,rough,0.,n);
     m.owner=OCCLUDERS;
     m.kind=SURFACE_TREE;
+    m.outer=outer;
     m.open=env;
     m.wet=rain_on(n.y);
     if coat.finish.z>0. {
         // Leaves: lit as a piece of the crown, darker the deeper they hang in it.
-        let through=coat.grid.w;
-        m.albedo*=mix(coat.grid.z,1.,saturate(s.uv.y))*cut.w;
-        m.open*=mix(0.4,1.,saturate(s.uv.y));
+        let through=coat.sheet.y;
+        m.albedo*=mix(coat.sheet.x,1.,saturate(s.open));
+        m.open*=mix(0.4,1.,saturate(s.open));
         let white=s.more.z*smoothstep(0.25,0.75,n.y)*select(0.,0.8,through<0.9);
         m.albedo=mix(m.albedo,FRESH_SNOW,white);
         // Near by one sees from which side the sun shines on each.
@@ -538,6 +481,6 @@ fn crowd_material(s:CrowdOut, cut:vec4f)->Material {
     }
     return m;
 }
-fn crowd_lit(s:CrowdOut, cut:vec4f)->vec4f {
-    return shade_solid(crowd_material(s,cut),s.p,1.);
+fn crowd_lit(s:CrowdOut, page:vec3f)->vec4f {
+    return shade_solid(crowd_material(s,page),s.p,1.);
 }

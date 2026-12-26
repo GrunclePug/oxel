@@ -5,7 +5,7 @@ use oxel_ground::{Column, Domain, Location, Mesh};
 use oxel_ground_render::{
     Actors, Crowd, Gpu, Renderer, Scene, Settings, Style, Sun,
     camera::Orbit,
-    crowd::{Coat, Copy, Corner, Cut, Joint, Level, Plot, Sheet},
+    crowd::{Coat, Copy, Corner, Joint, Level, Model, Picture, Pictures, Plot, Skin},
     offscreen,
 };
 use std::sync::Arc;
@@ -34,7 +34,8 @@ fn bush(coat: u8, count: u32, side: f32, until: f32) -> Level {
                 rank: (i as f32 + 0.5) / count as f32,
                 grows: true,
                 normal: [0., 0., -1.],
-                uv: [0.5, 1.],
+                tone: 0.5,
+                open: 1.,
                 coat,
                 ..Corner::default()
             });
@@ -44,68 +45,36 @@ fn bush(coat: u8, count: u32, side: f32, until: f32) -> Level {
     level
 }
 
-/// A bush of triangles, some of them turned away a little, that stand for something or,
-/// if it does not show, are plain. It has as much of them whatever their size.
-fn twigs(
-    crowd: &mut Crowd,
-    (cut, [long, half]): (Cut, [f32; 2]),
-    shows: bool,
-    until: f32,
-) -> Level {
-    let count = (3.2 / (long * half)) as u32;
-    let coat = Coat {
-        colours: [[0., 1., 0.]; 2],
-        turns: None,
-        marks: None,
-        rough: 1.,
-        sheet: Some([1., 0.]),
-        cut: shows.then_some(cut),
-    };
-    let coat = crowd.coat(&coat);
-    let dice = |i: u32, k: usize| (i as f32 * [0.819_173, 0.671_044, 0.549_7][k]).fract();
-    let mut level = Level {
-        corners: vec![],
-        indices: vec![],
-        until,
-        whole: f32::INFINITY,
-        least: 1.,
-    };
-    for i in 0..count {
-        let middle = [0, 1, 2].map(|k| 3. * (dice(i, k) - 0.5) + if k == 1 { 1.7 } else { 0. });
-        let (sin, cos) = (1.2 * (dice(i, 1) - 0.5)).sin_cos();
-        let up = if i % 2 == 1 { -1. } else { 1. };
-        let from_middle = [
-            [0., 2. / 3. * long],
-            [half, -long / 3.],
-            [-half, -long / 3.],
-        ]
-        .map(|[x, y]| [cos * x, up * y, sin * x]);
-        // Leaves grow from their points, so that they stay on the twig.
-        let still = if matches!(cut, Cut::Shoots(_)) {
-            [0.; 3]
-        } else {
-            from_middle[0]
-        };
-        for (corner, way) in from_middle.into_iter().enumerate() {
-            level.indices.push(level.corners.len() as u32);
-            level.corners.push(Corner {
-                position: [0, 1, 2].map(|k| middle[k] + way[k]),
-                arm: [0, 1, 2].map(|k| way[k] - still[k]),
-                rank: (i as f32 + 0.5) / count as f32,
-                normal: [0., 0., -1.],
-                uv: [0.5, 1.],
-                sheet: shows.then_some(Sheet {
-                    size: [long, half],
-                    corner: corner as u8,
-                }),
-                coat,
-                ..Corner::default()
-            });
-        }
+/// A page of so many texels full of green needles, each 2.5 of them thick, that cover a third
+/// of it. On a sheet of half a metre with 64 of them a needle is as thick as a pixel some 8 m
+/// away, with 512 at 1 m.
+fn needles(side: u32) -> Picture {
+    let covered = |x: u32, y: u32| (f64::from(x) + 0.3 * f64::from(y)) % 7.5 < 2.5;
+    Picture {
+        colour: image::RgbImage::from_pixel(side, side, image::Rgb([0, 255, 0])),
+        relief: image::RgbImage::from_fn(side, side, |x, y| {
+            image::Rgb([128, 128, if covered(x, y) { 255 } else { 0 }])
+        }),
+    }
+}
+/// The same bush whose sheets are cut out of that page.
+fn leafy(coat: u8, count: u32, side: f32, until: f32) -> Level {
+    let mut level = bush(coat, count, side, until);
+    for (i, corner) in level.corners.iter_mut().enumerate() {
+        corner.cut = true;
+        corner.tone = ((i / 4) as f32 * 0.618_034).fract();
+        corner.uv = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]][i % 4];
     }
     level
 }
 
+const GREEN: Coat = Coat {
+    colours: [[0., 1., 0.]; 2],
+    turns: None,
+    rough: 1.,
+    sheet: Some([1., 0.]),
+    skin: None,
+};
 /// Draws a crowd on dark ground from a distance, seen along Z.
 struct Stage {
     gpu: Gpu,
@@ -140,15 +109,7 @@ impl Stage {
         });
         world.step_empty(1. / 60., Location::ZERO);
         let mut crowd = Crowd::default();
-        let coat = Coat {
-            colours: [[0., 1., 0.]; 2],
-            turns: None,
-            marks: None,
-            rough: 1.,
-            sheet: Some([1., 0.]),
-            cut: None,
-        };
-        let coat = crowd.coat(&coat);
+        let coat = crowd.coat(&GREEN);
         crowd
             .restyle(&renderer.kit(&gpu))
             .expect("the crowd compiles with the style");
@@ -175,17 +136,6 @@ impl Stage {
             ahead,
         )
     }
-    /// How often it goes from light to dark on the way across the picture, for each
-    /// pixel that it covers.
-    fn ragged(&mut self, range: f64) -> f64 {
-        let (image, _) = self.picture(range, 0.);
-        let green = |x, y| f64::from(image.get_pixel(x, y).0[1]) / 255.;
-        let all = || (0..SIZE[1]).flat_map(|y| (1..SIZE[0]).map(move |x| (x, y)));
-        all()
-            .map(|(x, y)| (green(x, y) - green(x - 1, y)).abs())
-            .sum::<f64>()
-            / all().map(|(x, y)| green(x, y)).sum::<f64>()
-    }
     /// Share of what it covers that changes as the eye goes aside by 2 cm.
     fn flickers(&mut self, range: f64) -> f64 {
         let pictures: Vec<_> = (0..11)
@@ -203,22 +153,31 @@ impl Stage {
                 .map(green)
                 .sum::<f64>()
     }
-    /// The same shape once as it is and once with something cut out of its sheets.
-    fn plain_and_cut(&mut self, cut: (Cut, [f32; 2]), until: f32) -> [Vec<Arc<Plot>>; 2] {
-        [false, true].map(|shows| {
-            let mut levels = vec![twigs(&mut self.crowd, cut, shows, until)];
-            if until.is_finite() {
-                levels.push(twigs(&mut self.crowd, cut, false, f32::INFINITY));
-            }
-            let shape = self.crowd.shape(&self.gpu, &levels);
-            vec![Arc::new(Plot::new(
-                Location::ZERO,
-                vec![Copy {
-                    shape,
-                    ..Copy::default()
-                }],
-                vec![],
-            ))]
+    /// A coat that is cut out of a page of so many texels.
+    fn needles(&mut self, side: u32) -> u8 {
+        let pages = [needles(side)];
+        let pictures = Pictures::new(&self.gpu.device, &self.gpu.queue, &[], &pages);
+        self.crowd.wear(pictures.expect("a square"));
+        self.crowd.coat(&Coat {
+            colours: [[1.; 3]; 2],
+            turns: None,
+            rough: 1.,
+            sheet: Some([1., 0.]),
+            skin: Some(Skin::Page(0)),
+        })
+    }
+    /// The same bush of plain sheets and of ones that are cut out of a page.
+    fn plain_and_cut(&mut self, side: u32) -> [Vec<Arc<Plot>>; 2] {
+        let cut = self.needles(side);
+        let whole = bush(self.coat, 60, 0.5, f32::INFINITY);
+        let cut = leafy(cut, 60, 0.5, f32::INFINITY);
+        [whole, cut].map(|level| {
+            let level = Level {
+                whole: f32::INFINITY,
+                least: 1.,
+                ..level
+            };
+            one(self.crowd.shape(&self.gpu, &[level]), None)
         })
     }
     fn picture(&mut self, range: f64, aside: f64) -> (image::RgbaImage, [f64; 3]) {
@@ -482,7 +441,8 @@ fn the_shadow_of_a_stem_begins_at_its_foot() {
                 stem.corners.push(Corner {
                     position,
                     normal: [0., 0., -1.],
-                    uv: [0.5, 1.],
+                    tone: 0.5,
+                    open: 1.,
                     core,
                     ..Corner::default()
                 });
@@ -553,125 +513,164 @@ fn a_crown_keeps_the_light_of_the_sky_off() {
     assert!(below < 0.9 * bare, "{below:.0} of {bare:.0} below a crown");
 }
 
-/// What sheets stand for, and how long they are and half as wide, m: oak- and
-/// birch-sized sheets, and larger ones.
-const CUTS: [(Cut, [f32; 2]); 5] = [
-    (
-        Cut::Leaves {
-            long: 0.1,
-            covers: 0.65,
-        },
-        [0.13, 0.047],
-    ),
-    (
-        Cut::Leaves {
-            long: 0.05,
-            covers: 0.65,
-        },
-        [0.09, 0.057],
-    ),
-    (
-        Cut::Leaves {
-            long: 0.05,
-            covers: 0.65,
-        },
-        [0.33, 0.12],
-    ),
-    (Cut::Shoots(0.045), [0.33, 0.12]),
-    (Cut::Brush(0.015), [0.33, 0.12]),
-];
-
-/// What is cut out of a sheet covers about as much of the picture, more where it is
-/// small so that no holes flicker, and nothing changes at once on the way.
+/// The finest map ends some way towards the sun, and that place goes along with the eye. A tree
+/// top that comes there goes over to the next map leaf by leaf, or its shade leaps.
 #[test]
-fn leaves_cover_as_much_as_their_sheets() {
+fn no_shade_of_leaves_leaps_where_a_map_ends() {
+    let Some(mut stage) = on_ground(SUNLIT) else {
+        return;
+    };
+    stage.renderer.set_sun(
+        &stage.gpu,
+        Sun {
+            azimuth: 80.,
+            elevation: 89.9,
+        },
+    );
+    // A thin layer of level leaves, 20 m above the foot of what carries them. The light goes
+    // straight down, so its shade stays where it is as the layer goes up through the end of the
+    // map.
+    let mut level = leafy(stage.needles(512), 60, 0.5, f32::INFINITY);
+    for corner in &mut level.corners {
+        let [x, y, z] = corner.position;
+        corner.position = [x, 20. + 0.02 * z, y - 1.7];
+        corner.arm = [corner.arm[0], 0., corner.arm[1]];
+        corner.normal = [0., 1., 0.];
+    }
+    let shape = stage.crowd.shape(&stage.gpu, &[level]);
+    let pictures: Vec<_> = (0..40)
+        .map(|i| {
+            let copy = Copy {
+                shape,
+                at: [0., 0.3 * i as f32 - 8., 0.],
+                ..Copy::default()
+            };
+            stage.crowd.plots = vec![Arc::new(Plot::new(Location::ZERO, vec![copy], vec![]))];
+            stage.seen(from_above(9.)).0
+        })
+        .collect();
+    let changes = |a: &image::RgbaImage, b: &image::RgbaImage| {
+        let changed = |(a, b): (&image::Rgba<u8>, &image::Rgba<u8>)| a.0[1].abs_diff(b.0[1]) > 12;
+        a.pixels().zip(b.pixels()).filter(|p| changed(*p)).count()
+    };
+    let all = changes(&pictures[0], &pictures[39]);
+    let most = pictures.windows(2).map(|w| changes(&w[0], &w[1])).max();
+    let most = most.expect("there are forty of them");
+    println!("{most} pixels leap of {all} that change");
+    assert!(
+        all > 2000,
+        "only {all} pixels change, so this sees no map end"
+    );
+    assert!(5 * most < all, "{most} pixels leap of {all} that change");
+}
+
+/// Leaves cover as much of the picture from near by and from far away, where a needle is
+/// thinner than a pixel. Else a wood would thin out with the distance.
+#[test]
+fn cut_out_leaves_cover_as_much_from_afar() {
     let mut stage = Stage::new();
-    // The least and most of it, and how much edge it has over that of its sheets.
-    let bounds = [
-        [0.75, 1.4, 1.1],
-        [0.75, 1.4, 1.1],
-        [0.75, 1.4, 1.2],
-        [0.65, 1.5, 1.6],
-        [0.75, 1.6, 1.6],
-    ];
-    for (cut, [least, most, edge]) in CUTS.into_iter().zip(bounds) {
-        let ([plain, leaves], [long, _]) = (stage.plain_and_cut(cut, f32::INFINITY), cut.1);
-        let mut last = None;
-        for i in 0..56 {
-            let range = 4. * 1.06_f64.powi(i);
-            let [all, some] = [&plain, &leaves].map(|plots| {
-                stage.crowd.plots.clone_from(plots);
-                stage.covers(range).0
-            });
-            let share = some / all;
-            println!("{cut:?} at {range:.1} m: {share:.2}");
-            assert!(
-                (least..most).contains(&share),
-                "{cut:?} covers {share:.2} of its sheets at {range:.1} m"
-            );
-            let jump = last
-                .replace(share)
-                .map_or(0., |was| (share / was - 1.).abs());
-            assert!(
-                jump < 0.12,
-                "{cut:?} changes by {:.0} % at {range:.1} m",
-                100. * jump
-            );
-        }
-        let [smooth, ragged] = [&plain, &leaves].map(|plots| {
-            stage.crowd.plots.clone_from(plots);
-            // Where the leaves of the small ones show.
-            stage.ragged(if long < 0.2 { 2. } else { 8. })
-        });
-        println!("{cut:?} has {:.2} times as much edge", ragged / smooth);
+    let [_, leaves] = stage.plain_and_cut(64);
+    stage.crowd.plots = leaves;
+    // Nearer by the bush does not fit into the picture.
+    let all: Vec<_> = (0..22)
+        .map(|i| 6. * 1.15_f64.powi(i))
+        .map(|range| (range, stage.covers(range).0))
+        .collect();
+    let near = all[0].1;
+    for pair in all.windows(2) {
+        let (range, now) = pair[1];
+        println!("{:.2} of it at {range:.1} m", now / near);
         assert!(
-            ragged > edge * smooth,
-            "{cut:?} shows as {ragged:.2}, its sheets as {smooth:.2}"
+            (0.7..1.4).contains(&(now / near)),
+            "{:.2} of it is left at {range:.1} m",
+            now / near
+        );
+        let jump = (now / pair[0].1 - 1.).abs();
+        assert!(jump < 0.12, "{:.0} % at {range:.1} m", 100. * jump);
+    }
+}
+
+/// A twig far away covers some of the samples of a pixel. If all took the same ones, a crown
+/// would never hide more than one twig does.
+#[test]
+fn leaves_behind_one_another_close_the_gaps() {
+    let mut stage = Stage::new();
+    let (plain, cut) = (stage.coat, stage.needles(512));
+    let mut shows = |coat: u8, count: u32| {
+        let mut level = leafy(coat, count, 0.5, f32::INFINITY);
+        (level.whole, level.least) = (f32::INFINITY, 1.);
+        for (i, corner) in level.corners.iter_mut().enumerate() {
+            let middle = [0., 1.7, 0.03 * (i / 4) as f32];
+            corner.position = [0, 1, 2].map(|k| middle[k] + corner.arm[k]);
+            corner.cut = coat == cut;
+        }
+        stage.crowd.plots = one(stage.crowd.shape(&stage.gpu, &[level]), None);
+        stage.covers(20.).0
+    };
+    let all = shows(plain, 1);
+    let [first, many] = [1, 12].map(|count| shows(cut, count) / all);
+    println!("one covers {first:.2}, twelve behind one another {many:.2}");
+    assert!((0.2..0.5).contains(&first) && many > 0.9, "{first} {many}");
+}
+
+/// Needles thinner than a pixel flicker little more than the edges of plain sheets as the eye
+/// moves. Thicker ones would show here as well, for each of them goes its way in the picture.
+#[test]
+fn cut_out_leaves_do_not_flicker_as_the_eye_moves() {
+    let mut stage = Stage::new();
+    let sets = stage.plain_and_cut(512);
+    for (range, most) in [(8., 3.), (15., 2.5), (40., 2.)] {
+        let [plain, leaves] = sets.each_ref().map(|plots| {
+            stage.crowd.plots.clone_from(plots);
+            stage.flickers(range)
+        });
+        println!("at {range} m {plain:.3} of plain sheets changes, {leaves:.3} of these");
+        assert!(
+            leaves < most * plain,
+            "{leaves:.3} flickers at {range} m, of plain sheets {plain:.3}"
         );
     }
 }
 
-/// Outlines flicker little more than the edges of plain sheets as the eye moves.
+/// The sun shines through between leaves as it does in the picture.
 #[test]
-fn leaves_do_not_flicker_as_the_eye_moves() {
-    let mut stage = Stage::new();
-    for cut in CUTS {
-        let sets = stage.plain_and_cut(cut, f32::INFINITY);
-        for (range, most) in [(15., 1.8), (40., 1.3)] {
-            let [plain, leaves] = [&sets[0], &sets[1]].map(|plots| {
-                stage.crowd.plots.clone_from(plots);
-                stage.flickers(range)
-            });
-            println!(
-                "{cut:?} at {range} m: {plain:.3} of plain sheets changes, {leaves:.3} of these"
-            );
-            assert!(
-                leaves < most * plain,
-                "{cut:?} flickers at {range} m: {leaves:.3}, plain sheets {plain:.3}"
-            );
-        }
-    }
+fn the_shade_of_leaves_has_their_gaps() {
+    let Some(mut stage) = on_ground(SUNLIT) else {
+        return;
+    };
+    let sets = stage.plain_and_cut(512);
+    let [none, plain, leaves] = [&vec![], &sets[0], &sets[1]].map(|plots| {
+        stage.crowd.plots.clone_from(plots);
+        let image = stage.seen(from_above(9.)).0;
+        let ground = image.pixels().filter(|p| is_ground(p));
+        let (sum, count) = ground.fold((0., 0.), |(sum, n), p| (sum + f64::from(p.0[1]), n + 1.));
+        sum / count
+    });
+    let share = (none - leaves) / (none - plain);
+    println!("leaves keep {share:.2} of the light off that plain sheets do");
+    assert!((0.2..0.75).contains(&share), "{share:.2}");
 }
 
-/// The last of the outlines is gone before a level without any comes in, or one would
-/// see a line across the forest. A pixel is 4.4 cm wide where that happens here.
+/// Finer levels come when somebody goes near. Then a shape is as if it had them from the start.
 #[test]
-fn outlines_are_gone_where_a_plain_level_begins() {
+fn a_shape_that_is_refined_shows_all_its_levels() {
     let mut stage = Stage::new();
-    for cut in CUTS {
-        let sets = stage.plain_and_cut(cut, 0.06);
-        let mut same = |range| {
-            let [a, b] = [&sets[0], &sets[1]].map(|plots| {
-                stage.crowd.plots.clone_from(plots);
-                stage.picture(range, 0.).0
-            });
-            a == b
-        };
-        assert!(!same(10.), "{cut:?} does not show");
-        for range in [21., 25., 35.] {
-            assert!(same(range), "{cut:?} still shows at {range} m");
-        }
-    }
+    let coat = stage.coat;
+    let near = || bush(coat, 900, 0.12, 0.019);
+    let far = || bush(coat, 100, 0.36, f32::INFINITY);
+    let model = |level: Level| Model::new(&[level], false);
+    let late = stage.crowd.add(&stage.gpu, model(far()), &[GREEN]);
+    stage.crowd.plots = one(late, None);
+    let coarse = [5., 40.].map(|range| stage.picture(range, 0.).0);
+    stage
+        .crowd
+        .refine(&stage.gpu, late, model(near()), &[GREEN]);
+    let refined = [5., 40.].map(|range| stage.picture(range, 0.).0);
+    let whole = stage.crowd.shape(&stage.gpu, &[near(), far()]);
+    stage.crowd.plots = one(whole, None);
+    let made_whole = [5., 40.].map(|range| stage.picture(range, 0.).0);
+    assert!(refined == made_whole, "it looks other than one made whole");
+    assert!(coarse[0] != refined[0] && coarse[1] == refined[1]);
 }
 
 /// A tree that fell towards the eye shows its leaves from close by, however far

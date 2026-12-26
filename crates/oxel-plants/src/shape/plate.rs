@@ -4,8 +4,9 @@ use super::array::*;
 use super::{
     foliage::UP,
     mesh::{Detail, Part, Skin},
+    pictures::BARK,
     stand::{dice, unit},
-    surface,
+    surface::{self, Surface},
 };
 use crate::math::PI;
 
@@ -26,8 +27,8 @@ fn noise(seed: u32, x: f64, z: f64) -> f64 {
 /// and Y along the stem: a ragged disk of soil, `radius` wide at the surface
 /// and `depth` deep at the middle, with thick roots that stick out.
 pub fn plate(radius: f64, depth: f64, seed: u32, detail: Detail) -> Vec<Part> {
-    let mut soil = Skin::new(surface::SOIL);
-    let mut root = Skin::new(surface::ROOT);
+    let mut soil = Skin::new(surface::bare(Surface::Soil, "soil"));
+    let mut root = Skin::new(surface::bare(Surface::Bark, "root"));
     let (sectors, rows, roots, sides, pieces) = match detail {
         Detail::Near => (56, 14, 64, 5, 7),
         Detail::Middle => (22, 5, 22, 3, 3),
@@ -67,7 +68,7 @@ pub fn plate(radius: f64, depth: f64, seed: u32, detail: Detail) -> Vec<Part> {
             let s = i as f64 / rows as f64;
             if over { above(a, s) } else { under(a, s) }
         };
-        let first = soil.0.vertices.len() as u32;
+        let first = soil.part.vertices.len() as u32;
         for i in 0..=rows {
             for k in 0..sectors {
                 let (out, round) = (
@@ -81,7 +82,9 @@ pub fn plate(radius: f64, depth: f64, seed: u32, detail: Detail) -> Vec<Part> {
                 } else {
                     0.25 + 0.75 * speck
                 };
-                soil.vertex(at(i, k), n, [speck.clamp(0., 1.), 0.], 0., 0, 0.);
+                let [x, _, z] = at(i, k);
+                soil.tone = speck.clamp(0., 1.);
+                soil.vertex(at(i, k), n, [x, z], 0., 0, 0.);
             }
         }
         for i in 0..rows as u32 {
@@ -154,41 +157,48 @@ pub fn plate(radius: f64, depth: f64, seed: u32, detail: Detail) -> Vec<Part> {
         root.rings(&rings, [side, other], sides, 0);
         // A broken root ends in a point.
         let &(end, r, along, ..) = rings.last().expect("rings");
-        let last = root.0.vertices.len() as u32 - sides as u32 - 1;
+        let last = root.part.vertices.len() as u32 - sides as u32 - 1;
         let tip = root.vertex(add(end, scale(way, 2.5 * r)), way, [0., along], 0., 0, 0.);
         for k in 0..sides as u32 {
             root.face(last + k, last + k + 1, tip)
         }
     }
-    vec![soil.0, root.0]
+    vec![soil.part, root.part]
 }
 
 /// The end of a stem that a saw left, `diameter` thick, looking up Y from the
 /// origin.
 pub fn sawn(diameter: f64) -> Part {
-    let mut wood = Skin::new(surface::TORN);
+    let mut wood = Skin::new(surface::bare(Surface::Rings, "sawn"));
     const ROUND: u32 = 14;
-    // Pale wood with a darker heart.
-    let middle = wood.vertex([0.; 3], UP, [0.45, 0.], 0., 0, 0.);
+    // The picture has one end that fills it.
+    let wide = wood
+        .part
+        .material
+        .pages
+        .map_or(1., |p| f64::from(BARK[usize::from(p[0])].metres));
+    let middle = wood.vertex([0.; 3], UP, [0.5 * wide; 2], 0., 0, 0.);
     for k in 0..ROUND {
         let (s, c) = (2. * PI * f64::from(k) / f64::from(ROUND)).sin_cos();
         let r = 0.5 * diameter;
-        wood.vertex([r * c, 0., r * s], UP, [1., 0.], 0., 0, 0.);
+        let on = [c, s].map(|v| 0.5 * wide * (1. + 0.98 * v));
+        wood.vertex([r * c, 0., r * s], UP, on, 0., 0, 0.);
     }
     for k in 0..ROUND {
         wood.face(middle, middle + 1 + (k + 1) % ROUND, middle + 1 + k);
     }
-    wood.0
+    wood.part
 }
 /// The torn end of a stem that is `diameter` thick there: splinters on a
 /// rough face that looks up Y, its rim at the height of the origin.
 pub fn wound(diameter: f64, seed: u32) -> Part {
-    let mut wood = Skin::new(surface::TORN);
+    let mut wood = Skin::new(surface::bare(Surface::Wood, "torn"));
     let r = 0.5 * diameter;
     let spot = |rho: f64, a: f64, y: f64| [rho * a.cos(), y, rho * a.sin()];
     let mut put = |p: [V3; 3], index: u32| {
         let n = unit(cross(sub(p[1], p[0]), sub(p[2], p[0])));
-        let v = p.map(|p| wood.vertex(p, n, [dice(seed, index), 0.], 0., 0, 0.));
+        wood.tone = dice(seed, index);
+        let v = p.map(|p| wood.vertex(p, n, [p[0] + 0.7 * p[2], p[1]], 0., 0, 0.));
         wood.face(v[0], v[1], v[2]);
     };
     // The face, higher on the side that tore last.
@@ -234,5 +244,5 @@ pub fn wound(diameter: f64, seed: u32) -> Part {
             put([corner(k + 1), corner(k), tip], 500 + 3 * i + k)
         }
     }
-    wood.0
+    wood.part
 }

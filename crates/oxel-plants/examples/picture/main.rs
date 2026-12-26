@@ -3,6 +3,7 @@
 //! writes one sheet per species, `moved.png` with trees that fall, and
 //! `shapes.png`, the overview.
 mod moved;
+mod pages;
 use image::{
     Rgb, RgbImage,
     codecs::png::{CompressionType, FilterType, PngEncoder},
@@ -92,6 +93,11 @@ fn fill(p: [[f32; 2]; 3], w: usize, h: usize, mut put: impl FnMut(usize, V)) {
     }
 }
 
+/// A place on a page between the three of a triangle.
+fn across_face(uv: [[f32; 2]; 3], m: V) -> [f32; 2] {
+    [0, 1].map(|k| m[0] * uv[0][k] + m[1] * uv[1][k] + m[2] * uv[2][k])
+}
+
 /// A picture of `wide` by `high` metres at `scale` pixels a metre, seen level
 /// from +Z. The ground is a plane at height 0, `floor` its colour.
 fn draw(things: &[Thing], wide: f32, high: f32, scale: f32, floor: V) -> RgbImage {
@@ -145,7 +151,11 @@ fn look(
             let put = t.put(part);
             for f in part.indices.chunks(3) {
                 let p = [0, 1, 2].map(|k| from_sun(put[f[k] as usize][0]));
+                let uv = [0, 1, 2].map(|k| part.vertices[f[k] as usize].uv);
                 fill(p.map(|p| p.0), shade.size, shade.size, |i, m| {
+                    if !pages::covers(&part.material, across_face(uv, m)) {
+                        return;
+                    }
                     let z = m[0] * p[0].1 + m[1] * p[1].1 + m[2] * p[2].1;
                     shade.near[i] = shade.near[i].max(z)
                 });
@@ -187,8 +197,8 @@ fn look(
         }
     }
     let light = |m: &Material, v: &Vertex, p: V, n: V| {
-        let base = m.colour(v);
-        let leaf = matches!(m.surface, Surface::Leaf | Surface::Snow);
+        let base = pages::colour(m, v);
+        let leaf = matches!(m.surface, Surface::Leaf | Surface::Twigs | Surface::Snow);
         let facing = dot(n, SUN);
         // A crown lets some light round its edge.
         let direct = if leaf {
@@ -216,6 +226,10 @@ fn look(
                     if z <= depth[i] {
                         return;
                     }
+                    let uv = across_face(v.map(|v| v.uv), m);
+                    if !pages::covers(&part.material, uv) {
+                        return;
+                    }
                     depth[i] = z;
                     let mix =
                         |a: [V; 3]| add(add(mul(a[0], m[0]), mul(a[1], m[1])), mul(a[2], m[2]));
@@ -223,8 +237,7 @@ fn look(
                     let n = mul(n, 1. / dot(n, n).sqrt().max(1e-6));
                     let at = Vertex {
                         position: mix(v.map(|v| v.position)),
-                        uv: [0, 1]
-                            .map(|k| m[0] * v[0].uv[k] + m[1] * v[1].uv[k] + m[2] * v[2].uv[k]),
+                        uv,
                         ..v[0]
                     };
                     colour[i] = light(&part.material, &at, mix(p), n)

@@ -5,18 +5,18 @@ mod array;
 mod file;
 mod foliage;
 mod mesh;
+pub mod pictures;
 mod plate;
 mod stand;
 mod surface;
 #[cfg(test)]
 mod tests;
-pub use foliage::BLADE;
 pub(crate) use mesh::stem_radius;
 pub use mesh::{Detail, Dress, Part, Vertex, mesh};
 pub use plate::{plate, sawn, wound};
 pub use stand::Stand;
 pub(crate) use stand::hash;
-pub use surface::{Marks, Material, Surface};
+pub use surface::{Material, Surface};
 
 /// A straight piece of wood, thinner at its far end.
 #[derive(Clone, Copy, Debug, PartialEq)]

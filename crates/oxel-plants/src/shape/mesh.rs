@@ -2,6 +2,7 @@
 use super::array::*;
 use super::{
     foliage::{self, Tuft, UP},
+    pictures::Kind,
     stand::{Stand, dice, hash, unit},
     surface::{self, Material, Surface},
 };
@@ -10,19 +11,19 @@ use crate::{math::PI, species::Tree};
 /// How near a mesh is looked at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Detail {
-    /// To 30 m, at most 20,000 triangles.
+    /// To 30 m, at most 40,000 triangles.
     Near,
-    /// To 150 m, at most 2,500.
+    /// To 150 m, at most 5,000.
     Middle,
-    /// Beyond, at most 150.
+    /// Beyond, at most 300.
     Far,
 }
 impl Detail {
     pub const fn budget(self) -> usize {
         match self {
-            Self::Near => 20_000,
-            Self::Middle => 2_500,
-            Self::Far => 150,
+            Self::Near => 40_000,
+            Self::Middle => 5_000,
+            Self::Far => 300,
         }
     }
 }
@@ -50,6 +51,10 @@ pub struct Vertex {
     pub limb: u16,
     /// How far it moves in wind, 0 for wood to 1.
     pub flutter: f32,
+    /// Which of its colours a piece has, 0 to 1, and how far out in the crown it hangs, 0
+    /// deep inside to 1.
+    pub tone: f32,
+    pub open: f32,
 }
 
 /// Triangles of one surface. Leaves are single sheets: draw both sides.
@@ -60,18 +65,36 @@ pub struct Part {
     pub indices: Vec<u32>,
 }
 
-/// A part in the making.
-pub struct Skin(pub Part);
+#[cfg(test)]
+impl Part {
+    /// Whether a card begins with this vertex: no triangle joins it to one before it.
+    pub fn starts(&self, vertex: u32) -> bool {
+        let with = |f: &&[u32]| f.contains(&vertex);
+        let mut of = self.indices.chunks(3).filter(with);
+        of.next().is_some_and(|f| f[0] == vertex) && of.all(|f| f.iter().all(|i| *i >= vertex))
+    }
+}
+
+/// A part in the making, and the tone of what comes next.
+pub struct Skin {
+    pub part: Part,
+    pub tone: f64,
+    pub open: f64,
+}
 impl Skin {
     pub fn new(material: Material) -> Self {
-        Self(Part {
-            material,
-            vertices: vec![],
-            indices: vec![],
-        })
+        Self {
+            part: Part {
+                material,
+                vertices: vec![],
+                indices: vec![],
+            },
+            tone: 0.5,
+            open: 1.,
+        }
     }
     pub fn triangles(&self) -> usize {
-        self.0.indices.len() / 3
+        self.part.indices.len() / 3
     }
     pub fn vertex(
         &mut self,
@@ -82,18 +105,20 @@ impl Skin {
         limb: u16,
         flutter: f64,
     ) -> u32 {
-        self.0.vertices.push(Vertex {
+        self.part.vertices.push(Vertex {
             position: p.map(|v| v as f32),
             normal: n.map(|v| v as f32),
             uv: uv.map(|v| v as f32),
             hangs: hangs as f32,
             limb,
             flutter: flutter as f32,
+            tone: self.tone as f32,
+            open: self.open as f32,
         });
-        self.0.vertices.len() as u32 - 1
+        self.part.vertices.len() as u32 - 1
     }
     pub fn face(&mut self, a: u32, b: u32, c: u32) {
-        self.0.indices.extend([a, b, c])
+        self.part.indices.extend([a, b, c])
     }
     /// A leaf of a cluster. It is lit mostly as a piece of the crown's
     /// surface, so that a crown looks round and not like confetti.
@@ -102,31 +127,18 @@ impl Skin {
         if dot(own, t.away) < 0. {
             own = scale(own, -1.)
         }
-        let snow = self.0.material.surface == Surface::Snow;
+        let snow = self.part.material.surface == Surface::Snow;
         let to = if snow { UP } else { t.away };
-        let shade = 0.6 * t.tone + 0.4 * dice(t.seed, 201 + index as u32);
+        self.tone = 0.6 * t.tone + 0.4 * dice(t.seed, 201 + index as u32);
         let first = p.map(|p| {
             let local = scale(sub(p, t.at), 0.35 / t.long);
             let n = unit(add(add(to, scale(own, 0.4)), local));
             let far = (norm(sub(p, t.at)) / t.long).min(1.);
-            let open = t.open * (0.75 + 0.25 * far);
+            self.open = t.open * (0.75 + 0.25 * far);
             let flutter = if snow { 0. } else { 0.35 + 0.65 * far };
-            self.vertex(p, n, [shade, open], t.hangs, t.limb, flutter)
+            self.vertex(p, n, [0.; 2], t.hangs, t.limb, flutter)
         });
         self.face(first[0], first[1], first[2])
-    }
-    /// A twig as one triangle that shows its breadth from the side.
-    pub fn blade(&mut self, t: &Tuft, from: V3, to: V3, thick: f64, index: usize) {
-        let way = unit(sub(to, from));
-        let round = 6. * dice(t.seed, 300 + index as u32);
-        let across = unit(cross(way, [round.cos(), 0.2, round.sin()]));
-        let wide = scale(across, 0.5 * thick);
-        let n = unit(add(t.away, scale(cross(across, way), 0.5)));
-        let long = norm(sub(to, from));
-        let a = self.vertex(add(from, wide), n, [0., 0.], t.hangs, t.limb, 0.2);
-        let b = self.vertex(sub(from, wide), n, [thick, 0.], t.hangs, t.limb, 0.2);
-        let c = self.vertex(to, n, [0., long], t.hangs, t.limb, 0.6);
-        self.face(a, b, c)
     }
     /// A round piece of wood.
     pub fn tube(
@@ -184,7 +196,7 @@ impl Skin {
         sides: usize,
         limb: u16,
     ) {
-        let start = self.0.vertices.len() as u32;
+        let start = self.part.vertices.len() as u32;
         let around = rings[0].1.max(rings[rings.len() / 2].1);
         for &(middle, r, along, hangs, flutter) in rings {
             // The last corner is the first again, where the bark meets itself.
@@ -207,41 +219,22 @@ impl Skin {
 }
 
 /// How a crown is drawn: clusters, triangles in each, and how much longer
-/// clusters and broader leaves are than grown, which fills the crown when
-/// there are few.
+/// clusters are than grown, which fills the crown when there are few.
 struct Crown {
     count: usize,
     each: usize,
     grow: f64,
-    fat: f64,
 }
 fn crown(shape: &str, detail: Detail) -> Crown {
-    let c = |count, each, grow, fat| Crown {
-        count,
-        each,
-        grow,
-        fat,
-    };
+    let c = |count, each, grow| Crown { count, each, grow };
     use Detail::*;
     match (shape, detail) {
-        ("palm", Near) => c(40, 650, 1., 1.),
-        ("palm", Middle) => c(40, 74, 1., 5.),
-        ("palm", Far) => c(40, 5, 1., 1.65),
-        ("spruce", Near) => c(1100, 14, 1.55, 1.05),
-        ("spruce", Middle) => c(280, 7, 1.45, 1.8),
-        ("spruce", Far) => c(125, 1, 1.125, 1.6),
-        ("pine", Near) => c(1100, 15, 1.65, 1.3),
-        ("pine", Middle) => c(330, 6, 1.65, 2.4),
-        ("pine", Far) => c(125, 1, 1.7, 1.),
-        ("birch", Near) => c(1100, 15, 1.4, 0.95),
-        ("birch", Middle) => c(290, 7, 1.4, 1.4),
-        ("birch", Far) => c(125, 1, 1.63, 1.),
-        ("oak", Near) => c(1100, 15, 1.35, 1.),
-        ("oak", Middle) => c(340, 6, 1.35, 1.5),
-        ("oak", Far) => c(120, 1, 1.85, 1.),
-        (_, Near) => c(1100, 14, 1.2, 1.),
-        (_, Middle) => c(340, 6, 1.25, 1.5),
-        (_, Far) => c(125, 1, 2.28, 1.),
+        ("palm", Near) => c(40, 650, 1.),
+        ("palm", Middle) => c(40, 74, 1.),
+        ("palm", Far) => c(40, 5, 1.),
+        (_, Near) => c(1100, 6, 1.7),
+        (_, Middle) => c(500, 4, 1.5),
+        (_, Far) => c(120, 2, 1.4),
     }
 }
 
@@ -294,6 +287,8 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
     };
     let snow = dress.snow.max(0.) as f64;
     let [mut bark, mut twig, mut leaf] = surface::of(shape, tree.height, dead).map(Skin::new);
+    let mut bare_twigs = Skin::new(surface::twigs(shape));
+    let cards = surface::cards(shape);
     let mut white = Skin::new(surface::SNOW);
     let shrub = stand.shrub();
     let palm = shape == "palm";
@@ -406,11 +401,9 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
         Detail::Middle => 18 * count,
         Detail::Far => 0,
     };
-    // Its twig shows to 30 m.
-    let stalk = usize::from(detail == Detail::Near && !palm);
     let each = plan
         .each
-        .min((room.saturating_sub(spare) / count.max(1)).saturating_sub(pads + stalk));
+        .min((room.saturating_sub(spare) / count.max(1)).saturating_sub(pads));
     for (i, (c, tip)) in clusters.iter().zip(&tips).take(count).enumerate() {
         let own = 5000 + i as u32;
         if dead && (gone[c.limb as usize] || dice(seed, own) > left) {
@@ -434,7 +427,7 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
             unit([from[0], from[1] * 2. * squat + 0.15 * stand.radius, from[2]])
         };
         let at = sub(*tip, scale(out, long));
-        let seat = (stalk > 0).then(|| {
+        let seat = (!palm).then(|| {
             let [a, b] = stand.limb(c.limb as usize).0;
             let way = sub(b, a);
             let on = dot(sub(stand.place(c.limb as usize, c.at), a), way);
@@ -447,13 +440,7 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
             at,
             out,
             side,
-            up: cross(side, out),
             long,
-            behind: if stalk > 0 {
-                1. - 1. / (plan.grow * thin)
-            } else {
-                0.
-            },
             seat,
             seed: hash(seed, own) as u32,
             hangs: hangs(limb, high),
@@ -465,7 +452,7 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
             },
             away,
             // Broader when snow or many limbs took their share of the budget.
-            fat: plan.fat * (plan.each as f64 / each.max(1) as f64).sqrt(),
+            fat: 1.,
             // Fronds yellow with age. The first are the youngest.
             tone: if palm {
                 1. - (i as f64 / count as f64).powi(3)
@@ -473,29 +460,22 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
                 dice(seed, own + 0x1_0000)
             },
         };
-        // A half-bare tree has some of its leaves, also where a cluster is one.
-        let green = (full * each as f64 + dice(seed, own + 0x2_0000)) as usize;
-        if green > 0 {
-            foliage::leaves(&mut leaf, shape, &t, green)
-        }
-        if palm && green > 0 && detail != Detail::Far {
-            foliage::rib(&mut twig, &t, if detail == Detail::Near { 8 } else { 3 });
+        if palm {
+            foliage::frond(&mut leaf, &t, each);
+            if detail != Detail::Far {
+                foliage::rib(&mut twig, &t, if detail == Detail::Near { 8 } else { 3 });
+            }
             if detail == Detail::Near && i < 8 && tree.height > 5. {
                 foliage::nut(&mut twig, &t, i)
             }
-        }
-        let brown = each - green;
-        // The first of the bare twigs is the same one.
-        if stalk > 0 && brown == 0 {
-            foliage::stalk(&mut twig, shape, &t)
-        }
-        if brown > 0 && !palm {
-            let thick = match detail {
-                Detail::Near => 0.012,
-                Detail::Middle => 0.05,
-                Detail::Far => 0.17,
+        } else {
+            // A half-bare tree has leaves on some of its twigs.
+            let (skin, kind) = match () {
+                () if dead => (&mut bare_twigs, Kind::Dead),
+                () if dice(seed, own + 0x2_0000) < full => (&mut leaf, Kind::Leafy),
+                () => (&mut bare_twigs, Kind::Bare),
             };
-            foliage::twigs(&mut twig, shape, &t, brown, thick)
+            foliage::card(skin, cards, kind, &t, (each / 2).max(1));
         }
         if pads > 0 && bare {
             foliage::line(&mut white, &t, snow)
@@ -503,9 +483,9 @@ pub fn mesh(tree: &Tree, seed: u32, detail: Detail, dress: Dress) -> Vec<Part> {
             foliage::pad(&mut white, shape, &t, snow)
         }
     }
-    [bark, twig, leaf, white]
+    [bark, twig, leaf, bare_twigs, white]
         .into_iter()
-        .map(|s| s.0)
+        .map(|s| s.part)
         .filter(|p| !p.indices.is_empty())
         .collect()
 }

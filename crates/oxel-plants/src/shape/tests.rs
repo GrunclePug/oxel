@@ -299,17 +299,21 @@ fn no_leaf_hangs_in_the_air() {
                         }
                     }
                 }
-                // Its last corner is its point. Broad leaves have more of their twig
-                // behind the triangle, and the tufts of a pine begin at the point.
-                let blade = match kind.shape {
-                    "spruce" => 1.,
-                    "pine" => f64::INFINITY,
-                    _ => BLADE,
-                };
-                let leaves = of(&[Surface::Leaf]);
+                // The first two corners of a card are its foot, and its first triangle has both.
+                let leaves: Vec<[V3; 3]> = parts
+                    .iter()
+                    .filter(|p| p.material.surface == Surface::Leaf)
+                    .flat_map(|p| {
+                        let feet = p.vertices.iter().zip(&p.vertices[1..]);
+                        feet.zip(0_u32..)
+                            .filter(|(_, i)| p.starts(*i))
+                            .map(|((a, b), _)| {
+                                [a.position, b.position, a.position].map(|p| p.map(f64::from))
+                            })
+                    })
+                    .collect();
                 let hangs = |p: &&[V3; 3]| {
-                    let way = sub(scale(add(p[0], p[1]), 0.5), p[2]);
-                    let foot = add(p[2], scale(way, 1. / blade));
+                    let foot = scale(add(p[0], p[1]), 0.5);
                     !around(cell(foot)).any(|n| held.contains(&n))
                 };
                 let free = leaves.iter().filter(hangs).count();
