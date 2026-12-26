@@ -320,9 +320,7 @@ mod tests {
             let home = home();
             home.skin(home.sky.find("Earth").unwrap())
                 .look(
-                    home()
-                        .chart
-                        .up(Location::new(x, 0., 0.).on(home().chart.id)),
+                    home.chart.up(Location::new(x, 0., 0.).on(home.chart.id)),
                     1.,
                 )
                 .height

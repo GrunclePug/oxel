@@ -222,6 +222,7 @@ impl Aloft {
 
 #[cfg(test)]
 mod tests {
+    use super::super::home::home;
     use super::super::{ORBITER, ORBITER_MADE, Vessel, orbiting};
     use super::*;
     use std::sync::Arc;
@@ -230,8 +231,8 @@ mod tests {
     #[test]
     fn the_sky_is_that_of_the_ship_that_somebody_flies() {
         let ship = |later: i64| {
-            let mut f = orbiting(ORBITER_MADE.design.clone());
-            f.time = Time(HOME.morning.0 + later * Time::SECOND);
+            let mut f = orbiting(home(), ORBITER_MADE.design.clone());
+            f.time = Time(home().morning.0 + later * Time::SECOND);
             Shown {
                 flight: Some(Arc::new(Vessel::new(&ORBITER_MADE).dials(&f))),
                 ..Shown::new(&ORBITER, Location::ZERO)
