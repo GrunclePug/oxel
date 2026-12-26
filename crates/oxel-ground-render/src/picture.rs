@@ -55,6 +55,9 @@ params! {
         /// Hard ground has a sharp edge where it turns by more than this over 14 cm, the
         /// width of a cell. Everything below is rounded. 180° rounds all of it.
         pub edges: f64 = 25_f64.to_radians(), "edges" [0.1..=std::f64::consts::PI, unit::DEGREE];
+        /// How rough a steep face of soil or rock is beyond what level ground has. 0 adds
+        /// nothing.
+        pub relief: f64 = 1.5, "relief" [0.0..=8., "", 0.1];
     }
 }
 params! {

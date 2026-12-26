@@ -280,6 +280,42 @@ fn a_wall_is_evenly_lit_and_the_ground_over_it_level_up_to_its_edge() {
 }
 
 #[test]
+fn what_is_turned_for_steep_ground_leaves_level_ground_alone() {
+    let mut stage = Stage::new();
+    let mut apart = |rise: f64, turn: fn(&mut Picture)| {
+        stage.world = Domain::new_empty(move |[x, _]: [f64; 2]| Column {
+            height: rise * x.clamp(-3., 3.),
+            hardness: 0.6,
+            ..Column::default()
+        });
+        let camera = Orbit {
+            target: Location::ZERO,
+            yaw: 0.5 * PI,
+            pitch: 0.3,
+            range: 3.,
+            following: false,
+            align: false,
+            glance: 0.,
+            ..Orbit::default()
+        };
+        let mut with = |turn: fn(&mut Picture)| {
+            stage.picture = Picture::default();
+            turn(&mut stage.picture);
+            stage.seen(&camera, SIZE, &[]).expect("a picture")
+        };
+        let (a, b) = (with(|_| ()), with(turn));
+        let pairs = a.as_raw().iter().zip(b.as_raw());
+        let sum: f64 = pairs.map(|(a, b)| f64::from(a.abs_diff(*b))).sum();
+        sum / a.as_raw().len() as f64
+    };
+    let rough: fn(&mut Picture) = |p| p.ground.steep.relief = 8.;
+    let round: fn(&mut Picture) = |p| p.ground.steep.edges = PI;
+    assert_eq!([apart(0., rough), apart(0., round)], [0.; 2]);
+    let steep = apart(1.6, rough);
+    assert!(steep > 1., "a steep face differs by {steep} levels");
+}
+
+#[test]
 fn a_style_replaces_colours_and_a_broken_one_changes_nothing() {
     let mut stage = Stage::new();
     let natural = stage.image();

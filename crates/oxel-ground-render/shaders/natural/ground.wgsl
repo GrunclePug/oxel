@@ -603,6 +603,14 @@ fn nat_below(g:Ground, down:f32)->Ground {
     b.label+=b.p-g.p+vec3f(0.,min(g.snow_depth,down*g.view.y),0.);
     return b;
 }
+/// How steep a face is, from 0 below 35 degrees to 1 above 55.
+fn nat_steep(n:vec3f)->f32 { return 1.-smoothstep(0.574,0.819,n.y); }
+/// The relief that a steep face of soil or rock has beyond that of level ground: water and
+/// frost leave it rough. What is paved was cast even.
+fn nat_scarp(g:Ground, d:NatDetail, soil:f32)->vec3f {
+    let bare=max(soil,1.-smoothstep(0.35,0.65,g.paved));
+    return d.slope*(0.05*frame.picture.ground_steep_relief*nat_steep(g.n)*bare);
+}
 fn style_ground(g:Ground)->Material {
     // One field decides which spots are raised. Snow and soil settle in the
     // hollows, and rock shows on the bumps.
@@ -688,6 +696,7 @@ fn style_ground(g:Ground)->Material {
         film=max(film,shut);
     }
     layer.slope*=(1.-0.35*g.wet)*(1.-0.4*film);
+    layer.slope+=nat_scarp(g,below,soil);
     if snow>0.001 {
         let white=nat_snow(g,d,mix(g.p,g.snow_label,step(0.5,g.snow_fit)));
         if snow<0.999 {
