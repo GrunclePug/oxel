@@ -793,7 +793,7 @@ fn alike(a: &GroundCell, b: &GroundCell, far: f64) -> bool {
 /// The slope of a quantity across a cell from its two neighbours, per cell.
 /// It never overshoots either of them.
 #[inline]
-fn slope(before: f64, here: f64, after: f64) -> f64 {
+pub(crate) fn slope(before: f64, here: f64, after: f64) -> f64 {
     let (a, b) = (here - before, after - here);
     if a * b <= 0. {
         return 0.;

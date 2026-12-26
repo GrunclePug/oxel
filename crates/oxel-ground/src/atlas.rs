@@ -1335,11 +1335,11 @@ impl Atlas {
         // have drawn this moment, so what changes belongs to the next one.
         let (next, now) = (self.serial + 1, self.now);
         #[cfg(test)]
-        self.given.extend(
-            retired
-                .iter()
-                .map(|(t, _)| (t.key, (0..SIDE * SIDE).map(|i| t.fine(i)).collect())),
-        );
+        self.given.extend(retired.iter_mut().map(|(t, _)| {
+            // Waves go on in the finer cells, see `ground::refill`.
+            t.adapt(0);
+            (t.key, (0..SIDE * SIDE).map(|i| t.fine(i)).collect())
+        }));
         crate::workers::each(&mut retired, 2, |_, (t, archive)| {
             *archive = Archive::encode(t, site, next, now)
         });
@@ -2115,6 +2115,55 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A tile gets finer cells while waves run through it that were elsewhere when it
+    /// grew coarse. Neither those nor the wide cells may show in the water.
+    #[test]
+    fn finer_cells_begin_with_the_waves_of_the_wide_ones() {
+        let wave = |i: usize, phase: f64| {
+            let [x, z] = [i % 16, i / 16].map(|v| (v as f64 + 0.5) * CELL);
+            0.05 * (0.9 * x + 0.4 * z + phase).sin()
+        };
+        for level in 1..=2 {
+            let mut t = Patch::new([0, 0], &Site::divide(Scenario::Rollover, 42), 0);
+            let still = |i: usize| -0.8 + 0.08 * ((3 * i) as f64).sin();
+            for (i, c) in t.data.iter_mut().enumerate() {
+                *c = GroundCell::default();
+                c.layer.bed = still(i);
+                c.sync();
+                c.env.water.depth = wave(i, 0.) - still(i);
+                c.env.water.vx = 3. * wave(i, 0.);
+            }
+            t.adapt(level);
+            let (n, side) = (t.n(), 1 << level);
+            for (j, c) in t.data.iter_mut().enumerate() {
+                let under = (0..side * side)
+                    .map(|k| (j / n * side + k / side) * SIDE + j % n * side + k % side);
+                let mean = under.map(|i| wave(i, 2.)).sum::<f64>() / (side * side) as f64;
+                c.env.water.depth = mean - c.env.water.bed;
+                c.env.water.vx = 3. * mean;
+            }
+            let had: f64 = t.data.iter().map(|c| c.env.water.depth).sum::<f64>() * t.area();
+            t.touch(5);
+            t.adapt(0);
+            let has: f64 = t.data.iter().map(|c| c.env.water.depth).sum::<f64>() * t.area();
+            assert!((has - had).abs() < 1e-12, "{had} m³ of water became {has}");
+            let mut off = [0_f64; 2];
+            for (i, c) in t.data.iter().enumerate() {
+                off[0] = off[0].max((c.env.head() - wave(i, 2.)).abs());
+                off[1] = off[1].max((c.env.water.vx - 3. * wave(i, 2.)).abs());
+            }
+            println!("level {level}: {:.2} mm, {:.4} m/s", 1e3 * off[0], off[1]);
+            // Of waves 50 mm high and 6.4 m long. The mean over a wide cell alone misses
+            // 2 mm of them at level 2.
+            assert!(
+                off[0] < [1e-3, 4.5e-3][level - 1] && off[1] < [3e-3, 13.5e-3][level - 1],
+                "from level {level} the water is {} m and {} m/s off",
+                off[0],
+                off[1]
+            );
         }
     }
 

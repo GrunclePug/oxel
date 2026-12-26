@@ -6,6 +6,7 @@ use oxel_hydro::Column;
 use oxel_hydro::Relief;
 use oxel_soil::{Layer, Profile, Strata};
 use std::{borrow::Borrow, sync::Arc};
+type Water = oxel_hydro::Cell<16>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GroundCell {
@@ -888,12 +889,74 @@ impl Residual {
             if s == &self.mean[i] {
                 continue;
             }
-            let a = self.group(i, n, s, shape);
+            let mut a = self.group(i, n, s, shape);
+            if s.env.water != self.mean[i].env.water {
+                refill(&mut a, src, i, n, shape);
+            }
             for (k, v) in children(i, n).into_iter().zip(a) {
                 self.pixels[k] = v;
             }
         }
         self.pixels
+    }
+}
+/// Water that covers wide cell `i` goes on between those beside it. What the finer cells
+/// kept are waves that have long run on, and one level in each wide cell would leave
+/// steps, which are waves as well.
+fn refill(four: &mut [GroundCell; 4], src: &[GroundCell], i: usize, n: usize, shape: &Relief) {
+    let covered = |i: usize| {
+        let e = &src[i].env;
+        let covers = e.water.depth > 0. && !shape.partially_wet(i, e.water.depth);
+        (covers && e.displacement == 0.).then_some(&e.water)
+    };
+    let Some(here) = covered(i) else { return };
+    let beside = [
+        [
+            (!i.is_multiple_of(n)).then(|| i - 1),
+            (i % n + 1 < n).then_some(i + 1),
+        ],
+        [i.checked_sub(n), (i + n < n * n).then_some(i + n)],
+    ]
+    .map(|k| k.map(|k| covered(k?)));
+    // Change over half of the way from one of the four to the next, along both axes. At the
+    // edge of the tile nobody says whether a slope goes on, so only that of a gentle wave
+    // does.
+    let quarter = |of: &dyn Fn(&Water) -> f64, gentle: f64| {
+        beside.map(|b| {
+            let own = of(here);
+            0.25 * match b.map(|w| w.map(of)) {
+                [Some(a), Some(b)] => crate::atlas::leaf::slope(a, own, b),
+                [Some(a), None] => (own - a).clamp(-gentle, gentle),
+                [None, Some(b)] => (b - own).clamp(-gentle, gentle),
+                [None, None] => 0.,
+            }
+        })
+    };
+    let line = |[x, z]: [f64; 2]| [-x - z, x - z, z - x, x + z];
+    let bed = four.iter().map(|c| c.env.water.bed).sum::<f64>() / 4.;
+    let level = four.each_ref().map(|c| here.depth + bed - c.env.water.bed);
+    let gentle = 0.1 * here.depth;
+    let tilt = line(quarter(&|w| w.bed + w.depth, gentle));
+    let mut depth: [f64; 4] = std::array::from_fn(|k| level[k] + tilt[k]);
+    // Too thin for such a slope.
+    if depth.iter().any(|h| *h <= 0.) {
+        depth = level;
+    }
+    if depth.iter().any(|h| *h <= 0.) {
+        return;
+    }
+    let swift = gentle * (oxel_systems::GRAVITY / here.depth).sqrt();
+    let speed = [quarter(&|w| w.vx, swift), quarter(&|w| w.vz, swift)].map(line);
+    let push = speed.map(|v| {
+        let all: f64 = v.iter().zip(depth).map(|(v, h)| v * h).sum();
+        all / (4. * here.depth)
+    });
+    for (k, c) in four.iter_mut().enumerate() {
+        let w = &mut c.env.water;
+        w.depth = depth[k];
+        w.vx = here.vx + speed[0][k] - push[0];
+        w.vz = here.vz + speed[1][k] - push[1];
+        w.cargo = here.cargo.map(|v| v * (depth[k] / here.depth));
     }
 }
 

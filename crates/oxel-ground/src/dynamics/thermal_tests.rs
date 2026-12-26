@@ -604,6 +604,9 @@ fn snow_that_only_warms_catches_up_exactly() {
     // dry and left alone, dry, wet once.
     let mut apart = [(0f64, 0, [0; 2], 0.); 3];
     let mut wetted = std::collections::HashSet::new();
+    // Since which tick each world has each tile, and how often they differed in that.
+    let mut since = [(); 2].map(|_| std::collections::HashMap::new());
+    let mut late = 0;
     for tick in 0..400 {
         for (w, asked) in worlds.iter_mut().zip(&mut asked) {
             w.set_weather(0., air(tick), false);
@@ -633,6 +636,12 @@ fn snow_that_only_warms_catches_up_exactly() {
                 wetted.insert(t.key);
             }
         }
+        for (w, since) in worlds.iter().zip(&mut since) {
+            since.retain(|key, _| w.bed.map.ids.contains_key(key));
+            for key in w.bed.map.ids.keys() {
+                since.entry(*key).or_insert(tick);
+            }
+        }
         let [a, b] = &worlds;
         let mut warmed = 0;
         for s in a.bed.map.patches.iter().filter(|s| s.pace.waits == 0.) {
@@ -641,6 +650,12 @@ fn snow_that_only_warms_catches_up_exactly() {
                 continue;
             };
             if s.level != t.level {
+                continue;
+            }
+            // A wave can bring one in earlier in one of them, and there its snow has
+            // cooled for longer.
+            if since[0][&s.key] != since[1][&s.key] {
+                late += 1;
                 continue;
             }
             // Ground that was put away came back in steps, each world at its own time. And
@@ -672,7 +687,8 @@ fn snow_that_only_warms_catches_up_exactly() {
             println!("{warmed} cells of dry snow, {} wet tiles", wetted.len());
         }
     }
-    println!("{apart:?}, asked {asked:?}");
+    println!("{apart:?}, asked {asked:?}, {late} times another age");
+    assert!(late < 200, "{late} times a tile was older in one world");
     assert!(
         apart[0].0 < 1e-12 && apart[1].0 < 1e-4 && apart[2].0 < 0.05,
         "K, tick, tile and snow: {apart:?}"
