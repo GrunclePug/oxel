@@ -51,9 +51,9 @@ pub struct Shade {
 /// Place of a cell among the others.
 type Slot = [i64; 3];
 impl Shade {
-    const SIDE: [usize; 3] = [96, 24, 96];
+    const SIDE: [usize; 3] = [256, 24, 256];
     /// Cells between the corner and the point the camera looks at.
-    const HALF: Vec3 = Vec3::new(48., 9.6, 48.);
+    const HALF: Vec3 = Vec3::new(128., 9.6, 128.);
     /// Two cells of the ground, so that a place falls on the same one wherever
     /// the frame of the picture begins.
     const CELL: f32 = (2. * oxel_ground::CELL) as f32;
