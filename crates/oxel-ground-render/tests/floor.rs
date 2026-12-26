@@ -149,6 +149,7 @@ impl Stage {
             rough: 1.,
             metal: 0.,
             glow: 0.,
+            coat: 0.,
         };
         let board = [
             corner(-2., 0., -2.),
