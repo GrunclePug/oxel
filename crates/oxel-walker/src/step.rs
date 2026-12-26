@@ -61,6 +61,7 @@ impl Person {
     pub fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
         self.rebase(origin);
         self.ease(dt);
+        self.grasp(dt);
         if !std::mem::replace(&mut self.placed, true) {
             let [x, y, z] = self.hip;
             let bed = self.under(ground, x, y + 2., z, 0.).1;
@@ -118,6 +119,7 @@ impl Person {
         let moved = sub(self.hip, from);
         self.tire((moved[0].hypot(moved[2]) / dt).min(10.), dt);
         self.press(ground, dt);
+        self.leant = 0.;
     }
 
     /// Go over into standing and out of it, never at once.
@@ -418,7 +420,10 @@ impl Person {
                 let arm = self.lever(f);
                 let tall = (self.hip[1] - f.at[1]).max(0.4);
                 let free = [0, 1].map(|k| load * (ask[k] / g.max(0.1) + 0.53 * arm[k] / tall));
-                let want = limit(free, self.habit.margin * self.hold * load);
+                let want = limit(
+                    free,
+                    self.habit.margin * self.hold * load * (1. - self.leant),
+                );
                 // What wind and water push with and the feet cannot hold.
                 let beyond =
                     (pushed / g.max(0.1) - self.habit.margin * self.hold).max(0.) * load / m;

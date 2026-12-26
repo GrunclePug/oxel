@@ -18,5 +18,5 @@ pub mod water;
 pub use deck::Deck;
 pub use habit::Habit;
 pub use limbs::Manner;
-pub use person::{Books, Build, Intent, Person, Sole, Swimming};
+pub use person::{Books, Build, Intent, Person, Sole, Swimming, Touch};
 pub use pose::Shown;

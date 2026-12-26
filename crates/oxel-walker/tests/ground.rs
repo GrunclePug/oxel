@@ -347,6 +347,30 @@ fn a_moving_deck_carries_people_and_gets_their_weight() {
     );
 }
 
+/// Whoever leans against a push gives it to what they stand on, and stays where they are.
+/// More than the feet hold comes back.
+#[test]
+fn feet_pass_a_push_on_to_the_deck() {
+    let mut world = strip(|_| rock(), 20.);
+    let mut who = Person::new(Location::new(0., 1.2, 0.), 0.);
+    who.decks.push(Deck {
+        boxes: vec![[[-1., 1., -2.], [1., 1.2, 2.]]],
+        ..Deck::default()
+    });
+    (0..60).for_each(|_| step(&mut world, &mut who));
+    let (start, _) = (who.at(), who.decks[0].take());
+    let mut gave = 0.;
+    for _ in 0..120 {
+        assert_eq!(who.brace([0., 0., 300. * DT], DT), [0.; 3]);
+        step(&mut world, &mut who);
+        gave += who.decks[0].take()[0][2];
+    }
+    assert!((gave / 600. - 1.).abs() < 0.02, "{gave} of 600 N s");
+    assert!(who.at().relative_to(start)[2].abs() < 0.02);
+    let [_, _, back] = who.brace([0., 0., 3000. * DT], DT);
+    assert!((1500. * DT..2990. * DT).contains(&back), "{back} N s");
+}
+
 /// Hips stay as high over a deck that rises as over one that does not.
 #[test]
 fn a_deck_that_rises_takes_people_along() {

@@ -43,6 +43,8 @@ pub struct Shown {
     /// 1 for somebody who swims.
     pub(crate) water: f64,
     pub(crate) swim: Swim,
+    /// How far each hand is on what it holds, and where that is.
+    pub(crate) grasps: [(f64, Touch); 2],
 }
 
 impl Person {
@@ -84,6 +86,7 @@ impl Person {
             limp: self.fall.map_or(Limp::default(), |f| f.limp(self.hip)),
             water: self.afloat,
             swim: self.swim,
+            grasps: self.grasps,
         }
     }
     /// How far the hips of somebody who stands are from over their feet: the weight goes
@@ -162,6 +165,17 @@ impl Shown {
                 back: mix(self.swim.back, to.swim.back, s),
                 ..to.swim
             },
+            grasps: std::array::from_fn(|i| {
+                let [(a, was), (b, now)] = [self.grasps[i], to.grasps[i]];
+                let mid = |p: Vec3, q: Vec3| [0, 1, 2].map(|k| mix(p[k], q[k], s));
+                // One that only starts goes to where it will be.
+                let was = if a > 0. { was } else { now };
+                let touch = Touch {
+                    at: mid(was.at, now.at),
+                    palm: unit_or(mid(was.palm, now.palm), Y),
+                };
+                (mix(a, b, s), touch)
+            }),
         }
     }
     /// Between the eyes.
@@ -636,6 +650,32 @@ impl Solver {
             ];
             turns = std::array::from_fn(|k| slerp(turns[k], wet[k], s.water));
             curl = curl.map(|c| mix(c, 0.05, s.water));
+        }
+        let (holds, touch) = s.grasps[i];
+        let holds = holds * holds * (3. - 2. * holds) * (1. - s.fall) * (1. - s.water);
+        if holds > 0. {
+            let at = self.hang(upper, collar, shoulder);
+            let ([ox, oz], [hx, hz]) = (side(s.yaw, i), heading(s.yaw));
+            // Fingers point ahead, or up where the palm lies against what is before them.
+            let ahead = [hx, 0., hz];
+            let along = if dot(ahead, touch.palm).abs() > 0.7 {
+                Y
+            } else {
+                ahead
+            };
+            let wrist = sub(touch.at, scale(along, 0.09));
+            // Elbows out and down.
+            let pole = [0.5 * ox - 0.3 * hx, -0.8, 0.5 * oz - 0.3 * hz];
+            let long = [norm(sub(f, u)), norm(sub(h, f))];
+            let (joint, end) = bend(at, wrist, long, pole);
+            let back = [0., 0., -1.];
+            let there = [
+                aim(sub(f, u), back, sub(joint, at), pole),
+                aim(sub(h, f), back, sub(end, joint), pole),
+                aim(sub(k, h), scale(X, -sign), along, touch.palm),
+            ];
+            turns = std::array::from_fn(|k| slerp(turns[k], there[k], holds));
+            curl = curl.map(|c| mix(c, 0.35, holds));
         }
         self.hang(upper, collar, turns[0]);
         self.hang(fore, upper, turns[1]);

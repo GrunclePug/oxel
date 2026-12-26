@@ -123,6 +123,15 @@ pub(crate) struct Spring {
     pub speed: f64,
 }
 
+/// Where a hand is on something that it holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Touch {
+    /// From the middle between the hips, in the axes of the world, m.
+    pub at: Vec3,
+    /// Which way the palm faces, of unit length.
+    pub palm: Vec3,
+}
+
 pub struct Person {
     pub build: Build,
     /// How the upper body moves on top of the steps.
@@ -135,12 +144,16 @@ pub struct Person {
     /// Velocity of the air at the height of the chest, and its density in kg/m³.
     pub wind: Vec3,
     pub air: f64,
+    /// Where the hands hold something, the left and the right one. None lets an arm swing.
+    pub hands: [Option<Touch>; 2],
     /// What else there is to stand on near this person.
     pub decks: Vec<Deck>,
     /// The first of four numbers that tell the prints of this person from those
     /// of others and from wheels: heel and toes, left and right.
     pub prints: usize,
 
+    /// How far each hand is on its way to what it holds, 0 to 1, and where that is or was.
+    pub(crate) grasps: [(f64, Touch); 2],
     /// All positions are metres from here. It follows the person.
     pub(crate) origin: Location,
     /// The middle between the hips.
@@ -209,6 +222,8 @@ pub struct Person {
     pub(crate) span: f64,
     /// How well the soles hold, as friction.
     pub(crate) hold: f64,
+    /// The share of that which [`Person::brace`] has used up in this tick.
+    pub(crate) leant: f64,
     /// Offset of the weight that wind and current ask for, m.
     pub(crate) tip: [f64; 2],
     /// Work in J on the ground since `gone` metres, and N of drag in water.
@@ -304,8 +319,10 @@ impl Person {
             gravity: GRAVITY,
             wind: [0.; 3],
             air: 1.225,
+            hands: [None; 2],
             decks: Vec::new(),
             prints: 1000,
+            grasps: [(0., Touch::default()); 2],
             origin: at,
             hip: [0., STAND, 0.],
             velocity: [0.; 3],
@@ -350,6 +367,7 @@ impl Person {
             ticks: 0,
             span: 0.,
             hold: 0.7,
+            leant: 0.,
             tip: [0.; 2],
             crushed: 0.,
             gone: 0.,
@@ -396,6 +414,14 @@ impl Person {
         self.prints = old.prints;
         self.wind_left = old.wind_left;
         self.books = old.books;
+    }
+    /// The hands go to what they hold, and back.
+    pub(crate) fn grasp(&mut self, dt: f64) {
+        for (hold, (share, touch)) in self.hands.iter().zip(&mut self.grasps) {
+            let to = f64::from(u8::from(hold.is_some()));
+            *share += (to - *share).clamp(-dt / GRASP, dt / GRASP);
+            *touch = hold.unwrap_or(*touch);
+        }
     }
     /// Between the feet. The world simulates the ground around it in full.
     pub fn at(&self) -> Location {
@@ -470,6 +496,42 @@ impl Person {
     pub fn books(&self) -> Books {
         self.books
     }
+    /// The push along the ground that their feet can hold against for so many s, N s.
+    pub fn withstands(&self, long: f64) -> f64 {
+        if self.grounded() && !self.lies() {
+            self.hold * self.mass() * self.gravity * long
+        } else {
+            0.
+        }
+    }
+    /// Lean against a push, in N s, that comes over so many s. What they stand on gets as
+    /// much of it as the feet hold, and all that presses down. The answer is the rest.
+    pub fn brace(&mut self, push: Vec3, long: f64) -> Vec3 {
+        let most = self.withstands(long);
+        if most <= 0. {
+            return push;
+        }
+        let [x, y, z] = push;
+        let share = (most / x.hypot(z).max(1e-9)).min(1.);
+        let held = [x * share, y.min(0.), z * share];
+        let down = self.feet.iter().filter(|f| f.down).count();
+        let each = scale(held, 1. / down as f64);
+        let now = (self.span / long).min(1.);
+        self.leant = (self.leant + share * norm([x, 0., z]) / most).min(1.);
+        for f in self.feet.iter_mut().filter(|f| f.down) {
+            match f.deck {
+                Some((d, _)) => self.decks[d].push(f.at, each, self.origin, 0.),
+                // The ground feels it as the load that it is for all of that time.
+                None => {
+                    f.given = add(f.given, scale(each, now));
+                    f.pressed -= each[1] * now;
+                }
+            }
+        }
+        self.still = 0.;
+        self.books.feet = sub(self.books.feet, held);
+        sub(push, held)
+    }
     /// A blow, in N s at a height over the hips. It can knock the person over. What only
     /// stops their own way does not, nor what pushes back when they walk against it: they
     /// see it and brace.
@@ -501,6 +563,9 @@ pub(crate) const LEG: f64 = 0.867;
 pub(crate) const ANKLE: f64 = 0.099;
 /// Half the distance between the feet across the way.
 pub(crate) const HALF: f64 = 0.066;
+
+/// Seconds that a hand takes to a thing.
+const GRASP: f64 = 0.2;
 
 /// Unit vector to the left for foot 0 and to the right for foot 1.
 pub(crate) fn side(yaw: f64, foot: usize) -> [f64; 2] {
