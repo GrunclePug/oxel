@@ -19,9 +19,12 @@ fn deck_at(place:vec3f)->vec4f { return textureSampleLevel(cloud_air,pack_sample
 fn cloud_shade(p:vec3f)->f32 {
     if frame.deck[2].w<=0. { return 0.; }
     let high=frame.deck[0].w+p.y-frame.eye.y;
-    if high>=frame.deck[3].y { return 0.; }
+    // Clouds are drawn so far from the eye, see `billows_on`, and their shadows end with them.
+    // From an orbit the same few covered the whole planet.
+    let drawn=1.-smoothstep(0.6,1.,length(p-frame.eye.xyz)/frame.deck[9].y);
+    if high>=frame.deck[3].y || drawn<=0. { return 0.; }
     let depth=deck_at(deck_place(p.xz-frame.eye.xz,high)).g;
-    return 1.-exp(-frame.deck[3].w*depth);
+    return drawn*(1.-exp(-frame.deck[3].w*depth));
 }
 
 const DECK_EARTH=6.371e6;
