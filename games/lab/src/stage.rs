@@ -416,6 +416,13 @@ impl Stage {
         });
         learns.is_there()
     }
+    /// Waits until no thread has the driver compile anything.
+    pub fn rest(&mut self) {
+        // A look that failed has said so.
+        std::mem::take(&mut self.learnt)
+            .into_values()
+            .for_each(|l| drop(l.take()));
+    }
     /// Whether that goes on for rays.
     pub fn learns(&self) -> bool {
         let mut open = self.learnt.iter().filter(|(_, l)| !l.is_there());

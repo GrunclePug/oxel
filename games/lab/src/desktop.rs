@@ -64,6 +64,7 @@ pub fn run(options: Options) -> Result<()> {
             steps,
         }),
         active: None,
+        farewell: None,
         error: None,
     };
     event_loop.run_app(&mut app)?;
@@ -85,7 +86,32 @@ struct Application {
     options: Options,
     begun: Option<Begun>,
     active: Option<Session>,
+    /// The window is gone, and somebody waits for those who still use the card.
+    farewell: Option<Making<()>>,
     error: Option<anyhow::Error>,
+}
+impl Application {
+    /// Closes the window at once. The driver crashes when the program ends while one of our
+    /// threads has it compile shaders, so the end waits for them without a window.
+    fn leave(&mut self) {
+        let Some(Session { phase, gpu, .. }) = self.active.take() else {
+            return;
+        };
+        self.farewell = Some(Making::start("lab-farewell", move || {
+            match phase {
+                Phase::Opening(opening) => {
+                    opening.steps.give_up();
+                    // What it says is of no use to anybody now.
+                    drop(opening.play.map(Making::take));
+                }
+                Phase::Playing(mut play) => {
+                    play.note();
+                    play.stage.rest();
+                }
+            }
+            drop(gpu);
+        }));
+    }
 }
 impl ApplicationHandler for Application {
     fn resumed(&mut self, events: &ActiveEventLoop) {
@@ -102,7 +128,7 @@ impl ApplicationHandler for Application {
             }
         }
     }
-    fn window_event(&mut self, events: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, _: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let Some(s) = self.active.as_mut() else {
             return;
         };
@@ -111,7 +137,7 @@ impl ApplicationHandler for Application {
         }
         let _ = s.input.on_window_event(&s.window, &event);
         match event {
-            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::CloseRequested => self.leave(),
             WindowEvent::Focused(false) => {
                 if let Phase::Playing(play) = &mut s.phase {
                     play.game.desk.lose_focus();
@@ -129,7 +155,7 @@ impl ApplicationHandler for Application {
                             .to_text()
                             .is_some_and(|k| k.eq_ignore_ascii_case("q")) =>
                     {
-                        events.exit()
+                        self.leave();
                     }
                     PhysicalKey::Code(KeyCode::F11) => {
                         let new = s
@@ -156,22 +182,20 @@ impl ApplicationHandler for Application {
             WindowEvent::RedrawRequested => {
                 if let Err(e) = s.draw() {
                     self.error = Some(e);
-                    events.exit();
+                    self.leave();
                 }
             }
             _ => {}
         }
     }
-    fn exiting(&mut self, _: &ActiveEventLoop) {
-        if let Some(Session {
-            phase: Phase::Playing(play),
-            ..
-        }) = &mut self.active
-        {
-            play.note();
-        }
-    }
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        if let Some(last) = &self.farewell {
+            if last.is_there() {
+                events.exit();
+            }
+            events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + CALM));
+            return;
+        }
         let Some(s) = self.active.as_mut() else {
             return;
         };
@@ -434,6 +458,7 @@ impl Play {
     ) -> Result<Self> {
         let look = (habits.look(&options), options.map);
         let stage = Stage::open(gpu, size, format, look, steps)?;
+        anyhow::ensure!(!steps.are_over(), "nobody waits for this world");
         let (mut game, live) = world.take().unwrap_or_else(|panic| resume_unwind(panic))?;
         game.desk.traces = gpu.rays;
         let mut play = Self {

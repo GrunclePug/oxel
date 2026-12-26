@@ -52,6 +52,14 @@ impl Step {
 #[derive(Default)]
 pub struct Steps(AtomicU8);
 impl Steps {
+    const OVER: u8 = 1 << 7;
+    /// Nobody waits for the rest any more.
+    pub fn give_up(&self) {
+        self.0.fetch_or(Self::OVER, Ordering::Relaxed);
+    }
+    pub fn are_over(&self) -> bool {
+        self.0.load(Ordering::Relaxed) & Self::OVER != 0
+    }
     pub fn done(&self, step: Step) {
         self.0.fetch_or(1 << step as u8, Ordering::Relaxed);
     }
@@ -261,6 +269,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn steps_count_up_to_the_first_picture_also_when_nobody_waits() {
+        let steps = Steps::default();
+        steps.done(Step::Light);
+        assert_eq!(steps.now(), (Step::Ground, 0.25));
+        steps.done(Step::Ground);
+        assert_eq!(steps.now(), (Step::Crafts, 0.5));
+        assert!(!steps.are_over());
+        steps.give_up();
+        assert!(steps.are_over());
+    }
     #[test]
     fn whoever_asks_twice_comes_to_the_last_place() {
         let (mut game, mut field) = start();
