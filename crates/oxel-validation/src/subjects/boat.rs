@@ -60,6 +60,10 @@ const GAPS: &[(&str, &[&str])] = &[
         &["roll.inertia"],
     ),
     (
+        "a heavy prism that only just planes porpoises up to 2 degrees of trim too early",
+        &["plane.porpoise.mean"],
+    ),
+    (
         "sits on the planing hump with an instant rpm step that ventilates the prop",
         &["boat.rpm.3000"],
     ),
@@ -114,6 +118,7 @@ rigs! {
     "prism-that-planes" "Fridsma 1969, figure 11" hulls::planing_fit;
     "lifeboat-hull" "Metcalf et al. 2005, model 5628" hulls::wide;
     "prism-in-head-waves" "Fridsma 1969, table 2" hulls::waves;
+    "prism-that-porpoises" "Celano 1998, ADB240994, equation 1; Day and Haag 1952" hulls::porpoises, slow;
     "hull-that-drops" "CSS/TR-97/25 (1997), ADA351983" hulls::slam;
     "hull-that-rolls" "Brown and Klosinski 1994, R-2632" hulls::roll;
     "hull-that-drifts" "Brown and Klosinski 1994, R-2614; IIHR; MARIN 2011" hulls::drift;

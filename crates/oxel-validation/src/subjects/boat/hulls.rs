@@ -178,6 +178,71 @@ pub fn waves() -> Rows {
     ]
 }
 
+/// The trim at which a prism begins to porpoise: what Celano fitted to his tests and to those
+/// of Day and Haag, degrees. `load` is mass / (density beam³) and `fast` speed / √(g beam).
+fn begins(deadrise: f64, load: f64, fast: f64) -> f64 {
+    let lift = 2. * load / (fast * fast);
+    let steep = 15.7132 * (0.5 * lift).sqrt() * deadrise.powf(-0.2629);
+    0.1197 * deadrise.powf(0.7651) * steep.exp()
+}
+/// Pitch from end to end of a swing, degrees, from which on Day and Haag, and Celano after
+/// them, say that a hull porpoises.
+const SWINGS: f64 = 2.;
+/// Mean trim, and how far the pitch still swings at the end. The centre of mass lies `ahead`
+/// beams before the transom.
+fn planes(deadrise: f64, load: f64, fast: f64, ahead: f64) -> [f64; 2] {
+    let (b, slender) = (0.2286, 5.);
+    let mut tank = fridsma_tank(deadrise, slender, load, 100. * (1. - ahead / slender));
+    // As on his models: 10.4 in over the keel and 24 in of gyration for 17.5 in of beam.
+    tank.centre.y = 0.59 * b;
+    tank.gyration[0] = 1.37 * b;
+    let time = 8.;
+    let mut swing = [f64::MAX, f64::MIN];
+    let start = tank.rest();
+    let got = tank.run(fast * (G * b).sqrt(), time, &start, |t, body, _, _| {
+        if t > 0.75 * time {
+            let pitch = (body.turn * DVec3::Z).y.asin().to_degrees();
+            swing = [swing[0].min(pitch), swing[1].max(pitch)];
+        }
+    });
+    [got.trim, swing[1] - swing[0]]
+}
+/// Weight goes aft until the hull no longer calms down by itself.
+pub fn porpoises() -> Rows {
+    let mut jobs: Vec<Box<dyn FnOnce() -> f64 + Send>> = vec![];
+    for deadrise in [15., 20.] {
+        for load in [0.395, 0.523] {
+            for fast in [2.5, 3.5] {
+                jobs.push(Box::new(move || {
+                    let ([mut swings, mut calm], mut trim) = ([0.6, 2.4], f64::NAN);
+                    for _ in 0..6 {
+                        let ahead = 0.5 * (swings + calm);
+                        let [mean, swing] = planes(deadrise, load, fast, ahead);
+                        if swing > SWINGS {
+                            swings = ahead;
+                        } else {
+                            (calm, trim) = (ahead, mean);
+                        }
+                    }
+                    let real = begins(deadrise, load, fast);
+                    println!(
+                        "{deadrise} degrees, load {load}, Cv {fast}: calm down to {calm:.2} beams at a trim of {trim:.1}, real {real:.1}"
+                    );
+                    trim - real
+                }));
+            }
+        }
+    }
+    let errors = all(jobs);
+    vec![
+        ("plane.porpoise".into(), rms(errors.iter().copied())),
+        (
+            "plane.porpoise.mean".into(),
+            errors.iter().sum::<f64>() / errors.len() as f64,
+        ),
+    ]
+}
+
 /// A straight hull with one section, dropped level on still water.
 pub fn slam() -> Rows {
     let (length, beam) = (2.44, 0.61);
