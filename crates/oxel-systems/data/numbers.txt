@@ -71,12 +71,12 @@
  103 crates/oxel-divide/src/lib.rs
  198 crates/oxel-divide/src/surface.rs
   36 crates/oxel-divide/src/survey.rs
-  31 crates/oxel-drift/src/law.rs
-  20 crates/oxel-drift/src/seen.rs
+  36 crates/oxel-drift/src/law.rs
+  50 crates/oxel-drift/src/seen.rs
   14 crates/oxel-drift/src/shape.rs
    4 crates/oxel-drift/src/sheet.rs
   15 crates/oxel-drift/src/sweep.rs
-  11 crates/oxel-drift/src/system.rs
+  12 crates/oxel-drift/src/system.rs
    3 crates/oxel-drift/src/things.rs
   21 crates/oxel-ground-render/src/bodies.rs
   31 crates/oxel-ground-render/src/camera.rs
@@ -129,16 +129,16 @@
   16 crates/oxel-ground/src/debris.rs
    9 crates/oxel-ground/src/debris/blown.rs
   27 crates/oxel-ground/src/debris/film.rs
-  59 crates/oxel-ground/src/debris/haze.rs
+  58 crates/oxel-ground/src/debris/haze.rs
   39 crates/oxel-ground/src/debris/roost.rs
-  20 crates/oxel-ground/src/debris/snow.rs
+  27 crates/oxel-ground/src/debris/snow.rs
   17 crates/oxel-ground/src/debris/water.rs
    4 crates/oxel-ground/src/domain.rs
   21 crates/oxel-ground/src/dynamics.rs
    8 crates/oxel-ground/src/dynamics/bank.rs
    4 crates/oxel-ground/src/dynamics/fluid.rs
    2 crates/oxel-ground/src/dynamics/seepage.rs
-   1 crates/oxel-ground/src/dynamics/snow.rs
+   2 crates/oxel-ground/src/dynamics/snow.rs
    3 crates/oxel-ground/src/dynamics/soil_flow.rs
    7 crates/oxel-ground/src/edit.rs
   11 crates/oxel-ground/src/falling.rs
@@ -424,7 +424,7 @@
  130 games/lab/src/maps/mod.rs
    6 games/lab/src/maps/noise.rs
  141 games/lab/src/maps/shore.rs
-  52 games/lab/src/maps/snow.rs
+ 223 games/lab/src/maps/snow.rs
   43 games/lab/src/maps/strips.rs
   20 games/lab/src/options.rs
   10 games/lab/src/pilot.rs
