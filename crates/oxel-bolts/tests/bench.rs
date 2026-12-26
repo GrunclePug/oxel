@@ -4,6 +4,8 @@ use glam::DVec3 as V;
 use oxel_bodies::Bodies;
 use oxel_bolts::{Exhibit, Hands, Piece, Works, scene::Thing};
 use oxel_ground::{Column, Domain, Location, systems::TICK};
+use oxel_systems::Field;
+use oxel_systems::params::{Board, Order, Value};
 
 /// A game steps its world on a thread of its own.
 const _: () = {
@@ -19,7 +21,11 @@ struct Shop {
 }
 impl Shop {
     fn new(kind: Exhibit) -> Self {
+        Self::on(kind, 9.81)
+    }
+    fn on(kind: Exhibit, gravity: f64) -> Self {
         let mut world = Domain::new_box(|_: [f64; 2]| Column::default(), [[-3.; 2], [3.; 2]]);
+        pulls(&mut world, gravity);
         let bodies = Bodies::join(&mut world);
         let works = Works::new(&mut world, &bodies, kind, Location::ZERO, 0.3);
         let nuts = kind.bolts();
@@ -75,6 +81,10 @@ impl Shop {
         own.map(|p| p.at.relative_to(Location::ZERO)[1]).collect()
     }
 }
+fn pulls(world: &mut Domain, gravity: f64) {
+    let port = world.ports().gravity;
+    *world.graph_mut().edit(&port) = Field::new(move |_, _, _| [0., -gravity, 0.]);
+}
 /// Shapes of one bench.
 const EACH: usize = 15;
 fn is_nut(shape: usize) -> bool {
@@ -102,6 +112,14 @@ fn what_comes_off_goes_on_again() {
         };
         shop.go(nobody, 1.);
         assert_eq!(shop.steps(), new, "it is put down and wakes nobody");
+        assert!(!shop.works.bench(&shop.world).on.is_landing());
+        // The first touch is no blow, though all of it has come to rest before.
+        for _ in 0..30 {
+            shop.go(Hands { turn: 1., ..IDLE }, TICK);
+            let twist = shop.works.body(&shop.world).unwrap().twist;
+            let speed = twist.iter().fold(0f64, |most, x| most.max(x.abs()));
+            assert!(speed < 0.02, "the stand goes at {speed} m/s");
+        }
         shop.go(IDLE, 2.);
         let (before, body) = (shop.steps(), shop.works.body(&shop.world).unwrap());
         shop.go(IDLE, 1.);
@@ -240,6 +258,16 @@ fn the_lower_flange_falls_with_the_last_nut() {
         "one nut still holds it: {}",
         sunk(&shop)
     );
+    // With that loose nut on, the hand still gets the ring up for another.
+    shop.go(Hands { put: true, ..IDLE }, 2.);
+    let nuts = |shop: &Shop| {
+        let bench = shop.works.bench(&shop.world);
+        bench.on.all.nuts.iter().filter(|n| !n.gone).count()
+    };
+    assert_eq!(nuts(&shop), 2, "{}", sunk(&shop));
+    shop.go(Hands { tool: 3, ..off }, 4.);
+    assert_eq!(nuts(&shop), 1);
+    shop.go(IDLE, 1.);
     shop.go(Hands { next: 1, ..off }, 0.);
     // The driver does not go down with it, through the flange above.
     let (driver, plate) = (Thing::Tool(3), Thing::Plate);
@@ -269,7 +297,15 @@ fn the_lower_flange_falls_with_the_last_nut() {
         "it lies there, and that costs nothing"
     );
 
-    shop.go(Hands { put: true, ..IDLE }, 1.5);
+    // Who asks for a nut and then pulls the flange off gets the flange.
+    let put = Hands { put: true, ..IDLE };
+    shop.go(put, 0.05);
+    shop.go(Hands { pull: true, ..IDLE }, 3.);
+    assert!(shop.works.bench(&shop.world).on.all.is_bare());
+    shop.go(put, 1.);
+    assert!(!shop.works.bench(&shop.world).on.all.is_bare());
+
+    shop.go(put, 1.5);
     let fingers = Hands { turn: 1., ..IDLE };
     shop.go(fingers, 3.);
     assert!(sunk(&shop) < 2e-3, "a hand holds it: {}", sunk(&shop));
@@ -307,5 +343,130 @@ fn a_tool_comes_from_outside() {
                 "tool {tool} turns it"
             );
         }
+        // Steps that end without a balance stall the game.
+        let work = shop.works.bench(&shop.world).on.all.all.work;
+        assert!(work.open < 5, "tool {tool}: {work:?}");
+    }
+}
+
+/// A player may turn everything to both of its ends in the middle of work.
+fn turn_every_parameter(kind: Exhibit, tool: i32) {
+    let mut shop = Shop::new(kind);
+    let mut board = Board::default();
+    board.read(&mut shop.works);
+    assert!(board.rows.len() > 10 && board.astray().next().is_none());
+    shop.go(Hands { tool, ..IDLE }, 0.5);
+    for row in &board.rows {
+        let ends = row.spec.range.map(Value::Number);
+        let orders = ends.map(|end| Order::Set(row.path.clone(), end));
+        let back = Order::Reset(row.path.clone());
+        for order in orders.into_iter().chain([back]) {
+            assert!(order.obey(&mut shop.works).is_empty(), "{order:?}");
+            for turn in [1., -1.] {
+                shop.go(Hands { turn, ..IDLE }, 0.2);
+            }
+            let bench = shop.works.bench(&shop.world);
+            let all = &bench.on.all;
+            let whole = |p: &oxel_bolts::part::Part| p.at.is_finite() && p.at.length() < 1.5;
+            assert!(all.all.parts.iter().all(whole), "after {order:?}");
+        }
+    }
+}
+#[test]
+fn no_parameter_breaks_the_flange() {
+    turn_every_parameter(Exhibit::Flange, 0);
+}
+#[test]
+fn no_parameter_breaks_the_wheel() {
+    turn_every_parameter(Exhibit::Wheel, 2);
+}
+
+/// With oil on the threads the same tool pulls the bolt tighter.
+#[test]
+fn oil_makes_a_bolt_tighter() {
+    let pull = |friction: f64| {
+        let mut shop = Shop::new(Exhibit::Wheel);
+        let order = Order::Set("friction".into(), Value::Number(friction));
+        assert!(order.obey(&mut shop.works).is_empty());
+        let driver = Hands {
+            tool: 2,
+            turn: 1.,
+            ..IDLE
+        };
+        shop.go(driver, 2.5);
+        shop.go(IDLE, 0.5);
+        shop.pull(0)
+    };
+    let [oil, dry] = [0.08, 0.4].map(pull);
+    assert!(oil > 1.3 * dry, "{oil} N with oil and {dry} N without");
+}
+
+/// Somebody takes the next tool, and the one before again at once.
+#[test]
+fn a_change_of_mind_loses_no_tool() {
+    let mut shop = Shop::new(Exhibit::Flange);
+    let on = Hands { turn: 1., ..IDLE };
+    shop.go(on, 2.);
+    shop.go(Hands { tool: 1, ..on }, 0.05);
+    shop.go(Hands { tool: -1, ..on }, 1.5);
+    let turned = |shop: &Shop| shop.works.bench(&shop.world).on.all.nuts[0].turned;
+    let before = turned(&shop);
+    shop.go(Hands { hard: true, ..on }, 2.);
+    assert!(turned(&shop) < before - 1e-3, "it turns the nut again");
+}
+
+/// On the moon the lower flange takes the time of the moon to come down, and a
+/// bench that sleeps hears of another gravity.
+#[test]
+fn the_flange_falls_as_the_place_pulls() {
+    let kind = Exhibit::Flange;
+    let falls = |gravity: f64| {
+        let mut shop = Shop::on(kind, gravity);
+        shop.go(IDLE, 1.);
+        let rests = shop.steps();
+        shop.go(IDLE, 0.5);
+        assert_eq!(shop.steps(), rests);
+        pulls(&mut shop.world, 1.1 * gravity);
+        shop.go(IDLE, 0.1);
+        assert!(shop.steps() > rests, "it wakes up");
+        pulls(&mut shop.world, gravity);
+
+        // Each nut until it is off. The last one lets the flange go, which takes
+        // some time from 5 to 30 cm below its lip.
+        let off = Hands { turn: -1., ..IDLE };
+        let mut time = 0.;
+        for nut in 0..8 {
+            let [tool, next] = if nut == 0 { [2, 0] } else { [0, 1] };
+            shop.go(Hands { tool, next, ..off }, 0.);
+            let mut ticks = 0;
+            loop {
+                shop.go(off, TICK);
+                ticks += 1;
+                let all = &shop.works.bench(&shop.world).on.all;
+                time += if (0.05..0.3).contains(&all.sunk()) {
+                    TICK
+                } else {
+                    0.
+                };
+                if all.nuts[nut].gone && (nut < 7 || all.sunk() > 0.3) {
+                    break;
+                }
+                assert!(ticks < 900, "nut {nut} at {gravity} m/s^2 after 15 s");
+            }
+            println!(
+                "nut {nut} at {gravity} m/s^2: {:.1} s",
+                f64::from(ticks) * TICK
+            );
+        }
+        time
+    };
+    let way = 0.3f64.sqrt() - 0.05f64.sqrt();
+    for gravity in [9.81, 1.62] {
+        let (time, law) = (falls(gravity), (2. / gravity).sqrt() * way);
+        // It rubs along the pipe, and a tick is 17 ms.
+        assert!(
+            time > 0.8 * law && time < 1.4 * law + 0.02,
+            "{time} s, {law} s"
+        );
     }
 }

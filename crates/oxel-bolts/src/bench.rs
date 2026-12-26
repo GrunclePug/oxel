@@ -6,12 +6,13 @@ use crate::carry::Carried;
 use crate::part::{Mass, last, six, speed_at};
 use crate::reach::{Reach, Spot, Stage, wrap};
 use crate::scene::{Exhibit, Thing};
-use crate::tool::{ARM, Tool, fingers};
+use crate::tool::{Tool, fingers};
+use crate::tuning::Tuning;
 use glam::{DQuat as Q, DVec3 as V};
 use oxel_bodies::{Bodies, Pose, Solid};
 use oxel_ground::{Domain, Location};
+use oxel_systems::params::{Params, Tuned, Walk};
 use oxel_systems::{Body, Io, Keep, Next, Port, Slot, Span, Step, Tape};
-use std::f64::consts::PI;
 use std::sync::{Arc, Mutex};
 
 /// What the player wants. Hand it over before every tick.
@@ -44,6 +45,7 @@ pub struct Bench {
     pub nut: usize,
     pub tool: usize,
     hands: Hands,
+    tuning: Tuning,
     /// Force of the arm now, N. It takes a while to pull hard.
     force: f64,
     /// The way of each tool, first of all that of the fingers, which have none.
@@ -61,26 +63,16 @@ pub struct Bench {
 }
 /// Its place in the box.
 const DRIVER: usize = 3;
-/// The hand takes a new grip after this much of a turn.
-const STROKE: f64 = PI / 3.;
-/// An arm needs this long to pull as hard as it can, s, and moves this fast at
-/// most, m/s.
-const SWELL: f64 = 0.7;
-const SWING: f64 = 0.7;
 /// A tool stays on the nut for this long after the last push, s.
 const LINGER: f64 = 0.6;
 /// So close is a tool where the hand wants it: m, m along the bolt, and rad.
 const NEAR: [f64; 3] = [1.5e-3, 2.5e-3, 0.04];
 /// A hand that gets no further tries again after this long, s.
 const TRIES: f64 = 0.4;
-/// So fast a hand lifts the lower flange, m/s, and this close below its lip it
-/// is up.
-const RAISE: f64 = 0.8;
+/// The lower flange is up when it is this close below its lip, m.
 const UP: f64 = 1.5e-3;
 /// And so slow that a nut stays on its bolt, m/s.
 const STILL: f64 = 0.02;
-/// So fast a hand takes a nut off to the side, m/s. That carries it over the rim.
-const ASIDE: f64 = 0.5;
 /// So fast do hands lift a plate, m/s. The engine for loose bodies presses out
 /// about 2 mm a tick, and nuts that lie on the plate have to keep up.
 const LIFT: f64 = 0.1;
@@ -102,6 +94,7 @@ impl Bench {
             nut: 0,
             tool: 1,
             hands: Hands::default(),
+            tuning: kind.tuning(),
             force: 0.,
             reach: [0, 1, 2, 3].map(|k| Reach::new(kind.rack(k))),
             from: None,
@@ -110,6 +103,16 @@ impl Bench {
             idle: LINGER,
             most: 0.,
         }
+    }
+    /// From now on it works with these.
+    fn tune(&mut self, to: &Tuning) {
+        let all = &mut self.on.all;
+        all.rubs(to.rub);
+        all.fingers = [to.hand.grip, to.hand.spin];
+        if let Some(Tool::Driver(d)) = all.held.as_mut().map(|h| &mut h.tool) {
+            d.rate = to.driver.blows;
+        }
+        self.tuning = to.clone();
     }
     fn held(&self) -> Tool {
         self.kind.tools()[self.tool].1
@@ -192,7 +195,7 @@ impl Bench {
                     // Straight off first. Turned on the nut it would jam.
                     way
                 } else {
-                    let ahead = 0.5 * STROKE * self.way();
+                    let ahead = 0.5 * self.tuning.hand.stroke * self.way();
                     self.on.all.fits(i, out + ahead)
                 };
                 // A bolt without its nut may be falling, and no hand goes along.
@@ -252,17 +255,18 @@ impl Bench {
             self.let_go(k);
         }
         let now = self.reach[k].stage;
-        if now <= Stage::Out && now >= wants {
-            // Out here it touches nothing, and its body may rest.
-            if self.is_out(k) && self.reach[k].speed() == 0. {
-                self.on.all.leave();
-            }
-            if self.reach[k].nut != self.nut && mine {
-                self.reach[k].nut = self.nut;
-            }
+        // Whoever changed his mind has let go of it. It becomes a body again
+        // outside the nut and nowhere else.
+        let wants = if now > Stage::Out && !self.is_out(k) {
+            wants.min(Stage::Out)
+        } else {
+            wants
+        };
+        if now < Stage::Out && mine {
+            self.reach[k].nut = self.nut;
         }
         let goal = self.spot(k);
-        let there = self.reach[k].go(&goal, dt);
+        let there = self.reach[k].go(&goal, self.tuning.hand.carries, dt);
         if self.is_out(k) {
             let aim = self.aim(k);
             self.on.all.guide(Some(aim));
@@ -274,6 +278,15 @@ impl Bench {
         if now == Stage::Over && near && self.reach[k].grip.take().is_some() && wants == Stage::On {
             // It is off the nut, and now it turns back for the next stroke.
             return;
+        }
+        if now == Stage::Out && now >= wants && (near || self.reach[k].late > TRIES) {
+            // Out here it touches nothing, and its body may rest.
+            if self.is_out(k) {
+                self.on.all.leave();
+            }
+            if mine {
+                self.reach[k].nut = self.nut;
+            }
         }
         match now {
             Stage::On if near && wants == Stage::On => {
@@ -287,7 +300,10 @@ impl Bench {
             _ if now < wants && near => {
                 if now == Stage::Out {
                     let (at, way) = self.aim(k);
-                    let tool = self.kind.tools()[k].1;
+                    let tool = match self.kind.tools()[k].1 {
+                        Tool::Driver(d) => Tool::Driver(d.at(self.tuning.driver.blows)),
+                        tool => tool,
+                    };
                     self.on.all.bring(tool, self.nut, at, way);
                     self.most = 0.;
                 }
@@ -298,10 +314,6 @@ impl Bench {
             }
             _ => {}
         }
-    }
-    /// Where tool `k` is on its way, and the nut it is for.
-    pub fn way_of(&self, k: usize) -> (Stage, usize) {
-        (self.reach[k].stage, self.reach[k].nut)
     }
     /// The body of the tool is where the hand wants it.
     fn is_near(&self, k: usize, goal: &Spot) -> bool {
@@ -323,9 +335,10 @@ impl Bench {
             all.squeeze(-turn);
             return false;
         };
-        let most = ARM * if hard { 2. } else { 1. };
-        self.force = (self.force + most * dt / SWELL).min(most * turn.abs());
-        all.push(-self.force * turn.signum(), SWING);
+        let hand = &self.tuning.hand;
+        let most = hand.arm * if hard { 2. } else { 1. };
+        self.force = (self.force + most * dt / hand.swells).min(most * turn.abs());
+        all.push(-self.force * turn.signum(), hand.swing);
         self.stuck = if all.is_blocked() {
             self.stuck + dt
         } else {
@@ -333,7 +346,7 @@ impl Bench {
         };
         let way = all.jaws().map_or(0., |j| j.1);
         let gone = self.from.map_or(0., |from| wrap(way - from));
-        gone.abs() > STROKE || self.stuck > 0.15
+        gone.abs() > hand.stroke || self.stuck > 0.15
     }
     /// The hand is where the tool has gone.
     fn feel(&mut self, k: usize) {
@@ -345,7 +358,7 @@ impl Bench {
     /// The hand stops, wherever the tool is now.
     fn let_go(&mut self, k: usize) {
         let all = &mut self.on.all;
-        all.push(0., SWING);
+        all.push(0., 0.);
         all.squeeze(0.);
         self.feel(k);
         self.from = None;
@@ -357,7 +370,9 @@ impl Bench {
     fn raise(&mut self, dt: f64) {
         let fingers = self.tool == 0 && self.idle < LINGER && !self.on.all.is_bare();
         let holds = self.puts || fingers && (self.on.all.is_lifted() || self.nuts() <= 1);
-        self.on.all.lift(holds.then_some(RAISE), dt);
+        self.on
+            .all
+            .lift(holds.then_some(self.tuning.hand.raise), dt);
     }
     /// Nobody does anything, and nothing moves.
     fn rests(&self) -> bool {
@@ -376,6 +391,7 @@ impl Bench {
         self.hands == none
             && !self.puts
             && self.on.all.is_asleep()
+            && !self.on.is_landing()
             && self.on.all.tool().is_none()
             && !self.on.all.is_lifted()
             && (1..4).all(lie)
@@ -428,7 +444,7 @@ fn tight(press: f64) -> f64 {
     if press < 11e6 { 0. } else { 0.5 * press }
 }
 
-/// Something to draw: a place in [`crate::scene::shapes`], and where it is.
+/// Something to draw: a place in [`crate::shapes()`], and where it is.
 #[derive(Clone, Copy, Debug)]
 pub struct Piece {
     pub shape: usize,
@@ -455,6 +471,9 @@ pub struct Works {
     /// How often the whole bench was put somewhere. Nothing may be drawn on its
     /// way between the ticks before and after.
     pub placed: u64,
+    tuning: Tuned<Tuning>,
+    /// Up to which change of these the bench has them.
+    tuned: u64,
 }
 /// So many loose nuts lie about at most. The oldest goes first.
 const LITTER: usize = 24;
@@ -470,7 +489,11 @@ impl Works {
         heading: f64,
     ) -> Self {
         let ports = world.ports();
-        let all = kind.ready();
+        let g = world
+            .graph()
+            .look(&ports.gravity)
+            .down(at, world.graph().now());
+        let all = kind.ready(g);
         let plate = plate(&all);
         let weighs = kind.weighs(&all);
         let solid = kind.stand(weighs, plate, all.sunk().max(0.), kind.bolts());
@@ -503,9 +526,11 @@ impl Works {
                 };
                 let mut bench = io.write(&bench);
                 bench.work(over.dt());
-                bench.haul(over.dt());
                 let down = io.read(&gravity).at(body.at, 0., over.from);
-                let push = bench.on.step(&body, V::from_array(down), over.dt());
+                let down = V::from_array(down);
+                let own = bench.on.base(&body).1.conjugate() * down;
+                bench.haul(own, over.dt());
+                let push = bench.on.step(&body, down, over.dt());
                 if let Some(push) = push {
                     io.give(&pushes).give(slot, 0, push, over);
                 }
@@ -526,6 +551,8 @@ impl Works {
             weighs,
             kind,
             placed: 0,
+            tuning: Tuned::new(kind.tuning()),
+            tuned: 0,
         }
     }
     fn slot(&self) -> Slot {
@@ -541,9 +568,15 @@ impl Works {
         for (slot, ..) in self.thrown.drain(..) {
             self.bodies.remove(world, slot);
         }
-        let all = self.kind.ready();
+        let g = world
+            .graph()
+            .look(&world.ports().gravity)
+            .down(at, world.graph().now());
+        let all = self.kind.ready(g);
         let own = self.bench(world).on.own;
-        *world.graph_mut().edit(&self.bench) = Bench::new(self.kind, Carried::new(all, own));
+        let mut bench = Bench::new(self.kind, Carried::new(all, own));
+        bench.tune(&self.tuning);
+        *world.graph_mut().edit(&self.bench) = bench;
         let pose = ground(world, at, heading);
         self.swap(world, pose, [[0.; 3]; 2]);
     }
@@ -560,9 +593,14 @@ impl Works {
         let solid = self.kind.stand(self.weighs, self.plate, self.sunk, nuts);
         let seat = self.kind.seat();
         let own = (seat.0 - V::from_array(solid.centre_of_mass()), seat.1);
-        world.graph_mut().edit(&self.bench).on.own = own;
+        let was = std::mem::replace(&mut world.graph_mut().edit(&self.bench).on.own, own).0;
+        // Its middle is elsewhere now, and that goes at a speed of its own.
+        let shift = Q::from_array(pose.turn) * (was - own.0);
+        let speed = V::from_array(speed) + V::from_array(spin).cross(shift);
         self.bodies.remove(world, self.slot());
-        let slot = self.bodies.throw(world, solid, pose, speed, spin);
+        let slot = self
+            .bodies
+            .throw(world, solid, pose, speed.to_array(), spin);
         *self.stand.lock().expect("no holder of the lock panicked") = slot;
     }
     pub fn bench<'w>(&'w self, world: &'w Domain) -> impl std::ops::Deref<Target = Bench> + 'w {
@@ -572,6 +610,9 @@ impl Works {
     /// last one is a body of the world from now on.
     pub fn hands(&mut self, world: &mut Domain, hands: Hands) {
         self.tidy(world);
+        if self.tuning.news(&mut self.tuned) {
+            world.graph_mut().edit(&self.bench).tune(&self.tuning);
+        }
         let (rests, was) = {
             let bench = self.bench(world);
             (bench.rests(), bench.hands)
@@ -593,9 +634,15 @@ impl Works {
                     bench.on.all.leave();
                 }
                 (bench.force, bench.most, bench.puts) = (0., 0., false);
+                bench.idle = bench.idle.max(LINGER);
                 bench.nut = (bench.nut as i32 + hands.next).rem_euclid(nuts) as usize;
                 bench.tool = (bench.tool as i32 + hands.tool).rem_euclid(4) as usize;
             }
+            if !hands.there {
+                bench.idle = bench.idle.max(LINGER);
+            }
+            // A hand that pulls the flange off, or goes away, puts nothing on.
+            bench.puts &= hands.there && !hands.pull;
             let (all, i) = (&mut bench.on.all, bench.nut);
             let mut put = (hands.put || bench.puts) && (all.is_bare() || all.nuts[i].gone);
             // The bolts are down with the ring, so somebody has to lift it.
@@ -670,7 +717,7 @@ impl Works {
                 if loose.nut.is_some() && self.kind == Exhibit::Flange {
                     // The hand takes it off the bolt and drops it beside the
                     // flange. Left alone it would lie on the hole.
-                    speed += axes * part.at.with_y(0.).normalize_or_zero() * ASIDE;
+                    speed += axes * part.at.with_y(0.).normalize_or_zero() * self.tuning.hand.aside;
                 }
                 let spin = last(&body.twist) + axes * part.spin();
                 (self.bench(world).thing(&loose), place, [speed, spin])
@@ -748,6 +795,11 @@ fn ground(world: &Domain, at: Location, heading: f64) -> Pose {
     Pose::at(at).turned([0., 1., 0.], heading)
 }
 
+impl Params for Works {
+    fn params(&mut self, to: &mut Walk<'_>) {
+        self.tuning.params(to);
+    }
+}
 impl Bench {
     fn thing(&self, loose: &Loose) -> Thing {
         match loose.nut {
@@ -822,7 +874,7 @@ impl Bench {
     }
     /// Two hands on the rim take the weight of the plate, hold it level and draw
     /// it off. Left to hang it would cant, and stick on its spigot.
-    fn haul(&mut self, dt: f64) {
+    fn haul(&mut self, gravity: V, dt: f64) {
         let all = &mut self.on.all;
         let free = !all.is_bare() && all.nuts.iter().all(|n| n.gone);
         if !free || !self.hands.pull {
@@ -836,10 +888,10 @@ impl Bench {
         let Mass::Own(mass, about) = plate.mass else {
             return;
         };
-        let two = 2. * ARM;
+        let two = 2. * self.tuning.hand.arm;
         // As if the hands felt what they do within the step, however long.
         let draw = (LIFT - plate.speed().y) * mass / (STEADY + dt);
-        let lift = V::Y * draw.clamp(-two, two) - all.all.gravity * mass;
+        let lift = V::Y * draw.clamp(-two, two) - gravity * mass;
         let level = (plate.turn * V::Y).cross(V::Y) - (2. * STEADY + dt) * plate.spin();
         let level = level * about.x / (STEADY + dt).powi(2);
         let level = level.clamp_length_max(two * self.kind.rim());
@@ -847,6 +899,6 @@ impl Bench {
     }
     /// The most that fingers put on this nut, N m.
     pub fn grip(&self) -> f64 {
-        fingers(self.kind.joint().flats)
+        self.tuning.hand.grip * fingers(self.kind.joint().flats)
     }
 }

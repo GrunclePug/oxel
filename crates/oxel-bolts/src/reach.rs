@@ -4,9 +4,8 @@
 use glam::{DQuat as Q, DVec3 as V};
 use std::f64::consts::{PI, TAU};
 
-/// How fast a hand carries a tool, m/s, how fast it turns it, rad/s, and how
-/// soon it does so, m/s^2.
-const PACE: f64 = 1.3;
+/// How fast a hand turns a tool, rad/s, and how soon it carries it at its speed,
+/// m/s^2.
 const TURNS: f64 = 7.;
 const GAINS: f64 = 9.;
 
@@ -107,15 +106,16 @@ impl Reach {
     pub fn to(&mut self, stage: Stage) {
         (self.stage, self.late) = (stage, 0.);
     }
-    /// Goes on towards a place. Returns whether it is there.
-    pub fn go(&mut self, goal: &Spot, dt: f64) -> bool {
+    /// Goes on towards a place, at this speed at most, m/s. Returns whether it is
+    /// there.
+    pub fn go(&mut self, goal: &Spot, pace: f64, dt: f64) -> bool {
         let s = &mut self.spot;
         let (round, way) = (wrap(goal.round - s.round), wrap(goal.way - s.way));
         let (far, high) = (goal.far - s.far, goal.high - s.high);
         let along = 0.5 * (s.far + goal.far) * round;
-        let left = far.hypot(high).hypot(along).max(way.abs() * PACE / TURNS);
+        let left = far.hypot(high).hypot(along).max(way.abs() * pace / TURNS);
         let was = self.speed;
-        self.speed = (was + GAINS * dt).min(PACE).min((2. * GAINS * left).sqrt());
+        self.speed = (was + GAINS * dt).min(pace).min((2. * GAINS * left).sqrt());
         let gone = 0.5 * (was + self.speed) * dt;
         let share = if left > 0. { gone / left } else { 1. };
         if share >= 1. {
@@ -144,7 +144,7 @@ mod tests {
         let times = [1. / 240., 1. / 60., 1. / 15.].map(|dt| {
             let mut reach = Reach::new(Spot::new(V::new(0., 0., 0.2), 0.));
             let mut time = 0.;
-            while !reach.go(&goal, dt) {
+            while !reach.go(&goal, 1.3, dt) {
                 assert!(reach.spot.at().with_y(0.).length() > 0.19);
                 time += dt;
                 assert!(time < 2.);

@@ -188,7 +188,10 @@ impl Assembly {
         let shank = self.all.shank(&self.nuts[i].bolt);
         let hold = Hold::new(shank.end, Q::IDENTITY, V::new(300., 0., 300.), [0., 2.]);
         let hold = self.all.link(nut, self.hand, Law::Hold(hold));
-        let hand = Law::Turn(Turn::new(0., fingers(self.nuts[i].joint.flats)));
+        let hand = Law::Turn(Turn::new(
+            0.,
+            self.fingers[0] * fingers(self.nuts[i].joint.flats),
+        ));
         let hand = self.all.link(nut, self.hand, hand);
         self.held = Some(Held {
             tool: Tool::Fingers,
@@ -259,6 +262,9 @@ impl Assembly {
     /// and its handle points to the angle `way`, both seen from the base.
     pub fn bring(&mut self, tool: Tool, i: usize, at: V, way: f64) {
         self.leave();
+        if self.nuts[i].gone {
+            return;
+        }
         self.wake(i);
         let joint = self.nuts[i].joint;
         let base = self.all.parts[self.base];
@@ -407,11 +413,15 @@ impl Assembly {
             let joint = &nut.joint;
             let (tip, along) = self.end(k);
             let end = self.all.thread(&nut.bolt).end;
-            out.push(Post {
-                top: plate.own(tip + along * V::Y * end),
-                radius: 0.5 * joint.size.d,
-                tall: end + 0.01,
-            });
+            let shank = self.all.shank(&nut.bolt);
+            // The rest of a torn bolt is too short to be in the way.
+            if !shank.metal.is_some_and(|m| m.broken()) {
+                out.push(Post {
+                    top: plate.own(tip + along * V::Y * end),
+                    radius: 0.5 * joint.size.d,
+                    tall: end + 0.01,
+                });
+            }
             if !nut.gone {
                 let (at, turn) = self.nut(k);
                 out.push(Post {
@@ -468,7 +478,7 @@ impl Assembly {
         if let Some(held) = self.held.as_ref().filter(|h| h.is_fingers(h.nut))
             && let Law::Turn(hand) = &mut self.all.links[held.hand].law
         {
-            hand.speed = held.trigger * SPIN;
+            hand.speed = held.trigger * self.fingers[1];
         }
         self.trigger();
     }

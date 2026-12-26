@@ -6,7 +6,7 @@ use egui::Key;
 use glam::DQuat;
 use oxel_bodies::Bodies;
 use oxel_bolts::{Exhibit, Hands, Works, mesh, scene::Thing};
-use oxel_ground::{Domain, Location};
+use oxel_ground::{Domain, Location, systems::params::Params};
 use oxel_ground_render::{Part, SolidVertex};
 use std::f64::consts::PI;
 
@@ -117,6 +117,9 @@ impl Craft for Bench {
     }
     fn moves(&mut self) -> Moves<'_> {
         Moves::World
+    }
+    fn params(&mut self) -> Option<&mut dyn Params> {
+        self.works.as_mut().map(|w| w as &mut dyn Params)
     }
     fn here(&self, world: &Domain) -> Option<Location> {
         Some(self.works.as_ref()?.body(world)?.at)

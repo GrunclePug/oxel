@@ -19,6 +19,7 @@ mod shapes;
 pub mod stand;
 pub mod thread;
 pub mod tool;
+pub mod tuning;
 pub use assembly::{Assembly, Flange, Hub, Loose, Nut};
 pub use bench::{Hands, Piece, Works};
 pub use clamp::{Clamp, Kind, State};

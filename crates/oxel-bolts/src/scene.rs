@@ -149,11 +149,11 @@ impl Exhibit {
         nut.look();
         all
     }
-    /// The same after it has come to rest on its stand, so that a bench that
-    /// nobody touches costs nothing from the start.
-    pub fn ready(self) -> Assembly {
+    /// The same after it has come to rest on its stand under this gravity, m/s^2,
+    /// so that a bench that nobody touches costs nothing from the start.
+    pub fn ready(self, gravity: f64) -> Assembly {
         let mut all = self.build();
-        let down = self.seat().1.conjugate() * (V::NEG_Y * oxel_systems::GRAVITY);
+        let down = self.seat().1.conjugate() * (V::NEG_Y * gravity);
         all.all.gravity = down;
         // Two seconds are more than enough.
         let mut ticks = 0;

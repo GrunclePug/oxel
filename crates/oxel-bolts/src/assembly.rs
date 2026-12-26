@@ -120,6 +120,9 @@ pub struct Assembly {
     pub nuts: Vec<Nut>,
     /// Whoever holds the tools. He does not stand on the base.
     pub(crate) hand: usize,
+    /// How hard bare fingers turn, as a share of what most people can, and how
+    /// fast, rad/s.
+    pub(crate) fingers: [f64; 2],
     /// The link by which a hand holds the ring up.
     lifts: Option<usize>,
     /// Height of the ring's middle under the lip.
@@ -167,6 +170,7 @@ impl Assembly {
             nuts: vec![],
             loose: vec![],
             held: None,
+            fingers: [1., crate::tool::SPIN],
             calm: 0.,
             posts: vec![],
         }
@@ -346,6 +350,11 @@ impl Assembly {
             return;
         }
         self.calm = 0.;
+        if was {
+            // One spring for a nut that stands still holds a tilt, too. A loose nut
+            // does not, and it would keep the hand from raising the ring.
+            (0..self.nuts.len()).for_each(|i| self.wake(i));
+        }
         self.all.links[link].off = speed.is_none();
         // It bears the weight, too.
         let ring = &mut self.all.parts[self.foot];
@@ -519,6 +528,21 @@ impl Assembly {
         }
         let bolt = self.nuts[i].bolt;
         self.all.turn(&bolt, how);
+    }
+    /// The friction of all threads and faces below the nuts from now on.
+    pub fn rubs(&mut self, rub: f64) {
+        for i in 0..self.nuts.len() {
+            if self.nuts[i].joint.rub == [rub; 2] {
+                continue;
+            }
+            self.nuts[i].joint.rub = [rub; 2];
+            let b = self.nuts[i].bolt;
+            self.all.thread_mut(&b).pile.rub = rub;
+            let seat = self.all.seat_mut(&b);
+            (seat.rub, seat.pile.rub) = (rub, rub);
+            // What held it before may not hold it now.
+            self.wake(i);
+        }
     }
     /// Contacts for this nut again, with the pull that is in the bolt.
     pub fn wake(&mut self, i: usize) {

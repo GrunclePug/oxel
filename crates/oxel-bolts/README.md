@@ -21,6 +21,7 @@ Any caller time span is subdivided internally to at most `1/480 s` (`cluster::LO
 - `Assembly::bring` and `guide`: a tool as a body in a hand, which stops at the pipe and at neighbouring nuts (`law::Posts`). `reach` says where a hand wants it on the way from its rack to the nut.
 - `Clamp` and `Kind`: lightweight tightened-bolt state (`Clamp::rest`, `check`, `slide`, `wake`).
 - `Works`, `Exhibit`, and `Hands`: wheel and flange workbenches mounted in a `oxel_ground::Domain`.
+- `tuning::Tuning`: what a player can turn at a bench while it stands there, from the friction to the strength of an arm. `Works` holds it and implements `Params`.
 
 ```rust
 use oxel_bolts::{Joint, Stand, m};

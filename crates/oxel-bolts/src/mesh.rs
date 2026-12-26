@@ -126,7 +126,7 @@ impl Shape {
         }
     }
     /// A profile of radius and height that goes round the Y axis, with what
-    /// lies to its right outside as it goes on. `None` begins a new crease.
+    /// lies to its right outside as it goes on.
     pub fn lathe(&mut self, profile: &[(f64, f64)], sides: usize, look: Look) {
         for pair in profile.windows(2) {
             let [(r0, y0), (r1, y1)] = [pair[0], pair[1]];
@@ -239,7 +239,7 @@ impl Shape {
         }
     }
     /// Rows of corners from `at`, each a place and the way out there, joined to
-    /// those of the next row. `turned` when the way round goes the other way.
+    /// those of the next row.
     fn weave(
         &mut self,
         rows: usize,

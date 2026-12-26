@@ -14,6 +14,8 @@ pub struct Carried {
     pub own: (V, Q),
     /// How fast the base went in the last step.
     was: Option<V>,
+    /// The gravity in the world that it knows.
+    felt: Option<V>,
     /// How long it still counts as being put down, s.
     lands: f64,
 }
@@ -24,13 +26,21 @@ const JOLT: f64 = 1.;
 const LANDS: f64 = 0.5;
 
 impl Carried {
-    pub fn new(all: Assembly, own: (V, Q)) -> Self {
+    pub fn new(mut all: Assembly, own: (V, Q)) -> Self {
+        // What pressed on the base before it had a body is nobody's.
+        all.all.parts[all.base].got = [0.; 6];
         Self {
             all,
             own,
             was: None,
+            felt: None,
             lands: LANDS,
         }
+    }
+    /// It is still being put down. Whoever steps it has to go on until then, or
+    /// a blow much later would count as the landing.
+    pub fn is_landing(&self) -> bool {
+        self.lands >= 0.
     }
     /// Place and axes of the base in the world.
     pub fn base(&self, body: &Body) -> (Location, Q) {
@@ -52,7 +62,12 @@ impl Carried {
         let jolt = self.was.map_or(V::ZERO, |was| (speed - was) / dt);
         self.was = Some(speed);
         self.lands -= dt;
-        if jolt.length() > JOLT && self.lands < 0. {
+        if jolt.length() > JOLT && !self.is_landing() {
+            self.all.stir();
+        }
+        // What rests under one gravity may move under another.
+        let felt = self.felt.replace(gravity);
+        if felt.is_some_and(|felt| felt.distance(gravity) > 1e-3) {
             self.all.stir();
         }
         if self.all.is_asleep() {
