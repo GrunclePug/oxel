@@ -4,51 +4,59 @@ use oxel_ground::systems::pieces::{Piece, Pieces, Shape};
 use oxel_space::{Form, Kind, Set, Ship, Shown};
 use std::f64::consts::TAU;
 
-/// What its form follows from: the parts that it still has, and to a centimetre
-/// where its feet, its ramp and its middle of mass are.
-#[derive(PartialEq)]
-struct Stance {
-    has: Vec<bool>,
-    moved: Vec<i64>,
+/// Metres that its middle of mass may move before its form follows. It creeps with
+/// every kilogram that burns, and whoever runs into a ship cannot tell.
+const CREEPS: f64 = 0.15;
+
+/// The middle of mass that its pieces are told from, off by half of [`CREEPS`] at most.
+fn middle(ship: &Ship) -> DVec3 {
+    (ship.weighed.centre / CREEPS).round() * CREEPS
 }
-impl Stance {
-    fn of(ship: &Ship) -> Self {
-        // The far edge of the ramp goes about 5 m.
-        let moved = ship
-            .legs
-            .iter()
-            .map(|l| ship.foot(l).y)
-            .chain([5. * ship.ramp[0]])
-            .chain(ship.weighed.centre.to_array());
-        Self {
-            has: ship.has.clone(),
-            moved: moved.map(|m| (100. * m).round() as i64).collect(),
-        }
-    }
+/// To a centimetre where its feet and its ramp are.
+fn moved(ship: &Ship) -> impl Iterator<Item = i64> + '_ {
+    // The far edge of the ramp goes about 5 m.
+    ship.legs
+        .iter()
+        .map(|l| ship.foot(l).y)
+        .chain([5. * ship.ramp[0]])
+        .map(|m| (100. * m).round() as i64)
 }
 
 /// The form of one ship, made anew only when it has changed.
 #[derive(Default)]
-pub struct Kept(Option<(Stance, Pieces)>);
+pub struct Kept {
+    pieces: Option<Pieces>,
+    /// What it follows from: the parts that it still had, where what moves was, and
+    /// its middle of mass.
+    has: Vec<bool>,
+    moved: Vec<i64>,
+    middle: DVec3,
+}
 impl Kept {
     pub fn of(&mut self, ship: &Ship) -> Pieces {
-        let now = Stance::of(ship);
-        if let Some((_, pieces)) = self.0.as_ref().filter(|(was, _)| *was == now) {
+        let middle = middle(ship);
+        let same = self.middle == middle
+            && self.has == ship.has
+            && self.moved.iter().copied().eq(moved(ship));
+        if let Some(pieces) = self.pieces.as_ref().filter(|_| same) {
             return pieces.clone();
         }
-        let pieces = solid(ship);
-        self.0 = Some((now, pieces.clone()));
-        pieces
+        self.has.clone_from(&ship.has);
+        self.moved.clear();
+        self.moved.extend(moved(ship));
+        self.middle = middle;
+        self.pieces.insert(solid(ship)).clone()
     }
 }
 
-/// From its middle of mass.
+/// From about its middle of mass, see [`middle`].
 fn solid(ship: &Ship) -> Pieces {
-    let seen = ship.shown();
+    let (seen, middle) = (ship.shown(), middle(ship));
     let outside = |one: &&Shown| {
-        // Nothing of note hangs on a thruster of the size of a fist.
+        // Nothing of note hangs on a thruster of the size of a fist, or on what holds it.
+        let part = &ship.design.parts[one.part];
         let small =
-            matches!(ship.design.parts[one.part].kind, Kind::Motor(m) if m.set == Set::Jets);
+            part.name == "jets" || matches!(part.kind, Kind::Motor(m) if m.set == Set::Jets);
         // Tanks, cargo and cabin are behind walls, as long as these are there.
         let behind = |wall: &Shown| match wall.form {
             Form::Box(half) => {
@@ -60,8 +68,15 @@ fn solid(ship: &Ship) -> Pieces {
         !small && !seen.iter().any(behind)
     };
     let piece = |one: &Shown| {
-        Piece::new(shape(one.form))
-            .at((one.at - ship.weighed.centre).to_array())
+        let form = match (ship.design.parts[one.part].kind, one.form) {
+            // A bell as wide as its rim all the way: nothing gets at its throat.
+            (Kind::Motor(_), Form::Round { below, above, half }) => {
+                Form::tube(below.max(above), half)
+            }
+            (_, form) => form,
+        };
+        Piece::new(shape(form))
+            .at((one.at - middle).to_array())
             .turned(one.turn.to_array())
     };
     Pieces::new(seen.iter().filter(outside).map(piece))
@@ -134,5 +149,21 @@ mod tests {
         ship.cut(walls);
         assert!(names(&ship).contains(&tank));
         assert!(first != kept.of(&ship));
+    }
+
+    /// Fuel that burns moves its middle a little all the time, and its feet matter at once.
+    #[test]
+    fn its_form_is_made_anew_only_for_what_one_would_notice() {
+        let mut ship = Ship::new(Arc::new(Design::lander()));
+        ship.weighed.centre = DVec3::Y * 20. * CREEPS;
+        let mut kept = Kept::default();
+        let first = kept.of(&ship);
+        ship.weighed.centre.y += 0.4 * CREEPS;
+        assert!(first == kept.of(&ship));
+        ship.weighed.centre.y += 0.2 * CREEPS;
+        let second = kept.of(&ship);
+        assert!(first != second);
+        ship.legs[0].out = 0.9;
+        assert!(second != kept.of(&ship));
     }
 }
