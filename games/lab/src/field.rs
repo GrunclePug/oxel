@@ -19,7 +19,8 @@ use oxel_ground::{
     sky::outlook::Clouds,
     systems::{
         clock::Simulation,
-        params::{Board, Configuration, Fault, Order, Params, Walk, Why},
+        params,
+        params::{Board, Configuration, Fault, Order, Params, Tuned, Walk, Why, unit},
     },
 };
 use std::{
@@ -28,6 +29,17 @@ use std::{
     mem::replace,
     sync::Arc,
 };
+
+params! {
+    /// Where somebody gets out, or the next craft stands that comes out of the panel.
+    #[derive(Clone, Debug)]
+    struct Exit {
+        /// Between the two, as a share of how far away one can still get back in.
+        apart: f64 = 0.6, "distance" [0.6..=0.95, unit::PERCENT, 0.05];
+        /// Somebody on foot takes a side where the water is shallower, if there is one.
+        wades: f64 = 0.7, "deepest water" [0.05..=2., "m", 0.05];
+    }
+}
 
 /// What holds until the next orders.
 #[derive(Clone, Copy)]
@@ -208,6 +220,7 @@ pub struct Field {
     yard: Crafts,
     /// Something was turned, or came or went, since the last look at the parameters.
     stale: bool,
+    exit: Tuned<Exit>,
 }
 
 impl Field {
@@ -257,6 +270,7 @@ impl Field {
             tuned: Configuration::default(),
             yard: vec![],
             stale: true,
+            exit: Tuned::default(),
         };
         field.settle(site, craft);
         field
@@ -418,17 +432,24 @@ impl Field {
             let (from, craft) = &self.crafts[self.helm];
             let here = craft.show(&self.world);
             // Clear of it to its left, or wherever else someone on foot stays dry.
-            let away = 0.6 * (from.reach + card.reach);
+            let away = self.exit.apart * (from.reach + card.reach);
             let beside = |turn: f64| {
                 let (s, c) = (here.heading() + turn).sin_cos();
                 here.at.translated([away * c, 0., -away * s])
             };
-            let dry = |at: &Location| self.world.sample(*at).water < 0.7;
-            // Nor do they get out into the next crate.
+            let dry = |at: &Location| self.world.sample(*at).water < self.exit.wades;
+            // Nor do they get out into the next crate, be it of these or of others.
             let free = |at: &Location| {
+                let clear = |other: Location, by: f64| {
+                    let [x, _, z] = other.relative_to(*at);
+                    x.hypot(z) > by
+                };
                 self.report.crafts.iter().all(|c| {
-                    let [x, _, z] = c.at.relative_to(*at);
-                    c.card == *from || x.hypot(z) > 0.6 * (c.card.reach + card.reach)
+                    if c.card == *from {
+                        c.parts.iter().all(|p| clear(p.at, 1.2))
+                    } else {
+                        clear(c.at, 0.6 * (c.card.reach + card.reach))
+                    }
                 })
             };
             let sides = [0., PI, 0.5 * PI, -0.5 * PI].map(beside);
@@ -627,7 +648,8 @@ impl Field {
     }
 }
 
-/// Each craft under the name of its card, in the order of the fleet, wherever it is.
+/// Each craft under the name of its card, in the order of the fleet, wherever it is, and
+/// then what the lab itself does.
 impl Params for Field {
     fn params(&mut self, to: &mut Walk<'_>) {
         for card in FLEET {
@@ -639,6 +661,7 @@ impl Params for Field {
                 }
             }
         }
+        to.group("getting out", |to| self.exit.params(to));
     }
 }
 
@@ -933,6 +956,52 @@ mod tests {
         let person = Card::find("person").unwrap();
         field.command(vec![Command::Enter(person), Command::Tree(None)]);
         field.step(DT);
+        field.look();
+        assert!(field.here().card.is_person());
+    }
+    #[test]
+    fn who_gets_out_stands_as_far_away_as_it_is_turned() {
+        let lake = crate::maps::find("lake").unwrap();
+        let [near, far] = [0.6, 0.9].map(|apart| {
+            let mut field = Field::new(lake, lake.site(Some("beach")).unwrap(), 42, None);
+            let from = field.here().at;
+            get_out(&mut field, "distance", apart);
+            let [x, _, z] = field.here().at.relative_to(from);
+            x.hypot(z)
+        });
+        assert!((far / near - 1.5).abs() < 0.05, "{near} and {far} m");
+    }
+    /// The quay is on the right of the boat, and deep water on its left.
+    #[test]
+    fn who_gets_out_goes_into_the_water_only_as_deep_as_it_is_turned() {
+        let lake = crate::maps::find("lake").unwrap();
+        let [dry, wet] = [0.05, 2.].map(|deep| {
+            let boat = Card::find("boat");
+            let mut field = Field::new(lake, lake.site(Some("slip")).unwrap(), 42, boat);
+            get_out(&mut field, "deepest water", deep);
+            field.world.sample(field.here().at).water
+        });
+        assert!(dry < 0.05 && wet > 0.7, "{dry} and {wet} m");
+    }
+    #[test]
+    fn nobody_gets_out_of_a_crate_into_the_next() {
+        let lake = crate::maps::find("lake").unwrap();
+        for apart in [0.6, 0.95] {
+            let crates = Card::find("crate");
+            let mut field = Field::new(lake, lake.site(Some("beach")).unwrap(), 42, crates);
+            let parts = field.here().parts.clone();
+            assert_eq!(parts.len(), 3);
+            get_out(&mut field, "distance", apart);
+            for part in parts {
+                let [x, _, z] = field.here().at.relative_to(part.at);
+                assert!(x.hypot(z) > 1.2, "{} m at {apart}", x.hypot(z));
+            }
+        }
+    }
+    fn get_out(field: &mut Field, name: &str, value: f64) {
+        let order = Order::Set(format!("getting out/{name}"), Value::Number(value));
+        assert_eq!(field.tune(&order), []);
+        field.command(vec![Command::Enter(Card::find("person").unwrap())]);
         field.look();
         assert!(field.here().card.is_person());
     }
