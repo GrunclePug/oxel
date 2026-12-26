@@ -164,16 +164,17 @@ fn floor_put(p:Picked) {
     // What lies there floats away, and what stands drowns as the water closes over it.
     let deep=lies.z/select(max(kind.size.y*grown,0.05),0.08,kind.size.z>0.5);
     let dry=select(1.-smoothstep(0.4,1.2,deep),1.,kind.size.z>1.5);
-    // Snow bends soft stems down long before it covers them, so only the tallest look out.
+    // Snow bends soft stems down long before it covers them, so only the tallest look out. It
+    // fills moss and litter too, of which no tips pierce it.
     let under=lies.y/max(kind.size.y*grown,0.01);
-    let bent=select(1.-smoothstep(0.25,0.6,under+0.3*(dice-0.5)),1.,kind.size.z>0.5);
+    let bent=select(1.-smoothstep(0.25,0.6,under+0.3*(dice-0.5)),1.,kind.size.z>1.5);
     let stays=grown*torn*dry*bent;
     let left=stays*floor_left(keep,rank);
     // Those that stay cover for the others: a cloth for whoever looks down, and what stands also
     // for whoever looks at it from the side.
     let stands=kind.size.z<0.5;
     let gone=1./max(keep,0.01);
-    let across=left*min(pow(gone,select(0.5,0.6,stands)),kind.look.w);
+    let across=left*min(pow(gone,select(0.5,0.7,stands)),kind.look.w);
     let high=left*select(1.,min(pow(gone,0.2),1.5),stands);
     if stays<=0.01 || lies.y>kind.size.y*grown*bent { return; }
     var p:Picked;

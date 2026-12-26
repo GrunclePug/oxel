@@ -76,7 +76,7 @@ fn looks(winter: bool) -> Vec<Look> {
             floor::Stands::Solid => Stands::Solid,
         };
         let (dyes, lush) = match kind {
-            GrassTall | GrassShort if winter => ([[1.5, 1.1, 0.8], [1.9, 1.35, 1.0]], [0.9; 3]),
+            GrassTall | GrassShort if winter => ([[3.0, 1.75, 2.4], [3.9, 2.3, 3.2]], [0.9; 3]),
             GrassTall | GrassShort => ([[0.62, 0.88, 0.9], [1.08, 1.12, 0.95]], [0.80, 1.0, 0.85]),
             GrassDry => ([[0.8, 0.8, 0.8], [1.3, 1.25, 1.2]], [0.75; 3]),
             Fern | FernSmall => ([[0.85, 0.95, 0.9], [1.25, 1.2, 0.9]], [0.95, 1.05, 0.9]),
@@ -111,6 +111,8 @@ fn looks(winter: bool) -> Vec<Look> {
             through: leafy,
             shades: stands != Stands::Cloth && !matches!(kind, LeavesBirch | LeavesOak),
             grows: match stands {
+                // Few stand in snow, and wide ones would show on it as shards.
+                Stands::Plant if winter => 1.5,
                 Stands::Plant => 4.,
                 Stands::Cloth => 4.,
                 Stands::Solid => 1.,

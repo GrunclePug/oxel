@@ -354,8 +354,8 @@ fn nothing_stands_on_bare_rock() {
     stage.around = None;
     assert!(stage.green(&camera) < 0.001);
 }
-/// Tips of all grass looked out of a field of snow, as evenly as pins. Snow bends soft stems down
-/// long before it is as deep as they are high.
+/// Tips of all grass looked out of a field of snow, as evenly as pins, and shards of moss. Snow
+/// bends soft stems down long before it is as deep as they are high, and it fills moss.
 #[test]
 fn only_thin_snow_leaves_grass_standing() {
     let row: Vec<Plant> = (0..5)
@@ -363,7 +363,14 @@ fn only_thin_snow_leaves_grass_standing() {
         .collect();
     let mut stage = Stage::new(&row, [100., 200.], 0..1);
     let camera = stage.beside();
-    let mut under = |snow_depth| {
+    let mut under = |stands, snow_depth| {
+        let kind = Kind {
+            stands,
+            ..sheets([100., 200.], [100., 200.])
+        };
+        let (corners, indices) = sheet();
+        let floor = &mut stage.meadow.floor;
+        floor.shapes(&stage.gpu, &corners, &indices, &[kind]);
         stage.world = Domain::new_empty(move |_: [f64; 2]| Column {
             soil: [0., 0.5, 0., 0.],
             snow_depth,
@@ -374,10 +381,12 @@ fn only_thin_snow_leaves_grass_standing() {
         stage.around = None;
         stage.green(&camera)
     };
-    let [bare, thin, deep] = [0., 0.05, 0.4].map(&mut under);
-    assert!(bare > 0.02 && thin > 0.6 * bare, "{thin} of {bare}");
-    // A fifth of each is still higher than that snow.
-    assert!(deep < 0.02 * bare, "{deep} of {bare}");
+    for stands in [Stands::Plant, Stands::Cloth] {
+        let [bare, thin, deep] = [0., 0.05, 0.4].map(|snow| under(stands, snow));
+        assert!(bare > 0.02 && thin > 0.6 * bare, "{thin} of {bare}");
+        // A fifth of each is still higher than that snow.
+        assert!(deep < 0.02 * bare, "{deep} of {bare}");
+    }
 }
 /// Of a plant far away only some pieces are left, but those stay as long as it does.
 #[test]
