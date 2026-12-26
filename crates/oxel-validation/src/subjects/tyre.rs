@@ -508,8 +508,7 @@ fn ruts_of_a_forwarder(bench: &mut Bench) {
             "rut of 4 forwarders over that of 1",
             ruts[4][1] / ruts[1][1],
             1.33..=1.96,
-            // It misses with 1.32, see `MISSED` in `tests/rigs.rs`.
-            None,
+            Some("ruts grow by 32 % from one forwarder to four, measured are 33 % and more"),
         ),
     ] {
         bench.within(what, "1", got, range).gap = gap;
