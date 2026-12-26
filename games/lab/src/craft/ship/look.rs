@@ -119,30 +119,7 @@ pub fn pieces(d: &Design) -> Vec<Piece> {
             (_, Kind::Leg(k)) => {
                 hip(&mut s, k.foot);
                 let mut foot = Shape::default();
-                // Short enough to stay under the cap on the deck when it is folded.
-                spin(
-                    &mut foot,
-                    16,
-                    k.foot,
-                    DVec3::Y,
-                    &[[0.12, 0.115], [1., 0.115], [1., 1e-3]],
-                    STEEL,
-                );
-                spin(
-                    &mut foot,
-                    32,
-                    k.foot,
-                    DVec3::Y,
-                    &[
-                        [0., 1e-3],
-                        [0., k.radius * 0.8],
-                        [0.07, k.radius],
-                        [0.11, k.radius * 0.98],
-                        [0.13, 0.3],
-                        [0.26, 0.12],
-                    ],
-                    FOIL,
-                );
+                paw(&mut foot, k.foot, k.radius);
                 more.push(Piece {
                     part,
                     moves: Moves::Foot(leg),
@@ -361,6 +338,145 @@ fn rib(s: &mut Shape, angle: f64, wall: &[[f64; 2]], half: f64, proud: f64, pain
     let ([a, b], [c, d]) = (at(wall[0]), at(wall[wall.len() - 1]));
     s.plate(&[a - side, a + side, b + side, b - side], paint);
     s.plate(&[d - side, d + side, c + side, c - side], paint);
+}
+/// A plate with a thickness: its outline, counter-clockwise seen from the side that
+/// `deep` points to, and how far it goes on that way.
+fn slab(s: &mut Shape, outline: &[DVec3], deep: DVec3, paint: Paint) {
+    let front: Vec<DVec3> = outline.iter().map(|p| *p + deep).collect();
+    let back: Vec<DVec3> = outline.iter().rev().copied().collect();
+    s.plate(&front, paint);
+    s.plate(&back, paint);
+    for (i, a) in outline.iter().enumerate() {
+        let b = outline[(i + 1) % outline.len()];
+        s.plate(&[*a, b, b + deep, *a + deep], paint);
+    }
+}
+/// A plain box, for what is too small to show the cut of its edges.
+fn brick(s: &mut Shape, middle: DVec3, half: DVec3, turn: DQuat, paint: Paint) {
+    let outline = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)]
+        .map(|(x, y)| middle + turn * (half * dvec3(x, y, -1.)));
+    slab(s, &outline, turn * DVec3::Z * (2. * half.z), paint);
+}
+/// Six corners around an axis.
+fn six(middle: DVec3, axis: DVec3, radius: f64) -> [DVec3; 6] {
+    let side = axis.any_orthonormal_vector();
+    let up = axis.cross(side);
+    std::array::from_fn(|k| {
+        let (sin, cos) = (TAU * k as f64 / 6.).sin_cos();
+        middle + (side * cos + up * sin) * radius
+    })
+}
+/// A large nut on something. Its underside is never seen.
+fn nut(s: &mut Shape, start: DVec3, axis: DVec3, radius: f64, long: f64, paint: Paint) {
+    let low = six(start, axis, radius);
+    let high = low.map(|p| p + axis * long);
+    for k in 0..6 {
+        let next = (k + 1) % 6;
+        s.plate(&[low[k], low[next], high[next], high[k]], paint);
+    }
+    s.plate(&high, paint);
+}
+/// The head of a bolt: six facets that rise to its middle. There are hundreds of them.
+fn stud(s: &mut Shape, start: DVec3, axis: DVec3, radius: f64, paint: Paint) {
+    let low = six(start, axis, radius);
+    for k in 0..6 {
+        let tip = start + axis * (0.7 * radius);
+        s.plate(&[low[k], low[(k + 1) % 6], tip], paint);
+    }
+}
+/// A clevis: two cheeks from their root to round ends, with a pin through both that has a
+/// head on each side.
+struct Clevis {
+    /// Middle of the pin, which way that runs, and the middle of the root.
+    pin: DVec3,
+    axis: DVec3,
+    root: DVec3,
+    /// Half the gap between the cheeks, how thick they are, half as wide as they are at
+    /// the root, and the radius of their round ends.
+    gap: f64,
+    thick: f64,
+    wide: f64,
+    eye: f64,
+}
+impl Clevis {
+    fn build(&self, s: &mut Shape, paint: Paint) {
+        let way = (self.pin - self.root).normalize();
+        let side = self.axis.cross(way);
+        // From one flank over the eye to the other.
+        let mut outline = vec![self.root - side * self.wide];
+        outline.extend((1..=5).map(|k| {
+            let (sin, cos) = (PI * f64::from(k) / 6.).sin_cos();
+            self.pin + (way * sin - side * cos) * (self.eye / (PI / 12.).cos())
+        }));
+        outline.push(self.root + side * self.wide);
+        for from in [self.gap, -self.gap - self.thick] {
+            let cheek: Vec<DVec3> = outline.iter().map(|p| *p + self.axis * from).collect();
+            slab(s, &cheek, self.axis * self.thick, paint);
+        }
+        for way in [self.axis, -self.axis] {
+            let face = self.pin + way * (self.gap + self.thick);
+            stud(s, face, way, 0.65 * self.eye, STEEL);
+        }
+    }
+}
+/// The joint between a footpad and its strut, that lets the pad lie flat on a slope: a cup
+/// with a gaiter over the ball in it, a yoke, and an eye on a pin with a nut that locks it
+/// to the rod. With a size of 1 it is 0.29 m high, as on the lander.
+fn ankle(s: &mut Shape, base: DVec3, size: f64) {
+    let up = |y: f64| base + DVec3::Y * (y * size);
+    let sized = |profile: &[[f64; 2]]| -> Vec<[f64; 2]> {
+        profile.iter().map(|p| p.map(|v| v * size)).collect()
+    };
+    let cup = sized(&[[-0.065, 0.175], [0.012, 0.16], [0.03, 0.11]]);
+    spin(s, 14, base, DVec3::Y, &cup, DARK);
+    // Folds of rubber around the neck.
+    let gaiter = sized(&[
+        [0.024, 0.122],
+        [0.046, 0.104],
+        [0.054, 0.116],
+        [0.08, 0.084],
+    ]);
+    spin(s, 12, base, DVec3::Y, &gaiter, BLACK);
+    // The pin lies across the way out from the ship, so that one sees into the fork.
+    let axis = DVec3::Y.cross(dvec3(base.x, 0., base.z).normalize());
+    let turn = DQuat::from_rotation_arc(DVec3::X, axis);
+    let bridge = dvec3(0.084, 0.013, 0.064) * size;
+    brick(s, up(0.087), bridge, turn, STEEL);
+    Clevis {
+        pin: up(0.158),
+        axis,
+        root: up(0.094),
+        gap: 0.048 * size,
+        thick: 0.028 * size,
+        wide: 0.056 * size,
+        eye: 0.046 * size,
+    }
+    .build(s, STEEL);
+    // The eye between the cheeks, its neck, and the nut.
+    let half = 0.046 * size;
+    let eye = [[-half, 0.04 * size], [half, 0.04 * size]];
+    spin(s, 12, up(0.158), axis, &eye, DARK);
+    let neck = sized(&[[0.18, 0.036], [0.222, 0.042], [0.252, 0.086]]);
+    spin(s, 12, base, DVec3::Y, &neck, STEEL);
+    nut(s, up(0.25), DVec3::Y, 0.098 * size, 0.036 * size, DARK);
+}
+/// Eight webs that stand on a footpad from its hub out to its rim: radius and height of
+/// their upper edge from there, and the height of their foot.
+fn webs(s: &mut Shape, foot: DVec3, edge: &[[f64; 2]], low: f64, half: f64) {
+    let ahead = dvec3(foot.x, 0., foot.z).normalize();
+    for k in 0..8 {
+        // Between them there is room for the yoke of the ankle.
+        let way = DQuat::from_rotation_y(TAU * (f64::from(k) + 0.5) / 8.) * ahead;
+        let side = way.cross(DVec3::Y) * half;
+        let at = |r: f64, y: f64| foot + way * r + DVec3::Y * y;
+        for w in edge.windows(2) {
+            let (a, b) = (at(w[0][0], w[0][1]), at(w[1][0], w[1][1]));
+            let (c, d) = (at(w[0][0], low), at(w[1][0], low));
+            s.plate(&[a + side, b + side, b - side, a - side], STEEL);
+            s.plate(&[c + side, d + side, b + side, a + side], STEEL);
+            s.plate(&[d - side, c - side, a - side, b - side], STEEL);
+        }
+    }
 }
 /// Deterministic ceramic TPS tile shade and roughness so neighbours vary subtly.
 fn tile_paint(x_mid: f64, z_mid: f64) -> Paint {
@@ -852,43 +968,170 @@ fn ladder(s: &mut Shape, foot: DVec3, door: DVec3) {
         DARK,
     );
 }
+/// Radius of the opening that the leg of a lander slides through. All of the leg above its
+/// ankle is narrower.
+const BORE: f64 = 0.13;
 /// What a leg of the lander goes in and out of, with its foot when it is out.
 fn hip(s: &mut Shape, foot: DVec3) {
-    let out = dvec3(foot.x.signum(), 0., foot.z.signum());
-    // The sleeve below the deck, with a collar where the strut slides through, and the
-    // cap over the folded strut on it, clear of the tank beside.
-    spin(
-        s,
-        20,
-        dvec3(foot.x, 0., foot.z),
-        DVec3::Y,
-        &[
-            [0.96, 0.118],
-            [0.96, 0.19],
-            [1.03, 0.19],
-            [1.03, 0.16],
-            [1.6, 0.16],
-        ],
-        WHITE,
-    );
-    spin(
-        s,
-        20,
-        dvec3(foot.x, 0., foot.z),
-        DVec3::Y,
-        &[[1.7, 0.14], [1.93, 0.14], [1.965, 0.11], [1.965, 1e-3]],
-        STEEL,
-    );
-    for brace in [dvec3(-1.2, 0., 0.), dvec3(0., 0., -1.2)] {
-        s.tube(
-            &[
-                dvec3(foot.x, 1.5, foot.z) + brace * out,
-                dvec3(foot.x, 1.02, foot.z),
-            ],
-            0.05,
-            DARK,
+    let outward = dvec3(foot.x.signum(), 0., foot.z.signum());
+    let at = dvec3(foot.x, 0., foot.z);
+    // The sleeve below the deck. Nothing of it is lower than the sole of a folded leg.
+    let collar = [[0.962, BORE], [0.962, 0.2], [1.018, 0.2], [1.018, 0.165]];
+    spin(s, 16, at, DVec3::Y, &collar, DARK);
+    spin(s, 16, at, DVec3::Y, &[[1.018, 0.165], [1.3, 0.165]], WHITE);
+    // One sees into it past the strut.
+    spin(s, 12, at, DVec3::Y, &[[1.3, BORE], [0.962, BORE]], BLACK);
+    for k in 0..8 {
+        let way = out(TAU * (f64::from(k) + 0.5) / 8.);
+        stud(s, at + way * 0.198 + DVec3::Y * 0.99, way, 0.015, STEEL);
+    }
+    // The cap over the folded strut on the deck, clear of the tank beside.
+    let flange = [[1.71, 0.2], [1.745, 0.2], [1.745, 0.14]];
+    spin(s, 12, at, DVec3::Y, &flange, DARK);
+    let cap = [[1.74, 0.14], [1.93, 0.14], [1.965, 0.11], [1.965, 1e-3]];
+    spin(s, 12, at, DVec3::Y, &cap, STEEL);
+    for k in 0..6 {
+        let way = out(TAU * f64::from(k) / 6.);
+        stud(
+            s,
+            at + way * 0.17 + DVec3::Y * 1.744,
+            DVec3::Y,
+            0.016,
+            STEEL,
         );
     }
+    // Two struts to the deck take what pushes a foot sideways. The cartridges on them
+    // crush, as the one in the leg does.
+    for inward in [DVec3::X, DVec3::Z].map(|a| a * -outward.dot(a)) {
+        let axis = DVec3::Y.cross(inward);
+        let near = at + inward * 0.27 + DVec3::Y * 1.01;
+        let far = at + inward * 1.17 + DVec3::Y * 1.035;
+        for (pin, root) in [
+            (near, at + inward * 0.155 + DVec3::Y * 1.012),
+            (far, far + DVec3::Y * 0.07),
+        ] {
+            Clevis {
+                pin,
+                axis,
+                root,
+                gap: 0.026,
+                thick: 0.014,
+                wide: 0.044,
+                eye: 0.036,
+            }
+            .build(s, STEEL);
+        }
+        let way = (far - near).normalize();
+        let long = (far - near).length();
+        let rod = [[0., 0.025], [long, 0.025]];
+        spin(s, 8, near, way, &rod, STEEL);
+        // Thick where it crushes, and a step thinner where the rod slides in.
+        let shell = [[0.29, 0.053], [0.6, 0.053]];
+        spin(s, 8, near, way, &shell, WHITE);
+        let ends = [[0.12, 0.025], [0.27, 0.042], [0.27, 0.058], [0.3, 0.058]];
+        spin(s, 8, near, way, &ends, DARK);
+        let gland = [[0.59, 0.058], [0.63, 0.058], [0.65, 0.025]];
+        spin(s, 8, near, way, &gland, DARK);
+    }
+}
+/// How crumpled foil lies: about how far a corner of it is off, -1 to 1, by its number.
+fn crumple(k: u32) -> f64 {
+    let mut h = u64::from(k).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 32;
+    (h & 0xffff) as f64 / 32767.5 - 1.
+}
+/// The blanket in the pan of a footpad, between two radii at their heights. It lies in
+/// flat facets, each of which catches the sun by itself.
+fn blanket(s: &mut Shape, foot: DVec3, [r0, y0]: [f64; 2], [r1, y1]: [f64; 2]) {
+    const ROWS: u32 = 3;
+    const ROUND: u32 = 20;
+    let at = |i: u32, k: u32| {
+        let k = k % ROUND;
+        let seed = i * ROUND + k;
+        // It is held along both of its edges.
+        let loose = if i == 0 || i == ROWS { 0. } else { 1. };
+        let t = (f64::from(i) + 0.25 * loose * crumple(seed + 1000)) / f64::from(ROWS);
+        let angle = TAU * (f64::from(k) + 0.3 * loose * crumple(seed + 2000)) / f64::from(ROUND);
+        let y = y0 + (y1 - y0) * t + 0.01 * loose * crumple(seed);
+        foot + out(angle) * (r0 + (r1 - r0) * t) + DVec3::Y * y
+    };
+    for i in 0..ROWS {
+        for k in 0..ROUND {
+            let [a, b, c, d] = [at(i, k), at(i + 1, k), at(i + 1, k + 1), at(i, k + 1)];
+            if (i + k) % 2 == 0 {
+                s.plate(&[a, b, c], FOIL);
+                s.plate(&[a, c, d], FOIL);
+            } else {
+                s.plate(&[a, b, d], FOIL);
+                s.plate(&[b, c, d], FOIL);
+            }
+        }
+    }
+}
+/// All of a leg of the lander that moves: the footpad, its ankle, the rod and the
+/// cartridge that slides up into the hip.
+fn paw(s: &mut Shape, foot: DVec3, radius: f64) {
+    const SIDES: usize = 28;
+    let ahead = dvec3(foot.x, 0., foot.z).normalize();
+    // The sole, with cleats across its edge that stand on the ground.
+    let sole = [
+        [0.012, 1e-3],
+        [0.012, radius - 0.14],
+        [0.036, radius - 0.108],
+    ];
+    spin(s, SIDES, foot, DVec3::Y, &sole, DARK);
+    for k in 0..8 {
+        let way = DQuat::from_rotation_y(TAU * f64::from(k) / 8.) * ahead;
+        let side = way.cross(DVec3::Y) * 0.014;
+        let [a, b] = [radius - 0.3, radius - 0.115].map(|r| foot + way * r);
+        let up = DVec3::Y * 0.03;
+        s.plate(&[a + side, b + side, b + side + up, a + side + up], DARK);
+        s.plate(&[b - side, a - side, a - side + up, b - side + up], DARK);
+        s.plate(&[b + side, b - side, b - side + up, b + side + up], DARK);
+        s.plate(&[a - side, b - side, b + side, a + side], DARK);
+    }
+    // The skirt over the honeycomb that crushes, and the rolled rim.
+    let skirt = [
+        [0.036, radius - 0.1],
+        [0.068, radius - 0.05],
+        [0.102, radius - 0.016],
+    ];
+    spin(s, SIDES, foot, DVec3::Y, &skirt, PANEL);
+    let rim = [
+        [0.098, radius - 0.022],
+        [0.108, radius],
+        [0.13, radius],
+        [0.122, radius - 0.036],
+    ];
+    spin(s, SIDES, foot, DVec3::Y, &rim, STEEL);
+    // The pan is dished, bare metal up to its rim and a blanket further in.
+    let pan = [[0.122, radius - 0.034], [0.084, radius - 0.12]];
+    spin(s, SIDES, foot, DVec3::Y, &pan, PANEL);
+    blanket(s, foot, [0.155, 0.095], [radius - 0.1, 0.095]);
+    let edge = [[0.12, 0.185], [0.25, 0.145], [radius - 0.03, 0.128]];
+    webs(s, foot, &edge, 0.07, 0.009);
+    for k in 0..8 {
+        let way = out(TAU * f64::from(k) / 8.);
+        let at = foot + way * (radius - 0.07) + DVec3::Y * 0.104;
+        stud(s, at, DVec3::Y, 0.012, DARK);
+    }
+    ankle(s, foot + DVec3::Y * 0.15, 1.);
+    // The polished rod, the seal that wipes it, and the cartridge. Short enough to stay
+    // under the cap on the deck when it is folded.
+    spin(s, 14, foot, DVec3::Y, &[[0.43, 0.08], [0.66, 0.08]], STEEL);
+    let seal = [[0.64, 0.08], [0.648, 0.104], [0.664, 0.104]];
+    spin(s, 14, foot, DVec3::Y, &seal, BLACK);
+    let gland = [[0.664, 0.1], [0.664, 0.125], [0.7, 0.125], [0.7, 0.115]];
+    spin(s, 14, foot, DVec3::Y, &gland, DARK);
+    let cartridge = [[0.7, 0.115], [1., 0.115]];
+    spin(s, 14, foot, DVec3::Y, &cartridge, WHITE);
+    let clamp = [[0.855, 0.115], [0.862, 0.123], [0.89, 0.123]];
+    spin(s, 14, foot, DVec3::Y, &clamp, STEEL);
+    // Where one looks whether the honeycomb is still whole.
+    let port = foot + DVec3::Y * 0.78 + ahead * 0.1;
+    nut(s, port, ahead, 0.03, 0.024, DARK);
 }
 /// A tank with round ends, bands and, on a booster, paint.
 fn tank(s: &mut Shape, form: Form, at: DVec3, turn: DQuat, store: usize, booster: bool) {
@@ -941,7 +1184,14 @@ fn tank(s: &mut Shape, form: Form, at: DVec3, turn: DQuat, store: usize, booster
                 downcomer(s, at, at.y + half + 0.12);
             }
         }
-        Form::Round { below: r, half, .. } if booster => barrel(s, at, r, half, store),
+        Form::Round { below: r, half, .. } if booster => {
+            // The dome of the upper one stands in the ring, and its wall ends below that.
+            let high = (at.y + half).min(JOINT);
+            barrel(s, [at.y - half, high], r, store);
+            if high == JOINT {
+                dome(s);
+            }
+        }
         Form::Ball(r) => {
             let row = |i: usize| {
                 let (sin, cos) = (PI * i as f64 / 10.).sin_cos();
@@ -986,7 +1236,8 @@ fn downcomer(s: &mut Shape, tank: DVec3, top: f64) {
     }
 }
 /// A tank of the booster is its outside.
-fn barrel(s: &mut Shape, at: DVec3, r: f64, half: f64, store: usize) {
+fn barrel(s: &mut Shape, [low, high]: [f64; 2], r: f64, store: usize) {
+    let (at, half) = (DVec3::Y * 0.5 * (low + high), 0.5 * (high - low));
     let line = |a: f64, b: f64, out: f64| [[a, r], [a, r + out], [b, r + out], [b, r]];
     spin(s, WIDE, at, DVec3::Y, &[[-half, r], [half, r]], WHITE);
     // Rings where the plates are welded, and a black collar between the tanks.
@@ -1427,57 +1678,296 @@ fn nose(s: &mut Shape) {
         }
     }
 }
-/// What joins the lander to its booster, as wide above as the frame that sits on it.
-fn ring(s: &mut Shape) {
-    let cone = [[-1.15, 3.2], [0.74, 4.2]];
-    spin(
-        s,
-        WIDE,
-        DVec3::ZERO,
-        DVec3::Y,
-        &[[-1.5, GIRTH], [-1.5, 3.2], cone[0], cone[1]],
-        BLACK,
-    );
-    for i in 0..36 {
-        rib(s, TAU * f64::from(i) / 36., &cone, 0.035, 0.05, DARK);
+/// Where the wall of the booster ends and the ring is bolted to it.
+const JOINT: f64 = -1.54;
+/// The cone that the struts of the ring lie in: height and radius of its lower and upper
+/// end.
+const CONE: [[f64; 2]; 2] = [[-1.18, 3.18], [0.72, 4.18]];
+/// Triangles around it.
+const BAYS: usize = 16;
+
+/// Height and radius of the dome of the upper tank, by the angle up from its foot.
+fn bulge(angle: f64) -> [f64; 2] {
+    let (sin, cos) = angle.sin_cos();
+    [-1.52 + 1.07 * sin, 3.06 * cos]
+}
+/// The upper end of the booster, which one sees through the struts of the ring: the dome
+/// of its tank, and over it the shield against the engines that light above.
+fn dome(s: &mut Shape) {
+    // Seen from outside it begins behind the ring, and it ends under the shield.
+    let wall = [0.24, 0.46, 0.66, 0.84].map(bulge);
+    spin(s, WIDE, DVec3::ZERO, DVec3::Y, &wall, WHITE);
+    // Where its gores are welded together.
+    for i in 0..12 {
+        let way = out(TAU * (f64::from(i) + 0.25) / 12.);
+        let side = way.cross(DVec3::Y) * 0.022;
+        let [a, b, c, d] = wall.map(|[y, r]| way * (r + 0.004) + DVec3::Y * (y + 0.008));
+        for (low, high) in [(a, b), (b, c), (c, d)] {
+            s.plate(&[low + side, low - side, high - side, high + side], PANEL);
+        }
     }
-    // Where it lets go of the lander, and where it is bolted to the tank.
-    spin(
+    // The shield stands off the dome, so that its heat does not get into the tank.
+    let lip = [[-0.81, 2.14], [-0.75, 2.31]];
+    spin(s, WIDE, DVec3::ZERO, DVec3::Y, &lip, STEEL);
+    let skin = [[-0.75, 2.31], [-0.42, 1.2], [-0.13, 0.26], [-0.09, 1e-3]];
+    spin(s, WIDE / 2, DVec3::ZERO, DVec3::Y, &skin, BELL);
+    // Its sheets overlap along ribs.
+    for i in 0..12 {
+        let way = out(TAU * f64::from(i) / 12.);
+        let side = way.cross(DVec3::Y) * 0.02;
+        let at = |[y, r]: [f64; 2]| way * r + DVec3::Y * y;
+        let (a, b) = (at([-0.72, 2.31]), at([-0.1, 0.26]));
+        let deep = DVec3::Y * -0.06;
+        s.plate(&[a + side, a - side, b - side, b + side], DARK);
+        s.plate(
+            &[a + side + deep, a + side, b + side, b + side + deep],
+            DARK,
+        );
+        s.plate(
+            &[a - side, a - side + deep, b - side + deep, b - side],
+            DARK,
+        );
+        s.plate(
+            &[a + side + deep, a - side + deep, a - side, a + side],
+            DARK,
+        );
+    }
+}
+/// What joins the lander to its booster, as wide above as the frame that sits on it. It is
+/// open, so that the engines of the lander can light before the two part.
+fn ring(s: &mut Shape) {
+    lower_ring(s);
+    upper_ring(s);
+    truss(s);
+    // In line with the raceways on the wall of the booster.
+    umbilical(s, 0.33, 0.07, WHITE);
+    umbilical(s, 0.33 + PI, 0.055, FOIL);
+}
+/// Webs all around in the channel of a ring, between these heights and radii.
+fn stiffen(s: &mut Shape, count: usize, [low, high]: [f64; 2], [from, to]: [f64; 2]) {
+    for i in 0..count {
+        let angle = TAU * (i as f64 + 0.5) / count as f64;
+        let (way, side) = (out(angle), out(angle + PI / 2.) * 0.013);
+        let [a, b] = [low, high].map(|y| way * from + DVec3::Y * y);
+        let deep = way * (to - from);
+        s.plate(
+            &[
+                a + deep - side,
+                a + deep + side,
+                b + deep + side,
+                b + deep - side,
+            ],
+            DARK,
+        );
+        s.plate(
+            &[a + deep + side, a + side, b + side, b + deep + side],
+            DARK,
+        );
+        s.plate(
+            &[a - side, a + deep - side, b + deep - side, b - side],
+            DARK,
+        );
+    }
+}
+/// The forged ring on the wall of the tank: two lips with a web between.
+fn lower_ring(s: &mut Shape) {
+    let round = |s: &mut Shape, profile: &[[f64; 2]], paint: Paint| {
+        spin(s, WIDE, DVec3::ZERO, DVec3::Y, profile, paint);
+    };
+    let lip = [
+        [JOINT, GIRTH - 0.01],
+        [JOINT, 3.28],
+        [-1.485, 3.28],
+        [-1.485, 3.2],
+    ];
+    round(s, &lip, STEEL);
+    round(s, &[[-1.485, 3.2], [-1.235, 3.2]], DARK);
+    let lip = [[-1.235, 3.2], [-1.235, 3.28], [-1.18, 3.28], [-1.18, 2.9]];
+    round(s, &lip, STEEL);
+    stiffen(s, 2 * BAYS, [-1.485, -1.235], [3.19, 3.262]);
+    // A bolt between each pair of webs, on the lip that holds the tank.
+    for i in 0..2 * BAYS {
+        let way = out(TAU * i as f64 / (2 * BAYS) as f64);
+        stud(s, way * 3.242 + DVec3::Y * -1.486, DVec3::Y, 0.03, DARK);
+    }
+}
+/// The ring that the lander stands on and lets go of.
+fn upper_ring(s: &mut Shape) {
+    let round = |s: &mut Shape, profile: &[[f64; 2]], paint: Paint| {
+        spin(s, WIDE, DVec3::ZERO, DVec3::Y, profile, paint);
+    };
+    let lip = [[0.72, 4.05], [0.72, 4.34], [0.77, 4.34], [0.77, 4.27]];
+    round(s, &lip, STEEL);
+    round(s, &[[0.77, 4.27], [0.93, 4.27]], DARK);
+    let lip = [[0.93, 4.27], [0.93, 4.34], [0.98, 4.34], [0.98, 4.05]];
+    round(s, &lip, STEEL);
+    // Inside it has one more lip against bending.
+    round(s, &[[0.98, 4.05], [0.87, 3.92], [0.72, 4.05]], DARK);
+    stiffen(s, BAYS, [0.77, 0.93], [4.26, 4.325]);
+    // From the ground one sees it from below.
+    for i in 0..2 * BAYS {
+        let way = out(TAU * (i as f64 + 0.5) / (2 * BAYS) as f64);
+        stud(s, way * 4.285 + DVec3::Y * 0.721, -DVec3::Y, 0.028, DARK);
+    }
+    for i in 0..4 {
+        let corner = TAU * (f64::from(i) + 0.5) / 4.;
+        for side in [1., -1.] {
+            // Pads under the frame of the lander, clear of its folded feet.
+            let angle = corner + side * 0.35;
+            brick(
+                s,
+                out(angle) * 4.13 + DVec3::Y * 1.04,
+                dvec3(0.12, 0.066, 0.08),
+                DQuat::from_rotation_y(angle),
+                STEEL,
+            );
+            pusher(s, corner + side * 0.253);
+        }
+    }
+}
+/// One of the gas pushers that part the ring from the lander, bolted to the outside of it.
+fn pusher(s: &mut Shape, angle: f64) {
+    let way = out(angle);
+    let at = way * 4.39;
+    brick(
         s,
-        WIDE,
-        DVec3::ZERO,
-        DVec3::Y,
-        &[
-            [0.72, 4.18],
-            [0.76, 4.34],
-            [0.98, 4.34],
-            [0.98, 4.1],
-            [0.5, 3.95],
-        ],
-        STEEL,
-    );
-    spin(
-        s,
-        WIDE,
-        DVec3::ZERO,
-        DVec3::Y,
-        &[[-1.54, GIRTH], [-1.54, 3.24], [-1.4, 3.24], [-1.4, 3.18]],
-        STEEL,
-    );
-    spin(
-        s,
-        WIDE,
-        DVec3::ZERO,
-        DVec3::Y,
-        &[[0.5, 3.96], [0.5, 1e-3]],
+        way * 4.33 + DVec3::Y * 0.85,
+        dvec3(0.085, 0.09, 0.04),
+        DQuat::from_rotation_y(angle),
         DARK,
     );
-    // Springs that push the two apart.
-    for i in 0..8 {
-        let angle = TAU * (f64::from(i) + 0.5) / 8.;
-        let latch = [[0.74, 4.33], [0.95, 4.33]];
-        rib(s, angle, &latch, 0.12, 0.05, ORANGE);
+    let housing = [[0.54, 1e-3], [0.56, 0.05], [0.77, 0.05]];
+    spin(s, 8, at, DVec3::Y, &housing, DARK);
+    let barrel = [[0.77, 0.057], [0.95, 0.057], [0.97, 0.02]];
+    spin(s, 8, at, DVec3::Y, &barrel, ORANGE);
+    spin(s, 6, at, DVec3::Y, &[[0.965, 0.022], [1.095, 0.022]], STEEL);
+}
+/// The struts between the two rings, their brackets, and a hoop that keeps them from
+/// buckling.
+fn truss(s: &mut Shape) {
+    let [[y0, r0], [y1, r1]] = CONE;
+    let step = TAU / BAYS as f64;
+    // Where struts meet, with the ways along the ring, up the cone and out of it.
+    let node = |angle: f64, [y, r]: [f64; 2]| {
+        let along = out(angle + PI / 2.);
+        let up = (out(angle) * (r1 - r0) + DVec3::Y * (y1 - y0)).normalize();
+        (out(angle) * r + DVec3::Y * y, along, up, along.cross(up))
+    };
+    // How far up its bracket a strut is pinned, and how far beside the middle of that.
+    const PIN: [f64; 2] = [0.13, 0.085];
+    for i in 0..BAYS {
+        let low = i as f64 * step;
+        for (angle, end, way) in [(low, CONE[0], 1.), (low + step / 2., CONE[1], -1.)] {
+            let (at, along, up, face) = node(angle, end);
+            let mut outline = [
+                [-0.21, -0.03],
+                [0.21, -0.03],
+                [0.17, 0.17],
+                [0.08, 0.23],
+                [-0.08, 0.23],
+                [-0.17, 0.17],
+            ]
+            .map(|[a, u]| at + along * a + up * (u * way) - face * 0.018);
+            if way < 0. {
+                outline.reverse();
+            }
+            slab(s, &outline, face * 0.036, STEEL);
+        }
+        for side in [1., -1.] {
+            let (a, along, up, _) = node(low, CONE[0]);
+            let from = a + up * PIN[0] + along * (PIN[1] * side);
+            let (b, along, up, _) = node(low + side * step / 2., CONE[1]);
+            let to = b - up * PIN[0] - along * (PIN[1] * side);
+            strut(s, from, to);
+        }
     }
+    // The hoop runs straight from strut to strut behind them.
+    let (y, r) = (0.5 * (y0 + y1), 0.5 * (r0 + r1) - 0.075);
+    let hoop = [
+        [y - 0.035, r - 0.03],
+        [y - 0.035, r + 0.02],
+        [y + 0.035, r + 0.02],
+        [y + 0.035, r - 0.03],
+        [y - 0.035, r - 0.03],
+    ];
+    let from = step / 4.;
+    let around = [from, from + TAU];
+    sweep(s, around, 2 * BAYS, DVec3::ZERO, DVec3::Y, &hoop, STEEL);
+}
+/// One strut from pin to pin: a tube with forged ends that taper into the brackets.
+fn strut(s: &mut Shape, from: DVec3, to: DVec3) {
+    const WIDE: f64 = 0.062;
+    let long = (to - from).length();
+    let way = (to - from) / long;
+    let middle = 0.5 * (from + to);
+    let face = dvec3(middle.x, 0., middle.z)
+        .reject_from_normalized(way)
+        .normalize();
+    let tube = [[0.13, WIDE], [long - 0.13, WIDE]];
+    spin(s, 8, from, way, &tube, DARK);
+    for (pin, way) in [(from, way), (to, -way)] {
+        let end = [[-0.05, 1e-3], [0.13, WIDE + 0.004]];
+        spin(s, 8, pin, way, &end, STEEL);
+        stud(s, pin + face * 0.036, face, 0.032, DARK);
+    }
+}
+/// A line from the tank to the lander that comes apart on the upper ring, and the cables
+/// that go the same way.
+fn umbilical(s: &mut Shape, angle: f64, wide: f64, paint: Paint) {
+    let at =
+        |[y, r]: [f64; 2], aside: f64| out(angle) * r + out(angle + PI / 2.) * aside + DVec3::Y * y;
+    let turn = DQuat::from_rotation_y(angle);
+    // Up from the dome, and along the inside of the struts and the hoop.
+    let line = [
+        [-1.12, 2.62],
+        [-0.84, 2.62],
+        [-0.66, 2.72],
+        [0.46, 3.66],
+        [0.6, 3.86],
+        [0.95, 3.88],
+    ];
+    let path = line.map(|p| at(p, 0.));
+    s.tube(&path, wide, paint);
+    let boss = [[0., wide + 0.07], [0.09, wide + 0.07], [0.1, wide]];
+    spin(s, 12, at([-1.08, 2.62], 0.), DVec3::Y, &boss, STEEL);
+    let way = (path[3] - path[2]).normalize();
+    for t in [0.1, 0.8] {
+        let r = wide + 0.01;
+        let clamp = [[0., r], [0.045, r]];
+        spin(s, 8, path[2].lerp(path[3], t), way, &clamp, DARK);
+    }
+    // Cables beside it, from the raceway on the wall.
+    let cable = [[-1.2, 3.0], [0.45, 3.76], [0.8, 4.02]];
+    s.tube(&cable.map(|p| at(p, 0.17)), 0.024, BLACK);
+    // The box outside, and over the ring the half of the coupling that the lander keeps.
+    s.block(
+        at([0.85, 4.38], 0.),
+        dvec3(0.17, 0.12, 0.06),
+        0.018,
+        turn,
+        PANEL,
+    );
+    brick(
+        s,
+        at([0.85, 4.442], 0.),
+        dvec3(0.13, 0.085, 0.008),
+        turn,
+        DARK,
+    );
+    brick(
+        s,
+        at([0.88, 4.455], 0.),
+        dvec3(0.05, 0.012, 0.012),
+        turn,
+        ORANGE,
+    );
+    let coupling = [
+        [0.9, wide],
+        [0.9, wide + 0.035],
+        [1.01, wide + 0.035],
+        [1.01, 1e-3],
+    ];
+    spin(s, 12, at([0., 3.88], 0.), DVec3::Y, &coupling, STEEL);
 }
 
 /// Height of the plate that the engines of the booster push against, and of its hem.
@@ -1500,15 +1990,15 @@ fn sheath(s: &mut Shape, foot: DVec3) {
         [-11.6, 0.16],
         [-11.52, 1e-3],
     ];
-    spin(s, 32, at, DVec3::Y, &wall[..4], BLACK);
-    spin(s, 32, at, DVec3::Y, &wall[3..], WHITE);
+    spin(s, 26, at, DVec3::Y, &wall[..4], BLACK);
+    spin(s, 26, at, DVec3::Y, &wall[3..], WHITE);
     let band = [
         [-13.76, 0.87],
         [-13.74, 0.9],
         [-13.66, 0.88],
         [-13.64, 0.84],
     ];
-    spin(s, 32, at, DVec3::Y, &band, STEEL);
+    spin(s, 26, at, DVec3::Y, &band, STEEL);
     // It leans on the tank above.
     let inward = (-at.normalize() * 0.17).as_vec3();
     for c in &mut s.corners[since..] {
@@ -1522,46 +2012,41 @@ fn sheath(s: &mut Shape, foot: DVec3) {
         [SKIRT + 0.1, 1.12],
         [SKIRT + 0.1, 1.09],
     ];
-    spin(s, 32, at, DVec3::Y, &hem, DARK);
+    spin(s, 26, at, DVec3::Y, &hem, DARK);
     // Its inside, and the plate that the strut goes through.
     let inside = [[THRUST + 0.03, 1.06], [SKIRT, 1.06]];
-    spin(s, 32, at, DVec3::Y, &inside, DARK);
+    spin(s, 26, at, DVec3::Y, &inside, DARK);
     let top = [[THRUST + 0.03, 1e-3], [THRUST + 0.03, 1.06]];
-    spin(s, 32, at, DVec3::Y, &top, DARK);
+    spin(s, 26, at, DVec3::Y, &top, DARK);
 }
 /// The leg itself with its broad foot.
 fn stamp(s: &mut Shape, foot: DVec3, radius: f64) {
-    spin(
-        s,
-        24,
-        foot,
-        DVec3::Y,
-        &[
-            [0.2, 0.36],
-            [0.62, 0.34],
-            [0.68, 0.24],
-            [1.25, 0.24],
-            [1.25, 0.3],
-            [2.4, 0.3],
-            [2.4, 1e-3],
-        ],
-        STEEL,
-    );
-    spin(
-        s,
-        32,
-        foot,
-        DVec3::Y,
-        &[
-            [0., 1e-3],
-            [0., radius * 0.94],
-            [0.06, radius],
-            [0.12, radius],
-            [0.2, radius * 0.9],
-            [0.3, 0.34],
-        ],
-        DARK,
-    );
+    const SIDES: usize = 24;
+    let sole = [[0., 1e-3], [0., radius - 0.1], [0.05, radius - 0.04]];
+    spin(s, SIDES, foot, DVec3::Y, &sole, DARK);
+    // The edge that wears, rolled over.
+    let rim = [
+        [0.045, radius - 0.04],
+        [0.07, radius],
+        [0.13, radius],
+        [0.14, radius - 0.07],
+    ];
+    spin(s, SIDES, foot, DVec3::Y, &rim, STEEL);
+    let pan = [[0.135, radius - 0.06], [0.17, 0.4], [0.32, 0.35]];
+    spin(s, SIDES, foot, DVec3::Y, &pan, DARK);
+    let edge = [[0.3, 0.33], [0.55, 0.235], [radius - 0.05, 0.16]];
+    webs(s, foot, &edge, 0.11, 0.02);
+    ankle(s, foot + DVec3::Y * 0.31, 2.1);
+    // As on the lander: rod, seal, and the cylinder that it slides into.
+    spin(s, 14, foot, DVec3::Y, &[[0.88, 0.17], [1.12, 0.17]], STEEL);
+    let seal = [[1.06, 0.17], [1.08, 0.215], [1.11, 0.215]];
+    spin(s, 14, foot, DVec3::Y, &seal, BLACK);
+    let gland = [[1.1, 0.2], [1.1, 0.33], [1.18, 0.33], [1.18, 0.29]];
+    spin(s, 14, foot, DVec3::Y, &gland, STEEL);
+    let cylinder = [[1.18, 0.29], [2.4, 0.29]];
+    spin(s, 14, foot, DVec3::Y, &cylinder, DARK);
+    let strap = [[1.32, 0.29], [1.33, 0.306], [1.39, 0.306]];
+    spin(s, 14, foot, DVec3::Y, &strap, STEEL);
 }
 fn tail(s: &mut Shape) {
     let high = -13.7;
@@ -1853,7 +2338,7 @@ mod tests {
             "fairing should be circular at chest"
         );
 
-        for (d, max_drawn) in [(Design::lander(), 45_000), (Design::on_booster(), 70_000)] {
+        for (d, max_drawn) in [(Design::lander(), 48_000), (Design::on_booster(), 78_000)] {
             let all = pieces(&d);
             let ship = Ship::new(d.clone().into());
             let drawn_tris: usize = places(&all, &ship)
@@ -1912,5 +2397,128 @@ mod tests {
                 d.name
             );
         }
+    }
+
+    /// Daylight falls through the ring between booster and lander: struts all the way from
+    /// one flange to the other, and nothing closed between them.
+    #[test]
+    fn one_sees_through_the_ring() {
+        let mut s = Shape::default();
+        ring(&mut s);
+        let [[low, _], [high, _]] = CONE;
+        let mut struts = Shape::default();
+        truss(&mut struts);
+        let heights = || struts.corners.iter().map(|c| f64::from(c.position[1]));
+        let (from, to) = (
+            heights().fold(f64::INFINITY, f64::min),
+            heights().fold(f64::NEG_INFINITY, f64::max),
+        );
+        assert!(from < low && to > high, "struts from {from} to {to}");
+        // Rays that come in level, from all around, between the two flanges.
+        let hits = |origin: DVec3, way: DVec3| {
+            s.triangles.as_chunks::<3>().0.iter().any(|t| {
+                let [a, b, c] = t.map(|i| Vec3::from(s.corners[i as usize].position).as_dvec3());
+                let (u, v) = (b - a, c - a);
+                let p = way.cross(v);
+                let det = u.dot(p);
+                if det.abs() < 1e-12 {
+                    return false;
+                }
+                let from = origin - a;
+                let q = from.cross(u);
+                let (x, y) = (from.dot(p) / det, way.dot(q) / det);
+                x >= 0. && y >= 0. && x + y <= 1. && (0. ..5.).contains(&(v.dot(q) / det))
+            })
+        };
+        for y in [-0.9, -0.6, 0., 0.3] {
+            let n = 180;
+            let open = (0..n)
+                .filter(|k| {
+                    // Up to its middle, at which nothing but the dome stands.
+                    let way = out(TAU * f64::from(*k) / f64::from(n));
+                    !hits(way * 5. + DVec3::Y * y, -way)
+                })
+                .count();
+            let share = open as f64 / f64::from(n);
+            assert!(share > 0.55, "{share} of the ring is open at {y}");
+        }
+    }
+
+    /// The moving part of a leg goes up through its sleeve and stays under the cap on the
+    /// deck. The pad has its ribs, stands on its sole, and folds up to below the tiles.
+    #[test]
+    fn a_folded_leg_of_the_lander_fits_its_hip() {
+        for d in [Design::lander(), Design::on_booster()] {
+            for p in d.parts.iter().filter(|p| p.name == "leg") {
+                let Kind::Leg(k) = p.kind else {
+                    unreachable!("a leg is a leg")
+                };
+                let mut s = Shape::default();
+                paw(&mut s, k.foot, k.radius);
+                let (mut sole, mut rim, mut ribs) = (f64::INFINITY, 0_f64, 0);
+                for c in &s.corners {
+                    let at = Vec3::from(c.position).as_dvec3() - k.foot;
+                    let beside = at.x.hypot(at.z);
+                    sole = sole.min(at.y);
+                    rim = rim.max(beside);
+                    assert!(at.y + k.fold < 1.96, "{at} is over the cap");
+                    // The yoke and its pin are as wide as the sleeve is outside.
+                    let room = if at.y > 0.44 { BORE } else { 0.165 };
+                    assert!(at.y < 0.2 || beside < room, "{at} does not fit the sleeve");
+                    // Tiles begin at 1.1 m, around the sleeve.
+                    assert!(beside < 0.4 || at.y + k.fold < 1.1, "{at} is in the tiles");
+                    ribs += usize::from((beside - 0.25).abs() < 0.01 && at.y > 0.14);
+                }
+                assert!(sole.abs() < 1e-6 && (rim - k.radius).abs() < 1e-3);
+                assert!(ribs >= 16, "{ribs} corners of ribs");
+                let mut fixed = Shape::default();
+                hip(&mut fixed, k.foot);
+                let low = |c: &Corner| f64::from(c.position[1]);
+                assert!(fixed.corners.iter().map(low).fold(9., f64::min) > k.fold);
+            }
+        }
+    }
+
+    /// A plate takes its normal from the way that it is wound, so a body that is inside
+    /// out only shows by its volume.
+    #[test]
+    fn closed_fittings_are_the_right_way_out() {
+        let volume = |s: &Shape| -> f64 {
+            s.triangles
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|t| {
+                    let [a, b, c] =
+                        t.map(|i| Vec3::from(s.corners[i as usize].position).as_dvec3());
+                    a.dot(b.cross(c)) / 6.
+                })
+                .sum()
+        };
+        let half = dvec3(0.1, 0.2, 0.3);
+        let mut s = Shape::default();
+        brick(&mut s, DVec3::ONE, half, DQuat::from_rotation_y(0.4), STEEL);
+        assert!((volume(&s) - 8. * half.element_product()).abs() < 1e-6);
+        for axis in [DVec3::X, -DVec3::X, DVec3::Z] {
+            for root in [DVec3::Y, -DVec3::Y] {
+                let mut s = Shape::default();
+                let fork = Clevis {
+                    pin: DVec3::ZERO,
+                    axis,
+                    root,
+                    gap: 0.1,
+                    thick: 0.1,
+                    wide: 0.2,
+                    eye: 0.2,
+                };
+                fork.build(&mut s, STEEL);
+                // Two cheeks of about 1 by 0.4 by 0.1, with round ends.
+                assert!((0.08..0.11).contains(&volume(&s)), "{}", volume(&s));
+            }
+        }
+        // The brackets of the struts and the struts, which are open where they meet.
+        let mut s = Shape::default();
+        truss(&mut s);
+        assert!(volume(&s) > 0.5, "{}", volume(&s));
     }
 }
