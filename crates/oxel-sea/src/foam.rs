@@ -82,6 +82,16 @@ const LANES: usize = 12;
 /// Seconds until all but 1/e of that has drawn together into a net. By assumption.
 const SETTLES: f64 = 3.;
 
+/// How often a bubble meets another one of its size in rough water, 1/s, over their share
+/// of the volume, the cube root of the power of the eddies and the diameter to the power
+/// -2/3: 0.089 π (d + d)² ε^(1/3) (2 d^(2/3))^(1/2) n, with n = 6 φ / (π d³) (Prince and
+/// Blanch 1990, as the documentation of OpenFOAM has it).
+const MEETS: f64 = 3.02;
+/// Share of the meetings after which both have become a part of the next size. In the sea
+/// salt keeps bubbles apart. In a lake nobody has measured it behind a boat, so this is by
+/// eye: the white of a wash is gone in some 20 s, and its milk within a minute.
+const MERGES: f64 = 1e-3;
+
 /// Share of the surface that lies under so many layers of bubbles that fell on it
 /// without any order.
 pub fn cover(layers: f32) -> f32 {
@@ -467,8 +477,8 @@ fn own<'a>(sheet: &'a mut Arc<Sheet>, spare: &mut Vec<Arc<Sheet>>) -> &'a mut Sh
 fn left(x: f32) -> f32 {
     1. / (1. + x * (1. + x * (0.5 + x * (1. / 6. + x * (1. / 24.)))))
 }
-/// What time alone does to a sheet: air rises out of a layer that the eddies keep
-/// mixed and turns into foam, foam bursts, and eddies calm down.
+/// What time alone does to a sheet: fine bubbles meet and merge, air rises out of a layer
+/// that the eddies keep mixed and turns into foam, foam bursts, and eddies calm down.
 fn age(sheet: &mut [f32], dt: f64) {
     let rise = Froth::SIZES.map(|d| bubble::rise(d) as f32);
     let layers = Froth::SIZES.map(|d| (1. / (LAYER * d)) as f32);
@@ -489,6 +499,19 @@ fn age(sheet: &mut [f32], dt: f64) {
         // than a bubble in a square kilometre is none.
         let deep = (2. * depth[i]).max(0.05 * all[i]).max(1e-20);
         over[i] = if all[i] < 1e-12 { 0. } else { all[i] / deep };
+    }
+    // The smallest first, so that no air passes two sizes in one step.
+    let meets = Froth::SIZES.map(|d| (MEETS * MERGES / EDDY.cbrt() * d.powf(-2. / 3.)) as f32 * dt);
+    for i in 0..AREA {
+        // What they do in water at rest is left out.
+        let often = over[i] * eddies[i].max(0.).sqrt();
+        let [two, one, three] = [
+            c[i] * (1. - left(meets[2] * often)),
+            b[i] * (1. - left(meets[1] * often)),
+            d[i] * (1. - left(meets[3] * often)),
+        ];
+        (a[i], b[i]) = (a[i] + one, b[i] - one + two);
+        (c[i], d[i]) = (c[i] - two + three, d[i] - three);
     }
     for (k, air) in [&mut *a, &mut *b, &mut *c, &mut *d].into_iter().enumerate() {
         for i in 0..AREA {
@@ -946,16 +969,45 @@ mod tests {
             "{parts:?}"
         );
     }
+    /// White water behind a boat on a lake is there for some seconds and does not stay.
+    #[test]
+    fn a_wash_clears_within_a_minute() {
+        // Of 80 m² that the boat has washed.
+        let after = |wait: f64| trail(&[60.], wait).sums()[0];
+        let [young, old, last] = [5., 20., 30.].map(after);
+        assert!(young > 70., "{young} m² after five seconds");
+        assert!(old < 15., "{old} m² after twenty");
+        assert!(last < 5., "{last} m² after half a minute");
+    }
+    #[test]
+    fn merging_keeps_all_of_the_air() {
+        let mut sheet = vec![0f32; LANES * AREA];
+        let fine = [0., 1e-3, 5e-4, 2e-4];
+        for (k, v) in fine.into_iter().enumerate() {
+            sheet[(AIR + k) * AREA..][..AREA].fill(v);
+        }
+        // So deep that next to nothing comes up.
+        sheet[(AIR + 4) * AREA..][..AREA].fill(1e3 * fine.iter().sum::<f32>());
+        // And so rough that much of it meets all the same.
+        sheet[EDDIES * AREA..][..AREA].fill(1e8);
+        age(&mut sheet, 1. / 15.);
+        let now: f32 = (0..4).map(|k| sheet[(AIR + k) * AREA]).sum();
+        assert!((now / fine.iter().sum::<f32>() - 1.).abs() < 1e-3, "{now}");
+        assert!(sheet[(AIR + 3) * AREA] < 0.8 * fine[3] && sheet[AIR * AREA] > 0.);
+    }
     #[test]
     fn a_trail_is_the_same_at_every_rate() {
-        for wait in [0., 5., 40.] {
+        let laid = trail(&[60.], 0.).sums();
+        for wait in [0., 5., 10., 40.] {
             let real = trail(&[60.], wait).sums();
             for rates in [&[15.][..], &[30.], &[240.], &[240., 15., 144.]] {
                 let other = trail(rates, wait).sums();
                 for k in 0..2 {
-                    let off = other[k] / real[k] - 1.;
+                    // Bubbles meet more often where there are more of them, so the last
+                    // hundredth goes a little sooner or later.
+                    let most = (0.03 * real[k]).max(0.01 * laid[k]);
                     assert!(
-                        off.abs() < 0.03,
+                        (other[k] - real[k]).abs() < most,
                         "after {wait} s at {rates:?} steps a second: {other:?}, not {real:?}"
                     );
                 }
