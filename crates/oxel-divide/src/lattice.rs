@@ -53,12 +53,43 @@ impl Point {
     }
 
     pub fn noise(self, bits: u32, seed: u32) -> f64 {
+        let ([a, b, c, d], [tx, tz]) = self.corners(bits, seed);
+        mix(mix(a, b, ease(tx)), mix(c, d, ease(tx)), ease(tz))
+    }
+
+    /// The same, and how much the noise can differ at most one cell further along X and
+    /// along Z, to either side.
+    pub fn noise_near(self, bits: u32, seed: u32) -> (f64, [f64; 2]) {
+        let ([a, b, c, d], [tx, tz]) = self.corners(bits, seed);
+        let step = 1.0 / (1_i128 << bits) as f64;
+        let [sx, sz] = [ease(tx), ease(tz)];
+        let value = mix(mix(a, b, sx), mix(c, d, sx), sz);
+        // What stands beyond a corner is not known, but none of it is beyond 1.
+        let most = |low: f64, high: f64, t: f64| {
+            let to = |t: f64| {
+                if t < 0.0 {
+                    (low - value).abs() + ease(-t) * (1.0 + low.abs())
+                } else if t > 1.0 {
+                    (high - value).abs() + ease(t - 1.0) * (1.0 + high.abs())
+                } else {
+                    (mix(low, high, ease(t)) - value).abs()
+                }
+            };
+            to(t - step).max(to(t + step))
+        };
+        let x = most(mix(a, c, sz), mix(b, d, sz), tx);
+        let z = most(mix(a, b, sx), mix(c, d, sx), tz);
+        (value, [x, z])
+    }
+
+    /// The values at the corners of the lattice cell and where the place lies in it.
+    fn corners(self, bits: u32, seed: u32) -> ([f64; 4], [f64; 2]) {
         let period = 1_i128 << bits;
         let inv = 1.0 / period as f64;
         let x = self.x >> bits;
         let z = self.z >> bits;
-        let tx = ease(((self.x & (period - 1)) as f64 + self.fx) * inv);
-        let tz = ease(((self.z & (period - 1)) as f64 + self.fz) * inv);
+        let tx = ((self.x & (period - 1)) as f64 + self.fx) * inv;
+        let tz = ((self.z & (period - 1)) as f64 + self.fz) * inv;
         // Mix the high limb independently. A direct XOR makes !i indistinguishable
         // from i and collapses all negative lattice intervals next to zero.
         let key = |i: i128| {
@@ -77,10 +108,9 @@ impl Point {
             h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
             ((h ^ (h >> 31)) >> 32) as f64 / 2_147_483_648.0 - 1.0
         };
-        mix(
-            mix(sample(a, c), sample(b, c), tx),
-            mix(sample(a, d), sample(b, d), tx),
-            tz,
+        (
+            [sample(a, c), sample(b, c), sample(a, d), sample(b, d)],
+            [tx, tz],
         )
     }
 }

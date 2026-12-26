@@ -50,7 +50,55 @@ impl Grid {
             elevation,
             slope: [cubic(ddx, t).0 / self.dx, slope_z / self.dx],
             convergence: mix(a(idx), a(idx + self.n), t) * (16. / 255.),
+            near: self.near([x, z], [s, t], elevation, |k| {
+                std::array::from_fn(|l| {
+                    let a = 2 * (idx + k * self.n + l - self.n - 1);
+                    i16::from_le_bytes([ym[a], ym[a + 1]]) as f64 * self.dz
+                })
+            }),
         }
+    }
+    /// How far the elevation one cell further along X and Z is from this one at most.
+    fn near(
+        self,
+        [x, z]: [f64; 2],
+        [s, t]: [f64; 2],
+        here: f64,
+        row: impl Fn(usize) -> [f64; 4],
+    ) -> [f64; 2] {
+        let step = CELL / self.dx;
+        let rows: [[f64; 4]; 4] = std::array::from_fn(row);
+        let inside = |t: f64| t >= step && t <= 1. - step;
+        // Within one panel the four rows are at hand.
+        let there = |s: f64, t: f64| cubic(rows.map(|r| cubic(r, s).0), t).0;
+        let far = |a: f64, b: f64| (a - here).abs().max((b - here).abs());
+        [
+            if inside(s) {
+                far(there(s - step, t), there(s + step, t))
+            } else {
+                far(self.height(x - CELL, z), self.height(x + CELL, z))
+            },
+            if inside(t) {
+                far(there(s, t - step), there(s, t + step))
+            } else {
+                far(self.height(x, z - CELL), self.height(x, z + CELL))
+            },
+        ]
+    }
+    /// The elevation alone.
+    fn height(self, x: f64, z: f64) -> f64 {
+        let u = (x / self.dx) + (self.n / 2) as f64;
+        let v = (z / self.dx) + (self.n / 2) as f64;
+        let (i, j) = (u as usize, v as usize);
+        let post = |a: usize| {
+            let b = self.at + 2 * a;
+            i16::from_le_bytes([DATA[b], DATA[b + 1]]) as f64 * self.dz
+        };
+        let rows = std::array::from_fn(|k| {
+            let a = i - 1 + (j - 1 + k) * self.n;
+            cubic(std::array::from_fn(|l| post(a + l)), u - i as f64).0
+        });
+        cubic(rows, v - j as f64).0
     }
 }
 
@@ -81,6 +129,9 @@ pub(crate) struct Relief {
     pub elevation: f64,
     pub slope: [f64; 2],
     pub convergence: f64,
+    /// How far the elevation one cell further along X and along Z is from this one at
+    /// most, to either side. Infinite where nothing sure is known.
+    pub near: [f64; 2],
 }
 
 #[inline]
@@ -131,6 +182,7 @@ fn unsurveyed(p: Point, seed: u32) -> Relief {
         elevation,
         slope,
         convergence,
+        near: [f64::INFINITY; 2],
     }
 }
 
@@ -139,28 +191,41 @@ fn unsurveyed(p: Point, seed: u32) -> Relief {
 /// of the crossfade itself. Never cast a galaxy-scale address to f64.
 fn sample(p: Point, x: f64, z: f64, seed: u32) -> Relief {
     let d2 = x * x + z * z;
+    // Both neighbours of a cell just outside a ring lie outside it too, or nothing is sure.
+    let mut sure = true;
     for (i, grid) in GRIDS.iter().enumerate() {
         let radius = (grid.n / 2) as f64 * grid.dx;
         let r1 = radius * 0.985;
         if d2 >= r1 * r1 {
+            sure = d2 >= (r1 + CELL) * (r1 + CELL);
             continue;
         }
-        let fine = grid.read(x, z);
+        let mut fine = grid.read(x, z);
+        if !sure {
+            fine.near = [f64::INFINITY; 2];
+        }
         let r0 = radius * 0.855;
         if d2 <= r0 * r0 {
+            if d2 > (r0 - CELL) * (r0 - CELL) {
+                fine.near = [f64::INFINITY; 2];
+            }
             return fine;
         }
         let coarse = GRIDS
             .get(i + 1)
             .map_or_else(|| unsurveyed(p, seed), |next| next.read(x, z));
+        // How fast the weight of the smooth join changes, most of all half way.
+        let turns = |t: f64| 6. * t * (1. - t);
+        let turn = turns(0.5) * CELL / (r1 - r0) * (coarse.elevation - fine.elevation).abs();
         let dist = d2.sqrt();
         let t = (dist - r0) / (r1 - r0);
         let w = t * t * (3. - 2. * t);
-        let k = 6. * t * (1. - t) * (coarse.elevation - fine.elevation) / ((r1 - r0) * dist);
+        let k = turns(t) * (coarse.elevation - fine.elevation) / ((r1 - r0) * dist);
         return Relief {
             elevation: mix(fine.elevation, coarse.elevation, w),
             slope: std::array::from_fn(|j| mix(fine.slope[j], coarse.slope[j], w) + k * [x, z][j]),
             convergence: mix(fine.convergence, coarse.convergence, w),
+            near: std::array::from_fn(|j| fine.near[j].max(coarse.near[j]) + turn),
         };
     }
     unsurveyed(p, seed)

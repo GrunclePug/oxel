@@ -74,6 +74,8 @@ struct Drift {
     lens: f64,
     ripple: f64,
     fines: f64,
+    /// How far the last two are from those of the four cells around, along X and Z.
+    near: [f64; 2],
     /// Where wind has laid more snow or less. Its lattices are turned against that of
     /// the cells, so that no border runs along one.
     laid: f64,
@@ -81,6 +83,8 @@ struct Drift {
 impl Drift {
     fn new(grid: [i128; 2], seed: u32) -> Self {
         let p = Point::new(grid[0], grid[1], 0.5, 0.5);
+        let (ripple, r) = p.noise_near(2, seed ^ 0x6148);
+        let (fines, f) = p.noise_near(1, seed ^ 0xaf13);
         // Lengths of 7.2, 2.8 and 1.1 m.
         let wide = p.turned([3, 4]).noise(8, seed ^ 0x51c7);
         let middle = p.turned([5, 12]).noise(8, seed ^ 0x2d8b);
@@ -88,8 +92,9 @@ impl Drift {
         Self {
             bar: p.noise(6, seed ^ 0x74ac),
             lens: p.noise(4, seed ^ 0x876b),
-            ripple: p.noise(2, seed ^ 0x6148),
-            fines: p.noise(1, seed ^ 0xaf13),
+            ripple,
+            fines,
+            near: [0, 1].map(|i| ROUGH[0] * r[i] + ROUGH[1] * f[i]),
             laid: 0.085 * wide + 0.045 * middle + 0.018 * small,
         }
     }
@@ -322,7 +327,8 @@ pub(crate) fn contains_water(c: [i128; 2]) -> bool {
 /// The surveyed elevations contain the full metre-scale relief. Add
 /// only gravel bedforms below that support. Exposed rock and surface
 /// armour are real reductions and changes in the granular stock.
-fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> Deposit {
+/// The second number is a slope that the land there surely stays below.
+fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> (Deposit, f64) {
     let h = survey::ground(key, seed);
     let [east, north] = h.slope;
     let steep = east.hypot(north);
@@ -369,7 +375,13 @@ fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> Deposit {
     // does not. So only the gathered water counts here.
     let melt = 0.124 * sun + 0.050 * smooth(5.1, 10.8, h.convergence) + 0.064 * face;
     let snow = lies(supply - melt) * (1. - smooth(0.34, 0.78, steep));
-    Deposit {
+    // The forms of a neighbour are at most as high as those of the coarsest gravel, and
+    // its bare rock may have none.
+    let tall = grading::gravel(1., 0.).form_rms;
+    let here = (1. - face) * grading::gravel(rubble, 0.).form_rms;
+    let rough = (ROUGH[0] * d.ripple + ROUGH[1] * d.fines).abs() * here.max(tall - here);
+    let rise = [0, 1].map(|i| h.near[i] + rough + tall * d.near[i]);
+    let deposit = Deposit {
         y: h.elevation + (1. - face) * bedform,
         depth: cover,
         mix: material,
@@ -378,26 +390,31 @@ fn hillside(key: [i128; 2], d: Drift, seed: u32, site: Hillslope) -> Deposit {
         snow,
         snow_kind: snow_kind(shelter, sun),
         substrate: [competent, joint],
-    }
+    };
+    // A last digit is lost where a road or a creek could be, which changes nothing.
+    (deposit, rise[0].hypot(rise[1]) / CELL * (1. + 1e-9) + 1e-9)
 }
 
-pub(crate) fn field(key: [i128; 2], seed: u32, track: &Track) -> GroundCell {
+/// The ground at a cell, and a slope that it surely stays below. It is infinite near the
+/// creek and the track, where nobody has worked one out.
+pub(crate) fn field(key: [i128; 2], seed: u32, track: &Track) -> (GroundCell, f64) {
     let mut c = GroundCell::default();
     let d = Drift::new(key, seed);
     let site = cascades::hillslope(key);
-    let natural = hillside(key, d, seed, site);
+    let (natural, steepest) = hillside(key, d, seed, site);
     if key.iter().any(|q| q.unsigned_abs() > 2048) {
         natural.blend(&mut c, 1.);
-        return c;
+        return (c, steepest);
     }
     let [x, z] = key.map(|q| (q as f64 + 0.5) * CELL);
     let creek = (x.abs() < 54. && z.abs() < 72.).then(|| Bank::new(x, z, d));
     // The unbound outer lip erodes at hollows. The core keeps its width.
     let lip = 0.12 * d.bar + 0.14 * d.lens + 0.05 * d.ripple;
+    // A cell of the land beside it has a neighbour with a track.
     let way = Way::new(track, [x, z], lip);
     if creek.is_none() && way.is_none() {
         natural.blend(&mut c, 1.);
-        return c;
+        return (c, steepest_beside(track, [x, z], steepest));
     }
     let mut land = natural;
     let mut wet = 0.;
@@ -447,5 +464,15 @@ pub(crate) fn field(key: [i128; 2], seed: u32, track: &Track) -> GroundCell {
             c.sync();
         }
     }
-    c
+    (c, f64::INFINITY)
+}
+/// Whether all four neighbours are plain land as well.
+fn steepest_beside(track: &Track, [x, z]: [f64; 2], steepest: f64) -> f64 {
+    let near = [[CELL, 0.], [-CELL, 0.], [0., CELL], [0., -CELL]];
+    let touched = near.iter().any(|[dx, dz]| {
+        let [x, z] = [x + dx, z + dz];
+        // The lip never crumbles further out than this.
+        (x.abs() < 54. && z.abs() < 72.) || Way::new(track, [x, z], 0.4).is_some()
+    });
+    if touched { f64::INFINITY } else { steepest }
 }

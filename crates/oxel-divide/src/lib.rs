@@ -148,11 +148,12 @@ impl Divide {
         let rough = self.wander(c, 5, 0x3b1f) + 0.4 * self.wander(c, 3, 0x77d2);
         (round - 1.) * half + strays * rough * smooth(straight, astray, x.abs())
     }
-    fn profile(&self, c: [i128; 2]) -> GroundCell {
+    /// The ground without water, and a slope that it surely stays below.
+    fn profile(&self, c: [i128; 2]) -> (GroundCell, f64) {
         if self.scenario == Scenario::ProvingGround {
-            let mut cell = alluvium::field(c, self.seed, &self.track);
+            let (mut cell, steepest) = alluvium::field(c, self.seed, &self.track);
             cell.env.snow_temp_c = self.air_c.min(0.);
-            return cell;
+            return (cell, steepest);
         }
         let (raw, rock) = self.surface.survey(c[0], c[1], 0.5, 0.5);
         let mut y = raw.elevation as f64;
@@ -311,7 +312,7 @@ impl Divide {
         cell.env.snow_temp_c = self.air_c.min(0.);
         cell.env.water.depth = depth;
         cell.sync();
-        cell
+        (cell, f64::INFINITY)
     }
 }
 
@@ -352,9 +353,9 @@ impl Geology for Divide {
         }
     }
     fn ground(&self, cell: [i128; 2], _air_c: f64) -> (GroundCell, f64) {
-        let mut ground = self.profile(cell);
+        let (mut ground, steepest) = self.profile(cell);
         ground.env.damp = ground.layer.moisture;
-        (ground, f64::INFINITY)
+        (ground, steepest)
     }
     /// Still water, and the pores below its table, belong to the start.
     fn flood(&self, c: [i128; 2], mut s: GroundCell) -> GroundCell {

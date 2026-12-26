@@ -114,6 +114,49 @@ fn snow_thins_out_towards_its_border() {
     );
 }
 
+/// The engine does not look at the neighbours of a cell whose land says that it is
+/// flat enough. So what it says must hold everywhere.
+#[test]
+fn no_land_is_steeper_than_it_says() {
+    for seed in [42, 7] {
+        let map = divide(seed);
+        let (mut asked, mut told, mut close) = (0, 0, 0_f64);
+        // The start, each ring of the survey, the joins between them and beyond.
+        let radii = [
+            0, 40, 200, 326, 327, 328, 329, 373, 378, 379, 500, 1100, 1260, 1262, 3000, 4100, 9000,
+            16_300, 40_000, 64_500, 90_000,
+        ];
+        for (k, metres) in radii.into_iter().enumerate() {
+            for turn in 0..64 {
+                let angle = f64::from(turn) * 0.098 + 0.03 * k as f64;
+                let far = f64::from(metres);
+                let corner = cell(far * angle.cos(), 16.2 + far * angle.sin());
+                for i in 0..64 {
+                    let c = [corner[0] + i % 8, corner[1] + i / 8];
+                    let (here, steepest) = map.ground(c, -2.);
+                    let rise = |x: i128, z: i128| {
+                        let near = ground(&map, [c[0] + x, c[1] + z]).layer.height();
+                        (near - here.layer.height()).abs()
+                    };
+                    let slope = (rise(1, 0).max(rise(-1, 0))).hypot(rise(0, 1).max(rise(0, -1)));
+                    let slope = slope / CELL;
+                    assert!(
+                        slope <= steepest,
+                        "{c:?}, {metres} m out: {slope} is more than {steepest}"
+                    );
+                    asked += 1;
+                    if steepest <= 0.55 {
+                        told += 1;
+                        close = close.max(slope / steepest);
+                    }
+                }
+            }
+        }
+        eprintln!("{told} of {asked} cells need no look around, the closest at {close:.3}");
+        assert!(2 * told > asked);
+    }
+}
+
 /// The mat was laid to a line. Its edge is a cell wide, however it has crumbled.
 #[test]
 fn asphalt_ends_at_an_edge() {
