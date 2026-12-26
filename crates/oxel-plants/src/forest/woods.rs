@@ -55,6 +55,9 @@ const DRY: f64 = 2.;
 const STIRS: usize = 8;
 /// A stand that nobody asked for is forgotten after this time, s.
 const FORGETS: f64 = 20.;
+/// So long after a wood has come its trees give way to bodies, s. Those that a world begins
+/// with show up within a tick or two.
+const COMES: f64 = 0.1;
 /// Spread of the strength of green wood within a species (Wood Handbook 2010,
 /// table 5-6: 16 % for the modulus of rupture).
 const WOOD: f64 = 0.16;
@@ -173,8 +176,8 @@ pub struct Woods {
     planted: BTreeMap<Tile, Vec<Stem>>,
     /// Trees that no longer stand as they grew.
     changed: BTreeSet<Name>,
-    /// Others grow since the last tick, and may do so where somebody is.
-    anew: bool,
+    /// So long others have just come, s, and may have done so where somebody is.
+    anew: f64,
     pub changes: BTreeMap<Tile, u64>,
     /// Fastest wind that a tree stood, where it was put to the test.
     stood: BTreeMap<Name, f64>,
@@ -211,6 +214,7 @@ impl Keep for Woods {
 impl Woods {
     pub fn grow(&mut self, grove: Grove) {
         self.grove = Some(grove);
+        self.anew = COMES;
         self.stands.clear();
         self.changes.values_mut().for_each(|c| *c += 1);
     }
@@ -219,7 +223,6 @@ impl Woods {
             self.grow(grove.turned(lush));
             // The tree of that name may be another one now.
             self.stood.clear();
-            self.anew = true;
         }
     }
     /// None of the trees that have just come stands in a body.
@@ -299,7 +302,8 @@ impl Woods {
         let dt = out.over.dt();
         self.time += dt;
         let mut visitors = self.visitors(out);
-        if std::mem::take(&mut self.anew) {
+        if self.anew > 0. {
+            self.anew -= dt;
             self.give_way(&visitors);
         }
         self.obey(out.land);
