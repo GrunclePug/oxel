@@ -111,6 +111,11 @@ fn the_land_says_how_much_grows() {
             "from afar {k}: {far} for {share}"
         );
     }
+    // Where it is warm, grass has the place of moss.
+    let bay = Site { warm: 20., ..site };
+    let [green, _, moss, _] = [0, 1, 2, 3].map(|k| mean(&bay, &SHADY, |f| f.turf()[k]));
+    within("moss at 20 °C", moss, 0.0..=0.04);
+    within("grass at 20 °C", green, 0.33..=0.43);
     let beach = Site {
         grown: Some([0.; 4]),
         soil: [0.05, 2., 0.05, 0.],

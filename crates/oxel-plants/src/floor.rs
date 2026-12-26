@@ -254,7 +254,10 @@ impl Chances {
     ) -> [f64; 4] {
         let field = |size, salt| Field::new(at, size, salt, detail);
         if let Some([green, dry, moss, litter]) = site.grown {
-            // The same patches, with the means of the land.
+            // The same patches, with the means of the land. Grass takes the place of moss where it is
+            // too warm for that.
+            let cold = moss * mix(0.12, 1., Warmth::new(site.warm).moss);
+            let (green, moss) = (green + moss - cold, cold);
             let part = |some: f64, all: f64| if all > 1e-6 { some / all } else { 0. };
             let bare = 1. - green - dry;
             let grass = field(3.1, 2).share(green + dry);
