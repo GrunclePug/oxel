@@ -5,7 +5,7 @@
 //!
 //! `rate=480` takes that many steps a second, and `turn=60` only turns, for 60 s.
 use glam::DVec3;
-use oxel_boat::{Boat, body::Sea, vessel::Vessel};
+use oxel_boat::{Boat, body::Sea, tuning::Helm, vessel::Vessel};
 use oxel_ground::{
     Location,
     systems::params::{Order, Value},
@@ -24,7 +24,7 @@ fn arg(name: &str) -> Option<f64> {
         .find(|(path, _)| path == name)
         .map(|(_, value)| value)
 }
-fn boat() -> Vessel {
+fn boat() -> (Vessel, Helm) {
     let mut boat = Boat::landing_craft(Location::ZERO, 0.);
     for (path, value) in args().filter(|(path, _)| path.contains('/')) {
         let order = Order::Set(path, Value::Number(value));
@@ -32,10 +32,11 @@ fn boat() -> Vessel {
         assert!(faults.is_empty(), "{faults:?}");
     }
     boat.place(Location::ZERO, 0.);
-    boat.vessel
+    let helm = boat.tuning().helm.clone();
+    (boat.vessel, helm)
 }
 fn run(
-    v: &mut Vessel,
+    (v, helm): &mut (Vessel, Helm),
     seconds: f64,
     throttle: f64,
     wheel: f64,
@@ -43,7 +44,8 @@ fn run(
 ) {
     let h = 1. / arg("rate").unwrap_or(120.);
     for i in 0..(seconds / h) as usize {
-        v.wheel += (wheel - v.wheel).clamp(-0.8 * h, 0.8 * h);
+        let (wanted, most) = (wheel * helm.most(v), helm.steers * h);
+        v.wheel += (wanted - v.wheel).clamp(-most, most);
         v.drives.iter_mut().for_each(|d| d.lever(throttle, h));
         v.step(&Sea::default(), h);
         each(i as f64 * h, v);
@@ -67,10 +69,10 @@ fn say(t: f64, v: &Vessel) {
     );
 }
 /// Each lap of a turn with full wheel: its mean diameter, speed, heel and the time it took.
-fn laps(v: &mut Vessel, seconds: f64) {
+fn laps(v: &mut (Vessel, Helm), seconds: f64) {
     run(v, 20., 1., 0., |_, _| {});
     let (mut turned, mut lap, mut before) = (0., [0.; 4], 0.);
-    run(v, seconds, 1., 0.6, |t, v| {
+    run(v, seconds, 1., 1., |t, v| {
         let dt = t - before;
         before = t;
         turned += v.body.spin.y.abs() * dt;
@@ -100,8 +102,8 @@ fn main() {
     }
     println!(
         "at rest: trim {:.2}, draught {:.3} m",
-        v.trim(),
-        v.wet.draught
+        v.0.trim(),
+        v.0.wet.draught
     );
     let (mut hump, mut fast) = ((0f64, 0.), [f64::NAN; 2]);
     let mut next = 0.;
@@ -122,8 +124,8 @@ fn main() {
         }
     });
     // The sheets to port, from the stern to the bow.
-    for s in v.wet.spray.iter().filter(|s| s.side > 0.) {
-        let away = s.velocity - v.body.velocity;
+    for s in v.0.wet.spray.iter().filter(|s| s.side > 0.) {
+        let away = s.velocity - v.0.body.velocity;
         println!(
             "spray of station {:2}: {:4.1} mm thick, {:.4} m3/s, {:5.1} m/s over the water, {:4.1} up, {:4.1} m/s past the hull",
             s.station,
@@ -143,8 +145,8 @@ fn main() {
         // The same run up again, since a boat with its waves cannot be copied.
         let mut v = boat();
         run(&mut v, 12., 1., 0., |_, _| {});
-        let (from, mut next, mut lowest) = (v.body.at, 0., f64::MAX);
-        let (mut stop, mut slowest) = (None, f64::MAX);
+        let (from, mut next, mut lowest) = (v.0.body.at, 0., f64::MAX);
+        let (mut stop, mut slowest) = (None, f64::NAN);
         run(&mut v, 14., throttle, 0., |t, v| {
             if t >= next {
                 say(t, v);
@@ -163,13 +165,18 @@ fn main() {
         );
     }
     println!("turns:");
-    let mut lean = 0f64;
-    run(&mut v, 12., 1., 0.6, |_, v| lean = lean.min(v.heel()));
+    let (mut lean, mut turned, mut before) = (0f64, 0., 0.);
+    run(&mut v, 12., 1., 1., |t, v| {
+        lean = lean.max(v.heel().abs());
+        turned += v.body.spin.y.to_degrees() * (t - before);
+        before = t;
+    });
+    let (v, _) = v;
     say(12., &v);
     let flat = DVec3::new(v.body.velocity.x, 0., v.body.velocity.z);
     let drift = v.ahead().angle_between(flat).to_degrees();
     println!(
-        "radius {:.1} m, leans {:.1} at most, slides {drift:.1} deg",
+        "turned by {turned:.0} deg, radius {:.1} m, leans {:.1} at most, slides {drift:.1} deg",
         flat.length() / v.body.spin.y.abs(),
         lean
     );

@@ -515,7 +515,7 @@ impl Boat {
         } = self.controls;
         let (v, helm) = (&mut self.vessel, &self.tuning.helm);
         let most = helm.steers * dt;
-        let wanted = helm.stop * wheel.clamp(-1., 1.);
+        let wanted = helm.most(v) * wheel.clamp(-1., 1.);
         v.wheel += (wanted - v.wheel).clamp(-most, most);
         for d in &mut v.drives {
             d.lever(throttle, dt);
@@ -919,7 +919,7 @@ impl Boat {
         let idle = self.controls.throttle.abs() < 0.05
             && near(
                 v.wheel,
-                self.tuning.helm.stop * self.controls.wheel.clamp(-1., 1.),
+                self.tuning.helm.most(v) * self.controls.wheel.clamp(-1., 1.),
                 1e-3,
             )
             && v.drives.iter().all(|d| {

@@ -186,6 +186,27 @@ fn engines_and_ballast_weigh_what_they_can() {
     }
 }
 
+/// Five engines take the boat to twice its speed, and somebody puts the wheel hard over.
+#[test]
+fn ten_times_the_power_does_not_capsize_it_in_a_turn() {
+    let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
+    tune(&mut boat, "engine/total power", 2.2e6);
+    let place = boat.pose().at;
+    boat.place(place, 0.);
+    run(&mut world, &mut boat, 10., AHEAD, |_| {});
+    say("straight", &boat);
+    assert!(boat.gauges().speed > 28.);
+    let (mut lean, from) = (0f64, boat.pose().turn);
+    let hard = Controls { wheel: 1., ..AHEAD };
+    run(&mut world, &mut boat, 8., hard, |b| {
+        lean = lean.max(b.gauges().heel.abs());
+    });
+    say("turns", &boat);
+    assert!(lean < 35., "leans {lean} degrees");
+    let turned = from.angle_between(boat.pose().turn).to_degrees();
+    assert!(turned > 60., "turned by {turned} degrees only");
+}
+
 /// Whatever somebody turns to either end of its range and back, the boat stays a boat.
 #[test]
 fn no_parameter_breaks_it() {

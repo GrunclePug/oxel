@@ -3,7 +3,7 @@ use crate::{
     designs::{INCH, PIN, RPM},
     hull,
     prop::Law,
-    vessel::GEARS,
+    vessel::{GEARS, Vessel},
 };
 use glam::{DVec3, dvec3};
 use oxel_ground::{
@@ -194,6 +194,12 @@ params! {
         pub stop: f64 = 0.6, "steering angle" [0.1..=1.2, unit::DEGREE, unit::DEGREE.one];
         /// How fast they turn there.
         pub steers: f64 = 0.8, "steering speed" [0.05..=5., unit::DEGREE_PER_SECOND, unit::DEGREE.one];
+        /// Beyond this lean somebody at the helm turns the wheel back, and at twice the lean all
+        /// the way, or much power would throw the boat over in a turn. The boat as it is made
+        /// hardly leans as far.
+        pub lean: f64 = 15. * unit::DEGREE.one, "eases the wheel from a lean of" [5.0 * unit::DEGREE.one..=180. * unit::DEGREE.one, unit::DEGREE, unit::DEGREE.one];
+        /// How long before it leans that far they feel it.
+        pub feels: f64 = 0.3, "feels a lean ahead by" [0.0..=2., "s", 0.05];
         /// How far they swing up out of the water.
         pub raised: f64 = 1.1, "tilted up" [0.1..=1.3, unit::DEGREE, unit::DEGREE.one];
         /// How fast they swing there.
@@ -218,6 +224,13 @@ pub const MOST: usize = 6;
 /// Power of the engine that all others are scaled from.
 const MADE: f64 = 110e3;
 
+impl Helm {
+    /// How far the engines turn to each side as this boat leans, rad.
+    pub fn most(&self, v: &Vessel) -> f64 {
+        let lean = v.heel().to_radians() + self.feels * v.body.spin.dot(v.ahead());
+        self.stop * (2. - lean.abs() / self.lean).clamp(0., 1.)
+    }
+}
 impl Engine {
     /// Those that hang on the transom.
     pub fn count(&self) -> usize {
