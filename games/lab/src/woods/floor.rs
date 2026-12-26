@@ -31,13 +31,13 @@ const EARLY: f64 = 12.;
 fn reach(kind: Kind) -> ([f32; 2], [f32; 2]) {
     use Kind::*;
     match kind {
-        GrassTall | GrassDry => ([34., 205.], [30., 90.]),
-        GrassShort => ([30., 150.], [30., 75.]),
-        Fern | FernSmall => ([45., 205.], [30., 90.]),
-        Bilberry | Heather => ([32., 205.], [30., 80.]),
+        GrassTall | GrassDry => ([34., 205.], [30., 65.]),
+        GrassShort => ([30., 150.], [30., 60.]),
+        Fern | FernSmall => ([45., 205.], [30., 70.]),
+        Bilberry | Heather => ([32., 205.], [30., 60.]),
         Nettle | Fir | Birchling | Oakling => ([45., 170.], [30., 90.]),
         // They are the colour of the ground, and go last.
-        MossA | MossB | Needles | LitterBirch | LitterOak => ([36., 205.], [30., 75.]),
+        MossA | MossB | Needles | LitterBirch | LitterOak => ([36., 205.], [30., 60.]),
         Sorrel | Celandine | Dandelion => ([30., 110.], [30., 70.]),
         LeavesBirch | LeavesOak => ([30., 70.], [30., 60.]),
         Cone | BarkA | BarkB => ([30., 60.], [1., 2.]),
@@ -54,7 +54,7 @@ fn keeps(kind: Kind, far: f64) -> f64 {
         return 0.;
     }
     // Those on their way out count too.
-    (whole / far.max(1e-3)).min(1.).powf(1.6) * 1.2
+    (whole / far.max(1e-3)).min(1.).powi(2) * 1.2
 }
 fn looks(winter: bool) -> Vec<Look> {
     use Kind::*;
@@ -111,8 +111,8 @@ fn looks(winter: bool) -> Vec<Look> {
             through: leafy,
             shades: stands != Stands::Cloth && !matches!(kind, LeavesBirch | LeavesOak),
             grows: match stands {
-                Stands::Plant => 3.,
-                Stands::Cloth => 3.,
+                Stands::Plant => 4.,
+                Stands::Cloth => 4.,
                 Stands::Solid => 1.,
             },
             dyes,

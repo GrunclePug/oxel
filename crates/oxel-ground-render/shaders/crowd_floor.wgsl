@@ -21,9 +21,14 @@ struct Picked {
     at: vec4f,     // its foot and its size across
     more: vec4f,   // turn, size along Y, share of its pieces that is left, how much wider those are
     tilt: vec2f,   // rise of the ground along x and z
-    bits: u32,     // kind, dice of its colour, open sky, damp
+    bits: u32,     // kind with `FLOOR_FREE` and `FLOOR_EVEN`, dice of its colour, open sky, damp
     bin: u32,
 }
+const FLOOR_KIND=63u;
+/// Nothing presses it, and the ground below it is as good as a plane. Then its corners need not
+/// ask the maps.
+const FLOOR_FREE=64u;
+const FLOOR_EVEN=128u;
 const FLOOR_BINS=256u; // for each view: kinds times four cuts
 const FLOOR_VIEW=128u;
 const FLOOR_ROOM=262144u;
@@ -117,7 +122,7 @@ fn floor_piece(keep:f32, rank:f32)->f32 {
 fn floor_end(far:f32)->f32 { return 1.-smoothstep(165.,205.,far); }
 /// Share of all that is left at a distance. What stays grows, so that it covers as much.
 fn floor_keeps(reach:vec4f, far:f32)->f32 {
-    return pow(min(1.,reach.x/max(far,1e-3)),1.6)*(1.-smoothstep(0.6*reach.y,reach.y,far));
+    return pow(min(1.,reach.x/max(far,1e-3)),2.)*(1.-smoothstep(0.6*reach.y,reach.y,far));
 }
 fn floor_put(p:Picked) {
     let i=atomicAdd(&floor_counts.all,1u);
@@ -174,12 +179,6 @@ fn floor_put(p:Picked) {
     var p:Picked;
     p.bits=number|((b>>24u)<<8u)|(c&0xffff0000u);
     p.tilt=vec2f(0.);
-    if kind.size.z>0.5 && far<60. {
-        let e=clamp(0.5*kind.size.x*grown,0.15,0.8);
-        let x=floor_lies(at+vec2f(e,0.));
-        let z=floor_lies(at+vec2f(0.,e));
-        if x.w<0. && z.w<0. { p.tilt=clamp((vec2f(x.x,z.x)-lies.x)/e,vec2f(-1.5),vec2f(1.5)); }
-    }
     let turn=f32((b>>8u)&255u)*(6.2831853/256.);
     let pixel=floor_view.base.w*far;
     // How many of its pieces show there, or how fine a stiff thing is.
@@ -198,6 +197,27 @@ fn floor_put(p:Picked) {
     var seen=left>0.01;
     for(var i=0;i<4;i++) {
         seen=seen && dot(floor_view.sides[i],vec4f(middle,1.))>-radius;
+    }
+    if !seen && flat>=30. { return; }
+    if kind.size.z>0.5 || far>60. {
+        let e=clamp(0.5*kind.size.x*grown,0.15,0.8);
+        p.bits|=select(0u,FLOOR_EVEN,far>60.);
+        let x=floor_lies(at+vec2f(e,0.));
+        let z=floor_lies(at+vec2f(0.,e));
+        if x.w<0. && z.w<0. { p.tilt=clamp((vec2f(x.x,z.x)-lies.x)/e,vec2f(-1.5),vec2f(1.5)); }
+    }
+    // Whether something presses there. A shoe between these places would bend some blades that
+    // are too far away to see.
+    if far>25. {
+        let e=0.6*kind.size.x*across;
+        let least=kind.size.y*high;
+        var free=true;
+        for(var i=0;i<5;i++) {
+            let side=vec2f(f32(i&1),f32((i>>1)&1))*2.-1.;
+            let press=floor_press_at(at+select(side*e,vec2f(0.),i==4));
+            free=free && press.x>=min(least,1.) && press.w<0.01;
+        }
+        if free { p.bits|=FLOOR_FREE; }
     }
     if seen {
         p.at=vec4f(foot,across);
@@ -279,7 +299,7 @@ fn floor_waves(p:vec2f)->f32 {
 }
 struct FloorPlace { p:vec3f, n:vec3f, laid:vec2f }
 fn floor_place(a:FloorIn, own:Picked)->FloorPlace {
-    let kind=floor_kinds[own.bits&255u];
+    let kind=floor_kinds[own.bits&FLOOR_KIND];
     let turn=vec2f(cos(own.more.x),sin(own.more.x));
     let raw=vec3f(a.place.xyz)*(1./8192.);
     var root=vec2f(a.foot)*(1./8192.);
@@ -311,11 +331,17 @@ fn floor_place(a:FloorIn, own:Picked)->FloorPlace {
         n=normalize(vec3f(n.xz-own.tilt*n.y,n.y+dot(own.tilt,n.xz)).xzy);
         return FloorPlace(vec3f(own.at.x+flat.x,ground+up,own.at.z+flat.y),n,vec2f(0.));
     }
-    let lies=floor_lies(own.at.xz+foot);
-    if lies.w<0. { ground=lies.x; }
-    n=normalize(vec3f(n.x-own.tilt.x*n.y,n.y,n.z-own.tilt.y*n.y));
+    if (own.bits&FLOOR_EVEN)!=0u {
+        ground+=dot(own.tilt,foot);
+    } else {
+        let lies=floor_lies(own.at.xz+foot);
+        if lies.w<0. { ground=lies.x; }
+    }
+    if !plant { n=normalize(vec3f(n.x-own.tilt.x*n.y,n.y,n.z-own.tilt.y*n.y)); }
     // What touches it lays it over: its stems keep their length.
-    let press=floor_press_at(own.at.xz+foot);
+    let free=(own.bits&FLOOR_FREE)!=0u;
+    var press=vec4f(1.,0.,0.,0.);
+    if !free { press=floor_press_at(own.at.xz+foot); }
     let tall=max(kind.size.y*own.more.y,0.01);
     let stands=clamp(floor_stands(press,tall)/tall,0.03,1.);
     var lying=vec2f(0.);
@@ -353,7 +379,8 @@ fn floor_place(a:FloorIn, own:Picked)->FloorPlace {
         }
         up*=stands;
         // Blades of tufts beside a track that hang over it were pressed down there too.
-        let over=floor_press_at(own.at.xz+flat);
+        var over=press;
+        if !free { over=floor_press_at(own.at.xz+flat); }
         let low=max(floor_stands(over,tall),0.02);
         if up>low {
             // They lie along the track then as well.
@@ -412,7 +439,7 @@ fn floor_covers(s:FloorOut)->f32 {
     return mask;
 }
 fn floor_material(s:FloorOut)->Material {
-    let kind=floor_kinds[s.bits&255u];
+    let kind=floor_kinds[s.bits&FLOOR_KIND];
     let page=i32(s.page&255u);
     let eye=frame.eye.xyz-s.p;
     let far=length(eye);

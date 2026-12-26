@@ -438,6 +438,42 @@ fn thinning_keeps_the_cover() {
     );
 }
 
+/// Far away each plant asks once for the ground and for what presses it, and no more for each of
+/// its corners. On a slope they stay on it.
+#[test]
+fn nothing_jumps_where_plants_ask_less() {
+    let dice = |i: u32, k: usize| (f64::from(i) * [0.819_173, 0.671_044, 0.549_7][k]).fract();
+    let plants: Vec<Plant> = (0..120)
+        .map(|i| at(WIDE * dice(i, 0), WIDE * dice(i, 1), dice(i, 2)))
+        .collect();
+    let mut stage = Stage::new(&plants, [100., 400.], -12..12);
+    stage.world = Domain::new_empty(|[x, z]: [f64; 2]| Column {
+        height: 0.35 * x + 0.8 * (0.4 * z).sin(),
+        soil: [0., 0.5, 0., 0.],
+        ..Column::default()
+    });
+    stage.world.step_empty(1. / 60., Location::ZERO);
+    let mut green = |range| {
+        stage.around = None;
+        let camera = Orbit {
+            target: Location::new(0.3, 0., 0.3),
+            yaw: 0.,
+            pitch: 0.6,
+            range,
+            ..Orbit::chase(stage.world.pose())
+        };
+        stage.green(&camera)
+    };
+    for range in [25., 60.] {
+        let [near, far] = [0.97, 1.03].map(|by| green(by * range));
+        assert!(near > 0.02, "{near}");
+        assert!(
+            (far / near - 1.).abs() < 0.05,
+            "{near} became {far} at {range} m"
+        );
+    }
+}
+
 const HIGH: f64 = 0.42;
 /// A tuft of blades that lean to all sides.
 fn tuft() -> (Vec<u8>, Vec<u16>) {
