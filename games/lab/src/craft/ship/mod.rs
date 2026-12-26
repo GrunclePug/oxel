@@ -22,7 +22,7 @@ use look::{Piece, pieces, places};
 use oxel_bodies::Bodies;
 use oxel_ground::{
     Domain, Ground, Guest, Location,
-    burn::blast::Blast,
+    burn::{blast::Blast, plume::Plume},
     systems::{Body, Look, Port, Push, Slot, Time, pieces::Pieces},
 };
 use oxel_ground_render::{Flame, Part, SolidVertex};
@@ -47,27 +47,29 @@ const KEYS: &[Key] = &[
     Key::Period,
     Key::Comma,
     Key::Y,
+    Key::L,
     Key::Backspace,
 ];
 const HELP: &[(&str, &str)] = &[
-    ("Up, down (or throttle)", "Space    Shift"),
+    ("Down / throttle down", "Shift"),
     ("Spin left, right", "Z    X"),
     ("Hover or rocket", "T"),
     ("Nose holds a marker", "N"),
     ("Autopilot: orbit, land", "Q"),
     ("Drop a stage, legs", "B    G"),
+    ("Open, close ramp", "L"),
     ("Faster, slower time", ".    ,"),
-    ("Fill tanks, engines off", "Y    Back"),
+    ("Fill tanks, engines off", "Y    Backspace"),
 ];
 pub const LANDER: Card = Card {
     key: "lander",
     label: "Ship",
-    stick: ["Lean ahead, back", "Lean aside", "Up"],
+    stick: ["Lean ahead, back", "Lean aside", "Up / throttle"],
     keys: KEYS,
     help: HELP,
     camera: Camera {
         range: 24.,
-        lift: 3.6,
+        lift: 0.0,
         behind: false,
     },
     reach: 10.5,
@@ -81,7 +83,7 @@ pub const ROCKET: Card = Card {
     label: "Rocket",
     camera: Camera {
         range: 62.,
-        lift: -4.,
+        lift: 0.0,
         behind: false,
     },
     build: || Box::new(Vessel::new(&ROCKET_MADE)),
@@ -100,7 +102,7 @@ pub const ORBITER: Card = Card {
     ..LANDER
 };
 /// How high that is, m, and how far before the map, rad.
-const ORBIT: f64 = 200e3;
+const ORBIT: f64 = 210e3;
 const BEFORE: f64 = 0.3677;
 
 /// A design with its picture.
@@ -163,30 +165,36 @@ pub struct Dials {
     /// far below to be seen.
     pub ground: u32,
     pub away: bool,
-    /// From the middle of the planet to its sea, m, and its pull here, m/s².
+    /// From the middle of the planet to its sea, m.
     pub radius: f64,
-    pub gravity: f64,
+    pub mass: f64,
+    pub has_sea: bool,
     pub nose: Nose,
     pub auto: bool,
+    pub auto_phase: Option<&'static str>,
+    /// Commanded throttle fraction when in manual/rocket mode.
+    pub throttle: Option<f64>,
     /// N now, and N of all engines that could push at once.
     pub thrust: [f64; 2],
     /// kg that those engines can burn, and the share of what they had when full.
     pub fuel: [f64; 2],
-    /// Weight here, N.
-    pub weight: f64,
     pub tilt: f64,
+    /// Ship forward (+Z) compass heading, radians clockwise from North.
+    pub heading: f64,
     pub legs: bool,
     pub stages: usize,
     /// It stands, and its door may open.
     pub stands: bool,
     pub about: &'static str,
     pub warp: f64,
+    /// True when ground contact clamped warp to ×1.
+    pub ground_capped: bool,
     /// What happened last, newest at the end, and how long ago, s.
     pub said: Vec<(String, f64)>,
 }
 
-/// Share of the gas by weight that is soot. Methane burns nearly clean.
-const SOOT: f64 = 0.02;
+/// Share of the gas by weight that is soot. Pure methalox burns clean blue-violet.
+const SOOT: f64 = 0.0;
 /// A jet of a ship that lies so, as others in the world meet it.
 fn blast(pose: &Pose, jet: Jet) -> Blast {
     Blast {
@@ -221,14 +229,45 @@ struct Vessel {
     nose: usize,
     auto: Option<Auto>,
     warp: usize,
-    said: VecDeque<(String, Time)>,
+    /// Player seconds elapsed since launch/placement, for real-time toast aging.
+    elapsed: f64,
+    said: VecDeque<(String, f64)>,
     below: Below,
     /// Where the ground reads what its engines blow, on the map and elsewhere.
     blasts: Vec<(Port<Look<Blast>>, Slot)>,
+    blasts_active: bool,
+    ground_capped: bool,
     /// What is solid of it and of what fell off.
     hulls: Vec<hull::Kept>,
 }
 const NOSES: [Nose; 5] = [Nose::Free, Nose::Ahead, Nose::Back, Nose::Up, Nose::Down];
+
+fn current_throttle(f: &Flight, booster: bool, stands: bool) -> f64 {
+    if stands {
+        return 0.;
+    }
+    let set = if booster { Set::Booster } else { Set::Main };
+    let now = f.ship.thrust();
+    let most = f.ship.strength(set, f.ship.outside)[0];
+    (now / most.max(1.)).min(1.)
+}
+
+fn combine_plume(a: Plume, b: Plume) -> Plume {
+    let s = b.flow / (a.flow + b.flow).max(1e-12);
+    let mix = |x: f64, y: f64| x + (y - x) * s;
+    Plume {
+        force: a.force + b.force,
+        flow: a.flow + b.flow,
+        t0: mix(a.t0, b.t0),
+        r: mix(a.r, b.r),
+        t: mix(a.t, b.t),
+        mach: mix(a.mach, b.mach),
+        exit: a.exit.hypot(b.exit),
+        throat: a.throat.hypot(b.throat),
+        pc: mix(a.pc, b.pc),
+        gamma: mix(a.gamma, b.gamma),
+    }
+}
 
 impl Vessel {
     fn new(made: &'static Made) -> Self {
@@ -245,15 +284,17 @@ impl Vessel {
             nose: 0,
             auto: None,
             warp: 0,
+            elapsed: 0.,
             said: VecDeque::new(),
             below: Below::home(),
             blasts: vec![],
+            blasts_active: false,
+            ground_capped: false,
             hulls: vec![],
         }
     }
     fn say(&mut self, what: impl Into<String>) {
-        let now = self.flight.as_ref().map_or(Time(0), |f| f.time);
-        self.said.push_back((what.into(), now));
+        self.said.push_back((what.into(), self.elapsed));
         while self.said.len() > 4 {
             self.said.pop_front();
         }
@@ -264,10 +305,9 @@ impl Vessel {
     }
     /// Whether that was said a moment ago.
     fn touched(&self) -> bool {
-        let now = self.flight.as_ref().map_or(Time(0), |f| f.time);
         self.said
             .iter()
-            .any(|(what, when)| what.starts_with(TOUCHED) && Time(now.0 - when.0).seconds() < 4.)
+            .any(|(what, when)| what.starts_with(TOUCHED) && self.elapsed - when < 4.)
     }
     fn hear(&mut self, news: Vec<News>) {
         let afloat = self.flight.as_ref().is_some_and(|f| f.ship.afloat);
@@ -295,43 +335,51 @@ impl Vessel {
         let tap = |k| helm.tapped.has(k);
         let Some(f) = &mut self.flight else { return };
         let (booster, stands) = (has(&f.ship, Set::Booster), stands(f));
+        let mut msg: Option<&'static str> = None;
         if tap(Key::T) {
             (self.assisted, self.aloft) = (!self.assisted, !stands);
             (self.climb, self.nose, self.auto) = (0., 0, None);
-            let [now, most] = [
-                f.ship.thrust(),
-                f.ship.strength(
-                    if booster { Set::Booster } else { Set::Main },
-                    f.ship.outside,
-                )[0],
-            ];
-            self.throttle = if stands {
-                0.
-            } else {
-                (now / most.max(1.)).min(1.)
-            };
+            self.throttle = current_throttle(f, booster, stands);
         }
         if tap(Key::N) {
+            if self.assisted {
+                self.throttle = current_throttle(f, booster, stands);
+            }
             (self.nose, self.assisted, self.auto) = ((self.nose + 1) % NOSES.len(), false, None);
         }
         if tap(Key::G) {
             let out = f.ship.legs.iter().any(|l| l.want > 0.5);
             f.legs(!out);
         }
+        if tap(Key::L) {
+            let open = f.ship.ramp[1] > 0.5;
+            f.ramp(!open);
+            msg = Some(if open { "Ramp closing" } else { "Ramp opening" });
+        }
         if tap(Key::B) {
             f.stage();
         }
         if tap(Key::Backspace) {
-            (self.throttle, self.climb, self.auto, self.assisted) = (0., 0., None, false);
+            (self.throttle, self.climb, self.auto, self.aloft) = (0., 0., None, false);
         }
         if tap(Key::Q) {
-            self.auto = match self.auto {
-                Some(_) => None,
-                None if booster => Some(Auto::launch(90_f64.to_radians(), 180e3)),
-                None if !stands => Some(Auto::land()),
-                None => None,
-            };
-            (self.throttle, self.climb, self.nose) = (0., 0., 0);
+            match self.auto {
+                Some(_) => {
+                    self.auto = None;
+                    (self.throttle, self.climb, self.nose) = (0., 0., 0);
+                }
+                None if booster => {
+                    self.auto = Some(Auto::launch(90_f64.to_radians(), 180e3));
+                    (self.throttle, self.climb, self.nose) = (0., 0., 0);
+                }
+                None if !stands => {
+                    self.auto = Some(Auto::land());
+                    (self.throttle, self.climb, self.nose) = (0., 0., 0);
+                }
+                None => {
+                    msg = Some("Lift off first — Q lands in flight");
+                }
+            }
         }
         self.warp = (self.warp + usize::from(tap(Key::Period)))
             .min(WARPS.len() - 1)
@@ -340,17 +388,22 @@ impl Vessel {
             let aloft = matches!(f.bubble(), Bubble::Free { .. });
             if stands || aloft {
                 f.refill();
-                // On the ground no more than it can lift.
-                let most = if aloft || booster {
-                    1.
-                } else {
-                    self.made.design.stores[0].begins
-                };
+                let gravity = f.sky.planet(f.about()).weight(f.fixed().0).length();
+                // On Earth's ground without a booster, keep tanks within leg limit.
+                let capped = !aloft && !booster && gravity > 4.0;
+                let most = if capped { 0.15 } else { 1. };
                 for (k, s) in f.ship.stores[..2].iter_mut().zip(&f.ship.design.stores) {
                     k.liquid = k.liquid.min(s.full * most);
                 }
-                self.say("Tanks filled");
+                msg = Some(if capped {
+                    "Tanks filled (15% Earth leg limit)"
+                } else {
+                    "Tanks filled"
+                });
             }
+        }
+        if let Some(m) = msg {
+            self.say(m);
         }
     }
     /// What the pilot asks for in this tick of `dt` seconds.
@@ -377,10 +430,19 @@ impl Vessel {
         if let Some(auto) = &mut self.auto {
             // A hand on the stick takes over.
             if self.hands != Controls::default() || up != 0. || auto.done() {
-                let landed = auto.done() && !matches!(f.bubble(), Bubble::Free { .. });
-                (self.auto, self.assisted, self.aloft) = (None, landed, false);
-                if !landed {
-                    self.nose = 1;
+                let hover = !booster
+                    && !matches!(f.bubble(), Bubble::Free { .. })
+                    && f.instruments().speed < 80.;
+                self.auto = None;
+                self.nose = 0;
+                if hover {
+                    self.assisted = true;
+                    self.aloft = !stands(f);
+                    self.climb = 0.;
+                } else {
+                    self.throttle = current_throttle(f, booster, stands(f));
+                    self.assisted = false;
+                    self.aloft = false;
                 }
             } else {
                 auto.warp = wish;
@@ -422,63 +484,76 @@ impl Vessel {
         }
     }
     fn flames(&self, f: &Flight, world: &Domain) -> Vec<(usize, Flame)> {
-        let pose = f.pose();
         let planet = f.sky.planet(f.about());
+        let make_flame = |at: Location,
+                          way: DVec3,
+                          exit: f64,
+                          over_land: bool,
+                          light: oxel_ground::burn::flame::Flame| {
+            let single = |v: [f64; 3]| v.map(|v| v as f32);
+            let below = || {
+                let ground = world.sample(at);
+                ((at.local[1] - ground.height - ground.water).max(0.1) / -way.y) as f32
+            };
+            Flame {
+                at,
+                way: way.to_array(),
+                exit: exit as f32,
+                width: light.width as f32,
+                length: light.length as f32,
+                opens: light.opens as f32,
+                cell: light.cell as f32,
+                uneven: light.uneven.clamp(-2., 4.) as f32,
+                ground: if over_land && way.y < -0.5 && light.bow == 0. {
+                    below()
+                } else {
+                    0.
+                },
+                bow: light.bow as f32,
+                mouth: single(light.mouth),
+                body: single(light.body),
+                spots: single(light.spots),
+                tail: single(light.tail),
+            }
+        };
+        let mut all = Vec::new();
+        for (piece_idx, ship) in f.pieces().enumerate() {
+            let pose = f.pose_of(ship);
+            let air = planet
+                .air
+                .as_ref()
+                .map_or(VACUUM, |a| a.at(pose.place.local[1]));
+            let over_land = pose.place.chart == self.below.here.chart;
+            let place = |own: DVec3| pose.place.on(0).translated((pose.turn * own).to_array());
+            for jet in ship.jets() {
+                let Some(motor) = ship.motors.iter().find(|m| m.part == jet.part) else {
+                    continue;
+                };
+                let light = jet.plume.flame(
+                    &motor.engine.gas,
+                    &air,
+                    SOOT,
+                    if air.pressure > 0. { 0.232 } else { 0. },
+                );
+                all.push((
+                    piece_idx * 1024 + jet.part,
+                    make_flame(
+                        place(jet.at),
+                        pose.turn * jet.way,
+                        jet.plume.exit,
+                        over_land,
+                        light,
+                    ),
+                ));
+            }
+        }
+        // The air that it pushes together glows before the side that comes first, over
+        // which it stands by about a seventh of the width (a guess for a flat face).
+        let pose = f.pose();
         let air = planet
             .air
             .as_ref()
             .map_or(VACUUM, |a| a.at(pose.place.local[1]));
-        let over_land = pose.place.chart == self.below.here.chart;
-        let place = |own: DVec3| pose.place.on(0).translated((pose.turn * own).to_array());
-        let flame =
-            |at: Location, way: DVec3, exit: f64, light: oxel_ground::burn::flame::Flame| {
-                let single = |v: [f64; 3]| v.map(|v| v as f32);
-                let below = || {
-                    let ground = world.sample(at);
-                    ((at.local[1] - ground.height - ground.water).max(0.1) / -way.y) as f32
-                };
-                Flame {
-                    at,
-                    way: way.to_array(),
-                    exit: exit as f32,
-                    width: light.width as f32,
-                    length: light.length as f32,
-                    opens: light.opens as f32,
-                    cell: light.cell as f32,
-                    uneven: light.uneven.clamp(-2., 4.) as f32,
-                    ground: if over_land && way.y < -0.5 && light.bow == 0. {
-                        below()
-                    } else {
-                        0.
-                    },
-                    bow: light.bow as f32,
-                    mouth: single(light.mouth),
-                    body: single(light.body),
-                    spots: single(light.spots),
-                    tail: single(light.tail),
-                }
-            };
-        let jet = |jet: Jet| {
-            let motor = f
-                .ship
-                .motors
-                .iter()
-                .find(|m| m.part == jet.part)
-                .expect("a jet has a motor");
-            let light = jet.plume.flame(
-                &motor.engine.gas,
-                &air,
-                SOOT,
-                if air.pressure > 0. { 0.232 } else { 0. },
-            );
-            (
-                jet.part,
-                flame(place(jet.at), pose.turn * jet.way, jet.plume.exit, light),
-            )
-        };
-        let mut all: Vec<_> = f.ship.jets().map(jet).collect();
-        // The air that it pushes together glows before the side that comes first, over
-        // which it stands by about a seventh of the width (a guess for a flat face).
         let speed = f.fixed().1.length();
         let width = f.ship.design.width;
         let light = oxel_ground::burn::flame::pushed(&air, speed, width);
@@ -487,20 +562,20 @@ impl Vessel {
             let (own, middle) = (pose.turn.inverse() * way, f.ship.weighed.centre);
             let skin = f.ship.design.skin.iter().filter(|k| f.ship.has[k.part]);
             let front = skin.map(|k| (k.at - middle).dot(own)).fold(0., f64::max);
-            all.push((
-                SHOCK,
-                flame(
-                    place(middle + own * (front + 0.15 * width)),
-                    -way,
-                    width,
-                    light,
-                ),
-            ));
+            let at = pose
+                .place
+                .on(0)
+                .translated((pose.turn * (middle + own * (front + 0.15 * width))).to_array());
+            all.push((SHOCK, make_flame(at, -way, width, false, light)));
         }
         all
     }
     fn dials(&self, f: &Flight) -> Dials {
-        let i = f.instruments();
+        let mut i = f.instruments();
+        if self.ground_capped {
+            i.warp = 1.;
+            i.limit = oxel_space::Limit::Ground;
+        }
         let booster = has(&f.ship, Set::Booster);
         let set = if booster { Set::Booster } else { Set::Main };
         let most = f.ship.strength(set, f.ship.outside)[0];
@@ -516,8 +591,20 @@ impl Vessel {
                 .sum::<f64>(),
         );
         let planet = f.sky.planet(i.about);
-        let chart = f.pose().place.chart;
-        let gravity = planet.weight(f.fixed().0).length();
+        let pose = f.pose();
+        let chart = pose.place.chart;
+        let fixed_p = f.fixed().0;
+        let local_r = fixed_p.length() - i.altitude;
+        // Match the top compass strip's chart-axis bearing (+Z north, -X east).
+        let front = pose.turn * DVec3::Z;
+        let aim = if front.x.hypot(front.z) > 0.2 {
+            front
+        } else {
+            pose.turn * DVec3::Y
+        };
+        let heading = (-aim.x).atan2(aim.z).rem_euclid(std::f64::consts::TAU);
+        let throttle =
+            (self.auto.is_none() && (!self.assisted || booster)).then_some(self.throttle);
         Dials {
             chart,
             time: f.time,
@@ -525,25 +612,29 @@ impl Vessel {
             away: chart != self.below.here.chart || i.height > FAR,
             nose: f.nose,
             auto: self.auto.is_some(),
+            auto_phase: self.auto.as_ref().map(Auto::phase),
+            throttle,
             thrust: [f.ship.thrust(), most],
             fuel: [left, left / full.max(1.)],
-            weight: f.ship.weighed.mass * gravity,
-            gravity,
-            radius: planet.globe.shape.point(DVec3::Y, 0.).length(),
+            mass: f.ship.weighed.mass,
+            has_sea: planet.relief.as_ref().is_some_and(|r| r.sea().is_some()),
+            radius: local_r,
             tilt: i.up.y.clamp(-1., 1.).acos(),
+            heading,
             legs: f
                 .ship
                 .legs
                 .iter()
-                .any(|l| f.ship.has[l.part] && l.want > 0.5),
+                .any(|l| f.ship.has[l.part] && l.out > 0.5),
             stages: f.ship.stages(),
             stands: stands(f),
             about: planet.name,
             warp: WARPS[self.warp],
+            ground_capped: self.ground_capped,
             said: self
                 .said
                 .iter()
-                .map(|(what, when)| (what.clone(), Time(f.time.0 - when.0).seconds()))
+                .map(|(what, when)| (what.clone(), self.elapsed - when))
                 .collect(),
             i,
         }
@@ -593,6 +684,7 @@ impl Craft for Vessel {
         // The last ground away from the map is gone.
         self.blasts.truncate(1);
         self.blasts.push((port, slot));
+        self.blasts_active = false;
     }
     fn act(&mut self, world: &mut Domain, _: f64) {
         let near = self.is_near();
@@ -602,27 +694,65 @@ impl Craft for Vessel {
         ) else {
             return;
         };
-        let pose = f.pose();
-        let blast = |jet| blast(&pose, jet);
-        let mut jets: Vec<Blast> = f.ship.jets().filter(|_| near).map(blast).collect();
-        if jets.is_empty() {
-            jets.push(Blast::default());
+        let mut combined: Option<(DVec3, DVec3, Plume, f64)> = None;
+        if near && f.instruments().height < 90.0 {
+            let pose = f.pose();
+            for jet in f.ship.jets() {
+                if jet.set == Set::Jets || (pose.turn * jet.way).y >= -0.15 {
+                    continue;
+                }
+                let force = jet.plume.force;
+                if force <= 0. {
+                    continue;
+                }
+                combined = Some(match combined {
+                    None => (jet.at * force, jet.way * force, jet.plume, force),
+                    Some((pos_sum, way_sum, plume, total)) => (
+                        pos_sum + jet.at * force,
+                        way_sum + jet.way * force,
+                        combine_plume(plume, jet.plume),
+                        total + force,
+                    ),
+                });
+            }
+            if let Some((pos_sum, way_sum, plume, total)) = combined {
+                let way = (pose.turn * way_sum).normalize_or_zero();
+                let jets = vec![Blast {
+                    from: pose
+                        .place
+                        .on(0)
+                        .translated((pose.turn * (pos_sum / total)).to_array()),
+                    way: way.to_array(),
+                    plume,
+                }];
+                self.blasts_active = true;
+                if world.graph().look(port).last(*slot) != Some(&jets[..]) {
+                    world.graph_mut().edit(port).set(*slot, jets);
+                }
+                return;
+            }
         }
-        if world.graph().look(port).last(*slot) != Some(&jets[..]) {
-            world.graph_mut().edit(port).set(*slot, jets);
+        if self.blasts_active {
+            self.blasts_active = false;
+            world
+                .graph_mut()
+                .edit(port)
+                .set(*slot, vec![Blast::default()]);
         }
     }
     fn place(&mut self, world: &mut Domain, place: Location, heading: f64) {
         self.berth = (place, heading);
         (self.auto, self.assisted, self.aloft) = (None, !self.made.aloft, false);
         (self.throttle, self.climb, self.nose, self.warp) = (0., 0., 0, 0);
+        self.elapsed = 0.;
+        self.ground_capped = false;
         self.below = Below::home();
         self.said.clear();
         if HOME.rough {
             self.said.push_back((
                 "The planet is still being made. Its coasts and mountains come with the next start"
                     .into(),
-                HOME.morning,
+                self.elapsed,
             ));
         }
         self.placed += 1;
@@ -637,6 +767,17 @@ impl Craft for Vessel {
             place.on(HOME.chart.id),
             heading,
         );
+        let has_booster = has(&f.ship, Set::Booster);
+        if has_booster {
+            // Keep booster feet out and fold the upper lander's legs inside the interstage.
+            for leg in &mut f.ship.legs {
+                let is_booster_foot = f.ship.design.parts[leg.part].name == "foot";
+                let state = f64::from(u8::from(is_booster_foot));
+                (leg.out, leg.want) = (state, state);
+            }
+        } else {
+            f.nose = Nose::Hover;
+        }
         // As the ground is now, with what somebody dug or filled there.
         let q = DQuat::from_rotation_y(heading);
         let feet = f.ship.legs.iter().map(|l| {
@@ -654,6 +795,7 @@ impl Craft for Vessel {
         self.place(world, place, heading);
     }
     fn steer(&mut self, helm: Option<&Helm>, dt: f64) {
+        self.elapsed += dt;
         if let Some(helm) = helm {
             self.press(helm);
         }
@@ -670,6 +812,7 @@ impl Craft for Vessel {
         self.below.change(self.flight.as_ref()?)
     }
     fn alone(&mut self, dt: f64) {
+        self.ground_capped = false;
         let hands = self.hands;
         if let Some(f) = &mut self.flight {
             let news = f.steps(&hands, dt, |f, _, dt| f.tick(&hands, None, dt));
@@ -695,6 +838,10 @@ impl Craft for Vessel {
             );
         }
         let pose = f.pose();
+        let com = pose
+            .place
+            .on(0)
+            .translated((pose.turn * f.ship.weighed.centre).to_array());
         let axes = f.sky.planet(f.about()).globe.axes(pose.place);
         Shown {
             turn: pose.turn.to_array(),
@@ -704,7 +851,7 @@ impl Craft for Vessel {
             flight: Some(Arc::new(self.dials(f))),
             flames: self.flames(f, world),
             blasts: f.ship.jets().map(|jet| blast(&pose, jet)).collect(),
-            ..Shown::new(card, pose.place.on(0))
+            ..Shown::new(card, com)
         }
     }
 }
@@ -723,6 +870,9 @@ impl Guest for Vessel {
         // The ground goes on at its own pace, and whoever stands on it too.
         if f.floor().is_some() {
             f.warp = 1.;
+            self.ground_capped = true;
+        } else {
+            self.ground_capped = false;
         }
         let news = f.steps(&hands, dt, |f, _, dt| {
             f.tick(&hands, Some((&mut *ground, origin)), dt)
@@ -978,5 +1128,95 @@ mod tests {
         let map = crate::maps::find("divide").unwrap();
         let mut field = Field::new(map, &map.sites[0], 42, Some(&LANDER));
         assert!(field.state().crafts.iter().all(|c| c.card != &LANDER));
+    }
+
+    #[test]
+    fn plume_is_clean_methalox() {
+        assert_eq!(SOOT, 0.0);
+    }
+
+    #[test]
+    fn n_preserves_throttle_when_leaving_hover() {
+        let mut h = Hands::on("meadow", "lander");
+        let hovering = h.hold(5., true, 0., &[]);
+        assert!(hovering.nose == Nose::Hover && hovering.thrust[0] > 0.);
+        h.tap(Key::N);
+        let after = h.hold(TICK, false, 0., &[]);
+        assert!(after.throttle.is_some_and(|t| t > 0.05), "{after:?}");
+        assert_eq!(after.nose, Nose::Ahead);
+    }
+
+    #[test]
+    fn backspace_keeps_hover_mode() {
+        let mut h = Hands::on("meadow", "lander");
+        let hovering = h.hold(5., true, 0., &[]);
+        assert_eq!(hovering.nose, Nose::Hover);
+        h.tap(Key::Backspace);
+        let after = h.hold(TICK, false, 0., &[]);
+        assert_eq!(after.nose, Nose::Hover, "{after:?}");
+        assert!(after.throttle.is_none(), "{after:?}");
+    }
+
+    #[test]
+    fn refill_caps_earth_grounded_orbiter() {
+        let mut v = Vessel::new(&ORBITER_MADE);
+        let place = Location::ZERO.on(HOME.chart.id);
+        let mut f = Flight::standing(
+            HOME.sky.clone(),
+            ORBITER_MADE.design.clone(),
+            HOME.morning,
+            place,
+            0.,
+        );
+        f.ship.stores[0].liquid = 0.;
+        f.ship.asleep = true;
+        v.flight = Some(Box::new(f));
+        let helm = Helm {
+            tapped: [Key::Y].into_iter().collect(),
+            ..Default::default()
+        };
+        v.press(&helm);
+        let f = v.flight.as_ref().unwrap();
+        let share = f.ship.stores[0].liquid / f.ship.design.stores[0].full;
+        assert!(
+            (share - 0.15).abs() < 1e-6,
+            "expected 15% Earth leg limit, got {share}"
+        );
+        assert!(
+            v.said
+                .iter()
+                .any(|(s, _)| s == "Tanks filled (15% Earth leg limit)"),
+            "{:?}",
+            v.said
+        );
+    }
+
+    #[test]
+    fn heading_matches_compass_strip() {
+        let place = Location::ZERO.on(HOME.chart.id);
+        for (yaw, want_deg) in [(0.0_f64, 0.0_f64), (-std::f64::consts::FRAC_PI_2, 90.0)] {
+            let v = Vessel::new(&LANDER_MADE);
+            let f = Flight::standing(
+                HOME.sky.clone(),
+                LANDER_MADE.design.clone(),
+                HOME.morning,
+                place,
+                yaw,
+            );
+            let deg = v.dials(&f).heading.to_degrees();
+            assert!((deg - want_deg).abs() < 1e-6, "yaw {yaw} -> {deg} deg");
+        }
+    }
+
+    #[test]
+    fn auto_land_takeover_stays_in_hover() {
+        let mut h = Hands::on("meadow", "lander");
+        h.hold(5., true, 0., &[]);
+        h.tap(Key::Q);
+        let auto = h.hold(0.5, false, 0., &[]);
+        assert!(auto.auto && auto.auto_phase.is_some(), "{auto:?}");
+        let taken = h.hold(0.2, false, 1., &[]);
+        assert!(!taken.auto, "{taken:?}");
+        assert_eq!(taken.nose, Nose::Hover, "{taken:?}");
     }
 }
