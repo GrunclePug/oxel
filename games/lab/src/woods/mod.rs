@@ -14,7 +14,7 @@ pub use winch::Line;
 use winch::Winch;
 
 use oxel_ground::{
-    CELL, Domain, Location,
+    CELL, Column, Domain, Location,
     systems::{
         Air, Field as Everywhere, Slot, Time,
         params::{Params, Tuned, Walk},
@@ -56,6 +56,13 @@ impl Plan {
     }
 }
 const SEED: u64 = 11;
+/// Trees on bare rock would have nothing that holds them, so none grows on less loose soil
+/// than this, m.
+const SHALLOW: f64 = 0.1;
+/// Whether there is enough soil for a tree.
+pub fn feeds(land: &Column) -> bool {
+    land.soil.iter().sum::<f64>() >= SHALLOW
+}
 /// A height as the world samples it, between the middles of four cells.
 pub fn between_cells(at: Location, height: impl Fn([f64; 2]) -> f64) -> f64 {
     let from = at.translated([-0.5 * CELL, 0., -0.5 * CELL]);

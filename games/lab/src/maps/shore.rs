@@ -6,7 +6,7 @@ use super::{
     lake::{MEADOW, PAD, beside, column, river, shore},
     noise::{bumps, hills, smooth},
 };
-use crate::woods::{Plan, between_cells};
+use crate::woods::{Plan, between_cells, feeds};
 use oxel_ground::{Column, Location};
 use oxel_plants::{
     Species, Tree,
@@ -17,7 +17,7 @@ use oxel_plants::{
 
 pub const PLAN: Plan = Plan {
     cover,
-    holds: None,
+    holds: Some(holds),
     single,
     ground,
     far: None,
@@ -67,6 +67,9 @@ fn metres(at: Location) -> [f64; 2] {
 }
 fn ground(at: Location) -> f64 {
     between_cells(at, |at| column(at).height)
+}
+fn holds(place: Location) -> bool {
+    feeds(&column(metres(place)))
 }
 fn site(place: Location) -> Site {
     let at = metres(place);

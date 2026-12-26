@@ -26,7 +26,9 @@ impl Ground {
             ..Default::default()
         };
         // Packed soil lies less deep than the same soil when it is loose.
-        let per = rootable / layer.depth();
+        let loose = layer.depth();
+        // On bare rock there is none to spread.
+        let per = if loose > 0. { rootable / loose } else { 0. };
         layer.soil = parts.map(|s| s * per);
         Self {
             now: Profile::new(layer),
@@ -154,6 +156,17 @@ mod tests {
         assert!(holds(sand, 0.2, f64::INFINITY) > 100.);
         assert!(holds(dirt, 0.3, f64::INFINITY) > 2e3);
         assert!((1.5e3..3e3).contains(&holds(mud, 1., 0.)));
+    }
+
+    /// The game stopped when a tree beside the lake had grown on rock.
+    #[test]
+    fn bare_rock_holds_nothing() {
+        let rock = Ground::new([0.; 4], 1., 0.3);
+        let all = rock.strata();
+        assert_eq!(all.strata.depth(), 0.);
+        let tree = crate::Tree::new(&crate::species::PINE, 0.2, 14.);
+        let least = crate::strength::stands(&tree, &rock).force;
+        assert!(least.is_finite() && least >= 0., "{least}");
     }
 
     #[test]
