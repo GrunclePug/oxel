@@ -1,16 +1,16 @@
-  43 crates/oxel-boat/src/craft.rs
- 137 crates/oxel-boat/src/designs.rs
+  41 crates/oxel-boat/src/craft.rs
+ 124 crates/oxel-boat/src/designs.rs
   14 crates/oxel-boat/src/fin.rs
   10 crates/oxel-boat/src/foil.rs
-  19 crates/oxel-boat/src/hull.rs
+  16 crates/oxel-boat/src/hull.rs
   45 crates/oxel-boat/src/limbs.rs
  424 crates/oxel-boat/src/look.rs
-  33 crates/oxel-boat/src/prop.rs
+  23 crates/oxel-boat/src/prop.rs
    3 crates/oxel-boat/src/race.rs
   12 crates/oxel-boat/src/shapes.rs
    1 crates/oxel-boat/src/tow.rs
    2 crates/oxel-boat/src/tuning.rs
-  20 crates/oxel-boat/src/vessel.rs
+  13 crates/oxel-boat/src/vessel.rs
    5 crates/oxel-boat/src/waves.rs
   16 crates/oxel-bodies/src/bubble.rs
    6 crates/oxel-bodies/src/dig.rs
@@ -356,7 +356,7 @@
    2 crates/oxel-whitewater/src/shares.rs
    5 crates/oxel-whitewater/src/spinner.rs
    5 crates/oxel-whitewater/src/world.rs
-  58 games/lab/src/craft/boat.rs
+  18 games/lab/src/craft/boat.rs
    4 games/lab/src/craft/bolts.rs
   52 games/lab/src/craft/cargo.rs
    2 games/lab/src/craft/exhibit.rs
