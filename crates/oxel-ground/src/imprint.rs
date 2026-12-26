@@ -19,7 +19,7 @@ mod store;
 mod way;
 use crate::{
     CELL, Location,
-    atlas::{Atlas, Key, SIDE},
+    atlas::{Atlas, Key, SIDE, tile},
     site::smooth,
 };
 use oxel_systems::ground::{Contact, Underside};
@@ -507,8 +507,13 @@ impl Imprints {
         // Some were dropped since.
         let known = known.filter_map(|i| i.checked_sub(mine.dropped));
         if let Some(i) = known.filter(|&i| same(&mine.notes[i])).min() {
-            let n = &mut map.imprints.notes[i];
-            (n.contact, n.centre) = (contact, centre);
+            let mine = &mut map.imprints;
+            let n = &mut mine.notes[i];
+            let was = std::mem::replace(&mut n.centre, centre);
+            n.contact = contact;
+            if tile(was.cell) != tile(centre.cell) {
+                mine.noted.add([centre.cell; 2], mine.dropped + i);
+            }
             if let Some((old, _)) = &mut n.shape {
                 *old = shape.clone();
             }
@@ -609,8 +614,7 @@ impl Imprints {
             wheels.push((moments, touches, own));
         }
         for n in notes.iter().filter(|n| n.contact.wheel.is_none()) {
-            let c = &n.contact;
-            guards.push((n.centre, 0.5 * c.width.hypot(c.length) + CELL));
+            guards.push((n.centre, hull_reach(&n.contact) + CELL));
         }
         for n in &shapes {
             let reach = n.shape.as_ref().map_or(0., |s| s.0.reach());
@@ -766,7 +770,7 @@ impl Imprints {
     /// ends nobody has told, so its print has no edge either.
     fn hull(&mut self, sheet: &Sheet<'_>, n: &Note, r: Response) {
         let c = &n.contact;
-        let half = [c.width, c.length].map(|v| 0.5 * v.max(TEXEL));
+        let (half, fade) = hull_patch(c);
         let depth = -r.plastic * (c.normal_load / 3000.).clamp(0., 1.) * 0.008;
         let mark = 0.3 + 0.4 * r.plastic.min(1.);
         // It scrapes along while the contact lasts.
@@ -776,15 +780,13 @@ impl Imprints {
             forward,
             half,
         };
-        let gone = [c.hub_speed, c.lateral_speed].map(|v| (v * c.dt).clamp(-1., 1.));
+        let gone = scraped(c);
         let from = n.centre.translated([
             -gone[0] * forward[0] - gone[1] * forward[1],
             0.,
             gone[1] * forward[0] - gone[0] * forward[1],
         ]);
         let mut print = std::mem::take(&mut self.box_print);
-        // The load goes over into the ground beside it, as far as the patch is wide.
-        let fade = half[0].min(half[1]);
         let wide = Rect {
             half: half.map(|v| v + fade),
             ..to
@@ -1118,6 +1120,23 @@ fn merge(same: &[&Note], own: bool) -> Note {
         wheel.patch_angle += b / n.radius;
     }
     n
+}
+
+/// Half of the patch of a hull, across and along, and how far beside it the print fades out,
+/// metres. The load goes over into the ground there, as far as the patch is wide.
+fn hull_patch(c: &Contact) -> ([f64; 2], f64) {
+    let half = [c.width, c.length].map(|v| 0.5 * v.max(TEXEL));
+    (half, half[0].min(half[1]))
+}
+/// How far a hull slides while it touches the ground, along and across, metres.
+fn scraped(c: &Contact) -> [f64; 2] {
+    [c.hub_speed, c.lateral_speed].map(|v| (v * c.dt).clamp(-1., 1.))
+}
+/// How far from the middle of its patch a hull leaves something in the ground, metres.
+fn hull_reach(c: &Contact) -> f64 {
+    let ([across, along], fade) = hull_patch(c);
+    let [ahead, aside] = scraped(c);
+    (across + fade).hypot(along + fade) + ahead.hypot(aside)
 }
 
 /// What a contact does to ground that answers like this. `at` stays as it was

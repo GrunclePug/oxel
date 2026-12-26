@@ -1219,6 +1219,58 @@ fn body_contact_scrapes_the_ground() {
     assert!(texel(&im, x + end / 2, z).height() < 0.);
 }
 
+/// Whoever leaves something in a cell has to say so, or that cell settles late.
+#[test]
+fn a_hull_tells_how_far_its_print_goes() {
+    let d = crate::divide::open(Scenario::ProvingGround, 42);
+    let tread = d.tread(0);
+    for (size, speed) in [([0.6, 0.6], 0.), ([0.2, 0.9], 0.), ([0.6, 0.6], 20.)] {
+        let mut im = Imprints::default();
+        let centre = Location::at_cell(4, 3);
+        let c = Contact {
+            wheel: None,
+            normal: [0., 1., 0.],
+            forward: [0.6, 0., 0.8],
+            normal_load: 6000.,
+            width: size[0],
+            length: size[1],
+            hub_speed: speed,
+            dt: 1. / 60.,
+            ..Default::default()
+        };
+        im.note(c, Rolling::default(), centre, 1. / 60., None);
+        im.update(&d.bed.map, |_| Some(tread), |_| DIRT, [0., 1. / 60.], 0.);
+        let cells = im.box_print.cells.iter().zip(&im.box_print.news);
+        let far = cells.filter(|(_, new)| !new.is_empty()).map(|(cell, _)| {
+            let [x, _, z] = Location::at_cell(cell[0], cell[1]).relative_to(centre);
+            x.hypot(z)
+        });
+        let far = far.fold(0., f64::max);
+        let says = hull_reach(&c) + CELL;
+        assert!(far > 0.3 && far <= says, "{far} m and not {says} m");
+    }
+}
+/// One shape has one note in a tick, also if it goes on into another tile meanwhile.
+#[test]
+fn a_shape_that_crosses_a_tile_within_a_tick_is_noted_once() {
+    let mut d = crate::divide::open(Scenario::ProvingGround, 42);
+    let shape = Underside::block(0.3, 0.3);
+    let border = Location::at_cell(16, 3).translated([-0.5 * CELL, 0., 0.]);
+    for x in [-0.01, 0.02, 0.06, 0.1, 0.14] {
+        let c = Contact {
+            wheel: Some(TRUCK),
+            normal: [0., 1., 0.],
+            forward: [1., 0., 0.],
+            normal_load: 500.,
+            dt: 1. / 240.,
+            ..Default::default()
+        };
+        let at = border.translated([x, 0., 0.]);
+        assert!(Imprints::note_shape(&mut d.bed.map, c, at, &shape));
+    }
+    assert_eq!(d.bed.map.imprints.notes.len(), 1);
+}
+
 #[test]
 fn forces_and_cells_are_identical_with_the_layer_on_or_off() {
     let run = |on: bool| {
