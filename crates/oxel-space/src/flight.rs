@@ -562,6 +562,11 @@ impl Flight {
     pub fn ramp(&mut self, open: bool) {
         self.ship.ramp[1] = f64::from(u8::from(open));
     }
+    /// Applies player-tuned hardware parts live and clears any cached braking plan.
+    pub fn retune(&mut self, base: &Design, p: crate::PartsParams) {
+        self.ship.retune(base, p);
+        self.brake = None;
+    }
     /// Lets go of the stage below.
     pub fn stage(&mut self) {
         if let Some(other) = self.ship.drop_stage() {

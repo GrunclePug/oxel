@@ -112,6 +112,8 @@ pub enum Event {
 pub struct Ship {
     pub design: Arc<Design>,
     pub params: ShipParams,
+    /// Scale factor on aerodynamic drag forces from [`crate::PartsParams::drag`].
+    pub drag: f64,
     /// Which parts are still joined to it.
     pub has: Vec<bool>,
     pub stores: Vec<Tank>,
@@ -324,11 +326,61 @@ impl Ship {
             push: [DVec3::ZERO; 2],
             gone: 0.,
             params: ShipParams::default(),
+            drag: 1.,
             design,
         };
         ship.weigh();
         ship.at.p = ship.weighed.centre;
         ship
+    }
+
+    /// Rebuilds the ship's tuned design in place from `base` and `p`, keeping
+    /// running engines, tank fill fractions, and world position intact.
+    pub fn retune(&mut self, base: &Design, p: crate::PartsParams) {
+        let old_centre = self.weighed.centre;
+        let next = Arc::new(base.tuned(p));
+        // Scale liquid, gas and geometric volume together so fill fraction and
+        // pressurisation stay unchanged when tank capacity is adjusted.
+        for (i, (k, s)) in self.stores.iter_mut().zip(&next.stores).enumerate() {
+            let was = self.design.stores[i].full;
+            if was > 0. && s.full != was {
+                let ratio = s.full / was;
+                k.liquid *= ratio;
+                k.gas *= ratio;
+                k.volume *= ratio;
+            }
+        }
+        let mut plans: Vec<(crate::Motor, Arc<Plan>)> = vec![];
+        for m in &mut self.motors {
+            let (Kind::Motor(old), Kind::Motor(spec)) =
+                (self.design.parts[m.part].kind, next.parts[m.part].kind)
+            else {
+                continue;
+            };
+            if old.thrust == spec.thrust {
+                continue;
+            }
+            let like = |a: &crate::Motor| {
+                (a.thrust, a.chamber, a.area, a.set)
+                    == (spec.thrust, spec.chamber, spec.area, spec.set)
+            };
+            let made = plans
+                .iter()
+                .find(|(a, _)| like(a))
+                .map(|(_, plan)| plan.clone());
+            m.plan = made.unwrap_or_else(|| {
+                let new = Arc::new(plan(&spec));
+                plans.push((spec, new.clone()));
+                new
+            });
+        }
+        self.drag = p.drag;
+        self.design = next;
+        self.weigh();
+        let step = self.at.q * (self.weighed.centre - old_centre);
+        self.at.p += step;
+        self.at.v += self.at.w.cross(step);
+        self.wake();
     }
 
     /// Weighs all parts anew, after something was joined or lost.
@@ -547,6 +599,7 @@ impl Ship {
             *p = to.p + turn * (*p - self.at.p);
         }
         self.push = self.push.map(|j| turn * j);
+        self.slept_pull = turn * self.slept_pull;
         self.at = to;
     }
     pub fn wake(&mut self) {
@@ -746,6 +799,7 @@ impl Ship {
             };
             let arm = piece.at - self.weighed.centre;
             let (push, facing) = stream.push(piece, wind - spin.cross(arm));
+            let push = push * self.drag;
             self.hot[i] = stream.warm(piece, facing, self.hot[i], dt);
             self.peak_skin = self.peak_skin.max(self.hot[i]);
             loads.push((piece.part, piece.at, push));

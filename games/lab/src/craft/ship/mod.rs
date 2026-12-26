@@ -32,7 +32,7 @@ use oxel_ground::{
 use oxel_ground_render::{Flame, Part, SolidVertex};
 use oxel_space::{
     Auto, Bubble, CREEP, Controls, Design, Flight, Free, Instruments, Jet, Kind, Motion, News,
-    Nose, Pose, Power, Set, Ship, SpaceParams, VACUUM, compass,
+    Nose, PartsParams, Pose, Power, Set, Ship, SpaceParams, VACUUM, compass,
 };
 use std::{
     collections::VecDeque,
@@ -253,6 +253,7 @@ struct Vessel {
     ground_capped: bool,
     /// Tunable flight, autopilot and ship parameters.
     params: Tuned<SpaceParams>,
+    applied_parts: PartsParams,
     fitted: u64,
     /// What is solid of it and of what fell off.
     hulls: Vec<hull::Kept>,
@@ -310,6 +311,7 @@ impl Vessel {
             blasts_active: false,
             ground_capped: false,
             params: Tuned::new(SpaceParams::default()),
+            applied_parts: PartsParams::default(),
             fitted: 0,
             hulls: vec![],
         }
@@ -319,6 +321,10 @@ impl Vessel {
         if let Some(f) = &mut self.flight {
             f.pilot.params = p.pilot;
             f.ship.params = p.ship;
+            if p.parts != self.applied_parts {
+                f.retune(&self.made.design, p.parts);
+                self.applied_parts = p.parts;
+            }
         }
         if let Some(auto) = &mut self.auto {
             auto.params = p.auto;
@@ -347,6 +353,7 @@ impl Vessel {
             ));
         }
         self.placed += 1;
+        self.applied_parts = PartsParams::default();
         if self.made.aloft {
             self.flight = Some(Box::new(orbiting(home, self.made.design.clone())));
             self.sync_params();
@@ -545,7 +552,12 @@ impl Vessel {
                 let gravity = f.sky.planet(f.about()).weight(f.fixed().0).length();
                 // On Earth's ground without a booster, keep tanks within leg limit.
                 let capped = !aloft && !booster && gravity > 4.0;
-                let most = if capped { 0.15 } else { 1. };
+                let base_leg = PartsParams::default().leg_strength;
+                let most = if capped {
+                    (0.15 * self.params.parts.leg_strength / base_leg).min(1.)
+                } else {
+                    1.
+                };
                 for (k, s) in f.ship.stores[..2].iter_mut().zip(&f.ship.design.stores) {
                     k.liquid = k.liquid.min(s.full * most);
                 }
@@ -1465,5 +1477,30 @@ mod tests {
         let taken = h.hold(0.2, false, 1., &[]);
         assert!(!taken.auto, "{taken:?}");
         assert_eq!(taken.nose, Nose::Hover, "{taken:?}");
+    }
+
+    #[test]
+    fn menu_can_double_ship_thrust_live() {
+        use oxel_ground::systems::params::{Order, Value};
+        let mut v = Vessel::new(&LANDER_MADE);
+        let place = Location::ZERO.on(v.home.chart.id);
+        let f = Flight::standing(
+            v.home.sky.clone(),
+            LANDER_MADE.design.clone(),
+            v.home.morning,
+            place,
+            0.,
+        );
+        let base_thrust = v.dials(&f).thrust[1];
+        v.flight = Some(Box::new(f));
+        let faults =
+            Order::Set("parts/main thrust".into(), Value::Number(500e3)).obey(&mut v.params);
+        assert!(faults.is_empty(), "{faults:?}");
+        v.sync_params();
+        let after_thrust = v.dials(v.flight.as_ref().unwrap()).thrust[1];
+        assert!(
+            (after_thrust / base_thrust - 2.).abs() < 1e-6,
+            "expected 2x thrust: {base_thrust} -> {after_thrust}"
+        );
     }
 }

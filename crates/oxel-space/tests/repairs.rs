@@ -699,3 +699,174 @@ fn a_ship_remembers_how_hot_its_skin_was() {
     let now = s.hot.iter().copied().fold(0., f64::max);
     assert!(now < 0.8 * most && later <= most && s.peak_skin == most);
 }
+
+#[test]
+fn parts_tuning_changes_thrust_mass_fuel_legs_and_drag_live() {
+    let base = Design::lander();
+    let mut s = Ship::new(Arc::new(base.clone()));
+    let foot_before = s.place(DVec3::ZERO);
+    let thrust_before = s.strength(Set::Main, 0.)[0];
+    let dry_mass = |ship: &Ship| -> f64 { ship.design.parts.iter().map(|part| part.mass).sum() };
+    let dry_before = dry_mass(&s);
+    let fill_before = s.stores[0].liquid / s.stores[0].volume;
+    let ullage_before = s.stores[0].gas / s.stores[0].volume;
+    let reserve_before = s.reserve();
+
+    let mut p = PartsParams::default();
+    p.main_thrust *= 2.;
+    p.dry_mass = 0.5;
+    p.main_fuel *= 2.;
+    p.leg_strength = 330e3;
+    p.drag = 0.5;
+    s.retune(&base, p);
+
+    assert!(
+        (s.strength(Set::Main, 0.)[0] / thrust_before - 2.).abs() < 1e-6,
+        "main thrust should double live"
+    );
+    assert!(
+        (dry_mass(&s) / dry_before - 0.5).abs() < 1e-6,
+        "dry mass should halve live"
+    );
+    assert!(
+        (s.place(DVec3::ZERO) - foot_before).length() < 1e-9,
+        "retuning mass must not teleport the hull"
+    );
+    assert!(
+        (s.stores[0].liquid / s.stores[0].volume - fill_before).abs() < 1e-6
+            && (s.stores[0].gas / s.stores[0].volume - ullage_before).abs() < 1e-6,
+        "scaling tank capacity must preserve fill fraction and ullage density"
+    );
+    assert!(
+        s.reserve() > reserve_before + 1000.,
+        "more fuel and half dry mass must increase delta-v reserve"
+    );
+    let leg_force = s
+        .design
+        .parts
+        .iter()
+        .find_map(|part| match part.kind {
+            Kind::Leg(st) => Some(st.force),
+            _ => None,
+        })
+        .expect("lander has legs");
+    assert_eq!(leg_force, 330e3);
+
+    // Drag multiplier halves aerodynamic force at the same airspeed.
+    let air = AirColumn::earth().at(10e3);
+    let around = Around {
+        pull: &|_| DVec3::ZERO,
+        spin: DVec3::ZERO,
+        air,
+        nose: AirColumn::earth().nose,
+        wind: DVec3::ZERO,
+    };
+    let mut ref_ship = Ship::new(Arc::new(base.clone()));
+    ref_ship.at.v = DVec3::Y * 300.;
+    ref_ship.tick(&around, None, TICK);
+    let mut half_drag = Ship::new(Arc::new(base.clone()));
+    half_drag.retune(
+        &base,
+        PartsParams {
+            drag: 0.5,
+            ..PartsParams::default()
+        },
+    );
+    half_drag.at.v = DVec3::Y * 300.;
+    half_drag.tick(&around, None, TICK);
+    assert!(
+        (half_drag.blown[0].length() / ref_ship.blown[0].length() - 0.5).abs() < 1e-6,
+        "half drag should halve aerodynamic push"
+    );
+
+    // Booster thrust and fuel scale on the two-stage rocket as well.
+    let rocket_base = Design::on_booster();
+    let mut r = Ship::new(Arc::new(rocket_base.clone()));
+    let boost_before = r.strength(Set::Booster, 0.)[0];
+    let mut rp = PartsParams::default();
+    rp.booster_thrust *= 2.;
+    rp.booster_fuel *= 1.5;
+    r.retune(&rocket_base, rp);
+    assert!((r.strength(Set::Booster, 0.)[0] / boost_before - 2.).abs() < 1e-6);
+    assert!((r.stores[4].liquid / (249e3 * 1.5) - 1.).abs() < 1e-6);
+}
+
+#[test]
+fn no_parts_parameter_breaks_a_flight() {
+    use oxel_systems::params::{Board, Order, Tuned, Value};
+
+    let mut probe = Tuned::new(SpaceParams::default());
+    let mut board = Board::default();
+    board.read(&mut probe);
+    let parts_rows: Vec<_> = board
+        .rows
+        .into_iter()
+        .filter(|r| r.path.starts_with("parts/"))
+        .collect();
+    assert!(
+        parts_rows.len() >= 12,
+        "expected all parts rows, got {}",
+        parts_rows.len()
+    );
+
+    let around = Around {
+        pull: &|_| DVec3::NEG_Y * 9.81,
+        spin: DVec3::ZERO,
+        air: AirColumn::earth().at(0.),
+        nose: AirColumn::earth().nose,
+        wind: DVec3::ZERO,
+    };
+    let designs = [Design::lander(), Design::on_booster()];
+    for row in &parts_rows {
+        let [low, high] = row.spec.range;
+        for end in [low, high] {
+            let mut tuned = Tuned::new(SpaceParams::default());
+            let faults = Order::Set(row.path.clone(), Value::Number(end)).obey(&mut tuned);
+            assert!(faults.is_empty(), "{} = {end}: {faults:?}", row.path);
+            for base in &designs {
+                let mut s = Ship::new(Arc::new(base.clone()));
+                s.retune(base, tuned.parts);
+                let set = if s.motors.iter().any(|m| m.set == Set::Booster) {
+                    Set::Booster
+                } else {
+                    Set::Main
+                };
+                for m in &mut s.motors {
+                    if m.set == set {
+                        m.order = 0.8;
+                    }
+                }
+                for _ in 0..30 {
+                    s.tick(&around, None, TICK);
+                }
+                assert!(
+                    s.at.p.is_finite()
+                        && s.at.v.is_finite()
+                        && s.at.q.is_finite()
+                        && s.weighed.mass.is_finite()
+                        && s.weighed.mass > 0.,
+                    "{} = {end} broke {}",
+                    row.path,
+                    base.name
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn go_on_preserves_pull_and_rotated_slept_pull() {
+    let sky = sky();
+    let mut from = standing(&sky, "Earth", Design::lander());
+    from.pull = 0.17;
+    from.ship.asleep = true;
+    let mut next = standing(&sky, "Earth", Design::lander());
+    let turn = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    let moved = Motion {
+        q: turn * from.ship.at.q,
+        ..from.ship.at
+    };
+    next.go_on(&from, moved);
+    assert!((next.pull - 0.17).abs() < 1e-12);
+    assert!(next.ship.asleep);
+}

@@ -2,7 +2,15 @@
 //! player or a test can turn them while the game runs. The defaults are what
 //! every rig and test was run with. SI units and radians.
 use crate::pilot::{CREEP, FASTEST};
-use oxel_systems::{STANDARD_GRAVITY, params, params::unit};
+use oxel_systems::{
+    STANDARD_GRAVITY, params,
+    params::{Unit, unit},
+};
+
+const TONNE: Unit = Unit {
+    sign: "t",
+    one: unit::KILONEWTON.one,
+};
 
 params! {
     /// How [`crate::Pilot`] holds and moves a ship.
@@ -128,9 +136,44 @@ params! {
 }
 
 params! {
+    /// Physical hardware of a ship: engines, tanks, dry mass, legs, wheels and drag.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct PartsParams {
+        /// Vacuum thrust of each main engine (4 engines on the lander).
+        pub main_thrust: f64 = 250e3, "main thrust" [50e3..=1000e3, unit::KILONEWTON, 10e3];
+        /// Vacuum thrust of each landing engine (8 side hover engines).
+        pub landing_thrust: f64 = 12e3, "landing thrust" [2e3..=60e3, unit::KILONEWTON, 1e3];
+        /// Thrust of each attitude reaction control thruster (RCS jet).
+        pub jet_thrust: f64 = 4e3, "thruster force" [0.5e3..=20e3, unit::KILONEWTON, 0.5e3];
+        /// Vacuum thrust of each first-stage rocket booster engine (7 engines).
+        pub booster_thrust: f64 = 885e3, "booster thrust" [200e3..=3000e3, unit::KILONEWTON, 25e3];
+        /// Scale factor on the structural dry mass and weight of the ship and booster.
+        pub dry_mass: f64 = 1., "dry mass" [0.25..=3., "×", 0.05];
+        /// Total main tank fuel and oxygen capacity of the lander.
+        pub main_fuel: f64 = 106.2e3, "main fuel" [10e3..=300e3, TONNE, 2e3];
+        /// Total landing and thruster tank fuel and oxygen capacity.
+        pub landing_fuel: f64 = 5.8e3, "landing fuel" [1e3..=25e3, TONNE, 0.5e3];
+        /// Total first-stage rocket booster fuel and oxygen capacity.
+        pub booster_fuel: f64 = 320e3, "booster fuel" [50e3..=800e3, TONNE, 10e3];
+        /// Yield load of each landing leg strut and its frame joint.
+        pub leg_strength: f64 = 110e3, "leg strength" [30e3..=600e3, unit::KILONEWTON, 10e3];
+        /// Shock-absorber travel distance of each landing leg.
+        pub leg_stroke: f64 = 0.6, "leg stroke" [0.2..=1.5, "m", 0.05];
+        /// Yield load of each first-stage booster landing foot.
+        pub booster_leg_strength: f64 = 6e6, "booster leg strength" [1e6..=20e6, unit::KILONEWTON, 500e3];
+        /// Scale factor on air resistance and aerodynamic drag forces.
+        pub drag: f64 = 1., "aerodynamic drag" [0.1..=3., "×", 0.05];
+        /// Maximum turning torque of the internal reaction wheels.
+        pub wheel_torque: f64 = 258., "reaction wheel torque" [50.0..=2000.0, "N·m", 25.];
+    }
+}
+
+params! {
     /// Everything on a ship that can be tuned while it flies.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct SpaceParams {
+        /// Engines, tanks, dry mass, legs, wheels and aerodynamic drag.
+        pub parts: PartsParams = PartsParams::default(), "parts";
         /// Attitude and hover control.
         pub pilot: PilotParams = PilotParams::default(), "pilot";
         /// Launch and landing autopilot.

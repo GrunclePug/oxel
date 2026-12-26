@@ -699,6 +699,56 @@ impl Design {
         d.corners.push((frame, v(0., 1., 0.)));
         d
     }
+    /// A copy of this design with its engines, tanks, dry mass, wheels and legs
+    /// scaled to the player's choices. At the defaults it matches `self` exactly.
+    pub fn tuned(&self, p: crate::PartsParams) -> Self {
+        let base = crate::PartsParams::default();
+        let mut d = self.clone();
+        if p == base {
+            return d;
+        }
+        let main_fuel = p.main_fuel / base.main_fuel;
+        let landing_fuel = p.landing_fuel / base.landing_fuel;
+        let booster_fuel = p.booster_fuel / base.booster_fuel;
+        for (i, s) in d.stores.iter_mut().enumerate() {
+            let scale = match i {
+                0 | 1 => main_fuel,
+                2 | 3 => landing_fuel,
+                _ => booster_fuel,
+            };
+            s.full *= scale;
+        }
+        let leg_scale = (p.leg_strength / base.leg_strength).max(1.);
+        let foot_scale = (p.booster_leg_strength / base.booster_leg_strength).max(1.);
+        for part in &mut d.parts {
+            part.mass *= p.dry_mass;
+            match &mut part.kind {
+                Kind::Motor(m) => {
+                    m.thrust = match m.set {
+                        Set::Main => p.main_thrust,
+                        Set::Landing => p.landing_thrust,
+                        Set::Jets => p.jet_thrust,
+                        Set::Booster => p.booster_thrust,
+                    };
+                }
+                Kind::Leg(s) => {
+                    if part.name == "foot" {
+                        s.force = p.booster_leg_strength;
+                        part.bears = part.bears.map(|b| b * foot_scale);
+                    } else {
+                        s.force = p.leg_strength;
+                        s.stroke = p.leg_stroke;
+                        part.bears = part.bears.map(|b| b * leg_scale);
+                    }
+                }
+                Kind::Wheels { torque, .. } => {
+                    *torque = p.wheel_torque;
+                }
+                _ => {}
+            }
+        }
+        d
+    }
     /// The same on the stage that lifts it off the Earth: 24 t dry, 320 t of
     /// methane and oxygen, 5.7 MN at sea level, and with a pointed cover of 1.7 t
     /// on its roof. The first cut drops the stage and the second the cover.
