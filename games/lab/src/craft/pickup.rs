@@ -1,6 +1,6 @@
 //! The reference pickup. The world steps it, so all it does here is pass the
 //! controls on. The lab draws it with its own model and shows its switches.
-use super::{Camera, Card, Craft, Helm, Shown, bumps::Moves};
+use super::{Camera, Card, Craft, Engine, Helm, Shown, Switch, bumps::Moves};
 use egui::Key;
 use oxel_ground::{Controls, Domain, Location};
 
@@ -25,6 +25,13 @@ pub const CARD: Card = Card {
     build: || Box::<Pickup>::default(),
     shapes: Vec::new,
     hooks: &[[0., -0.12, 2.3], [0., -0.12, -2.45]],
+    switches: &[
+        Switch::FourWheels,
+        Switch::LowRange,
+        Switch::Lock,
+        Switch::Tyres,
+    ],
+    bench: false,
 };
 
 #[derive(Default)]
@@ -62,6 +69,12 @@ impl Craft for Pickup {
             turn: pose.orientation,
             velocity: pose.velocity,
             placed: world.placements(),
+            engine: Some(Engine {
+                turns: world.power().drive.crank,
+                limit: world.power().make.limit,
+                gear: Some(world.power().drive.gear),
+                stalled: false,
+            }),
             ..Shown::new(&super::FLEET[0], pose.position)
         }
     }

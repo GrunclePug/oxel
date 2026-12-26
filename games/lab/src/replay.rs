@@ -253,7 +253,7 @@ pub fn run(opts: &Options) -> Result<()> {
         if tick + 8 < opts.from && log.is_none() && timings.is_none() {
             continue;
         }
-        let camera = &game.desk.camera;
+        let camera = &game.view();
         let view = field.view();
         if !game.aloft.away() {
             field

@@ -805,7 +805,7 @@ pub fn at_the_end(gpu: &Gpu, opts: &Options, field: &Field, game: &Game) -> Resu
     let mut studio = Studio::new(gpu, "replay", opts.size());
     let mut report = Report::new(opts, gpu)?;
     let judged: Vec<_> = parts.iter().map(|p| p.1).collect();
-    let from = &game.desk.camera;
+    let from = game.view();
     let from = film.placed(
         world,
         orbit(from.target, from.yaw, from.pitch, from.range),

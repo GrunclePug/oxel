@@ -81,6 +81,8 @@ pub const LANDER: Card = Card {
     build: || Box::new(Vessel::new(&LANDER_MADE)),
     shapes: || shapes(&LANDER_MADE),
     hooks: &[],
+    switches: &[],
+    bench: false,
 };
 pub const ROCKET: Card = Card {
     key: "rocket",

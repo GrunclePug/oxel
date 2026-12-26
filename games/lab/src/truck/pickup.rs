@@ -5,7 +5,14 @@ use anyhow::{Context, Result, ensure};
 use bytemuck::{Pod, Zeroable};
 use image::{Rgba, Rgba32FImage, RgbaImage, imageops};
 use serde_json::Value;
-use std::ops::Range;
+use std::{
+    iter,
+    num::NonZero,
+    ops::Range,
+    panic::resume_unwind,
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+};
 
 const PICKUP: &[u8] = include_bytes!("../../assets/desert-pickup.glb");
 pub const CREDIT: &str = include_str!("../../assets/ATTRIBUTION.md");
@@ -63,6 +70,7 @@ pub struct Piece {
     pub coating: [Option<usize>; 2],
 }
 
+#[derive(Default)]
 pub struct Pickup {
     pub wheel: tyre::Wheel,
     pub points: Vec<Point>,
@@ -90,6 +98,29 @@ fn float(v: &Value, default: f32) -> f32 {
 }
 fn word(b: &[u8]) -> usize {
     u32::from_le_bytes(b[..4].try_into().expect("four bytes")) as usize
+}
+
+/// Does the same with all of them at once, as far as there are processors, and has the
+/// results in their order.
+pub fn each<T: Sync, R: Send>(all: &[T], make: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let hands = thread::available_parallelism().map_or(1, NonZero::get);
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mine = || {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            Some((i, make(all.get(i)?)))
+        };
+        iter::from_fn(mine).collect::<Vec<_>>()
+    };
+    let mut done = thread::scope(|s| {
+        let threads: Vec<_> = (0..hands.min(all.len())).map(|_| s.spawn(work)).collect();
+        let done = threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap_or_else(|panic| resume_unwind(panic)));
+        done.collect::<Vec<_>>()
+    });
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
 }
 
 impl Pickup {
@@ -128,12 +159,11 @@ impl Pickup {
                 stride,
             })
         };
-        let images = json["images"]
-            .as_array()
-            .context("pickup images")?
-            .iter()
-            .map(|im| image::load_from_memory(view(&im["bufferView"]).0).map(|img| img.to_rgba8()))
-            .collect::<Result<_, _>>()?;
+        let images = json["images"].as_array().context("pickup images")?;
+        let images = each(images, |im| {
+            image::load_from_memory(view(&im["bufferView"]).0).map(|img| img.to_rgba8())
+        });
+        let images = images.into_iter().collect::<Result<_, _>>()?;
         let mut out = Self {
             wheel: tyre::Wheel::default(),
             points: vec![],
@@ -333,6 +363,15 @@ pub fn levels(source: &RgbaImage, normal: bool) -> Vec<RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn results_of_many_threads_keep_their_order() {
+        let all: Vec<u32> = (0..500).collect();
+        assert_eq!(
+            each(&all, |i| i * i),
+            all.iter().map(|i| i * i).collect::<Vec<_>>()
+        );
+        assert!(each(&[0; 0], |i: &i32| *i).is_empty());
+    }
     #[test]
     fn body_roof_and_tyre_contact_alignment() {
         let model = Pickup::load().unwrap();

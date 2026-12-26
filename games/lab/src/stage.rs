@@ -7,6 +7,7 @@ use crate::{
     field::Report,
     film::Eye,
     looks,
+    making::{Making, Step, Steps},
     maps::{Map, Pole},
     truck::{self, Truck},
     woods::{self, Grown, Moment},
@@ -20,8 +21,17 @@ use oxel_ground_render::{
 };
 use oxel_walker::draw::{Figure, Look};
 use oxel_whitewater::churn::ACROSS;
-use std::thread::{self, JoinHandle};
+use std::{
+    collections::BTreeMap,
+    panic::resume_unwind,
+    thread::{self, ScopedJoinHandle},
+};
 use wgpu::{CommandEncoder, RenderPass, TextureFormat, TextureView};
+
+/// What a thread of a scope has made.
+fn joined<T>(thread: ScopedJoinHandle<'_, T>) -> T {
+    thread.join().unwrap_or_else(|panic| resume_unwind(panic))
+}
 
 /// All that the lab puts into the picture: the pickup with its own model, and
 /// everything else as coloured shapes.
@@ -29,10 +39,10 @@ struct Cast {
     truck: Truck,
     solids: Solids,
     people: Figure,
-    /// The first shape of each craft of the fleet.
-    first: Vec<usize>,
+    /// The first shape of each craft of the fleet that has been in the world.
+    first: [Option<usize>; FLEET.len()],
     /// Which shapes of its own each of them has on.
-    fitted: Vec<u64>,
+    fitted: [u64; FLEET.len()],
     hall: hall::Hall,
     grown: Grown,
     /// One shape for all poles of a map, and where the first of them stands if
@@ -42,30 +52,44 @@ struct Cast {
 }
 impl Cast {
     fn new(gpu: &Gpu) -> Result<Self> {
-        let mut solids = Solids::default();
-        let mut count = 0;
-        let mut first = Vec::new();
-        for card in FLEET {
-            first.push(count);
-            for shape in (card.shapes)() {
-                if shape.lid {
-                    solids.lid(gpu, &shape.corners, &shape.indices);
-                } else {
-                    solids.shape(gpu, &shape.corners, &shape.indices);
-                }
-                count += 1;
-            }
-        }
-        Ok(Self {
-            truck: Truck::new(gpu)?,
-            people: Figure::new(gpu)?,
-            solids,
-            fitted: vec![0; FLEET.len()],
-            first,
+        let (truck, people) = thread::scope(|s| {
+            let people = s.spawn(|| Figure::new(gpu));
+            (Truck::new(gpu), joined(people))
+        });
+        Ok(Self::of(truck?, people?))
+    }
+    /// One that has the shaders of all and nothing to draw with them.
+    fn bare(gpu: &Gpu) -> Result<Self> {
+        Ok(Self::of(Truck::bare(gpu), Figure::from_glb(gpu, &[])?))
+    }
+    fn of(truck: Truck, people: Figure) -> Self {
+        Self {
+            truck,
+            people,
+            solids: Solids::default(),
+            first: [None; FLEET.len()],
+            fitted: [0; FLEET.len()],
             hall: Default::default(),
             grown: Default::default(),
             poles: None,
             first_pole: None,
+        }
+    }
+    /// The first shape of a craft of the fleet. Only what is in the world gets to the card.
+    fn shapes(&mut self, gpu: &Gpu, craft: usize) -> usize {
+        *self.first[craft].get_or_insert_with(|| {
+            let numbers: Vec<_> = (FLEET[craft].shapes)()
+                .iter()
+                .map(|shape| {
+                    if shape.lid {
+                        self.solids.lid(gpu, &shape.corners, &shape.indices)
+                    } else {
+                        self.solids.shape(gpu, &shape.corners, &shape.indices)
+                    }
+                })
+                .collect();
+            // Some have none, as the pickup, and then no part asks for one.
+            numbers.first().copied().unwrap_or_default()
         })
     }
     /// Set up the poles of another map.
@@ -103,20 +127,20 @@ impl Cast {
         }));
         for (ci, craft) in crafts.iter().enumerate() {
             if let Some(i) = FLEET.iter().position(|card| card == craft.card) {
+                let first = self.shapes(gpu, i);
                 if let Some((stamp, own)) = &craft.fitted
                     && self.fitted[i] != *stamp
                 {
                     self.fitted[i] = *stamp;
                     for (k, s) in own.iter().enumerate() {
-                        self.solids
-                            .reshape(gpu, self.first[i] + k, &s.corners, &s.indices);
+                        self.solids.reshape(gpu, first + k, &s.corners, &s.indices);
                     }
                 }
                 parts.extend(craft.parts.iter().enumerate().map(|(pi, part)| Part {
                     key: ((craft.placed.wrapping_add(1)) << 32)
                         | ((ci as u64 + 1) << 16)
                         | (pi as u64 + 1),
-                    shape: self.first[i] + part.shape,
+                    shape: first + part.shape,
                     ..*part
                 }));
             } else {
@@ -142,10 +166,15 @@ impl Cast {
 }
 impl Actors for Cast {
     fn restyle(&mut self, kit: &Kit<'_>) -> Result<()> {
-        self.truck.restyle(kit)?;
-        self.people.restyle(kit)?;
-        self.solids.restyle(kit)?;
-        self.grown.crowd.restyle(kit)
+        // Each compiles shaders of its own.
+        let all: [&mut (dyn Actors + Send); 4] = [
+            &mut self.truck,
+            &mut self.people,
+            &mut self.solids,
+            &mut self.grown.crowd,
+        ];
+        let done = thread::scope(|s| all.map(|one| s.spawn(move || one.restyle(kit))).map(joined));
+        done.into_iter().collect()
     }
     fn prepare(&mut self, gpu: &Gpu, scene: &Scene<'_>) {
         self.truck.prepare(gpu, scene);
@@ -206,13 +235,24 @@ pub struct Stage {
     cast: Cast,
     look: usize,
     format: TextureFormat,
-    /// Has the driver compile what rays need.
-    learns: Option<JoinHandle<()>>,
+    /// What the driver compiles or has compiled beside the frames: looks, with and without rays.
+    learnt: BTreeMap<(usize, bool), Making<()>>,
     place: &'static Map,
     epoch: u64,
     /// Wait for whatever is made beside the frames, so that each run gives the
     /// same pictures.
     pub patient: bool,
+}
+/// Has the driver compile a look once, for nobody to see.
+fn learn(gpu: &Gpu, format: TextureFormat, look: usize, rays: bool) -> Result<()> {
+    let (style, sun) = (looks::style(look), Sun::default());
+    let mut renderer = Renderer::new(gpu, [64; 2], format, style, sun, Some(truck::ACCESS))?;
+    let mut cast = Cast::bare(gpu)?;
+    if rays {
+        renderer.follow_rays(gpu, &mut cast)
+    } else {
+        cast.restyle(&renderer.kit(gpu))
+    }
 }
 /// The waves around each boat.
 pub fn wakes(crafts: &[Shown]) -> Vec<Wake<'_>> {
@@ -264,6 +304,16 @@ impl Stage {
     pub fn new(gpu: &Gpu, size: [u32; 2], format: TextureFormat, desk: &Desk) -> Result<Self> {
         Self::in_style(gpu, size, format, desk, looks::style(desk.look))
     }
+    /// The same before there is a desk, for somebody who waits for it.
+    pub fn open(
+        gpu: &Gpu,
+        size: [u32; 2],
+        format: TextureFormat,
+        (look, map): (usize, &'static Map),
+        steps: &Steps,
+    ) -> Result<Self> {
+        Self::make(gpu, size, format, (look, map), looks::style(look), steps)
+    }
     pub fn in_style(
         gpu: &Gpu,
         size: [u32; 2],
@@ -271,17 +321,34 @@ impl Stage {
         desk: &Desk,
         style: Style,
     ) -> Result<Self> {
-        let renderer = Renderer::new(gpu, size, format, style, desk.map.sun, Some(truck::ACCESS))?;
-        let mut cast = Cast::new(gpu)?;
+        let place = (desk.look, desk.map);
+        Self::make(gpu, size, format, place, style, &Steps::default())
+    }
+    fn make(
+        gpu: &Gpu,
+        size: [u32; 2],
+        format: TextureFormat,
+        (look, map): (usize, &'static Map),
+        style: Style,
+        steps: &Steps,
+    ) -> Result<Self> {
+        let (renderer, cast) = thread::scope(|s| {
+            let cast = s.spawn(|| Cast::new(gpu));
+            let renderer = Renderer::new(gpu, size, format, style, map.sun, Some(truck::ACCESS));
+            steps.done(Step::Light);
+            (renderer, joined(cast))
+        });
+        let (renderer, mut cast) = (renderer?, cast?);
         cast.restyle(&renderer.kit(gpu))?;
-        cast.mark(gpu, &(desk.map.poles)());
+        cast.mark(gpu, &(map.poles)());
+        steps.done(Step::Crafts);
         Ok(Self {
             renderer,
             cast,
-            look: desk.look,
+            look,
             format,
-            learns: None,
-            place: desk.map,
+            learnt: BTreeMap::new(),
+            place: map,
             epoch: 0,
             patient: false,
         })
@@ -304,13 +371,14 @@ impl Stage {
             sky,
             lately,
         } = picture;
-        if self.look != desk.look {
+        // Until the driver has the shaders at hand, the old look stays.
+        if self.look != desk.look && self.knows(gpu, desk.look, self.renderer.follows_rays()) {
             self.renderer
                 .set_style(gpu, looks::style(desk.look), &mut self.cast)?;
             self.look = desk.look;
-            self.learns = None;
         }
-        let rays = scene.settings.rays && self.knows_rays(gpu);
+        let rays = scene.settings.rays
+            && (!gpu.rays || self.renderer.follows_rays() || self.knows(gpu, self.look, true));
         self.dress(gpu, desk, report, (crafts, woods), pose, treads);
         self.renderer.follow(gpu, Some(&sky), self.patient);
         self.renderer.weather(gpu, lately);
@@ -330,36 +398,35 @@ impl Stage {
             .renderer
             .draw(gpu, commands, view, scene, &mut self.cast))
     }
-    /// Whether the next frame can have rays without a stop. The driver takes some 20 s for
-    /// their shaders, and does that on a thread, once for each build and look.
-    fn knows_rays(&mut self, gpu: &Gpu) -> bool {
-        if self.patient || !gpu.rays || self.renderer.follows_rays() {
+    /// Whether the next frame can have this look, with or without rays, without a long stop.
+    /// The driver takes some 20 s for the shaders with rays, and does that once for each build
+    /// on a thread. From then on it has them at hand.
+    fn knows(&mut self, gpu: &Gpu, look: usize, rays: bool) -> bool {
+        if self.patient {
             return true;
         }
-        let (look, format) = (self.look, self.format);
-        let learns = self.learns.get_or_insert_with(|| {
+        let format = self.format;
+        let learns = self.learnt.entry((look, rays)).or_insert_with(|| {
             let gpu = gpu.clone();
-            thread::spawn(move || {
-                let learnt = Renderer::new(
-                    &gpu,
-                    [64; 2],
-                    format,
-                    looks::style(look),
-                    Sun::default(),
-                    Some(truck::ACCESS),
-                )
-                .and_then(|mut renderer| renderer.follow_rays(&gpu, &mut Cast::new(&gpu)?));
-                if let Err(error) = learnt {
-                    eprintln!("No shaders for rays: {error:#}");
+            Making::start("lab-shaders", move || {
+                if let Err(error) = learn(&gpu, format, look, rays) {
+                    eprintln!("No shaders for {}: {error:#}", looks::LOOKS[look]);
                 }
             })
         });
-        // From then on it has them at hand.
-        learns.is_finished()
+        learns.is_there()
     }
-    /// Whether that goes on.
+    /// Waits until no thread has the driver compile anything.
+    pub fn rest(&mut self) {
+        // A look that failed has said so.
+        std::mem::take(&mut self.learnt)
+            .into_values()
+            .for_each(|l| drop(l.take()));
+    }
+    /// Whether that goes on for rays.
     pub fn learns(&self) -> bool {
-        self.learns.as_ref().is_some_and(|l| !l.is_finished())
+        let mut open = self.learnt.iter().filter(|(_, l)| !l.is_there());
+        open.any(|((_, rays), _)| *rays)
     }
     /// Put the map's light and all crafts where they are.
     pub fn dress(
@@ -439,6 +506,9 @@ mod tests {
         });
         let gpu = Gpu::new(&instance, None).unwrap();
         let mut cast = Cast::new(&gpu).unwrap();
+        for craft in 0..FLEET.len() {
+            cast.shapes(&gpu, craft);
+        }
         let sun = oxel_ground_render::Sun::default();
         for look in 0..looks::LOOKS.len() {
             let built = Renderer::new(
@@ -453,7 +523,9 @@ mod tests {
                 cast.restyle(&renderer.kit(&gpu))?;
                 renderer.follow_rays(&gpu, &mut cast)
             });
-            if let Err(error) = built {
+            let format = TextureFormat::Rgba8UnormSrgb;
+            let built = built.and_then(|()| learn(&gpu, format, look, false));
+            if let Err(error) = built.and_then(|()| learn(&gpu, format, look, true)) {
                 panic!("{}: {error:?}", looks::LOOKS[look]);
             }
         }

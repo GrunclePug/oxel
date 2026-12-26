@@ -2,8 +2,10 @@
 //! back into a body or surface except through an explicit input command.
 mod board;
 mod cable;
+mod dash;
 mod flight;
 mod icons;
+mod opening;
 mod panels;
 mod parameters;
 use crate::{
@@ -21,6 +23,7 @@ use egui::{
     Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use icons::{Icon, icon};
+pub use opening::opening;
 use oxel_ground::{Diagnostics, Tool, TruckPose};
 pub use parameters::Menu;
 
@@ -31,6 +34,7 @@ pub const AMBER: Color = Color::from_rgb(255, 185, 79);
 const MUTED: Color = Color::from_rgb(50, 63, 68);
 const LINE: Color = Color::from_rgb(67, 77, 80);
 const MINT: Color = Color::from_rgb(139, 224, 193);
+const RED: Color = Color::from_rgb(255, 104, 80);
 const DIALS: [Icon; 6] = [
     Icon::Drive,
     Icon::Dig,
@@ -77,6 +81,10 @@ pub fn bold(p: &Painter, at: Pos2, align: A, s: impl ToString, size: f32, c: Col
         c,
     );
 }
+/// What the panels are made of.
+fn glass() -> Color {
+    Color::from_rgba_unmultiplied(13, 21, 25, 231)
+}
 fn panel(ui: &Ui, rect: Rect, id: &str) {
     let p = ui.painter();
     p.rect_filled(
@@ -84,7 +92,7 @@ fn panel(ui: &Ui, rect: Rect, id: &str) {
         10,
         Color::from_black_alpha(39),
     );
-    p.rect_filled(rect, 10, Color::from_rgba_unmultiplied(13, 21, 25, 231));
+    p.rect_filled(rect, 10, glass());
     p.rect_stroke(
         rect,
         10,
@@ -118,14 +126,10 @@ fn button(
             MUTED
         },
     );
-    bold(
-        p,
-        r.center(),
-        A::CENTER_CENTER,
-        caption,
-        11.,
-        if on { INK } else { PAPER },
-    );
+    let ink = if on { INK } else { PAPER };
+    if !caption.is_empty() {
+        bold(p, r.center(), A::CENTER_CENTER, caption, 11., ink);
+    }
     res
 }
 fn chip(
@@ -419,15 +423,12 @@ impl Hud {
                     Self::footing(ui, under, pos2(r.center().x, y));
                     y += 35.;
                 }
-                if d.leaves.is_some_and(|t| t.elapsed().as_secs_f32() > 0.3) {
+                if let Some((since, (map, _))) = d.leaves
+                    && since.elapsed().as_secs_f32() > 0.3
+                {
                     let note = bounds(r.center().x - 190., y, 380., 29.);
                     panel(ui, note, "on the way");
-                    let first = if d.map.key == "planet" {
-                        ". The first visit takes minutes"
-                    } else {
-                        ""
-                    };
-                    let caption = format!("Making the ground of {}{first}", d.map.label);
+                    let caption = opening::ground(map);
                     bold(p, note.center(), A::CENTER_CENTER, caption, 12., AMBER);
                 } else if (late || slowed) && !d.paused {
                     let note = bounds(r.center().x - 160., y, 320., 29.);
@@ -443,19 +444,24 @@ impl Hud {
                 }
                 // What stands to the left of them.
                 let here = &g.crafts[g.helm];
+                let bench = here.card.bench;
                 let taken = side
                     + match () {
+                        _ if bench => Self::bench_width(here, compact),
                         _ if compact => 0.,
                         _ if here.exhibit.is_some() => 372.,
-                        _ if here.flight.is_some() => 396.,
-                        _ => 208.,
+                        _ if here.flight.is_some() => 364.,
+                        _ => dash::WIDE,
                     };
                 // Nobody digs from an orbit or in an experiment.
-                let digs = here.exhibit.is_none() && !g.aloft.away();
+                let digs = here.exhibit.is_none() && !g.aloft.away() && !bench;
                 if !digs {
                     d.brush.tool = Tool::Drive;
                 }
                 let tools = Self::tools(ui, d, r, margin, compact, taken, digs);
+                if bench {
+                    Self::hints(ui, here.card, tools);
+                }
                 if d.brush.tool != Tool::Drive && (self.panel.is_none() || menu) {
                     Self::brush(ui, d, tools, [side, margin]);
                 }
@@ -479,10 +485,10 @@ impl Hud {
                         }
                     } else if let Some(dials) = &here.flight {
                         flight::dials(ui, dials, side, height - margin, compact);
-                    } else if d.craft.is_pickup() {
-                        self.dashboard(ui, d, diag, side, height - margin, compact);
+                    } else if bench {
+                        Self::bench(ui, here, side, height - margin, compact);
                     } else {
-                        Self::gauges(ui, here, side, height - margin, compact);
+                        self.dash(ui, d, here, side, height - margin, compact);
                     }
                 }
                 if let Some(line) = g.woods.as_ref().and_then(|w| w.line.as_ref())
@@ -688,7 +694,9 @@ impl Hud {
     fn invitation(ui: &Ui, d: &mut Desk, fast: bool, at: Pos2) {
         let caption = match d.near {
             _ if d.site.show.is_some() || d.sealed || fast => return,
+            _ if d.craft.bench => "Step away".to_owned(),
             _ if !d.craft.is_person() => "Get out and walk".to_owned(),
+            Some(card) if card.bench => format!("Work at the {}", card.label.to_lowercase()),
             Some(card) => format!("Get into the {}", card.label.to_lowercase()),
             None => return,
         };
@@ -712,178 +720,6 @@ impl Hud {
         );
         if link.clicked() {
             d.key(Key::E, false);
-        }
-    }
-    /// The dashboard of a craft without switches.
-    fn gauges(ui: &Ui, craft: &Shown, x: f32, bottom: f32, compact: bool) {
-        let h = if compact { 58. } else { 101. };
-        let r = bounds(x, bottom - h, 208., h);
-        panel(ui, r, "gauges");
-        let p = ui.painter();
-        let speed = (craft.speed() * 3.6).round() as i32;
-        let (y, size) = if compact {
-            (r.top() + 16., 14.)
-        } else {
-            (r.top() + 29., 36.)
-        };
-        let number = p.text(
-            pos2(x + 14., y),
-            A::LEFT_CENTER,
-            format!("{speed:02}"),
-            FontId::new(size, FontFamily::Name("bold".into())),
-            PAPER,
-        );
-        text(
-            p,
-            pos2(number.right() + 7., y + 0.2 * size),
-            A::LEFT_CENTER,
-            "km/h",
-            11.,
-            DIM,
-        );
-        bold(
-            p,
-            pos2(r.right() - 14., y),
-            A::RIGHT_CENTER,
-            craft.title.unwrap_or(craft.card.label),
-            13.,
-            AMBER,
-        );
-        let font = |family, size| FontId::new(size, family);
-        let columns: Vec<_> = (craft.gauges.iter().take(3))
-            .map(|(name, value)| {
-                let set = |s: &str, font, colour| p.layout_no_wrap(s.to_owned(), font, colour);
-                if compact {
-                    vec![(
-                        set(value, font(FontFamily::Proportional, 12.), PAPER),
-                        r.bottom() - 15.,
-                    )]
-                } else {
-                    let bold = FontFamily::Name("bold".into());
-                    vec![
-                        (
-                            set(name, font(FontFamily::Proportional, 11.), DIM),
-                            r.top() + 64.,
-                        ),
-                        (set(value, font(bold, 13.), PAPER), r.top() + 82.),
-                    ]
-                }
-            })
-            .collect();
-        // A place of its own for each, or all would move whenever a digit does.
-        let mut left = x + 14.;
-        for lines in columns {
-            for (line, y) in lines {
-                let top = y - 0.5 * line.size().y;
-                p.galley(pos2(left, top), line, PAPER);
-            }
-            left += (r.width() - 22.) / 3.;
-        }
-    }
-    fn dashboard(
-        &mut self,
-        ui: &Ui,
-        d: &mut Desk,
-        diag: Diagnostics,
-        x: f32,
-        bottom: f32,
-        compact: bool,
-    ) {
-        let h = if compact { 58. } else { 101. };
-        let r = bounds(x, bottom - h, 208., h);
-        panel(ui, r, "drive");
-        let p = ui.painter();
-        let y = r.top();
-        let speed = (diag.speed.abs() * 3.6).round() as i32;
-        if compact {
-            bold(
-                p,
-                pos2(x + 14., y + 16.),
-                A::LEFT_CENTER,
-                format!("{speed:02} km/h"),
-                14.,
-                PAPER,
-            );
-        } else {
-            bold(
-                p,
-                pos2(x + 14., y + 29.),
-                A::LEFT_CENTER,
-                format!("{speed:02}"),
-                36.,
-                PAPER,
-            );
-            text(
-                p,
-                pos2(x + if speed < 100 { 71. } else { 93. }, y + 36.),
-                A::LEFT_CENTER,
-                "km/h",
-                11.,
-                DIM,
-            );
-        }
-        let tyre = if compact {
-            bounds(x + 108., y + 5., 92., 22.)
-        } else {
-            bounds(x + 108., y + 11., 92., 32.)
-        };
-        if chip(
-            ui,
-            tyre,
-            "tyres",
-            entry(TYRES, d.control.tyre).label,
-            self.panel == Some(Panel::Tyres),
-        ) {
-            self.toggle(Panel::Tyres);
-        }
-        // Speed marks cover 0..120 km/h. The numeric speed remains unbounded.
-        if !compact {
-            for i in 0..36 {
-                let r = bounds(x + 10. + i as f32 * 5.25, y + 54., 3.35, 5.);
-                p.rect_filled(r, 1, if i * 120 < speed * 36 { AMBER } else { LINE });
-            }
-        }
-        let b = |i: f32| {
-            if compact {
-                bounds(x + 9. + i * 64., y + 31., 61., 22.)
-            } else {
-                bounds(x + 9. + i * 64., y + 67., 61., 26.)
-            }
-        };
-        let c = &d.control;
-        for (i, caption, key, on, does) in [
-            (
-                0.,
-                "4WD",
-                Key::F,
-                c.four_wheel_drive,
-                "Drive the front wheels too",
-            ),
-            (1., "LOW", Key::L, c.low_gear, "Low range: slow and strong"),
-            (
-                2.,
-                "LOCK",
-                Key::X,
-                c.diff_lock,
-                "Lock the differentials, so that all wheels turn alike",
-            ),
-        ] {
-            let b = b(i);
-            let pressed = button(ui, b, caption, caption, on);
-            if pressed.clicked() {
-                d.key(key, false);
-            }
-            pressed.on_hover_text(format!("{does}     {}", key.name()));
-            // The key in the corner, as on the tools.
-            let ink = if on { INK } else { DIM };
-            text(
-                p,
-                b.right_top() + vec2(-4., 2.),
-                A::RIGHT_TOP,
-                key.name(),
-                8.,
-                ink,
-            );
         }
     }
     fn camera(ui: &Ui, d: &mut Desk, right: f32, bottom: f32) {

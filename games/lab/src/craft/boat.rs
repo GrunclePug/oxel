@@ -1,7 +1,7 @@
 //! The landing craft of `oxel-boat`: hull, engines and waves are all there.
 //! Here it only gets a helm, a place on the water and gauges.
 use super::{
-    Camera, Card, Craft, Helm, Shape, Shown,
+    Camera, Card, Craft, Engine, Helm, Shape, Shown,
     bumps::{Mover, Moves},
 };
 use egui::Key;
@@ -39,6 +39,8 @@ pub const CARD: Card = Card {
     shapes,
     // On the transom, seen from the centre of mass as the boat is made.
     hooks: &[[0., 0.65, -3.1]],
+    switches: &[],
+    bench: false,
 };
 
 struct Launch {
@@ -158,19 +160,13 @@ impl Craft for Launch {
                 })
                 .collect(),
             fitted: Some(self.fitted.clone()),
-            gauges: vec![
-                (
-                    "RPM",
-                    if g.stalled {
-                        "stalled".into()
-                    } else {
-                        let gear = ["R", "N", "F"][(g.gear + 1.) as usize];
-                        format!("{gear} {:.0}", g.rpm)
-                    },
-                ),
-                lies,
-                ("Water below", below),
-            ],
+            gauges: vec![lies, ("Water below", below)],
+            engine: Some(Engine {
+                turns: g.rpm * TAU / 60.,
+                limit: g.limit * TAU / 60.,
+                gear: Some(g.gear as i32),
+                stalled: g.stalled,
+            }),
             churn: self.with.water.shown().cloned(),
             wake: self.with.boat.wake().cloned(),
             ..Shown::new(Card::find(CARD.key).expect("in the fleet"), pose.at)

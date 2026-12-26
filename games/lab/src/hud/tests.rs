@@ -1,8 +1,10 @@
 use super::*;
-use crate::{drive::STEP, field::Field, options::Options};
+use crate::{display::Display, drive::STEP, field::Field, options::Options};
 use clap::Parser;
-use egui::{Event, Modifiers, PointerButton, RawInput};
+use egui::{Event, FullOutput, Modifiers, PointerButton, RawInput, Shape};
 use oxel_ground::{Controls, systems::clock::Simulation};
+use oxel_ground_render::{Gpu, offscreen};
+use std::path::PathBuf;
 
 pub(super) struct Driver {
     pub ctx: Context,
@@ -34,14 +36,98 @@ fn mouse(down: bool) -> Event {
         modifiers: Modifiers::default(),
     }
 }
+pub(super) fn frame(d: &mut Driver, events: Vec<Event>, size: [u32; 2]) -> FullOutput {
+    let raw = RawInput {
+        screen_rect: Some(bounds(0., 0., size[0] as f32, size[1] as f32)),
+        events,
+        focused: true,
+        ..Default::default()
+    };
+    d.ctx
+        .run_ui(raw, |ui| d.hud.draw(ui, &mut d.game, Some(1. / 60.)))
+}
+/// Every text that can be read, and where.
+pub(super) fn texts(d: &mut Driver, size: [u32; 2]) -> Vec<(String, Rect)> {
+    let out = frame(d, vec![], size);
+    let screen = bounds(0., 0., size[0] as f32, size[1] as f32);
+    let mut all = vec![];
+    for s in &out.shapes {
+        if let Shape::Text(line) = &s.shape {
+            let seen = line.visual_bounding_rect().intersect(s.clip_rect);
+            if seen.is_positive() && screen.expand(0.5).contains_rect(seen) {
+                all.push((line.galley.text().to_owned(), seen));
+            }
+        }
+    }
+    out.drop_without_applying_deltas();
+    all
+}
+/// Draws the panels over plain ground.
+pub(super) struct Easel {
+    gpu: Gpu,
+    target: wgpu::Texture,
+    display: Display,
+}
+impl Easel {
+    pub fn new(d: &mut Driver) -> Self {
+        let gpu = Gpu::new(&wgpu::Instance::default(), None)
+            .expect("a graphics driver, which may be Mesa's lavapipe");
+        let target = offscreen(&gpu.device, SIZE);
+        let display = Display::new(&gpu, target.format());
+        d.ctx = display.ctx.clone();
+        Self {
+            gpu,
+            target,
+            display,
+        }
+    }
+    pub fn draw(&mut self, d: &mut Driver) -> Vec<u8> {
+        d.ctx = self.display.ctx.clone();
+        let out = frame(d, vec![], SIZE);
+        let view = self.target.create_view(&Default::default());
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        // Land in the sun, so that the edges of the panels show.
+        let clear = wgpu::Color {
+            r: 0.52,
+            g: 0.46,
+            b: 0.36,
+            a: 1.,
+        };
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        self.display.paint(&self.gpu, encoder, &view, SIZE, out);
+        self.gpu.read_pixels(&self.target).unwrap()
+    }
+}
+/// Leaves a picture in the folder of `OXEL_PICTURES`, if that is set.
+pub(super) fn keep(name: &str, pixels: Vec<u8>) {
+    if let Some(dir) = std::env::var_os("OXEL_PICTURES") {
+        let picture = image::RgbaImage::from_raw(SIZE[0], SIZE[1], pixels).unwrap();
+        let file = PathBuf::from(dir).join(format!("{name}.png"));
+        picture.save(file).unwrap();
+    }
+}
 impl Driver {
     fn new() -> Self {
         Self::on("divide")
     }
     pub fn on(map: &str) -> Self {
+        Self::with(&["--map", map])
+    }
+    pub fn with(said: &[&str]) -> Self {
         let ctx = Context::default();
         let hud = Hud::new(&ctx);
-        let opts = Options::parse_from(["test", "--map", map]);
+        let opts = Options::parse_from(["test"].iter().chain(said));
         let site = opts.site().unwrap();
         let mut field = Field::new(opts.map, site, opts.seed, opts.craft);
         let game = Game::new(&opts, site, &mut field);
@@ -224,7 +310,8 @@ fn small_window_can_drive_toggle_and_paint_beside_the_truck() {
     };
     d.at(vec![], size);
     let before = d.game.desk.control.low_gear;
-    click(&mut d, pos2(107., 337.));
+    let low = texts(&mut d, size).into_iter().find(|t| t.0 == "LOW");
+    click(&mut d, low.expect("the switch").1.center());
     assert_ne!(d.game.desk.control.low_gear, before);
     d.at(tap(Key::Num3), size);
     click(&mut d, pos2(480., 220.));
@@ -653,4 +740,107 @@ fn the_compass_agrees_with_the_sun() {
         let off = (seen - wanted + 180.).rem_euclid(360.) - 180.;
         assert!(off.abs() < 1e-6, "{way:?} reads {seen}");
     }
+}
+
+/// The dashboard and the keys, for everything one can be in.
+#[test]
+fn every_craft_has_a_dashboard_that_can_be_read() {
+    for (map, site, craft) in [
+        ("divide", "route", "pickup"),
+        ("lake", "slip", "crate"),
+        ("lake", "slip", "boat"),
+        ("hall", "wheel", "wheel"),
+        ("hall", "flange", "flange"),
+    ] {
+        let mut d = Driver::with(&["--map", map, "--site", site, "--craft", craft]);
+        for _ in 0..3 {
+            d.advance();
+        }
+        d.show();
+        let card = d.game.desk.craft;
+        assert_eq!(card.key, craft);
+        let pixels = Easel::new(&mut d).draw(&mut d);
+        keep(&format!("dash-{craft}"), pixels);
+        for size in [[1440, 900], [1280, 720], [960, 540], [800, 480]] {
+            texts(&mut d, size);
+            let all = texts(&mut d, size);
+            let has = |word: &str| all.iter().any(|(t, _)| t.contains(word));
+            let engine = d.game.crafts[d.game.helm].engine.is_some();
+            assert_eq!(has("rpm"), engine, "{craft} at {size:?}: {all:?}");
+            assert_ne!(has("km/h"), card.bench, "{craft} at {size:?}: {all:?}");
+            assert_eq!(has("LOW"), card.switched_by(Key::L), "{craft} at {size:?}");
+            if card.bench {
+                assert!(card.stick.iter().all(|s| has(s)), "{all:?}");
+            }
+            // At the lower edge every text is whole, and no panel lies on another one.
+            let out = frame(&mut d, vec![], size);
+            let low = size[1] as f32 - 125.;
+            let mut panels: Vec<Rect> = vec![];
+            for s in &out.shapes {
+                match &s.shape {
+                    Shape::Text(line) => {
+                        let whole = line.visual_bounding_rect();
+                        assert!(
+                            whole.top() < low || s.clip_rect.expand(0.5).contains_rect(whole),
+                            "{:?} is cut in {craft} at {size:?}",
+                            line.galley.text()
+                        );
+                    }
+                    Shape::Rect(r) if r.fill == glass() => {
+                        for other in &panels {
+                            assert!(
+                                !r.rect.intersect(*other).is_positive(),
+                                "{:?} on {other:?} in {craft} at {size:?}",
+                                r.rect
+                            );
+                        }
+                        panels.push(r.rect);
+                    }
+                    _ => {}
+                }
+            }
+            assert!(panels.len() > 2, "{craft} at {size:?}");
+            out.drop_without_applying_deltas();
+            for (i, (a, r)) in all.iter().enumerate() {
+                for (b, s) in &all[..i] {
+                    let both = r.shrink(1.).intersect(s.shrink(1.));
+                    assert!(
+                        !both.is_positive(),
+                        "{a:?} lies on {b:?} in {craft} at {size:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+/// The keys of the switches are free where a craft has none.
+#[test]
+fn a_switch_works_only_where_there_is_one() {
+    for (map, craft, works) in [("divide", "pickup", true), ("lake", "boat", false)] {
+        let mut d = Driver::with(&["--map", map, "--craft", craft]);
+        let before = d.game.desk.control.low_gear;
+        d.input(tap(Key::L));
+        let turned = d.game.desk.control.low_gear != before;
+        assert_eq!(turned, works, "{craft}");
+    }
+}
+
+/// The view goes over from the pickup to somebody who stands close beside it.
+#[test]
+fn getting_out_the_view_neither_dives_nor_leaps() {
+    let mut d = Driver::with(&["--map", "lake", "--site", "slip"]);
+    let mut eye = None;
+    for tick in 0..180 {
+        d.input(if tick == 30 { tap(Key::E) } else { vec![] });
+        d.advance();
+        d.show();
+        let view = d.game.view();
+        assert!(view.range > 1.3, "{} m at {tick}", view.range);
+        let now = view.eye();
+        let way = eye.map_or([0.; 3], |last| now.relative_to(last));
+        let way = way.iter().map(|w| w * w).sum::<f64>().sqrt();
+        assert!(way < 1., "a leap of {way} m at {tick}");
+        eye = Some(now);
+    }
+    assert!(d.game.desk.craft.is_person());
 }

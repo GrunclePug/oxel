@@ -46,6 +46,8 @@ pub const CARD: Card = Card {
     // `oxel-walker` draws them.
     shapes: Vec::new,
     hooks: &[],
+    switches: &[],
+    bench: false,
 };
 
 /// A block of so much to each side, so far over the hips. A chest gives way by a metre

@@ -2,16 +2,20 @@
 //! instruments show. It sends commands to the [`Field`] and never touches the
 //! world, except for the events of a replay.
 use crate::{
+    chase::Chase,
     craft::{Card, Shown, ship::Aloft},
     drive::{Desk, chase},
     field::{Command, Field, Footing, Orders, Report},
+    making::Place,
     maps::Site,
     moved::MOVED,
     options::{self, Options, WatchInput},
     pilot::{Driver, Watch},
+    sight::{Along, Sight},
     tuning, weather, woods,
 };
 use anyhow::{Result, bail};
+use glam::DQuat;
 use oxel_ground::{
     Diagnostics, Falling, Imprints, Location, Mesh, Particle, Tool, TruckPose,
     foam::Shown as Foam,
@@ -26,7 +30,7 @@ use oxel_ground_render::{
     Scene, Settings, Skylight,
     camera::{Lens, Orbit},
 };
-use std::{iter::zip, time::Instant};
+use std::iter::zip;
 
 pub struct Game {
     pub desk: Desk,
@@ -66,6 +70,8 @@ pub struct Game {
     place: &'static Site,
     /// Seconds left of the camera's way from one craft to the next.
     glide: f64,
+    chase: Chase,
+    sight: Sight,
     pub diagnostics: Diagnostics,
     time: f64,
     lag_s: f64,
@@ -98,6 +104,8 @@ impl Game {
             seen: (report.epoch, here.card, here.placed),
             place: site,
             glide: 0.,
+            chase: Chase::default(),
+            sight: Sight::default(),
             anchor: Location::ZERO,
             probe: None,
             probes: Vec::new(),
@@ -124,6 +132,10 @@ impl Game {
             Some(fault) => bail!("configuration {name:?}: {fault}"),
             None => Ok(()),
         }
+    }
+    /// The camera, out of whatever is in its way.
+    pub fn view(&self) -> Orbit {
+        self.sight.seen(&self.desk.camera)
     }
     /// The craft the player is in.
     pub fn here(&self) -> &Shown {
@@ -163,9 +175,6 @@ impl Game {
             &mut d.camera,
             report.map.place(report.site),
         );
-        if epoch != self.seen.0 {
-            d.leaves = None;
-        }
         let now = (epoch, here.card, here.placed);
         let last = std::mem::replace(&mut self.seen, now);
         let place = std::mem::replace(&mut self.place, report.site);
@@ -177,6 +186,7 @@ impl Game {
             let near = x.hypot(y).hypot(z) < 100.;
             if !near {
                 d.camera = chase(here);
+                (self.chase, self.sight) = Default::default();
             }
             (d.craft, d.camera.following) = (here.card, true);
             self.glide = if near { 0.6 } else { 0. };
@@ -191,6 +201,7 @@ impl Game {
             d.craft = here.card;
             d.camera = chase(here);
             self.glide = 0.;
+            (self.chase, self.sight) = Default::default();
         }
         if self.glide > 0. && d.camera.following {
             self.glide -= elapsed;
@@ -205,15 +216,23 @@ impl Game {
                 d.camera.yaw += turn.sin().atan2(turn.cos()) * share;
             }
         } else if elapsed > 0. {
+            let (subject, like) = (here.subject(), &d.comfort.camera.follow);
+            let (align, before) = (d.camera.align, d.camera.target);
+            // It only goes along. How it turns is up to `Chase`.
+            d.camera.align = false;
             // A ship is too fast for a camera that trails it.
-            d.camera.follow(
-                here.subject(),
-                if here.flight.is_some() {
-                    f64::INFINITY
-                } else {
-                    elapsed
-                },
-            );
+            let ship = here.flight.is_some();
+            d.camera
+                .follow(subject, if ship { f64::INFINITY } else { elapsed });
+            d.camera.align = align;
+            if here.card.is_person() && d.camera.following {
+                // Heads bob, and a view that does so too makes people sick.
+                let gap = chase(here).target.relative_to(before)[1];
+                let late = (gap * (-like.steps * elapsed).exp()).clamp(-like.lags, like.lags);
+                let went = d.camera.target.relative_to(before)[1];
+                d.camera.target = d.camera.target.translated([0., gap - late - went, 0.]);
+            }
+            self.chase.go(&mut d.camera, &subject, like, elapsed);
         }
         self.aloft.settle(&d.camera);
         if d.own_eyes()
@@ -223,6 +242,25 @@ impl Game {
             d.camera.target = who.eye();
             let way = d.camera.eye().relative_to(d.camera.target);
             d.camera.target = who.eye().translated(way.map(|w| -w));
+        }
+        if d.camera.following && !d.own_eyes() && self.bystander.is_none() {
+            let like = &d.comfort.camera.clear;
+            let place = |c: &Shown| (c.at, DQuat::from_array(c.turn));
+            let along = Along {
+                from: place(&report.crafts[report.helm]),
+                to: place(here),
+            };
+            let (solid, gliding) = (&report.obstacles, self.glide > 0.);
+            let mut camera = d.camera.clone();
+            if gliding {
+                // What is in the way on the way there is not in the way there.
+                camera.target = chase(here).target;
+            }
+            self.sight
+                .keep(&mut camera, solid, &along, like, elapsed, gliding);
+            d.camera.range = camera.range;
+        } else {
+            self.sight = Sight::default();
         }
         let here = &self.crafts[self.helm];
         // Whatever is nearest of those within reach of each other.
@@ -267,39 +305,41 @@ impl Game {
             d.sim_ms += (step_ms as f32 - d.sim_ms) * 0.14;
         }
     }
+    /// The hands and the weather by hand change over to another place.
+    pub fn arrive(&mut self, (map, site): Place) {
+        let d = &mut self.desk;
+        if d.map != map {
+            (d.temperature, d.wind) = (map.temperature, map.wind);
+            if let Some(passes) = &mut d.passes {
+                passes.turn_to(map.climate.day, passes.hour);
+            }
+        }
+        (d.map, d.site, d.leaves) = (map, site, None);
+        d.camera.following = true;
+        d.release();
+    }
     /// What the player asked for since the last call. `height` is the
     /// elevation of the ground under the cursor's ray.
     pub fn commands(&mut self, size: [u32; 2], height: impl Fn(Location) -> f64) -> Vec<Command> {
         let mut out = Vec::new();
+        let seen = self.view();
         let d = &mut self.desk;
         if d.paused && !d.single_step {
             d.clear_taps();
         }
         if let Some((map, site)) = d.reset.take() {
             out.push(Command::Reset(map, site));
-            if d.map != map {
-                (d.temperature, d.wind) = (map.temperature, map.wind);
-                if let Some(passes) = &mut d.passes {
-                    passes.turn_to(map.climate.day, passes.hour);
-                }
-            }
-            (d.map, d.site) = (map, site);
-            d.leaves = Some(Instant::now());
-            d.camera.following = true;
-            d.release();
+            self.arrive((map, site));
         }
+        let d = &mut self.desk;
         out.extend(d.turns.drain(..).map(Command::Tune));
         if let Some(card) = d.enter.take() {
             out.push(Command::Enter(card));
         }
         if std::mem::take(&mut d.tree) {
-            let lens = d.pointer.map(|px| {
-                (
-                    px,
-                    d.camera
-                        .lens(d.camera.target, size, d.camera.floor(&height)),
-                )
-            });
+            let lens = d
+                .pointer
+                .map(|px| (px, seen.lens(seen.target, size, seen.floor(&height))));
             out.push(Command::Tree(lens.map(|(px, lens)| {
                 let (from, way) = lens.ray(px);
                 (from, way.to_array())
@@ -318,9 +358,7 @@ impl Game {
         } else if let Some(p) = self.scripted {
             Some(p)
         } else if let Some(px) = d.pointer.filter(|_| !self.aloft.away()) {
-            let floor = d.camera.floor(&height);
-            d.camera
-                .lens(d.camera.target, size, floor)
+            seen.lens(seen.target, size, seen.floor(&height))
                 .intersect(px, &height)
         } else {
             None
@@ -348,7 +386,7 @@ impl Game {
             stroke: self.cursor.filter(|_| pressing).map(|at| (at, brush)),
             helm: d.helm(),
             paused: d.paused,
-            radius_m: (d.camera.range * 3.7).max(d.comfort.camera.sees),
+            radius_m: d.sees(),
             detail: d.quality,
             tuning: d.tuning,
         }));
@@ -398,7 +436,7 @@ impl Game {
     }
     /// Its clouds and its light at the camera.
     pub fn light(&self) -> Skylight {
-        let eye = self.desk.camera.eye();
+        let eye = self.view().eye();
         let mut light = match &self.sky {
             Some(sky) => sky.light(eye, self.lag_s, &self.heaven),
             None => {

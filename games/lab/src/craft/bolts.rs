@@ -30,6 +30,8 @@ pub const WHEEL: Card = Card {
     build: || bench(Exhibit::Wheel),
     shapes: || shapes(Exhibit::Wheel),
     hooks: &[],
+    switches: &[],
+    bench: true,
 };
 pub const FLANGE: Card = Card {
     key: "flange",
