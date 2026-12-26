@@ -2638,6 +2638,7 @@ name = "oxel-systems"
 version = "0.164.2"
 dependencies = [
  "oxel-hydro",
+ "proc-macro2",
  "rayon",
  "rustix 1.1.6",
  "serde",
