@@ -1,6 +1,7 @@
 //! Where prints are kept: 512 bytes for each cell that something touched,
 //! grouped by the tiles of the atlas.
 use super::held::{Held, Host, Rest, Veil};
+use super::stamp::Places;
 use crate::{
     Location,
     atlas::{Atlas, CellMask, Key, Patch, SIDE, local, tile},
@@ -220,13 +221,12 @@ impl Tile {
         key: Key,
         patch: &Patch,
         [time, rained]: [f64; 2],
-        near: &[(Location, f64)],
+        near: impl Iterator<Item = (Location, f64)>,
         next: u64,
     ) -> Rest {
         let corner = Location::at_cell(key[0] * SIDE as i128, key[1] * SIDE as i128);
         let near: Vec<[f64; 3]> = near
-            .iter()
-            .map(|&(p, r)| (corner.relative_to(p), r))
+            .map(|(p, r)| (corner.relative_to(p), r))
             .map(|([x, _, z], r)| [x, z, r])
             .collect();
         let (seconds, rain) = (time - self.time, rained - self.rained);
@@ -414,13 +414,15 @@ impl Store {
     }
 
     /// Let prints follow the ground that was touched, moves, or came back.
-    /// `near` are places that something presses on now, with their radius.
+    /// `near` are places that something presses on now, with their radius, and `places` tells
+    /// which of them reach a tile.
     pub fn follow(
         &mut self,
         map: &Atlas,
         time: f64,
         rain: f64,
         near: &[(Location, f64)],
+        places: &Places,
         next: u64,
     ) {
         self.rained += rain;
@@ -487,6 +489,7 @@ impl Store {
             })
             .collect();
         crate::workers::each(&mut jobs, 1, |_, (key, patch, _, tile, rest)| {
+            let near = places.within(*key).map(|i| near[i]);
             *rest = tile.follow(map, *key, &map.patches[*patch], [time, rained], near, next);
         });
         let ends: Vec<_> = (jobs.into_iter())

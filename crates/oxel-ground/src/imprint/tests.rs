@@ -1201,6 +1201,67 @@ fn forces_and_cells_are_identical_with_the_layer_on_or_off() {
     }
 }
 
+/// Many boxes that stand 2 m apart.
+struct Crowd {
+    rows: [i32; 2],
+    down: f64,
+}
+impl crate::Guest for Crowd {
+    fn at(&self) -> Location {
+        Location::ZERO
+    }
+    fn meet(&mut self, ground: &mut dyn Ground, origin: Location, dt: f64) {
+        let block = Underside::block(0.3, 0.2);
+        for (i, j) in (0..self.rows[0]).flat_map(|i| (0..self.rows[1]).map(move |j| (i, j))) {
+            let at = [i - self.rows[0] / 2, j - self.rows[1] / 2].map(|k| 2. * f64::from(k));
+            let [x, _, z] = Location::new(at[0], 0., at[1]).relative_to(origin);
+            ground.apply_shape(
+                Contact {
+                    point: [x, ground.height(x, z) - self.down, z],
+                    normal: [0., 1., 0.],
+                    forward: [0., 0., 1.],
+                    impulse: [0., -1200. * dt, 0.],
+                    normal_load: 1200.,
+                    pressure: 2e4,
+                    length: 0.3,
+                    width: 0.2,
+                    dt,
+                    ..Contact::default()
+                },
+                &block,
+            );
+        }
+    }
+}
+/// Each cell once asked every shape in the world, so a crowd cost its square.
+#[test]
+fn a_shape_among_many_costs_no_more_than_among_few() {
+    let asked = |rows: [i32; 2]| {
+        let mut w = Domain::new_empty(|_: [f64; 2]| crate::Column {
+            soil: [0., 0.4, 0., 0.],
+            ..Default::default()
+        });
+        let mut crowd = Crowd { rows, down: 0.01 };
+        for _ in 0..8 {
+            w.step_among(1. / 60., Controls::default(), None, &mut [&mut crowd]);
+        }
+        let im = w.imprints();
+        let shapes = (rows[0] * rows[1]) as usize;
+        assert_eq!(im.pressed.len(), shapes, "not all of them print");
+        let all = [&im.noted, &im.stood, &im.areas, &im.guarded];
+        let asked = all.map(|p| p.asked.load(std::sync::atomic::Ordering::Relaxed));
+        println!("{shapes} shapes: {asked:?} questions about notes, contacts, areas and guards");
+        asked.iter().sum::<usize>() as f64 / shapes as f64
+    };
+    let (few, many) = (asked([5, 4]), asked([20, 10]));
+    println!("{few:.0} questions for each of 20 shapes, {many:.0} for each of 200");
+    assert!(few > 100., "nobody counts");
+    assert!(
+        many < 1.5 * few,
+        "{few} questions for each of 20 shapes and {many} of 200"
+    );
+}
+
 /// Something flat that presses with 20 kPa.
 struct Weight {
     at: Location,

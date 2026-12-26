@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     CELL, Location,
-    atlas::{Atlas, Key, add},
+    atlas::{Atlas, Key, add, tile},
     ground::GroundCell,
     site::smooth,
 };
@@ -59,6 +59,50 @@ impl Levels {
         self.rest.retain(|&cell, _| stays(cell));
     }
 }
+/// Where things are, by tile. With many of them each place asks only those near it.
+#[derive(Default)]
+pub(super) struct Places {
+    tiles: BTreeMap<Key, Vec<usize>>,
+    /// How many of them were asked.
+    #[cfg(test)]
+    pub asked: std::sync::atomic::AtomicUsize,
+}
+impl Places {
+    /// Forget them. Tiles that nothing was in since the last time go, the others keep
+    /// their memory.
+    pub fn clear(&mut self) {
+        self.tiles.retain(|_, all| !all.is_empty());
+        self.tiles.values_mut().for_each(Vec::clear);
+    }
+    /// Something has one of these cells or all between two.
+    pub fn add(&mut self, [low, high]: [Key; 2], thing: usize) {
+        let [low, high] = [tile(low), tile(high)];
+        for z in low[1]..=high[1] {
+            for x in low[0]..=high[0] {
+                self.tiles.entry([x, z]).or_default().push(thing);
+            }
+        }
+    }
+    /// What may be in a tile.
+    pub fn within(&self, tile: Key) -> impl Iterator<Item = usize> {
+        let all = self.tiles.get(&tile).map_or(&[][..], |all| all);
+        #[cfg(test)]
+        self.asked
+            .fetch_add(all.len(), std::sync::atomic::Ordering::Relaxed);
+        all.iter().copied()
+    }
+    /// What may have a cell.
+    pub fn at(&self, cell: Key) -> impl Iterator<Item = usize> {
+        self.within(tile(cell))
+    }
+    /// What may have its one cell so many metres around a place.
+    pub fn around(&self, centre: Location, reach: f64) -> impl Iterator<Item = usize> {
+        let [low, high] = [-reach, reach].map(|r| tile(centre.translated([r, 0., r]).cell));
+        (low[1]..=high[1])
+            .flat_map(move |z| (low[0]..=high[0]).map(move |x| [x, z]))
+            .flat_map(|tile| self.within(tile))
+    }
+}
 
 /// The cells that something can move, and one more on each side.
 #[derive(Clone, Copy, PartialEq)]
@@ -74,6 +118,13 @@ impl Area {
             corner,
             side: [0, 1].map(|k| ends[1][k] + BESIDE + 2 - corner[k]),
         }
+    }
+    /// Its first and its last cell.
+    pub fn ends(&self) -> [Key; 2] {
+        [
+            self.corner,
+            [0, 1].map(|k| self.corner[k] + self.side[k] - 1),
+        ]
     }
     pub fn has(&self, cell: Key) -> bool {
         (0..2).all(|k| (0..self.side[k]).contains(&(cell[k] - self.corner[k])))
@@ -151,17 +202,19 @@ impl Pressed {
     }
     /// How far the ground around has gone, metres, since this last said so. No load reaches
     /// the outermost cells, but where something else stands on some, most of them tell.
-    fn goes(&mut self, map: &Atlas, area: Area) -> f64 {
+    fn goes(&mut self, map: &Atlas, area: Area, room: &mut Vec<f64>) -> f64 {
         let outer = area.cells().filter(|&c| area.is_rim(c));
         let outer = outer.map(|c| height(map, c));
         if self.area != area || self.outer.is_empty() {
-            self.outer = outer.collect();
+            self.outer.clear();
+            self.outer.extend(outer);
             (self.area, self.gone) = (area, 0.);
             return 0.;
         }
-        let mut each: Vec<f64> = outer.zip(&self.outer).map(|(now, was)| now - was).collect();
-        let middle = each.len() / 2;
-        let most = *each.select_nth_unstable_by(middle, f64::total_cmp).1;
+        room.clear();
+        room.extend(outer.zip(&self.outer).map(|(now, was)| now - was));
+        let middle = room.len() / 2;
+        let most = *room.select_nth_unstable_by(middle, f64::total_cmp).1;
         if (most - self.gone).abs() < 0.5 * STEP {
             return 0.;
         }
@@ -173,24 +226,35 @@ impl Pressed {
         self.centre = n.centre;
         self.centre.local[1] = height;
     }
+    /// The cell of the contact point.
+    pub fn cell(&self) -> Key {
+        self.centre.cell
+    }
+    /// As far as this something may have gone in a tick, metres.
+    pub const LEAP: f64 = 0.3;
     /// How far away something like this one touches the ground now, metres. None
     /// when it cannot be this one.
     pub fn way_to(&self, n: &Note) -> Option<f64> {
         let [x, y, z] = self.centre.relative_to(n.centre);
-        (self.wheel == n.contact.wheel && x.hypot(z) < 0.3 && y.abs() < 0.5).then_some(x.hypot(z))
+        let way = x.hypot(z);
+        (self.wheel == n.contact.wheel && way < Self::LEAP && y.abs() < 0.5).then_some(way)
     }
 }
 
 /// A shape in a tick, before its print is drawn.
-pub(super) struct Press<'a> {
-    pub note: &'a Note,
+pub(super) struct Press {
+    /// Which note tells of it, and where it touches the ground.
+    pub note: usize,
+    pub centre: Location,
     pub was: Pressed,
     /// Whether there is anything new to draw.
     pub due: bool,
     pub response: Response,
     pub area: Area,
+    /// How far the ground around has gone since the last time, metres.
+    pub far: f64,
 }
-impl Press<'_> {
+impl Press {
     /// Share of the ground at a place that stays although the cells there go down.
     fn holds(&self, [x, z]: [f64; 2]) -> f64 {
         if self.response.plastic <= 0. {
@@ -201,69 +265,83 @@ impl Press<'_> {
     }
 }
 
+/// The shapes whose area has a cell.
+fn near<'a>(all: &'a [Press], places: &'a Places, cell: Key) -> impl Iterator<Item = &'a Press> {
+    let near = places.at(cell).map(|k| &all[k]);
+    near.filter(move |p| p.area.has(cell))
+}
+
 /// Follow the cells that went up or down since prints were last drawn on them. Around a
 /// shape that is its own work or that of the one beside it, and the ground there stands as
 /// it did. What all of the ground does, as snow falls or settles, it does there too.
+/// `places` has the area of each shape.
 pub(super) fn settle(
     store: &mut Store,
     sheet: &Sheet<'_>,
     levels: &mut Levels,
-    all: &mut [Press<'_>],
+    all: &mut [Press],
+    places: &Places,
+    room: &mut Vec<f64>,
 ) {
-    let far: Vec<f64> = all
-        .iter_mut()
-        .map(|p| p.was.goes(sheet.map, p.area))
-        .collect();
-    let mut moved = BTreeMap::new();
-    for cell in all.iter().flat_map(|p| p.area.cells()) {
-        let now = height(sheet.map, cell);
-        let was = levels.heights.entry(cell).or_insert(now);
-        if (now - *was).abs() >= 0.5 * STEP {
-            moved.insert(cell, now - *was);
-            *was = now;
+    /// How far a cell went up, and what of it prints make good.
+    #[derive(Clone, Copy, Default)]
+    struct Change {
+        up: f64,
+        held: f64,
+    }
+    let mut moved: BTreeMap<Key, Change> = BTreeMap::new();
+    for p in &mut *all {
+        p.far = p.was.goes(sheet.map, p.area, room);
+        if p.far != 0. {
+            p.due = true;
+            moved.extend(p.area.cells().map(|c| (c, Change::default())));
         }
     }
-    let change = |cell: Key| moved.get(&cell).copied().unwrap_or(0.);
+    for i in 0..all.len() {
+        for cell in all[i].area.cells() {
+            let now = height(sheet.map, cell);
+            let level = levels.heights.entry(cell).or_insert(now);
+            let up = now - *level;
+            if up.abs() >= 0.5 * STEP {
+                *level = now;
+                moved.entry(cell).or_default().up = up;
+                for k in places.at(cell) {
+                    all[k].due |= all[k].area.has(cell);
+                }
+            }
+        }
+    }
+    for (&cell, change) in &mut moved {
+        let (sum, n) = near(all, places, cell).fold((0., 0.), |(sum, n), p| (sum + p.far, n + 1.));
+        change.held = change.up - sum / n;
+    }
+    let change = |cell: Key| moved.get(&cell).copied().unwrap_or_default();
     let around = |&[x, z]: &Key| (0..9).map(move |i| [x + i % 3 - 1, z + i / 3 - 1]);
-    let mut cells: BTreeSet<Key> = moved.keys().flat_map(around).collect();
-    for (p, far) in all.iter_mut().zip(&far) {
-        if *far != 0. {
-            cells.extend(p.area.cells());
-        }
-        p.due |= *far != 0. || moved.keys().any(|&c| p.area.has(c));
-    }
+    let cells: BTreeSet<Key> = moved.keys().flat_map(around).collect();
     for cell in cells {
-        let down = texels(cell, change);
-        // How far the ground goes up there, as it shows.
-        let mut goes = down;
-        let near: Vec<_> = all
-            .iter()
-            .zip(&far)
-            .filter(|(p, _)| p.area.has(cell))
-            .map(|(p, &far)| {
-                let [x, _, z] = Location::at_cell(cell[0], cell[1]).relative_to(p.note.centre);
-                (p, [x, z], far)
-            })
-            .collect();
-        for (t, goes) in goes.iter_mut().enumerate() {
-            let (mut most, mut sum, mut shares) = (0_f64, 0., 0.);
-            let at = [t % N, t / N].map(|v| (v as f64 + 0.5) * TEXEL);
-            for (p, corner, far) in &near {
-                let share = p.holds([corner[0] + at[0], corner[1] + at[1]]);
-                most = most.max(share);
-                sum += share * far;
-                shares += share;
-            }
-            if shares > 0. {
-                *goes += (most * (sum / shares - f64::from(*goes))) as f32;
+        let (up, held) = (
+            texels(cell, |c| change(c).up),
+            texels(cell, |c| change(c).held),
+        );
+        // How far prints go up there against the cells.
+        let mut lift = [0_f32; N * N];
+        for p in near(all, places, cell).filter(|_| held != [0.; N * N]) {
+            let [x, _, z] = Location::at_cell(cell[0], cell[1]).relative_to(p.centre);
+            for (t, lift) in lift.iter_mut().enumerate() {
+                let at = [t % N, t / N].map(|v| (v as f64 + 0.5) * TEXEL);
+                let share = p.holds([x + at[0], z + at[1]]) as f32;
+                // The one that holds most of it.
+                if (share * held[t]).abs() > lift.abs() {
+                    *lift = -share * held[t];
+                }
             }
         }
-        for p in &mut *all {
-            if let Some(before) = p.was.before.get_mut(&cell) {
-                before.iter_mut().zip(&goes).for_each(|(b, g)| *b += g);
+        for k in places.at(cell) {
+            if let Some(before) = all[k].was.before.get_mut(&cell) {
+                (0..N * N).for_each(|t| before[t] += up[t] + lift[t]);
             }
         }
-        if goes == down {
+        if lift == [0.; N * N] {
             continue;
         }
         let ground = sheet.map.full(cell);
@@ -272,7 +350,7 @@ pub(super) fn settle(
             .map_or(([Texel::default(); N * N], [1.; 2]), |(t, s)| (*t, s));
         let rest = levels.rest.entry(cell).or_insert([0.; N * N]);
         let new: [Texel; N * N] = std::array::from_fn(|t| {
-            let up = old[t].height() * height + goes[t] - down[t] + rest[t];
+            let up = old[t].height() * height + lift[t] + rest[t];
             let new = Texel::new(up, old[t].mark() * mark);
             // More than half a step is beyond what a texel can hold.
             rest[t] = (up - new.height()).clamp(-0.5 * Texel::STEP, 0.5 * Texel::STEP);
@@ -353,14 +431,15 @@ pub(super) fn draw(
     store: &mut Store,
     sheet: &Sheet<'_>,
     levels: &Levels,
-    press: Press<'_>,
+    n: &Note,
+    press: Press,
 ) -> Pressed {
     let Press {
-        note: n,
         was,
         due,
         response: r,
         area,
+        ..
     } = press;
     let reach = was.shape.reach();
     let moved = was.centre.relative_to(n.centre);
