@@ -124,7 +124,7 @@
    5 crates/oxel-ground/src/blown.rs
    2 crates/oxel-ground/src/cargo.rs
    5 crates/oxel-ground/src/census.rs
-  12 crates/oxel-ground/src/contact.rs
+  11 crates/oxel-ground/src/contact.rs
   16 crates/oxel-ground/src/debris.rs
    9 crates/oxel-ground/src/debris/blown.rs
   27 crates/oxel-ground/src/debris/film.rs
@@ -149,7 +149,7 @@
   61 crates/oxel-ground/src/imprint.rs
   23 crates/oxel-ground/src/imprint/held.rs
    6 crates/oxel-ground/src/imprint/pattern.rs
-   6 crates/oxel-ground/src/imprint/stamp.rs
+   7 crates/oxel-ground/src/imprint/stamp.rs
    8 crates/oxel-ground/src/imprint/store.rs
    6 crates/oxel-ground/src/imprint/way.rs
   12 crates/oxel-ground/src/jet.rs
@@ -355,7 +355,7 @@
    8 crates/oxel-walker/src/draw/mod.rs
   26 crates/oxel-walker/src/draw/skin.rs
   34 crates/oxel-walker/src/effort.rs
-  84 crates/oxel-walker/src/footing.rs
+  85 crates/oxel-walker/src/footing.rs
   28 crates/oxel-walker/src/gait.rs
   20 crates/oxel-walker/src/person.rs
   76 crates/oxel-walker/src/pose.rs
