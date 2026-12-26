@@ -3,6 +3,7 @@
 //! road have the same trees on dry sand, on wet clay and on thin soil over
 //! rock, to try what holds them, and behind them stand three pines to run into.
 use super::{
+    LAKE,
     lake::{MEADOW, PAD, beside, column, river, shore},
     noise::{bumps, hills, smooth},
 };
@@ -69,7 +70,22 @@ fn ground(at: Location) -> f64 {
     between_cells(at, |at| column(at).height)
 }
 fn holds(place: Location) -> bool {
-    feeds(&column(metres(place)))
+    let at = metres(place);
+    feeds(&column(at)) && !in_the_way(at)
+}
+/// Whether a tree there would stand before the eyes of whoever starts: beside the pickup, or
+/// between it and the camera behind it, see `Orbit::chase`.
+fn in_the_way([x, z]: [f64; 2]) -> bool {
+    const BEHIND: f64 = 9.;
+    const ASIDE: f64 = 0.62;
+    const KEPT: f64 = 6.;
+    let starts = LAKE.iter().flat_map(|site| site.berths);
+    starts.filter(|berth| berth.craft == "pickup").any(|berth| {
+        let (s, c) = (berth.heading - ASIDE).sin_cos();
+        let [dx, dz] = [x - berth.at[0], z - berth.at[1]];
+        let back = (-dx * s - dz * c).clamp(0., BEHIND);
+        (dx + back * s).hypot(dz + back * c) < KEPT
+    })
 }
 fn site(place: Location) -> Site {
     let at = metres(place);
@@ -255,6 +271,12 @@ fn single() -> Vec<(Tree, Location, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxel_ground::TruckPose;
+    use oxel_ground_render::camera::Orbit;
+    use oxel_plants::{
+        grove::{Grove, tile_of},
+        math::DQuat,
+    };
 
     #[test]
     fn a_plot_differs_from_the_land_in_nothing_but_its_soil() {
@@ -294,6 +316,31 @@ mod tests {
         assert!(share(&|t| t.dbh > 0.25) > 0.25);
         assert!(share(&|t| t.height < 3.) > 0.1);
         assert!((0.02..0.15).contains(&share(&|t| t.dead > 0.)));
+    }
+    /// At the pad a trunk filled a third of the first picture.
+    #[test]
+    fn nobody_starts_behind_a_trunk() {
+        let grove = Grove::new(11, cover).where_it_holds(holds);
+        for site in &LAKE {
+            for berth in site.berths.iter().filter(|b| b.craft == "pickup") {
+                let eye = Orbit::chase(TruckPose {
+                    position: Location::new(berth.at[0], 0., berth.at[1]),
+                    orientation: DQuat::from_rotation_y(berth.heading).to_array(),
+                    ..TruckPose::default()
+                })
+                .eye();
+                let [a, b] = [Location::new(berth.at[0], 0., berth.at[1]), eye].map(metres);
+                let tile = tile_of(eye);
+                let around = (-1..=1).flat_map(|x| (-1..=1).map(move |z| [x, z]));
+                let near = around.flat_map(|[x, z]| grove.stand([tile[0] + x, tile[1] + z]));
+                for stem in near {
+                    let at = metres(stem.at);
+                    let far = |to: [f64; 2]| (at[0] - to[0]).hypot(at[1] - to[1]);
+                    let least = far(a).min(far(b));
+                    assert!(least > 5.5, "{} m from the start at {}", least, site.key);
+                }
+            }
+        }
     }
     #[test]
     fn nothing_grows_in_the_water_or_on_the_road() {
