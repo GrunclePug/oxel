@@ -147,6 +147,10 @@ params! {
         pub height: f64 = 0.66, "centre without engines, height" [0.0..=3., unit::CENTIMETRE, 0.01];
         /// Of the centre of that mass before the transom.
         pub ahead: f64 = 3.68, "centre without engines, ahead" [1.0..=8., unit::CENTIMETRE, 0.05];
+        /// How much of what larger or more engines weigh beyond the two that the boat is made
+        /// with counts for the hull. With all of it a boat of 1 MW bounces along at full speed,
+        /// as real ones do above a certain trim, and falls over in a turn.
+        pub burden: f64 = 0., "burden of larger engines" [0.0..=1., unit::PERCENT, 0.05];
         /// Ballast in the bow holds this share of what larger engines weigh aft of the centre.
         /// It never weighs more than they do beyond the two that the boat is made with.
         /// Without it five of 440 kW press the stern under.
@@ -299,7 +303,9 @@ impl Tuning {
     pub(crate) fn weighs(&self) -> (f64, DVec3, DVec3) {
         let hull = &self.hull;
         let own = dvec3(0., hull.height, hull.ahead);
-        let ((new, at, wide), (made, was, _)) = (self.engines(), Self::default().engines());
+        let ((all, at, wide), (made, was, _)) = (self.engines(), Self::default().engines());
+        let new = all.min(made + hull.burden * (all - made).max(0.));
+        let wide = wide * new / all;
         // Of the whole as it would be with the two engines alone.
         let middle = (hull.mass * own + made * was) / (hull.mass + made);
         let lever = hull.bow - middle.z;

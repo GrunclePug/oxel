@@ -1,6 +1,6 @@
 //! The boat on the water of a world.
 use glam::DVec3;
-use oxel_boat::{Boat, Controls};
+use oxel_boat::{Boat, Controls, race::Racing};
 use oxel_ground::{
     Column, Controls as Pedals, Domain, Location,
     systems::params::{Board, Kind, Order, Value},
@@ -135,6 +135,7 @@ fn much_more_power_hangs_more_engines_of_real_size_on_it() {
     for (total, count) in [(220e3, 2), (900e3, 2), (1.1e6, 3), (2.2e6, 5), (12e6, 6)] {
         let (mut world, mut boat) = (lake(4.), Boat::landing_craft(Location::ZERO, 0.));
         run(&mut world, &mut boat, 1., IDLE, |_| {});
+        tune(&mut boat, "hull/burden of larger engines", 1.);
         tune(&mut boat, "engine/total power", total);
         run(&mut world, &mut boat, 8., IDLE, |_| {});
         say(&format!("{:.0} kW", total / 1e3), &boat);
@@ -167,6 +168,7 @@ fn engines_and_ballast_weigh_what_they_can() {
     for total in [10e3, 2.2e6] {
         for which in 0..1usize << ends.len() {
             let mut boat = Boat::landing_craft(Location::ZERO, 0.);
+            tune(&mut boat, "hull/burden of larger engines", 1.);
             tune(&mut boat, "engine/total power", total);
             let value = |i: usize| ends[i].1[(which >> i) & 1];
             (0..ends.len()).for_each(|i| tune(&mut boat, ends[i].0, value(i)));
@@ -205,6 +207,52 @@ fn ten_times_the_power_does_not_capsize_it_in_a_turn() {
     assert!(lean < 35., "leans {lean} degrees");
     let turned = from.angle_between(boat.pose().turn).to_degrees();
     assert!(turned > 60., "turned by {turned} degrees only");
+}
+
+/// In the waves that it makes itself, with the wheel hard over from full speed. It leans into
+/// the turn, never over its outer side, and it gets round.
+fn turns_in_its_own_waves(total: f64) {
+    let mut world = lake(6.);
+    let mut boat = Racing::new(Boat::landing_craft(Location::ZERO, 0.));
+    tune(&mut boat.boat, "engine/total power", total);
+    let mut go = |boat: &mut Racing, seconds: f64, controls: Controls| {
+        boat.boat.controls = controls;
+        let (mut most, mut turned) = ([0f64; 2], 0.);
+        for _ in 0..(seconds / TICK).round() as usize {
+            let at = boat.boat.pose().at;
+            world.step_among(TICK, Pedals::default(), Some(at), &mut [boat]);
+            let heel = boat.boat.gauges().heel;
+            most = [most[0].max(-heel), most[1].max(heel)];
+            turned += boat.boat.vessel.body.spin.y * TICK;
+        }
+        (most, turned.abs().to_degrees())
+    };
+    go(&mut boat, 7., AHEAD);
+    say("straight", &boat.boat);
+    let hard = Controls { wheel: 1., ..AHEAD };
+    let ([inwards, outwards], turned) = go(&mut boat, 20., hard);
+    say("turns", &boat.boat);
+    println!("{inwards:.1} degrees inwards, {outwards:.1} outwards, turned by {turned:.0}");
+    assert!(outwards < 5., "leans {outwards} degrees outwards");
+    assert!(inwards < 30., "leans {inwards} degrees inwards");
+    assert!(turned > 180., "turned by {turned} degrees only");
+}
+#[test]
+fn it_turns_upright_as_made() {
+    turns_in_its_own_waves(220e3);
+}
+#[test]
+fn it_turns_upright_with_five_times_the_power() {
+    turns_in_its_own_waves(1.1e6);
+}
+/// Three engines, as somebody saved them.
+#[test]
+fn it_turns_upright_with_a_saved_power() {
+    turns_in_its_own_waves(1.165e6);
+}
+#[test]
+fn it_turns_upright_with_ten_times_the_power() {
+    turns_in_its_own_waves(2.2e6);
 }
 
 /// Whatever somebody turns to either end of its range and back, the boat stays a boat.
