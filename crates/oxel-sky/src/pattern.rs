@@ -21,6 +21,8 @@ const WET: f64 = 0.23;
 pub(crate) const LEAST: f64 = 0.01;
 /// The largest wave of [`Pattern::fair`], of 2 km. As many larger ones are left out.
 const FAIR: usize = 5;
+/// So many waves are a km long and more.
+const BROAD: usize = 7;
 
 /// The pattern around someone, moved by the wind over them. It needs no state
 /// but how far it has come and how old it is.
@@ -76,6 +78,10 @@ impl Pattern {
         }
         self.age += dt;
     }
+    /// Moves it at once.
+    pub(crate) fn shift(&mut self, far: [f64; 2]) {
+        self.moved = [0, 1].map(|k| self.moved[k] + far[k]);
+    }
     /// Part of the way to a later one.
     pub(crate) fn part(&self, to: &Self, s: f64) -> Self {
         let mix = |a: f64, b: f64| a + (b - a) * s;
@@ -123,6 +129,14 @@ impl Pattern {
         let place = [0, 1].map(|k| within[k] + self.moved[k]);
         let (n, _) = self.read(place, octaves);
         [self.cloud(place, octaves, cover), below(n)]
+    }
+
+    /// How much more cloud than usual there is around such a place, in deviations from
+    /// what just makes one. Only waves of a km and more count.
+    pub(crate) fn favours(&self, within: [f64; 2], cover: f64) -> f64 {
+        let place = [0, 1].map(|k| within[k] + self.moved[k]);
+        let (n, _) = self.read(place, BROAD);
+        n - quantile(1. - cover.clamp(LEAST, 1. - LEAST))
     }
 
     /// What falls on a place over the mean of the cell, 0 or more, where so much of it

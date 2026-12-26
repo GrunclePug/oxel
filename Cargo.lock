@@ -2632,6 +2632,7 @@ dependencies = [
  "oxel-soil",
  "oxel-systems",
  "rayon",
+ "rustfft",
 ]
 
 [[package]]

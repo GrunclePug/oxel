@@ -98,6 +98,19 @@ The files `earth-*.f32` are not measured. They are mid-season states of the Eart
 | Li and Pomeroy, [threshold winds for snow transport](https://scilit.com/publications/804a0cd2e731a83aa94fdede0ddd3b7c) | 1997 | 7.7 m/s for dry and 9.9 m/s for wet snow | Abstract |
 | Archer and Jacobson, [Evaluation of global wind power](https://web.stanford.edu/group/efmh/winds/global_winds.html) | 2005 | Mean wind of 3.28 m/s over land and 6.64 m/s over sea | Abstract |
 
+## Clouds as volumes of air
+
+| Source | Year | Used for | Read |
+|---|---|---|---|
+| [AtmosphericProfilesLibrary.jl](https://github.com/CliMA/AtmosphericProfilesLibrary.jl) (Apache-2.0) | 2024 | Air, wind and heating of the trade-wind case BOMEX, for the long test | Code |
+| Siebesma and others, A large eddy simulation intercomparison study of shallow cumulus convection | 2003 | What that case should give: a tenth of the sky under heaps that begin near 550 m. Could not be opened, so the bounds of the test are wide | Second hand |
+| Ogura and Phillips, Scale analysis of deep and shallow convection | 1962 | Air that never piles up | Textbook form |
+| Sommeria and Deardorff, Subgrid-scale condensation | 1977 | Drops from heat and water in one go | Textbook form |
+| Kessler; Klemp and Wilhelmson | 1969, 1978 | How drops become rain, how it falls and dries up | Textbook form |
+| van Leer; Easter | 1977, 1993 | Wind carries without loss | Textbook form |
+| Stevens and others, first DYCOMS-II case | 2005 | Heat that cloud tops send to the sky: 70 W/m2, 85 m2/kg | Second hand |
+| Priestley and Taylor | 1972 | Vapour from wet land by its warmth | Textbook form |
+
 ## Looked at and not used
 
 | What | Licence | Why not |
