@@ -1,0 +1,606 @@
+//! How the drawn parts of a vehicle hang together. The physics knows where the wheels
+//! are and how they turn. Arms, rods, dampers and springs only follow them, and each part
+//! of a model says what it hangs on and points at, see `tools/vehicles/convert.py`.
+use super::{
+    model::{Model, Node},
+    seat,
+};
+use crate::craft::Shape;
+use glam::{DQuat, DVec3};
+use oxel_ground::Location;
+use oxel_ground_render::{Part, SolidVertex};
+use oxel_vehicle::{Build, Vehicle};
+use oxel_walker::skeleton::Pose;
+use serde_json::{Value, json};
+use std::f64::consts::TAU;
+
+/// How somebody sits in it.
+#[derive(Clone, Copy)]
+pub enum Sits {
+    Astride,
+    /// Behind a steering wheel.
+    Inside,
+}
+
+/// What a part moves with.
+#[derive(Clone, Copy)]
+enum On {
+    Body,
+    /// A hub without its steering.
+    Slides(usize),
+    /// A hub.
+    Hub(usize),
+    /// Turns with a wheel about the axis of its steering and does not slide.
+    Steers(usize),
+    /// Rolls too.
+    Wheel(usize),
+    /// Another part.
+    Link(usize),
+}
+#[derive(Clone, Copy)]
+enum Lamp {
+    Head,
+    Brake,
+}
+/// A spring of round wire, which has the same length of wire however far it is squeezed.
+struct Coil {
+    radius: f64,
+    turns: f64,
+    /// How much of the way from joint to joint is no coil, at both ends.
+    gaps: [f64; 2],
+    pieces: usize,
+}
+struct Link {
+    name: String,
+    joint: DVec3,
+    on: On,
+    /// Its other end, and what that is on. The part turns about its joint to point there.
+    aims: Option<(DVec3, On)>,
+    coil: Option<Coil>,
+    lamp: Option<Lamp>,
+    /// The axis of a steering wheel.
+    helm: Option<DVec3>,
+    /// The axis of a side stand, and how far it swings out.
+    stand: Option<(DVec3, f64)>,
+    /// By its place among the shapes. The second one is that of a lamp that is lit.
+    shape: Option<[usize; 2]>,
+}
+
+/// How many straight pieces a turn of a coil has.
+const PIECES: f64 = 16.;
+
+pub struct Rig {
+    links: Vec<Link>,
+    shapes: Vec<Shape>,
+    /// Where the hubs are while it stands, and where the axes of their steering go through.
+    hubs: Vec<DVec3>,
+    pivots: Vec<DVec3>,
+}
+/// What the driver does that shows on the vehicle.
+#[derive(Clone, Copy, Default)]
+pub struct Shows {
+    /// Somebody is in it. The lamps are on and a side stand is folded up.
+    pub manned: bool,
+}
+
+fn vec(v: [f64; 3]) -> DVec3 {
+    DVec3::from_array(v)
+}
+fn three(v: &Value) -> DVec3 {
+    DVec3::from_array(std::array::from_fn(|i| v[i].as_f64().unwrap_or(0.)))
+}
+
+impl Rig {
+    /// `middle` is where the build counts from in the axes of the model.
+    pub fn new(build: &Build, middle: [f64; 3], model: Option<&[u8]>) -> Self {
+        let middle = vec(middle);
+        let hub = |m: &oxel_vehicle::build::Mount| vec(m.at) + vec(m.way) * m.spring.stands;
+        let hubs: Vec<_> = build.mounts.iter().map(hub).collect();
+        let model = match model {
+            Some(file) => Model::read(file).expect("the model came with the program"),
+            None => plain(build, &hubs, middle),
+        };
+        let names: Vec<_> = model.nodes.iter().map(|n| n.name.clone()).collect();
+        let on = |word: &Value| {
+            let word = word.as_str().unwrap_or("body");
+            let at = word.find(|c: char| c.is_ascii_digit());
+            let (kind, wheel) = word.split_at(at.unwrap_or(word.len()));
+            let wheel = wheel.parse().ok().filter(|&i: &usize| i < hubs.len());
+            // These words come first, as a node can have the same name.
+            match (kind, wheel) {
+                ("slides", Some(i)) => On::Slides(i),
+                ("hub", Some(i)) => On::Hub(i),
+                ("steer", Some(i)) => On::Steers(i),
+                ("wheel", Some(i)) => On::Wheel(i),
+                ("body", _) => On::Body,
+                _ => On::Link(
+                    names
+                        .iter()
+                        .position(|n| n == word)
+                        .expect("a part hangs on another part"),
+                ),
+            }
+        };
+        let mut shapes: Vec<Shape> = vec![];
+        let mut keep = |shape: Shape| {
+            shapes.push(shape);
+            shapes.len() - 1
+        };
+        let mut links = vec![];
+        // Coils that are alike share their pieces, so that all are drawn at once.
+        let mut wires: Vec<([i64; 3], usize)> = vec![];
+        let mut meshes: Vec<(u64, [usize; 2])> = vec![];
+        for node in &model.nodes {
+            let Node { extras, shape, .. } = node;
+            let joint = node.joint - middle;
+            let has = |key: &str| extras.get(key).filter(|v| !v.is_null());
+            let aims = has("aims").map(|a| (three(&a[0]) - middle, on(&a[1])));
+            let number = |v: &Value| v.as_f64().unwrap_or(0.);
+            let mut link = Link {
+                name: node.name.clone(),
+                joint,
+                on: on(&extras["on"]),
+                aims,
+                coil: None,
+                lamp: has("lamp").map(|l| {
+                    if l == "brake" {
+                        Lamp::Brake
+                    } else {
+                        Lamp::Head
+                    }
+                }),
+                helm: has("helm").map(three),
+                stand: has("stand").map(|s| (three(&s[0]), number(&s[1]))),
+                shape: None,
+            };
+            if let (Some(c), Some((end, _))) = (has("coil"), aims) {
+                let [radius, wire, turns, a, b] = std::array::from_fn(|i| number(&c[i]));
+                let pieces = (PIECES * turns.abs()).ceil().max(1.);
+                // Long enough for a spring that hangs free, a little more than at rest.
+                let rise = 1.3 * ((end - joint).length() - a - b) / pieces;
+                let long = (TAU * radius * turns / pieces).hypot(rise);
+                let same = [radius, wire, long].map(|x| (x * 2e3).round() as i64);
+                let found = wires.iter().find(|w| w.0 == same).map(|w| w.1);
+                let piece = found.unwrap_or_else(|| {
+                    let colour = three(&extras["colour"]).as_vec3().to_array();
+                    let look = [&extras["rough"], &extras["metal"]].map(|v| number(v) as f32);
+                    let piece = keep(wire_piece(wire, long, colour, look));
+                    wires.push((same, piece));
+                    piece
+                });
+                link.shape = Some([piece; 2]);
+                link.coil = Some(Coil {
+                    radius,
+                    turns,
+                    gaps: [a, b],
+                    pieces: pieces as usize,
+                });
+            } else if let Some(had) = meshes.iter().find(|m| Some(m.0) == node.mesh) {
+                link.shape = Some(had.1);
+            } else if !shape.indices.is_empty() {
+                let copy = |glow: f32| Shape {
+                    corners: shape
+                        .corners
+                        .iter()
+                        .map(|c| SolidVertex { glow, ..*c })
+                        .collect(),
+                    indices: shape.indices.clone(),
+                    glass: has("glass").is_some(),
+                    ..Default::default()
+                };
+                let dark = keep(copy(0.));
+                let lit = match link.lamp {
+                    None => dark,
+                    Some(Lamp::Head) => keep(copy(HEAD)),
+                    Some(Lamp::Brake) => keep(copy(BRAKE)),
+                };
+                link.shape = Some([dark, lit]);
+                meshes.extend(node.mesh.map(|m| (m, [dark, lit])));
+            }
+            links.push(link);
+        }
+        let pivots = build.mounts.iter().map(|m| vec(m.pivot)).collect();
+        Self {
+            links,
+            shapes,
+            hubs,
+            pivots,
+        }
+    }
+    /// The shapes, once for the renderer.
+    pub fn shapes(&self) -> Vec<Shape> {
+        let copy = |s: &Shape| Shape {
+            corners: s.corners.clone(),
+            indices: s.indices.clone(),
+            ..*s
+        };
+        self.shapes.iter().map(copy).collect()
+    }
+    /// Where a place is now that is at `at` while the vehicle stands, and how what it is
+    /// on has turned since, in the axes of the body.
+    fn now(&self, v: &Vehicle, shows: Shows, on: On, at: DVec3) -> (DVec3, DQuat) {
+        let hub = |i: usize| vec(v.wheels[i].local_position());
+        let steer = |i: usize| {
+            let w = &v.wheels[i];
+            DQuat::from_axis_angle(vec(w.mount.kingpin), w.steer)
+        };
+        let about = |turn: DQuat, was: DVec3, is: DVec3| (is + turn * (at - was), turn);
+        match on {
+            On::Body => (at, DQuat::IDENTITY),
+            On::Slides(i) => about(DQuat::IDENTITY, self.hubs[i], hub(i)),
+            On::Hub(i) => about(steer(i), self.hubs[i], hub(i)),
+            On::Steers(i) => about(steer(i), self.pivots[i], self.pivots[i]),
+            On::Wheel(i) => {
+                let turn = steer(i) * DQuat::from_rotation_x(v.wheels[i].spin);
+                about(turn, self.hubs[i], hub(i))
+            }
+            On::Link(i) => {
+                let link = &self.links[i];
+                let (joint, turn, _) = self.place(v, shows, link);
+                about(turn, link.joint, joint)
+            }
+        }
+    }
+    /// Where the joint of a part is, how it is turned and the way from there to its other
+    /// end, in the axes of the body.
+    fn place(&self, v: &Vehicle, shows: Shows, link: &Link) -> (DVec3, DQuat, DVec3) {
+        let (joint, mut turn) = self.now(v, shows, link.on, link.joint);
+        let mut way = DVec3::ZERO;
+        if let Some((at, on)) = link.aims {
+            way = self.now(v, shows, on, at).0 - joint;
+            // Along with what it hangs on, and then the shortest way round.
+            let was = turn * (at - link.joint);
+            if let (Some(was), Some(is)) = (was.try_normalize(), way.try_normalize()) {
+                turn = DQuat::from_rotation_arc(was, is) * turn;
+            }
+        }
+        if let Some(axis) = link.helm {
+            turn *= DQuat::from_axis_angle(axis.normalize(), HELM * steering(v));
+        }
+        if let Some((axis, out)) = link.stand.filter(|_| !shows.manned) {
+            turn *= DQuat::from_axis_angle(axis.normalize(), out);
+        }
+        (joint, turn, way)
+    }
+    /// All drawn parts in the world, for a vehicle that is `at` a place.
+    pub fn parts(&self, v: &Vehicle, shows: Shows, at: Location) -> Vec<Part> {
+        let body = DQuat::from_array(v.orientation);
+        let pieces = |l: &Link| l.coil.as_ref().map_or(1, |c| c.pieces);
+        let mut parts = Vec::with_capacity(self.links.iter().map(pieces).sum());
+        for link in &self.links {
+            let Some([dark, lit]) = link.shape else {
+                continue;
+            };
+            let on = match link.lamp {
+                None => false,
+                Some(Lamp::Head) => shows.manned,
+                Some(Lamp::Brake) => shows.manned && v.braking > 0.05,
+            };
+            let mut put = |here: DVec3, turn: DQuat| {
+                parts.push(Part {
+                    key: 0,
+                    shape: if on { lit } else { dark },
+                    at: at.translated((body * here).to_array()),
+                    turn: (body * turn).normalize().to_array(),
+                });
+            };
+            let (joint, turn, way) = self.place(v, shows, link);
+            let (Some(coil), Some((end, _))) = (&link.coil, link.aims) else {
+                put(joint, turn);
+                continue;
+            };
+            coil.bend(joint, way, turn * aside(end - link.joint), put);
+        }
+        parts
+    }
+    fn find(&self, name: &str) -> Option<&Link> {
+        self.links.iter().find(|l| l.name == name)
+    }
+    /// Whoever drives it.
+    pub fn driver(&self, v: &Vehicle, at: Location, sits: Sits) -> Pose {
+        let body = DQuat::from_array(v.orientation);
+        seat::sit(at, body, &self.seat(v, sits))
+    }
+    fn seat(&self, v: &Vehicle, sits: Sits) -> seat::Seat {
+        let steer = steering(v);
+        let joint = |name: &str| self.find(name).map(|l| l.joint);
+        let find = |name: &str, else_at: [f64; 3]| joint(name).unwrap_or(vec(else_at));
+        // The right one is as far on the other side of a middle.
+        let pair = |left: &str, else_at: [f64; 3], middle: f64| {
+            let [x, y, z] = else_at;
+            let right = left.replace("left", "right");
+            [find(left, else_at), find(&right, [2. * middle - x, y, z])]
+        };
+        match sits {
+            Sits::Astride => {
+                let [lean, _] = v.lean();
+                let held = |p: DVec3| self.now(v, Shows { manned: true }, On::Steers(0), p).0;
+                let turn = DQuat::from_axis_angle(vec(v.wheels[0].mount.kingpin), steer);
+                let mut feet = pair("peg_left", [0.24, -0.49, -0.09], 0.);
+                let mut toes = [0.; 2];
+                let ground = -v.build.height();
+                let out = v.feet();
+                for (i, side) in [1., -1.].into_iter().enumerate() {
+                    feet[i] = feet[i].lerp(DVec3::new(0.29 * side, ground, -0.13), out[i]);
+                    toes[i] = 0.25 * out[i];
+                }
+                let speed = v.speed();
+                seat::Seat {
+                    hips: find("seat", [0., 0.1, -0.25]) + DVec3::X * 0.05 * (out[0] - out[1]),
+                    // They duck from the wind, keep their head up in a bend, and follow
+                    // bars that they turn far, or one of them would be out of reach.
+                    leans: [
+                        0.22 + 0.012 * speed.min(40.) + 0.55 * steer.abs(),
+                        -0.15 * lean - 0.2 * steer,
+                    ],
+                    hands: pair("grip_left", [0.4, 0.27, 0.3], 0.).map(held),
+                    palms: [turn * -DVec3::Y; 2],
+                    feet,
+                    toes,
+                    gaze: DQuat::from_rotation_z(0.6 * lean)
+                        * DQuat::from_rotation_y(0.5 * steer + 0.3 * lean)
+                        * DVec3::Z,
+                }
+            }
+            Sits::Inside => {
+                let hub = find("steering_wheel", [0.35, 0.35, 0.45]);
+                let axis = self.links.iter().find_map(|l| l.helm);
+                let axis = axis.unwrap_or(DVec3::new(0., 0.45, -0.9)).normalize();
+                // Nobody crosses their arms: they let the rim slip through further on.
+                let turn = DQuat::from_axis_angle(axis, (HELM * steer).clamp(-1.1, 1.1));
+                let held = |p: DVec3| hub + turn * (p - hub);
+                let hips = find("seat_driver", [hub.x, -0.1, hub.z - 0.55]);
+                let [x, y, z] = (hub - hips).to_array();
+                let gas = v.power.drive.motor.pedal.gas.clamp(0., 1.);
+                seat::Seat {
+                    hips,
+                    leans: [-0.2, 0.],
+                    hands: pair("grip_left", [hub.x + 0.18, hub.y, hub.z], hub.x).map(held),
+                    palms: [turn * -DVec3::X, turn * DVec3::X],
+                    feet: [
+                        find(
+                            "pedal_left",
+                            [hips.x + 0.12, hips.y - 0.2, hips.z + z + 0.35],
+                        ),
+                        find(
+                            "pedal_right",
+                            [hips.x + x - 0.1, hips.y - y.abs() * 0.4, hips.z + z + 0.35],
+                        ),
+                    ],
+                    toes: [-0.7, -0.7 + 0.3 * gas],
+                    gaze: DQuat::from_rotation_y(0.8 * steer) * DVec3::Z,
+                }
+            }
+        }
+    }
+}
+
+/// Lamps as multiples of the colour of their glass.
+const HEAD: f32 = 12.;
+const BRAKE: f32 = 8.;
+/// How many times as far as the wheels a steering wheel turns.
+const HELM: f64 = 8.;
+
+/// How far the steering is turned: the mean of the wheels that follow it, as the inner one
+/// turns further.
+fn steering(v: &Vehicle) -> f64 {
+    let turns = v.wheels.iter().filter(|w| w.mount.steers > 0.);
+    let (sum, count) = turns.fold((0., 0.), |(s, n), w| (s + w.steer, n + w.mount.steers));
+    if count > 0. { sum / count } else { 0. }
+}
+/// A direction across another one, always the same.
+fn aside(way: DVec3) -> DVec3 {
+    way.cross(DVec3::new(0.3, 0.5, 0.8)).normalize()
+}
+impl Coil {
+    /// Where its pieces are when it goes from a joint along `way`, beginning at `side`.
+    fn bend(&self, joint: DVec3, way: DVec3, side: DVec3, mut put: impl FnMut(DVec3, DQuat)) {
+        let long = (way.length() - self.gaps[0] - self.gaps[1]).max(1e-3);
+        let way = way.normalize_or(DVec3::Y);
+        let (x, y) = (side, way.cross(side));
+        let whole = TAU * self.turns;
+        for k in 0..self.pieces {
+            let share = (k as f64 + 0.5) / self.pieces as f64;
+            let (sin, cos) = (whole * share).sin_cos();
+            let here = way * (self.gaps[0] + long * share) + (x * cos + y * sin) * self.radius;
+            let along = way * long + (y * cos - x * sin) * (self.radius * whole);
+            let turn = DQuat::from_rotation_arc(DVec3::Z, along.normalize_or(DVec3::Z));
+            put(joint + here, turn);
+        }
+    }
+}
+/// A straight piece of round wire along Z, with round ends that hide in the next pieces.
+fn wire_piece(thick: f64, long: f64, colour: [f32; 3], [rough, metal]: [f32; 2]) -> Shape {
+    const AROUND: u32 = 10;
+    let mut shape = Shape::default();
+    let half = 0.5 * long;
+    // How far along, how far out, and how far the surface looks along.
+    let rings = [
+        (-half - 0.8 * thick, 0.6 * thick, -0.8),
+        (-half, thick, 0.),
+        (half, thick, 0.),
+        (half + 0.8 * thick, 0.6 * thick, 0.8),
+    ];
+    for (z, far, along) in rings {
+        for i in 0..AROUND {
+            let (sin, cos) = (TAU * f64::from(i) / f64::from(AROUND)).sin_cos();
+            let out = (1_f64 - along * along).sqrt();
+            shape.corners.push(SolidVertex {
+                position: [far * cos, far * sin, z].map(|x| x as f32),
+                normal: [out * cos, out * sin, along].map(|x| x as f32),
+                colour,
+                rough: rough.max(0.06),
+                metal,
+                ..Default::default()
+            });
+        }
+    }
+    for ring in 0..rings.len() as u32 - 1 {
+        for i in 0..AROUND {
+            let (a, b) = (ring * AROUND + i, ring * AROUND + (i + 1) % AROUND);
+            let (c, d) = (a + AROUND, b + AROUND);
+            shape.indices.extend([a, b, c, b, d, c]);
+        }
+    }
+    shape
+}
+
+/// A vehicle without a model, from its numbers alone: its shell and its wheels.
+fn plain(build: &Build, hubs: &[DVec3], middle: DVec3) -> Model {
+    let mut body = Shape::default();
+    for [low, high] in &build.body.shell {
+        let (low, high) = (vec(*low), vec(*high));
+        body.block(
+            0.5 * (low + high),
+            0.5 * (high - low),
+            [0.35, 0.07, 0.03],
+            0.4,
+        );
+    }
+    let node = |name: String, joint: DVec3, shape: Shape| Node {
+        extras: json!({ "on": name }),
+        mesh: None,
+        name,
+        joint: joint + middle,
+        shape,
+    };
+    let mut nodes = vec![node("body".into(), DVec3::ZERO, body)];
+    for (i, (mount, hub)) in build.mounts.iter().zip(hubs).enumerate() {
+        nodes.push(node(format!("wheel{i}"), *hub, round(&mount.tyre)));
+    }
+    Model { nodes }
+}
+/// A tyre with its outline, and five spokes.
+fn round(tyre: &oxel_vehicle::build::Tyre) -> Shape {
+    const AROUND: u32 = 96;
+    const ACROSS: u32 = 16;
+    let mut shape = Shape::default();
+    let (inner, half) = (tyre.rim[0][0], 0.5 * tyre.width);
+    for i in 0..=AROUND {
+        let (sin, cos) = (TAU * f64::from(i) / f64::from(AROUND)).sin_cos();
+        for k in 0..=ACROSS {
+            let (s, c) = (std::f64::consts::PI * f64::from(k) / f64::from(ACROSS)).sin_cos();
+            let far = inner + (tyre.radius - inner) * s.powf(0.4);
+            let normal = DVec3::new(-c, s * cos, s * sin);
+            shape.corners.push(SolidVertex {
+                position: DVec3::new(-c * half, far * cos, far * sin)
+                    .as_vec3()
+                    .to_array(),
+                normal: normal.as_vec3().to_array(),
+                colour: [0.02; 3],
+                rough: 0.9,
+                ..Default::default()
+            });
+        }
+    }
+    for i in 0..AROUND {
+        for k in 0..ACROSS {
+            let a = i * (ACROSS + 1) + k;
+            let b = a + ACROSS + 1;
+            shape.indices.extend([a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    let mut spokes = Shape::default();
+    spokes.block(
+        DVec3::ZERO,
+        DVec3::new(0.3 * half, inner, 0.05),
+        [0.5; 3],
+        0.3,
+    );
+    let first = shape.corners.len() as u32;
+    for n in 0..3 {
+        let turn = DQuat::from_rotation_x(TAU * f64::from(n) / 6.).as_quat();
+        let base = first + n * spokes.corners.len() as u32;
+        shape
+            .corners
+            .extend(spokes.corners.iter().map(|c| SolidVertex {
+                position: (turn * glam::Vec3::from(c.position)).to_array(),
+                normal: (turn * glam::Vec3::from(c.normal)).to_array(),
+                metal: 1.,
+                ..*c
+            }));
+        shape
+            .indices
+            .extend(spokes.indices.iter().map(|i| base + i));
+    }
+    shape
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxel_vehicle::fleet;
+
+    #[test]
+    fn a_vehicle_at_rest_is_drawn_as_its_model_was_made() {
+        for sort in super::super::sorts() {
+            let build = (sort.build)();
+            let rig = Rig::new(&build, sort.middle, sort.model);
+            let v = Vehicle::new(build);
+            let manned = Shows { manned: true };
+            for link in &rig.links {
+                let (joint, turn, _) = rig.place(&v, manned, link);
+                let off = (joint - link.joint).length();
+                assert!(off < 0.012, "{}: {off} m", link.name);
+                let turned = turn.angle_between(DQuat::IDENTITY);
+                assert!(turned < 0.05, "{}: {turned} rad", link.name);
+            }
+            assert!(!rig.parts(&v, manned, Location::ZERO).is_empty());
+        }
+    }
+    /// Lean and steering do not take the bars or the wheel out of the hands of anybody.
+    #[test]
+    fn every_driver_holds_on_to_the_wheel_however_it_is_turned() {
+        let mut seats = vec![("pickup", crate::craft::pickup::SEAT)];
+        for sort in super::super::sorts() {
+            let build = (sort.build)();
+            let rig = Rig::new(&build, sort.middle, sort.model);
+            let most = build.steering.lock;
+            let name = build.name;
+            let mut v = Vehicle::new(build);
+            for share in [-1., -0.5, 0., 0.5, 1.] {
+                for w in &mut v.wheels {
+                    w.steer = share * most * w.mount.steers;
+                }
+                seats.push((name, rig.seat(&v, sort.sits)));
+            }
+        }
+        for (name, seat) in seats {
+            let gaps = seat.gaps();
+            assert!(gaps.into_iter().all(|gap| gap < 0.01), "{name}: {gaps:?} m");
+        }
+    }
+    #[test]
+    fn a_vehicle_without_a_model_is_drawn_from_its_numbers() {
+        let build = fleet::pickup();
+        let rig = Rig::new(&build, [0.; 3], None);
+        let v = Vehicle::new(build);
+        assert_eq!(rig.parts(&v, Shows::default(), Location::ZERO).len(), 5);
+    }
+    /// The wire of a real spring gets no longer when it is squeezed, so its pieces have to
+    /// touch at every length.
+    #[test]
+    fn the_pieces_of_a_coil_touch_however_far_it_is_squeezed() {
+        let (radius, turns, wire) = (0.06, 8.3, 0.007);
+        let pieces = (PIECES * turns).ceil() as usize;
+        let coil = Coil {
+            radius,
+            turns,
+            gaps: [0.05, 0.03],
+            pieces,
+        };
+        for long in [0.3, 0.45, 0.6] {
+            let mut middles = vec![];
+            coil.bend(DVec3::ZERO, -DVec3::Y * long, DVec3::X, |at, _| {
+                middles.push(at)
+            });
+            assert_eq!(middles.len(), pieces);
+            let piece = (TAU * radius * turns / pieces as f64).hypot(0.52 / pieces as f64);
+            for two in middles.windows(2) {
+                assert!((two[1] - two[0]).length() < piece + wire);
+            }
+            let ends = [middles[0], middles[pieces - 1]].map(|p| -p.y);
+            assert!((ends[0] - 0.05).abs() < 0.01 && (long - ends[1] - 0.03).abs() < 0.01);
+        }
+    }
+}

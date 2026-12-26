@@ -162,7 +162,15 @@ impl Cast {
                 ..Look::new(pose)
             })
         });
-        self.people.show(&looks.collect::<Vec<_>>());
+        let seats = crafts.iter().enumerate().flat_map(|(ci, craft)| {
+            craft.seated.iter().enumerate().map(move |(n, pose)| Look {
+                key: ((craft.placed.wrapping_add(1)) << 32)
+                    | ((n as u64 + 1) << 16)
+                    | (ci as u64 + 1),
+                ..Look::new(*pose)
+            })
+        });
+        self.people.show(&looks.chain(seats).collect::<Vec<_>>());
     }
 }
 impl Actors for Cast {

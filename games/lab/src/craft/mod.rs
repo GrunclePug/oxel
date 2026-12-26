@@ -11,6 +11,7 @@ pub mod exhibit;
 pub mod person;
 mod pickup;
 pub mod ship;
+pub mod wheels;
 
 use bumps::Moves;
 use egui::Key;
@@ -22,6 +23,7 @@ use oxel_ground::{
 };
 use oxel_ground_render::{Flame, Part, SolidVertex};
 use oxel_validation_scenes::scene::Seen;
+use oxel_walker::skeleton::{Placed, Pose};
 use std::{collections::BTreeSet, sync::Arc};
 
 /// The first one is in every world.
@@ -30,6 +32,10 @@ pub static FLEET: &[Card] = &[
     person::CARD,
     cargo::CARD,
     boat::CARD,
+    wheels::MOTORCYCLE,
+    wheels::BUGGY,
+    wheels::SIXWHEELER,
+    wheels::RALLY,
     ship::LANDER,
     ship::ROCKET,
     ship::ORBITER,
@@ -88,6 +94,9 @@ pub struct Camera {
     /// Whether it turns behind a craft that moves.
     pub behind: bool,
 }
+/// Speed in m/s above which nobody gets out of a vehicle.
+const STEP_OUT: f64 = 3.;
+
 /// Triangles in the craft's own axes: +Z ahead, +X to the left, +Y up.
 #[derive(Clone, Debug, Default)]
 pub struct Shape {
@@ -95,7 +104,7 @@ pub struct Shape {
     pub indices: Vec<u32>,
     /// Unseen, but the water behind it is not drawn. For an open hull.
     pub lid: bool,
-    /// Panes, whose colour is the light that they let through.
+    /// Panes. The mean of their colour is the share of light that they let through.
     pub glass: bool,
 }
 impl Shape {
@@ -286,6 +295,10 @@ pub struct Shown {
     pub churn: Option<oxel_whitewater::Shown>,
     /// The person that this is, to be blended whole.
     pub person: Option<oxel_walker::Shown>,
+    /// People who sit in it.
+    pub seated: Vec<Pose>,
+    /// It rolls too fast for anybody to get out of it or into it.
+    pub rolls: bool,
     /// What the panel of the ship that this is shows.
     pub flight: Option<Arc<ship::Dials>>,
     /// What burns behind its engines, and which of them each comes from.
@@ -300,6 +313,22 @@ fn between(a: (Location, [f64; 4]), b: (Location, [f64; 4]), t: f64) -> (Locatio
     let step = a.0.relative_to(b.0).map(|d| d * (1. - t));
     let [p, q] = [a.1, b.1].map(DQuat::from_array);
     (b.0.translated(step), p.slerp(q, t).to_array())
+}
+/// Somebody on a seat on the way from one tick to the next.
+fn sway(was: &Pose, now: &Pose, t: f64) -> Pose {
+    let back = DVec3::from_array(was.place.relative_to(now.place)) * (1. - t);
+    Pose {
+        place: now.place.translated(back.to_array()),
+        joints: std::array::from_fn(|i| {
+            let (a, b) = (was.joints[i], now.joints[i]);
+            let [p, q] = [a.turn, b.turn].map(DQuat::from_array);
+            let at = DVec3::from_array(a.at).lerp(DVec3::from_array(b.at), t);
+            Placed {
+                at: at.to_array(),
+                turn: p.slerp(q, t).to_array(),
+            }
+        }),
+    }
 }
 impl Shown {
     /// Something without parts at rest.
@@ -320,6 +349,8 @@ impl Shown {
             wake: None,
             churn: None,
             person: None,
+            seated: vec![],
+            rolls: false,
             flight: None,
             flames: vec![],
             blasts: vec![],
@@ -350,6 +381,9 @@ impl Shown {
             if part.shape == was.shape {
                 (part.at, part.turn) = between((was.at, was.turn), (part.at, part.turn), t);
             }
+        }
+        for (now, was) in out.seated.iter_mut().zip(&self.seated) {
+            *now = sway(was, now, t);
         }
         out.flames = self.burns(next, (out.at, out.turn), t);
         out

@@ -264,7 +264,8 @@ impl Game {
         }
         let here = &self.crafts[self.helm];
         // Whatever is nearest of those within reach of each other.
-        let others = self.crafts.iter().filter(|c| c.card != here.card).map(|c| {
+        let open = |c: &&Shown| c.card != here.card && !c.rolls;
+        let others = self.crafts.iter().filter(open).map(|c| {
             let [x, _, z] = c.at.relative_to(here.at);
             (c.card, x.hypot(z) - c.card.reach - here.card.reach)
         });
@@ -272,7 +273,7 @@ impl Game {
             .filter(|o| o.1 < 0.)
             .min_by(|a, b| a.1.total_cmp(&b.1));
         d.near = nearest.map(|o| o.0).filter(|_| !here.sealed());
-        d.sealed = here.sealed();
+        d.sealed = here.sealed() || here.rolls;
     }
     /// Show a moment between two ticks, and let the camera keep up with it. That one is in the
     /// hands of the player, so it takes the seconds of the wall, also in slow motion and pause.
@@ -507,7 +508,8 @@ impl Game {
                 .world
                 .relocate(base(&e.relocate_cell)?.translated(p), 0.);
         }
-        if e.rescue == Some(true) && field.report.site.show.is_some() {
+        let helm = &field.report.crafts[field.report.helm];
+        if e.rescue == Some(true) && (field.report.site.show.is_some() || !helm.card.is_pickup()) {
             field.command(vec![Command::Rescue]);
         } else if e.rescue == Some(true) {
             field.world.rescue();

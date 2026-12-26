@@ -1,8 +1,20 @@
 //! The reference pickup. The world steps it, so all it does here is pass the
 //! controls on. The lab draws it with its own model and shows its switches.
-use super::{Camera, Card, Craft, Engine, Helm, Shown, Switch, bumps::Moves};
+use super::{
+    Camera, Card, Craft, Helm, Shown, Switch,
+    bumps::Moves,
+    wheels::{
+        engine,
+        seat::{Seat, sit},
+    },
+};
 use egui::Key;
-use oxel_ground::{Controls, Domain, Location};
+use glam::{DQuat, DVec3};
+use oxel_ground::{
+    Controls, Domain, Location,
+    systems::params::{Params, Tuned},
+};
+use oxel_vehicle::{fleet, tuning::Tuning};
 
 pub const CARD: Card = Card {
     key: "pickup",
@@ -22,7 +34,7 @@ pub const CARD: Card = Card {
     },
     reach: 5.,
     only: None,
-    build: || Box::<Pickup>::default(),
+    build: || Box::new(Pickup::new()),
     shapes: Vec::new,
     hooks: &[[0., -0.12, 2.3], [0., -0.12, -2.45]],
     switches: &[
@@ -34,9 +46,37 @@ pub const CARD: Card = Card {
     bench: false,
 };
 
-#[derive(Default)]
+/// Its driver, in the axes of its drawn body. The steering wheel is part of that and does
+/// not turn yet, so they hold it still and look where they steer.
+pub(super) const SEAT: Seat = Seat {
+    hips: DVec3::new(0.435, 0.37, -0.05),
+    leans: [-0.06, 0.],
+    hands: [
+        DVec3::new(0.635, 0.39, 0.325),
+        DVec3::new(0.255, 0.39, 0.325),
+    ],
+    palms: [DVec3::NEG_X, DVec3::X],
+    feet: [DVec3::new(0.54, 0.06, 0.62), DVec3::new(0.35, 0.1, 0.66)],
+    toes: [-0.6, -0.7],
+    gaze: DVec3::Z,
+};
+
 struct Pickup {
     controls: Controls,
+    /// Somebody sits in it.
+    manned: bool,
+    tuned: Tuned<Tuning>,
+    fitted: u64,
+}
+impl Pickup {
+    fn new() -> Self {
+        Self {
+            controls: Controls::default(),
+            manned: false,
+            tuned: Tuned::new(Tuning::of(&fleet::pickup())),
+            fitted: 0,
+        }
+    }
 }
 impl Craft for Pickup {
     fn place(&mut self, world: &mut Domain, at: Location, heading: f64) {
@@ -46,6 +86,7 @@ impl Craft for Pickup {
         world.rescue();
     }
     fn steer(&mut self, helm: Option<&Helm>, _: f64) {
+        self.manned = helm.is_some();
         // Whoever gets out pulls the brake.
         self.controls = match helm {
             Some(helm) => helm.controls,
@@ -57,24 +98,34 @@ impl Craft for Pickup {
             },
         };
     }
+    fn act(&mut self, world: &mut Domain, _: f64) {
+        if self.tuned.news(&mut self.fitted) {
+            world.rebuild(self.tuned.build());
+        }
+    }
     fn moves(&mut self) -> Moves<'_> {
         Moves::World
+    }
+    fn params(&mut self) -> Option<&mut dyn Params> {
+        Some(&mut self.tuned)
     }
     fn drive(&self) -> Option<Controls> {
         Some(self.controls)
     }
     fn show(&self, world: &Domain) -> Shown {
         let pose = world.pose();
+        let seat = Seat {
+            gaze: DQuat::from_rotation_y(0.5 * self.controls.steer) * DVec3::Z,
+            ..SEAT
+        };
+        let driver = || sit(pose.position, DQuat::from_array(pose.orientation), &seat);
         Shown {
             turn: pose.orientation,
             velocity: pose.velocity,
             placed: world.placements(),
-            engine: Some(Engine {
-                turns: world.power().drive.crank,
-                limit: world.power().make.limit,
-                gear: Some(world.power().drive.gear),
-                stalled: false,
-            }),
+            engine: Some(engine(world.power())),
+            seated: self.manned.then(driver).into_iter().collect(),
+            rolls: DVec3::from_array(pose.velocity).length() > super::STEP_OUT,
             ..Shown::new(&super::FLEET[0], pose.position)
         }
     }
