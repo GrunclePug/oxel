@@ -4,6 +4,7 @@ use super::{
     gpu::*,
     ground::{Changes, Last, Placed, View},
     meter::Meter,
+    road::Road,
 };
 use glam::{Affine3A, Mat4, Vec3};
 use oxel_ground::{Location, Mesh, POSTS, Piece, QUADS};
@@ -343,7 +344,7 @@ struct Laid {
     shown: Option<Shown>,
 }
 
-type Tuning = ([[f32; 4]; 8], crate::picture::Relief);
+type Tuning = ([[f32; 4]; 8], crate::picture::Relief, Road);
 /// What [`Rays::lay`] needs to have the card put the ground where it shows.
 pub(crate) struct Layer<'a> {
     pub pipeline: &'a ComputePipeline,

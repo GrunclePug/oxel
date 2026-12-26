@@ -350,12 +350,6 @@ fn nat_rock(g:Ground, d:NatDetail)->NatLayer {
     let open=clamp(1.+0.22*min(0.,d.n+0.35*ledge*steep)-1.2*max(0.,0.5-face.height)-0.8*max(0.,0.5-big.height),0.4,1.);
     return NatLayer(color,mix(0.8,0.92,g.joints),slope,open,1.,0.);
 }
-fn nat_asphalt(g:Ground)->NatLayer {
-    let scan=nat_scan_on(NAT_ASPHALT,nat_axes(g.n),fine(g.p),g.dx,g.dy,nat_patch(g.p));
-    let worn=noise_at(g.p,3,vec3f(4.)).w;
-    let color=vec3f(0.062,0.062,0.063)*scan.ratio*(1.+0.08*worn)*nat_broad(NAT_ASPHALT,g.p,g.dx,g.dy);
-    return NatLayer(color,0.86,2.*scan.slope,clamp(0.55+0.75*scan.height,0.6,1.),1.,0.);
-}
 fn nat_mineral(k:i32)->vec3f {
     switch k {
         case 0 { return MINERAL_STONE; }
@@ -662,7 +656,7 @@ fn style_ground(g:Ground)->Material {
     var layer:NatLayer;
     if soil<0.999 {
         layer=nat_rock(under,below);
-        if g.paved>0. { layer=nat_mix(layer,nat_asphalt(under),smoothstep(0.35,0.65,g.paved)); }
+        if g.paved>0. { layer=nat_mix(layer,nat_asphalt(under),nat_asphalt_ends(under)); }
     }
     if soil>0.001 && snow<0.999 {
         // Sheared soil has lost its pattern and takes the one of the place.

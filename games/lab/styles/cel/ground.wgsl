@@ -11,7 +11,11 @@ fn style_ground(g:Ground)->Material {
     let band=step(0.,sin((g.p.y+frame.phase.z)*2.1+0.7*wide));
     let rock=mix(vec3f(0.66,0.34,0.22),vec3f(0.79,0.48,0.31),band);
     color=mix(rock,color,step(0.5,g.soil+edge));
-    color=mix(color,vec3f(0.17,0.18,0.21),step(0.5,g.paved*(1.-g.soil)));
+    if g.paved*(1.-g.soil)>=0.5 {
+        let on=marks_at(g.p,g.dx,g.dy);
+        color=mix(vec3f(0.17,0.18,0.21),vec3f(0.10,0.11,0.13),max(0.6*on.patched,on.seam));
+        color=mix(color,on.colour,on.paint);
+    }
     // Dabs of a darker tone instead of texture.
     color*=1.-0.12*step(1.05,small)*step(g.pixel,0.05);
     let print=print_at(g);

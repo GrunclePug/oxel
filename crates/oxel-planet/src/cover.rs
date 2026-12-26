@@ -411,7 +411,7 @@ const ROCK: [[f32; 3]; 3] = [
     [0.36, 0.31, 0.26],
     [0.075, 0.05, 0.036],
 ];
-const PAVED: [f32; 3] = [0.062, 0.062, 0.063];
+const PAVED: [f32; 3] = [0.092, 0.0925, 0.093];
 /// Grass, dry grass, moss and litter.
 const TURF: [[f32; 3]; 4] = [
     [0.060, 0.088, 0.027],
@@ -714,13 +714,14 @@ mod tests {
         assert_eq!(named("NAT_CROWNS"), CROWNS);
         assert_eq!(named("NAT_OLD_SNOW"), SNOW[1]);
         let light = include_str!("../../oxel-ground-render/shaders/light.wgsl");
+        let asphalt = include_str!("../../oxel-ground-render/shaders/natural/asphalt.wgsl");
         // These have no name there.
         for (text, colour) in [
             (light, SNOW[0]),
             (shader, ROCK[0]),
             (shader, ROCK[1]),
             (shader, ROCK[2]),
-            (shader, PAVED),
+            (asphalt, PAVED),
         ] {
             let has = text.split("vec3f(").skip(1).any(|rest| {
                 let three = rest.split(')').next().expect("a split has one part");

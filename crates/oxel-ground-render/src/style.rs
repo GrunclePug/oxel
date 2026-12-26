@@ -102,7 +102,10 @@ impl Style {
         Self {
             name: "Natural".into(),
             light: wgsl!("natural/light.wgsl"),
-            ground: wgsl!("natural/ground.wgsl"),
+            ground: Cow::Borrowed(concat!(
+                include_str!("../shaders/natural/asphalt.wgsl"),
+                include_str!("../shaders/natural/ground.wgsl")
+            )),
             water: wgsl!("natural/water.wgsl"),
             depths: wgsl!("natural/depths.wgsl"),
             sky: wgsl!("natural/sky.wgsl"),
@@ -155,6 +158,7 @@ impl Style {
             wgsl!("ground.wgsl"),
             wgsl!("surface.wgsl"),
             wgsl!("billows.wgsl"),
+            wgsl!("marks.wgsl"),
             // Without rays nobody runs it, but a look that it cannot use is refused at once.
             wgsl!("laid.wgsl"),
             wgsl!("weathered.wgsl"),

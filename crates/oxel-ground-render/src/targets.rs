@@ -60,6 +60,7 @@ pub fn scene_layout(gpu: &Gpu) -> BindGroupLayout {
         everywhere(texture_entry(26, FLOAT, TextureViewDimension::D3)),
         everywhere(texture_entry(27, FLOAT, TextureViewDimension::D2)),
         coloured(texture_entry(28, FLOAT, TextureViewDimension::D2Array)),
+        super::marks::entry(29),
         rays,
     ];
     // Only a card that follows rays knows of the last one.
@@ -116,6 +117,7 @@ pub struct Tables {
     churns: TextureView,
     sheets: TextureView,
     swells: TextureView,
+    pub marks: TextureView,
     /// Their air with its light, and its rain.
     pub clouds: [TextureView; 3],
     pub shroud: TextureView,
@@ -248,6 +250,7 @@ impl Tables {
             swells,
             clouds: super::deck::nothing(device),
             shroud: super::shroud::nothing(device),
+            marks: super::marks::upload(gpu, &[]),
             weather,
         };
         Ok((
@@ -319,6 +322,7 @@ impl Tables {
             (22, view(&self.weather)),
             (23, view(&self.sheets)),
             (24, view(&self.swells)),
+            (29, view(&self.marks)),
         ];
         entries.extend(casters.iter().map(|c| (25, c.as_binding())));
         let entries: Vec<_> = entries

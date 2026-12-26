@@ -26,6 +26,7 @@ mod ground;
 mod haze;
 mod irradiance;
 mod lights;
+mod marks;
 mod meter;
 mod murk;
 mod noise;
@@ -34,6 +35,7 @@ pub mod picture;
 mod prints;
 mod rays;
 mod reflectance;
+mod road;
 mod scans;
 mod shade;
 mod sheets;
@@ -63,6 +65,7 @@ pub use gpu::{
     motion_known, texture,
 };
 pub use lights::{LIGHTS, Light};
+pub use marks::{Coat, Form, Mark};
 pub use meter::Meter;
 pub use pack::Map;
 pub use picture::Picture;
@@ -838,6 +841,11 @@ impl Renderer {
             self.relight(gpu);
         }
     }
+    /// What lies on the asphalt of this map, instead of what lay on that of the last one.
+    pub fn mark(&mut self, gpu: &Gpu, marks: &[Mark]) {
+        self.tables.marks = marks::upload(gpu, marks);
+        self.bind(gpu);
+    }
     /// Hand changed tables to the shaders.
     fn bind(&mut self, gpu: &Gpu) {
         let rays = self.rays.as_ref();
@@ -1146,6 +1154,7 @@ impl Renderer {
                 flames: _,
                 planet: _,
                 water: _,
+                road,
             } = s.settings.picture;
             let layer = rays::Layer {
                 pipeline,
@@ -1154,7 +1163,7 @@ impl Renderer {
                 ground: self.ground.group(),
                 mesh: s.mesh,
                 weather: self.weathered.ahead(),
-                tuning: (self.style.tuning, ground),
+                tuning: (self.style.tuning, ground, road),
             };
             rays.lay(
                 gpu,
