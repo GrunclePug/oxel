@@ -47,6 +47,11 @@ pub const RIGS: &[Rig] = &[
         "Fresh snow keeps every lug. Hard snow gives as far as in Abele 1970, CRREL Research Report 273, fig. 27",
         tread_in_snow,
     ),
+    Rig::new(
+        "prints/dirt-and-gravel",
+        "No single study: boot prints on firm dirt and gravel should stay shallow; ranges are assumed",
+        dirt_and_gravel,
+    ),
 ];
 fn dirt(moisture: f64) -> impl Fn([f64; 2]) -> Column + Send + Sync + 'static {
     move |_| Column {
@@ -459,7 +464,7 @@ fn boots(bench: &mut Bench) {
                         hole,
                         0.18 * hole,
                     )
-                    .gap("prints go two fifths deep and not four fifths, reason unknown");
+                    .gap("1D snow compaction lacks lateral shear and oxel-walker/footing.rs uses tyre width 0.34 m instead of boot width");
             }
             _ => {}
         }
@@ -734,4 +739,62 @@ fn tread_in_snow(bench: &mut Bench) {
     bench
         .within("lugs in snow of 450 kg/m³", "mm", lugs(450., 0.), 3.0..=7.)
         .must();
+}
+/// The person of [`boots`] on a garden path: damp dirt, and gravel before and after a
+/// roller went over it.
+fn dirt_and_gravel(bench: &mut Bench) {
+    let bed = |soil: [f64; 4], compaction: f64, moisture: f64| Column {
+        soil,
+        compaction,
+        moisture,
+        hardness: 1.,
+        joints: 0.,
+        ..Column::default()
+    };
+    // Depth of the print in cm.
+    for (name, ground, deep) in [
+        ("damp dirt", bed([0., 0., 0.3, 0.], 0.5, 0.25), 0.2..=1.5),
+        ("loose gravel", bed([0.3, 0., 0., 0.], 0., 0.02), 0.5..=1.5),
+        (
+            "compacted gravel",
+            bed([0.3, 0., 0., 0.], 0.8, 0.02),
+            0. ..=0.5,
+        ),
+    ] {
+        let walked = Walked::over(ground);
+        let ball = walked.under([0.03, 0.08]);
+        let depth = bench
+            .within(
+                &format!("depth of the ball in {name}"),
+                "cm",
+                100. * ball,
+                deep.clone(),
+            )
+            .assumed();
+        if name == "compacted gravel" {
+            depth.gap(
+                "oxel-soil/contact.rs strength() ignores compaction, so compacted gravel sinks as deep as loose",
+            );
+        }
+        if name == "damp dirt" {
+            let heel = walked.under([-0.11, -0.06]);
+            bench
+                .within(
+                    &format!("depth of the heel in {name}"),
+                    "cm",
+                    100. * heel,
+                    deep,
+                )
+                .assumed();
+        }
+        bench
+            .near(
+                &format!("ball in {name}, off from the boot"),
+                "mm",
+                1000. * (ball - walked.mean(|s| s.sunk)),
+                0.,
+                5.,
+            )
+            .must();
+    }
 }

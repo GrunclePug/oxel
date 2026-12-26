@@ -1,7 +1,7 @@
 //! Water that runs steadily, carries sand or sinks into the ground. Far from both ends
 //! a channel is one column, so most of these are the law of a column alone.
 use super::water::G;
-use crate::{Bench, Rig, flume::Flume, tick, ticks};
+use crate::{Bench, Rig, flume::Flume, scaled, tick, ticks};
 use oxel_hydro as water;
 
 pub const RIGS: &[Rig] = &[
@@ -40,6 +40,11 @@ pub const RIGS: &[Rig] = &[
         "Soares-Frazao and Zech 2002, J. Hydraul. Eng. 128, 956, as told by Biscarini et al. 2010, Hydrol. Earth Syst. Sci. 14, 705, sec. 3.3",
         dam_break_bend,
     ),
+    Rig::new(
+        "water/dirt-settles",
+        "Winterwerp 1998, J. Hydraul. Res. 36, 309; van Rijn 2007; Soulsby et al. 2013, Cont. Shelf Res. 61-62, 1 (flocculated freshwater silt and clay)",
+        dirt_settles,
+    ),
 ];
 
 /// Speed at which a sheet of water runs down an even slope, once drag holds its
@@ -57,7 +62,7 @@ fn run_down(mut c: water::Column, slope: f64, radius: f64, minutes: i32) -> wate
 /// Water over fine sand in a laboratory flume: how fast it runs at a depth and a
 /// slope, and how much sand it takes along.
 fn sand_flume(bench: &mut Bench) {
-    const TWICE: &str = "carries up to twice the sand of the flume, reason unknown";
+    const TWICE: &str = "oxel-hydro/column.rs uses 0.25 mm sand with 5 % fines instead of Gilbert 0.30 mm and suspended-only van Rijn";
     // Width in m, discharge in m³/s, bed slope in %, depth in m, sand in g/s.
     // Depths by gauge and by profile differ by up to 15 %. A flow grows with
     // depth to the power 1.5, so that is 22 % of it. What came out was within
@@ -73,7 +78,7 @@ fn sand_flume(bench: &mut Bench) {
             0.27,
             0.0582,
             8.9,
-            Some("carries half the sand of the flume, reason unknown"),
+            Some("dunes() in oxel-hydro/column.rs activates below 0.47 m/s and lowers sand pickup"),
         ),
         (0.402, 0.02078, 0.48, 0.0625, 84., Some(TWICE)),
     ] {
@@ -389,10 +394,64 @@ fn dam_break_bend(bench: &mut Bench) {
     // "at 14 s nearly at the reservoir". So the spreads are what those words allow.
     bench
         .near("water comes to the bend", "s", turn, 3., 0.4)
-        .gap("the front comes to the bend almost a second early, reason unknown");
+        .gap("Flume bare_rough 3 um is smoother than the lab channel and instant gate accelerates the front");
     bench.near("water comes to the open end", "s", end, 5.2, 0.5);
     bench
         .near("the step is back at the tank", "s", back, 14., 1.)
-        .gap("the step is back at the tank 1.5 s late, reason unknown");
+        .gap("hydrostatic shallow water without bend-head loss delays the reflected bore");
     bench.curve("one metre from the tank", ["time s", "depth m"], curve);
+}
+
+/// A puddle of 25 cm that somebody stirred up clears again. Clay sinks as flocs there,
+/// many times faster than its single grains.
+fn dirt_settles(bench: &mut Bench) {
+    const SINGLE: &str =
+        "unflocculated 8 um clay settles at 0.06 mm/s instead of flocculated 0.3 to 2 mm/s";
+    bench
+        .within(
+            "speed of the finest dirt",
+            "mm/s",
+            1e3 * water::fall_speed(water::DIAMETER[2], 1e-6),
+            0.3..=2.,
+        )
+        .gap(SINGLE);
+
+    let mut c = water::Column {
+        soil: [0., 0., 0.3, 0.],
+        ..water::Column::default()
+    };
+    c.water.depth = 0.25;
+    c.pore_water = c.pore_capacity();
+    c.suspend(2, 0.002);
+    // Loose dirt in the water in m, and the area its grains hide, over a factor.
+    let dirt = |c: &water::Column| c.water.cargo[4 + 6..4 + 9].iter().sum::<f64>();
+    let hides = |c: &water::Column| {
+        let grains = c.water.cargo[1..4].iter().zip(water::DIAMETER);
+        grains.map(|(v, d)| v / d).sum::<f64>()
+    };
+    let before = [dirt(&c), hides(&c)];
+    let step = scaled(1.);
+    let mut curve = vec![[0., 1.]];
+    for i in 1..=(900. / step).round() as u32 {
+        water::advance_column(&mut c, water::Forcing::default(), step);
+        curve.push([f64::from(i) * step, dirt(&c) / before[0]]);
+    }
+    // At 0.3 mm/s a floc from the top has sunk 27 cm by then, which is all of the way.
+    bench
+        .within(
+            "dirt still in the water after 15 minutes",
+            "1",
+            dirt(&c) / before[0],
+            0. ..=0.1,
+        )
+        .gap(SINGLE);
+    bench
+        .within(
+            "turbidity left after 15 minutes",
+            "1",
+            hides(&c) / before[1],
+            0. ..=0.3,
+        )
+        .gap(SINGLE);
+    bench.curve("dirt in the water", ["time s", "share"], curve);
 }
