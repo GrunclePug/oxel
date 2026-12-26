@@ -66,18 +66,86 @@ pub struct Threads {
     apart_gone: Trio,
     apart: Trio,
     light: Vec<f32>,
+    /// The first tie of each point, then the second of those that have one, and so on.
+    ties: Vec<Ties>,
+}
+
+/// One tie a point at most.
+#[derive(Clone, Debug)]
+struct Ties {
     /// Where points are tied to, as far from where they were when the tick began,
     /// how long the cords are, m, and how firm, N/m, and which eight points have
     /// one that is.
     tied: Trio,
     cord: Vec<f32>,
     firmly: Vec<f32>,
-    ties: Vec<bool>,
+    some: Vec<bool>,
     /// Friction where they are tied to the side of a body, N, against ways from
     /// here, and the pull of all of it in the last step, N.
     rub: Vec<f32>,
     rests: Trio,
     yank: Trio,
+}
+impl Ties {
+    fn new(n: usize) -> Self {
+        Self {
+            tied: Trio::new(n),
+            cord: vec![0.; n],
+            firmly: vec![0.; n],
+            some: vec![false; n / N],
+            rub: vec![0.; n],
+            rests: Trio::new(n),
+            yank: Trio::new(n),
+        }
+    }
+    /// Ties the point at `at`, or unties it with no firmness.
+    fn tie(&mut self, at: usize, t: &Tie, firm: f32, rub: f32) {
+        self.tied.set(at, t.to);
+        self.rests.set(at, t.from);
+        self.yank.set(at, Vec3A::ZERO);
+        (self.cord[at], self.firmly[at], self.rub[at]) = (t.cord, firm, rub);
+        self.some[at / N] |= firm > 0.;
+    }
+    /// How they pull at eight points that are at `go`.
+    #[inline(always)]
+    fn hang<W: Wide>(&self, at: usize, go: Way<W>) -> Hang<W> {
+        let zero = W::all(0.);
+        let off = go - Way::read(&self.tied, at);
+        let len = off.dot(off).root().max(W::all(1e-9));
+        let way = off * (W::all(1.) / len);
+        let over = (len - W::read(&self.cord, at)).max(zero);
+        let firm = W::read(&self.firmly, at);
+        let side = firm * over / len;
+        let along = zero.below(over, firm - side, zero);
+        let slip = go - Way::read(&self.rests, at);
+        let slip = slip - way * way.dot(slip);
+        let far = slip.dot(slip).root().max(W::all(1e-9));
+        let rub = W::read(&self.rub, at) / far.max(W::all(STICKS));
+        let slide = W::all(STICKS).below(far, rub * W::all(-SLIDES), zero);
+        Hang {
+            side: side + rub,
+            along: along - rub,
+            way,
+            slide,
+            slips: slip * (W::all(1.) / far),
+            force: (way * (firm * over) + slip * rub) * W::all(-1.),
+        }
+    }
+    /// What they store and what they rub off, J.
+    #[inline(always)]
+    fn hung<W: Wide>(&self, at: usize, go: Way<W>) -> W {
+        let (zero, half) = (W::all(0.), W::all(0.5));
+        let off = go - Way::read(&self.tied, at);
+        let len = off.dot(off).root().max(W::all(1e-9));
+        let way = off * (W::all(1.) / len);
+        let over = (len - W::read(&self.cord, at)).max(zero);
+        let slip = go - Way::read(&self.rests, at);
+        let slip = slip - way * way.dot(slip);
+        let far = slip.dot(slip).root();
+        let sticks = W::all(STICKS);
+        let far = far.below(sticks, far * far * half / sticks, far - sticks * half);
+        W::read(&self.firmly, at) * over * over * half + W::read(&self.rub, at) * far
+    }
 }
 
 /// A point that is held by a cord, or by a hook, which is a cord of no length.
@@ -170,11 +238,28 @@ pub struct Weave {
     cells: Cells,
     /// What holds points that the cloth moves.
     pub ties: Vec<Tie>,
+    /// How many ties before each of these hold the same point, and how many hold each
+    /// point so far. The latter is 0 but while ties are told.
+    turns: Vec<usize>,
+    count: Vec<usize>,
     /// Which part of a tie the warp has.
     share: Vec<f32>,
     pub normal: Trio,
+    /// Room to add up normals.
+    sums: Vec<Vec3A>,
     /// Square metres of cloth that a point stands for.
     pub area: Vec<f32>,
+}
+/// How short a link is at least, and how small a cell to count as none, by the mean one.
+const SHORTEST: f64 = 0.01;
+/// How short a link is beside which nothing bends.
+const NO_BEND: f64 = 0.2;
+/// What a point weighs at least, by the heaviest one. Slivers at the edge of a cut weigh
+/// next to nothing, and all others would count as held beside them.
+const LEAST: f64 = 1e-3;
+/// Mean distance of two points, m.
+fn across_cell(sheet: &Sheet, f: &Fabric) -> f64 {
+    (sheet.mass.iter().sum::<f64>() / f.weight / sheet.count().max(1) as f64).sqrt()
 }
 /// Rounds that threads get at most when they whip.
 const TURNS: usize = 8;
@@ -348,13 +433,7 @@ impl Threads {
             give: std::array::from_fn(|_| zeros()),
             apart_gone: Trio::new(n),
             apart: Trio::new(n),
-            tied: Trio::new(n),
-            cord: zeros(),
-            firmly: zeros(),
-            ties: vec![false; n / N],
-            rub: zeros(),
-            rests: Trio::new(n),
-            yank: Trio::new(n),
+            ties: vec![Ties::new(n)],
         };
         // Along a thread and across it, whichever way it runs.
         let grid = |k: isize, lane: isize| if way == 0 { (k, lane) } else { (lane, k) };
@@ -382,24 +461,35 @@ impl Threads {
             side(-1) + side(1)
         };
         let count = sheet.size[1 - way];
+        let cell = across_cell(sheet, f);
         for k in 0..rows - 1 {
             for lane in 0..count {
                 if !(there(k as isize, lane as isize) && there(k as isize + 1, lane as isize)) {
                     continue;
                 }
                 let at = k * wide + lane;
+                // A cut may move two neighbours onto the same place of its edge. A link of
+                // no length has no stiffness that a number can hold, but without any the
+                // one further out would fall off.
                 let rest = flat(k, lane).distance(flat(k + 1, lane));
+                let rest = rest.max(SHORTEST * cell);
                 let wide = width(k, lane).max(0.25 * rest);
                 t.rest[at] = rest as f32;
                 t.stiff[at] = (f.stretch[way] * wide / rest) as f32;
+                let bows = rest.max(NO_BEND * cell).powi(2);
                 t.buckle[at] =
-                    (4. * std::f64::consts::PI.powi(2) * f.bend[way] * wide / (rest * rest)) as f32;
+                    (4. * std::f64::consts::PI.powi(2) * f.bend[way] * wide / bows) as f32;
                 t.crush[at] = (f.shear * wide) as f32;
                 if k == 0 || t.stiff[at - t.wide] == 0. {
                     continue;
                 }
                 // The bend at the point before this link is told by its first.
                 let (l, r) = (t.rest[at - t.wide] as f64, rest);
+                // Beside a link much shorter than others an angle says nothing of how the
+                // cloth is bent, and no step would be short enough for it.
+                if l.min(r) < NO_BEND * cell {
+                    continue;
+                }
                 let both = 0.5 * (width(k - 1, lane) + width(k, lane)).max(0.25 * (l + r));
                 let stiff = 2. * f.bend[way] * both / (l + r);
                 let at = at - t.wide;
@@ -417,13 +507,6 @@ impl Threads {
         }
         t
     }
-    /// Ties the point at `at`, or unties it with no firmness.
-    fn tie(&mut self, at: usize, t: &Tie, firm: f32, rub: f32) {
-        self.tied.set(at, t.to);
-        self.rests.set(at, t.from);
-        (self.cord[at], self.firmly[at], self.rub[at]) = (t.cord, firm, rub);
-        self.ties[at / N] |= firm > 0.;
-    }
     /// How hard the links of a thread together pulled at a point in the last step, N.
     fn pulls(&self, at: usize) -> f32 {
         let link = |at: usize| self.way.get(at) * self.pull[at];
@@ -438,46 +521,6 @@ impl Threads {
             Vec3A::ZERO
         };
         (next - last).length()
-    }
-    /// How ties pull at eight points that are at `go`.
-    #[inline(always)]
-    fn hang<W: Wide>(&self, at: usize, go: Way<W>) -> Hang<W> {
-        let zero = W::all(0.);
-        let off = go - Way::read(&self.tied, at);
-        let len = off.dot(off).root().max(W::all(1e-9));
-        let way = off * (W::all(1.) / len);
-        let over = (len - W::read(&self.cord, at)).max(zero);
-        let firm = W::read(&self.firmly, at);
-        let side = firm * over / len;
-        let along = zero.below(over, firm - side, zero);
-        let slip = go - Way::read(&self.rests, at);
-        let slip = slip - way * way.dot(slip);
-        let far = slip.dot(slip).root().max(W::all(1e-9));
-        let rub = W::read(&self.rub, at) / far.max(W::all(STICKS));
-        let slide = W::all(STICKS).below(far, rub * W::all(-SLIDES), zero);
-        Hang {
-            side: side + rub,
-            along: along - rub,
-            way,
-            slide,
-            slips: slip * (W::all(1.) / far),
-            force: (way * (firm * over) + slip * rub) * W::all(-1.),
-        }
-    }
-    /// What ties store and what they rub off, J.
-    #[inline(always)]
-    fn hung<W: Wide>(&self, at: usize, go: Way<W>) -> W {
-        let (zero, half) = (W::all(0.), W::all(0.5));
-        let off = go - Way::read(&self.tied, at);
-        let len = off.dot(off).root().max(W::all(1e-9));
-        let way = off * (W::all(1.) / len);
-        let over = (len - W::read(&self.cord, at)).max(zero);
-        let slip = go - Way::read(&self.rests, at);
-        let slip = slip - way * way.dot(slip);
-        let far = slip.dot(slip).root();
-        let sticks = W::all(STICKS);
-        let far = far.below(sticks, far * far * half / sticks, far - sticks * half);
-        W::read(&self.firmly, at) * over * over * half + W::read(&self.rub, at) * far
     }
     /// Pulls all threads to their rest at the end of a step of `h` seconds, each
     /// against its own inertia: one system of equations a thread, with one
@@ -539,8 +582,8 @@ impl Threads {
             let off = b - Way::read(&self.pushed, at);
             let light = W::read(&self.light, at).max(W::all(self.least)) * W::all(h * h);
             sum += off.dot(off) * half / light;
-            if self.ties[at / N] {
-                sum += self.hung(at, b);
+            for t in self.ties.iter().filter(|t| t.some[at / N]) {
+                sum += t.hung(at, b);
             }
             if k > 0 {
                 let at = at - self.wide;
@@ -577,8 +620,8 @@ impl Threads {
         let mut heavy = one / (W::read(&self.light, lane) * beat).max(least);
         let mut held = Hold::all(heavy);
         let mut load = (Way::read(&self.pushed, lane) - a) * heavy;
-        if self.ties[lane / N] {
-            let t = self.hang(lane, a);
+        for t in self.ties.iter().filter(|t| t.some[lane / N]) {
+            let t = t.hang(lane, a);
             held = t.hold(held);
             load = load + t.force;
         }
@@ -631,8 +674,8 @@ impl Threads {
                 .plus(side + next, firm, way - u * side);
             load = to * side + way * (along * way.dot(to) - pull);
             load = load + (Way::read(&self.pushed, at + wide) - b) * next;
-            if self.ties[(at + wide) / N] {
-                let t = self.hang(at + wide, b);
+            for t in self.ties.iter().filter(|t| t.some[(at + wide) / N]) {
+                let t = t.hang(at + wide, b);
                 held = t.hold(held);
                 load = load + t.force;
             }
@@ -698,12 +741,17 @@ impl Threads {
     /// link.
     #[inline(always)]
     fn yanks<W: Wide>(&mut self, at: usize, was: Way<W>, step: Way<W>, h: f32) -> W {
-        if !self.ties[at / N] {
+        let mut off = Way::<W>::zero();
+        let mut some = false;
+        for t in self.ties.iter_mut().filter(|t| t.some[at / N]) {
+            let force = t.hang(at, was).after(step);
+            force.write(&mut t.yank, at);
+            off = off + t.hang(at, was + step).force - force;
+            some = true;
+        }
+        if !some {
             return W::all(0.);
         }
-        let force = self.hang(at, was).after(step);
-        force.write(&mut self.yank, at);
-        let off = self.hang(at, was + step).force - force;
         let long = W::read(&self.rest, at).min(W::read(&self.rest, at.saturating_sub(self.wide)));
         off.dot(off).root() * W::read(&self.light, at) * W::all(h * h) / long
     }
@@ -815,6 +863,7 @@ impl Cells {
             moves: std::array::from_fn(|_| Trio::new(wide + 2 * N)),
             wholes: std::array::from_fn(|_| Trio::new(wide + 2 * N)),
         };
+        let cell = across_cell(sheet, f);
         let twist = (f.bias - 0.5) * 0.5 * (f.bend[0] + f.bend[1]);
         for j in 0..sheet.size[1] - 1 {
             for i in 0..sheet.size[0] - 1 {
@@ -824,6 +873,10 @@ impl Cells {
                 let [p, q, r, s] =
                     [p, q, r, s].map(|k| sheet.flat[k].expect("the cell has all of its corners"));
                 let area = 0.5 * (r - p).perp_dot(s - q).abs();
+                // Nothing is between corners that a cut moved onto one line.
+                if area < SHORTEST * cell * cell {
+                    continue;
+                }
                 let scale = 1. / (4. * area);
                 let at = j * wide + i;
                 c.scale[at] = scale as f32;
@@ -834,8 +887,8 @@ impl Cells {
         }
         c
     }
-    /// Shear and twist, one row after the other. Two neighbours in a row share
-    /// two points and move at once, so each counts on twice the give.
+    /// Shear and twist of `rows` rows of cells, one after the other. Two neighbours in a
+    /// row share two points and move at once, so each counts on twice the give.
     #[inline(always)]
     fn shear<W: Wide>(
         &mut self,
@@ -843,10 +896,9 @@ impl Cells {
         light: &[f32],
         loss: f32,
         h: f32,
-        wide: usize,
+        [rows, wide]: [usize; 2],
         down: bool,
     ) {
-        let rows = go.len() / wide - 1;
         let hh = W::all(h * h);
         let over = W::all(loss / h);
         let (one, two) = (W::all(1.), W::all(2.));
@@ -973,11 +1025,12 @@ impl Weave {
         let (wide, rows) = (pad(nu), pad(nv));
         let mut light = vec![0.; rows * wide + N];
         let mut area = vec![0.; rows * wide + N];
+        let most = sheet.mass.iter().copied().fold(0., f64::max);
         for j in 0..nv {
             for i in 0..nu {
                 let m = sheet.mass[j * nu + i];
                 if m > 0. {
-                    light[j * wide + i] = (1. / m) as f32;
+                    light[j * wide + i] = (1. / m.max(LEAST * most)) as f32;
                     area[j * wide + i] = (m / fabric.weight) as f32;
                 }
             }
@@ -989,12 +1042,15 @@ impl Weave {
             weft: Threads::new(&sheet, &fabric, 1, nv, wide, &light),
             cells: Cells::new(&sheet, &fabric, rows, wide),
             ties: vec![],
+            turns: vec![],
+            count: vec![0; rows * wide],
             share: vec![0.5; rows * wide],
             go: Trio::new(rows * wide + N),
             gone: Trio::new(rows * wide + N),
             speed: Trio::new(rows * wide + N),
             pushed: Trio::new(rows * wide + N),
             normal: Trio::new(rows * wide + N),
+            sums: vec![],
             fabric,
             sheet,
             rows,
@@ -1019,26 +1075,41 @@ impl Weave {
         self.weft.light[at] = light;
         self.warp.light[(at % self.wide) * self.rows + at / self.wide] = light;
     }
-    /// Take a part of a point out of the cloth. The answer is what it weighs, kg.
+    /// Take a part of a point out of the cloth, but never all of it: a hundredth stays,
+    /// or what is left would be infinitely light. The answer is what it weighs, kg.
     pub fn tear(&mut self, at: usize, part: f32) -> f32 {
+        if self.flat(at).is_none() {
+            return 0.;
+        }
+        let part = part.clamp(0., 0.99);
         let own = &mut self.sheet.mass[at / self.wide * self.sheet.size[0] + at % self.wide];
         let mass = *own * f64::from(part);
         *own -= mass;
         self.weigh(at, self.light[at] / (1. - part));
         mass as f32
     }
-    /// What holds points in this step in place of what held them before.
+    /// What holds points in this step in place of what held them before. Several may
+    /// hold the same point, and each pulls as it does alone.
     pub fn tie(&mut self, ties: Vec<Tie>, h: f32) {
-        let old = std::mem::take(&mut self.ties);
+        let old = std::mem::replace(&mut self.ties, ties);
         let turned = |at: usize| (at % self.wide) * self.rows + at / self.wide;
-        for t in &old {
-            self.warp.tie(turned(t.at), t, 0., 0.);
-            self.weft.tie(t.at, t, 0., 0.);
+        for (t, &turn) in old.iter().zip(&self.turns) {
+            self.warp.ties[turn].tie(turned(t.at), t, 0., 0.);
+            self.weft.ties[turn].tie(t.at, t, 0., 0.);
         }
         for t in [&mut self.warp, &mut self.weft] {
-            t.ties.fill(false);
+            t.ties.iter_mut().for_each(|t| t.some.fill(false));
         }
-        for t in &ties {
+        self.turns.clear();
+        for t in &self.ties {
+            let turn = self.count[t.at];
+            self.count[t.at] += 1;
+            self.turns.push(turn);
+            if turn == self.warp.ties.len() {
+                for t in [&mut self.warp, &mut self.weft] {
+                    t.ties.push(Ties::new(t.rest.len()));
+                }
+            }
             // What a hand holds needs no more.
             let light = self.light[t.at];
             if light == 0. {
@@ -1046,18 +1117,19 @@ impl Weave {
             }
             // Each tie is shared among warp and weft as they pull at it, for one that
             // does not pull could not tell when to hold against the other.
-            let [a, b] = [self.warp.pulls(turned(t.at)), self.weft.pulls(t.at)];
-            let least = 0.1 / light;
-            let now = (a + least) / (a + b + 2. * least);
             let share = &mut self.share[t.at];
-            *share += (now - *share) * 0.2;
+            if turn == 0 {
+                let [a, b] = [self.warp.pulls(turned(t.at)), self.weft.pulls(t.at)];
+                let least = 0.1 / light;
+                let now = (a + least) / (a + b + 2. * least);
+                *share += (now - *share) * 0.2;
+            }
             let firm = t.firm.min(2e4 / (light * h * h));
-            self.warp
-                .tie(turned(t.at), t, firm * *share, t.rub * *share);
-            self.weft
-                .tie(t.at, t, firm * (1. - *share), t.rub * (1. - *share));
+            self.warp.ties[turn].tie(turned(t.at), t, firm * *share, t.rub * *share);
+            let rest = 1. - *share;
+            self.weft.ties[turn].tie(t.at, t, firm * rest, t.rub * rest);
         }
-        self.ties = ties;
+        self.ties.iter().for_each(|t| self.count[t.at] = 0);
     }
     /// Seconds up to which bends of this mesh are as stiff as they should be. Each
     /// is solved alone, and a longer step is over before its neighbours know.
@@ -1092,7 +1164,9 @@ impl Weave {
                 }
             }
         }
-        let mut normal = vec![Vec3A::ZERO; x.len()];
+        let mut normal = std::mem::take(&mut self.sums);
+        normal.clear();
+        normal.resize(x.len(), Vec3A::ZERO);
         for j in 0..nv - 1 {
             for i in 0..nu - 1 {
                 let at = j * wide + i;
@@ -1107,17 +1181,20 @@ impl Weave {
                 } else {
                     // Half a cell at the edge of a pattern.
                     let there = self.sheet.corners(i, j).map(|c| c.is_some());
-                    if there.iter().filter(|t| **t).count() == 3 {
-                        let k: Vec<usize> = (0..4).filter(|&k| there[k]).map(|k| c[k]).collect();
+                    let mut gone = (0..4).filter(|&k| !there[k]);
+                    if let (Some(gone), None) = (gone.next(), gone.next()) {
+                        // The other three in order.
+                        let k: [usize; 3] = each!(3, k => c[k + usize::from(k >= gone)]);
                         let n = to(k[0], k[1]).cross(to(k[0], k[2]));
                         k.iter().for_each(|&k| normal[k] += n);
                     }
                 }
             }
         }
-        for (at, n) in normal.into_iter().enumerate() {
+        for (at, n) in normal.iter().enumerate() {
             self.normal.set(at, n.normalize_or_zero());
         }
+        self.sums = normal;
         if first {
             for t in [&mut self.warp, &mut self.weft] {
                 for k in 0..t.rest.len().saturating_sub(2 * t.wide) {
@@ -1170,8 +1247,9 @@ impl Weave {
     pub fn relax<W: Wide>(&mut self, h: f32, odd: bool) {
         let (rows, wide, loss) = (self.rows, self.wide, self.fabric.loss[0] as f32);
         without::<W>(&self.go, &mut self.cells.pushed);
+        let cells = [self.sheet.size[1] - 1, wide];
         self.cells
-            .shear::<W>(&mut self.go, &self.light, loss, h, wide, odd);
+            .shear::<W>(&mut self.go, &self.light, loss, h, cells, odd);
         let mut go = Self::to_warp::<W>(&self.go, std::mem::take(&mut self.warp.apart), rows, wide);
         let gone = std::mem::take(&mut self.warp.apart_gone);
         let gone = Self::to_warp::<W>(&self.gone, gone, rows, wide);
@@ -1184,14 +1262,15 @@ impl Weave {
         ] {
             flip::<W>(a, wide, rows, b);
         }
-        for t in &mut self.ties {
-            t.pull = self.warp.yank.get((t.at % wide) * rows + t.at / wide);
+        for (t, &turn) in self.ties.iter_mut().zip(&self.turns) {
+            let at = (t.at % wide) * rows + t.at / wide;
+            t.pull = self.warp.ties[turn].yank.get(at);
         }
         (self.warp.apart, self.warp.apart_gone) = (go, gone);
         self.weft.bow::<W>(&mut self.go, h);
         self.weft.stretch::<W>(&mut self.go, &self.gone, h);
-        for t in &mut self.ties {
-            t.pull += self.weft.yank.get(t.at);
+        for (t, &turn) in self.ties.iter_mut().zip(&self.turns) {
+            t.pull += self.weft.ties[turn].yank.get(t.at);
         }
     }
     /// How far all parts together pushed in the last step.
