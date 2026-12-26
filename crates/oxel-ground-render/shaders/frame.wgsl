@@ -62,7 +62,7 @@ struct Frame {
                        // pixel a metre away. How many of each drop are in a m3, and of each flake, and the
                        // wind along x and z. Then the way ahead, and how many of a size there is room for in a box.
                        // How the eye turns, rad/s. Last how wide flakes are over those of dense snowfall, and the
-                       // rain in mm/h
+                       // rain in mm/h, and for how many seconds along x and z ripples ran with the wind
     roofs: array<vec4f,6>,  // boxes that keep them off: middle from the eye and 1 if it is there, half its
                        // sides, and the turn from axes here into its own
     deck: array<vec4f,16>,  // the box of the clouds: where the eye is in it to the east and north as shares,

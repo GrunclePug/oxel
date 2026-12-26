@@ -2,7 +2,7 @@
 mod film;
 
 use oxel_divide::{Scenario, open};
-use oxel_ground::{Column, Controls, Domain, Location, Mesh, Particle};
+use oxel_ground::{Column, Controls, Domain, Falling, Location, Mesh, Particle};
 use oxel_ground_render::{
     Actors, Flame, Globe, Gpu, Look, Part, Renderer, Scene, Settings, Skin, Skylight, SolidVertex,
     Solids, Style, Sun, camera::Orbit, offscreen,
@@ -18,6 +18,8 @@ struct Stage {
     mesh: Mesh,
     /// Seconds of the world.
     time: f64,
+    /// Along x and z, m/s.
+    wind: [f64; 2],
     /// Shadows of the sun by rays.
     rays: bool,
     picture: oxel_ground_render::Picture,
@@ -60,6 +62,7 @@ impl Stage {
             world: open(Scenario::ProvingGround, 42),
             mesh: Mesh::default(),
             time: 0.,
+            wind: [0.; 2],
             rays: false,
             picture: Default::default(),
             observer: None,
@@ -146,6 +149,10 @@ impl Stage {
                     time: self.time,
                     rays: self.rays,
                     picture: self.picture,
+                    falling: Falling {
+                        wind: self.wind,
+                        ..Falling::default()
+                    },
                     ..Settings::default()
                 },
             },
@@ -1203,6 +1210,42 @@ fn a_shadow_bends_where_it_meets_the_water() {
             "{wrong:?} pixels of shade and of light in the wrong place, rays {rays}"
         );
     }
+}
+
+/// All ripples of a lake used to get lower by a third and higher again every 0.8 s, on
+/// water that nothing had touched.
+#[test]
+fn ripples_do_not_pulse_on_still_water() {
+    let mut pond = Pond::new();
+    pond.stage.wind = [3., 0.];
+    let style = flat(
+        "vec3f(0.)",
+        "let r=water_ripples(w).slope; return vec3f(4.*dot(r,r));",
+        "fn style_depths(d:Depths)->vec3f { return vec3f(0.); }",
+    );
+    pond.stage
+        .renderer
+        .set_style(&pond.stage.gpu, style, &mut ())
+        .unwrap();
+    let film: Vec<_> = (0..12)
+        .map(|_| {
+            pond.stage.time += 0.13;
+            pond.at(2.5, 0.9, &[])
+        })
+        .collect();
+    let moved = differ(&film[0], &film[1]);
+    assert!(moved > 2., "ripples stand still, {moved}");
+    let steep: Vec<f64> = film
+        .iter()
+        .map(|image| {
+            let sum: f64 = image.pixels().map(|p| f64::from(p[1])).sum();
+            sum / f64::from(SIZE[0] * SIZE[1])
+        })
+        .collect();
+    let [low, high] = [f64::min, f64::max].map(|f| steep.iter().copied().reduce(f).unwrap());
+    println!("mean square of the slopes {steep:.1?}");
+    assert!(low > 2., "there are no ripples, {steep:.1?}");
+    assert!(high < 1.2 * low, "ripples pulse, {steep:.1?}");
 }
 
 /// A slope that leans away from a sun of 20 degrees by 25 is dark on land. Under

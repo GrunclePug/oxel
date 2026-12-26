@@ -84,6 +84,9 @@ pub(crate) struct Falls {
     /// mm/h of rain and snow, how far the air and their fall took each size, and the
     /// speed of the air along X and Z.
     rate: [f64; 2],
+    /// Which way ripples run, and for how many seconds along x and z they have.
+    heads: [f64; 2],
+    ran: [f64; 2],
     drift: [DVec3; 6],
     wind: [f64; 2],
     from: f64,
@@ -111,6 +114,16 @@ impl Falls {
             *rate += (wants - *rate) * comes;
         }
         (self.wind, self.from, self.roofs) = (falling.wind, falling.from, falling.roofs);
+        // They keep their way in a calm.
+        let blows = self.wind[0].hypot(self.wind[1]);
+        if blows > 0.1 {
+            self.heads = self.wind.map(|v| v / blows);
+        } else if self.heads == [0.; 2] {
+            self.heads = [1., 0.];
+        }
+        for (ran, heads) in self.ran.iter_mut().zip(self.heads) {
+            *ran += heads * self.took;
+        }
         for (drift, speed) in self.drift.iter_mut().zip(SPEEDS) {
             let way = DVec3::new(self.wind[0], -speed, self.wind[1]) * self.took;
             *drift = (*drift + way).map(|v| v.rem_euclid(REPEATS));
@@ -165,6 +178,7 @@ impl Falls {
         frame.falls[10] = turns.as_vec3().extend(0.);
         frame.falls[11].x = flake(self.rate[1]) as f32;
         frame.falls[11].y = (self.rate[0] * below) as f32;
+        [frame.falls[11].z, frame.falls[11].w] = self.ran.map(|v| v as f32);
     }
     /// Into a pass that has the scene bound.
     pub fn draw<'a>(&self, pass: &mut RenderPass<'a>, look: &'a RenderPipeline) {
@@ -284,10 +298,18 @@ mod tests {
         let [slow, fast] = [15, 240].map(|rate| {
             let mut falls = Falls::default();
             (0..=2 * rate).for_each(|i| falls.go_on(&falling, f64::from(i) / f64::from(rate)));
-            falls.drift
+            (falls.drift, falls.ran)
         });
-        for (a, b) in slow.iter().zip(fast) {
+        for (a, b) in slow.0.iter().zip(fast.0) {
             assert!((*a - b).length() < 1e-9, "{a} and {b}");
         }
+        for (a, b) in slow.1.iter().zip(fast.1) {
+            assert!((a - b).abs() < 1e-9, "ripples ran {a} s and {b} s");
+        }
+        assert!(
+            (slow.1[0].hypot(slow.1[1]) - 2.).abs() < 1e-9,
+            "{:?}",
+            slow.1
+        );
     }
 }

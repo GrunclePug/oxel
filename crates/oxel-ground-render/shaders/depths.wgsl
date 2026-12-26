@@ -49,11 +49,7 @@ struct Beam {
     let at=(vec2f(f32(corner>>1u),f32(row+(corner&1u)))-NET_RIM)*(9./NET_GRID);
     var slope=vec2f(0.);
     // Finer ripples focus closer than the bed and blur below that.
-    for(var half=0;half<2;half++) {
-        for(var k=-2;k<=1;k++) {
-            slope+=ripple_weight(half)*ripple_height(k,0.)*ripple_at(vec3f(at.x,0.,at.y),k,half).xz;
-        }
-    }
+    for(var k=-2;k<=1;k++) { slope+=ripple_height(k,0.)*ripple_at(vec3f(at.x,0.,at.y),k).xz; }
     let ray=refract(-frame.sun.xyz,normalize(vec3f(-slope.x,1.,-slope.y)),1./1.333);
     let still=water_sun();
     let to=at+net_depth(f32(cascade_index.x))*(still.xz/still.y-ray.xz/ray.y);

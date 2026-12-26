@@ -18,8 +18,6 @@ fn water_radiance(uv:vec2f,point:vec3f) -> vec3f {
     return max(vec3f(0.),(behind_at(uv)-air.light)/max(air.through,vec3f(0.04)));
 }
 
-/// Variance of the slope of `noise_at` along one axis, over that of its height.
-const NOISE_STEEP=6.7;
 /// How much rougher gusts make water in some places than in others: patches some 4 to 40 m
 /// wide that come and go, dark where they mirror what is higher up.
 fn water_gusts(p:vec3f)->f32 {
@@ -120,49 +118,70 @@ fn water_fresnel(c:f32) -> f32 {
 
 struct Ripples {
     slope:vec2f,
-    hidden:f32,  // variance of what is finer than a pixel, as a share of the width of a ripple
-    spreads:f32, // and of its slope along one axis
+    hidden:f32, // slope variance finer than a pixel
+}
+/// How steep the wind makes ripples, over how steep they are in 3 m/s of it, after the
+/// slopes that Cox and Munk (1954) saw in the glitter of the sea.
+fn ripple_wind()->f32 {
+    return sqrt((0.003+0.00512*length(vec2f(frame.falls[7].w,frame.falls[8].w)))*(1./0.0184));
 }
 /// Height of the ripples of octave `k` on water of this speed, as a share of
 /// their width, CELL*2^k.
 fn ripple_height(k:i32, speed:f32)->f32 {
-    return (0.011+0.05*smoothstep(0.1,2.,speed))*exp2(0.22*f32(k));
+    return (0.011*ripple_wind()+0.05*smoothstep(0.1,2.,speed))*exp2(0.22*f32(k));
 }
-/// Slope and height of one of two copies of a ripple of height one, as in
-/// `noise_at`, at a place in `fine` coordinates.
-fn ripple_at(q:vec3f, k:i32, half:i32)->vec4f {
+/// Slope and height of ripples of height one, as in `noise_at`, at a place in `fine`
+/// coordinates. They run in two trains that cross each other, half a radian to each side
+/// of the wind, at the speed of waves twice as long as an octave is wide.
+fn ripple_at(q:vec3f, k:i32)->vec4f {
     let l=CELL*exp2(f32(k));
-    let drift=vec3f(0.21*f32(half),0.55*frame.settings.z*sqrt(l),0.37);
-    return textureSampleLevel(noise_volume,pack_sampler,
-        (vec3f(q.x,0.,q.z)/l+drift/max(l,0.05)*0.3+vec3f(7.*f32(k+5),0.,3.))*(1./32.),0.);
-}
-/// How much each of the two copies shows now. Their squares do not add up to
-/// one, so ripples breathe a little.
-fn ripple_weight(half:i32)->f32 {
-    return 1.-abs(2.*fract(frame.settings.z*(1./RIPPLE_PERIOD)+0.5*f32(half))-1.);
+    // Gravity and the tension of the surface, 0.0728 N/m.
+    let speed=sqrt(9.81*2.*l*(1./6.2831853)+0.0000728*6.2831853/(2.*l));
+    let way=frame.falls[11].zw*speed;
+    let turn=vec2f(0.87758,0.47943);
+    let a=way*turn.x+vec2f(-way.y,way.x)*turn.y;
+    let b=way*turn.x-vec2f(-way.y,way.x)*turn.y;
+    let shift=vec3f(7.*f32(k+5),0.,3.);
+    return 0.70711*(textureSampleLevel(noise_volume,pack_sampler,(vec3f(q.x-a.x,0.,q.z-a.y)/l+shift)*(1./32.),0.)
+        +textureSampleLevel(noise_volume,pack_sampler,(vec3f(q.x-b.x,0.37,q.z-b.y)/l+shift.zyx+vec3f(0.,11.,0.))*(1./32.),0.));
 }
 const RIPPLE_PERIOD=1.6;
-// Wind and current wrinkle the surface. The pattern drifts with the flow and
-// restarts out of phase in two copies, so it never stretches or jumps.
+/// Variance of the slope of `noise_at` along one axis, over that of its height.
+const NOISE_STEEP=6.7;
+// Wind and current wrinkle the surface. The pattern drifts with the flow. Two copies of it
+// start again in turn, so that it never stretches or jumps. Where the water stands both are
+// the same, and nothing starts again.
 fn water_ripples(w:Water)->Ripples {
-    let speed=min(length(w.flow),4.);
+    let pace=length(w.flow);
+    let speed=min(pace,4.);
     let calm=smoothstep(0.004,0.05,w.depth);
-    var out=Ripples(vec2f(0.),0.,0.);
-    for(var half=0;half<2;half++) {
-        let phase=fract(frame.settings.z*(1./RIPPLE_PERIOD)+0.5*f32(half));
-        let weight=ripple_weight(half);
-        let carried=w.p-vec3f(w.flow.x,0.,w.flow.y)*((phase-0.5)*RIPPLE_PERIOD);
-        for(var k=-3;k<=1;k++) {
-            let l=CELL*exp2(f32(k));
-            // Short waves live on moving water, long ones need open depth.
-            let rough=calm*ripple_height(k,speed)*smoothstep(0.,2.5*l,w.depth+0.02);
-            let seen=smoothstep(1.4,4.5,l/w.pixel);
-            if seen>0. { out.slope+=weight*seen*rough*ripple_at(fine(carried),k,half).xz; }
-            out.hidden+=weight*rough*rough*(1.-seen*seen);
+    let phase=fract(frame.settings.z*(1./RIPPLE_PERIOD));
+    let first=1.-abs(2.*phase-1.);
+    let shares=vec2f(first,1.-first);
+    let copies=select(1,2,pace>0.001);
+    // At a flat angle a pixel is far longer than wide. What it is too long for would
+    // sparkle, and blurs what the water mirrors instead.
+    let pixel=max(w.pixel,0.5*max(length(w.steps[0]),length(w.steps[1])));
+    var out=Ripples(vec2f(0.),0.);
+    for(var k=-3;k<=1;k++) {
+        let l=CELL*exp2(f32(k));
+        // Short waves live on moving water, long ones need open depth.
+        let rough=calm*ripple_height(k,speed)*smoothstep(0.,2.5*l,w.depth+0.02);
+        let seen=smoothstep(1.4,4.5,l/pixel);
+        out.hidden+=NOISE_STEEP*rough*rough*(1.-seen*seen);
+        if seen<=0. { continue; }
+        if copies==1 { out.slope+=seen*rough*ripple_at(fine(w.p),k).xz; continue; }
+        // Copies that no longer look alike take from each other's height where they mix.
+        let apart=smoothstep(0.15,0.7,pace*0.5*RIPPLE_PERIOD/l);
+        let keep=inverseSqrt(mix(1.,dot(shares,shares),apart));
+        for(var i=0;i<2;i++) {
+            let gone=(fract(phase+0.5*f32(i))-0.5)*RIPPLE_PERIOD;
+            let carried=w.p-vec3f(w.flow.x,0.,w.flow.y)*gone;
+            out.slope+=shares[i]*keep*seen*rough*ripple_at(fine(carried),k).xz;
         }
     }
     let rings=drops_ring(w.p,w.depth,w.pixel);
-    return Ripples(out.slope+rings.slope,out.hidden+rings.hidden,NOISE_STEEP*out.hidden+rings.spreads);
+    return Ripples(out.slope+rings.slope,out.hidden+rings.hidden);
 }
 /// Rain leaves less water on the ground than its crumbs are high, by this much as on
 /// fields that nobody tills (Zobeck and Onstad 1987).
@@ -198,7 +217,7 @@ const RING_STEEP=0.35;
 /// Rings in the rain on water of some depth, and the variance of slopes along one axis
 /// of those too fine to see.
 fn drops_ring(p:vec3f, depth:f32, pixel:f32)->Ripples {
-    var out=Ripples(vec2f(0.),0.,0.);
+    var out=Ripples(vec2f(0.),0.);
     let rate=drops_land();
     if rate<=0. || fall_misses(p-frame.eye.xyz,frame.falls[2].w) { return out; }
     // A film as thin as the drops has no waves.
@@ -225,7 +244,6 @@ fn drops_ring(p:vec3f, depth:f32, pixel:f32)->Ripples {
     // The mean square of the slopes above, over all places and all ages, for a drop per
     // m2 and s: 1.2e-5, half of it along each axis.
     out.hidden=0.6e-5*rate*free*(1.-seen*seen*min(1.,1./odds));
-    out.spreads=out.hidden;
     return out;
 }
 /// The border nearest to a place between two cells of a net, as holes leave it
