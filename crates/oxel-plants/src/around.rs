@@ -219,6 +219,33 @@ impl Shape {
         let on = p - (far - round) * way;
         (s, g.at + turn * on, turn * way, far - round)
     }
+    /// The lowest share of the way from `a` to `b` that it will press if it comes on along the
+    /// shortest way to the share that is nearest. A flat front touches a stem all along.
+    pub fn lowest(&self, g: &Guest, a: DVec3, b: DVec3, nearest: f64) -> f64 {
+        /// Sheet metal gives way by this before a trunk does, and a car that pitches by some
+        /// degrees leaves as much between the lower and the upper edge of its front, m.
+        const HARDLY: f64 = 0.05;
+        let back = (g.turn * self.turn).conjugate();
+        let (low, high, _) = self.form.core();
+        let place = |s: f64| back * (a.lerp(b, s) - g.at);
+        let off = |p: DVec3| p - p.clamp(low, high);
+        // As if it had come so far already.
+        let gap = off(place(nearest));
+        let meets = |s: f64| off(place(s) - gap).length() < HARDLY;
+        if meets(0.) {
+            return 0.;
+        }
+        let (mut out, mut near) = (0., nearest);
+        for _ in 0..12 {
+            let mid = 0.5 * (out + near);
+            if meets(mid) {
+                near = mid;
+            } else {
+                out = mid;
+            }
+        }
+        near
+    }
     /// Where a limb meets it that goes from `a` along `way`, of length 1: how far out that
     /// is, m, and the way out of the shape there.
     pub fn enters(&self, g: &Guest, a: DVec3, way: DVec3, reach: f64) -> Option<(f64, DVec3)> {
@@ -442,6 +469,32 @@ impl Guest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The front of a car presses a trunk from its lower edge on, however far it is still.
+    #[test]
+    fn a_front_presses_from_its_lower_edge_on() {
+        let shape = Shape::of(&Piece::block([[-1., -0.3, -2.], [1., 0.6, 2.3]]));
+        for (far, pitch) in [(0.02, 0.), (0.5, 0.05), (4., 0.), (4., -0.05), (4., 0.05)] {
+            let guest = Guest {
+                name: 0,
+                at: 0.72 * DVec3::Y,
+                turn: DQuat::from_rotation_x(pitch),
+                speed: DVec3::ZERO,
+                spin: DVec3::ZERO,
+                mobility: [[0.; 6]; 6],
+                shapes: vec![shape],
+                size: 3.,
+                got: [DVec3::ZERO; 2],
+            };
+            let foot = dvec3(0.1, 0., 2.3 + far);
+            let top = foot + 20. * DVec3::Y;
+            let nearest = shape.near(&guest, foot, top).0;
+            let height = 20. * shape.lowest(&guest, foot, top, nearest);
+            assert!(
+                (0.4..0.85).contains(&height),
+                "{height:.2} m at {far} m, pitched by {pitch}"
+            );
+        }
+    }
     /// The exact answer is the best of many tries.
     #[test]
     fn nearest_is_nearest() {

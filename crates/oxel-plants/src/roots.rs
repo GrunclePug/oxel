@@ -25,12 +25,16 @@ pub struct Law {
     pub reach: f64,
     /// Further displacement in which a sliding root loses most of its grip, m.
     pub slide: f64,
+    /// Roots that cannot go down go sideways: a plate is wider by its depth over the one that
+    /// there is room for, to this power. At 0.5 it would keep its volume.
+    pub widens: f64,
 }
 pub const LAW: Law = Law {
-    section: 0.276,
-    slender: 639.,
-    reach: 0.01257,
+    section: 0.302,
+    slender: 663.,
+    reach: 0.01115,
     slide: 0.0724,
+    widens: 0.298,
 };
 
 /// Root wood in tension over the live stem's rupture stress.
@@ -287,8 +291,7 @@ impl Roots {
         // Plate size, between Swiss winching tests and 2500 wind-thrown trees.
         let (wide, deep) = (2.65 * d.powf(0.77), 1.6 * d.powf(0.75));
         let depth = deep.min(home.rootable.max(0.1)).min(home.table().max(0.15));
-        // Roots that cannot go down go sideways: the plate keeps its volume.
-        let radius = wide * (deep / depth).sqrt().min(1.6);
+        let radius = wide * (deep / depth).powf(law.widens);
         let volume = 0.5 * PI * radius * radius * depth;
         let below = now(DVec3::ZERO);
         let ground = below.ground;
@@ -750,18 +753,19 @@ pub fn tightest(tree: &Tree, mut roots: Roots, rope: f64) -> Moment {
     let frozen = roots.pads.len() > PADS / 2;
     let mut pull = Pull::new(tree, &roots, rope);
     let tight = |m: &Moment| m.holds - m.leans;
-    // Steps of a third up to the top. Frozen ground has two of them, its crust and then its
-    // roots. Then the top of a parabola through the best and its neighbours.
+    // Steps of a third up to the top and a fifth past it: thin trees lean on the soil below
+    // them once more after their first roots have given way. Frozen ground has two tops, its
+    // crust and then its roots. Then the top of a parabola through the best and its neighbours.
     const STEPS: usize = 15;
     let mut all = [None; STEPS];
-    let mut last = f64::NEG_INFINITY;
+    let mut most = 0f64;
     for (i, one) in all.iter_mut().enumerate() {
         let m = pull.lean(&roots, 0.01 * WIDER.powi(i as i32), 1e-3);
         *one = Some((m, pull.at));
-        if !frozen && tight(&m) < last {
+        if !frozen && tight(&m) < 0.8 * most {
             break;
         }
-        last = tight(&m);
+        most = most.max(tight(&m));
     }
     let of = |i: usize| all.get(i).copied().flatten();
     let first = |a: usize, b: usize| {
@@ -769,11 +773,27 @@ pub fn tightest(tree: &Tree, mut roots: Roots, rope: f64) -> Moment {
         if far(b) > far(a) { b } else { a }
     };
     let best = (0..STEPS).fold(0, first);
-    let (top, at) = of(best).expect("it was solved");
-    let (Some((low, _)), Some((high, _))) = (best.checked_sub(1).and_then(of), of(best + 1)) else {
-        return top;
+    let mid = of(best).expect("it was solved");
+    let (Some(low), Some(high)) = (best.checked_sub(1).and_then(of), of(best + 1)) else {
+        return mid.0;
     };
-    let [a, b, c] = [&low, &top, &high].map(tight);
+    // Some tops are narrower than a step, so look half a step to both sides too.
+    let half = WIDER.sqrt();
+    let [left, right] = [half.recip(), half].map(|by| {
+        pull.at = mid.1;
+        let m = pull.lean(&roots, mid.0.angle * by, 1e-3);
+        (m, pull.at)
+    });
+    let row = [low, left, mid, right, high];
+    let top = (1..4).fold(1, |a, b| {
+        if tight(&row[b].0) > tight(&row[a].0) {
+            b
+        } else {
+            a
+        }
+    });
+    let [a, b, c] = [top - 1, top, top + 1].map(|i| tight(&row[i].0));
+    let (top, at) = row[top];
     let bends = a - 2. * b + c;
     let off = if bends < 0. {
         0.5 * (a - c) / bends
@@ -781,7 +801,7 @@ pub fn tightest(tree: &Tree, mut roots: Roots, rope: f64) -> Moment {
         0.
     };
     pull.at = at;
-    let peak = pull.lean(&roots, top.angle * WIDER.powf(off.clamp(-1., 1.)), 1e-3);
+    let peak = pull.lean(&roots, top.angle * half.powf(off.clamp(-1., 1.)), 1e-3);
     if tight(&peak) > tight(&top) {
         peak
     } else {

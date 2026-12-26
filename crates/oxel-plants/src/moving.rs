@@ -44,6 +44,12 @@ const FIBRES: f64 = 0.3;
 /// spruce, pine, birch and oak (Wood Handbook 2010, table 5-3). Fibres that are pulled
 /// sideways out of a break peel off at that.
 const SHEARS: f64 = 0.13;
+/// A stem splits along its rings under a shear of this share of its rupture stress: 2.6 to
+/// 3.8 MPa where it broke at 44 to 63 (Lundström 2009, table 1, 15 spruces). That is less
+/// than half of what small clear pieces bear, and it begins to give way at 0.91 of it.
+const SPLITS: f64 = 0.058 * 0.91;
+/// Shear in the middle of a round stem over its mean, from the same.
+const ROUND: f64 = 1.1;
 /// Of the splinters of a break this share is too thin to carry anything.
 const FRAYS: f64 = 0.5;
 /// Leaning farther than this, a tree has none of its roots left on the side to which it
@@ -77,7 +83,8 @@ pub struct Link {
     /// whips to and fro is bent no farther by each swing, so it does not add up.
     set: DVec3,
     bent: f64,
-    /// What stayed when the stem broke somewhere else, which spares the rest.
+    /// The part of that which strains no fibre: half of it where the stem split along its rings,
+    /// and all of it once the stem broke somewhere else, which spares the rest.
     spared: DVec3,
     pub turn: DQuat,
     pub spin: DVec3,
@@ -166,6 +173,11 @@ pub struct Plate {
 const RIM: usize = 9;
 /// Rounding of its edge, m.
 const EDGE: f64 = 0.02;
+/// Shares of a plate in its pit that go along with the foot, and of its inertia that turn with
+/// it. Its rim bends and lags: films of 15 blows show 0.7 of its volume follow, smaller in all
+/// three ways (Lundström 2009). And on the side to which it leans it folds at 0.7 of its radius
+/// (Lundström 2007), which leaves 0.85 of the area and 0.67 of what resists a turn.
+const FOLLOWS: [f64; 2] = [0.7 * 0.85, 0.55 * 0.67];
 /// A tipped plate stays with its lower side within a quarter of its radius of
 /// where it grew. Farther than this share it has left its pit.
 const LEAVES: f64 = 0.4;
@@ -308,11 +320,17 @@ impl Plate {
             rim: Default::default(),
         }
     }
-    /// Mass, centre above the foot and inertia of a paraboloid.
+    /// Mass, centre above the foot and inertia of a paraboloid, as far as it goes along.
     fn body(&self) -> (f64, f64, [f64; 2]) {
         let (m, r, h) = (self.soil + self.wood, self.radius, self.depth);
         let along = m * r * r / 3.;
-        (m, -h / 3., [0.5 * along + m * h * h / 18., along])
+        let across = 0.5 * along + m * h * h / 18.;
+        let [goes, turns] = self.roots.as_ref().map_or([1.; 2], |_| FOLLOWS);
+        (goes * m, -h / 3., [across, along].map(|i| turns * i))
+    }
+    /// The rest of it, kg: it weighs on the foot and does not go along at once.
+    fn lags(&self) -> f64 {
+        self.soil + self.wood - self.body().0
     }
 }
 
@@ -495,8 +513,20 @@ impl Moving {
         let last = self.links.last().expect("a piece has links");
         [self.links[0].from, last.from + last.long]
     }
+    /// All that weighs, kg.
     pub fn mass(&self) -> f64 {
+        self.goes_along() + self.plate.as_ref().map_or(0., Plate::lags)
+    }
+    /// All that has to be set in motion with it, kg.
+    fn goes_along(&self) -> f64 {
         self.links.iter().map(|l| l.mass).sum()
+    }
+    /// Weight of the part of the plate that lags, N, and where it hangs, from the foot.
+    fn lags(&self, turn: DQuat) -> [DVec3; 2] {
+        self.plate.as_ref().map_or([DVec3::ZERO; 2], |plate| {
+            let arm = turn * dvec3(0., plate.body().1, 0.);
+            [-plate.lags() * self.gravity * DVec3::Y, arm]
+        })
     }
     fn pose(&self, u: &[f64; SIZE], dt: f64) -> Pose {
         let mut p = Pose {
@@ -574,7 +604,8 @@ impl Moving {
     /// Energy of motion, of height and of the bent stem, J.
     pub fn energy(&self) -> [f64; 3] {
         let p = self.pose(&self.unknowns(), 0.);
-        let mut e = [0.; 3];
+        let [weight, arm] = self.lags(self.links[0].turn);
+        let mut e = [0., -weight.y * (self.at + arm).y, 0.];
         for (i, l) in self.links.iter().enumerate() {
             let (at, _) = p.point(i, l.centre * l.axis());
             e[0] += self.goes(&p, i);
@@ -838,7 +869,7 @@ impl Moving {
     }
     /// Push the whole of it, N s.
     pub fn push(&mut self, impulse: DVec3) {
-        self.speed += impulse / self.mass();
+        self.speed += impulse / self.goes_along();
     }
     /// The part of the ground around its home that its plate has raised by more than `by`: the
     /// way to its side, of length 1, and how far from the home it begins against that way, m.
@@ -994,7 +1025,7 @@ impl Moving {
         // Turning in circles is only right to the order of the step. What came
         // in from outside is exact, so the tree gets just that.
         let want = had + self.books.sum() - before;
-        self.speed += (want - self.momentum(self.at)[0]) / self.mass();
+        self.speed += (want - self.momentum(self.at)[0]) / self.goes_along();
     }
     /// Inertia, weight and what turning in circles asks for.
     fn masses(&self, p: &Pose, start: &[f64; SIZE], u: &[f64; SIZE], dt: f64, s: &mut System) {
@@ -1027,7 +1058,9 @@ impl Moving {
             force += own;
             s.push(3 + 3 * k, dt * moment);
         }
-        s.push(0, dt * force);
+        let [weight, arm] = self.lags(p.turn[0]);
+        s.push(3, dt * arm.cross(weight));
+        s.push(0, dt * (force + weight));
         s.add(0, 0, &(above * DMat3::IDENTITY));
         for k in 0..n {
             let row = 3 + 3 * k;
@@ -1050,9 +1083,19 @@ impl Moving {
             s.b[r] -= sum;
         }
     }
+    /// The largest difference of the moments at both ends of a link, N m: a short stub that is
+    /// pushed aside at its upper end splits before it breaks.
+    fn shears(&self, i: usize) -> f64 {
+        let l = &self.links[i];
+        let area = 0.25 * PI * self.tree.diameter(l.from + 0.5 * l.long).powi(2);
+        let most = SPLITS * self.tree.kind.rupture * self.tree.sound();
+        self.tough * most * area / ROUND * l.long
+    }
     fn springs(&self, p: &Pose, dt: f64, s: &mut System) {
-        for i in 1..self.links.len() {
-            let (moment, falls, _) = self.joint(p, dt, i);
+        let mut above = DVec3::ZERO;
+        for i in (1..self.links.len()).rev() {
+            let (moment, falls, ..) = self.joint(p, dt, i, above);
+            above = moment;
             let (a, b) = (3 * i, 3 + 3 * i);
             s.push(b, dt * moment);
             s.push(a, -dt * moment);
@@ -1062,8 +1105,9 @@ impl Moving {
         }
     }
     /// Moment of the joint below a link on it, how it falls with the spin of the
-    /// link, times `dt`, and the turn beyond what the wood bears.
-    fn joint(&self, p: &Pose, dt: f64, i: usize) -> (DVec3, DMat3, DVec3) {
+    /// link, times `dt`, the turn beyond what the wood bears, and whether it has split along its
+    /// rings by that and not bent. `above` is the moment of the joint at its other end.
+    fn joint(&self, p: &Pose, dt: f64, i: usize, above: DVec3) -> (DVec3, DMat3, DVec3, bool) {
         let l = &self.links[i];
         let turn = between(p.turn[i - 1], p.turn[i]) - p.turn[i - 1] * l.set;
         let lag = lag(self.lag, dt);
@@ -1071,16 +1115,32 @@ impl Moving {
         let left = l.tear.map_or(1., |t| t.holds());
         let (size, most) = (want.length(), left * self.tough * l.yields);
         let falls = dt * l.spring * (dt + lag);
-        if size <= most {
-            return (-want, falls * DMat3::IDENTITY, DVec3::ZERO);
+        // As far as the wood bends, and as far from the moment above as it bears the shear.
+        let bends = if size > most { most / size } else { 1. };
+        let (held, room) = (-bends * want, self.shears(i));
+        let off = held - above;
+        let far = off.length();
+        let split = above + room / far.max(room) * off;
+        // That only takes from what the spring gives.
+        let slips = far > room && split.length_squared() < held.length_squared();
+        if bends == 1. && !slips {
+            return (held, falls * DMat3::IDENTITY, DVec3::ZERO, false);
         }
-        let way = want / size;
-        let share = most / size;
+        let (moment, share, way) = if !slips {
+            (held, bends, want / size)
+        } else if split.dot(held) > 0. {
+            (split, bends * room / far, off / far)
+        } else {
+            (DVec3::ZERO, 0., off / far)
+        };
         // Across the bend it still turns the moment. A little stiffness along it
         // keeps the equations sound.
         let falls = falls * share * (DMat3::IDENTITY - outer(way)) + 0.02 * falls * outer(way);
-        let over = (turn.dot(way) - most / l.spring).max(0.) * way;
-        (-most * way, falls, over)
+        // The spring keeps of the turn what gives the moment, and the wood has given way by the
+        // rest. Where only the speed of a swing asks for more it has not.
+        let over = turn + moment / l.spring;
+        let gives = over.dot(turn) > 0.;
+        (moment, falls, if gives { over } else { DVec3::ZERO }, slips)
     }
     /// Note a force on its link.
     fn put(dt: f64, x: &Force, s: &mut System) {
@@ -1817,11 +1877,17 @@ impl Moving {
     ) {
         let mut books = self.books;
         books.weight -= self.mass() * self.gravity * dt * DVec3::Y;
-        for i in 1..self.links.len() {
-            let (.., over) = self.joint(p, dt, i);
+        let mut above = DVec3::ZERO;
+        for i in (1..self.links.len()).rev() {
+            let (moment, _, over, slips) = self.joint(p, dt, i, above);
+            above = moment;
             let below = p.turn[i - 1].conjugate();
             let l = &mut self.links[i];
             l.set += below * over;
+            // Split in two halves, a stem bends as far with half the strain in its fibres.
+            if slips {
+                l.spared += below * (0.5 * over);
+            }
             l.bent = l.bent.max((l.set - l.spared).length());
             if let Some(tear) = &mut l.tear {
                 let bend = between(p.turn[i - 1], p.turn[i]);
@@ -1940,6 +2006,8 @@ impl Moving {
                     let high = p.foot[0] + p.turn[0] * plate.corner(k) - bed.at;
                     plate.rim[k].sunk = (EDGE - high.dot(bed.normal)).max(0.);
                 }
+                let soil = plate.soil;
+                self.weigh(soil);
             }
         }
         // What the ground remembers, contact by contact.

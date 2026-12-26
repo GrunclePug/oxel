@@ -1181,14 +1181,16 @@ fn strikes(v: &Visitor, piece: &Piece, dt: f64) -> bool {
         near
     })
 }
-/// Where on its way from `a` to `b` a stem comes within `ahead` of a body.
+/// Where on its way from `a` to `b` a stem comes within `ahead` of a body, at the lower edge of
+/// what comes at it: over that it bends, as its foot stays behind.
 fn touches(g: &Guest, a: DVec3, b: DVec3, ahead: f64, thick: impl Fn(f64) -> f64) -> Option<f64> {
     let near = |shape: &Shape| {
         let (s, _, _, gap) = shape.near(g, a, b);
-        (gap < thick(s) + ahead).then_some((gap, s))
+        (gap < thick(s) + ahead).then_some((gap, s, *shape))
     };
-    let first = |a: (f64, f64), b: (f64, f64)| if b.0 < a.0 { b } else { a };
-    g.shapes.iter().filter_map(near).reduce(first).map(|h| h.1)
+    let first = |a: (f64, f64, Shape), b: (f64, f64, Shape)| if b.0 < a.0 { b } else { a };
+    let (_, s, shape) = g.shapes.iter().filter_map(near).reduce(first)?;
+    Some(shape.lowest(g, a, b, s))
 }
 
 /// Cables.

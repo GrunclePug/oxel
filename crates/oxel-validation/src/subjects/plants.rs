@@ -106,7 +106,7 @@ static TARGETS: LazyLock<Targets> =
 /// Misses that nobody has closed, by the reason. Each is compared all the same.
 const GAPS: &[(&str, &[&str])] = &[
     (
-        "1 % over the range with a root law fitted to spruces alone",
+        "15 % over the range with a root law fitted to spruces alone",
         &["pull.scots"],
     ),
     (
@@ -114,20 +114,20 @@ const GAPS: &[(&str, &[&str])] = &[
         &["turn.peak_20", "turn.peak_60"],
     ),
     (
-        "oxel-soil/contact.rs firmer packed-soil bearing raises birch root-plate pull-over moment 0.08% past 118.0 to 118.09",
-        &["pull.birch"],
+        "packed soil bears more since the last fit of the root law, which wants another",
+        &["pull.birch", "pull.oak_23", "break.scots"],
     ),
     (
         "twice as strong as the one tree pulled, reason unknown, a smaller oak fits",
         &["pull.oak_37"],
     ),
     (
-        "a sixth over the range, heart roots have little data, reason unknown",
+        "a third over the range, heart roots have little data, reason unknown",
         &["pull.gravel"],
     ),
     (
         "the plate is too light without the peat and litter of wet ground",
-        &["share.roots"],
+        &["share.roots", "share.weight"],
     ),
     (
         "wet soil holds a tree as well as dry, reason unknown",
@@ -154,12 +154,22 @@ const GAPS: &[(&str, &[&str])] = &[
         &["sway.pine_31", "sway.birch_28"],
     ),
     (
+        "shallow plates widen a little too much for thick trees, as one power serves all",
+        &["pull.davos_49"],
+    ),
+    (
         "the paper does not give shape and weight of the root disk",
         &["float.start_rootwad"],
     ),
     (
-        "a blow breaks nearly every stem before its roots give way, reason unknown",
-        &["hit.below", "hit.breaks", "knock.stem"],
+        "the stub below a blow has no give in shear, by estimate half of it, so the stem moves \
+         late and breaks too soon",
+        &["hit.breaks", "hit.turns", "hit.moves", "hit.scatter"],
+    ),
+    (
+        "the pickup comes with up to twenty times what a tree bears and pushes on, the trolley \
+         of the paper with once or twice that",
+        &["knock.both"],
     ),
 ];
 fn judge(bench: &mut Bench, id: &str, got: f64) {
@@ -174,6 +184,11 @@ const ROPE: f64 = 0.35;
 
 fn free(depth: f64) -> Ground {
     Ground::new([0.1, 0.35, 0.55, 0.], depth, 0.3)
+}
+/// Above Davos, where Lundström pulled and hit his trees: 5 to 40 cm of dystric Cambisol with
+/// "frequent stones", which are 15 to 40 % of a soil (FAO 1998).
+fn davos() -> Ground {
+    Ground::new([0.3, 0.28, 0.42, 0.], 0.4, 0.3)
 }
 fn gley(depth: f64) -> Ground {
     Ground::new([0., 0.1, 0.5, 0.4], depth, 0.7).wet_below(0.3)
@@ -248,6 +263,14 @@ fn winch_swiss(bench: &mut Bench) {
         plot(bench, id, c);
         let size = tree.dbh.powi(2) * tree.height;
         judge(bench, id, peak(c) / 1e3 / size);
+    }
+    for (id, d, h) in [
+        ("pull.davos_25", 0.25, 21.),
+        ("pull.davos_35", 0.35, 26.),
+        ("pull.davos_49", 0.49, 29.),
+    ] {
+        let c = pull(&Tree::new(&SPRUCE, d, h), davos(), davos(), 0.2);
+        judge(bench, id, peak(&c) / 1e3 / (d * d * h));
     }
     let tops = c.each_ref().map(|c| strongest(c).angle);
     for (id, angle) in ["turn.peak_20", "turn.peak_40", "turn.peak_60"]
@@ -845,18 +868,20 @@ const TROLLEY: [[f64; 8]; 15] = [
     [0.43, 32., 50.0, 13.3, 492., 0.95, 35., 139.],
 ];
 /// How a tree took a hit: whether it stands, whether its stem broke, and the
-/// share of the energy that went below the ground until the trolley stopped.
+/// share of the energy that went below the ground until the trolley stopped: into roots and
+/// soil that gave way, and into the plate that moves (groups IV to VII of table 6).
 struct Took {
     stands: bool,
     breaks: bool,
     below: f64,
 }
-fn trolley(tree: &Tree, row: &[f64; 8], energy: f64, rate: f64) -> Took {
+/// A trolley on its wires, about to hit a tree with an energy, and the way that it goes.
+fn rolls(tree: &Tree, row: &[f64; 8], energy: f64) -> (Moving, [Guest; 1], DVec3) {
     let [.., mass, height, slope, _] = *row;
     let slope = slope.to_radians();
     let way = dvec3(slope.cos(), -slope.sin(), 0.);
     let speed = (2. * energy / mass).sqrt();
-    let mut guest = [Guest {
+    let guest = [Guest {
         name: 0,
         at: dvec3(-0.5 * tree.diameter(height) - 0.01, height, 0.),
         turn: DQuat::IDENTITY,
@@ -879,8 +904,22 @@ fn trolley(tree: &Tree, row: &[f64; 8], energy: f64, rate: f64) -> Took {
         size: 0.7,
         got: [DVec3::ZERO; 2],
     }];
-    let roots = grown(tree, free(1.2), free(1.2));
-    let mut t = Moving::struck(tree, DVec3::ZERO, roots, height);
+    let roots = grown(tree, davos(), davos());
+    (Moving::struck(tree, DVec3::ZERO, roots, height), guest, way)
+}
+/// The tree of a row of the table.
+fn hit_tree(row: &[f64; 8]) -> Tree {
+    let [d, h, rupture, stiff, ..] = *row;
+    let kind = Species {
+        rupture: rupture * 1e6,
+        stiffness: stiff * 1e9,
+        ..SPRUCE
+    };
+    Tree::new(Box::leak(Box::new(kind)), d, h)
+}
+fn trolley(tree: &Tree, row: &[f64; 8], energy: f64, rate: f64) -> Took {
+    let (mut t, mut guest, way) = rolls(tree, row, energy);
+    let speed = guest[0].speed.length();
     let dt = 1. / rate;
     let (mut roots, mut below) = (0., None);
     let took = |below: Option<f64>, stands, breaks| Took {
@@ -899,7 +938,7 @@ fn trolley(tree: &Tree, row: &[f64; 8], energy: f64, rate: f64) -> Took {
         );
         roots -= force.dot(t.speed) + moment.dot(t.links[0].spin);
         if below.is_none() && guest[0].speed.dot(way) < 0.03 * speed {
-            below = Some(roots / energy);
+            below = Some((roots + t.foot_goes()) / energy);
         }
         let [z, used] = t.strain();
         // Tops that whip off leave the tree standing, as they did there.
@@ -917,14 +956,8 @@ fn trolley(tree: &Tree, row: &[f64; 8], energy: f64, rate: f64) -> Took {
 }
 fn hit(bench: &mut Bench) {
     let most = |row: &[f64; 8], rate: f64| {
-        let [d, h, rupture, stiff, .., measured] = *row;
-        let kind = Species {
-            rupture: rupture * 1e6,
-            stiffness: stiff * 1e9,
-            ..SPRUCE
-        };
-        let tree = Tree::new(Box::leak(Box::new(kind)), d, h);
-        let measured = measured * 1e3;
+        let tree = hit_tree(row);
+        let measured = row[7] * 1e3;
         let (mut low, mut high) = (0.1 * measured, 5. * measured);
         let (mut below, mut breaks) = (f64::NAN, false);
         for _ in 0..7 {
@@ -969,6 +1002,25 @@ fn hit(bench: &mut Bench) {
         .zip(&all)
         .map(|(row, fine)| most(row, 4. / tick()).0 / fine.0);
     judge(bench, "hit.rate", coarse.sum::<f64>() / n);
+    // Tree A8 was filmed: 592 kg at 13.3 m/s, and what had moved after 34 ms.
+    let row = &TROLLEY[7];
+    let (mut t, mut guest, _) = rolls(&hit_tree(row), row, 0.5 * 592. * 13.3 * 13.3);
+    let dt = 1. / 1920.;
+    let mut until = None;
+    for i in 0..400 {
+        let around = level(&t);
+        t.step(dt, &around, &mut guest, &mut []);
+        // Its front begins a centimetre from the bark.
+        if until.is_none() && !t.is_touched() {
+            continue;
+        }
+        if i >= *until.get_or_insert(i + (0.034 / dt) as usize) {
+            break;
+        }
+    }
+    judge(bench, "hit.turns", t.lean().to_degrees());
+    judge(bench, "hit.slides", 1e3 * t.at.x);
+    judge(bench, "hit.moves", 1e3 * t.point(2.1)[0].x);
 }
 
 /// What gave way as a pickup ran into a tree: its stem, its roots, or both.
@@ -1008,7 +1060,8 @@ fn rammed(tree: &Tree, ground: Ground, speed: f64, pushed: bool) -> Yields {
         tree,
         DVec3::ZERO,
         grown(tree, ground, ground),
-        0.7,
+        // Over the lower edge of its front, as in the woods.
+        HIGH - 0.11,
     )];
     let dt = 0.25 * tick();
     let mut stem = false;
@@ -1017,7 +1070,10 @@ fn rammed(tree: &Tree, ground: Ground, speed: f64, pushed: bool) -> Yields {
             let around = level(&part);
             part.once(dt, &around, &mut truck, &mut []);
             let top = part.snap(0.5);
-            stem |= top.is_some() || part.links.iter().any(|l| l.tear.is_some());
+            // Tops that whip off do not count, as in table 5.
+            let low = |z: f64| z < 0.35 * tree.height;
+            let torn = part.links.iter().any(|l| l.tear.is_some() && low(l.from));
+            stem |= torn || top.as_ref().is_some_and(|top| low(top.span()[0]));
             parts.extend([part].into_iter().chain(top));
         }
         let truck = &mut truck[0];
@@ -1066,10 +1122,11 @@ fn knock(bench: &mut Bench) {
     let slow = run(&conifers, &[free(0.6), gley(0.6), shallow], &[1.5], true);
     judge(bench, "knock.slow", share(&slow, |y| y.roots && !y.stem));
     let blows = [8., 15.];
+    let there = run(&every, &[davos()], &blows, false);
     let firm = run(&every, &[free(1.2)], &blows, false);
     let weak = run(&every, &[gley(1.2), shallow], &blows, false);
-    judge(bench, "knock.stem", share(&firm, |y| y.stem && !y.roots));
-    judge(bench, "knock.both", share(&firm, |y| y.stem && y.roots));
+    judge(bench, "knock.stem", share(&there, |y| y.stem && !y.roots));
+    judge(bench, "knock.both", share(&there, |y| y.stem && y.roots));
     let tips = |all: &[Yields]| share(all, |y| y.roots && !y.stem);
     judge(bench, "knock.weak", tips(&weak) - tips(&firm));
 }
