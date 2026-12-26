@@ -15,6 +15,7 @@ pub mod crowd_floor;
 mod daylight;
 mod deck;
 mod depths;
+mod exposure;
 mod falls;
 mod flames;
 mod frame;
@@ -491,6 +492,8 @@ pub struct Renderer {
     under: crowd_floor::Under,
     /// Replace it with [`Meter::start`] to measure each pass.
     pub meter: Meter,
+    /// Share of the sunlight that gets past the clouds to the land around the eye.
+    open: f32,
 }
 
 /// Compile a style, returning its first WGSL error instead of panicking.
@@ -721,6 +724,7 @@ impl Renderer {
             port: Default::default(),
             under,
             meter: Meter::default(),
+            open: 1.,
         })
     }
 
@@ -807,6 +811,7 @@ impl Renderer {
         if day.is_none() && self.moving.take().is_some_and(|m| m.light.is_some()) {
             self.relight(gpu);
         }
+        self.open = 1.;
         let Some(sky) = sky else {
             self.deck = None;
             return;
@@ -818,6 +823,7 @@ impl Renderer {
         }
         let sun = day.map_or(self.survey.sun.as_dvec3().to_array(), |d| d.sun);
         deck.update(gpu, sky, sun, wait);
+        self.open = deck.lit_around(&sky.clouds, sky.eye) as f32;
         if let Some(day) = day {
             let moving = self
                 .moving
@@ -932,16 +938,21 @@ impl Renderer {
         let moving = self.moving.as_ref().and_then(|m| m.light);
         let mut light = moving.unwrap_or_else(|| daylight::conditions(&self.survey, over));
         light.extinction += falls::dims(&s.settings.falling) as f32;
-        let light = if let Some(globe) = &s.globe {
-            globe.light(light)
-        } else {
-            light
-        };
+        let mut gains = exposure::gains(&light, self.open, &s.settings.picture.finish);
+        if let Some(globe) = &s.globe {
+            gains = exposure::aloft(
+                gains,
+                light.gained,
+                globe.share() as f32,
+                &s.settings.picture.finish,
+            );
+            light = globe.light(light);
+        }
         let level = light.aloft * light.solar.y.max(0.);
         let below = (light.above + level * light.clear) * deck::LAND;
         let aloft = [light.aloft, light.above, light.above + level, below];
         let sun = light.sun;
-        let mut frame = Frame::new(lens, light, s.settings, self.style.tuning);
+        let mut frame = Frame::new(lens, light, gains, s.settings, self.style.tuning);
         let mut back = None;
         let eye_world = lens.anchor.translated(lens.eye.as_dvec3().to_array());
         let forward = (lens.focus - lens.eye).as_dvec3().normalize_or_zero();

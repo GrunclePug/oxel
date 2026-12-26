@@ -1572,6 +1572,76 @@ fn snow_and_dry_sand_send_back_the_light_of_their_colour() {
         assert!((0.85..1.15).contains(&share), "{name}: {share}");
     }
 }
+/// Snow is just below white on the screen at every height of the sun, and light grey in the
+/// shade of a cloud, where it was at 60 % once. Dark soil stays dark all the same.
+#[test]
+fn snow_is_white_on_the_screen_and_soil_is_not() {
+    let mut stage = Stage::new();
+    let ground = |snow_depth: f64| {
+        Domain::new_empty(move |_: [f64; 2]| Column {
+            soil: [0., 0., 0.5, 0.],
+            snow_depth,
+            snow_density: 150.,
+            snow_grain_mm: 0.3,
+            ..Column::default()
+        })
+    };
+    let above = |target| Orbit {
+        target,
+        yaw: 0.4,
+        pitch: 1.2,
+        range: 8.,
+        following: false,
+        align: false,
+        glance: 0.,
+        ..Orbit::default()
+    };
+    let middle = |image: image::RgbaImage| {
+        let mut all: Vec<_> = image.pixels().map(|p| p.0[1]).collect();
+        all.sort_unstable();
+        all[all.len() / 2]
+    };
+    let sun = |elevation| Sun {
+        azimuth: 40.,
+        elevation,
+    };
+    for elevation in [21., 33., 60.] {
+        stage.renderer.set_sun(&stage.gpu, sun(elevation));
+        let [soil, snow] = [0., 0.3].map(|depth| {
+            stage.world = ground(depth);
+            let camera = above(Location::new(0.5, 0.5, 6.));
+            middle(stage.seen(&camera, SIZE, &[]).expect("a picture"))
+        });
+        println!("sun at {elevation}: snow {snow}, soil {soil}");
+        assert!((218..=245).contains(&snow), "{elevation}: snow at {snow}");
+        assert!(soil < 160, "{elevation}: soil at {soil}");
+    }
+    stage.renderer.set_sun(&stage.gpu, sun(21.));
+    stage.world.set_weather(0., -5., false);
+    let clouds = stage.world.clouds();
+    let shades = (0..40).find_map(|i| {
+        let camera = above(Location::new(f64::from(i) * 250. - 5000., 0.5, 6000.));
+        let sky = Skylight {
+            day: None,
+            clouds: clouds.clone(),
+            pace: 1.,
+            blows: vec![],
+            habit: Default::default(),
+            look: Default::default(),
+            eye: camera.eye(),
+            time: 0.,
+        };
+        stage.renderer.follow(&stage.gpu, Some(&sky), true);
+        let dark = [-150., 0., 150.].iter().all(|x| {
+            let near = camera.target.translated([*x, 0., 0.]);
+            stage.renderer.sunlit(&clouds, near) < 0.05
+        });
+        dark.then(|| stage.seen(&camera, SIZE, &[]).expect("a picture"))
+    });
+    let shade = middle(shades.expect("a cloud between here and the sun"));
+    println!("in the shade: snow {shade}");
+    assert!((185..=222).contains(&shade), "snow at {shade} in the shade");
+}
 /// Half as deep as wide, and long.
 fn trench() -> Domain {
     Domain::new_empty(|[x, _]: [f64; 2]| Column {

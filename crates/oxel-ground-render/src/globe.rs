@@ -112,7 +112,7 @@ fn ease(x: f64, [low, high]: [f64; 2]) -> f64 {
 
 impl Globe<'_> {
     /// Its share in the light of the picture.
-    fn share(&self) -> f64 {
+    pub(crate) fn share(&self) -> f64 {
         ease(self.over, RISES)
     }
     /// The sun as it shines where the eye is.

@@ -69,7 +69,18 @@ params! {
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Finish {
         /// How bright everything is. The eye gets used to dark and light by itself.
-        pub exposure: f64 = 3.1, "exposure" [0.2..=50., "×", 0.1];
+        pub exposure: f64 = 3.8, "exposure" [0.2..=50., "×", 0.1];
+        /// How far it does, from noon to night. 0 shows how dark it really gets, at 1 a
+        /// night is as bright as a day.
+        pub adapts: f64 = 0.86, "gets used to light" [0.0..=1., unit::PERCENT, 0.01];
+        /// How far the shade of a cloud over the eye counts for that, and not only the
+        /// land around it. At 0 shade stays dark.
+        pub shade: f64 = 0.65, "gets used to shade" [0.0..=1., unit::PERCENT, 0.05];
+        /// How far it takes the blue of such a shade for white, so that snow in it is cool
+        /// and not blue. Sunlight keeps its colour.
+        pub balance: f64 = 0.3, "gets used to colour" [0.0..=1., unit::PERCENT, 0.05];
+        /// How much light is white on the screen. Middle grey is 0.18.
+        pub white: f64 = 10., "white at" [1.0..=64., "", 0.5];
         /// Darker shade beside brighter light. 1 is what the film curve gives.
         pub contrast: f64 = 1.2, "contrast" [0.4..=3., "×", 0.01];
         /// How strong colours are. 0 is black and white.

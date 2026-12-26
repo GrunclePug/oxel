@@ -27,10 +27,10 @@ impl Default for Sun {
 
 /// Clouds are white by day, though the light on them is that of a low sun.
 pub(super) const WHITE: DVec3 = DVec3::new(0.86, 1.02, 1.1);
-/// An eye gets used to the dark, but not all the way: light on level ground below
-/// which that begins, and the power by which it does. A clear night looks 14 times
-/// darker than a day, and not a hundred million times. Set by eye, so that one
-/// can see where one drives.
+/// The numbers for the card hold little below a ten thousandth. So what comes from a sky
+/// in the dark is made this much brighter before it gets there: light on level ground
+/// below which that begins, and the power by which it does. [`Conditions::gained`] says
+/// how much it was, and the exposure takes it off again.
 const DIM: f64 = 0.7;
 const USED: f64 = 0.9;
 
@@ -47,8 +47,6 @@ pub(super) fn veils(cover: f64) -> f64 {
 pub(super) fn dulls(cover: f64) -> f64 {
     1. - 0.75 * cover.powf(1.4)
 }
-/// How much brighter a picture gets for an eye that is used to so much light on
-/// level ground.
 pub(super) fn used(light: f64) -> f64 {
     (1. + (DIM / light).powi(2)).powf(0.5 * USED)
 }
@@ -113,8 +111,11 @@ pub struct Conditions {
     pub clear: f32,
     /// Share of the light in the table for a closed sky that comes through this one.
     pub dulls: f32,
-    /// Gain of the picture beside that of a fair day.
-    pub used: f32,
+    /// On level ground, before any gain: of the sun without clouds, and of the sky with them.
+    pub level: Vec3,
+    pub veiled: Vec3,
+    /// How much brighter all other light here is already, beside a tint after sunset.
+    pub gained: f32,
     pub extinction: Vec3,
     /// How much of the sun's disc is to be seen, and the sine of the height of the
     /// sky that near haze has its light from.
@@ -136,7 +137,6 @@ pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
     let cloud = cloud * dulls(over.cover);
     let veils = veils(over.cover);
     let diffuse = sky.lerp(cloud, veils);
-    let light = luma(level * (1. - veils) + diffuse);
     Conditions {
         sun,
         solar: sun,
@@ -147,7 +147,9 @@ pub(super) fn conditions(survey: &Survey, over: Over) -> Conditions {
         above: sky.as_vec3(),
         clear: (1. - veils) as f32,
         dulls: dulls(over.cover) as f32,
-        used: (used(light) / used(luma(level + sky))) as f32,
+        level: level.as_vec3(),
+        veiled: diffuse.as_vec3(),
+        gained: 1.,
         extinction: column.extinction().as_vec3(),
         disc: disc(over.lit),
         near: 0.,
@@ -217,7 +219,7 @@ mod tests {
     use super::*;
 
     /// Without a cloud the light is that of a clear day. A few heaps take little of it
-    /// and a closed layer three quarters, of which the eye gets half back.
+    /// and a closed layer three quarters.
     #[test]
     fn clouds_take_as_much_light_as_they_should() {
         let survey = Survey::new(Sun::default());
@@ -230,18 +232,17 @@ mod tests {
                 },
             );
             let level = c.direct * (c.clear * c.sun.y) + c.diffuse;
-            (luma(level.as_dvec3()), f64::from(c.used))
+            luma(level.as_dvec3())
         };
         let clear = survey.sky + survey.column.beam() * survey.column.sine;
-        assert!((all(0.).0 / luma(clear) - 1.).abs() < 1e-5 && all(0.).1 == 1.);
+        assert!((all(0.) / luma(clear) - 1.).abs() < 1e-5);
         // Kasten and Czeplak 1980: 1 - 0.75 n^3.4. White takes a little of the red.
         for cover in [0.25_f64, 0.5, 1.] {
-            let (light, used) = all(cover);
+            let light = all(cover);
             assert!(
-                (light / all(0.).0 / (1. - 0.75 * cover.powf(3.4)) - 1.).abs() < 0.03,
+                (light / all(0.) / (1. - 0.75 * cover.powf(3.4)) - 1.).abs() < 0.03,
                 "{cover}: {light}"
             );
-            assert!((1. ..2.).contains(&used), "{cover}: {used}");
         }
     }
 }

@@ -16,7 +16,7 @@ struct Frame {
     sun: vec4f,        // direction, unit multiplier (direct irradiance in insolation.rgb)
     phase: vec4f,      // wrapped xz, anchor height, near plane
     viewport: vec4f,   // width, height, reciprocal width, reciprocal height
-    insolation: vec4f, // linear colour of direct light past all clouds, exposure
+    insolation: vec4f, // linear colour of direct light past all clouds, exposure as a mean of `gains`
     ambient: vec4f,    // sky irradiance, share of the sky without clouds and of the land in the sun
     settings: vec4f,   // diagnostic view, detail level, time (s), shadow texel
     fine: vec4f,       // mesh anchor modulo 9 m on each axis, 1 if haze can cast a shadow, 2 with haze in view
@@ -49,6 +49,7 @@ struct Frame {
     hole: vec4f,       // middle xz and half the width of the ground mesh, 0
     solar: vec4f,      // where the sun stands, also when it has set, while sun is where shadows come from.
                        // Sine of the height in the sky that near haze has its light from after sunset
+    gains: vec4f,      // what the picture multiplies each colour of light by, see exposure.rs
     falls: array<vec4f,12>, // three sizes of drops and three of flakes: how far they came from the eye in m, and
                        // their fall in m/s. Then the air as it goes past the eye in m/s, and the width of a
                        // pixel a metre away. How many of each drop are in a m3, and of each flake, and the

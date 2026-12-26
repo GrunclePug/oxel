@@ -19,7 +19,10 @@ use oxel_ground::{
     },
     systems::{params, params::unit},
 };
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::{
+    f64::consts::TAU,
+    sync::mpsc::{Receiver, Sender, channel},
+};
 use turns::{Moment, Studio, Turns};
 use wgpu::*;
 
@@ -109,6 +112,12 @@ impl Default for Over {
     fn default() -> Self {
         Self { cover: 0., lit: 1. }
     }
+}
+
+/// Share of the sunlight that somebody gets who is so much `under` the clouds, where these
+/// let `lit` of it through and `higher` ones hide the rest.
+fn opens(lit: f64, under: f64, higher: f64) -> f64 {
+    1. - under * (1. - lit * (1. - higher))
 }
 
 struct Wish {
@@ -571,6 +580,21 @@ impl Deck {
         let depth = self.turns.left * depths.sum::<f64>();
         (-self.holds * depth).exp()
     }
+    /// The same for the land around a place, as a mean. It changes slowly where the edge of
+    /// a shadow goes over it, so nobody sees an exposure jump that follows it.
+    pub fn lit_around(&self, clouds: &Clouds, at: Location) -> f64 {
+        const WIDE: f64 = 80.;
+        const RING: usize = 8;
+        let ring = (0..RING).map(|k| {
+            let (s, c) = (TAU * k as f64 / RING as f64).sin_cos();
+            self.lit(clouds, at.translated([WIDE * s, 0., WIDE * c]))
+        });
+        let mean = (2. * self.lit(clouds, at) + ring.sum::<f64>()) / (RING + 2) as f64;
+        // Without a state there are no clouds in the picture yet.
+        self.now.map_or(1., |(all, _)| {
+            opens(mean, all[7].x.into(), all[11].z.into())
+        })
+    }
     /// The states that are in the picture, and how much of it each is.
     fn shown(&self) -> impl Iterator<Item = (&Made, f64)> {
         let share = self.turns.share;
@@ -865,6 +889,12 @@ mod tests {
         grows: 1.02,
     };
 
+    /// Above rain clouds the sun shines, though they let nothing through to the land.
+    #[test]
+    fn whoever_is_above_the_rain_has_the_whole_sun() {
+        assert!(opens(1., 1., 1.) == 0. && opens(1., 0., 1.) == 1. && opens(0., 0., 0.) == 1.);
+        assert!((opens(0.5, 1., 0.) - 0.5).abs() < 1e-12);
+    }
     #[test]
     fn a_ray_hears_of_a_cloud_before_it_is_there() {
         let mut thick = vec![0f32; SHAPE.cells()];

@@ -1,3 +1,5 @@
+/// Light that is middle grey on the screen.
+const NAT_MIDDLE=0.18;
 // AgX keeps the hue of bright sand and snow where a per-channel curve would
 // push them to yellow and white. Fit by B. Wrensch to T. Sobotka's transform.
 fn nat_tonemap(c:vec3f)->vec3f {
@@ -7,7 +9,14 @@ fn nat_tonemap(c:vec3f)->vec3f {
     let back=mat3x3f(1.19687900512017,-0.0528968517574562,-0.0529716355144438,
         -0.0980208811401368,1.15190312990417,-0.0980434501171241,
         -0.0990297440797205,-0.0989611768448433,1.15107367264116);
-    let x=clamp((log2(max(into*c,vec3f(1e-10)))+12.47393)/16.5,vec3f(0.),vec3f(1.));
+    // It gets to white 6.5 powers of two over middle grey, which is far for a day outside:
+    // snow in the sun would be grey. So the brighter half goes there faster, and the
+    // darker one stays as it is.
+    var v=log2(max(into*c,vec3f(1e-10))/NAT_MIDDLE);
+    let over=max(v,vec3f(0.));
+    let whole=log2(frame.picture.finish_white_at/NAT_MIDDLE);
+    v+=over*over/(over+1.)*((6.5/whole-1.)*(whole+1.)/whole);
+    let x=clamp((v+10.)/16.5,vec3f(0.),vec3f(1.));
     let x2=x*x;
     let x4=x2*x2;
     var y=15.5*x4*x2-40.14*x4*x+31.96*x4-6.868*x2*x+0.4298*x2+0.1191*x-0.00232;
@@ -18,7 +27,7 @@ fn nat_tonemap(c:vec3f)->vec3f {
     y=vec3f(luma)+frame.picture.finish_colour*(y-luma);
     return pow(max(back*y,vec3f(0.)),vec3f(2.2));
 }
-fn nat_exposed(uv:vec2f)->vec3f { return nat_tonemap(behind_at(uv)*frame.insolation.w); }
+fn nat_exposed(uv:vec2f)->vec3f { return nat_tonemap(behind_at(uv)*frame.gains.rgb); }
 fn nat_bright(rgb:vec3f)->f32 { return sqrt(dot(rgb,vec3f(0.2126,0.7152,0.0722))); }
 // Soften only the edges multisampling cannot see: water, glass and dust.
 fn nat_antialias(uv:vec2f, c:vec3f)->vec3f {

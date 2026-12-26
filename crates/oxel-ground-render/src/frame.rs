@@ -2,6 +2,7 @@ use super::{
     actors::{Actors, OCCLUDERS},
     churn::CHURNS,
     daylight::Conditions,
+    irradiance::LUMA,
     targets::{CASCADES, SHADOW_SIZE},
     wakes::WAKES,
 };
@@ -106,6 +107,7 @@ pub struct Frame {
     pub(super) stars: Vec4,
     pub(super) hole: Vec4,
     solar: Vec4,
+    gains: Vec4,
     pub(super) falls: [Vec4; 12],
     pub(super) roofs: [[Vec4; 3]; 2],
     pub(super) deck: [Vec4; super::deck::WORDS],
@@ -187,7 +189,13 @@ fn cascade_radii(range: f32) -> [f32; CASCADES] {
 }
 
 impl Frame {
-    pub fn new(lens: &Lens, light: Conditions, settings: Settings, tuning: [[f32; 4]; 8]) -> Self {
+    pub fn new(
+        lens: &Lens,
+        light: Conditions,
+        gains: Vec3,
+        settings: Settings,
+        tuning: [[f32; 4]; 8],
+    ) -> Self {
         let anchor = lens.anchor;
         let phase = anchor.phase();
         let [w, h] = lens.size.map(|x| x as f32);
@@ -230,9 +238,7 @@ impl Frame {
                 NEAR as f32,
             ),
             viewport: Vec4::new(w, h, 1. / w, 1. / h),
-            insolation: light
-                .direct
-                .extend(settings.picture.finish.exposure as f32 * light.used),
+            insolation: light.direct.extend(gains.dot(LUMA)),
             ambient: light.diffuse.extend(light.clear),
             extinction: light.extinction.extend(light.dulls),
             cloud: light.cloud.extend(1. - light.disc),
@@ -249,6 +255,7 @@ impl Frame {
             stars: Vec4::W,
             hole: Vec4::ZERO,
             solar: light.solar.extend(light.near),
+            gains: gains.extend(0.),
             falls: [Vec4::ZERO; 12],
             roofs: [[Vec4::ZERO; 3]; 2],
             // No clouds, and the eye in the sun.
@@ -321,6 +328,7 @@ mod tests {
         Frame::new(
             lens,
             crate::daylight::conditions(&survey, Default::default()),
+            Vec3::ONE,
             settings,
             [[0.; 4]; 8],
         )

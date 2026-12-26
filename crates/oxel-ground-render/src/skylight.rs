@@ -362,11 +362,11 @@ impl Moving {
         let cloud = (level + beam * up + night) * WHITE * dulls(over.cover);
         let veils = veils(over.cover);
         let diffuse = (level + night).lerp(cloud, veils);
-        // The eye gets used to the land around, and not to the shade that it is in.
         let around = beam * (up * (1. - veils)) + diffuse;
         let all = luma(around);
         let tints = TINTS * ease(-all.log10(), TINTED.map(|p| -p));
-        let gain = (around / all).map(|c| c.powf(-tints)) * used(all);
+        let gained = used(all);
+        let gain = (around / all).map(|c| c.powf(-tints)) * gained;
 
         let solar = DVec3::from_array(s.sun).as_vec3().normalize();
         self.light = Some(Conditions {
@@ -378,9 +378,11 @@ impl Moving {
             aloft: (aloft * gain).as_vec3(),
             above: ((level + night) * gain).as_vec3(),
             clear: (1. - veils) as f32,
-            // The tables below have both in them.
+            // The tables below have it in them.
             dulls: 1.,
-            used: 1.,
+            level: (beam * up).as_vec3(),
+            veiled: diffuse.as_vec3(),
+            gained: gained as f32,
             extinction: sum(&|a| DVec3::from_array(a.veil.haze())).as_vec3(),
             disc: disc(over.lit),
             // By day air shines alike near and far. After sunset the glow at the
