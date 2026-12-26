@@ -42,6 +42,16 @@ impl Point {
         (centre as f64 + f) * CELL
     }
 
+    /// The same place on a lattice that is turned and finer. `a` and `b` are the short
+    /// sides of a triangle with a right angle in whole numbers, so no address loses a
+    /// digit. Noise on lattices turned by several angles shows no squares.
+    pub fn turned(self, [a, b]: [i128; 2]) -> Self {
+        let (p, q) = (a as f64, b as f64);
+        let x = self.x.wrapping_mul(a).wrapping_sub(self.z.wrapping_mul(b));
+        let z = self.x.wrapping_mul(b).wrapping_add(self.z.wrapping_mul(a));
+        Self::new(x, z, p * self.fx - q * self.fz, q * self.fx + p * self.fz)
+    }
+
     pub fn noise(self, bits: u32, seed: u32) -> f64 {
         let period = 1_i128 << bits;
         let inv = 1.0 / period as f64;

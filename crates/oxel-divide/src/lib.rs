@@ -13,11 +13,15 @@
 mod alluvium;
 mod cascades;
 mod lattice;
+mod ramp;
 mod surface;
 mod survey;
 
 use self::lattice::{mix, smooth};
-pub use self::surface::{Sample, Surface};
+pub use self::{
+    ramp::Ramp,
+    surface::{Sample, Surface},
+};
 use oxel_ground::{CELL, Column, Domain, Geology, GroundCell, Inlet, Location};
 use oxel_soil::Layer;
 
@@ -46,6 +50,7 @@ pub struct Divide {
     scenario: Scenario,
     seed: u32,
     surface: Surface,
+    ramp: Ramp,
     air_c: f64,
 }
 
@@ -69,12 +74,17 @@ impl Divide {
             scenario,
             seed,
             surface: Surface::new(seed, scenario as u32),
+            ramp: Ramp::default(),
             air_c: AIR_C,
         }
     }
     /// The same land in air of so many °C at the start.
     pub fn in_air(self, air_c: f64) -> Self {
         Self { air_c, ..self }
+    }
+    /// The same land with other measures of the place around the rollover ramp.
+    pub fn with_ramp(self, ramp: Ramp) -> Self {
+        Self { ramp, ..self }
     }
     /// Only the flume between the two crests receives the imposed head
     /// difference. The unconnected regional channel crossing its alignment
@@ -95,13 +105,35 @@ impl Divide {
         if self.scenario == Scenario::MudBog {
             return 0.46;
         }
-        if self.scenario == Scenario::Rollover && close(c) {
-            let [x, z] = metres(c);
-            if x.abs() < 10. && (z - 12.).abs() < 46. {
-                return -0.75;
-            }
+        if self.scenario == Scenario::Rollover && close(c) && self.basin(c) < 0. {
+            return -0.75;
         }
         0.455
+    }
+    /// Noise from -1 to 1 whose hills are some 5 times 2^`bits` cells wide, on a lattice
+    /// turned against the cells.
+    fn wander(&self, c: [i128; 2], bits: u32, salt: u32) -> f64 {
+        let p = lattice::Point::new(c[0], c[1], 0.5, 0.5);
+        p.turned([3, 4]).noise(bits + 2, self.seed ^ salt)
+    }
+    /// Metres from the rim of the basin beside the ramp, less than none within. Rain and
+    /// frost have worn it round.
+    fn basin(&self, c: [i128; 2]) -> f64 {
+        let [x, z] = metres(c);
+        let Ramp {
+            wide,
+            long,
+            strays,
+            straight,
+            astray,
+            ..
+        } = self.ramp;
+        let [u, v] = [x / wide, (z - 12.) / long].map(|a| a.powi(4));
+        let round = (u + v).sqrt().sqrt();
+        // The same share is a longer way at the ends than along the sides.
+        let half = if u > v { wide } else { long };
+        let rough = self.wander(c, 5, 0x3b1f) + 0.4 * self.wander(c, 3, 0x77d2);
+        (round - 1.) * half + strays * rough * smooth(straight, astray, x.abs())
     }
     fn profile(&self, c: [i128; 2]) -> GroundCell {
         if self.scenario == Scenario::ProvingGround {
@@ -185,21 +217,49 @@ impl Divide {
                     );
                 }
                 Scenario::Rollover => {
+                    let ramp = &self.ramp;
                     // The left wheels rise on a tapered ramp while the right pair
                     // approach a descending shoulder. No impulses or pose overrides.
                     let top = smooth(1., 8., z) * (1. - smooth(9., 12., z));
                     let left = 1. - smooth(-0.78, 0.33, x);
                     let off = smooth(4., 10., z) * smooth(0., 3.7, x);
-                    let h = 1. + top * left * 2.05 - 1.85 * off;
+                    let h = 1. + top * left * ramp.height - ramp.sunk * off;
+                    // What was dug out lies uneven, and the asphalt lies on it.
+                    let [wide, small] =
+                        [(5, 0x19c3), (3, 0x64ae)].map(|(b, s)| self.wander(c, b, s));
+                    let beyond = smooth(ramp.dug, 8., ax);
+                    let sunk = smooth(13., 20., z) * smooth(ramp.pool, 4.5, x);
+                    let h =
+                        h + (beyond * (1. - top)).max(sunk) * ramp.uneven * (wide + 0.5 * small);
+                    let edge = ramp.border * wide + 0.3 * small;
+                    let local = survey * (1. - smooth(5., 13., ax + edge * beyond));
                     place(local, h, [0.76, 0.12, 0.12, 0.], 0., 0., 0.01, 0.012);
-                    // The lowered shoulder is a closed wet landing basin. Keep
-                    // the approach and first 8 m of cross-section untouched. A
-                    // raised divide at the survey edge separates the 10 cm pool
-                    // from the regional river at every simulation cell spacing.
-                    let r = (ax - 10.).max((z - 12.).abs() - 46.);
-                    let crest = 1. - smooth(0.85, 2., r.abs());
-                    y = mix(y, y.max(0.82), crest);
-                    asphalt = local;
+                    // The lowered shoulder is a closed wet landing basin. A raised divide
+                    // around it separates the 10 cm pool from the regional river at every
+                    // simulation cell spacing.
+                    let crest = 1. - smooth(0.85, 2., self.basin(c).abs());
+                    y = mix(y, y.max(ramp.rim + ramp.uneven * small), crest);
+                    // The mat is as wide as it was laid, wider where the pickup comes down,
+                    // and its edge has crumbled by a hand.
+                    let side = if x > 0. {
+                        mix(ramp.mat, ramp.landing, smooth(1., 7., z))
+                    } else {
+                        ramp.mat
+                    };
+                    let ends = (z - 12.).abs() - ramp.lane;
+                    let crumbled = ramp.crumbled * (small + self.wander(c, 1, 0x2f55));
+                    let out = (ax - side).max(ends) + crumbled;
+                    asphalt = 1. - smooth(-0.5 * CELL, 0.5 * CELL, out);
+                    // Beside it lies the gravel it was laid on.
+                    let verge = (1. - smooth(0.5, ramp.verge, out)) * (1. - asphalt);
+                    let gravel = [ramp.stones, 0.25, 0.12, 0.01];
+                    for i in 0..4 {
+                        mix4[i] = mix(mix4[i], gravel[i], verge);
+                    }
+                    cover = mix(cover, ramp.gravel, verge);
+                    // Snow lies further out where nobody dug, and thins out towards the place.
+                    let swept = smooth(ramp.snow, ramp.whole, ax + ramp.drifts * wide + small);
+                    snow *= (1. - verge) * mix(1., swept * swept, survey);
                 }
                 Scenario::DamBreak => {
                     // Gate removed at t=0. A 0.6 m head drains into a wetted reach.
