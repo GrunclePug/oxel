@@ -475,27 +475,45 @@ impl Half {
         // bed carries the reaction to its rise, which the wedge of water passes on
         // as pressure. Counted from the crest, each patch hangs on the one before it.
         let mut hangs = 0;
-        for (k, part) in wave.parts.iter().enumerate() {
-            let ds = 1. / LAYERS as f64;
+        let ds = 1. / LAYERS as f64;
+        let pieces: [f64; LAYERS] = std::array::from_fn(|k| {
             let ends = [k as f64 * ds, (k + 1) as f64 * ds];
             let long = norm(add(place(ends[1]), mul(place(ends[0]), -1.)));
-            let pieces = (long / PATCH_M).ceil().clamp(1., 16.);
+            (long / PATCH_M).ceil().clamp(1., 16.)
+        });
+        // Torn out of the water beside the tyre, a piece is less even than what the tyre
+        // itself has pushed. Neighbours still go nearly the same way.
+        let own = |k: usize, i: usize| {
+            if pieces[k] <= 1. {
+                return [0.; 3];
+            }
+            let down = k as f64 + (i as f64 + 0.5) / pieces[k];
+            let way = wander(wave.edge ^ 0x1357_9bdf, row.road / TORN_M, down);
+            mul(way, 0.5 * wave.parts[k].sheet.unrest)
+        };
+        // The eddies of a row push each other and not the tyre, so all of them together
+        // go nowhere.
+        let (mut sum, mut shares) = ([0.; 3], 0.);
+        for (k, part) in wave.parts.iter().enumerate() {
+            shares += part.share;
+            for i in 0..pieces[k] as usize {
+                sum = add(sum, mul(own(k, i), part.share / pieces[k]));
+            }
+        }
+        let common = mul(sum, -1. / shares);
+        for (k, part) in wave.parts.iter().enumerate() {
+            let ends = [k as f64 * ds, (k + 1) as f64 * ds];
+            let pieces = pieces[k];
             for i in 0..pieces as usize {
                 let ends = [i, i + 1].map(|i| ends[0] + ds * i as f64 / pieces);
                 let s = 0.5 * (ends[0] + ends[1]);
                 let arc = add(place(ends[1]), mul(place(ends[0]), -1.));
                 let foot = add(mul(outward, beside), mul(ahead, reach * (0.5 - s)));
                 let seed = wave.seed ^ ((k as u32) << 8) ^ ((i as u32) << 16);
-                let mut kick = part.kick;
+                let mut kick = add(part.kick, add(own(k, i), common));
                 let mut sheet = part.sheet;
                 if pieces > 1. {
-                    // Torn out of the water beside the tyre, it is less even than what the
-                    // tyre itself has pushed.
-                    // Neighbours still go nearly the same way.
-                    let down = k as f64 + (i as f64 + 0.5) / pieces;
-                    let own = wander(wave.edge ^ 0x1357_9bdf, row.road / TORN_M, down);
                     kick = add(kick, mul(sheet.grow[1], (i as f64 + 0.5) / pieces - 0.5));
-                    kick = add(kick, mul(own, 0.5 * sheet.unrest));
                     sheet.grow[1] = mul(sheet.grow[1], 1. / pieces);
                 }
                 sheet.seam.place = hangs;
@@ -970,6 +988,26 @@ mod tests {
         }
     }
 
+    /// Which way the eddies turn differs from wheel to wheel. What a tyre feels does not.
+    #[test]
+    fn eddies_in_the_water_do_not_push_the_tyre() {
+        let drags = [0, 1, 2, 3, 4, 5, 6, 7].map(|wheel_id| {
+            let mut p = Pool::new(0.06);
+            let mut memory = WheelMemory::default();
+            let mut out = Reaction::default();
+            let (speed, road) = (15., 4.);
+            for step in 0..(road / speed * 240.) as usize {
+                let mut q = wheel(speed);
+                q.wheel = Some(wheel_id);
+                out.drag_ns = 900. * q.dt;
+                q.position[2] = -0.5 * road + speed * q.dt * step as f64;
+                part_water(&q, &mut memory, &mut p, &mut out);
+            }
+            out.impulse[2]
+        });
+        // The film took all of the drag, so the splash has nothing to add to it.
+        assert!(drags.iter().all(|d| d.abs() < 1e-9), "{drags:.1?} N s");
+    }
     #[test]
     fn a_film_too_thin_for_the_drag_hands_it_to_the_splash() {
         // Two cells of film took no more than 5.5 m/s, and the rest was lost.
