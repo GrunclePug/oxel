@@ -414,7 +414,7 @@ impl Land {
         if lies < 0. {
             return Far {
                 height,
-                colour: cover::sea(-lies),
+                colour: cover::shoal(-lies),
                 depth: -height,
             };
         }
@@ -422,7 +422,7 @@ impl Land {
         z = z.max(0.);
         let globe = &*self.world().globe;
         let c = globe.sample(globe.sphere.locate(up.to_array(), globe.level));
-        let river = cover::sea(water.deep);
+        let river = cover::shoal(water.deep);
         // No colour of the land has a part in water that is drawn as such.
         let colour = if water.within > 0. {
             river
@@ -463,7 +463,8 @@ impl Land {
         let c = &spot.column;
         let depth = c.water_level.map_or(0., |l| l - c.height);
         if depth > 0. {
-            cover::sea(depth as f32)
+            let bed = Column { moisture: 1., ..*c };
+            cover::through(cover::colour(&bed, spot.slope), depth as f32)
         } else {
             cover::colour(c, spot.slope)
         }

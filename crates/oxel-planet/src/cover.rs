@@ -457,6 +457,18 @@ pub fn sea(depth: f32) -> [f32; 3] {
     )
 }
 
+/// Of a bed under so many metres of water, seen from above. It shows through as near by,
+/// where `oxel_water::WaterLook` takes these shares of the light in a metre.
+pub fn through(bed: [f32; 3], depth: f32) -> [f32; 3] {
+    const LOST: [f32; 3] = [0.48, 0.1, 0.1];
+    let deep = sea(depth);
+    std::array::from_fn(|k| deep[k] + (bed[k] - deep[k]) * (-LOST[k] * depth).exp())
+}
+/// Of sand under so many metres of water.
+pub(crate) fn shoal(depth: f32) -> [f32; 3] {
+    through(std::array::from_fn(|k| SOIL[1][k] * WET[k]), depth)
+}
+
 /// A square of land from afar, as wide as somebody asks for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Square {
@@ -594,6 +606,18 @@ mod tests {
         let most = off.iter().copied().fold(0., f32::max);
         println!("off by {mean} m in the mean, {most} m at most");
         assert!(mean < 450. && most < 900.);
+    }
+
+    /// Near by the bed of a river shows through its water, and so it does from afar. A
+    /// river of the colour of the sea would begin where the ground ends.
+    #[test]
+    fn shallow_water_shows_its_bed_and_deep_water_does_not() {
+        let [red, _, blue] = shoal(0.8);
+        assert!(red > 1.5 * blue, "{red} and {blue} through 0.8 m");
+        let (bed, deep) = (shoal(0.), shoal(60.));
+        let same = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-3);
+        assert!(same(bed, std::array::from_fn(|k| SOIL[1][k] * WET[k])));
+        assert!(same(deep, sea(60.)), "{deep:?} through 60 m");
     }
 
     /// Two colours for one thing would be a seam where the ground goes over into the
