@@ -1063,6 +1063,7 @@ impl Renderer {
                 ground,
                 woods: _,
                 undergrowth: _,
+                flames: _,
             } = s.settings.picture;
             let layer = rays::Layer {
                 pipeline,

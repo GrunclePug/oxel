@@ -4,8 +4,23 @@
 //! brightest that a picture can show in colour. So jets side by side keep their hue.
 use crate::{Gpu, gpu::*};
 use bytemuck::{Pod, Zeroable};
-use oxel_ground::Location;
+use oxel_ground::{Location, systems::params};
 use wgpu::*;
+
+params! {
+    /// How rocket plumes and their shocks are drawn.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Look {
+        /// How bright flames look in the picture.
+        pub brightness: f64 = 1., "brightness" [0.2..=4., "×", 0.05];
+        /// Strength of Mach shock diamonds and flat shock disks inside supersonic jets.
+        pub shocks: f64 = 1., "shock diamonds" [0.0..=3., "×", 0.05];
+        /// How strongly eddies tear the edge of the plume and pad fire into tongues.
+        pub turbulence: f64 = 1., "turbulence" [0.0..=2., "×", 0.05];
+        /// How fast eddies stream away from the nozzle and across the ground.
+        pub speed: f64 = 1., "eddy speed" [0.2..=3., "×", 0.05];
+    }
+}
 
 /// One jet. Lengths in metres from the nozzle along the jet. Light in
 /// W/(m² sr) as it leaves the side, linear red, green and blue.
@@ -177,8 +192,12 @@ pub(crate) fn pipeline(
         // It looks up by itself how far it can be seen.
         depth: Some(CompareFunction::Always),
         blend: Some(BlendState {
-            // Its alpha is how much it hides, see `flame_shown`.
-            color: BlendComponent::OVER,
+            // Premultiplied: thin gas only adds, bright gas hides what is behind it.
+            color: BlendComponent {
+                src_factor: BlendFactor::One,
+                dst_factor: BlendFactor::OneMinusSrcAlpha,
+                operation: BlendOperation::Add,
+            },
             alpha: BlendComponent {
                 src_factor: BlendFactor::Zero,
                 dst_factor: BlendFactor::One,

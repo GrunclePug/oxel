@@ -105,7 +105,8 @@ fn flame_ground(e:FlameEdge, at:vec3f, way:vec3f, ground:f32)->FlameGround {
 /// laid, and no pattern slides when the jet turns or widens.
 struct FlameFlow { first:vec4f, second:vec4f, shares:vec2f }
 fn flame_flow(seed:f32)->FlameFlow {
-    let beat=frame.settings.z*FLAME_RENEWS+seed;
+    let pace=max(frame.picture.flames_eddy_speed,0.1);
+    let beat=frame.settings.z*FLAME_RENEWS*pace+seed;
     let own=32.*fract(seed*vec3f(13.7,7.3,5.1));
     let a=floor(beat);
     let b=floor(beat+0.5);
@@ -131,7 +132,7 @@ fn flame_eddies(flow:FlameFlow, at:vec3f)->f32 {
 /// colour alike, so that it keeps its hue. Bright ones hide part of each other, so that
 /// many jets one behind the other end up little brighter than one.
 fn flame_shown(sum:vec3f)->vec4f {
-    let light=max(sum,vec3f(0.))*FLAME_LIGHT;
+    let light=max(sum,vec3f(0.))*FLAME_LIGHT*max(frame.picture.flames_brightness,0.);
     let deep=max(light.r,max(light.g,light.b))*frame.insolation.w/FLAME_BRIGHT;
     return vec4f(light*pow(1.+deep,-0.55),0.75*(1.-exp(-0.3*deep)));
 }
@@ -254,18 +255,18 @@ fn flame_jet(f:FlameOut, edge:FlameEdge, ground:FlameGround, flow:FlameFlow, ray
                 var wave=flame_eddies(flow,eddy);
                 // Its edge is torn into finer ones.
                 if r>0.4*reach { wave=0.85*wave+0.55*smoothstep(0.4,0.7,r/reach)*flame_eddies(flow,2.3*eddy+5.); }
-                let loose=smoothstep(0.03,0.5,x);
+                let loose=smoothstep(0.03,0.5,x)*max(frame.picture.flames_turbulence,0.);
                 reach*=1.+clamp((0.1+0.1*x)*wave,-0.35,0.35)*loose;
                 if shocks {
                     let shock=flame_shocks(f,s,r,open);
                     reach*=1.+shock.y;
-                    light+=f.spots.rgb*((1.-fan)*shock.x*strong*(1.-smoothstep(0.5,0.9,x))*4./f.way.w);
+                    light+=f.spots.rgb*((1.-fan)*shock.x*strong*max(frame.picture.flames_shock_diamonds,0.)*(1.-smoothstep(0.5,0.9,x))*4./f.way.w);
                 }
                 // The flat shock, and the hot gas right behind it.
                 let d=(s-f.tail.w)/f.way.w;
                 if f.tail.w>0. && abs(d)<0.6 {
                     let plate=exp(-d*d/select(0.0018,0.05,d>0.))*(1.-smoothstep(0.26,0.4,r/open));
-                    light+=f.spots.rgb*((1.-fan)*plate*4./f.way.w);
+                    light+=f.spots.rgb*((1.-fan)*plate*max(frame.picture.flames_shock_diamonds,0.)*4./f.way.w);
                 }
                 let y=r/max(reach,1e-3);
                 let licks=clamp(1.+0.6*wave*loose,0.1,2.6);
@@ -366,7 +367,7 @@ fn flame_sheet(f:FlameOut, g:FlameGround, flow:FlameFlow, ray:vec3f, uv:vec2f, s
         let fine=flame_eddies(flow,vec3f(to*15.+7.+0.5*coarse,2.1*along+11.));
         // Steps that are longer than an eddy would only find grain in it.
         let sharp=r/strides;
-        let tongue=(0.75*coarse*min(1.,0.15*sharp)+0.5*fine*min(1.,0.06*sharp))*smoothstep(0.5,2.,r/g.half);
+        let tongue=(0.75*coarse*min(1.,0.15*sharp)+0.5*fine*min(1.,0.06*sharp))*smoothstep(0.5,2.,r/g.half)*max(frame.picture.flames_turbulence,0.);
         // A tongue gets farther than the gaps beside it, is higher and burns brighter.
         let y=share/(1.+clamp(0.22*tongue,-0.45,0.25));
         let x=gone+(1.-gone)*y;
