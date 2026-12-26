@@ -2,8 +2,9 @@
 //! shapes as they were pressed, and for each cell how they show through what
 //! has come over them since. A tile stays in its slot while the window moves,
 //! so only what changed or came into range is uploaded, and burying a track
-//! moves a kilobyte for each of its tiles. Beyond that window a wider and
-//! coarser one goes on with how dark and how rough a track is.
+//! moves a kilobyte for each of its tiles. The shapes lie in two windows, a fine
+//! one around the focus and one with texels twice as wide, which holds them
+//! beyond 30 m. Further out a third goes on with how dark and how rough a track is.
 use super::gpu::Gpu;
 use glam::Vec4;
 use half::f16;
@@ -13,8 +14,10 @@ use wgpu::*;
 
 const TILE_CELLS: i128 = 16;
 const EDGE: usize = TILE_CELLS as usize * IMPRINT_TEXELS;
-/// Tiles along each side of the window, 36 m in all.
+/// Tiles along each side of the fine window, 36 m in all, and of the wide one, 72 m.
+/// Both have as many texels, so they are layers of one texture.
 const SPAN: i128 = 16;
+const WIDE_SPAN: i128 = 2 * SPAN;
 const TILE_M: f64 = TILE_CELLS as f64 * CELL;
 /// Texels along a tile and tiles along the window of distant tracks, 144 m.
 const FAR_EDGE: usize = 32;
@@ -34,11 +37,23 @@ type Key = [i128; 2];
 
 #[derive(Clone, Copy, Default)]
 struct Slot {
+    /// Its place in the world. After [`Prints::invalidate`] it is none that exists.
     key: Key,
     /// Revision of the uploaded marks, or `None` for a blank slot.
     stamp: Option<u64>,
     /// How far the prints in it go below the drawn ground, in metres.
     deep: f32,
+    /// Whether anything but zeros was uploaded of its veils.
+    veiled: bool,
+}
+impl Slot {
+    /// Whether it has to be uploaded to show the marks of a tile with this revision.
+    fn lacks(&mut self, key: Key, stamp: Option<u64>) -> bool {
+        if self.stamp.is_none() && stamp.is_none() {
+            self.key = key;
+        }
+        self.key != key || self.stamp != stamp
+    }
 }
 
 pub struct Prints {
@@ -46,8 +61,16 @@ pub struct Prints {
     owner: u64,
     texture: Texture,
     veils: Texture,
-    slots: Vec<Slot>,
+    /// The tiles in the two windows of shapes. Those of the wide one tell what the
+    /// veils hold too.
+    fine: Vec<Slot>,
+    wide: Vec<Slot>,
+    /// Middle and revision of the prints that both windows show, once all is uploaded.
+    shows: Option<(Key, u64)>,
+    /// Room for a tile as it is read, as numbers, and for a part of it as it is uploaded.
     texels: Vec<Texel>,
+    shape: Vec<[f32; 2]>,
+    block: Vec<[u16; 2]>,
     far: Texture,
     far_slots: Vec<Slot>,
     /// Middle and revision of the prints that were last compared with it.
@@ -80,13 +103,14 @@ impl Prints {
             texture: square(
                 "Tyre and body prints",
                 side * EDGE,
-                1,
-                EDGE.ilog2() + 1,
+                2,
+                // In the last one a tile of the wide window has one texel.
+                EDGE.ilog2(),
                 TextureFormat::Rg16Float,
             ),
             veils: square(
                 "What lies on the prints",
-                side * TILE_CELLS as usize,
+                2 * side * TILE_CELLS as usize,
                 2,
                 1,
                 TextureFormat::Rgba8Unorm,
@@ -101,16 +125,24 @@ impl Prints {
             far_slots: vec![Slot::default(); (FAR_SPAN * FAR_SPAN) as usize],
             far_shows: None,
             far_due: VecDeque::new(),
-            slots: vec![Slot::default(); (SPAN * SPAN) as usize],
+            fine: vec![Slot::default(); (SPAN * SPAN) as usize],
+            wide: vec![Slot::default(); (WIDE_SPAN * WIDE_SPAN) as usize],
+            shows: None,
             texels: vec![Texel::default(); EDGE * EDGE],
+            shape: Vec::with_capacity(EDGE * EDGE),
+            block: Vec::with_capacity(EDGE * EDGE),
         }
     }
 
     /// Forget what was uploaded.
     pub fn invalidate(&mut self) {
-        for slot in &mut self.slots {
-            slot.stamp = Some(u64::MAX);
+        for slot in self.fine.iter_mut().chain(&mut self.wide) {
+            if slot.stamp.is_some() {
+                slot.key = [i128::MAX; 2];
+            }
+            slot.deep = 0.;
         }
+        self.shows = None;
         for slot in self.far_slots.iter_mut().filter(|s| s.stamp.is_some()) {
             slot.stamp = Some(u64::MAX);
         }
@@ -131,85 +163,169 @@ impl Prints {
             self.invalidate();
         }
         let middle = [0, 1].map(|a| (focus.cell[a] + TILE_CELLS / 2).div_euclid(TILE_CELLS));
+        let now = Some((middle, source.revision()));
+        if self.shows != now {
+            let all = self.look_near(gpu, source, middle);
+            self.shows = now.filter(|_| all);
+        }
+        self.look_far(gpu, source, middle);
+        // The middle is up to half a tile away from the focus.
+        let reach = |span: i128| ((span - 1) as f64 * TILE_M / 2.) as f32;
+        Vec4::new(
+            reach(WIDE_SPAN),
+            reach(FAR_SPAN),
+            Imprints::BLUR_BY_SNOW,
+            0.,
+        )
+    }
+
+    /// Bring the shapes up to date, some tiles in each frame. Says whether that is all.
+    fn look_near(&mut self, gpu: &Gpu, source: &Imprints, middle: Key) -> bool {
         let mut stale: Vec<(i128, Key, Option<u64>)> = Vec::new();
         // Whose veils to read again. A track shows in those beside it too.
-        let mut veiled = [false; (SPAN * SPAN) as usize];
-        let inside = |k: Key| within(k, middle, SPAN);
-        for dz in -SPAN / 2..SPAN / 2 {
-            for dx in -SPAN / 2..SPAN / 2 {
+        let mut veiled = [false; (WIDE_SPAN * WIDE_SPAN) as usize];
+        for dz in -WIDE_SPAN / 2..WIDE_SPAN / 2 {
+            for dx in -WIDE_SPAN / 2..WIDE_SPAN / 2 {
                 let key = [middle[0] + dx, middle[1] + dz];
                 let stamp = source.stamp(key);
-                let slot = &mut self.slots[index(key, SPAN)];
-                veiled[index(key, SPAN)] |= slot.key != key;
-                if slot.stamp.is_none() && stamp.is_none() {
-                    slot.key = key;
-                } else if slot.key != key || slot.stamp != stamp {
+                let at = index(key, WIDE_SPAN);
+                veiled[at] |= self.wide[at].key != key;
+                let mut any = false;
+                for (slots, span) in [(&mut self.fine, SPAN), (&mut self.wide, WIDE_SPAN)] {
+                    any |= within(key, middle, span) && slots[index(key, span)].lacks(key, stamp);
+                }
+                if any {
                     stale.push((dx * dx + dz * dz, key, stamp));
                 }
             }
         }
         stale.sort_unstable();
         for (n, &(_, key, stamp)) in stale.iter().enumerate() {
-            let slot = &mut self.slots[index(key, SPAN)];
             // Marks of another place must never show, even for one frame.
             let late = n >= UPLOADS_PER_FRAME;
-            if late && slot.key == key {
+            // The cells that are new in each window, and whether anything is.
+            let (mut news, mut any) = ([None; 2], false);
+            let windows = [(&mut self.fine, SPAN), (&mut self.wide, WIDE_SPAN)];
+            for ((slots, span), new) in windows.into_iter().zip(&mut news) {
+                if !within(key, middle, span) {
+                    continue;
+                }
+                let slot = &mut slots[index(key, span)];
+                if !slot.lacks(key, stamp) || late && slot.key == key {
+                    continue;
+                }
+                let stamp = stamp.filter(|_| !late);
+                let known = std::mem::replace(&mut slot.stamp, stamp);
+                let same = std::mem::replace(&mut slot.key, key) == key;
+                *new = match (known, stamp) {
+                    // It is blank already.
+                    (None, None) => continue,
+                    // Of a tile that is here already only some cells may be new.
+                    (Some(known), Some(_)) if same => source.reshaped(key, known),
+                    _ => Some([0, 0, TILE_CELLS as usize, TILE_CELLS as usize]),
+                };
+                any = true;
+            }
+            if !any {
                 continue;
             }
-            // Of a tile that is here already only some cells may be new.
-            let known = slot.stamp.filter(|&s| slot.key == key && s != u64::MAX);
-            let whole = Some([0, 0, TILE_CELLS as usize, TILE_CELLS as usize]);
-            let cells = match (known, stamp) {
-                (Some(known), Some(_)) => source.reshaped(key, known),
-                _ => whole,
-            };
-            *slot = Slot {
-                key,
-                stamp: if late { Some(u64::MAX) } else { stamp },
-                ..*slot
-            };
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     let beside = [key[0] + dx, key[1] + dz];
-                    veiled[index(beside, SPAN)] |= inside(beside);
+                    veiled[index(beside, WIDE_SPAN)] |= within(beside, middle, WIDE_SPAN);
                 }
             }
-            let Some(cells) = cells else { continue };
-            if late || !source.read(key, &mut self.texels) {
-                self.texels.fill(Texel::default());
+            if news == [None; 2] {
+                continue;
             }
-            upload(gpu, &self.texture, key, &self.texels, cells);
+            let blank = late || !source.read(key, &mut self.texels);
+            self.upload(gpu, key, news, blank);
         }
         const CELLS: usize = (TILE_CELLS * TILE_CELLS) as usize;
         let (mut veil, mut span) = ([[0; 4]; CELLS], [[0; 2]; CELLS]);
-        for slot in self.slots.iter_mut().filter(|s| veiled[index(s.key, SPAN)]) {
+        for (slot, _) in self.wide.iter_mut().zip(veiled).filter(|(_, v)| *v) {
             source.veil(slot.key, &mut veil);
-            let origin = slot.key.map(|k| (k.rem_euclid(SPAN) * TILE_CELLS) as u32);
-            let side = TILE_CELLS as u32;
-            write(
-                gpu,
-                &self.veils,
-                [0, 0],
-                origin,
-                [side; 2],
-                bytemuck::cast_slice(&veil),
-            );
             source.span(slot.key, &mut span);
             slot.deep = span.iter().fold(0, |deep, s| s[0].max(deep)) as f32 * Imprints::SPAN;
-            let span = span.map(|[low, high]| [low, high, 0, 0]);
-            write(
-                gpu,
-                &self.veils,
-                [0, 1],
-                origin,
-                [side; 2],
-                bytemuck::cast_slice(&span),
-            );
+            // Most tiles of a window have nothing to show, and had nothing before.
+            let bare = veil.iter().all(|v| *v == [0; 4]) && span.iter().all(|s| *s == [0; 2]);
+            if !std::mem::replace(&mut slot.veiled, !bare) && bare {
+                continue;
+            }
+            let origin = slot
+                .key
+                .map(|k| (k.rem_euclid(WIDE_SPAN) * TILE_CELLS) as u32);
+            let ends = span.map(|[low, high]| [low, high, 0, 0]);
+            for (layer, texels) in [(0, &veil), (1, &ends)] {
+                write(
+                    gpu,
+                    &self.veils,
+                    [0, layer],
+                    origin,
+                    [TILE_CELLS as u32; 2],
+                    bytemuck::cast_slice(texels),
+                );
+            }
         }
-        self.look_far(gpu, source, middle);
-        // The middle is up to half a tile away from the focus.
-        let reach = |span: i128| ((span - 1) as f64 * TILE_M / 2.) as f32;
-        Vec4::new(reach(SPAN), reach(FAR_SPAN), Imprints::BLUR_BY_SNOW, 0.)
+        stale.len() <= UPLOADS_PER_FRAME
+    }
+
+    /// Upload parts of a tile, given in cells for each of the two windows, and what they
+    /// change in all mips. What a texel of the wide one holds is the mean of four fine ones.
+    /// Of a `blank` tile all are zero.
+    fn upload(&mut self, gpu: &Gpu, key: Key, news: [Option<[usize; 4]>; 2], blank: bool) {
+        let Self {
+            texture,
+            texels,
+            shape,
+            block,
+            ..
+        } = self;
+        shape.clear();
+        if !blank {
+            shape.extend(texels.iter().map(|t| [t.height(), t.mark()]));
+        }
+        let mut side = EDGE;
+        for halved in 0..=texture.mip_level_count() {
+            let windows = [(SPAN, Some(halved)), (WIDE_SPAN, halved.checked_sub(1))];
+            for (layer, ((span, level), new)) in (0..).zip(windows.into_iter().zip(news)) {
+                let level = level.filter(|&l| l < texture.mip_level_count());
+                let (Some([x0, z0, x1, z1]), Some(level)) = (new, level) else {
+                    continue;
+                };
+                // From a certain mip on, a texel holds more than one cell.
+                let texel = |cell: usize| cell * side / TILE_CELLS as usize;
+                let end = |cell: usize| (cell * side).div_ceil(TILE_CELLS as usize);
+                let ([a, b], [c, d]) = ([texel(x0), texel(z0)], [end(x1), end(z1)]);
+                block.clear();
+                if blank {
+                    block.resize((c - a) * (d - b), [0; 2]);
+                }
+                for row in (b..d).filter(|_| !blank) {
+                    block.extend(
+                        shape[row * side..][a..c]
+                            .iter()
+                            .map(|t| t.map(|v| f16::from_f32(v).to_bits())),
+                    );
+                }
+                let origin = [(0, a), (1, b)]
+                    .map(|(k, at)| (key[k].rem_euclid(span) as usize * side + at) as u32);
+                write(
+                    gpu,
+                    texture,
+                    [level, layer],
+                    origin,
+                    [(c - a) as u32, (d - b) as u32],
+                    bytemuck::cast_slice(block),
+                );
+            }
+            for i in (0..side * side / 4).filter(|_| !blank) {
+                let four = four(i, side).map(|k| shape[k]);
+                shape[i] =
+                    [0, 1].map(|c| 0.25 * (four[0][c] + four[1][c] + four[2][c] + four[3][c]));
+            }
+            side /= 2;
+        }
     }
 
     /// The tiles near the eye with prints so deep that one sees what stands in them.
@@ -219,7 +335,7 @@ impl Prints {
             let [x, _, z] = Location::at_cell(x, z).relative_to(eye).map(f64::abs);
             (x - 0.5 * TILE_M).max(0.).hypot((z - 0.5 * TILE_M).max(0.)) < FOLLOWED
         };
-        self.slots
+        self.wide
             .iter()
             .filter(|s| s.deep > DEEP)
             .filter(near)
@@ -266,7 +382,7 @@ impl Prints {
             *slot = Slot {
                 key,
                 stamp,
-                deep: 0.,
+                ..Slot::default()
             };
             source.read(key, &mut self.texels);
             let mut veil = [[0; 4]; (TILE_CELLS * TILE_CELLS) as usize];
@@ -372,41 +488,4 @@ fn write(
             depth_or_array_layers: 1,
         },
     );
-}
-
-/// Upload a part of a tile, given in cells, and what it changes in all mips.
-fn upload(gpu: &Gpu, texture: &Texture, key: Key, texels: &[Texel], [x0, z0, x1, z1]: [usize; 4]) {
-    let mut side = EDGE;
-    let mut shape: Vec<[f32; 2]> = texels.iter().map(|t| [t.height(), t.mark()]).collect();
-    let mut block = Vec::new();
-    for level in 0..texture.mip_level_count() {
-        // From a certain mip on, a texel holds more than one cell.
-        let texel = |cell: usize| cell * side / TILE_CELLS as usize;
-        let end = |cell: usize| (cell * side).div_ceil(TILE_CELLS as usize);
-        let ([a, b], [c, d]) = ([texel(x0), texel(z0)], [end(x1), end(z1)]);
-        block.clear();
-        for row in b..d {
-            block.extend(
-                shape[row * side..][a..c]
-                    .iter()
-                    .map(|t| t.map(|v| f16::from_f32(v).to_bits())),
-            );
-        }
-        let origin =
-            [(0, a), (1, b)].map(|(k, at)| (key[k].rem_euclid(SPAN) as usize * side + at) as u32);
-        let size = [(c - a) as u32, (d - b) as u32];
-        write(
-            gpu,
-            texture,
-            [level, 0],
-            origin,
-            size,
-            bytemuck::cast_slice(&block),
-        );
-        for i in 0..side * side / 4 {
-            let four = four(i, side).map(|k| shape[k]);
-            shape[i] = [0, 1].map(|c| 0.25 * (four[0][c] + four[1][c] + four[2][c] + four[3][c]));
-        }
-        side /= 2;
-    }
 }

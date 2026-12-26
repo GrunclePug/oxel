@@ -88,12 +88,13 @@ struct Veil {
     mark: f32,   // share of their darker face that shows
     snow: f32,   // 1 where they lie in the snow, 0 in the ground below
     span: vec2f, // how far they go below and above the smooth surface, metres
+    fine: f32,   // share of the finer of their two maps, which lies around the focus
 }
-/// Share of the prints with a shape. Further out only their dark band goes on.
+/// Share of the prints with a shape, whole for 30 m. Further out only their dark band goes on.
 fn print_near(p:vec2f)->f32 {
     let reach=frame.imprint.x;
     if reach==0. { return 0.; }
-    return 1.-smoothstep(0.76*reach,0.97*reach,distance(p,frame.focus.xz));
+    return 1.-smoothstep(0.865*reach,0.985*reach,distance(p,frame.focus.xz));
 }
 /// What a coarse look at the prints tells: their darker face beyond those with a
 /// shape, and everywhere the deviation of their height in metres. Both on the
@@ -122,31 +123,44 @@ fn print_shade(rough:f32, nl:f32)->f32 {
 }
 fn print_veil(p:vec2f)->Veil {
     let inside=print_near(p);
-    if inside==0. { return Veil(0.,0.,0.,0.,vec2f(0.)); }
-    let at=(frame.phase.xy+p)*(1./36.);
+    if inside==0. { return Veil(0.,0.,0.,0.,vec2f(0.),0.); }
+    let at=(frame.phase.xy+p)*(1./72.);
     let v=textureSampleLevel(veils,pack_sampler,at,0,0.);
-    if v.x+v.z==0. { return Veil(0.,0.,0.,0.,vec2f(0.)); }
+    if v.x+v.z==0. { return Veil(0.,0.,0.,0.,vec2f(0.),0.); }
     let span=textureSampleLevel(veils,pack_sampler,at,1,0.).xy;
-    return Veil(v.x*inside,v.y*0.1275,v.z*inside,v.w,span*(0.51*inside));
+    // The finer map is half as wide. Half a tile of each is lost, as the focus is off its middle.
+    let reach=0.5*frame.imprint.x-0.5625;
+    let fine=1.-smoothstep(0.76*reach,0.97*reach,distance(p,frame.focus.xz));
+    return Veil(v.x*inside,v.y*0.1275,v.z*inside,v.w,span*(0.51*inside),fine);
 }
 /// The prints that show on the bare ground, wherever snow leaves some open.
 fn print_in_ground(v:Veil)->Veil {
-    return Veil(v.relief*(1.-v.snow),v.blur,v.mark*(1.-v.snow),v.snow,v.span*(1.-v.snow));
+    return Veil(v.relief*(1.-v.snow),v.blur,v.mark*(1.-v.snow),v.snow,v.span*(1.-v.snow),v.fine);
 }
 /// The prints that show on snow of some depth: its own, and those of the ground
 /// below it, which it evens out and whose face it hides.
 fn print_in_snow(v:Veil, depth:f32)->Veil {
     let over=frame.imprint.z*depth*(1.-v.snow);
-    return Veil(v.relief,sqrt(v.blur*v.blur+over),v.mark*v.snow,v.snow,v.span);
+    return Veil(v.relief,sqrt(v.blur*v.blur+over),v.mark*v.snow,v.snow,v.span,v.fine);
+}
+/// One of the two maps of prints at a place, in shares of its width.
+fn print_texels(at:vec2f, dx:vec2f, dy:vec2f, layer:i32)->vec2f {
+    return textureSampleGrad(imprints,pack_sampler,at,layer,dx,dy).rg;
 }
 /// Height in metres and darker face of the prints at a point.
 fn print_under(veil:Veil, p:vec2f, dx:vec2f, dy:vec2f)->vec2f {
     if veil.relief+veil.mark==0. { return vec2f(0.); }
     // A wider footprint in the mips is that blur.
-    let wide=vec2f(veil.blur*veil.blur);
     let across=vec2f(dot(dx,dx),dot(dy,dy))+1e-12;
-    let grow=sqrt(1.+wide/across)*(1./36.);
-    let t=textureSampleGrad(imprints,pack_sampler,(frame.phase.xy+p)*(1./36.),dx*grow.x,dy*grow.y).rg;
+    let grow=sqrt(1.+vec2f(veil.blur*veil.blur)/across);
+    let q=frame.phase.xy+p;
+    var t=vec2f(0.);
+    for(var layer=0;layer<2;layer++) {
+        let share=select(1.-veil.fine,veil.fine,layer==0);
+        if share==0. { continue; }
+        let wide=select(1./72.,1./36.,layer==0);
+        t+=share*print_texels(q*wide,dx*(grow.x*wide),dy*(grow.y*wide),layer);
+    }
     return t*vec2f(veil.relief,veil.mark);
 }
 /// The same for a style that draws ground and snow as one surface.

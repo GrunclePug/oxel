@@ -686,6 +686,90 @@ fn tracks_go_on_where_their_lugs_are_too_far_to_see() {
     );
 }
 
+/// The shape of a print went out 13 m from the focus, and its dark band went on alone.
+#[test]
+fn a_print_keeps_its_relief_for_thirty_metres() {
+    use oxel_ground::{Contact, Ground, Underside};
+    let mut stage = Stage::new();
+    let depths = Style {
+        name: "Depths".into(),
+        ground: "fn style_ground(g:Ground)->Material {
+            return material(vec3f(0.,clamp(-30.*print_at(g).x,0.,1.),0.),1.,0.,g.n); }"
+            .into(),
+        ..marks()
+    };
+    stage
+        .renderer
+        .set_style(&stage.gpu, depths, &mut ())
+        .unwrap();
+    let dirt = Column {
+        soil: [0., 0., 0.5, 0.],
+        moisture: 0.2,
+        ..Column::default()
+    };
+    stage.world = Domain::new_empty(move |_: [f64; 2]| dirt);
+    let block = Underside::block(0.4, 0.25);
+    stage.world.step_with(
+        1. / 60.,
+        Location::ZERO,
+        |ground: &mut dyn Ground, origin, dt| {
+            let [x, _, z] = Location::ZERO.relative_to(origin);
+            let contact = Contact {
+                wheel: Some(4),
+                point: [x, ground.height(x, z) - 0.02, z],
+                normal: [0., 1., 0.],
+                forward: [0.6, 0., 0.8],
+                impulse: [0., -800. * dt, 0.],
+                normal_load: 800.,
+                pressure: 8000.,
+                length: 0.4,
+                width: 0.25,
+                dt,
+                ..Contact::default()
+            };
+            ground.apply_shape(contact, &block);
+        },
+    );
+    stage.world.step_empty(1. / 60., Location::ZERO);
+    let camera = Orbit {
+        target: Location::ZERO,
+        yaw: 0.,
+        pitch: 1.5,
+        range: 1.5,
+        following: false,
+        align: false,
+        glance: 0.,
+    };
+    let mut seen = |away: f64| {
+        stage.observer = Some(Location::new(0.6 * away, 0., 0.8 * away));
+        // Prints come to the card a few at a time.
+        stage.seen(&camera, SIZE, &[]);
+        let image = stage.seen(&camera, SIZE, &[]).unwrap();
+        image.pixels().map(|p| linear(p[1])).sum::<f64>()
+    };
+    // The display adds some noise to black.
+    let black = seen(60.);
+    let near = seen(0.) - black;
+    // Metre by metre where one map hands over to the next.
+    let places = [0, 6, 12, 13, 14, 15, 16, 17, 25, 30, 31, 32, 33, 34, 35, 40];
+    let all = places.map(|m| (m, (seen(f64::from(m)) - black) / near));
+    println!("metres away and relief left: {all:.2?}");
+    assert!(near > 1000., "{near} is no print to speak of");
+    for (m, left) in all {
+        assert!(
+            m > 30 || (0.9..1.1).contains(&left),
+            "{left:.2} of a print is left after {m} m"
+        );
+        assert!(m < 35 || left < 0.01, "{left:.2} of a print shows at {m} m");
+    }
+    for [(a, before), (b, after)] in all.windows(2).map(|w| [w[0], w[1]]) {
+        assert!(
+            b > a + 1 || (after - before).abs() < 0.45,
+            "it jumps from {before:.2} to {after:.2} at {b} m"
+        );
+    }
+}
+
 #[test]
 fn waves_and_foam_show_on_the_water_and_leave_the_land_alone() {
     use oxel_ground::{

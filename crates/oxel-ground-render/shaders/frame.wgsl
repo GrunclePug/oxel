@@ -84,7 +84,9 @@ struct Frame {
 @group(0) @binding(10) var sky_integral: texture_2d_array<f32>;
 @group(0) @binding(11) var noise_volume: texture_3d<f32>;
 @group(0) @binding(12) var<uniform> cascade_index: vec4u;
-@group(0) @binding(13) var imprints: texture_2d<f32>;
+// Height and darker face of the prints, in a fine map of 36 m and one of 72 m with
+// texels twice as wide.
+@group(0) @binding(13) var imprints: texture_2d_array<f32>;
 // Haze along the sun's rays: optical depth, and its first two moments of the
 // height towards the sun in radii of the cascade.
 @group(0) @binding(14) var haze_shade: texture_2d_array<f32>;
