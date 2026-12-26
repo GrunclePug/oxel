@@ -169,7 +169,7 @@ impl Woods {
             (x.hypot(z) < ARMS && (-0.5..2.2).contains(&y)).then_some(())
         };
         let seen = aim
-            .and_then(|(eye, way)| winch::pointed(world, &self.forest, eye, way))
+            .and_then(|(eye, way)| winch::pointed(world, &self.forest, eye, way, 0.))
             .filter(|(at, _)| near(*at).is_some());
         let found = seen.map(|s| s.1).or_else(|| {
             let mut knee = from;

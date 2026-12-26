@@ -23,6 +23,8 @@ params! {
         pub reach: f64 = 45., "length of the cable" [5.0..=200., "m", 5.];
     }
 }
+/// Seven degrees, as wide as a fist at the end of an arm.
+const MISSES: f64 = 0.12;
 /// How high one ties the cable without pointing, m.
 const HAND: f64 = 1.3;
 
@@ -97,7 +99,11 @@ impl Winch {
         let craft = world.graph().look(&world.ports().bodies).last(body)?[0];
         let middle = craft.at;
         let found = aim
-            .and_then(|(from, way)| pointed(world, forest, from, way))
+            // Who misses a stem by a little means the tree beside the line and not another one.
+            .and_then(|(from, way)| {
+                pointed(world, forest, from, way, 0.)
+                    .or_else(|| pointed(world, forest, from, way, MISSES))
+            })
             .map(|p| p.1)
             .or_else(|| {
                 // Look around in rings two metres apart, at breast height.
@@ -241,18 +247,62 @@ fn place(
         }
     }
 }
-/// The first bark along a line of sight, and where that is.
+/// The first bark along a line of sight, and where that is. With a `cone` it may be so far
+/// beside the line, for each metre from the eye.
 pub fn pointed(
     world: &Domain,
     forest: &Forest,
     from: Location,
     way: [f64; 3],
+    cone: f64,
 ) -> Option<(Location, Found)> {
-    // Steps as long as the reach around each covers without a gap.
     const AROUND: f64 = 0.45;
-    let step = 2. * AROUND * FRAC_1_SQRT_2;
-    (1..160).find_map(|i| {
-        let at = from.translated(way.map(|v| v * step * f64::from(i)));
-        Some((at, forest.find(world, at, AROUND)?))
-    })
+    const FAR: f64 = 100.;
+    let mut far = 0.;
+    while far < FAR {
+        let around = AROUND.max(cone * far);
+        // Steps as long as the reach around each covers without a gap.
+        far += 2. * around * FRAC_1_SQRT_2;
+        let at = from.translated(way.map(|v| v * far));
+        if let Some(found) = forest.find(world, at, around) {
+            return Some((at, found));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxel_ground::Column;
+    use oxel_plants::species::BIRCH;
+
+    /// Who points a metre beside a birch 20 m away gets that one, and not the one that
+    /// stands right behind the truck.
+    #[test]
+    fn a_cable_goes_to_the_tree_that_one_points_at() {
+        let mut world = Domain::new_with_pickup(|_: [f64; 2]| Column {
+            soil: [0., 0.3, 0.7, 0.],
+            ..Column::default()
+        });
+        let forest = Forest::join(&mut world);
+        let at = |x, z| Location::new(x, 0., z);
+        world.relocate(at(0., 0.), 0.);
+        let birch = Tree::new(&BIRCH, 0.2, 14.);
+        let far = forest.plant(&mut world, birch, at(1.2, 20.), 0.);
+        let near = forest.plant(&mut world, birch, at(0., -5.), 0.);
+        let eye = at(0., 0.).translated([0., 1.5, 0.]);
+        let hooks = [[0., 0., -2.], [0., 0., 2.]];
+        let mut tie = |aim| {
+            let winch = Winch::tie(&mut world, &forest, (Domain::PICKUP, &hooks), aim, 45.);
+            let winch = winch.expect("a tree in reach");
+            let name = winch.name;
+            winch.untie(&mut world, &forest);
+            name
+        };
+        assert_eq!(tie(Some((eye, [0., 0., 1.]))), far);
+        assert_eq!(tie(None), near);
+        // Into the sky, away from both.
+        assert_eq!(tie(Some((eye, [0., 1., 0.]))), near);
+    }
 }
