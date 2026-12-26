@@ -220,7 +220,17 @@ fn project(view: &View, lens: &Lens, p: &Particle) -> Option<Seen> {
                 let own = 37. * (seam.edge % 64) as f32;
                 [crest.x + own, crest.y, foot.x + own, foot.y]
             },
-            tag: [p.id, row, if seam.edge == 0 { 0 } else { seam.place }, 0],
+            // The shader makes a float of the place, which cannot tell high ones apart.
+            tag: [
+                p.id,
+                row,
+                if seam.edge == 0 {
+                    0
+                } else {
+                    seam.place & 0xfff
+                },
+                0,
+            ],
             ..Default::default()
         },
     })
