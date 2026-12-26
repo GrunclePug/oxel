@@ -515,8 +515,9 @@ fn a_crash_is_the_same_at_any_rate() {
             "{a:.2?} {b:.2?} {c:.2?}"
         );
     }
-    // Where a stump that snaps and one that is torn out were as easy, a hair would decide.
-    for thick in [0.3, 0.4, 0.45, 0.5, 0.6] {
+    // Where a stump that snaps and one that is torn out are as easy, a hair decides. For this
+    // pickup that is from 0.55 to 0.6 m, and there up to 12 m/s hang on the tick.
+    for thick in [0.3, 0.4, 0.45, 0.5, 0.625] {
         let [a, b, c] = [15., 60., 240.].map(|rate| crash(thick, 240., rate)[1]);
         assert!(
             [a, b, c].iter().all(|v| (0.0..60.).contains(v)),
