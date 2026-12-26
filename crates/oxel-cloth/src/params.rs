@@ -15,6 +15,10 @@ params! {
         pub ground_grip: f32 = 0.4, "grip on the ground" [0.0..=10., "", 0.05];
         /// Whether cloth layers collide with each other.
         pub self_collide: bool = true, "meets itself";
+        /// Wetting, drying, wicking, buoyancy and water drag.
+        pub wet: WetParams = WetParams::default(), "wet";
+        /// Fabric tear strength, notch concentration and ripped edge fringe.
+        pub tear: TearParams = TearParams::default(), "tear";
     }
 }
 
@@ -32,6 +36,50 @@ params! {
         pub cord: CordSpec = CordSpec::default(), "cord";
         /// Articulated rigs and dangling strands.
         pub strand: StrandParams = StrandParams::default(), "strand";
+        /// Wetting, drying, wicking, buoyancy and water drag.
+        pub wet: WetParams = WetParams::default(), "wet";
+        /// Fabric tear strength, notch concentration and ripped edge fringe.
+        pub tear: TearParams = TearParams::default(), "tear";
+    }
+}
+
+params! {
+    /// Wet cloth absorption, evaporation, capillary wicking, softening and underwater drag.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct WetParams {
+        /// Water density for Archimedes buoyancy and underwater drag, kg/m³.
+        pub water_density: f32 = 1000., "water density" [100.0..=2000., "kg/m³", 10.];
+        /// Rate at which submerged cloth saturates toward full water hold, 1/s.
+        pub soak_rate: f32 = 1.4, "soak rate" [0.0..=20., "1/s", 0.1];
+        /// Base evaporation rate in 1 m/s dry warm air, 1/s.
+        pub dry_rate: f32 = 0.008, "dry rate" [0.0..=1., "1/s", 0.001];
+        /// Capillary wicking diffusivity along yarns, m²/s.
+        pub wick_diffusivity: f32 = 3e-4, "wicking" [0.0..=1e-2, "m²/s", 1e-4];
+        /// Maximum bending stiffness drop when saturated, scaled by hydrophilicity.
+        pub bend_soften: f32 = 0.45, "wet softening" [0.0..=0.9, unit::PERCENT, 0.05];
+        /// Extra viscous damping when saturated, 1/s.
+        pub wet_damping: f32 = 3.0, "wet damping" [0.0..=20., "1/s", 0.25];
+        /// Laplace capillary adhesion pressure on contacting surfaces, Pa.
+        pub cling_pa: f32 = 18.0, "wet cling" [0.0..=200., "Pa", 1.];
+        /// Normal drag coefficient when submerged in water.
+        pub water_drag: f32 = 1.4, "water drag" [0.0..=5., "", 0.1];
+    }
+}
+
+params! {
+    /// Fabric tearing thresholds, notch stress concentration and ripped-edge geometry.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct TearParams {
+        /// Whether fabric links can tear under excessive tension.
+        pub enabled: bool = true, "fabric tears";
+        /// Global multiplier on fabric tear strength.
+        pub strength_scale: f32 = 1.0, "tear strength" [0.05..=10., "", 0.05];
+        /// Stress concentration beside an existing torn link, ASTM D2261 tongue-vs-grab.
+        pub notch_factor: f32 = 2.8, "notch concentration" [1.0..=8., "", 0.2];
+        /// Whether a torn eyelet seeds a notch in the surrounding hem.
+        pub eyelet_notch: bool = true, "eyelet notches hem";
+        /// Jagged sub-cell tooth amplitude on ripped edges, in multiples of cell size.
+        pub jaggedness: f32 = 0.16, "tear fringe" [0.0..=0.25, "", 0.02];
     }
 }
 
@@ -392,6 +440,43 @@ mod tests {
             (64., 0.004)
         );
         assert_eq!(tuned.cord.tied_height, 0.03);
+        assert_eq!(
+            (
+                tuned.wet.water_density,
+                tuned.wet.soak_rate,
+                tuned.wet.dry_rate,
+                tuned.wet.wick_diffusivity,
+                tuned.wet.bend_soften,
+                tuned.wet.wet_damping,
+                tuned.wet.cling_pa,
+                tuned.wet.water_drag,
+            ),
+            (1000., 1.4, 0.008, 3e-4, 0.45, 3.0, 18.0, 1.4)
+        );
+        assert_eq!(
+            (
+                tuned.tear.enabled,
+                tuned.tear.strength_scale,
+                tuned.tear.notch_factor,
+                tuned.tear.eyelet_notch,
+                tuned.tear.jaggedness,
+            ),
+            (true, 1.0, 2.8, true, 0.16)
+        );
+    }
+
+    #[test]
+    fn tuning_wet_and_tear_defaults_are_within_bounds() {
+        let mut tuned = Tuned::new(Tuning::default());
+        let mut board = Board::default();
+        board.read(&mut tuned);
+        let astray: Vec<_> = board.astray().map(|r| r.path.clone()).collect();
+        assert!(
+            astray.is_empty(),
+            "tuning defaults outside range: {astray:?}"
+        );
+        assert_eq!(tuned.wet, WetParams::default());
+        assert_eq!(tuned.tear, TearParams::default());
     }
 
     #[test]

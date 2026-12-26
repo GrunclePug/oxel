@@ -23,7 +23,7 @@ const SKIN: f32 = 0.01;
 /// Fastest that what is too deep in a body comes out, m/s.
 const PUSH: f32 = 1.;
 /// How often a step looks what touches and solves for it.
-const LOOKS: usize = 2;
+const LOOKS: usize = 3;
 /// Rounds of Newton's method after a look, at most.
 const TURNS: usize = 12;
 /// A round that moves no node farther than this is the last, m.
@@ -36,6 +36,14 @@ const NEAR: f32 = 0.01;
 const HARD: f64 = 1.;
 /// How far a node slides before friction holds with all it has, m.
 const STICKS: f64 = 1e-5;
+/// Relative speed below which contact settling damps micro-jitter, m/s.
+const CONTACT_CALM_SPEED: f32 = 0.15;
+/// Decay time constant for contact settling, s.
+const CONTACT_CALM_TIME: f32 = 0.1;
+/// Relative speed below which anchor-relative swing settling acts, m/s.
+const SWING_CALM_SPEED: f32 = 0.6;
+/// Decay time constant for anchor-relative swing settling, s.
+const SWING_CALM_TIME: f32 = 1.0;
 
 /// What one strand is made of and how it is cut.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,6 +68,8 @@ pub struct StrandSpec {
     pub loss: [f32; 2],
     /// The last node is followed by the first, as in a tied bow.
     pub closed: bool,
+    /// Water absorbed at full soak, kg water per kg dry mass.
+    pub water_hold: f32,
 }
 impl StrandSpec {
     /// Nylon webbing of 25 mm, `length` m long. Stiffness and radius by assumption:
@@ -77,6 +87,7 @@ impl StrandSpec {
             grip: p.strand_grip,
             loss: [p.strand_stretch_loss, 0.01],
             closed: false,
+            water_hold: 0.15,
         }
     }
     /// Braided boot lace of 4 mm, cotton or polyester, `length` m long, all around for
@@ -95,6 +106,7 @@ impl StrandSpec {
             bend: p.lace_bend,
             radius: p.lace_radius,
             closed,
+            water_hold: 1.8,
             ..Self::strap(nodes, length)
         }
     }
@@ -109,6 +121,15 @@ pub struct StrandPin {
     pub solid: usize,
     /// From the middle of the solid, in its own axes.
     pub arm: Vec3A,
+}
+
+/// Internal pin binding a node to one solid or linearly blending two solids.
+#[derive(Clone, Copy, Debug)]
+struct PinEntry {
+    solid_a: usize,
+    arm_a: Vec3A,
+    /// Optional second solid, its local arm, and blend weight in `[0, 1]`.
+    blend: Option<(usize, Vec3A, f32)>,
 }
 
 /// Where a node was in a solid in this step.
@@ -180,12 +201,16 @@ struct System {
 #[derive(Clone, Debug)]
 pub struct Strands {
     all: Vec<Strand>,
-    pins: Vec<StrandPin>,
+    pins: Vec<PinEntry>,
     /// Places, m, and speeds, m/s.
     x: Vec<DVec3>,
     v: Vec<Vec3A>,
-    /// 1/kg. 0 for what is pinned.
+    /// 1/kg dry inverse mass, never zeroed by pins.
+    dry_light: Vec<f32>,
+    /// 1/kg effective inverse mass. 0 for what is pinned.
     light: Vec<f32>,
+    /// Per-node wetness in `[0, 1]`. 0 is dry, 1 is saturated.
+    wet: Vec<f32>,
     /// Which pin holds a node.
     held: Vec<Option<usize>>,
     /// Scratch of a step: where it began, where inertia takes each node, contacts,
@@ -197,8 +222,8 @@ pub struct Strands {
     at_link: Vec<Option<Plane>>,
     rub: Vec<Option<Rub>>,
     system: System,
-    /// Turns from step to step, so that bending favours neither end.
-    odd: bool,
+    /// Incremented whenever positions or wetness change.
+    revision: u64,
 }
 
 impl Strands {
@@ -233,7 +258,9 @@ impl Strands {
             all,
             pins: vec![],
             v: vec![Vec3A::ZERO; n],
+            dry_light: light.clone(),
             light,
+            wet: vec![0.; n],
             held: vec![None; n],
             before: x.clone(),
             aim: x.clone(),
@@ -251,26 +278,98 @@ impl Strands {
                 ring: zeros(),
                 old: vec![DVec3::ZERO; n],
             },
-            odd: false,
+            revision: 0,
         }
     }
     /// How many strands there are.
     pub fn count(&self) -> usize {
         self.all.len()
     }
+    /// Monotonic counter incremented when strand positions or wetness change.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    /// Per-node wetness in `[0, 1]` for `strand`.
+    pub fn wetness(&self, strand: usize) -> &[f32] {
+        &self.wet[self.all[strand].nodes.clone()]
+    }
+    /// Sets wetness in `[0, 1]` for one node, updating its effective mass.
+    ///
+    /// # Panics
+    /// If there is no such node.
+    pub fn set_wet(&mut self, strand: usize, node: usize, wet: f32) {
+        let nodes = &self.all[strand].nodes;
+        assert!(node < nodes.len(), "no node {node} to wet");
+        let w = clamp_unit(wet);
+        let k = nodes.start + node;
+        self.wet[k] = w;
+        if self.held[k].is_none() {
+            let hold = self.all[strand].spec.water_hold.max(0.);
+            self.light[k] = self.dry_light[k] / (1. + hold * w);
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
+    /// Sets wetness in `[0, 1]` uniformly for all nodes of `strand`.
+    pub fn soak(&mut self, strand: usize, wet: f32) {
+        let w = clamp_unit(wet);
+        let nodes = self.all[strand].nodes.clone();
+        let hold = self.all[strand].spec.water_hold.max(0.);
+        let inv_scale = 1. / (1. + hold * w);
+        for k in nodes {
+            self.wet[k] = w;
+            if self.held[k].is_none() {
+                self.light[k] = self.dry_light[k] * inv_scale;
+            }
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
     /// Holds a node to a solid from now on, in place of what held it before.
     ///
     /// # Panics
     /// If there is no such node.
     pub fn pin(&mut self, pin: StrandPin) {
-        let nodes = &self.all[pin.strand].nodes;
-        assert!(pin.node < nodes.len(), "no node {} to pin", pin.node);
-        let k = nodes.start + pin.node;
+        self.set_pin(
+            pin.strand,
+            pin.node,
+            PinEntry {
+                solid_a: pin.solid,
+                arm_a: pin.arm,
+                blend: None,
+            },
+        );
+    }
+    /// Holds a node to a linear blend between two solids `a` and `b` at their local
+    /// arms, with `weight_b` clamped to `[0, 1]`.
+    ///
+    /// # Panics
+    /// If there is no such node.
+    pub fn pin_blended(
+        &mut self,
+        strand: usize,
+        node: usize,
+        a: (usize, Vec3A),
+        b: (usize, Vec3A),
+        weight_b: f32,
+    ) {
+        self.set_pin(
+            strand,
+            node,
+            PinEntry {
+                solid_a: a.0,
+                arm_a: a.1,
+                blend: Some((b.0, b.1, clamp_unit(weight_b))),
+            },
+        );
+    }
+    fn set_pin(&mut self, strand: usize, node: usize, entry: PinEntry) {
+        let nodes = &self.all[strand].nodes;
+        assert!(node < nodes.len(), "no node {node} to pin");
+        let k = nodes.start + node;
         match self.held[k] {
-            Some(at) => self.pins[at] = pin,
+            Some(at) => self.pins[at] = entry,
             None => {
                 self.held[k] = Some(self.pins.len());
-                self.pins.push(pin);
+                self.pins.push(entry);
             }
         }
         self.light[k] = 0.;
@@ -309,7 +408,6 @@ impl Strands {
         let air = (wind, air_density.max(0.));
         for _ in 0..steps {
             solids.iter_mut().for_each(|s| s.go(h));
-            self.odd = !self.odd;
             for s in 0..self.all.len() {
                 let Strand { spec, ref nodes } = self.all[s];
                 let nodes = nodes.clone();
@@ -327,6 +425,7 @@ impl Strands {
                 self.settle(nodes, solids, h);
             }
         }
+        self.revision = self.revision.wrapping_add(1);
     }
     /// Where the nodes of a strand are.
     pub fn positions(&self, strand: usize) -> &[DVec3] {
@@ -353,6 +452,7 @@ impl Strands {
     /// be told from there as well.
     pub fn rebase(&mut self, by: DVec3) {
         self.x.iter_mut().for_each(|x| *x += by);
+        self.revision = self.revision.wrapping_add(1);
     }
     /// Turns all strands by `delta_rot` about `pivot` and then moves them by
     /// `delta_pos`, speeds and all. For an owner that is put somewhere else, whose
@@ -363,6 +463,7 @@ impl Strands {
         }
         let turn = delta_rot.as_quat();
         self.v.iter_mut().for_each(|v| *v = turn * *v);
+        self.revision = self.revision.wrapping_add(1);
     }
     /// Stops all that moves.
     pub fn reset_motion(&mut self) {
@@ -386,14 +487,16 @@ impl Strands {
             if self.light[k] == 0. {
                 continue;
             }
+            // Wet nodes carry added water mass, reducing drag acceleration proportionally.
+            let wet_scale = self.light[k] / self.dry_light[k];
             let way = tangent(&self.before[nodes.clone()], k - nodes.start, spec.closed);
             let off = self.v[k] + g * h - wind;
             let slides = way * way.dot(off);
             let crosses = off - slides;
             // Towards the speed of the air, and never past it.
             self.v[k] = wind
-                + crosses / (1. + across * crosses.length() * h)
-                + slides / (1. + along * slides.length() * h);
+                + crosses / (1. + across * wet_scale * crosses.length() * h)
+                + slides / (1. + along * wet_scale * slides.length() * h);
             self.x[k] += (self.v[k] * h).as_dvec3();
         }
     }
@@ -403,36 +506,56 @@ impl Strands {
             let Some(pin) = self.held[k].map(|p| self.pins[p]) else {
                 continue;
             };
-            let (mid, turn) = now(&solids[pin.solid]);
-            self.x[k] = mid + (turn * pin.arm).as_dvec3();
+            let (mid_a, turn_a) = now(&solids[pin.solid_a]);
+            let pa = mid_a + (turn_a * pin.arm_a).as_dvec3();
+            self.x[k] = match pin.blend {
+                Some((solid_b, arm_b, w)) => {
+                    let (mid_b, turn_b) = now(&solids[solid_b]);
+                    let pb = mid_b + (turn_b * arm_b).as_dvec3();
+                    let w = f64::from(w);
+                    pa * (1. - w) + pb * w
+                }
+                None => pa,
+            };
         }
     }
-    /// Each node goes towards the line between its neighbours.
+    /// Each node goes towards the line between its neighbours, with implicit internal
+    /// bend damping (`spec.loss[1]`) and wetness softening for absorbent fibers.
     fn bend(&mut self, spec: &StrandSpec, nodes: Range<usize>, h: f32) {
         let n = nodes.len();
         if spec.bend <= 0. || n < 3 {
             return;
         }
         let long = spec.rest_len;
-        let soft = long * long * long / (spec.bend * h * h);
+        let long3_over_h2 = long * long * long / (h * h);
         let lossy = spec.loss[1].max(0.) / h;
+        let softens = spec.water_hold > 0.3;
         let count = if spec.closed { n } else { n - 2 };
-        for i in 0..count {
-            let i = if self.odd { count - 1 - i } else { i };
-            // Before, at and after the node in the middle.
-            let [a, b, c] = [0, 1, 2].map(|o| nodes.start + (i + o) % n);
-            let [wa, wb, wc] = [a, b, c].map(|k| self.light[k]);
-            let give = wa + 2. * (2. * wb) + wc;
-            if give == 0. {
-                continue;
+        for rev in [false, true] {
+            for idx in 0..count {
+                let i = if rev { count - 1 - idx } else { idx };
+                // Before, at and after the node in the middle.
+                let [a, b, c] = [0, 1, 2].map(|o| nodes.start + (i + o) % n);
+                let [wa, wb, wc] = [a, b, c].map(|k| self.light[k]);
+                let give = wa + 2. * (2. * wb) + wc;
+                if give == 0. {
+                    continue;
+                }
+                let bend = if softens {
+                    spec.bend * (1. - 0.35 * self.wet[b])
+                } else {
+                    spec.bend
+                };
+                // Two symmetric half-sweeps keep total stiffness without alternating chatter.
+                let soft = 2. * long3_over_h2 / bend;
+                let bent = (self.x[a] - self.x[b]).as_vec3a() + (self.x[c] - self.x[b]).as_vec3a();
+                let went = |k: usize| (self.x[k] - self.before[k]).as_vec3a();
+                let quick = went(a) - went(b) * 2. + went(c);
+                let push = -(bent + quick * lossy) / ((1. + lossy) * give + soft);
+                self.x[a] += (push * wa).as_dvec3();
+                self.x[b] -= (push * (2. * wb)).as_dvec3();
+                self.x[c] += (push * wc).as_dvec3();
             }
-            let bent = (self.x[a] - self.x[b]).as_vec3a() + (self.x[c] - self.x[b]).as_vec3a();
-            let went = |k: usize| (self.x[k] - self.before[k]).as_vec3a();
-            let quick = went(a) - went(b) * 2. + went(c);
-            let push = -(bent + quick * lossy) / ((1. + lossy) * give + soft);
-            self.x[a] += (push * wa).as_dvec3();
-            self.x[b] -= (push * (2. * wb)).as_dvec3();
-            self.x[c] += (push * wc).as_dvec3();
         }
     }
     /// Finds what of a strand is in a solid or near it: the deepest for each node and
@@ -713,18 +836,46 @@ impl Strands {
             },
         );
     }
-    /// The speeds after a step.
+    /// The speeds after a step, with Galilean-invariant contact and swing settling.
     fn settle(&mut self, nodes: Range<usize>, solids: &[Solid], h: f32) {
-        for k in nodes {
+        let mut pin_vel_sum = Vec3A::ZERO;
+        let mut pin_count = 0u32;
+        for k in nodes.clone() {
             self.v[k] = (self.x[k] - self.before[k]).as_vec3a() / h;
-            let Some(c) = self.touch[k] else { continue };
-            let s = &solids[c.solid];
-            let other = s.speed + s.spin.cross((self.x[k] - now(s).0).as_vec3a());
-            // What was deep in a body was not thrown out of it.
-            let deep = c.depth > (PUSH + c.normal.dot(other).max(0.)) * h;
-            let off = c.normal.dot(self.v[k] - other);
-            if deep && off > PUSH {
-                self.v[k] -= c.normal * (off - PUSH);
+            if self.held[k].is_some() {
+                pin_vel_sum += self.v[k];
+                pin_count += 1;
+            }
+        }
+        let anchor_vel = (pin_count > 0).then(|| pin_vel_sum / pin_count as f32);
+        let contact_calm2 = CONTACT_CALM_SPEED * CONTACT_CALM_SPEED;
+        let swing_calm2 = SWING_CALM_SPEED * SWING_CALM_SPEED;
+        for k in nodes {
+            if self.light[k] == 0. {
+                continue;
+            }
+            if let Some(c) = self.touch[k] {
+                let s = &solids[c.solid];
+                let other = s.speed + s.spin.cross((self.x[k] - now(s).0).as_vec3a());
+                // What was deep in a body was not thrown out of it.
+                let deep = c.depth > (PUSH + c.normal.dot(other).max(0.)) * h;
+                let off = c.normal.dot(self.v[k] - other);
+                if deep && off > PUSH {
+                    self.v[k] -= c.normal * (off - PUSH);
+                }
+                let rel = self.v[k] - other;
+                let rel2 = rel.length_squared();
+                if rel2 < contact_calm2 {
+                    let damp = (h / CONTACT_CALM_TIME) * (1. - rel2 / contact_calm2);
+                    self.v[k] = other + rel / (1. + damp);
+                }
+            } else if let Some(base) = anchor_vel {
+                let rel = self.v[k] - base;
+                let rel2 = rel.length_squared();
+                if rel2 < swing_calm2 {
+                    let damp = (h / SWING_CALM_TIME) * (1. - rel2 / swing_calm2);
+                    self.v[k] = base + rel / (1. + damp);
+                }
             }
         }
     }
@@ -762,7 +913,7 @@ fn each_contact(
     spec: &StrandSpec,
     nodes: Range<usize>,
     solids: &[Solid],
-    (light, held, pins): (&[f32], &[Option<usize>], &[StrandPin]),
+    (light, held, pins): (&[f32], &[Option<usize>], &[PinEntry]),
     x: &mut [DVec3],
     near: f32,
     mut found: impl FnMut(&mut [DVec3], What, Plane),
@@ -783,7 +934,17 @@ fn each_contact(
             Form::Cylinder(r, half) => radius.min(0.5 * r.min(half)),
             _ => radius,
         };
-        let parent = |k: usize| held[k].is_some_and(|p| pins[p].solid == which);
+        let parent = |k: usize| {
+            held[k].is_some_and(|p| {
+                let pin = pins[p];
+                match pin.blend {
+                    Some((solid_b, _, w)) => {
+                        (pin.solid_a == which && w < 1.) || (solid_b == which && w > 0.)
+                    }
+                    None => pin.solid_a == which,
+                }
+            })
+        };
         for k in nodes.clone() {
             let p = (x[k] - mid).as_vec3a();
             if light[k] == 0. || p.length() > reach {
@@ -832,6 +993,10 @@ fn each_contact(
     }
 }
 
+/// Clamps a scalar to `[0, 1]`, mapping NaN to `0`.
+fn clamp_unit(v: f32) -> f32 {
+    if v.is_nan() { 0. } else { v.clamp(0., 1.) }
+}
 /// How many segments it has.
 fn links(spec: &StrandSpec) -> usize {
     if spec.closed {
@@ -971,8 +1136,8 @@ mod tests {
         assert!(end.y < -0.47 && end.x.abs() < 0.08, "{end}");
         let low = all.positions(1).iter().map(|x| x.y).fold(0., f64::min);
         assert!(low < -0.22 && low > -0.31, "{low}");
-        // It still swings a little, as only air stops a pendulum.
-        assert!(fastest(&all) < 0.2, "{}", fastest(&all));
+        // Internal bend damping and swing settling bring hanging strands cleanly to rest.
+        assert!(fastest(&all) < 0.05, "{}", fastest(&all));
         assert!(all.strain(0) < 2e-3 && all.strain(1) < 2e-3);
     }
     #[test]
@@ -1092,7 +1257,7 @@ mod tests {
                 let held = mid + turn * arm.as_dvec3();
                 assert!(all.positions(0)[0].distance(held) < 1e-4, "{hz} {tick}");
             }
-            assert!(worst < 0.05, "{hz} Hz: {worst}");
+            assert!(worst < 0.03, "{hz} Hz: {worst}");
             assert!(fastest(&all) < 20., "{hz} Hz: {}", fastest(&all));
         }
     }
@@ -1166,5 +1331,126 @@ mod tests {
                 assert!((got - right[i]).length() < 1e-9, "{free:?} {i}: {got}");
             }
         }
+    }
+    #[test]
+    fn wet_lace_hangs_heavier_and_deflects_less_in_crosswind() {
+        let lace = StrandSpec::lace(11, 0.4, false);
+        let strap = StrandSpec::strap(9, 0.32);
+        assert!((strap.water_hold - 0.15).abs() < 1e-6);
+        assert!((lace.water_hold - 1.8).abs() < 1e-6);
+
+        let mut dry = Strands::new(&[lace], |_, k| DVec3::Y * (-0.04 * k as f64));
+        let mut wet = Strands::new(&[lace], |_, k| DVec3::Y * (-0.04 * k as f64));
+        dry.pin(pin(0, 0, 0, Vec3A::ZERO));
+        wet.pin(pin(0, 0, 0, Vec3A::ZERO));
+        wet.soak(0, 1.5); // Clamps to 1.0.
+        assert!(dry.wetness(0).iter().all(|&w| w == 0.));
+        assert!(wet.wetness(0).iter().all(|&w| (w - 1.).abs() < 1e-6));
+        assert_eq!(wet.light[0], 0.);
+
+        let wind = Vec3A::X * 8.;
+        run(&mut dry, 6., wind, &mut post());
+        run(&mut wet, 6., wind, &mut post());
+
+        let dry_tip = dry.positions(0)[10];
+        let wet_tip = wet.positions(0)[10];
+        assert!(
+            wet_tip.x < dry_tip.x * 0.8 && wet_tip.y < dry_tip.y - 0.05,
+            "wet {wet_tip} should deflect less and hang lower than dry {dry_tip}"
+        );
+        // Partial node wetting clamps and updates inverse mass.
+        dry.set_wet(0, 5, 0.5);
+        assert!((dry.wetness(0)[5] - 0.5).abs() < 1e-6);
+        dry.set_wet(0, 5, -1.);
+        assert_eq!(dry.wetness(0)[5], 0.);
+    }
+    #[test]
+    fn hanging_strap_settles_below_rest_threshold() {
+        let spec = StrandSpec::strap(11, 0.4);
+        let mut all = Strands::new(&[spec], |_, k| DVec3::X * (0.04 * k as f64));
+        all.pin(pin(0, 0, 0, Vec3A::ZERO));
+        run(&mut all, 12., Vec3A::ZERO, &mut post());
+        let tip = all.positions(0)[10];
+        assert!(tip.y < -0.39 && tip.x.abs() < 0.03, "{tip}");
+        assert!(
+            fastest(&all) < 0.05,
+            "strap still moving: {}",
+            fastest(&all)
+        );
+    }
+    #[test]
+    fn pin_blended_tracks_weighted_midpoint_of_two_moving_bones() {
+        let mut rig = Rig::from_capsules(
+            [
+                (0, DVec3::ZERO, DVec3::Y * 0.4, 0.06),
+                (1, DVec3::ZERO, DVec3::Y * 0.4, 0.06),
+            ],
+            0.3,
+        );
+        let frames_at = |t: f64| {
+            [
+                Frame {
+                    at: DVec3::new(-0.3 + 0.4 * t, 1.0, 0.),
+                    turn: DQuat::from_rotation_z(0.5 * t),
+                },
+                Frame {
+                    at: DVec3::new(0.3 - 0.2 * t, 1.1 + 0.1 * t, 0.2 * t),
+                    turn: DQuat::from_rotation_y(-0.8 * t),
+                },
+            ]
+        };
+        let f0 = frames_at(0.);
+        rig.snap(&f0);
+        let arm_a = Vec3A::new(0.05, 0.1, 0.);
+        let arm_b = Vec3A::new(-0.04, 0.05, 0.03);
+        let weights = [0.0f32, 0.5, 1.0];
+        let specs = [StrandSpec::strap(6, 0.25); 3];
+        let mut all = Strands::new(&specs, |s, k| {
+            let anchor = rig.blended_point(&f0, 0, arm_a, 1, arm_b, weights[s]);
+            anchor - DVec3::Y * (0.05 * k as f64)
+        });
+        for (s, &w) in weights.iter().enumerate() {
+            all.pin_blended(s, 0, (0, arm_a), (1, arm_b), w);
+        }
+        let dt = 1. / 60.;
+        for tick in 1..=60 {
+            let t = f64::from(tick) / 60.;
+            let frames = frames_at(t);
+            let solids = rig.advance(&frames, dt);
+            all.tick(dt, MOST, G, Vec3A::ZERO, AIR, solids);
+            for (s, &w) in weights.iter().enumerate() {
+                let expected = rig.blended_point(&frames, 0, arm_a, 1, arm_b, w);
+                let err = all.positions(s)[0].distance(expected);
+                assert!(err < 1e-4, "tick {tick} weight {w}: err {err}");
+            }
+        }
+    }
+    #[test]
+    fn revision_advances_on_state_mutations() {
+        let mut all = hung();
+        let r0 = all.revision();
+        // Invalid dt leaves revision unchanged.
+        all.tick(0., MOST, G, Vec3A::ZERO, AIR, &mut post());
+        all.tick(f32::NAN, MOST, G, Vec3A::ZERO, AIR, &mut post());
+        assert_eq!(all.revision(), r0);
+
+        all.tick(1. / 60., MOST, G, Vec3A::ZERO, AIR, &mut post());
+        let r1 = all.revision();
+        assert!(r1 > r0);
+
+        all.soak(0, 0.8);
+        let r2 = all.revision();
+        assert!(r2 > r1);
+
+        all.set_wet(1, 2, 0.4);
+        let r3 = all.revision();
+        assert!(r3 > r2);
+
+        all.transform(DVec3::X, DQuat::IDENTITY, DVec3::ZERO);
+        let r4 = all.revision();
+        assert!(r4 > r3);
+
+        all.rebase(DVec3::Y);
+        assert!(all.revision() > r4);
     }
 }

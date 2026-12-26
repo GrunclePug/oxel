@@ -11,11 +11,14 @@ pub mod sheet;
 pub mod strand;
 pub mod touch;
 pub mod weave;
+pub mod wet;
 pub mod wide;
 
 pub use cloth::{Cloth, Pin, Scrap};
 pub use mesh::Net;
-pub use params::{ClothParams, CordSpec, Physics, Solver, Tuning, WorldParams};
+pub use params::{
+    ClothParams, CordSpec, Physics, Solver, TearParams, Tuning, WetParams, WorldParams,
+};
 pub use place::{Clothes, To};
 pub use rig::{Bone, Frame, Rig};
 pub use sheet::{Fabric, Sheet};
