@@ -253,15 +253,15 @@ fn waves(bench: &mut Bench) {
 }
 
 /// Angle from the track at which the waves are highest, degrees.
-fn angle(push: Push, time: f64, height: impl Fn(DVec2) -> f64) -> f64 {
+fn angle(push: Push, time: f64, from: f64, step: f64, height: impl Fn(DVec2) -> f64) -> f64 {
     let end = push.at(time);
     // Highest one on each ray over a stretch that holds some waves of any kind.
     let ray = |degrees: f64| {
         let along = DVec2::from_angle(PI - degrees.to_radians());
         (0..400)
             .map(|i| {
-                height(end + along * (110. + 0.2 * f64::from(i)))
-                    * (110. + 0.2 * f64::from(i)).sqrt()
+                let r = from + step * f64::from(i);
+                height(end + along * r) * r.sqrt()
             })
             .fold(0f64, |m, h| m.max(h.abs()))
     };
@@ -290,13 +290,18 @@ fn highest(bench: &mut Bench) {
         let lake = Lake::after(&[push], time, 1. / 60.);
         let theory = Theory::after(push, time);
         let round = |v: f64| (v / CELLS[0]).round() as i64;
-        let real =
-            real.unwrap_or_else(|| angle(push, time, |at| theory.at([round(at.x), round(at.y)])));
+        // At Fr = 0.5 the group speed is U/2, so after 210 m the steady wake ends near 105 m.
+        let (from, step) = if froude < 1. { (50., 0.1) } else { (110., 0.2) };
+        let real = real.unwrap_or_else(|| {
+            angle(push, time, from, step, |at| {
+                theory.at([round(at.x), round(at.y)])
+            })
+        });
         (
             froude,
             real,
             spread,
-            angle(push, time, |at| lake.height(at)),
+            angle(push, time, from, step, |at| lake.height(at)),
         )
     })
     .collect();

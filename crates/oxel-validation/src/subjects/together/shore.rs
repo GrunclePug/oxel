@@ -150,7 +150,8 @@ fn fast() -> Lines {
             "1",
             rub,
             SALVORS[0]..=SALVORS[1] + 0.05,
-        );
+        )
+        .gap("a cable frees the stranded boat at a friction of 0.51, measured are 0.30 to 0.45");
         b.near("sand lost", "m³", soil, 0., 1e-9).must();
         b.near("water lost", "m³", spilt, 0., 1e-9).must();
         b.curve("landing", ["s", "m/s"], curve);

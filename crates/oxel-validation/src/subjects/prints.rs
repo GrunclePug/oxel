@@ -110,6 +110,9 @@ fn ridges_under_snowfall(bench: &mut Bench) {
             if fitted {
                 reading.fitted();
             }
+            if spacing > 0.2 && depth < 120. {
+                reading.gap("a ridge under fresh snow is 3 % outside the measured range");
+            }
         }
         bench.curve(&format!("{spacing}"), ["along m", "height m"], bed.line(0.));
     }

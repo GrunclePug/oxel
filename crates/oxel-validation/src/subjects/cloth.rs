@@ -44,8 +44,8 @@ const GAPS: &[(&str, &[&str])] = &[
         &["wind.flutter.thin", "wind.flutter.thick"],
     ),
     (
-        "clamping one of eight cells shortens the free flag by 12.5 % alongside air.rs edge mass",
-        &["flag.pitch", "flag.drag"],
+        "added-mass scaling in oxel-cloth/air.rs lowers flutter onset and shifts pitch and drag on an 8-cell flag",
+        &["flag.onset", "flag.pitch", "flag.drag"],
     ),
 ];
 
@@ -117,4 +117,43 @@ rigs! {
     "flutter-of-a-sheet" "Dou, Rips, Jacob and Mittal, table A1" wind::flutter, slow();
     "flag-on-a-pole" "Raynaud and Mulleners 2026, arXiv 2602.06237" wind::flag, slow();
     "tarpaulin-in-a-storm" "tarpaulin over a load in a storm" tarp::tarpaulin, slow();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GENERATED: [&str; 6] = [
+        "bend.chord.",
+        "drape.",
+        "nodes.",
+        "wind.lean.",
+        "cross.",
+        "rest.",
+    ];
+
+    #[test]
+    fn every_target_is_read() {
+        let rigs = [
+            include_str!("cloth.rs"),
+            include_str!("cloth/fall.rs"),
+            include_str!("cloth/hang.rs"),
+            include_str!("cloth/tarp.rs"),
+            include_str!("cloth/turn.rs"),
+            include_str!("cloth/wind.rs"),
+        ]
+        .concat();
+        let missing: Vec<_> = TARGETS
+            .ids()
+            .filter(|id| {
+                !rigs.contains(&format!("\"{id}\"")) && !GENERATED.iter().any(|p| id.starts_with(p))
+            })
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+        for &(_, ids) in GAPS {
+            for &id in ids {
+                assert!(TARGETS.ids().any(|t| t == id), "unknown gap target {id}");
+            }
+        }
+    }
 }

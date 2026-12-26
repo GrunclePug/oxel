@@ -141,8 +141,28 @@ keep!(Air {
 });
 
 /// Earth's gravity, m/s², where nobody says otherwise. It is 9.780 at the equator and
-/// 9.832 at the poles.
+/// 9.832 at the poles. A law does not take this one but asks its place: whoever meets the
+/// ground by [`Ground::gravity`](crate::ground::Ground::gravity), and a system by
+/// [`Ports::gravity`].
 pub const GRAVITY: f64 = 9.81;
+/// One g by definition, m/s² (third General Conference on Weights and Measures, 1901). For
+/// what people count in it, such as a load in g or a specific impulse in seconds, and to read
+/// what somebody measured on Earth. Nothing falls by it.
+pub const STANDARD_GRAVITY: f64 = 9.80665;
+
+/// What pulls at everything, in m/s² along the axes of the place.
+impl Field<Vec3> {
+    /// How strongly it pulls down, m/s², for laws that know only up and down. At least a
+    /// millimetre per second squared, so that they can divide by it.
+    pub fn down(&self, at: Location, t: Time) -> f64 {
+        (-self.at(at, 0., t)[1]).max(1e-3)
+    }
+    /// The same place with this many times the gravity.
+    pub fn times(&self, by: f64) -> Self {
+        let law = self.clone();
+        Self::new(move |at, above, t| law.at(at, above, t).map(|x| by * x))
+    }
+}
 
 /// The ports that every place has. A crate that adds systems takes them by
 /// reference, so it needs to know neither the ground nor the other crates.
@@ -150,7 +170,9 @@ pub const GRAVITY: f64 = 9.81;
 pub struct Ports {
     /// Read by whatever flies, dries or cools. Written by the weather.
     pub air: Port<Field<Air>>,
-    /// m/s², in the axes of the place.
+    /// What pulls at everything, m/s², in the axes of the place. It may change between two
+    /// ticks. Written by whoever knows the planet when the place begins. After that a game may
+    /// write it with a factor of the player, [`Field::times`].
     pub gravity: Port<Field<Vec3>>,
     /// One entry per body, under its slot. Written by whoever moves it.
     pub bodies: Port<Look<Body>>,
@@ -179,6 +201,19 @@ impl Ports {
 mod tests {
     use super::*;
 
+    #[test]
+    fn gravity_pulls_down_and_nobody_divides_by_zero() {
+        let mut place = Graph::new(Time(0));
+        let ports = Ports::new(&mut place);
+        let earth = place.look(&ports.gravity).clone();
+        let here = |law: &Field<Vec3>| law.down(Location::ZERO, Time(0));
+        assert_eq!(here(&earth), GRAVITY);
+        assert_eq!(here(&earth.times(1. / 6.)), GRAVITY / 6.);
+        // Turned twice, it is always turned from what the planet has.
+        assert_eq!(here(&earth.times(3.).times(0.5)), 1.5 * GRAVITY);
+        let still = Field::new(|_, _, _| [0.; 3]);
+        assert!(here(&still) > 0. && here(&still) < 0.01);
+    }
     /// US Standard Atmosphere 1976 at 0 and 11 km, and moist air at 30 °C from
     /// the BIPM formula CIPM-2007 (1.1459 kg/m³ at 100 % and 101325 Pa).
     #[test]

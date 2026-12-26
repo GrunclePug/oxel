@@ -887,3 +887,41 @@ fn apollo(bench: &mut Bench) {
     let stay = (gm * (2. / r - 2. / ((high + low) * 1e3))).sqrt();
     bench.target(&TARGETS, "o-apollo-loi", arrive - stay);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Targets in `crates/oxel-space/data/expected.json` that no rig reads yet, by prefix.
+    const LATER: [(&str, &str); 9] = [
+        (
+            "o-store-time",
+            "times on a clock belong in a benchmark of their own",
+        ),
+        ("p-seam-", "no validation rig tests patch borders yet"),
+        ("p-shore-", "no validation rig tests patch shorelines yet"),
+        ("p-corner-", "no validation rig tests cube-corner seams yet"),
+        ("p-sand-", "no validation rig tests sand across patches yet"),
+        (
+            "v-",
+            "renderer precision targets live outside headless rigs",
+        ),
+        ("s-left", "no station-keeping rig yet"),
+        ("s-dock", "no orbital docking rig yet"),
+        ("w-", "lunar walking is tested separately in person/moon"),
+    ];
+
+    #[test]
+    fn every_target_is_read_or_waits_for_a_reason() {
+        let space = include_str!("space.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or("");
+        let rigs = [space, include_str!("ship.rs")].concat();
+        for id in TARGETS.ids() {
+            let read = rigs.contains(&format!("\"{id}\""));
+            let later = LATER.iter().any(|(prefix, _)| id.starts_with(prefix));
+            assert!(read != later, "{id} is read: {read}, and later: {later}");
+        }
+    }
+}

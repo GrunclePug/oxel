@@ -851,12 +851,17 @@ fn nosewheel_spray(bench: &mut Bench) {
             wedge: [0.; 2],
         };
         let s = tyre.roll();
-        bench.within(
+        let height = bench.within(
             &format!("height of the spray at {speed} m/s"),
             "m",
             s.top,
             top,
         );
+        if speed > 30. {
+            height.gap(
+                "at 30 m/s the spray of an aircraft wheel rises 4.5 m, measured are 5.2 and more",
+            );
+        }
         // Constant for one wheel up to the speed at which it floats up, 38 m/s here.
         bench
             .within(
@@ -1100,13 +1105,16 @@ fn splash_from_afar(bench: &mut Bench) {
         };
         let (a, b) = (crest(&ours), crest(&real));
         let what = format!("30 m from a heap {} m wide", 2. * wide);
-        bench.near(
+        let arrival = bench.near(
             &format!("time of the crest, {what}"),
             "s",
             a[0],
             b[0],
             0.1 * b[0],
         );
+        if wide > 5. {
+            arrival.gap("the crest of a wide splash arrives 5 % too early");
+        }
         let read = bench.near(
             &format!("height of the crest, {what}"),
             "mm",

@@ -1356,3 +1356,30 @@ fn cost(bench: &mut Bench) {
         assert_eq!(moved, 0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Targets in `crates/oxel-bolts/data/expected.json` that no rig reads, and why.
+    const LEFT_OUT: [&str; 1] = [
+        // Times on a clock differ between machines and belong in a benchmark of their own.
+        "cost.rest",
+    ];
+
+    #[test]
+    fn every_target_is_read() {
+        let here = include_str!("bolts.rs");
+        let missing: Vec<_> = TARGETS
+            .ids()
+            .filter(|id| {
+                !LEFT_OUT.contains(id)
+                    && !here.contains(&format!("\"{id}\""))
+                    && !id.starts_with("flange.")
+                    && !id.starts_with("driver.")
+            })
+            .collect();
+        assert!(missing.is_empty(), "{missing:?}");
+        assert!(LEFT_OUT.iter().all(|id| TARGETS.ids().any(|t| t == *id)));
+    }
+}

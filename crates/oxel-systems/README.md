@@ -32,11 +32,11 @@ Integration tests: `agenda`, `attacks`, `clock`, `ladder`, `lake`, `laws`, `numb
 
 ## Workspace dependencies
 
-No workspace runtime dependencies (only `rayon` and `serde`, plus `rustix` on Linux). `oxel-hydro` is a dev-dependency for `tests/lake.rs`. `tests/laws.rs` scans sibling workspace crates to ensure laws use `dt` rather than counting ticks, and `tests/numbers.rs` that no new number stands bare in them: it has to be a parameter.
+No workspace runtime dependencies (only `rayon` and `serde`, plus `rustix` on Linux). `oxel-hydro` is a dev-dependency for `tests/lake.rs`. `tests/laws.rs` scans sibling workspace crates to ensure laws use `dt` rather than counting ticks, and `tests/numbers.rs` that no new number stands bare in them: it has to be a parameter. It also counts who takes gravity for a constant instead of asking the place.
 
 ## Data and sources
 
-`data/numbers.txt` counts the bare numbers that each source still has. It may only get shorter. Atmospheric formulas in `src/field.rs` follow US Standard Atmosphere 1976 (Sutherland viscosity, 100–1900 K) and Jennings (1988); `src/skin.rs` cites Potyondy (1961); `src/spin.rs` cites Ashbaugh, Chicone, and Cushman (1991).
+`data/numbers.txt` counts the bare numbers that each source still has. It may only get shorter. The same goes for `data/gravity.txt` and gravity as a constant. Atmospheric formulas in `src/field.rs` follow US Standard Atmosphere 1976 (Sutherland viscosity, 100–1900 K) and Jennings (1988); `src/skin.rs` cites Potyondy (1961); `src/spin.rs` cites Ashbaugh, Chicone, and Cushman (1991).
 
 ## Limits
 

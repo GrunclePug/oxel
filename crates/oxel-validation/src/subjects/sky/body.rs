@@ -207,7 +207,8 @@ pub const ENTRY: Rig = Rig::new(
         let two = angle(4612.1, 17.08, 4477.);
         let three = angle(5600.34, 13.01, 5516.7);
         // 1643.0 s of FIRE II: 7.80e-4 kg/m3, 10.48 km/s, nose 0.805 m.
-        // Measured above and below 0.2 um. The law gives the sum: share it alike.
+        // Measured above and below 0.2 um. `nose_light` returns total radiation only,
+        // so splitting by the measured band share tests only the total sum (4.87 MW/m2).
         let light = nose_light(7.80e-4, 10_480., 0.805);
         let of_air = [(0.755, 0.1112), (0.232, 0.1201), (0.013, 0.1495)];
         air::put(

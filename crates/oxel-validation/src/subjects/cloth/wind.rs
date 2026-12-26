@@ -40,19 +40,23 @@ impl Flag {
             ..Fabric::woven(self.weight, 1e-3, [self.bend; 3], 4e3)
         };
         let cell = self.long / self.cells as f64;
+        let clamped = usize::from(!self.hangs);
+        let along = self.cells + clamped;
         let nv = (self.wide / cell).round() as usize + 1;
-        let sheet = Sheet::rectangle([self.cells + 1, nv], cell, &f);
+        let sheet = Sheet::rectangle([along + 1, nv], cell, &f);
         // The wind blows along x. A small lean to one side starts it.
+        // A clamped flag keeps one extra cell behind x = 0 so its free length stays `self.long`.
         let mut c = Cloth::new(Weave::new(sheet, f), |p| {
-            let s = p.x / self.long + 0.5;
+            let x = p.x + 0.5 * along as f64 * cell - clamped as f64 * cell;
+            let s = (x / self.long).max(0.);
             if self.hangs {
                 DVec3::new(0., -s * self.long, p.y)
             } else {
-                DVec3::new(s, p.y / self.long, 0.02 * (3. * s).sin() * s) * self.long
+                DVec3::new(x, p.y, 0.02 * (3. * s).sin() * s * self.long)
             }
         });
         for j in 0..nv {
-            for i in 0..if self.hangs { 1 } else { 2 } {
+            for i in 0..=clamped {
                 let k = c.weave.at(i, j);
                 c.weave.weigh(k, 0.);
                 if !self.hangs {
@@ -62,7 +66,7 @@ impl Flag {
         }
         let g = Vec3A::Y * if self.hangs { -9.81 } else { 0. };
         c.air.density = AIR as f32;
-        let tip = c.weave.at(self.cells, nv / 2);
+        let tip = c.weave.at(along, nv / 2);
         let steps = (time / h) as usize;
         let (mut seen, mut drag) = (vec![], 0.);
         for k in 0..steps {
